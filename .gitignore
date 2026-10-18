@@ -1,0 +1,31 @@
+# Rust build targets
+target/
+**/target/
+
+# Intermediate compiler and library artifacts
+*.rmeta
+*.rlib
+
+# Temporary, swap, backup, and lock files
+*~
+*.swp
+*.swo
+*.tmp
+*.bak
+*.lock.d
+.DS_Store
+Thumbs.db
+
+# Editors and IDEs
+.vscode/
+.idea/
+
+# Logs and runtime crash dumps
+*.log
+core
+core.*
+
+# Intermediate TesseraSlice out-of-core artifacts and test output
+*.vslab
+tmp/
+test_output/

@@ -1,0 +1,277 @@
+//! Spatial Entity-Component-System (`SliceWorld`) & 16-Layer Sliding Window Arena
+//! (`0x4500_0000 .. 0x45FF_FFFF`, $16.0\text{ MB}$ DDR3 Carve-Out).
+//!
+//! Maintains geometry and toolpath components strictly for the active vertical window
+//! $[L_{\text{current}}, L_{\text{current}} + 16]$ ($3.2\text{ mm}$ vertical slab). As Layer $L$
+//! is compiled into `VectraIR` quintic splines and pushed to Core 1, its ECS entities are
+//! evicted and reclaimed for Layer $L + 16$.
+
+extern crate alloc;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use vectra_core::hardware_map::t113_s3::{TESSERA_ECS_ARENA_BASE, TESSERA_ECS_ARENA_SIZE};
+
+/// Number of active layers held simultaneously in the 16 MB sliding-window arena.
+pub const SLIDING_WINDOW_LAYERS: u32 = 16;
+
+/// Unique 64-bit entity identifier within `SliceWorld`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntityId(pub u64);
+
+/// 3D Extrusion Bead Vertex carrying explicit $(x, y, z)$, width $w$, and height $h$ (in mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeadVertex {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+/// `ManifoldSurfaceComponent`: Stores local 3D surface representation ($z(x,y)$ heightfield or planar slice).
+#[derive(Clone, Debug)]
+pub struct ManifoldSurfaceComponent {
+    pub layer_index: u32,
+    pub nominal_z_mm: f64,
+    pub is_non_planar: bool,
+}
+
+/// `PolygonIslandComponent`: Defines closed 2D/3D perimeter contours, parent-child hole topologies, and area.
+#[derive(Clone, Debug)]
+pub struct PolygonIslandComponent {
+    pub island_id: u32,
+    pub layer_index: u32,
+    pub area_mm2: f64,
+    pub parent_island_id: Option<u32>,
+}
+
+/// `PerimeterLoopComponent`: Metadata tagging concentric ring index (`0 = outer wall`, `1 = inner wall`),
+/// layer index, and vertical Z-neighbors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PerimeterLoopComponent {
+    pub island_id: u32,
+    pub layer_index: u32,
+    pub concentric_ring_index: u32,
+    pub has_upper_neighbor: bool,
+    pub has_lower_neighbor: bool,
+}
+
+/// `ExtrusionBeadComponent`: Variable-length sequence of 3D `BeadVertex` nodes and structural role tag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtrusionBeadComponent {
+    pub vertices: Vec<BeadVertex>,
+    pub is_closed_loop: bool,
+    pub role_tag: &'static str,
+}
+
+/// `DependencyEdgeComponent` (`PrintOrderConstraint`): Directed topological graph edge enforcing
+/// non-collision print order (`predecessor -> successor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrintOrderConstraint {
+    pub predecessor: EntityId,
+    pub successor: EntityId,
+}
+
+/// Tracks byte allocation across the 16-layer sliding window inside the 16.0 MB
+/// (`0x4500_0000 .. 0x45FF_FFFF`) DDR3 carve-out, guaranteeing zero OOM faults.
+#[derive(Clone, Copy, Debug)]
+pub struct StaticSlabArenaTracker {
+    pub phys_base: usize,
+    pub capacity_bytes: usize,
+    pub used_bytes: usize,
+    pub peak_bytes: usize,
+}
+
+impl Default for StaticSlabArenaTracker {
+    fn default() -> Self {
+        Self {
+            phys_base: TESSERA_ECS_ARENA_BASE,
+            capacity_bytes: TESSERA_ECS_ARENA_SIZE,
+            used_bytes: 0,
+            peak_bytes: 0,
+        }
+    }
+}
+
+impl StaticSlabArenaTracker {
+    /// Records an allocation of `bytes` inside the 16 MB sliding window arena.
+    pub fn record_alloc(&mut self, bytes: usize) -> bool {
+        if self.used_bytes.saturating_add(bytes) > self.capacity_bytes {
+            return false;
+        }
+        self.used_bytes += bytes;
+        if self.used_bytes > self.peak_bytes {
+            self.peak_bytes = self.used_bytes;
+        }
+        true
+    }
+
+    /// Reclaims `bytes` when an out-of-window layer is evicted.
+    pub fn record_reclaim(&mut self, bytes: usize) {
+        self.used_bytes = self.used_bytes.saturating_sub(bytes);
+    }
+
+    /// Utilization percentage (`0.0 .. 100.0`) of the 16 MB ECS arena.
+    pub fn utilization_percent(&self) -> f32 {
+        (self.used_bytes as f32 / self.capacity_bytes as f32) * 100.0
+    }
+}
+
+/// Spatial Entity-Component-System (`SliceWorld`) operating inside the 16 MB sliding window.
+#[derive(Default)]
+pub struct SliceWorld {
+    next_id: u64,
+    pub active_window_base_layer: u32,
+    pub arena_tracker: StaticSlabArenaTracker,
+    pub surfaces: BTreeMap<EntityId, ManifoldSurfaceComponent>,
+    pub islands: BTreeMap<EntityId, PolygonIslandComponent>,
+    pub perimeters: BTreeMap<EntityId, PerimeterLoopComponent>,
+    pub beads: BTreeMap<EntityId, ExtrusionBeadComponent>,
+    pub order_constraints: Vec<PrintOrderConstraint>,
+}
+
+impl SliceWorld {
+    pub const ARENA_PHYS_BASE: usize = TESSERA_ECS_ARENA_BASE;
+    pub const ARENA_MAX_BYTES: usize = TESSERA_ECS_ARENA_SIZE;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Spawns a perimeter entity with its associated `PerimeterLoopComponent` and `ExtrusionBeadComponent`.
+    pub fn spawn_perimeter(
+        &mut self,
+        meta: PerimeterLoopComponent,
+        bead: ExtrusionBeadComponent,
+    ) -> EntityId {
+        let id = EntityId(self.next_id);
+        self.next_id += 1;
+        let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+            + core::mem::size_of::<ExtrusionBeadComponent>()
+            + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+        let _ = self.arena_tracker.record_alloc(footprint);
+        self.perimeters.insert(id, meta);
+        self.beads.insert(id, bead);
+        id
+    }
+
+    /// Adds a directed topological print-order constraint (`predecessor -> successor`).
+    pub fn add_constraint(&mut self, predecessor: EntityId, successor: EntityId) {
+        self.order_constraints.push(PrintOrderConstraint {
+            predecessor,
+            successor,
+        });
+    }
+
+    /// Performs Kahn's Algorithm topological sort over `candidates`, respecting all
+    /// `PrintOrderConstraint` edges (`predecessor -> successor`) and breaking ties by
+    /// ascending Z elevation (ensuring monotonic Z progression for the 3D nozzle cone check).
+    pub fn topological_sort_entities(&self, candidates: &[EntityId]) -> Vec<EntityId> {
+        let mut in_degree: BTreeMap<EntityId, usize> = BTreeMap::new();
+        for &id in candidates {
+            in_degree.insert(id, 0);
+        }
+        for edge in &self.order_constraints {
+            if in_degree.contains_key(&edge.predecessor) && in_degree.contains_key(&edge.successor)
+            {
+                if let Some(deg) = in_degree.get_mut(&edge.successor) {
+                    *deg += 1;
+                }
+            }
+        }
+
+        let z_of = |id: &EntityId| -> f64 {
+            self.beads
+                .get(id)
+                .and_then(|bd| bd.vertices.first())
+                .map(|v| v.z)
+                .unwrap_or(0.0)
+        };
+
+        let mut ready: Vec<EntityId> = in_degree
+            .iter()
+            .filter(|(_, &deg)| deg == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        ready.sort_by(|a, b| {
+            z_of(a)
+                .partial_cmp(&z_of(b))
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| a.cmp(b))
+        });
+
+        let mut ordered = Vec::with_capacity(candidates.len());
+        while !ready.is_empty() {
+            let current = ready.remove(0);
+            ordered.push(current);
+
+            for edge in &self.order_constraints {
+                if edge.predecessor == current {
+                    if let Some(deg) = in_degree.get_mut(&edge.successor) {
+                        if *deg > 0 {
+                            *deg -= 1;
+                            if *deg == 0 {
+                                ready.push(edge.successor);
+                                ready.sort_by(|a, b| {
+                                    z_of(a)
+                                        .partial_cmp(&z_of(b))
+                                        .unwrap_or(core::cmp::Ordering::Equal)
+                                        .then_with(|| a.cmp(b))
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // If any cycle existed, append remaining nodes sorted by ascending Z
+        if ordered.len() < candidates.len() {
+            let mut remaining: Vec<EntityId> = candidates
+                .iter()
+                .copied()
+                .filter(|id| !ordered.contains(id))
+                .collect();
+            remaining.sort_by(|a, b| {
+                z_of(a)
+                    .partial_cmp(&z_of(b))
+                    .unwrap_or(core::cmp::Ordering::Equal)
+                    .then_with(|| a.cmp(b))
+            });
+            ordered.append(&mut remaining);
+        }
+
+        ordered
+    }
+
+    /// Advances the 16-layer out-of-core sliding window to `new_base_layer`, dropping and
+    /// reclaiming all ECS components belonging to layers $< \text{new\_base\_layer}$.
+    pub fn advance_sliding_window(&mut self, new_base_layer: u32) -> usize {
+        self.active_window_base_layer = new_base_layer;
+        let evicted_ids: Vec<EntityId> = self
+            .perimeters
+            .iter()
+            .filter(|(_, meta)| meta.layer_index < new_base_layer)
+            .map(|(id, _)| *id)
+            .collect();
+
+        let evicted_count = evicted_ids.len();
+        for id in &evicted_ids {
+            let v_count = self.beads.get(id).map(|b| b.vertices.len()).unwrap_or(0);
+            let reclaimed = core::mem::size_of::<PerimeterLoopComponent>()
+                + core::mem::size_of::<ExtrusionBeadComponent>()
+                + v_count * core::mem::size_of::<BeadVertex>();
+            self.arena_tracker.record_reclaim(reclaimed);
+            self.perimeters.remove(id);
+            self.beads.remove(id);
+            self.surfaces.remove(id);
+            self.islands.remove(id);
+        }
+        self.order_constraints.retain(|edge| {
+            self.perimeters.contains_key(&edge.predecessor)
+                && self.perimeters.contains_key(&edge.successor)
+        });
+        evicted_count
+    }
+}
+

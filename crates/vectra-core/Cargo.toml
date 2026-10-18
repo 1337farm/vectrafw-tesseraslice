@@ -1,0 +1,8 @@
+[package]
+name = "vectra-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core bare-metal primitives, audited AD5M silicon/pinout maps, VectraIR quintic spline protocol, and HList compile-time lifecycle extensions"
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,371 @@
+//! Triply Periodic Minimal Surface (TPMS) Gyroid Lattice Infill Engine (`gyroid_infill.rs`).
+//!
+//! Generates continuous, self-supporting isotropic Gyroid infill toolpaths:
+//! $$f(x, y, z) = \sin(k x)\cos(k y) + \sin(k y)\cos(k z) + \sin(k z)\cos(k x) - t$$
+//! using deterministic `no_std` trigonometric approximations (`sin_f32`, `cos_f32`).
+//! Extracts zero-crossing isocontours via 2D Marching Squares and chains them into
+//! continuous extrusion beads tagged `"Infill::Gyroid"` with `is_closed_loop: false`.
+
+extern crate alloc;
+use alloc::vec::Vec;
+use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+use crate::mesh_slicer::{PolygonContour2D, SliceSegment2D};
+use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
+
+/// Ray-casting point-in-polygon containment test for closed planar contours.
+pub fn point_in_polygon(pt: [f64; 2], poly: &PolygonContour2D) -> bool {
+    let n = poly.vertices.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let vi = poly.vertices[i];
+        let vj = poly.vertices[j];
+        if ((vi[1] > pt[1]) != (vj[1] > pt[1]))
+            && (pt[0] < (vj[0] - vi[0]) * (pt[1] - vi[1]) / (vj[1] - vi[1] + 1e-12) + vi[0])
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// 3D Isotropic Triply Periodic Minimal Surface (TPMS) Gyroid Lattice Infill Pass.
+#[derive(Clone, Copy, Debug)]
+pub struct GyroidLatticeInfillPass {
+    /// Spatial unit cell wavelength $\lambda$ in millimeters (default: $10.0\text{ mm}$).
+    pub cell_size_mm: f64,
+    /// Isosurface level offset $t$ (controls volume density / wall thickness).
+    pub target_thickness_t: f64,
+    /// Spatial discretization step size in millimeters for 2D Marching Squares sampling.
+    pub sample_step_mm: f64,
+}
+
+impl GyroidLatticeInfillPass {
+    /// Constructs a new Gyroid infill pass with cell wavelength `cell_size_mm` and offset `target_thickness_t`.
+    pub const fn new(cell_size_mm: f64, target_thickness_t: f64) -> Self {
+        Self {
+            cell_size_mm,
+            target_thickness_t,
+            sample_step_mm: 1.0,
+        }
+    }
+
+    /// Default 15% density Gyroid infill configuration.
+    pub const fn new_default() -> Self {
+        Self::new(10.0, 0.0)
+    }
+
+    /// Evaluates the 3D TPMS scalar Gyroid potential field:
+    /// $$f(x, y, z) = \sin(k x)\cos(k y) + \sin(k y)\cos(k z) + \sin(k z)\cos(k x) - t$$
+    pub fn evaluate_field(&self, x_mm: f64, y_mm: f64, z_mm: f64) -> f64 {
+        let k = core::f64::consts::TAU / self.cell_size_mm;
+        let kx = (k * x_mm) as f32;
+        let ky = (k * y_mm) as f32;
+        let kz = (k * z_mm) as f32;
+
+        let term1 = sin_f32(kx) * cos_f32(ky);
+        let term2 = sin_f32(ky) * cos_f32(kz);
+        let term3 = sin_f32(kz) * cos_f32(kx);
+
+        (term1 + term2 + term3) as f64 - self.target_thickness_t
+    }
+
+    /// Samples the interior of `contour` at elevation $Z = z_{\text{mm}}$ and extracts
+    /// continuous Gyroid zero-crossing toolpath beads (`"Infill::Gyroid"`).
+    pub fn generate_infill_beads_for_contour(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        if contour.vertices.len() < 3 {
+            return Vec::new();
+        }
+
+        let mut min_x = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        for p in &contour.vertices {
+            if p[0] < min_x {
+                min_x = p[0];
+            }
+            if p[0] > max_x {
+                max_x = p[0];
+            }
+            if p[1] < min_y {
+                min_y = p[1];
+            }
+            if p[1] > max_y {
+                max_y = p[1];
+            }
+        }
+
+        if max_x <= min_x || max_y <= min_y {
+            return Vec::new();
+        }
+
+        // Apply grid discretization
+        let step = if self.sample_step_mm > 0.1 {
+            self.sample_step_mm
+        } else {
+            1.0
+        };
+        let nx = (ceil_f64((max_x - min_x) / step) as usize + 1).clamp(2, 500);
+        let ny = (ceil_f64((max_y - min_y) / step) as usize + 1).clamp(2, 500);
+
+        // Precompute field values on the 2D grid
+        let mut grid = Vec::with_capacity(nx * ny);
+        for j in 0..ny {
+            let y = min_y + (j as f64) * step;
+            for i in 0..nx {
+                let x = min_x + (i as f64) * step;
+                grid.push(self.evaluate_field(x, y, z_mm));
+            }
+        }
+
+        let get_val = |gr: &[f64], i: usize, j: usize| gr[j * nx + i];
+
+        let interp = |pa: [f64; 2], pb: [f64; 2], va: f64, vb: f64| -> [f64; 2] {
+            let diff = vb - va;
+            let t = if diff.abs() < 1e-12 {
+                0.5
+            } else {
+                (-va / diff).clamp(0.0, 1.0)
+            };
+            [pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1])]
+        };
+
+        let mut segments: Vec<SliceSegment2D> = Vec::new();
+
+        for j in 0..(ny - 1) {
+            let y0 = min_y + (j as f64) * step;
+            let y1 = y0 + step;
+            for i in 0..(nx - 1) {
+                let x0 = min_x + (i as f64) * step;
+                let x1 = x0 + step;
+
+                let c0 = [x0, y0];
+                let c1 = [x1, y0];
+                let c2 = [x1, y1];
+                let c3 = [x0, y1];
+
+                let v0 = get_val(&grid, i, j);
+                let v1 = get_val(&grid, i + 1, j);
+                let v2 = get_val(&grid, i + 1, j + 1);
+                let v3 = get_val(&grid, i, j + 1);
+
+                let mut case_idx = 0;
+                if v0 >= 0.0 {
+                    case_idx |= 1;
+                }
+                if v1 >= 0.0 {
+                    case_idx |= 2;
+                }
+                if v2 >= 0.0 {
+                    case_idx |= 4;
+                }
+                if v3 >= 0.0 {
+                    case_idx |= 8;
+                }
+
+                if case_idx == 0 || case_idx == 15 {
+                    continue;
+                }
+
+                let e0 = interp(c0, c1, v0, v1); // bottom
+                let e1 = interp(c1, c2, v1, v2); // right
+                let e2 = interp(c3, c2, v3, v2); // top
+                let e3 = interp(c0, c3, v0, v3); // left
+
+                match case_idx {
+                    1 | 14 => {
+                        segments.push(SliceSegment2D { p0: e3, p1: e0 });
+                    }
+                    2 | 13 => {
+                        segments.push(SliceSegment2D { p0: e0, p1: e1 });
+                    }
+                    3 | 12 => {
+                        segments.push(SliceSegment2D { p0: e3, p1: e1 });
+                    }
+                    4 | 11 => {
+                        segments.push(SliceSegment2D { p0: e1, p1: e2 });
+                    }
+                    5 => {
+                        let center_val = 0.25 * (v0 + v1 + v2 + v3);
+                        if center_val >= 0.0 {
+                            segments.push(SliceSegment2D { p0: e3, p1: e2 });
+                            segments.push(SliceSegment2D { p0: e0, p1: e1 });
+                        } else {
+                            segments.push(SliceSegment2D { p0: e3, p1: e0 });
+                            segments.push(SliceSegment2D { p0: e1, p1: e2 });
+                        }
+                    }
+                    6 | 9 => {
+                        segments.push(SliceSegment2D { p0: e0, p1: e2 });
+                    }
+                    7 | 8 => {
+                        segments.push(SliceSegment2D { p0: e3, p1: e2 });
+                    }
+                    10 => {
+                        let center_val = 0.25 * (v0 + v1 + v2 + v3);
+                        if center_val >= 0.0 {
+                            segments.push(SliceSegment2D { p0: e3, p1: e0 });
+                            segments.push(SliceSegment2D { p0: e1, p1: e2 });
+                        } else {
+                            segments.push(SliceSegment2D { p0: e0, p1: e1 });
+                            segments.push(SliceSegment2D { p0: e2, p1: e3 });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Filter segments: keep those whose midpoints fall inside the contour
+        segments.retain(|seg| {
+            let mid = [0.5 * (seg.p0[0] + seg.p1[0]), 0.5 * (seg.p0[1] + seg.p1[1])];
+            point_in_polygon(mid, contour)
+        });
+
+        if segments.is_empty() {
+            return Vec::new();
+        }
+
+        // Chain segments into open polylines
+        let tol_sq = (step * 0.35) * (step * 0.35);
+        let dist_sq = |a: [f64; 2], b: [f64; 2]| -> f64 {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            dx * dx + dy * dy
+        };
+
+        let mut used = alloc::vec![false; segments.len()];
+        let mut polylines: Vec<Vec<[f64; 2]>> = Vec::new();
+
+        for i in 0..segments.len() {
+            if used[i] {
+                continue;
+            }
+            used[i] = true;
+            let mut line = Vec::new();
+            line.push(segments[i].p0);
+            line.push(segments[i].p1);
+
+            // Grow forward
+            loop {
+                let tail = *line.last().unwrap();
+                let mut extended = false;
+                for k in 0..segments.len() {
+                    if used[k] {
+                        continue;
+                    }
+                    if dist_sq(segments[k].p0, tail) <= tol_sq {
+                        used[k] = true;
+                        line.push(segments[k].p1);
+                        extended = true;
+                        break;
+                    } else if dist_sq(segments[k].p1, tail) <= tol_sq {
+                        used[k] = true;
+                        line.push(segments[k].p0);
+                        extended = true;
+                        break;
+                    }
+                }
+                if !extended {
+                    break;
+                }
+            }
+
+            // Grow backward
+            loop {
+                let head = line[0];
+                let mut extended = false;
+                for k in 0..segments.len() {
+                    if used[k] {
+                        continue;
+                    }
+                    if dist_sq(segments[k].p1, head) <= tol_sq {
+                        used[k] = true;
+                        line.insert(0, segments[k].p0);
+                        extended = true;
+                        break;
+                    } else if dist_sq(segments[k].p0, head) <= tol_sq {
+                        used[k] = true;
+                        line.insert(0, segments[k].p1);
+                        extended = true;
+                        break;
+                    }
+                }
+                if !extended {
+                    break;
+                }
+            }
+
+            if line.len() >= 2 {
+                polylines.push(line);
+            }
+        }
+
+        // Convert polylines into ExtrusionBeadComponent
+        polylines
+            .into_iter()
+            .map(|pts| {
+                let vertices = pts
+                    .into_iter()
+                    .map(|p| BeadVertex {
+                        x: p[0],
+                        y: p[1],
+                        z: z_mm,
+                        width_mm,
+                        height_mm: layer_height_mm,
+                    })
+                    .collect();
+                ExtrusionBeadComponent {
+                    vertices,
+                    is_closed_loop: false,
+                    role_tag: "Infill::Gyroid",
+                }
+            })
+            .collect()
+    }
+
+    /// Executes the Gyroid lattice infill pass over `contours`, spawning infill beads
+    /// into `world` and returning the count of beads spawned.
+    pub fn run_pass(
+        &self,
+        world: &mut SliceWorld,
+        contours: &[PolygonContour2D],
+        layer_index: u32,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> usize {
+        let mut spawned = 0usize;
+        for (contour_idx, contour) in contours.iter().enumerate() {
+            let beads = self.generate_infill_beads_for_contour(
+                contour,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+            );
+            for bead in beads {
+                let meta = PerimeterLoopComponent {
+                    island_id: 30_000 + (contour_idx as u32 * 1_000) + (spawned as u32),
+                    layer_index,
+                    concentric_ring_index: 254,
+                    has_upper_neighbor: false,
+                    has_lower_neighbor: false,
+                };
+                world.spawn_perimeter(meta, bead);
+                spawned += 1;
+            }
+        }
+        spawned
+    }
+}

@@ -1,0 +1,351 @@
+//! 2D Polygon Clipping, Orientation Normalization, Miter Offsetting & Douglas-Peucker Decimation.
+//!
+//! Provides strict `#![no_std]` planar polygon operations for slice contours:
+//! 1. `polygon_signed_area_mm2`: Shoelace formula in `f64`.
+//! 2. `ensure_winding_orientation`: Reverses vertices if winding does not match CCW/CW requirement.
+//! 3. `offset_polygon_contour`: Inward (< 0) or outward (> 0) vertex-bisector miter offsets with spike clamping.
+//! 4. `generate_multiwall_perimeters`: Concentric perimeter generation with infill boundary.
+//! 5. `decimate_contour_douglas_peucker`: Ramer-Douglas-Peucker polygon simplification.
+
+extern crate alloc;
+use alloc::vec::Vec;
+use crate::mesh_slicer::PolygonContour2D;
+use vectra_core::math::sqrt_f64;
+
+/// Computes the signed 2D area ($\text{mm}^2$) of `contour` using the Shoelace formula in `f64`.
+///
+/// Returns positive area for Counter-Clockwise (CCW) outer perimeters, and negative
+/// area for Clockwise (CW) internal hole perimeters.
+#[inline]
+pub fn polygon_signed_area_mm2(contour: &PolygonContour2D) -> f64 {
+    let pts = &contour.vertices;
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    for i in 0..n {
+        let p = pts[i];
+        let q = pts[(i + 1) % n];
+        sum += p[0] * q[1] - q[0] * p[1];
+    }
+    0.5 * sum
+}
+
+/// Enforces the specified winding orientation on `contour`.
+///
+/// If `counter_clockwise` is `true`, ensures the vertices are ordered CCW (signed area $\ge 0.0$).
+/// If `counter_clockwise` is `false`, ensures the vertices are ordered CW (signed area $\le 0.0$).
+/// If the current orientation does not match, vertices are reversed in-place and `signed_area_mm2` is negated.
+pub fn ensure_winding_orientation(contour: &mut PolygonContour2D, counter_clockwise: bool) {
+    let area = polygon_signed_area_mm2(contour);
+    let is_ccw = area >= 0.0;
+    if is_ccw != counter_clockwise {
+        contour.vertices.reverse();
+        contour.signed_area_mm2 = -area;
+    } else {
+        contour.signed_area_mm2 = area;
+    }
+}
+
+/// Computes an inward (`offset_mm < 0.0`) or outward (`offset_mm > 0.0`) vertex-bisector miter
+/// offset along the closed polygon loop `contour`.
+///
+/// - For CCW contours (outer boundaries), `offset_mm < 0.0` shrinks the contour inward, and
+///   `offset_mm > 0.0` expands it outward.
+/// - Clamps sharp miter spikes using `miter_limit_ratio` (e.g. `2.0 * |offset_mm|`).
+/// - Prunes degenerate self-collapsing loops whose bounding box or area vanishes ($|A| < 0.01\text{ mm}^2$),
+///   or where an inward offset causes topological self-inversion.
+pub fn offset_polygon_contour(
+    contour: &PolygonContour2D,
+    offset_mm: f64,
+    miter_limit_ratio: f64,
+) -> Option<PolygonContour2D> {
+    let n = contour.vertices.len();
+    if n < 3 {
+        return None;
+    }
+    if offset_mm.abs() < 1e-9 {
+        return Some(contour.clone());
+    }
+
+    let orig_area = if contour.signed_area_mm2.abs() < 1e-9 {
+        polygon_signed_area_mm2(contour)
+    } else {
+        contour.signed_area_mm2
+    };
+
+    if orig_area.abs() < 0.01 {
+        return None;
+    }
+
+    let sign = if orig_area >= 0.0 { 1.0 } else { -1.0 };
+    let abs_offset = offset_mm.abs();
+    let max_miter = (miter_limit_ratio.abs() * abs_offset).max(abs_offset);
+
+    let mut out_pts = Vec::with_capacity(n);
+
+    for i in 0..n {
+        let prev = contour.vertices[(i + n - 1) % n];
+        let curr = contour.vertices[i];
+        let next = contour.vertices[(i + 1) % n];
+
+        let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
+        let e2 = [next[0] - curr[0], next[1] - curr[1]];
+
+        let l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
+        let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
+
+        if l1 < 1e-9 || l2 < 1e-9 {
+            continue;
+        }
+
+        // Outward unit normals for CCW loop: (sign * dy/l, -sign * dx/l)
+        let n1 = [sign * e1[1] / l1, -sign * e1[0] / l1];
+        let n2 = [sign * e2[1] / l2, -sign * e2[0] / l2];
+
+        // Vertex bisector
+        let bx = n1[0] + n2[0];
+        let by = n1[1] + n2[1];
+        let b_len = sqrt_f64(bx * bx + by * by);
+
+        let (ox, oy) = if b_len > 1e-5 {
+            let u_bx = bx / b_len;
+            let u_by = by / b_len;
+            let cos_half = n1[0] * u_bx + n1[1] * u_by;
+
+            let miter = if cos_half > 0.15 {
+                let unclipped = offset_mm / cos_half;
+                if unclipped.abs() > max_miter {
+                    if unclipped >= 0.0 {
+                        max_miter
+                    } else {
+                        -max_miter
+                    }
+                } else {
+                    unclipped
+                }
+            } else {
+                if offset_mm >= 0.0 {
+                    max_miter
+                } else {
+                    -max_miter
+                }
+            };
+
+            (u_bx * miter, u_by * miter)
+        } else {
+            // Degenerate 180-degree hairpin turn: displace along normal 1
+            (n1[0] * offset_mm, n1[1] * offset_mm)
+        };
+
+        out_pts.push([curr[0] + ox, curr[1] + oy]);
+    }
+
+    if out_pts.len() < 3 {
+        return None;
+    }
+
+    // Bounding box degeneration check
+    let mut min_x = out_pts[0][0];
+    let mut max_x = out_pts[0][0];
+    let mut min_y = out_pts[0][1];
+    let mut max_y = out_pts[0][1];
+    for p in &out_pts[1..] {
+        if p[0] < min_x {
+            min_x = p[0];
+        }
+        if p[0] > max_x {
+            max_x = p[0];
+        }
+        if p[1] < min_y {
+            min_y = p[1];
+        }
+        if p[1] > max_y {
+            max_y = p[1];
+        }
+    }
+
+    if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
+        return None;
+    }
+
+    let candidate = PolygonContour2D {
+        vertices: out_pts,
+        signed_area_mm2: 0.0,
+    };
+    let new_area = polygon_signed_area_mm2(&candidate);
+
+    // Prune vanished loops
+    if new_area.abs() < 0.01 {
+        return None;
+    }
+
+    // Prune self-inverted loops (e.g. inward offset collapsing across itself)
+    if (new_area >= 0.0) != (orig_area >= 0.0) {
+        return None;
+    }
+
+    // Check for edge-vector reversal (when both X and Y collapse simultaneously, signed area stays positive,
+    // but individual edges reverse direction: dot(e_orig, e_new) <= 0.0).
+    if offset_mm < 0.0 && candidate.vertices.len() == n {
+        for i in 0..n {
+            let next_i = (i + 1) % n;
+            let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
+            let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
+            let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
+            let new_dy = candidate.vertices[next_i][1] - candidate.vertices[i][1];
+            if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
+                return None;
+            }
+        }
+    }
+
+    // Inward offset of CCW contour must reduce magnitude of area
+    if offset_mm < 0.0 && new_area.abs() > orig_area.abs() * 1.05 {
+        return None;
+    }
+
+    Some(PolygonContour2D {
+        vertices: candidate.vertices,
+        signed_area_mm2: new_area,
+    })
+}
+
+/// Generates `wall_count` concentric inward perimeter loops (`-0.5 * w`, `-1.5 * w`, ...)
+/// and returns both the perimeter contours and the innermost `infill_boundary` contour
+/// (`-(wall_count as f64) * w`).
+pub fn generate_multiwall_perimeters(
+    outer_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+    let mut perimeters = Vec::with_capacity(wall_count);
+
+    if wall_count == 0 || wall_width_mm <= 0.0 {
+        return (perimeters, None);
+    }
+
+    // Ensure outer contour is counter-clockwise
+    let mut base_contour = outer_contour.clone();
+    ensure_winding_orientation(&mut base_contour, true);
+
+    for k in 0..wall_count {
+        let offset = -(k as f64 + 0.5) * wall_width_mm;
+        if let Some(poly) = offset_polygon_contour(&base_contour, offset, 2.5) {
+            perimeters.push(poly);
+        } else {
+            break;
+        }
+    }
+
+    let infill_offset = -(wall_count as f64) * wall_width_mm;
+    let infill_boundary = offset_polygon_contour(&base_contour, infill_offset, 2.5);
+
+    (perimeters, infill_boundary)
+}
+
+/// Recursive Ramer-Douglas-Peucker simplification on an open polyline slice.
+fn rdp_open_segment(pts: &[[f64; 2]], epsilon_mm: f64, out: &mut Vec<[f64; 2]>) {
+    if pts.len() <= 2 {
+        if pts.len() == 2 {
+            out.push(pts[0]);
+        }
+        return;
+    }
+
+    let p_start = pts[0];
+    let p_end = pts[pts.len() - 1];
+
+    let dx = p_end[0] - p_start[0];
+    let dy = p_end[1] - p_start[1];
+    let len = sqrt_f64(dx * dx + dy * dy);
+
+    let mut max_dist = 0.0f64;
+    let mut max_idx = 0usize;
+
+    for i in 1..(pts.len() - 1) {
+        let p = pts[i];
+        let dist = if len > 1e-9 {
+            // Perpendicular point-line distance: |cross product| / len
+            let cross = ((p_end[0] - p_start[0]) * (p_start[1] - p[1])
+                - (p_start[0] - p[0]) * (p_end[1] - p_start[1]))
+                .abs();
+            cross / len
+        } else {
+            let dpx = p[0] - p_start[0];
+            let dpy = p[1] - p_start[1];
+            sqrt_f64(dpx * dpx + dpy * dpy)
+        };
+
+        if dist > max_dist {
+            max_dist = dist;
+            max_idx = i;
+        }
+    }
+
+    if max_dist > epsilon_mm {
+        rdp_open_segment(&pts[..=max_idx], epsilon_mm, out);
+        rdp_open_segment(&pts[max_idx..], epsilon_mm, out);
+    } else {
+        out.push(p_start);
+    }
+}
+
+/// Simplifies nearly-collinear vertices within `epsilon_mm` tolerance using the
+/// Ramer-Douglas-Peucker (RDP) algorithm on a closed `PolygonContour2D`.
+pub fn decimate_contour_douglas_peucker(
+    contour: &PolygonContour2D,
+    epsilon_mm: f64,
+) -> PolygonContour2D {
+    let n = contour.vertices.len();
+    if n <= 3 || epsilon_mm <= 0.0 {
+        return contour.clone();
+    }
+
+    // For a closed polygon, find the vertex furthest from vertex 0 to split into two open chains
+    let p0 = contour.vertices[0];
+    let mut farthest_idx = 1usize;
+    let mut max_dist_sq = 0.0f64;
+
+    for i in 1..n {
+        let p = contour.vertices[i];
+        let dx = p[0] - p0[0];
+        let dy = p[1] - p0[1];
+        let d_sq = dx * dx + dy * dy;
+        if d_sq > max_dist_sq {
+            max_dist_sq = d_sq;
+            farthest_idx = i;
+        }
+    }
+
+    if farthest_idx == 0 || farthest_idx >= n - 1 {
+        farthest_idx = n / 2;
+    }
+
+    // Chain 1: 0 ..= farthest_idx
+    let chain1: Vec<[f64; 2]> = contour.vertices[0..=farthest_idx].to_vec();
+
+    // Chain 2: farthest_idx .. n + 0 (wrapping back to 0)
+    let mut chain2: Vec<[f64; 2]> = contour.vertices[farthest_idx..].to_vec();
+    chain2.push(p0);
+
+    let mut out_vertices = Vec::new();
+    rdp_open_segment(&chain1, epsilon_mm, &mut out_vertices);
+    rdp_open_segment(&chain2, epsilon_mm, &mut out_vertices);
+
+    if out_vertices.len() < 3 {
+        return contour.clone();
+    }
+
+    let candidate = PolygonContour2D {
+        vertices: out_vertices,
+        signed_area_mm2: 0.0,
+    };
+    let area = polygon_signed_area_mm2(&candidate);
+
+    PolygonContour2D {
+        vertices: candidate.vertices,
+        signed_area_mm2: area,
+    }
+}

@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vectra-core",
+    "crates/vectra-host",
+    "crates/vectra-motion",
+    "crates/vectra-mcu-main",
+    "crates/vectra-mcu-tool",
+    "crates/tessera-slicer",
+    "crates/tessera-export",
+    "crates/vectra-safety",
+    "crates/vectra-cli",
+    "tests",
+]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = false
+
+[profile.dev]
+opt-level = 1

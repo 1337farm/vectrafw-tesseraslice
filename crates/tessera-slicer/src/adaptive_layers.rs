@@ -1,0 +1,261 @@
+//! Curvature & Slope-Driven Adaptive Variable Layer Height Engine (`adaptive_layers.rs`).
+//!
+//! Synthesizes continuous variable layer heights ($0.08\text{ mm} .. 0.28\text{ mm}$) based on
+//! surface normal inclination $|n_z|$:
+//! - Vertical walls ($n_z \approx 0$): Maximum layer height ($0.28\text{ mm}$, bounded by $\le 0.75 \cdot d_{\text{nozzle}}$)
+//!   for rapid deposition with zero stair-step penalty.
+//! - Shallow roofs and domes ($|n_z| \to 1.0$): Reduced layer height down to $0.08\text{ mm}$ to eliminate
+//!   visible cusp contouring ($\Delta x_{\text{cusp}} \le 0.02\text{ mm}$).
+//! - Adjacent Layer Smoothing: Enforces $|\Delta h| \le 0.04\text{ mm}$ between successive layers
+//!   to avoid abrupt volumetric flow transients and extruder pressure spikes.
+
+extern crate alloc;
+use alloc::vec::Vec;
+
+use crate::ingest_vault::QuantizedTriangleMicron;
+use vectra_core::math::sqrt_f32;
+
+/// Individual layer allocation record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerAllocation {
+    pub layer_index: u32,
+    pub z_mm: f64,
+    pub layer_height_mm: f64,
+}
+
+/// Configuration parameters for adaptive variable layer height synthesis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveLayerConfig {
+    pub nozzle_diameter_mm: f64,
+    pub min_layer_height_mm: f64,
+    pub max_layer_height_mm: f64,
+    pub max_adjacent_step_mm: f64,
+    pub nominal_layer_height_mm: f64,
+}
+
+impl Default for AdaptiveLayerConfig {
+    fn default() -> Self {
+        Self::new_default()
+    }
+}
+
+impl AdaptiveLayerConfig {
+    pub const fn new_default() -> Self {
+        Self {
+            nozzle_diameter_mm: 0.40,
+            min_layer_height_mm: 0.08,
+            max_layer_height_mm: 0.28, // <= 0.75 * 0.40 = 0.30
+            max_adjacent_step_mm: 0.04, // Adjacent step <= 0.04 mm
+            nominal_layer_height_mm: 0.20,
+        }
+    }
+}
+
+/// Adaptive Layer Height Planner.
+pub struct AdaptiveLayerPlanner {
+    pub config: AdaptiveLayerConfig,
+}
+
+impl AdaptiveLayerPlanner {
+    pub const fn new(config: AdaptiveLayerConfig) -> Self {
+        Self { config }
+    }
+
+    /// Computes the normalized unit normal $Z$ component $|n_z|$ of a triangle.
+    fn compute_triangle_nz(tri: &QuantizedTriangleMicron) -> f32 {
+        let p0 = [
+            tri.v0[0] as f32 * 0.004,
+            tri.v0[1] as f32 * 0.004,
+            tri.v0[2] as f32 * 0.004,
+        ];
+        let p1 = [
+            tri.v1[0] as f32 * 0.004,
+            tri.v1[1] as f32 * 0.004,
+            tri.v1[2] as f32 * 0.004,
+        ];
+        let p2 = [
+            tri.v2[0] as f32 * 0.004,
+            tri.v2[1] as f32 * 0.004,
+            tri.v2[2] as f32 * 0.004,
+        ];
+
+        let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+
+        let nx = e1[1] * e2[2] - e1[2] * e2[1];
+        let ny = e1[2] * e2[0] - e1[0] * e2[2];
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+
+        let len = sqrt_f32(nx * nx + ny * ny + nz * nz);
+        if len > 1e-6 {
+            let val = nz / len;
+            if val < 0.0 {
+                -val
+            } else {
+                val
+            }
+        } else {
+            0.0
+        }
+    }
+
+    /// Evaluates recommended layer height at elevation `z_mm` across intersecting triangles.
+    pub fn evaluate_target_layer_height_at_z(
+        &self,
+        triangles: &[QuantizedTriangleMicron],
+        z_mm: f64,
+    ) -> f64 {
+        let z_um = (z_mm * 1000.0) as u32;
+        let mut min_h = self.config.max_layer_height_mm;
+        let mut found = false;
+
+        for tri in triangles {
+            let z_min = tri.z_min_um();
+            let z_max = tri.z_max_um();
+
+            if z_min <= z_um + 200 && z_max + 200 >= z_um {
+                found = true;
+                let nz = Self::compute_triangle_nz(tri) as f64;
+
+                // Smooth quadratic interpolation between max (at nz=0) and min (at nz=1)
+                let slope_h = self.config.max_layer_height_mm
+                    - (self.config.max_layer_height_mm - self.config.min_layer_height_mm) * (nz * nz);
+
+                if slope_h < min_h {
+                    min_h = slope_h;
+                }
+            }
+        }
+
+        if found {
+            min_h.clamp(
+                self.config.min_layer_height_mm,
+                self.config.max_layer_height_mm,
+            )
+        } else {
+            self.config.nominal_layer_height_mm
+        }
+    }
+
+    /// Computes full adaptive layer allocation stack from $z_{\min}$ to $z_{\max}$,
+    /// enforcing smoothness constraint $|\Delta h| \le 0.04\text{ mm}$ between adjacent layers.
+    pub fn plan_adaptive_layers(
+        &self,
+        triangles: &[QuantizedTriangleMicron],
+        z_min_mm: f64,
+        z_max_mm: f64,
+    ) -> Vec<LayerAllocation> {
+        let mut layers = Vec::new();
+        if z_max_mm <= z_min_mm {
+            return layers;
+        }
+
+        let mut current_z = z_min_mm;
+        let mut prev_h = self.config.nominal_layer_height_mm;
+        let mut layer_idx = 0u32;
+
+        while current_z < z_max_mm {
+            let target_h = self.evaluate_target_layer_height_at_z(triangles, current_z);
+
+            // Apply smoothing constraint: |h_k - h_{k-1}| <= max_step
+            let step = self.config.max_adjacent_step_mm;
+            let smoothed_h = target_h
+                .clamp(prev_h - step, prev_h + step)
+                .clamp(
+                    self.config.min_layer_height_mm,
+                    self.config.max_layer_height_mm,
+                );
+
+            current_z += smoothed_h;
+            layers.push(LayerAllocation {
+                layer_index: layer_idx,
+                z_mm: current_z,
+                layer_height_mm: smoothed_h,
+            });
+
+            prev_h = smoothed_h;
+            layer_idx += 1;
+        }
+
+        layers
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use vectra_core::math::abs_f64;
+
+    fn make_vertical_triangle(z0: f32, z1: f32) -> QuantizedTriangleMicron {
+        // Vertical wall: normal is entirely in XY, nz = 0
+        QuantizedTriangleMicron::from_mm(
+            [100.0, 100.0, z0],
+            [120.0, 100.0, z0],
+            [100.0, 100.0, z1],
+            0,
+        )
+    }
+
+    fn make_sloped_triangle(z0: f32, z1: f32) -> QuantizedTriangleMicron {
+        // Sloped surface: large nz component
+        QuantizedTriangleMicron::from_mm(
+            [100.0, 100.0, z0],
+            [120.0, 100.0, z0],
+            [110.0, 110.0, z1],
+            0,
+        )
+    }
+
+    #[test]
+    fn test_vertical_walls_receive_max_layer_height() {
+        let tris = vec![make_vertical_triangle(0.0, 10.0)];
+        let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+
+        let layers = planner.plan_adaptive_layers(&tris, 0.0, 5.0);
+        assert!(!layers.is_empty());
+
+        // For pure vertical walls (nz=0), layer height must rise to max_layer_height (0.28 mm)
+        let last_layer = layers.last().unwrap();
+        assert!((last_layer.layer_height_mm - 0.28).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_sloped_geometry_reduces_layer_height() {
+        let tris = vec![make_sloped_triangle(0.0, 0.5)];
+        let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+
+        let h = planner.evaluate_target_layer_height_at_z(&tris, 0.25);
+        assert!(h < 0.25, "Sloped surface must recommend thinner layers, got {}", h);
+        assert!(h >= 0.08);
+    }
+
+    #[test]
+    fn test_adjacent_layer_height_difference_smoothing_constraint() {
+        // Mixed vertical and sloped triangles
+        let tris = vec![
+            make_vertical_triangle(0.0, 2.0),
+            make_sloped_triangle(2.0, 4.0),
+            make_vertical_triangle(4.0, 8.0),
+        ];
+
+        let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let layers = planner.plan_adaptive_layers(&tris, 0.0, 8.0);
+
+        assert!(layers.len() >= 5);
+        for i in 0..(layers.len() - 1) {
+            let diff = abs_f64(layers[i + 1].layer_height_mm - layers[i].layer_height_mm);
+            assert!(
+                diff <= 0.040_001,
+                "Layer height change between layer {} ({}) and {} ({}) exceeded 0.04 mm limit: diff = {}",
+                i,
+                layers[i].layer_height_mm,
+                i + 1,
+                layers[i + 1].layer_height_mm,
+                diff
+            );
+            assert!(layers[i].layer_height_mm >= 0.08);
+            assert!(layers[i].layer_height_mm <= 0.28);
+        }
+    }
+}

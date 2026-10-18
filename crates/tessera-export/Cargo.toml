@@ -1,0 +1,9 @@
+[package]
+name = "tessera-export"
+version = "0.1.0"
+edition = "2021"
+description = "TesseraExport: Flashforge/Orca-compatible G-code emitter, AD5M .gx container with 80x60 RGB565 thumbnail, trapezoidal print time/filament estimator, and indexed .vir container"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }
+tessera-slicer = { path = "../tessera-slicer" }

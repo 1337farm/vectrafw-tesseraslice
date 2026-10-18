@@ -1,0 +1,15 @@
+[package]
+name = "vectra-host"
+version = "0.1.0"
+edition = "2021"
+description = "Allwinner T113-S3 Bare-Metal Multi-Core AMP Executive: ARMv7-A boot & MMU, 2MB uncached DMA carve-out, lockless SPSC trajectory queue, CCU 150MHz APB2 UART clock fix, HiFi4 DSP MSGBOX RLS tracker, REST/M-code API server, and 480x272 ARGB8888 touchscreen UI"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }
+vectra-motion = { path = "../vectra-motion" }
+vectra-safety = { path = "../vectra-safety" }
+tessera-slicer = { path = "../tessera-slicer" }
+
+[dev-dependencies]
+vectra-mcu-main = { path = "../vectra-mcu-main" }
+vectra-mcu-tool = { path = "../vectra-mcu-tool" }

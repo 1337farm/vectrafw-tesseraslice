@@ -1,0 +1,292 @@
+//! Sacrificial Overhang Support Generation Engine (`overhang_support.rs`).
+//!
+//! Detects cantilever overhangs where the surface normal points downward past the
+//! critical gravity-droop threshold:
+//! $$n_z < -0.669 \iff \theta_{\text{overhang}} > 48^\circ\text{ from vertical}$$
+//! When user intent allows supports (`intent.support_free < 0.80`), spawns sacrificial
+//! column loops tagged `"Support::OverhangPillar"` in `SliceWorld` on layers beneath the overhang.
+
+extern crate alloc;
+use alloc::vec;
+use alloc::vec::Vec;
+use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+use crate::ingest_vault::QuantizedTriangleMicron;
+use crate::intent_solver::IntentVector;
+use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
+
+/// Default critical overhang downward normal threshold: $\cos(180^\circ - 132^\circ) \approx -0.6691$
+/// (equivalent to $> 48^\circ$ from vertical, or $< 42^\circ$ from horizontal).
+pub const CRITICAL_OVERHANG_NZ_THRESHOLD: f32 = -0.669;
+
+/// Overhang Support Slicing Pass.
+#[derive(Clone, Copy, Debug)]
+pub struct OverhangSupportPass {
+    /// Critical downward $Z$ component of unit normal triggering support generation (default: `-0.669`).
+    pub critical_nz_threshold: f32,
+    /// Support pillar column footprint radius in millimeters (default: `2.0\text{ mm}`).
+    pub pillar_radius_mm: f64,
+    /// Extrusion bead width for support column loops (default: `0.45\text{ mm}`).
+    pub pillar_bead_width_mm: f64,
+}
+
+impl OverhangSupportPass {
+    pub const fn new(critical_nz_threshold: f32) -> Self {
+        Self {
+            critical_nz_threshold,
+            pillar_radius_mm: 2.0,
+            pillar_bead_width_mm: 0.45,
+        }
+    }
+
+    pub const fn new_default() -> Self {
+        Self::new(CRITICAL_OVERHANG_NZ_THRESHOLD)
+    }
+
+    /// Computes the normalized $Z$ component of the face normal vector for triangle $(p_0, p_1, p_2)$.
+    #[inline(always)]
+    pub fn compute_triangle_normal_nz(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> f32 {
+        let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+
+        let nx = e1[1] * e2[2] - e1[2] * e2[1];
+        let ny = e1[2] * e2[0] - e1[0] * e2[2];
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+
+        let len = sqrt_f32(nx * nx + ny * ny + nz * nz);
+        if len > 1e-6 {
+            nz / len
+        } else {
+            0.0
+        }
+    }
+
+    /// Returns `true` if triangle $(p_0, p_1, p_2)$ exceeds the critical downward overhang threshold.
+    #[inline(always)]
+    pub fn is_overhang(&self, p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> bool {
+        Self::compute_triangle_normal_nz(p0, p1, p2) < self.critical_nz_threshold
+    }
+
+    /// Returns `true` if `tri` exceeds the critical downward overhang threshold.
+    #[inline(always)]
+    pub fn is_quantized_triangle_overhang(&self, tri: &QuantizedTriangleMicron) -> bool {
+        let p0 = [
+            tri.v0[0] as f32 * 0.004,
+            tri.v0[1] as f32 * 0.004,
+            tri.v0[2] as f32 * 0.004,
+        ];
+        let p1 = [
+            tri.v1[0] as f32 * 0.004,
+            tri.v1[1] as f32 * 0.004,
+            tri.v1[2] as f32 * 0.004,
+        ];
+        let p2 = [
+            tri.v2[0] as f32 * 0.004,
+            tri.v2[1] as f32 * 0.004,
+            tri.v2[2] as f32 * 0.004,
+        ];
+        self.is_overhang(p0, p1, p2)
+    }
+
+    /// Evaluates `triangles` against the critical overhang angle and, if `intent.support_free < 0.80`,
+    /// spawns sacrificial closed pillar loops (`"Support::OverhangPillar"`) into `world` for all
+    /// layers beneath each overhang.
+    pub fn run_pass(
+        &self,
+        world: &mut SliceWorld,
+        triangles: &[QuantizedTriangleMicron],
+        intent: IntentVector,
+        layer_height_mm: f64,
+    ) -> usize {
+        // Bypass support generation when user explicitly demands high support-free ratio
+        if intent.support_free >= 0.80 {
+            return 0;
+        }
+
+        let mut spawned = 0usize;
+        let r = self.pillar_radius_mm;
+
+        for tri in triangles {
+            if !self.is_quantized_triangle_overhang(tri) {
+                continue;
+            }
+
+            let p0 = [
+                tri.v0[0] as f64 * 0.004,
+                tri.v0[1] as f64 * 0.004,
+                tri.v0[2] as f64 * 0.004,
+            ];
+            let p1 = [
+                tri.v1[0] as f64 * 0.004,
+                tri.v1[1] as f64 * 0.004,
+                tri.v1[2] as f64 * 0.004,
+            ];
+            let p2 = [
+                tri.v2[0] as f64 * 0.004,
+                tri.v2[1] as f64 * 0.004,
+                tri.v2[2] as f64 * 0.004,
+            ];
+
+            let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+            let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+            let z_min_mm = (tri.z_min_um() as f64) * 0.001;
+
+            let max_layer = ((z_min_mm / layer_height_mm) as u32).saturating_sub(1);
+            if max_layer == 0 {
+                continue;
+            }
+
+            for l in 0..max_layer {
+                let z_layer = (l as f64 + 1.0) * layer_height_mm;
+                let vertices = vec![
+                    BeadVertex {
+                        x: cx - r,
+                        y: cy - r,
+                        z: z_layer,
+                        width_mm: self.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx + r,
+                        y: cy - r,
+                        z: z_layer,
+                        width_mm: self.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx + r,
+                        y: cy + r,
+                        z: z_layer,
+                        width_mm: self.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx - r,
+                        y: cy + r,
+                        z: z_layer,
+                        width_mm: self.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: cx - r,
+                        y: cy - r,
+                        z: z_layer,
+                        width_mm: self.pillar_bead_width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                ];
+
+                let meta = PerimeterLoopComponent {
+                    island_id: 80_000 + (spawned as u32),
+                    layer_index: l,
+                    concentric_ring_index: 0,
+                    has_upper_neighbor: l + 1 < max_layer,
+                    has_lower_neighbor: l > 0,
+                };
+
+                let bead = ExtrusionBeadComponent {
+                    vertices,
+                    is_closed_loop: true,
+                    role_tag: "Support::OverhangPillar",
+                };
+
+                world.spawn_perimeter(meta, bead);
+                spawned += 1;
+            }
+        }
+
+        spawned
+    }
+
+    /// Generates organic tree support branches that taper smoothly from trunk base (4.0 mm)
+    /// to contact tip (1.2 mm) with a breakaway Z-interface layer tagged `"Support::OrganicTree"`.
+    pub fn generate_organic_tree_support_branches(
+        &self,
+        world: &mut SliceWorld,
+        triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        z_mm: f64,
+        layer_height_mm: f64,
+    ) -> usize {
+        let mut spawned = 0usize;
+
+        for tri in triangles {
+            if !self.is_quantized_triangle_overhang(tri) {
+                continue;
+            }
+
+            let z_min_mm = (tri.z_min_um() as f64) * 0.001;
+            // Only generate branches for layers strictly beneath the overhang
+            if z_mm >= z_min_mm {
+                continue;
+            }
+
+            let p0 = [
+                tri.v0[0] as f64 * 0.004,
+                tri.v0[1] as f64 * 0.004,
+            ];
+            let p1 = [
+                tri.v1[0] as f64 * 0.004,
+                tri.v1[1] as f64 * 0.004,
+            ];
+            let p2 = [
+                tri.v2[0] as f64 * 0.004,
+                tri.v2[1] as f64 * 0.004,
+            ];
+
+            let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+            let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+
+            // Height fraction t from bed (z=0) to overhang contact point (z=z_min_mm)
+            let t = if z_min_mm > 1e-4 {
+                (z_mm / z_min_mm).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+
+            // Taper branch radius from trunk base (4.0 mm) to tip (1.2 mm)
+            let branch_radius = 4.0 * (1.0 - t) + 1.2 * t;
+
+            // Breakaway Z-interface: if within 1 layer height of the overhang, decrease width for easy detachment
+            let is_interface = (z_min_mm - z_mm) <= (layer_height_mm * 1.5);
+            let bead_width = if is_interface { 0.35 } else { self.pillar_bead_width_mm };
+
+            // Generate 8-segment regular polygon branch loop
+            let segments = 8usize;
+            let mut vertices = Vec::with_capacity(segments + 1);
+            for k in 0..segments {
+                let angle = (k as f32) * (core::f32::consts::TAU / (segments as f32));
+                let vx = cx + branch_radius * (cos_f32(angle) as f64);
+                let vy = cy + branch_radius * (sin_f32(angle) as f64);
+                vertices.push(BeadVertex {
+                    x: vx,
+                    y: vy,
+                    z: z_mm,
+                    width_mm: bead_width,
+                    height_mm: layer_height_mm,
+                });
+            }
+            if let Some(&first) = vertices.first() {
+                vertices.push(first);
+            }
+
+            let meta = PerimeterLoopComponent {
+                island_id: 85_000 + (layer_index * 1_000) + (spawned as u32),
+                layer_index,
+                concentric_ring_index: 252,
+                has_upper_neighbor: (z_mm + layer_height_mm) < z_min_mm,
+                has_lower_neighbor: layer_index > 0,
+            };
+
+            let bead = ExtrusionBeadComponent {
+                vertices,
+                is_closed_loop: true,
+                role_tag: "Support::OrganicTree",
+            };
+
+            world.spawn_perimeter(meta, bead);
+            spawned += 1;
+        }
+
+        spawned
+    }
+}

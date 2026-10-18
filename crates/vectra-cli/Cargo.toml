@@ -1,0 +1,24 @@
+[package]
+name = "vectra-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Vectra standalone CLI, closed-loop HIL simulator, UI renderer, and firmware packager"
+
+[lib]
+name = "vectra_cli"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "vectra-cli"
+path = "src/main.rs"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }
+vectra-motion = { path = "../vectra-motion" }
+vectra-safety = { path = "../vectra-safety" }
+vectra-mcu-main = { path = "../vectra-mcu-main" }
+vectra-mcu-tool = { path = "../vectra-mcu-tool" }
+tessera-slicer = { path = "../tessera-slicer" }
+vectra-host = { path = "../vectra-host" }
+tessera-export = { path = "../tessera-export" }

@@ -1,0 +1,595 @@
+//! Ethernet, IPv4, ICMP & Flashforge Legacy TCP `:8899` Protocol Server (`network_stack.rs`).
+//!
+//! Provides bare-metal `#![no_std]` network packet processing for the Allwinner T113-S3 EMAC
+//! (10/100M Ethernet at `0x0450_0000`) and Realtek SDIO Wi-Fi (`SMHC1` at `0x0402_1000`):
+//! - Ethernet II header framing (`0x0806` ARP, `0x0800` IPv4).
+//! - Deterministic ARP request handling and reply generation.
+//! - ICMP Echo Request (`ping`) processing and Echo Reply generation with RFC 1071 16-bit checksum.
+//! - Flashforge Legacy TCP Port 8899 Control Protocol Server (used by OrcaSlicer and FlashPrint
+//!   for direct Wi-Fi/LAN discovery, streaming `.gcode`/`.vslab` uploads, and live machine telemetry).
+
+extern crate alloc;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+/// EtherType constants for Ethernet II frames.
+pub const ETHERTYPE_IPV4: u16 = 0x0800;
+pub const ETHERTYPE_ARP: u16 = 0x0806;
+
+/// IP Protocol numbers.
+pub const IP_PROTO_ICMP: u8 = 1;
+pub const IP_PROTO_TCP: u8 = 6;
+pub const IP_PROTO_UDP: u8 = 17;
+
+/// Flashforge ASCII Control TCP Port.
+pub const FLASHFORGE_TCP_PORT_8899: u16 = 8899;
+
+/// Computes the standard RFC 1071 16-bit ones'-complement checksum over a byte slice.
+pub fn compute_ipv4_checksum(data: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut i = 0;
+    while i + 1 < data.len() {
+        let word = u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+        sum = sum.wrapping_add(word);
+        i += 2;
+    }
+    if i < data.len() {
+        let word = u16::from_be_bytes([data[i], 0]) as u32;
+        sum = sum.wrapping_add(word);
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Result of processing a raw ingress Ethernet frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrameProcessingResult {
+    /// Packet was filtered or not directed to this device.
+    Ignored,
+    /// Packet was too short or malformed.
+    Malformed,
+    /// An ARP reply was written to the output buffer.
+    ArpReplyGenerated,
+    /// An ICMP Echo Reply (ping reply) was written to the output buffer.
+    IcmpEchoReplyGenerated,
+    /// TCP packet received destined for the Flashforge :8899 port.
+    TcpPort8899Payload {
+        src_ip: [u8; 4],
+        src_port: u16,
+        payload_offset: usize,
+        payload_len: usize,
+    },
+}
+
+/// Bare-metal `#![no_std]` Ethernet II and IPv4 engine.
+#[derive(Clone, Copy, Debug)]
+pub struct EthernetIpv4Engine {
+    pub printer_mac: [u8; 6],
+    pub printer_ip: [u8; 4],
+}
+
+impl EthernetIpv4Engine {
+    pub const fn new(printer_mac: [u8; 6], printer_ip: [u8; 4]) -> Self {
+        Self {
+            printer_mac,
+            printer_ip,
+        }
+    }
+
+    /// Processes an incoming Ethernet frame (`min 14 bytes`).
+    ///
+    /// Generates ARP replies and ICMP Echo Replies directly into `reply_out`.
+    pub fn process_frame(
+        &self,
+        frame: &[u8],
+        reply_out: &mut Vec<u8>,
+    ) -> FrameProcessingResult {
+        if frame.len() < 14 {
+            return FrameProcessingResult::Malformed;
+        }
+
+        let dst_mac = [
+            frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
+        ];
+        let src_mac = [
+            frame[6], frame[7], frame[8], frame[9], frame[10], frame[11],
+        ];
+        let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
+
+        let is_broadcast = dst_mac == [0xFF; 6];
+        let is_unicast_to_me = dst_mac == self.printer_mac;
+
+        if !is_broadcast && !is_unicast_to_me {
+            return FrameProcessingResult::Ignored;
+        }
+
+        match ethertype {
+            ETHERTYPE_ARP => self.process_arp(&src_mac, &frame[14..], reply_out),
+            ETHERTYPE_IPV4 => self.process_ipv4(&src_mac, &frame[14..], reply_out),
+            _ => FrameProcessingResult::Ignored,
+        }
+    }
+
+    fn process_arp(
+        &self,
+        eth_src_mac: &[u8; 6],
+        arp_payload: &[u8],
+        reply_out: &mut Vec<u8>,
+    ) -> FrameProcessingResult {
+        if arp_payload.len() < 28 {
+            return FrameProcessingResult::Malformed;
+        }
+
+        let hw_type = u16::from_be_bytes([arp_payload[0], arp_payload[1]]);
+        let proto_type = u16::from_be_bytes([arp_payload[2], arp_payload[3]]);
+        let hw_size = arp_payload[4];
+        let proto_size = arp_payload[5];
+        let opcode = u16::from_be_bytes([arp_payload[6], arp_payload[7]]);
+
+        if hw_type != 1 || proto_type != ETHERTYPE_IPV4 || hw_size != 6 || proto_size != 4 {
+            return FrameProcessingResult::Ignored;
+        }
+
+        // Only handle ARP Requests (opcode == 1)
+        if opcode != 1 {
+            return FrameProcessingResult::Ignored;
+        }
+
+        let sender_mac = [
+            arp_payload[8],
+            arp_payload[9],
+            arp_payload[10],
+            arp_payload[11],
+            arp_payload[12],
+            arp_payload[13],
+        ];
+        let sender_ip = [
+            arp_payload[14],
+            arp_payload[15],
+            arp_payload[16],
+            arp_payload[17],
+        ];
+        let target_ip = [
+            arp_payload[24],
+            arp_payload[25],
+            arp_payload[26],
+            arp_payload[27],
+        ];
+
+        // Is the ARP request asking for our IP?
+        if target_ip != self.printer_ip {
+            return FrameProcessingResult::Ignored;
+        }
+
+        // Construct 42-byte ARP Reply (14 Eth + 28 ARP)
+        reply_out.clear();
+        reply_out.reserve(42);
+
+        // Ethernet Header (14 bytes)
+        reply_out.extend_from_slice(&sender_mac); // Dest MAC
+        reply_out.extend_from_slice(&self.printer_mac); // Source MAC
+        reply_out.extend_from_slice(&ETHERTYPE_ARP.to_be_bytes());
+
+        // ARP Payload (28 bytes)
+        reply_out.extend_from_slice(&1u16.to_be_bytes()); // HW Type: Ethernet
+        reply_out.extend_from_slice(&ETHERTYPE_IPV4.to_be_bytes()); // Proto: IPv4
+        reply_out.push(6); // HW Addr Size
+        reply_out.push(4); // Proto Addr Size
+        reply_out.extend_from_slice(&2u16.to_be_bytes()); // Opcode: ARP Reply (2)
+        reply_out.extend_from_slice(&self.printer_mac); // Sender MAC
+        reply_out.extend_from_slice(&self.printer_ip); // Sender IP
+        reply_out.extend_from_slice(&sender_mac); // Target MAC
+        reply_out.extend_from_slice(&sender_ip); // Target IP
+
+        let _ = eth_src_mac;
+        FrameProcessingResult::ArpReplyGenerated
+    }
+
+    fn process_ipv4(
+        &self,
+        eth_src_mac: &[u8; 6],
+        ipv4_payload: &[u8],
+        reply_out: &mut Vec<u8>,
+    ) -> FrameProcessingResult {
+        if ipv4_payload.len() < 20 {
+            return FrameProcessingResult::Malformed;
+        }
+
+        let ver_ihl = ipv4_payload[0];
+        let version = ver_ihl >> 4;
+        let ihl = (ver_ihl & 0x0F) as usize * 4;
+        if version != 4 || ihl < 20 || ipv4_payload.len() < ihl {
+            return FrameProcessingResult::Malformed;
+        }
+
+        let total_len = u16::from_be_bytes([ipv4_payload[2], ipv4_payload[3]]) as usize;
+        if ipv4_payload.len() < total_len {
+            return FrameProcessingResult::Malformed;
+        }
+
+        let protocol = ipv4_payload[9];
+        let src_ip = [
+            ipv4_payload[12],
+            ipv4_payload[13],
+            ipv4_payload[14],
+            ipv4_payload[15],
+        ];
+        let dst_ip = [
+            ipv4_payload[16],
+            ipv4_payload[17],
+            ipv4_payload[18],
+            ipv4_payload[19],
+        ];
+
+        if dst_ip != self.printer_ip {
+            return FrameProcessingResult::Ignored;
+        }
+
+        // 1. ICMP Echo Request (ping)
+        if protocol == IP_PROTO_ICMP {
+            let icmp_data = &ipv4_payload[ihl..total_len];
+            if icmp_data.len() < 8 {
+                return FrameProcessingResult::Malformed;
+            }
+
+            let icmp_type = icmp_data[0];
+            let icmp_code = icmp_data[1];
+
+            // Type 8 is Echo Request
+            if icmp_type == 8 && icmp_code == 0 {
+                return self.generate_icmp_echo_reply(eth_src_mac, &src_ip, icmp_data, reply_out);
+            }
+        }
+
+        // 2. TCP Port 8899 Inspection
+        if protocol == IP_PROTO_TCP {
+            let tcp_data = &ipv4_payload[ihl..total_len];
+            if tcp_data.len() < 20 {
+                return FrameProcessingResult::Malformed;
+            }
+
+            let src_port = u16::from_be_bytes([tcp_data[0], tcp_data[1]]);
+            let dst_port = u16::from_be_bytes([tcp_data[2], tcp_data[3]]);
+            let tcp_offset = ((tcp_data[12] >> 4) as usize) * 4;
+
+            if dst_port == FLASHFORGE_TCP_PORT_8899 && tcp_data.len() >= tcp_offset {
+                let payload_len = tcp_data.len() - tcp_offset;
+                // Absolute offset inside the initial full ethernet frame
+                let payload_offset = 14 + ihl + tcp_offset;
+                return FrameProcessingResult::TcpPort8899Payload {
+                    src_ip,
+                    src_port,
+                    payload_offset,
+                    payload_len,
+                };
+            }
+        }
+
+        FrameProcessingResult::Ignored
+    }
+
+    fn generate_icmp_echo_reply(
+        &self,
+        dest_mac: &[u8; 6],
+        dest_ip: &[u8; 4],
+        icmp_request_data: &[u8],
+        reply_out: &mut Vec<u8>,
+    ) -> FrameProcessingResult {
+        let icmp_len = icmp_request_data.len();
+        let ip_total_len = (20 + icmp_len) as u16;
+        let total_frame_len = 14 + 20 + icmp_len;
+
+        reply_out.clear();
+        reply_out.reserve(total_frame_len);
+
+        // 1. Ethernet Header (14 bytes)
+        reply_out.extend_from_slice(dest_mac);
+        reply_out.extend_from_slice(&self.printer_mac);
+        reply_out.extend_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+
+        // 2. IPv4 Header (20 bytes)
+        let mut ip_hdr = [0u8; 20];
+        ip_hdr[0] = 0x45; // Version 4, IHL 5 (20 bytes)
+        ip_hdr[1] = 0x00; // DSCP / ECN
+        ip_hdr[2..4].copy_from_slice(&ip_total_len.to_be_bytes());
+        ip_hdr[4..6].copy_from_slice(&0x4321u16.to_be_bytes()); // Identification
+        ip_hdr[6..8].copy_from_slice(&0x4000u16.to_be_bytes()); // Flags: Don't Fragment
+        ip_hdr[8] = 64; // TTL
+        ip_hdr[9] = IP_PROTO_ICMP; // Protocol: ICMP
+        ip_hdr[10..12].copy_from_slice(&0u16.to_be_bytes()); // Checksum placeholder
+        ip_hdr[12..16].copy_from_slice(&self.printer_ip); // Source IP
+        ip_hdr[16..20].copy_from_slice(dest_ip); // Dest IP
+
+        let ip_chk = compute_ipv4_checksum(&ip_hdr);
+        ip_hdr[10..12].copy_from_slice(&ip_chk.to_be_bytes());
+        reply_out.extend_from_slice(&ip_hdr);
+
+        // 3. ICMP Echo Reply Payload
+        let mut icmp_reply = Vec::with_capacity(icmp_len);
+        icmp_reply.extend_from_slice(icmp_request_data);
+        icmp_reply[0] = 0; // Type: 0 (Echo Reply)
+        icmp_reply[1] = 0; // Code: 0
+        icmp_reply[2] = 0; // Checksum placeholder
+        icmp_reply[3] = 0;
+
+        let icmp_chk = compute_ipv4_checksum(&icmp_reply);
+        icmp_reply[2..4].copy_from_slice(&icmp_chk.to_be_bytes());
+
+        reply_out.extend_from_slice(&icmp_reply);
+        FrameProcessingResult::IcmpEchoReplyGenerated
+    }
+}
+
+/// Action generated by the Flashforge Legacy TCP Server for Core 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FlashforgeAction {
+    None,
+    ControlAcquired,
+    UploadStarted { filename: String, size: usize },
+    UploadDataReceived { bytes_written: usize, total_received: usize },
+    UploadFinished { filename: String, size: usize },
+    StartPrint { filename: String },
+    CancelPrint,
+}
+
+/// Official Flashforge Legacy TCP Port 8899 ASCII Protocol Server.
+///
+/// Implements full protocol compatibility with OrcaSlicer and FlashPrint:
+/// - `~M601 S1`: Take control lock (returns `Control Success V2.1.`)
+/// - `~M115`: Machine capabilities and firmware identity
+/// - `~M105`: Live nozzle and bed temperatures
+/// - `~M114`: Live XYZ toolhead coordinates
+/// - `~M27`: SD / eMMC byte & layer printing progress
+/// - `~M28 <size> 0:/user/<file>` & `~M29`: Streaming file uploads over TCP
+/// - `~M23 0:/user/<file>`: Select file and begin printing/slicing
+/// - `~M26`: Abort active print
+pub struct FlashforgePort8899Server {
+    pub control_locked: bool,
+    pub in_upload_session: bool,
+    pub upload_filename: String,
+    pub upload_expected_size: usize,
+    pub upload_received_bytes: usize,
+    pub is_printing: bool,
+    pub print_filename: String,
+    pub print_current_byte: usize,
+    pub print_total_bytes: usize,
+    pub print_current_layer: u32,
+    pub print_total_layers: u32,
+    pub hotend_temp_actual: f32,
+    pub hotend_temp_target: f32,
+    pub bed_temp_actual: f32,
+    pub bed_temp_target: f32,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub pos_z: f32,
+}
+
+impl FlashforgePort8899Server {
+    pub fn new() -> Self {
+        Self {
+            control_locked: false,
+            in_upload_session: false,
+            upload_filename: String::new(),
+            upload_expected_size: 0,
+            upload_received_bytes: 0,
+            is_printing: false,
+            print_filename: String::new(),
+            print_current_byte: 0,
+            print_total_bytes: 0,
+            print_current_layer: 0,
+            print_total_layers: 0,
+            hotend_temp_actual: 215.0,
+            hotend_temp_target: 215.0,
+            bed_temp_actual: 60.0,
+            bed_temp_target: 60.0,
+            pos_x: 110.0,
+            pos_y: 110.0,
+            pos_z: 0.20,
+        }
+    }
+
+    /// Updates live telemetry values.
+    pub fn update_telemetry(
+        &mut self,
+        hotend_act: f32,
+        hotend_tgt: f32,
+        bed_act: f32,
+        bed_tgt: f32,
+        x: f32,
+        y: f32,
+        z: f32,
+    ) {
+        self.hotend_temp_actual = hotend_act;
+        self.hotend_temp_target = hotend_tgt;
+        self.bed_temp_actual = bed_act;
+        self.bed_temp_target = bed_tgt;
+        self.pos_x = x;
+        self.pos_y = y;
+        self.pos_z = z;
+    }
+
+    /// Updates print progress values.
+    pub fn update_progress(
+        &mut self,
+        current_byte: usize,
+        total_bytes: usize,
+        layer: u32,
+        total_layers: u32,
+    ) {
+        self.print_current_byte = current_byte;
+        self.print_total_bytes = total_bytes;
+        self.print_current_layer = layer;
+        self.print_total_layers = total_layers;
+    }
+
+    /// Feeds streaming binary/gcode upload bytes during an active `~M28` upload session.
+    pub fn feed_upload_chunk(&mut self, chunk: &[u8]) -> FlashforgeAction {
+        if !self.in_upload_session {
+            return FlashforgeAction::None;
+        }
+
+        self.upload_received_bytes += chunk.len();
+        FlashforgeAction::UploadDataReceived {
+            bytes_written: chunk.len(),
+            total_received: self.upload_received_bytes,
+        }
+    }
+
+    /// Parses and responds to a Flashforge ASCII control protocol command line.
+    ///
+    /// Returns `(action, response_string)`.
+    pub fn handle_command(&mut self, line: &str) -> (FlashforgeAction, String) {
+        let trimmed = line.trim();
+        let cmd = if let Some(stripped) = trimmed.strip_prefix('~') {
+            stripped.trim()
+        } else {
+            trimmed
+        };
+
+        // 1. ~M601 S1: Control Lock Handshake
+        if cmd.starts_with("M601") {
+            self.control_locked = true;
+            return (
+                FlashforgeAction::ControlAcquired,
+                String::from("CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n"),
+            );
+        }
+
+        // 2. ~M115: Machine Identity & Capabilities
+        if cmd.starts_with("M115") {
+            return (
+                FlashforgeAction::None,
+                String::from(
+                    "CMD M115 Received.\r\nMachine Type: Flashforge Adventurer 5M\r\nMachine Name: VectraFW-AD5M\r\nFirmware: v1.0.0-VectraFW\r\nSN: AD5M-VECTRA-0001\r\nX: 220 Y: 220 Z: 220\r\nTool Count: 1\r\nok\r\n",
+                ),
+            );
+        }
+
+        // 3. ~M105: Live Temperature Query
+        if cmd.starts_with("M105") {
+            let mut resp = String::with_capacity(96);
+            let _ = write!(
+                resp,
+                "CMD M105 Received.\r\nT0:{:.1}/{:.1} B:{:.1}/{:.1}\r\nok\r\n",
+                self.hotend_temp_actual,
+                self.hotend_temp_target,
+                self.bed_temp_actual,
+                self.bed_temp_target
+            );
+            return (FlashforgeAction::None, resp);
+        }
+
+        // 4. ~M114: Live Coordinates Query
+        if cmd.starts_with("M114") {
+            let mut resp = String::with_capacity(96);
+            let _ = write!(
+                resp,
+                "CMD M114 Received.\r\nX:{:.2} Y:{:.2} Z:{:.2} A:0.00 B:0.00\r\nok\r\n",
+                self.pos_x, self.pos_y, self.pos_z
+            );
+            return (FlashforgeAction::None, resp);
+        }
+
+        // 5. ~M27: SD/eMMC Byte & Layer Progress
+        if cmd.starts_with("M27") {
+            let mut resp = String::with_capacity(96);
+            let _ = write!(
+                resp,
+                "CMD M27 Received.\r\nSD printing byte {}/{}\r\nLayer: {}/{}\r\nok\r\n",
+                self.print_current_byte,
+                self.print_total_bytes,
+                self.print_current_layer,
+                self.print_total_layers
+            );
+            return (FlashforgeAction::None, resp);
+        }
+
+        // 6. ~M28 <size> 0:/user/<filename>: Start File Upload
+        if cmd.starts_with("M28") {
+            let parts: Vec<&str> = cmd.split_ascii_whitespace().collect();
+            let size = if parts.len() > 1 {
+                parts[1].parse::<usize>().unwrap_or(0)
+            } else {
+                0
+            };
+            let filename = if parts.len() > 2 {
+                String::from(parts[2])
+            } else {
+                String::from("0:/user/upload.gcode")
+            };
+
+            self.in_upload_session = true;
+            self.upload_expected_size = size;
+            self.upload_received_bytes = 0;
+            self.upload_filename = filename.clone();
+
+            let resp = format!(
+                "CMD M28 Received.\r\nWriting to file: {}\r\nok\r\n",
+                filename
+            );
+            return (
+                FlashforgeAction::UploadStarted { filename, size },
+                resp,
+            );
+        }
+
+        // 7. ~M29: End File Upload
+        if cmd.starts_with("M29") {
+            self.in_upload_session = false;
+            let filename = self.upload_filename.clone();
+            let size = self.upload_received_bytes;
+            return (
+                FlashforgeAction::UploadFinished { filename, size },
+                String::from("CMD M29 Received.\r\nDone saving file.\r\nok\r\n"),
+            );
+        }
+
+        // 8. ~M23 0:/user/<filename>: Select & Print File
+        if cmd.starts_with("M23") {
+            let parts: Vec<&str> = cmd.split_ascii_whitespace().collect();
+            let filename = if parts.len() > 1 {
+                String::from(parts[1])
+            } else if !self.upload_filename.is_empty() {
+                self.upload_filename.clone()
+            } else {
+                String::from("0:/user/print.gcode")
+            };
+
+            self.is_printing = true;
+            self.print_filename = filename.clone();
+
+            let resp = format!(
+                "CMD M23 Received.\r\nFile opened: {} Size: {}\r\nFile selected\r\nok\r\n",
+                filename, self.upload_received_bytes
+            );
+            return (FlashforgeAction::StartPrint { filename }, resp);
+        }
+
+        // 9. ~M26: Cancel Print
+        if cmd.starts_with("M26") {
+            self.is_printing = false;
+            return (
+                FlashforgeAction::CancelPrint,
+                String::from("CMD M26 Received.\r\nPrint cancelled.\r\nok\r\n"),
+            );
+        }
+
+        // 10. ~M486 / EXCLUDE_OBJECT: Exclude Object Support
+        if cmd.starts_with("M486") || cmd.starts_with("EXCLUDE_OBJECT") {
+            return (
+                FlashforgeAction::None,
+                String::from("CMD M486 Received.\r\nok\r\n"),
+            );
+        }
+
+        // Default OK for unrecognized M-codes
+        (
+            FlashforgeAction::None,
+            String::from("CMD Received.\r\nok\r\n"),
+        )
+    }
+}

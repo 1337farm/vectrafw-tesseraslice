@@ -1,0 +1,19 @@
+[package]
+name = "vectra-e2e-tests"
+version = "0.1.0"
+edition = "2021"
+
+[[test]]
+name = "e2e_requirements_test"
+path = "e2e_requirements_test.rs"
+
+[dependencies]
+vectra-core = { path = "../crates/vectra-core" }
+vectra-host = { path = "../crates/vectra-host" }
+vectra-motion = { path = "../crates/vectra-motion" }
+vectra-safety = { path = "../crates/vectra-safety" }
+vectra-mcu-main = { path = "../crates/vectra-mcu-main" }
+vectra-mcu-tool = { path = "../crates/vectra-mcu-tool" }
+tessera-slicer = { path = "../crates/tessera-slicer" }
+tessera-export = { path = "../crates/tessera-export" }
+vectra-cli = { path = "../crates/vectra-cli" }

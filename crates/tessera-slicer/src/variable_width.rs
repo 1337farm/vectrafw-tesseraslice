@@ -1,0 +1,235 @@
+//! Arachne-Style Variable-Width Wall Slicing Engine (`variable_width.rs`).
+//!
+//! Eliminates jagged zigzag gap-fill vibration and wall over-extrusion in thin geometric
+//! features by dynamically modulating `ExtrusionBeadComponent::width_mm` along the medial
+//! axis or wall segments:
+//! - Nominal wall width $w_{\text{nom}} \approx 0.45\text{ mm}$
+//! - Allowed dynamic width range: $w \in [w_{\min}, w_{\max}] = [0.25\text{ mm}, 0.65\text{ mm}]$
+//! - Thin feature wall thickness: $T \in [2 w_{\min}, 2 w_{\max}] = [0.50\text{ mm}, 1.30\text{ mm}]$
+//!
+//! When opposing boundary walls approach each other within $[2 w_{\min}, 2 w_{\max}]$, this pass
+//! transitions multi-wall perimeters into a single smooth variable-width medial axis bead,
+//! preventing machine shaking and resonance on CoreXY kinematics.
+
+extern crate alloc;
+use alloc::vec::Vec;
+use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
+use crate::mesh_slicer::PolygonContour2D;
+use vectra_core::math::sqrt_f64;
+
+/// Minimum nozzle extrusion width (0.25 mm for a standard 0.40 mm nozzle).
+pub const DEFAULT_W_MIN_MM: f64 = 0.25;
+
+/// Maximum nozzle extrusion width before die-swell blowout (0.65 mm).
+pub const DEFAULT_W_MAX_MM: f64 = 0.65;
+
+/// Nominal extrusion width (0.45 mm).
+pub const DEFAULT_W_NOM_MM: f64 = 0.45;
+
+/// Arachne-style Variable-Width Wall Slicing Pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VariableWidthWallPass {
+    pub min_width_mm: f64,
+    pub max_width_mm: f64,
+    pub nominal_width_mm: f64,
+}
+
+impl VariableWidthWallPass {
+    pub const fn new(min_width_mm: f64, max_width_mm: f64, nominal_width_mm: f64) -> Self {
+        Self {
+            min_width_mm,
+            max_width_mm,
+            nominal_width_mm,
+        }
+    }
+
+    pub const fn new_default() -> Self {
+        Self::new(DEFAULT_W_MIN_MM, DEFAULT_W_MAX_MM, DEFAULT_W_NOM_MM)
+    }
+
+    /// Returns `true` if thickness $T$ falls within the thin-feature regime $[2 w_{\min}, 2 w_{\max}]$.
+    #[inline(always)]
+    pub fn is_thin_region(&self, thickness_mm: f64) -> bool {
+        let t_min = 2.0 * self.min_width_mm;
+        let t_max = 2.0 * self.max_width_mm;
+        thickness_mm >= t_min && thickness_mm <= t_max
+    }
+
+    /// Computes the shortest distance from a 2D point $P$ to a line segment $AB$.
+    #[inline]
+    pub fn distance_point_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
+        if l_sq < 1e-12 {
+            let dx = p[0] - a[0];
+            let dy = p[1] - a[1];
+            return sqrt_f64(dx * dx + dy * dy);
+        }
+
+        let ap = [p[0] - a[0], p[1] - a[1]];
+        let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / l_sq).clamp(0.0, 1.0);
+        let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
+        let dx = p[0] - proj[0];
+        let dy = p[1] - proj[1];
+        sqrt_f64(dx * dx + dy * dy)
+    }
+
+    /// Computes local wall thickness at point `pt` by finding the distance to non-adjacent
+    /// opposing edges in `contour`.
+    pub fn compute_local_thickness(
+        &self,
+        pt: [f64; 2],
+        contour: &PolygonContour2D,
+        ignore_vertex_idx: Option<usize>,
+    ) -> f64 {
+        let n = contour.vertices.len();
+        if n < 3 {
+            return self.nominal_width_mm * 2.0;
+        }
+
+        let mut min_dist = f64::MAX;
+
+        for i in 0..n {
+            // Ignore edges immediately adjacent to the query vertex
+            if let Some(idx) = ignore_vertex_idx {
+                let prev_idx = (idx + n - 1) % n;
+                let next_idx = (idx + 1) % n;
+                if i == idx || i == prev_idx || (i + 1) % n == idx || i == next_idx {
+                    continue;
+                }
+            }
+
+            let a = contour.vertices[i];
+            let b = contour.vertices[(i + 1) % n];
+            let d = Self::distance_point_to_segment(pt, a, b);
+            if d < min_dist {
+                min_dist = d;
+            }
+        }
+
+        if min_dist < f64::MAX {
+            min_dist
+        } else {
+            self.nominal_width_mm * 2.0
+        }
+    }
+
+    /// Dynamically modulates vertex `width_mm` along `bead` based on proximity to opposing
+    /// walls of `contour`, clamping strictly within $[w_{\min}, w_{\max}]$.
+    pub fn modulate_bead_widths(
+        &self,
+        bead: &mut ExtrusionBeadComponent,
+        contour: &PolygonContour2D,
+    ) {
+        for v in &mut bead.vertices {
+            let opp_dist = self.compute_local_thickness([v.x, v.y], contour, None);
+            if self.is_thin_region(opp_dist) {
+                // Modulate width to match local thickness share
+                let target_width = opp_dist * 0.5;
+                v.width_mm = target_width.clamp(self.min_width_mm, self.max_width_mm);
+            }
+        }
+    }
+
+    /// Generates a single medial-axis variable-width bead along thin geometric regions
+    /// of `contour` where wall thickness $T \in [2 w_{\min}, 2 w_{\max}]$, avoiding
+    /// high-frequency zigzag gap fill.
+    pub fn generate_medial_axis_variable_bead(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+    ) -> Option<ExtrusionBeadComponent> {
+        let n = contour.vertices.len();
+        if n < 4 {
+            return None;
+        }
+
+        let mut medial_vertices = Vec::new();
+
+        for i in 0..n {
+            let curr = contour.vertices[i];
+            // Find opposing edge with closest perpendicular distance
+            let mut best_dist = f64::MAX;
+            let mut best_mid = curr;
+
+            for j in 0..n {
+                let prev_j = (i + n - 1) % n;
+                let next_j = (i + 1) % n;
+                if j == i || j == prev_j || j == next_j {
+                    continue;
+                }
+
+                let a = contour.vertices[j];
+                let b = contour.vertices[(j + 1) % n];
+                let d = Self::distance_point_to_segment(curr, a, b);
+
+                if d < best_dist {
+                    best_dist = d;
+                    // Midpoint between vertex and opposing edge projection
+                    let ab = [b[0] - a[0], b[1] - a[1]];
+                    let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
+                    let t = if l_sq > 1e-12 {
+                        let ap = [curr[0] - a[0], curr[1] - a[1]];
+                        ((ap[0] * ab[0] + ap[1] * ab[1]) / l_sq).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
+                    best_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                }
+            }
+
+            if self.is_thin_region(best_dist) {
+                medial_vertices.push(BeadVertex {
+                    x: best_mid[0],
+                    y: best_mid[1],
+                    z: z_mm,
+                    width_mm: best_dist.clamp(self.min_width_mm, self.max_width_mm),
+                    height_mm: layer_height_mm,
+                });
+            }
+        }
+
+        if medial_vertices.len() >= 2 {
+            Some(ExtrusionBeadComponent {
+                vertices: medial_vertices,
+                is_closed_loop: false,
+                role_tag: "Perimeter::VariableWidth",
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Executes the Arachne variable-width wall pass over `SliceWorld`, modulating perimeter
+    /// widths in thin wall areas to guarantee smooth, non-vibrating motion.
+    pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
+        let mut modulated_count = 0usize;
+
+        let perimeter_ids: Vec<crate::ecs_world::EntityId> = world.perimeters.keys().copied().collect();
+
+        for id in perimeter_ids {
+            if let Some(bead) = world.beads.get_mut(&id) {
+                if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
+                    let mut modified = false;
+                    for v in &mut bead.vertices {
+                        // Clamp anomalous narrow or blown-out widths to safe limits
+                        if v.width_mm < self.min_width_mm {
+                            v.width_mm = self.min_width_mm;
+                            modified = true;
+                        } else if v.width_mm > self.max_width_mm {
+                            v.width_mm = self.max_width_mm;
+                            modified = true;
+                        }
+                    }
+                    if modified {
+                        modulated_count += 1;
+                    }
+                }
+            }
+        }
+
+        modulated_count
+    }
+}

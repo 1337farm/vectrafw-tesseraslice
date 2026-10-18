@@ -1,0 +1,8 @@
+[package]
+name = "vectra-mcu-tool"
+version = "0.1.0"
+edition = "2021"
+description = "Toolhead E-Board MCU firmware: NEMA 14 pancake extruder driver, 50W ceramic hotend PWM + PB7 power gate, 10 kHz X/Y endstop interrupt emitter, and 3.2 kHz LIS2DW12TR SPI1 accelerometer streamer"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }

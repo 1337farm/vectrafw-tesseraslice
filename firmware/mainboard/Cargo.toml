@@ -1,0 +1,22 @@
+[package]
+name = "mainboard-firmware"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+vectra-core = { path = "../../crates/vectra-core" }
+vectra-mcu-main = { path = "../../crates/vectra-mcu-main" }
+vectra-safety = { path = "../../crates/vectra-safety" }
+vectra-motion = { path = "../../crates/vectra-motion" }
+
+[workspace]
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = "fat"
+codegen-units = 1

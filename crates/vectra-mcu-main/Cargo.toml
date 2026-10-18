@@ -1,0 +1,8 @@
+[package]
+name = "vectra-mcu-main"
+version = "0.1.0"
+edition = "2021"
+description = "Mainboard Motion MCU firmware (Nations Tech N32G455VEL7): 40 kHz dual-channel TIM1/DMA step engine, dedicated-pin TMC2209 UART drivers, and under-bed U7 strain gauge leveling"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }

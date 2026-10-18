@@ -1,0 +1,9 @@
+[package]
+name = "vectra-safety"
+version = "0.1.0"
+edition = "2021"
+description = "Hard real-time DeterministicSafetyGatekeeper (SafetyKernel): 3D nozzle/shroud clearance cone rasterizer, thermal/kinodynamic clamping, and Luenberger thermal state observer"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }
+vectra-motion = { path = "../vectra-motion" }

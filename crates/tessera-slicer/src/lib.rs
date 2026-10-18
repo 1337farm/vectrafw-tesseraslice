@@ -1,0 +1,1331 @@
+#![no_std]
+//! `tessera-slicer`: Out-of-Core Z-Slab Streaming JIT Slicer, Spatial ECS Pass DAG,
+//! Brick-Stacking Plugin, Open-Frame Aero-Thermal Windbreak Engine, Two-Stage
+//! Multi-Objective $SO(3)$ Pareto Intent Solver, GBNF SLM Compiler, and Mesh-to-Spline Pipeline.
+
+extern crate alloc;
+
+pub mod adaptive_layers;
+pub mod adhesion;
+pub mod aero_thermal;
+pub mod brick_stack_plugin;
+pub mod bridging;
+pub mod cooling_fins;
+pub mod ecs_world;
+pub mod first_layer_rheology;
+pub mod fuzzy_skin;
+pub mod gcode_parser;
+pub mod gyroid_infill;
+pub mod infill_patterns;
+pub mod ingest_vault;
+pub mod intent_solver;
+pub mod ironing;
+pub mod mesh_slicer;
+pub mod overhang_support;
+pub mod pipeline;
+pub mod plugin_hooks;
+pub mod polygon_clipper;
+pub mod purge_ooze;
+pub mod scarf_seam;
+pub mod slm_gbnf_compiler;
+pub mod solid_layers;
+pub mod stl_parser;
+pub mod threemf_parser;
+pub mod travel_planner;
+pub mod variable_width;
+
+#[cfg(test)]
+mod tests {
+    use super::adaptive_layers::*;
+    use super::adhesion::*;
+    use super::aero_thermal::*;
+    use super::brick_stack_plugin::*;
+    use super::bridging::*;
+    use super::cooling_fins::*;
+    use super::ecs_world::*;
+    use super::first_layer_rheology::*;
+    use super::fuzzy_skin::*;
+    use super::gcode_parser::*;
+    use super::gyroid_infill::*;
+    use super::infill_patterns::*;
+    use super::ingest_vault::*;
+    use super::intent_solver::*;
+    use super::ironing::*;
+    use super::mesh_slicer::*;
+    use super::overhang_support::*;
+    use super::pipeline::*;
+    use super::plugin_hooks::*;
+    use super::polygon_clipper::*;
+    use super::purge_ooze::*;
+    use super::scarf_seam::*;
+    use super::slm_gbnf_compiler::*;
+    use super::solid_layers::*;
+    use super::stl_parser::*;
+    use super::threemf_parser::*;
+    use super::travel_planner::*;
+    use super::variable_width::*;
+    use alloc::boxed::Box;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn test_two_pass_radix_sort_and_zero_usb_dependency_vault() {
+        let t_high = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 4.0],
+            [20.0, 10.0, 4.2],
+            [15.0, 20.0, 4.5],
+            0,
+        );
+        let t_low = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 0.2],
+            [20.0, 10.0, 0.2],
+            [15.0, 20.0, 0.4],
+            0,
+        );
+        let t_mid = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 1.6],
+            [20.0, 10.0, 1.8],
+            [15.0, 20.0, 2.0],
+            0,
+        );
+
+        let raw_stream = [t_high, t_low, t_mid];
+        let mut vault = IngestVault::new();
+        for tri in &raw_stream {
+            vault.pass1_tally_triangle(tri);
+        }
+        assert_eq!(vault.total_triangles, 3);
+
+        let mut sorted_out = [QuantizedTriangleMicron::default(); 3];
+        let crc = vault.pass2_radix_scatter_and_vault(&raw_stream, &mut sorted_out);
+
+        assert!(sorted_out[0].z_min_um() < sorted_out[1].z_min_um());
+        assert!(sorted_out[1].z_min_um() < sorted_out[2].z_min_um());
+        assert_eq!(
+            vault.status,
+            UsbIngestionStatus::SafeToRemoveUnmounted {
+                total_triangles: 3,
+                vslab_crc32c: crc,
+            }
+        );
+    }
+
+    #[test]
+    fn test_brick_stack_perimeter_pass_base_stagger_and_top_cap() {
+        let mut world = SliceWorld::new();
+
+        let l0_outer = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex {
+                    x: 50.0,
+                    y: 50.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let l0_inner = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 1,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex {
+                    x: 50.4,
+                    y: 50.4,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
+        );
+
+        let l1_inner = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 1,
+                has_upper_neighbor: false,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex {
+                    x: 50.4,
+                    y: 50.4,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
+        );
+
+        let pass = BrickStackPerimeterPass::new(0.50);
+        pass.run_pass(&mut world);
+
+        assert_eq!(world.beads[&l0_outer].vertices[0].z, 0.20);
+        assert_eq!(world.beads[&l0_inner].role_tag, "Perimeter::BrickBaseHalf");
+        assert!((world.beads[&l0_inner].vertices[0].z - 0.10).abs() < 1e-6);
+        assert!((world.beads[&l0_inner].vertices[0].height_mm - 0.10).abs() < 1e-6);
+
+        assert_eq!(
+            world.beads[&l1_inner].role_tag,
+            "Perimeter::BrickStaggeredFull"
+        );
+        assert!((world.beads[&l1_inner].vertices[0].z - 0.50).abs() < 1e-6);
+
+        let has_top_cap = world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Perimeter::BrickTopCapHalf");
+        assert!(has_top_cap, "Top layer odd ring must spawn BrickTopCapHalf");
+    }
+
+    #[test]
+    fn test_aero_windbreak_and_first_layer_rheology_and_sliding_window() {
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex {
+                        x: 100.0,
+                        y: 100.0,
+                        z: 0.40,
+                        width_mm: 0.42,
+                        height_mm: 0.20,
+                    },
+                    BeadVertex {
+                        x: 110.0,
+                        y: 100.0,
+                        z: 0.40,
+                        width_mm: 0.42,
+                        height_mm: 0.20,
+                    },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+
+        let aero = AeroThermalWindbreakPass::ad5m_open_frame_default();
+        let shields = aero.run_pass(&mut world);
+        assert_eq!(shields.len(), 1);
+
+        let rheo = FirstLayerRheologyPass::new_default();
+        rheo.run_pass(&mut world);
+        let outer_bead = world
+            .beads
+            .values()
+            .find(|b| b.role_tag == "Perimeter::Outer")
+            .unwrap();
+        assert_eq!(outer_bead.vertices.len(), 3);
+        assert_eq!(outer_bead.vertices[2].width_mm, 0.0);
+
+        let evicted = world.advance_sliding_window(2);
+        assert_eq!(evicted, 2);
+        assert!(world.perimeters.is_empty());
+    }
+
+    #[test]
+    fn test_two_stage_multi_objective_intent_solver() {
+        let intent = IntentVector::new(0.35, 0.85, 0.90, 0.20, 0.50);
+        let orient = MultiObjectiveIntentSolver::solve_stage1_orientation(
+            intent,
+            [1.0, 0.0, 0.0],
+            &[[0.0, 0.0, 1.0]],
+        );
+        assert!(orient.total_cost_j.is_finite());
+
+        let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
+        assert!(profile.enable_brick_stacking);
+        assert!(profile.perimeter_count >= 3);
+        assert!(profile.max_part_fan_pwm <= 220);
+    }
+
+    #[test]
+    fn test_slm_gbnf_json_and_natural_language_compiler() {
+        let spec_json = r#"{
+            "speed": 0.35,
+            "quality": 0.85,
+            "strength": 0.90,
+            "economy": 0.20,
+            "region_modifiers": [
+                {
+                    "bbox": [100.0, 100.0, 0.0, 120.0, 120.0, 15.0],
+                    "force_brick_stacking": true,
+                    "perimeter_count_override": 5
+                }
+            ]
+        }"#;
+        let compiled = NeuroSymbolicSlmCompiler::parse_gbnf_json(spec_json).unwrap();
+        assert!((compiled.intent.strength - 0.90).abs() < 1e-5);
+        assert_eq!(compiled.region_modifiers.len(), 1);
+        assert!(compiled.region_modifiers[0].force_brick_stacking);
+        assert_eq!(compiled.region_modifiers[0].perimeter_count_override, 5);
+
+        let nl = NeuroSymbolicSlmCompiler::compile_natural_language_prompt(
+            "Outdoor bracket, high shear strength needed",
+        );
+        assert!(nl.intent.strength >= 0.90);
+    }
+
+    #[test]
+    fn test_mesh_contour_offset_and_streaming_pipeline_splines() {
+        let square = PolygonContour2D {
+            vertices: vec![[80.0, 80.0], [140.0, 80.0], [140.0, 140.0], [80.0, 140.0]],
+            signed_area_mm2: 3600.0,
+        };
+        let inset = square.offset_inward(0.50).expect("Inset must succeed");
+        assert!(inset.signed_area_mm2 < square.signed_area_mm2);
+
+        let mut pipe = TesseraStreamingPipeline::new(
+            IntentVector::new(0.4, 0.8, 0.9, 0.2, 0.5),
+            220.0,
+        );
+        let spawned = pipe.spawn_contour_perimeters(&[square], 0, 10);
+        assert!(spawned >= 3);
+
+        let pkts = pipe.execute_passes_and_compile_layer(0, 200.0);
+        assert!(!pkts.is_empty());
+        assert!(pkts.iter().all(|p| p.verify()));
+    }
+
+    #[test]
+    fn test_so3_rotation_scarf_seam_and_dag_topological_sort() {
+        let candidate = [0.6, 0.0, 0.8];
+        let rot = MultiObjectiveIntentSolver::build_so3_rotation_matrix_to_z(candidate);
+        let aligned = MultiObjectiveIntentSolver::apply_so3_rotation(&rot, candidate);
+        assert!(aligned[0].abs() < 1e-4);
+        assert!(aligned[1].abs() < 1e-4);
+        assert!((aligned[2] - 1.0).abs() < 1e-4);
+
+        let mut world = SliceWorld::new();
+        let e1 = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                    BeadVertex { x: 20.0, y: 10.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let e2 = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 1,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 11.0, y: 11.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
+        );
+        assert!(world.arena_tracker.used_bytes > 0);
+        world.add_constraint(e2, e1);
+        let sorted = world.topological_sort_entities(&[e1, e2]);
+        assert_eq!(sorted, vec![e2, e1]);
+
+        let scarf_count = ScarfJointSeamPass::new_default().run_pass(&mut world);
+        assert_eq!(scarf_count, 1);
+        assert!(world.beads[&e1].vertices.len() > 3);
+    }
+
+    #[test]
+    fn test_binary_stl_stream_parser_fragmented_chunks() {
+        let tri1: ([[f32; 3]; 3], u16) = (
+            [[10.0, 10.0, 0.2], [20.0, 10.0, 0.2], [15.0, 20.0, 0.4]],
+            0,
+        );
+        let tri2: ([[f32; 3]; 3], u16) = (
+            [[20.0, 20.0, 1.0], [30.0, 20.0, 1.0], [25.0, 30.0, 1.2]],
+            1,
+        );
+        let tri3: ([[f32; 3]; 3], u16) = (
+            [[50.0, 50.0, 2.0], [60.0, 50.0, 2.0], [55.0, 60.0, 2.5]],
+            2,
+        );
+
+        let input_tris = [tri1, tri2, tri3];
+        let mut stl_buf = Vec::new();
+        write_binary_stl_buffer(&input_tris, &mut stl_buf);
+        assert_eq!(stl_buf.len(), 84 + 3 * 50);
+
+        // 1. Test streaming with highly fragmented 17-byte chunks
+        let mut parser17 = BinaryStlStreamParser::new();
+        let mut parsed_tris17 = Vec::new();
+        for chunk in stl_buf.chunks(17) {
+            let res = parser17.feed_chunk(chunk, |t| parsed_tris17.push(t));
+            assert!(res.is_ok());
+        }
+        assert!(parser17.is_complete());
+        assert_eq!(parser17.facets_parsed, 3);
+        assert_eq!(parsed_tris17.len(), 3);
+
+        // 2. Test streaming with standard 512-byte USB SCSI sectors
+        let mut parser512 = BinaryStlStreamParser::new();
+        let mut vault = IngestVault::new();
+        let mut total_tallied = 0;
+        for chunk in stl_buf.chunks(512) {
+            let res = vault.stream_feed_pass1(&mut parser512, chunk);
+            assert!(res.is_ok());
+            total_tallied += res.unwrap();
+        }
+        assert!(parser512.is_complete());
+        assert_eq!(total_tallied, 3);
+        assert_eq!(vault.total_triangles, 3);
+    }
+
+    #[test]
+    fn test_gyroid_lattice_infill_pass() {
+        let gyroid = GyroidLatticeInfillPass::new(10.0, 0.0);
+        let f_val = gyroid.evaluate_field(5.0, 5.0, 5.0);
+        assert!(f_val.is_finite());
+
+        let square = PolygonContour2D {
+            vertices: vec![
+                [50.0, 50.0],
+                [70.0, 50.0],
+                [70.0, 70.0],
+                [50.0, 70.0],
+            ],
+            signed_area_mm2: 400.0,
+        };
+
+        let beads = gyroid.generate_infill_beads_for_contour(&square, 2.0, 0.20, 0.42);
+        assert!(!beads.is_empty(), "Gyroid infill must generate toolpath beads inside contour");
+        for bead in &beads {
+            assert_eq!(bead.role_tag, "Infill::Gyroid");
+            assert!(!bead.is_closed_loop);
+            for v in &bead.vertices {
+                assert!(point_in_polygon([v.x, v.y], &square) || (v.x >= 49.0 && v.x <= 71.0 && v.y >= 49.0 && v.y <= 71.0));
+                assert!((v.z - 2.0).abs() < 1e-6);
+            }
+        }
+
+        let mut world = SliceWorld::new();
+        let count = gyroid.run_pass(&mut world, &[square], 10, 2.0, 0.20, 0.42);
+        assert_eq!(count, beads.len());
+        assert_eq!(world.beads.len(), beads.len());
+    }
+
+    #[test]
+    fn test_threemf_xml_stream_parser_and_vault_tally() {
+        let xml_payload = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="10.0" y="10.0" z="0.2" />
+          <vertex x="20.0" y="10.0" z="0.2" />
+          <vertex x="15.0" y="20.0" z="0.4" />
+          <vertex x="15.0" y="15.0" z="1.6" />
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2" />
+          <triangle v1="0" v2="2" v3="3" />
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" />
+  </build>
+</model>"#;
+
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let mut vault = IngestVault::new();
+
+        // Feed via fragmented 16-byte chunks to test streaming boundary robustness
+        let mut total_tallied = 0;
+        for chunk in xml_payload.as_bytes().chunks(16) {
+            let res = parser.feed_chunk_to_vault(chunk, &mut vault);
+            assert!(res.is_ok());
+            total_tallied += res.unwrap();
+        }
+
+        assert_eq!(parser.vertices.len(), 4);
+        assert_eq!(parser.triangles_parsed, 2);
+        assert_eq!(total_tallied, 2);
+        assert_eq!(vault.total_triangles, 2);
+        assert!(vault.z_bucket_counts[1] >= 1); // 0.2mm - 0.4mm belongs to bucket 1
+    }
+
+    #[test]
+    fn test_overhang_support_pass() {
+        let support = OverhangSupportPass::new_default();
+
+        // Upward horizontal triangle: normal = (0, 0, 1) -> nz = 1.0 (not overhang)
+        let tri_up = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 5.0],
+            [20.0, 10.0, 5.0],
+            [15.0, 20.0, 5.0],
+            0,
+        );
+        assert!(!support.is_quantized_triangle_overhang(&tri_up));
+
+        // Downward overhang triangle (clockwise vertex winding): normal = (0, 0, -1) -> nz = -1.0 < -0.669
+        let tri_down = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 5.0],
+            [15.0, 20.0, 5.0],
+            [20.0, 10.0, 5.0],
+            0,
+        );
+        assert!(support.is_quantized_triangle_overhang(&tri_down));
+
+        let triangles = [tri_up, tri_down];
+
+        // Case A: High support-free intent (support_free = 0.85 >= 0.80) -> No supports spawned
+        let mut world_a = SliceWorld::new();
+        let intent_high = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.85);
+        let spawned_a = support.run_pass(&mut world_a, &triangles, intent_high, 0.20);
+        assert_eq!(spawned_a, 0);
+        assert!(world_a.beads.is_empty());
+
+        // Case B: Support allowed (support_free = 0.30 < 0.80) -> Sacrificial pillars spawned
+        let mut world_b = SliceWorld::new();
+        let intent_low = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.30);
+        let spawned_b = support.run_pass(&mut world_b, &triangles, intent_low, 0.20);
+        assert!(spawned_b > 0, "Must spawn support pillar loops on layers beneath overhang");
+
+        for bead in world_b.beads.values() {
+            assert_eq!(bead.role_tag, "Support::OverhangPillar");
+            assert!(bead.is_closed_loop);
+            assert!(bead.vertices[0].z < 5.0);
+        }
+    }
+
+    #[test]
+    fn test_polygon_clipper_shoelace_winding_offset_and_douglas_peucker() {
+        let mut square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 0.0,
+        };
+        let area = polygon_signed_area_mm2(&square);
+        assert!((area - 100.0).abs() < 1e-6);
+
+        // Test winding orientation
+        ensure_winding_orientation(&mut square, false); // force CW
+        assert!(square.signed_area_mm2 < 0.0);
+        ensure_winding_orientation(&mut square, true); // force CCW
+        assert!(square.signed_area_mm2 > 0.0);
+
+        // Test inward offset
+        let inset = offset_polygon_contour(&square, -1.0, 2.0).expect("Inward offset must succeed");
+        assert!(inset.signed_area_mm2 < square.signed_area_mm2);
+        assert!((inset.signed_area_mm2 - 64.0).abs() < 1e-4);
+
+        // Test outward offset
+        let outset = offset_polygon_contour(&square, 1.0, 2.0).expect("Outward offset must succeed");
+        assert!(outset.signed_area_mm2 > square.signed_area_mm2);
+        assert!((outset.signed_area_mm2 - 144.0).abs() < 1e-4);
+
+        // Test self-collapsing loop returns None
+        let collapsed = offset_polygon_contour(&square, -6.0, 2.0);
+        assert!(collapsed.is_none());
+
+        // Test multiwall generation
+        let (walls, infill_bound) = generate_multiwall_perimeters(&square, 2, 0.5);
+        assert_eq!(walls.len(), 2);
+        assert!(infill_bound.is_some());
+        assert!(infill_bound.unwrap().signed_area_mm2 < walls[1].signed_area_mm2);
+
+        // Test Douglas-Peucker decimation with collinear points
+        let poly_collinear = PolygonContour2D {
+            vertices: vec![
+                [0.0, 0.0],
+                [5.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 5.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+            ],
+            signed_area_mm2: 100.0,
+        };
+        let decimated = decimate_contour_douglas_peucker(&poly_collinear, 0.05);
+        assert!(decimated.vertices.len() < poly_collinear.vertices.len());
+        assert!((decimated.signed_area_mm2 - 100.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_variable_width_wall_pass_arachne() {
+        let vw_pass = VariableWidthWallPass::new_default();
+        assert!(vw_pass.is_thin_region(0.80)); // 2 * 0.40 in [0.50, 1.30]
+        assert!(!vw_pass.is_thin_region(0.20));
+        assert!(!vw_pass.is_thin_region(2.50));
+
+        // Thin slot: 20mm long, 0.8mm wide
+        let thin_contour = PolygonContour2D {
+            vertices: vec![
+                [10.0, 10.0],
+                [30.0, 10.0],
+                [30.0, 10.8],
+                [10.0, 10.8],
+            ],
+            signed_area_mm2: 16.0,
+        };
+
+        let medial_bead = vw_pass.generate_medial_axis_variable_bead(&thin_contour, 0.20, 0.20);
+        assert!(medial_bead.is_some());
+        let bead = medial_bead.unwrap();
+        assert_eq!(bead.role_tag, "Perimeter::VariableWidth");
+        for v in &bead.vertices {
+            assert!(v.width_mm >= vw_pass.min_width_mm && v.width_mm <= vw_pass.max_width_mm);
+        }
+
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: false,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.90, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modulated = vw_pass.run_pass(&mut world);
+        assert!(modulated > 0);
+        let mod_bead = world.beads.values().next().unwrap();
+        assert_eq!(mod_bead.vertices[0].width_mm, vw_pass.min_width_mm);
+        assert_eq!(mod_bead.vertices[1].width_mm, vw_pass.max_width_mm);
+    }
+
+    #[test]
+    fn test_multipattern_infill_generator_all_patterns() {
+        let square = PolygonContour2D {
+            vertices: vec![
+                [50.0, 50.0],
+                [80.0, 50.0],
+                [80.0, 80.0],
+                [50.0, 80.0],
+            ],
+            signed_area_mm2: 900.0,
+        };
+
+        // Monotonic solid skin
+        let skin_even = MultiPatternInfillGenerator::generate_monotonic_solid_skin(
+            &square, 0.20, 0, 0.20, 0.45,
+        );
+        assert!(!skin_even.is_empty());
+        assert_eq!(skin_even[0].role_tag, "Skin::Monotonic");
+
+        let skin_odd = MultiPatternInfillGenerator::generate_monotonic_solid_skin(
+            &square, 0.40, 1, 0.20, 0.45,
+        );
+        assert!(!skin_odd.is_empty());
+
+        // Grid
+        let grid = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::Grid, &square, 0.60, 2, 0.20, 0.45, 0.15,
+        );
+        assert!(!grid.is_empty());
+        assert_eq!(grid[0].role_tag, "Infill::Grid");
+
+        // Triangles
+        let tri = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::Triangles, &square, 0.60, 2, 0.20, 0.45, 0.15,
+        );
+        assert!(!tri.is_empty());
+        assert_eq!(tri[0].role_tag, "Infill::Triangles");
+
+        // Cubic3D
+        let cubic = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::Cubic3D, &square, 0.60, 2, 0.20, 0.45, 0.15,
+        );
+        assert!(!cubic.is_empty());
+        assert_eq!(cubic[0].role_tag, "Infill::Cubic3D");
+
+        // Lightning
+        let lightning = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::Lightning, &square, 0.60, 2, 0.20, 0.45, 0.15,
+        );
+        assert!(!lightning.is_empty());
+        assert_eq!(lightning[0].role_tag, "Infill::Lightning");
+
+        // Gyroid delegation
+        let gyroid = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::Gyroid, &square, 0.60, 2, 0.20, 0.45, 0.15,
+        );
+        assert!(!gyroid.is_empty());
+        assert_eq!(gyroid[0].role_tag, "Infill::Gyroid");
+    }
+
+    #[test]
+    fn test_gcode_stream_interpreter_and_vectra_ir_compiler() {
+        let mut interp = GcodeStreamInterpreter::new();
+
+        // Modal homing
+        let act = interp.parse_line("G28 ; Home all axes");
+        assert_eq!(act, GcodeAction::HomeAxes { x: true, y: true, z: true });
+
+        // Bed temp
+        let act = interp.parse_line("M190 S60");
+        assert_eq!(act, GcodeAction::SetBedTemp { temp_c: 60.0, wait: true });
+
+        // Hotend temp
+        let act = interp.parse_line("M109 S215");
+        assert_eq!(act, GcodeAction::SetHotendTemp { temp_c: 215.0, wait: true });
+
+        // Fan speed
+        let act = interp.parse_line("M106 S128");
+        assert_eq!(act, GcodeAction::SetFanSpeed { pwm: 128 });
+
+        // Linear moves
+        let act = interp.parse_line("G1 X100 Y100 Z0.2 E1.5 F3000");
+        match act {
+            GcodeAction::LinearMove { x_mm, y_mm, z_mm, e_mm, feedrate_mms, is_extruding } => {
+                assert_eq!(x_mm, 100.0);
+                assert_eq!(y_mm, 100.0);
+                assert_eq!(z_mm, 0.2);
+                assert_eq!(e_mm, 1.5);
+                assert!((feedrate_mms - 50.0).abs() < 1e-4);
+                assert!(is_extruding);
+            }
+            _ => panic!("Expected LinearMove"),
+        }
+
+        // Klipper macros
+        let act = interp.parse_line("SET_VELOCITY_LIMIT ACCEL=7000 ACCEL_TO_DECEL=3500");
+        assert_eq!(act, GcodeAction::SetAcceleration { print_accel_mms2: 7000.0, travel_accel_mms2: 3500.0 });
+
+        let act = interp.parse_line("SET_PRESSURE_ADVANCE ADVANCE=0.035");
+        assert_eq!(act, GcodeAction::SetPressureAdvance { k_pa: 0.035 });
+
+        let act = interp.parse_line("SET_INPUT_SHAPER SHAPER_FREQ_X=52.4 SHAPER_FREQ_Y=48.2");
+        assert_eq!(act, GcodeAction::SetInputShaper { freq_x_hz: 52.4, freq_y_hz: 48.2 });
+
+        let act = interp.parse_line("BED_MESH_CALIBRATE");
+        assert_eq!(act, GcodeAction::ProbeBedMesh);
+
+        // Compile multi-line Gcode text into VectraIR packets
+        let script = r#"
+            G28
+            G90
+            M82
+            M104 S215
+            M140 S60
+            G1 X10 Y10 Z0.20 E0.0 F3000
+            G1 X50 Y10 Z0.20 E2.0 F3000
+            G1 X50 Y50 Z0.20 E4.0 F3000
+            M400
+        "#;
+        let mut compiler = GcodeStreamInterpreter::new();
+        let (packets, actions) = compiler.compile_gcode_script_to_vectra_ir(script);
+        assert!(!packets.is_empty());
+        assert!(actions.len() >= 8);
+        for pkt in &packets {
+            assert!(pkt.verify(), "All compiled legacy Gcode spline packets must be validly sealed");
+        }
+    }
+
+    #[test]
+    fn test_pipeline_execute_full_layer_with_infill_and_supports() {
+        let square = PolygonContour2D {
+            vertices: vec![
+                [50.0, 50.0],
+                [100.0, 50.0],
+                [100.0, 100.0],
+                [50.0, 100.0],
+            ],
+            signed_area_mm2: 2500.0,
+        };
+
+        let tri_overhang = QuantizedTriangleMicron::from_mm(
+            [60.0, 60.0, 2.0],
+            [65.0, 70.0, 2.0],
+            [70.0, 60.0, 2.0],
+            0,
+        );
+
+        let mut pipeline = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), // support allowed (0.4 < 0.80)
+            215.0,
+        );
+
+        // Execute Layer 0 (solid skin)
+        let pkts_l0 = pipeline.execute_full_layer_with_infill_and_supports(
+            &[square.clone()],
+            &[tri_overhang],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
+        );
+        assert!(!pkts_l0.is_empty());
+        assert!(pkts_l0.iter().all(|p| p.verify()));
+
+        // Execute Layer 1 (sparse Grid infill + supports)
+        let pkts_l1 = pipeline.execute_full_layer_with_infill_and_supports(
+            &[square],
+            &[tri_overhang],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
+        );
+        assert!(!pkts_l1.is_empty());
+        assert!(pkts_l1.iter().all(|p| p.verify()));
+    }
+
+    struct TestTelemetryHook {
+        pub stages_visited: Vec<SlicerHookStage>,
+    }
+
+    impl SlicerPluginHook for TestTelemetryHook {
+        fn name(&self) -> &'static str {
+            "TestTelemetryHook"
+        }
+
+        fn on_stage(
+            &mut self,
+            stage: SlicerHookStage,
+            _world: &mut SliceWorld,
+            _ctx: &mut HookExecutionContext,
+        ) {
+            self.stages_visited.push(stage);
+        }
+    }
+
+    #[test]
+    fn test_slicer_plugin_manager_and_lifecycle_hooks() {
+        let mut manager = SlicerPluginManager::new();
+        assert_eq!(manager.hook_count(), 0);
+
+        let hook = Box::new(TestTelemetryHook {
+            stages_visited: Vec::new(),
+        });
+        manager.register_hook(hook);
+        assert_eq!(manager.hook_count(), 1);
+
+        let mut world = SliceWorld::new();
+        let mut ctx = HookExecutionContext::new(0, 0.20, 215.0, 0);
+
+        manager.execute_stage(SlicerHookStage::PreMultiWall, &mut world, &mut ctx);
+        manager.execute_stage(SlicerHookStage::PreInfill, &mut world, &mut ctx);
+        manager.execute_stage(SlicerHookStage::PostVectraIrCompile, &mut world, &mut ctx);
+
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreMultiWall), 1);
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreInfill), 1);
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PostVectraIrCompile), 1);
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreIngest), 0);
+    }
+
+    #[test]
+    fn test_cooling_fins_mouse_ears_and_aero_cooling() {
+        let cooling = CoolingFinPass::ad5m_default();
+
+        let square = PolygonContour2D {
+            vertices: vec![
+                [10.0, 10.0],
+                [50.0, 10.0],
+                [50.0, 50.0],
+                [10.0, 50.0],
+            ],
+            signed_area_mm2: 1600.0,
+        };
+
+        // Layer 0: Anti-warp mouse-ear pads at 4 convex corners
+        let ears = cooling.generate_anti_warp_mouse_ear_fins(&[square.clone()], 0.20, 0.20, 0.45);
+        assert_eq!(ears.len(), 4, "Square must spawn exactly 4 mouse-ear corner brims");
+        for ear in &ears {
+            assert_eq!(ear.role_tag, "Fin::AntiWarpMouseEar");
+            assert!(ear.is_closed_loop);
+            assert_eq!(ear.vertices.len(), 13); // 12 segments + 1 closing vertex
+        }
+
+        // Layer 1: Convective aero cooling fins aligned with front blower stream
+        let aero_fins = cooling.generate_aero_cooling_fins(&[square.clone()], 0.40, 0.20, 0.45);
+        assert!(!aero_fins.is_empty());
+        for fin in &aero_fins {
+            assert_eq!(fin.role_tag, "Fin::AeroCooling");
+            assert!(!fin.is_closed_loop);
+            assert_eq!(fin.vertices.len(), 2);
+        }
+
+        // Test run_pass integration
+        let mut world = SliceWorld::new();
+        let spawned_l0 = cooling.run_pass(&mut world, &[square.clone()], 0, 0.20, 0.20, 0.45);
+        assert_eq!(spawned_l0, 4);
+
+        let spawned_l1 = cooling.run_pass(&mut world, &[square], 1, 0.40, 0.20, 0.45);
+        assert!(spawned_l1 > 0);
+    }
+
+    #[test]
+    fn test_purge_ooze_coasting_and_helical_zhop() {
+        // Front bed purge line
+        let purge_beads = PurgeAndAntiOozePass::generate_ad5m_front_bed_purge_line(0.20);
+        assert_eq!(purge_beads.len(), 2);
+        assert_eq!(purge_beads[0].role_tag, "Purge::FrontStrip");
+        assert_eq!(purge_beads[0].vertices[0].y, 2.0);
+        assert_eq!(purge_beads[0].vertices[0].width_mm, 0.80);
+        assert_eq!(purge_beads[1].vertices[1].width_mm, 0.25);
+
+        // Prime tower loop
+        let tower = PurgeAndAntiOozePass::generate_prime_purge_tower_layer([100.0, 100.0], 15.0, 0.40, 1, 0.20);
+        assert_eq!(tower.role_tag, "Purge::PrimeTower");
+        assert!(tower.is_closed_loop);
+
+        // Viscoelastic coasting width taper
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: false,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.50, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.50, height_mm: 0.2 },
+                    BeadVertex { x: 20.0, y: 0.0, z: 0.4, width_mm: 0.50, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+
+        let pass = PurgeAndAntiOozePass::new_default();
+        let modified = pass.apply_viscoelastic_coasting_and_wipe(&mut world);
+        assert_eq!(modified, 1);
+        let bead = world.beads.values().next().unwrap();
+        assert!(bead.vertices[2].width_mm < 0.50, "Trailing vertex width must be tapered");
+
+        // Helical Z-hop anti-ooze spline moves
+        let [pkt1, pkt2] = PurgeAndAntiOozePass::generate_helical_zhop_anti_ooze_move(
+            [10.0, 10.0, 0.20],
+            [50.0, 50.0, 0.20],
+            0.40,
+        );
+        assert!(pkt1.verify(), "Helical lift packet must be validly sealed");
+        assert!(pkt2.verify(), "Rapid travel packet must be validly sealed");
+    }
+
+    #[test]
+    fn test_organic_tree_support_branches() {
+        let tri_overhang = QuantizedTriangleMicron::from_mm(
+            [20.0, 20.0, 4.0],
+            [25.0, 30.0, 4.0],
+            [30.0, 20.0, 4.0],
+            0,
+        );
+        let triangles = [tri_overhang];
+
+        let support_pass = OverhangSupportPass::new_default();
+        let mut world = SliceWorld::new();
+
+        // Layer at 1.0mm (< 4.0mm): should spawn tapered tree branch
+        let spawned = support_pass.generate_organic_tree_support_branches(
+            &mut world,
+            &triangles,
+            5,
+            1.0,
+            0.20,
+        );
+        assert!(spawned > 0);
+        let bead = world.beads.values().next().unwrap();
+        assert_eq!(bead.role_tag, "Support::OrganicTree");
+        assert!(bead.is_closed_loop);
+        assert_eq!(bead.vertices.len(), 9); // 8 segments + 1 closing vertex
+
+        // Layer at 5.0mm (> 4.0mm): should not spawn support
+        let spawned_high = support_pass.generate_organic_tree_support_branches(
+            &mut world,
+            &triangles,
+            25,
+            5.0,
+            0.20,
+        );
+        assert_eq!(spawned_high, 0);
+    }
+
+    #[test]
+    fn test_schwarz_diamond_and_adaptive_cubic_infill() {
+        let square = PolygonContour2D {
+            vertices: vec![
+                [50.0, 50.0],
+                [90.0, 50.0],
+                [90.0, 90.0],
+                [50.0, 90.0],
+            ],
+            signed_area_mm2: 1600.0,
+        };
+
+        // SchwarzDiamond
+        let diamond_beads = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::SchwarzDiamond,
+            &square,
+            1.0,
+            5,
+            0.20,
+            0.45,
+            0.15,
+        );
+        assert!(!diamond_beads.is_empty());
+        assert_eq!(diamond_beads[0].role_tag, "Infill::SchwarzDiamond");
+
+        // AdaptiveCubic
+        let adaptive_beads = MultiPatternInfillGenerator::generate_sparse_infill(
+            InfillPatternKind::AdaptiveCubic,
+            &square,
+            1.0,
+            5,
+            0.20,
+            0.45,
+            0.15,
+        );
+        assert!(!adaptive_beads.is_empty());
+        assert_eq!(adaptive_beads[0].role_tag, "Infill::AdaptiveCubic");
+    }
+
+    #[test]
+    fn test_brick_stack_radial_interlocking_keyways() {
+        let mut world = SliceWorld::new();
+
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0, // Even layer
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                    BeadVertex { x: 20.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1, // Odd layer
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.45, height_mm: 0.2 },
+                    BeadVertex { x: 20.0, y: 10.0, z: 0.4, width_mm: 0.45, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+
+        let pass = BrickStackPerimeterPass::new(0.50);
+        let modulated = pass.apply_radial_interlocking_keyways(&mut world);
+        assert_eq!(modulated, 2);
+
+        let even_bead = world.beads.values().find(|b| b.vertices[0].z == 0.2).unwrap();
+        assert!((even_bead.vertices[0].width_mm - 0.49).abs() < 1e-4);
+        assert!((even_bead.vertices[1].width_mm - 0.41).abs() < 1e-4);
+
+        let odd_bead = world.beads.values().find(|b| b.vertices[0].z == 0.4).unwrap();
+        assert!((odd_bead.vertices[0].width_mm - 0.41).abs() < 1e-4);
+        assert!((odd_bead.vertices[1].width_mm - 0.49).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_pipeline_adhesion_skirt_and_brim_modes() {
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [50.0, 50.0],
+                [80.0, 50.0],
+                [80.0, 80.0],
+                [50.0, 80.0],
+            ],
+            signed_area_mm2: 900.0,
+        };
+
+        // 1. Skirt
+        let mut pipeline_skirt = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        pipeline_skirt.profile.adhesion_kind = AdhesionKind::Skirt;
+        pipeline_skirt.profile.skirt_loops = 2;
+        let _ = pipeline_skirt.execute_full_layer_with_infill_and_supports(
+            &[contour.clone()],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        let has_skirt = pipeline_skirt
+            .world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Adhesion::Skirt");
+        assert!(has_skirt, "Pipeline must emit Adhesion::Skirt on Layer 0");
+
+        // 2. Brim
+        let mut pipeline_brim = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        pipeline_brim.profile.adhesion_kind = AdhesionKind::Brim;
+        pipeline_brim.profile.brim_loops = 3;
+        let _ = pipeline_brim.execute_full_layer_with_infill_and_supports(
+            &[contour],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        let has_brim = pipeline_brim
+            .world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Adhesion::Brim");
+        assert!(has_brim, "Pipeline must emit Adhesion::Brim on Layer 0");
+    }
+
+    #[test]
+    fn test_pipeline_solid_skin_detection_cross_layer() {
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [40.0, 40.0],
+                [70.0, 40.0],
+                [70.0, 70.0],
+                [40.0, 70.0],
+            ],
+            signed_area_mm2: 900.0,
+        };
+
+        let mut pipeline = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        let solid_cfg = SolidLayersConfig::new_default();
+        pipeline.profile.enable_solid_skin_detection = true;
+        pipeline.profile.solid_layers_top = solid_cfg.solid_layers_top as u8;
+        pipeline.profile.solid_layers_bottom = solid_cfg.solid_layers_bottom as u8;
+
+        // Layer 0: Terminal bottom layer should have SolidBottom skin
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour.clone()],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        let has_bottom_skin = pipeline
+            .world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Skin::SolidBottom");
+        assert!(has_bottom_skin, "Layer 0 must emit Skin::SolidBottom");
+    }
+
+    #[test]
+    fn test_pipeline_fuzzy_skin_outer_perimeter() {
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [30.0, 30.0],
+                [60.0, 30.0],
+                [60.0, 60.0],
+                [30.0, 60.0],
+            ],
+            signed_area_mm2: 900.0,
+        };
+
+        let mut pipeline = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        let f_cfg = FuzzySkinConfig::new_default();
+        pipeline.profile.enable_fuzzy_skin = true;
+        pipeline.profile.fuzzy_skin_thickness_mm = f_cfg.thickness_mm as f32;
+        pipeline.profile.fuzzy_skin_point_distance_mm = f_cfg.point_distance_mm as f32;
+
+        // Layer 0: invariant check -> outer wall must NOT be jittered
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour.clone()],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        let layer0_outer = pipeline
+            .world
+            .beads
+            .values()
+            .find(|b| b.role_tag == "Perimeter::Outer")
+            .unwrap();
+        // Untouched base perimeter loop (6 vertices with closure)
+        assert_eq!(layer0_outer.vertices.len(), 6);
+
+        // Layer 1: upper layer -> outer wall MUST receive subdivision and jitter
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        let layer1_outer = pipeline
+            .world
+            .beads
+            .values()
+            .filter(|b| b.role_tag == "Perimeter::Outer" && b.vertices[0].z > 0.3)
+            .next()
+            .unwrap();
+        assert!(
+            layer1_outer.vertices.len() > 10,
+            "Upper layer outer wall must be subdivided with jitter"
+        );
+    }
+
+    #[test]
+    fn test_pipeline_bridging_and_ironing_integration() {
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [10.0, 10.0],
+                [50.0, 10.0],
+                [50.0, 30.0],
+                [10.0, 30.0],
+            ],
+            signed_area_mm2: 800.0,
+        };
+
+        let mut pipeline = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        let _ = BridgeConfig::new_default();
+        let _ = IroningConfig::new_default();
+        pipeline.profile.enable_bridging = true;
+        pipeline.profile.enable_ironing = true;
+
+        // Terminal top layer 9 of 10
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour],
+            &[],
+            9,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+
+        let has_ironing = pipeline
+            .world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Ironing::Pass");
+        assert!(has_ironing, "Top layer must emit Ironing::Pass beads");
+    }
+
+    #[test]
+    fn test_pipeline_travel_optimization_and_adaptive_layers() {
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [0.0, 0.0],
+                [30.0, 0.0],
+                [30.0, 30.0],
+                [0.0, 30.0],
+            ],
+            signed_area_mm2: 900.0,
+        };
+
+        let mut pipeline = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        let _ = TravelPlannerConfig::new_default();
+        let _ = AdaptiveLayerConfig::new_default();
+        pipeline.profile.enable_travel_opt = true;
+
+        let packets = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour],
+            &[],
+            1,
+            5,
+            InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        assert!(!packets.is_empty(), "Travel-optimized pipeline must emit sealed spline packets");
+
+        // Test adaptive layer planner integration
+        let t_vert = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 0.0],
+            [20.0, 10.0, 0.0],
+            [10.0, 10.0, 1.0],
+            0,
+        );
+        let allocations = pipeline.plan_adaptive_layers(&[t_vert], 0.0, 1.0);
+        assert!(!allocations.is_empty());
+        for w in allocations.windows(2) {
+            let step = (w[1].layer_height_mm - w[0].layer_height_mm).abs();
+            assert!(step <= 0.0401, "Smoothing step constraint violated: {}", step);
+        }
+    }
+}
+
+

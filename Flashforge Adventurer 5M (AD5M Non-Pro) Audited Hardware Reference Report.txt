@@ -1,0 +1,322 @@
+﻿Flashforge Adventurer 5M (AD5M Non-Pro) Hardware Reference Report
+1. Silicon Architecture & Host Co-Processing Infrastructure
+Context & Strategic Importance
+The Flashforge Adventurer 5M (AD5M Non-Pro) employs an asymmetric, multi-node embedded compute architecture designed to balance high-level application throughput with deterministic real-time motion execution. At the apex of this control topology is the host System-on-Chip (SoC), which manages high-speed file ingestion, kinematic planning, user interface rendering, and network communications. Understanding the memory maps, bus topologies, clock trees, and co-processor allocations of this host architecture is critical for bare-metal firmware design, Board Support Package (BSP) development, and micro-Linux optimization. Proper configuration of the host silicon ensures absolute system stability, prevents direct-memory-access (DMA) cache coherency faults, and provides the computational headroom required for non-causal trajectory generation and real-time vibration compensation.
+                  +------------------------------------------------------------------+
+                  |               Allwinner T113-S3 Host SoC Architecture            |
+                  |                                                                  |
+                  |  +------------------------------------------------------------+  |
+                  |  |          Dual-Core ARM Cortex-A7 @ 1.2 GHz                |  |
+                  |  |  [0x4000_0000 - 0x47DF_FFFF]: 126 MB WBWA Cached RAM      |  |
+                  |  |  [0x47E0_0000 - 0x47FF_FFFF]:   2 MB Uncached DMA Arena   |  |
+                  |  +------------------------------------------------------------+  |
+                  |                                |                                 |
+                  |        +-----------------------+-----------------------+         |
+                  |        |                                               |         |
+                  |        v                                               v         |
+                  |  +---------------------------+   +----------------------------+  |
+                  |  | Cadence HiFi4 DSP @ 600MHz|   | XuanTie C906 RISC-V Core   |  |
+                  |  | (Active: STFT/RLS e_a[n]) |   | (**NOT BONDED OUT / UNUSED**)| |
+                  |  +---------------------------+   +----------------------------+  |
+                  +------------------------------------------------------------------+
+
+
+Silicon Topology Analysis
+* Main Compute Core:  The primary application processor is an Allwinner T113-S3 SoC integrating a Dual-Core ARM Cortex-A7 executing at up to 1.2 GHz with hardware ARM NEON VFPv4 SIMD extensions. The SoC integrates 128 MB of System-in-Package (SIP) DDR3 SDRAM mapped from physical address 0x4000_0000 to 0x47FF_FFFF, permanently binding the system memory footprint and mandating zero-copy memory management routines.
+* Uncached DMA Memory Carve-Out:  Mapping the entire 128 MB DDR3 array as Write-Back Write-Allocate (ATTR_NORMAL_WBWA) causes severe cache coherency failures for Ethernet MAC (EMAC), USB EHCI/OHCI, eMMC (SMHC2), and UART DMA descriptors. To guarantee coherency without software invalidation penalties, the top 2 MB of DDR3 (0x47E0_0000–0x4800_0000) must be carved out as uncached Device/Coherent memory (ATTR_DEVICE). This leaves 126 MB (0x4000_0000–0x47DF_FFFF) for cached application code and dynamic heap allocation, while descriptor rings and display framebuffers reside in the 2 MB uncached arena.
+* Co-Processor Allocations:  While the underlying die family (sun8iw20) contains multiple execution domains, the T113-S3 variant specifically bonds out a single Cadence HiFi4 DSP operating at 600 MHz. This DSP is mapped via the hardware Message Box (MSGBOX at physical address 0x0300_3000) and executes real-time Short-Time Fourier Transform (STFT) spectral analysis and Recursive Least Squares (RLS) system identification. Processing  $3.2\text{ kHz}$  LIS2DW12TR accelerometer telemetry streamed over SPI1/UART1, the DSP computes the real-time structural residual acceleration error vector:  $$\mathbf{e}an = \mathbf{a}{\text{meas}}n - \ddot{\mathbf{q}}_{\text{ref}}n$$  Crucially, the 64-bit XuanTie C906 RISC-V core present in sibling silicon (such as the Allwinner D1s/F133) is  NOT  bonded out on the T113-S3 silicon package and cannot be addressed or utilized under any circumstances.
+* Storage Sub-system:  Non-volatile system storage consists of an onboard 8 GB eMMC 5.0 flash memory module. This IC is wired directly to the Allwinner SMHC2 storage controller at physical base address 0x0402_2000 (controllers SMHC0 and SMHC1 are restricted to 4-bit bus widths). SMHC2 operates in an 8-bit Single Data Rate (SDR) mode clocked at 50 MHz. Bus gating and resets are controlled via the Clock Control Unit (CCU) at offset 0x0838 (SMHC2_CLK_REG) and offset 0x084C (SMHC_BGR_REG, Bit 2 for gating, Bit 18 for reset).
+Clocking Mechanics & Serial Baud Error Correction
+High-speed inter-MCU communication between the T113-S3 host and downstream microcontrollers depends on standard 230,400 baud serial channels (/dev/ttyS1 for the Toolhead E-Board and /dev/ttyS5 for the Mainboard Motion MCU). Sourcing the APB2 peripheral clock from the default  $24\text{ MHz}$  High-Frequency Oscillator (HOSC) generates an unacceptable timing drift:$$\text{Divisor}{\text{default}} = \frac{24,000,000}{16 \times 230,400} = 6.5104 \xrightarrow{\text{truncated}} 6 \implies \text{Actual Baud} = \frac{24,000,000}{16 \times 6} = 250,000\text{ baud}$$This truncation introduces an  +8.51% timing error , exceeding the maximum  $\pm2.5\%$  asynchronous receiver tolerance and causing frame corruption, byte dropping, and parity faults.To eliminate this timing error, the APB2 clock source in CCU register APB2_CLK_REG (physical address 0x0200_1524) must be re-parented to PLL_PERIPH0(1X) operating at 600 MHz, applying a pre-divider  $N=1$  and a division factor  $M=4$ . This yields a peripheral clock frequency:$$f{\text{APB2}} = \frac{600,000,000\text{ Hz}}{1 \times 4} = 150\text{ MHz}$$Calculating the exact 16550 UART Divisor Latch (DLL/DLH) setting against  $f_{\text{APB2}} = 150\text{ MHz}$ :$$\text{Divisor}_{\text{corrected}} = \text{round}\left(\frac{150,000,000}{16 \times 230,400}\right) = \text{round}(40.69) = 41$$$$\text{Actual Baud} = \frac{150,000,000}{16 \times 41} = 228,658\text{ baud}$$$$\text{Timing Error} = \frac{228,658 - 230,400}{230,400} = -0.756\%$$Shifting the APB2 clock tree reduces serial timing error from +8.51% down to  -0.756% , placing communication well within safe asynchronous receiver margins.
+Domain Data Summary Table
+Hardware Parameter,Specification / Value,Physical Base Address / Register,Operational Mode / Configuration
+Host Application SoC,Allwinner T113-S3 Dual Cortex-A7 @ 1.2 GHz,N/A,"ARMv7-A, NEON VFPv4, Hard-Float"
+Application Memory,126 MB SIP DDR3 SDRAM,0x4000_0000 - 0x47DF_FFFF,Cached Write-Back Write-Allocate (ATTR_NORMAL_WBWA)
+DMA Descriptor Arena,2 MB Uncached Memory Carve-Out,0x47E0_0000 - 0x4800_0000,Uncached Device/Coherent (ATTR_DEVICE)
+On-Die DSP,Cadence HiFi4 DSP @ 600 MHz,MSGBOX 0x0300_3000,Real-time STFT & RLS residual error  $\mathbf{e}_an$  tracking
+On-Die RISC-V Core,XuanTie C906 RISC-V,N/A,NOT BONDED OUT / UNUSABLE
+Storage Controller,8 GB eMMC 5.0 Flash Memory,SMHC2 0x0402_2000,8-bit SDR mode @ 50 MHz
+eMMC Clock / Gate,CCU SMHC2 Registers,0x0200_1838 / 0x0200_184C,"Bit 2 Gate Enable, Bit 18 Reset Release"
+APB2 Peripheral Clock,Sourced from PLL_PERIPH0(1X),0x0200_1524 (APB2_CLK_REG),"$N=1, M=4 \implies f_{\text{APB2}} = 150\text{ MHz}$"
+Host Serial Channels,/dev/ttyS1 (Tool) & /dev/ttyS5 (Motion),0x0250_0400 / 0x0250_1400,"230,400 baud (Divisor = 41, -0.756% error)"
+Analytical Impact ("So What?")
+Re-parenting the APB2 clock tree to achieve a -0.756% serial baud error eliminates inter-MCU byte corruption, preventing motion stalls during continuous multi-axis interpolation. Partitioning system RAM into a 126 MB cached application domain and a 2 MB uncached DMA descriptor arena prevents hardware cache incoherency faults across eMMC, USB, and network controllers. Finally, enforcing 8-bit DMA transfers via SMHC2 directly to eMMC avoids file-descriptor read latency and eliminates out-of-memory (OOM) crashes during print file ingestion.
+Connective Transition
+With host silicon memory domains, clock trees, and communication buses established, analysis shifts to the real-time motion actuation infrastructure driven by the mainboard controller.
+2. Motion System, Kinematics & Motion Controller Pinouts
+Context & Strategic Importance
+The Flashforge Adventurer 5M utilizes a CoreXY kinematic structure where positional actuation in the X/Y Cartesian plane is governed by two orthogonal belt loops driven by stationary gantry motors (Motor A and Motor B). Because CoreXY kinematics couple both X and Y motor outputs ( $X = A + B$ ,  $Y = A - B$ ), pulse synchronization or timing jitter directly distorts printed geometry. The motion system relies on a centralized mainboard microcontroller executing deterministic dual-channel DMA pulse generation to drive direct-soldered stepper interface silicon under high accelerations.
+                        CoreXY Motion Kinematics Topology
+                        
+                      [Motor A] (PC1/PC0)   [Motor B] (PA3/PA2)
+                           \                     /
+                            \                   /
+                             +-----------------+
+                             |  Toolhead Carriage |
+                             |  (X/Y Motion)   |
+                             +-----------------+
+                                      |
+                           [Z Lead Screw Motor] (PC4/PA7)
+
+
+Mainboard MCU & Stepper Driver Specification
+* Mainboard Microcontroller:  Centralized real-time motion control is governed by a Nations Tech N32G455VEL7 microcontroller (ARM Cortex-M4F running at 144 MHz with hardware FPU, 512 KB Flash, and 144 KB SRAM in an LQFP100 package). The register map follows an STM32F103-style architecture, placing GPIO control on the APB2 bus with 4-bit pin configuration registers (GPIOx_PL_CFG / GPIOx_PH_CFG) and Port Bit Set/Clear registers (GPIOx_PBSC at offset 0x10).
+* Dual-Channel Timer/DMA Step Generation Engine:  Pulse generation operates at  $40\text{ kHz}$  ( $25\ \mu\text{s}$  sub-ticks, 10 sub-ticks per  $250\ \mu\text{s}$  kinodynamic frame) driven by hardware timer TIM1. To output step and direction signals across separate GPIO ports without software timing jitter, TIM1 drives two synchronized DMA channels:
+* TIM1_CH1 (DMA1_CH2): Streams 32-bit PBSC masks directly to GPIOA->PBSC (0x4001_0810) for Y-Step (PA3) and Y-Dir (PA2).
+* TIM1_CH2 (DMA1_CH3): Streams 32-bit PBSC masks directly to GPIOC->PBSC (0x4001_1010) for X-Step (PC1), X-Dir (PC0), and Z-Step (PC4).
+* TIM1_UP Interrupt/Compare Reset: A hardware compare match delayed by  $1.0\ \mu\text{s}$  writes a fixed bit-clear mask to GPIOA->PBSC and GPIOC->PBSC, guaranteeing clean  $1.0\ \mu\text{s}$  step pulses without CPU overhead.
+* Trinamic Stepper Driver Integration:  Motor control is handled by four Trinamic TMC2209 driver ICs soldered directly to the mainboard PCB with top-mounted aluminum heatsinks and bottom thermal vias.
+* Sense Resistors:  Fixed at  $R_{\text{sense}} = 0.100\ \Omega$  ( $100\text{ m}\Omega$ ).
+* UART Bus Addressing:  Rather than multiplexing drivers onto a shared bus, the mainboard routes  dedicated, single-wire UART lines  to each driver (PC2 for X, PA4 for Y, PC5 for Z, and eboard:PB10 for Extruder). Every driver is hardwired to slave address 0x00.
+* Chopper Modes:  Configured for StealthChop2 or SpreadCycle mode with 16 microsteps and 256-microstep interpolation.
+Exact Axis Pinout & Current Parameters
+* X-Axis Stepper (CoreXY Motor A):
+* Step Pin: PC1
+* Direction Pin: PC0
+* Enable Pin: !PA1 (Active-Low)
+* UART Pin: PC2 (Dedicated line, Slave Address 0x00)
+* RMS Current:  $0.90\text{ A}$  (Peak  $\approx 1.27\text{ A}$ )
+* Y-Axis Stepper (CoreXY Motor B):
+* Step Pin: PA3
+* Direction Pin: PA2
+* Enable Pin: !PA6 (Active-Low)
+* UART Pin: PA4 (Dedicated line, Slave Address 0x00)
+* RMS Current:  $0.90\text{ A}$  (Peak  $\approx 1.27\text{ A}$ )
+* Z-Axis Stepper (Build Platform Lead Screw):
+* Step Pin: PC4
+* Direction Pin: PA7
+* Enable Pin: !PB1 (Active-Low)
+* UART Pin: PC5 (Dedicated line, Slave Address 0x00)
+* RMS Current:  $0.60\text{ A}$  (Peak  $\approx 0.85\text{ A}$ )
+Split-MCU Homing Loop Protocol
+Physical limit detection for X and Y axes relies on physical mechanical microswitches, creating an inter-MCU functional dependency:
+1. Physical Sensor Wiring:  The X-axis limit switch (!eboard:PA15) and Y-axis limit switch (!eboard:PB11) are wired to the  Toolhead E-Board MCU  (connected to the host via /dev/ttyS1), positioned at the  $110\text{ mm}$  mid-travel origin mark.
+2. Inter-MCU Execution Path:  The X and Y stepper motors are driven directly by the  Mainboard MCU  (connected to the host via /dev/ttyS5). Because limit switches and motor drivers reside on separate microcontrollers, homing requires a synchronized split-MCU protocol:
+3. During homing, the Toolhead E-Board MCU samples PA15 and PB11 at  $10\text{ kHz}$ .
+4. Upon switch contact, the Toolhead MCU transmits a high-priority 4-byte interrupt frame over /dev/ttyS1 to Core 1 of the T113-S3 host.
+5. Core 1 processes the interrupt and halts step frame generation over /dev/ttyS5 to the Mainboard MCU.
+6. Homing executes in two phases: an initial search at  $25\text{ mm/s}$ , a  $5\text{ mm}$  retract, and a final slow latch at  $2.5\text{ mm/s}$  (restricting position uncertainty to  $\le 625\text{ nm}$  per  $250\ \mu\text{s}$  tick).
+Domain Data Summary Table
+Axis / Motor Domain,Step Pin,Direction Pin,Enable Pin,Driver UART Pin,Driver Slave Addr,$R_{\text{sense}}$  Value,Programmed RMS Current,Homing Switch Pin
+X-Axis (Motor A),PC1,PC0,!PA1,PC2,0x00,$0.100\ \Omega$,$0.90\text{ A}$,!eboard:PA15 (Toolhead)
+Y-Axis (Motor B),PA3,PA2,!PA6,PA4,0x00,$0.100\ \Omega$,$0.90\text{ A}$,!eboard:PB11 (Toolhead)
+Z-Axis (Vertical),PC4,PA7,!PB1,PC5,0x00,$0.100\ \Omega$,$0.60\text{ A}$,Under-Bed Strain Bridge
+Extruder Motor,eboard:PB14,!eboard:PB15,!eboard:PB3,eboard:PB10,0x00,$0.100\ \Omega$,$0.80\text{ A}$,N/A
+Analytical Impact ("So What?")
+Implementing a dual-channel DMA step engine (TIM1_CH1/DMA1_CH2 for GPIOA and TIM1_CH2/DMA1_CH3 for GPIOC) with a  $1.0\ \mu\text{s}$  hardware compare reset eliminates CPU step-generation jitter. Point-to-point dedicated UART routing per TMC2209 driver prevents bus collisions. However, because endstop microswitches are physically wired to the Toolhead MCU while drivers reside on the Mainboard MCU, the host must execute a low-latency split-MCU interrupt protocol to prevent gantry frame impact during homing.
+Connective Transition
+Having established the central motion controller and kinematic actuation infrastructure, analysis shifts to the electronics, extrusion, and telemetry hardware mounted on the moving toolhead carriage.
+3. Toolhead E-Board, Hotend Subsystem & Vibration Telemetry
+Context & Strategic Importance
+The AD5M Toolhead breakout module (E-Board) consolidates extrusion drive, thermal conditioning, cooling, and inertial telemetry onto a single PCB on the moving carriage. Interfaced to the host via high-speed serial (/dev/ttyS1 at 230,400 baud), this distributed node reduces carriage mass while offloading local high-frequency PWM switching and sensor polling from the mainboard controller.
+                    Toolhead E-Board Subsystem Architecture
+                    
+     +--------------------------------------------------------------------+
+     |                      Toolhead Carriage PCB                         |
+     |                                                                    |
+     |  +------------------+  +-------------------+  +-----------------+  |
+     |  | Extruder Stepper |  | 50W 24V Ceramic   |  | LIS2DW12TR MEMS |  |
+     |  | (PB14/PB15/PB3)  |  | Cartridge Heater  |  | Accelerometer   |  |
+     |  | Current: 0.80A   |  | (PA8 PWM / PB7 En)|  | (SPI1 Interface)|  |
+     |  +------------------+  +-------------------+  +-----------------+  |
+     |                                                                    |
+     |  +------------------+  +-------------------+  +-----------------+  |
+     |  | NTC 3950 Thermal |  | Heatbreak Fan 24V |  | Part Cooling Fan|  |
+     |  | Sensor (PA0 ADC) |  | (PB4 Auto > 50°C) |  | Blower (PB5 PWM)|  |
+     |  +------------------+  +-------------------+  +-----------------+  |
+     +--------------------------------------------------------------------+
+
+
+Hotend Assembly & Thermal Delivery
+* Mechanical & Thermal Assembly:  Features a quick-detachable 24V 50W cylindrical ceramic cartridge heater providing a 360-degree heating envelope around the melt zone. The assembly heats from 25°C to 200°C in 35 seconds, with a maximum certified continuous operating temperature of  280°C .
+* Extruder Drive Parameters:  Direct-drive extrusion is powered by a compact NEMA 14 pancake stepper motor paired with a reduction gearset ( $4.40\text{ mm}$  rotational distance for  $1.75\text{ mm}$  filament).
+* Step Pin: eboard:PB14
+* Direction Pin: !eboard:PB15
+* Enable Pin: !eboard:PB3
+* Driver UART Pin: eboard:PB10 (TMC2209 address 0x00,  $R_{\text{sense}} = 0.100\ \Omega$ , RMS current =  $0.80\text{ A}$ )
+* Electrical & Sensor Interfaces:
+* Hotend Thermistor: Standard  $100\text{ k}\Omega$  NTC 3950 sensor wired to analog pin eboard:PA0.
+* Heater Element Control: Low-side N-MOSFET PWM on eboard:PA8, paired with a hardware power gate enable line on eboard:PB7.
+* Heatbreak Fan: 24V axial cooling fan on eboard:PB4, automatically triggered when nozzle temperature exceeds 50°C.
+* Part Cooling Fan: 24V high-RPM centrifugal blower on eboard:PB5 driving dual cooling ducts.
+Inertial Sensor Array
+* MEMS Accelerometer:  A 3-axis digital MEMS accelerometer (LIS2DW12TR) is mounted directly on the toolhead PCB to capture dynamic mechanical vibration during printing.
+* Bus Interface Configuration:  The accelerometer connects to the Toolhead MCU over a dedicated SPI1 bus:
+* Chip Select (CS): eboard:PA4
+* SPI Clock (SCK): eboard:PA5
+* Master In Slave Out (MISO): eboard:PA6
+* Master Out Slave In (MOSI): eboard:PA7
+* Sampling Capability: Operating Data Rates (ODR) up to  $3.2\text{ kHz}$  continuously stream 12-bit acceleration data over /dev/ttyS1 to the host's HiFi4 DSP for input shaper calibration.
+CRITICAL NEGATIVE CONSTRAINT (Nozzle Sensors)
+Mandatory Hardware Definition:  There are  ZERO  load cells, strain gauges, piezoresistive sensors, or pressure transducers attached to the nozzle, heater block, heatbreak, or toolhead carriage assembly. The toolhead mechanical interface is completely rigid. No touch-probing force detection occurs on the toolhead carriage.
+Domain Data Summary Table
+Toolhead Interface,Pin Assignment,Electrical Operating Parameter,Functional Role / Threshold
+Extruder Step / Dir,eboard:PB14 / !eboard:PB15,Digital Output,NEMA 14 Pancake Stepper Control
+Extruder Enable / UART,!eboard:PB3 / eboard:PB10,TMC2209 ( $0.100\ \Omega$ ),$0.80\text{ A}$  RMS current limit
+50W Heater Output,eboard:PA8 (PWM) / PB7 (Gate),24V DC MOSFET Switching,25°C to 200°C in 35s (280°C Max)
+Hotend Thermistor,eboard:PA0,Analog ADC Input,$100\text{ k}\Omega$  NTC 3950 Sensing
+Heatbreak Fan,eboard:PB4,24V DC PWM Output,Automated trigger at  $T > 50^\circ\text{C}$
+Part Cooling Blower,eboard:PB5,24V DC High-Speed PWM,Dual-outlet part cooling duct
+Accelerometer SPI1 CS,eboard:PA4,SPI Chip Select (Active Low),LIS2DW12TR Bus Control
+Accelerometer SPI1 Bus,"PA5 (SCK), PA6 (MISO), PA7 (MOSI)",SPI1 Hardware Peripheral,Up to  $3.2\text{ kHz}$  continuous streaming
+Nozzle Force Sensors,NONE,N/A,ZERO sensors on nozzle/toolhead
+Analytical Impact ("So What?")
+Offloading thermal PWM and extruder control to the Toolhead E-Board reduces carriage mass, optimizing CoreXY dynamics. Sampling the LIS2DW12TR accelerometer over SPI1 at  $3.2\text{ kHz}$  provides high-rate data to the host DSP for input shaper calibration. Confirming the complete absence of nozzle force sensors establishes that all automated bed leveling routines must rely on force detection mechanisms embedded under the build plate.
+Connective Transition
+With the toolhead hardware confirmed as a rigid, sensorless assembly, the bed structure and under-bed contact detection mechanics are evaluated next.
+4. Heated Bed Assembly & Under-Bed Strain Gauge Leveling Protocol
+Context & Strategic Importance
+To achieve reliable automated bed leveling without increasing toolhead mass, the AD5M isolates contact force sensing beneath the print bed. By converting the build platform into a multi-point force sensor, the system measures physical nozzle-to-bed contact forces directly through the lower bed support frame.
+                    Under-Bed Strain Gauge Leveling Infrastructure
+                    
+                         [Toolhead Nozzle (Rigid Structure)]
+                                          |
+                                          v (Downward Probe Contact)
+                +---------------------------------------------------+
+                | 220x220mm PEI Spring Steel + Aluminum Heat Plate  |
+                +---------------------------------------------------+
+                   |             |                     |             |
+                   v             v                     v             v
+             [Scale Point 1] [Scale Point 2]     [Scale Point 3] [Scale Point 4]
+                +---------------------------------------------------+
+                |  Under-Bed Carrier Bracket (4-Point Strain Bridge)|
+                +---------------------------------------------------+
+                                          |
+                                          v (Analog Differential Microvolts)
+                +---------------------------------------------------+
+                | 24-Bit Sigma-Delta ADC (U4) + Sub-MCU U7          |
+                | (Commands: H1 Tare, H2 Calibration, H7 Telemetry) |
+                +---------------------------------------------------+
+                                          |
+                                          v (Active-Low Interrupt)
+                +---------------------------------------------------+
+                | Mainboard Pin !PB4 (Trigger Threshold: 200g-216g) |
+                +---------------------------------------------------+
+
+
+Heated Bed Specifications
+* Build Surface & Platform:   $220 \times 220\text{ mm}$  usable print region consisting of a  $3\text{ mm}$  aluminum heat spreader plate topped with a high-temperature magnetic sheet and a flexible textured PEI spring steel build plate.
+* Heating Element & Drive:  24V 200W–250W silicone heating element mounted to the underside of the aluminum bed plate. It is switched via a low-side power N-MOSFET driven by Mainboard MCU pin PB9 (TIM4_CH4 PWM output).
+* Thermal Monitoring:  A  $100\text{ k}\Omega$  NTC 3950 thermistor is potted in the bed center and read via analog pin PC3 (ADC1_IN13). System firmware enforces a continuous operating limit of  110°C .
+Under-Bed 4-Point Load-Cell Leveling Architecture
+* Physical Sensing Assembly:  The heated bed mounts to the vertical Z-axis carrier frame through a 4-point strain gauge bridge suspension (Flashforge Build Plate Scale Assembly). Force applied anywhere on the build plate transmits downward into these four strain elements.
+* Signal Conditioning & Sub-MCU Processing:  Differential microvolt-level signals from the strain bridges are digitized by a 24-bit  $\Sigma$ - $\Delta$  ADC (IC U4) and processed by a dedicated load-cell Sub-MCU (U7, part number STS8G1K08A).
+* Sub-MCU Serial Command Protocol:  The Mainboard MCU manages Sub-MCU U7 through discrete serial frame commands:
+* H1 Command (Tare / Zero-Point Reset): Re-zeroes the scale baseline prior to probing a mesh point. This tares out static weights, including custom build plates, bed clips, and thermal expansion strains.
+* H2 / H3 Commands (Gain & Scale Factor Calibration): Calibrates strain gauge ADC gain slope against reference loads (e.g., a  $500\text{ g}$  test weight).
+* H7 Command (Real-Time Weight Telemetry): Initiates continuous polling of instantaneous bed force to detect mechanical binding or nozzle snags.
+* Touch Probe Trigger Parameters:  During probing sequences, the nozzle descends until contacting the bed surface. Downward force deflects the underlying strain bridges. When force exceeds  200g to 216g  ( $\approx 2.0\text{ N}$ ), Sub-MCU U7 asserts an active-low digital interrupt on Mainboard MCU pin !PB4. The Mainboard MCU latches the Z-step position to record bed surface topography.
+Domain Data Summary Table
+Subsystem Component,Hardware Pin / IC,Electrical / Logic Parameter,Operational Range / Function
+Bed Heater MOSFET,Mainboard PB9,24V DC PWM (TIM4_CH4),200W–250W silicone heater drive
+Bed Thermistor ADC,Mainboard PC3,ADC1_IN13 Analog Input,$100\text{ k}\Omega$  NTC 3950 (110°C Max Limit)
+Strain Gauge AFE ADC,IC U4,24-Bit  $\Sigma$ - $\Delta$  Differential ADC,Digitizes 4-point strain bridge output
+Load-Cell Sub-MCU,IC U7 (STS8G1K08A),Dedicated Sub-Controller,"Executes Tare (H1), Cal (H2), Telemetry (H7)"
+Probe Trigger Line,Mainboard !PB4,Active-Low Digital Interrupt,Triggers at  200g–216g  ( $\approx 2.0\text{ N}$ ) force
+Build Surface Area,Mechanical Plate,Flexible PEI Sheet / Steel,$220 \times 220\text{ mm}$  usable footprint
+Analytical Impact ("So What?")
+Locating load cells under the bed platform eliminates toolhead mass, lowering gantry momentum during rapid directional changes. Furthermore, executing an H1 tare command prior to probing each grid location cancels out zero-point drift caused by thermal expansion of the aluminum heat spreader during pre-heating.
+Connective Transition
+Having detailed the motion, toolhead, and bed leveling hardware, the report next addresses the user interface, communications infrastructure, and power supply.
+5. Display, Touch Interface, Communications & Power Subsystem
+Context & Strategic Importance
+System usability, network connectivity, and power distribution rely on auxiliary hardware blocks. The user interface infrastructure bridges host processing with display panels, while onboard communication controllers handle remote print streaming and management. Supporting these subsystems requires a power distribution network designed to maintain stable voltage rails under transient thermal and mechanical loads.
+                  Power Distribution & Peripheral Infrastructure
+                  
+                  +----------------------------------------------+
+                  |  Enclosed 24V DC 350W Power Supply (14.6A)   |
+                  +----------------------------------------------+
+                                         |
+            +----------------------------+----------------------------+
+            |                            |                            |
+            v                            v                            v
+   +------------------+         +------------------+         +------------------+
+   | Heated Bed 24V   |         | Hotend Heater    |         | Logic Rails      |
+   | (200W-250W Peak) |         | Cartridge (50W)  |         | Step Motors (~35W|
+   +------------------+         +------------------+         | Fans/Logic (~15W)|
+                                                             +------------------+
+                                                             | Peak Draw: ~320W |
+                                                             +------------------+
+
+
+Display & Touch Architecture
+* Parallel Display Interface:  The user interface uses a 4.3-inch color LCD panel driven by the T113-S3 Display Engine 2.0 (DE2.0) and Timing Controller (TCON_LCD). The interface utilizes a parallel RGB TTL bus mapped across Port D pins PD0 through PD25:
+* PD0–PD7: Blue data lines (LCD_D0–LCD_D7)
+* PD8–PD15: Green data lines (LCD_D8–LCD_D15)
+* PD16–PD21: Red data lines (LCD_D16–LCD_D21)
+* PD22–PD25: Clock and Synchronization controls (LCD_CLK, LCD_DE, LCD_HSYNC, LCD_VSYNC)
+* Capacitive Touch Controller:  Touch interaction is managed by a Goodix GT911 capacitive touch IC mounted on the display bezel, connected to the host TWI2 (I2C) peripheral bus:
+* I2C Clock (SCK): PE0
+* I2C Data (SDA): PE1
+* Touch Interrupt (INT): PE2 (External Interrupt EXTI2)
+* Touch Reset (RST): PE3 (GPIO Output)
+Networking Infrastructure
+* Wired Connectivity:  Local area networking uses an integrated 10/100M Ethernet MAC inside the T113-S3 host SoC at physical base address 0x0450_0000, connected via RMII to a physical RJ-45 jack.
+* Wireless Connectivity:  Wireless communications use a Realtek 2.4 GHz 802.11b/g/n Wi-Fi module connected to host controller SMHC1 (physical base address 0x0402_1000) in 4-bit SDIO mode.
+Chamber Fan Realignment (Open-Frame AD5M Constraint)
+Hardware Configuration Boundary:  The Flashforge Adventurer 5M (Non-Pro) is an  open-frame printer . Unlike the enclosed AD5M Pro variant, the Non-Pro model  does NOT ship with an enclosed chamber fan  installed. On the mainboard, the chamber fan header connected to pin PC6 is unpopulated/optional. Firmware policies must treat PC6 as an unpopulated optional feature. Active chassis cooling is restricted to the stepper driver cooling fan on pin PB7 and auxiliary cooling fans on PB6 / PB8.
+Power Distribution Unit (PSU)
+* Power Supply Specifications:  Electrical power is supplied by an enclosed 24V DC switching power supply rated for  350W continuous output at 14.6A .
+* System Power Budgeting Analysis:
+* Heated Bed (24V 200W–250W peak draw):  $\sim 250\text{ W}$  max
+* Hotend Ceramic Cartridge (24V 50W draw):  $50\text{ W}$  max
+* Stepper Motors (X, Y, Z, Extruder operating combined):  $\sim 35\text{ W}$
+* Fans, Touchscreen, Host SoC, Mainboard Logic Rails:  $\sim 15\text{ W}$
+* Total Peak Operational Consumption:   $\approx 350\text{ W}$  worst-case initial transient;  $\approx 320\text{ W}$  continuous steady-state peak under simultaneous bed and hotend heating. The 350W PSU rating accommodates this load comfortably without voltage sag or rail distortion.
+Domain Data Summary Table
+Hardware Peripheral,Controller / Pin Base,Interface Protocol,Operating Specification
+RGB LCD Display,T113-S3 PD0–PD25,Parallel RGB TTL (DE2.0),"4.3-inch panel,  $480 \times 272$  or  $800 \times 480$"
+Capacitive Touch IC,Goodix GT911 on PE0–PE3,TWI2 (I2C) Bus,"PE0 SCK, PE1 SDA, PE2 INT, PE3 RST"
+Wired Ethernet,T113-S3 MAC (0x0450_0000),RMII Bus,10/100 Mbps RJ-45 physical connection
+Wi-Fi Module,Realtek SDIO (0x0402_1000),SMHC1 4-Bit SDIO,2.4 GHz 802.11b/g/n wireless networking
+Chamber Fan,Mainboard PC6,PWM Output,UNPOPULATED / UNUSED (Non-Pro Open Frame)
+Driver / Chassis Fans,Mainboard PB7 / PB6 / PB8,PWM Outputs,Driver heatsink and internal chassis cooling
+System Power Supply,Enclosed 24V PSU,24V DC @ 14.6A,350W Capacity  (~320W peak system draw)
+Analytical Impact ("So What?")
+A total system power envelope of ~320W under peak combined heating stays within the 350W PSU capacity, eliminating voltage ripple that could compromise step generator timing or ADC strain gauge conversions. Additionally, recognizing the open-frame nature of the Non-Pro model prevents software faults caused by addressing non-existent chamber fan hardware (PC6).
+Connective Transition
+To conclude this report, all verified register locations, pin mappings, and hardware configurations are consolidated into a unified master memory and pinout map.
+6. Master Hardware Register & Memory Map
+Context & Strategic Importance
+A consolidated hardware register and pinout map provides a unified reference for low-level firmware engineering. Mapping physical memory spaces, clock registers, timer DMA engines, and pin assignments across the Allwinner T113-S3 host, Nations Tech N32G455 mainboard MCU, and Toolhead E-Board MCU simplifies Board Support Package (BSP) configuration, driver implementation, and register-level debugging.
+Master System Address & Pinout Lookup Table
+Subsystem Domain,Signal / Component Name,Target Silicon / Bus,Physical Register / MCU Pin,Electrical Configuration / Operating Mode
+Host System,Application Memory Map,Allwinner T113-S3,0x4000_0000 - 0x47DF_FFFF,"126 MB SIP DDR3 RAM, Cached WBWA (ATTR_NORMAL_WBWA)"
+Host System,Uncached DMA Descriptor Arena,Allwinner T113-S3,0x47E0_0000 - 0x4800_0000,2 MB Uncached Memory Carve-Out (ATTR_DEVICE)
+Host Storage,eMMC 5.0 Controller,Allwinner T113-S3,0x0402_2000 (SMHC2_BASE),8-bit SDR Mode @ 50 MHz Clock
+Host Clocks,eMMC Clock Control,Allwinner T113-S3,0x0200_1838 / 0x0200_184C,"SMHC2_CLK_REG / SMHC_BGR_REG (Bit 2 Gate, Bit 18 Reset)"
+Host Clocks,APB2 Clock Tree Selection,Allwinner T113-S3,0x0200_1524 (APB2_CLK_REG),"Sourced from PLL_PERIPH0(1X),  $N=1, M=4 \implies 150\text{ MHz}$"
+Host Serial,Motion MCU Serial Bridge,Allwinner T113-S3,0x0250_1400 (/dev/ttyS5),"230,400 Baud (Divisor 41, -0.756% timing error)"
+Host Serial,Toolhead Serial Bridge,Allwinner T113-S3,0x0250_0400 (/dev/ttyS1),"230,400 Baud (Divisor 41, -0.756% timing error)"
+Host DSP,HiFi4 DSP Message Box,Allwinner T113-S3,0x0300_3000 (MSGBOX),Spectral STFT / RLS error  $\mathbf{e}_an$  tracking @ 600 MHz
+Host Network,10/100M Ethernet MAC,Allwinner T113-S3,0x0450_0000 (EMAC_BASE),RMII physical bus connection
+Host Network,Realtek Wi-Fi SDIO,Allwinner T113-S3,0x0402_1000 (SMHC1_BASE),4-bit SDIO Mode
+Host Display,Parallel RGB TTL Bus,Allwinner T113-S3,PD0 through PD25,TCON_LCD DE2.0 display output
+Host Display,Touchscreen I2C Bus,Allwinner T113-S3,"PE0 (SCK), PE1 (SDA)",TWI2 I2C peripheral bus (Goodix GT911)
+Host Display,Touch Interrupt / Reset,Allwinner T113-S3,"PE2 (INT), PE3 (RST)",External EXTI2 ready interrupt / GPIO control
+Motion Timer,Dual-Channel Step Engine,Mainboard N32G455,TIM1 @ 40 kHz ( $25\ \mu\text{s}$ ),DMA1_CH2 (GPIOA->PBSC) & DMA1_CH3 (GPIOC->PBSC)
+Motion Drive,X-Axis Step / Dir / En,Mainboard N32G455,PC1 / PC0 / !PA1,"CoreXY Motor A drive, TMC2209 ( $0.90\text{ A}$  RMS)"
+Motion Drive,X-Axis Driver UART,Mainboard N32G455,PC2,"Single-wire dedicated UART, Slave Address 0x00"
+Motion Drive,Y-Axis Step / Dir / En,Mainboard N32G455,PA3 / PA2 / !PA6,"CoreXY Motor B drive, TMC2209 ( $0.90\text{ A}$  RMS)"
+Motion Drive,Y-Axis Driver UART,Mainboard N32G455,PA4,"Single-wire dedicated UART, Slave Address 0x00"
+Motion Drive,Z-Axis Step / Dir / En,Mainboard N32G455,PC4 / PA7 / !PB1,"Z Lead Screw drive, TMC2209 ( $0.60\text{ A}$  RMS)"
+Motion Drive,Z-Axis Driver UART,Mainboard N32G455,PC5,"Single-wire dedicated UART, Slave Address 0x00"
+Bed Leveling,Probe Trigger Interrupt,Mainboard N32G455,!PB4,Active-low digital interrupt ( 200g–216g  force)
+Bed Leveling,Load-Cell Sub-MCU Unit,IC U7 (STS8G1K08A),Mainboard Interface,"Processes strain bridge ADC U4, Tare (H1)"
+Bed Thermal,Heated Bed Power Output,Mainboard N32G455,PB9 (TIM4_CH4),24V 200W–250W Silicone Heater N-MOSFET PWM
+Bed Thermal,Heated Bed Thermistor,Mainboard N32G455,PC3 (ADC1_IN13),"Analog input,  $100\text{ k}\Omega$  NTC 3950 (110°C Max)"
+Main Cooling,Stepper Driver Fan,Mainboard N32G455,PB7,24V DC driver heatsink cooling PWM output
+Main Cooling,Chamber Fan Header,Mainboard N32G455,PC6,UNPOPULATED / UNUSED (Non-Pro Model)
+Main Cooling,Chassis Auxiliary Fans,Mainboard N32G455,PB6 / PB8,24V DC chassis cooling fan outputs
+Toolhead,Extruder Step / Dir / En,Toolhead MCU,eboard:PB14 / !eboard:PB15 / !eboard:PB3,"NEMA 14 pancake stepper, TMC2209 ( $0.80\text{ A}$  RMS)"
+Toolhead,Extruder Driver UART,Toolhead MCU,eboard:PB10,"Single-wire dedicated UART, Slave Address 0x00"
+Toolhead,Hotend Ceramic Heater,Toolhead MCU,eboard:PA8 (PWM) / eboard:PB7 (Gate),24V 50W cylindrical ceramic element (280°C Max)
+Toolhead,Hotend Thermistor,Toolhead MCU,eboard:PA0,"Analog input,  $100\text{ k}\Omega$  NTC 3950 sensor"
+Toolhead,Heatbreak Cooling Fan,Toolhead MCU,eboard:PB4,"24V DC fan, auto-triggered at  $T > 50^\circ\text{C}$"
+Toolhead,Part Cooling Blower,Toolhead MCU,eboard:PB5,24V DC high-speed centrifugal blower PWM
+Toolhead,Accelerometer SPI1 CS,Toolhead MCU,eboard:PA4,SPI Chip Select for LIS2DW12TR MEMS Sensor
+Toolhead,Accelerometer SPI1 Bus,Toolhead MCU,"PA5 (SCK), PA6 (MISO), PA7 (MOSI)",Hardware SPI1 peripheral ( $3.2\text{ kHz}$  data rate)
+Toolhead,X / Y Physical Endstops,Toolhead MCU,!eboard:PA15 (X) / !eboard:PB11 (Y),Physical limit switches at  $110\text{ mm}$  mid-travel
+Toolhead,Nozzle Load Sensors,NONE,N/A,ZERO load sensors mounted on toolhead
+Concluding System Assessment
+The mapped hardware specification defined in this report represents a complete and fully audited hardware reference for the Flashforge Adventurer 5M (AD5M Non-Pro) 3D printer platform. Accounting for host silicon memory domain carve-outs, APB2 serial clock tree fixes, exact TMC2209 single-address UART configurations, dual-channel DMA step pulse generation, split-MCU homing loops, under-bed strain gauge leveling parameters, and open-frame cooling constraints provides a robust foundation for building high-performance bare-metal firmware, custom drivers, and optimized slicing integrations.

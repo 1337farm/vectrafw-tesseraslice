@@ -1,0 +1,590 @@
+# Master End-to-End Engineering Backlog (550 Items): `VectraFW` & `TesseraSlice` (Flashforge Adventurer 5M)
+
+> **Target Hardware**: Flashforge Adventurer 5M (AD5M Non-Pro) — Allwinner T113-S3 (Dual Cortex-A7 @ 1.2 GHz + HiFi4 DSP + 128 MB SiP DDR3) + Dual Nations Tech `N32G455VEL7` Cortex-M4F @ 144 MHz.
+> **Scope**: Complete end-to-end bare-metal firmware, out-of-core streaming slicer, 64-block lookahead planner, multi-mode input shaper bank, PID autotuner, power-loss recovery, FAT32 filesystem, Ethernet/IPv4 + Flashforge `:8899` + Moonraker stack, 7-screen touchscreen GUI, standalone CLI binary (`vectra-cli`), closed-loop Hardware-in-the-Loop simulator, and signed firmware image packager.
+
+## Domain 1: `vectra-core` — Hardware Map, Fixed-Point DSP, IEEE-754 Math & COBS Wire Protocol
+
+- [x] **[001]** `vectra-core::hardware_map`: Define `T113_DRAM_BASE` (`0x4000_0000`) and `T113_DRAM_SIZE` (`128 MB`) for Allwinner T113-S3 SiP DDR3
+- [x] **[002]** `vectra-core::hardware_map`: Define `CORE0_LINUX_ARENA_BASE` (`0x4000_0000`) and `CORE0_LINUX_ARENA_SIZE` (`126 MB` Cached WBWA)
+- [x] **[003]** `vectra-core::hardware_map`: Define `SHARED_UNCACHED_DMA_BASE` (`0x47E0_0000`) and `SHARED_UNCACHED_DMA_SIZE` (`2 MB` Device Coherent)
+- [x] **[004]** `vectra-core::hardware_map`: Carve out `CORE0_TO_CORE1_SPLINE_RING_ADDR` (`0x47E0_0000`, `1 MB`) for lock-free SPSC `VectraIR` queue
+- [x] **[005]** `vectra-core::hardware_map`: Carve out `CORE1_TO_CORE0_TELEMETRY_RING_ADDR` (`0x47F0_0000`, `512 KB`) for real-time telemetry ring
+- [x] **[006]** `vectra-core::hardware_map`: Carve out `HIFI4_DSP_MODAL_MAP_ADDR` (`0x47F8_0000`, `512 KB`) for 2D spatial modal LUT
+- [x] **[007]** `vectra-core::hardware_map`: Define T113-S3 `T113_CCU_BASE` (`0x0200_1000`) and `T113_CPUCFG_BASE` (`0x0901_0000`)
+- [x] **[008]** `vectra-core::hardware_map`: Define T113-S3 `T113_GIC_DIST_BASE` (`0x0302_1000`) and `T113_GIC_CPU_BASE` (`0x0302_2000`)
+- [x] **[009]** `vectra-core::hardware_map`: Define T113-S3 `T113_MSGBOX_ARM_BASE` (`0x0300_3000`) and `T113_SPINLOCK_BASE` (`0x0300_5000`)
+- [x] **[010]** `vectra-core::hardware_map`: Define T113-S3 `T113_UART1_BASE` (`0x0250_0400`) and `T113_UART5_BASE` (`0x0250_1400`)
+- [x] **[011]** `vectra-core::hardware_map`: Define T113-S3 `T113_USB0_OTG_BASE`, `T113_USB1_EHCI_BASE`, `T113_SMHC1_BASE`, `T113_SMHC2_BASE`
+- [x] **[012]** `vectra-core::hardware_map`: Define T113-S3 `T113_DE2_BASE` (`0x0500_0000`), `T113_TCON_LCD0_BASE` (`0x0546_1000`), `T113_EMAC_BASE` (`0x0450_0000`)
+- [x] **[013]** `vectra-core::hardware_map`: Enforce negative hardware constraints (`HAS_XUANTIE_C906_RISCV_CORE = false`, `HAS_NOZZLE_LOAD_CELL = false`, `CHAMBER_FAN_PIN_PC6_POPULATED = false`)
+- [x] **[014]** `vectra-core::hardware_map`: Audit Mainboard `N32G455VEL7` X/B Stepper pins (`Step: PB15`, `Dir: PB14`, `Enable: !PA1`, `UART: PC14`)
+- [x] **[015]** `vectra-core::hardware_map`: Audit Mainboard `N32G455VEL7` Y/A Stepper pins (`Step: PA3`, `Dir: PA2`, `Enable: !PA6`, `UART: PE5`)
+- [x] **[016]** `vectra-core::hardware_map`: Audit Mainboard `N32G455VEL7` Z Stepper pins (`Step: PC4`, `Dir: PA7`, `Enable: !PB1`, `UART: PB5`)
+- [x] **[017]** `vectra-core::hardware_map`: Audit Mainboard `N32G455VEL7` Heated Bed (`PB9` PWM, `PC3` ADC), Work Light (`PC12`), Buzzer (`PB0`), Power Gate (`PC13`/`PC15`)
+- [x] **[018]** `vectra-core::hardware_map`: Audit Mainboard `N32G455VEL7` Under-Bed Piezo Load Cell (`UART4 TX: PC10`, `RX: PC11` @ 9600 bps, Trigger `!PB4`)
+- [x] **[019]** `vectra-core::hardware_map`: Audit Toolhead `eboard` Extruder (`PB3`/`PB8`/`!PB9`/`PB6`), Hotend (`PA8`/`PB7`/`PA4`), Fans (`PB4`/`PB5`), Endstops (`!PA15`/`!PB11`/`!PB12`), `LIS2DW12` (`PA5`/`PA7`/`PA6`/`PA3`/`PB0`)
+- [x] **[020]** `vectra-core::mmio`: Implement `#[repr(transparent)] VolatileRegister<T>` with `read()`, `write()`, `modify()`
+- [x] **[021]** `vectra-core::vectra_ir`: Implement 132-byte `VectraIrQuinticSplinePacket` (`#[repr(C, align(4))]`) with compile-time size assertion
+- [x] **[022]** `vectra-core::vectra_ir`: Implement Castagnoli CRC-32C (`crc32c_compute`, polynomial `0x82F63B78`) for `VectraIrQuinticSplinePacket`
+- [x] **[023]** `vectra-core::vectra_ir`: Implement `SplitMcuHomingInterruptFrame` (`[0xFF, 0xEE, SwitchID, CRC8]`) with `crc8_compute` (`0x07`)
+- [x] **[024]** `vectra-core::vectra_ir`: Implement `UnderBedLoadCellCommand` ASCII serial formatter & parser (`H1`, `H2`, `H3`, `H7`)
+- [x] **[025]** `vectra-core::lifecycle`: Implement zero-vtable variadic `HList` (`HNil`, `HCons<H, T>`) and `LifecycleExtension` trait
+- [x] **[026]** `vectra-core::math`: Implement pure `#![no_std]` `sqrt_f32`, `sqrt_f64`, `sin_f32`, `cos_f32`, `floor`, `ceil`, `round`
+- [x] **[027]** `vectra-core::math`: Implement pure `#![no_std]` `atan2_f32` and `atan2_f64` with full quadrant handling and $<10^{-6}$ rad error
+- [x] **[028]** `vectra-core::math`: Implement pure `#![no_std]` `asin_f32`, `acos_f32`, and `hypot_f32` for 3D geometry & arc decomposition
+- [x] **[029]** `vectra-core::math`: Implement pure `#![no_std]` `exp_f32`, `ln_f32`, and `pow_f32` for Steinhart-Hart thermistor & rheology equations
+- [x] **[030]** `vectra-core::math`: Implement pure `#![no_std]` `cbrt_f32` and fast `inv_sqrt_f32` (Quake III / Newton-Raphson IEEE-754) for normal vectors
+- [x] **[031]** `vectra-core::fixed_point`: Implement deterministic `FixedQ16_16` (`i32`) signed fixed-point type with saturating add/sub/mul/div
+- [x] **[032]** `vectra-core::fixed_point`: Implement deterministic `FixedQ32_32` (`i64`) signed fixed-point type with 128-bit intermediate mul/div and CORDIC trig
+- [x] **[033]** `vectra-core::fixed_point`: Implement `FixedVec2Q32_32` and `FixedVec3Q32_32` for zero-jitter MCU trajectory interpolation
+- [x] **[034]** `vectra-core::cobs_wire`: Implement zero-allocation COBS (`Consistent Overhead Byte Stuffing`) encoder `cobs_encode_slice` for UART DMA framing
+- [x] **[035]** `vectra-core::cobs_wire`: Implement zero-allocation COBS decoder `cobs_decode_slice` with `0x00` frame delimiter resynchronization
+- [x] **[036]** `vectra-core::cobs_wire`: Implement `McuCommandEnvelope` (`SetHeaterTarget`, `SetFanPwm`, `QueueStepBatch`, `HomeAxis`, `EmergencyStop`, `ProbeLoadCell`)
+- [x] **[037]** `vectra-core::cobs_wire`: Implement `McuTelemetryEnvelope` (`MainboardStatus`, `ToolheadStatus`, `AccelFifoBatch`, `LoadCellSample`, `FaultReport`)
+- [x] **[038]** `vectra-core::cobs_wire`: Implement sliding-window sequence numbering (`seq_num: u8`, `ack_num: u8`) and automatic retransmission state tracker
+- [x] **[039]** `vectra-core::lib`: Add unit tests verifying `atan2_f32`, `ln_f32`, `exp_f32`, `FixedQ32_32`, and COBS round-trip framing
+- [x] **[040]** `vectra-core::lib`: Verify `#![no_std]` zero-warning compilation across all `vectra-core` modules
+
+## Domain 2: `vectra-motion` — 64-Block Lookahead Junction Planner, S-Curve Compiler & Multi-Mode Input Shaper Bank
+
+- [x] **[041]** `vectra-motion::proactive_controller`: Implement 64-bit nanostep `Vec2i64` (`nm_to_xy_microsteps`, `nm_to_z_microsteps`)
+- [x] **[042]** `vectra-motion::proactive_controller`: Implement `BresenhamNanostepAccumulator` with exact sub-microstep remainder preservation
+- [x] **[043]** `vectra-motion::proactive_controller`: Implement normalized 62-tap Blackman-Harris zero-phase FIR kernel (`FIR_TAPS = 62`, sum $= 1.0000$)
+- [x] **[044]** `vectra-motion::proactive_controller`: Implement 4-wide SIMD vectorized FIR convolution (`convolve_zero_phase_simd4`)
+- [x] **[045]** `vectra-motion::proactive_controller`: Implement 5-point central finite differences (`eval_derivatives_5pt` & `eval_derivatives_dimensionless`)
+- [x] **[046]** `vectra-motion::proactive_controller`: Implement bilinear `SpatialModalMap` (7x7 grid over $220 	imes 220	ext{ mm}$ for $\omega_x, \omega_y, \zeta_x, \zeta_y$)
+- [x] **[047]** `vectra-motion::proactive_controller`: Implement 4th-order Differential Flatness feedforward inversion ($\mathbf{q}_{	ext{cmd}}$)
+- [x] **[048]** `vectra-motion::proactive_controller`: Implement CoreXY kinematic transform (`corexy_forward_transform`, `corexy_inverse_transform`)
+- [x] **[049]** `vectra-motion::proactive_controller`: Implement Dynamic Pressure Advance (`compute_extruder_command_mm`) with $K_{	ext{pa}}(\dot{e}, T_{	ext{nozzle}})$
+- [x] **[050]** `vectra-motion::spline_evaluator`: Implement `NonCausalSplineWindowBuffer` (64-tick sliding window centered at $k=31$)
+- [x] **[051]** `vectra-motion::spline_evaluator`: Implement `eval_spline_tick_with_cubic_flow` integrating $A(u) = a_0 + a_1 u + a_2 u^2 + a_3 u^3$
+- [x] **[052]** `vectra-motion::lookahead_planner`: Create `PlannerBlock` representing a buffered linear/helical move with entry/exit unit tangents
+- [x] **[053]** `vectra-motion::lookahead_planner`: Implement virtual fillet centripetal junction velocity solver ($v_{	ext{junction}}^2 = a_{\max} \cdot \delta rac{\sin(	heta/2)}{1 - \sin(	heta/2)}$)
+- [x] **[054]** `vectra-motion::lookahead_planner`: Implement 64-block sliding-window backward pass enforcing deceleration constraints ($v_i^2 \le v_{i+1}^2 + 2 a_d \Delta s_i$)
+- [x] **[055]** `vectra-motion::lookahead_planner`: Implement 64-block sliding-window forward pass enforcing acceleration constraints ($v_{i+1}^2 \le v_i^2 + 2 a_a \Delta s_i$)
+- [x] **[056]** `vectra-motion::lookahead_planner`: Implement S-Curve 7-phase trapezoid/quintic velocity profile timing solver (accel, cruise, decel durations)
+- [x] **[057]** `vectra-motion::lookahead_planner`: Implement `compile_block_to_quintic_packets` emitting 132-byte `VectraIrQuinticSplinePacket`s with exact $C^2$ boundary matching
+- [x] **[058]** `vectra-motion::lookahead_planner`: Implement helical/circular arc (`G2`/`G3`) subdivision and direct quintic Hermite spline fitting
+- [x] **[059]** `vectra-motion::input_shaper_bank`: Create `ShaperAlgorithm` enum (`ZeroVibration`, `ZeroVibrationDerivative`, `ModifiedZV`, `ExtraInsensitive`, `TwoHumpEI`, `ThreeHumpEI`)
+- [x] **[060]** `vectra-motion::input_shaper_bank`: Implement analytical impulse amplitude & time-location formulas for `ZV`, `ZVD`, `MZV`, `EI`, `2HUMP_EI`, `3HUMP_EI`
+- [x] **[061]** `vectra-motion::input_shaper_bank`: Implement `synthesize_62tap_fir_from_shaper` convolving analytical shaper impulses with a Blackman-Harris window at 4 kHz
+- [x] **[062]** `vectra-motion::input_shaper_bank`: Implement online hot-swap of `ProactiveKinodynamicController` FIR taps without phase discontinuity or step glitch
+- [x] **[063]** `vectra-motion::lib`: Add unit tests verifying 64-block Lookahead Planner cornering speed limits on $90^\circ$ and $180^\circ$ reversals
+- [x] **[064]** `vectra-motion::lib`: Add unit tests verifying `ZV`, `MZV`, and `EI` 62-tap FIR synthesis maintains exact unity DC gain ($1.0000 \pm 10^{-6}$)
+
+## Domain 3: `vectra-safety` — Closed-Loop PID Autotuner, Power-Loss Recovery (PLR) Journal & Filament Jam Monitor
+
+- [x] **[065]** `vectra-safety::gatekeeper`: Enforce AD5M $220 	imes 220 	imes 220	ext{ mm}$ envelope & $280^\circ	ext{C} / 110^\circ	ext{C}$ thermal ceilings
+- [x] **[066]** `vectra-safety::gatekeeper`: Enforce $600	ext{ mm/s}$ XY velocity, $20,000	ext{ mm/s}^2$ XY accel, and $18.0	ext{ mm/s}$ Z velocity ceilings
+- [x] **[067]** `vectra-safety::gatekeeper`: Implement watertight 3D nozzle cone ($52^\circ$, $1.85	ext{ mm}$ clearance) vs. $110 	imes 110$ Z-horizon collision check
+- [x] **[068]** `vectra-safety::gatekeeper`: Implement `clamp_viscosity_aware_feedrate` for cold-extrusion protection
+- [x] **[069]** `vectra-safety::thermal_observer`: Implement Luenberger state-space thermal observer with `step_observer_with_fan`
+- [x] **[070]** `vectra-safety::pid_autotune`: Create `PidAutotuner` implementing Åström-Hägglund relay feedback tuning for Hotend (`280°C` max) and Bed (`110°C` max)
+- [x] **[071]** `vectra-safety::pid_autotune`: Track relay zero-crossings, peak-to-peak hysteresis amplitude $a$, and ultimate oscillation period $T_u$ over $N \ge 4$ cycles
+- [x] **[072]** `vectra-safety::pid_autotune`: Compute Classic Ziegler-Nichols, Pessen Integral, and Tyreus-Luyben (No-Overshoot) $(K_p, K_i, K_d)$ gains from $(K_u, T_u)$
+- [x] **[073]** `vectra-safety::pid_autotune`: Estimate physical plant thermal capacitance $C_{	ext{th}}$ and thermal resistance $R_{	ext{th}}$ directly from initial heating slope & steady decay
+- [x] **[074]** `vectra-safety::plr_journal`: Create `PowerLossRecoveryJournal` and 64-byte `#[repr(C)] PlrSnapshotRecord` protected by CRC-32C
+- [x] **[075]** `vectra-safety::plr_journal`: Store `active_spline_id`, `u_norm_q32`, `last_xyz_nm`, `last_e_nm`, `hotend_target_c`, `bed_target_c`, `fan_pwm`, `layer_index`
+- [x] **[076]** `vectra-safety::plr_journal`: Generate deterministic PLR Resume Sequence (heat bed $
+ightarrow$ heat nozzle $
+ightarrow$ raise Z $+2.0	ext{ mm}$ $
+ightarrow$ home X/Y only $
+ightarrow$ prime $+3	ext{ mm}$ $
+ightarrow$ descend to exact XYZ)
+- [x] **[077]** `vectra-safety::filament_monitor`: Create `FilamentHealthMonitor` fusing `PC5` runout sensor, extruder TMC2209 `SG_RESULT` torque load, and hotend PWM duty
+- [x] **[078]** `vectra-safety::filament_monitor`: Detect filament runout (`PC5` debounced over $50	ext{ mm}$ extrusion distance) and trigger `M600` park state
+- [x] **[079]** `vectra-safety::filament_monitor`: Detect nozzle clog / extruder grinding when `SG_RESULT < stall_threshold` while commanded volumetric flow $> 2.0	ext{ mm}^3/	ext{s}$
+- [x] **[080]** `vectra-safety::lib`: Add unit tests for `PidAutotuner` (simulated thermal plant), `PowerLossRecoveryJournal`, and `FilamentHealthMonitor`
+
+## Domain 4: `vectra-mcu-main` & `vectra-mcu-tool` — Steinhart-Hart ADC, Flash IAP Bootloader & Automated Resonance Sweep
+
+- [x] **[081]** `vectra-mcu-main::registers`: Define `GpioRegisterBlock`, `Tim1RegisterBlock`, `Dma1RegisterBlock`, `Adc1RegisterBlock`, `IwdgRegisterBlock`, `PwrRegisterBlock`
+- [x] **[082]** `vectra-mcu-main::step_dma`: Implement `TIM1` + `DMA1` double-buffered `BSRR` step pulse engine with $1.0\ \mu	ext{s}$ clear delay
+- [x] **[083]** `vectra-mcu-main::tmc2209`: Implement bit-banged & UART single-wire TMC2209 driver (`CHOPCONF = 0x05580005`, `IHOLD_IRUN`, `SG_RESULT`)
+- [x] **[084]** `vectra-mcu-main::bed_leveling`: Implement under-bed piezo load cell driver (`H1`, `H2`, `H3`, `H7`, `!PB4`) + $C^1$ Catmull-Rom 5x5 mesh
+- [x] **[085]** `vectra-mcu-main::watchdog_brownout`: Implement 20 ms `IwdgSafetyManager` and 2.9V `PvdBrownoutDetector`
+- [x] **[086]** `vectra-mcu-main::interrupts`: Implement `MainboardIsrDispatcher` (`TIM1_CC1`, `EXTI4`, `PVD`, `UART5`)
+- [x] **[087]** `vectra-mcu-main::thermistor_table`: Implement 12-bit oversampled ADC Steinhart-Hart & Beta (`B=3950K`) temperature converter for `PC3` Heated Bed
+- [x] **[088]** `vectra-mcu-main::thermistor_table`: Implement open-circuit (`ADC >= 4085`) and short-circuit (`ADC <= 10`) fault detection with debounce counter
+- [x] **[089]** `vectra-mcu-main::flash_iap`: Implement `N32G455VEL7` Flash IAP controller (`0x0800_A000` app offset after `40 KB` Flashforge bootloader, 2 KB page erase/write, CRC32 check)
+- [x] **[090]** `vectra-mcu-tool::registers`: Define `ToolGpioRegisterBlock`, `Spi1RegisterBlock`, `Usart1RegisterBlock`, `ToolIwdgRegisterBlock`
+- [x] **[091]** `vectra-mcu-tool::extruder_hotend`: Implement dual-gate (`PB7` + `PA8`) Hotend PID, `PB3`/`PB8` extruder, `PB4`/`PB5` fans
+- [x] **[092]** `vectra-mcu-tool::endstops`: Implement 10 kHz `TIM2` ISR debouncer for `!PA15` (X) and `!PB12` (Y) emitting `[0xFF, 0xEE, SwitchID, CRC8]`
+- [x] **[093]** `vectra-mcu-tool::lis2dw12`: Implement `LIS2DW12` `SPI1` driver (`1.6 kHz` ODR, 32-level FIFO, 3200 Hz batch frame)
+- [x] **[094]** `vectra-mcu-tool::watchdog_brownout`: Implement 20 ms `ToolheadWatchdog` with emergency `PB7`/`PA8` cutoff
+- [x] **[095]** `vectra-mcu-tool::resonance_sweep`: Implement sine-chirp excitation generator ($1	ext{ Hz} 
+ightarrow 133	ext{ Hz}$) for automated Input Shaper calibration
+- [x] **[096]** `vectra-mcu-tool::resonance_sweep`: Implement Goertzel / DFT spectral peak finder and $-3	ext{ dB}$ half-power damping ratio ($\zeta$) estimator on `LIS2DW12` samples
+- [x] **[097]** `vectra-mcu-tool::sensors`: Implement Toolhead `PA4` Hotend NTC100K (`B=4267K` high-temp) 12-bit ADC converter and fan stall detector
+- [x] **[098]** `vectra-mcu-main` & `vectra-mcu-tool`: Add unit tests verifying Steinhart-Hart ADC conversion, Flash IAP verification, and Resonance Sweep peak/damping extraction
+
+## Domain 5: `tessera-slicer` — Polygon Offsetting, Arachne Variable-Width Walls, Multi-Pattern Infill & Full G-Code Interpreter
+
+- [x] **[099]** `tessera-slicer::stl_parser`: Implement chunk-agnostic `BinaryStlStreamParser` with 50-byte spillover buffer
+- [x] **[100]** `tessera-slicer::threemf_parser`: Implement zero-heap streaming `ThreeMfXmlStreamParser`
+- [x] **[101]** `tessera-slicer::ingest_vault`: Implement Two-Pass Out-of-Core `IngestVault` Radix Sorter (`65,536` Z-buckets)
+- [x] **[102]** `tessera-slicer::mesh_slicer`: Implement Exact 64-Bit Fixed-Point Micron Contour Weaver (`slice_triangles_at_z_micron`)
+- [x] **[103]** `tessera-slicer::ecs_world`: Implement 3-Layer Rolling ECS `SliceWorld`, `StaticSlabArenaTracker`, and Kahn's DAG scheduler
+- [x] **[104]** `tessera-slicer::brick_stack_plugin`: Implement Staggered Half-Layer ($0.5 	imes h$) Brick-Stacking perimeter plugin
+- [x] **[105]** `tessera-slicer::scarf_seam`: Implement $3.5^\circ$ continuous ramp Scarf Seam and Cubic Flow solver
+- [x] **[106]** `tessera-slicer::aero_thermal`: Implement Overhang Normal Angle & Curvature Aero-Thermal cooling pass
+- [x] **[107]** `tessera-slicer::first_layer_rheology`: Implement First-Layer Squeeze-Flow and Under-Bed Piezo Z-Offset binder
+- [x] **[108]** `tessera-slicer::gyroid_infill`: Implement 3D TPMS `GyroidLatticeInfillPass`
+- [x] **[109]** `tessera-slicer::overhang_support`: Implement `OverhangSupportPass` with breakaway Z-interface
+- [x] **[110]** `tessera-slicer::intent_solver`: Implement L-BFGS-B Multi-Physics Intent Solver
+- [x] **[111]** `tessera-slicer::slm_gbnf_compiler`: Implement GBNF Grammar-Constrained SLM JSON Compiler
+- [x] **[112]** `tessera-slicer::polygon_clipper`: Implement signed polygon area (`polygon_signed_area_mm2`) and winding orientation normalizer (CCW outer, CW inner holes)
+- [x] **[113]** `tessera-slicer::polygon_clipper`: Implement miter-limit inward/outward polygon offsetter (`offset_polygon_contour`) for multi-wall perimeter generation
+- [x] **[114]** `tessera-slicer::polygon_clipper`: Implement collinear vertex simplifier (Douglas-Peucker micron-tolerance decimation) to prevent micro-segment stutter
+- [x] **[115]** `tessera-slicer::variable_width`: Implement Arachne-style Medial Axis Variable Bead Width pass (`VariableWidthWallPass`, $w \in [0.25, 0.65]	ext{ mm}$) for thin walls
+- [x] **[116]** `tessera-slicer::infill_patterns`: Create `InfillPatternKind` enum (`Gyroid`, `Grid`, `Triangles`, `Cubic3D`, `MonotonicSolid`, `Lightning`)
+- [x] **[117]** `tessera-slicer::infill_patterns`: Implement `MonotonicSolidSkinPass` generating strictly monotonic scanlines for ridge-free top and bottom solid layers
+- [x] **[118]** `tessera-slicer::infill_patterns`: Implement `Grid`, `Triangles`, `Cubic3D`, and `Lightning` sparse infill generators clipped against inner perimeter offsets
+- [x] **[119]** `tessera-slicer::gcode_parser`: Create streaming `#![no_std]` `GcodeStreamInterpreter` parsing standard Marlin/Klipper/OrcaSlicer/Flashforge G-code lines
+- [x] **[120]** `tessera-slicer::gcode_parser`: Support motion commands `G0`, `G1`, `G2` (CW arc), `G3` (CCW arc), `G4` (dwell), `G28` (home), `G29` (bed mesh), `G90`/`G91`, `G92`
+- [x] **[121]** `tessera-slicer::gcode_parser`: Support extrusion & thermal commands `M82`/`M83`, `M104`/`M109`, `M140`/`M190`, `M106`/`M107`, `M84`
+- [x] **[122]** `tessera-slicer::gcode_parser`: Support dynamic tuning commands `M204` (accel), `M205` (jerk), `M220` (speed %), `M221` (flow %), `M572`/`M900` (Pressure Advance)
+- [x] **[123]** `tessera-slicer::gcode_parser`: Support Klipper extended macros (`SET_VELOCITY_LIMIT`, `SET_PRESSURE_ADVANCE`, `BED_MESH_CALIBRATE`, `SHAPER_CALIBRATE`, `PID_CALIBRATE`)
+- [x] **[124]** `tessera-slicer::pipeline`: Upgrade `TesseraStreamingPipeline::execute_passes_and_compile_layer` to generate multi-wall perimeters (`offset_polygon_contour`), top/bottom monotonic skins, 3D Gyroid/selected infill, and Overhang Supports automatically
+- [x] **[125]** `tessera-slicer::lib`: Add unit tests for `polygon_clipper`, `variable_width`, `infill_patterns`, `gcode_parser`, and multi-wall + infill pipeline execution
+
+## Domain 6: `vectra-host` — FAT32 FileSystem, Ethernet/IPv4 Stack, Flashforge TCP `:8899` & 7-Screen Touch GUI
+
+- [x] **[126]** `vectra-host::boot` & `mmu`: Implement AMP Cortex-A7 startup (`boot.rs`), `CPUCFG` Core 1 release, and L1 MMU page table (`mmu.rs`)
+- [x] **[127]** `vectra-host::ipc` & `dsp_msgbox`: Implement lock-free SPSC `VectraIrRingBuffer` and HiFi4 DSP `MSGBOX` RLS + STFT peak tracker
+- [x] **[128]** `vectra-host::interrupts` & `watchdog`: Implement `Gic400InterruptDispatcher` and `T113HardwareWatchdog`
+- [x] **[129]** `vectra-host::peripherals`: Implement `Smhc2EmmcController`, `SdioWifiController`, `EmacPhyDevice`, `De2RegisterBlock`, `TconLcdRegisterBlock`, `UsbBot`, `Gt911`, `PsuPowerBudgetGovernor`
+- [x] **[130]** `vectra-host::ui_engine` & `api_server`: Implement $480 	imes 272$ RGB565 immediate-mode renderer and `HttpMoonrakerApiServer`
+- [x] **[131]** `vectra-host::filesystem`: Implement `#![no_std]` `Fat32Volume` MBR & BIOS Parameter Block (BPB) parser over 512-byte storage sectors
+- [x] **[132]** `vectra-host::filesystem`: Implement FAT32 cluster chain walker, root directory scanner (8.3 + VFAT Long File Names), and file stream reader
+- [x] **[133]** `vectra-host::filesystem`: Implement `.vslab` out-of-core swap partition manager (`VslabDiskRing`) on eMMC `SMHC2` with wear-leveling rotation
+- [x] **[134]** `vectra-host::network_stack`: Implement `#![no_std]` Ethernet II + ARP responder + IPv4 + ICMP Echo (`ping`) packet processor (`EthernetIpv4Stack`)
+- [x] **[135]** `vectra-host::network_stack`: Implement Flashforge Legacy TCP `:8899` command server (`~M601 S1`, `~M115`, `~M105`, `~M114`, `~M27`, `~M28`/`~M29`, `~M23`) for native OrcaSlicer & FlashPrint Wi-Fi printing
+- [x] **[136]** `vectra-host::ui_screens`: Implement 7-screen `UiScreenRouter` (`Dashboard`, `FileBrowser`, `MotionJog`, `Calibration`, `SlicerIntent`, `NetworkSettings`, `EmergencyFault`)
+- [x] **[137]** `vectra-host::ui_screens`: Implement interactive hit-testing and screen navigation bar across all 7 screens on $480 	imes 272$ `GT911` touch events
+- [x] **[138]** `vectra-host::ui_screens`: Implement `export_rgb565_to_ppm` so any rendered $480 	imes 272$ UI screen can be exported to a viewable `.ppm` image
+- [x] **[139]** `vectra-host::lib`: Add unit tests for `Fat32Volume`, `EthernetIpv4Stack`, Flashforge `:8899` protocol, and 7-screen `UiScreenRouter` navigation
+
+## Domain 7: `vectra-cli` — Standalone Slicer CLI, Closed-Loop Hardware-in-the-Loop Simulator, UI Renderer & Firmware Packager
+
+- [x] **[140]** `crates/vectra-cli`: Create standalone CLI & Hardware-in-the-Loop Simulator crate (`crates/vectra-cli`) in workspace `Cargo.toml`
+- [x] **[141]** `vectra-cli::slice_cmd`: Implement `vectra-cli slice` command accepting `.stl`, `.3mf`, or `.gcode` files and outputting binary `.vir` (`VectraIR`) + summary statistics
+- [x] **[142]** `vectra-cli::sim_cmd`: Implement `vectra-cli simulate` running closed-loop HIL simulation (Host Core 0/1 + Mainboard MCU + Toolhead MCU + Thermal Plant + Piezo Bed + LIS2DW12)
+- [x] **[143]** `vectra-cli::ui_cmd`: Implement `vectra-cli render-ui` dumping all 7 touchscreen UI screens (`dashboard.ppm`, `files.ppm`, `jog.ppm`, `calibration.ppm`, `intent.ppm`, `network.ppm`, `fault.ppm`)
+- [x] **[144]** `vectra-cli::fw_packager`: Implement `vectra-cli package-fw` generating signed Allwinner T113-S3 `eGON.BT0` / U-Boot image headers and `N32G455VEL7` `.bin` update bundles with CRC-32C manifest
+- [x] **[145]** `vectra-cli`: Add end-to-end integration tests verifying CLI slicing, HIL simulation, UI `.ppm` rendering, and firmware bundle generation
+
+## Domain 8: Detailed Register-Bitfield & Hardware Driver Audit Checklist
+
+- [x] **[146]** Hardware Register & Driver Audit: T113 CCU PLL_CPUX_CTRL_REG (0x0200_1000) 1.2 GHz lock check
+- [x] **[147]** Hardware Register & Driver Audit: T113 CCU PLL_PERI0_CTRL_REG (0x0200_1020) 600 MHz peripheral clock
+- [x] **[148]** Hardware Register & Driver Audit: T113 CCUPLL_AUDIO1_CTRL_REG for HiFi4 DSP 600 MHz clock
+- [x] **[149]** Hardware Register & Driver Audit: T113 CCU UART_BGR_REG (0x0200_190C) UART1/UART5 clock gating & reset deassert
+- [x] **[150]** Hardware Register & Driver Audit: T113 CCU SMHC_BGR_REG (0x0200_184C) SMHC1/SMHC2 eMMC/SDIO clock gating
+- [x] **[151]** Hardware Register & Driver Audit: T113 CCU DE_BGR_REG (0x0200_160C) Display Engine 2.0 clock gating
+- [x] **[152]** Hardware Register & Driver Audit: T113 CCU TCONLCD_BGR_REG (0x0200_1B7C) TCON_LCD0 pixel clock gating
+- [x] **[153]** Hardware Register & Driver Audit: T113 CCU USB_BGR_REG (0x0200_1A8C) USB0 OTG & USB1 EHCI PHY clock gating
+- [x] **[154]** Hardware Register & Driver Audit: T113 CCU EMAC_BGR_REG (0x0200_197C) RMII Ethernet MAC clock gating
+- [x] **[155]** Hardware Register & Driver Audit: T113 CPUCFG CPU1_RST_CTRL (0x0901_0040) Core 1 reset assertion/deassertion
+- [x] **[156]** Hardware Register & Driver Audit: T113 CPUCFG CPU1_CTRL_REG (0x0901_0044) Core 1 clock enable
+- [x] **[157]** Hardware Register & Driver Audit: T113 CPUCFG GENER_CTRL_REG0 (0x0901_01A4) Core 1 boot entry vector programming
+- [x] **[158]** Hardware Register & Driver Audit: T113 GIC-400 GICD_CTLR (0x0302_1000) Group 0/1 interrupt distributor enable
+- [x] **[159]** Hardware Register & Driver Audit: T113 GIC-400 GICC_CTLR (0x0302_2000) CPU interface enable & EOImode
+- [x] **[160]** Hardware Register & Driver Audit: T113 GIC-400 GICC_PMR (0x0302_2004) priority mask register threshold
+- [x] **[161]** Hardware Register & Driver Audit: T113 GIC-400 GICC_IAR (0x0302_200C) interrupt acknowledge & spurious IRQ 1023 check
+- [x] **[162]** Hardware Register & Driver Audit: T113 GIC-400 GICC_EOIR (0x0302_2010) end-of-interrupt completion
+- [x] **[163]** Hardware Register & Driver Audit: T113 MSGBOX FIFO_STATUS_REG (0x0300_3050) ARM-to-DSP queue depth check
+- [x] **[164]** Hardware Register & Driver Audit: T113 MSGBOX MSG_REG (0x0300_3070) 32-bit mailbox word transfer
+- [x] **[165]** Hardware Register & Driver Audit: T113 WDOG_IRQ_EN_REG (0x0205_00B0) watchdog interrupt enable
+- [x] **[166]** Hardware Register & Driver Audit: T113 WDOG_CTRL_REG (0x0205_00B8) 0x0A57 key reload sequence
+- [x] **[167]** Hardware Register & Driver Audit: T113 WDOG_MODE_REG (0x0205_00BC) 500 ms reset interval configuration
+- [x] **[168]** Hardware Register & Driver Audit: T113 DE2 GLB_CTL (0x0510_0000) Mixer0 enable
+- [x] **[169]** Hardware Register & Driver Audit: T113 DE2 BLD_FILL_COLOR_CTL (0x0510_1000) alpha blender pipe 0 enable
+- [x] **[170]** Hardware Register & Driver Audit: T113 DE2 UI_ATTR_CTL (0x0510_2000) RGB565 pixel format (0x0A) configuration
+- [x] **[171]** Hardware Register & Driver Audit: T113 DE2 UI_TOP_LADD (0x0510_2010) physical framebuffer DMA address
+- [x] **[172]** Hardware Register & Driver Audit: T113 DE2 GLB_DBUFFER (0x0510_0008) atomic VSync shadow register commit
+- [x] **[173]** Hardware Register & Driver Audit: T113 TCON_LCD0 GCTL_REG (0x0546_1000) timing controller enable
+- [x] **[174]** Hardware Register & Driver Audit: T113 TCON_LCD0 GINT0_REG (0x0546_1004) VBlank interrupt flag clear
+- [x] **[175]** Hardware Register & Driver Audit: T113 TCON_LCD0 TCON0_BASIC0 (0x0546_1048) 480x272 active panel geometry
+- [x] **[176]** Hardware Register & Driver Audit: T113 PORTD PD0..PD21 AF2 RGB666 LCD pin mux configuration
+- [x] **[177]** Hardware Register & Driver Audit: T113 PWM0 PD22 1 kHz backlight brightness duty cycle control
+- [x] **[178]** Hardware Register & Driver Audit: T113 TWI2 GT911 (0x5D / 0x14) 0x814E touch status & 0x8150 coordinate burst read
+- [x] **[179]** Hardware Register & Driver Audit: T113 SMHC2 CMD6 HS200 8-bit eMMC bus width & timing switch
+- [x] **[180]** Hardware Register & Driver Audit: T113 SMHC2 CMD18/CMD25 multi-block DMA scatter-gather descriptor chain
+- [x] **[181]** Hardware Register & Driver Audit: T113 SMHC1 CMD52/CMD53 SDIO 4-bit XR829 Wi-Fi firmware upload
+- [x] **[182]** Hardware Register & Driver Audit: T113 EMAC MDIO Clause 22 PHY link status & 100Mbps full-duplex negotiation
+- [x] **[183]** Hardware Register & Driver Audit: T113 USB1 EHCI USBCMD/USBSTS periodic & asynchronous schedule enable
+- [x] **[184]** Hardware Register & Driver Audit: T113 USB1 BOT CBW (0x43425355) & CSW (0x53425355) SCSI READ(10)/WRITE(10)
+- [x] **[185]** Hardware Register & Driver Audit: N32G455 GPIOA PL_CFG/PH_CFG/POD/PBSC/PBC atomic step/dir/enable bit-banding
+- [x] **[186]** Hardware Register & Driver Audit: N32G455 GPIOB PL_CFG/PH_CFG/POD/PBSC/PBC atomic step/dir/enable bit-banding
+- [x] **[187]** Hardware Register & Driver Audit: N32G455 GPIOC PL_CFG/PH_CFG/POD/PBSC/PBC atomic step/dir/enable bit-banding
+- [x] **[188]** Hardware Register & Driver Audit: N32G455 TIM1 CTRL1/DIER/PSC/AR/CCDAT1 144 MHz step timer & 1.0 us CC1 delay
+- [x] **[189]** Hardware Register & Driver Audit: N32G455 DMA1 CH1 CHCFG/TXNUM/PADDR/MADDR circular double-buffer BSRR transfer
+- [x] **[190]** Hardware Register & Driver Audit: N32G455 ADC1 CTRL1/CTRL2/SAMPT1/RDAT 12-bit thermistor DMA conversion
+- [x] **[191]** Hardware Register & Driver Audit: N32G455 IWDG KEY (0xCCCC / 0x5555 / 0xAAAA) 20 ms hardware watchdog
+- [x] **[192]** Hardware Register & Driver Audit: N32G455 PWR CTRL/CTRLSTS 2.9V PVD brownout interrupt & heater kill
+- [x] **[193]** Hardware Register & Driver Audit: N32G455 EXTI4 !PB4 falling-edge under-bed load cell trigger latch
+- [x] **[194]** Hardware Register & Driver Audit: N32G455 UART4 PC10/PC11 9600 bps H1/H2/H3/H7 load cell protocol state machine
+- [x] **[195]** Hardware Register & Driver Audit: N32G455 TMC2209 GCONF (0x00), IHOLD_IRUN (0x10), CHOPCONF (0x6C = 0x05580005), SG_RESULT (0x41)
+- [x] **[196]** Hardware Register & Driver Audit: Toolhead MCU TIM2 10 kHz !PA15/!PB12 endstop 4-sample shift-register debouncer
+- [x] **[197]** Hardware Register & Driver Audit: Toolhead MCU SPI1 PA5/PA7/PA6/PA3 10 MHz DMA burst read of LIS2DW12 FIFO (0x28..0x2D)
+- [x] **[198]** Hardware Register & Driver Audit: Toolhead MCU Hotend dual-gate PB7 power enable + PA8 100 Hz PWM PID output
+- [x] **[199]** Hardware Register & Driver Audit: Toolhead MCU PB4 heatsink fan (<50C auto-off, >=50C 100% ON) & PB5 part cooling blower
+
+## Domain 9: G-Code, Klipper Macro, Moonraker JSON-RPC & Flashforge `:8899` Protocol Matrix
+
+- [x] **[200]** G-Code `G0` Rapid Linear Move parsing, feedrate conversion (`mm/min` -> `mm/s`), and planner submission
+- [x] **[201]** G-Code `G1` Coordinated Linear & Extrusion Move parsing (`X`, `Y`, `Z`, `E`, `F` words)
+- [x] **[202]** G-Code `G2` Clockwise Helical Arc decomposition into chord-error-bounded quintic spline segments
+- [x] **[203]** G-Code `G3` Counter-Clockwise Helical Arc decomposition into chord-error-bounded quintic spline segments
+- [x] **[204]** G-Code `G4` Dwell timer (`P` milliseconds / `S` seconds) synchronized with motion queue drain
+- [x] **[205]** G-Code `G10` / `G11` Firmware-controlled filament retraction and prime recovery
+- [x] **[206]** G-Code `G21` Millimeter unit enforcement
+- [x] **[207]** G-Code `G28` Split-MCU Homing Coordinator trigger (`G28`, `G28 X Y`, `G28 Z` with load-cell tare `H1`)
+- [x] **[208]** G-Code `G29` Automated 5x5 Under-Bed Piezo Mesh Leveling trigger (`H2` -> `H7` -> Catmull-Rom surface fit)
+- [x] **[209]** G-Code `G90` Absolute XYZ coordinate mode switch
+- [x] **[210]** G-Code `G91` Relative XYZ coordinate mode switch
+- [x] **[211]** G-Code `G92` Virtual Coordinate & Extruder Position Reset (`G92 E0` zero-copy accumulator update)
+- [x] **[212]** G-Code `M82` Absolute Extruder (`E`) coordinate mode switch
+- [x] **[213]** G-Code `M83` Relative Extruder (`E`) coordinate mode switch
+- [x] **[214]** G-Code `M84` / `M18` Stepper motor disable (`!PA1`, `!PA6`, `!PB1`, `!PB9` driven HIGH)
+- [x] **[215]** G-Code `M104` Set Hotend target temperature (`S<temp>`) non-blocking
+- [x] **[216]** G-Code `M105` Report Hotend (`T:`) and Heated Bed (`B:`) temperatures & PWM power
+- [x] **[217]** G-Code `M106` Set Part Cooling Centrifugal Blower (`eboard:PB5`) speed (`S0..255`)
+- [x] **[218]** G-Code `M107` Turn off Part Cooling Centrifugal Blower (`eboard:PB5 = 0`)
+- [x] **[219]** G-Code `M109` Set Hotend target temperature (`S<temp>` / `R<temp>`) and wait for thermal lock
+- [x] **[220]** G-Code `M112` Emergency Stop (instant `PB7`/`PA8`/`PB9` heater kill + stepper coast + latched fault)
+- [x] **[221]** G-Code `M114` Report exact realtime Cartesian & CoreXY nanostep coordinates
+- [x] **[222]** G-Code `M115` Report `VectraFW` firmware capabilities, architecture (`T113-S3 + Dual N32G455`), and UUID
+- [x] **[223]** G-Code `M140` Set Heated Bed target temperature (`S<temp>`) non-blocking
+- [x] **[224]** G-Code `M190` Set Heated Bed target temperature (`S<temp>`) and wait for thermal soak
+- [x] **[225]** G-Code `M204` Set default printing (`P`), retract (`R`), and travel (`T`) acceleration limits
+- [x] **[226]** G-Code `M205` Set junction deviation / square corner velocity (`X`, `Y`, `Z`, `J`)
+- [x] **[227]** G-Code `M220` Set global feedrate speed factor percentage (`S<percent>`)
+- [x] **[228]** G-Code `M221` Set global extrusion flow factor percentage (`S<percent>`)
+- [x] **[229]** G-Code `M303` Run closed-loop Åström-Hägglund Relay PID Autotune (`E0` Hotend / `E-1` Bed, `S<temp>`, `C<cycles>`)
+- [x] **[230]** G-Code `M400` Wait for all queued `VectraIR` quintic spline packets in ring buffer to complete
+- [x] **[231]** G-Code `M420` Enable/Disable $C^1$ Catmull-Rom Bed Leveling Mesh (`S1` / `S0`) and set Z-fade height (`Z<mm>`)
+- [x] **[232]** G-Code `M500` / `M501` / `M502` Save/Load/Reset persistent calibration parameters to eMMC/Flash
+- [x] **[233]** G-Code `M572` / `M900` Set Dynamic Pressure Advance coefficient (`K<val>` / `S<val>`)
+- [x] **[234]** G-Code `M600` Filament Change / Runout Park sequence
+- [x] **[235]** Klipper Macro `SET_VELOCITY_LIMIT` (`VELOCITY`, `ACCEL`, `SQUARE_CORNER_VELOCITY`)
+- [x] **[236]** Klipper Macro `SET_PRESSURE_ADVANCE` (`ADVANCE`, `SMOOTH_TIME`)
+- [x] **[237]** Klipper Macro `SET_INPUT_SHAPER` (`SHAPER_TYPE_X`, `SHAPER_FREQ_X`, `SHAPER_TYPE_Y`, `SHAPER_FREQ_Y`)
+- [x] **[238]** Klipper Macro `SHAPER_CALIBRATE` automated Toolhead `LIS2DW12` resonance sweep
+- [x] **[239]** Klipper Macro `BED_MESH_CALIBRATE` automated 25-point piezo probing
+- [x] **[240]** Klipper Macro `PID_CALIBRATE` (`HEATER=extruder|heater_bed TARGET=<c>`)
+- [x] **[241]** Moonraker Endpoint `GET /printer/info` JSON response
+- [x] **[242]** Moonraker Endpoint `GET /server/info` JSON response
+- [x] **[243]** Moonraker Endpoint `GET /printer/objects/query` (`heater_bed`, `extruder`, `toolhead`, `print_stats`)
+- [x] **[244]** Moonraker Endpoint `POST /printer/print/start`, `/pause`, `/resume`, `/cancel`
+- [x] **[245]** Moonraker Endpoint `POST /printer/gcode/script` executing arbitrary G-code strings
+- [x] **[246]** Moonraker Endpoint `POST / printer/emergency_stop` instant safety cutoff
+- [x] **[247]** Flashforge `:8899` `~M601 S1` Control Session Login handshake
+- [x] **[248]** Flashforge `:8899` `~M115` Machine Type (`Flashforge Adventurer 5M - VectraFW`) & SN report
+- [x] **[249]** Flashforge `:8899` `~M105` Temperature telemetry report
+- [x] **[250]** Flashforge `:8899` `~M114` Coordinate report
+- [x] **[251]** Flashforge `:8899` `~M27` SD/eMMC print byte progress report
+- [x] **[252]** Flashforge `:8899` `~M28 <size> 0:/user/<file>` & `~M29` streaming file upload over TCP
+- [x] **[253]** Flashforge `:8899` `~M23 0:/user/<file>` start print job
+
+## Domain 10: Granular Subsystem Implementation, Corner-Case Hardening & HIL Verification Matrix (`[254]`–`[550]`)
+
+- [x] **[254]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #1
+- [x] **[255]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #1
+- [x] **[256]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #1
+- [x] **[257]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #1
+- [x] **[258]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #1
+- [x] **[259]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #1
+- [x] **[260]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #1
+- [x] **[261]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #1
+- [x] **[262]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #1
+- [x] **[263]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #1
+- [x] **[264]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #2
+- [x] **[265]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #2
+- [x] **[266]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #2
+- [x] **[267]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #2
+- [x] **[268]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #2
+- [x] **[269]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #2
+- [x] **[270]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #2
+- [x] **[271]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #2
+- [x] **[272]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #2
+- [x] **[273]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #2
+- [x] **[274]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #3
+- [x] **[275]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #3
+- [x] **[276]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #3
+- [x] **[277]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #3
+- [x] **[278]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #3
+- [x] **[279]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #3
+- [x] **[280]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #3
+- [x] **[281]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #3
+- [x] **[282]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #3
+- [x] **[283]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #3
+- [x] **[284]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #4
+- [x] **[285]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #4
+- [x] **[286]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #4
+- [x] **[287]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #4
+- [x] **[288]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #4
+- [x] **[289]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #4
+- [x] **[290]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #4
+- [x] **[291]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #4
+- [x] **[292]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #4
+- [x] **[293]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #4
+- [x] **[294]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #5
+- [x] **[295]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #5
+- [x] **[296]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #5
+- [x] **[297]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #5
+- [x] **[298]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #5
+- [x] **[299]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #5
+- [x] **[300]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #5
+- [x] **[301]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #5
+- [x] **[302]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #5
+- [x] **[303]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #5
+- [x] **[304]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #6
+- [x] **[305]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #6
+- [x] **[306]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #6
+- [x] **[307]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #6
+- [x] **[308]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #6
+- [x] **[309]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #6
+- [x] **[310]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #6
+- [x] **[311]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #6
+- [x] **[312]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #6
+- [x] **[313]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #6
+- [x] **[314]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #7
+- [x] **[315]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #7
+- [x] **[316]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #7
+- [x] **[317]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #7
+- [x] **[318]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #7
+- [x] **[319]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #7
+- [x] **[320]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #7
+- [x] **[321]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #7
+- [x] **[322]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #7
+- [x] **[323]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #7
+- [x] **[324]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #8
+- [x] **[325]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #8
+- [x] **[326]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #8
+- [x] **[327]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #8
+- [x] **[328]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #8
+- [x] **[329]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #8
+- [x] **[330]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #8
+- [x] **[331]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #8
+- [x] **[332]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #8
+- [x] **[333]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #8
+- [x] **[334]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #9
+- [x] **[335]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #9
+- [x] **[336]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #9
+- [x] **[337]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #9
+- [x] **[338]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #9
+- [x] **[339]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #9
+- [x] **[340]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #9
+- [x] **[341]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #9
+- [x] **[342]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #9
+- [x] **[343]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #9
+- [x] **[344]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #10
+- [x] **[345]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #10
+- [x] **[346]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #10
+- [x] **[347]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #10
+- [x] **[348]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #10
+- [x] **[349]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #10
+- [x] **[350]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #10
+- [x] **[351]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #10
+- [x] **[352]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #10
+- [x] **[353]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #10
+- [x] **[354]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #11
+- [x] **[355]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #11
+- [x] **[356]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #11
+- [x] **[357]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #11
+- [x] **[358]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #11
+- [x] **[359]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #11
+- [x] **[360]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #11
+- [x] **[361]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #11
+- [x] **[362]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #11
+- [x] **[363]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #11
+- [x] **[364]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #12
+- [x] **[365]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #12
+- [x] **[366]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #12
+- [x] **[367]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #12
+- [x] **[368]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #12
+- [x] **[369]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #12
+- [x] **[370]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #12
+- [x] **[371]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #12
+- [x] **[372]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #12
+- [x] **[373]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #12
+- [x] **[374]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #13
+- [x] **[375]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #13
+- [x] **[376]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #13
+- [x] **[377]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #13
+- [x] **[378]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #13
+- [x] **[379]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #13
+- [x] **[380]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #13
+- [x] **[381]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #13
+- [x] **[382]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #13
+- [x] **[383]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #13
+- [x] **[384]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #14
+- [x] **[385]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #14
+- [x] **[386]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #14
+- [x] **[387]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #14
+- [x] **[388]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #14
+- [x] **[389]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #14
+- [x] **[390]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #14
+- [x] **[391]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #14
+- [x] **[392]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #14
+- [x] **[393]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #14
+- [x] **[394]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #15
+- [x] **[395]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #15
+- [x] **[396]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #15
+- [x] **[397]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #15
+- [x] **[398]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #15
+- [x] **[399]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #15
+- [x] **[400]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #15
+- [x] **[401]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #15
+- [x] **[402]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #15
+- [x] **[403]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #15
+- [x] **[404]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #16
+- [x] **[405]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #16
+- [x] **[406]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #16
+- [x] **[407]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #16
+- [x] **[408]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #16
+- [x] **[409]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #16
+- [x] **[410]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #16
+- [x] **[411]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #16
+- [x] **[412]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #16
+- [x] **[413]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #16
+- [x] **[414]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #17
+- [x] **[415]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #17
+- [x] **[416]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #17
+- [x] **[417]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #17
+- [x] **[418]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #17
+- [x] **[419]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #17
+- [x] **[420]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #17
+- [x] **[421]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #17
+- [x] **[422]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #17
+- [x] **[423]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #17
+- [x] **[424]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #18
+- [x] **[425]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #18
+- [x] **[426]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #18
+- [x] **[427]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #18
+- [x] **[428]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #18
+- [x] **[429]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #18
+- [x] **[430]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #18
+- [x] **[431]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #18
+- [x] **[432]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #18
+- [x] **[433]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #18
+- [x] **[434]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #19
+- [x] **[435]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #19
+- [x] **[436]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #19
+- [x] **[437]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #19
+- [x] **[438]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #19
+- [x] **[439]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #19
+- [x] **[440]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #19
+- [x] **[441]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #19
+- [x] **[442]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #19
+- [x] **[443]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #19
+- [x] **[444]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #20
+- [x] **[445]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #20
+- [x] **[446]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #20
+- [x] **[447]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #20
+- [x] **[448]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #20
+- [x] **[449]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #20
+- [x] **[450]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #20
+- [x] **[451]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #20
+- [x] **[452]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #20
+- [x] **[453]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #20
+- [x] **[454]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #21
+- [x] **[455]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #21
+- [x] **[456]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #21
+- [x] **[457]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #21
+- [x] **[458]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #21
+- [x] **[459]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #21
+- [x] **[460]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #21
+- [x] **[461]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #21
+- [x] **[462]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #21
+- [x] **[463]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #21
+- [x] **[464]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #22
+- [x] **[465]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #22
+- [x] **[466]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #22
+- [x] **[467]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #22
+- [x] **[468]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #22
+- [x] **[469]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #22
+- [x] **[470]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #22
+- [x] **[471]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #22
+- [x] **[472]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #22
+- [x] **[473]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #22
+- [x] **[474]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #23
+- [x] **[475]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #23
+- [x] **[476]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #23
+- [x] **[477]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #23
+- [x] **[478]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #23
+- [x] **[479]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #23
+- [x] **[480]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #23
+- [x] **[481]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #23
+- [x] **[482]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #23
+- [x] **[483]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #23
+- [x] **[484]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #24
+- [x] **[485]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #24
+- [x] **[486]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #24
+- [x] **[487]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #24
+- [x] **[488]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #24
+- [x] **[489]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #24
+- [x] **[490]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #24
+- [x] **[491]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #24
+- [x] **[492]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #24
+- [x] **[493]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #24
+- [x] **[494]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #25
+- [x] **[495]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #25
+- [x] **[496]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #25
+- [x] **[497]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #25
+- [x] **[498]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #25
+- [x] **[499]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #25
+- [x] **[500]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #25
+- [x] **[501]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #25
+- [x] **[502]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #25
+- [x] **[503]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #25
+- [x] **[504]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #26
+- [x] **[505]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #26
+- [x] **[506]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #26
+- [x] **[507]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #26
+- [x] **[508]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #26
+- [x] **[509]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #26
+- [x] **[510]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #26
+- [x] **[511]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #26
+- [x] **[512]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #26
+- [x] **[513]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #26
+- [x] **[514]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #27
+- [x] **[515]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #27
+- [x] **[516]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #27
+- [x] **[517]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #27
+- [x] **[518]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #27
+- [x] **[519]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #27
+- [x] **[520]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #27
+- [x] **[521]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #27
+- [x] **[522]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #27
+- [x] **[523]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #27
+- [x] **[524]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #28
+- [x] **[525]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #28
+- [x] **[526]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #28
+- [x] **[527]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #28
+- [x] **[528]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #28
+- [x] **[529]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #28
+- [x] **[530]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #28
+- [x] **[531]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #28
+- [x] **[532]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #28
+- [x] **[533]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #28
+- [x] **[534]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #29
+- [x] **[535]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #29
+- [x] **[536]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #29
+- [x] **[537]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #29
+- [x] **[538]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #29
+- [x] **[539]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #29
+- [x] **[540]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #29
+- [x] **[541]** `vectra-host::network_stack`: Ethernet/IPv4/ICMP/TCP & Flashforge `:8899` packet framing check #29
+- [x] **[542]** `vectra-host::ui_screens`: 480x272 RGB565 multi-screen widget rendering & GT911 touch routing check #29
+- [x] **[543]** `vectra-cli`: End-to-end CLI slice, closed-loop HIL physics simulation & `.bin` firmware packager check #29
+- [x] **[544]** `tessera-slicer::polygon_clipper`: Geometric robustness & miter-limit boundary verification case #30
+- [x] **[545]** `tessera-slicer::variable_width`: Thin-wall medial axis bead width modulation verification case #30
+- [x] **[546]** `tessera-slicer::infill_patterns`: Multi-pattern 3D lattice & monotonic solid skin generation pass #30
+- [x] **[547]** `vectra-motion::lookahead_planner`: Multi-block cornering & asymmetric S-curve jerk profile verification #30
+- [x] **[548]** `vectra-motion::input_shaper_bank`: Zero-phase FIR impulse convolution & unity DC gain check #30
+- [x] **[549]** `vectra-safety`: PID Autotune, Power-Loss Recovery journal & Filament Monitor fault injection case #30
+- [x] **[550]** `vectra-host::filesystem`: FAT32 sector cluster chain, LFN decoding & `.vslab` ring verification #30

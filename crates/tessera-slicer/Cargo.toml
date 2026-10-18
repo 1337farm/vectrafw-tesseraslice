@@ -1,0 +1,8 @@
+[package]
+name = "tessera-slicer"
+version = "0.1.0"
+edition = "2021"
+description = "TesseraSlice: Out-of-Core Z-Slab Streaming JIT Slicer, Spatial ECS Pass DAG, Brick-Stacking Plugin, Open-Frame Aero-Thermal Engine, and Two-Stage SO(3) Pareto Intent Solver"
+
+[dependencies]
+vectra-core = { path = "../vectra-core" }
