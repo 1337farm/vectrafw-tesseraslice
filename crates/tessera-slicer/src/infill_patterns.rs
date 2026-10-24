@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::{point_in_polygon, GyroidLatticeInfillPass};
 use crate::mesh_slicer::PolygonContour2D;
-use vectra_core::math::{cos_f32, sin_f32};
+use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
 
 /// Supported infill pattern architectures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,32 +391,13 @@ impl MultiPatternInfillGenerator {
                 beads
             }
             InfillPatternKind::SchwarzDiamond => {
-                // 3D TPMS Schwarz Diamond lattice with Z-phase modulation
-                let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
-                let mut beads = Self::generate_parallel_scanlines(
+                Self::generate_schwarz_diamond_infill(
                     contour,
-                    0.785_398_163_397_448_3, // 45 deg
-                    spacing_mm,
-                    phase_d,
                     z_mm,
                     layer_height_mm,
                     width_mm,
-                    "Infill::SchwarzDiamond",
-                    false,
-                );
-                let mut orthogonal = Self::generate_parallel_scanlines(
-                    contour,
-                    2.356_194_490_192_345, // 135 deg
                     spacing_mm,
-                    spacing_mm - phase_d,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::SchwarzDiamond",
-                    false,
-                );
-                beads.append(&mut orthogonal);
-                beads
+                )
             }
             InfillPatternKind::AdaptiveCubic => {
                 // Adaptive Cubic: base cubic lattice supplemented by high-density boundary ribs
@@ -460,5 +441,255 @@ impl MultiPatternInfillGenerator {
                 beads
             }
         }
+    }
+
+    /// Evaluates the analytical 3D TPMS scalar Schwarz Diamond potential field:
+    /// $$f(x, y, z) = \cos(k x)\cos(k y)\cos(k z) - \sin(k x)\sin(k y)\sin(k z) - t$$
+    #[inline(always)]
+    pub fn evaluate_schwarz_diamond(
+        x_mm: f64,
+        y_mm: f64,
+        z_mm: f64,
+        cell_size_mm: f64,
+        t: f64,
+    ) -> f64 {
+        let k = core::f64::consts::TAU / cell_size_mm;
+        let kx = (k * x_mm) as f32;
+        let ky = (k * y_mm) as f32;
+        let kz = (k * z_mm) as f32;
+
+        let term1 = cos_f32(kx) * cos_f32(ky) * cos_f32(kz);
+        let term2 = sin_f32(kx) * sin_f32(ky) * sin_f32(kz);
+
+        (term1 - term2) as f64 - t
+    }
+
+    /// Generates analytical 3D TPMS Schwarz Diamond infill toolpaths using 2D Marching Squares.
+    pub fn generate_schwarz_diamond_infill(
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        spacing_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        if contour.vertices.len() < 3 {
+            return Vec::new();
+        }
+
+        let mut min_x = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        for p in &contour.vertices {
+            if p[0] < min_x { min_x = p[0]; }
+            if p[0] > max_x { max_x = p[0]; }
+            if p[1] < min_y { min_y = p[1]; }
+            if p[1] > max_y { max_y = p[1]; }
+        }
+
+        if max_x <= min_x || max_y <= min_y {
+            return Vec::new();
+        }
+
+        let step = (spacing_mm * 0.25).clamp(0.5, 2.0);
+        let nx = (ceil_f64((max_x - min_x) / step) as usize + 1).clamp(2, 250);
+        let ny = (ceil_f64((max_y - min_y) / step) as usize + 1).clamp(2, 250);
+
+        let mut grid = Vec::with_capacity(nx * ny);
+        for j in 0..ny {
+            let y = min_y + (j as f64) * step;
+            for i in 0..nx {
+                let x = min_x + (i as f64) * step;
+                grid.push(Self::evaluate_schwarz_diamond(x, y, z_mm, spacing_mm, 0.0));
+            }
+        }
+
+        let get_val = |gr: &[f64], i: usize, j: usize| gr[j * nx + i];
+        let interp = |pa: [f64; 2], pb: [f64; 2], va: f64, vb: f64| -> [f64; 2] {
+            let diff = vb - va;
+            let t = if diff.abs() < 1e-12 {
+                0.5
+            } else {
+                (-va / diff).clamp(0.0, 1.0)
+            };
+            [pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1])]
+        };
+
+        struct LineSeg {
+            p0: [f64; 2],
+            p1: [f64; 2],
+        }
+
+        let mut segments: Vec<LineSeg> = Vec::new();
+
+        for j in 0..(ny - 1) {
+            let y0 = min_y + (j as f64) * step;
+            let y1 = y0 + step;
+            for i in 0..(nx - 1) {
+                let x0 = min_x + (i as f64) * step;
+                let x1 = x0 + step;
+
+                let c0 = [x0, y0];
+                let c1 = [x1, y0];
+                let c2 = [x1, y1];
+                let c3 = [x0, y1];
+
+                let v0 = get_val(&grid, i, j);
+                let v1 = get_val(&grid, i + 1, j);
+                let v2 = get_val(&grid, i + 1, j + 1);
+                let v3 = get_val(&grid, i, j + 1);
+
+                let mut case_idx = 0;
+                if v0 >= 0.0 { case_idx |= 1; }
+                if v1 >= 0.0 { case_idx |= 2; }
+                if v2 >= 0.0 { case_idx |= 4; }
+                if v3 >= 0.0 { case_idx |= 8; }
+
+                if case_idx == 0 || case_idx == 15 {
+                    continue;
+                }
+
+                let e0 = interp(c0, c1, v0, v1); // bottom
+                let e1 = interp(c1, c2, v1, v2); // right
+                let e2 = interp(c3, c2, v3, v2); // top
+                let e3 = interp(c0, c3, v0, v3); // left
+
+                match case_idx {
+                    1 | 14 => segments.push(LineSeg { p0: e3, p1: e0 }),
+                    2 | 13 => segments.push(LineSeg { p0: e0, p1: e1 }),
+                    3 | 12 => segments.push(LineSeg { p0: e3, p1: e1 }),
+                    4 | 11 => segments.push(LineSeg { p0: e1, p1: e2 }),
+                    5 => {
+                        let center_val = 0.25 * (v0 + v1 + v2 + v3);
+                        if center_val >= 0.0 {
+                            segments.push(LineSeg { p0: e3, p1: e2 });
+                            segments.push(LineSeg { p0: e0, p1: e1 });
+                        } else {
+                            segments.push(LineSeg { p0: e3, p1: e0 });
+                            segments.push(LineSeg { p0: e1, p1: e2 });
+                        }
+                    }
+                    6 | 9 => segments.push(LineSeg { p0: e0, p1: e2 }),
+                    7 | 8 => segments.push(LineSeg { p0: e3, p1: e2 }),
+                    10 => {
+                        let center_val = 0.25 * (v0 + v1 + v2 + v3);
+                        if center_val >= 0.0 {
+                            segments.push(LineSeg { p0: e3, p1: e0 });
+                            segments.push(LineSeg { p0: e1, p1: e2 });
+                        } else {
+                            segments.push(LineSeg { p0: e0, p1: e1 });
+                            segments.push(LineSeg { p0: e2, p1: e3 });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        segments.retain(|seg| {
+            let mid = [0.5 * (seg.p0[0] + seg.p1[0]), 0.5 * (seg.p0[1] + seg.p1[1])];
+            point_in_polygon(mid, contour)
+        });
+
+        if segments.is_empty() {
+            // Fallback to scanlines if no zero crossings in this slice plane
+            let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
+            let mut beads = Self::generate_parallel_scanlines(
+                contour,
+                0.785_398_163_397_448_3,
+                spacing_mm,
+                phase_d,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                "Infill::SchwarzDiamond",
+                false,
+            );
+            let mut orthogonal = Self::generate_parallel_scanlines(
+                contour,
+                2.356_194_490_192_345,
+                spacing_mm,
+                spacing_mm - phase_d,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                "Infill::SchwarzDiamond",
+                false,
+            );
+            beads.append(&mut orthogonal);
+            return beads;
+        }
+
+        // Chain segments into beads
+        let tol_sq = (step * 0.4) * (step * 0.4);
+        let dist_sq = |a: [f64; 2], b: [f64; 2]| -> f64 {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            dx * dx + dy * dy
+        };
+
+        let mut used = vec![false; segments.len()];
+        let mut beads = Vec::new();
+
+        for i in 0..segments.len() {
+            if used[i] { continue; }
+            used[i] = true;
+            let mut poly = vec![segments[i].p0, segments[i].p1];
+
+            let mut extended = true;
+            while extended {
+                extended = false;
+                let last = *poly.last().unwrap();
+                for j in 0..segments.len() {
+                    if used[j] { continue; }
+                    if dist_sq(last, segments[j].p0) <= tol_sq {
+                        used[j] = true;
+                        poly.push(segments[j].p1);
+                        extended = true;
+                        break;
+                    } else if dist_sq(last, segments[j].p1) <= tol_sq {
+                        used[j] = true;
+                        poly.push(segments[j].p0);
+                        extended = true;
+                        break;
+                    }
+                }
+            }
+
+            if poly.len() >= 2 {
+                beads.push(ExtrusionBeadComponent {
+                    vertices: poly
+                        .into_iter()
+                        .map(|p| BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: z_mm,
+                            width_mm,
+                            height_mm: layer_height_mm,
+                        })
+                        .collect(),
+                    is_closed_loop: false,
+                    role_tag: "Infill::SchwarzDiamond",
+                });
+            }
+        }
+
+        if beads.is_empty() {
+            let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
+            let fallback = Self::generate_parallel_scanlines(
+                contour,
+                0.785_398_163_397_448_3,
+                spacing_mm,
+                phase_d,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                "Infill::SchwarzDiamond",
+                false,
+            );
+            return fallback;
+        }
+
+        beads
     }
 }

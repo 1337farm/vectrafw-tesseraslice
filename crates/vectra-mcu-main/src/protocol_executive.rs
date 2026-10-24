@@ -150,7 +150,19 @@ impl MainboardMcuExecutive {
                 self.steppers_enabled = frame[2] != 0;
                 self.thermal_fans.set_bed_target_temp(target_c)
             }
+            0xB4 => {
+                // Dynamic Bed PWM Throttle Frame: [0xB4, max_bed_pwm_duty, 0, 0, crc8]
+                let max_duty = frame[1];
+                self.thermal_fans.set_max_bed_pwm_duty(max_duty);
+                Ok(())
+            }
             _ => Err("Unknown UART5 command opcode"),
         }
+    }
+
+    /// Serializes the latest 100 Hz under-bed strain gauge telemetry sample as a 5-byte UART5 frame:
+    /// `[0xB5, weight_h, weight_l, status, crc8]` back to Host Core 1.
+    pub fn emit_bed_telemetry_frame(&self, out_frame: &mut [u8; 5]) {
+        self.bed_leveling.serialize_uart5_telemetry_frame(out_frame);
     }
 }

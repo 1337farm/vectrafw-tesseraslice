@@ -22,11 +22,23 @@ use crate::ecs_world::{
 pub struct BrickStackPerimeterPass {
     /// Vertical Z stagger ratio for odd concentric perimeter rings (default `0.50`).
     pub z_stagger_ratio: f64,
+    /// Optional active layer index guard to prevent re-mutating entities in the sliding window.
+    pub current_layer: Option<u32>,
 }
 
 impl BrickStackPerimeterPass {
     pub const fn new(z_stagger_ratio: f64) -> Self {
-        Self { z_stagger_ratio }
+        Self {
+            z_stagger_ratio,
+            current_layer: None,
+        }
+    }
+
+    pub const fn with_layer(z_stagger_ratio: f64, current_layer: u32) -> Self {
+        Self {
+            z_stagger_ratio,
+            current_layer: Some(current_layer),
+        }
     }
 
     /// Executes the Brick Stacking pass across all entities in `SliceWorld`
@@ -35,7 +47,14 @@ impl BrickStackPerimeterPass {
         let target_entities: Vec<(EntityId, PerimeterLoopComponent)> = world
             .perimeters
             .iter()
-            .filter(|(_, meta)| meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128)
+            .filter(|(_, meta)| {
+                if let Some(cur) = self.current_layer {
+                    if meta.layer_index != cur {
+                        return false;
+                    }
+                }
+                meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128
+            })
             .map(|(id, meta)| (*id, meta.clone()))
             .collect();
 
@@ -57,6 +76,10 @@ impl BrickStackPerimeterPass {
             let Some(bead) = world.beads.get_mut(&entity_id) else {
                 continue;
             };
+
+            if bead.role_tag.starts_with("Perimeter::Brick") {
+                continue;
+            }
 
             if !meta.has_lower_neighbor {
                 for v in &mut bead.vertices {
@@ -200,6 +223,11 @@ impl BrickStackPerimeterPass {
         let mut modulated = 0usize;
 
         for (id, meta) in &world.perimeters {
+            if let Some(cur) = self.current_layer {
+                if meta.layer_index != cur {
+                    continue;
+                }
+            }
             if meta.concentric_ring_index >= 128 {
                 continue; // Skip infill and support structures
             }

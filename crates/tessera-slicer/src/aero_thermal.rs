@@ -12,12 +12,17 @@ use crate::ecs_world::{
     BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
 };
 
+/// Distinct ring index for spawned windbreak shields to prevent recursive re-shielding.
+pub const WINDBREAK_SHIELD_RING_INDEX: u32 = 250;
+
 /// Open-Frame Aerodynamic Windbreak & Draft Shield Slicing Pass.
 pub struct AeroThermalWindbreakPass {
     /// Radial offset distance (mm) from outer wall (`ring_index == 0`) for sacrificial windbreak fins.
     pub shield_standoff_mm: f64,
     /// Unit vector of dominant open-frame draft / blower airflow in the XY plane.
     pub wind_dir_xy: [f64; 2],
+    /// Optional active layer index guard to prevent re-shielding entities in the sliding window.
+    pub current_layer: Option<u32>,
 }
 
 impl AeroThermalWindbreakPass {
@@ -25,6 +30,15 @@ impl AeroThermalWindbreakPass {
         Self {
             shield_standoff_mm: 2.20,
             wind_dir_xy: [0.0, -1.0], // Front-facing open-frame draft vector
+            current_layer: None,
+        }
+    }
+
+    pub const fn with_layer(shield_standoff_mm: f64, wind_dir_xy: [f64; 2], current_layer: u32) -> Self {
+        Self {
+            shield_standoff_mm,
+            wind_dir_xy,
+            current_layer: Some(current_layer),
         }
     }
 
@@ -35,11 +49,19 @@ impl AeroThermalWindbreakPass {
         let outer_loops: Vec<(EntityId, PerimeterLoopComponent, ExtrusionBeadComponent)> = world
             .perimeters
             .iter()
-            .filter(|(_, meta)| meta.concentric_ring_index == 0 && meta.layer_index >= 1)
+            .filter(|(_, meta)| {
+                if let Some(cur) = self.current_layer {
+                    if meta.layer_index != cur {
+                        return false;
+                    }
+                }
+                meta.concentric_ring_index == 0 && meta.layer_index >= 1
+            })
             .filter_map(|(id, meta)| {
                 world
                     .beads
                     .get(id)
+                    .filter(|b| !b.role_tag.starts_with("Aero::"))
                     .map(|b| (*id, meta.clone(), b.clone()))
             })
             .collect();
@@ -64,7 +86,7 @@ impl AeroThermalWindbreakPass {
             let shield_meta = PerimeterLoopComponent {
                 island_id: meta.island_id + 10_000,
                 layer_index: meta.layer_index,
-                concentric_ring_index: 0,
+                concentric_ring_index: WINDBREAK_SHIELD_RING_INDEX,
                 has_upper_neighbor: meta.has_upper_neighbor,
                 has_lower_neighbor: meta.has_lower_neighbor,
             };

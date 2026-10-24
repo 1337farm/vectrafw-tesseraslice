@@ -441,4 +441,46 @@ mod tests {
         corrupt_reset[VECTOR_RESET_SLOT] = (0x0800_2000) | 1; // bootloader flash
         assert!(!validate_against_flash_iap(&corrupt_reset));
     }
+
+    #[test]
+    fn test_spi1_96byte_dma_batch_packing_and_cobs_framing() {
+        use vectra_core::cobs_wire::{cobs_decode_slice, AccelTelemetryBatch};
+
+        // Construct 96-byte simulated SPI1 DMA buffer (16 samples * 6 bytes)
+        let mut dma_raw = [0u8; 96];
+        for i in 0..16 {
+            let offset = i * 6;
+            let sample_x = (100 + i as i16 * 10).to_le_bytes();
+            let sample_y = (-50 - i as i16 * 5).to_le_bytes();
+            let sample_z = (980 + i as i16).to_le_bytes();
+            dma_raw[offset..offset + 2].copy_from_slice(&sample_x);
+            dma_raw[offset + 2..offset + 4].copy_from_slice(&sample_y);
+            dma_raw[offset + 4..offset + 6].copy_from_slice(&sample_z);
+        }
+
+        // Pack into batch with CRC-32C
+        let batch = pack_spi1_dma_batch(42, 100_000, &dma_raw);
+        assert_eq!(batch.seq_num, 42);
+        assert_eq!(batch.sample_count, 16);
+        assert_eq!(batch.start_timestamp_us, 100_000);
+        assert_eq!(batch.samples[0], [100, -50, 980]);
+        assert_eq!(batch.samples[15], [250, -125, 995]);
+        assert!(batch.verify(), "Batch CRC-32C must verify");
+
+        // COBS serialize for UART1 transmission
+        let mut cobs_out = [0u8; 120];
+        let written = emit_cobs_telemetry_batch(&batch, &mut cobs_out).expect("COBS encoding must succeed");
+        assert!(written > AccelTelemetryBatch::FRAME_SIZE);
+        assert_eq!(cobs_out[written - 1], 0x00, "Trailing byte must be 0x00 delimiter");
+
+        // Verify that COBS encoded stream contains no embedded zeroes before delimiter
+        assert!(!cobs_out[..written - 1].contains(&0x00), "COBS payload must contain zero null bytes");
+
+        // Decode COBS and verify exact match
+        let mut decoded_buf = [0u8; AccelTelemetryBatch::FRAME_SIZE];
+        let dec_len = cobs_decode_slice(&cobs_out[..written - 1], &mut decoded_buf).expect("Decode must succeed");
+        assert_eq!(dec_len, AccelTelemetryBatch::FRAME_SIZE);
+        let raw_batch_bytes = pack_batch_bytes(&batch);
+        assert_eq!(&decoded_buf[..], &raw_batch_bytes[..]);
+    }
 }

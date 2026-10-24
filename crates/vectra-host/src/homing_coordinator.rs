@@ -29,14 +29,26 @@ pub const HOMING_ORIGIN_NM: i64 = (ENDSTOP_ORIGIN_MM as i64) * 1_000_000;
 /// Host Core 1 over `UART5` to the Mainboard MCU (`N32G455VEL7`) to flush `TIM1` DMA queues.
 pub const MAINBOARD_EMERGENCY_HALT_HEADER: [u8; 2] = [0xAA, 0x55];
 
-/// State machine for the Two-Phase Split-MCU Homing Protocol on Core 1.
+/// State machine for the Strict Serial Z -> X -> Y Split-MCU Homing Protocol on Core 1:
+/// - Step 1: Lower bed to Z=220.0 mm (PB15 physical switch) before any CoreXY motion.
+/// - Step 2: Coarse/fine seek carriage to !eboard:PA15 microswitch (X).
+/// - Step 3: Coarse/fine seek carriage to !eboard:PB11 microswitch (Y).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitMcuHomingState {
     Idle,
+    /// Step 1: Lower bed to Z=220.0 mm (PB15 physical switch) before any CoreXY motion.
     ZCoarseSearch25MmS,
+    /// Step 2: Coarse search carriage to !eboard:PA15 microswitch (X).
     CoarseSearch25MmS,
+    XCoarseSearch25MmS,
     Retracting5Mm,
+    XRetracting5Mm,
     FineLatch2_5MmS,
+    XFineLatch2_5MmS,
+    /// Step 3: Coarse/fine seek carriage to !eboard:PB11 microswitch (Y).
+    YCoarseSearch25MmS,
+    YRetracting5Mm,
+    YFineLatch2_5MmS,
     HomedAtOrigin110Mm {
         latched_x_nm: i64,
         latched_y_nm: i64,
@@ -46,6 +58,7 @@ pub enum SplitMcuHomingState {
 /// Core 1 Split-MCU Homing Coordinator.
 pub struct SplitMcuHomingCoordinator {
     pub state: SplitMcuHomingState,
+    pub z_homed: bool,
     pub x_homed: bool,
     pub y_homed: bool,
 }
@@ -54,6 +67,7 @@ impl SplitMcuHomingCoordinator {
     pub const fn new() -> Self {
         Self {
             state: SplitMcuHomingState::Idle,
+            z_homed: false,
             x_homed: false,
             y_homed: false,
         }
@@ -61,16 +75,28 @@ impl SplitMcuHomingCoordinator {
 
     pub fn begin_homing_sequence(&mut self) {
         self.state = SplitMcuHomingState::ZCoarseSearch25MmS;
+        self.z_homed = false;
         self.x_homed = false;
         self.y_homed = false;
     }
 
-    /// Signals that Z axis has reached the bottom physical endstop switch (PB15)
-    /// and advances the homing sequence to X/Y Coarse Search.
+    /// Signals that Z axis has reached the bottom physical endstop switch (PB15 at 220.0 mm)
+    /// and advances the homing sequence to Step 2: X Coarse Search on `!eboard:PA15`.
     pub fn on_z_endstop_latch(&mut self) {
         if self.state == SplitMcuHomingState::ZCoarseSearch25MmS {
+            self.z_homed = true;
             self.state = SplitMcuHomingState::CoarseSearch25MmS;
         }
+    }
+
+    /// Returns true if Z is fully homed at the bottom physical switch.
+    pub const fn is_z_homed(&self) -> bool {
+        self.z_homed
+    }
+
+    /// Returns true if all three axes (Z, X, Y) are homed.
+    pub const fn is_fully_homed(&self) -> bool {
+        self.z_homed && self.x_homed && self.y_homed
     }
 
     /// Intercepts a 4-byte raw `UART1` packet from the Toolhead E-Board MCU.
@@ -81,26 +107,60 @@ impl SplitMcuHomingCoordinator {
         let switch_id = SplitMcuHomingInterruptFrame::from_bytes(rx_bytes)?;
 
         match self.state {
-            SplitMcuHomingState::CoarseSearch25MmS => {
-                self.state = SplitMcuHomingState::Retracting5Mm;
+            SplitMcuHomingState::CoarseSearch25MmS | SplitMcuHomingState::XCoarseSearch25MmS => {
+                // Step 2: X Coarse Search - expects X switch trip
+                if matches!(switch_id, HomingSwitchId::XAxisPa15 | HomingSwitchId::BothXY) {
+                    self.state = SplitMcuHomingState::Retracting5Mm;
+                }
             }
-            SplitMcuHomingState::Retracting5Mm => {
+            SplitMcuHomingState::Retracting5Mm | SplitMcuHomingState::XRetracting5Mm => {
+                // Retract complete, advance to fine latch
                 self.state = SplitMcuHomingState::FineLatch2_5MmS;
             }
-            SplitMcuHomingState::FineLatch2_5MmS => {
+            SplitMcuHomingState::FineLatch2_5MmS | SplitMcuHomingState::XFineLatch2_5MmS => {
                 match switch_id {
-                    HomingSwitchId::XAxisPa15 => self.x_homed = true,
-                    HomingSwitchId::YAxisPb11 => self.y_homed = true,
+                    HomingSwitchId::XAxisPa15 => {
+                        self.x_homed = true;
+                        // Strict serial transition: X homed, advance to Step 3: Y Coarse Search
+                        self.state = SplitMcuHomingState::YCoarseSearch25MmS;
+                    }
+                    HomingSwitchId::YAxisPb11 => {
+                        if self.x_homed {
+                            self.y_homed = true;
+                            self.state = SplitMcuHomingState::HomedAtOrigin110Mm {
+                                latched_x_nm: HOMING_ORIGIN_NM,
+                                latched_y_nm: HOMING_ORIGIN_NM,
+                            };
+                        }
+                    }
                     HomingSwitchId::BothXY => {
                         self.x_homed = true;
                         self.y_homed = true;
+                        self.state = SplitMcuHomingState::HomedAtOrigin110Mm {
+                            latched_x_nm: HOMING_ORIGIN_NM,
+                            latched_y_nm: HOMING_ORIGIN_NM,
+                        };
                     }
                 }
-                if self.x_homed && self.y_homed {
-                    self.state = SplitMcuHomingState::HomedAtOrigin110Mm {
-                        latched_x_nm: HOMING_ORIGIN_NM,
-                        latched_y_nm: HOMING_ORIGIN_NM,
-                    };
+            }
+            SplitMcuHomingState::YCoarseSearch25MmS => {
+                // Step 3: Y Coarse Search - expects Y switch trip
+                if matches!(switch_id, HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY) {
+                    self.state = SplitMcuHomingState::YRetracting5Mm;
+                }
+            }
+            SplitMcuHomingState::YRetracting5Mm => {
+                self.state = SplitMcuHomingState::YFineLatch2_5MmS;
+            }
+            SplitMcuHomingState::YFineLatch2_5MmS => {
+                if matches!(switch_id, HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY) {
+                    self.y_homed = true;
+                    if self.x_homed {
+                        self.state = SplitMcuHomingState::HomedAtOrigin110Mm {
+                            latched_x_nm: HOMING_ORIGIN_NM,
+                            latched_y_nm: HOMING_ORIGIN_NM,
+                        };
+                    }
                 }
             }
             _ => {}

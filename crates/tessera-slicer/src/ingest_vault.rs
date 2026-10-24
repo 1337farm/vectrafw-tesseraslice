@@ -44,11 +44,24 @@ impl QuantizedTriangleMicron {
     /// Quantizes floating-point millimeter coordinates into $4\ \mu\text{m}$ fixed-point `u16` units.
     #[inline(always)]
     pub fn from_mm(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], flags: u16) -> Self {
-        let q = |v: f32| (v.clamp(0.0, 262.14) * 250.0) as u16; // 1 mm / 0.004 mm = 250
+        Self::from_mm_with_offset(p0, p1, p2, flags, [0.0, 0.0, 0.0])
+    }
+
+    /// Quantizes floating-point millimeter coordinates with an auto-centering translation offset
+    /// into $4\ \mu\text{m}$ fixed-point `u16` units without clipping geometry.
+    #[inline(always)]
+    pub fn from_mm_with_offset(
+        p0: [f32; 3],
+        p1: [f32; 3],
+        p2: [f32; 3],
+        flags: u16,
+        offset: [f32; 3],
+    ) -> Self {
+        let q = |v: f32, off: f32| ((v + off).clamp(0.0, 262.14) * 250.0) as u16; // 1 mm / 0.004 mm = 250
         Self {
-            v0: [q(p0[0]), q(p0[1]), q(p0[2])],
-            v1: [q(p1[0]), q(p1[1]), q(p1[2])],
-            v2: [q(p2[0]), q(p2[1]), q(p2[2])],
+            v0: [q(p0[0], offset[0]), q(p0[1], offset[1]), q(p0[2], offset[2])],
+            v1: [q(p1[0], offset[0]), q(p1[1], offset[1]), q(p1[2], offset[2])],
+            v2: [q(p2[0], offset[0]), q(p2[1], offset[1]), q(p2[2], offset[2])],
             flags,
         }
     }
@@ -112,6 +125,11 @@ pub struct IngestVault {
     pub z_bucket_counts: [u32; Z_SLAB_BUCKET_COUNT],
     pub total_triangles: u32,
     pub status: UsbIngestionStatus,
+    pub min_coords: [f32; 3],
+    pub max_coords: [f32; 3],
+    pub auto_centering_offset: [f32; 3],
+    pub bucket_offsets: [u32; Z_SLAB_BUCKET_COUNT + 1],
+    pub max_triangle_height_um: u32,
 }
 
 impl IngestVault {
@@ -120,6 +138,11 @@ impl IngestVault {
             z_bucket_counts: [0; Z_SLAB_BUCKET_COUNT],
             total_triangles: 0,
             status: UsbIngestionStatus::MountedStreamingPass1,
+            min_coords: [f32::INFINITY, f32::INFINITY, f32::INFINITY],
+            max_coords: [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+            auto_centering_offset: [0.0, 0.0, 0.0],
+            bucket_offsets: [0; Z_SLAB_BUCKET_COUNT + 1],
+            max_triangle_height_um: 0,
         }
     }
 
@@ -127,6 +150,11 @@ impl IngestVault {
     #[inline(always)]
     pub fn pass1_tally_triangle(&mut self, tri: &QuantizedTriangleMicron) {
         let z_min_um = tri.z_min_um();
+        let z_max_um = tri.z_max_um();
+        let height_um = z_max_um.saturating_sub(z_min_um);
+        if height_um > self.max_triangle_height_um {
+            self.max_triangle_height_um = height_um;
+        }
         let bucket_idx = ((z_min_um / Z_SLAB_BIN_MICRONS) as usize).min(Z_SLAB_BUCKET_COUNT - 1);
         self.z_bucket_counts[bucket_idx] += 1;
         self.total_triangles += 1;
@@ -139,9 +167,33 @@ impl IngestVault {
         parser: &mut crate::stl_parser::BinaryStlStreamParser,
         chunk: &[u8],
     ) -> Result<usize, crate::stl_parser::StlParseError> {
-        parser.feed_chunk(chunk, |tri| {
+        let count = parser.feed_chunk(chunk, |tri| {
             self.pass1_tally_triangle(&tri);
-        })
+        })?;
+        for i in 0..3 {
+            if parser.min_coords[i] < self.min_coords[i] {
+                self.min_coords[i] = parser.min_coords[i];
+            }
+            if parser.max_coords[i] > self.max_coords[i] {
+                self.max_coords[i] = parser.max_coords[i];
+            }
+        }
+        if parser.is_complete() {
+            self.compute_auto_centering_offset();
+        }
+        Ok(count)
+    }
+
+    /// Computes the auto-centering translation offset (x0, y0, z0) so that vertices are
+    /// cleanly centered in the [0.0, 220.0] mm build volume.
+    pub fn compute_auto_centering_offset(&mut self) -> [f32; 3] {
+        if self.min_coords[0].is_finite() && self.max_coords[0].is_finite() {
+            let x0 = 110.0 - (self.min_coords[0] + self.max_coords[0]) / 2.0;
+            let y0 = 110.0 - (self.min_coords[1] + self.max_coords[1]) / 2.0;
+            let z0 = if self.min_coords[2] < 0.0 { -self.min_coords[2] } else { 0.0 };
+            self.auto_centering_offset = [x0, y0, z0];
+        }
+        self.auto_centering_offset
     }
 
     /// Pass 2: Executes an $O(N)$ linear prefix-sum radix scatter into `vault_out`, computes
@@ -157,8 +209,10 @@ impl IngestVault {
         let mut acc = 0u32;
         for i in 0..Z_SLAB_BUCKET_COUNT {
             prefixes[i] = acc;
+            self.bucket_offsets[i] = acc;
             acc += self.z_bucket_counts[i];
         }
+        self.bucket_offsets[Z_SLAB_BUCKET_COUNT] = acc;
 
         for tri in raw_stream {
             let z_min_um = tri.z_min_um();
@@ -184,5 +238,22 @@ impl IngestVault {
             vslab_crc32c: rolling_crc,
         };
         rolling_crc
+    }
+
+    /// Returns the candidate slice index range `(start, end)` in `vault_out` corresponding to
+    /// triangles that can intersect the horizontal slicing plane at `z_um` micrometers.
+    #[inline(always)]
+    pub fn candidate_range_for_z(&self, z_um: u32, total_len: usize) -> (usize, usize) {
+        let b_max = ((z_um / Z_SLAB_BIN_MICRONS) as usize).min(Z_SLAB_BUCKET_COUNT - 1);
+        let max_h = if self.max_triangle_height_um > 0 {
+            self.max_triangle_height_um
+        } else {
+            5000 // default 5 mm search window
+        };
+        let b_min = ((z_um.saturating_sub(max_h) / Z_SLAB_BIN_MICRONS) as usize).min(b_max);
+
+        let start = (self.bucket_offsets[b_min] as usize).min(total_len);
+        let end = (self.bucket_offsets[b_max + 1] as usize).min(total_len);
+        (start, end)
     }
 }

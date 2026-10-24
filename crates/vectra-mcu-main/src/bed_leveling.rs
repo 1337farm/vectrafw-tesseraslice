@@ -13,6 +13,7 @@
 use vectra_core::hardware_map::n32g455_mainboard::{
     PROBE_TRIGGER_MAX_GRAMS, PROBE_TRIGGER_MIN_GRAMS,
 };
+use vectra_core::math::crc8_tmc2209;
 use vectra_core::vectra_ir::UnderBedLoadCellCommand;
 
 /// Dimension of the standard $5 \times 5$ automated bed leveling mesh across the $220 \times 220\text{ mm}$ plate.
@@ -151,7 +152,7 @@ impl UnderBedStrainLevelingController {
         }
         if let BedProbingState::DescendingForContact { grid_x, grid_y, .. } = self.state {
             if measured_grams >= PROBE_TRIGGER_MIN_GRAMS
-                && measured_grams <= PROBE_TRIGGER_MAX_GRAMS + 50
+                && measured_grams <= PROBE_TRIGGER_MAX_GRAMS
             {
                 self.mesh_z_offsets_nm[grid_x.min(MESH_GRID_DIM - 1)]
                     [grid_y.min(MESH_GRID_DIM - 1)] = latched_z_nm;
@@ -164,6 +165,28 @@ impl UnderBedStrainLevelingController {
             }
         }
         false
+    }
+
+    /// Serializes the latest 100 Hz strain gauge telemetry reading as a 5-byte UART5 frame:
+    /// `[0xB5, weight_h, weight_l, status, crc8]`
+    /// back to Host Core 1:
+    /// - `weight_h, weight_l`: Signed 16-bit weight in grams (big-endian).
+    /// - `status`: bitfield where bit 0 indicates contact latched, bit 1 indicates snag/overload fault.
+    /// - `crc8`: CRC-8-ATM checksum over the 4-byte payload.
+    pub fn serialize_uart5_telemetry_frame(&self, out_frame: &mut [u8; 5]) {
+        let w_bytes = self.last_h7_weight_grams.to_be_bytes();
+        let mut status: u8 = 0;
+        if matches!(self.state, BedProbingState::ContactLatched { .. }) {
+            status |= 0x01;
+        }
+        if matches!(self.state, BedProbingState::FaultOverload { .. }) {
+            status |= 0x02;
+        }
+        out_frame[0] = 0xB5;
+        out_frame[1] = w_bytes[0];
+        out_frame[2] = w_bytes[1];
+        out_frame[3] = status;
+        out_frame[4] = crc8_tmc2209(&out_frame[..4]);
     }
 
     /// Evaluates bilinear Z topography compensation (in nanometers) at `(x_mm, y_mm)` across the

@@ -16,6 +16,7 @@ use std::f32::consts::PI;
 use std::fs;
 use std::path::Path;
 
+use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 use vectra_motion::melt_pool_physics::{
     NozzleGeometry, NonNewtonianMeltSolver, PolymerRheologyProfile,
 };
@@ -75,24 +76,49 @@ impl Ad5mVirtualTwin {
     }
 
     /// Executes genuine numerical physics simulation of the 2-DOF CoreXY carriage mass-spring-damper
-    /// plant over toolpath segments derived from the specified STL file.
+    /// plant over toolpath segments derived from the specified STL file with zero synthetic fallback.
     pub fn run_simulation_on_stl(&self, stl_path: &str) -> VirtualTwinResult {
-        // 1. Ingest and slice input STL model into VectraIR quintic spline toolpath packets
-        let stl_bytes = if Path::new(stl_path).exists() {
-            fs::read(stl_path).unwrap_or_else(|_| crate::generate_synthetic_calibration_cube_stl(10.0))
-        } else {
-            crate::generate_synthetic_calibration_cube_stl(10.0)
-        };
-
-        let slice_report = match crate::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural") {
-            Ok(report) => report,
-            Err(_) => {
-                let fallback = crate::generate_synthetic_calibration_cube_stl(10.0);
-                crate::run_stl_to_vectra_ir_slice_job(&fallback, "fast prototype, structural")
-                    .expect("Fallback synthetic calibration cube slicing must succeed")
+        // 1. Ingest and slice input STL model into VectraIR quintic spline toolpath packets (authentic, zero fallback)
+        let path = Path::new(stl_path);
+        let resolved_path = if path.exists() {
+            path.to_path_buf()
+        } else if Path::new("/root/code").join(stl_path).exists() {
+            Path::new("/root/code").join(stl_path)
+        } else if Path::new("../").join(stl_path).exists() {
+            Path::new("../").join(stl_path)
+        } else if Path::new("../../").join(stl_path).exists() {
+            Path::new("../../").join(stl_path)
+        } else if let Some(stripped) = stl_path.strip_prefix("tests/") {
+            if Path::new(stripped).exists() {
+                Path::new(stripped).to_path_buf()
+            } else {
+                panic!("Authentic STL file '{}' does not exist", stl_path);
             }
+        } else {
+            panic!("Authentic STL file '{}' does not exist", stl_path);
         };
 
+        let stl_bytes = fs::read(&resolved_path).unwrap_or_else(|e| {
+            panic!(
+                "Failed reading authentic STL file at '{}' (resolved '{}'): {}",
+                stl_path,
+                resolved_path.display(),
+                e
+            )
+        });
+
+        let slice_report = crate::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
+            .unwrap_or_else(|e| panic!("Failed slicing authentic STL model '{}': {}", stl_path, e));
+
+        self.run_simulation_on_packets(&slice_report.spline_packets)
+    }
+
+    /// Executes genuine numerical physics simulation of the 2-DOF CoreXY carriage mass-spring-damper
+    /// plant directly over the provided quintic spline trajectory packets.
+    pub fn run_simulation_on_packets(
+        &self,
+        spline_packets: &[VectraIrQuinticSplinePacket],
+    ) -> VirtualTwinResult {
         // 2. Setup 2-DOF CoreXY Carriage Mass-Spring-Damper Plant
         let dt = 1.0 / 4000.0f32; // 4 kHz real-time control loop
         let omega_nx = 2.0 * PI * self.natural_frequency_x_hz;
@@ -110,7 +136,11 @@ impl Ad5mVirtualTwin {
         let noise_floor_mms2 = (self.accelerometer_noise_density_ug_sqrt_hz * 1e-6 * 9806.65) * 3200.0f32.sqrt();
 
         // 3. Extract commanded toolpath acceleration profiles from spline packets
-        let packets_to_simulate = slice_report.spline_packets.iter().take(30);
+        let packets_to_simulate = if spline_packets.len() > 64 {
+            &spline_packets[..64]
+        } else {
+            spline_packets
+        };
         let mut a_cmd_x = Vec::new();
         let mut a_cmd_y = Vec::new();
         let mut is_ringing_phase = Vec::new();
@@ -339,6 +369,11 @@ impl Ad5mVirtualTwin {
     pub fn run_simulation(&self) -> VirtualTwinResult {
         self.run_simulation_on_stl("tests/fixtures/calibration_cube.stl")
     }
+
+    /// Authentic simulation run on the official 3D Benchy model.
+    pub fn run_benchy_simulation(&self) -> VirtualTwinResult {
+        self.run_simulation_on_stl("tests/fixtures/3d_benchy.stl")
+    }
 }
 
 impl Default for Ad5mVirtualTwin {
@@ -370,4 +405,19 @@ mod tests {
         assert!(result.max_die_swell_ratio >= 1.05 && result.max_die_swell_ratio <= 1.40, "Die swell ratio must be in physical range [1.05, 1.40], got {:.3}", result.max_die_swell_ratio);
         assert!(result.final_hotend_temp_c > 200.0 && result.final_hotend_temp_c < 230.0);
     }
+
+    #[test]
+    fn test_virtual_twin_authentic_3d_benchy_simulation() {
+        let twin = Ad5mVirtualTwin::new();
+        let result = twin.run_simulation_on_stl("tests/fixtures/3d_benchy.stl");
+
+        // 1. Mechanical active vibration suppression on authentic Benchy
+        assert!(result.attenuation_db > 20.0, "Benchy attenuation must exceed 20 dB, got {:.2} dB", result.attenuation_db);
+        assert!(result.resonance_suppressed);
+
+        // 2. Extrusion and torque limit validity
+        assert!(result.backpressure_within_motor_torque_limit);
+        assert!(result.peak_backpressure_bar > 5.0 && result.peak_backpressure_bar < 100.0);
+    }
 }
+

@@ -6,6 +6,7 @@ pub mod filament_monitor;
 pub mod gatekeeper;
 pub mod pid_autotune;
 pub mod plr_journal;
+pub mod power_governor;
 pub mod thermal_observer;
 pub mod thermal_runaway;
 
@@ -536,5 +537,33 @@ mod tests {
             }
         }
         assert!(!tripped, "Observer with advective awareness must not trigger false runaway");
+    }
+
+    #[test]
+    fn test_psu_power_governor_budget_and_bed_pwm_throttling() {
+        use super::power_governor::*;
+
+        let governor = PsuPowerBudgetGovernor::ad5m_350w_default();
+        assert_eq!(governor.max_psu_watts, 350.0);
+        assert_eq!(governor.safe_ceiling_watts, 330.0);
+
+        // When steppers are at high acceleration and hotend is full 50W (duty = 1.0)
+        // Bed PWM duty should be throttled below 1.0 to maintain total <= 330W
+        let hotend_duty = 1.0; // 50W
+        let requested_bed_duty = 1.0; // 250W
+        let accel_mm_s2 = 20_000.0; // max accel
+        let (capped_duty, total_power) = governor.govern_bed_pwm_for_psu_headroom(requested_bed_duty, hotend_duty, accel_mm_s2);
+
+        assert!(total_power <= 330.01, "Total power must not exceed 330W ceiling: got {}", total_power);
+        assert!(capped_duty < 1.0, "Bed PWM should be throttled under peak load: got {}", capped_duty);
+
+        // Encode opcode 0xB4 frame
+        let frame = governor.encode_uart5_throttle_frame(capped_duty);
+        assert_eq!(frame[0], 0xB4);
+
+        // When steppers are idle and hotend is idle
+        let (idle_bed, idle_power) = governor.govern_bed_pwm_for_psu_headroom(1.0, 0.0, 0.0);
+        assert_eq!(idle_bed, 1.0);
+        assert!(idle_power <= 250.0 + 18.0 + 12.0);
     }
 }

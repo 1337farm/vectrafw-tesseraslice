@@ -1,0 +1,1 @@
+Milestone A: items 1-5 already present in working tree (auto-center, radix scatter, streaming gcode, layer guards, medial bead, Schwarz Diamond, scarf). Added vectra-cli slice-benchy (gcode/gx/vir, 16MB assert). Benchy outputs produced (/tmp/benchy_out). Baseline tests pass.

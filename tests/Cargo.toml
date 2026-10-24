@@ -7,6 +7,10 @@ edition = "2021"
 name = "e2e_requirements_test"
 path = "e2e_requirements_test.rs"
 
+[[test]]
+name = "test_3d_benchy_pipeline"
+path = "test_3d_benchy_pipeline.rs"
+
 [dependencies]
 vectra-core = { path = "../crates/vectra-core" }
 vectra-host = { path = "../crates/vectra-host" }

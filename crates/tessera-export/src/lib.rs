@@ -10,8 +10,11 @@
 extern crate alloc;
 
 pub mod estimator;
+pub mod gcode;
 pub mod gcode_writer;
+pub mod gx;
 pub mod gx_header;
+pub mod vir;
 pub mod vir_container;
 
 pub use estimator::{PrintEstimate, PrintEstimator, PrintEstimatorConfig};

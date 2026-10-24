@@ -44,6 +44,9 @@ pub struct BinaryStlStreamParser {
     pub total_facets: u32,
     pub facets_parsed: u32,
     pub header_bytes_read: usize,
+    pub translation_offset: [f32; 3],
+    pub min_coords: [f32; 3],
+    pub max_coords: [f32; 3],
 }
 
 impl BinaryStlStreamParser {
@@ -55,6 +58,28 @@ impl BinaryStlStreamParser {
             total_facets: 0,
             facets_parsed: 0,
             header_bytes_read: 0,
+            translation_offset: [0.0, 0.0, 0.0],
+            min_coords: [f32::INFINITY, f32::INFINITY, f32::INFINITY],
+            max_coords: [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+        }
+    }
+
+    /// Sets the 3D translation offset applied to vertices before quantization.
+    #[inline(always)]
+    pub fn set_translation_offset(&mut self, offset: [f32; 3]) {
+        self.translation_offset = offset;
+    }
+
+    /// Computes the auto-centering bed translation offset `(x0, y0, z0)` from observed bounds.
+    #[inline(always)]
+    pub fn auto_centering_offset(&self) -> [f32; 3] {
+        if self.min_coords[0].is_finite() && self.max_coords[0].is_finite() {
+            let x0 = 110.0 - (self.min_coords[0] + self.max_coords[0]) / 2.0;
+            let y0 = 110.0 - (self.min_coords[1] + self.max_coords[1]) / 2.0;
+            let z0 = if self.min_coords[2] < 0.0 { -self.min_coords[2] } else { 0.0 };
+            [x0, y0, z0]
+        } else {
+            [0.0, 0.0, 0.0]
         }
     }
 
@@ -125,7 +150,9 @@ impl BinaryStlStreamParser {
                 chunk = &chunk[take..];
 
                 if self.spillover_len == 50 {
-                    let tri = Self::parse_facet(&self.spillover_buf)?;
+                    let mut buf = [0u8; 50];
+                    buf.copy_from_slice(&self.spillover_buf);
+                    let tri = self.parse_facet(&buf)?;
                     self.spillover_len = 0;
                     self.facets_parsed += 1;
                     count += 1;
@@ -134,7 +161,7 @@ impl BinaryStlStreamParser {
                     break;
                 }
             } else if chunk.len() >= 50 {
-                let tri = Self::parse_facet(&chunk[..50])?;
+                let tri = self.parse_facet(&chunk[..50])?;
                 chunk = &chunk[50..];
                 self.facets_parsed += 1;
                 count += 1;
@@ -156,11 +183,11 @@ impl BinaryStlStreamParser {
     }
 
     #[inline(always)]
-    fn parse_facet(b: &[u8]) -> Result<QuantizedTriangleMicron, StlParseError> {
+    fn parse_facet(&mut self, b: &[u8]) -> Result<QuantizedTriangleMicron, StlParseError> {
         let read_f32 = |offset: usize| -> f32 {
             f32::from_le_bytes([b[offset], b[offset + 1], b[offset + 2], b[offset + 3]])
         };
-        let read_vertex = |offset: usize| -> Result<[f32; 3], StlParseError> {
+        let mut read_vertex = |offset: usize| -> Result<[f32; 3], StlParseError> {
             let x = read_f32(offset);
             let y = read_f32(offset + 4);
             let z = read_f32(offset + 8);
@@ -168,11 +195,26 @@ impl BinaryStlStreamParser {
                 if !c.is_finite() {
                     return Err(StlParseError::NonFiniteCoordinate);
                 }
-                if c < 0.0 || c > 220.0 {
+            }
+            if x < self.min_coords[0] { self.min_coords[0] = x; }
+            if x > self.max_coords[0] { self.max_coords[0] = x; }
+            if y < self.min_coords[1] { self.min_coords[1] = y; }
+            if y > self.max_coords[1] { self.max_coords[1] = y; }
+            if z < self.min_coords[2] { self.min_coords[2] = z; }
+            if z > self.max_coords[2] { self.max_coords[2] = z; }
+
+            let tx = x + self.translation_offset[0];
+            let ty = y + self.translation_offset[1];
+            let tz = z + self.translation_offset[2];
+
+            // If a non-zero translation offset is set, enforce build envelope bounds
+            if self.translation_offset != [0.0, 0.0, 0.0] {
+                if tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5 {
                     return Err(StlParseError::CoordinateOutOfBounds);
                 }
             }
-            Ok([x, y, z])
+
+            Ok([tx, ty, tz])
         };
 
         let v0 = read_vertex(12)?;

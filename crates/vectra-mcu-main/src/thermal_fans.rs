@@ -22,6 +22,7 @@ pub struct MainboardThermalFanController {
     pub bed_pwm_duty_pb9: u8,
     pub stepper_driver_fan_pwm_pb7: u8,
     pub chassis_aux_fan_pwm_pb6_pb8: u8,
+    pub max_bed_pwm_duty: u8,
 }
 
 impl MainboardThermalFanController {
@@ -34,6 +35,7 @@ impl MainboardThermalFanController {
             bed_pwm_duty_pb9: 0,
             stepper_driver_fan_pwm_pb7: 0,
             chassis_aux_fan_pwm_pb6_pb8: 0,
+            max_bed_pwm_duty: 255,
         }
     }
 
@@ -46,6 +48,15 @@ impl MainboardThermalFanController {
         }
         self.target_bed_temp_c = target_c.max(0.0);
         Ok(())
+    }
+
+    /// Sets the dynamic maximum allowable bed PWM duty (0..=255) received from the Host Core 1
+    /// 350W PSU power governor over UART5 (Opcode 0xB4).
+    pub fn set_max_bed_pwm_duty(&mut self, max_duty: u8) {
+        self.max_bed_pwm_duty = max_duty;
+        if self.bed_pwm_duty_pb9 > max_duty {
+            self.bed_pwm_duty_pb9 = max_duty;
+        }
     }
 
     /// Updates the heated bed PID loop (`PB9` / `TIM4_CH4`) and stepper driver fan (`PB7`).
@@ -84,7 +95,7 @@ impl MainboardThermalFanController {
         let kp = 18.5;
         let ki = 1.2;
         let kd = 35.0;
-        let out = (kp * err + ki * self.integral_error + kd * deriv).clamp(0.0, 255.0);
+        let out = (kp * err + ki * self.integral_error + kd * deriv).clamp(0.0, self.max_bed_pwm_duty as f32);
         self.bed_pwm_duty_pb9 = out as u8;
         self.bed_pwm_duty_pb9
     }

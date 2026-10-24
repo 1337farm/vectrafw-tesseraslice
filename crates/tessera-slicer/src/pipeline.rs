@@ -53,6 +53,7 @@ pub type ScarfSeamPass = ScarfJointSeamPass;
 /// Complete Out-of-Core Z-Slab Slicing Pipeline Executive.
 pub struct TesseraStreamingPipeline {
     pub world: SliceWorld,
+    pub intent: IntentVector,
     pub profile: SynthesizedSliceProfile,
     pub base_nozzle_temp_c: f32,
     pub cumulative_extruder_mm: f32,
@@ -64,6 +65,7 @@ impl TesseraStreamingPipeline {
         let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
         Self {
             world: SliceWorld::new(),
+            intent,
             profile,
             base_nozzle_temp_c,
             cumulative_extruder_mm: 0.0,
@@ -432,12 +434,25 @@ impl TesseraStreamingPipeline {
         // 2. Variable-width wall pass
         let vw_pass = VariableWidthWallPass::new_default();
         vw_pass.run_pass(&mut self.world);
+        for (island_idx, contour) in contours.iter().enumerate() {
+            if let Some(medial_bead) = vw_pass.generate_medial_axis_variable_bead(contour, z_mm, h_mm) {
+                let meta = PerimeterLoopComponent {
+                    island_id: 80_000 + (island_idx as u32 * 1_000),
+                    layer_index,
+                    concentric_ring_index: 251,
+                    has_upper_neighbor: (layer_index + 1) < total_layers,
+                    has_lower_neighbor: layer_index > 0,
+                };
+                self.world.spawn_perimeter(meta, medial_bead);
+            }
+        }
 
         // 3. Sacrificial overhang supports & organic tree branches
-        if !triangles.is_empty() {
+        if !triangles.is_empty() && self.intent.support_free < 0.80 {
             let support_pass = OverhangSupportPass::new_default();
-            let support_intent = crate::intent_solver::IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.0);
-            support_pass.run_pass(&mut self.world, triangles, support_intent, h_mm);
+            if layer_index == 0 {
+                support_pass.run_pass(&mut self.world, triangles, self.intent, h_mm);
+            }
             support_pass.generate_organic_tree_support_branches(
                 &mut self.world,
                 triangles,
@@ -475,7 +490,7 @@ impl TesseraStreamingPipeline {
 
         // 4. Brick-stacking staggered perimeters & interlocking keyways
         if self.profile.enable_brick_stacking {
-            let brick_pass = BrickStackTopologyPlugin::new(self.profile.brick_stagger_ratio);
+            let brick_pass = BrickStackTopologyPlugin::with_layer(self.profile.brick_stagger_ratio, layer_index);
             brick_pass.run_pass(&mut self.world);
             brick_pass.apply_radial_interlocking_keyways(&mut self.world);
         }
@@ -498,11 +513,13 @@ impl TesseraStreamingPipeline {
         // 6. Scarf joint seams
         self.plugin_manager
             .execute_stage(SlicerHookStage::PreScarfSeam, &mut self.world, &mut ctx);
-        let scarf_pass = ScarfSeamPass::new_default();
+        let mut scarf_pass = ScarfSeamPass::new_default();
+        scarf_pass.current_layer = Some(layer_index);
         scarf_pass.run_pass(&mut self.world);
 
         // 7. Open-frame aerothermal windbreak shields
-        let aero_pass = AeroThermalCoolingPass::ad5m_open_frame_default();
+        let mut aero_pass = AeroThermalCoolingPass::ad5m_open_frame_default();
+        aero_pass.current_layer = Some(layer_index);
         aero_pass.run_pass(&mut self.world);
 
         // 8. Rheology and layer thermal ramping

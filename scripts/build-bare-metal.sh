@@ -32,15 +32,16 @@ echo "--- Building Toolhead Release Firmware ELF ---"
 (cd "$REPO_ROOT/firmware/toolhead" && cargo build --release)
 
 echo "--- Building Host Bare-Metal Release Firmware ELF (armv7a-none-eabihf) ---"
-if [ -d "$REPO_ROOT/firmware/host" ]; then
-    (cd "$REPO_ROOT/firmware/host" && cargo check --release || true)
-fi
+(cd "$REPO_ROOT/firmware/host" && cargo build --release)
 
 # 4. Locate output ELF binaries
+HOST_TARGET="armv7a-none-eabihf"
 MAIN_ELF="$REPO_ROOT/firmware/mainboard/target/$TARGET/release/mainboard-firmware"
 TOOL_ELF="$REPO_ROOT/firmware/toolhead/target/$TARGET/release/toolhead-firmware"
+HOST_ELF="$REPO_ROOT/firmware/host/target/$HOST_TARGET/release/host-firmware"
 MAIN_BIN="$REPO_ROOT/firmware/mainboard/target/$TARGET/release/mainboard-firmware.bin"
 TOOL_BIN="$REPO_ROOT/firmware/toolhead/target/$TARGET/release/toolhead-firmware.bin"
+HOST_BIN="$REPO_ROOT/firmware/host/target/$HOST_TARGET/release/host-firmware.bin"
 
 # 5. Locate objcopy tool for raw .bin extraction
 OBJCOPY=""
@@ -61,6 +62,7 @@ if [ -n "$OBJCOPY" ]; then
     echo "--- Extracting Raw Flash Binary Images using $OBJCOPY ---"
     "$OBJCOPY" -O binary "$MAIN_ELF" "$MAIN_BIN"
     "$OBJCOPY" -O binary "$TOOL_ELF" "$TOOL_BIN"
+    "$OBJCOPY" -O binary "$HOST_ELF" "$HOST_BIN"
 else
     echo "Notice: External objcopy not found. Using python ELF section extractor..."
     python3 -c "
@@ -91,6 +93,7 @@ def elf_to_bin(elf_path, bin_path):
 
 elf_to_bin('$MAIN_ELF', '$MAIN_BIN')
 elf_to_bin('$TOOL_ELF', '$TOOL_BIN')
+elf_to_bin('$HOST_ELF', '$HOST_BIN')
 "
 fi
 
@@ -115,17 +118,32 @@ def verify_bin(name, path, max_flash_bytes):
     assert size <= max_flash_bytes, f'Flash footprint exceeds limit: {size} > {max_flash_bytes}'
     print('  [VERIFIED OK] Vector table & memory bounds valid.')
 
+def verify_armv7a_bin(name, path, max_dram_bytes):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    size = len(raw)
+    vecs = struct.unpack('<8I', raw[:32])
+    print(f'[{name}]')
+    print(f'  Binary size:       {size} bytes ({size / 1024:.2f} KB / {max_dram_bytes / 1024:.0f} KB DRAM exec limit: {size * 100.0 / max_dram_bytes:.2f}%)')
+    print(f'  Reset Branch:      0x{vecs[0]:08X} (ARM unconditional branch 0xEA......)')
+    print(f'  IRQ Branch:        0x{vecs[6]:08X} (ARM unconditional branch 0xEA......)')
+    for idx, instr in enumerate(vecs):
+        assert (instr >> 24) == 0xEA, f'Vector {idx} is not an ARM unconditional branch: 0x{instr:08X}'
+    assert size <= max_dram_bytes, f'DRAM exec footprint exceeds limit: {size} > {max_dram_bytes}'
+    print('  [VERIFIED OK] ARMv7-A exception vector table & memory bounds valid.')
+
 verify_bin('Mainboard Firmware (N32G455)', '$MAIN_BIN', 472 * 1024)
 verify_bin('Toolhead Firmware (E-Board)',  '$TOOL_BIN', 472 * 1024)
+verify_armv7a_bin('Host Firmware (T113-S3 ARMv7-A)', '$HOST_BIN', 4096 * 1024)
 "
 
 # 7. Print section sizes using llvm-size or size if available
 if command -v llvm-size >/dev/null 2>&1; then
     echo "--- Section Sizes (llvm-size) ---"
-    llvm-size "$MAIN_ELF" "$TOOL_ELF"
+    llvm-size "$MAIN_ELF" "$TOOL_ELF" "$HOST_ELF"
 elif command -v size >/dev/null 2>&1; then
     echo "--- Section Sizes (size) ---"
-    size "$MAIN_ELF" "$TOOL_ELF"
+    size "$MAIN_ELF" "$TOOL_ELF" "$HOST_ELF"
 fi
 
 echo "=== Bare-Metal Build & Image Generation Complete ==="

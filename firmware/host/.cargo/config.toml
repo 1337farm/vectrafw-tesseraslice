@@ -1,0 +1,10 @@
+[build]
+target = "armv7a-none-eabihf"
+
+[unstable]
+build-std = ["core", "alloc"]
+
+[target.armv7a-none-eabihf]
+rustflags = [
+    "-C", "link-arg=-T/root/code/crates/vectra-host/linker.ld",
+]

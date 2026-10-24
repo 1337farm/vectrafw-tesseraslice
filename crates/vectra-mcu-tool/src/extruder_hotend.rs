@@ -1,7 +1,7 @@
 //! Toolhead E-Board Extruder Stepper, 50W Ceramic Hotend & Cooling Fan Controller.
 //!
 //! Audited Pin Assignments (`eboard`):
-//! - Extruder Stepper: Step `eboard:PB14`, Dir `!eboard:PB15`, Enable `!eboard:PB3`,
+//! - Extruder Stepper: Step `eboard:PB14`, Dir `!eboard:PB15`, Enable `!eboard:PB12` (active-low, audited physical pin),
 //!   TMC2209 UART `eboard:PB10` (Addr `0x00`, $R_{\text{sense}} = 0.100\ \Omega$, $0.80\text{ A}$ RMS,
 //!   $4.40\text{ mm}$ rotation distance $\implies 1.375\ \mu\text{m}$ per 16x microstep).
 //! - 50W 24V Ceramic Heater: PWM on `eboard:PA8` paired with hardware power gate on `eboard:PB7` ($280^\circ\text{C}$ Max).
@@ -11,6 +11,10 @@
 //! - Nozzle Load Cells: ZERO (`HAS_NOZZLE_LOAD_CELL == false`).
 
 use vectra_core::hardware_map::toolhead_eboard::*;
+
+/// Physical extruder enable pin is active-low `!eboard:PB12`.
+/// Resolves schematic documentation conflict where historical reports erroneously cited PB3.
+pub const PHYSICAL_EXTRUDER_ENABLE_PIN_PB12: u8 = E_EN_PIN_PB12_ACTIVE_LOW;
 
 /// Maximum certified continuous operating temperature for the 50W ceramic hotend ($280.0^\circ\text{C}$).
 pub const HOTEND_MAX_TEMP_C: f32 = 280.0;

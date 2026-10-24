@@ -24,20 +24,54 @@ use crate::exclude_object::ExcludeObjects;
 use crate::homing_coordinator::SplitMcuHomingCoordinator;
 use crate::ipc::{SharedTrajectoryQueue, TrajectorySegment, VectraIrRingBuffer, RING_CAPACITY};
 use crate::job_manager::JobManager;
-use crate::peripherals::Gt911TouchPoint;
+use crate::peripherals::{Gt911TouchPoint, PsuPowerBudgetGovernor};
 use crate::ui_engine::{EmbeddedTouchUi, UiCommand, UiTelemetrySnapshot};
 use tessera_slicer::ingest_vault::{QuantizedTriangleMicron, UsbIngestionStatus};
 use tessera_slicer::intent_solver::{IntentVector, MultiObjectiveIntentSolver};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::pipeline::TesseraStreamingPipeline;
-use vectra_core::math::crc8_tmc2209;
+use vectra_core::math::{crc8_tmc2209, sqrt_f32};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 use vectra_motion::proactive_controller::{
-    MotorCommandFrame, ProactiveKinodynamicController, SpatialModalMap, TrajectoryTick, Vec2i64,
+    BresenhamNanostepAccumulator, MotorCommandFrame, ProactiveKinodynamicController,
+    SpatialModalMap, TrajectoryTick, Vec2i64, DT_SEC, FULL_WINDOW, HALF_WINDOW,
 };
 use vectra_motion::spline_evaluator::NonCausalSplineWindowBuffer;
+use vectra_motion::vibration_control::ClosedLoopActiveVibrationDamper;
 use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
 use vectra_safety::thermal_observer::{LuenbergerThermalObserver, ThermalObserverStatus};
+
+/// Designs a 62-tap normalized symmetric Blackman-Harris FIR half-window kernel for `cutoff_hz`.
+fn design_fir_kernel(cutoff_hz: f32) -> [f32; HALF_WINDOW + 1] {
+    let mut sym_kernel = [0.0f32; HALF_WINDOW + 1];
+    let fc = cutoff_hz * DT_SEC;
+    let mut weight_sum = 0.0f32;
+    let max_k = HALF_WINDOW - 2;
+
+    for k in 0..=max_k {
+        let kf = k as f32;
+        let sinc = if k == 0 {
+            2.0 * fc
+        } else {
+            vectra_core::math::sin_f32(2.0 * core::f32::consts::PI * fc * kf)
+                / (core::f32::consts::PI * kf)
+        };
+        let n_norm = (HALF_WINDOW + k) as f32 / (FULL_WINDOW - 1) as f32;
+        let w = 0.35875 - 0.48829 * vectra_core::math::cos_f32(2.0 * core::f32::consts::PI * n_norm)
+            + 0.14128 * vectra_core::math::cos_f32(4.0 * core::f32::consts::PI * n_norm)
+            - 0.01168 * vectra_core::math::cos_f32(6.0 * core::f32::consts::PI * n_norm);
+        let val = sinc * w;
+        sym_kernel[k] = val;
+        weight_sum += if k == 0 { val } else { 2.0 * val };
+    }
+
+    if weight_sum > 0.0 {
+        for k in 0..=max_k {
+            sym_kernel[k] /= weight_sum;
+        }
+    }
+    sym_kernel
+}
 
 /// Core 0 Application, Slicer, Safety, Network API & Touchscreen UI Executive.
 pub struct Core0HostExecutive {
@@ -260,6 +294,12 @@ pub struct Core1RealTimeExecutive {
     pub active_tick_in_segment: u32,
     pub segment_start_extruder_mm: f32,
     pub prev_motor_cmd: MotorCommandFrame,
+    pub bresenham: BresenhamNanostepAccumulator,
+    pub damper: ClosedLoopActiveVibrationDamper,
+    pub power_governor: PsuPowerBudgetGovernor,
+    pub hotend_duty: f32,
+    pub bed_pwm_duty_limit: u8,
+    pub latest_measured_accel: [f32; 2],
 }
 
 impl Core1RealTimeExecutive {
@@ -273,6 +313,11 @@ impl Core1RealTimeExecutive {
             pos_nm: Vec2i64::new(110_000_000, 110_000_000),
             extruder_pos_nm: 0,
         };
+        let mut bresenham = BresenhamNanostepAccumulator::new();
+        bresenham.prev_a_nm = 220_000_000;
+        bresenham.prev_b_nm = 0;
+        bresenham.prev_z_nm = 0;
+
         Self {
             controller,
             window_buf: NonCausalSplineWindowBuffer::new(home_tick),
@@ -285,14 +330,49 @@ impl Core1RealTimeExecutive {
                 motor_b_nm: 0,
                 extruder_cmd_nm: 0,
             },
+            bresenham,
+            damper: ClosedLoopActiveVibrationDamper::ad5m_default(),
+            power_governor: PsuPowerBudgetGovernor::ad5m_350w_default(),
+            hotend_duty: 0.0,
+            bed_pwm_duty_limit: 255,
+            latest_measured_accel: [0.0, 0.0],
         }
+    }
+
+    /// Updates the latest measured toolhead acceleration [ax, ay] in mm/s^2 from UART1 telemetry.
+    pub fn update_measured_accel(&mut self, a_meas: [f32; 2]) {
+        self.latest_measured_accel = a_meas;
+    }
+
+    /// Evaluates the 350W PSU power governor against current kinematic acceleration
+    /// and hotend heating demand, updating the dynamic bed PWM ceiling (0..=255) and returning
+    /// a 5-byte UART5 frame [0xB4, duty_u8, 0, 0, crc8].
+    pub fn govern_and_encode_bed_pwm_frame(
+        &mut self,
+        requested_bed_duty: f32,
+        hotend_duty: f32,
+        accel_mm_s2: f32,
+    ) -> (u8, [u8; 5]) {
+        let (capped_duty, _total_watts) = self.power_governor.govern_bed_pwm_for_psu_headroom(
+            requested_bed_duty,
+            hotend_duty,
+            accel_mm_s2,
+        );
+        let duty_u8 = (capped_duty * 255.0).clamp(0.0, 255.0) as u8;
+        self.bed_pwm_duty_limit = duty_u8;
+        let hdr = [0xB4u8, duty_u8, 0u8, 0u8];
+        let crc = crc8_tmc2209(&hdr);
+        let frame = [hdr[0], hdr[1], hdr[2], hdr[3], crc];
+        (duty_u8, frame)
     }
 
     /// Executes one deterministic $250\ \mu\text{s}$ ($4\text{ kHz}$) tick on Core 1:
     /// 1. Pulls the next `TrajectorySegment` from the lockless `SharedTrajectoryQueue` if needed.
     /// 2. Advances the 129-tick non-causal lookahead window.
-    /// 3. Evaluates `ProactiveKinodynamicController::solve_tick`.
-    /// 4. Returns `(MotorCommandFrame, uart5_mainboard_5byte_frame)`.
+    /// 3. Evaluates `ProactiveKinodynamicController::solve_tick_mut` advancing crossfades cleanly.
+    /// 4. Injects `ClosedLoopActiveVibrationDamper` corrective velocity deltas into delta-steps.
+    /// 5. Integrates `BresenhamNanostepAccumulator` preventing remainder truncation drift.
+    /// 6. Returns `(MotorCommandFrame, uart5_mainboard_5byte_frame)`.
     pub fn step_4khz_tick(
         &mut self,
         spsc_queue: &mut SharedTrajectoryQueue,
@@ -331,16 +411,45 @@ impl Core1RealTimeExecutive {
             }
         }
 
-        let cmd = self.controller.solve_tick(&self.window_buf.window);
-        let da_steps = ((cmd.motor_a_nm - self.prev_motor_cmd.motor_a_nm)
-            / Self::NM_PER_COREXY_MICROSTEP)
-            .clamp(-10, 10) as i8;
-        let db_steps = ((cmd.motor_b_nm - self.prev_motor_cmd.motor_b_nm)
-            / Self::NM_PER_COREXY_MICROSTEP)
-            .clamp(-10, 10) as i8;
+        // Call solve_tick_mut to advance FIR tap crossfades cleanly
+        let cmd = self.controller.solve_tick_mut(&self.window_buf.window);
+
+        // 1. Evaluate Skyhook active vibration damping velocity delta
+        let dt = 0.00025f32;
+        let cmd_delta_a_mm = (cmd.motor_a_nm - self.prev_motor_cmd.motor_a_nm) as f32 / 1_000_000.0;
+        let cmd_delta_b_mm = (cmd.motor_b_nm - self.prev_motor_cmd.motor_b_nm) as f32 / 1_000_000.0;
+        let cmd_ax = (cmd_delta_a_mm + cmd_delta_b_mm) / (2.0 * dt * dt);
+        let cmd_ay = (cmd_delta_a_mm - cmd_delta_b_mm) / (2.0 * dt * dt);
+        let delta_v = self.damper.update_damping(self.latest_measured_accel, [cmd_ax, cmd_ay], dt);
+
+        // Corrective displacement from damping: Delta_pos = Delta_v * dt (in nanometers)
+        let dx_corr_nm = (delta_v[0] * dt * 1_000_000.0) as i64;
+        let dy_corr_nm = (delta_v[1] * dt * 1_000_000.0) as i64;
+        let da_corr_nm = dx_corr_nm + dy_corr_nm;
+        let db_corr_nm = dx_corr_nm - dy_corr_nm;
+
+        // 2. Evaluate PSU power governor with dynamic kinematic acceleration
+        let kinematic_accel = sqrt_f32(cmd_ax * cmd_ax + cmd_ay * cmd_ay).min(50_000.0);
+        let (capped_bed_duty, _total_watts) = self.power_governor.govern_bed_pwm_for_psu_headroom(
+            1.0,
+            self.hotend_duty,
+            kinematic_accel,
+        );
+        self.bed_pwm_duty_limit = (capped_bed_duty * 255.0).clamp(0.0, 255.0) as u8;
+
+        // 3. Integrate BresenhamNanostepAccumulator to prevent remainder truncation drift
+        let (da_steps, db_steps, dz_steps) = self.bresenham.step_delta_microsteps(
+            cmd.motor_a_nm + da_corr_nm,
+            cmd.motor_b_nm + db_corr_nm,
+            0,
+            Self::NM_PER_COREXY_MICROSTEP,
+            2_500,
+        );
         self.prev_motor_cmd = cmd;
 
-        let hdr = [0xB1u8, da_steps as u8, db_steps as u8, 0u8];
+        let da_clamped = da_steps.clamp(-10, 10);
+        let db_clamped = db_steps.clamp(-10, 10);
+        let hdr = [0xB1u8, da_clamped as u8, db_clamped as u8, dz_steps as u8];
         let crc = crc8_tmc2209(&hdr);
         let uart5_frame = [hdr[0], hdr[1], hdr[2], hdr[3], crc];
         (cmd, uart5_frame)
@@ -377,7 +486,8 @@ impl VectraHostExecutive {
         }
     }
 
-    /// Vibration mitigation hook updating HiFi4 DSP modal resonance tracking.
+    /// Vibration mitigation hook updating HiFi4 DSP modal resonance tracking
+    /// and triggering a 20 ms Hann raised-cosine crossfade upon |Delta fn| > 1.5 Hz.
     #[inline(always)]
     pub fn on_vibration_hook(&mut self, pkt: &VectraIrQuinticSplinePacket) {
         self.hook_invocation_count = self.hook_invocation_count.wrapping_add(1);
@@ -387,6 +497,14 @@ impl VectraHostExecutive {
         self.core0
             .dsp_rls
             .update_rls_sample([mid[0], mid[1]], [110.0, 110.0], fx, fy);
+
+        // Check if modal frequency shifted by > 1.5 Hz to trigger 20 ms Hann crossfade
+        let delta_f = (self.core0.dsp_rls.est_fx_center_hz - self.core1.controller.modal_map.fx_center_hz).abs();
+        if delta_f > 1.5 {
+            self.core1.controller.modal_map.fx_center_hz = self.core0.dsp_rls.est_fx_center_hz;
+            let target_kernel = design_fir_kernel(self.core0.dsp_rls.est_fx_center_hz);
+            self.core1.controller.start_crossfade_20ms(target_kernel);
+        }
     }
 
     /// Purge and thermal conditioning hook handling nozzle prime/shear wipe events.

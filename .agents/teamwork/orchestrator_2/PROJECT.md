@@ -69,10 +69,11 @@
 ## Milestones
 | # | Name | Scope | Dependencies | Status |
 |---|------|-------|-------------|--------|
-| M1 | TesseraSlice Pipeline & 16 MB Arena Optimization | Features 1, 2, 3, 4, 5 (auto-centering, radix Z-bins, streaming export, pass scoping, Arachne/TPMS) | none | IN_PROGRESS |
-| M2 | Firmware Hardware Invariants & Real-Time Step Loop | Features 6, 7, 8, 9, 10, 11 (bed probe clamp, serial homing, PSU opcode 0xB4, 96B DMA, damping injection, GIC-400) | none | PLANNED |
-| M3 | End-to-End 3D Benchy Slicing & Virtual Twin Simulation | Features 12, 13 (slice 11MB Benchy in 16MB arena, export .gx/.vir, simulate in Ad5mVirtualTwin >20.0 dB attenuation) | M1, M2 | PLANNED |
-| M4 | Final Acceptance Verification & Multi-Agent Review Gate | Feature 14 (cargo test, klipper parity, bare-metal build, reviewer/challenger/auditor gate) | M1, M2, M3 | PLANNED |
+| M1 | TesseraSlice Pipeline & 16 MB Arena Optimization | Features 1, 2, 3, 4, 5 (auto-centering, radix Z-bins, streaming export, pass scoping, Arachne/TPMS) | none | DONE |
+| M2 | Firmware Hardware Invariants & Real-Time Step Loop | Features 6, 7, 8, 9, 10, 11 (bed probe clamp, serial homing, PSU opcode 0xB4, 96B DMA, damping injection, GIC-400) | none | DONE |
+| M3 | End-to-End 3D Benchy Slicing & Virtual Twin Simulation | Features 12, 13 (slice 11MB Benchy in 16MB arena, export .gx/.vir, simulate in Ad5mVirtualTwin >20.0 dB attenuation) | M1, M2 | DONE |
+| M4 | Final Acceptance Verification & Multi-Agent Review Gate | Feature 14 (cargo test, klipper parity, bare-metal build, reviewer/challenger/auditor gate) | M1, M2, M3 | BLOCKED: AUDIT FAILURE (firmware/host build error masking) |
+
 
 ## Interface Contracts
 ### Auto-Centering Ingestion Contract

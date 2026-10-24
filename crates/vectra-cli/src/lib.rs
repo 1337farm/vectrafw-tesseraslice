@@ -189,20 +189,27 @@ pub fn run_stl_to_vectra_ir_slice_job(
             .stream_feed_pass1(&mut parser_pass1, chunk)
             .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
     }
+    let offset = vault.compute_auto_centering_offset();
 
     let mut parser_pass2 = BinaryStlStreamParser::new();
-    let mut triangles = Vec::new();
+    parser_pass2.set_translation_offset(offset);
+    let mut raw_triangles = Vec::with_capacity(vault.total_triangles as usize);
     for chunk in stl_bytes.chunks(256) {
         parser_pass2
             .feed_chunk(chunk, |t| {
-                triangles.push(t);
+                raw_triangles.push(t);
             })
             .map_err(|_| "Failed parsing STL triangles in pass 2")?;
     }
 
-    if triangles.is_empty() {
+    if raw_triangles.is_empty() {
         return Err("No triangles found in STL payload");
     }
+
+    // Pass 2: Radix scatter into sorted vault array and drop raw buffer to conserve memory
+    let mut triangles = vec![QuantizedTriangleMicron::default(); raw_triangles.len()];
+    vault.pass2_radix_scatter_and_vault(&raw_triangles, &mut triangles);
+    drop(raw_triangles);
 
     // Determine vertical span
     let z_min_um = triangles.iter().map(|t| t.z_min_um()).min().unwrap_or(0);
@@ -217,16 +224,29 @@ pub fn run_stl_to_vectra_ir_slice_job(
     pipeline.profile = profile;
 
     let mut spline_packets = Vec::new();
-    let mut all_layer_beads = Vec::new();
     let mut vir_writer = tessera_export::VirWriter::new();
     let mut cumulative_time_us = 0u64;
+
+    // Stream G-code layer-by-layer directly into String buffer rather than buffering all LayerBeads in RAM
+    let mut gcode_writer = tessera_export::GcodeWriter::new();
+    gcode_writer.config.hotend_temp_c = pipeline.base_nozzle_temp_c as f64;
+    gcode_writer.config.bed_temp_c = 60.0;
+    let mut gcode = String::new();
+    gcode_writer.write_header_and_start_sequence(&mut gcode, total_layers);
+
+    let estimator = tessera_export::PrintEstimator::new();
+    let mut total_time_s = 0.0f64;
+    let mut total_filament_mm = 0.0f64;
+    let mut reported_layer_beads = Vec::new();
 
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
+        // Query candidate triangles matching active layer's Z-bucket range (0.20 mm bins)
+        let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
         let mut segments = Vec::new();
-        for tri in &triangles {
+        for tri in &triangles[b_start..b_end] {
             if tri.z_min_um() <= z_um && tri.z_max_um() >= z_um {
                 if let Some(seg) = intersect_triangle_at_z(tri, z_layer) {
                     segments.push(seg);
@@ -250,7 +270,7 @@ pub fn run_stl_to_vectra_ir_slice_job(
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             &contours,
-            &triangles,
+            &triangles[b_start..b_end],
             layer_idx,
             total_layers,
             InfillPatternKind::Gyroid,
@@ -267,11 +287,24 @@ pub fn run_stl_to_vectra_ir_slice_job(
                 }
             }
         }
-        all_layer_beads.push(tessera_export::LayerBeads {
+
+        // Stream G-code layer directly
+        gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
+
+        // Incrementally estimate layer duration and filament consumption
+        let current_layer = tessera_export::LayerBeads {
             layer_index: layer_idx,
             z_mm: z_layer,
             beads: layer_beads_for_this_layer,
-        });
+        };
+        let layer_est = estimator.estimate_beads(&[current_layer.clone()]);
+        total_time_s += layer_est.total_time_s;
+        total_filament_mm += layer_est.filament_length_mm;
+
+        // Retain only sliding window / summary beads to enforce the 16 MB DDR3 swap arena budget
+        if reported_layer_beads.len() < 16 || layer_idx + 1 == total_layers {
+            reported_layer_beads.push(current_layer);
+        }
 
         let layer_duration_us: u64 = layer_packets
             .iter()
@@ -282,6 +315,24 @@ pub fn run_stl_to_vectra_ir_slice_job(
 
         spline_packets.extend(layer_packets);
     }
+
+    // Complete G-code stream
+    gcode_writer.write_end_sequence(&mut gcode);
+
+    let fil_area = estimator.filament_cross_section_mm2();
+    let volume_mm3 = total_filament_mm * fil_area;
+    let volume_cm3 = volume_mm3 / 1000.0;
+    let mass_g = volume_cm3 * estimator.config.filament_density_g_cm3;
+    let cost = (mass_g / 1000.0) * estimator.config.filament_cost_per_kg;
+
+    let estimate = tessera_export::PrintEstimate {
+        total_time_s,
+        filament_length_mm: total_filament_mm,
+        filament_volume_cm3: volume_cm3,
+        filament_mass_g: mass_g,
+        filament_cost: cost,
+        layer_count: total_layers,
+    };
 
     // 4. Encode spline packets into binary VectraIR stream
     let mut binary_vir_stream = Vec::new();
@@ -313,14 +364,6 @@ pub fn run_stl_to_vectra_ir_slice_job(
     // 5. Phase 2 Export Formats & Estimation
     let indexed_vir_container = vir_writer.finish();
 
-    let mut gcode_writer = tessera_export::GcodeWriter::new();
-    gcode_writer.config.hotend_temp_c = pipeline.base_nozzle_temp_c as f64;
-    gcode_writer.config.bed_temp_c = 60.0;
-    let gcode = gcode_writer.generate(&all_layer_beads);
-
-    let estimator = tessera_export::PrintEstimator::new();
-    let estimate = estimator.estimate_beads(&all_layer_beads);
-
     let mut gx_header = tessera_export::GxHeader::new(
         total_layers,
         1.75f32,
@@ -339,7 +382,7 @@ pub fn run_stl_to_vectra_ir_slice_job(
         layer_count: total_layers,
         spline_packets,
         binary_vir_stream,
-        layer_beads: all_layer_beads,
+        layer_beads: reported_layer_beads,
         indexed_vir_container,
         gcode,
         gx_bundle,

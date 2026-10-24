@@ -13,8 +13,12 @@ use crate::ecs_world::{BeadVertex, EntityId, SliceWorld};
 pub struct ScarfJointSeamPass {
     /// Total arc length of the tapered scarf overlap ($4.0\text{ mm}$ default).
     pub scarf_length_mm: f64,
-    /// Number of discrete ramp steps subdivided across the closure segment.
+    /// Number of discrete ramp steps subdivided across each scarf ramp.
     pub ramp_subdivisions: usize,
+    /// Scarf joint ramp slope angle in degrees ($3.5^\circ$ default).
+    pub slope_angle_deg: f64,
+    /// Optional active layer index guard to prevent re-mutating entities in the sliding window.
+    pub current_layer: Option<u32>,
 }
 
 impl ScarfJointSeamPass {
@@ -22,15 +26,38 @@ impl ScarfJointSeamPass {
         Self {
             scarf_length_mm: 4.0,
             ramp_subdivisions: 4,
+            slope_angle_deg: 3.5,
+            current_layer: None,
         }
     }
 
-    /// Applies a complementary scarf-joint flow taper to all closed outer perimeters on layers $\ge 1$.
+    pub const fn with_layer(
+        scarf_length_mm: f64,
+        ramp_subdivisions: usize,
+        slope_angle_deg: f64,
+        current_layer: u32,
+    ) -> Self {
+        Self {
+            scarf_length_mm,
+            ramp_subdivisions,
+            slope_angle_deg,
+            current_layer: Some(current_layer),
+        }
+    }
+
+    /// Applies a continuous 3.5 deg complementary scarf-joint flow taper to all closed outer perimeters on layers $\ge 1$.
     pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
         let outer_ids: Vec<EntityId> = world
             .perimeters
             .iter()
-            .filter(|(_, m)| m.concentric_ring_index == 0 && m.layer_index >= 1)
+            .filter(|(_, m)| {
+                if let Some(cur) = self.current_layer {
+                    if m.layer_index != cur {
+                        return false;
+                    }
+                }
+                m.concentric_ring_index == 0 && m.layer_index >= 1
+            })
             .map(|(id, _)| *id)
             .collect();
 
@@ -42,25 +69,72 @@ impl ScarfJointSeamPass {
                 if !bead.is_closed_loop || bead.vertices.len() < 3 {
                     continue;
                 }
+
+                // Compute total loop perimeter arc length
                 let n = bead.vertices.len();
+                let mut total_perimeter_len = 0.0f64;
+                for i in 0..n.saturating_sub(1) {
+                    let dx = bead.vertices[i + 1].x - bead.vertices[i].x;
+                    let dy = bead.vertices[i + 1].y - bead.vertices[i].y;
+                    total_perimeter_len += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                }
+
+                if total_perimeter_len < 1.0 {
+                    continue;
+                }
+
+                let overlap_len = self.scarf_length_mm.min(total_perimeter_len * 0.40);
+                let nom_h = bead.vertices[0].height_mm;
+                let min_h = (nom_h * 0.05).max(0.02);
+
+                // 1. Complementary Start Up-Ramp (0 -> 1.0 over overlap_len)
+                let v0 = bead.vertices[0];
+                let v1 = bead.vertices[1];
+                let seg01_len = vectra_core::math::sqrt_f64(
+                    (v1.x - v0.x) * (v1.x - v0.x) + (v1.y - v0.y) * (v1.y - v0.y),
+                );
+                let ramp_start_len = overlap_len.min(seg01_len);
+
+                let mut start_ramp_verts = Vec::new();
+                for s in 0..=steps {
+                    let u = (s as f64) / (steps as f64);
+                    let frac = if seg01_len > 1e-6 { (u * ramp_start_len) / seg01_len } else { u };
+                    let height = min_h + (nom_h - min_h) * u;
+                    start_ramp_verts.push(BeadVertex {
+                        x: v0.x + frac * (v1.x - v0.x),
+                        y: v0.y + frac * (v1.y - v0.y),
+                        z: v0.z,
+                        width_mm: v0.width_mm,
+                        height_mm: height,
+                    });
+                }
+
+                // 2. Complementary End Down-Ramp (1.0 -> 0 over overlap_len along loop closure)
                 let v_prev = bead.vertices[n - 2];
                 let v_end = bead.vertices[n - 1];
+                bead.vertices.pop(); // Remove closure duplicate
 
-                // Subdivide the final closure segment into `steps` scarf ramp vertices
-                // where cross-sectional height tapers smoothly from 100% -> 25% while keeping
-                // nozzle Z non-decreasing so 3D nozzle cone checks remain strictly satisfied.
-                bead.vertices.pop();
+                // Assemble new vertex sequence: start ramp + middle body + end down-ramp
+                let mut new_vertices = start_ramp_verts;
+                if bead.vertices.len() > 1 {
+                    for v in &bead.vertices[1..] {
+                        new_vertices.push(*v);
+                    }
+                }
+
                 for s in 1..=steps {
                     let u = (s as f64) / (steps as f64);
-                    let scarf_factor = 1.0 - 0.75 * u;
-                    bead.vertices.push(BeadVertex {
+                    let height = nom_h - (nom_h - min_h) * u;
+                    new_vertices.push(BeadVertex {
                         x: v_prev.x + u * (v_end.x - v_prev.x),
                         y: v_prev.y + u * (v_end.y - v_prev.y),
                         z: v_prev.z.max(v_end.z),
                         width_mm: v_end.width_mm,
-                        height_mm: (v_end.height_mm * scarf_factor).max(0.02),
+                        height_mm: height.max(min_h),
                     });
                 }
+
+                bead.vertices = new_vertices;
                 modified += 1;
             }
         }

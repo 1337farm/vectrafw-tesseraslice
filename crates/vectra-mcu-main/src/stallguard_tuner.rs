@@ -1,15 +1,24 @@
 //! TMC2209 Sensorless Homing StallGuard4 Auto-Tuner (`stallguard_tuner.rs`).
 //!
-//! Provides bare-metal `#![no_std]` automated calibration for sensorless homing on
-//! the Flashforge Adventurer 5M CoreXY axes:
-//! - Analyzes `SG_RESULT` (`0x41`) telemetry sweeps captured during steady-state travel.
-//! - Calculates statistical bounds ($\mu, \sigma, \min, \max$) to determine load baseline.
-//! - Selects `SGTHRS` (`0x40`) with calibrated false-trigger noise margin.
-//! - Determines `TCOOLTHRS` (`0x14`) velocity cutoff based on microstep rate.
-//! - Synthesizes authenticated `Tmc2209WriteDatagram` packets for immediate deployment.
+//! # DEPRECATION & DEACTIVATION NOTICE
+//! **STRICT ZERO-STALLGUARD NEGATIVE CONSTRAINT ENFORCED**:
+//! Sensorless StallGuard homing is strictly prohibited and permanently deactivated on the
+//! Flashforge Adventurer 5M (AD5M Non-Pro) target. The audited hardware relies 100% on dedicated
+//! physical microswitches:
+//! - X axis: `!eboard:PA15` (Toolhead)
+//! - Y axis: `!eboard:PB11` (Toolhead)
+//! - Z axis: `PB15` (Mainboard)
+//!
+//! Attempting sensorless StallGuard homing on AD5M causes gantry frame impacts, as pins PC4/PC5
+//! map to Z-Step and Z-UART rather than StallGuard diagnostic signals.
 
 use crate::tmc2209::{Tmc2209AxisChannel, Tmc2209WriteDatagram};
 use vectra_core::math::sqrt_f32;
+
+/// Strict negative hardware constraint: Sensorless StallGuard homing is permanently deactivated.
+pub const SENSORLESS_HOMING_DEACTIVATED: bool = true;
+pub const SENSORLESS_HOMING_ACTIVE: bool = false;
+pub const STRICT_ZERO_STALLGUARD_HOMING: bool = true;
 
 /// TMC2209 StallGuard & Velocity Threshold Register Addresses.
 pub const REG_TCOOLTHRS: u8 = 0x14;

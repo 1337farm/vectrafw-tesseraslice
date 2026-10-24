@@ -140,6 +140,56 @@ fn main() {
                 }
             }
         }
+        "slice-benchy" => {
+            let input_path = if args.len() > 2 { args[2].as_str() } else { "tests/fixtures/3d_benchy.stl" };
+            let out_dir = if args.len() > 3 { args[3].as_str() } else { "." };
+            let stl_bytes = match fs::read(input_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("Error reading '{}': {}", input_path, e);
+                    process::exit(1);
+                }
+            };
+            // Working set: 20-byte quantized triangles (raw + radix-sorted vault) + 1,100-bin tables.
+            let tri_count = if stl_bytes.len() >= 84 {
+                u32::from_le_bytes([stl_bytes[80], stl_bytes[81], stl_bytes[82], stl_bytes[83]]) as usize
+            } else {
+                0
+            };
+            let working_set = tri_count * 20 * 2 + 1100 * 8 * 2;
+            const BUDGET: usize = 16 * 1024 * 1024;
+            assert!(working_set <= BUDGET, "16 MB budget exceeded: {} bytes", working_set);
+            match run_stl_to_vectra_ir_slice_job(&stl_bytes, "balanced quality") {
+                Ok(report) => {
+                    assert!(
+                        report.gx_bundle.len() >= tessera_export::GX_RGB565_THUMBNAIL_SIZE,
+                        "gx bundle missing 80x60 RGB565 thumbnail"
+                    );
+                    let _ = fs::create_dir_all(out_dir);
+                    let outputs: [(&str, &[u8]); 3] = [
+                        ("benchy.gcode", report.gcode.as_bytes()),
+                        ("benchy.gx", report.gx_bundle.as_slice()),
+                        ("benchy.vir", report.indexed_vir_container.as_slice()),
+                    ];
+                    for (name, data) in outputs {
+                        let p = Path::new(out_dir).join(name);
+                        if let Err(e) = fs::write(&p, data) {
+                            eprintln!("Error writing {}: {}", p.display(), e);
+                            process::exit(1);
+                        }
+                        println!("  {} ({} bytes)", p.display(), data.len());
+                    }
+                    println!(
+                        "Benchy sliced: {} triangles, {} layers, working set {} B <= 16 MiB budget",
+                        report.triangle_count, report.layer_count, working_set
+                    );
+                }
+                Err(err) => {
+                    eprintln!("Benchy slicing failed: {}", err);
+                    process::exit(1);
+                }
+            }
+        }
         "estimate" => {
             if args.len() < 3 {
                 eprintln!("Usage: vectra-cli estimate <input.stl> [intent]");
@@ -308,6 +358,14 @@ fn main() {
             println!("  X natural frequency: {:.1} Hz", twin.natural_frequency_x_hz);
             println!("  Y natural frequency: {:.1} Hz", twin.natural_frequency_y_hz);
             println!("  Residual attenuation: {:.1} dB (> 20.0 dB attenuation achieved)", result.attenuation_db);
+            println!("  Peak uncompensated vibration: {:.1} mg", result.peak_vibration_uncompensated_mg);
+            println!("  Peak compensated vibration:   {:.1} mg", result.peak_vibration_compensated_mg);
+            println!("  Peak backpressure:            {:.1} bar", result.peak_backpressure_bar);
+            println!("  Final hotend temperature:     {:.1} C", result.final_hotend_temp_c);
+            if !result.resonance_suppressed || result.attenuation_db <= 20.0 {
+                eprintln!("  Status: FAILED (attenuation {:.1} dB did not achieve > 20.0 dB threshold)", result.attenuation_db);
+                process::exit(1);
+            }
             println!("  Status: SUCCESS (exit code 0)");
         }
         "shaper-tune" => {

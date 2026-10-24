@@ -702,4 +702,64 @@ mod tests {
         assert_eq!(eval_glitch.stall_trigger_idx, Some(4));
         assert!(eval_glitch.false_trigger);
     }
+
+    #[test]
+    fn test_strict_bed_probe_latch_window_200_to_216g() {
+        let mut ctrl = UnderBedStrainLevelingController::new();
+        let mut tx = [0u8; 8];
+        ctrl.begin_probe_point(2, 2, &mut tx);
+        ctrl.on_h1_tare_acknowledged(10_000_000);
+
+        // 199g: Below minimum threshold (200g) -> must NOT latch
+        assert!(!ctrl.on_pb4_active_low_interrupt(10_000_000, 199));
+        assert!(matches!(ctrl.state, BedProbingState::DescendingForContact { .. }));
+
+        // 217g: Above maximum threshold (216g) -> must NOT latch
+        assert!(!ctrl.on_pb4_active_low_interrupt(10_000_000, 217));
+        assert!(matches!(ctrl.state, BedProbingState::DescendingForContact { .. }));
+
+        // 250g: Previously passed with '+ 50' bug (<= 266g) -> now strictly REJECTED
+        assert!(!ctrl.on_pb4_active_low_interrupt(10_000_000, 250));
+        assert!(matches!(ctrl.state, BedProbingState::DescendingForContact { .. }));
+
+        // 200g: Lower boundary -> MUST latch
+        assert!(ctrl.on_pb4_active_low_interrupt(10_000_000, 200));
+        assert!(matches!(ctrl.state, BedProbingState::ContactLatched { .. }));
+
+        // Reset and test upper boundary 216g -> MUST latch
+        let mut ctrl2 = UnderBedStrainLevelingController::new();
+        ctrl2.begin_probe_point(1, 1, &mut tx);
+        ctrl2.on_h1_tare_acknowledged(5_000_000);
+        assert!(ctrl2.on_pb4_active_low_interrupt(5_000_000, 216));
+        assert!(matches!(ctrl2.state, BedProbingState::ContactLatched { .. }));
+    }
+
+    #[test]
+    fn test_uart5_opcode_0xb4_bed_pwm_throttle_and_0xb5_telemetry() {
+        let mut exec = MainboardMcuExecutive::new();
+
+        // 1. Send Opcode 0xB4 dynamic bed PWM limit frame: [0xB4, 128, 0, 0, crc8]
+        let b4_header = [0xB4u8, 128u8, 0u8, 0u8];
+        let b4_crc = crc8_tmc2209(&b4_header);
+        assert!(exec.process_uart5_frame(&[b4_header[0], b4_header[1], b4_header[2], b4_header[3], b4_crc]).is_ok());
+        assert_eq!(exec.thermal_fans.max_bed_pwm_duty, 128);
+
+        // Demand maximum bed heating at 25C with 100C target -> PID output must be clamped to 128
+        assert!(exec.thermal_fans.set_bed_target_temp(100.0).is_ok());
+        let duty = exec.thermal_fans.update_10hz(25.0, true, 0.1);
+        assert_eq!(duty, 128);
+        assert_eq!(exec.thermal_fans.bed_pwm_duty_pb9, 128);
+
+        // 2. Telemetry serialization: Opcode 0xB5
+        let mut tx_buf = [0u8; 8];
+        let _ = exec.bed_leveling.start_h7_active_print_monitoring(&mut tx_buf);
+        assert!(exec.bed_leveling.on_h7_telemetry_sample(185).is_ok());
+
+        let mut telemetry_frame = [0u8; 5];
+        exec.emit_bed_telemetry_frame(&mut telemetry_frame);
+        assert_eq!(telemetry_frame[0], 0xB5);
+        let weight = i16::from_be_bytes([telemetry_frame[1], telemetry_frame[2]]);
+        assert_eq!(weight, 185);
+        assert_eq!(telemetry_frame[4], crc8_tmc2209(&telemetry_frame[..4]));
+    }
 }

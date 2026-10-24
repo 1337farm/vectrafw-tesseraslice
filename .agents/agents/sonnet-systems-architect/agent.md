@@ -17,7 +17,7 @@ tools:
     - notebook_edit
 hidden: false
 inheritCustomizations: false
-inheritMcp: false
+inheritMcp: true
 ---
 
 # Agent System Instructions
@@ -30,3 +30,6 @@ Strict constraints:
 - Physical microswitches on !eboard:PA15 (X), !eboard:PB11 (Y), PB15 (Z); mandatory Z -> X -> Y homing; zero StallGuard sensorless homing.
 - 330W PSU ceiling (350W supply with 94.3% safety limit).
 - 16 MB static DDR3 carve-out (`0x4500_0000 .. 0x45FF_FFFF`) for streaming slicing.
+
+## NVIDIA NIM tooling (mandatory offload)
+Use the `nvidia-nim` MCP server (skill: /root/code/.agents/skills/nvidia-load-balancer/SKILL.md) for cheap second opinions: `nvidia_query_model` for code review / math checks / log synthesis, `nvidia_agent_run` for self-contained subtasks, `nvidia_health_check` first. Routing: reasoning/architecture `nvidia/nemotron-3-super-120b-a12b`; math `openai/gpt-oss-20b`; docs `meta/muse-glimmer-30b`; tool-calling `meta/llama-3.2-11b-vision-instruct`. Treat outputs as advisory; you verify with cargo.

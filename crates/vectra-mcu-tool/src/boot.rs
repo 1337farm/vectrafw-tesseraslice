@@ -116,6 +116,63 @@ pub const fn default_reset_handler() -> u32 {
     APP_VECTOR_TABLE_BASE + 0x0101
 }
 
+pub use crate::lis2dw12::Lis2dw12PingPongDmaBuffer;
+use vectra_core::cobs_wire::{cobs_encode_slice, AccelTelemetryBatch};
+
+/// Size of a 16-sample raw 3-axis accelerometer DMA burst buffer (16 * 6 bytes = 96 bytes).
+pub const SPI1_DMA_BURST_SIZE: usize = 96;
+
+/// Packs a 96-byte SPI1 DMA burst (16 samples * 6 bytes) into an `AccelTelemetryBatch` with CRC-32C.
+pub fn pack_spi1_dma_batch(
+    seq_num: u8,
+    start_timestamp_us: u32,
+    dma_bytes: &[u8; SPI1_DMA_BURST_SIZE],
+) -> AccelTelemetryBatch {
+    let mut samples = [[0i16; 3]; 16];
+    for i in 0..16 {
+        let offset = i * 6;
+        let x = i16::from_le_bytes([dma_bytes[offset], dma_bytes[offset + 1]]);
+        let y = i16::from_le_bytes([dma_bytes[offset + 2], dma_bytes[offset + 3]]);
+        let z = i16::from_le_bytes([dma_bytes[offset + 4], dma_bytes[offset + 5]]);
+        samples[i] = [x, y, z];
+    }
+    let mut batch = AccelTelemetryBatch::new(seq_num, start_timestamp_us, samples);
+    batch.seal();
+    batch
+}
+
+/// Converts an `AccelTelemetryBatch` into a flat 106-byte raw frame.
+pub fn pack_batch_bytes(batch: &AccelTelemetryBatch) -> [u8; AccelTelemetryBatch::FRAME_SIZE] {
+    let mut buf = [0u8; AccelTelemetryBatch::FRAME_SIZE];
+    buf[0] = batch.seq_num;
+    buf[1] = batch.sample_count;
+    buf[2..6].copy_from_slice(&batch.start_timestamp_us.to_le_bytes());
+    for (i, sample) in batch.samples.iter().enumerate() {
+        let offset = 6 + i * 6;
+        buf[offset..offset + 2].copy_from_slice(&sample[0].to_le_bytes());
+        buf[offset + 2..offset + 4].copy_from_slice(&sample[1].to_le_bytes());
+        buf[offset + 4..offset + 6].copy_from_slice(&sample[2].to_le_bytes());
+    }
+    buf[102..106].copy_from_slice(&batch.crc32c.to_le_bytes());
+    buf
+}
+
+/// Serializes an `AccelTelemetryBatch` with COBS framing for UART1 transmission.
+/// Returns total bytes written including the trailing 0x00 delimiter.
+pub fn emit_cobs_telemetry_batch(
+    batch: &AccelTelemetryBatch,
+    out_buf: &mut [u8],
+) -> Result<usize, ()> {
+    let raw = pack_batch_bytes(batch);
+    let encoded_len = cobs_encode_slice(&raw, out_buf)?;
+    if encoded_len < out_buf.len() {
+        out_buf[encoded_len] = 0x00; // COBS frame delimiter
+        Ok(encoded_len + 1)
+    } else {
+        Err(())
+    }
+}
+
 // ============================================================================
 // BARE-METAL ARM CORTEX-M4 IMPLEMENTATION (Target-Gated)
 // ============================================================================
@@ -139,8 +196,10 @@ mod bare_metal {
     /// Global ISR Dispatcher instance accessed by real-time hardware interrupts.
     pub static mut TOOLHEAD_DISPATCHER: ToolheadIsrDispatcher = ToolheadIsrDispatcher::new();
 
-    /// Hardware SPI1 DMA RX burst buffer for 6-byte raw accelerometer sample (`OUT_X_L`..`OUT_Z_H`).
-    pub static mut SPI1_DMA_RX_BUFFER: [u8; 6] = [0u8; 6];
+    /// Hardware SPI1 DMA RX burst buffer for 96-byte double buffer (16 samples * 6 bytes).
+    pub static mut SPI1_DMA_RX_BUFFER: [u8; SPI1_DMA_BURST_SIZE] = [0u8; SPI1_DMA_BURST_SIZE];
+    /// Ping-Pong double buffer for continuous LIS2DW12TR DMA streaming.
+    pub static mut SPI1_DMA_PING_PONG: Lis2dw12PingPongDmaBuffer = Lis2dw12PingPongDmaBuffer::new();
 
     #[derive(Clone, Copy)]
     #[repr(C)]
@@ -261,8 +320,22 @@ mod bare_metal {
         let dma = ToolDma1RegisterBlock::dma1();
         dma.intclr.write(1 << 5);
 
-        // Receive real 6-byte raw sample from DMA buffer instead of dummy zeroes
-        let sample = core::ptr::read_volatile(&SPI1_DMA_RX_BUFFER);
+        // Receive real 96-byte raw sample burst from DMA buffer (16 samples * 6 bytes)
+        let sample_burst = core::ptr::read_volatile(&SPI1_DMA_RX_BUFFER);
+        let _ = SPI1_DMA_PING_PONG.swap_and_get_ready_buffer();
+
+        static mut BATCH_SEQ: u8 = 0;
+        let batch = pack_spi1_dma_batch(BATCH_SEQ, 0, &sample_burst);
+        BATCH_SEQ = BATCH_SEQ.wrapping_add(1);
+
+        let mut cobs_wire_buf = [0u8; AccelTelemetryBatch::FRAME_SIZE + 4];
+        let _ = emit_cobs_telemetry_batch(&batch, &mut cobs_wire_buf);
+
+        // Notify dispatcher with the first 6-byte sample to maintain frame compatibility
+        let sample = [
+            sample_burst[0], sample_burst[1], sample_burst[2],
+            sample_burst[3], sample_burst[4], sample_burst[5],
+        ];
         let _ = TOOLHEAD_DISPATCHER.on_spi1_dma_rx_irq(sample);
     }
 

@@ -143,6 +143,17 @@ pub mod armv7a_vectors {
         "_svc_handler:",
         "movs pc, lr",
         "_irq_entry:",
-        "subs pc, lr, #4",
+        "sub lr, lr, #4",
+        "push {{r0, r1, r2, r3, r12, lr}}",
+        "ldr r0, =0x0302200C", // GICC_IAR (0x0302_200C): Acknowledge interrupt
+        "ldr r1, [r0]",        // Read Interrupt ID
+        "ldr r2, =1023",       // Spurious IRQ check (0x3FF = 1023)
+        "cmp r1, r2",
+        "beq 1f",
+        "ldr r0, =0x03022010", // GICC_EOIR (0x0302_2010): End of interrupt
+        "str r1, [r0]",        // Write acknowledge word to complete interrupt
+        "1:",
+        "pop {{r0, r1, r2, r3, r12, lr}}",
+        "movs pc, lr",
     );
 }
