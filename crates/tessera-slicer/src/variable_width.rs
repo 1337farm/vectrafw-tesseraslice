@@ -131,6 +131,103 @@ impl VariableWidthWallPass {
         }
     }
 
+    /// Generates continuous medial-axis variable-width beads along thin geometric regions
+    /// of `contour` where wall thickness $T \in [2 w_{\min}, 2 w_{\max}]$, avoiding
+    /// high-frequency zigzag gap fill. Splits disjoint thin segments when step distance > 3.0 mm.
+    pub fn generate_medial_axis_variable_beads(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let n = contour.vertices.len();
+        if n < 4 {
+            return Vec::new();
+        }
+
+        let mut beads = Vec::new();
+        let mut current_vertices: Vec<BeadVertex> = Vec::new();
+
+        for i in 0..n {
+            let curr = contour.vertices[i];
+            let mut best_dist = f64::MAX;
+            let mut best_mid = curr;
+
+            for j in 0..n {
+                let prev_j = (i + n - 1) % n;
+                let next_j = (i + 1) % n;
+                if j == i || j == prev_j || j == next_j {
+                    continue;
+                }
+
+                let a = contour.vertices[j];
+                let b = contour.vertices[(j + 1) % n];
+                let d = Self::distance_point_to_segment(curr, a, b);
+
+                if d < best_dist {
+                    best_dist = d;
+                    let ab = [b[0] - a[0], b[1] - a[1]];
+                    let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
+                    let t = if l_sq > 1e-12 {
+                        let ap = [curr[0] - a[0], curr[1] - a[1]];
+                        ((ap[0] * ab[0] + ap[1] * ab[1]) / l_sq).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
+                    best_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                }
+            }
+
+            if self.is_thin_region(best_dist) {
+                let new_v = BeadVertex {
+                    x: best_mid[0],
+                    y: best_mid[1],
+                    z: z_mm,
+                    width_mm: best_dist.clamp(self.min_width_mm, self.max_width_mm),
+                    height_mm: layer_height_mm,
+                };
+                if let Some(last) = current_vertices.last() {
+                    let dx = new_v.x - last.x;
+                    let dy = new_v.y - last.y;
+                    let step_dist = sqrt_f64(dx * dx + dy * dy);
+                    if step_dist > 3.0 {
+                        if current_vertices.len() >= 2 {
+                            beads.push(ExtrusionBeadComponent {
+                                vertices: core::mem::take(&mut current_vertices),
+                                is_closed_loop: false,
+                                role_tag: "Perimeter::VariableWidth",
+                            });
+                        } else {
+                            current_vertices.clear();
+                        }
+                    }
+                }
+                current_vertices.push(new_v);
+            } else if !current_vertices.is_empty() {
+                if current_vertices.len() >= 2 {
+                    beads.push(ExtrusionBeadComponent {
+                        vertices: core::mem::take(&mut current_vertices),
+                        is_closed_loop: false,
+                        role_tag: "Perimeter::VariableWidth",
+                    });
+                } else {
+                    current_vertices.clear();
+                }
+            }
+        }
+
+        if current_vertices.len() >= 2 {
+            beads.push(ExtrusionBeadComponent {
+                vertices: current_vertices,
+                is_closed_loop: false,
+                role_tag: "Perimeter::VariableWidth",
+            });
+        }
+
+        beads
+    }
+
     /// Generates a single medial-axis variable-width bead along thin geometric regions
     /// of `contour` where wall thickness $T \in [2 w_{\min}, 2 w_{\max}]$, avoiding
     /// high-frequency zigzag gap fill.
@@ -149,7 +246,6 @@ impl VariableWidthWallPass {
 
         for i in 0..n {
             let curr = contour.vertices[i];
-            // Find opposing edge with closest perpendicular distance
             let mut best_dist = f64::MAX;
             let mut best_mid = curr;
 
@@ -166,7 +262,6 @@ impl VariableWidthWallPass {
 
                 if d < best_dist {
                     best_dist = d;
-                    // Midpoint between vertex and opposing edge projection
                     let ab = [b[0] - a[0], b[1] - a[1]];
                     let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
                     let t = if l_sq > 1e-12 {

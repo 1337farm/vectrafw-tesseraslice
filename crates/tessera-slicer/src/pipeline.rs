@@ -466,9 +466,10 @@ impl TesseraStreamingPipeline {
         let vw_pass = VariableWidthWallPass::new_default();
         vw_pass.run_pass(&mut self.world);
         for (island_idx, contour) in contours.iter().enumerate() {
-            if let Some(medial_bead) = vw_pass.generate_medial_axis_variable_bead(contour, z_mm, h_mm) {
+            let medial_beads = vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm);
+            for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
                 let meta = PerimeterLoopComponent {
-                    island_id: 80_000 + (island_idx as u32 * 1_000),
+                    island_id: 80_000 + (island_idx as u32 * 1_000) + (m_idx as u32),
                     layer_index,
                     concentric_ring_index: 251,
                     has_upper_neighbor: (layer_index + 1) < total_layers,

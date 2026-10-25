@@ -383,7 +383,7 @@ impl GcodeWriter {
                 let dist_closure = sqrt_f64(
                     (v0.x - last.x) * (v0.x - last.x) + (v0.y - last.y) * (v0.y - last.y),
                 );
-                if dist_closure > 0.05 {
+                if dist_closure > 0.05 && (bead.vertices.len() <= 8 || dist_closure <= 2.50) {
                     let bead_cross_section = v0.width_mm * v0.height_mm;
                     let volume_mm3 = bead_cross_section * dist_closure;
                     let e_delta = (volume_mm3 / fil_area) * self.config.flow_multiplier;

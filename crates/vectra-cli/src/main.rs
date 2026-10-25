@@ -108,13 +108,13 @@ fn main() {
                         }
                     }
 
-                    let vir_path = format!("{}.vir", output_prefix);
-                    let gcode_path = format!("{}.gcode", output_prefix);
-                    let gx_path = format!("{}.gx", output_prefix);
+                    let vir_path = if output_prefix.ends_with(".vir") {
+                        output_prefix.to_string()
+                    } else {
+                        format!("{}.vir", output_prefix)
+                    };
 
                     let _ = fs::write(&vir_path, &report.indexed_vir_container);
-                    let _ = fs::write(&gcode_path, report.gcode.as_bytes());
-                    let _ = fs::write(&gx_path, &report.gx_bundle);
 
                     println!("==================================================");
                     println!("TesseraSlice Automated Mesh Telemetry:");
@@ -134,7 +134,7 @@ fn main() {
                     println!("  Spline Packets:   {}", report.spline_packets.len());
                     println!("  Print Duration:   {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
                     println!("  Filament Used:    {:.2} m ({:.2} g)", report.estimate.filament_length_mm / 1000.0, report.estimate.filament_mass_g);
-                    println!("  Artifacts:        {}, {}, {}", vir_path, gcode_path, gx_path);
+                    println!("  Output Stream:    {} ({} bytes, native .vir)", vir_path, report.indexed_vir_container.len());
                     println!("==================================================");
                 }
                 Err(err) => {
@@ -145,11 +145,11 @@ fn main() {
         }
         "slice" => {
             if args.len() < 4 {
-                eprintln!("Usage: vectra-cli slice <input.stl> <output_file> [intent] [--gcode | --gx | --vir]");
+                eprintln!("Usage: vectra-cli slice <input.stl> <output_file.vir> [intent]");
                 process::exit(1);
             }
             let input_path = &args[2];
-            let output_path = &args[3];
+            let raw_output_path = &args[3];
             let mut intent = "fast prototype, structural";
             for arg in args.iter().skip(4) {
                 if !arg.starts_with("--") {
@@ -158,13 +158,23 @@ fn main() {
                 }
             }
 
-            let flag_gcode = args.iter().any(|a| a == "--gcode");
-            let flag_gx = args.iter().any(|a| a == "--gx");
-            let flag_vir = args.iter().any(|a| a == "--vir");
+            if args.iter().any(|a| a == "--gcode" || a == "--gx")
+                || raw_output_path.ends_with(".gcode")
+                || raw_output_path.ends_with(".gx")
+            {
+                eprintln!("[NOTE] Legacy ASCII G-Code and Flashforge .gx containers have been retired in VectraFW.");
+                eprintln!("[NOTE] Emitting native .vir (Vectra Intermediate Representation quintic spline container).");
+            }
 
-            let is_gcode = flag_gcode || output_path.ends_with(".gcode");
-            let is_gx = flag_gx || output_path.ends_with(".gx");
-            let is_vir = flag_vir || output_path.ends_with(".vir");
+            let output_path = if raw_output_path.ends_with(".gcode") {
+                raw_output_path.trim_end_matches(".gcode").to_string() + ".vir"
+            } else if raw_output_path.ends_with(".gx") {
+                raw_output_path.trim_end_matches(".gx").to_string() + ".vir"
+            } else if !raw_output_path.ends_with(".vir") {
+                format!("{}.vir", raw_output_path)
+            } else {
+                raw_output_path.to_string()
+            };
 
             let stl_bytes = match fs::read(input_path) {
                 Ok(bytes) => bytes,
@@ -177,17 +187,10 @@ fn main() {
             println!("Slicing '{}' with intent '{}'...", input_path, intent);
             match run_stl_to_vectra_ir_slice_job(&stl_bytes, intent) {
                 Ok(report) => {
-                    let (data_to_write, format_name) = if is_gcode {
-                        (report.gcode.as_bytes(), "Flashforge/Orca G-Code (.gcode)")
-                    } else if is_gx {
-                        (report.gx_bundle.as_slice(), "Flashforge Container (.gx) with RGB565 Preview")
-                    } else if is_vir {
-                        (report.indexed_vir_container.as_slice(), "Indexed Container (.vir) for PLR Seek")
-                    } else {
-                        (report.indexed_vir_container.as_slice(), "Indexed Container (.vir)")
-                    };
+                    let data_to_write = report.indexed_vir_container.as_slice();
+                    let format_name = "Indexed Quintic Spline Container (.vir)";
 
-                    if let Err(e) = fs::write(output_path, data_to_write) {
+                    if let Err(e) = fs::write(&output_path, data_to_write) {
                         eprintln!("Error writing output file '{}': {}", output_path, e);
                         process::exit(1);
                     }
@@ -231,23 +234,16 @@ fn main() {
             match run_stl_to_vectra_ir_slice_job(&stl_bytes, "balanced quality") {
                 Ok(report) => {
                     assert!(
-                        report.gx_bundle.len() >= tessera_export::GX_RGB565_THUMBNAIL_SIZE,
-                        "gx bundle missing 80x60 RGB565 thumbnail"
+                        !report.indexed_vir_container.is_empty(),
+                        "indexed vir container must not be empty"
                     );
                     let _ = fs::create_dir_all(out_dir);
-                    let outputs: [(&str, &[u8]); 3] = [
-                        ("benchy.gcode", report.gcode.as_bytes()),
-                        ("benchy.gx", report.gx_bundle.as_slice()),
-                        ("benchy.vir", report.indexed_vir_container.as_slice()),
-                    ];
-                    for (name, data) in outputs {
-                        let p = Path::new(out_dir).join(name);
-                        if let Err(e) = fs::write(&p, data) {
-                            eprintln!("Error writing {}: {}", p.display(), e);
-                            process::exit(1);
-                        }
-                        println!("  {} ({} bytes)", p.display(), data.len());
+                    let vir_path = Path::new(out_dir).join("benchy.vir");
+                    if let Err(e) = fs::write(&vir_path, report.indexed_vir_container.as_slice()) {
+                        eprintln!("Error writing {}: {}", vir_path.display(), e);
+                        process::exit(1);
                     }
+                    println!("  {} ({} bytes, {} spline packets)", vir_path.display(), report.indexed_vir_container.len(), report.spline_packets.len());
                     println!(
                         "Benchy sliced: {} triangles, {} layers, working set {} B <= 16 MiB budget",
                         report.triangle_count, report.layer_count, working_set
@@ -618,15 +614,11 @@ fn run_demo() {
         audit.firmware_plugin_hooks_dispatched
     );
 
-    // 6. Phase 2 Export Formats & Estimation Showcase
-    println!("[6/6] Phase 2 Output Formats, Kinodynamic Estimation & Indexed VIR Container:");
+    // 6. Native Spline Container & Kinodynamic Estimation Showcase
+    println!("[6/6] Native .vir Spline Container & Kinodynamic Estimation:");
     println!(
-        "      - G-Code Generation:         {} lines emitted (Start sequence, M104/M140, M106/M107)",
-        slice_report.gcode.lines().count()
-    );
-    println!(
-        "      - Flashforge .gx Container:  {} bytes (xgcode 1.0 header + 80x60 RGB565 thumbnail preview)",
-        slice_report.gx_bundle.len()
+        "      - Native .vir Container:     {} bytes (VIRC quintic B-spline packets, zero-overhead)",
+        slice_report.indexed_vir_container.len()
     );
     println!(
         "      - Print Time Estimation:     {:.2}s ({:.1} min) kinodynamic duration",

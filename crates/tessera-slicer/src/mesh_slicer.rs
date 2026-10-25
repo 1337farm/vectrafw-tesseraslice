@@ -485,6 +485,25 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         flags = flags.union(FeedforwardEventFlags::AERO_WINDBREAK_FIN);
     }
 
+    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
+        1
+    } else if bead.role_tag.starts_with("Perimeter::") {
+        2
+    } else if bead.role_tag.starts_with("Infill::Solid")
+        || bead.role_tag.starts_with("Skin::")
+        || bead.role_tag.starts_with("Ironing::")
+    {
+        3
+    } else if bead.role_tag.starts_with("Infill::") {
+        4
+    } else if bead.role_tag.starts_with("Bridge::") {
+        5
+    } else if bead.role_tag.starts_with("Support::") || bead.role_tag.starts_with("Adhesion::") {
+        6
+    } else {
+        2
+    };
+
     // 1. Compute knot velocities and accelerations for C^4 spline continuity
     let mut vels = alloc::vec![[0.0f32; 3]; n];
     let mut accs = alloc::vec![[0.0f32; 3]; n];
@@ -582,7 +601,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
             target_extruder_mm: *cumulative_extruder_mm,
             target_hotend_temp_c: hotend_temp_c,
             part_fan_pwm,
-            reserved_pad: 0,
+            reserved_pad: role_code,
             feedforward_flags: seg_flags,
             crc32c: 0,
         };
@@ -617,6 +636,25 @@ pub fn encode_bead_to_vectra_ir_splines(
     } else if bead.role_tag.starts_with("Aero::") {
         flags = flags.union(FeedforwardEventFlags::AERO_WINDBREAK_FIN);
     }
+
+    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
+        1
+    } else if bead.role_tag.starts_with("Perimeter::") {
+        2
+    } else if bead.role_tag.starts_with("Infill::Solid")
+        || bead.role_tag.starts_with("Skin::")
+        || bead.role_tag.starts_with("Ironing::")
+    {
+        3
+    } else if bead.role_tag.starts_with("Infill::") {
+        4
+    } else if bead.role_tag.starts_with("Bridge::") {
+        5
+    } else if bead.role_tag.starts_with("Support::") || bead.role_tag.starts_with("Adhesion::") {
+        6
+    } else {
+        2
+    };
 
     let mut vels = alloc::vec![[0.0f32; 3]; n];
     let mut accs = alloc::vec![[0.0f32; 3]; n];
@@ -705,7 +743,7 @@ pub fn encode_bead_to_vectra_ir_splines(
             target_extruder_mm: *cumulative_extruder_mm,
             target_hotend_temp_c: hotend_temp_c,
             part_fan_pwm,
-            reserved_pad: 0,
+            reserved_pad: role_code,
             feedforward_flags: seg_flags,
             crc32c: 0,
         };

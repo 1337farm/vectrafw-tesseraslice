@@ -514,14 +514,14 @@ pub fn run_stl_to_vectra_ir_slice_job(
     for i in (0..triangles.len()).step_by(step) {
         let tri = &triangles[i];
         thumbnail_points.push([
-            tri.v0[0] as f32 / 1000.0,
-            tri.v0[1] as f32 / 1000.0,
-            tri.v0[2] as f32 / 1000.0,
+            tri.v0[0] as f32 * 0.004,
+            tri.v0[1] as f32 * 0.004,
+            tri.v0[2] as f32 * 0.004,
         ]);
         thumbnail_points.push([
-            tri.v1[0] as f32 / 1000.0,
-            tri.v1[1] as f32 / 1000.0,
-            tri.v1[2] as f32 / 1000.0,
+            tri.v1[0] as f32 * 0.004,
+            tri.v1[1] as f32 * 0.004,
+            tri.v1[2] as f32 * 0.004,
         ]);
     }
     let thumbnail = tessera_export::GxHeader::render_isometric_thumbnail(&thumbnail_points);
@@ -734,14 +734,14 @@ pub fn run_zero_config_auto_slice_job(
     for i in (0..raw_triangles.len()).step_by(step) {
         let tri = &raw_triangles[i];
         thumbnail_points.push([
-            tri.v0[0] as f32 / 1000.0,
-            tri.v0[1] as f32 / 1000.0,
-            tri.v0[2] as f32 / 1000.0,
+            tri.v0[0] as f32 * 0.004,
+            tri.v0[1] as f32 * 0.004,
+            tri.v0[2] as f32 * 0.004,
         ]);
         thumbnail_points.push([
-            tri.v1[0] as f32 / 1000.0,
-            tri.v1[1] as f32 / 1000.0,
-            tri.v1[2] as f32 / 1000.0,
+            tri.v1[0] as f32 * 0.004,
+            tri.v1[1] as f32 * 0.004,
+            tri.v1[2] as f32 * 0.004,
         ]);
     }
     let thumbnail = tessera_export::GxHeader::render_isometric_thumbnail(&thumbnail_points);

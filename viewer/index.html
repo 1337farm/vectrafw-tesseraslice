@@ -488,22 +488,21 @@
       <div class="content">
         <!-- File Loader -->
         <div class="card">
-          <div class="card-title">Live Print Job Ingest</div>
-          <input type="file" id="file-picker" accept=".gx,.gcode,.vir" style="display:none">
-          <label for="file-picker" class="file-input-btn">📂 Open .gx, .vir, or .gcode</label>
-          <div style="margin-top:8px; display:flex; gap:6px;">
-            <button class="btn btn-secondary" id="btn-load-benchy">Load Synthesized benchy.gx</button>
-            <button class="btn btn-secondary" id="btn-load-benchy-vir">Load benchy.vir</button>
+          <div class="card-title">Live VectraIR (.vir) Spline Stream Ingest</div>
+          <input type="file" id="file-picker" accept=".vir" style="display:none">
+          <label for="file-picker" class="file-input-btn">📂 Open Native .vir Spline Stream</label>
+          <div style="margin-top:8px;">
+            <button class="btn btn-secondary" id="btn-load-benchy-vir" style="width:100%; border-color:var(--accent); color:var(--accent); font-weight:600;">⚡ Load Native benchy.vir Spline Stream</button>
           </div>
         </div>
 
         <!-- Real 80x60 RGB565 LCD Hardware Preview -->
         <div class="card" id="card-gx-meta" style="display:none;">
-          <div class="card-title">Flashforge AD5M LCD Preview (80×60)</div>
+          <div class="card-title">Hardware RGB565 Buffer Preview (80×60)</div>
           <div style="display:flex; gap:12px; align-items:center; margin-bottom:10px;">
             <canvas id="gx-thumb-canvas" width="80" height="60"></canvas>
             <div>
-              <div style="font-weight:600; font-size:0.84rem;">Hardware RGB565 Buffer</div>
+              <div style="font-weight:600; font-size:0.84rem;">Hardware RGB565 Frame Buffer</div>
               <div style="color:var(--text-muted); font-size:0.72rem;">Authentic 16-bit rasterized silhouette</div>
             </div>
           </div>
@@ -692,7 +691,7 @@
       
       <div id="hud-overlay">
         <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
-        <div>Current Job: <span id="hud-file-name">benchy.gx</span></div>
+        <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
         <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
         <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
       </div>
@@ -1399,7 +1398,7 @@ function parseVirContainer(arrayBuffer) {
         curPkt += 120;
       }
     } else {
-      // 24-byte header layout from vir_container.rs (matches benchy.vir exactly!)
+      // 24-byte header layout from vir_container.rs (native benchy.vir!)
       let curIdx = 24;
       for (let l = 0; l < layerCount && curIdx + 32 <= bytes.length; l++) {
         const lIdx = dataView.getUint32(curIdx, true);
@@ -1417,10 +1416,99 @@ function parseVirContainer(arrayBuffer) {
         curIdx += 32;
       }
 
-      let curPkt = curIdx;
-      for (let p = 0; p < totalPackets && curPkt + 108 <= bytes.length; p++) {
-        rawPackets.push(decodeVectraCoreQuinticPacket108(dataView, curPkt));
-        curPkt += 132;
+      // Fast zero-copy direct packet decoding directly into parsedLayers
+      const packetStartOffset = curIdx;
+      for (let l = 0; l < layerTable.length; l++) {
+        const entry = layerTable[l];
+        const layerMoves = [];
+        const startP = entry.packetOffset;
+        const count = entry.packetCount;
+        let layerDuration = 0;
+
+        for (let p = 0; p < count; p++) {
+          const pktIdx = startP + p;
+          const pktOff = packetStartOffset + pktIdx * 132;
+          if (pktOff + 108 > bytes.length) break;
+
+          const x0 = dataView.getFloat32(pktOff + 0, true);
+          const cx1 = dataView.getFloat32(pktOff + 4, true);
+          const cx2 = dataView.getFloat32(pktOff + 8, true);
+          const cx3 = dataView.getFloat32(pktOff + 12, true);
+          const cx4 = dataView.getFloat32(pktOff + 16, true);
+          const cx5 = dataView.getFloat32(pktOff + 20, true);
+
+          const y0 = dataView.getFloat32(pktOff + 24, true);
+          const cy1 = dataView.getFloat32(pktOff + 28, true);
+          const cy2 = dataView.getFloat32(pktOff + 32, true);
+          const cy3 = dataView.getFloat32(pktOff + 36, true);
+          const cy4 = dataView.getFloat32(pktOff + 40, true);
+          const cy5 = dataView.getFloat32(pktOff + 44, true);
+
+          const z0 = dataView.getFloat32(pktOff + 48, true);
+          const cz1 = dataView.getFloat32(pktOff + 52, true);
+          const cz2 = dataView.getFloat32(pktOff + 56, true);
+          const cz3 = dataView.getFloat32(pktOff + 60, true);
+          const cz4 = dataView.getFloat32(pktOff + 64, true);
+          const cz5 = dataView.getFloat32(pktOff + 68, true);
+
+          const area0 = dataView.getFloat32(pktOff + 72, true);
+          const durationTicks = dataView.getUint32(pktOff + 88, true);
+          const targetExtruderMm = dataView.getFloat32(pktOff + 92, true);
+          const targetHotendTemp = dataView.getFloat32(pktOff + 96, true);
+          const partFanPwm = dataView.getUint8(pktOff + 100);
+          const roleCode = dataView.getUint8(pktOff + 101);
+          const ffFlags = dataView.getUint16(pktOff + 102, true);
+
+          const durationS = durationTicks * 0.00025;
+          layerDuration += durationS;
+          const xEnd = x0 + cx1 + cx2 + cx3 + cx4 + cx5;
+          const yEnd = y0 + cy1 + cy2 + cy3 + cy4 + cy5;
+          const zEnd = z0 + cz1 + cz2 + cz3 + cz4 + cz5;
+
+          const chord = Math.hypot(xEnd - x0, yEnd - y0, zEnd - z0);
+          const speed = (durationS > 0) ? (chord / durationS) : 50.0;
+          const isExtrude = (area0 > 1e-6);
+
+          let role = 'outerWall';
+          if (!isExtrude) {
+            role = 'travel';
+          } else if (roleCode === 1) {
+            role = 'outerWall';
+          } else if (roleCode === 2) {
+            role = 'innerWall';
+          } else if (roleCode === 3) {
+            role = 'solidSkin';
+          } else if (roleCode === 4) {
+            role = 'infill';
+          } else if (roleCode === 5) {
+            role = 'bridge';
+          } else if (roleCode === 6) {
+            role = 'support';
+          } else if (ffFlags && (ffFlags & 0x08)) {
+            role = 'innerWall';
+          } else if (ffFlags && (ffFlags & 0x10)) {
+            role = 'support';
+          }
+
+          const move = {
+            x1: x0, y1: y0, z1: z0,
+            x2: xEnd, y2: yEnd, z2: zEnd,
+            f: speed * 60.0,
+            isExtrude,
+            role,
+            layerIndex: l,
+            nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
+            partFanPwm,
+            nominalWidthMm: 0.42,
+            nominalHeightMm: area0 > 0 ? Math.max(0.08, area0 / 0.42) : 0.20,
+            durationS
+          };
+          layerMoves.push(move);
+          allMoves.push(move);
+        }
+        if (layerMoves.length > 0) {
+          parsedLayers.push({ z: entry.zMm, moves: layerMoves, durationS: layerDuration });
+        }
       }
     }
   } else if (isVir01) {
@@ -1467,44 +1555,46 @@ function parseVirContainer(arrayBuffer) {
     throw new Error('Unrecognized VIR binary signature: ' + String.fromCharCode(...bytes.subarray(0, 4)));
   }
 
-  // Group into parsedLayers
-  if (layerTable.length > 0) {
-    for (let l = 0; l < layerTable.length; l++) {
-      const entry = layerTable[l];
-      const startP = entry.packetOffset;
-      const count = entry.packetCount;
-      const layerMoves = [];
-      for (let p = startP; p < startP + count && p < rawPackets.length; p++) {
-        const segs = expandSplinePacketToMoves(rawPackets[p], l, rawPackets.length);
+  // Group into parsedLayers (for legacy packet representations if not already decoded)
+  if (parsedLayers.length === 0) {
+    if (layerTable.length > 0) {
+      for (let l = 0; l < layerTable.length; l++) {
+        const entry = layerTable[l];
+        const startP = entry.packetOffset;
+        const count = entry.packetCount;
+        const layerMoves = [];
+        for (let p = startP; p < startP + count && p < rawPackets.length; p++) {
+          const segs = expandSplinePacketToMoves(rawPackets[p], l, rawPackets.length);
+          for (let s = 0; s < segs.length; s++) {
+            layerMoves.push(segs[s]);
+            allMoves.push(segs[s]);
+          }
+        }
+        if (layerMoves.length > 0) {
+          parsedLayers.push({ z: entry.zMm, moves: layerMoves });
+        }
+      }
+    } else {
+      let curLayerMoves = [];
+      let curLayerZ = (rawPackets.length > 0) ? rawPackets[0].cz[0] : 0.2;
+
+      for (let p = 0; p < rawPackets.length; p++) {
+        const pkt = rawPackets[p];
+        const z0 = pkt.cz[0];
+        if (Math.abs(z0 - curLayerZ) > 0.05 && curLayerMoves.length > 0) {
+          parsedLayers.push({ z: curLayerZ, moves: curLayerMoves });
+          curLayerMoves = [];
+          curLayerZ = z0;
+        }
+        const segs = expandSplinePacketToMoves(pkt, parsedLayers.length, rawPackets.length);
         for (let s = 0; s < segs.length; s++) {
-          layerMoves.push(segs[s]);
+          curLayerMoves.push(segs[s]);
           allMoves.push(segs[s]);
         }
       }
-      if (layerMoves.length > 0) {
-        parsedLayers.push({ z: entry.zMm, moves: layerMoves });
-      }
-    }
-  } else {
-    let curLayerMoves = [];
-    let curLayerZ = (rawPackets.length > 0) ? rawPackets[0].cz[0] : 0.2;
-
-    for (let p = 0; p < rawPackets.length; p++) {
-      const pkt = rawPackets[p];
-      const z0 = pkt.cz[0];
-      if (Math.abs(z0 - curLayerZ) > 0.05 && curLayerMoves.length > 0) {
+      if (curLayerMoves.length > 0) {
         parsedLayers.push({ z: curLayerZ, moves: curLayerMoves });
-        curLayerMoves = [];
-        curLayerZ = z0;
       }
-      const segs = expandSplinePacketToMoves(pkt, parsedLayers.length, rawPackets.length);
-      for (let s = 0; s < segs.length; s++) {
-        curLayerMoves.push(segs[s]);
-        allMoves.push(segs[s]);
-      }
-    }
-    if (curLayerMoves.length > 0) {
-      parsedLayers.push({ z: curLayerZ, moves: curLayerMoves });
     }
   }
 
@@ -1686,20 +1776,27 @@ function decodeVectraCoreQuinticPacket108(view, offset) {
   const targetExtruderMm = view.getFloat32(offset + 92, true);
   const targetHotendTemp = view.getFloat32(offset + 96, true);
   const partFanPwm = view.getUint8(offset + 100);
+  const roleCode = view.getUint8(offset + 101);
+  const ffFlags = view.getUint16(offset + 102, true);
 
   const durationS = durationTicks * 0.00025; // 4 kHz ticks -> seconds
-  const chord = Math.hypot(cx[1], cy[1], cz[1]);
+  const xEnd = ((((cx[5] + cx[4]) + cx[3]) + cx[2]) + cx[1]);
+  const yEnd = ((((cy[5] + cy[4]) + cy[3]) + cy[2]) + cy[1]);
+  const zEnd = ((((cz[5] + cz[4]) + cz[3]) + cz[2]) + cz[1]);
+  const chord = Math.hypot(xEnd, yEnd, zEnd);
   const speed = (durationS > 0) ? (chord / durationS) : 50.0;
 
   return {
     cx, cy, cz,
     startE: 0,
-    endE: targetExtruderMm > 0 ? targetExtruderMm : (area0 > 0 ? 1.0 : 0.0),
+    endE: (area0 > 1e-6) ? 1.0 : 0.0,
     targetFeedrate: (speed > 0) ? speed : 50.0,
     nominalWidth: 0.42,
-    nominalHeight: area0 > 0 ? Math.max(0.1, area0 / 0.42) : 0.20,
+    nominalHeight: area0 > 0 ? Math.max(0.08, area0 / 0.42) : 0.20,
     nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
     partFanPwm,
+    roleCode,
+    ffFlags,
     deGennesHealingQ8: null,
     durationS
   };
@@ -1709,6 +1806,19 @@ function hornerQuintic(c, u) {
   return ((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0];
 }
 
+function mapRoleFromPacket(pkt, isExtrude) {
+  if (!isExtrude) return 'travel';
+  if (pkt.roleCode === 1) return 'outerWall';
+  if (pkt.roleCode === 2) return 'innerWall';
+  if (pkt.roleCode === 3) return 'solidSkin';
+  if (pkt.roleCode === 4) return 'infill';
+  if (pkt.roleCode === 5) return 'bridge';
+  if (pkt.roleCode === 6) return 'support';
+  if (pkt.ffFlags && (pkt.ffFlags & 0x08)) return 'innerWall'; // BRICK_STACKED_PERIMETER
+  if (pkt.ffFlags && (pkt.ffFlags & 0x10)) return 'support';   // AERO_WINDBREAK_FIN
+  return 'outerWall';
+}
+
 function expandSplinePacketToMoves(pkt, layerIdx, totalPackets = 0) {
   const hasHigherOrder = (
     Math.abs(pkt.cx[2]) > 1e-6 || Math.abs(pkt.cx[3]) > 1e-6 || Math.abs(pkt.cx[4]) > 1e-6 || Math.abs(pkt.cx[5]) > 1e-6 ||
@@ -1716,11 +1826,12 @@ function expandSplinePacketToMoves(pkt, layerIdx, totalPackets = 0) {
     Math.abs(pkt.cz[2]) > 1e-6 || Math.abs(pkt.cz[3]) > 1e-6 || Math.abs(pkt.cz[4]) > 1e-6 || Math.abs(pkt.cz[5]) > 1e-6
   );
 
-  const M = hasHigherOrder ? (totalPackets > 100000 ? 4 : 8) : 1;
+  // For massive models (>250k spline packets), evaluate P(0) -> P(1) directly or 2 sub-chords on high curvature
+  const M = hasHigherOrder ? (totalPackets > 250000 ? 1 : (totalPackets > 50000 ? 2 : 8)) : 1;
   const moves = [];
 
   const isExtrude = (pkt.endE > pkt.startE) || (pkt.endE > 0.001);
-  const role = isExtrude ? 'outerWall' : 'travel';
+  const role = mapRoleFromPacket(pkt, isExtrude);
 
   for (let j = 0; j < M; j++) {
     const u1 = j / M;
@@ -2416,20 +2527,10 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
   }, 40);
 }
 
-document.getElementById('btn-load-benchy').addEventListener('click', () => {
-  showLoading('Fetching synthesized benchy.gx...');
-  fetchFileWithFallbacks(['benchy.gx', '/benchy.gx', '/viewer/benchy.gx', 'viewer/benchy.gx'])
-    .then(({ buffer }) => loadAndDisplayFile('benchy.gx', buffer))
-    .catch(err => {
-      Telemetry.log('warn', 'benchy.gx network fetch failed (' + err.message + '); rendering built-in procedural model');
-      loadProceduralCalibrationJob('benchy.gx (Procedural)');
-    });
-});
-
 const btnLoadVir = document.getElementById('btn-load-benchy-vir');
 if (btnLoadVir) {
   btnLoadVir.addEventListener('click', () => {
-    showLoading('Fetching spline stream benchy.vir...');
+    showLoading('Fetching native spline stream benchy.vir...');
     fetchFileWithFallbacks(['benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'])
       .then(({ buffer }) => loadAndDisplayFile('benchy.vir', buffer))
       .catch(err => {
@@ -2557,9 +2658,14 @@ document.getElementById('btn-run-hil-sim').addEventListener('click', () => {
 window.addEventListener('DOMContentLoaded', () => {
   updateViewportSize();
   updateLegendUI('role');
-  // Load fast procedural calibration preview by default for instant responsiveness
-  loadProceduralCalibrationJob('Flashforge AD5M HIL Preview');
-  Telemetry.log('info', 'Ready. Click "Load Synthesized benchy.gx" or choose a local file to ingest on-demand.');
+  showLoading('Streaming native benchy.vir spline container...');
+  fetchFileWithFallbacks(['benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'])
+    .then(({ buffer }) => loadAndDisplayFile('benchy.vir', buffer))
+    .catch(err => {
+      Telemetry.log('warn', 'benchy.vir fetch failed (' + err.message + '); rendering procedural preview: ' + err.message);
+      loadProceduralCalibrationJob('Flashforge AD5M HIL Spline Preview');
+    });
+  Telemetry.log('info', 'Ready. Native VectraIR (.vir) spline stream active.');
 });
 </script>
 </body>
