@@ -523,10 +523,10 @@
           </div>
           <div class="slider-group">
             <div class="slider-header">
-              <span>Layer: <strong id="layer-range-display" style="color:var(--accent);">210</strong> / <span id="current-layer-max">210</span></span>
-              <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">48.11</strong> mm</span>
+              <span>Layer: <strong id="layer-range-display" style="color:var(--accent);">0</strong> / <span id="current-layer-max">0</span></span>
+              <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">0.00</strong> mm</span>
             </div>
-            <input type="range" id="layer-slider" min="0" max="1" value="1" step="1">
+            <input type="range" id="layer-slider" min="0" max="0" value="0" step="1">
           </div>
           <div class="slider-group" style="margin-top:8px;">
             <div class="slider-header">
@@ -835,7 +835,23 @@ animate();
 
 // --- Slicer & Physics Models ---
 let currentToolpathGroup = null;
-let parsedLayers = []; invalidateLayerMeshCache();
+let cachedLayerMeshes = [];
+let cachedRenderMode = null;
+let cachedVisHash = '';
+
+function invalidateLayerMeshCache() {
+  if (currentToolpathGroup) {
+    if (scene) scene.remove(currentToolpathGroup);
+    currentToolpathGroup.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) obj.material.dispose();
+    });
+  }
+  currentToolpathGroup = new THREE.Group();
+  if (scene) scene.add(currentToolpathGroup);
+  cachedLayerMeshes = [];
+}
+let parsedLayers = [];
 let allMoves = [];
 let globalBounds = { cx: 110, cy: 110, cz: 24, dx: 0, dy: 0, dz: 0 };
 
@@ -1822,23 +1838,6 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
 }
 
 // High Performance Toolpath Mesh Builder with Feature Visibility & Heatmap Shading
-// Cached multi-layer geometry chunks to prevent mobile thread stutter
-let cachedLayerMeshes = [];
-let cachedRenderMode = null;
-let cachedVisHash = '';
-
-function invalidateLayerMeshCache() {
-  if (currentToolpathGroup) {
-    scene.remove(currentToolpathGroup);
-    currentToolpathGroup.traverse(obj => {
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-    });
-  }
-  currentToolpathGroup = new THREE.Group();
-  scene.add(currentToolpathGroup);
-  cachedLayerMeshes = [];
-}
 
 function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
   if (!currentToolpathGroup) {
@@ -2107,10 +2106,15 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       document.getElementById('hud-file-name').textContent = fileName;
 
       const slider = document.getElementById('layer-slider');
+      slider.min = 0;
       slider.max = Math.max(0, layersCount - 1);
       slider.value = slider.max;
       document.getElementById('current-layer-max').textContent = slider.max;
       document.getElementById('layer-range-display').textContent = slider.max;
+
+      const intra = document.getElementById('intralayer-slider');
+      intra.value = 1000;
+      document.getElementById('play-progress-display').textContent = '100%';
 
       updateLayerDisplay(parseInt(slider.value));
       buildToolpathMeshes(parseInt(slider.value), 1.0);
@@ -2390,10 +2394,15 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
 
       document.getElementById('hud-file-name').textContent = name;
       const slider = document.getElementById('layer-slider');
+      slider.min = 0;
       slider.max = Math.max(0, parsedLayers.length - 1);
       slider.value = slider.max;
       document.getElementById('current-layer-max').textContent = slider.max;
       document.getElementById('layer-range-display').textContent = slider.max;
+
+      const intra = document.getElementById('intralayer-slider');
+      intra.value = 1000;
+      document.getElementById('play-progress-display').textContent = '100%';
 
       updateLayerDisplay(parseInt(slider.value));
       buildToolpathMeshes(parseInt(slider.value), 1.0);
