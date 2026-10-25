@@ -337,16 +337,28 @@
     }
     .playback-btn {
       background: #252c3e;
-      border: none;
+      border: 1px solid #3c4562;
       border-radius: 50%;
-      width: 34px;
-      height: 34px;
+      width: 38px;
+      height: 38px;
+      min-width: 38px;
+      min-height: 38px;
+      max-width: 38px;
+      max-height: 38px;
+      aspect-ratio: 1 / 1;
+      flex-shrink: 0;
       color: #fff;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
+      text-align: center;
+      line-height: 1;
+      padding: 0;
+      margin: 0;
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 0.95rem;
+      box-sizing: border-box;
+      touch-action: manipulation;
     }
     .playback-btn:hover { background: var(--accent); color: #0c1a10; }
 
@@ -774,7 +786,7 @@ animate();
 
 // --- Slicer & Physics Models ---
 let currentToolpathGroup = null;
-let parsedLayers = [];
+let parsedLayers = []; invalidateLayerMeshCache();
 let allMoves = [];
 let globalBounds = { cx: 110, cy: 110, cz: 24, dx: 0, dy: 0, dz: 0 };
 
@@ -1103,7 +1115,7 @@ function renderRgb565Thumbnail(rgb565) {
 }
 
 function parseGCode(gcodeText) {
-  parsedLayers = [];
+  parsedLayers = []; invalidateLayerMeshCache();
   allMoves = [];
 
   let x = 0, y = 0, z = 0, f = 6000;
@@ -1232,7 +1244,7 @@ function parseVirContainer(arrayBuffer) {
     throw new Error('VIR binary stream truncated: buffer size < 8 bytes');
   }
 
-  parsedLayers = [];
+  parsedLayers = []; invalidateLayerMeshCache();
   allMoves = [];
 
   const meta = {
@@ -1761,7 +1773,12 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
 }
 
 // High Performance Toolpath Mesh Builder with Feature Visibility & Heatmap Shading
-function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
+// Cached multi-layer geometry chunks to prevent mobile thread stutter
+let cachedLayerMeshes = [];
+let cachedRenderMode = null;
+let cachedVisHash = '';
+
+function invalidateLayerMeshCache() {
   if (currentToolpathGroup) {
     scene.remove(currentToolpathGroup);
     currentToolpathGroup.traverse(obj => {
@@ -1769,8 +1786,16 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
       if (obj.material) obj.material.dispose();
     });
   }
-
   currentToolpathGroup = new THREE.Group();
+  scene.add(currentToolpathGroup);
+  cachedLayerMeshes = [];
+}
+
+function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
+  if (!currentToolpathGroup) {
+    currentToolpathGroup = new THREE.Group();
+    scene.add(currentToolpathGroup);
+  }
 
   const vis = {
     outerWall: document.getElementById('chk-outer-wall').checked,
@@ -1781,11 +1806,40 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     travel: document.getElementById('chk-travel').checked
   };
 
-  const activeMoves = [];
-  for (let l = 0; l <= maxLayerIdx && l < parsedLayers.length; l++) {
-    const layer = parsedLayers[l];
-    const isTopLayer = (l === maxLayerIdx);
-    const limitMoves = isTopLayer ? Math.ceil(layer.moves.length * intraLayerRatio) : layer.moves.length;
+  const visHash = String(currentRenderMode) + ":" + (vis.outerWall?1:0) + (vis.innerWall?1:0) + (vis.infill?1:0) + (vis.solidSkin?1:0) + (vis.bridge?1:0) + (vis.travel?1:0);
+  if (visHash !== cachedVisHash) {
+    invalidateLayerMeshCache();
+    cachedVisHash = visHash;
+  }
+
+  const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+  const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
+
+  function buildLayerMesh(layerIdx, ratio = 1.0) {
+    if (layerIdx >= parsedLayers.length) return null;
+    const layer = parsedLayers[layerIdx];
+    const limitMoves = (ratio < 1.0) ? Math.ceil(layer.moves.length * ratio) : layer.moves.length;
+    
+    // Quick count
+    let moveCount = 0;
+    for (let m = 0; m < limitMoves; m++) {
+      const move = layer.moves[m];
+      if (!move.isExtrude) {
+        if (vis.travel) moveCount++;
+      } else {
+        if (move.role === 'outerWall' && !vis.outerWall) continue;
+        if (move.role === 'innerWall' && !vis.innerWall) continue;
+        if (move.role === 'infill' && !vis.infill) continue;
+        if (move.role === 'solidSkin' && !vis.solidSkin) continue;
+        if (move.role === 'bridge' && !vis.bridge) continue;
+        moveCount++;
+      }
+    }
+    if (moveCount === 0) return null;
+
+    const positions = new Float32Array(moveCount * 6);
+    const colors = new Float32Array(moveCount * 6);
+    let pIdx = 0, cIdx = 0;
 
     for (let m = 0; m < limitMoves; m++) {
       const move = layer.moves[m];
@@ -1798,88 +1852,99 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
         if (move.role === 'solidSkin' && !vis.solidSkin) continue;
         if (move.role === 'bridge' && !vis.bridge) continue;
       }
-      activeMoves.push(move);
+
+      positions[pIdx++] = move.x1;
+      positions[pIdx++] = move.y1;
+      positions[pIdx++] = move.z1;
+      positions[pIdx++] = move.x2;
+      positions[pIdx++] = move.y2;
+      positions[pIdx++] = move.z2;
+
+      let c = new THREE.Color();
+      if (!move.isExtrude) {
+        c.setHex(0x3e4452);
+      } else {
+        switch (currentRenderMode) {
+          case 'speed':
+            c = getSpeedColor(move.f / 60.0, 300);
+            break;
+          case 'thermal':
+            c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp);
+            break;
+          case 'fan':
+            c = getFanColor(move.fanPwm || 0);
+            break;
+          case 'height':
+            c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
+            break;
+          case 'acceleration':
+            const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
+            c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+            break;
+          case 'healing':
+            c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
+            break;
+          case 'pressure':
+            c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
+            break;
+          case 'role':
+          default:
+            c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
+            break;
+        }
+      }
+      colors[cIdx++] = c.r; colors[cIdx++] = c.g; colors[cIdx++] = c.b;
+      colors[cIdx++] = c.r; colors[cIdx++] = c.g; colors[cIdx++] = c.b;
     }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      linewidth: 1,
+      transparent: true,
+      opacity: 0.95
+    });
+    return new THREE.LineSegments(geom, mat);
   }
 
-  const vertexCount = activeMoves.length * 2;
-  const positions = new Float32Array(vertexCount * 3);
-  const colors = new Float32Array(vertexCount * 3);
+  // Manage existing layer meshes
+  for (let l = 0; l <= maxLayerIdx && l < parsedLayers.length; l++) {
+    const isTop = (l === maxLayerIdx);
+    if (!isTop && cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].visible = true;
+      continue;
+    }
 
-  let pIdx = 0;
-  let cIdx = 0;
-
-  const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
-  const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
-
-  for (let i = 0; i < activeMoves.length; i++) {
-    const m = activeMoves[i];
-    positions[pIdx++] = m.x1;
-    positions[pIdx++] = m.y1;
-    positions[pIdx++] = m.z1;
-    positions[pIdx++] = m.x2;
-    positions[pIdx++] = m.y2;
-    positions[pIdx++] = m.z2;
-
-    let c = new THREE.Color();
-    if (!m.isExtrude) {
-      c.setHex(0x3e4452); // Dim slate travel line
+    // Top layer with partial intraLayerRatio or unbuilt layer
+    if (isTop) {
+      if (cachedLayerMeshes[l]) {
+        currentToolpathGroup.remove(cachedLayerMeshes[l]);
+        cachedLayerMeshes[l].geometry.dispose();
+        cachedLayerMeshes[l].material.dispose();
+        cachedLayerMeshes[l] = null;
+      }
+      const mesh = buildLayerMesh(l, intraLayerRatio);
+      if (mesh) {
+        currentToolpathGroup.add(mesh);
+        cachedLayerMeshes[l] = mesh;
+      }
     } else {
-      switch (currentRenderMode) {
-        case 'speed':
-          c = getSpeedColor(m.f / 60.0, 300);
-          break;
-        case 'thermal':
-          c = getThermalColor(m.tempC || 200, ambTemp, nozzleTemp);
-          break;
-        case 'fan':
-          c = getFanColor(m.fanPwm || 0);
-          break;
-        case 'height':
-          const hRatio = Math.max(0, Math.min(1, m.z2 / 50.0));
-          c.setHSL(hRatio * 0.7, 0.9, 0.5);
-          break;
-        case 'acceleration':
-          // Volumetric flow proxy
-          const flow = (m.f / 60.0) * (m.nominalWidthMm || 0.4) * (m.nominalHeightMm || 0.2); // mm^3/s approx
-          const fRatio = Math.max(0, Math.min(1, flow / 25.0));
-          c.setHSL((1.0 - fRatio) * 0.5, 0.95, 0.5);
-          break;
-        case 'healing':
-          c = getHealingColor(m.healingDh !== undefined ? m.healingDh : 0.85);
-          break;
-        case 'pressure':
-          c = getPressureColor(m.pressureMpa !== undefined ? m.pressureMpa : 0.0, 18.0);
-          break;
-        case 'role':
-        default:
-          c = ROLE_COLORS[m.role] || ROLE_COLORS.innerWall;
-          break;
+      const mesh = buildLayerMesh(l, 1.0);
+      if (mesh) {
+        currentToolpathGroup.add(mesh);
+        cachedLayerMeshes[l] = mesh;
       }
     }
-
-    colors[cIdx++] = c.r;
-    colors[cIdx++] = c.g;
-    colors[cIdx++] = c.b;
-    colors[cIdx++] = c.r;
-    colors[cIdx++] = c.g;
-    colors[cIdx++] = c.b;
   }
 
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-
-  const mat = new THREE.LineBasicMaterial({
-    vertexColors: true,
-    linewidth: 1,
-    transparent: true,
-    opacity: 0.95
-  });
-
-  const lineSegments = new THREE.LineSegments(geom, mat);
-  currentToolpathGroup.add(lineSegments);
-  scene.add(currentToolpathGroup);
+  // Hide higher layers
+  for (let l = maxLayerIdx + 1; l < cachedLayerMeshes.length; l++) {
+    if (cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].visible = false;
+    }
+  }
 }
 
 // Update Legend UI according to heatmap mode
@@ -2172,7 +2237,7 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
   showLoading('Generating parametric calibration splines...');
   setTimeout(() => {
     try {
-      parsedLayers = [];
+      parsedLayers = []; invalidateLayerMeshCache();
       allMoves = [];
 
       const layerCount = 35;
@@ -2319,7 +2384,9 @@ if (btnLoadVir) {
 window.addEventListener('DOMContentLoaded', () => {
   updateViewportSize();
   updateLegendUI('role');
-  document.getElementById('btn-load-benchy').click();
+  // Load fast procedural calibration preview by default for instant responsiveness
+  loadProceduralCalibrationJob('Flashforge AD5M HIL Preview');
+  Telemetry.log('info', 'Ready. Click "Load Synthesized benchy.gx" or choose a local file to ingest on-demand.');
 });
 </script>
 </body>

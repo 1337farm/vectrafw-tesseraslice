@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 Custom HTTP Server with JSON API error logging & reporting endpoint for VectraFW 3D Viewer.
-Logs errors with timestamps, client IP, source location, stack trace, and context.
+Supports transparent gzip Content-Encoding for pre-compressed static assets (.gx.gz, .vir.gz, etc.)
 Endpoints:
 - POST /api/log-error: Receives client-side error telemetry JSON and logs to console/file.
 - GET  /api/errors: Returns recent errors as JSON.
-- Static file serving with proper CORS and cache-control headers.
+- Static file serving with proper CORS, Accept-Encoding gzip support, and cache-control headers.
 """
 
 import os
@@ -42,21 +42,53 @@ MAX_RECENT_ERRORS = 100
 
 class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
+        self._is_gzipped = False
         super().__init__(*args, directory=DIRECTORY, **kwargs)
 
     def translate_path(self, path):
-        # Normalize paths prefixed with /viewer/ so they resolve correctly to files in DIRECTORY
-        if path.startswith("/viewer/"):
-            path = "/" + path[len("/viewer/"):]
-        elif path == "/viewer":
-            path = "/"
-        return super().translate_path(path)
+        # Strip query strings or hash
+        clean_path = path.split('?')[0].split('#')[0]
+        if clean_path.startswith("/viewer/"):
+            clean_path = "/" + clean_path[len("/viewer/"):]
+        elif clean_path == "/viewer":
+            clean_path = "/"
+        return super().translate_path(clean_path)
+
+    def send_head(self):
+        """Common code for GET and HEAD commands, with transparent .gz fallback."""
+        path = self.translate_path(self.path)
+        accept_encoding = self.headers.get("Accept-Encoding", "")
+
+        # Check if client supports gzip and a pre-compressed .gz file exists
+        if "gzip" in accept_encoding and os.path.isfile(path + ".gz") and not path.endswith(".gz"):
+            gz_path = path + ".gz"
+            try:
+                f = open(gz_path, "rb")
+            except OSError:
+                self.send_error(404, "File not found")
+                return None
+
+            try:
+                fs = os.fstat(f.fileno())
+                content_type = self.guess_type(path)
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(fs[6]))
+                self.send_header("Last-Modified", self.date_time_string(fs.st_mtime))
+                self.end_headers()
+                return f
+            except Exception:
+                f.close()
+                raise
+
+        return super().send_head()
 
     def end_headers(self):
         # Enable CORS and disable aggressive caching for dev/viewer
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
