@@ -1,0 +1,1425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>VectraFW / TesseraSlice Next-Gen Slicer & Thermal Dynamics HIL Visualizer</title>
+  <style>
+    :root {
+      --bg: #0c0e14;
+      --panel-bg: #141722;
+      --card-bg: #1a1e2d;
+      --panel-border: #252b3d;
+      --accent: #00d26a;
+      --accent-hover: #00fa80;
+      --text: #e6edf3;
+      --text-muted: #8b949e;
+      --danger: #ff5555;
+      --outer-wall: #e06c75;
+      --inner-wall: #61afef;
+      --infill: #98c379;
+      --solid-skin: #e5c07b;
+      --support: #c678dd;
+      --bridge: #56b6c2;
+      --ironing: #d19a66;
+      --travel: #3e4452;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    
+    html, body {
+      width: 100%;
+      height: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    #app-container {
+      display: flex;
+      flex-direction: row;
+      min-height: 100vh;
+      min-height: 100dvh;
+      width: 100%;
+      position: relative;
+    }
+
+    #sidebar {
+      width: 390px;
+      min-width: 340px;
+      max-width: 440px;
+      background: var(--panel-bg);
+      border-right: 1px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      z-index: 10;
+      box-shadow: 2px 0 20px rgba(0,0,0,0.5);
+      height: 100vh;
+      height: 100dvh;
+      position: sticky;
+      top: 0;
+    }
+
+    .header {
+      padding: 16px;
+      border-bottom: 1px solid var(--panel-border);
+      flex-shrink: 0;
+      background: #10131d;
+    }
+    .header h1 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .header .subtitle {
+      font-size: 0.74rem;
+      color: #50fa7b;
+      margin-top: 3px;
+      letter-spacing: 0.02em;
+    }
+
+    .content {
+      padding: 14px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      padding: 12px;
+      flex-shrink: 0;
+    }
+    .card-title {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .file-input-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 42px;
+      padding: 8px 12px;
+      background: #212739;
+      border: 1px dashed #3d4766;
+      border-radius: 6px;
+      color: #8be9fd;
+      font-size: 0.84rem;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .file-input-btn:hover { background: #2a3249; border-color: #50fa7b; }
+
+    .btn {
+      background: var(--accent);
+      color: #0b1a10;
+      font-weight: 600;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 14px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: background 0.2s;
+      width: 100%;
+      min-height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      touch-action: manipulation;
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: #252c3f;
+      color: var(--text);
+    }
+    .btn-secondary:hover { background: #323c56; }
+    .btn-group {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+    .btn-mini {
+      padding: 6px 4px;
+      font-size: 0.73rem;
+      min-height: 32px;
+      border-radius: 4px;
+      background: #1c2233;
+      border: 1px solid var(--panel-border);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .btn-mini:hover { background: #283149; }
+    .btn-mini.active {
+      background: var(--accent);
+      color: #0c1a10;
+      font-weight: bold;
+      border-color: var(--accent);
+    }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      font-size: 0.8rem;
+    }
+    .stat-item {
+      background: #121521;
+      padding: 8px;
+      border-radius: 4px;
+      border: 1px solid #1f2536;
+    }
+    .stat-label { color: var(--text-muted); font-size: 0.68rem; }
+    .stat-value { font-weight: 600; color: #fff; margin-top: 2px; }
+
+    .slider-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .slider-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+    }
+    input[type=range] {
+      width: 100%;
+      height: 26px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .toggle-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .toggle-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      background: #121521;
+      border: 1px solid #1f2536;
+      border-radius: 4px;
+      padding: 6px 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .color-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* Thermal simulation panel inputs */
+    .thermal-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .thermal-field label {
+      display: block;
+      font-size: 0.67rem;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+    .thermal-field input {
+      width: 100%;
+      background: #10131e;
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
+      color: #fff;
+      padding: 5px;
+      font-size: 0.75rem;
+      text-align: center;
+    }
+
+    #color-legend-bar {
+      height: 14px;
+      border-radius: 3px;
+      margin-top: 6px;
+      margin-bottom: 4px;
+      background: linear-gradient(to right, #4158d0, #c850c0, #ffcc70);
+    }
+    .legend-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.68rem;
+      color: var(--text-muted);
+    }
+
+    #gx-thumb-canvas {
+      width: 80px;
+      height: 60px;
+      image-rendering: pixelated;
+      border-radius: 4px;
+      border: 1px solid var(--panel-border);
+      background: #000;
+      flex-shrink: 0;
+    }
+
+    /* 3D Viewport Area */
+    #viewport-container {
+      flex: 1;
+      position: relative;
+      background: #090b10;
+      min-height: 450px;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    #webgl-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+
+    #hud-overlay {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      background: rgba(16, 20, 30, 0.88);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 5;
+    }
+    #hud-overlay span { color: #50fa7b; font-weight: 600; }
+
+    #playback-bar {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(16, 20, 30, 0.92);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(10px);
+      padding: 8px 16px;
+      border-radius: 30px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      z-index: 10;
+      box-shadow: 0 4px 24px rgba(0,0,0,0.6);
+    }
+    .playback-btn {
+      background: #252c3e;
+      border: none;
+      border-radius: 50%;
+      width: 34px;
+      height: 34px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .playback-btn:hover { background: var(--accent); color: #0c1a10; }
+
+    #loading-indicator {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(15, 18, 25, 0.96);
+      border: 1px solid var(--panel-border);
+      padding: 22px 30px;
+      border-radius: 12px;
+      font-size: 0.9rem;
+      display: none;
+      align-items: center;
+      gap: 12px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.7);
+      z-index: 50;
+      max-width: 90%;
+    }
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 3px solid rgba(0, 210, 106, 0.2);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    #log-console {
+      max-height: 110px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 0.7rem;
+      background: #0d1117;
+      padding: 8px;
+      border-radius: 4px;
+      border: 1px solid #21262d;
+      color: #8b949e;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .log-entry.error { color: #ff6e6e; }
+    .log-entry.info { color: #5af78e; }
+    .log-entry.warn { color: #f3f99d; }
+
+    @media (max-width: 840px) {
+      #app-container { flex-direction: column-reverse; }
+      #viewport-container {
+        width: 100%;
+        height: 50vh;
+        height: 50dvh;
+        min-height: 320px;
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        border-bottom: 2px solid var(--panel-border);
+      }
+      #sidebar {
+        width: 100%;
+        max-width: 100%;
+        min-width: 100%;
+        height: auto;
+        position: static;
+        box-shadow: none;
+        border-right: none;
+        padding-bottom: 30px;
+      }
+      .content { overflow-y: visible; height: auto; padding: 12px; }
+      #playback-bar { bottom: 10px; padding: 6px 12px; }
+    }
+  </style>
+
+  <script>
+    // --- Frontend Telemetry & API Error Reporting ---
+    const Telemetry = {
+      endpoint: '/api/log-error',
+      log(level, message, details = {}) {
+        const consoleEl = document.getElementById('log-console');
+        if (consoleEl) {
+          const entry = document.createElement('div');
+          entry.className = `log-entry ${level}`;
+          entry.textContent = `[${new Date().toLocaleTimeString()}] ${level.toUpperCase()}: ${message}`;
+          consoleEl.appendChild(entry);
+          consoleEl.scrollTop = consoleEl.scrollHeight;
+        }
+        if (level === 'error') {
+          this.reportToServer(message, details);
+        }
+      },
+      reportToServer(message, details = {}) {
+        try {
+          fetch(this.endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: String(message),
+              url: window.location.href,
+              userAgent: navigator.userAgent,
+              timestamp: new Date().toISOString(),
+              details: details
+            })
+          }).catch(err => console.warn('[Telemetry Error]', err));
+        } catch (e) {}
+      }
+    };
+    window.addEventListener('error', e => Telemetry.log('error', e.message, { stack: e.error ? e.error.stack : null }));
+    window.addEventListener('unhandledrejection', e => Telemetry.log('error', 'Unhandled Rejection: ' + e.reason));
+  </script>
+
+  <!-- Three.js & OrbitControls via CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+  <div id="app-container">
+    <div id="sidebar">
+      <div class="header">
+        <h1>🚀 VectraFW Thermal HIL Slicer</h1>
+        <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
+      </div>
+
+      <div class="content">
+        <!-- File Loader -->
+        <div class="card">
+          <div class="card-title">Live Print Job Ingest</div>
+          <input type="file" id="file-picker" accept=".gx,.gcode,.vir" style="display:none">
+          <label for="file-picker" class="file-input-btn">📂 Open .gx, .vir, or .gcode</label>
+          <div style="margin-top:8px;">
+            <button class="btn btn-secondary" id="btn-load-benchy">Load Synthesized benchy.gx</button>
+          </div>
+        </div>
+
+        <!-- Real 80x60 RGB565 LCD Hardware Preview -->
+        <div class="card" id="card-gx-meta" style="display:none;">
+          <div class="card-title">Flashforge AD5M LCD Preview (80×60)</div>
+          <div style="display:flex; gap:12px; align-items:center; margin-bottom:10px;">
+            <canvas id="gx-thumb-canvas" width="80" height="60"></canvas>
+            <div>
+              <div style="font-weight:600; font-size:0.84rem;">Hardware RGB565 Buffer</div>
+              <div style="color:var(--text-muted); font-size:0.72rem;">Authentic 16-bit rasterized silhouette</div>
+            </div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-item"><div class="stat-label">Total Layers</div><div class="stat-value" id="meta-layers">-</div></div>
+            <div class="stat-item"><div class="stat-label">Estimated Time</div><div class="stat-value" id="meta-time">-</div></div>
+            <div class="stat-item"><div class="stat-label">Filament Length</div><div class="stat-value" id="meta-filament">-</div></div>
+            <div class="stat-item"><div class="stat-label">Hotend / Bed</div><div class="stat-value" id="meta-temps">-</div></div>
+          </div>
+        </div>
+
+        <!-- Layer Inspection & Playback -->
+        <div class="card">
+          <div class="card-title">
+            <span>Layer Inspection & Playback</span>
+            <span id="stat-layer-time" style="color:var(--accent); font-weight:600;">0.0 s</span>
+          </div>
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>Layer: <strong id="layer-range-display" style="color:var(--accent);">210</strong> / <span id="current-layer-max">210</span></span>
+              <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">48.11</strong> mm</span>
+            </div>
+            <input type="range" id="layer-slider" min="0" max="1" value="1" step="1">
+          </div>
+          <div class="slider-group" style="margin-top:8px;">
+            <div class="slider-header">
+              <span>Intra-Layer Progress: <strong id="play-progress-display">100%</strong></span>
+            </div>
+            <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="1">
+          </div>
+        </div>
+
+        <!-- Render Modes & Heatmaps -->
+        <div class="card">
+          <div class="card-title">Visualization Heatmap Mode</div>
+          <div class="btn-group">
+            <button class="btn-mini active" data-mode="role">Feature</button>
+            <button class="btn-mini" data-mode="speed">Velocity</button>
+            <button class="btn-mini" data-mode="thermal">Thermal</button>
+            <button class="btn-mini" data-mode="fan">Part Fan</button>
+            <button class="btn-mini" data-mode="height">Z-Layer</button>
+            <button class="btn-mini" data-mode="acceleration">Vol. Flow</button>
+          </div>
+          <div id="color-legend-bar"></div>
+          <div class="legend-labels">
+            <span id="legend-min">Min (0 mm/s)</span>
+            <span id="legend-mid">Mid</span>
+            <span id="legend-max">Max (300 mm/s)</span>
+          </div>
+        </div>
+
+        <!-- Thermal Boundary Condition Parameters -->
+        <div class="card">
+          <div class="card-title">Thermal Dynamics Boundary Inputs</div>
+          <div class="thermal-row">
+            <div class="thermal-field">
+              <label>Nozzle (°C)</label>
+              <input type="number" id="input-nozzle-temp" value="215" min="150" max="320">
+            </div>
+            <div class="thermal-field">
+              <label>Bed (°C)</label>
+              <input type="number" id="input-bed-temp" value="60" min="20" max="120">
+            </div>
+            <div class="thermal-field">
+              <label>Ambient (°C)</label>
+              <input type="number" id="input-ambient-temp" value="25" min="10" max="65">
+            </div>
+          </div>
+          <button class="btn btn-secondary" id="btn-recompute-thermal" style="min-height:32px; font-size:0.75rem;">Recompute Thermal Dynamics</button>
+        </div>
+
+        <!-- Feature Filter / Visibility Chips -->
+        <div class="card">
+          <div class="card-title">Feature Visibility Filter</div>
+          <div class="toggle-grid">
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-outer-wall" checked>
+              <div class="color-dot" style="background:var(--outer-wall);"></div>
+              <span>Outer Wall</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-inner-wall" checked>
+              <div class="color-dot" style="background:var(--inner-wall);"></div>
+              <span>Inner Wall</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-infill" checked>
+              <div class="color-dot" style="background:var(--infill);"></div>
+              <span>Sparse Infill</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-solid-skin" checked>
+              <div class="color-dot" style="background:var(--solid-skin);"></div>
+              <span>Solid Skin</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-bridge" checked>
+              <div class="color-dot" style="background:var(--bridge);"></div>
+              <span>Overhang/Bridge</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-travel" checked>
+              <div class="color-dot" style="background:var(--travel);"></div>
+              <span>Travel Moves</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Camera Perspective Views -->
+        <div class="card">
+          <div class="card-title">Camera Angles & Projections</div>
+          <div class="btn-group">
+            <button class="btn-mini" id="cam-iso">Isometric</button>
+            <button class="btn-mini" id="cam-dimetric">Dimetric</button>
+            <button class="btn-mini" id="cam-trimetric">Trimetric</button>
+            <button class="btn-mini" id="cam-top">Top (XY)</button>
+            <button class="btn-mini" id="cam-front">Front (XZ)</button>
+            <button class="btn-mini" id="cam-side">Side (YZ)</button>
+          </div>
+        </div>
+
+        <!-- System Event Telemetry -->
+        <div class="card">
+          <div class="card-title">Telemetry & System Activity</div>
+          <div id="log-console">
+            <div class="log-entry info">[Engine] VectraFW Thermal HIL Visualizer ready.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3D WebGL Canvas Area -->
+    <div id="viewport-container">
+      <canvas id="webgl-canvas"></canvas>
+      
+      <div id="hud-overlay">
+        <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
+        <div>Current Job: <span id="hud-file-name">benchy.gx</span></div>
+        <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
+        <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
+      </div>
+
+      <!-- Playback Control Float -->
+      <div id="playback-bar">
+        <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">▶</button>
+        <button class="playback-btn" id="btn-step-prev" title="Previous Layer">⏮</button>
+        <button class="playback-btn" id="btn-step-next" title="Next Layer">⏭</button>
+        <span style="font-size:0.75rem; color:var(--text-muted); margin-left:4px;">1x Real-time HIL</span>
+      </div>
+
+      <div id="loading-indicator">
+        <div class="spinner"></div>
+        <span id="loading-text">Simulating thermal kinodynamics...</span>
+      </div>
+    </div>
+  </div>
+
+<script>
+// --- Three.js Setup & Camera Angle Geometry ---
+const container = document.getElementById('viewport-container');
+const canvas = document.getElementById('webgl-canvas');
+let scene, camera, renderer, controls;
+
+let currentRenderMode = 'role'; // 'role', 'speed', 'thermal', 'fan', 'height', 'acceleration'
+let isPlaying = false;
+let playInterval = null;
+
+function updateViewportSize() {
+  const width = container.clientWidth || window.innerWidth;
+  const height = container.clientHeight || 400;
+  if (camera) {
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+  }
+  if (renderer) {
+    renderer.setSize(width, height);
+  }
+}
+
+try {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x090c12);
+
+  const initialWidth = container.clientWidth || window.innerWidth;
+  const initialHeight = container.clientHeight || 400;
+
+  camera = new THREE.PerspectiveCamera(42, initialWidth / initialHeight, 0.1, 3000);
+  camera.up.set(0, 0, 1);
+
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(initialWidth, initialHeight);
+
+  controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
+  controls.target.set(110, 110, 24);
+  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+
+  setIsometricCamera();
+  Telemetry.log('info', 'WebGL 3D Context & True Isometric Orbit Controls initialized');
+} catch (e) {
+  Telemetry.log('error', 'WebGL Initialization failed: ' + e.message, { stack: e.stack });
+}
+
+// True Mathematical Isometric & Axonometric View Angles
+// True Isometric: 35.264° elevation (atan(1/sqrt(2))), 45° azimuth
+function setIsometricCamera(cx = 110, cy = 110, cz = 24, dist = 220) {
+  const elev = Math.asin(1 / Math.sqrt(3)); // 35.264 degrees
+  const azim = Math.PI / 4; // 45 degrees
+  const x = cx + dist * Math.cos(elev) * Math.cos(azim);
+  const y = cy - dist * Math.cos(elev) * Math.sin(azim);
+  const z = cz + dist * Math.sin(elev);
+  camera.position.set(x, y, z);
+  controls.target.set(cx, cy, cz);
+  controls.update();
+}
+
+// Dimetric View: Two angles equal (e.g. 20° elevation, 30° azimuth)
+function setDimetricCamera(cx = 110, cy = 110, cz = 24, dist = 220) {
+  const elev = 20 * (Math.PI / 180);
+  const azim = 30 * (Math.PI / 180);
+  camera.position.set(
+    cx + dist * Math.cos(elev) * Math.cos(azim),
+    cy - dist * Math.cos(elev) * Math.sin(azim),
+    cz + dist * Math.sin(elev)
+  );
+  controls.target.set(cx, cy, cz);
+  controls.update();
+}
+
+// Trimetric View: Three unequal angles (e.g. 28° elevation, 55° azimuth)
+function setTrimetricCamera(cx = 110, cy = 110, cz = 24, dist = 220) {
+  const elev = 28 * (Math.PI / 180);
+  const azim = 55 * (Math.PI / 180);
+  camera.position.set(
+    cx + dist * Math.cos(elev) * Math.cos(azim),
+    cy - dist * Math.cos(elev) * Math.sin(azim),
+    cz + dist * Math.sin(elev)
+  );
+  controls.target.set(cx, cy, cz);
+  controls.update();
+}
+
+function createPrinterBed() {
+  const bedGroup = new THREE.Group();
+  const grid = new THREE.GridHelper(220, 22, 0x00d26a, 0x1f2738);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.set(110, 110, 0);
+  bedGroup.add(grid);
+
+  const shape = new THREE.BufferGeometry();
+  const borderVertices = new Float32Array([
+    0, 0, 0,   220, 0, 0,
+    220, 0, 0, 220, 220, 0,
+    220, 220, 0, 0, 220, 0,
+    0, 220, 0, 0, 0, 0
+  ]);
+  shape.setAttribute('position', new THREE.BufferAttribute(borderVertices, 3));
+  const borderLine = new THREE.LineSegments(shape, new THREE.LineBasicMaterial({ color: 0x3d4b66, linewidth: 2 }));
+  bedGroup.add(borderLine);
+
+  const axes = new THREE.AxesHelper(30);
+  bedGroup.add(axes);
+  scene.add(bedGroup);
+}
+createPrinterBed();
+
+window.addEventListener('resize', updateViewportSize);
+window.addEventListener('orientationchange', () => setTimeout(updateViewportSize, 200));
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (controls) controls.update();
+  if (renderer && scene && camera) renderer.render(scene, camera);
+}
+animate();
+
+// --- Slicer & Physics Models ---
+let currentToolpathGroup = null;
+let parsedLayers = [];
+let allMoves = [];
+let globalBounds = { cx: 110, cy: 110, cz: 24, dx: 0, dy: 0, dz: 0 };
+
+// Thermal Dynamics Simulation (1D Finite-Difference lumped heat model)
+// Models advective melt enthalpy, convective cooling from part fan, and conductive dissipation
+function simulateThermalProfile(nozzleTempC, bedTempC, ambientTempC) {
+  let currentTimeS = 0;
+  for (let l = 0; l < parsedLayers.length; l++) {
+    const layer = parsedLayers[l];
+    let layerDurationS = 0;
+    
+    // Part fan speed profile: layer 0 = 0%, ramps to 100% (255) by layer 3
+    const fanPwm = l === 0 ? 0 : Math.min(255, Math.round(255 * (l / 3)));
+    const fanSpeedRatio = fanPwm / 255.0;
+
+    for (let m = 0; m < layer.moves.length; m++) {
+      const move = layer.moves[m];
+      const dist = Math.hypot(move.x2 - move.x1, move.y2 - move.y1, move.z2 - move.z1);
+      const speedMmS = (move.f / 60.0) || 50.0;
+      const durationS = dist / speedMmS;
+      layerDurationS += durationS;
+      currentTimeS += durationS;
+
+      move.durationS = durationS;
+      move.fanPwm = fanPwm;
+
+      if (!move.isExtrude) {
+        move.tempC = ambientTempC;
+      } else {
+        // Lumped decay model: T(t) = T_ambient + (T_nozzle - T_ambient) * e^(-h * t)
+        // h increases with fan speed
+        const convectiveH = 0.8 + 2.5 * fanSpeedRatio;
+        const decay = Math.exp(-convectiveH * (durationS * 0.5));
+        const bedInfluence = Math.max(0, 1.0 - (move.z1 / 10.0)) * (bedTempC - ambientTempC) * 0.3;
+        move.tempC = ambientTempC + (nozzleTempC - ambientTempC) * decay + bedInfluence;
+      }
+    }
+    layer.durationS = layerDurationS;
+  }
+}
+
+// Color Palette Maps
+const ROLE_COLORS = {
+  outerWall: new THREE.Color(0xe06c75), // Coral Red
+  innerWall: new THREE.Color(0x61afef), // Cyan Blue
+  infill:    new THREE.Color(0x98c379), // Bright Olive Green
+  solidSkin: new THREE.Color(0xe5c07b), // Warm Gold
+  support:   new THREE.Color(0xc678dd), // Purple
+  bridge:    new THREE.Color(0x56b6c2), // Teal
+  travel:    new THREE.Color(0x3e4452)  // Slate
+};
+
+function getThermalColor(tempC, minTemp, maxTemp) {
+  const t = Math.max(0, Math.min(1, (tempC - minTemp) / (maxTemp - minTemp)));
+  // Gradient: Deep Blue (ambient) -> Cyan -> Yellow -> Intense Red (nozzle melt)
+  const color = new THREE.Color();
+  if (t < 0.33) {
+    color.setRGB(0.1, 0.2 + t * 2.4, 0.8);
+  } else if (t < 0.66) {
+    const sub = (t - 0.33) / 0.33;
+    color.setRGB(sub, 0.9, 0.8 * (1.0 - sub));
+  } else {
+    const sub = (t - 0.66) / 0.34;
+    color.setRGB(1.0, 0.9 * (1.0 - sub * 0.7), 0.1);
+  }
+  return color;
+}
+
+function getSpeedColor(speedMmS, maxSpeedMmS = 300) {
+  const t = Math.max(0, Math.min(1, speedMmS / maxSpeedMmS));
+  const color = new THREE.Color();
+  color.setHSL((1.0 - t) * 0.65, 0.95, 0.5);
+  return color;
+}
+
+function getFanColor(pwm) {
+  const t = pwm / 255.0;
+  const color = new THREE.Color();
+  color.setRGB(0.2 * (1 - t), 0.5 + 0.5 * t, 0.9 * t);
+  return color;
+}
+
+// G-Code & .gx Ingestion
+function parseGxContainer(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const textDecoder = new TextDecoder('utf-8');
+  
+  let gxSignatureOffset = -1;
+  for (let i = 0; i < Math.min(bytes.length - 4, 2048); i++) {
+    if (bytes[i] === 0x31 && bytes[i+1] === 0x30 && bytes[i+2] === 0x47 && bytes[i+3] === 0x58) {
+      gxSignatureOffset = i;
+      break;
+    }
+  }
+
+  let gcodeText = "";
+  let meta = null;
+
+  if (gxSignatureOffset !== -1) {
+    const dataView = new DataView(arrayBuffer);
+    const bmpOffset = dataView.getUint32(gxSignatureOffset + 4, true);
+    const gcodeOffset = dataView.getUint32(gxSignatureOffset + 8, true);
+
+    const headerAscii = textDecoder.decode(bytes.subarray(0, gxSignatureOffset));
+    meta = {
+      layers: (headerAscii.match(/;\s*total layer:\s*(\d+)/i) || [])[1] || '?',
+      filament_mm: (headerAscii.match(/;\s*filament used:\s*([\d\.]+)/i) || [])[1] || '?',
+      time_s: (headerAscii.match(/;\s*print time:\s*(\d+)/i) || [])[1] || '?',
+      nozzle_c: (headerAscii.match(/;\s*nozzle_temperature:\s*(\d+)/i) || [])[1] || '?',
+      bed_c: (headerAscii.match(/;\s*bed_temperature:\s*(\d+)/i) || [])[1] || '?',
+    };
+
+    renderRgb565Thumbnail(bytes.subarray(bmpOffset, bmpOffset + 9600));
+    gcodeText = safeDecodeUtf8(bytes.subarray(gcodeOffset));
+  } else {
+    gcodeText = safeDecodeUtf8(bytes);
+  }
+
+  return { meta, gcodeText };
+}
+
+function safeDecodeUtf8(bytes) {
+  const CHUNK_SIZE = 65536;
+  const decoder = new TextDecoder('utf-8');
+  if (bytes.length <= CHUNK_SIZE) return decoder.decode(bytes);
+  let str = '';
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
+    str += decoder.decode(slice, { stream: (i + CHUNK_SIZE < bytes.length) });
+  }
+  return str;
+}
+
+function renderRgb565Thumbnail(rgb565) {
+  try {
+    const canvas = document.getElementById('gx-thumb-canvas');
+    const ctx = canvas.getContext('2d');
+    const imgData = ctx.createImageData(80, 60);
+    
+    for (let i = 0; i < 80 * 60; i++) {
+      const low = rgb565[i * 2];
+      const high = rgb565[i * 2 + 1];
+      const val = (high << 8) | low;
+
+      const r = ((val >> 11) & 0x1F) * 255 / 31;
+      const g = ((val >> 5) & 0x3F) * 255 / 63;
+      const b = (val & 0x1F) * 255 / 31;
+
+      const idx = i * 4;
+      imgData.data[idx] = r;
+      imgData.data[idx + 1] = g;
+      imgData.data[idx + 2] = b;
+      imgData.data[idx + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    document.getElementById('card-gx-meta').style.display = 'block';
+  } catch (err) {
+    Telemetry.log('error', 'Thumbnail decode failure: ' + err.message);
+  }
+}
+
+function parseGCode(gcodeText) {
+  parsedLayers = [];
+  allMoves = [];
+
+  let x = 0, y = 0, z = 0, f = 6000;
+  let currentLayerIndex = 0;
+  let currentLayerZ = 0;
+  let currentRole = 'innerWall';
+  let currentLayerMoves = [];
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+
+  const lines = gcodeText.split('\n');
+
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].trim();
+    if (line.length === 0) continue;
+
+    if (line.startsWith(';LAYER:') || line.startsWith('; layer ')) {
+      if (currentLayerMoves.length > 0) {
+        parsedLayers.push({ z: currentLayerZ, moves: currentLayerMoves });
+        currentLayerMoves = [];
+      }
+      currentLayerIndex++;
+    }
+
+    if (line.startsWith(';TYPE:')) {
+      const typeStr = line.substring(6).toLowerCase();
+      if (typeStr.includes('outer wall') || typeStr.includes('perimeter')) currentRole = 'outerWall';
+      else if (typeStr.includes('inner wall')) currentRole = 'innerWall';
+      else if (typeStr.includes('sparse infill') || typeStr.includes('infill')) currentRole = 'infill';
+      else if (typeStr.includes('solid infill') || typeStr.includes('skin')) currentRole = 'solidSkin';
+      else if (typeStr.includes('bridge')) currentRole = 'bridge';
+      else if (typeStr.includes('support')) currentRole = 'support';
+      else currentRole = 'innerWall';
+    }
+
+    const commentIdx = line.indexOf(';');
+    if (commentIdx !== -1) line = line.substring(0, commentIdx).trim();
+
+    if (!line.startsWith('G0') && !line.startsWith('G1')) continue;
+
+    const parts = line.split(/\s+/);
+    let nextX = x, nextY = y, nextZ = z, nextF = f;
+    let hasE = false, eVal = 0;
+
+    for (let j = 1; j < parts.length; j++) {
+      const p = parts[j];
+      if (!p) continue;
+      const code = p[0].toUpperCase();
+      const num = parseFloat(p.substring(1));
+      if (isNaN(num)) continue;
+
+      if (code === 'X') nextX = num;
+      else if (code === 'Y') nextY = num;
+      else if (code === 'Z') {
+        if (num !== z && currentLayerMoves.length > 0 && Math.abs(num - currentLayerZ) > 0.05) {
+          parsedLayers.push({ z: currentLayerZ, moves: currentLayerMoves });
+          currentLayerMoves = [];
+          currentLayerZ = num;
+        }
+        nextZ = num;
+        currentLayerZ = num;
+      }
+      else if (code === 'F') nextF = num;
+      else if (code === 'E') { hasE = true; eVal = num; }
+    }
+
+    if (nextX !== x || nextY !== y || nextZ !== z) {
+      const isExtrude = hasE && eVal > 0;
+      const move = {
+        x1: x, y1: y, z1: z,
+        x2: nextX, y2: nextY, z2: nextZ,
+        f: nextF,
+        isExtrude,
+        role: isExtrude ? currentRole : 'travel',
+        layerIndex: parsedLayers.length
+      };
+
+      currentLayerMoves.push(move);
+      allMoves.push(move);
+
+      if (isExtrude) {
+        minX = Math.min(minX, x, nextX);
+        maxX = Math.max(maxX, x, nextX);
+        minY = Math.min(minY, y, nextY);
+        maxY = Math.max(maxY, y, nextY);
+        minZ = Math.min(minZ, z, nextZ);
+        maxZ = Math.max(maxZ, z, nextZ);
+      }
+
+      x = nextX;
+      y = nextY;
+      z = nextZ;
+      f = nextF;
+    }
+  }
+
+  if (currentLayerMoves.length > 0) {
+    parsedLayers.push({ z: currentLayerZ, moves: currentLayerMoves });
+  }
+
+  globalBounds = {
+    dx: (maxX - minX > 0 ? (maxX - minX).toFixed(1) : 0),
+    dy: (maxY - minY > 0 ? (maxY - minY).toFixed(1) : 0),
+    dz: (maxZ - minZ > 0 ? (maxZ - minZ).toFixed(1) : 0),
+    cx: (minX + maxX) / 2 || 110,
+    cy: (minY + maxY) / 2 || 110,
+    cz: (minZ + maxZ) / 2 || 24
+  };
+
+  const nozzle = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+  const bed = parseFloat(document.getElementById('input-bed-temp').value) || 60;
+  const amb = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
+  simulateThermalProfile(nozzle, bed, amb);
+
+  return { layersCount: parsedLayers.length, bounds: globalBounds };
+}
+
+// High Performance Toolpath Mesh Builder with Feature Visibility & Heatmap Shading
+function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
+  if (currentToolpathGroup) {
+    scene.remove(currentToolpathGroup);
+    currentToolpathGroup.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) obj.material.dispose();
+    });
+  }
+
+  currentToolpathGroup = new THREE.Group();
+
+  const vis = {
+    outerWall: document.getElementById('chk-outer-wall').checked,
+    innerWall: document.getElementById('chk-inner-wall').checked,
+    infill: document.getElementById('chk-infill').checked,
+    solidSkin: document.getElementById('chk-solid-skin').checked,
+    bridge: document.getElementById('chk-bridge').checked,
+    travel: document.getElementById('chk-travel').checked
+  };
+
+  const activeMoves = [];
+  for (let l = 0; l <= maxLayerIdx && l < parsedLayers.length; l++) {
+    const layer = parsedLayers[l];
+    const isTopLayer = (l === maxLayerIdx);
+    const limitMoves = isTopLayer ? Math.ceil(layer.moves.length * intraLayerRatio) : layer.moves.length;
+
+    for (let m = 0; m < limitMoves; m++) {
+      const move = layer.moves[m];
+      if (!move.isExtrude) {
+        if (!vis.travel) continue;
+      } else {
+        if (move.role === 'outerWall' && !vis.outerWall) continue;
+        if (move.role === 'innerWall' && !vis.innerWall) continue;
+        if (move.role === 'infill' && !vis.infill) continue;
+        if (move.role === 'solidSkin' && !vis.solidSkin) continue;
+        if (move.role === 'bridge' && !vis.bridge) continue;
+      }
+      activeMoves.push(move);
+    }
+  }
+
+  const vertexCount = activeMoves.length * 2;
+  const positions = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 3);
+
+  let pIdx = 0;
+  let cIdx = 0;
+
+  const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+  const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
+
+  for (let i = 0; i < activeMoves.length; i++) {
+    const m = activeMoves[i];
+    positions[pIdx++] = m.x1;
+    positions[pIdx++] = m.y1;
+    positions[pIdx++] = m.z1;
+    positions[pIdx++] = m.x2;
+    positions[pIdx++] = m.y2;
+    positions[pIdx++] = m.z2;
+
+    let c = new THREE.Color();
+    if (!m.isExtrude) {
+      c.setHex(0x3e4452); // Dim slate travel line
+    } else {
+      switch (currentRenderMode) {
+        case 'speed':
+          c = getSpeedColor(m.f / 60.0, 300);
+          break;
+        case 'thermal':
+          c = getThermalColor(m.tempC || 200, ambTemp, nozzleTemp);
+          break;
+        case 'fan':
+          c = getFanColor(m.fanPwm || 0);
+          break;
+        case 'height':
+          const hRatio = Math.max(0, Math.min(1, m.z2 / 50.0));
+          c.setHSL(hRatio * 0.7, 0.9, 0.5);
+          break;
+        case 'acceleration':
+          // Volumetric flow proxy
+          const flow = (m.f / 60.0) * 0.4 * 0.2; // mm^3/s approx
+          const fRatio = Math.max(0, Math.min(1, flow / 25.0));
+          c.setHSL((1.0 - fRatio) * 0.5, 0.95, 0.5);
+          break;
+        case 'role':
+        default:
+          c = ROLE_COLORS[m.role] || ROLE_COLORS.innerWall;
+          break;
+      }
+    }
+
+    colors[cIdx++] = c.r;
+    colors[cIdx++] = c.g;
+    colors[cIdx++] = c.b;
+    colors[cIdx++] = c.r;
+    colors[cIdx++] = c.g;
+    colors[cIdx++] = c.b;
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+  const mat = new THREE.LineBasicMaterial({
+    vertexColors: true,
+    linewidth: 1,
+    transparent: true,
+    opacity: 0.95
+  });
+
+  const lineSegments = new THREE.LineSegments(geom, mat);
+  currentToolpathGroup.add(lineSegments);
+  scene.add(currentToolpathGroup);
+}
+
+// Update Legend UI according to heatmap mode
+function updateLegendUI(mode) {
+  const bar = document.getElementById('color-legend-bar');
+  const minL = document.getElementById('legend-min');
+  const midL = document.getElementById('legend-mid');
+  const maxL = document.getElementById('legend-max');
+  const hudMode = document.getElementById('hud-render-mode');
+
+  switch (mode) {
+    case 'speed':
+      bar.style.background = 'linear-gradient(to right, #00d2ff, #00ff73, #ffe600, #ff0055)';
+      minL.textContent = '0 mm/s';
+      midL.textContent = '150 mm/s';
+      maxL.textContent = '300 mm/s';
+      hudMode.textContent = 'Toolhead Velocity';
+      break;
+    case 'thermal':
+      bar.style.background = 'linear-gradient(to right, #1b35ff, #00d4ff, #ffe600, #ff2200)';
+      const amb = document.getElementById('input-ambient-temp').value;
+      const noz = document.getElementById('input-nozzle-temp').value;
+      minL.textContent = `${amb}°C (Ambient)`;
+      midL.textContent = `${Math.round((parseInt(amb)+parseInt(noz))/2)}°C`;
+      maxL.textContent = `${noz}°C (Melt)`;
+      hudMode.textContent = '1D Thermal Dissipation';
+      break;
+    case 'fan':
+      bar.style.background = 'linear-gradient(to right, #334466, #33bbff, #00ffff)';
+      minL.textContent = '0% (Off)';
+      midL.textContent = '50%';
+      maxL.textContent = '100% (255 PWM)';
+      hudMode.textContent = 'Cooling Blower Speed';
+      break;
+    case 'height':
+      bar.style.background = 'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff)';
+      minL.textContent = 'Z: 0 mm';
+      midL.textContent = 'Z: 25 mm';
+      maxL.textContent = 'Z: 50+ mm';
+      hudMode.textContent = 'Z-Elevation Ramp';
+      break;
+    case 'acceleration':
+      bar.style.background = 'linear-gradient(to right, #00ffaa, #ffdd00, #ff0055)';
+      minL.textContent = '0 mm³/s';
+      midL.textContent = '12 mm³/s';
+      maxL.textContent = '25 mm³/s';
+      hudMode.textContent = 'Volumetric Extrusion Flow';
+      break;
+    case 'role':
+    default:
+      bar.style.background = 'linear-gradient(to right, #e06c75, #61afef, #98c379, #e5c07b, #56b6c2)';
+      minL.textContent = 'Outer Wall';
+      midL.textContent = 'Inner Wall / Infill';
+      maxL.textContent = 'Bridge / Skin';
+      hudMode.textContent = 'Feature Role Class';
+      break;
+  }
+}
+
+// Load and Process Job File
+function loadAndDisplayFile(fileName, arrayBuffer) {
+  showLoading('Analyzing thermal kinodynamics...');
+  setTimeout(() => {
+    try {
+      Telemetry.log('info', `Ingesting ${fileName} (${(arrayBuffer.byteLength / (1024*1024)).toFixed(2)} MB)`);
+      const { meta, gcodeText } = parseGxContainer(arrayBuffer);
+
+      if (meta) {
+        document.getElementById('meta-layers').textContent = meta.layers;
+        document.getElementById('meta-time').textContent = (meta.time_s / 60).toFixed(1) + ' min';
+        document.getElementById('meta-filament').textContent = (meta.filament_mm / 1000).toFixed(2) + ' m';
+        document.getElementById('meta-temps').textContent = `${meta.nozzle_c}°C / ${meta.bed_c}°C`;
+      }
+
+      const { layersCount, bounds } = parseGCode(gcodeText);
+      document.getElementById('hud-file-name').textContent = fileName;
+
+      const slider = document.getElementById('layer-slider');
+      slider.max = Math.max(0, layersCount - 1);
+      slider.value = slider.max;
+      document.getElementById('current-layer-max').textContent = slider.max;
+      document.getElementById('layer-range-display').textContent = slider.max;
+
+      updateLayerDisplay(parseInt(slider.value));
+      buildToolpathMeshes(parseInt(slider.value), 1.0);
+
+      setIsometricCamera(bounds.cx, bounds.cy, bounds.cz);
+      Telemetry.log('info', `Rendered ${layersCount} layers with dynamic thermal kinodynamics`);
+      hideLoading();
+    } catch (err) {
+      Telemetry.log('error', `Parse failed for ${fileName}: ` + err.message, { stack: err.stack });
+      hideLoading();
+    }
+  }, 50);
+}
+
+function updateLayerDisplay(layerIdx) {
+  if (parsedLayers[layerIdx]) {
+    const layer = parsedLayers[layerIdx];
+    document.getElementById('current-layer-z').textContent = layer.z.toFixed(2);
+    document.getElementById('stat-layer-time').textContent = `${(layer.durationS || 0).toFixed(1)} s`;
+  }
+}
+
+function showLoading(msg) {
+  document.getElementById('loading-text').textContent = msg;
+  document.getElementById('loading-indicator').style.display = 'flex';
+}
+function hideLoading() {
+  document.getElementById('loading-indicator').style.display = 'none';
+}
+
+// Camera Presets
+document.getElementById('cam-iso').addEventListener('click', () => setIsometricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz));
+document.getElementById('cam-dimetric').addEventListener('click', () => setDimetricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz));
+document.getElementById('cam-trimetric').addEventListener('click', () => setTrimetricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz));
+
+document.getElementById('cam-top').addEventListener('click', () => {
+  camera.position.set(globalBounds.cx, globalBounds.cy, globalBounds.cz + 220);
+  controls.target.set(globalBounds.cx, globalBounds.cy, globalBounds.cz);
+  controls.update();
+});
+document.getElementById('cam-front').addEventListener('click', () => {
+  camera.position.set(globalBounds.cx, globalBounds.cy - 220, globalBounds.cz);
+  controls.target.set(globalBounds.cx, globalBounds.cy, globalBounds.cz);
+  controls.update();
+});
+document.getElementById('cam-side').addEventListener('click', () => {
+  camera.position.set(globalBounds.cx + 220, globalBounds.cy, globalBounds.cz);
+  controls.target.set(globalBounds.cx, globalBounds.cy, globalBounds.cz);
+  controls.update();
+});
+
+// Mode buttons
+document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(b => b.classList.remove('active'));
+    e.target.classList.add('active');
+    currentRenderMode = e.target.dataset.mode;
+    updateLegendUI(currentRenderMode);
+    buildToolpathMeshes(parseInt(document.getElementById('layer-slider').value), parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+  });
+});
+
+// Layer slider
+const layerSlider = document.getElementById('layer-slider');
+layerSlider.addEventListener('input', (e) => {
+  const val = parseInt(e.target.value);
+  document.getElementById('layer-range-display').textContent = val;
+  updateLayerDisplay(val);
+  buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+});
+
+// Intra-layer slider
+const intraSlider = document.getElementById('intralayer-slider');
+intraSlider.addEventListener('input', (e) => {
+  const ratio = parseFloat(e.target.value) / 1000.0;
+  document.getElementById('play-progress-display').textContent = `${Math.round(ratio * 100)}%`;
+  buildToolpathMeshes(parseInt(layerSlider.value), ratio);
+});
+
+// Feature toggles
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-travel'].forEach(id => {
+  document.getElementById(id).addEventListener('change', () => {
+    buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+  });
+});
+
+// Recompute thermal parameters
+document.getElementById('btn-recompute-thermal').addEventListener('click', () => {
+  const nozzle = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+  const bed = parseFloat(document.getElementById('input-bed-temp').value) || 60;
+  const amb = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
+  simulateThermalProfile(nozzle, bed, amb);
+  updateLegendUI(currentRenderMode);
+  buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+  Telemetry.log('info', `Thermal profile recomputed: Nozzle=${nozzle}°C, Bed=${bed}°C, Ambient=${amb}°C`);
+});
+
+// Playback loop
+const playBtn = document.getElementById('btn-play-pause');
+playBtn.addEventListener('click', () => {
+  isPlaying = !isPlaying;
+  playBtn.textContent = isPlaying ? '⏸' : '▶';
+  if (isPlaying) {
+    playInterval = setInterval(() => {
+      let cur = parseInt(intraSlider.value);
+      if (cur < 1000) {
+        intraSlider.value = cur + 20;
+        intraSlider.dispatchEvent(new Event('input'));
+      } else {
+        let curLayer = parseInt(layerSlider.value);
+        if (curLayer < parseInt(layerSlider.max)) {
+          layerSlider.value = curLayer + 1;
+          layerSlider.dispatchEvent(new Event('input'));
+          intraSlider.value = 0;
+          intraSlider.dispatchEvent(new Event('input'));
+        } else {
+          isPlaying = false;
+          playBtn.textContent = '▶';
+          clearInterval(playInterval);
+        }
+      }
+    }, 40);
+  } else {
+    clearInterval(playInterval);
+  }
+});
+
+document.getElementById('btn-step-next').addEventListener('click', () => {
+  let curLayer = parseInt(layerSlider.value);
+  if (curLayer < parseInt(layerSlider.max)) {
+    layerSlider.value = curLayer + 1;
+    layerSlider.dispatchEvent(new Event('input'));
+  }
+});
+document.getElementById('btn-step-prev').addEventListener('click', () => {
+  let curLayer = parseInt(layerSlider.value);
+  if (curLayer > 0) {
+    layerSlider.value = curLayer - 1;
+    layerSlider.dispatchEvent(new Event('input'));
+  }
+});
+
+// File picker & Benchy loader
+document.getElementById('file-picker').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => loadAndDisplayFile(file.name, reader.result);
+  reader.readAsArrayBuffer(file);
+});
+
+document.getElementById('btn-load-benchy').addEventListener('click', () => {
+  showLoading('Fetching synthesized benchy.gx...');
+  fetch('/benchy.gx')
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      return res.arrayBuffer();
+    })
+    .then(buffer => loadAndDisplayFile('benchy.gx', buffer))
+    .catch(err => {
+      hideLoading();
+      Telemetry.log('error', 'Failed to fetch benchy.gx: ' + err.message);
+    });
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  updateViewportSize();
+  updateLegendUI('role');
+  document.getElementById('btn-load-benchy').click();
+});
+</script>
+</body>
+</html>

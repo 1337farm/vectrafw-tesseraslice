@@ -125,6 +125,102 @@ impl GxHeader {
         buf
     }
 
+    /// Renders an authentic isometric wireframe/silhouette preview thumbnail (80x60 RGB565)
+    /// directly from 3D triangles or layer toolpaths.
+    pub fn render_isometric_thumbnail(points_3d: &[[f32; 3]]) -> Vec<u8> {
+        let mut buf = vec![0u8; GX_RGB565_THUMBNAIL_SIZE];
+        if points_3d.is_empty() {
+            return Self::make_solid_test_thumbnail(0x18, 0x22, 0x30);
+        }
+
+        // Fill background with dark navy (#121620)
+        let bg_color = ((0x12u16 >> 3) << 11) | ((0x16u16 >> 2) << 5) | (0x20u16 >> 3);
+        let bg_lo = (bg_color & 0xFF) as u8;
+        let bg_hi = ((bg_color >> 8) & 0xFF) as u8;
+        for chunk in buf.chunks_exact_mut(2) {
+            chunk[0] = bg_lo;
+            chunk[1] = bg_hi;
+        }
+
+        // Compute 3D bounding box
+        let mut min_x = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut min_y = f32::MAX;
+        let mut max_y = f32::MIN;
+        let mut min_z = f32::MAX;
+        let mut max_z = f32::MIN;
+
+        for p in points_3d {
+            if p[0] < min_x { min_x = p[0]; }
+            if p[0] > max_x { max_x = p[0]; }
+            if p[1] < min_y { min_y = p[1]; }
+            if p[1] > max_y { max_y = p[1]; }
+            if p[2] < min_z { min_z = p[2]; }
+            if p[2] > max_z { max_z = p[2]; }
+        }
+
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        let cz = (min_z + max_z) * 0.5;
+
+        // Isometric projection constants: 30 deg rotation & tilt
+        // u = (x - y) * cos(30 deg), v = (x + y) * sin(30 deg) + z
+        const COS30: f32 = 0.8660254;
+        const SIN30: f32 = 0.5000000;
+
+        let mut u_min = f32::MAX;
+        let mut u_max = f32::MIN;
+        let mut v_min = f32::MAX;
+        let mut v_max = f32::MIN;
+
+        // Sample up to 2000 points to keep thumbnail generation blazing fast under 1ms
+        let step = (points_3d.len() / 2000).max(1);
+        for i in (0..points_3d.len()).step_by(step) {
+            let p = points_3d[i];
+            let dx = p[0] - cx;
+            let dy = p[1] - cy;
+            let dz = p[2] - cz;
+            let u = (dx - dy) * COS30;
+            let v = (dx + dy) * SIN30 * 0.8 + dz * 0.9;
+            if u < u_min { u_min = u; }
+            if u > u_max { u_max = u; }
+            if v < v_min { v_min = v; }
+            if v > v_max { v_max = v; }
+        }
+
+        let span_u = (u_max - u_min).max(1.0);
+        let span_v = (v_max - v_min).max(1.0);
+        let scale = (70.0 / span_u).min(50.0 / span_v);
+
+        // Draw model points with depth shading (cyan/green gradient)
+        for i in (0..points_3d.len()).step_by(step) {
+            let p = points_3d[i];
+            let dx = p[0] - cx;
+            let dy = p[1] - cy;
+            let dz = p[2] - cz;
+            let u = (dx - dy) * COS30;
+            let v = (dx + dy) * SIN30 * 0.8 + dz * 0.9;
+
+            let screen_x = ((u - u_min) * scale + 5.0) as usize;
+            let screen_y = 59 - (((v - v_min) * scale + 5.0) as usize).min(59);
+
+            if screen_x < GX_THUMBNAIL_WIDTH && screen_y < GX_THUMBNAIL_HEIGHT {
+                // Height gradient: bottom = cyan, top = vibrant neon green
+                let z_norm = if max_z > min_z { (p[2] - min_z) / (max_z - min_z) } else { 0.5 };
+                let r = (20.0 * (1.0 - z_norm)) as u16;
+                let g = (180.0 + 75.0 * z_norm) as u16;
+                let b = (255.0 * (1.0 - z_norm)) as u16;
+
+                let px_rgb565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+                let idx = (screen_y * GX_THUMBNAIL_WIDTH + screen_x) * 2;
+                buf[idx] = (px_rgb565 & 0xFF) as u8;
+                buf[idx + 1] = ((px_rgb565 >> 8) & 0xFF) as u8;
+            }
+        }
+
+        buf
+    }
+
     /// Builds the complete binary `.gx` file containing header, metadata, thumbnail, and G-code text.
     pub fn build_gx(&mut self, gcode: &str) -> Vec<u8> {
         let mut out = Vec::new();

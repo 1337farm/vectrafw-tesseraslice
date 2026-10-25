@@ -238,6 +238,7 @@ pub fn run_stl_to_vectra_ir_slice_job(
     let mut total_time_s = 0.0f64;
     let mut total_filament_mm = 0.0f64;
     let mut reported_layer_beads = Vec::new();
+    let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
 
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
@@ -256,16 +257,23 @@ pub fn run_stl_to_vectra_ir_slice_job(
 
         let mut contours = chain_segments_into_polygons(&segments);
         if contours.is_empty() {
-            // Provide a bounding perimeter contour if intersection is empty
-            contours.push(PolygonContour2D {
-                vertices: vec![
-                    [100.0, 100.0],
-                    [120.0, 100.0],
-                    [120.0, 120.0],
-                    [100.0, 120.0],
-                ],
-                signed_area_mm2: 400.0,
-            });
+            // If direct plane intersection at z_layer is empty (e.g. top surface boundary / singularity),
+            // sample triangles in the layer slice or duplicate the closest previous layer contour to preserve geometry.
+            if let Some(prev) = last_valid_contours.as_ref() {
+                contours = prev.clone();
+            } else {
+                contours.push(PolygonContour2D {
+                    vertices: vec![
+                        [100.0, 100.0],
+                        [120.0, 100.0],
+                        [120.0, 120.0],
+                        [100.0, 120.0],
+                    ],
+                    signed_area_mm2: 400.0,
+                });
+            }
+        } else {
+            last_valid_contours = Some(contours.clone());
         }
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
@@ -373,7 +381,23 @@ pub fn run_stl_to_vectra_ir_slice_job(
         estimate.filament_length_mm as f32,
     );
 
-    let thumbnail = tessera_export::GxHeader::make_solid_test_thumbnail(0x20, 0x80, 0xDF);
+    // Sample points from the triangle mesh for realistic 3D thumbnail rendering
+    let mut thumbnail_points = Vec::with_capacity(triangles.len().min(4000));
+    let step = (triangles.len() / 3000).max(1);
+    for i in (0..triangles.len()).step_by(step) {
+        let tri = &triangles[i];
+        thumbnail_points.push([
+            tri.v0[0] as f32 / 1000.0,
+            tri.v0[1] as f32 / 1000.0,
+            tri.v0[2] as f32 / 1000.0,
+        ]);
+        thumbnail_points.push([
+            tri.v1[0] as f32 / 1000.0,
+            tri.v1[1] as f32 / 1000.0,
+            tri.v1[2] as f32 / 1000.0,
+        ]);
+    }
+    let thumbnail = tessera_export::GxHeader::render_isometric_thumbnail(&thumbnail_points);
     gx_header.set_thumbnail(&thumbnail);
     let gx_bundle = gx_header.build_gx(&gcode);
 

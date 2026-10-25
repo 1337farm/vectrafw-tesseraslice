@@ -6,5 +6,5 @@ build-std = ["core", "alloc"]
 
 [target.thumbv7em-none-eabihf]
 rustflags = [
-    "-C", "link-arg=-L/root/code/crates/vectra-mcu-main",
+    "-C", "link-arg=-L../../crates/vectra-mcu-main",
 ]

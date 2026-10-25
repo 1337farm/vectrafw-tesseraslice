@@ -4,9 +4,18 @@ use std::path::PathBuf;
 use std::process::Command;
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 
-/// Returns the absolute path to the workspace root directory (`/root/code`).
+/// Returns the absolute path to the workspace root directory.
 pub fn workspace_root() -> PathBuf {
-    PathBuf::from("/root/code")
+    if let Ok(cargo_manifest) = std::env::var("CARGO_MANIFEST_DIR") {
+        let path = PathBuf::from(cargo_manifest);
+        if path.ends_with("tests") {
+            if let Some(parent) = path.parent() {
+                return parent.to_path_buf();
+            }
+        }
+        return path;
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// Returns the absolute path to the synthetic calibration cube fixture.
