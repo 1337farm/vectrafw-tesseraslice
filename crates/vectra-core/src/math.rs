@@ -351,3 +351,14 @@ pub fn inv_sqrt_f32(x: f32) -> f32 {
     y = y * (1.5 - xhalf * y * y);
     y
 }
+
+/// Fast deterministic floor for `f32` in `no_std`.
+#[inline(always)]
+pub fn floor_f32(x: f32) -> f32 {
+    let i = x as i32;
+    if (x < 0.0) && (x != i as f32) {
+        (i - 1) as f32
+    } else {
+        i as f32
+    }
+}

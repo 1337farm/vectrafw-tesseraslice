@@ -1674,3 +1674,6 @@ mod tests {
     }
 }
 
+
+pub mod spatially_varying_shaper;
+pub use spatially_varying_shaper::*;
