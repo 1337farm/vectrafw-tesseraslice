@@ -16,8 +16,25 @@ pub mod spline_evaluator;
 pub mod vibration_control;
 
 pub use bed_mesh::{BedMeshGrid, BedMeshGrid4x4, BedMeshGrid5x5};
+pub use lookahead_planner::{
+    compute_junction_speed, solve_pentadiagonal_c4_bspline_segments,
+    solve_pentadiagonal_c4_bspline_segments_with_bc, subdivide_helical_arc_g2_g3,
+    LookaheadMotionPlanner, PlannerBlock, QuinticSplineSegment,
+    DEFAULT_CHORDAL_TOLERANCE_MM, DEFAULT_JUNCTION_DEVIATION_MM, LOOKAHEAD_CAPACITY,
+    M5_BSPLINE_BASIS_DIV120, M5_BSPLINE_BASIS_INT,
+};
 pub use melt_pool_physics::{
-    ExtrusionMeltState, NozzleGeometry, NonNewtonianMeltSolver, PolymerRheologyProfile, PolymerType,
+    compute_proactive_extruder_flatness, eval_pressure_and_swell, shift_factor_at,
+    ExtruderFlatnessOutput, ExtrusionMeltState, FixedPointRheologyLut, NonNewtonianMeltSolver,
+    NozzleGeometry, PolymerRheologyProfile, PolymerType, RheologyProfile,
+};
+pub use spline_evaluator::{
+    cbrt_f64, eval_gl3_arc_length, eval_kinodynamic_velocity_ceiling,
+    eval_quintic_curvature_and_speed, eval_quintic_curvature_and_speed_raw,
+    eval_spline_tick_with_cubic_flow, eval_taylor_arc_length_step, horner_quintic_jet_3d,
+    step_quintic_arc_length_tick, step_quintic_arc_length_tick_gl3_newton,
+    CartesianTickOutput, KinodynamicCeilingResult, KinodynamicLimits, KinodynamicTickInput,
+    NonCausalSplineWindowBuffer, QuinticSplineState, EPS_REG_CURVATURE, GL3_NODES, GL3_WEIGHTS,
 };
 
 #[cfg(test)]
@@ -1013,4 +1030,647 @@ mod tests {
         }
         assert!(!ctrl.is_crossfading());
     }
+
+    #[test]
+    fn test_pillar3_continuous_2d_spatial_modal_map_and_centered_zvd_morphing() {
+        use super::input_shaper_bank::{
+            synthesize_161tap_centered_zvd_fir, SPATIAL_FIR_HALF_DELAY, SPATIAL_FIR_TAPS,
+        };
+        use super::proactive_controller::eval_corexy_spatial_modal_tensor;
+        use super::vibration_control::{
+            compute_skyhook_tmc2209_irun_command, step_spatial_modal_shaper_and_skyhook,
+            SpatialModalShaperState,
+        };
+
+        // 1. Verify continuous 2D spatial stiffness tensor K(x,y) and frequencies across 220x220 mm bed
+        let center = eval_corexy_spatial_modal_tensor(110.0, 110.0);
+        assert!(
+            (center.f_mode1_hz - 53.29).abs() < 0.05,
+            "Bed center (110, 110) Mode 1 frequency must match 53.29 Hz, got {}",
+            center.f_mode1_hz
+        );
+        assert!(
+            (center.f_mode2_hz - 34.68).abs() < 0.05,
+            "Bed center (110, 110) Mode 2 frequency must match 34.68 Hz, got {}",
+            center.f_mode2_hz
+        );
+        assert!(
+            center.k_xy_n_m.abs() < 1e-2,
+            "Off-diagonal coupling K_xy must vanish at bed center (110, 110)"
+        );
+
+        let front_left = eval_corexy_spatial_modal_tensor(0.0, 0.0);
+        assert!(
+            (front_left.f_mode1_hz - 60.05).abs() < 0.05,
+            "Front-left (0, 0) Mode 1 frequency must match 60.05 Hz, got {}",
+            front_left.f_mode1_hz
+        );
+        assert!(
+            (front_left.f_mode2_hz - 36.62).abs() < 0.05,
+            "Front-left (0, 0) Mode 2 frequency must match 36.62 Hz, got {}",
+            front_left.f_mode2_hz
+        );
+        assert!(
+            (front_left.k_xy_n_m * 1e-3 - 11.44).abs() < 0.05,
+            "Front-left (0, 0) K_xy must match +11.44 N/mm, got {}",
+            front_left.k_xy_n_m * 1e-3
+        );
+
+        let rear_right = eval_corexy_spatial_modal_tensor(220.0, 220.0);
+        assert!(
+            (rear_right.f_mode1_hz - 51.85).abs() < 0.05,
+            "Rear-right (220, 220) Mode 1 frequency must match 51.85 Hz, got {}",
+            rear_right.f_mode1_hz
+        );
+        assert!(
+            (rear_right.f_mode2_hz - 32.88).abs() < 0.05,
+            "Rear-right (220, 220) Mode 2 frequency must match 32.88 Hz, got {}",
+            rear_right.f_mode2_hz
+        );
+
+        // 2. Verify 161-tap centered ZVD Cubic Lagrange FIR algebraic invariants:
+        // Partition of unity (sum == 1.0) and invariant 20.0 ms group delay (80.0 ticks)
+        for &f_test in &[32.88f32, 34.68, 45.0, 53.29, 60.05] {
+            let h = synthesize_161tap_centered_zvd_fir(f_test, 0.045);
+            let mut sum = 0.0f32;
+            let mut first_moment = 0.0f32;
+            for k in 0..SPATIAL_FIR_TAPS {
+                sum += h[k];
+                first_moment += (k as f32) * h[k];
+            }
+            assert!(
+                (sum - 1.0).abs() < 1e-5,
+                "Partition of unity violated at {} Hz: sum = {}",
+                f_test,
+                sum
+            );
+            assert!(
+                (first_moment - SPATIAL_FIR_HALF_DELAY as f32).abs() < 1e-3,
+                "Invariant group delay (80 ticks / 20.0 ms) violated at {} Hz: centroid = {}",
+                f_test,
+                first_moment
+            );
+        }
+
+        // 3. Verify glitch-free spatial morphing across diagonal trajectory from (0,0) to (220,220)
+        let mut st = SpatialModalShaperState::new();
+        for _ in 0..SPATIAL_FIR_TAPS {
+            let _ = step_spatial_modal_shaper_and_skyhook(
+                &mut st,
+                0.0,
+                0.0,
+                [150.0, 150.0, 0.5, 12.0],
+                [0.0, 0.0],
+                0.25,
+            );
+        }
+        // Now move across the workspace while keeping constant reference velocity [150, 150, 0.5, 12.0]:
+        // Because of partition of unity and invariant 20 ms group delay, shaped velocity must stay exactly [150, 150, 0.5, 12.0]
+        // with zero velocity spikes!
+        for step in 0..220 {
+            let pos = step as f32;
+            let out = step_spatial_modal_shaper_and_skyhook(
+                &mut st,
+                pos,
+                pos,
+                [150.0, 150.0, 0.5, 12.0],
+                [0.0, 0.0],
+                0.25,
+            );
+            assert!(
+                (out[0] - 150.0).abs() < 1e-3 && (out[1] - 150.0).abs() < 1e-3,
+                "Glitch-free spatial morphing produced velocity spike at ({}, {}): {:?}",
+                pos,
+                pos,
+                out
+            );
+            assert!((out[2] - 0.5).abs() < 1e-5);
+            assert!((out[3] - 12.0).abs() < 1e-5);
+        }
+
+        // 4. Verify Kalman filter fusion & TMC2209 current boost command generation
+        let kalman_res = st.fuse_kalman_accel_residual([1200.0, -800.0]);
+        assert!(kalman_res[0] > 0.0 && kalman_res[1] < 0.0);
+        let (reg_a, reg_b) = compute_skyhook_tmc2209_irun_command(22, 16, 8, [6.0, 2.0]);
+        assert!(reg_a > ((8 << 16) | (22 << 8) | 16));
+        assert!(reg_b > ((8 << 16) | (22 << 8) | 16));
+    }
+
+    #[test]
+    fn test_pillar2_carreau_yasuda_barus_swell_and_differential_flatness() {
+        use super::melt_pool_physics::{
+            compute_proactive_extruder_flatness, FixedPointRheologyLut, RheologyProfile,
+        };
+        use super::proactive_controller::{
+            ProactiveKinodynamicController, SpatialModalMap, TrajectoryTick, Vec2i64, DT_SEC,
+            FULL_WINDOW, HALF_WINDOW,
+        };
+        use vectra_core::fixed_point::FixedQ16_16;
+
+        let prof = RheologyProfile::ad5m_pla_default();
+        let temp_k = 483.15; // 210 C reference
+
+        // 1. Verify Table in RESEARCH_SPEC.md Section 2.2:
+        // At Q = 8.0 mm^3/s (AD5M calibration point):
+        // Secant advance time tau_secant ~ 35.00 ms, Tangent flatness gain tau_diff ~ 13.89 ms (2.52x ratio!)
+        let out_8 = compute_proactive_extruder_flatness(&prof, 8.0, 0.0, 0.0, temp_k, 0.0);
+        let tau_sec_ms_8 = out_8.tau_secant_sec * 1e3;
+        let tau_diff_ms_8 = out_8.tau_diff_sec * 1e3;
+        assert!(
+            (tau_sec_ms_8 - 35.00).abs() < 0.25,
+            "At 8.0 mm^3/s, secant advance time must be ~35.00 ms, got {} ms",
+            tau_sec_ms_8
+        );
+        assert!(
+            (tau_diff_ms_8 - 13.89).abs() < 0.25,
+            "At 8.0 mm^3/s, tangent flatness advance time must be ~13.89 ms, got {} ms",
+            tau_diff_ms_8
+        );
+
+        // At Q = 2.0 mm^3/s: Barus die swell B ~ 1.3204, tau_diff ~ 31.55 ms
+        let out_2 = compute_proactive_extruder_flatness(&prof, 2.0, 0.0, 0.0, temp_k, 0.0);
+        assert!((out_2.die_swell_ratio - 1.3204).abs() < 0.01);
+        assert!((out_2.tau_diff_sec * 1e3 - 31.55).abs() < 0.5);
+
+        // At Q = 30.0 mm^3/s: Barus die swell B ~ 1.7007, Delta P ~ 2.71 MPa
+        let out_30 = compute_proactive_extruder_flatness(&prof, 30.0, 0.0, 0.0, temp_k, 0.0);
+        assert!((out_30.die_swell_ratio - 1.7007).abs() < 0.01);
+        assert!((out_30.delta_p_pa * 1e-6 - 2.71).abs() < 0.05);
+
+        // 2. Verify FixedPointRheologyLut O(1) fast lookup matches analytical values
+        let lut = FixedPointRheologyLut::from_profile(&prof, temp_k);
+        let (tau_us_8, swell_q16_8) = lut.sample_fast(FixedQ16_16::from_f32(8.0));
+        assert!((tau_us_8 as f64 - out_8.tau_diff_sec * 1e6).abs() < 50.0);
+        assert!((swell_q16_8.to_f32() as f64 - out_8.die_swell_ratio).abs() < 1e-3);
+
+        // 3. Verify proactive controller differential flatness extrusion lead
+        let modal = SpatialModalMap::ad5m_default();
+        let ctrl = ProactiveKinodynamicController::new(modal, 120.0, 0.035);
+        let mut window = [TrajectoryTick::default(); FULL_WINDOW];
+        for i in 0..FULL_WINDOW {
+            let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
+            let e_mm = 5.0 + 3.5 * dt + 50.0 * dt * dt; // Accelerating extrusion
+            window[i] = TrajectoryTick {
+                pos_nm: Vec2i64::new(110_000_000, 110_000_000),
+                extruder_pos_nm: (e_mm * 1e6) as i64,
+            };
+        }
+        let (cmd, flat_out) =
+            ctrl.solve_tick_with_non_newtonian_flatness(&window, &prof, temp_k, 0.0);
+        assert!(cmd.extruder_cmd_nm > 5_000_000);
+        assert!(flat_out.delta_p_pa > 1.0e6);
+        assert!(flat_out.e_vel_mms > 3.5);
+    }
+
+    #[test]
+    fn test_pillar1_taylor_horner_convergence_and_gl3_refinement() {
+        use super::spline_evaluator::{
+            eval_gl3_arc_length, eval_taylor_arc_length_step,
+            step_quintic_arc_length_tick_gl3_newton, KinodynamicTickInput, QuinticSplineState,
+        };
+
+        // Simulated high-curvature 3D quintic spline segment (RESEARCH_SPEC.md Section 1.3)
+        let x_c = [0.0f32, 100.0, 20.0, -15.0, 5.0, 2.0];
+        let y_c = [0.0f32, 0.0, 50.0, -30.0, 10.0, -4.0];
+        let z_c = [0.0f32, 10.0, 0.0, 5.0, -2.0, 1.0];
+        let area_c = [0.08f32, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+        let mut state = QuinticSplineState {
+            x_c,
+            y_c,
+            z_c,
+            area_c,
+            u_curr: 0.25,
+            s_rem_mm: 50.0,
+        };
+
+        let kin = KinodynamicTickInput::new(
+            300.0,     // v = 300 mm/s
+            15_000.0,  // a = 15,000 mm/s^2
+            500_000.0, // j = 500,000 mm/s^3
+            0.0,       // snap = 0
+            0.0,       // crackle = 0
+            0.00025,   // dt = 250 us
+        );
+
+        let target_ds = kin.target_delta_s();
+        // target_ds = 300*0.00025 + 0.5*15000*(0.00025)^2 + (1/6)*500000*(0.00025)^3 = 0.075470052083 mm
+        assert!((target_ds - 0.075470052083).abs() < 1e-11);
+
+        // Evaluate candidate u across expansion orders 1..=5
+        let u_cand_1 = eval_taylor_arc_length_step(&state, &kin, 1);
+        let u_cand_2 = eval_taylor_arc_length_step(&state, &kin, 2);
+        let u_cand_3 = eval_taylor_arc_length_step(&state, &kin, 3);
+        let u_cand_4 = eval_taylor_arc_length_step(&state, &kin, 4);
+        let u_cand_5 = eval_taylor_arc_length_step(&state, &kin, 5);
+
+        // Compute actual physical arc length traversed via 3-point Gauss-Legendre quadrature
+        let ds_1 = eval_gl3_arc_length(&x_c, &y_c, &z_c, state.u_curr, u_cand_1);
+        let ds_2 = eval_gl3_arc_length(&x_c, &y_c, &z_c, state.u_curr, u_cand_2);
+        let ds_3 = eval_gl3_arc_length(&x_c, &y_c, &z_c, state.u_curr, u_cand_3);
+        let ds_4 = eval_gl3_arc_length(&x_c, &y_c, &z_c, state.u_curr, u_cand_4);
+        let ds_5 = eval_gl3_arc_length(&x_c, &y_c, &z_c, state.u_curr, u_cand_5);
+
+        let err_1 = (ds_1 - target_ds).abs() / target_ds;
+        let err_2 = (ds_2 - target_ds).abs() / target_ds;
+        let err_3 = (ds_3 - target_ds).abs() / target_ds;
+        let err_4 = (ds_4 - target_ds).abs() / target_ds;
+        let err_5 = (ds_5 - target_ds).abs() / target_ds;
+
+        // 1. Verify strict monotonic convergence across Taylor expansion orders
+        assert!(err_1 > err_2, "Order 2 error must be lower than Order 1");
+        assert!(err_2 > err_3, "Order 3 error must be lower than Order 2");
+        assert!(err_3 > err_4, "Order 4 error must be lower than Order 3");
+        assert!(err_4 > err_5, "Order 5 error must be lower than Order 4");
+
+        // 2. Verify error magnitude bounds (RESEARCH_SPEC.md lines 582-620)
+        assert!(err_1 < 1e-2, "1st-order relative error must be < 1e-2, got {}", err_1);
+        assert!(err_2 < 1e-4, "2nd-order relative error must be < 1e-4, got {}", err_2);
+        assert!(err_3 < 1e-7, "3rd-order relative error must be < 1e-7, got {}", err_3);
+        assert!(err_4 < 1e-9, "4th-order relative error must be < 1e-9, got {}", err_4);
+        assert!(err_5 < 1e-12, "5th-order relative error must be < 1e-12, got {}", err_5);
+
+        // 3. Verify 1-step 3-point Gauss-Legendre Newton-Raphson refinement reaches machine precision
+        let out_gl3 = step_quintic_arc_length_tick_gl3_newton(&mut state, &kin);
+        let ds_gl3 = eval_gl3_arc_length(&x_c, &y_c, &z_c, 0.25, out_gl3.u_next);
+        let err_gl3 = (ds_gl3 - target_ds).abs() / target_ds;
+        assert!(
+            err_gl3 < 1e-13,
+            "1-Step GL3 Newton-Raphson must reach machine epsilon, got {}",
+            err_gl3
+        );
+    }
+
+    #[test]
+    fn test_pillar1_closed_form_curvature_and_kinodynamic_velocity_ceiling() {
+        use super::spline_evaluator::{
+            eval_kinodynamic_velocity_ceiling, eval_quintic_curvature_and_speed,
+            KinodynamicLimits, QuinticSplineState,
+        };
+
+        // 1. Analytical Curvature on known circle of radius R = 25.0 mm in XY plane
+        // Jet at u=0: x(0) = 25, x'(0) = 0, x''(0) = -4*pi^2*R
+        //            y(0) = 0, y'(0) = 2*pi*R, y''(0) = 0
+        let pi = core::f32::consts::PI;
+        let r = 25.0f32;
+        let x_c = [r, 0.0, -2.0 * pi * pi * r, 0.0, 0.0, 0.0];
+        let y_c = [0.0, 2.0 * pi * r, 0.0, 0.0, 0.0, 0.0];
+        let z_c = [0.0; 6];
+        let area_c = [0.10f32, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+        let state_circle = QuinticSplineState {
+            x_c,
+            y_c,
+            z_c,
+            area_c,
+            u_curr: 0.0,
+            s_rem_mm: 100.0,
+        };
+
+        let (kappa_circ, speed_circ) = eval_quintic_curvature_and_speed(&state_circle, 0.0);
+        let expected_kappa = 1.0 / (r as f64); // 0.040 rad/mm
+        assert!(
+            (kappa_circ - expected_kappa).abs() < 1e-6,
+            "Circle curvature must be approximately 1/R = {}, got {}",
+            expected_kappa,
+            kappa_circ
+        );
+        let expected_speed = (2.0 * pi * r) as f64;
+        assert!((speed_circ - expected_speed).abs() < 1e-6);
+
+        // 2. Analytical Curvature on known 3D Helix of radius R = 25.0 mm and pitch parameter p = 5.0 mm
+        // kappa_helix = R / (R^2 + p^2)
+        let p = 5.0f32;
+        let z_c_helix = [0.0, 2.0 * pi * p, 0.0, 0.0, 0.0, 0.0];
+        let state_helix = QuinticSplineState {
+            x_c,
+            y_c,
+            z_c: z_c_helix,
+            area_c,
+            u_curr: 0.0,
+            s_rem_mm: 100.0,
+        };
+        let (kappa_helix, _) = eval_quintic_curvature_and_speed(&state_helix, 0.0);
+        let expected_helix_kappa = (r as f64) / ((r * r + p * p) as f64); // 25 / 650 = 0.0384615...
+        assert!(
+            (kappa_helix - expected_helix_kappa).abs() < 1e-6,
+            "Helix curvature must be R/(R^2+p^2) = {}, got {}",
+            expected_helix_kappa,
+            kappa_helix
+        );
+
+        // 3. Kinodynamic Velocity Ceiling Pointwise Intersections
+        let limits_default = KinodynamicLimits::ad5m_default();
+        let res_default = eval_kinodynamic_velocity_ceiling(&state_circle, 0.0, &limits_default);
+
+        // Centripetal acceleration limit: sqrt(20,000 / 0.04) = sqrt(500,000) = 707.10 mm/s
+        assert!((res_default.v_centripetal_accel_limit - 707.10678).abs() < 1e-2);
+        // Centripetal jerk limit: cbrt(1,000,000 / 0.04^2) = cbrt(625,000,000) = 854.98 mm/s
+        assert!((res_default.v_centripetal_jerk_limit - 854.98797).abs() < 1e-2);
+        // Volumetric flow limit: 35.0 / 0.10 = 350.0 mm/s
+        assert!((res_default.v_volumetric_limit - 350.0).abs() < 1e-4);
+        // At u=0, motion is purely in Y direction (tx = 0, ty = 1), so |tx + ty| = 1 and |tx - ty| = 1
+        // Motor A and B limits = 600.0 / 1.0 = 600.0 mm/s
+        assert!((res_default.v_motor_a_limit - 600.0).abs() < 1e-4);
+        assert!((res_default.v_motor_b_limit - 600.0).abs() < 1e-4);
+
+        // Active ceiling should be volumetric: ~350.0 mm/s
+        assert!((res_default.v_max_mms - 350.0).abs() < 1e-4);
+
+        // Now constrain by centripetal acceleration: a_n_max = 1,000 mm/s^2 -> sqrt(1000/0.04) = 158.11 mm/s
+        let mut limits_acc = limits_default;
+        limits_acc.a_n_max_mms2 = 1_000.0;
+        let res_acc = eval_kinodynamic_velocity_ceiling(&state_circle, 0.0, &limits_acc);
+        assert!((res_acc.v_max_mms - 158.11388).abs() < 1e-2);
+
+        // Now constrain by centripetal jerk: j_n_max = 5,000 mm/s^3 -> cbrt(5000/0.04^2) = 146.20 mm/s
+        let mut limits_jerk = limits_default;
+        limits_jerk.j_n_max_mms3 = 5_000.0;
+        let res_jerk = eval_kinodynamic_velocity_ceiling(&state_circle, 0.0, &limits_jerk);
+        assert!((res_jerk.v_max_mms - 146.20088).abs() < 1e-2);
+
+        // Now constrain by CoreXY motor speed: v_motor_max = 200 mm/s -> 200 mm/s
+        let mut limits_motor = limits_default;
+        limits_motor.v_motor_max_mms = 200.0;
+        let res_motor = eval_kinodynamic_velocity_ceiling(&state_circle, 0.0, &limits_motor);
+        assert!((res_motor.v_max_mms - 200.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_pillar1_pentadiagonal_c4_bspline_knot_continuity() {
+        use super::lookahead_planner::solve_pentadiagonal_c4_bspline_segments;
+
+        // 6 spatial waypoints producing 5 contiguous C^4 quintic spline segments
+        let waypoints = [
+            [0.0f32, 0.0, 0.0],
+            [15.0, 25.0, 2.0],
+            [40.0, 45.0, 8.0],
+            [75.0, 30.0, 12.0],
+            [110.0, 15.0, 10.0],
+            [150.0, 0.0, 0.0],
+        ];
+
+        let segs = solve_pentadiagonal_c4_bspline_segments(&waypoints);
+        assert_eq!(segs.len(), 5);
+
+        // 1. Verify exact waypoint knot interpolation at P_k(0) and P_{N-1}(1)
+        for k in 0..5 {
+            let p0 = segs[k].eval_pos(0.0);
+            for ax in 0..3 {
+                assert!(
+                    (p0[ax] - waypoints[k][ax]).abs() < 1e-4,
+                    "Knot {} axis {} expected {}, got {}",
+                    k,
+                    ax,
+                    waypoints[k][ax],
+                    p0[ax]
+                );
+            }
+        }
+        let p_end = segs[4].eval_pos(1.0);
+        for ax in 0..3 {
+            assert!(
+                (p_end[ax] - waypoints[5][ax]).abs() < 1e-4,
+                "Final knot axis {} expected {}, got {}",
+                ax,
+                waypoints[5][ax],
+                p_end[ax]
+            );
+        }
+
+        // 2. Verify C^0, C^1, C^2, C^3, C^4 derivative continuity across all segment boundaries
+        for k in 0..4 {
+            let seg_curr = &segs[k];
+            let seg_next = &segs[k + 1];
+
+            let p_curr = seg_curr.eval_pos(1.0);
+            let p_next = seg_next.eval_pos(0.0);
+            let v_curr = seg_curr.eval_vel(1.0);
+            let v_next = seg_next.eval_vel(0.0);
+            let a_curr = seg_curr.eval_acc(1.0);
+            let a_next = seg_next.eval_acc(0.0);
+            let j_curr = seg_curr.eval_jerk(1.0);
+            let j_next = seg_next.eval_jerk(0.0);
+            let s_curr = seg_curr.eval_snap(1.0);
+            let s_next = seg_next.eval_snap(0.0);
+
+            for ax in 0..3 {
+                // C^0 continuity (position)
+                assert!(
+                    (p_curr[ax] - p_next[ax]).abs() < 1e-4,
+                    "C^0 discontinuity at junction {}: curr={}, next={}",
+                    k,
+                    p_curr[ax],
+                    p_next[ax]
+                );
+                // C^1 continuity (velocity)
+                assert!(
+                    (v_curr[ax] - v_next[ax]).abs() < 1e-4,
+                    "C^1 discontinuity at junction {}: curr={}, next={}",
+                    k,
+                    v_curr[ax],
+                    v_next[ax]
+                );
+                // C^2 continuity (acceleration)
+                assert!(
+                    (a_curr[ax] - a_next[ax]).abs() < 1e-4,
+                    "C^2 discontinuity at junction {}: curr={}, next={}",
+                    k,
+                    a_curr[ax],
+                    a_next[ax]
+                );
+                // C^3 continuity (jerk)
+                assert!(
+                    (j_curr[ax] - j_next[ax]).abs() < 1e-4,
+                    "C^3 discontinuity at junction {}: curr={}, next={}",
+                    k,
+                    j_curr[ax],
+                    j_next[ax]
+                );
+                // C^4 continuity (snap)
+                assert!(
+                    (s_curr[ax] - s_next[ax]).abs() < 1e-3,
+                    "C^4 discontinuity at junction {}: curr={}, next={}",
+                    k,
+                    s_curr[ax],
+                    s_next[ax]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_pillar3_modal_map_symmetry_and_table_verification() {
+        use super::proactive_controller::eval_corexy_spatial_modal_tensor;
+        use vectra_core::math::atan2_f32;
+
+        // Exact audited points from RESEARCH_SPEC.md Section 3.1 (line 1704)
+        // (x_mm, y_mm, fx_hz, fy_hz, theta_deg, Kxx_n_mm, Kxy_n_mm)
+        let audit_table = [
+            (110.0f32, 110.0f32, 53.29, 34.68, 0.00, 47.77, 0.00), // Bed Center
+            (0.0, 110.0, 57.37, 36.53, 0.00, 55.36, 0.00),         // Left Center
+            (110.0, 0.0, 54.59, 34.95, 4.75, 49.65, 5.71),         // Front Center
+            (55.0, 165.0, 55.47, 35.67, -3.01, 51.57, -3.79),      // Inner Quadrant
+            (220.0, 0.0, 51.85, 32.88, 2.28, 45.13, 2.65),         // Front Right
+            (220.0, 220.0, 51.85, 32.88, -2.28, 45.13, -2.65),     // Rear Right
+            (0.0, 0.0, 60.05, 36.62, 7.21, 59.22, 11.44),          // Front Left
+            (0.0, 220.0, 60.05, 36.62, -7.21, 59.22, -11.44),      // Rear Left
+        ];
+
+        let rad_to_deg = 180.0 / core::f32::consts::PI;
+
+        for &(x, y, exp_fx, exp_fy, exp_th, exp_kxx, exp_kxy) in &audit_table {
+            let tensor = eval_corexy_spatial_modal_tensor(x, y);
+            let theta_deg = atan2_f32(tensor.sin_theta, tensor.cos_theta) * rad_to_deg;
+            let kxx_n_mm = tensor.k_xx_n_m * 1e-3;
+            let kxy_n_mm = tensor.k_xy_n_m * 1e-3;
+
+            assert!(
+                (tensor.f_mode1_hz - exp_fx).abs() < 0.05,
+                "Point ({}, {}): Mode 1 fx expected {}, got {}",
+                x, y, exp_fx, tensor.f_mode1_hz
+            );
+            assert!(
+                (tensor.f_mode2_hz - exp_fy).abs() < 0.05,
+                "Point ({}, {}): Mode 2 fy expected {}, got {}",
+                x, y, exp_fy, tensor.f_mode2_hz
+            );
+            assert!(
+                (theta_deg - exp_th).abs() < 0.05,
+                "Point ({}, {}): Modal tilt theta expected {} deg, got {} deg",
+                x, y, exp_th, theta_deg
+            );
+            assert!(
+                (kxx_n_mm - exp_kxx).abs() < 0.05,
+                "Point ({}, {}): Kxx expected {} N/mm, got {} N/mm",
+                x, y, exp_kxx, kxx_n_mm
+            );
+            assert!(
+                (kxy_n_mm - exp_kxy).abs() < 0.05,
+                "Point ({}, {}): Kxy expected {} N/mm, got {} N/mm",
+                x, y, exp_kxy, kxy_n_mm
+            );
+        }
+
+        // 2. Verify Mirror Symmetry Across Y = 110 mm
+        let fl = eval_corexy_spatial_modal_tensor(0.0, 0.0);
+        let rl = eval_corexy_spatial_modal_tensor(0.0, 220.0);
+        assert!((fl.f_mode1_hz - rl.f_mode1_hz).abs() < 1e-5);
+        assert!((fl.f_mode2_hz - rl.f_mode2_hz).abs() < 1e-5);
+        assert!((fl.k_xx_n_m - rl.k_xx_n_m).abs() < 1e-5);
+        assert!((fl.k_xy_n_m + rl.k_xy_n_m).abs() < 1e-5, "Kxy must be antisymmetric across Y=110");
+        assert!((fl.sin_theta + rl.sin_theta).abs() < 1e-5, "Tilt must be antisymmetric across Y=110");
+
+        let fr = eval_corexy_spatial_modal_tensor(220.0, 0.0);
+        let rr = eval_corexy_spatial_modal_tensor(220.0, 220.0);
+        assert!((fr.f_mode1_hz - rr.f_mode1_hz).abs() < 1e-5);
+        assert!((fr.f_mode2_hz - rr.f_mode2_hz).abs() < 1e-5);
+        assert!((fr.k_xx_n_m - rr.k_xx_n_m).abs() < 1e-5);
+        assert!((fr.k_xy_n_m + rr.k_xy_n_m).abs() < 1e-5);
+
+        // 3. Verify Zero Cross-Axis Coupling on Centerline Y = 110 mm
+        for x_step in 0..=10 {
+            let x = x_step as f32 * 22.0;
+            let t = eval_corexy_spatial_modal_tensor(x, 110.0);
+            assert!(
+                t.k_xy_n_m.abs() < 0.01,
+                "Kxy must be 0 along centerline Y=110, got {} at x={}",
+                t.k_xy_n_m, x
+            );
+            assert!(
+                t.sin_theta.abs() < 1e-4,
+                "Modal tilt must be 0 along centerline Y=110, got {} at x={}",
+                t.sin_theta, x
+            );
+        }
+    }
+
+    #[test]
+    fn test_pillar2_wlf_arrhenius_regimes_and_full_table_verification() {
+        use super::melt_pool_physics::{
+            compute_proactive_extruder_flatness, shift_factor_at,
+            RheologyProfile,
+        };
+
+        let prof = RheologyProfile::ad5m_pla_default();
+        let t_ref_k = 483.15; // 210 C
+
+        // 1. Verify WLF vs Arrhenius Temperature Regimes
+        // WLF regime: T <= Tg + 100 K = 333.15 + 100 = 433.15 K (160 C)
+        let (a_wlf, da_wlf) = shift_factor_at(&prof, 373.15); // 100 C
+        assert!(a_wlf > 1.0, "Viscosity shift factor must increase below reference temp");
+        assert!(da_wlf < 0.0, "da_T/dT must be negative");
+
+        // Arrhenius regime: T > Tg + 100 K
+        let (a_ref, _) = shift_factor_at(&prof, t_ref_k);
+        assert!((a_ref - 1.0).abs() < 1e-6, "Shift factor at reference temp must be 1.0");
+
+        let (a_hot, da_hot) = shift_factor_at(&prof, 513.15); // 240 C
+        assert!(a_hot < 1.0, "Viscosity shift factor must decrease above reference temp");
+        assert!(da_hot < 0.0);
+
+        // 2. Zero-Flow and Micro-Flow Numerical Stability
+        let out_zero = compute_proactive_extruder_flatness(&prof, 0.0, 0.0, 0.0, t_ref_k, 0.0);
+        assert_eq!(out_zero.delta_p_pa, 0.0);
+        assert_eq!(out_zero.e_vel_mms, 0.0);
+        assert_eq!(out_zero.die_swell_ratio, 1.13);
+        assert!(out_zero.tau_diff_sec > 0.0);
+        assert!(out_zero.tau_diff_sec.is_finite());
+
+        let out_micro = compute_proactive_extruder_flatness(&prof, 1e-4, 0.0, 0.0, t_ref_k, 0.0);
+        assert!(out_micro.delta_p_pa > 0.0);
+        assert!(out_micro.delta_p_pa < 1000.0);
+        assert!(out_micro.die_swell_ratio >= 1.13);
+        assert!(out_micro.tau_diff_sec.is_finite());
+
+        // 3. Full Table Verification Across 0.5 to 35.0 mm^3/s (RESEARCH_SPEC.md line 1250)
+        // (Q, exp_dp_mpa, exp_tau_sec_ms, exp_tau_diff_ms, exp_swell, exp_f_drive)
+        let audit_table = [
+            (0.5, 0.52, 186.15, 83.23, 1.1700, 1.25),
+            (1.0, 0.70, 124.48, 49.79, 1.2367, 1.68),
+            (2.0, 0.92, 81.64, 31.55, 1.3204, 2.20),
+            (5.0, 1.30, 46.55, 18.15, 1.4401, 3.14),
+            (8.0, 1.57, 35.00, 13.89, 1.5046, 3.78),
+            (10.0, 1.72, 30.61, 12.28, 1.5361, 4.13),
+            (15.0, 2.02, 24.05, 9.87, 1.5949, 4.86),
+            (20.0, 2.28, 20.32, 8.49, 1.6380, 5.48),
+            (25.0, 2.50, 17.86, 7.58, 1.6722, 6.02),
+            (30.0, 2.71, 16.09, 6.93, 1.7007, 6.51),
+            (35.0, 2.89, 14.74, 6.43, 1.7252, 6.96),
+        ];
+
+        for &(q, exp_dp, exp_tau_sec, exp_tau_diff, exp_swell, exp_fdrive) in &audit_table {
+            let out = compute_proactive_extruder_flatness(&prof, q, 0.0, 0.0, t_ref_k, 0.0);
+            let dp_mpa = out.delta_p_pa * 1e-6;
+            let tau_sec_ms = out.tau_secant_sec * 1e3;
+            let tau_diff_ms = out.tau_diff_sec * 1e3;
+
+            assert!(
+                (dp_mpa - exp_dp).abs() < 0.06,
+                "At Q={} mm^3/s: Delta P expected {} MPa, got {} MPa",
+                q, exp_dp, dp_mpa
+            );
+            assert!(
+                (tau_sec_ms - exp_tau_sec).abs() < 1.0,
+                "At Q={} mm^3/s: tau_secant expected {} ms, got {} ms",
+                q, exp_tau_sec, tau_sec_ms
+            );
+            assert!(
+                (tau_diff_ms - exp_tau_diff).abs() < 0.8,
+                "At Q={} mm^3/s: tau_diff expected {} ms, got {} ms",
+                q, exp_tau_diff, tau_diff_ms
+            );
+            assert!(
+                (out.die_swell_ratio - exp_swell).abs() < 0.03,
+                "At Q={} mm^3/s: Die swell ratio expected {}, got {}",
+                q, exp_swell, out.die_swell_ratio
+            );
+            assert!(
+                (out.f_drive_n - exp_fdrive).abs() < 0.15,
+                "At Q={} mm^3/s: Filament drive force expected {} N, got {} N",
+                q, exp_fdrive, out.f_drive_n
+            );
+        }
+    }
 }
+

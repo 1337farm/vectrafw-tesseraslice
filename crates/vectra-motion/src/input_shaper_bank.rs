@@ -285,3 +285,70 @@ pub fn synthesize_62tap_fir_from_shaper(
 
     fir
 }
+
+/// Total tap length for the $40.0\text{ ms}$ ($161$ ticks @ $4.0\text{ kHz}$) constant-group-delay
+/// spatially morphing fractional-delay FIR shaper (Pillar 3, Section 3.2).
+pub const SPATIAL_FIR_TAPS: usize = 161;
+
+/// Globally invariant group delay in $4.0\text{ kHz}$ ticks ($80 \times 250\ \mu\text{s} = 20.0\text{ ms}$).
+pub const SPATIAL_FIR_HALF_DELAY: usize = 80;
+
+/// Computes the 3-impulse ZVD sparse 4-tap Cubic Lagrange fractional-delay kernels centered at
+/// $D = 80 T_s = 20.0\text{ ms}$, guaranteeing exact partition-of-unity ($\sum h[k] = 1.0$),
+/// invariant $20.0\text{ ms}$ group delay, and zero velocity/acceleration distortion during spatial morphing.
+///
+/// Returns `([(k0_tap_index, [w0, w1, w2, w3]); 3], [A1, A2, A3])`.
+#[inline(always)]
+pub fn compute_centered_zvd_sparse_taps(
+    fn_hz: f32,
+    zeta: f32,
+) -> ([(usize, [f32; 4]); 3], [f32; 3]) {
+    let ts = 2.5e-4f32;
+    let d_center = (SPATIAL_FIR_HALF_DELAY as f32) * ts; // 0.020 s
+    let fn_safe = fn_hz.clamp(15.0, 200.0);
+    let zeta_safe = zeta.clamp(0.0, 0.95);
+    let s_z = sqrt_f32((1.0 - zeta_safe * zeta_safe).max(1e-4));
+    let wd = 2.0 * PI * fn_safe * s_z;
+    let t_half = PI / wd;
+    let k_damp = exp_f32(-zeta_safe * PI / s_z);
+    let inv_den = 1.0 / (1.0 + 2.0 * k_damp + k_damp * k_damp);
+    let a_imp = [inv_den, 2.0 * k_damp * inv_den, k_damp * k_damp * inv_den];
+    let t_com = a_imp[1] * t_half + a_imp[2] * (2.0 * t_half);
+    let t_imp = [
+        d_center - t_com,
+        t_half + d_center - t_com,
+        2.0 * t_half + d_center - t_com,
+    ];
+    let mut kernels = [(0usize, [0.0f32; 4]); 3];
+    for i in 0..3 {
+        let tau = t_imp[i] / ts;
+        let tau_floor = (tau as i32) as f32;
+        let k0_signed = (tau_floor as i32) - 1;
+        let k0 = k0_signed.clamp(0, (SPATIAL_FIR_TAPS - 4) as i32) as usize;
+        let mu = tau - ((k0 + 1) as f32);
+        let w0 = -mu * (mu - 1.0) * (mu - 2.0) * (1.0 / 6.0);
+        let w1 = 0.5 * (mu + 1.0) * (mu - 1.0) * (mu - 2.0);
+        let w2 = -0.5 * (mu + 1.0) * mu * (mu - 2.0);
+        let w3 = (mu + 1.0) * mu * (mu - 1.0) * (1.0 / 6.0);
+        kernels[i] = (k0, [w0, w1, w2, w3]);
+    }
+    (kernels, a_imp)
+}
+
+/// Synthesizes the dense 161-tap centered ZVD fractional-delay FIR filter $h[k; x,y]$ at $4.0\text{ kHz}$
+/// for testing and verification of the three algebraic invariants:
+/// 1. Partition of unity: $\sum_{k=0}^{160} h[k] = 1.0$.
+/// 2. Invariant group delay: $T_s \sum_{k=0}^{160} k h[k] = 0.020\text{ s}$ ($80.0$ ticks).
+/// 3. Exact 2nd and 3rd moment preservation via the 3rd-order Cubic Lagrange basis.
+pub fn synthesize_161tap_centered_zvd_fir(fn_hz: f32, zeta: f32) -> [f32; SPATIAL_FIR_TAPS] {
+    let (kernels, amps) = compute_centered_zvd_sparse_taps(fn_hz, zeta);
+    let mut h = [0.0f32; SPATIAL_FIR_TAPS];
+    for i in 0..3 {
+        let (k0, w) = kernels[i];
+        let a = amps[i];
+        for m in 0..4 {
+            h[k0 + m] += a * w[m];
+        }
+    }
+    h
+}

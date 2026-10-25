@@ -1326,6 +1326,107 @@ mod tests {
             assert!(step <= 0.0401, "Smoothing step constraint violated: {}", step);
         }
     }
+
+    #[test]
+    fn test_churchill_bernstein_and_reptation_healing_semi_implicit() {
+        use super::aero_thermal::*;
+
+        let d_char = 0.40e-3;
+
+        // 1. Verify Churchill-Bernstein natural/motion convection at 0% PWM
+        let h_0 = churchill_bernstein_h_conv(0.0, 0.0, 0.0, 0.0, d_char);
+        assert!((h_0 - 63.8).abs() < 0.15, "0% PWM at 0 mm/s should be ~63.8 W/(m^2.K), got {}", h_0);
+
+        let h_150 = churchill_bernstein_h_conv(0.0, 0.0, 150.0, 0.0, d_char);
+        assert!((h_150 - 84.3).abs() < 0.15, "0% PWM at 150 mm/s should be ~84.3 W/(m^2.K), got {}", h_150);
+
+        let h_350 = churchill_bernstein_h_conv(0.0, 0.0, 350.0, 0.0, d_char);
+        assert!((h_350 - 116.9).abs() < 0.15, "0% PWM at 350 mm/s should be ~116.9 W/(m^2.K), got {}", h_350);
+
+        // Forced fan cooling bounds across 0..100 mm/s tool speeds
+        for &v in &[0.0f32, 50.0, 100.0] {
+            let h_25 = churchill_bernstein_h_conv(0.25, 0.0, v, 0.0, d_char);
+            assert!(h_25 >= 327.4 && h_25 <= 328.3, "25% PWM should be 327.5..328.2 W/(m^2.K), got {} at v={}", h_25, v);
+
+            let h_50 = churchill_bernstein_h_conv(0.50, 0.0, v, 0.0, d_char);
+            assert!(h_50 >= 454.7 && h_50 <= 455.2, "50% PWM should be 454.8..455.1 W/(m^2.K), got {} at v={}", h_50, v);
+
+            let h_100 = churchill_bernstein_h_conv(1.00, 0.0, v, 0.0, d_char);
+            assert!(h_100 >= 636.1 && h_100 <= 636.4, "100% PWM should be 636.2..636.3 W/(m^2.K), got {} at v={}", h_100, v);
+        }
+
+        // 2. Unconditional positivity of Strang-Marchuk semi-implicit operator split
+        for &dt in &[0.001f32, 0.01, 0.1, 1.0, 10.0, 100.0] {
+            let mut vox = ThermalVoxelState::new(483.15, AMBIENT_CHAMBER_TEMP_K);
+            let tk = vox.temp_k;
+            let (t_next, dh) = step_thermal_voxel_semi_implicit(
+                &mut vox,
+                tk,
+                tk,
+                AMBIENT_CHAMBER_TEMP_K,
+                AMBIENT_CHAMBER_TEMP_K,
+                650.0,
+                dt,
+            );
+            assert!(t_next > 0.0, "Voxel temperature must remain strictly positive under dt={}", dt);
+            assert!(t_next >= AMBIENT_CHAMBER_TEMP_K - 1e-4, "Temperature should not cool below ambient");
+            assert!(dh >= 0.0 && dh <= 1.0, "Dh must remain in [0, 1]");
+
+            // Even with cold 0 K boundaries and huge dt, positivity is unconditionally preserved
+            let mut cold_vox = ThermalVoxelState::new(483.15, 0.0);
+            let (t_cold, _) = step_thermal_voxel_semi_implicit(
+                &mut cold_vox,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                650.0,
+                dt,
+            );
+            assert!(t_cold > 0.0, "Voxel temperature must remain positive even with 0K boundaries under dt={}", dt);
+        }
+
+        // 3. De Gennes reptation interlayer bond healing progression
+        let mut vox = ThermalVoxelState::new(483.15, 333.15); // 210 C nozzle onto 60 C bed
+        let mut prev_dh = 0.0f32;
+        let mut reached_cooling = false;
+        let h = churchill_bernstein_h_conv(0.50, 0.0, 100.0, 0.0, d_char);
+
+        for _ in 0..200 {
+            let tk = vox.temp_k;
+            let (t_curr, dh) = step_thermal_voxel_semi_implicit(
+                &mut vox,
+                tk,
+                tk,
+                tk,
+                tk,
+                h,
+                0.01,
+            );
+            assert!(dh >= prev_dh, "Dh must be monotonically non-decreasing: {} < {}", dh, prev_dh);
+            prev_dh = dh;
+
+            let t_int = 0.5 * (t_curr + vox.temp_under_k);
+            if t_int <= PLA_GLASS_TRANSITION_TEMP_K {
+                reached_cooling = true;
+                // Once below Tg, heal integral must not grow further
+                let snap_integral = vox.heal_integral;
+                let tk_sub = vox.temp_k;
+                let _ = step_thermal_voxel_semi_implicit(&mut vox, tk_sub, tk_sub, tk_sub, tk_sub, h, 0.05);
+                assert_eq!(vox.heal_integral, snap_integral, "Reptation healing must freeze below Tg");
+                break;
+            }
+        }
+        assert!(reached_cooling, "Bead should cool below Tg within evaluation window");
+        assert!(prev_dh > 0.0, "Interlayer bond healing must accumulate while above Tg");
+
+        // 4. Dynamic fan PWM solver
+        let pwm_low_dh = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.30, 2.0);
+        let pwm_high_dh = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.90, 2.0);
+        assert!(pwm_low_dh >= pwm_high_dh, "Stricter bond healing Dh requirement must demand equal or lower fan PWM");
+        assert!(pwm_low_dh >= 0.0 && pwm_low_dh <= 1.0);
+        assert!(pwm_high_dh >= 0.0 && pwm_high_dh <= 1.0);
+    }
 }
 
 

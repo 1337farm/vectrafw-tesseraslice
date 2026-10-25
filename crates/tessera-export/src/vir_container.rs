@@ -29,7 +29,17 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use vectra_core::math::crc32c;
-use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
+pub use vectra_core::vectra_ir::{
+    FeedforwardEventFlags, VectraIrQuinticSplinePacket, VirCompactPacket64, VirFileHeader64,
+    VirLayerIndexEntry64, VirSegmentPacket128, VIR_FLAG_LAYER_START, VIR_FLAG_PLR_SYNC,
+    VIR_FLAG_SKYHOOK, VIR_FLAG_SYNC_EXT, VIR_PACKET_MAGIC_BYTE, VIR_PACKET_TYPE_COMPACT_64,
+    VIR_PACKET_TYPE_SEGMENT_128,
+};
+
+pub use vectra_core::vectra_ir::{
+    VirCompactPacket64 as VirCompactPacket, VirFileHeader64 as VirHeader,
+    VirLayerIndexEntry64 as VirLayerIndex, VirSegmentPacket128 as VirSplinePacket,
+};
 
 /// Magic identifier bytes for indexed `.vir` container header.
 pub const VIR_MAGIC: [u8; 4] = *b"VIRC";
@@ -421,3 +431,205 @@ impl<'a> VirReader<'a> {
         })
     }
 }
+
+/// Streaming binary container writer for 128-byte cache-aligned spline streams and O(1) layer index table.
+pub struct VirStreamContainerWriter {
+    pub header: VirFileHeader64,
+    pub layer_entries: Vec<VirLayerIndexEntry64>,
+    pub packets: Vec<VirSegmentPacket128>,
+}
+
+impl Default for VirStreamContainerWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VirStreamContainerWriter {
+    pub fn new() -> Self {
+        Self {
+            header: VirFileHeader64::default(),
+            layer_entries: Vec::new(),
+            packets: Vec::new(),
+        }
+    }
+
+    pub fn push_layer(
+        &mut self,
+        z_min_mm: f32,
+        z_max_mm: f32,
+        cum_extrusion_mm3: f64,
+        cum_time_sec: f64,
+        bbox_xy_mm: [f32; 4],
+        packets: &[VirSegmentPacket128],
+    ) {
+        let layer_index = self.layer_entries.len() as u32;
+        let first_segment_id = if let Some(p) = packets.first() {
+            p.segment_id
+        } else {
+            self.packets.len() as u32
+        };
+        let segment_count = packets.len() as u32;
+
+        // Byte offset to first packet of this layer: 64-byte Header + (packets * 128B)
+        let byte_offset = 64 + (self.packets.len() as u64) * 128;
+
+        let mut entry = VirLayerIndexEntry64::new(
+            layer_index,
+            first_segment_id,
+            segment_count,
+            byte_offset,
+            z_min_mm,
+            z_max_mm,
+            cum_extrusion_mm3,
+            cum_time_sec,
+            bbox_xy_mm,
+        );
+        entry.seal();
+        self.layer_entries.push(entry);
+
+        for mut pkt in packets.iter().copied() {
+            pkt.seal();
+            self.packets.push(pkt);
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        let total_packets = self.packets.len() as u32;
+        let total_layers = self.layer_entries.len() as u32;
+        let layer_index_offset = 64 + (total_packets as u64) * 128;
+
+        self.header.layer_count = total_layers;
+        self.header.total_segment_count = total_packets;
+        self.header.layer_index_offset = layer_index_offset;
+        self.header.seal();
+
+        let total_bytes = 64 + (total_packets as usize * 128) + (total_layers as usize * 64);
+        let mut out = Vec::with_capacity(total_bytes);
+
+        // 1. 64-byte Header
+        out.extend_from_slice(&self.header.to_bytes());
+
+        // 2. 128-byte Packets
+        for pkt in &self.packets {
+            out.extend_from_slice(&pkt.to_bytes());
+        }
+
+        // 3. 64-byte Layer Index Table
+        for entry in &self.layer_entries {
+            out.extend_from_slice(&entry.to_bytes());
+        }
+
+        out
+    }
+}
+
+/// Zero-copy reader for 128-byte cache-aligned `.vir` binary streams with O(1) seeking.
+#[derive(Debug)]
+pub struct VirStreamContainerReader<'a> {
+    data: &'a [u8],
+    header: VirFileHeader64,
+    layer_entries: Vec<VirLayerIndexEntry64>,
+}
+
+impl<'a> VirStreamContainerReader<'a> {
+    pub fn open(data: &'a [u8]) -> Result<Self, VirError> {
+        if data.len() < 64 {
+            return Err(VirError::Truncated);
+        }
+        let mut hdr_bytes = [0u8; 64];
+        hdr_bytes.copy_from_slice(&data[0..64]);
+        if &hdr_bytes[0..4] != b"VIR\x01" {
+            return Err(VirError::InvalidMagic);
+        }
+        let header = VirFileHeader64 {
+            magic: [hdr_bytes[0], hdr_bytes[1], hdr_bytes[2], hdr_bytes[3]],
+            version: u16::from_le_bytes([hdr_bytes[4], hdr_bytes[5]]),
+            flags: u16::from_le_bytes([hdr_bytes[6], hdr_bytes[7]]),
+            layer_count: u32::from_le_bytes([hdr_bytes[8], hdr_bytes[9], hdr_bytes[10], hdr_bytes[11]]),
+            total_segment_count: u32::from_le_bytes([hdr_bytes[12], hdr_bytes[13], hdr_bytes[14], hdr_bytes[15]]),
+            layer_index_offset: u64::from_le_bytes([
+                hdr_bytes[16], hdr_bytes[17], hdr_bytes[18], hdr_bytes[19], hdr_bytes[20],
+                hdr_bytes[21], hdr_bytes[22], hdr_bytes[23],
+            ]),
+            bed_temp_target_c: f32::from_le_bytes([hdr_bytes[24], hdr_bytes[25], hdr_bytes[26], hdr_bytes[27]]),
+            nozzle_temp_target_c: f32::from_le_bytes([hdr_bytes[28], hdr_bytes[29], hdr_bytes[30], hdr_bytes[31]]),
+            build_volume_min: [
+                f32::from_le_bytes([hdr_bytes[32], hdr_bytes[33], hdr_bytes[34], hdr_bytes[35]]),
+                f32::from_le_bytes([hdr_bytes[36], hdr_bytes[37], hdr_bytes[38], hdr_bytes[39]]),
+                f32::from_le_bytes([hdr_bytes[40], hdr_bytes[41], hdr_bytes[42], hdr_bytes[43]]),
+            ],
+            build_volume_max: [
+                f32::from_le_bytes([hdr_bytes[44], hdr_bytes[45], hdr_bytes[46], hdr_bytes[47]]),
+                f32::from_le_bytes([hdr_bytes[48], hdr_bytes[49], hdr_bytes[50], hdr_bytes[51]]),
+                f32::from_le_bytes([hdr_bytes[52], hdr_bytes[53], hdr_bytes[54], hdr_bytes[55]]),
+            ],
+            reserved: [hdr_bytes[56], hdr_bytes[57], hdr_bytes[58], hdr_bytes[59]],
+            crc32c: u32::from_le_bytes([hdr_bytes[60], hdr_bytes[61], hdr_bytes[62], hdr_bytes[63]]),
+        };
+        if !header.verify() {
+            return Err(VirError::InvalidHeaderCrc);
+        }
+
+        let layer_table_offset = header.layer_index_offset as usize;
+        let expected_table_bytes = header.layer_count as usize * 64;
+        if data.len() < layer_table_offset + expected_table_bytes {
+            return Err(VirError::Truncated);
+        }
+
+        let mut layer_entries = Vec::with_capacity(header.layer_count as usize);
+        for i in 0..header.layer_count as usize {
+            let start = layer_table_offset + i * 64;
+            let mut entry_bytes = [0u8; 64];
+            entry_bytes.copy_from_slice(&data[start..start + 64]);
+            let entry = VirLayerIndexEntry64::from_bytes(&entry_bytes);
+            if !entry.verify() {
+                return Err(VirError::InvalidFooterCrc);
+            }
+            layer_entries.push(entry);
+        }
+
+        Ok(Self {
+            data,
+            header,
+            layer_entries,
+        })
+    }
+
+    #[inline(always)]
+    pub fn layer_count(&self) -> u32 {
+        self.header.layer_count
+    }
+
+    #[inline(always)]
+    pub fn total_segment_count(&self) -> u32 {
+        self.header.total_segment_count
+    }
+
+    #[inline(always)]
+    pub fn header(&self) -> &VirFileHeader64 {
+        &self.header
+    }
+
+    #[inline(always)]
+    pub fn layer_entry(&self, layer: u32) -> Option<&VirLayerIndexEntry64> {
+        self.layer_entries.get(layer as usize)
+    }
+
+    /// Performs an O(1) seek directly to the segment packet within the container.
+    pub fn seek_segment(&self, layer: u32, segment_id: u32) -> Result<VirSegmentPacket128, VirError> {
+        let entry = self.layer_entry(layer).ok_or(VirError::InvalidLayerIndex)?;
+        let offset = entry.seek_segment_offset(segment_id, 128) as usize;
+        if self.data.len() < offset + 128 {
+            return Err(VirError::PacketIndexOutOfBounds);
+        }
+        let mut buf = [0u8; 128];
+        buf.copy_from_slice(&self.data[offset..offset + 128]);
+        let pkt = VirSegmentPacket128::from_bytes(&buf);
+        if !pkt.verify() {
+            return Err(VirError::PacketCorrupted(segment_id as usize));
+        }
+        Ok(pkt)
+    }
+}
+

@@ -24,8 +24,11 @@ pub use gx_header::{
     GX_THUMBNAIL_WIDTH,
 };
 pub use vir_container::{
-    VirError, VirLayerEntry, VirReader, VirWriter, VIR_FOOTER_MAGIC, VIR_FOOTER_SIZE,
-    VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_MAGIC, VIR_PACKET_RECORD_SIZE, VIR_VERSION,
+    VirCompactPacket, VirCompactPacket64, VirError, VirFileHeader64, VirHeader, VirLayerEntry,
+    VirLayerIndex, VirLayerIndexEntry64, VirReader, VirSegmentPacket128, VirSplinePacket,
+    VirStreamContainerReader, VirStreamContainerWriter, VirWriter, VIR_FOOTER_MAGIC,
+    VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_MAGIC, VIR_PACKET_RECORD_SIZE,
+    VIR_VERSION,
 };
 
 #[cfg(test)]
@@ -560,5 +563,81 @@ mod tests {
         assert_eq!(reader.seek_layer(10), None);
         assert_eq!(reader.packets_from(10), Err(VirError::InvalidLayerIndex));
         assert_eq!(reader.packet_at(20), Err(VirError::PacketIndexOutOfBounds));
+    }
+
+    #[test]
+    fn test_vir_stream_container_128_and_o1_plr_seek() {
+        assert_eq!(core::mem::size_of::<VirSegmentPacket128>(), 128);
+        assert_eq!(core::mem::align_of::<VirSegmentPacket128>(), 64);
+        assert_eq!(core::mem::size_of::<VirCompactPacket64>(), 64);
+        assert_eq!(core::mem::align_of::<VirCompactPacket64>(), 64);
+        assert_eq!(core::mem::size_of::<VirLayerIndexEntry64>(), 64);
+        assert_eq!(core::mem::align_of::<VirLayerIndexEntry64>(), 64);
+
+        let mut writer = VirStreamContainerWriter::new();
+        let mut global_seg_id = 0u32;
+
+        for layer in 0..5 {
+            let mut pkts = Vec::new();
+            for seg in 0..10 {
+                let mut p = VirSegmentPacket128::default();
+                p.segment_id = global_seg_id;
+                p.x_c[0] = (layer as f32) * 10.0 + (seg as f32);
+                p.y_c[0] = 50.0;
+                p.z_c[0] = (layer as f32 + 1.0) * 0.20;
+                p.seal();
+                pkts.push(p);
+                global_seg_id += 1;
+            }
+
+            writer.push_layer(
+                (layer as f32 + 1.0) * 0.20,
+                (layer as f32 + 1.0) * 0.20,
+                (layer as f64 + 1.0) * 15.0,
+                (layer as f64 + 1.0) * 2.5,
+                [0.0, 0.0, 220.0, 220.0],
+                &pkts,
+            );
+        }
+
+        let container_bytes = writer.finish();
+        let reader = VirStreamContainerReader::open(&container_bytes)
+            .expect("Stream container must open successfully");
+
+        assert_eq!(reader.layer_count(), 5);
+        assert_eq!(reader.total_segment_count(), 50);
+
+        // O(1) random-access seeking for Power-Loss Recovery across layers
+        for layer in 0..5 {
+            let entry = reader.layer_entry(layer).expect("Layer entry must exist");
+            assert_eq!(entry.layer_index(), layer);
+            assert_eq!(entry.first_segment_id(), layer * 10);
+            assert_eq!(entry.segment_count(), 10);
+
+            for seg in 0..10 {
+                let seg_id = layer * 10 + seg;
+                let pkt = reader.seek_segment(layer, seg_id).expect("Seek must succeed");
+                assert_eq!(pkt.segment_id, seg_id);
+                assert!((pkt.x_c[0] - ((layer as f32) * 10.0 + (seg as f32))).abs() < 1e-4);
+                assert!(pkt.verify());
+            }
+        }
+
+        // Out of bounds seeking
+        assert!(matches!(reader.seek_segment(5, 50), Err(VirError::InvalidLayerIndex)));
+
+        // Tamper detection
+        let mut corrupted_bytes = container_bytes.clone();
+        // Mutate a byte in layer 2 segment 23
+        let layer2_entry = reader.layer_entry(2).unwrap();
+        let offset = layer2_entry.seek_segment_offset(23, 128) as usize;
+        corrupted_bytes[offset + 25] ^= 0xAA;
+
+        let corrupted_reader = VirStreamContainerReader::open(&corrupted_bytes)
+            .expect("Corrupted container with intact header can open");
+        assert!(matches!(
+            corrupted_reader.seek_segment(2, 23),
+            Err(VirError::PacketCorrupted(23))
+        ));
     }
 }

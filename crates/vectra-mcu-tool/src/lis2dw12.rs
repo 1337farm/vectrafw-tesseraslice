@@ -162,3 +162,77 @@ impl Default for Lis2dw12PingPongDmaBuffer {
     }
 }
 
+/// Real-time 1D Kalman Filter & 4 kHz Tustin Biquad Skyhook Velocity Observer running on the
+/// Toolhead E-Board MCU (`N32G455x` @ 144 MHz) for local `LIS2DW12` inertial acceleration fusion.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolheadSkyhookKalmanFilter {
+    /// Estimated planar accelerations $[\hat{a}_x, \hat{a}_y]$ in $\text{mm/s}^2$.
+    pub est_accel_mms2: [f32; 2],
+    /// Kalman error covariance $[P_x, P_y]$.
+    pub err_cov: [f32; 2],
+    /// Process noise covariance $Q$.
+    pub q_noise: f32,
+    /// Measurement noise covariance $R$.
+    pub r_noise: f32,
+    /// Biquad delay states for 4 kHz Tustin Band-Pass Velocity Observer ($f_{\text{hp}} = 12\text{ Hz}$).
+    pub obs_w1: [f32; 2],
+    pub obs_w2: [f32; 2],
+}
+
+impl ToolheadSkyhookKalmanFilter {
+    pub const fn new() -> Self {
+        Self {
+            est_accel_mms2: [0.0, 0.0],
+            err_cov: [1.0, 1.0],
+            q_noise: 0.05,
+            r_noise: 0.25,
+            obs_w1: [0.0, 0.0],
+            obs_w2: [0.0, 0.0],
+        }
+    }
+
+    /// Ingests an `AccelTelemetryFrame` (in milli-g units, $1\text{ mg} = 9.80665\text{ mm/s}^2$),
+    /// subtracts commanded rigid-body acceleration `cmd_accel_xy_mms2`, fuses the residual innovation
+    /// via a scalar Kalman filter, and updates the 4 kHz Tustin Biquad Band-Pass Velocity Observer
+    /// to return the modal vibration velocity estimate $[\hat{v}_{\text{vib},x}, \hat{v}_{\text{vib},y}]$ in $\text{mm/s}$.
+    #[inline(always)]
+    pub fn ingest_frame_and_estimate_vibration_vel(
+        &mut self,
+        frame: &AccelTelemetryFrame,
+        cmd_accel_xy_mms2: [f32; 2],
+    ) -> [f32; 2] {
+        const MG_TO_MMS2: f32 = 9.80665;
+        let meas_x = (frame.accel_x_mg as f32) * MG_TO_MMS2;
+        let meas_y = (frame.accel_y_mg as f32) * MG_TO_MMS2;
+        let raw_res = [
+            meas_x - cmd_accel_xy_mms2[0],
+            meas_y - cmd_accel_xy_mms2[1],
+        ];
+
+        // 1. Scalar Kalman filter state update per axis
+        for axis in 0..2 {
+            let p_pred = self.err_cov[axis] + self.q_noise;
+            let k = p_pred / (p_pred + self.r_noise);
+            self.est_accel_mms2[axis] += k * (raw_res[axis] - self.est_accel_mms2[axis]);
+            self.err_cov[axis] = (1.0 - k) * p_pred;
+        }
+
+        // 2. 4 kHz Tustin Biquad Band-Pass Velocity Observer (f_hp = 12 Hz)
+        let (b0, a1, a2) = (1.2332e-4f32, -1.97334f32, 0.97369f32);
+        let mut v_vib = [0.0f32; 2];
+        for axis in 0..2 {
+            let w0 = self.est_accel_mms2[axis] - a1 * self.obs_w1[axis] - a2 * self.obs_w2[axis];
+            v_vib[axis] = b0 * (w0 - self.obs_w2[axis]);
+            self.obs_w2[axis] = self.obs_w1[axis];
+            self.obs_w1[axis] = w0;
+        }
+        v_vib
+    }
+}
+
+impl Default for ToolheadSkyhookKalmanFilter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+

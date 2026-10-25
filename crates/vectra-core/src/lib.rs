@@ -416,4 +416,109 @@ mod tests {
         assert_eq!(core::mem::size_of::<VectraIrQuinticSplinePacket>(), 108);
         assert_eq!(core::mem::align_of::<VectraIrQuinticSplinePacket>(), 4);
     }
+
+    #[test]
+    fn test_pillar5_cache_aligned_vir_packets_and_o1_plr_seek() {
+        use super::vectra_ir::{
+            VirCompactPacket64, VirFileHeader64, VirLayerIndexEntry64, VirSegmentPacket128,
+            VIR_FLAG_LAYER_START, VIR_FLAG_PLR_SYNC, VIR_PACKET_MAGIC_BYTE,
+            VIR_PACKET_TYPE_COMPACT_64, VIR_PACKET_TYPE_SEGMENT_128,
+        };
+
+        // 1. Exact Cache-Alignment & Size Verification (64B / 128B)
+        assert_eq!(core::mem::size_of::<VirSegmentPacket128>(), 128);
+        assert_eq!(core::mem::align_of::<VirSegmentPacket128>(), 64);
+
+        assert_eq!(core::mem::size_of::<VirCompactPacket64>(), 64);
+        assert_eq!(core::mem::align_of::<VirCompactPacket64>(), 64);
+
+        assert_eq!(core::mem::size_of::<VirLayerIndexEntry64>(), 64);
+        assert_eq!(core::mem::align_of::<VirLayerIndexEntry64>(), 64);
+
+        assert_eq!(core::mem::size_of::<VirFileHeader64>(), 64);
+        assert_eq!(core::mem::align_of::<VirFileHeader64>(), 64);
+
+        // 2. VirSegmentPacket128 CRC32-C Sealing, Corruption Detection & Eval
+        let mut pkt128 = VirSegmentPacket128::default();
+        pkt128.segment_id = 42;
+        pkt128.flags = VIR_FLAG_LAYER_START | VIR_FLAG_PLR_SYNC;
+        pkt128.x_c = [10.0, 50.0, 0.0, 0.0, 0.0, 0.0];
+        pkt128.y_c = [20.0, 30.0, 0.0, 0.0, 0.0, 0.0];
+        pkt128.z_c = [0.20, 0.0, 0.0, 0.0, 0.0, 0.0];
+        pkt128.seal();
+        assert!(pkt128.verify(), "Sealed 128B packet must verify CRC-32C");
+
+        let p_mid = pkt128.eval_position(0.5);
+        assert!((p_mid[0] - 35.0).abs() < 1e-4);
+        assert!((p_mid[1] - 35.0).abs() < 1e-4);
+        assert!((p_mid[2] - 0.20).abs() < 1e-4);
+
+        let bytes128 = pkt128.to_bytes();
+        assert_eq!(bytes128[0], VIR_PACKET_MAGIC_BYTE);
+        assert_eq!(bytes128[1], VIR_PACKET_TYPE_SEGMENT_128);
+        let recovered128 = VirSegmentPacket128::from_bytes(&bytes128);
+        assert_eq!(recovered128, pkt128);
+
+        // Tamper test
+        let mut bad_bytes128 = bytes128;
+        bad_bytes128[30] ^= 0x55;
+        let corrupted128 = VirSegmentPacket128::from_bytes(&bad_bytes128);
+        assert!(!corrupted128.verify(), "Tampered 128B packet must fail CRC verification");
+
+        // 3. VirCompactPacket64 CRC32-C Sealing & Roundtrip
+        let mut pkt64 = VirCompactPacket64::default();
+        pkt64.segment_id = 100;
+        pkt64.xyz_start_mm = [15.0, 25.0, 0.40];
+        pkt64.seal();
+        assert!(pkt64.verify(), "Sealed 64B packet must verify CRC-32C");
+
+        let bytes64 = pkt64.to_bytes();
+        assert_eq!(bytes64[0], VIR_PACKET_MAGIC_BYTE);
+        assert_eq!(bytes64[1], VIR_PACKET_TYPE_COMPACT_64);
+        let recovered64 = VirCompactPacket64::from_bytes(&bytes64);
+        assert_eq!(recovered64, pkt64);
+
+        // 4. VirLayerIndexEntry64 O(1) Seek & CRC32-C
+        let mut layer_entry = VirLayerIndexEntry64::new(
+            5,
+            500,
+            80,
+            64_000,
+            1.00,
+            1.20,
+            450.5,
+            120.0,
+            [10.0, 10.0, 210.0, 210.0],
+        );
+        layer_entry.seal();
+        assert!(layer_entry.verify(), "Sealed layer entry must verify CRC-32C");
+
+        // Transparent field access and accessor methods
+        assert_eq!(layer_entry.layer_index(), 5);
+        assert_eq!(layer_entry.first_segment_id(), 500);
+        assert_eq!(layer_entry.segment_count(), 80);
+        assert_eq!(layer_entry.byte_offset(), 64_000);
+
+        // O(1) seek formula: byte_offset + (seg_id - first_segment_id) * 128
+        let seek_500 = layer_entry.seek_segment_offset(500, 128);
+        assert_eq!(seek_500, 64_000);
+
+        let seek_550 = layer_entry.seek_segment_offset(550, 128);
+        assert_eq!(seek_550, 64_000 + 50 * 128);
+
+        let entry_bytes = layer_entry.to_bytes();
+        let recovered_entry = VirLayerIndexEntry64::from_bytes(&entry_bytes);
+        assert_eq!(recovered_entry, layer_entry);
+        assert!(recovered_entry.verify());
+
+        // 5. VirFileHeader64
+        let mut hdr = VirFileHeader64::default();
+        hdr.layer_count = 100;
+        hdr.total_segment_count = 10_000;
+        hdr.layer_index_offset = 128_000;
+        hdr.seal();
+        assert!(hdr.verify());
+        let hdr_bytes = hdr.to_bytes();
+        assert_eq!(&hdr_bytes[0..4], b"VIR\x01");
+    }
 }

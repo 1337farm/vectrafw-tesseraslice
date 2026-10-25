@@ -388,6 +388,339 @@ impl NonNewtonianMeltSolver {
     }
 }
 
+/// Complete Arrhenius/WLF-Shifted Carreau-Yasuda Rheology Profile with Weissenberg-Rabinowitsch,
+/// Bagley Entrance Correction, Tanner Viscoelastic Die Swell, and Differential Flatness Compliance
+/// (Pillar 2, Section 2.1–2.3).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RheologyProfile {
+    /// Reference temperature $T_{\text{ref}}$ [$\text{K}$] (e.g., $483.15\text{ K} = 210^\circ\text{C}$).
+    pub t_ref_k: f64,
+    /// Glass transition temperature $T_g$ [$\text{K}$] (e.g., $333.15\text{ K} = 60^\circ\text{C}$).
+    pub t_glass_k: f64,
+    /// Arrhenius activation ratio $E_a / R_{\text{gas}}$ [$\text{K}$] (e.g., $7817.7\text{ K}$ for PLA).
+    pub e_act_over_r: f64,
+    /// WLF constant $C_1$ (e.g., $17.44$).
+    pub wlf_c1: f64,
+    /// WLF constant $C_2$ [$\text{K}$] (e.g., $51.6\text{ K}$).
+    pub wlf_c2: f64,
+    /// Zero-shear viscosity at $T_{\text{ref}}$ [$\text{Pa}\cdot\text{s}$].
+    pub eta_0_ref: f64,
+    /// Infinite-shear viscosity at $T_{\text{ref}}$ [$\text{Pa}\cdot\text{s}$].
+    pub eta_inf_ref: f64,
+    /// Characteristic relaxation time at $T_{\text{ref}}$ [$\text{s}$].
+    pub lambda_ref: f64,
+    /// Yasuda transition breadth parameter $a$.
+    pub yasuda_a: f64,
+    /// Power-law shear-thinning index $n \in (0, 1)$.
+    pub power_n: f64,
+    /// Baseline Bagley entrance constant $n_{B,0}$.
+    pub bagley_n0: f64,
+    /// Viscoelastic Bagley coefficient $\alpha_B$.
+    pub bagley_alpha: f64,
+    /// First normal stress difference coefficient $\alpha_N$.
+    pub normal_alpha: f64,
+    /// Capillary orifice radius $R_{\text{cap}}$ [$\text{m}$] ($0.0002\text{ m}$ for $0.40\text{ mm}$ nozzle).
+    pub r_cap_m: f64,
+    /// Capillary land length $L_{\text{cap}}$ [$\text{m}$] ($0.0008\text{ m}$).
+    pub l_cap_m: f64,
+    /// Solid filament cross-sectional area $A_{\text{fil}}$ [$\text{m}^2$] ($2.40528 \times 10^{-6}\text{ m}^2$).
+    pub a_fil_m2: f64,
+    /// Total hydro-mechanical compliance $C_{\text{hyd}}$ [$\text{m}^3/\text{Pa}$] ($1.7840 \times 10^{-16}\text{ m}^3/\text{Pa}$).
+    pub c_hyd_m3_pa: f64,
+}
+
+impl RheologyProfile {
+    /// Audited Flashforge Adventurer 5M PLA rheology profile from `RESEARCH_SPEC.md` Section 2.1–2.3.
+    pub const fn ad5m_pla_default() -> Self {
+        Self {
+            t_ref_k: 483.15,        // 210 C
+            t_glass_k: 333.15,      // 60 C
+            e_act_over_r: 7817.705, // 65.0 kJ/mol / 8.31446 J/(mol.K)
+            wlf_c1: 17.44,
+            wlf_c2: 51.6,
+            eta_0_ref: 1250.0,
+            eta_inf_ref: 1.5,
+            lambda_ref: 0.045,
+            yasuda_a: 1.8,
+            power_n: 0.32,
+            bagley_n0: 1.45,
+            bagley_alpha: 0.35,
+            normal_alpha: 0.85,
+            r_cap_m: 0.0002,
+            l_cap_m: 0.0008,
+            a_fil_m2: 2.405281875e-6,
+            c_hyd_m3_pa: 1.7840e-16,
+        }
+    }
+}
+
+/// Output of the Differential Flatness Proactive Extruder Solver at a $250\ \mu\text{s}$ ($4.0\text{ kHz}$) tick.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtruderFlatnessOutput {
+    /// Commanded solid filament extruder velocity $\dot{E}(t)$ [$\text{mm/s}$].
+    pub e_vel_mms: f64,
+    /// Predicted instantaneous melt-pool barrel pressure $\Delta P(t)$ [$\text{Pa}$].
+    pub delta_p_pa: f64,
+    /// Predicted Barus viscoelastic die swell ratio $B = d_{\text{bead}} / d_{\text{orifice}}$.
+    pub die_swell_ratio: f64,
+    /// Predicted filament drive force $F_{\text{drive}}(t)$ [$\text{N}$].
+    pub f_drive_n: f64,
+    /// Instantaneous local tangent advance time constant $\tau_{\text{diff}}(Q_{\text{out}}, T)$ [$\text{s}$].
+    pub tau_diff_sec: f64,
+    /// Secant (linear heuristic) advance time $\tau_{\text{secant}}(Q_{\text{out}}, T)$ [$\text{s}$].
+    pub tau_secant_sec: f64,
+}
+
+/// Fast `#![no_std]` natural exponential $e^x$ for `f64` using IEEE-754 range reduction and 7th-order Taylor polynomial.
+#[inline(always)]
+pub fn exp_f64_fast(x: f64) -> f64 {
+    if x > 700.0 {
+        return f64::INFINITY;
+    }
+    if x < -700.0 {
+        return 0.0;
+    }
+    const LN_2: f64 = core::f64::consts::LN_2;
+    const INV_LN_2: f64 = core::f64::consts::LOG2_E;
+    let kf = if x * INV_LN_2 >= 0.0 {
+        ((x * INV_LN_2 + 0.5) as i64) as f64
+    } else {
+        ((x * INV_LN_2 - 0.5) as i64) as f64
+    };
+    let k = kf as i64;
+    let r = x - kf * LN_2;
+    let exp_r = 1.0
+        + r * (1.0
+            + r * (0.5
+                + r * ((1.0 / 6.0)
+                    + r * ((1.0 / 24.0)
+                        + r * ((1.0 / 120.0)
+                            + r * ((1.0 / 720.0) + r * (1.0 / 5040.0)))))));
+    if k < -1022 {
+        0.0
+    } else if k > 1023 {
+        f64::INFINITY
+    } else {
+        let scale = f64::from_bits(((k + 1023) as u64) << 52);
+        exp_r * scale
+    }
+}
+
+/// Fast `#![no_std]` natural logarithm $\ln(x)$ for `f64` using IEEE-754 mantissa extraction and Pade/series expansion.
+#[inline(always)]
+pub fn ln_f64_fast(x: f64) -> f64 {
+    if x <= 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    let bits = x.to_bits();
+    let exp_raw = ((bits >> 52) & 0x7FF) as i64;
+    let k = exp_raw - 1023;
+    let m = f64::from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | (1023u64 << 52));
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    let poly = u
+        * (1.0
+            + u2 * ((1.0 / 3.0)
+                + u2 * ((1.0 / 5.0)
+                    + u2 * ((1.0 / 7.0)
+                        + u2 * ((1.0 / 9.0) + u2 * ((1.0 / 11.0) + u2 * (1.0 / 13.0)))))));
+    (k as f64) * core::f64::consts::LN_2 + 2.0 * poly
+}
+
+/// Fast `#![no_std]` power function $a^b$ for `f64` avoiding external libm dependencies.
+#[inline(always)]
+pub fn pow_f64_fast(base: f64, exp: f64) -> f64 {
+    if exp == 0.0 {
+        return 1.0;
+    }
+    if base <= 0.0 {
+        0.0
+    } else {
+        exp_f64_fast(exp * ln_f64_fast(base))
+    }
+}
+
+/// Evaluates the Time-Temperature Superposition (TTS) shift factor $a_T(T)$ and its temperature
+/// derivative $\frac{da_T}{dT}$ using WLF for $T \le T_g + 100\text{ K}$ and Arrhenius for $T > T_g + 100\text{ K}$
+/// (Pillar 2, Section 2.1 & 2.3).
+#[inline(always)]
+pub fn shift_factor_at(prof: &RheologyProfile, temp_k: f64) -> (f64, f64) {
+    if temp_k <= prof.t_glass_k + 100.0 {
+        let dt = temp_k - prof.t_ref_k;
+        let denom = if prof.wlf_c2 + dt > 1.0 {
+            prof.wlf_c2 + dt
+        } else {
+            1.0
+        };
+        let ln10 = core::f64::consts::LN_10;
+        let a_t = exp_f64_fast(-prof.wlf_c1 * dt * ln10 / denom);
+        let da_dt = -a_t * (prof.wlf_c1 * prof.wlf_c2 * ln10) / (denom * denom);
+        (a_t, da_dt)
+    } else {
+        let a_t = exp_f64_fast(prof.e_act_over_r * (1.0 / temp_k - 1.0 / prof.t_ref_k));
+        let da_dt = -a_t * prof.e_act_over_r / (temp_k * temp_k);
+        (a_t, da_dt)
+    }
+}
+
+/// Evaluates total nozzle backpressure $\Phi(Q_{\text{out}}, T)$ [$\text{Pa}$], Barus viscoelastic die swell
+/// ratio $B(Q_{\text{out}}, T)$ (Tanner theory), and effective relaxation time $\lambda_{\text{eff}}(Q_{\text{out}}, T)$ [$\text{s}$]
+/// using the exact analytical Weissenberg-Rabinowitsch wall shear rate correction and Bagley end-correction
+/// (Pillar 2, Section 2.1 & 2.3).
+#[inline(always)]
+pub fn eval_pressure_and_swell(
+    prof: &RheologyProfile,
+    q_m3s: f64,
+    temp_k: f64,
+) -> (f64, f64, f64) {
+    if q_m3s <= 1e-15 {
+        return (0.0, 1.13, 0.0);
+    }
+    let (a_t, _) = shift_factor_at(prof, temp_k);
+    let e0 = prof.eta_0_ref * a_t;
+    let einf = prof.eta_inf_ref * a_t;
+    let lam = prof.lambda_ref * a_t;
+    let r3 = prof.r_cap_m * prof.r_cap_m * prof.r_cap_m;
+
+    // Apparent wall shear rate and exact closed-form Weissenberg-Rabinowitsch correction
+    let g_app = 4.0 * q_m3s / (core::f64::consts::PI * r3);
+    let u_cy = pow_f64_fast(lam * g_app, prof.yasuda_a);
+    let p_exp = (prof.power_n - 1.0) / prof.yasuda_a;
+    let base_pow = pow_f64_fast(1.0 + u_cy, p_exp);
+    let eta_app = einf + (e0 - einf) * base_pow;
+    let n_eff = (einf
+        + (e0 - einf) * pow_f64_fast(1.0 + u_cy, p_exp - 1.0) * (1.0 + prof.power_n * u_cy))
+        / eta_app;
+    let g_w = g_app * (3.0 * n_eff + 1.0) / (4.0 * n_eff);
+    let u_w = pow_f64_fast(lam * g_w, prof.yasuda_a);
+    let w_pow = pow_f64_fast(1.0 + u_w, p_exp);
+    let eta_w = einf + (e0 - einf) * w_pow;
+    let tau_w = eta_w * g_w;
+
+    // Viscoelastic recoverable shear s_R with capillary residence relaxation
+    let v_cap = q_m3s / (core::f64::consts::PI * prof.r_cap_m * prof.r_cap_m);
+    let t_res = prof.l_cap_m / (v_cap + 1e-12);
+    let s_r = prof.normal_alpha
+        * pow_f64_fast(lam * g_w, prof.power_n)
+        * exp_f64_fast(-0.15 * t_res / lam);
+    let n_bagley = prof.bagley_n0 + prof.bagley_alpha * s_r;
+    let delta_p = (2.0 * prof.l_cap_m / prof.r_cap_m + 2.0 * n_bagley) * tau_w;
+    let swell_b = pow_f64_fast(1.0 + 0.5 * s_r * s_r, 1.0 / 6.0) + 0.13;
+    let lam_eff = lam * w_pow;
+    (delta_p, swell_b, lam_eff)
+}
+
+/// Computes the proactive flat-output extruder velocity command $\dot{E}(t)$, instantaneous melt-pool
+/// barrel pressure $\Delta P(t)$, Barus die-swell ratio $B$, filament drive force $F_{\text{drive}}$,
+/// and local tangent vs. secant advance time constants (Pillar 2, Section 2.2–2.3):
+/// $$Q_{\text{in}}(t) = Q_{\text{out}}(t) + C_{\text{hyd}} \left(\frac{d\Phi}{dt} + \lambda_{\text{eff}} \frac{d^2\Phi}{dt^2}\right)$$
+pub fn compute_proactive_extruder_flatness(
+    prof: &RheologyProfile,
+    q_mm3s: f64,
+    dq_dt_mm3s2: f64,
+    d2q_dt2_mm3s3: f64,
+    temp_k: f64,
+    dtemp_dt_ks: f64,
+) -> ExtruderFlatnessOutput {
+    let q_m3s = if q_mm3s > 0.0 { q_mm3s * 1e-9 } else { 0.0 };
+    let dq_m3s2 = dq_dt_mm3s2 * 1e-9;
+    let d2q_m3s3 = d2q_dt2_mm3s3 * 1e-9;
+    let (p0, swell_b, lam_eff) = eval_pressure_and_swell(prof, q_m3s, temp_k);
+
+    // Exact tangent partial derivatives dPhi/dQ and dPhi/dT
+    let eps_q = 1e-13;
+    let (p_qp, _, _) = eval_pressure_and_swell(prof, q_m3s + eps_q, temp_k);
+    let q_minus = if q_m3s - eps_q > 1e-15 {
+        q_m3s - eps_q
+    } else {
+        1e-15
+    };
+    let (p_qm, _, _) = eval_pressure_and_swell(prof, q_minus, temp_k);
+    let dphi_dq = (p_qp - p_qm) / ((q_m3s + eps_q) - q_minus);
+
+    let (a_t, da_dt) = shift_factor_at(prof, temp_k);
+    let dphi_dt = p0 * (da_dt / a_t);
+
+    // Viscoelastic barrel pressure and flat-output extruder velocity
+    let dphi_time = dphi_dq * dq_m3s2 + dphi_dt * dtemp_dt_ks;
+    let d2phi_time2 = dphi_dq * d2q_m3s3;
+    let delta_p_inst = p0 + lam_eff * dphi_time;
+    let q_in_m3s = q_m3s + prof.c_hyd_m3_pa * (dphi_time + lam_eff * d2phi_time2);
+    let e_vel_mms = (q_in_m3s / prof.a_fil_m2) * 1e3;
+
+    let tau_diff_sec = prof.c_hyd_m3_pa * dphi_dq;
+    let tau_secant_sec = if q_m3s > 1e-15 {
+        prof.c_hyd_m3_pa * (p0 / q_m3s)
+    } else {
+        tau_diff_sec
+    };
+
+    ExtruderFlatnessOutput {
+        e_vel_mms,
+        delta_p_pa: delta_p_inst,
+        die_swell_ratio: swell_b,
+        f_drive_n: delta_p_inst * prof.a_fil_m2,
+        tau_diff_sec,
+        tau_secant_sec,
+    }
+}
+
+/// Fixed-point Q16.16 fast Carreau-Yasuda and Barus die-swell evaluator for deterministic
+/// single-cycle Cortex-M4F / Cortex-A7 execution without transcendental floating-point bottlenecks.
+pub struct FixedPointRheologyLut {
+    /// Precomputed tangent advance time $\tau_{\text{diff}}(Q)$ in microseconds across $Q \in [0, 35]\text{ mm}^3/\text{s}$ (36 entries).
+    pub tau_diff_us_table: [u32; 36],
+    /// Precomputed Barus die swell ratio $B(Q)$ in `FixedQ16_16` across $Q \in [0, 35]\text{ mm}^3/\text{s}$ (36 entries).
+    pub swell_q16_table: [vectra_core::fixed_point::FixedQ16_16; 36],
+}
+
+impl FixedPointRheologyLut {
+    /// Builds the 36-point fixed-point lookup table for $Q \in [0, 35]\text{ mm}^3/\text{s}$ at reference temperature $T_K$.
+    pub fn from_profile(prof: &RheologyProfile, temp_k: f64) -> Self {
+        use vectra_core::fixed_point::FixedQ16_16;
+        let mut tau_diff_us_table = [0u32; 36];
+        let mut swell_q16_table = [FixedQ16_16::ONE; 36];
+
+        for q_int in 0..36 {
+            let q_mm3s = if q_int == 0 { 0.5 } else { q_int as f64 };
+            let out = compute_proactive_extruder_flatness(prof, q_mm3s, 0.0, 0.0, temp_k, 0.0);
+            tau_diff_us_table[q_int] = (out.tau_diff_sec * 1e6) as u32;
+            swell_q16_table[q_int] = FixedQ16_16::from_f32(out.die_swell_ratio as f32);
+        }
+        Self {
+            tau_diff_us_table,
+            swell_q16_table,
+        }
+    }
+
+    /// Evaluates `(tau_diff_us, die_swell_q16)` at flow rate `q_mm3s_q16` in $\mathcal{O}(1)$ integer operations
+    /// without any transcendental floating-point calls.
+    #[inline(always)]
+    pub fn sample_fast(
+        &self,
+        q_mm3s_q16: vectra_core::fixed_point::FixedQ16_16,
+    ) -> (u32, vectra_core::fixed_point::FixedQ16_16) {
+        use vectra_core::fixed_point::FixedQ16_16;
+        let raw = q_mm3s_q16.0.max(0);
+        let idx = ((raw >> 16) as usize).min(34);
+        let frac = (raw & 0xFFFF) as u32;
+        let t0 = self.tau_diff_us_table[idx];
+        let t1 = self.tau_diff_us_table[idx + 1];
+        let tau_us = if t1 >= t0 {
+            t0 + (((t1 - t0) * frac) >> 16)
+        } else {
+            t0 - (((t0 - t1) * frac) >> 16)
+        };
+
+        let s0 = self.swell_q16_table[idx].0;
+        let s1 = self.swell_q16_table[idx + 1].0;
+        let swell_raw = s0 + (((s1 - s0) as i64 * (frac as i64)) >> 16) as i32;
+        (tau_us, FixedQ16_16(swell_raw))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

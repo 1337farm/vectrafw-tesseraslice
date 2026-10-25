@@ -4,6 +4,10 @@
 //! verification, and generates deterministic collision-free 8-step recovery execution plans.
 
 use vectra_core::math::crc32c;
+use vectra_core::vectra_ir::{VirLayerIndexEntry64, VirSegmentPacket128};
+
+/// Stride in bytes of each full 3D quintic packet in the `.vir` stream.
+pub const VIR_SEGMENT_STRIDE_BYTES: u64 = 128;
 
 /// Magic header identifier (`"VPLR"` = `0x5650_4C52`).
 pub const PLR_MAGIC: u32 = 0x5650_4C52;
@@ -191,5 +195,23 @@ impl PowerLossRecoveryJournal {
                 },
             ],
         }
+    }
+
+    /// Computes the exact file byte offset for resuming print execution at `segment_id`
+    /// from `VirLayerIndexEntry64` in $O(1)$ time complexity:
+    /// $$\text{offset} = \text{byte\_offset} + (\text{segment\_id} - \text{first\_segment\_id}) \times 128$$
+    #[inline(always)]
+    pub fn compute_o1_plr_seek_offset(layer_entry: &VirLayerIndexEntry64, segment_id: u32) -> u64 {
+        layer_entry.seek_segment_offset(segment_id, VIR_SEGMENT_STRIDE_BYTES)
+    }
+
+    /// Verifies that the restored 128-byte `VirSegmentPacket128` matches the expected `segment_id`
+    /// and passes Castagnoli CRC-32C verification.
+    #[inline(always)]
+    pub fn verify_restored_spline_packet(
+        packet: &VirSegmentPacket128,
+        expected_segment_id: u32,
+    ) -> bool {
+        packet.segment_id == expected_segment_id && packet.verify()
     }
 }

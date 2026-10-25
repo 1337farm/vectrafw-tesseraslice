@@ -115,6 +115,116 @@ impl SpatialModalMap {
         self.fx_center_hz = fx_center_hz.clamp(25.0, 120.0);
         self.fy_center_hz = fy_center_hz.clamp(20.0, 100.0);
     }
+
+    /// Evaluates the exact continuous 2D spatial stiffness tensor $\mathbf{K}(x,y)$, mass tensor $\mathbf{M}(x,y)$,
+    /// natural resonant frequencies $(f_1(x,y), f_2(x,y))$, and principal eigenvector rotation $(\cos\theta, \sin\theta)$
+    /// across the $220 \times 220\text{ mm}$ CoreXY gantry without lookup-table quantization (Pillar 3, Section 3.1).
+    #[inline(always)]
+    pub fn eval_continuous_stiffness_and_modes(&self, x_mm: f32, y_mm: f32) -> CoreXySpatialModalTensor {
+        eval_corexy_spatial_modal_tensor(x_mm, y_mm)
+    }
+}
+
+/// Complete 2D Spatially-Varying CoreXY Structural Stiffness, Mass, and Eigenmode Tensor at $(x, y)$.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoreXySpatialModalTensor {
+    /// Active belt branch lengths $[L_{A+}, L_{A-}, L_{B+}, L_{B-}]$ in meters.
+    pub belt_lengths_m: [f32; 4],
+    /// Diagonal belt stiffness $K_{xx}(x,y) = k_A(x,y) + k_B(x,y)$ in $\text{N/m}$.
+    pub k_xx_n_m: f32,
+    /// Off-diagonal cross-axis stiffness coupling $K_{xy}(x,y) = k_A(x,y) - k_B(x,y)$ in $\text{N/m}$.
+    pub k_xy_n_m: f32,
+    /// Effective X-axis carriage moving mass $M_{xx}$ in $\text{kg}$.
+    pub m_x_kg: f32,
+    /// Effective Y-axis bridge moving mass including quadratic yaw coupling $M_{yy}(x)$ in $\text{kg}$.
+    pub m_y_kg: f32,
+    /// Mode 1 (X-dominant) natural frequency $f_1(x,y)$ in $\text{Hz}$.
+    pub f_mode1_hz: f32,
+    /// Mode 2 (Y-dominant) natural frequency $f_2(x,y)$ in $\text{Hz}$.
+    pub f_mode2_hz: f32,
+    /// Mode 1 angular resonant frequency $\omega_{n,1}(x,y)$ in $\text{rad/s}$.
+    pub omega_mode1_rad_s: f32,
+    /// Mode 2 angular resonant frequency $\omega_{n,2}(x,y)$ in $\text{rad/s}$.
+    pub omega_mode2_rad_s: f32,
+    /// Principal modal rotation cosine $\cos(\theta_{\text{mode}}(x,y))$.
+    pub cos_theta: f32,
+    /// Principal modal rotation sine $\sin(\theta_{\text{mode}}(x,y))$.
+    pub sin_theta: f32,
+}
+
+/// Computes the exact continuous 2D spatial stiffness tensor $\mathbf{K}(x,y)$, mass tensor $\mathbf{M}(x,y)$,
+/// and generalized eigenmodes $(\omega_{n,1}, \omega_{n,2}, \mathbf{\Phi}(x,y))$ for the Flashforge Adventurer 5M
+/// CoreXY gantry ($220 \times 220\text{ mm}$ build plate, GT2 $EA = 10,500\text{ N}$, $k_{\text{mag}} = 48,000\text{ N/m}$).
+#[inline(always)]
+pub fn eval_corexy_spatial_modal_tensor(x_mm: f32, y_mm: f32) -> CoreXySpatialModalTensor {
+    use vectra_core::math::sqrt_f32;
+
+    let x = (x_mm * 1e-3).clamp(0.0, 0.220);
+    let y = (y_mm * 1e-3).clamp(0.0, 0.220);
+    let (lx, ly, lp0, lm0) = (0.220f32, 0.220f32, 0.085f32, 0.580f32);
+    let ea = 10500.0f32;
+    let k_mag = 48000.0f32;
+
+    let la_p = lp0 + x + y;
+    let la_m = lm0 + (lx - x) + (ly - y);
+    let lb_p = lp0 + x + (ly - y);
+    let lb_m = lm0 + (lx - x) + y;
+
+    let ka_belt = ea * (1.0 / la_p + 1.0 / la_m);
+    let kb_belt = ea * (1.0 / lb_p + 1.0 / lb_m);
+    let ka = (ka_belt * k_mag) / (ka_belt + k_mag);
+    let kb = (kb_belt * k_mag) / (kb_belt + k_mag);
+
+    let k_xx = ka + kb;
+    let k_xy = ka - kb;
+
+    let m_x = 0.426f32;
+    let dx_norm = (x - 0.110) / 0.110;
+    let m_y = 1.006f32 + 0.045f32 * dx_norm * dx_norm;
+
+    // 2x2 Generalized Eigenvalue Solver for M^-1 K
+    let a11 = k_xx / m_x;
+    let a12 = k_xy / m_x;
+    let a21 = k_xy / m_y;
+    let a22 = k_xx / m_y;
+
+    let tr = a11 + a22;
+    let det = a11 * a22 - a12 * a21;
+    let disc = sqrt_f32((0.25 * tr * tr - det).max(0.0));
+    let lam1 = 0.5 * tr + disc;
+    let lam2 = (0.5 * tr - disc).max(1.0);
+
+    let w1 = sqrt_f32(lam1);
+    let w2 = sqrt_f32(lam2);
+    let inv_2pi = 0.5 / PI;
+    let f1 = w1 * inv_2pi;
+    let f2 = w2 * inv_2pi;
+
+    let vy = a21;
+    let vx = lam1 - a22;
+    let norm = sqrt_f32(vx * vx + vy * vy).max(1e-12);
+
+    CoreXySpatialModalTensor {
+        belt_lengths_m: [la_p, la_m, lb_p, lb_m],
+        k_xx_n_m: k_xx,
+        k_xy_n_m: k_xy,
+        m_x_kg: m_x,
+        m_y_kg: m_y,
+        f_mode1_hz: f1,
+        f_mode2_hz: f2,
+        omega_mode1_rad_s: w1,
+        omega_mode2_rad_s: w2,
+        cos_theta: vx / norm,
+        sin_theta: vy / norm,
+    }
+}
+
+/// Evaluates the 2D spatial CoreXY modal frequencies and principal eigenvector tilt angle:
+/// Returns `(f_mode1_hz, f_mode2_hz, cos_theta, sin_theta)`.
+#[inline(always)]
+pub fn eval_corexy_spatial_modes(x_mm: f32, y_mm: f32) -> (f32, f32, f32, f32) {
+    let t = eval_corexy_spatial_modal_tensor(x_mm, y_mm);
+    (t.f_mode1_hz, t.f_mode2_hz, t.cos_theta, t.sin_theta)
 }
 
 /// Dual-Precision Trajectory Tick: Stored as `i64` nanosteps ($1\text{ nm}$ resolution).
@@ -389,6 +499,92 @@ impl ProactiveKinodynamicController {
             motor_b_nm: mx_abs_nm - my_abs_nm,
             extruder_cmd_nm,
         }
+    }
+
+    /// Evaluates one $250\ \mu\text{s}$ ($4.0\text{ kHz}$) control frame across the 129-tick non-causal window
+    /// using the full Non-Newtonian Carreau-Yasuda Differential Flatness backpressure flow control law
+    /// $\Delta P(t)$ (`RheologyProfile` + `compute_proactive_extruder_flatness`), driving extruder steps
+    /// strictly ahead of toolhead acceleration curves based on local tangent compliance $\tau_{\text{diff}}(Q, T)$
+    /// and viscoelastic relaxation time $\lambda_{\text{eff}}(Q, T)$ (Pillar 2, Section 2.2).
+    pub fn solve_tick_with_non_newtonian_flatness(
+        &self,
+        window: &[TrajectoryTick; FULL_WINDOW],
+        rheology: &crate::melt_pool_physics::RheologyProfile,
+        temp_k: f64,
+        dtemp_dt_ks: f64,
+    ) -> (MotorCommandFrame, crate::melt_pool_physics::ExtruderFlatnessOutput) {
+        use crate::melt_pool_physics::compute_proactive_extruder_flatness;
+
+        let c = HALF_WINDOW;
+        let base_pos_nm = window[c].pos_nm;
+        let base_ext_nm = window[c].extruder_pos_nm;
+
+        let mut rel_pos_mm = [Vec2f32::default(); FULL_WINDOW];
+        let mut rel_ext_mm = [0.0f32; FULL_WINDOW];
+        for i in 0..FULL_WINDOW {
+            rel_pos_mm[i] = Vec2f32::new(
+                (window[i].pos_nm.x - base_pos_nm.x) as f32 * 1e-6,
+                (window[i].pos_nm.y - base_pos_nm.y) as f32 * 1e-6,
+            );
+            rel_ext_mm[i] = (window[i].extruder_pos_nm - base_ext_nm) as f32 * 1e-6;
+        }
+
+        let q_m2 = self.convolve_zero_phase_simd4(&rel_pos_mm, c - 2);
+        let q_m1 = self.convolve_zero_phase_simd4(&rel_pos_mm, c - 1);
+        let q_0 = self.convolve_zero_phase_simd4(&rel_pos_mm, c);
+        let q_p1 = self.convolve_zero_phase_simd4(&rel_pos_mm, c + 1);
+        let q_p2 = self.convolve_zero_phase_simd4(&rel_pos_mm, c + 2);
+
+        let absolute_pos_mm = Vec2f32::new(
+            (base_pos_nm.x as f32 * 1e-6) + q_0.x,
+            (base_pos_nm.y as f32 * 1e-6) + q_0.y,
+        );
+        let (omega, zeta) = self.modal_map.sample(absolute_pos_mm);
+        let q_stencil = [q_m2, q_m1, q_0, q_p1, q_p2];
+        let (d2, d3, d4) = Self::eval_derivatives_dimensionless(&q_stencil, omega);
+
+        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x
+            + ((4.0 * zeta.x * zeta.x - 1.0)) * d4.x;
+        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
+            + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
+
+        let mx_abs_nm = base_pos_nm.x + (mx_rel_mm * 1e6) as i64;
+        let my_abs_nm = base_pos_nm.y + (my_rel_mm * 1e6) as i64;
+
+        let inv_dt = 1.0 / (DT_SEC as f64);
+        let inv_dt2 = inv_dt * inv_dt;
+        let e_m1 = self.convolve_extruder_zero_phase_simd4(&rel_ext_mm, c - 1) as f64;
+        let e_0 = self.convolve_extruder_zero_phase_simd4(&rel_ext_mm, c) as f64;
+        let e_p1 = self.convolve_extruder_zero_phase_simd4(&rel_ext_mm, c + 1) as f64;
+
+        let e_vel_mms = (e_p1 - e_m1) * (0.5 * inv_dt);
+        let e_acc_mms2 = (e_p1 - 2.0 * e_0 + e_m1) * inv_dt2;
+
+        // Convert filament linear rate into volumetric efflux rate Q_out [mm^3/s] and dQ_out/dt [mm^3/s^2]
+        let a_fil_mm2 = rheology.a_fil_m2 * 1e6;
+        let q_out_mm3s = (e_vel_mms * a_fil_mm2).max(0.0);
+        let dq_dt_mm3s2 = e_acc_mms2 * a_fil_mm2;
+
+        let flatness = compute_proactive_extruder_flatness(
+            rheology,
+            q_out_mm3s,
+            dq_dt_mm3s2,
+            0.0,
+            temp_k,
+            dtemp_dt_ks,
+        );
+
+        // Proactive flat-output extruder position law E(t) = V_dep(t)/A_fil + C_hyd * Delta P(t) / A_fil
+        let delta_e_flat_mm = (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
+        let ext_rel_cmd_mm = e_0 + delta_e_flat_mm;
+        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm * 1e6) as i64;
+
+        let frame = MotorCommandFrame {
+            motor_a_nm: mx_abs_nm + my_abs_nm,
+            motor_b_nm: mx_abs_nm - my_abs_nm,
+            extruder_cmd_nm,
+        };
+        (frame, flatness)
     }
 
     /// 4-wide SIMD vectorized symmetric zero-phase convolution (`vmla.f32` friendly).

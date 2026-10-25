@@ -345,6 +345,39 @@ mod tests {
             }
             _ => panic!("Step 7 must be ResumeSpline"),
         }
+
+        // Test O(1) PLR seek calculation using VirLayerIndexEntry64
+        use vectra_core::vectra_ir::{VirLayerIndexEntry64, VirSegmentPacket128};
+
+        assert_eq!(core::mem::size_of::<VirSegmentPacket128>(), 128);
+        assert_eq!(core::mem::align_of::<VirSegmentPacket128>(), 64);
+        assert_eq!(core::mem::size_of::<VirLayerIndexEntry64>(), 64);
+        assert_eq!(core::mem::align_of::<VirLayerIndexEntry64>(), 64);
+
+        let mut layer_idx = VirLayerIndexEntry64::new(
+            6,
+            40,
+            25,
+            104_8576,
+            1.20,
+            1.40,
+            150.0,
+            35.0,
+            [0.0, 0.0, 220.0, 220.0],
+        );
+        layer_idx.seal();
+        assert!(layer_idx.verify());
+
+        // Segment 42 is on layer 6 (first_segment_id = 40)
+        // Offset = 104_8576 + (42 - 40) * 128 = 104_8576 + 256 = 104_8832
+        let seek_offset = PowerLossRecoveryJournal::compute_o1_plr_seek_offset(&layer_idx, 42);
+        assert_eq!(seek_offset, 104_8576 + 2 * 128);
+
+        let mut pkt = VirSegmentPacket128::default();
+        pkt.segment_id = 42;
+        pkt.seal();
+        assert!(PowerLossRecoveryJournal::verify_restored_spline_packet(&pkt, 42));
+        assert!(!PowerLossRecoveryJournal::verify_restored_spline_packet(&pkt, 43));
     }
 
     #[test]

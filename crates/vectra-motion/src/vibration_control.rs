@@ -301,3 +301,202 @@ impl ClosedLoopActiveVibrationDamper {
         [vx_clamped, vy_clamped]
     }
 }
+
+/// Spatially-Varying 2D CoreXY Modal Shaper & 4 kHz Skyhook Active Damper State (Pillar 3, Section 3.4).
+///
+/// Combines:
+/// - 161-tap ($40.0\text{ ms}$) circular delay-line buffers for $v_x, v_y, v_z, v_e$ with globally invariant
+///   $20.0\text{ ms}$ ($80$-tick) group delay.
+/// - Principal modal coordinate projection $\mathbf{\Phi}(x,y)^T$, independent Mode 1 and Mode 2 sparse
+///   12-tap Cubic Lagrange ZVD gather convolution, and rotation back to Cartesian coordinates $\mathbf{\Phi}(x,y)$.
+/// - 4 kHz Tustin Biquad Band-Pass Leaky Modal Velocity Observer ($f_{\text{hp}} = 12\text{ Hz}$) paired with
+///   1D scalar Kalman filter state estimation for accelerometer innovation residuals.
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Debug)]
+pub struct SpatialModalShaperState {
+    /// Circular history buffer of unshaped $v_x$ [$\text{mm/s}$].
+    pub hist_vx: [f32; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+    /// Circular history buffer of unshaped $v_y$ [$\text{mm/s}$].
+    pub hist_vy: [f32; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+    /// Delay-line buffer for $v_z$ [$\text{mm/s}$].
+    pub hist_vz: [f32; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+    /// Delay-line buffer for flat-output extruder velocity $v_e$ [$\text{mm/s}$].
+    pub hist_ve: [f32; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+    /// Current ring buffer write index.
+    pub head_idx: usize,
+    /// Biquad delay states for 4 kHz Tustin Skyhook Band-Pass Velocity Observer (X and Y).
+    pub obs_x_w1: f32,
+    pub obs_x_w2: f32,
+    pub obs_y_w1: f32,
+    pub obs_y_w2: f32,
+    /// Kalman filter state estimates $[\hat{a}_x, \hat{a}_y]$ and error covariances $[p_x, p_y]$ for LIS2DW12 fusion.
+    pub kalman_accel_xy: [f32; 2],
+    pub kalman_cov_xy: [f32; 2],
+}
+
+impl SpatialModalShaperState {
+    pub const fn new() -> Self {
+        Self {
+            hist_vx: [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+            hist_vy: [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+            hist_vz: [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+            hist_ve: [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS],
+            head_idx: 0,
+            obs_x_w1: 0.0,
+            obs_x_w2: 0.0,
+            obs_y_w1: 0.0,
+            obs_y_w2: 0.0,
+            kalman_accel_xy: [0.0, 0.0],
+            kalman_cov_xy: [1.0, 1.0],
+        }
+    }
+
+    /// Resets all circular history buffers, biquad observer states, and Kalman states to zero.
+    pub fn reset(&mut self) {
+        self.hist_vx = [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS];
+        self.hist_vy = [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS];
+        self.hist_vz = [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS];
+        self.hist_ve = [0.0; crate::input_shaper_bank::SPATIAL_FIR_TAPS];
+        self.head_idx = 0;
+        self.obs_x_w1 = 0.0;
+        self.obs_x_w2 = 0.0;
+        self.obs_y_w1 = 0.0;
+        self.obs_y_w2 = 0.0;
+        self.kalman_accel_xy = [0.0, 0.0];
+        self.kalman_cov_xy = [1.0, 1.0];
+    }
+
+    /// Fuses raw LIS2DW12 accelerometer residual innovation with a 1D Kalman filter per axis
+    /// ($Q = 0.05$, $R = 0.25$) before feeding the Tustin Band-Pass Skyhook Velocity Observer.
+    #[inline(always)]
+    pub fn fuse_kalman_accel_residual(&mut self, raw_residual_xy: [f32; 2]) -> [f32; 2] {
+        let q_proc = 0.05f32;
+        let r_meas = 0.25f32;
+        for axis in 0..2 {
+            let p_pred = self.kalman_cov_xy[axis] + q_proc;
+            let k_gain = p_pred / (p_pred + r_meas);
+            self.kalman_accel_xy[axis] +=
+                k_gain * (raw_residual_xy[axis] - self.kalman_accel_xy[axis]);
+            self.kalman_cov_xy[axis] = (1.0 - k_gain) * p_pred;
+        }
+        self.kalman_accel_xy
+    }
+}
+
+impl Default for SpatialModalShaperState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Executes one deterministic $250\ \mu\text{s}$ ($4.0\text{ kHz}$) tick of the spatially-varying 2D CoreXY
+/// modal shaper and Tustin Biquad Skyhook active vibration damper (Pillar 3, Section 3.4).
+///
+/// - Projects unshaped velocity $\mathbf{v}_{\text{ref}}$ into principal modal coordinates $\mathbf{\Phi}(x,y)^T$.
+/// - Performs sparse $\mathcal{O}(1)$ 12-tap gather evaluation of the 161-tap centered ZVD filter for Mode 1 and Mode 2.
+/// - Rotates shaped modal velocities back into Cartesian $(X, Y)$ via $\mathbf{\Phi}(x,y)$.
+/// - Synchronizes $Z$ and Extruder $E$ commands through the exact 80-tick ($20.0\text{ ms}$) center delay line.
+/// - Applies the 4 kHz Tustin Biquad Band-Pass Velocity Observer ($f_{\text{hp}} = 12\text{ Hz}$) and subtracts
+///   Skyhook active damping velocity corrections.
+pub fn step_spatial_modal_shaper_and_skyhook(
+    st: &mut SpatialModalShaperState,
+    x_mm: f32,
+    y_mm: f32,
+    v_ref_xyze: [f32; 4],
+    accel_residual_xy: [f32; 2],
+    skyhook_gain: f32,
+) -> [f32; 4] {
+    use crate::input_shaper_bank::{
+        compute_centered_zvd_sparse_taps, SPATIAL_FIR_HALF_DELAY, SPATIAL_FIR_TAPS,
+    };
+    use crate::proactive_controller::eval_corexy_spatial_modes;
+
+    let idx = st.head_idx;
+    st.hist_vx[idx] = v_ref_xyze[0];
+    st.hist_vy[idx] = v_ref_xyze[1];
+    st.hist_vz[idx] = v_ref_xyze[2];
+    st.hist_ve[idx] = v_ref_xyze[3];
+
+    let (f1, f2, c_th, s_th) = eval_corexy_spatial_modes(x_mm, y_mm);
+    let (kern1, amp1) = compute_centered_zvd_sparse_taps(f1, 0.045);
+    let (kern2, amp2) = compute_centered_zvd_sparse_taps(f2, 0.045);
+
+    // Sparse O(1) 12-tap gather evaluation of the 161-tap centered ZVD filter
+    let mut vm1 = 0.0f32;
+    let mut vm2 = 0.0f32;
+    for i in 0..3 {
+        let (k0_1, w_1) = kern1[i];
+        let (k0_2, w_2) = kern2[i];
+        let mut s_m1 = 0.0f32;
+        let mut s_m2 = 0.0f32;
+        for m in 0..4 {
+            let r1 = (idx + SPATIAL_FIR_TAPS - (k0_1 + m)) % SPATIAL_FIR_TAPS;
+            let r2 = (idx + SPATIAL_FIR_TAPS - (k0_2 + m)) % SPATIAL_FIR_TAPS;
+            let v_rot1 = c_th * st.hist_vx[r1] + s_th * st.hist_vy[r1];
+            let v_rot2 = -s_th * st.hist_vx[r2] + c_th * st.hist_vy[r2];
+            s_m1 += w_1[m] * v_rot1;
+            s_m2 += w_2[m] * v_rot2;
+        }
+        vm1 += amp1[i] * s_m1;
+        vm2 += amp2[i] * s_m2;
+    }
+
+    // Rotate shaped modal velocities back to Cartesian (X, Y)
+    let vx_shaped = c_th * vm1 - s_th * vm2;
+    let vy_shaped = s_th * vm1 + c_th * vm2;
+
+    // Synchronized 20.0 ms delay line for Z and E
+    let delay_idx = (idx + SPATIAL_FIR_TAPS - SPATIAL_FIR_HALF_DELAY) % SPATIAL_FIR_TAPS;
+    let vz_sync = st.hist_vz[delay_idx];
+    let ve_sync = st.hist_ve[delay_idx];
+    st.head_idx = (idx + 1) % SPATIAL_FIR_TAPS;
+
+    // 4 kHz Tustin Biquad Skyhook Band-Pass Velocity Observer (f_hp = 12 Hz)
+    // H(z) coefficients for s / (s^2 + 2*zeta*w_hp*s + w_hp^2) at Fs = 4000 Hz:
+    let (b0, a1, a2) = (1.2332e-4f32, -1.97334f32, 0.97369f32);
+    let wx0 = accel_residual_xy[0] - a1 * st.obs_x_w1 - a2 * st.obs_x_w2;
+    let vx_vib = b0 * (wx0 - st.obs_x_w2);
+    st.obs_x_w2 = st.obs_x_w1;
+    st.obs_x_w1 = wx0;
+
+    let wy0 = accel_residual_xy[1] - a1 * st.obs_y_w1 - a2 * st.obs_y_w2;
+    let vy_vib = b0 * (wy0 - st.obs_y_w2);
+    st.obs_y_w2 = st.obs_y_w1;
+    st.obs_y_w1 = wy0;
+
+    [
+        vx_shaped - skyhook_gain * vx_vib,
+        vy_shaped - skyhook_gain * vy_vib,
+        vz_sync,
+        ve_sync,
+    ]
+}
+
+/// Computes dynamic TMC2209 `IHOLD_IRUN` register current command adjustments from Skyhook
+/// active damping velocity corrections, allowing damping compensation forces to be injected
+/// directly into motor current command registers before TMC2209 DMA pulse train generation.
+#[inline(always)]
+pub fn compute_skyhook_tmc2209_irun_command(
+    base_irun: u8,
+    base_ihold: u8,
+    iholddelay: u8,
+    damping_vel_xy_mms: [f32; 2],
+) -> (u32, u32) {
+    use vectra_core::math::abs_f32;
+    // Project Cartesian damping velocity onto CoreXY Motor A (X+Y) and Motor B (X-Y)
+    let dv_a = abs_f32(damping_vel_xy_mms[0] + damping_vel_xy_mms[1]);
+    let dv_b = abs_f32(damping_vel_xy_mms[0] - damping_vel_xy_mms[1]);
+
+    // Scale damping demand into +0..=8 CS (current scale) boost steps, capped at 31
+    let boost_a = ((dv_a * 0.5) as u8).min(8);
+    let boost_b = ((dv_b * 0.5) as u8).min(8);
+
+    let irun_a = (base_irun.saturating_add(boost_a)).min(31) as u32;
+    let irun_b = (base_irun.saturating_add(boost_b)).min(31) as u32;
+    let ihold = (base_ihold.min(31)) as u32;
+    let delay = (iholddelay.min(15)) as u32;
+
+    let reg_a = (delay << 16) | (irun_a << 8) | ihold;
+    let reg_b = (delay << 16) | (irun_b << 8) | ihold;
+    (reg_a, reg_b)
+}

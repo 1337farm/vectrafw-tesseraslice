@@ -483,4 +483,15 @@ mod tests {
         let raw_batch_bytes = pack_batch_bytes(&batch);
         assert_eq!(&decoded_buf[..], &raw_batch_bytes[..]);
     }
+
+    #[test]
+    fn test_toolhead_skyhook_kalman_filter_and_tustin_observer() {
+        let mut kf = ToolheadSkyhookKalmanFilter::new();
+        let raw_spi = [0x40, 0x01, 0x80, 0xFE, 0x00, 0x08];
+        let frame = AccelTelemetryFrame::from_raw_spi_bytes(1, raw_spi);
+        let v_vib = kf.ingest_frame_and_estimate_vibration_vel(&frame, [0.0, 0.0]);
+        assert!(v_vib[0] > 0.0);
+        assert!(v_vib[1] < 0.0);
+        assert!(kf.err_cov[0] < 1.0 && kf.err_cov[1] < 1.0);
+    }
 }

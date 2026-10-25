@@ -7,8 +7,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use crate::spline_evaluator::QuinticSplineState;
 use vectra_core::math::{
-    abs_f32, acos_f32, ceil_f32, cos_f32, hypot_f32, round_f32, sin_f32, sqrt_f32, TAU,
+    abs_f32, abs_f64, acos_f32, ceil_f32, cos_f32, hypot_f32, round_f32, sin_f32, sqrt_f32, TAU,
 };
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
@@ -567,3 +568,358 @@ pub fn subdivide_helical_arc_g2_g3(
 
     blocks
 }
+
+// ============================================================================
+// Pillar 1: Pentadiagonal C^4-Continuous Quintic B-Spline Waypoint Interpolator
+// (RESEARCH_SPEC.md Section 1.1)
+// ============================================================================
+
+/// Monomial coefficient representation of a 3D quintic spline segment $\mathbf{P}(u) = \sum_{i=0}^5 \mathbf{c}_i u^i$ on $u \in [0, 1]$.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuinticSplineSegment {
+    pub x_c: [f32; 6],
+    pub y_c: [f32; 6],
+    pub z_c: [f32; 6],
+}
+
+impl QuinticSplineSegment {
+    pub const fn new(x_c: [f32; 6], y_c: [f32; 6], z_c: [f32; 6]) -> Self {
+        Self { x_c, y_c, z_c }
+    }
+
+    #[inline(always)]
+    pub fn c_x(&self) -> &[f32; 6] {
+        &self.x_c
+    }
+
+    #[inline(always)]
+    pub fn c_y(&self) -> &[f32; 6] {
+        &self.y_c
+    }
+
+    #[inline(always)]
+    pub fn c_z(&self) -> &[f32; 6] {
+        &self.z_c
+    }
+
+    /// Evaluates 3D spatial position $\mathbf{P}(u) = \sum_{i=0}^5 \mathbf{c}_i u^i$ at local parameter $u \in [0, 1]$.
+    #[inline(always)]
+    pub fn eval_pos(&self, u: f32) -> [f32; 3] {
+        let mut p = [self.x_c[5], self.y_c[5], self.z_c[5]];
+        for i in (0..5).rev() {
+            p[0] = p[0] * u + self.x_c[i];
+            p[1] = p[1] * u + self.y_c[i];
+            p[2] = p[2] * u + self.z_c[i];
+        }
+        p
+    }
+
+    /// Evaluates 1st parametric derivative $\mathbf{P}'(u) = \sum_{i=1}^5 i \mathbf{c}_i u^{i-1}$.
+    #[inline(always)]
+    pub fn eval_vel(&self, u: f32) -> [f32; 3] {
+        let mut v = [5.0 * self.x_c[5], 5.0 * self.y_c[5], 5.0 * self.z_c[5]];
+        for i in (1..5).rev() {
+            let factor = i as f32;
+            v[0] = v[0] * u + factor * self.x_c[i];
+            v[1] = v[1] * u + factor * self.y_c[i];
+            v[2] = v[2] * u + factor * self.z_c[i];
+        }
+        v
+    }
+
+    /// Evaluates 2nd parametric derivative $\mathbf{P}''(u) = \sum_{i=2}^5 i(i-1) \mathbf{c}_i u^{i-2}$.
+    #[inline(always)]
+    pub fn eval_acc(&self, u: f32) -> [f32; 3] {
+        let mut a = [20.0 * self.x_c[5], 20.0 * self.y_c[5], 20.0 * self.z_c[5]];
+        for i in (2..5).rev() {
+            let factor = (i * (i - 1)) as f32;
+            a[0] = a[0] * u + factor * self.x_c[i];
+            a[1] = a[1] * u + factor * self.y_c[i];
+            a[2] = a[2] * u + factor * self.z_c[i];
+        }
+        a
+    }
+
+    /// Evaluates 3rd parametric derivative $\mathbf{P}'''(u) = \sum_{i=3}^5 i(i-1)(i-2) \mathbf{c}_i u^{i-3}$.
+    #[inline(always)]
+    pub fn eval_jerk(&self, u: f32) -> [f32; 3] {
+        let mut j = [60.0 * self.x_c[5], 60.0 * self.y_c[5], 60.0 * self.z_c[5]];
+        for i in (3..5).rev() {
+            let factor = (i * (i - 1) * (i - 2)) as f32;
+            j[0] = j[0] * u + factor * self.x_c[i];
+            j[1] = j[1] * u + factor * self.y_c[i];
+            j[2] = j[2] * u + factor * self.z_c[i];
+        }
+        j
+    }
+
+    /// Evaluates 4th parametric derivative $\mathbf{P}^{(4)}(u) = \sum_{i=4}^5 i(i-1)(i-2)(i-3) \mathbf{c}_i u^{i-4}$.
+    #[inline(always)]
+    pub fn eval_snap(&self, u: f32) -> [f32; 3] {
+        [
+            24.0 * self.x_c[4] + 120.0 * self.x_c[5] * u,
+            24.0 * self.y_c[4] + 120.0 * self.y_c[5] * u,
+            24.0 * self.z_c[4] + 120.0 * self.z_c[5] * u,
+        ]
+    }
+
+    /// Converts this segment to a `QuinticSplineState` with area polynomial and remaining distance.
+    pub fn to_state(&self, area_c: [f32; 6], s_rem_mm: f64) -> QuinticSplineState {
+        QuinticSplineState {
+            x_c: self.x_c,
+            y_c: self.y_c,
+            z_c: self.z_c,
+            area_c,
+            u_curr: 0.0,
+            s_rem_mm,
+        }
+    }
+
+    /// Emits a sealed binary `VectraIrQuinticSplinePacket` for transmission or journaling.
+    pub fn to_packet(
+        &self,
+        duration_ticks: u32,
+        target_extruder_mm: f32,
+        target_hotend_temp_c: f32,
+        part_fan_pwm: u8,
+        feedforward_flags: FeedforwardEventFlags,
+    ) -> VectraIrQuinticSplinePacket {
+        let mut pkt = VectraIrQuinticSplinePacket {
+            poly_x: self.x_c,
+            poly_y: self.y_c,
+            poly_z: self.z_c,
+            area_poly: [0.08, 0.0, 0.0, 0.0],
+            duration_ticks,
+            target_extruder_mm,
+            target_hotend_temp_c,
+            part_fan_pwm,
+            reserved_pad: 0,
+            feedforward_flags,
+            crc32c: 0,
+        };
+        pkt.seal();
+        pkt
+    }
+}
+
+impl From<QuinticSplineSegment> for QuinticSplineState {
+    fn from(seg: QuinticSplineSegment) -> Self {
+        Self {
+            x_c: seg.x_c,
+            y_c: seg.y_c,
+            z_c: seg.z_c,
+            area_c: [0.08, 0.0, 0.0, 0.0, 0.0, 0.0],
+            u_curr: 0.0,
+            s_rem_mm: 0.0,
+        }
+    }
+}
+
+/// Uniform degree-5 B-Spline Basis Transfer Matrix $\mathbf{M}_5$ divided by $120$ ($5!$):
+/// Converts 6 local control points $\mathbf{Q}_{k-2..k+3}$ into monomial coefficients $\mathbf{c}_{k, 0..5} = \mathbf{M}_5 \mathbf{Q}_{k-2..k+3}$.
+pub const M5_BSPLINE_BASIS_DIV120: [[f32; 6]; 6] = [
+    [1.0 / 120.0, 26.0 / 120.0, 66.0 / 120.0, 26.0 / 120.0, 1.0 / 120.0, 0.0],
+    [-5.0 / 120.0, -50.0 / 120.0, 0.0, 50.0 / 120.0, 5.0 / 120.0, 0.0],
+    [10.0 / 120.0, 20.0 / 120.0, -60.0 / 120.0, 20.0 / 120.0, 10.0 / 120.0, 0.0],
+    [-10.0 / 120.0, 20.0 / 120.0, 0.0, -20.0 / 120.0, 10.0 / 120.0, 0.0],
+    [5.0 / 120.0, -20.0 / 120.0, 30.0 / 120.0, -20.0 / 120.0, 5.0 / 120.0, 0.0],
+    [-1.0 / 120.0, 5.0 / 120.0, -10.0 / 120.0, 10.0 / 120.0, -5.0 / 120.0, 1.0 / 120.0],
+];
+
+/// Integer numerators of $\mathbf{M}_5$ ($120 \times \mathbf{M}_5$).
+pub const M5_BSPLINE_BASIS_INT: [[f64; 6]; 6] = [
+    [1.0, 26.0, 66.0, 26.0, 1.0, 0.0],
+    [-5.0, -50.0, 0.0, 50.0, 5.0, 0.0],
+    [10.0, 20.0, -60.0, 20.0, 10.0, 0.0],
+    [-10.0, 20.0, 0.0, -20.0, 10.0, 0.0],
+    [5.0, -20.0, 30.0, -20.0, 5.0, 0.0],
+    [-1.0, 5.0, -10.0, 10.0, -5.0, 1.0],
+];
+
+/// Solves the strictly diagonally-dominant pentadiagonal linear system for $N+5$ B-spline control points
+/// given $N+1$ spatial waypoints $\mathbf{W}_0 \dots \mathbf{W}_N$ alongside start/end boundary velocities and accelerations,
+/// and converts each sliding window of 6 control points into $C^4$-continuous monomial spline segments.
+pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
+    waypoints: &[[f32; 3]],
+    v0: [f32; 3],
+    a0: [f32; 3],
+    vn: [f32; 3],
+    an: [f32; 3],
+) -> Vec<QuinticSplineSegment> {
+    let n_pts = waypoints.len();
+    if n_pts == 0 {
+        return Vec::new();
+    }
+    if n_pts == 1 {
+        return alloc::vec![QuinticSplineSegment {
+            x_c: [waypoints[0][0], 0.0, 0.0, 0.0, 0.0, 0.0],
+            y_c: [waypoints[0][1], 0.0, 0.0, 0.0, 0.0, 0.0],
+            z_c: [waypoints[0][2], 0.0, 0.0, 0.0, 0.0, 0.0],
+        }];
+    }
+
+    let n_segs = n_pts - 1;
+    let m = n_segs + 5; // Number of control points Q
+
+    // Flat MxM matrix and Mx3 RHS vector
+    let mut mat = alloc::vec![0.0f64; m * m];
+    let mut rhs = alloc::vec![[0.0f64; 3]; m];
+
+    // Row 0: Start Acceleration A_0 = (1/6) (Q_0 + 2 Q_1 - 6 Q_2 + 2 Q_3 + Q_4)
+    mat[0 * m + 0] = 1.0;
+    mat[0 * m + 1] = 2.0;
+    mat[0 * m + 2] = -6.0;
+    mat[0 * m + 3] = 2.0;
+    mat[0 * m + 4] = 1.0;
+    rhs[0] = [6.0 * a0[0] as f64, 6.0 * a0[1] as f64, 6.0 * a0[2] as f64];
+
+    // Row 1: Start Velocity V_0 = (1/24) (-Q_0 - 10 Q_1 + 10 Q_3 + Q_4)
+    mat[1 * m + 0] = -1.0;
+    mat[1 * m + 1] = -10.0;
+    mat[1 * m + 2] = 0.0;
+    mat[1 * m + 3] = 10.0;
+    mat[1 * m + 4] = 1.0;
+    rhs[1] = [24.0 * v0[0] as f64, 24.0 * v0[1] as f64, 24.0 * v0[2] as f64];
+
+    // Rows 2 ..= N+2: Waypoint Knot Interpolation W_k
+    for k in 0..=n_segs {
+        let r = k + 2;
+        mat[r * m + k] = 1.0;
+        mat[r * m + (k + 1)] = 26.0;
+        mat[r * m + (k + 2)] = 66.0;
+        mat[r * m + (k + 3)] = 26.0;
+        mat[r * m + (k + 4)] = 1.0;
+        rhs[r] = [
+            120.0 * waypoints[k][0] as f64,
+            120.0 * waypoints[k][1] as f64,
+            120.0 * waypoints[k][2] as f64,
+        ];
+    }
+
+    // Row N+3: End Velocity V_N = (1/24) (-Q_N - 10 Q_{N+1} + 10 Q_{N+3} + Q_{N+4})
+    let r_vn = n_segs + 3;
+    mat[r_vn * m + n_segs] = -1.0;
+    mat[r_vn * m + (n_segs + 1)] = -10.0;
+    mat[r_vn * m + (n_segs + 2)] = 0.0;
+    mat[r_vn * m + (n_segs + 3)] = 10.0;
+    mat[r_vn * m + (n_segs + 4)] = 1.0;
+    rhs[r_vn] = [24.0 * vn[0] as f64, 24.0 * vn[1] as f64, 24.0 * vn[2] as f64];
+
+    // Row N+4: End Acceleration A_N = (1/6) (Q_N + 2 Q_{N+1} - 6 Q_{N+2} + 2 Q_{N+3} + Q_{N+4})
+    let r_an = n_segs + 4;
+    mat[r_an * m + n_segs] = 1.0;
+    mat[r_an * m + (n_segs + 1)] = 2.0;
+    mat[r_an * m + (n_segs + 2)] = -6.0;
+    mat[r_an * m + (n_segs + 3)] = 2.0;
+    mat[r_an * m + (n_segs + 4)] = 1.0;
+    rhs[r_an] = [6.0 * an[0] as f64, 6.0 * an[1] as f64, 6.0 * an[2] as f64];
+
+    // Banded Gaussian elimination with partial pivoting in O(M) operations
+    for i in 0..m {
+        let mut max_r = i;
+        let mut max_val = abs_f64(mat[i * m + i]);
+        let r_max_scan = (i + 5).min(m);
+        for r in (i + 1)..r_max_scan {
+            let val = abs_f64(mat[r * m + i]);
+            if val > max_val {
+                max_val = val;
+                max_r = r;
+            }
+        }
+
+        if max_r != i {
+            for c in 0..m {
+                let tmp = mat[i * m + c];
+                mat[i * m + c] = mat[max_r * m + c];
+                mat[max_r * m + c] = tmp;
+            }
+            let tmp_rhs = rhs[i];
+            rhs[i] = rhs[max_r];
+            rhs[max_r] = tmp_rhs;
+        }
+
+        let pivot = mat[i * m + i];
+        let inv_pivot = if abs_f64(pivot) > 1e-15 {
+            1.0 / pivot
+        } else {
+            1.0
+        };
+        let c_end = (i + 7).min(m);
+        for c in i..c_end {
+            mat[i * m + c] *= inv_pivot;
+        }
+        for ax in 0..3 {
+            rhs[i][ax] *= inv_pivot;
+        }
+
+        for r in (i + 1)..r_max_scan {
+            let factor = mat[r * m + i];
+            if abs_f64(factor) > 1e-15 {
+                for c in i..c_end {
+                    let sub = factor * mat[i * m + c];
+                    mat[r * m + c] -= sub;
+                }
+                for ax in 0..3 {
+                    let sub = factor * rhs[i][ax];
+                    rhs[r][ax] -= sub;
+                }
+            }
+        }
+    }
+
+    // Back substitution in O(M) operations
+    let mut q = alloc::vec![[0.0f64; 3]; m];
+    for i in (0..m).rev() {
+        q[i] = rhs[i];
+        let c_end = (i + 7).min(m);
+        for c in (i + 1)..c_end {
+            let factor = mat[i * m + c];
+            for ax in 0..3 {
+                q[i][ax] -= factor * q[c][ax];
+            }
+        }
+    }
+
+    // Convert each sliding window of 6 control points Q_{k..k+5} into monomial coefficients c_k
+    let mut segments = Vec::with_capacity(n_segs);
+    for k in 0..n_segs {
+        let mut x_c = [0.0f32; 6];
+        let mut y_c = [0.0f32; 6];
+        let mut z_c = [0.0f32; 6];
+
+        for deg in 0..6 {
+            let mut sum_x = 0.0f64;
+            let mut sum_y = 0.0f64;
+            let mut sum_z = 0.0f64;
+            for j in 0..6 {
+                let w = M5_BSPLINE_BASIS_DIV120[deg][j] as f64;
+                let cp = q[k + j];
+                sum_x += w * cp[0];
+                sum_y += w * cp[1];
+                sum_z += w * cp[2];
+            }
+            x_c[deg] = sum_x as f32;
+            y_c[deg] = sum_y as f32;
+            z_c[deg] = sum_z as f32;
+        }
+
+        segments.push(QuinticSplineSegment { x_c, y_c, z_c });
+    }
+
+    segments
+}
+
+/// Convenience waypoint interpolator with rest boundary conditions ($V_0 = 0, A_0 = 0, V_N = 0, A_N = 0$).
+pub fn solve_pentadiagonal_c4_bspline_segments(
+    waypoints: &[[f32; 3]],
+) -> Vec<QuinticSplineSegment> {
+    solve_pentadiagonal_c4_bspline_segments_with_bc(
+        waypoints,
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 3],
+    )
+}
+
