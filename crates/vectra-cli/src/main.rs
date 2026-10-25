@@ -8,7 +8,7 @@ use vectra_cli::{
     create_synthetic_cortex_m4_binary, generate_synthetic_calibration_cube_stl,
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
     run_closed_loop_hil_simulation, run_full_featured_enterprise_pipeline_verification,
-    run_stl_to_vectra_ir_slice_job,
+    run_stl_to_vectra_ir_slice_job, run_zero_config_auto_slice_job,
 };
 use vectra_host::ota_update::OtaBundle;
 use vectra_host::ui_screens::UiScreenId;
@@ -74,6 +74,75 @@ fn main() {
 
     match command {
         "demo" => run_demo(),
+        "auto-slice" => {
+            if args.len() < 3 {
+                eprintln!("Usage: vectra-cli auto-slice <input_mesh> [output_prefix] [prompt]");
+                process::exit(1);
+            }
+            let input_path = &args[2];
+            let output_prefix = if args.len() > 3 && !args[3].is_empty() {
+                args[3].as_str()
+            } else {
+                "output/slice"
+            };
+            let prompt = if args.len() > 4 {
+                args[4].as_str()
+            } else {
+                "fast prototype, structural"
+            };
+
+            let mesh_bytes = match fs::read(input_path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    eprintln!("Error reading input mesh '{}': {}", input_path, e);
+                    process::exit(1);
+                }
+            };
+
+            println!("Automated zero-config slicing '{}' with prompt '{}'...", input_path, prompt);
+            match run_zero_config_auto_slice_job(&mesh_bytes, prompt) {
+                Ok((report, telemetry)) => {
+                    if let Some(parent) = Path::new(output_prefix).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                    }
+
+                    let vir_path = format!("{}.vir", output_prefix);
+                    let gcode_path = format!("{}.gcode", output_prefix);
+                    let gx_path = format!("{}.gx", output_prefix);
+
+                    let _ = fs::write(&vir_path, &report.indexed_vir_container);
+                    let _ = fs::write(&gcode_path, report.gcode.as_bytes());
+                    let _ = fs::write(&gx_path, &report.gx_bundle);
+
+                    println!("==================================================");
+                    println!("TesseraSlice Automated Mesh Telemetry:");
+                    println!("  Dimensions:       {:.2} x {:.2} x {:.2} mm", telemetry.dimensions_mm[0], telemetry.dimensions_mm[1], telemetry.dimensions_mm[2]);
+                    println!("  Surface Area:     {:.1} mm^2", telemetry.surface_area_mm2);
+                    println!("  Volume:           {:.1} mm^3 ({:.2} cm^3)", telemetry.volume_mm3, telemetry.volume_mm3 / 1000.0);
+                    println!("  Overhang Ratio:   {:.1}%", telemetry.overhang_area_ratio * 100.0);
+                    println!("  Bed Contact Area: {:.1} mm^2", telemetry.bed_contact_area_mm2);
+                    println!("  Slenderness:      {:.2}", telemetry.slenderness_ratio);
+                    println!("  Bridges Detected: {}", telemetry.bridge_candidate_count);
+                    println!("  Rotation Applied: [{:.0}, {:.0}, {:.0}] deg", telemetry.rotation_applied_euler_deg[0], telemetry.rotation_applied_euler_deg[1], telemetry.rotation_applied_euler_deg[2]);
+                    println!("  Auto-Centering:   [{:.2}, {:.2}, {:.2}] mm", telemetry.centering_translation_mm[0], telemetry.centering_translation_mm[1], telemetry.centering_translation_mm[2]);
+                    println!("--------------------------------------------------");
+                    println!("Slicing Output:");
+                    println!("  Triangles:        {}", report.triangle_count);
+                    println!("  Layers:           {}", report.layer_count);
+                    println!("  Spline Packets:   {}", report.spline_packets.len());
+                    println!("  Print Duration:   {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
+                    println!("  Filament Used:    {:.2} m ({:.2} g)", report.estimate.filament_length_mm / 1000.0, report.estimate.filament_mass_g);
+                    println!("  Artifacts:        {}, {}, {}", vir_path, gcode_path, gx_path);
+                    println!("==================================================");
+                }
+                Err(err) => {
+                    eprintln!("Automated slicing failed: {}", err);
+                    process::exit(1);
+                }
+            }
+        }
         "slice" => {
             if args.len() < 4 {
                 eprintln!("Usage: vectra-cli slice <input.stl> <output_file> [intent] [--gcode | --gx | --vir]");

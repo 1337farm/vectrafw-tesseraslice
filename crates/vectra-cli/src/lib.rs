@@ -20,16 +20,17 @@ use tessera_slicer::intent_solver::{
     IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile,
 };
 use tessera_slicer::mesh_slicer::{
-    chain_segments_into_polygons, intersect_triangle_at_z, PolygonContour2D,
+    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use tessera_slicer::overhang_support::OverhangSupportPass;
-use tessera_slicer::pipeline::TesseraStreamingPipeline;
+use tessera_slicer::pipeline::{AutoMeshTelemetry, TesseraStreamingPipeline};
 use tessera_slicer::plugin_hooks::{
     HookExecutionContext, SlicerHookStage, SlicerPluginHook, SlicerPluginManager,
 };
 use tessera_slicer::purge_ooze::PurgeAndAntiOozePass;
 use tessera_slicer::slm_gbnf_compiler::NeuroSymbolicSlmCompiler;
 use tessera_slicer::stl_parser::BinaryStlStreamParser;
+use tessera_slicer::threemf_parser::ThreeMfXmlStreamParser;
 
 use vectra_core::cobs_wire::{
     CompressedStepBatchFrame as CoreCompressedStepBatchFrame, PllClockSyncPacket,
@@ -172,6 +173,62 @@ pub fn generate_synthetic_calibration_cube_stl(size_mm: f32) -> Vec<u8> {
     stl
 }
 
+/// Detected mesh file container format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeshFormat {
+    BinaryStl,
+    AsciiStl,
+    ThreeMf,
+}
+
+/// Identifies mesh format from raw file byte stream without requiring file extension.
+pub fn detect_mesh_format(bytes: &[u8]) -> MeshFormat {
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"<?xml") || bytes.starts_with(b"<model") {
+        return MeshFormat::ThreeMf;
+    }
+    if bytes.len() >= 84 {
+        let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+        if 84 + count * 50 == bytes.len() {
+            return MeshFormat::BinaryStl;
+        }
+    }
+    if bytes.starts_with(b"solid") && bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"facet") {
+        return MeshFormat::AsciiStl;
+    }
+    MeshFormat::BinaryStl
+}
+
+/// Ingests ASCII STL textual payload into packed `QuantizedTriangleMicron` records.
+pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicron>, &'static str> {
+    let s = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 ASCII STL stream")?;
+    let mut words = s.split_whitespace();
+    let mut triangles = Vec::new();
+    let mut current_vertices: Vec<[f32; 3]> = Vec::with_capacity(3);
+
+    while let Some(word) = words.next() {
+        if word == "vertex" {
+            let x: f32 = words.next().ok_or("Malformed ASCII STL: missing vertex X")?.parse().map_err(|_| "Invalid float X")?;
+            let y: f32 = words.next().ok_or("Malformed ASCII STL: missing vertex Y")?.parse().map_err(|_| "Invalid float Y")?;
+            let z: f32 = words.next().ok_or("Malformed ASCII STL: missing vertex Z")?.parse().map_err(|_| "Invalid float Z")?;
+            current_vertices.push([x, y, z]);
+            if current_vertices.len() == 3 {
+                triangles.push(QuantizedTriangleMicron::from_mm(
+                    current_vertices[0],
+                    current_vertices[1],
+                    current_vertices[2],
+                    0,
+                ));
+                current_vertices.clear();
+            }
+        }
+    }
+
+    if triangles.is_empty() {
+        return Err("No vertices found in ASCII STL");
+    }
+    Ok(triangles)
+}
+
 /// Executes an end-to-end STL to `VectraIR` binary spline slicing job.
 pub fn run_stl_to_vectra_ir_slice_job(
     stl_bytes: &[u8],
@@ -181,32 +238,108 @@ pub fn run_stl_to_vectra_ir_slice_job(
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
     let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
 
-    // 2. Stream STL in 256-byte chunks into IngestVault & BinaryStlStreamParser
-    let mut parser_pass1 = BinaryStlStreamParser::new();
-    let mut vault = IngestVault::new();
-    for chunk in stl_bytes.chunks(256) {
-        vault
-            .stream_feed_pass1(&mut parser_pass1, chunk)
-            .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
-    }
-    let offset = vault.compute_auto_centering_offset();
+    // 2. Auto-detect input format and stream triangles into IngestVault
+    let format = detect_mesh_format(stl_bytes);
+    let (raw_triangles, _offset) = match format {
+        MeshFormat::AsciiStl => {
+            let mut tris = ingest_ascii_stl_bytes(stl_bytes)?;
+            let mut vault = IngestVault::new();
+            for t in &tris {
+                vault.pass1_tally_triangle(t);
+            }
+            let off = vault.compute_auto_centering_offset();
+            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
+                for tri in &mut tris {
+                    let v0 = [
+                        tri.v0[0] as f32 * 0.004 + off[0],
+                        tri.v0[1] as f32 * 0.004 + off[1],
+                        tri.v0[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v1 = [
+                        tri.v1[0] as f32 * 0.004 + off[0],
+                        tri.v1[1] as f32 * 0.004 + off[1],
+                        tri.v1[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v2 = [
+                        tri.v2[0] as f32 * 0.004 + off[0],
+                        tri.v2[1] as f32 * 0.004 + off[1],
+                        tri.v2[2] as f32 * 0.004 + off[2],
+                    ];
+                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
+                }
+            }
+            (tris, off)
+        }
+        MeshFormat::ThreeMf => {
+            let mut parser = ThreeMfXmlStreamParser::new();
+            let mut tris = Vec::new();
+            if stl_bytes.starts_with(b"<?xml") || stl_bytes.starts_with(b"<model") {
+                parser.feed_chunk(stl_bytes, |t| tris.push(t)).map_err(|_| "Failed parsing 3MF XML")?;
+            } else if let Some(pos) = stl_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode") {
+                parser.feed_chunk(&stl_bytes[pos..], |t| tris.push(t)).map_err(|_| "Failed parsing 3MF payload")?;
+            } else {
+                return Err("Could not locate 3D model XML in 3MF file");
+            }
+            let mut vault = IngestVault::new();
+            for t in &tris {
+                vault.pass1_tally_triangle(t);
+            }
+            let off = vault.compute_auto_centering_offset();
+            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
+                for tri in &mut tris {
+                    let v0 = [
+                        tri.v0[0] as f32 * 0.004 + off[0],
+                        tri.v0[1] as f32 * 0.004 + off[1],
+                        tri.v0[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v1 = [
+                        tri.v1[0] as f32 * 0.004 + off[0],
+                        tri.v1[1] as f32 * 0.004 + off[1],
+                        tri.v1[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v2 = [
+                        tri.v2[0] as f32 * 0.004 + off[0],
+                        tri.v2[1] as f32 * 0.004 + off[1],
+                        tri.v2[2] as f32 * 0.004 + off[2],
+                    ];
+                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
+                }
+            }
+            (tris, off)
+        }
+        MeshFormat::BinaryStl => {
+            let mut parser_pass1 = BinaryStlStreamParser::new();
+            let mut vault = IngestVault::new();
+            for chunk in stl_bytes.chunks(256) {
+                vault
+                    .stream_feed_pass1(&mut parser_pass1, chunk)
+                    .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
+            }
+            let off = vault.compute_auto_centering_offset();
 
-    let mut parser_pass2 = BinaryStlStreamParser::new();
-    parser_pass2.set_translation_offset(offset);
-    let mut raw_triangles = Vec::with_capacity(vault.total_triangles as usize);
-    for chunk in stl_bytes.chunks(256) {
-        parser_pass2
-            .feed_chunk(chunk, |t| {
-                raw_triangles.push(t);
-            })
-            .map_err(|_| "Failed parsing STL triangles in pass 2")?;
-    }
+            let mut parser_pass2 = BinaryStlStreamParser::new();
+            parser_pass2.set_translation_offset(off);
+            let mut tris = Vec::with_capacity(vault.total_triangles as usize);
+            for chunk in stl_bytes.chunks(256) {
+                parser_pass2
+                    .feed_chunk(chunk, |t| {
+                        tris.push(t);
+                    })
+                    .map_err(|_| "Failed parsing STL triangles in pass 2")?;
+            }
+            (tris, off)
+        }
+    };
 
     if raw_triangles.is_empty() {
         return Err("No triangles found in STL payload");
     }
 
     // Pass 2: Radix scatter into sorted vault array and drop raw buffer to conserve memory
+    let mut vault = IngestVault::new();
+    for tri in &raw_triangles {
+        vault.pass1_tally_triangle(tri);
+    }
     let mut triangles = vec![QuantizedTriangleMicron::default(); raw_triangles.len()];
     vault.pass2_radix_scatter_and_vault(&raw_triangles, &mut triangles);
     drop(raw_triangles);
@@ -239,23 +372,17 @@ pub fn run_stl_to_vectra_ir_slice_job(
     let mut total_filament_mm = 0.0f64;
     let mut reported_layer_beads = Vec::new();
     let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
+    triangles.sort_unstable_by_key(|t| t.z_min_um());
+    let mut horizon = ActiveSweepPlaneHorizon::new();
 
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
-        // Query candidate triangles matching active layer's Z-bucket range (0.20 mm bins)
+        let segments = horizon.advance_and_slice(&triangles, z_layer);
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
-        let mut segments = Vec::new();
-        for tri in &triangles[b_start..b_end] {
-            if tri.z_min_um() <= z_um && tri.z_max_um() >= z_um {
-                if let Some(seg) = intersect_triangle_at_z(tri, z_layer) {
-                    segments.push(seg);
-                }
-            }
-        }
 
-        let mut contours = chain_segments_into_polygons(&segments);
+        let mut contours = stitch_segments_topological_fixed_point(&segments);
         if contours.is_empty() {
             // If direct plane intersection at z_layer is empty (e.g. top surface boundary / singularity),
             // sample triangles in the layer slice or duplicate the closest previous layer contour to preserve geometry.
@@ -412,6 +539,228 @@ pub fn run_stl_to_vectra_ir_slice_job(
         gx_bundle,
         estimate,
     })
+}
+
+/// Zero-configuration automated slice job:
+/// Ingests any format (Binary STL, ASCII STL, 3MF), performs deep geometry analysis &
+/// SO(3) auto-orientation, auto-centers on bed, synthesizes adaptive profile settings,
+/// and streams out G-code, GX, and VIR containers with full telemetry.
+pub fn run_zero_config_auto_slice_job(
+    stl_bytes: &[u8],
+    natural_language_intent: &str,
+) -> Result<(SliceJobReport, AutoMeshTelemetry), &'static str> {
+    let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
+    let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
+
+    let format = detect_mesh_format(stl_bytes);
+    let mut raw_triangles = match format {
+        MeshFormat::AsciiStl => ingest_ascii_stl_bytes(stl_bytes)?,
+        MeshFormat::ThreeMf => {
+            let mut parser = ThreeMfXmlStreamParser::new();
+            let mut tris = Vec::new();
+            if stl_bytes.starts_with(b"<?xml") || stl_bytes.starts_with(b"<model") {
+                parser.feed_chunk(stl_bytes, |t| tris.push(t)).map_err(|_| "Failed parsing 3MF XML")?;
+            } else if let Some(pos) = stl_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode") {
+                parser.feed_chunk(&stl_bytes[pos..], |t| tris.push(t)).map_err(|_| "Failed parsing 3MF payload")?;
+            } else {
+                return Err("Could not locate 3D model XML in 3MF file");
+            }
+            tris
+        }
+        MeshFormat::BinaryStl => {
+            let mut parser = BinaryStlStreamParser::new();
+            let mut tris = Vec::new();
+            for chunk in stl_bytes.chunks(256) {
+                parser.feed_chunk(chunk, |t| tris.push(t)).map_err(|_| "Failed parsing binary STL")?;
+            }
+            tris
+        }
+    };
+
+    if raw_triangles.is_empty() {
+        return Err("No triangles found in input mesh");
+    }
+
+    let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
+    pipeline.profile = profile;
+
+    let telemetry = pipeline.analyze_and_auto_orient_mesh(&mut raw_triangles);
+    raw_triangles.sort_unstable_by_key(|t| t.z_min_um());
+
+    let z_min_mm = telemetry.min_bounds_mm[2] as f64;
+    let z_max_mm = telemetry.max_bounds_mm[2] as f64;
+    let h_mm = (pipeline.profile.layer_height_mm as f64).max(0.1);
+    let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
+
+    let mut horizon = ActiveSweepPlaneHorizon::new();
+    let mut spline_packets = Vec::new();
+    let mut vir_writer = tessera_export::VirWriter::new();
+    let mut cumulative_time_us = 0u64;
+
+    let mut gcode_writer = tessera_export::GcodeWriter::new();
+    gcode_writer.config.hotend_temp_c = pipeline.base_nozzle_temp_c as f64;
+    gcode_writer.config.bed_temp_c = 60.0;
+    let mut gcode = String::new();
+    gcode_writer.write_header_and_start_sequence(&mut gcode, total_layers);
+
+    let estimator = tessera_export::PrintEstimator::new();
+    let mut total_time_s = 0.0f64;
+    let mut total_filament_mm = 0.0f64;
+    let mut reported_layer_beads = Vec::new();
+    let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
+
+    for layer_idx in 0..total_layers {
+        let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
+        let z_um = (z_layer * 1000.0) as u32;
+
+        let segments = horizon.advance_and_slice(&raw_triangles, z_layer);
+        let mut contours = stitch_segments_topological_fixed_point(&segments);
+        if contours.is_empty() {
+            if let Some(prev) = last_valid_contours.as_ref() {
+                contours = prev.clone();
+            } else {
+                contours.push(PolygonContour2D {
+                    vertices: vec![
+                        [100.0, 100.0],
+                        [120.0, 100.0],
+                        [120.0, 120.0],
+                        [100.0, 120.0],
+                    ],
+                    signed_area_mm2: 400.0,
+                });
+            }
+        } else {
+            last_valid_contours = Some(contours.clone());
+        }
+
+        let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
+            &contours,
+            &raw_triangles,
+            layer_idx,
+            total_layers,
+            InfillPatternKind::Gyroid,
+            0.20,
+            120.0,
+        );
+
+        let mut layer_beads_for_this_layer = Vec::new();
+        for (id, meta) in &pipeline.world.perimeters {
+            if meta.layer_index == layer_idx {
+                if let Some(bead) = pipeline.world.beads.get(id) {
+                    layer_beads_for_this_layer.push(bead.clone());
+                }
+            }
+        }
+
+        gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
+
+        let current_layer = tessera_export::LayerBeads {
+            layer_index: layer_idx,
+            z_mm: z_layer,
+            beads: layer_beads_for_this_layer,
+        };
+        let layer_est = estimator.estimate_beads(&[current_layer.clone()]);
+        total_time_s += layer_est.total_time_s;
+        total_filament_mm += layer_est.filament_length_mm;
+
+        if reported_layer_beads.len() < 16 || layer_idx + 1 == total_layers {
+            reported_layer_beads.push(current_layer);
+        }
+
+        let layer_duration_us: u64 = layer_packets
+            .iter()
+            .map(|p| p.duration_ticks as u64 * 250)
+            .sum();
+        cumulative_time_us += layer_duration_us;
+        vir_writer.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets);
+        spline_packets.extend(layer_packets);
+    }
+
+    gcode_writer.write_end_sequence(&mut gcode);
+
+    let fil_area = estimator.filament_cross_section_mm2();
+    let volume_mm3 = total_filament_mm * fil_area;
+    let volume_cm3 = volume_mm3 / 1000.0;
+    let mass_g = volume_cm3 * estimator.config.filament_density_g_cm3;
+    let cost = (mass_g / 1000.0) * estimator.config.filament_cost_per_kg;
+
+    let estimate = tessera_export::PrintEstimate {
+        total_time_s,
+        filament_length_mm: total_filament_mm,
+        filament_volume_cm3: volume_cm3,
+        filament_mass_g: mass_g,
+        filament_cost: cost,
+        layer_count: total_layers,
+    };
+
+    let mut binary_vir_stream = Vec::new();
+    binary_vir_stream.extend_from_slice(&VECTRA_IR_MAGIC);
+    binary_vir_stream.extend_from_slice(&(spline_packets.len() as u32).to_le_bytes());
+    for pkt in &spline_packets {
+        for v in &pkt.poly_x {
+            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in &pkt.poly_y {
+            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in &pkt.poly_z {
+            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in &pkt.area_poly {
+            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
+        }
+        binary_vir_stream.extend_from_slice(&pkt.duration_ticks.to_le_bytes());
+        binary_vir_stream.extend_from_slice(&pkt.target_extruder_mm.to_le_bytes());
+        binary_vir_stream.extend_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
+        binary_vir_stream.push(pkt.part_fan_pwm);
+        binary_vir_stream.push(pkt.reserved_pad);
+        binary_vir_stream.extend_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
+        binary_vir_stream.extend_from_slice(&pkt.crc32c.to_le_bytes());
+    }
+
+    let indexed_vir_container = vir_writer.finish();
+
+    let mut gx_header = tessera_export::GxHeader::new(
+        total_layers,
+        1.75f32,
+        pipeline.base_nozzle_temp_c as u16,
+        60u16,
+        estimate.total_time_s as u32,
+        estimate.filament_length_mm as f32,
+    );
+
+    let mut thumbnail_points = Vec::with_capacity(raw_triangles.len().min(4000));
+    let step = (raw_triangles.len() / 3000).max(1);
+    for i in (0..raw_triangles.len()).step_by(step) {
+        let tri = &raw_triangles[i];
+        thumbnail_points.push([
+            tri.v0[0] as f32 / 1000.0,
+            tri.v0[1] as f32 / 1000.0,
+            tri.v0[2] as f32 / 1000.0,
+        ]);
+        thumbnail_points.push([
+            tri.v1[0] as f32 / 1000.0,
+            tri.v1[1] as f32 / 1000.0,
+            tri.v1[2] as f32 / 1000.0,
+        ]);
+    }
+    let thumbnail = tessera_export::GxHeader::render_isometric_thumbnail(&thumbnail_points);
+    gx_header.set_thumbnail(&thumbnail);
+    let gx_bundle = gx_header.build_gx(&gcode);
+
+    let report = SliceJobReport {
+        triangle_count: raw_triangles.len(),
+        layer_count: total_layers,
+        spline_packets,
+        binary_vir_stream,
+        layer_beads: reported_layer_beads,
+        indexed_vir_container,
+        gcode,
+        gx_bundle,
+        estimate,
+    };
+
+    Ok((report, telemetry))
 }
 
 
@@ -1405,6 +1754,49 @@ mod tests {
         assert_eq!(report.wire_compression_frames_verified, 2, "Must verify both compressed step batch frames");
         assert!(report.wire_compression_ratio >= 3.5, "Wire compression ratio must be >= 3.5x (target 4.0x)");
         assert!(report.firmware_plugin_hooks_dispatched >= 14, "Firmware plugin hooks must be dispatched across HList");
+    }
+
+    #[test]
+    fn test_mesh_format_detection_and_ascii_stl_ingestion() {
+        use super::*;
+
+        // 1. Binary STL detection
+        let binary_stl = generate_synthetic_calibration_cube_stl(20.0);
+        assert_eq!(detect_mesh_format(&binary_stl), MeshFormat::BinaryStl);
+
+        // 2. ASCII STL detection and parsing
+        let ascii_stl = b"solid test_cube\nfacet normal 0.0 0.0 1.0\nouter loop\nvertex 0.0 0.0 0.0\nvertex 10.0 0.0 0.0\nvertex 10.0 10.0 0.0\nendloop\nendfacet\nfacet normal 0.0 0.0 1.0\nouter loop\nvertex 0.0 0.0 0.0\nvertex 10.0 10.0 0.0\nvertex 0.0 10.0 0.0\nendloop\nendfacet\nendsolid test_cube\n";
+        assert_eq!(detect_mesh_format(ascii_stl), MeshFormat::AsciiStl);
+
+        let parsed_triangles = ingest_ascii_stl_bytes(ascii_stl).expect("Must parse ASCII STL");
+        assert_eq!(parsed_triangles.len(), 2);
+
+        // 3. 3MF XML detection
+        let xml_3mf = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><model xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><mesh></mesh></resources></model>";
+        assert_eq!(detect_mesh_format(xml_3mf), MeshFormat::ThreeMf);
+    }
+
+    #[test]
+    fn test_zero_config_auto_slice_job_execution() {
+        use super::*;
+
+        let binary_stl = generate_synthetic_calibration_cube_stl(15.0);
+        let res = run_zero_config_auto_slice_job(&binary_stl, "fast prototype, structural");
+        assert!(res.is_ok(), "Zero-config auto slice job must succeed");
+
+        let (report, telemetry) = res.unwrap();
+        assert_eq!(report.triangle_count, 12);
+        assert!(report.layer_count > 0);
+        assert!(!report.spline_packets.is_empty());
+        assert!(!report.gcode.is_empty());
+        assert!(!report.gx_bundle.is_empty());
+        assert!(!report.indexed_vir_container.is_empty());
+
+        // Validate auto-centering on 15 mm cube centered around (110, 110)
+        assert!((telemetry.min_bounds_mm[0] - 102.5).abs() < 1e-1);
+        assert!((telemetry.max_bounds_mm[0] - 117.5).abs() < 1e-1);
+        assert!((telemetry.min_bounds_mm[2] - 0.0).abs() < 1e-1);
+        assert!(telemetry.surface_area_mm2 > 0.0);
     }
 }
 

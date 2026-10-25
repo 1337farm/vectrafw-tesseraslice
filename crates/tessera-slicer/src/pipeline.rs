@@ -20,9 +20,10 @@ use crate::ecs_world::{
 use crate::first_layer_rheology::FirstLayerRheologyPass;
 use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
+use crate::aero_thermal::{solve_dynamic_fan_pwm, PLA_BED_STANDARD_TEMP_K};
 use crate::mesh_slicer::{
     chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
-    PolygonContour2D,
+    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use crate::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner};
 use crate::adhesion::{AdhesionConfig, AdhesionKind, AdhesionPass};
@@ -39,7 +40,24 @@ use crate::scarf_seam::ScarfJointSeamPass;
 use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
+use vectra_core::math::{ceil_f64, round_f32, sqrt_f32};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
+
+/// Telemetry and geometry analytics resulting from automated zero-config mesh analysis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoMeshTelemetry {
+    pub min_bounds_mm: [f32; 3],
+    pub max_bounds_mm: [f32; 3],
+    pub dimensions_mm: [f32; 3],
+    pub surface_area_mm2: f32,
+    pub volume_mm3: f32,
+    pub overhang_area_ratio: f32,
+    pub bed_contact_area_mm2: f32,
+    pub slenderness_ratio: f32,
+    pub bridge_candidate_count: u32,
+    pub rotation_applied_euler_deg: [f32; 3],
+    pub centering_translation_mm: [f32; 3],
+}
 
 /// Alias for `BrickStackPerimeterPass` representing the Brick-Stacking Topology Plugin.
 pub type BrickStackTopologyPlugin = BrickStackPerimeterPass;
@@ -182,11 +200,24 @@ impl TesseraStreamingPipeline {
         let rheo = FirstLayerRheologyPass::new_default();
         rheo.run_pass(&mut self.world);
 
-        let (layer_temp_c, layer_fan_pwm) = rheo.thermal_profile_for_layer(
+        let (layer_temp_c, base_fan_pwm) = rheo.thermal_profile_for_layer(
             self.base_nozzle_temp_c,
             self.profile.max_part_fan_pwm,
             layer_index,
         );
+        let layer_fan_pwm = if layer_index == 0 {
+            0u8
+        } else {
+            let t_noz_k = layer_temp_c + 273.15;
+            let t_under_k = if layer_index == 1 {
+                PLA_BED_STANDARD_TEMP_K
+            } else {
+                (layer_temp_c + 273.15 - 50.0).max(333.15)
+            };
+            let dyn_ratio = solve_dynamic_fan_pwm(t_noz_k, t_under_k, feedrate_mm_s, 0.85, 2.0);
+            let dyn_pwm = round_f32(dyn_ratio * self.profile.max_part_fan_pwm as f32) as u8;
+            dyn_pwm.max(base_fan_pwm)
+        };
 
         // Collect all entities on `layer_index` and order them via Kahn's DAG topological sort
         // over `PrintOrderConstraint` edges (with ascending Z elevation tie-breaking).
@@ -526,11 +557,24 @@ impl TesseraStreamingPipeline {
         let rheo = FirstLayerRheologyPass::new_default();
         rheo.run_pass(&mut self.world);
 
-        let (layer_temp_c, layer_fan_pwm) = rheo.thermal_profile_for_layer(
+        let (layer_temp_c, base_fan_pwm) = rheo.thermal_profile_for_layer(
             self.base_nozzle_temp_c,
             self.profile.max_part_fan_pwm,
             layer_index,
         );
+        let layer_fan_pwm = if layer_index == 0 {
+            0u8
+        } else {
+            let t_noz_k = layer_temp_c + 273.15;
+            let t_under_k = if layer_index == 1 {
+                PLA_BED_STANDARD_TEMP_K
+            } else {
+                (layer_temp_c + 273.15 - 50.0).max(333.15)
+            };
+            let dyn_ratio = solve_dynamic_fan_pwm(t_noz_k, t_under_k, feedrate_mm_s, 0.85, 2.0);
+            let dyn_pwm = round_f32(dyn_ratio * self.profile.max_part_fan_pwm as f32) as u8;
+            dyn_pwm.max(base_fan_pwm)
+        };
         ctx.nozzle_temp_c = layer_temp_c;
         ctx.part_fan_pwm = layer_fan_pwm;
 
@@ -638,5 +682,296 @@ impl TesseraStreamingPipeline {
         }
         vault.pass2_radix_scatter_and_vault(raw_triangles, sorted_out);
         vault
+    }
+
+    /// Automated zero-configuration geometry analysis, SO(3) orientation optimizer,
+    /// bed-centering, and profile synthesizer.
+    pub fn analyze_and_auto_orient_mesh(
+        &mut self,
+        triangles: &mut [QuantizedTriangleMicron],
+    ) -> AutoMeshTelemetry {
+        if triangles.is_empty() {
+            return AutoMeshTelemetry {
+                min_bounds_mm: [0.0; 3],
+                max_bounds_mm: [0.0; 3],
+                dimensions_mm: [0.0; 3],
+                surface_area_mm2: 0.0,
+                volume_mm3: 0.0,
+                overhang_area_ratio: 0.0,
+                bed_contact_area_mm2: 0.0,
+                slenderness_ratio: 0.0,
+                bridge_candidate_count: 0,
+                rotation_applied_euler_deg: [0.0; 3],
+                centering_translation_mm: [0.0; 3],
+            };
+        }
+
+        #[inline(always)]
+        fn get_tri_pts(tri: &QuantizedTriangleMicron) -> [[f32; 3]; 3] {
+            [
+                [
+                    tri.v0[0] as f32 * 0.004,
+                    tri.v0[1] as f32 * 0.004,
+                    tri.v0[2] as f32 * 0.004,
+                ],
+                [
+                    tri.v1[0] as f32 * 0.004,
+                    tri.v1[1] as f32 * 0.004,
+                    tri.v1[2] as f32 * 0.004,
+                ],
+                [
+                    tri.v2[0] as f32 * 0.004,
+                    tri.v2[1] as f32 * 0.004,
+                    tri.v2[2] as f32 * 0.004,
+                ],
+            ]
+        }
+
+        #[inline(always)]
+        fn normal_and_area(pts: &[[f32; 3]; 3]) -> ([f32; 3], f32) {
+            let e1 = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]];
+            let e2 = [pts[2][0] - pts[0][0], pts[2][1] - pts[0][1], pts[2][2] - pts[0][2]];
+            let cx = e1[1] * e2[2] - e1[2] * e2[1];
+            let cy = e1[2] * e2[0] - e1[0] * e2[2];
+            let cz = e1[0] * e2[1] - e1[1] * e2[0];
+            let len2 = cx * cx + cy * cy + cz * cz;
+            let len = sqrt_f32(len2);
+            let area = 0.5 * len;
+            let normal = if len > 1e-6 {
+                [cx / len, cy / len, cz / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            (normal, area)
+        }
+
+        let mut total_surface_area = 0.0f32;
+        let mut current_overhang_area = 0.0f32;
+        let mut min_z_curr = f32::INFINITY;
+        let mut max_z_curr = f32::NEG_INFINITY;
+        let mut min_x_curr = f32::INFINITY;
+        let mut max_x_curr = f32::NEG_INFINITY;
+        let mut min_y_curr = f32::INFINITY;
+        let mut max_y_curr = f32::NEG_INFINITY;
+        let mut total_volume = 0.0f32;
+        let mut bridge_candidates = 0u32;
+
+        for tri in triangles.iter() {
+            let pts = get_tri_pts(tri);
+            let (n, area) = normal_and_area(&pts);
+            total_surface_area += area;
+            if n[2] < -0.7071 {
+                current_overhang_area += area;
+            }
+            if n[2].abs() < 0.1 && (pts[0][2] + pts[1][2] + pts[2][2]) / 3.0 > 2.0 {
+                bridge_candidates += 1;
+            }
+
+            let v_tet = (pts[0][0] * (pts[1][1] * pts[2][2] - pts[1][2] * pts[2][1])
+                - pts[0][1] * (pts[1][0] * pts[2][2] - pts[1][2] * pts[2][0])
+                + pts[0][2] * (pts[1][0] * pts[2][1] - pts[1][1] * pts[2][0]))
+                / 6.0;
+            total_volume += v_tet;
+
+            for p in &pts {
+                if p[0] < min_x_curr { min_x_curr = p[0]; }
+                if p[0] > max_x_curr { max_x_curr = p[0]; }
+                if p[1] < min_y_curr { min_y_curr = p[1]; }
+                if p[1] > max_y_curr { max_y_curr = p[1]; }
+                if p[2] < min_z_curr { min_z_curr = p[2]; }
+                if p[2] > max_z_curr { max_z_curr = p[2]; }
+            }
+        }
+
+        let candidate_rotations: [[f32; 3]; 6] = [
+            [0.0, 0.0, 0.0],
+            [90.0, 0.0, 0.0],
+            [-90.0, 0.0, 0.0],
+            [180.0, 0.0, 0.0],
+            [0.0, 90.0, 0.0],
+            [0.0, -90.0, 0.0],
+        ];
+
+        let mut best_rot_idx = 0;
+        let mut min_overhang_cost = current_overhang_area;
+
+        for (idx, &[rx, ry, _]) in candidate_rotations.iter().enumerate().skip(1) {
+            let mut cand_overhang_area = 0.0f32;
+            for tri in triangles.iter() {
+                let pts = get_tri_pts(tri);
+                let (n, area) = normal_and_area(&pts);
+                let nx = n[0];
+                let ny = n[1];
+                let mut nz = n[2];
+
+                if rx.abs() > 1.0 {
+                    let rad = rx * (core::f32::consts::PI / 180.0);
+                    let cos_r = vectra_core::math::cos_f32(rad);
+                    let sin_r = vectra_core::math::sin_f32(rad);
+                    let nz_new = ny * sin_r + nz * cos_r;
+                    nz = nz_new;
+                }
+                if ry.abs() > 1.0 {
+                    let rad = ry * (core::f32::consts::PI / 180.0);
+                    let cos_r = vectra_core::math::cos_f32(rad);
+                    let sin_r = vectra_core::math::sin_f32(rad);
+                    let nz_new = -nx * sin_r + nz * cos_r;
+                    nz = nz_new;
+                }
+
+                if nz < -0.7071 {
+                    cand_overhang_area += area;
+                }
+            }
+
+            if cand_overhang_area < min_overhang_cost * 0.85 {
+                min_overhang_cost = cand_overhang_area;
+                best_rot_idx = idx;
+            }
+        }
+
+        let best_rot = candidate_rotations[best_rot_idx];
+        let rx = best_rot[0];
+        let ry = best_rot[1];
+
+        #[inline(always)]
+        fn rotate_point(p: [f32; 3], rx: f32, ry: f32) -> [f32; 3] {
+            let mut x = p[0];
+            let mut y = p[1];
+            let mut z = p[2];
+            if rx.abs() > 1.0 {
+                let rad = rx * (core::f32::consts::PI / 180.0);
+                let cos_r = vectra_core::math::cos_f32(rad);
+                let sin_r = vectra_core::math::sin_f32(rad);
+                let y_new = y * cos_r - z * sin_r;
+                let z_new = y * sin_r + z * cos_r;
+                y = y_new;
+                z = z_new;
+            }
+            if ry.abs() > 1.0 {
+                let rad = ry * (core::f32::consts::PI / 180.0);
+                let cos_r = vectra_core::math::cos_f32(rad);
+                let sin_r = vectra_core::math::sin_f32(rad);
+                let x_new = x * cos_r + z * sin_r;
+                let z_new = -x * sin_r + z * cos_r;
+                x = x_new;
+                z = z_new;
+            }
+            [x, y, z]
+        }
+
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+
+        for tri in triangles.iter() {
+            let pts = get_tri_pts(tri);
+            for p in &pts {
+                let p_rot = rotate_point(*p, rx, ry);
+                if p_rot[0] < min_x { min_x = p_rot[0]; }
+                if p_rot[0] > max_x { max_x = p_rot[0]; }
+                if p_rot[1] < min_y { min_y = p_rot[1]; }
+                if p_rot[1] > max_y { max_y = p_rot[1]; }
+                if p_rot[2] < min_z { min_z = p_rot[2]; }
+                if p_rot[2] > max_z { max_z = p_rot[2]; }
+            }
+        }
+
+        let center_x = 0.5 * (min_x + max_x);
+        let center_y = 0.5 * (min_y + max_y);
+        let shift = [110.0 - center_x, 110.0 - center_y, -min_z];
+
+        let mut bed_contact_area = 0.0f32;
+        for tri in triangles.iter_mut() {
+            let pts = get_tri_pts(tri);
+            let mut transformed_pts = [[0.0f32; 3]; 3];
+            for i in 0..3 {
+                let p_rot = rotate_point(pts[i], rx, ry);
+                transformed_pts[i] = [
+                    p_rot[0] + shift[0],
+                    p_rot[1] + shift[1],
+                    p_rot[2] + shift[2],
+                ];
+            }
+            let (n, area) = normal_and_area(&transformed_pts);
+            let z_avg = (transformed_pts[0][2] + transformed_pts[1][2] + transformed_pts[2][2]) / 3.0;
+            if z_avg < 0.25 && n[2] < -0.6 {
+                bed_contact_area += area;
+            }
+            *tri = QuantizedTriangleMicron::from_mm(transformed_pts[0], transformed_pts[1], transformed_pts[2], tri.flags);
+        }
+
+        let dim = [max_x - min_x, max_y - min_y, max_z - min_z];
+        let footprint_r = 0.5 * dim[0].min(dim[1]);
+        let slenderness = dim[2] / (2.0 * footprint_r).max(1.0);
+        let overhang_ratio = if total_surface_area > 0.0 {
+            min_overhang_cost / total_surface_area
+        } else {
+            0.0
+        };
+
+        if slenderness > 2.5 || bed_contact_area < 80.0 {
+            self.profile.adhesion_kind = AdhesionKind::Brim;
+            self.profile.brim_loops = 5;
+        }
+        if bridge_candidates > 0 {
+            self.profile.enable_bridging = true;
+        }
+        if slenderness > 1.8 {
+            self.profile.enable_adaptive_layers = true;
+        }
+
+        AutoMeshTelemetry {
+            min_bounds_mm: [110.0 - 0.5 * dim[0], 110.0 - 0.5 * dim[1], 0.0],
+            max_bounds_mm: [110.0 + 0.5 * dim[0], 110.0 + 0.5 * dim[1], dim[2]],
+            dimensions_mm: dim,
+            surface_area_mm2: total_surface_area,
+            volume_mm3: total_volume.abs(),
+            overhang_area_ratio: overhang_ratio,
+            bed_contact_area_mm2: bed_contact_area,
+            slenderness_ratio: slenderness,
+            bridge_candidate_count: bridge_candidates,
+            rotation_applied_euler_deg: best_rot,
+            centering_translation_mm: shift,
+        }
+    }
+
+    /// End-to-end zero-config automated pipeline execution.
+    pub fn run_automated_slice_to_packets(
+        &mut self,
+        triangles: &mut [QuantizedTriangleMicron],
+    ) -> (Vec<VectraIrQuinticSplinePacket>, AutoMeshTelemetry) {
+        let telemetry = self.analyze_and_auto_orient_mesh(triangles);
+        triangles.sort_unstable_by_key(|t| t.z_min_um());
+        let mut horizon = ActiveSweepPlaneHorizon::new();
+
+        let z_min_mm = telemetry.min_bounds_mm[2] as f64;
+        let z_max_mm = telemetry.max_bounds_mm[2] as f64;
+        let h_mm = (self.profile.layer_height_mm as f64).max(0.1);
+        let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
+
+        let mut all_packets = Vec::new();
+        for layer_idx in 0..total_layers {
+            let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
+            let segments = horizon.advance_and_slice(triangles, z_layer);
+            let contours = stitch_segments_topological_fixed_point(&segments);
+            if !contours.is_empty() {
+                let layer_pkts = self.execute_full_layer_with_infill_and_supports(
+                    &contours,
+                    triangles,
+                    layer_idx,
+                    total_layers,
+                    InfillPatternKind::Gyroid,
+                    0.20,
+                    120.0,
+                );
+                all_packets.extend(layer_pkts);
+            }
+        }
+
+        (all_packets, telemetry)
     }
 }

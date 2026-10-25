@@ -1427,6 +1427,141 @@ mod tests {
         assert!(pwm_low_dh >= 0.0 && pwm_low_dh <= 1.0);
         assert!(pwm_high_dh >= 0.0 && pwm_high_dh <= 1.0);
     }
+
+    #[test]
+    fn test_active_sweep_plane_horizon_memory_budget_and_eviction() {
+        use crate::ingest_vault::QuantizedTriangleMicron;
+        use crate::mesh_slicer::ActiveSweepPlaneHorizon;
+
+        // Build a tower of triangles along Z from Z=0 to Z=10.0 mm
+        let mut triangles = Vec::new();
+        for i in 0..100 {
+            let z0 = i as f32 * 0.1;
+            let z1 = z0 + 0.1;
+            let tri = QuantizedTriangleMicron::from_mm(
+                [100.0, 100.0, z0],
+                [110.0, 100.0, z0],
+                [105.0, 110.0, z1],
+                0,
+            );
+            triangles.push(tri);
+        }
+        triangles.sort_unstable_by_key(|t| t.z_min_um());
+
+        let mut horizon = ActiveSweepPlaneHorizon::new();
+        assert_eq!(horizon.cursor, 0);
+
+        // Advance to Z = 0.55 mm (intersects triangles around layer 5)
+        let segs1 = horizon.advance_and_slice(&triangles, 0.55);
+        assert!(!segs1.is_empty(), "Should slice active triangles");
+        assert!(horizon.active_memory_bytes() < 16 * 1024 * 1024, "Working memory must be << 16MB budget");
+
+        // Advance to Z = 5.05 mm (evicts triangles below Z=5.0)
+        let segs2 = horizon.advance_and_slice(&triangles, 5.05);
+        assert!(!segs2.is_empty());
+        // Verify triangles whose Z_max < 5.05 were evicted
+        for &idx in &horizon.active_indices {
+            assert!(triangles[idx].z_max_um() >= 5050);
+        }
+    }
+
+    #[test]
+    fn test_stitch_segments_topological_fixed_point_gap_healing_and_spike_rejection() {
+        use crate::mesh_slicer::{stitch_segments_topological_fixed_point, LineSegment2D};
+
+        // 1. Closed rectangle with a 0.15 mm micro-gap between end of seg3 and start of seg0
+        // (0,0) -> (10,0) -> (10,10) -> (0,10) -> (0, 0.15)
+        let segs = vec![
+            LineSegment2D { p0: [0.0, 0.0], p1: [10.0, 0.0] },
+            LineSegment2D { p0: [10.0, 0.0], p1: [10.0, 10.0] },
+            LineSegment2D { p0: [10.0, 10.0], p1: [0.0, 10.0] },
+            LineSegment2D { p0: [0.0, 10.0], p1: [0.0, 0.15] }, // 0.15 mm gap to [0,0]
+        ];
+
+        let contours = stitch_segments_topological_fixed_point(&segs);
+        assert_eq!(contours.len(), 1, "Micro-gap <= 0.25 mm must be healed into single closed loop");
+        assert!(contours[0].signed_area_mm2 > 95.0, "Area of 10x10 square must be preserved");
+
+        // 2. Collinear degenerate spike (zero area) should be discarded
+        let degenerate_spike = vec![
+            LineSegment2D { p0: [50.0, 50.0], p1: [60.0, 50.0] },
+            LineSegment2D { p0: [60.0, 50.0], p1: [50.0, 50.0] },
+        ];
+        let rejected = stitch_segments_topological_fixed_point(&degenerate_spike);
+        assert!(rejected.is_empty(), "Zero-area degenerate spikes must be rejected");
+
+        // 3. Open segments across distant islands (> 0.50 mm) must not force loop closure
+        let distant_islands = vec![
+            LineSegment2D { p0: [0.0, 0.0], p1: [5.0, 0.0] },
+            LineSegment2D { p0: [5.0, 0.0], p1: [5.0, 5.0] },
+            LineSegment2D { p0: [5.0, 5.0], p1: [20.0, 20.0] }, // ends at [20,20], distance to [0,0] is 28 mm > 0.50 mm
+        ];
+        let open_res = stitch_segments_topological_fixed_point(&distant_islands);
+        // Because gap is 28 mm, it is NOT closed into [0,0]
+        assert!(open_res.is_empty() || (open_res[0].vertices.last() != Some(&[0.0, 0.0])));
+    }
+
+    #[test]
+    fn test_encode_bead_to_c4_multiphysics_splines_continuity_and_die_swell() {
+        use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+        use crate::mesh_slicer::encode_bead_to_c4_multiphysics_splines;
+
+        let vertices = vec![
+            BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+            BeadVertex { x: 110.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+            BeadVertex { x: 120.0, y: 105.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+            BeadVertex { x: 130.0, y: 115.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+        ];
+        let bead = ExtrusionBeadComponent {
+            vertices,
+            is_closed_loop: false,
+            role_tag: "Perimeter::Brick",
+        };
+
+        let mut cumulative_e = 0.0f32;
+        let packets = encode_bead_to_c4_multiphysics_splines(&bead, 150.0, 215.0, 180, &mut cumulative_e);
+
+        assert_eq!(packets.len(), 3, "3 segments between 4 vertices");
+        assert!(cumulative_e > 0.0, "Cumulative extrusion must advance");
+
+        // Verify C^4 quintic polynomial coefficients and continuity
+        for pkt in &packets {
+            // Check CRC seal
+            assert_eq!(pkt.crc32c, pkt.compute_crc32c(), "Packet must have valid CRC32C seal");
+            // Check target hotend and fan
+            assert_eq!(pkt.target_hotend_temp_c, 215.0);
+            assert_eq!(pkt.part_fan_pwm, 180);
+            // End point of quintic P(1) = sum(poly)
+            let p1_x = pkt.poly_x[0] + pkt.poly_x[1] + pkt.poly_x[2] + pkt.poly_x[3] + pkt.poly_x[4] + pkt.poly_x[5];
+            assert!(p1_x > 90.0, "Quintic evaluation must be in valid workspace");
+        }
+    }
+
+    #[test]
+    fn test_pipeline_analyze_and_auto_orient_mesh_telemetry_and_centering() {
+        use crate::ingest_vault::QuantizedTriangleMicron;
+        use crate::intent_solver::IntentVector;
+        use crate::pipeline::TesseraStreamingPipeline;
+
+        // Create an uncentered cube placed at [0, 0, 10]
+        let mut triangles = vec![
+            QuantizedTriangleMicron::from_mm([0.0, 0.0, 10.0], [20.0, 0.0, 10.0], [20.0, 20.0, 10.0], 0),
+            QuantizedTriangleMicron::from_mm([0.0, 0.0, 10.0], [20.0, 20.0, 10.0], [0.0, 20.0, 10.0], 0),
+            QuantizedTriangleMicron::from_mm([0.0, 0.0, 30.0], [20.0, 20.0, 30.0], [20.0, 0.0, 30.0], 0),
+            QuantizedTriangleMicron::from_mm([0.0, 0.0, 30.0], [0.0, 20.0, 30.0], [20.0, 20.0, 30.0], 0),
+        ];
+
+        let mut pipeline = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let telemetry = pipeline.analyze_and_auto_orient_mesh(&mut triangles);
+
+        // Centered around (110, 110) with Z grounded to 0
+        assert!((telemetry.min_bounds_mm[0] - 100.0).abs() < 1e-2);
+        assert!((telemetry.max_bounds_mm[0] - 120.0).abs() < 1e-2);
+        assert!((telemetry.min_bounds_mm[1] - 100.0).abs() < 1e-2);
+        assert!((telemetry.max_bounds_mm[1] - 120.0).abs() < 1e-2);
+        assert!((telemetry.min_bounds_mm[2] - 0.0).abs() < 1e-2);
+        assert!(telemetry.surface_area_mm2 > 0.0);
+    }
 }
 
 

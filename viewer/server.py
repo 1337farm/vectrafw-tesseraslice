@@ -13,11 +13,18 @@ import sys
 import json
 import logging
 from datetime import datetime
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 PORT = 8080
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(DIRECTORY, "viewer_errors.log")
+
+# Rotate log file if > 5 MB
+if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 5 * 1024 * 1024:
+    try:
+        os.rename(LOG_FILE, LOG_FILE + ".old")
+    except Exception:
+        pass
 
 # Setup logging
 logging.basicConfig(
@@ -37,11 +44,21 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
 
+    def translate_path(self, path):
+        # Normalize paths prefixed with /viewer/ so they resolve correctly to files in DIRECTORY
+        if path.startswith("/viewer/"):
+            path = "/" + path[len("/viewer/"):]
+        elif path == "/viewer":
+            path = "/"
+        return super().translate_path(path)
+
     def end_headers(self):
         # Enable CORS and disable aggressive caching for dev/viewer
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
 
     def do_OPTIONS(self):
@@ -98,7 +115,7 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     os.chdir(DIRECTORY)
     server_address = ("", PORT)
-    httpd = HTTPServer(server_address, ErrorReportingHandler)
+    httpd = ThreadingHTTPServer(server_address, ErrorReportingHandler)
     logger.info(f"VectraFW Viewer Server running on http://0.0.0.0:{PORT} (Serving: {DIRECTORY})")
     logger.info(f"Error logging endpoint active at POST http://0.0.0.0:{PORT}/api/log-error")
     try:

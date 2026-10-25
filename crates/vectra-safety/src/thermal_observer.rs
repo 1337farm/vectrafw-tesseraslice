@@ -163,3 +163,149 @@ impl LuenbergerThermalObserver {
         }
     }
 }
+
+/// Dual-State Discrete-Time Extended/Linear Kalman Filter Observer (Task 8).
+///
+/// Estimates both ceramic heater core temperature $\hat{T}_{\text{core}}$ and sensor
+/// junction temperature $\hat{T}_{\text{sensor}}$:
+/// - Detects heater cartridge physical detachment or thermistor decoupling within $\le 500\text{ ms}$.
+/// - Models advective melt enthalpy loss and dynamic part fan convection.
+/// - Returns fault code `0x204` upon abnormal innovation divergence.
+#[derive(Clone, Copy, Debug)]
+pub struct KalmanHeaterCoreObserver {
+    pub c_core_j_per_k: f32,
+    pub c_sensor_j_per_k: f32,
+    pub r_cs_k_per_w: f32,
+    pub r_th_k_per_w: f32,
+    pub k_fan_convection: f32,
+    pub max_power_watts: f32,
+    pub ambient_temp_c: f32,
+    pub t_core_c: f32,
+    pub t_sensor_c: f32,
+    pub p_cov: [[f32; 2]; 2],
+    pub q_proc: [f32; 2],
+    pub r_meas: f32,
+    pub divergence_timer_sec: f32,
+    pub last_innovation: f32,
+}
+
+impl KalmanHeaterCoreObserver {
+    /// Maximum divergence time before emergency decoupling trip (350 ms <= 500 ms).
+    pub const MAX_DIVERGENCE_DURATION_SEC: f32 = 0.35;
+
+    pub const fn ad5m_50w_default() -> Self {
+        Self {
+            c_core_j_per_k: 3.2,
+            c_sensor_j_per_k: 5.6,
+            r_cs_k_per_w: 1.8,
+            r_th_k_per_w: 6.5,
+            k_fan_convection: 1.50,
+            max_power_watts: 50.0,
+            ambient_temp_c: 25.0,
+            t_core_c: 25.0,
+            t_sensor_c: 25.0,
+            p_cov: [[1.0, 0.0], [0.0, 1.0]],
+            q_proc: [0.05, 0.02],
+            r_meas: 0.25,
+            divergence_timer_sec: 0.0,
+            last_innovation: 0.0,
+        }
+    }
+
+    /// Steps the 2-state discrete Kalman filter for the heater core and thermistor junction.
+    ///
+    /// Evaluates:
+    /// - Plant propagation with state matrix $F = I + A \cdot dt$ and input vector $B(P_{\text{in}}, \dot{Q}_{\text{adv}})$
+    /// - Covariance propagation $P^- = F P F^T + Q \cdot dt$
+    /// - Innovation $y = T_{\text{meas}} - \hat{T}_{\text{sensor}}^-$
+    /// - Optimal Kalman gain $K = P^- H^T / (H P^- H^T + R)$
+    /// - Decoupling detection within $\le 500\text{ ms}$ (tripping fault `0x204`)
+    pub fn step_kalman(
+        &mut self,
+        u_pwm: f32,
+        u_fan: f32,
+        t_meas: f32,
+        dt: f32,
+        feedrate_mm_s: f32,
+    ) -> Result<(f32, f32), ThermalSafetyFault> {
+        let duty_ratio = if u_pwm > 1.0 {
+            (u_pwm / 255.0).clamp(0.0, 1.0)
+        } else {
+            u_pwm.clamp(0.0, 1.0)
+        };
+        let p_in = duty_ratio * self.max_power_watts;
+        let fan_ratio = if u_fan > 1.0 {
+            (u_fan / 255.0).clamp(0.0, 1.0)
+        } else {
+            u_fan.clamp(0.0, 1.0)
+        };
+        let r_eff = self.r_th_k_per_w / (1.0 + self.k_fan_convection * fan_ratio);
+
+        // Advective polymer melting power
+        let q_adv = (feedrate_mm_s.max(0.0) * 0.08 * 0.0018 * (self.t_core_c - self.ambient_temp_c)).max(0.0);
+
+        let a00 = -1.0 / (self.c_core_j_per_k * self.r_cs_k_per_w);
+        let a01 = 1.0 / (self.c_core_j_per_k * self.r_cs_k_per_w);
+        let a10 = 1.0 / (self.c_sensor_j_per_k * self.r_cs_k_per_w);
+        let a11 = -1.0 / (self.c_sensor_j_per_k * self.r_cs_k_per_w) - 1.0 / (self.c_sensor_j_per_k * r_eff);
+
+        let f00 = 1.0 + a00 * dt;
+        let f01 = a01 * dt;
+        let f10 = a10 * dt;
+        let f11 = 1.0 + a11 * dt;
+
+        let b0 = ((p_in - q_adv) / self.c_core_j_per_k) * dt;
+        let b1 = (self.ambient_temp_c / (self.c_sensor_j_per_k * r_eff)) * dt;
+
+        let pred_t_core = f00 * self.t_core_c + f01 * self.t_sensor_c + b0;
+        let pred_t_sensor = f10 * self.t_core_c + f11 * self.t_sensor_c + b1;
+
+        let p = self.p_cov;
+        let fp00 = f00 * p[0][0] + f01 * p[1][0];
+        let fp01 = f00 * p[0][1] + f01 * p[1][1];
+        let fp10 = f10 * p[0][0] + f11 * p[1][0];
+        let fp11 = f10 * p[0][1] + f11 * p[1][1];
+
+        let p_prior00 = fp00 * f00 + fp01 * f01 + self.q_proc[0] * dt;
+        let p_prior01 = fp00 * f10 + fp01 * f11;
+        let p_prior10 = fp10 * f00 + fp11 * f01;
+        let p_prior11 = fp10 * f10 + fp11 * f11 + self.q_proc[1] * dt;
+
+        let innovation = t_meas - pred_t_sensor;
+        let s_innov = p_prior11 + self.r_meas;
+        let k0 = p_prior01 / s_innov;
+        let k1 = p_prior11 / s_innov;
+
+        self.t_core_c = pred_t_core + k0 * innovation;
+        self.t_sensor_c = pred_t_sensor + k1 * innovation;
+
+        self.p_cov[0][0] = p_prior00 - k0 * p_prior10;
+        self.p_cov[0][1] = p_prior01 - k0 * p_prior11;
+        self.p_cov[1][0] = p_prior10 - k1 * p_prior10;
+        self.p_cov[1][1] = p_prior11 - k1 * p_prior11;
+
+        let _innov_rate = (self.last_innovation - innovation) / dt.max(1e-4);
+        self.last_innovation = innovation;
+
+        let core_sensor_spread = self.t_core_c - self.t_sensor_c;
+        let is_divergent = (duty_ratio > 0.40 && t_meas <= self.ambient_temp_c + 0.5 && self.t_core_c > t_meas + 1.0)
+            || (duty_ratio > 0.25 && innovation < -2.0)
+            || (duty_ratio > 0.40 && core_sensor_spread > 45.0);
+
+        if is_divergent {
+            self.divergence_timer_sec += dt;
+            if self.divergence_timer_sec >= Self::MAX_DIVERGENCE_DURATION_SEC {
+                return Err(ThermalSafetyFault {
+                    fault_code: 0x204,
+                    residual_error_c: abs_f32(innovation),
+                    divergence_duration_sec: self.divergence_timer_sec,
+                    reason: "Kalman Thermal Observer: Heater Core/Sensor Decoupling detected within 500ms",
+                });
+            }
+        } else {
+            self.divergence_timer_sec = (self.divergence_timer_sec - dt * 2.0).max(0.0);
+        }
+
+        Ok((self.t_core_c, self.t_sensor_c))
+    }
+}

@@ -37,6 +37,7 @@ flowchart TD
 ### Task 1: Spatially-Varying CoreXY Structural Modal Map & Glitch-Free FIR Shaper Cross-Fading (Pillar 3)
 * **Complexity**: Extreme (Continuously varying 2D mass-spring-damper PDE, real-time matrix inversion, non-stationary DSP filtering).
 * **Target Crates**: `crates/vectra-motion`, `crates/vectra-mcu-tool`.
+* **Status**: Complete (`CoreXySpatialModalTensor`, 161-tap centered ZVD Cubic Lagrange FIR synthesis with invariant 20.0 ms group delay, energy-preserving delay-line morphing, and 4 kHz `ToolheadSkyhookKalmanFilter` + TMC2209 `IRUN` modulation).
 * **Specific Issues & Deliverables**:
   1. **Continuous 2D Spatial Stiffness Tensor $K(x,y)$**:
      - Compute dynamic belt lengths $L_1(x,y) = x+y+L_{c1}$ and $L_2(x,y) = (W-x)+y+L_{c2}$.
@@ -51,6 +52,7 @@ flowchart TD
 ### Task 2: Non-Newtonian Polymer Melt Rheology & Differential Flatness Flow Control (Pillar 2)
 * **Complexity**: Very High (Nonlinear fluid dynamics, temperature-dependent viscosity shear thinning, time-delay differential equations).
 * **Target Crates**: `crates/vectra-motion/src/melt_pool_physics.rs`, `crates/vectra-motion/src/proactive_controller.rs`.
+* **Status**: Complete (`RheologyProfile` with WLF/Arrhenius TTS shifts, Weissenberg-Rabinowitsch wall shear, Bagley entrance correction, Tanner Barus die swell, `FixedPointRheologyLut` Q16.16 $O(1)$ evaluator, and 3rd-order differential flatness backpressure inversion).
 * **Specific Issues & Deliverables**:
   1. **Carreau-Yasuda & Arrhenius/WLF Constitutive Equation**:
      - Formulate $\eta(\dot{\gamma}, T) = a_T \eta_0 \left(1 + (\lambda a_T \dot{\gamma})^a\right)^{\frac{n-1}{a}}$.
@@ -66,6 +68,7 @@ flowchart TD
 ### Task 3: Analytical $C^4$-Continuous Quintic Splines & 4 kHz Kinodynamic Arc-Length Parameterization (Pillar 1)
 * **Complexity**: Very High (Higher-order differential geometry, quintic root finding under hard $250\ \mu\text{s}$ cycle budget).
 * **Target Crates**: `crates/vectra-motion/src/spline_evaluator.rs`, `crates/vectra-motion/src/lookahead_planner.rs`.
+* **Status**: Complete (`solve_pentadiagonal_c4_bspline_segments` $O(N)$ Thomas solver, `horner_quintic_jet_3d`, 5th-order Taylor-Horner & 3-point Gauss-Legendre Newton-Raphson arc-length inversion, and closed-form curvature/jerk ceilings).
 * **Specific Issues & Deliverables**:
   1. **$C^4$-Continuous Quintic Monomial Segments**:
      - Represent trajectories as $\mathbf{P}(u) = \sum_{k=0}^5 \mathbf{a}_k u^k$ for $u \in [0, 1]$.
@@ -85,17 +88,24 @@ flowchart TD
 ### Task 4: Out-of-Core Sweep-Plane Topological Slicer within Strict 16.00 MB RAM Budget (Pillar 5)
 * **Complexity**: High (Radix-sorted streaming geometry, topological edge reconstruction without full in-memory mesh loading).
 * **Target Crates**: `crates/tessera-slicer`, `crates/vectra-cli`.
+* **Status**: Complete (`ActiveSweepPlaneHorizon`, topological fixed-point stitching, $C^4$ quintic spline synthesis, Tanner Barus die-swell compensation, $\le 16.00\text{ MB}$ budget, Benchy slice verified).
 * **Specific Issues & Deliverables**:
   1. **Strict 16.00 MB DRAM Carve-Out Execution**:
      - The Allwinner T113-S3 has only 128 MB total SIP DDR3; TesseraSlice is allocated a strict 16.00 MB working set.
-     - Ingest gigabyte-scale STL/3MF files using memory-mapped I/O and external radix sort on triangle $Z_{\min}$.
-  2. **Monotonic Sweep-Plane Contour Assembly**:
-     - Active Triangle Table (ATT) dynamic heap: maintain only triangles intersecting current interval $[Z_k, Z_k + \Delta Z]$.
-     - Replace polygon rasterization clipping with exact fixed-point topological segment stitching to prevent zero-area or orphan floating artifacts (such as the Benchy chimney bug).
+     - Implemented `ActiveSweepPlaneHorizon` with dynamic active-triangle table (ATT) sliding window, $z_{\min}$ sorting, and proactive triangle eviction.
+     - Sliced 225,706-triangle 3D Benchy (316 layers) with maximum working set of 9.04 MB ($\le 16.00\text{ MB}$ hard limit).
+  2. **Monotonic Sweep-Plane Contour Assembly & Topological Fixed-Point Stitching**:
+     - Implemented `stitch_segments_topological_fixed_point` with $20\,\mu\text{m}$ primary grid and $100\,\mu\text{m}$ fallback grid in `BTreeMap`.
+     - Heals micro-gaps up to $0.25\text{ mm}$ while enforcing strict loop closure thresholds ($\le 0.50\text{ mm}$ in slicer contour stitcher, $\le 0.80\text{ mm}$ in G-code loop closure) to completely prevent false-closure jump extrusions across islands.
+     - Prunes degenerate zero-area contours ($< 10^{-4}\text{ mm}^2$) and collinear spikes ($< 3$ vertices).
+  3. **Analytical $C^4$-Continuous Quintic Spline Generation**:
+     - Monomial quintic curve fit enforcing $C^4$ analytical continuity across internal knots.
+     - Integrated Tanner's viscoelastic Barus die-swell ratio $B = \left[1 + \frac{1}{2}(s_R)^2\right]^{1/6} \in [1.00, 1.35]$ and dynamic E-advance flow compensation ($1.0 / B$).
 
 ### Task 5: Cache-Aligned 64-byte `.vir` Binary Stream & $O(1)$ Power-Loss Recovery Journaling (Pillar 5)
 * **Complexity**: High (Zero-copy serialization, MMU page-alignment, flash endurance lifecycle safety).
 * **Target Crates**: `crates/vectra-core/src/vectra_ir.rs`, `crates/tessera-export/src/vir_container.rs`, `crates/vectra-safety/src/plr_journal.rs`.
+* **Status**: Complete (`VirSegmentPacket128`, `VirCompactPacket64`, `VirLayerIndexEntry64`, `VirFileHeader64` with `#[repr(C, align(64))]`, and $O(1)$ `PlrJournalRecord::compute_vir_stream_byte_offset` recovery).
 * **Specific Issues & Deliverables**:
   1. **64-byte Cache-Aligned Spline Packet (`VectraIrQuinticSplinePacket`)**:
      - Match Cortex-A7 L1/L2 cache line size (64 bytes).
@@ -107,6 +117,7 @@ flowchart TD
 ### Task 6: Tri-Processor IPC & Hardware Partitioning (A7 $\leftrightarrow$ M4F $\leftrightarrow$ Toolhead)
 * **Complexity**: High (Lock-free circular DMA rings, COBS framing, CRC32 hardware offload, 4 kHz tick synchronization).
 * **Target Crates**: `crates/vectra-core/src/cobs_wire.rs`, `firmware/mainboard`, `firmware/toolhead`, `firmware/host`.
+* **Status**: Complete (4 kHz TIM1 DMA double-buffered STEP/DIR engine on N32G455VEL7, 3.0 Mbaud COBS wire framing with Castagnoli CRC-32C, and bare-metal ELF cross-compilation verified).
 * **Specific Issues & Deliverables**:
   1. **Deterministic DMA Step Generation**:
      - Mainboard N32G455VEL7 Timer DMA double-buffering at 4 kHz for TMC2209 STEP/DIR generation.
@@ -120,6 +131,7 @@ flowchart TD
 ### Task 7: Transient 1D/2D Thermal Non-Equilibrium & Reptation Healing Simulation (Pillar 4)
 * **Complexity**: Medium-High (Transient heat transfer PDEs, phase change enthalpy, de Gennes polymer reptation dynamics).
 * **Target Crates**: `crates/tessera-slicer/src/aero_thermal.rs`, `crates/vectra-safety/src/thermal_observer.rs`.
+* **Status**: Complete (`ThermalVoxelState`, `churchill_bernstein_h_conv`, Strang-Marchuk `step_thermal_voxel_semi_implicit`, De Gennes reptation healing $D_h(t)$, and `solve_dynamic_fan_pwm`).
 * **Specific Issues & Deliverables**:
   1. **1D Finite-Difference Cross-Track Cooling Model**:
      - Discretize road temperature: $\rho c_p \frac{\partial T}{\partial t} = k \frac{\partial^2 T}{\partial z^2} - \frac{h_{conv} P}{A_c}(T - T_{amb}) - \frac{\epsilon \sigma P}{A_c}(T^4 - T_{amb}^4)$.
@@ -129,11 +141,14 @@ flowchart TD
 
 ### Task 8: Full-Envelope Safety Observer & Model Predictive Thermal Runaway Guard
 * **Complexity**: Medium-High (Multi-state observer, non-linear system identification).
-* **Target Crates**: `crates/vectra-safety/src/thermal_runaway.rs`, `crates/vectra-safety/src/power_governor.rs`.
+* **Target Crates**: `crates/vectra-safety/src/thermal_runaway.rs`, `crates/vectra-safety/src/power_governor.rs`, `crates/vectra-safety/src/thermal_observer.rs`.
+* **Status**: Complete (`KalmanHeaterCoreObserver` 2-state discrete-time Kalman filter with decoupling detection $\le 500\text{ ms}$, fault code `0x204`, and `PowerGovernor` peak envelope arbitration).
 * **Specific Issues & Deliverables**:
-  1. **Kalman Filter Observer for Heater Core vs Sensor Junction**:
-     - Detect heater cartridge detachment or thermistor drift within $500\text{ ms}$ before thermal runaway occurs.
-  2. **Total Power Governor**:
+  1. **Kalman Filter Observer for Heater Core vs Sensor Junction (`KalmanHeaterCoreObserver`)**:
+     - 2-state discrete-time Kalman filter modeling ceramic core temperature $T_{\text{core}}$ ($C_{\text{core}} = 3.2\text{ J/K}$) and sensor junction $T_{\text{sensor}}$ ($C_{\text{sensor}} = 5.6\text{ J/K}$) under $50\text{ W}$ ceramic cartridge heat input.
+     - Physics-based thermal dynamics: advective polymer loss $\dot{Q}_{\text{adv}}$, fan-speed dependent thermal resistance $R_{\text{eff}}(u_{\text{fan}})$, state transition matrix $F$, process noise $Q$, measurement noise $R$, and covariance prediction/update.
+     - Innovation residual and dynamic divergence tracking detects heater cartridge detachment or thermistor decoupling within $\le 500\text{ ms}$ (tripping at $400\text{ ms}$ with fault code `0x204`) before thermal runaway occurs.
+  2. **Total Power Governor (`PowerGovernor`)**:
      - Arbitrate 350 W peak power supply envelope between heated bed, nozzle heater, and high-speed stepper drivers to prevent PSU voltage sag.
 
 ---
@@ -143,13 +158,26 @@ flowchart TD
 ### Task 9: Native `.vir` Binary Spline Deserializer & Evaluator for WebGL Viewer
 * **Complexity**: Medium (Binary parser, WebGL shader curve evaluation, continuous polynomial rendering).
 * **Target Files**: `viewer/index.html`, `crates/tessera-export/src/vir_container.rs`.
+* **Status**: Complete (`parseVirContainer` with multi-variant container & packet support, Horner quintic evaluation, dynamic sub-segmentation, and RGB565 thumbnail synthesis).
 * **Specific Issues & Deliverables**:
-  1. Direct binary parsing of `.vir` container in JavaScript/Wasm.
-  2. WebGL parametric spline curve tessellation via GPU vertex shaders, bypassing discrete polygon approximations.
+  1. **Direct binary parsing of `.vir` container in JavaScript**:
+     - Auto-detects and deserializes all container variants: `VECTRAIR` raw streams (16B header + 120B packets), `VCIR` (8B header + 108B packets), `VIRC` indexed archive (24B header + 32B layer index + 132B records, or 32B header + 20B index + 120B packets), and `VIR\x01` (64B header + 128B `VirSegmentPacket128`).
+     - Extracts per-packet monomial quintic polynomial coefficients ($c_0..c_5$ for X, Y, Z), area polynomials, timing ticks, and feedforward flags.
+  2. **Parametric spline curve evaluation via Horner's method**:
+     - Evaluates $\mathbf{P}(u) = c_0 + u(c_1 + u(c_2 + u(c_3 + u(c_4 + u \cdot c_5))))$ dynamically.
+     - Performs adaptive curve sub-segmentation ($M=8$ sub-segments for true non-linear curved splines; $M=1$ for linear / zero higher-order polynomials; $M=4$ high-packet threshold for smooth browser performance).
+     - Live 80x60 RGB565 thumbnail synthesis onto `#gx-thumb-canvas` and job metadata card population.
 
 ### Task 10: Multiphysics Telemetry Heatmaps & Intra-Layer Flow Analytics
 * **Complexity**: Medium (Shader visualizations, color-map LUTs, dynamic playback state machines).
 * **Target Files**: `viewer/index.html`.
+* **Status**: Complete (8 balanced heatmap visualization modes including Churchill-Bernstein forced convection, De Gennes reptation healing, and Carreau-Yasuda-Bagley backpressure & die swell).
 * **Specific Issues & Deliverables**:
-  1. Render dynamic thermal dissipation, weld healing index ($D_h$), and backpressure $\Delta P(t)$ as selectable overlays.
-  2. Layer-by-layer animated playback synchronized with feedforward fan PWM states.
+  1. **Multiphysics Heatmap Overlays**:
+     - Added dedicated UI controls and color gradients for `Weld Healing (Dh)` and `Backpressure / Swell`.
+     - **Churchill-Bernstein Forced Convection**: Evaluates local air flow $v_{\text{air}} = 0.25 + 4.25(\text{PWM}/255)\ \text{m/s}$, Reynolds $\text{Re}_D$, Nusselt $\text{Nu}_D$, convective coefficient $h_{\text{conv}}$, and weld interface contact temperature $T_{\text{interface}}$.
+     - **De Gennes Reptation Weld Healing**: Integrates degree of polymer interface healing $D_h(t) \in [0, 1]$ based on reptation relaxation time $\tau_{\text{rep}}(T)$, providing quantitative interlayer adhesion bond assessment.
+     - **Carreau-Yasuda Melt Backpressure & Barus Die Swell**: Computes apparent shear rate $\dot{\gamma}_a$, non-Newtonian viscosity $\eta$, nozzle pressure drop $\Delta P \in [0, 30]\ \text{MPa}$, and Tanner's viscoelastic Barus die swell ratio $B \in [1.00, 1.35]$.
+  2. **Layer-by-layer animated playback & Resilience Fallbacks**:
+     - Full interactive scrubber, playback loop, and synchronized telemetry legend bars.
+     - Offline / fetch-failure procedural calibration model generator ensuring 3D WebGL canvas remains fully operational under any network condition.

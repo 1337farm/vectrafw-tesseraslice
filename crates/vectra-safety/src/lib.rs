@@ -599,4 +599,50 @@ mod tests {
         assert_eq!(idle_bed, 1.0);
         assert!(idle_power <= 250.0 + 18.0 + 12.0);
     }
+
+    #[test]
+    fn test_kalman_heater_core_observer_nominal_tracking() {
+        let mut kalman = KalmanHeaterCoreObserver::ad5m_50w_default();
+        let dt = 0.05; // 20 Hz loop
+        let mut t_sim = 25.0f32;
+
+        // Simulate 2 seconds of moderate heating (30W equivalent ~ 153 PWM)
+        for _ in 0..40 {
+            t_sim += 0.35; // Sensor warming up
+            let res = kalman.step_kalman(153.0, 0.0, t_sim, dt, 50.0);
+            assert!(res.is_ok(), "Nominal tracking must not trigger safety faults");
+            let (t_core, t_sensor) = res.unwrap();
+            assert!(t_core >= t_sensor, "Core must be hotter than or equal to sensor");
+        }
+        assert!(kalman.t_core_c > 35.0);
+    }
+
+    #[test]
+    fn test_kalman_heater_core_observer_detects_decoupling_within_500ms() {
+        let mut kalman = KalmanHeaterCoreObserver::ad5m_50w_default();
+        let dt = 0.10; // 10 Hz control tick
+        let mut detected_fault = None;
+        let mut elapsed = 0.0f32;
+
+        // Thermistor decoupled: 100% PWM, but sensor stays at room temp 25.0C
+        for _ in 0..10 {
+            elapsed += dt;
+            match kalman.step_kalman(255.0, 0.0, 25.0, dt, 0.0) {
+                Ok(_) => {}
+                Err(f) => {
+                    detected_fault = Some((f, elapsed));
+                    break;
+                }
+            }
+        }
+
+        assert!(detected_fault.is_some(), "Must detect decoupling fault within 500 ms");
+        let (fault, trip_time) = detected_fault.unwrap();
+        assert_eq!(fault.fault_code, 0x204);
+        assert!(
+            trip_time <= 0.50,
+            "Decoupling must be detected within 500 ms, tripped at {} s",
+            trip_time
+        );
+    }
 }

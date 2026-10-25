@@ -29,3 +29,7 @@ core.*
 *.vslab
 tmp/
 test_output/
+viewer/*.gx
+viewer/*.vir
+viewer/*.gcode
+viewer/*.log*
