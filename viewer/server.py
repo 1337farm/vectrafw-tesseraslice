@@ -130,21 +130,15 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.handle_slice_stream()
         elif self.path == "/api/slice":
             import subprocess
-            import gzip
             logger.info("Executing live slice job: vectra-cli slice 3d_benchy.stl benchy.vir...")
             root_dir = os.path.dirname(DIRECTORY)
             cli_bin = os.path.join(root_dir, "target", "release", "vectra-cli")
             stl_file = os.path.join(root_dir, "tests", "fixtures", "3d_benchy.stl")
             vir_file = os.path.join(DIRECTORY, "benchy.vir")
-            vir_gz_file = os.path.join(DIRECTORY, "benchy.vir.gz")
 
             t0 = datetime.utcnow()
             try:
                 res = subprocess.run([cli_bin, "slice", stl_file, vir_file], capture_output=True, text=True, check=True)
-                # Re-gzip for high-speed streaming
-                with open(vir_file, "rb") as f_in, gzip.open(vir_gz_file, "wb", compresslevel=6) as f_out:
-                    f_out.write(f_in.read())
-
                 duration = (datetime.utcnow() - t0).total_seconds()
                 logger.info(f"Live slice completed in {duration:.2f}s")
                 self.send_response(200)
@@ -169,18 +163,16 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def handle_slice_stream(self):
         """Streams real-time raw slicing stages and individual layer toolpaths via Server-Sent Events (SSE)."""
         import subprocess
-        import gzip
         logger.info("Executing pure raw process & stage streaming slice job: vectra-cli slice ... --stream")
         root_dir = os.path.dirname(DIRECTORY)
         cli_bin = os.path.join(root_dir, "target", "release", "vectra-cli")
         stl_file = os.path.join(root_dir, "tests", "fixtures", "3d_benchy.stl")
         vir_file = os.path.join(DIRECTORY, "benchy.vir")
-        vir_gz_file = os.path.join(DIRECTORY, "benchy.vir.gz")
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
@@ -203,13 +195,6 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
 
             proc.wait()
 
-            # Background pre-compress for static downloads
-            try:
-                with open(vir_file, "rb") as f_in, gzip.open(vir_gz_file, "wb", compresslevel=6) as f_out:
-                    f_out.write(f_in.read())
-            except Exception as gz_err:
-                logger.warning(f"Gzip precompression notice: {gz_err}")
-
         except Exception as e:
             logger.error(f"Streaming slice execution failed: {e}")
             try:
@@ -218,6 +203,8 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
                 self.wfile.flush()
             except Exception:
                 pass
+        finally:
+            self.close_connection = True
 
     def do_GET(self):
         if self.path.startswith("/api/slice-stream"):

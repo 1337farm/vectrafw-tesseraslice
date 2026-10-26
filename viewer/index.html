@@ -918,15 +918,10 @@
       </div>
 
       <div class="content">
-        <!-- File Loader -->
-        <div class="card">
-          <div class="card-title">Live VectraIR (.vir) Spline Stream Ingest</div>
-          <input type="file" id="file-picker" accept=".vir" style="display:none">
-          <label for="file-picker" class="file-input-btn">📂 Open Native .vir Spline Stream</label>
-          <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
-            <button class="btn btn-secondary" id="btn-load-benchy-vir" style="width:100%; border-color:var(--accent); color:var(--accent); font-weight:600;">⚡ Stream Native benchy.vir</button>
-            <button class="btn btn-secondary" id="btn-re-slice-stream" style="width:100%; border-color:#8be9fd; color:#8be9fd; font-weight:600;">🔪 Re-Slice & Stream Live (3.9s)</button>
-          </div>
+        <!-- Live Pipeline Slicer -->
+        <div class="card" id="card-stream-ingest">
+          <div class="card-title">TesseraSlice Streaming Pipeline</div>
+          <button class="btn" id="btn-re-slice-stream" style="width:100%; font-weight:700;">🔪 Slice & Stream Live</button>
         </div>
 
         <!-- Real 80x60 RGB565 LCD Hardware Preview -->
@@ -1192,11 +1187,6 @@
               <input type="checkbox" id="chk-squish-droop" checked>
               <div class="color-dot" style="background:#ffb86c;"></div>
               <span>Dynamic Squish & Droop</span>
-            </label>
-            <label class="toggle-chip">
-              <input type="checkbox" id="chk-wave-stabilizer">
-              <div class="color-dot" style="background:#bd93f9;"></div>
-              <span>Wave Overhang / Mazing</span>
             </label>
             <label class="toggle-chip">
               <input type="checkbox" id="chk-nozzle-indicator" checked>
@@ -4409,14 +4399,17 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
   }
 }
 
-// File picker & Benchy loader
-document.getElementById('file-picker').addEventListener('change', (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => streamArrayBufferProgressive(file.name, reader.result);
-  reader.readAsArrayBuffer(file);
-});
+// File picker (if present)
+const filePickerEl = document.getElementById('file-picker');
+if (filePickerEl) {
+  filePickerEl.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => streamArrayBufferProgressive(file.name, reader.result);
+    reader.readAsArrayBuffer(file);
+  });
+}
 
 function fetchFileWithFallbacks(paths) {
   return new Promise((resolve, reject) => {
@@ -4628,14 +4621,6 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
   }, 40);
 }
 
-const btnLoadVir = document.getElementById('btn-load-benchy-vir');
-if (btnLoadVir) {
-  btnLoadVir.addEventListener('click', () => {
-    Telemetry.log('info', 'Connecting to native benchy.vir spline stream...');
-    streamVirContainerFromUrl('benchy.vir', 'benchy.vir');
-  });
-}
-
 // Pure Raw Process and Stage Streaming for Optimize & Slice
 async function streamLiveSlicePipeline() {
   const btnReSlice = document.getElementById('btn-re-slice-stream');
@@ -4716,7 +4701,9 @@ async function streamLiveSlicePipeline() {
     const decoder = new TextDecoder();
     let partialLine = '';
 
-    while (true) {
+    let streamFinished = false;
+
+    while (!streamFinished) {
       const { done, value } = await reader.read();
       if (streamSessionId !== currentStreamSessionId) {
         try { reader.cancel(); } catch (_) {}
@@ -4830,10 +4817,15 @@ async function streamLiveSlicePipeline() {
           requestRender();
         } else if (ev.event === 'complete') {
           Telemetry.log('info', `[Slicer Stream] Complete: ${ev.total_layers} layers in ${ev.duration_s ? ev.duration_s.toFixed(1) : 0}s (${ev.filament_m || 0}m).`);
+          updateStreamProgressPill('Slicing & Optimization Complete', 100, `Done: ${ev.total_layers} layers (${ev.filament_m || 0}m)`);
+          streamFinished = true;
+          try { await reader.cancel(); } catch (_) {}
+          break;
         } else if (ev.event === 'error') {
           throw new Error(ev.message || 'Slicer streaming error');
         }
       }
+      if (streamFinished) break;
     }
 
     if (streamSessionId !== currentStreamSessionId) return;
@@ -4882,10 +4874,9 @@ async function streamLiveSlicePipeline() {
 
   } catch (err) {
     if (streamSessionId !== currentStreamSessionId) return;
-    Telemetry.log('warn', `Live slice stream failed: ${err.message}. Falling back to benchy.vir...`);
+    Telemetry.log('error', `Live slice stream error: ${err.message}`);
     hideStreamProgressPill();
     hideLoading();
-    streamVirContainerFromUrl('benchy.vir', 'benchy.vir');
   } finally {
     if (btnReSlice) {
       btnReSlice.disabled = false;
@@ -5185,8 +5176,8 @@ window.addEventListener('DOMContentLoaded', () => {
   if (Emulator.drawOscilloscope) {
     Emulator.drawOscilloscope(0, false, 0, 0);
   }
-  Telemetry.log('info', 'Streaming native VectraIR (.vir) spline container on startup...');
-  streamVirContainerFromUrl('benchy.vir', 'benchy.vir');
+  Telemetry.log('info', 'Connecting to real-time process & stage streaming pipeline (/api/slice-stream)...');
+  streamLiveSlicePipeline();
 });
 </script>
 </body>

@@ -216,8 +216,10 @@ impl OverhangSupportPass {
             }
 
             let z_min_mm = (tri.z_min_um() as f64) * 0.001;
-            // Only generate branches for layers strictly beneath the overhang
-            if z_mm >= z_min_mm {
+            // Breakaway vertical air gap (standard 0.20 mm 1-layer gap):
+            // Stops strictly beneath (z_min_mm - 0.20 mm) so that plastic does not fuse solid into the overhang.
+            const BREAKAWAY_Z_AIR_GAP_MM: f64 = 0.20;
+            if z_mm >= (z_min_mm - BREAKAWAY_Z_AIR_GAP_MM + 1e-4) {
                 continue;
             }
 
@@ -330,13 +332,34 @@ impl OverhangSupportPass {
 
         for seed in overhang_centroids {
             let z_contact = seed[2];
-            // Only generate branches beneath the overhang contact point
-            if current_z >= z_contact {
+            // Breakaway vertical air gap (standard 0.20 mm 1-layer gap):
+            // Stops strictly beneath (z_contact - 0.20 mm) so that plastic does not fuse solid into the overhang.
+            const BREAKAWAY_Z_AIR_GAP_MM: f64 = 0.20;
+            if (current_z as f64) >= ((z_contact as f64) - BREAKAWAY_Z_AIR_GAP_MM + 1e-4) {
                 continue;
             }
 
             let cx = seed[0] as f64;
             let cy = seed[1] as f64;
+
+            // Strict XY wall clearance to prevent lateral fusing to part perimeters:
+            const XY_CLEARANCE_MM: f64 = 0.60;
+            let mut min_dist_to_contour = f64::MAX;
+            for poly in layer_contours {
+                let d_sq = crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
+                let d = sqrt_f32(d_sq as f32) as f64;
+                if d < min_dist_to_contour {
+                    min_dist_to_contour = d;
+                }
+                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                    min_dist_to_contour = 0.0;
+                    break;
+                }
+            }
+
+            if min_dist_to_contour < XY_CLEARANCE_MM {
+                continue;
+            }
 
             // Height fraction t from bed (z=0) to overhang contact point (z=z_contact)
             let t = if z_contact > 1e-4 {
@@ -345,24 +368,18 @@ impl OverhangSupportPass {
                 1.0
             };
 
-            // Taper branch radius from trunk base (4.0 mm) to tip (1.2 mm)
-            let branch_radius = 4.0 * (1.0 - t) + 1.2 * t;
-
-            // Breakaway Z-interface: if within 1 layer height of the overhang, decrease width for easy detachment
-            let is_interface = ((z_contact - current_z) as f64) <= (layer_height_mm * 1.5);
-            let bead_width = if is_interface { 0.35 } else { self.pillar_bead_width_mm };
-
-            // Check if centroid falls deep inside any model contour (avoid spawning support inside solid body)
-            let mut inside_model = false;
-            for poly in layer_contours {
-                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
-                    inside_model = true;
-                    break;
-                }
+            // Taper branch radius from trunk base (4.0 mm) to tip (1.2 mm), clamped by wall clearance
+            let mut branch_radius = 4.0 * (1.0 - t) + 1.2 * t;
+            if min_dist_to_contour < f64::MAX * 0.5 {
+                branch_radius = branch_radius.min((min_dist_to_contour - XY_CLEARANCE_MM).max(0.5));
             }
-            if inside_model && !is_interface {
+            if branch_radius < 0.6 {
                 continue;
             }
+
+            // Breakaway Z-interface: if within 2 layer heights of the overhang, decrease width for easy detachment
+            let is_interface = ((z_contact - current_z) as f64) <= (layer_height_mm * 2.0);
+            let bead_width = if is_interface { 0.30 } else { self.pillar_bead_width_mm };
 
             let mut vertices = Vec::with_capacity(segments + 1);
             for k in 0..segments {
