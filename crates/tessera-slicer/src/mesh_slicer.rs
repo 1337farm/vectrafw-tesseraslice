@@ -749,7 +749,11 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         4
     } else if bead.role_tag.starts_with("Bridge::") {
         5
-    } else if bead.role_tag.starts_with("Support::") || bead.role_tag.starts_with("Adhesion::") {
+    } else if bead.role_tag.starts_with("Support::")
+        || bead.role_tag.starts_with("Adhesion::")
+        || bead.role_tag.starts_with("Aero::")
+        || bead.role_tag.starts_with("Fin::")
+    {
         6
     } else {
         2
@@ -1069,7 +1073,11 @@ pub fn encode_bead_to_vectra_ir_splines(
         4
     } else if bead.role_tag.starts_with("Bridge::") {
         5
-    } else if bead.role_tag.starts_with("Support::") || bead.role_tag.starts_with("Adhesion::") {
+    } else if bead.role_tag.starts_with("Support::")
+        || bead.role_tag.starts_with("Adhesion::")
+        || bead.role_tag.starts_with("Aero::")
+        || bead.role_tag.starts_with("Fin::")
+    {
         6
     } else {
         2

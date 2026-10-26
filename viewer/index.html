@@ -421,9 +421,22 @@
       transition: all 0.15s ease;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       user-select: none;
       white-space: nowrap;
+    }
+    .vp-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      width: 14px;
+      height: 14px;
+    }
+    .vp-icon svg {
+      width: 13px;
+      height: 13px;
+      display: block;
     }
     .vp-tab-btn:hover {
       color: #ffffff;
@@ -436,6 +449,63 @@
       box-shadow: 0 2px 6px rgba(0, 210, 106, 0.35);
     }
 
+    /* Vertical Layer Slider overlay on right side of 3D Viewport */
+    #vertical-layer-slider-container {
+      position: absolute;
+      top: 56px;
+      bottom: 74px;
+      right: 14px;
+      width: 26px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      pointer-events: none;
+    }
+    #vertical-layer-slider-container input {
+      pointer-events: auto;
+    }
+    #v-layer-slider {
+      -webkit-appearance: slider-vertical;
+      appearance: slider-vertical;
+      writing-mode: vertical-lr;
+      direction: rtl; /* 0 at bottom, max at top */
+      width: 8px;
+      height: 100%;
+      cursor: pointer;
+      accent-color: var(--accent);
+      background: rgba(16, 20, 30, 0.75);
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
+      outline: none;
+      padding: 0;
+      margin: 0;
+    }
+    #v-layer-tooltip {
+      position: absolute;
+      right: 32px;
+      background: rgba(13, 17, 23, 0.94);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #50fa7b;
+      font-family: monospace;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+      pointer-events: none;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.6);
+      transition: opacity 0.15s ease, bottom 0.05s ease;
+      opacity: 0;
+    }
+    #vertical-layer-slider-container:hover #v-layer-tooltip,
+    #vertical-layer-slider-container:active #v-layer-tooltip {
+      opacity: 1;
+    }
+
     /* Viewport Height Modes */
     #viewport-container.vp-min {
       height: 48px !important;
@@ -445,6 +515,7 @@
       overflow: hidden !important;
     }
     #viewport-container.vp-min #playback-bar,
+    #viewport-container.vp-min #vertical-layer-slider-container,
     #viewport-container.vp-min #loading-indicator {
       display: none !important;
     }
@@ -559,7 +630,40 @@
       box-sizing: border-box;
       touch-action: manipulation;
     }
+    .playback-btn svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+      fill: currentColor;
+    }
     .playback-btn:hover { background: var(--accent); color: #0c1a10; }
+
+    #playback-active-feature {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      white-space: nowrap;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #playback-active-feature .color-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    #paf-text {
+      color: #ffffff;
+      font-family: monospace;
+      font-size: 0.70rem;
+    }
 
     #loading-indicator {
       position: absolute;
@@ -915,6 +1019,11 @@
               <span>Overhanging Walls</span>
             </label>
             <label class="toggle-chip">
+              <input type="checkbox" id="chk-support" checked>
+              <div class="color-dot" style="background:var(--support, #c678dd);"></div>
+              <span>Support / Brim</span>
+            </label>
+            <label class="toggle-chip">
               <input type="checkbox" id="chk-travel" checked>
               <div class="color-dot" style="background:var(--travel);"></div>
               <span>Travel Moves</span>
@@ -977,7 +1086,7 @@
               <span>Dynamic Squish & Droop</span>
             </label>
             <label class="toggle-chip">
-              <input type="checkbox" id="chk-wave-stabilizer" checked>
+              <input type="checkbox" id="chk-wave-stabilizer">
               <div class="color-dot" style="background:#bd93f9;"></div>
               <span>Wave Overhang / Mazing</span>
             </label>
@@ -1037,6 +1146,7 @@
             <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
             <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
             <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
+            <div>Active Move: <span id="hud-active-feature" style="color:#50fa7b; font-weight:600;">Outer Wall · 60 mm/s</span></div>
             <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
             <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
             <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">∞ FPS (Idle)</span></div>
@@ -1047,24 +1157,48 @@
         <!-- 3D Viewport Height Mode Switcher -->
         <div id="viewport-height-tabs">
           <button id="btn-vp-min" class="vp-tab-btn" title="Minimize Viewport (Compact Bar)">
-            <span class="vp-icon">🗕</span><span class="vp-label">Min</span>
+            <span class="vp-icon">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="11" width="12" height="2.5" rx="1"/></svg>
+            </span>
+            <span class="vp-label">Min</span>
           </button>
           <button id="btn-vp-normal" class="vp-tab-btn active" title="Restore Normal Viewport Height">
-            <span class="vp-icon">🗗</span><span class="vp-label">Normal</span>
+            <span class="vp-icon">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="9" height="9" rx="1.5"/><path d="M5 2h7a1.5 1.5 0 0 1 1.5 1.5V11"/></svg>
+            </span>
+            <span class="vp-label">Normal</span>
           </button>
           <button id="btn-vp-full" class="vp-tab-btn" title="Expand to Full Height (100vh)">
-            <span class="vp-icon">⛶</span><span class="vp-label">Full</span>
+            <span class="vp-icon">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg>
+            </span>
+            <span class="vp-label">Full</span>
           </button>
         </div>
       </div>
 
+      <!-- Vertical Layer Slider overlay on the right of the 3D preview -->
+      <div id="vertical-layer-slider-container">
+        <div id="v-layer-tooltip">L: 0 · 0.20mm</div>
+        <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1">
+      </div>
+
       <!-- Playback Control Float -->
       <div id="playback-bar">
-        <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">▶</button>
-        <button class="playback-btn" id="btn-step-prev" title="Previous Layer">⏮</button>
-        <button class="playback-btn" id="btn-step-next" title="Next Layer">⏭</button>
+        <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
+        </button>
+        <button class="playback-btn" id="btn-step-prev" title="Previous Layer">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="12,2 4,8 12,14"/><rect x="2" y="2" width="2" height="12" rx="0.5"/></svg>
+        </button>
+        <button class="playback-btn" id="btn-step-next" title="Next Layer">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
+        </button>
         <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:auto; padding:0 8px; border-radius:12px; font-size:0.7rem; font-weight:600;">1x</button>
-        <span style="font-size:0.75rem; color:var(--text-muted); margin-left:4px;">120Hz HIL Stream</span>
+        <div id="playback-active-feature">
+          <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
+          <span id="paf-text">Outer Wall · 60 mm/s</span>
+        </div>
       </div>
 
       <div id="loading-indicator">
@@ -1191,39 +1325,77 @@ function createPrinterBed() {
 }
 createPrinterBed();
 
-// --- Cinematic Lighting for Volumetric Extrusions & Metallic Toolhead ---
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
-scene.add(ambientLight);
+// --- Cinematic Balanced Lighting for Volumetric Extrusions & Metallic Toolhead ---
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.80);
+scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xffffff, 0.88);
-keyLight.position.set(160, 90, 260);
+const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.75);
+keyLight.position.set(180, 120, 280);
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0x7aa2f7, 0.45);
-fillLight.position.set(-90, 220, 160);
+const fillLight = new THREE.DirectionalLight(0xddeeff, 0.40);
+fillLight.position.set(-140, 200, 160);
 scene.add(fillLight);
 
 // --- 3D Precision Toolhead & Nozzle Position Indicator ---
 let nozzleAssembly = null;
-let nozzleLight = null;
 let nozzleOrificeRing = null;
 let nozzleReticle = null;
 
-function createNozzleIndicator() {
+function createNozzleEngravingTexture(text = '0.4') {
+  const cvs = document.createElement('canvas');
+  cvs.width = 256;
+  cvs.height = 256;
+  const ctx = cvs.getContext('2d');
+
+  // Background satin brass tone
+  ctx.fillStyle = '#c5a044';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Brushed brass horizontal grain lines
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+  ctx.lineWidth = 1;
+  for (let y = 0; y < 256; y += 4) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(256, y);
+    ctx.stroke();
+  }
+
+  // Laser-etched text
+  ctx.font = 'bold 96px "JetBrains Mono", "SF Mono", monospace, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Highlight bottom bevel for debossed look
+  ctx.fillStyle = 'rgba(255, 245, 200, 0.5)';
+  ctx.fillText(text, 128, 131);
+
+  // Deep engraved dark cut
+  ctx.fillStyle = '#1c1406';
+  ctx.fillText(text, 128, 128);
+
+  const texture = new THREE.CanvasTexture(cvs);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createNozzleIndicator(nozzleSize = '0.4') {
   if (nozzleAssembly) scene.remove(nozzleAssembly);
 
   nozzleAssembly = new THREE.Group();
 
+  // Authentic satin-machined brass (avoids harsh glare and chrome reflections)
   const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd4af37, // Authentic polished brass
-    metalness: 0.88,
-    roughness: 0.22
+    color: 0xc8a44d,
+    metalness: 0.60,
+    roughness: 0.40
   });
 
-  // 1. Truncated Conical Nozzle Tip:
-  // Apex flat cutoff land at Z = 0 (diameter 0.90mm, radius 0.45mm).
+  // 1. Truncated Conical Nozzle Tip (E3D V6 geometry):
+  // Apex flat cutoff land at Z = 0 (diameter 1.0mm, radius 0.50mm).
   // Expands up to Z = 2.8mm (diameter 7.0mm, radius 3.5mm).
-  const coneGeom = new THREE.CylinderGeometry(3.5, 0.45, 2.8, 24);
+  const coneGeom = new THREE.CylinderGeometry(3.5, 0.50, 2.8, 24);
   coneGeom.rotateX(Math.PI / 2);
   coneGeom.translate(0, 0, 1.4);
   const nozzleCone = new THREE.Mesh(coneGeom, brassMat);
@@ -1236,26 +1408,48 @@ function createNozzleIndicator() {
   orificeMesh.position.set(0, 0, 0.005);
   nozzleAssembly.add(orificeMesh);
 
-  // 2. Hexagonal Collar / Spanner Flats (7mm across flats, 6 sides, 3.0mm height: Z = 2.8 to 5.8mm)
+  // 2. Hexagonal Collar / Spanner Flats (7mm wrench flats, 6 sides, 3.0mm height: Z = 2.8 to 5.8mm)
   const hexGeom = new THREE.CylinderGeometry(3.8, 3.8, 3.0, 6);
   hexGeom.rotateX(Math.PI / 2);
   hexGeom.translate(0, 0, 4.3);
   const hexCollar = new THREE.Mesh(hexGeom, brassMat);
   nozzleAssembly.add(hexCollar);
 
-  // 3. Threaded Barrel (represented as clean smooth cylinder, M6 diameter 6.0mm, radius 3.0mm, height 6.7mm: Z = 5.8 to 12.5mm)
+  // 2b. Inset laser engraving on collar flats showing nozzle diameter (e.g. "0.4")
+  const engraveTex = createNozzleEngravingTexture(nozzleSize);
+  const engraveMat = new THREE.MeshStandardMaterial({
+    map: engraveTex,
+    roughness: 0.40,
+    metalness: 0.60,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1
+  });
+
+  const inradius = 3.8 * Math.cos(Math.PI / 6); // ~3.291 mm
+  const decalGeom = new THREE.PlaneGeometry(3.2, 2.2);
+
+  // Attach engraving to both front-facing flats (+30° towards isometric camera, and -30°)
+  [Math.PI / 6, -Math.PI / 6].forEach(angle => {
+    const decalMesh = new THREE.Mesh(decalGeom, engraveMat);
+    const nx = Math.sin(angle);
+    const ny = -Math.cos(angle);
+    const px = (inradius + 0.005) * nx;
+    const py = (inradius + 0.005) * ny;
+    decalMesh.position.set(px, py, 4.3);
+    decalMesh.up.set(0, 0, 1);
+    decalMesh.lookAt(px + nx * 5, py + ny * 5, 4.3);
+    nozzleAssembly.add(decalMesh);
+  });
+
+  // 3. Threaded Barrel (smooth cylinder representation, M6 diameter 6.0mm, radius 3.0mm, height 6.7mm: Z = 5.8 to 12.5mm)
   const barrelGeom = new THREE.CylinderGeometry(3.0, 3.0, 6.7, 24);
   barrelGeom.rotateX(Math.PI / 2);
   barrelGeom.translate(0, 0, 9.15);
   const barrel = new THREE.Mesh(barrelGeom, brassMat);
   nozzleAssembly.add(barrel);
 
-  // 4. Subtle melt-zone point light
-  nozzleLight = new THREE.PointLight(0xff7722, 0.8, 15, 2.0);
-  nozzleLight.position.set(0, 0, 0.3);
-  nozzleAssembly.add(nozzleLight);
-
-  // 5. Projected Laser Reticle / Bed Crosshair
+  // 4. Projected Laser Reticle / Bed Crosshair
   const reticleGeom = new THREE.BufferGeometry();
   const rPts = [];
   const retRadius = 3.5;
@@ -1274,6 +1468,17 @@ function createNozzleIndicator() {
   scene.add(nozzleAssembly);
 }
 createNozzleIndicator();
+
+const ROLE_NAMES = {
+  outerWall: 'Outer Wall',
+  innerWall: 'Inner Wall',
+  infill: 'Sparse Infill',
+  solidSkin: 'Solid Skin',
+  bridge: 'Bridge',
+  overhang: 'Overhang Wall',
+  support: 'Support / Brim',
+  travel: 'Travel Move'
+};
 
 function updateNozzlePosition(layerIdx, intraRatio) {
   if (!nozzleAssembly) return;
@@ -1304,17 +1509,28 @@ function updateNozzlePosition(layerIdx, intraRatio) {
 
   nozzleAssembly.position.set(curX, curY, curZ);
 
-  if (m.isExtrude) {
-    if (nozzleLight) { nozzleLight.color.setHex(0xff6622); nozzleLight.intensity = 1.6; }
-    if (nozzleOrificeRing) { nozzleOrificeRing.material.emissive.setHex(0xff3300); nozzleOrificeRing.material.emissiveIntensity = 1.0; }
-  } else {
-    if (nozzleLight) { nozzleLight.color.setHex(0x4488ff); nozzleLight.intensity = 0.5; }
-    if (nozzleOrificeRing) { nozzleOrificeRing.material.emissive.setHex(0x113388); nozzleOrificeRing.material.emissiveIntensity = 0.4; }
+  // Active feature & line type display
+  const roleKey = (!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall');
+  const roleName = ROLE_NAMES[roleKey] || 'Extrusion';
+  const spd = Math.round((m.f || 0) / 60.0);
+  const featureStr = `${roleName} · ${spd} mm/s`;
+  const roleColorHex = (ROLE_COLORS[roleKey] ? '#' + ROLE_COLORS[roleKey].getHexString() : '#50fa7b');
+
+  const pafText = document.getElementById('paf-text');
+  const pafDot = document.getElementById('paf-dot');
+  if (pafText && pafDot) {
+    pafText.textContent = featureStr;
+    pafDot.style.background = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
+  }
+
+  const hudActive = document.getElementById('hud-active-feature');
+  if (hudActive) {
+    hudActive.textContent = featureStr;
+    hudActive.style.color = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
   }
 
   const badge = document.getElementById('hud-nozzle-pos');
   if (badge) {
-    const spd = Math.round(m.f / 60.0);
     badge.textContent = `X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
   }
 }
@@ -1326,6 +1542,14 @@ window.addEventListener('orientationchange', () => setTimeout(updateViewportSize
 let lastFrameTime = performance.now();
 let frameCount = 0;
 let lastFpsTime = performance.now();
+
+const SVG_PLAY = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>';
+const SVG_PAUSE = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg>';
+
+function updatePlayPauseButton() {
+  const btn = document.getElementById('btn-play-pause');
+  if (btn) btn.innerHTML = Playback.isPlaying ? SVG_PAUSE : SVG_PLAY;
+}
 
 const Playback = {
   isPlaying: false,
@@ -1339,12 +1563,44 @@ const Playback = {
     const btn = document.getElementById('btn-speed-toggle');
     if (btn) btn.textContent = `${this.speedMultiplier}x`;
     Telemetry.log('info', `Simulation playback speed: ${this.speedMultiplier}x`);
+    requestRender();
   },
 
   toggle() {
+    if (!this.isPlaying) {
+      const layerSlider = document.getElementById('layer-slider');
+      const intraSlider = document.getElementById('intralayer-slider');
+      let curL = parseInt(layerSlider.value);
+      let curI = parseFloat(intraSlider.value);
+      const maxL = parseInt(layerSlider.max);
+      // Rewind to start if at the end of the entire print
+      if (curL >= maxL && curI >= 999) {
+        curL = 0;
+        curI = 0;
+        layerSlider.value = 0;
+        intraSlider.value = 0;
+        const vSlider = document.getElementById('v-layer-slider');
+        if (vSlider) vSlider.value = 0;
+        document.getElementById('layer-range-display').textContent = '0';
+        updateLayerDisplay(0);
+        buildToolpathMeshes(0, 0);
+      } else if (curI >= 1000) {
+        if (curL < maxL) {
+          curL++;
+          curI = 0;
+          layerSlider.value = curL;
+          intraSlider.value = 0;
+          const vSlider = document.getElementById('v-layer-slider');
+          if (vSlider) vSlider.value = curL;
+          document.getElementById('layer-range-display').textContent = curL;
+          updateLayerDisplay(curL);
+          buildToolpathMeshes(curL, 0);
+        }
+      }
+    }
     this.isPlaying = !this.isPlaying;
-    const btn = document.getElementById('btn-play-pause');
-    if (btn) btn.textContent = this.isPlaying ? '⏸' : '▶';
+    updatePlayPauseButton();
+    requestRender();
   },
 
   step(dt) {
@@ -1352,6 +1608,7 @@ const Playback = {
 
     const layerSlider = document.getElementById('layer-slider');
     const intraSlider = document.getElementById('intralayer-slider');
+    const vSlider = document.getElementById('v-layer-slider');
     let curLayer = parseInt(layerSlider.value);
     let curIntra = parseFloat(intraSlider.value); // 0 to 1000
 
@@ -1365,6 +1622,7 @@ const Playback = {
         curLayer++;
         curIntra = 0;
         layerSlider.value = curLayer;
+        if (vSlider) vSlider.value = curLayer;
         document.getElementById('current-layer-max').textContent = layerSlider.max;
         document.getElementById('layer-range-display').textContent = curLayer;
         updateLayerDisplay(curLayer);
@@ -2723,11 +2981,12 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     solidSkin: document.getElementById('chk-solid-skin').checked,
     bridge: document.getElementById('chk-bridge').checked,
     overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
+    support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
     travel: document.getElementById('chk-travel').checked
   };
 
   const ovAngle = document.getElementById('sel-overhang-angle') ? document.getElementById('sel-overhang-angle').value : '60';
-  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.travel}`;
+  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.travel}`;
   if (visHash !== cachedVisHash) {
     invalidateLayerMeshCache();
     cachedVisHash = visHash;
@@ -2895,6 +3154,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     if (move.role === 'solidSkin' && !vis.solidSkin) continue;
     if (move.role === 'bridge' && !vis.bridge) continue;
     if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) continue;
+    if (move.role === 'support' && vis.support !== undefined && !vis.support) continue;
 
     let c = new THREE.Color();
     switch (currentRenderMode) {
@@ -2987,7 +3247,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: mx, y2: my, z2: mz },
         { x1: mx, y1: my, z1: mz, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
       );
-    } else if (isWave && (move.role === 'outerWall' || move.role === 'overhang') && (layerIdx > 5 || (move.ffFlags && (move.ffFlags & 0x10))) && len > 1.0) {
+    } else if (isWave && (move.role === 'outerWall' || move.role === 'overhang') && (move.ffFlags && (move.ffFlags & 0x10)) && len > 1.0) {
       // Wave overhang / mazing perimeter anchoring
       const waveAmp = 0.07;
       const m1x = move.x1 + dx * 0.33 + waveAmp * nx + staggerX;
@@ -3229,6 +3489,12 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       slider.min = 0;
       slider.max = Math.max(0, layersCount - 1);
       slider.value = slider.max;
+      const vSlider = document.getElementById('v-layer-slider');
+      if (vSlider) {
+        vSlider.min = 0;
+        vSlider.max = slider.max;
+        vSlider.value = slider.max;
+      }
       document.getElementById('current-layer-max').textContent = slider.max;
       document.getElementById('layer-range-display').textContent = slider.max;
 
@@ -3251,10 +3517,24 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
 }
 
 function updateLayerDisplay(layerIdx) {
+  const vSlider = document.getElementById('v-layer-slider');
+  if (vSlider && parseInt(vSlider.value) !== layerIdx) {
+    vSlider.value = layerIdx;
+  }
+  const max = vSlider ? (parseInt(vSlider.max) || 1) : 1;
+  const pct = max > 0 ? (layerIdx / max) : 0;
+  const vTooltip = document.getElementById('v-layer-tooltip');
   if (parsedLayers[layerIdx]) {
     const layer = parsedLayers[layerIdx];
     document.getElementById('current-layer-z').textContent = layer.z.toFixed(2);
     document.getElementById('stat-layer-time').textContent = `${(layer.durationS || 0).toFixed(1)} s`;
+    if (vTooltip) {
+      vTooltip.textContent = `L: ${layerIdx} · ${layer.z.toFixed(2)}mm`;
+      vTooltip.style.bottom = `${Math.min(92, Math.max(4, pct * 88 + 4))}%`;
+    }
+  } else if (vTooltip) {
+    vTooltip.textContent = `L: ${layerIdx}`;
+    vTooltip.style.bottom = `${Math.min(92, Math.max(4, pct * 88 + 4))}%`;
   }
 }
 
@@ -3301,14 +3581,29 @@ document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
   });
 });
 
-// Layer slider
+// Layer slider (horizontal)
 const layerSlider = document.getElementById('layer-slider');
 layerSlider.addEventListener('input', (e) => {
   const val = parseInt(e.target.value);
+  const vSlider = document.getElementById('v-layer-slider');
+  if (vSlider) vSlider.value = val;
   document.getElementById('layer-range-display').textContent = val;
   updateLayerDisplay(val);
   buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
 });
+
+// Vertical layer slider overlay on 3D view
+const vLayerSlider = document.getElementById('v-layer-slider');
+if (vLayerSlider) {
+  vLayerSlider.addEventListener('input', (e) => {
+    const val = parseInt(e.target.value);
+    const hSlider = document.getElementById('layer-slider');
+    if (hSlider) hSlider.value = val;
+    document.getElementById('layer-range-display').textContent = val;
+    updateLayerDisplay(val);
+    buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+  });
+}
 
 // Intra-layer slider
 const intraSlider = document.getElementById('intralayer-slider');
@@ -3319,7 +3614,7 @@ intraSlider.addEventListener('input', (e) => {
 });
 
 // Feature & Volumetric toggles
-['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
   const el = document.getElementById(id);
   if (el) {
     el.addEventListener('change', () => {
@@ -3386,6 +3681,8 @@ document.getElementById('btn-step-next').addEventListener('click', () => {
   if (curLayer < parseInt(layerSlider.max)) {
     curLayer++;
     layerSlider.value = curLayer;
+    const vSlider = document.getElementById('v-layer-slider');
+    if (vSlider) vSlider.value = curLayer;
     document.getElementById('layer-range-display').textContent = curLayer;
     updateLayerDisplay(curLayer);
     buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
@@ -3397,6 +3694,8 @@ document.getElementById('btn-step-prev').addEventListener('click', () => {
   if (curLayer > 0) {
     curLayer--;
     layerSlider.value = curLayer;
+    const vSlider = document.getElementById('v-layer-slider');
+    if (vSlider) vSlider.value = curLayer;
     document.getElementById('layer-range-display').textContent = curLayer;
     updateLayerDisplay(curLayer);
     buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
@@ -3670,6 +3969,12 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       slider.min = 0;
       slider.max = Math.max(0, parsedLayers.length - 1);
       slider.value = slider.max;
+      const vSlider = document.getElementById('v-layer-slider');
+      if (vSlider) {
+        vSlider.min = 0;
+        vSlider.max = slider.max;
+        vSlider.value = slider.max;
+      }
       document.getElementById('current-layer-max').textContent = slider.max;
       document.getElementById('layer-range-display').textContent = slider.max;
 
