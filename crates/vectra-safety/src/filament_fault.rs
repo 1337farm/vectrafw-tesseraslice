@@ -13,26 +13,26 @@
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FilamentVerdict {
-    Ok,
+    Ok = 0,
     /// Runout switch open (debounced).
-    Runout,
+    Runout = 1,
     /// Commanded flow is not entering the melt zone and the motor is not loaded: break/empty/grinding.
-    Starved,
+    Starved = 2,
     /// Commanded flow is not entering the melt zone and the motor is heavily loaded: full/partial clog.
-    Jam,
+    Jam = 3,
     /// Motor load high but flow still arrives (partial restriction / too-fast / too-cold).
-    HighPressure,
+    HighPressure = 4,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FilamentAction {
-    None,
+    None = 0,
     /// Scale flow by ~0.7 and let the pressure/temperature recover.
-    ReduceFlow,
+    ReduceFlow = 1,
     /// Pause at a safe point, stop the extruder (no grinding), prompt reload/retract.
-    PauseForReload,
+    PauseForReload = 2,
     /// Stop the extruder immediately, pause, drop nozzle to standby temperature (stub/clog removal).
-    StopExtruderPauseStandby,
+    StopExtruderPauseStandby = 3,
 }
 
 impl FilamentVerdict {
@@ -42,6 +42,16 @@ impl FilamentVerdict {
             FilamentVerdict::HighPressure => FilamentAction::ReduceFlow,
             FilamentVerdict::Runout => FilamentAction::PauseForReload,
             FilamentVerdict::Starved | FilamentVerdict::Jam => FilamentAction::StopExtruderPauseStandby,
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            FilamentVerdict::Ok => "Nominal Extrusion: Filament moving, thermal advection and motor load balanced",
+            FilamentVerdict::Runout => "Spool Runout: Physical runout microswitch open (no spool filament)",
+            FilamentVerdict::Starved => "Filament Starvation / PTFE Break: Commanded flow not entering melt pool (advection deficit 100%), motor free-spinning",
+            FilamentVerdict::Jam => "Nozzle Clog / Jam: Commanded flow blocked (advection deficit 100%), motor stall / high backpressure",
+            FilamentVerdict::HighPressure => "High Viscous Backpressure: Elevated motor torque, flow partially constrained",
         }
     }
 }
@@ -58,17 +68,17 @@ pub struct FilamentFaultDetector {
     pub sg_low_frac: f32,
     pub runout_debounce_s: f32,
     // --- state ---
-    t_lp1: f32,
-    t_lp2: f32,
-    p_lp: f32,
-    k_loss_w_per_k: f32,
-    frac_ema: f32,
-    starve_s: f32,
-    sg_base: f32,
-    sg_lp: f32,
-    sg_low_s: f32,
-    runout_s: f32,
-    primed: bool,
+    pub t_lp1: f32,
+    pub t_lp2: f32,
+    pub p_lp: f32,
+    pub k_loss_w_per_k: f32,
+    pub frac_ema: f32,
+    pub starve_s: f32,
+    pub sg_base: f32,
+    pub sg_lp: f32,
+    pub sg_low_s: f32,
+    pub runout_s: f32,
+    pub primed: bool,
     pub verdict: FilamentVerdict,
 }
 
@@ -101,6 +111,25 @@ impl FilamentFaultDetector {
     pub fn reset(&mut self) {
         let d = Self::ad5m_default();
         *self = d;
+    }
+
+    #[inline(always)]
+    pub fn is_healthy(&self) -> bool {
+        self.verdict == FilamentVerdict::Ok
+    }
+
+    #[inline(always)]
+    pub fn advection_deficit_ratio(&self) -> f32 {
+        self.frac_ema.clamp(0.0, 1.0)
+    }
+
+    #[inline(always)]
+    pub fn motor_load_ratio(&self) -> f32 {
+        if self.sg_base > 1.0 {
+            (self.sg_lp / self.sg_base).clamp(0.0, 5.0)
+        } else {
+            1.0
+        }
     }
 
     /// One tick. `sg_result`: latest TMC2209 SG_RESULT if a new UART read arrived this tick.

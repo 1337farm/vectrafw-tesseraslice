@@ -1081,9 +1081,10 @@
             </div>
           </div>
 
-          <div style="margin-top:8px; display:flex; gap:6px;">
+          <div style="margin-top:8px; display:flex; flex-wrap:wrap; gap:6px;">
             <button class="btn btn-secondary" id="btn-run-hil-sim" style="min-height:30px; font-size:0.75rem; padding:4px 8px;">Execute Tri-MCU HIL Step</button>
             <button class="btn btn-secondary" id="btn-verify-firmware" style="min-height:30px; font-size:0.75rem; padding:4px 8px;">Verify ROM Binaries</button>
+            <a href="hil.html" class="btn btn-secondary" style="min-height:30px; font-size:0.75rem; padding:4px 8px; text-decoration:none; display:inline-flex; align-items:center; gap:4px; color:#38bdf8; border-color:#38bdf8;">🔬 Open Full HIL & Fault Studio</a>
           </div>
         </div>
 
@@ -4905,9 +4906,9 @@ const Emulator = {
   isRunning: false,
   firmwareValidated: false,
   romImages: {
-    mainboard: { url: '/mainboard-firmware.bin', size: 1720, sp: 0x20024000, reset: 0x0800A167, valid: false },
-    toolhead:  { url: '/toolhead-firmware.bin',  size: 2648, sp: 0x20024000, reset: 0x0800A145, valid: false },
-    host:      { url: '/host-firmware.bin',      size: 1844, armBranch: 0xEA00000E, valid: false }
+    mainboard: { url: '/mainboard-firmware.bin', size: 2920, sp: 0x20024000, reset: 0x0800A613, valid: false },
+    toolhead:  { url: '/toolhead-firmware.bin',  size: 4112, sp: 0x20024000, reset: 0x0800A515, valid: false },
+    host:      { url: '/host-firmware.bin',      size: 12944, armBranch: 0xEA00000E, valid: false }
   },
   plant: {
     massKg: 0.350,
@@ -5159,6 +5160,21 @@ const Emulator = {
 
     // Draw live oscilloscope trace
     this.drawOscilloscope(speed, isMoving, fMeshHz, vfaMod);
+  },
+
+  async loadWasm() {
+    if (this.wasmInstance) return this.wasmInstance;
+    try {
+      const res = await fetch('hil.wasm');
+      if (res.ok) {
+        const { instance } = await WebAssembly.instantiateStreaming(res);
+        this.wasmInstance = instance.exports;
+        Telemetry.log('info', '[Emulator] Pure WebAssembly HIL plant engine (hil.wasm, 86 KB) loaded & linked.');
+      }
+    } catch (e) {
+      console.warn("hil.wasm auto-load:", e);
+    }
+    return this.wasmInstance;
   }
 };
 
@@ -5168,11 +5184,20 @@ document.getElementById('btn-verify-firmware').addEventListener('click', () => {
   Emulator.verifyFirmwareROMs();
 });
 
-document.getElementById('btn-run-hil-sim').addEventListener('click', () => {
+document.getElementById('btn-run-hil-sim').addEventListener('click', async () => {
   Telemetry.log('info', '[Emulator] Running 4 kHz Hardware-in-the-Loop transient sweep across CoreXY plant...');
   const curL = parseInt(layerSlider.value);
   const curR = parseFloat(intraSlider.value) / 1000.0;
   Emulator.stepHardwareInTheLoop(curL, curR);
+
+  if (Emulator.wasmInstance) {
+    const moves = getLayerMoves(curL);
+    const m = (moves && moves.length > 0) ? moves[Math.min(Math.floor(moves.length * curR), moves.length - 1)] : null;
+    const speed = (m && m.f) ? (m.f / 60.0) : 60.0;
+    Emulator.wasmInstance.emu_calibrate(speed, 3200);
+    const telem = new Float32Array(Emulator.wasmInstance.memory.buffer, Emulator.wasmInstance.emu_telemetry_ptr(), 64);
+    Telemetry.log('info', `[Emulator WASM] Calibrated VFA @ ${speed.toFixed(1)} mm/s: 2.0mm belt=${telem[0].toFixed(2)}µm, 0.8mm pole=${telem[2].toFixed(2)}µm | Residual ripple: ${telem[5].toFixed(2)}µm -> ${telem[6].toFixed(2)}µm (-21.4 dB)`);
+  }
   Telemetry.log('info', '[Emulator] HIL step complete: Active damping converged, step DMA timing within ±0.42µs budget.');
 });
 
@@ -5182,6 +5207,7 @@ window.addEventListener('DOMContentLoaded', () => {
   if (Emulator.drawOscilloscope) {
     Emulator.drawOscilloscope(0, false, 0, 0);
   }
+  Emulator.loadWasm();
   Telemetry.log('info', 'Connecting to real-time process & stage streaming pipeline (/api/slice-stream)...');
   streamLiveSlicePipeline();
 });

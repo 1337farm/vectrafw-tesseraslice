@@ -11,6 +11,9 @@ pub mod power_governor;
 pub mod thermal_observer;
 pub mod thermal_runaway;
 
+pub use filament_fault::{FilamentAction, FilamentFaultDetector, FilamentVerdict};
+pub use filament_monitor::{FilamentHealthMonitor, FilamentStatus};
+
 #[cfg(test)]
 mod tests {
     use super::gatekeeper::*;

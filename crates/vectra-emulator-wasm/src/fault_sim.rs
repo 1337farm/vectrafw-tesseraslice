@@ -4,26 +4,26 @@
 //! assumptions; every scenario is registered in `FaultKind::ALL` with an expected verdict and a
 //! detection-latency bound, and `tests` fails if a kind is added without an expectation.
 use vectra_mcu_tool::HotendLuenbergerObserver;
-use vectra_safety::filament_fault::{FilamentFaultDetector, FilamentVerdict};
+use vectra_safety::filament_fault::{FilamentAction, FilamentFaultDetector, FilamentVerdict};
 
 pub const FILAMENT_AREA_MM2: f32 = 2.405; // 1.75 mm filament
-const AMB: f32 = 25.0;
+pub const AMB: f32 = 25.0;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FaultKind {
-    None,
+    None = 0,
     /// Spool-side break/empty: switch opens, filament ends after `SENSOR_TO_GEAR_MM` of feed.
-    RunoutSensorFarFromGear,
+    RunoutSensorFarFromGear = 1,
     /// Break between switch and gear: switch still reads present (stub upstream), feed stops.
-    BreakAfterSensor,
+    BreakAfterSensor = 2,
     /// Gear has chewed the filament: no feed, spiky motor load, switch present.
-    GearGrinding,
+    GearGrinding = 3,
     /// Nozzle fully blocked: no flow, motor stalled/high load.
-    FullJam,
+    FullJam = 4,
     /// 40 % flow with high load.
-    PartialClog,
+    PartialClog = 5,
     /// 90 % flow with elevated load (pressure warning only).
-    MildRestriction,
+    MildRestriction = 6,
 }
 
 impl FaultKind {
@@ -36,6 +36,19 @@ impl FaultKind {
         FaultKind::PartialClog,
         FaultKind::MildRestriction,
     ];
+
+    pub fn from_u32(val: u32) -> Self {
+        match val {
+            1 => FaultKind::RunoutSensorFarFromGear,
+            2 => FaultKind::BreakAfterSensor,
+            3 => FaultKind::GearGrinding,
+            4 => FaultKind::FullJam,
+            5 => FaultKind::PartialClog,
+            6 => FaultKind::MildRestriction,
+            _ => FaultKind::None,
+        }
+    }
+
     /// (expected verdict, max seconds from onset to that verdict)
     pub const fn expected(self) -> (FilamentVerdict, f32) {
         match self {
@@ -48,13 +61,26 @@ impl FaultKind {
             FaultKind::MildRestriction => (FilamentVerdict::HighPressure, 3.0),
         }
     }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            FaultKind::None => "Nominal Printing (No Fault)",
+            FaultKind::RunoutSensorFarFromGear => "Spool Runout (Sensor 60mm Upstream)",
+            FaultKind::BreakAfterSensor => "PTFE Tube Break (Sensor Reads Present)",
+            FaultKind::GearGrinding => "Extruder Gear Grinding / Stripping",
+            FaultKind::FullJam => "Nozzle Jam / Complete Clog",
+            FaultKind::PartialClog => "Partial Clog (40% Flow Constraint)",
+            FaultKind::MildRestriction => "Mild Backpressure (90% Flow)",
+        }
+    }
 }
 
 pub const SENSOR_TO_GEAR_MM: f32 = 60.0; // assumption: runout switch is 60 mm upstream of the gear
 
-struct Lcg(u32);
+#[derive(Clone, Copy, Debug)]
+pub struct Lcg(pub u32);
 impl Lcg {
-    fn n(&mut self) -> f32 {
+    pub fn n(&mut self) -> f32 {
         self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
         ((self.0 >> 8) as f32) / 8388608.0 - 1.0
     }
@@ -72,28 +98,38 @@ pub struct Outcome {
 }
 
 pub struct HotendRig {
-    rng: Lcg,
-    t_block: f32,
-    t_melt: f32,
-    obs: HotendLuenbergerObserver,
+    pub rng: Lcg,
+    pub t_block: f32,
+    pub t_melt: f32,
+    pub obs: HotendLuenbergerObserver,
     pub det: FilamentFaultDetector,
-    power_w: f32,
+    pub power_w: f32,
 }
 
-fn flow_profile(t: f32) -> f32 {
+pub fn flow_profile(t: f32) -> f32 {
     // normal printing: 8 mm^3/s with 3 s travel pauses every 20 s, a 12 mm^3/s burst and a 3 mm^3/s slow section
     let ph = t % 20.0;
     if ph > 17.0 { 0.0 } else if (t % 60.0) > 40.0 && (t % 60.0) < 48.0 { 12.0 } else if (t % 60.0) > 50.0 && (t % 60.0) < 56.0 { 3.0 } else { 8.0 }
 }
-fn fan_profile(t: f32) -> f32 { if (t % 50.0) > 25.0 { 1.0 } else { 0.3 } }
+
+pub fn fan_profile(t: f32) -> f32 {
+    if (t % 50.0) > 25.0 { 1.0 } else { 0.3 }
+}
 
 impl HotendRig {
     pub fn new(seed: u32) -> Self {
-        Self { rng: Lcg(seed | 1), t_block: AMB, t_melt: AMB, obs: HotendLuenbergerObserver::new_ad5m_default(AMB), det: FilamentFaultDetector::ad5m_default(), power_w: 0.0 }
+        Self {
+            rng: Lcg(seed | 1),
+            t_block: AMB,
+            t_melt: AMB,
+            obs: HotendLuenbergerObserver::new_ad5m_default(AMB),
+            det: FilamentFaultDetector::ad5m_default(),
+            power_w: 0.0,
+        }
     }
 
     /// Plant+controller step. Returns (thermistor °C).
-    fn thermal(&mut self, dt: f32, target: f32, q_cmd: f32, q_act: f32, fan: f32) -> f32 {
+    pub fn thermal(&mut self, dt: f32, target: f32, q_cmd: f32, q_act: f32, fan: f32) -> f32 {
         let (cb, cm, rbm, ramb) = (7.4f32, 1.5f32, 1.9f32, 24.0f32); // ~10 % off the observer model
         let q_bm = (self.t_block - self.t_melt) / rbm;
         let q_adv = 0.0021 * q_act * (self.t_melt - AMB);
@@ -169,5 +205,272 @@ impl HotendRig {
         }
         if kind == FaultKind::None { out.verdict = FilamentVerdict::Ok; }
         out
+    }
+}
+
+/// Interactive step-by-step fault simulator for browser animation, live debugging,
+/// and complete closed-loop recovery demonstration without attached hardware.
+pub struct InteractiveFaultSim {
+    pub rig: HotendRig,
+    pub kind: FaultKind,
+    pub time_s: f32,
+    pub fed_after_onset_mm: f32,
+    pub stop_feed: bool,
+    pub recovery_state: u32, // 0=PrintingNormal, 1=FaultDetected, 2=ExtruderHalted, 3=ZHopParked, 4=StandbyTemp, 5=ReloadedRecovered
+    pub target_temp_c: f32,
+    pub z_pos_mm: f32,
+    pub x_pos_mm: f32,
+    pub y_pos_mm: f32,
+    pub flow_scale: f32,
+    pub sg_tick: u32,
+    pub latest_sg: u16,
+    pub latest_switch: bool,
+    pub latest_q_cmd: f32,
+    pub latest_q_act: f32,
+    pub verdict: FilamentVerdict,
+    pub detect_time_s: Option<f32>,
+    pub fault_injected: bool,
+    pub saved_grind_mm: f32,
+}
+
+impl InteractiveFaultSim {
+    /// Constructs a pre-warmed, stabilized extrusion simulator ready for immediate interactive exploration.
+    pub fn new_prewarmed(seed: u32) -> Self {
+        let mut rig = HotendRig::new(seed);
+        let dt = 0.01f32;
+        let target = 220.0f32;
+
+        // 1. Warm-up heat & hold (learns ambient dissipation baseline)
+        let mut t = 0.0f32;
+        while t < 120.0 {
+            let meas = rig.thermal(dt, target, 0.0, 0.0, 0.3);
+            rig.det.update(dt, true, None, 0.0, rig.power_w, meas, AMB, 0.3);
+            t += dt;
+        }
+
+        // 2. Prime steady-state extrusion (learns motor load baseline)
+        let mut tp = 0.0f32;
+        let mut sg_tick = 0u32;
+        while tp < 20.0 {
+            let q = flow_profile(tp);
+            let fan = fan_profile(tp);
+            let load = 0.15 * q;
+            let meas = rig.thermal(dt, target, q, q, fan);
+            sg_tick += 1;
+            let sg = if sg_tick % 2 == 0 {
+                Some((320.0 - 40.0 * load + 8.0 * rig.rng.n()).clamp(0.0, 1023.0) as u16)
+            } else {
+                None
+            };
+            rig.det.update(dt, true, sg, q, rig.power_w, meas, AMB, fan);
+            tp += dt;
+        }
+
+        Self {
+            rig,
+            kind: FaultKind::None,
+            time_s: 0.0,
+            fed_after_onset_mm: 0.0,
+            stop_feed: false,
+            recovery_state: 0,
+            target_temp_c: 220.0,
+            z_pos_mm: 0.20,
+            x_pos_mm: 110.0,
+            y_pos_mm: 110.0,
+            flow_scale: 1.0,
+            sg_tick: 0,
+            latest_sg: 320,
+            latest_switch: true,
+            latest_q_cmd: 8.0,
+            latest_q_act: 8.0,
+            verdict: FilamentVerdict::Ok,
+            detect_time_s: None,
+            fault_injected: false,
+            saved_grind_mm: 0.0,
+        }
+    }
+
+    /// Dynamically injects or clears a fault condition.
+    pub fn inject_fault(&mut self, kind: FaultKind) {
+        self.kind = kind;
+        self.fault_injected = kind != FaultKind::None;
+        if !self.fault_injected {
+            self.stop_feed = false;
+            self.recovery_state = 0;
+            self.target_temp_c = 220.0;
+            self.flow_scale = 1.0;
+            self.detect_time_s = None;
+            self.verdict = FilamentVerdict::Ok;
+            self.fed_after_onset_mm = 0.0;
+            self.rig.det.reset();
+        }
+    }
+
+    /// Operator simulated action: reload fresh filament, unclamp toolhead, and resume print job.
+    pub fn reload_and_recover(&mut self) {
+        self.kind = FaultKind::None;
+        self.fault_injected = false;
+        self.stop_feed = false;
+        self.recovery_state = 5; // ReloadedRecovered
+        self.target_temp_c = 220.0;
+        self.z_pos_mm = 0.20;
+        self.x_pos_mm = 110.0;
+        self.y_pos_mm = 110.0;
+        self.flow_scale = 1.0;
+        self.detect_time_s = None;
+        self.verdict = FilamentVerdict::Ok;
+        self.fed_after_onset_mm = 0.0;
+        self.rig.det.reset();
+    }
+
+    /// Steps the virtual plant, observer, and safety detector by `dt_sec`.
+    pub fn tick(&mut self, dt_sec: f32) {
+        self.time_s += dt_sec;
+
+        let q_cmd_nominal = flow_profile(self.time_s) * self.flow_scale;
+        let q_cmd = if self.stop_feed { 0.0 } else { q_cmd_nominal };
+        let fan = fan_profile(self.time_s);
+
+        // Physical filament behavior
+        let (mut eff, mut load, mut switch) = (1.0f32, 0.15 * q_cmd, true);
+        if self.fault_injected {
+            match self.kind {
+                FaultKind::None => {}
+                FaultKind::RunoutSensorFarFromGear => {
+                    switch = false;
+                    self.fed_after_onset_mm += (q_cmd / FILAMENT_AREA_MM2) * dt_sec;
+                    if self.fed_after_onset_mm >= SENSOR_TO_GEAR_MM {
+                        eff = 0.0;
+                        load = 0.3;
+                    }
+                }
+                FaultKind::BreakAfterSensor => {
+                    switch = true; // Inverted switch remains depressed by upstream PTFE filament stub!
+                    eff = 0.0;     // No filament reaches nozzle
+                    load = 0.3;    // Drive gears spin freely in air
+                }
+                FaultKind::GearGrinding => {
+                    switch = true;
+                    eff = 0.0;
+                    load = (3.0 + 3.0 * self.rig.rng.n()).max(0.5);
+                }
+                FaultKind::FullJam => {
+                    switch = true;
+                    eff = 0.0;
+                    load = 10.0; // Motor stall torque limit
+                }
+                FaultKind::PartialClog => {
+                    switch = true;
+                    eff = 0.4;
+                    load = 7.0;
+                }
+                FaultKind::MildRestriction => {
+                    switch = true;
+                    eff = 0.9;
+                    load = 5.5;
+                }
+            }
+        }
+
+        let q_act = q_cmd * eff;
+        self.latest_q_cmd = q_cmd;
+        self.latest_q_act = q_act;
+        self.latest_switch = switch;
+
+        if self.stop_feed {
+            load = 0.0;
+        }
+
+        let meas = self.rig.thermal(dt_sec, self.target_temp_c, q_cmd, q_act, fan);
+
+        self.sg_tick += 1;
+        let sg = if self.sg_tick % 2 == 0 {
+            let raw_sg = (320.0 - 40.0 * load + 8.0 * self.rig.rng.n()).clamp(0.0, 1023.0) as u16;
+            self.latest_sg = raw_sg;
+            Some(raw_sg)
+        } else {
+            None
+        };
+
+        let v = self.rig.det.update(
+            dt_sec,
+            switch,
+            if self.stop_feed { None } else { sg },
+            q_cmd,
+            self.rig.power_w,
+            meas,
+            AMB,
+            fan,
+        );
+
+        if !self.stop_feed {
+            self.verdict = v;
+        }
+
+        // Autonomous Firmware Fault Response & Recovery Handling
+        if v != FilamentVerdict::Ok && self.detect_time_s.is_none() {
+            self.detect_time_s = Some(self.time_s);
+        }
+
+        if !self.stop_feed {
+            match v.action() {
+                FilamentAction::StopExtruderPauseStandby => {
+                    self.stop_feed = true;
+                    self.recovery_state = 2; // ExtruderHalted immediately
+                    self.saved_grind_mm = (25.0 - self.fed_after_onset_mm).max(8.0);
+                }
+                FilamentAction::PauseForReload => {
+                    self.stop_feed = true;
+                    self.recovery_state = 2;
+                }
+                FilamentAction::ReduceFlow => {
+                    self.flow_scale = 0.70; // Throttle extrusion rate to relieve viscous melt pressure
+                }
+                FilamentAction::None => {
+                    if self.recovery_state == 5 {
+                        self.recovery_state = 0; // Back to nominal printing
+                    }
+                }
+            }
+        }
+
+        // Continue driving the autonomous recovery state machine while stopped
+        if self.stop_feed && self.recovery_state >= 2 {
+            if self.recovery_state == 2 {
+                // Execute +5.0 mm Z-hop and move XY to safe purge bucket (110, 220)
+                self.z_pos_mm = (self.z_pos_mm + 15.0 * dt_sec).min(5.20);
+                self.x_pos_mm = (self.x_pos_mm + 80.0 * dt_sec).min(110.0);
+                self.y_pos_mm = (self.y_pos_mm + 80.0 * dt_sec).min(220.0);
+                if self.z_pos_mm >= 5.0 && self.y_pos_mm >= 215.0 {
+                    self.recovery_state = 3; // ZHopParked
+                }
+            } else if self.recovery_state == 3 {
+                // Lower temperature to 150°C standby to prevent plastic carbonization
+                self.target_temp_c = 150.0;
+                self.recovery_state = 4; // StandbyTemp
+            }
+        }
+    }
+
+    /// Fills the exported 16-channel telemetry buffer (indices 48..64).
+    pub fn fill_telemetry(&self, out: &mut [f32]) {
+        if out.len() >= 64 {
+            out[48] = self.rig.t_block;
+            out[49] = self.rig.t_melt;
+            out[50] = self.target_temp_c;
+            out[51] = self.rig.power_w;
+            out[52] = self.latest_q_cmd;
+            out[53] = self.latest_q_act;
+            out[54] = self.rig.det.frac_ema * 100.0; // Advection Deficit (%)
+            out[55] = self.latest_sg as f32;        // TMC2209 SG_RESULT
+            out[56] = self.rig.det.sg_base;         // Learned healthy baseline
+            out[57] = if self.latest_switch { 1.0 } else { 0.0 };
+            out[58] = self.verdict as u8 as f32;
+            out[59] = self.verdict.action() as u8 as f32;
+            out[60] = self.recovery_state as f32;
+            out[61] = self.time_s;
+            out[62] = self.detect_time_s.unwrap_or(-1.0);
+            out[63] = self.z_pos_mm;
+        }
     }
 }

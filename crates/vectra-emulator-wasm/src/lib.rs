@@ -177,7 +177,7 @@ fn _use(_: f32) -> f32 { fast_cos(0.0) + wrap_pi(0.0) }
 
 // ---------- WASM C ABI ----------
 static mut EMU: Option<Emulator> = None;
-static mut TELEM: [f32; 48] = [0.0; 48];
+static mut TELEM: [f32; 64] = [0.0; 64];
 
 #[allow(static_mut_refs)]
 fn emu() -> &'static mut Emulator {
@@ -307,6 +307,80 @@ pub extern "C" fn emu_probe_fw() {
     let (_c, r) = hil_hw::probe_with_controller(hil_ext::bed_surface_mm);
     let (b, sp, ms, st) = hil_hw::snag_monitor_check();
     unsafe { TELEM[40] = r.mesh_err_um; TELEM[41] = r.nodes_latched as f32; TELEM[42] = b as u8 as f32; TELEM[43] = sp as u8 as f32; TELEM[44] = ms as f32; TELEM[45] = st as f32; }
+}
+
+static mut FAULTSIM: Option<fault_sim::InteractiveFaultSim> = None;
+
+/// Initializes or resets the interactive fault simulator with pre-warmed steady-state extrusion.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_fault_init(seed: u32, fault_kind: u32) {
+    unsafe {
+        let mut sim = fault_sim::InteractiveFaultSim::new_prewarmed(seed);
+        if fault_kind > 0 {
+            sim.inject_fault(fault_sim::FaultKind::from_u32(fault_kind));
+        }
+        sim.fill_telemetry(&mut TELEM);
+        FAULTSIM = Some(sim);
+    }
+}
+
+/// Injects or clears a simulated hardware fault (nozzle jam, PTFE break, runout, grinding).
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_fault_inject(fault_kind: u32) {
+    unsafe {
+        if FAULTSIM.is_none() {
+            FAULTSIM = Some(fault_sim::InteractiveFaultSim::new_prewarmed(1));
+        }
+        let sim = FAULTSIM.as_mut().unwrap();
+        sim.inject_fault(fault_sim::FaultKind::from_u32(fault_kind));
+        sim.fill_telemetry(&mut TELEM);
+    }
+}
+
+/// Advances the interactive physical plant and closed-loop firmware safety detector.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_fault_tick(dt_sec: f32, steps: u32) {
+    unsafe {
+        if FAULTSIM.is_none() {
+            FAULTSIM = Some(fault_sim::InteractiveFaultSim::new_prewarmed(1));
+        }
+        let sim = FAULTSIM.as_mut().unwrap();
+        for _ in 0..steps {
+            sim.tick(dt_sec);
+        }
+        sim.fill_telemetry(&mut TELEM);
+    }
+}
+
+/// Simulates operator reload of fresh filament, un-halting extruder and restoring 220°C target.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_fault_reload_recover() {
+    unsafe {
+        if let Some(ref mut sim) = FAULTSIM {
+            sim.reload_and_recover();
+            sim.fill_telemetry(&mut TELEM);
+        }
+    }
+}
+
+/// Batch execution of an entire fault scenario from cold boot to shutdown.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_fault_run_scenario(fault_kind: u32) {
+    let mut rig = fault_sim::HotendRig::new(11);
+    let outcome = rig.run(fault_sim::FaultKind::from_u32(fault_kind));
+    unsafe {
+        TELEM[48] = outcome.peak_block_c;
+        TELEM[49] = if outcome.false_alarm { 1.0 } else { 0.0 };
+        TELEM[50] = outcome.detect_s.unwrap_or(-1.0);
+        TELEM[51] = outcome.verdict as u8 as f32;
+        TELEM[52] = outcome.verdict.action() as u8 as f32;
+        TELEM[53] = outcome.feed_after_verdict_mm;
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
@@ -471,6 +545,47 @@ mod tests {
         std::println!("block {} melt {} obs {}", e.t_block, e.t_melt, e.obs.t_melt_c);
         assert!((e.t_melt - 220.0).abs() < 3.0);
         assert!((e.obs.t_melt_c - e.t_melt).abs() < 3.0);
+    }
+    #[test]
+    fn test_interactive_fault_sim_break_inside_ptfe_tube_halts_and_recovers() {
+        let mut sim = fault_sim::InteractiveFaultSim::new_prewarmed(42);
+        assert_eq!(sim.verdict, vectra_safety::filament_fault::FilamentVerdict::Ok);
+        assert!(!sim.stop_feed);
+        assert_eq!(sim.recovery_state, 0);
+
+        // Inject filament break inside PTFE tube (switch remains depressed)
+        sim.inject_fault(fault_sim::FaultKind::BreakAfterSensor);
+        assert!(sim.latest_switch); // Switch still pressed!
+
+        // Step simulation until safety detector triggers
+        for _ in 0..600 {
+            sim.tick(0.01);
+            if sim.stop_feed {
+                break;
+            }
+        }
+
+        // Must detect starvation / break inside PTFE tube via advection energy deficit
+        assert_eq!(sim.verdict, vectra_safety::filament_fault::FilamentVerdict::Starved);
+        assert!(sim.stop_feed, "Extruder motor MUST halt immediately to prevent grinding");
+        assert!(sim.saved_grind_mm > 0.0);
+        assert!(sim.recovery_state >= 2, "Must enter autonomous recovery state");
+
+        // Continue ticking into park & standby cooldown
+        for _ in 0..800 {
+            sim.tick(0.01);
+        }
+        assert_eq!(sim.recovery_state, 4, "Must reach StandbyTemp cooldown state");
+        assert_eq!(sim.target_temp_c, 150.0);
+        assert!(sim.z_pos_mm >= 5.0, "Must Z-hop to protect the printed model");
+
+        // Simulate operator reloading fresh filament and resuming
+        sim.reload_and_recover();
+        assert_eq!(sim.recovery_state, 5);
+        assert_eq!(sim.target_temp_c, 220.0);
+        assert_eq!(sim.z_pos_mm, 0.20);
+        assert!(!sim.stop_feed);
+        assert_eq!(sim.verdict, vectra_safety::filament_fault::FilamentVerdict::Ok);
     }
 }
 

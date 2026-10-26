@@ -1179,6 +1179,29 @@ mod tests {
         assert!(handled);
         assert_eq!(jm.state, JobState::Paused);
         assert_eq!(jm.pause_reason, Some("M600: Filament Runout Detected - Parked"));
+
+        // 4. Sensor-fusion filament verdict hook: Starvation / Break inside PTFE tube
+        jm.process_event(JobEvent::Resume).unwrap();
+        assert_eq!(jm.state, JobState::Printing);
+        let action = jm.handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::Starved).unwrap();
+        assert_eq!(action, vectra_safety::filament_fault::FilamentAction::StopExtruderPauseStandby);
+        assert_eq!(jm.state, JobState::Paused);
+        assert!(jm.pause_reason.unwrap().contains("PTFE"));
+
+        // 5. Sensor-fusion filament verdict hook: Nozzle Jam
+        jm.process_event(JobEvent::Resume).unwrap();
+        assert_eq!(jm.state, JobState::Printing);
+        let action = jm.handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::Jam).unwrap();
+        assert_eq!(action, vectra_safety::filament_fault::FilamentAction::StopExtruderPauseStandby);
+        assert_eq!(jm.state, JobState::Paused);
+        assert!(jm.pause_reason.unwrap().contains("Jam"));
+
+        // 6. Sensor-fusion filament verdict hook: High viscous backpressure throttle
+        jm.process_event(JobEvent::Resume).unwrap();
+        assert_eq!(jm.state, JobState::Printing);
+        let action = jm.handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::HighPressure).unwrap();
+        assert_eq!(action, vectra_safety::filament_fault::FilamentAction::ReduceFlow);
+        assert_eq!(jm.state, JobState::Printing); // continues printing, does not pause!
     }
 
     #[test]

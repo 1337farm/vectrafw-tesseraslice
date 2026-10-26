@@ -12,6 +12,7 @@
 
 extern crate alloc;
 use alloc::string::String;
+use vectra_safety::filament_fault::{FilamentAction, FilamentVerdict};
 use vectra_safety::filament_monitor::FilamentStatus;
 use vectra_safety::plr_journal::{
     PlrSnapshotRecord, PowerLossRecoveryJournal, RecoveryPlan,
@@ -303,6 +304,43 @@ impl JobManager {
                 Ok(true)
             }
             FilamentStatus::Normal => Ok(false),
+        }
+    }
+
+    /// Evaluates sensor-fusion filament verdict (advection deficit + motor load + runout switch).
+    /// Dispatches appropriate action (Pause for reload, emergency extruder halt with standby temp, or flow throttle).
+    pub fn handle_filament_verdict(
+        &mut self,
+        verdict: FilamentVerdict,
+    ) -> Result<FilamentAction, JobStateError> {
+        if self.state != JobState::Printing {
+            return Ok(FilamentAction::None);
+        }
+
+        match verdict {
+            FilamentVerdict::Runout => {
+                self.process_event(JobEvent::Pause {
+                    reason: "M600: Spool Runout Detected - Parked for Reload",
+                })?;
+                Ok(FilamentAction::PauseForReload)
+            }
+            FilamentVerdict::Starved => {
+                self.process_event(JobEvent::Pause {
+                    reason: "M600: Filament Break / Starvation Inside PTFE Tube (Thermal Advection Deficit) - Extruder Halted",
+                })?;
+                Ok(FilamentAction::StopExtruderPauseStandby)
+            }
+            FilamentVerdict::Jam => {
+                self.process_event(JobEvent::Pause {
+                    reason: "M600: Nozzle Jam / Clog Detected (Thermal Advection Deficit + High Motor Load) - Extruder Halted",
+                })?;
+                Ok(FilamentAction::StopExtruderPauseStandby)
+            }
+            FilamentVerdict::HighPressure => {
+                // High viscous backpressure: throttle flow to 70% to prevent mechanical gear slipping or nozzle clog
+                Ok(FilamentAction::ReduceFlow)
+            }
+            FilamentVerdict::Ok => Ok(FilamentAction::None),
         }
     }
 
