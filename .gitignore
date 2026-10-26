@@ -33,3 +33,5 @@ viewer/*.gx
 viewer/*.vir
 viewer/*.gcode
 viewer/*.log*
+viewer/*.vir.gz
+viewer/*.gz
