@@ -233,12 +233,8 @@ impl MultiObjectiveIntentSolver {
             0.44
         };
 
-        let base_perims = 2 + (w.strength * 3.0) as u8;
-        let perimeter_count = if enable_brick_stacking {
-            base_perims.max(3)
-        } else {
-            base_perims.max(2)
-        };
+        let base_perims = 3 + (w.strength * 2.0) as u8;
+        let perimeter_count = base_perims.max(3);
 
         // Cap cooling fan when high strength is requested to maximize inter-layer diffusion
         let max_part_fan_pwm = if enable_brick_stacking {
@@ -278,8 +274,8 @@ impl MultiObjectiveIntentSolver {
             skirt_loops: 2,
             brim_loops: 0,
             enable_solid_skin_detection: true,
-            solid_layers_top: 4,
-            solid_layers_bottom: 3,
+            solid_layers_top: (4 + (w.quality * 2.0) as u8).max(4),
+            solid_layers_bottom: (3 + (w.quality * 1.5) as u8).max(3),
             enable_monotonic_top_surface: true,
             enable_bridging: false,
             enable_ironing: false,
