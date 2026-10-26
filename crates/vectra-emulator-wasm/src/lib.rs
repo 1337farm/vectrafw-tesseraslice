@@ -328,7 +328,7 @@ mod tests {
         for j in 0..9 { for i in 0..9 {
             let (x, y) = (i as f32 * 27.5, j as f32 * 27.5);
             let d = (g.interpolate_mesh(x, y) - bed_surface_mm(x, y)).abs();
-            assert!(d < 0.05, "{x},{y}: {d}"); // Catmull-Rom 5x5 interpolation error bound on a 0.15 mm bowl
+            assert!(d < 0.03, "{x},{y}: {d}"); // Catmull-Rom 5x5 interpolation error bound on a 0.15 mm bowl
         } }
     }
     #[test]

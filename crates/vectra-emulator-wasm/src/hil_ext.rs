@@ -192,6 +192,6 @@ pub fn probe_z(x: f32, y: f32) -> f32 {
 }
 pub fn probe_mesh_5x5() -> BedMeshGrid<5> {
     let mut z = [[0.0f32; 5]; 5];
-    for j in 0..5 { for i in 0..5 { z[j][i] = probe_z(i as f32 * 55.0, j as f32 * 55.0); } }
+    for j in 0..5 { for i in 0..5 { z[i][j] = probe_z(i as f32 * 55.0, j as f32 * 55.0); } }
     BedMeshGrid::<5>::new(0.0, 0.0, 220.0, 220.0, z)
 }
