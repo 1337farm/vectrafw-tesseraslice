@@ -84,8 +84,11 @@ impl PbscDecoder {
         if mask & (1 << (pin as u32 + 16)) != 0 { *level = false; }
     }
     pub fn feed(&mut self, f: &DmaSubtickFrame) {
-        for t in 0..f.gpioa.len() {
-            let (a, c) = (f.gpioa[t], f.gpioc[t]);
+        for t in 0..f.gpioa.len() { self.feed_subtick(f.gpioa[t], f.gpioc[t]); }
+    }
+    /// One 25 µs sub-tick of PBSC writes (GPIOA word, GPIOC word).
+    pub fn feed_subtick(&mut self, a: u32, c: u32) {
+        {
             // DIR first (set before STEP edge in the same word is fine: both PBSC writes are atomic)
             let mut d = self.dir_high[0]; Self::apply(&mut d, c, X_DIR_PIN); self.dir_high[0] = d;
             let mut d = self.dir_high[1]; Self::apply(&mut d, a, Y_DIR_PIN); self.dir_high[1] = d;

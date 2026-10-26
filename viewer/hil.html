@@ -4,6 +4,7 @@
 <p>Plant constants are emulator assumptions; firmware discovers belt/tooth ripple via 3200 Hz ADXL345 lock-in.</p>
 <button id=cal>Calibrate VFA @ 60 mm/s</button> <button id=th>Heat to 220 °C</button>
 <button id=st>Step rig 60 mm/s (1 s)</button> <button id=bd>Bed 60 °C</button> <button id=hm>Home X</button> <button id=pr>Probe 5x5</button>
+<br><button id=ax>X/Y/Z/E axes</button> <button id=ch>Tune CHOPCONF</button> <button id=bf>Bed fw loop 60 °C</button> <button id=bo>Bed thermistor open</button> <button id=rw>Hotend runaway guard</button> <button id=hx>Home X (1.25 ms latency)</button> <button id=hy>Home Y</button> <button id=pf>Probe via controller + snag</button>
 <table id=t></table><canvas id=c width=720 height=240></canvas>
 <script>
 let M,T;const hist=[];
@@ -19,5 +20,13 @@ st.onclick=()=>{M.emu_steps(60,4000);const t=T();show([['pin-decoded steps',t[16
 bd.onclick=()=>{M.emu_bed(60,0.1,6000);const t=T();show([['bed °C',t[21].toFixed(2)],['bed W',t[22].toFixed(1)]])};
 hm.onclick=()=>{M.emu_home(30,50);const t=T();show([['final steps',t[23]],['overshoot steps',t[24]]])};
 pr.onclick=()=>{M.emu_probe();show([['max mesh error vs surface (µm)',T()[25].toFixed(1)]])};
+ax.onclick=()=>{M.emu_axes();const t=T();show([['X steps (60mm/s)',t[26]],['Y steps (40mm/s)',t[27]],['Z steps (10mm/s)',t[28]],['E steps (DDS count)',t[29]]])};
+ch.onclick=()=>{M.emu_chopper();const t=T();show([['seed score',t[30].toFixed(2)],['tuned score',t[31].toFixed(2)],['f_chop Hz',t[32]],['CHOPCONF',('0x'+(new Uint32Array(new Float32Array([t[33]]).buffer)[0]).toString(16))]])};
+bf.onclick=()=>{M.emu_bed_fw(60,1500,0);const t=T();show([['bed °C',t[34].toFixed(2)],['PB9 duty',t[35]],['fault',t[36]]])};
+bo.onclick=()=>{M.emu_bed_fw(60,5,1);const t=T();show([['PB9 duty',t[35]],['thermistor fault',t[36]]])};
+rw.onclick=()=>{M.emu_runaway();show([['seconds to trip',T()[37].toFixed(2)]])};
+hx.onclick=()=>{M.emu_home_rt(0,50,1250);const t=T();show([['overshoot steps',t[38]],['frame switch id',t[39]]])};
+hy.onclick=()=>{M.emu_home_rt(1,50,1250);const t=T();show([['overshoot steps',t[38]],['frame switch id',t[39]]])};
+pf.onclick=()=>{M.emu_probe_fw();const t=T();show([['mesh err µm',t[40].toFixed(1)],['nodes latched',t[41]],['benign ok',t[42]],['spike trips',t[43]],['sustained trip ms',t[44]],['UART5 status',t[45]]])};
 function draw(){const g=c.getContext('2d');g.clearRect(0,0,720,240);['#f80','#0f0','#0af'].forEach((col,k)=>{g.strokeStyle=col;g.beginPath();hist.forEach((h,i)=>{const x=i*720/300,y=240-h[k]/230*240;i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
 </script>

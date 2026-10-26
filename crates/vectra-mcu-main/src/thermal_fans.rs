@@ -87,7 +87,8 @@ impl MainboardThermalFanController {
         }
 
         let err = self.target_bed_temp_c - measured_bed_temp_c;
-        self.integral_error = (self.integral_error + err * dt_sec).clamp(-25.0, 25.0);
+        // Anti-windup: allow the integral term to span the full 0..255 duty range (ki = 1.2)
+        self.integral_error = (self.integral_error + err * dt_sec).clamp(-25.0, 255.0 / 1.2);
         let deriv = (err - self.prev_error) / dt_sec.max(1e-3);
         self.prev_error = err;
 

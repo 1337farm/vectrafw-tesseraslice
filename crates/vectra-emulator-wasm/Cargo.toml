@@ -12,3 +12,4 @@ vectra-motion = { path = "../vectra-motion" }
 vectra-mcu-tool = { path = "../vectra-mcu-tool" }
 vectra-mcu-main = { path = "../vectra-mcu-main" }
 vectra-core = { path = "../vectra-core" }
+vectra-safety = { path = "../vectra-safety" }

@@ -5,6 +5,7 @@
 #![no_std]
 
 pub mod hil_ext;
+pub mod hil_hw;
 use vectra_mcu_tool::{HotendLuenbergerObserver, SpatialLockInDemodulator};
 use vectra_motion::{fast_cos, fast_sin, SpatialHarmonic, VfaAxisCompensator};
 
@@ -258,6 +259,55 @@ pub extern "C" fn emu_probe() {
     unsafe { TELEM[25] = worst * 1000.0; }
 }
 
+/// Multi-axis: [26..29]=X,Y,Z pin steps, [29]=E steps (60/40/10 mm/s, E 500 steps/s, 4000 frames).
+#[no_mangle]
+pub extern "C" fn emu_axes() {
+    let (s, e) = hil_hw::run_axes([60.0, 40.0, 10.0], 500.0, 4000);
+    unsafe { TELEM[26] = s[0] as f32; TELEM[27] = s[1] as f32; TELEM[28] = s[2] as f32; TELEM[29] = e as f32; }
+}
+
+/// Chopper tune: [30]=seed score, [31]=tuned score, [32]=f_chop Hz, [33]=packed CHOPCONF (as f32 bits).
+#[no_mangle]
+pub extern "C" fn emu_chopper() {
+    let (a, b, f, c) = hil_hw::tune_chopper();
+    unsafe { TELEM[30] = a; TELEM[31] = b; TELEM[32] = f as f32; TELEM[33] = f32::from_bits(c.pack()); }
+}
+
+/// Firmware bed loop for `secs` seconds at target: [34]=temp, [35]=PWM duty (0..255), [36]=fault code (0 none).
+static mut BEDLOOP: Option<hil_hw::BedLoop> = None;
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_bed_fw(target: f32, secs: u32, open_circuit: u32) {
+    unsafe {
+        if BEDLOOP.is_none() { BEDLOOP = Some(hil_hw::BedLoop::new()); }
+        let b = BEDLOOP.as_mut().unwrap();
+        b.open_circuit = open_circuit != 0;
+        for _ in 0..secs * 10 { b.tick(target); }
+        TELEM[34] = b.temp_c; TELEM[35] = b.duty as f32; TELEM[36] = if b.fault.is_some() { 1.0 } else { 0.0 };
+    }
+}
+
+/// Hotend stuck-sensor guard: [37]=seconds to fault (-1 none).
+#[no_mangle]
+pub extern "C" fn emu_runaway() {
+    unsafe { TELEM[37] = hil_hw::hotend_stuck_sensor_trip_time(30.0).unwrap_or(-1.0); }
+}
+
+/// Real-time homing X(0)/Y(1): [38]=overshoot steps, [39]=switch id in interrupt frame.
+#[no_mangle]
+pub extern "C" fn emu_home_rt(axis: u32, v: f32, latency_us: u32) {
+    let (o, id) = hil_hw::home_axis_realtime(axis as usize, 30.0, v, latency_us);
+    unsafe { TELEM[38] = o as f32; TELEM[39] = id as f32; }
+}
+
+/// Controller probe: [40]=mesh err um, [41]=nodes latched, [42]=snag benign ok, [43]=spike trips, [44]=sustained trip ms, [45]=UART5 status.
+#[no_mangle]
+pub extern "C" fn emu_probe_fw() {
+    let (_c, r) = hil_hw::probe_with_controller(hil_ext::bed_surface_mm);
+    let (b, sp, ms, st) = hil_hw::snag_monitor_check();
+    unsafe { TELEM[40] = r.mesh_err_um; TELEM[41] = r.nodes_latched as f32; TELEM[42] = b as u8 as f32; TELEM[43] = sp as u8 as f32; TELEM[44] = ms as f32; TELEM[45] = st as f32; }
+}
+
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
@@ -308,6 +358,59 @@ mod tests {
         assert_eq!(read_register(&mut t, 0, REG_CHOPCONF), Ok(0x1234_5678));
         assert_eq!(t.ifcnt, 1);
         assert_eq!(t.crc_errors, 0);
+    }
+    #[test]
+    fn hw_multi_axis() {
+        let (s, e) = hil_hw::run_axes([60.0, 40.0, 10.0], 500.0, 4000);
+        assert!((s[0] - 4800).abs() <= 1 && (s[1] - 3200).abs() <= 1 && (s[2] - 800).abs() <= 1, "{s:?}");
+        assert!((e - 500).abs() <= 1, "{e}");
+    }
+    #[test]
+    fn hw_chopper_tuning() {
+        let (seed, tuned, f, c) = hil_hw::tune_chopper();
+        std::println!("chopper seed {seed} tuned {tuned} f {f} {c:?}");
+        assert!(c.is_valid() && f >= 30_000 && tuned <= seed * 1.25 + 0.01);
+    }
+    #[test]
+    fn hw_bed_firmware_loop_and_faults() {
+        let mut b = hil_hw::BedLoop::new();
+        for _ in 0..(1500 * 10) { b.tick(60.0); }
+        std::println!("fw bed {} duty {}", b.temp_c, b.duty);
+        assert!((b.temp_c - 60.0).abs() < 2.0 && b.fault.is_none());
+        b.open_circuit = true;
+        for _ in 0..20 { b.tick(60.0); }
+        assert!(b.fault.is_some() && b.duty == 0);
+        // 110 C ceiling
+        let mut c = hil_hw::BedLoop::new();
+        assert!(c.ctl.set_bed_target_temp(150.0).is_err());
+        let _ = &mut c;
+    }
+    #[test]
+    fn hw_runaway_guard() {
+        let t = hil_hw::hotend_stuck_sensor_trip_time(30.0);
+        std::println!("runaway trip {t:?}");
+        assert!(t.is_some() && t.unwrap() < 10.0);
+    }
+    #[test]
+    fn hw_homing_realtime_both_axes() {
+        for axis in 0..2 {
+            let (over, id) = hil_hw::home_axis_realtime(axis, 30.0, 50.0, 1250);
+            std::println!("axis {axis} overshoot {over} id {id}");
+            assert_eq!(id as usize, axis + 1);
+            // 50 mm/s * 80 = 4000 steps/s; <= 100us poll + 1.25 ms latency + 25 us tick => ~6 steps
+            assert!(over >= 0 && over <= 8, "{over}");
+        }
+    }
+    #[test]
+    fn hw_probe_controller_and_snag() {
+        let (c, r) = hil_hw::probe_with_controller(hil_ext::bed_surface_mm);
+        std::println!("probe err {} um", r.mesh_err_um);
+        assert_eq!(r.nodes_latched, 25);
+        assert!(matches!(c.state, vectra_mcu_main::bed_leveling::BedProbingState::ContactLatched { .. }));
+        assert!(r.mesh_err_um < 20.0);
+        let (benign, spike, ms, status) = hil_hw::snag_monitor_check();
+        assert!(benign && spike && ms > 250 && ms <= 300, "{ms}");
+        assert_eq!(status & 0x02, 0x02);
     }
     #[test]
     fn bed_reaches_60c() {

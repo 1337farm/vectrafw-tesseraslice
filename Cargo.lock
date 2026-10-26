@@ -58,6 +58,7 @@ dependencies = [
  "vectra-mcu-main",
  "vectra-mcu-tool",
  "vectra-motion",
+ "vectra-safety",
 ]
 
 [[package]]
