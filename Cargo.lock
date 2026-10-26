@@ -54,6 +54,8 @@ dependencies = [
 name = "vectra-emulator-wasm"
 version = "0.1.0"
 dependencies = [
+ "vectra-core",
+ "vectra-mcu-main",
  "vectra-mcu-tool",
  "vectra-motion",
 ]

@@ -4,6 +4,7 @@
 //! Plant constants are emulator assumptions (not from vfa.md) and are labelled as such.
 #![no_std]
 
+pub mod hil_ext;
 use vectra_mcu_tool::{HotendLuenbergerObserver, SpatialLockInDemodulator};
 use vectra_motion::{fast_cos, fast_sin, SpatialHarmonic, VfaAxisCompensator};
 
@@ -174,7 +175,7 @@ fn _use(_: f32) -> f32 { fast_cos(0.0) + wrap_pi(0.0) }
 
 // ---------- WASM C ABI ----------
 static mut EMU: Option<Emulator> = None;
-static mut TELEM: [f32; 16] = [0.0; 16];
+static mut TELEM: [f32; 48] = [0.0; 48];
 
 #[allow(static_mut_refs)]
 fn emu() -> &'static mut Emulator {
@@ -212,6 +213,51 @@ pub extern "C" fn emu_thermal(target: f32, flow: f32, fan: f32, dt: f32, steps: 
 #[no_mangle]
 pub extern "C" fn emu_telemetry_ptr() -> *const f32 { core::ptr::addr_of!(TELEM) as *const f32 }
 
+static mut RIG: Option<hil_ext::StepRig> = None;
+static mut BED: hil_ext::BedPlant = hil_ext::BedPlant::new();
+
+/// Step rig: runs X at v mm/s for n frames; [16]=pin steps, [17]=MSCNT via UART, [18]=min/frame, [19]=max/frame, [20]=ideal steps.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_steps(v: f32, n: u32) {
+    unsafe {
+        if RIG.is_none() { RIG = Some(hil_ext::StepRig::new()); }
+        let r = RIG.as_mut().unwrap();
+        let s = r.run_x(v, n);
+        TELEM[16] = s as f32;
+        TELEM[17] = r.read_mscnt().map(|m| m as f32).unwrap_or(-1.0);
+        TELEM[18] = r.min_frame_steps as f32; TELEM[19] = r.max_frame_steps as f32;
+        TELEM[20] = v * hil_ext::STEPS_PER_MM * 250.0e-6 * n as f32;
+    }
+}
+
+/// Bed heater: [21]=temp, [22]=power W.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn emu_bed(target: f32, dt: f32, steps: u32) {
+    unsafe { for _ in 0..steps { BED.step(target, dt); } TELEM[21] = BED.temp_c; TELEM[22] = BED.power_w; }
+}
+
+/// Homing X from start_mm: [23]=final steps, [24]=overshoot steps.
+#[no_mangle]
+pub extern "C" fn emu_home(start_mm: f32, v: f32) {
+    let (p, o) = hil_ext::home_x(start_mm, v);
+    unsafe { TELEM[23] = p as f32; TELEM[24] = o as f32; }
+}
+
+/// 5x5 probe: [25]=max |interp - truth| in um over a 9x9 check grid, [26..51) unused.
+#[no_mangle]
+pub extern "C" fn emu_probe() {
+    let g = hil_ext::probe_mesh_5x5();
+    let mut worst = 0.0f32;
+    for j in 0..9 { for i in 0..9 {
+        let (x, y) = (i as f32 * 27.5, j as f32 * 27.5);
+        let d = (g.interpolate_mesh(x, y) - hil_ext::bed_surface_mm(x, y)).abs();
+        if d > worst { worst = d; }
+    } }
+    unsafe { TELEM[25] = worst * 1000.0; }
+}
+
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
@@ -221,6 +267,70 @@ extern crate std;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hil_ext::{self, *};
+    use vectra_mcu_main::tmc2209::SingleWireUart;
+    use hil_ext::STEPS_PER_MM;
+    #[test]
+    fn dds_no_stutter_and_mscnt_tracks() {
+        let mut r = StepRig::new();
+        let s = r.run_x(60.0, 4000); // 1 s
+        let ideal = 60.0 * STEPS_PER_MM; // 4800
+        std::println!("steps {s} ideal {ideal} min/max per frame {} {}", r.min_frame_steps, r.max_frame_steps);
+        assert!((s as f32 - ideal).abs() <= 1.0);
+        assert_eq!(s, r.claimed_steps_x);
+        assert!(r.max_frame_steps - r.min_frame_steps <= 1);
+        let m = r.read_mscnt().unwrap();
+        assert_eq!(m as i32, (s * 16).rem_euclid(1024));
+        assert_eq!(r.tmc_x.crc_errors, 0);
+        // reverse direction
+        let back = r.run_x(-60.0, 4000);
+        assert!((back as f32 + ideal).abs() <= 1.0);
+    }
+    #[test]
+    fn mscnt_sync_feeds_compensator() {
+        let mut r = StepRig::new();
+        let s = r.run_x(30.0, 1234);
+        let pos = s as f32 / STEPS_PER_MM;
+        let m = r.read_mscnt().unwrap();
+        let mut e = Emulator::new(1);
+        e.comp.sync_from_mscnt(pos, m);
+        // electrical phase at pos must equal MSCNT phase
+        let elec = ((pos / 0.8).fract() * 0.8 + e.comp.mscnt_zero_offset_mm).rem_euclid(0.8);
+        assert!((elec - (m as f32) * 0.8 / 1024.0).abs() < 2e-3, "{elec}");
+    }
+    #[test]
+    fn chopconf_write_roundtrip() {
+        use vectra_mcu_main::tmc2209::{encode_write_datagram, read_register, REG_CHOPCONF};
+        let mut t = VirtualTmc2209::new();
+        t.write_bytes(&encode_write_datagram(0, REG_CHOPCONF, 0x1234_5678)).unwrap();
+        let mut echo = [0u8; 8];
+        t.read_exact(&mut echo, 0).unwrap();
+        assert_eq!(read_register(&mut t, 0, REG_CHOPCONF), Ok(0x1234_5678));
+        assert_eq!(t.ifcnt, 1);
+        assert_eq!(t.crc_errors, 0);
+    }
+    #[test]
+    fn bed_reaches_60c() {
+        let mut b = BedPlant::new();
+        for _ in 0..(1200 * 10) { b.step(60.0, 0.1); }
+        std::println!("bed {}", b.temp_c);
+        assert!((b.temp_c - 60.0).abs() < 1.0);
+    }
+    #[test]
+    fn homing_halts_within_one_frame() {
+        let (pos, over) = home_x(30.0, 50.0);
+        std::println!("home pos {pos} over {over}");
+        assert!(pos <= 0 && over <= 17); // 50mm/s*80/4000 = 1 step/frame
+    }
+    #[test]
+    fn probe_mesh_matches_surface() {
+        let g = probe_mesh_5x5();
+        for j in 0..9 { for i in 0..9 {
+            let (x, y) = (i as f32 * 27.5, j as f32 * 27.5);
+            let d = (g.interpolate_mesh(x, y) - bed_surface_mm(x, y)).abs();
+            assert!(d < 0.05, "{x},{y}: {d}"); // Catmull-Rom 5x5 interpolation error bound on a 0.15 mm bowl
+        } }
+    }
     #[test]
     fn vfa_cancels_ripple() {
         let mut e = Emulator::new(7);

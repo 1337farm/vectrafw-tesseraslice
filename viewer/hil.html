@@ -3,6 +3,7 @@
 <h3>AD5M HIL emulator (real firmware algorithms compiled to WASM)</h3>
 <p>Plant constants are emulator assumptions; firmware discovers belt/tooth ripple via 3200 Hz ADXL345 lock-in.</p>
 <button id=cal>Calibrate VFA @ 60 mm/s</button> <button id=th>Heat to 220 °C</button>
+<button id=st>Step rig 60 mm/s (1 s)</button> <button id=bd>Bed 60 °C</button> <button id=hm>Home X</button> <button id=pr>Probe 5x5</button>
 <table id=t></table><canvas id=c width=720 height=240></canvas>
 <script>
 let M,T;const hist=[];
@@ -14,5 +15,9 @@ cal.onclick=()=>{M.emu_calibrate(60,3200);const t=T();
  show([...names.map((n,i)=>['est amp '+n+' (µm)',t[i].toFixed(2)]),['ripple RMS before (µm)',t[5].toFixed(2)],['ripple RMS after (µm)',t[6].toFixed(2)],['TIM ARR min..max',t[7]+'..'+t[8]]]);};
 th.onclick=()=>{hist.length=0;let n=0;const id=setInterval(()=>{M.emu_thermal(220,0,0,0.01,100);const t=T();
  hist.push([t[9],t[10],t[12]]);draw();show([['block °C',t[9].toFixed(1)],['melt °C (true)',t[10].toFixed(1)],['melt °C (observer)',t[12].toFixed(1)],['heater W',t[13].toFixed(1)]]);if(++n>300)clearInterval(id)},30)};
+st.onclick=()=>{M.emu_steps(60,4000);const t=T();show([['pin-decoded steps',t[16]],['ideal steps',t[20]],['steps/frame min..max',t[18]+'..'+t[19]],['TMC2209 MSCNT (via UART)',t[17]]])};
+bd.onclick=()=>{M.emu_bed(60,0.1,6000);const t=T();show([['bed °C',t[21].toFixed(2)],['bed W',t[22].toFixed(1)]])};
+hm.onclick=()=>{M.emu_home(30,50);const t=T();show([['final steps',t[23]],['overshoot steps',t[24]]])};
+pr.onclick=()=>{M.emu_probe();show([['max mesh error vs surface (µm)',T()[25].toFixed(1)]])};
 function draw(){const g=c.getContext('2d');g.clearRect(0,0,720,240);['#f80','#0f0','#0af'].forEach((col,k)=>{g.strokeStyle=col;g.beginPath();hist.forEach((h,i)=>{const x=i*720/300,y=240-h[k]/230*240;i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
 </script>
