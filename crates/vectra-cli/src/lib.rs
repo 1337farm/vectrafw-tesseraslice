@@ -673,6 +673,24 @@ pub fn run_zero_config_auto_slice_job(
     stl_bytes: &[u8],
     natural_language_intent: &str,
 ) -> Result<(SliceJobReport, AutoMeshTelemetry), &'static str> {
+    run_zero_config_auto_slice_job_streaming(stl_bytes, natural_language_intent, None::<fn(&str)>)
+}
+
+/// Zero-configuration automated slice & optimization job with real-time stage & layer streaming callback:
+/// Ingests any format (Binary STL, ASCII STL, 3MF), performs deep geometry analysis &
+/// SO(3) 64-axis Fibonacci orientation optimization, auto-centers on bed, synthesizes adaptive profile settings,
+/// and streams out stage events and per-layer toolpath moves in real time.
+pub fn run_zero_config_auto_slice_job_streaming<F>(
+    stl_bytes: &[u8],
+    natural_language_intent: &str,
+    mut stage_callback: Option<F>,
+) -> Result<(SliceJobReport, AutoMeshTelemetry), &'static str>
+where
+    F: FnMut(&str),
+{
+    if let Some(ref mut cb) = stage_callback {
+        cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-detecting mesh format...\"}\n");
+    }
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
     let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
 
@@ -708,13 +726,52 @@ pub fn run_zero_config_auto_slice_job(
     let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
     pipeline.profile = profile;
 
+    if let Some(ref mut cb) = stage_callback {
+        cb("{\"event\":\"stage\",\"stage\":\"orient_optimize\",\"progress\":0.05,\"message\":\"Executing SO(3) 64-axis Fibonacci orientation optimizer & bed centering...\"}\n");
+    }
+
     let telemetry = pipeline.analyze_and_auto_orient_mesh(&mut raw_triangles);
-    raw_triangles.sort_unstable_by_key(|t| t.z_min_um());
+
+    let mut vault = IngestVault::new();
+    for tri in &raw_triangles {
+        vault.pass1_tally_triangle(tri);
+    }
+    let mut triangles = vec![QuantizedTriangleMicron::default(); raw_triangles.len()];
+    vault.pass2_radix_scatter_and_vault(&raw_triangles, &mut triangles);
+    triangles.sort_unstable_by_key(|t| t.z_min_um());
+    drop(raw_triangles);
+
+    if let Some(ref mut cb) = stage_callback {
+        let msg = format!(
+            "{{\"event\":\"stage\",\"stage\":\"telemetry\",\"progress\":0.08,\"overhang_pct\":{:.1},\"bed_contact_mm2\":{:.1},\"rotation_deg\":[{:.0},{:.0},{:.0}],\"centering_mm\":[{:.2},{:.2},{:.2}],\"message\":\"Orientation optimized: {:.1}% overhang, rotation [{:.0}, {:.0}, {:.0}] deg\"}}\n",
+            telemetry.overhang_area_ratio * 100.0,
+            telemetry.bed_contact_area_mm2,
+            telemetry.rotation_applied_euler_deg[0],
+            telemetry.rotation_applied_euler_deg[1],
+            telemetry.rotation_applied_euler_deg[2],
+            telemetry.centering_translation_mm[0],
+            telemetry.centering_translation_mm[1],
+            telemetry.centering_translation_mm[2],
+            telemetry.overhang_area_ratio * 100.0,
+            telemetry.rotation_applied_euler_deg[0],
+            telemetry.rotation_applied_euler_deg[1],
+            telemetry.rotation_applied_euler_deg[2],
+        );
+        cb(&msg);
+    }
 
     let z_min_mm = telemetry.min_bounds_mm[2] as f64;
     let z_max_mm = telemetry.max_bounds_mm[2] as f64;
     let h_mm = (pipeline.profile.layer_height_mm as f64).max(0.1);
     let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
+
+    if let Some(ref mut cb) = stage_callback {
+        let msg = format!(
+            "{{\"event\":\"stage\",\"stage\":\"horizon\",\"progress\":0.12,\"total_layers\":{},\"z_min\":{:.2},\"z_max\":{:.2},\"message\":\"Initialized out-of-core sweep plane horizon ({} layers with Gyroid infill & CoreXY VFA notch evasion)...\"}}\n",
+            total_layers, z_min_mm, z_max_mm, total_layers
+        );
+        cb(&msg);
+    }
 
     let mut horizon = ActiveSweepPlaneHorizon::new();
     let mut spline_packets = Vec::new();
@@ -736,7 +793,7 @@ pub fn run_zero_config_auto_slice_job(
     let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers as usize);
     for l_idx in 0..total_layers {
         let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
-        let segs = horizon.advance_and_slice(&raw_triangles, z_l);
+        let segs = horizon.advance_and_slice(&triangles, z_l);
         let mut cnts = stitch_segments_topological_fixed_point(&segs);
         if cnts.is_empty() {
             if let Some(prev) = last_valid_contours.as_ref() {
@@ -791,9 +848,11 @@ pub fn run_zero_config_auto_slice_job(
         pipeline.previous_contours_stack = prev_stack;
         pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
 
+        let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
+
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             &contours,
-            &raw_triangles,
+            &triangles[b_start..b_end],
             layer_idx,
             total_layers,
             InfillPatternKind::Gyroid,
@@ -831,6 +890,71 @@ pub fn run_zero_config_auto_slice_job(
             .sum();
         cumulative_time_us += layer_duration_us;
         vir_writer.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets);
+
+        if let Some(ref mut cb) = stage_callback {
+            let mut moves_json = String::with_capacity(layer_packets.len() * 45 + 16);
+            moves_json.push('[');
+            let mut last_pos: Option<[f32; 3]> = None;
+            let mut first = true;
+
+            for pkt in &layer_packets {
+                let x0 = pkt.poly_x[0];
+                let y0 = pkt.poly_y[0];
+                let z0 = pkt.poly_z[0];
+                let x1: f32 = pkt.poly_x.iter().sum();
+                let y1: f32 = pkt.poly_y.iter().sum();
+                let z1: f32 = pkt.poly_z.iter().sum();
+
+                if let Some(lp) = last_pos {
+                    let dx = x0 - lp[0];
+                    let dy = y0 - lp[1];
+                    let dz = z0 - lp[2];
+                    let jump_sq = dx * dx + dy * dy + dz * dz;
+                    if jump_sq > 0.0025 {
+                        if !first {
+                            moves_json.push(',');
+                        }
+                        first = false;
+                        moves_json.push_str(&format!(
+                            "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},150,0,0]",
+                            lp[0], lp[1], lp[2], x0, y0, z0
+                        ));
+                    }
+                }
+
+                let dur_s = pkt.duration_ticks as f32 * 0.00025;
+                let chord = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt();
+                let spd = if dur_s > 0.0 { chord / dur_s } else { 50.0 };
+                let is_ext = if pkt.area_poly[0] > 1e-6 { 1 } else { 0 };
+                let role_code = if is_ext == 0 {
+                    0 // travel
+                } else if pkt.feedforward_flags.0 & 0x01 != 0 {
+                    7 // overhang
+                } else if pkt.reserved_pad > 0 {
+                    pkt.reserved_pad
+                } else {
+                    1 // perimeter
+                };
+
+                if !first {
+                    moves_json.push(',');
+                }
+                first = false;
+                moves_json.push_str(&format!(
+                    "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
+                    x0, y0, z0, x1, y1, z1, spd, is_ext, role_code
+                ));
+                last_pos = Some([x1, y1, z1]);
+            }
+            moves_json.push(']');
+
+            let layer_event = format!(
+                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"moves\":{}}}\n",
+                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, moves_json
+            );
+            cb(&layer_event);
+        }
+
         spline_packets.extend(layer_packets);
     }
 
@@ -878,6 +1002,10 @@ pub fn run_zero_config_auto_slice_job(
 
     let indexed_vir_container = vir_writer.finish();
 
+    if let Some(ref mut cb) = stage_callback {
+        cb("{\"event\":\"stage\",\"stage\":\"seal\",\"progress\":0.98,\"message\":\"Synthesizing indexed .vir quintic spline container & sealing PLR...\"}\n");
+    }
+
     let mut gx_header = tessera_export::GxHeader::new(
         total_layers,
         1.75f32,
@@ -887,10 +1015,10 @@ pub fn run_zero_config_auto_slice_job(
         estimate.filament_length_mm as f32,
     );
 
-    let mut thumbnail_points = Vec::with_capacity(raw_triangles.len().min(4000));
-    let step = (raw_triangles.len() / 3000).max(1);
-    for i in (0..raw_triangles.len()).step_by(step) {
-        let tri = &raw_triangles[i];
+    let mut thumbnail_points = Vec::with_capacity(triangles.len().min(4000));
+    let step = (triangles.len() / 3000).max(1);
+    for i in (0..triangles.len()).step_by(step) {
+        let tri = &triangles[i];
         thumbnail_points.push([
             tri.v0[0] as f32 * 0.004,
             tri.v0[1] as f32 * 0.004,
@@ -907,7 +1035,7 @@ pub fn run_zero_config_auto_slice_job(
     let gx_bundle = gx_header.build_gx(&gcode);
 
     let report = SliceJobReport {
-        triangle_count: raw_triangles.len(),
+        triangle_count: triangles.len(),
         layer_count: total_layers,
         spline_packets,
         binary_vir_stream,

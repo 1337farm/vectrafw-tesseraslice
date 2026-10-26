@@ -8,7 +8,8 @@ use vectra_cli::{
     create_synthetic_cortex_m4_binary, generate_synthetic_calibration_cube_stl,
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
     run_closed_loop_hil_simulation, run_full_featured_enterprise_pipeline_verification,
-    run_stl_to_vectra_ir_slice_job, run_zero_config_auto_slice_job,
+    run_stl_to_vectra_ir_slice_job,
+    run_zero_config_auto_slice_job_streaming,
     run_userspace_bridge_daemon, DaemonConfig,
 };
 use vectra_host::ota_update::OtaBundle;
@@ -75,22 +76,28 @@ fn main() {
 
     match command {
         "demo" => run_demo(),
-        "auto-slice" => {
+        "optimize" | "auto-slice" => {
             if args.len() < 3 {
-                eprintln!("Usage: vectra-cli auto-slice <input_mesh> [output_prefix] [prompt]");
+                eprintln!("Usage: vectra-cli optimize <input_mesh> [output_prefix] [prompt] [--stream]");
                 process::exit(1);
             }
             let input_path = &args[2];
-            let output_prefix = if args.len() > 3 && !args[3].is_empty() {
-                args[3].as_str()
-            } else {
-                "output/slice"
-            };
-            let prompt = if args.len() > 4 {
-                args[4].as_str()
-            } else {
-                "fast prototype, structural"
-            };
+            let mut output_prefix = "output/optimize";
+            let mut prompt = "fast prototype, structural";
+            let is_streaming = args.iter().any(|a| a == "--stream");
+
+            let mut positional = Vec::new();
+            for arg in args.iter().skip(3) {
+                if !arg.starts_with("--") {
+                    positional.push(arg.as_str());
+                }
+            }
+            if !positional.is_empty() {
+                output_prefix = positional[0];
+            }
+            if positional.len() > 1 {
+                prompt = positional[1];
+            }
 
             let mesh_bytes = match fs::read(input_path) {
                 Ok(bytes) => bytes,
@@ -100,8 +107,20 @@ fn main() {
                 }
             };
 
-            println!("Automated zero-config slicing '{}' with prompt '{}'...", input_path, prompt);
-            match run_zero_config_auto_slice_job(&mesh_bytes, prompt) {
+            let callback = if is_streaming {
+                Some(|line: &str| {
+                    use std::io::Write;
+                    let stdout = std::io::stdout();
+                    let mut handle = stdout.lock();
+                    let _ = handle.write_all(line.as_bytes());
+                    let _ = handle.flush();
+                })
+            } else {
+                println!("Automated zero-config slicing & optimization of '{}' with prompt '{}'...", input_path, prompt);
+                None
+            };
+
+            match run_zero_config_auto_slice_job_streaming(&mesh_bytes, prompt, callback) {
                 Ok((report, telemetry)) => {
                     if let Some(parent) = Path::new(output_prefix).parent() {
                         if !parent.as_os_str().is_empty() {
@@ -117,29 +136,54 @@ fn main() {
 
                     let _ = fs::write(&vir_path, &report.indexed_vir_container);
 
-                    println!("==================================================");
-                    println!("TesseraSlice Automated Mesh Telemetry:");
-                    println!("  Dimensions:       {:.2} x {:.2} x {:.2} mm", telemetry.dimensions_mm[0], telemetry.dimensions_mm[1], telemetry.dimensions_mm[2]);
-                    println!("  Surface Area:     {:.1} mm^2", telemetry.surface_area_mm2);
-                    println!("  Volume:           {:.1} mm^3 ({:.2} cm^3)", telemetry.volume_mm3, telemetry.volume_mm3 / 1000.0);
-                    println!("  Overhang Ratio:   {:.1}%", telemetry.overhang_area_ratio * 100.0);
-                    println!("  Bed Contact Area: {:.1} mm^2", telemetry.bed_contact_area_mm2);
-                    println!("  Slenderness:      {:.2}", telemetry.slenderness_ratio);
-                    println!("  Bridges Detected: {}", telemetry.bridge_candidate_count);
-                    println!("  Rotation Applied: [{:.0}, {:.0}, {:.0}] deg", telemetry.rotation_applied_euler_deg[0], telemetry.rotation_applied_euler_deg[1], telemetry.rotation_applied_euler_deg[2]);
-                    println!("  Auto-Centering:   [{:.2}, {:.2}, {:.2}] mm", telemetry.centering_translation_mm[0], telemetry.centering_translation_mm[1], telemetry.centering_translation_mm[2]);
-                    println!("--------------------------------------------------");
-                    println!("Slicing Output:");
-                    println!("  Triangles:        {}", report.triangle_count);
-                    println!("  Layers:           {}", report.layer_count);
-                    println!("  Spline Packets:   {}", report.spline_packets.len());
-                    println!("  Print Duration:   {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
-                    println!("  Filament Used:    {:.2} m ({:.2} g)", report.estimate.filament_length_mm / 1000.0, report.estimate.filament_mass_g);
-                    println!("  Output Stream:    {} ({} bytes, native .vir)", vir_path, report.indexed_vir_container.len());
-                    println!("==================================================");
+                    if is_streaming {
+                        use std::io::Write;
+                        let complete_msg = format!(
+                            "{{\"event\":\"complete\",\"total_layers\":{},\"total_packets\":{},\"duration_s\":{:.2},\"filament_m\":{:.2},\"file\":\"{}\"}}\n",
+                            report.layer_count,
+                            report.spline_packets.len(),
+                            report.estimate.total_time_s,
+                            report.estimate.filament_length_mm / 1000.0,
+                            vir_path
+                        );
+                        let stdout = std::io::stdout();
+                        let mut handle = stdout.lock();
+                        let _ = handle.write_all(complete_msg.as_bytes());
+                        let _ = handle.flush();
+                    } else {
+                        println!("==================================================");
+                        println!("TesseraSlice Automated Mesh Telemetry:");
+                        println!("  Dimensions:       {:.2} x {:.2} x {:.2} mm", telemetry.dimensions_mm[0], telemetry.dimensions_mm[1], telemetry.dimensions_mm[2]);
+                        println!("  Surface Area:     {:.1} mm^2", telemetry.surface_area_mm2);
+                        println!("  Volume:           {:.1} mm^3 ({:.2} cm^3)", telemetry.volume_mm3, telemetry.volume_mm3 / 1000.0);
+                        println!("  Overhang Ratio:   {:.1}%", telemetry.overhang_area_ratio * 100.0);
+                        println!("  Bed Contact Area: {:.1} mm^2", telemetry.bed_contact_area_mm2);
+                        println!("  Slenderness:      {:.2}", telemetry.slenderness_ratio);
+                        println!("  Bridges Detected: {}", telemetry.bridge_candidate_count);
+                        println!("  Rotation Applied: [{:.0}, {:.0}, {:.0}] deg", telemetry.rotation_applied_euler_deg[0], telemetry.rotation_applied_euler_deg[1], telemetry.rotation_applied_euler_deg[2]);
+                        println!("  Auto-Centering:   [{:.2}, {:.2}, {:.2}] mm", telemetry.centering_translation_mm[0], telemetry.centering_translation_mm[1], telemetry.centering_translation_mm[2]);
+                        println!("--------------------------------------------------");
+                        println!("Slicing Output:");
+                        println!("  Triangles:        {}", report.triangle_count);
+                        println!("  Layers:           {}", report.layer_count);
+                        println!("  Spline Packets:   {}", report.spline_packets.len());
+                        println!("  Print Duration:   {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
+                        println!("  Filament Used:    {:.2} m ({:.2} g)", report.estimate.filament_length_mm / 1000.0, report.estimate.filament_mass_g);
+                        println!("  Output Stream:    {} ({} bytes, native .vir)", vir_path, report.indexed_vir_container.len());
+                        println!("==================================================");
+                    }
                 }
                 Err(err) => {
-                    eprintln!("Automated slicing failed: {}", err);
+                    if is_streaming {
+                        use std::io::Write;
+                        let err_msg = format!("{{\"event\":\"error\",\"message\":\"{}\"}}\n", err);
+                        let stdout = std::io::stdout();
+                        let mut handle = stdout.lock();
+                        let _ = handle.write_all(err_msg.as_bytes());
+                        let _ = handle.flush();
+                    } else {
+                        eprintln!("Automated slicing failed: {}", err);
+                    }
                     process::exit(1);
                 }
             }

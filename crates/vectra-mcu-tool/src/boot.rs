@@ -116,7 +116,7 @@ pub const fn default_reset_handler() -> u32 {
     APP_VECTOR_TABLE_BASE + 0x0101
 }
 
-pub use crate::adxl345_lockin::{Adxl345EboardSpiConfig, SpatialLockInDemodulator};
+pub use crate::adxl345_lockin::{AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator};
 pub use crate::lis2dw12::Lis2dw12PingPongDmaBuffer;
 use vectra_core::cobs_wire::{cobs_encode_slice, AccelTelemetryBatch};
 
@@ -199,8 +199,10 @@ mod bare_metal {
 
     /// Hardware SPI1 DMA RX burst buffer for 96-byte double buffer (16 samples * 6 bytes).
     pub static mut SPI1_DMA_RX_BUFFER: [u8; SPI1_DMA_BURST_SIZE] = [0u8; SPI1_DMA_BURST_SIZE];
-    /// Ping-Pong double buffer for continuous LIS2DW12TR DMA streaming.
+    /// Ping-Pong double buffer for continuous ADXL345 / LIS2DW12TR DMA streaming.
     pub static mut SPI1_DMA_PING_PONG: Lis2dw12PingPongDmaBuffer = Lis2dw12PingPongDmaBuffer::new();
+    /// Streaming 5-Harmonic Synchronous IQ Spatial Lock-In Demodulator for ADXL345.
+    pub static mut ADXL345_LOCKIN_DEMODULATOR: SpatialLockInDemodulator = SpatialLockInDemodulator::new(3200);
 
     #[derive(Clone, Copy)]
     #[repr(C)]
@@ -337,6 +339,12 @@ mod bare_metal {
             sample_burst[0], sample_burst[1], sample_burst[2],
             sample_burst[3], sample_burst[4], sample_burst[5],
         ];
+        let raw_x = i16::from_le_bytes([sample_burst[0], sample_burst[1]]);
+        let raw_y = i16::from_le_bytes([sample_burst[2], sample_burst[3]]);
+        let raw_z = i16::from_le_bytes([sample_burst[4], sample_burst[5]]);
+        let cal = AccelEllipsoidCal::identity();
+        let acc_mms2 = cal.transform_to_mms2([raw_x, raw_y, raw_z]);
+        ADXL345_LOCKIN_DEMODULATOR.push_sample(0.0, acc_mms2[0], 25_000.0);
         let _ = TOOLHEAD_DISPATCHER.on_spi1_dma_rx_irq(sample);
     }
 

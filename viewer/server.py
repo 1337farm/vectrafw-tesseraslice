@@ -128,7 +128,7 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"status": "logged", "timestamp": timestamp}).encode("utf-8"))
-        elif self.path.startswith("/api/slice-stream"):
+        elif self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
             self.handle_slice_stream()
         elif self.path == "/api/slice":
             import subprocess
@@ -163,9 +163,11 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.send_error(404, "Endpoint not found")
 
     def handle_slice_stream(self):
-        """Streams real-time raw slicing stages and individual layer toolpaths via Server-Sent Events (SSE)."""
+        """Streams real-time raw slicing & optimization stages and individual layer toolpaths via Server-Sent Events (SSE)."""
         import subprocess
-        logger.info("Executing pure raw process & stage streaming slice job: vectra-cli slice ... --stream")
+        is_optimize = "/api/optimize-stream" in self.path or "optimize" in self.path
+        cmd_name = "optimize" if is_optimize else "slice"
+        logger.info(f"Executing pure raw process & stage streaming {cmd_name} job: vectra-cli {cmd_name} ... --stream")
         root_dir = os.path.dirname(DIRECTORY)
         cli_bin = os.path.join(root_dir, "target", "release", "vectra-cli")
         stl_file = os.path.join(root_dir, "tests", "fixtures", "3d_benchy.stl")
@@ -180,8 +182,9 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
         try:
+            cmd_args = [cli_bin, cmd_name, stl_file, vir_file, "fast prototype, structural", "--stream"]
             proc = subprocess.Popen(
-                [cli_bin, "slice", stl_file, vir_file, "fast prototype, structural", "--stream"],
+                cmd_args,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -201,7 +204,7 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             proc.wait()
 
         except Exception as e:
-            logger.error(f"Streaming slice execution failed: {e}")
+            logger.error(f"Streaming {cmd_name} execution failed: {e}")
             try:
                 err_chunk = f"data: {{\"event\":\"error\",\"message\":\"{str(e)}\"}}\n\n".encode("utf-8")
                 self.wfile.write(err_chunk)
@@ -212,7 +215,8 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.close_connection = True
 
     def do_GET(self):
-        if self.path.startswith("/api/slice-stream"):
+        if self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
+            self.handle_slice_stream()
             self.handle_slice_stream()
         elif self.path == "/api/errors":
             self.send_response(200)

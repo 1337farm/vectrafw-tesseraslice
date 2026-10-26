@@ -4633,7 +4633,7 @@ async function streamLiveSlicePipeline() {
   const streamSessionId = ++currentStreamSessionId;
   virContainerContext = null;
   showStreamProgressPill('Starting out-of-core pipeline...', 0, 'Stage: Ingest');
-  Telemetry.log('info', '[Slicer Stream] Connecting to real-time process and stage stream (/api/slice-stream)...');
+  Telemetry.log('info', '[Slicer Stream] Connecting to real-time process and stage stream (/api/optimize-stream)...');
 
   // Reset toolpath and layers for clean live rendering
   parsedLayers = [];
@@ -4691,7 +4691,7 @@ async function streamLiveSlicePipeline() {
   let totalLayers = 0;
 
   try {
-    const res = await fetch('/api/slice-stream');
+    const res = await fetch('/api/optimize-stream');
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
     if (!res.body || !res.body.getReader) {
       throw new Error('ReadableStream not supported in this environment');
@@ -4731,6 +4731,9 @@ async function streamLiveSlicePipeline() {
 
         if (ev.event === 'stage') {
           Telemetry.log('info', `[Pipeline Stage: ${ev.stage.toUpperCase()}] ${ev.message}`);
+          if (ev.stage === 'telemetry' && ev.rotation_deg) {
+            Telemetry.log('info', `[Optimizer SO(3)] Rotation: [${ev.rotation_deg.join(', ')}]° | Overhang: ${ev.overhang_pct}% | Bed Contact: ${ev.bed_contact_mm2} mm²`);
+          }
           const pct = Math.round((ev.progress || 0) * 100);
           updateStreamProgressPill(ev.message, pct, `Stage: ${ev.stage.toUpperCase()} (${pct}%)`);
           if (ev.total_layers) {
