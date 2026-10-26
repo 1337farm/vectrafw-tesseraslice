@@ -695,8 +695,36 @@ where
     let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
 
     let format = detect_mesh_format(stl_bytes);
-    let mut raw_triangles = match format {
-        MeshFormat::AsciiStl => ingest_ascii_stl_bytes(stl_bytes)?,
+    let (mut raw_triangles, _offset) = match format {
+        MeshFormat::AsciiStl => {
+            let mut tris = ingest_ascii_stl_bytes(stl_bytes)?;
+            let mut vault = IngestVault::new();
+            for t in &tris {
+                vault.pass1_tally_triangle(t);
+            }
+            let off = vault.compute_auto_centering_offset();
+            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
+                for tri in &mut tris {
+                    let v0 = [
+                        tri.v0[0] as f32 * 0.004 + off[0],
+                        tri.v0[1] as f32 * 0.004 + off[1],
+                        tri.v0[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v1 = [
+                        tri.v1[0] as f32 * 0.004 + off[0],
+                        tri.v1[1] as f32 * 0.004 + off[1],
+                        tri.v1[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v2 = [
+                        tri.v2[0] as f32 * 0.004 + off[0],
+                        tri.v2[1] as f32 * 0.004 + off[1],
+                        tri.v2[2] as f32 * 0.004 + off[2],
+                    ];
+                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
+                }
+            }
+            (tris, off)
+        }
         MeshFormat::ThreeMf => {
             let mut parser = ThreeMfXmlStreamParser::new();
             let mut tris = Vec::new();
@@ -707,15 +735,54 @@ where
             } else {
                 return Err("Could not locate 3D model XML in 3MF file");
             }
-            tris
+            let mut vault = IngestVault::new();
+            for t in &tris {
+                vault.pass1_tally_triangle(t);
+            }
+            let off = vault.compute_auto_centering_offset();
+            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
+                for tri in &mut tris {
+                    let v0 = [
+                        tri.v0[0] as f32 * 0.004 + off[0],
+                        tri.v0[1] as f32 * 0.004 + off[1],
+                        tri.v0[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v1 = [
+                        tri.v1[0] as f32 * 0.004 + off[0],
+                        tri.v1[1] as f32 * 0.004 + off[1],
+                        tri.v1[2] as f32 * 0.004 + off[2],
+                    ];
+                    let v2 = [
+                        tri.v2[0] as f32 * 0.004 + off[0],
+                        tri.v2[1] as f32 * 0.004 + off[1],
+                        tri.v2[2] as f32 * 0.004 + off[2],
+                    ];
+                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
+                }
+            }
+            (tris, off)
         }
         MeshFormat::BinaryStl => {
-            let mut parser = BinaryStlStreamParser::new();
-            let mut tris = Vec::new();
+            let mut parser_pass1 = BinaryStlStreamParser::new();
+            let mut vault = IngestVault::new();
             for chunk in stl_bytes.chunks(256) {
-                parser.feed_chunk(chunk, |t| tris.push(t)).map_err(|_| "Failed parsing binary STL")?;
+                vault
+                    .stream_feed_pass1(&mut parser_pass1, chunk)
+                    .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
             }
-            tris
+            let off = vault.compute_auto_centering_offset();
+
+            let mut parser_pass2 = BinaryStlStreamParser::new();
+            parser_pass2.set_translation_offset(off);
+            let mut tris = Vec::with_capacity(vault.total_triangles as usize);
+            for chunk in stl_bytes.chunks(256) {
+                parser_pass2
+                    .feed_chunk(chunk, |t| {
+                        tris.push(t);
+                    })
+                    .map_err(|_| "Failed parsing STL triangles in pass 2")?;
+            }
+            (tris, off)
         }
     };
 

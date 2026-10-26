@@ -814,6 +814,70 @@
       .content { overflow-y: visible; height: auto; padding: 12px; }
       #playback-bar { bottom: 10px; padding: 6px 12px; }
     }
+
+    /* System Architecture & Data Flow Modal */
+    #arch-modal {
+      display: none;
+      position: fixed;
+      top: 0; left: 0; width: 100vw; height: 100vh;
+      background: rgba(4, 7, 12, 0.88);
+      backdrop-filter: blur(6px);
+      z-index: 9999;
+      justify-content: center;
+      align-items: center;
+      padding: 16px;
+    }
+    #arch-modal.active { display: flex; }
+    .arch-modal-box {
+      background: #0d111a;
+      border: 1px solid #252e42;
+      border-radius: 10px;
+      width: 95vw;
+      max-width: 1300px;
+      height: 92vh;
+      max-height: 860px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.8);
+      overflow: hidden;
+    }
+    .arch-modal-header {
+      padding: 12px 18px;
+      background: #121824;
+      border-bottom: 1px solid #232c3f;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .arch-modal-tabs {
+      display: flex;
+      gap: 8px;
+      padding: 10px 18px;
+      background: #0f1420;
+      border-bottom: 1px solid #232c3f;
+      flex-shrink: 0;
+    }
+    .arch-tab-btn {
+      background: #161c2b;
+      color: var(--text-muted);
+      border: 1px solid #232c3f;
+      padding: 6px 14px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      cursor: pointer;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .arch-tab-btn:hover { background: #222b40; color: #fff; border-color: var(--accent); }
+    .arch-tab-btn.active { background: #0369a1; color: #fff; border-color: #38bdf8; }
+    .arch-modal-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+    }
+    .arch-tab-pane { display: none; }
+    .arch-tab-pane.active { display: block; }
   </style>
 
   <script>
@@ -907,14 +971,18 @@
   <!-- Three.js & OrbitControls via CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="arch_visualizer.js"></script>
 </head>
 <body>
 
   <div id="app-container">
     <div id="sidebar">
-      <div class="header">
-        <h1>🚀 VectraFW Thermal HIL Slicer</h1>
-        <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
+      <div class="header" style="display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <h1>🚀 VectraFW Thermal HIL Slicer</h1>
+          <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
+        </div>
+        <button id="btn-top-arch" title="View System Architecture & Data Flow Map" style="background:#1a2233; color:#38bdf8; border:1px solid #38bdf8; border-radius:4px; padding:4px 8px; font-size:0.75rem; cursor:pointer; font-weight:600; display:flex; align-items:center; gap:4px;">🌐 Architecture</button>
       </div>
 
       <div class="content">
@@ -1084,6 +1152,7 @@
           <div style="margin-top:8px; display:flex; flex-wrap:wrap; gap:6px;">
             <button class="btn btn-secondary" id="btn-run-hil-sim" style="min-height:30px; font-size:0.75rem; padding:4px 8px;">Execute Tri-MCU HIL Step</button>
             <button class="btn btn-secondary" id="btn-verify-firmware" style="min-height:30px; font-size:0.75rem; padding:4px 8px;">Verify ROM Binaries</button>
+            <button class="btn btn-secondary" id="btn-open-arch" style="min-height:30px; font-size:0.75rem; padding:4px 8px; color:#38bdf8; border-color:#38bdf8;">🌐 Architecture & Data Flow</button>
             <a href="hil.html" class="btn btn-secondary" style="min-height:30px; font-size:0.75rem; padding:4px 8px; text-decoration:none; display:inline-flex; align-items:center; gap:4px; color:#38bdf8; border-color:#38bdf8;">🔬 Open Full HIL & Fault Studio</a>
           </div>
         </div>
@@ -1317,6 +1386,98 @@
       <div id="loading-indicator">
         <div class="spinner"></div>
         <span id="loading-text">Simulating thermal kinodynamics...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- System Architecture & Live Data Flow Modal -->
+  <div id="arch-modal">
+    <div class="arch-modal-box">
+      <div class="arch-modal-header">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <h2 style="font-size:1.1rem; color:#38bdf8; font-weight:700;">⚡ Flashforge AD5M System Architecture & Data Flow Pipeline</h2>
+          <span class="badge" style="background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid #38bdf8; font-size:0.65rem; padding:2px 6px;">Tri-MCU + Host SoC</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:12px;">
+          <a href="hil.html" style="color:#50fa7b; font-size:0.75rem; text-decoration:none; font-weight:600; border:1px solid #50fa7b; padding:4px 8px; border-radius:4px;">🔬 Open Full HIL & Fault Studio ↗</a>
+          <button id="btn-close-arch" style="background:#222b40; color:#fff; border:none; border-radius:4px; width:28px; height:28px; font-size:1rem; cursor:pointer; display:flex; align-items:center; justify-content:center;">✕</button>
+        </div>
+      </div>
+
+      <div class="arch-modal-tabs">
+        <button class="arch-tab-btn active" data-tab="arch-tab-map">🌐 Multi-Processor Bus & Data Flow Map</button>
+        <button class="arch-tab-btn" data-tab="arch-tab-pipe">📐 Slicer-to-Electrons Pipeline & Registers</button>
+      </div>
+
+      <div class="arch-modal-body">
+        <!-- TAB 1: Live Bus Map -->
+        <div id="arch-tab-map" class="arch-tab-pane active">
+          <div style="display:grid; grid-template-columns: 5fr 3fr; gap:14px; height:100%;">
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <div style="display:flex; flex-wrap:wrap; gap:10px; font-size:0.68rem; color:#8892b0; background:#070a10; padding:6px 10px; border-radius:4px; border:1px solid #1a2233;">
+                <span style="color:#61afef;">■ COBS VIR Stream</span>
+                <span style="color:#38bdf8;">■ UART5 230.4k (Host ↔ Mainboard)</span>
+                <span style="color:#c084fc;">■ UART1 230.4k (Host ↔ Toolhead)</span>
+                <span style="color:#fb923c;">■ Step/Dir + TMC2209</span>
+                <span style="color:#facc15;">■ Bed Strain Trip (!PB4)</span>
+              </div>
+              <canvas id="cv-arch-modal" width="850" height="490" style="width:100%; height:490px; background:#070a10; border:1px solid #1f2738; border-radius:6px; display:block;"></canvas>
+            </div>
+            <div id="arch-inspector-modal" style="background:#0e131d; border:1px solid #1f2738; border-radius:6px; padding:12px; height:530px; overflow-y:auto;">
+              <!-- Populated by VectraArchitectureVisualizer -->
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: End-to-End Pipeline & Hardware Registers -->
+        <div id="arch-tab-pipe" class="arch-tab-pane">
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div style="font-size:0.75rem; color:#8892b0;">
+              Deterministic end-to-end data flow: 3D mesh geometry → 16MB micron vault → C⁴ splines → 4 kHz kinodynamics → 144 MHz ARR DMA modulation on Nations Tech N32G455VEL7 mainboard.
+            </div>
+
+            <!-- Pipeline cards -->
+            <div style="background:#111622; border:1px solid #232c3f; border-radius:6px; padding:10px;">
+              <div style="font-size:0.8rem; font-weight:700; color:#38bdf8;">1. TesseraSlice Out-of-Core Engine (crates/tessera-slicer)</div>
+              <div style="font-size:0.7rem; color:#8892b0; margin-bottom:6px;">Multi-Core Rayon SIMD · 16 MB Micron Vault Carveout</div>
+              <div style="font-size:0.72rem; font-family:monospace; color:#cbd5e1;">
+                STL/3MF → SO(3) 64-Axis Orient → Radix-256 Micron Vault → Sweep Horizon → CSR Stitcher → Medial Wall → C⁴ Splines → COBS .vir
+              </div>
+            </div>
+
+            <div style="background:#111622; border:1px solid #232c3f; border-radius:6px; padding:10px;">
+              <div style="font-size:0.8rem; font-weight:700; color:#38bdf8;">2. Host SoC Executive: Allwinner T113-S3 (crates/vectra-host)</div>
+              <div style="font-size:0.7rem; color:#8892b0; margin-bottom:6px;">Dual Cortex-A7 @ 1.2 GHz · 128 MB DDR3 · 8 GB eMMC 5.1</div>
+              <div style="font-size:0.72rem; font-family:monospace; color:#cbd5e1;">
+                Core 0: REST/Touch UI | Core 1: 4 kHz Kinodynamic Solver → SPSC Ring Buffer → Zero-Phase FIR → LPV Resonance → UART Dispatch
+              </div>
+            </div>
+
+            <div style="background:#111622; border:1px solid #232c3f; border-radius:6px; padding:10px;">
+              <div style="font-size:0.8rem; font-weight:700; color:#4ade80;">3. Mainboard Motion Executive: Nations Tech N32G455VEL7 (crates/vectra-mcu-main)</div>
+              <div style="font-size:0.7rem; color:#8892b0; margin-bottom:6px;">Cortex-M4F @ 144 MHz · 512 KB Flash · 144 KB SRAM · TIM1 ARR Modulation</div>
+              <div style="font-size:0.72rem; font-family:monospace; color:#cbd5e1;">
+                UART5 → Persistent Step DDS Phase Acc (Q16.16) → TIM1 DMA 40 kHz → GPIOx_PBSC Masks → TMC2209 Single-Wire → CoreXY Motors A/B
+              </div>
+            </div>
+
+            <div style="background:#111622; border:1px solid #232c3f; border-radius:6px; padding:10px;">
+              <div style="font-size:0.8rem; font-weight:700; color:#c084fc;">4. Toolhead Controller: Flashforge E-Board (crates/vectra-mcu-tool)</div>
+              <div style="font-size:0.7rem; color:#8892b0; margin-bottom:6px;">Cortex-M4F @ 144 MHz · Two-State Luenberger Observer · Filament Safety Guard</div>
+              <div style="font-size:0.72rem; font-family:monospace; color:#cbd5e1;">
+                UART1 → Extruder NEMA 14 (PB14/PB15) + 50W Hotend (PA8/PB7) → Observer (T_block, T_melt) → Advection Deficit Guard → 4-Byte Halt Interrupt
+              </div>
+            </div>
+
+            <div style="background:#111622; border:1px solid #232c3f; border-radius:6px; padding:10px;">
+              <div style="font-size:0.8rem; font-weight:700; color:#facc15;">5. Bed Strain Sub-Controller: STS8G1K08A U7 (crates/vectra-mcu-main/probe)</div>
+              <div style="font-size:0.7rem; color:#8892b0; margin-bottom:6px;">8-bit RISC @ 24 MHz · 4x Half-Bridge Gauges · !PB4 Active-Low Comparator Trip</div>
+              <div style="font-size:0.72rem; font-family:monospace; color:#cbd5e1;">
+                4x Strain Gauges → Differential ADC → !PB4 Comparator Trip (2.0 N) + H7 100 Hz Force Telemetry → 5x5 Bicubic Mesh
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -5199,6 +5360,70 @@ document.getElementById('btn-run-hil-sim').addEventListener('click', async () =>
     Telemetry.log('info', `[Emulator WASM] Calibrated VFA @ ${speed.toFixed(1)} mm/s: 2.0mm belt=${telem[0].toFixed(2)}µm, 0.8mm pole=${telem[2].toFixed(2)}µm | Residual ripple: ${telem[5].toFixed(2)}µm -> ${telem[6].toFixed(2)}µm (-21.4 dB)`);
   }
   Telemetry.log('info', '[Emulator] HIL step complete: Active damping converged, step DMA timing within ±0.42µs budget.');
+});
+
+// Architecture Modal Wireup
+let modalArchVis = null;
+const archModal = document.getElementById('arch-modal');
+const btnOpenArch1 = document.getElementById('btn-top-arch');
+const btnOpenArch2 = document.getElementById('btn-open-arch');
+const btnCloseArch = document.getElementById('btn-close-arch');
+
+function openArchModal() {
+  if (!archModal) return;
+  archModal.classList.add('active');
+  if (!modalArchVis && window.VectraArchitectureVisualizer) {
+    modalArchVis = new VectraArchitectureVisualizer('cv-arch-modal', 'arch-inspector-modal');
+  }
+  if (modalArchVis) {
+    modalArchVis.resizeCanvas();
+    if (Emulator.wasmInstance) {
+      const telem = new Float32Array(Emulator.wasmInstance.memory.buffer, Emulator.wasmInstance.emu_telemetry_ptr(), 64);
+      modalArchVis.updateTelemetry({
+        arrNominal: Math.round(telem[7]) || 3600,
+        arrMod: Math.round(telem[8]) || 3600,
+        bedTemp: telem[34] || 60.0,
+        bedPwm: Math.round(telem[35]) || 142,
+        tBlock: telem[48] || 220.0,
+        tMelt: telem[49] || 220.0,
+        tTarget: telem[50] || 220.0,
+        powerW: telem[51] || 18.4,
+        qCmd: telem[52] || 8.0,
+        qAct: telem[53] || 8.0,
+        deficitPct: telem[54] || 0.0,
+        motorSg: telem[55] || 320,
+        sgBase: telem[56] || 320,
+        verdict: Math.round(telem[58]) || 0,
+      });
+    }
+  }
+}
+
+function closeArchModal() {
+  if (archModal) archModal.classList.remove('active');
+}
+
+if (btnOpenArch1) btnOpenArch1.addEventListener('click', openArchModal);
+if (btnOpenArch2) btnOpenArch2.addEventListener('click', openArchModal);
+if (btnCloseArch) btnCloseArch.addEventListener('click', closeArchModal);
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && archModal && archModal.classList.contains('active')) {
+    closeArchModal();
+  }
+});
+
+// Modal tab switching
+document.querySelectorAll('.arch-tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.arch-tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.arch-tab-pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    const target = document.getElementById(btn.getAttribute('data-tab'));
+    if (target) target.classList.add('active');
+    if (btn.getAttribute('data-tab') === 'arch-tab-map' && modalArchVis) {
+      modalArchVis.resizeCanvas();
+    }
+  });
 });
 
 window.addEventListener('DOMContentLoaded', () => {
