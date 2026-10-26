@@ -26,7 +26,10 @@ use crate::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use crate::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner};
-use crate::adhesion::{AdhesionConfig, AdhesionKind, AdhesionPass};
+use crate::adhesion::{
+    AdhesionConfig, AdhesionKind, AdhesionPass, AutoBrimSolver, DualDuctConvectionController,
+    FilamentThermalMaterial,
+};
 use crate::bridging::{BridgeConfig, BridgingPass};
 use crate::cooling_fins::CoolingFinPass;
 use crate::fuzzy_skin::{FuzzySkinConfig, FuzzySkinPass};
@@ -234,7 +237,7 @@ impl TesseraStreamingPipeline {
             layer_index,
         );
         let layer_fan_pwm = if layer_index == 0 {
-            0u8
+            DualDuctConvectionController::compute_eboard_pb5_pwm(0, 0)
         } else {
             let t_noz_k = layer_temp_c + 273.15;
             let t_under_k = if layer_index == 1 {
@@ -244,7 +247,10 @@ impl TesseraStreamingPipeline {
             };
             let dyn_ratio = solve_dynamic_fan_pwm(t_noz_k, t_under_k, feedrate_mm_s, 0.85, 2.0);
             let dyn_pwm = round_f32(dyn_ratio * self.profile.max_part_fan_pwm as f32) as u8;
-            dyn_pwm.max(base_fan_pwm)
+            DualDuctConvectionController::compute_eboard_pb5_pwm(
+                layer_index,
+                dyn_pwm.max(base_fan_pwm),
+            )
         };
 
         // Collect all entities on `layer_index` and order them via Kahn's DAG topological sort
@@ -342,12 +348,28 @@ impl TesseraStreamingPipeline {
         self.plugin_manager
             .execute_stage(SlicerHookStage::PreMultiWall, &mut self.world, &mut ctx);
 
-        // First-layer bed adhesion (Skirt / Brim / Raft)
+        // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
         if layer_index == 0 && self.profile.adhesion_kind != AdhesionKind::None {
+            let eff_brim_loops = if self.profile.adhesion_kind == AdhesionKind::Brim
+                && self.profile.brim_loops == 0
+            {
+                let total_h_mm = (total_layers as f64) * h_mm;
+                let auto_w_mm = AutoBrimSolver::compute_auto_brim_width_mm(
+                    contours,
+                    total_h_mm,
+                    FilamentThermalMaterial::Pla,
+                );
+                AutoBrimSolver::compute_brim_loops_from_width(
+                    auto_w_mm,
+                    self.profile.outer_wall_width_mm as f64,
+                )
+            } else {
+                self.profile.brim_loops as usize
+            };
             let adhesion_cfg = AdhesionConfig {
                 kind: self.profile.adhesion_kind,
                 skirt_loops: self.profile.skirt_loops as usize,
-                brim_loops: self.profile.brim_loops as usize,
+                brim_loops: eff_brim_loops,
                 ..AdhesionConfig::new_default()
             };
             let adhesion_pass = AdhesionPass::new(adhesion_cfg);
@@ -712,7 +734,7 @@ impl TesseraStreamingPipeline {
             layer_index,
         );
         let layer_fan_pwm = if layer_index == 0 {
-            0u8
+            DualDuctConvectionController::compute_eboard_pb5_pwm(0, 0)
         } else {
             let t_noz_k = layer_temp_c + 273.15;
             let t_under_k = if layer_index == 1 {
@@ -722,7 +744,10 @@ impl TesseraStreamingPipeline {
             };
             let dyn_ratio = solve_dynamic_fan_pwm(t_noz_k, t_under_k, feedrate_mm_s, 0.85, 2.0);
             let dyn_pwm = round_f32(dyn_ratio * self.profile.max_part_fan_pwm as f32) as u8;
-            dyn_pwm.max(base_fan_pwm)
+            DualDuctConvectionController::compute_eboard_pb5_pwm(
+                layer_index,
+                dyn_pwm.max(base_fan_pwm),
+            )
         };
         ctx.nozzle_temp_c = layer_temp_c;
         ctx.part_fan_pwm = layer_fan_pwm;

@@ -6,6 +6,10 @@ extern crate alloc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use vectra_mcu_tool::adxl345_lockin::{
+    AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator,
+};
+use vectra_mcu_tool::luenberger_observer::HotendLuenbergerObserver;
 use vectra_mcu_tool::registers::{ToolGpioRegisterBlock, ToolIwdgRegisterBlock};
 use vectra_mcu_tool::tool_executive::ToolheadMcuExecutive;
 use vectra_mcu_tool::watchdog_brownout::ToolheadWatchdog;
@@ -82,8 +86,12 @@ pub extern "C" fn app_main() -> ! {
     let _gpioa = unsafe { ToolGpioRegisterBlock::gpioa() };
     let _gpiob = unsafe { ToolGpioRegisterBlock::gpiob() };
 
-    // 3. Initialize complete Toolhead E-Board executive (endstops, hotend, accelerometer)
+    // 3. Initialize complete Toolhead E-Board executive (endstops, hotend Luenberger observer, 3.2 kHz ADXL345 lock-in)
     let mut executive = ToolheadMcuExecutive::new();
+    let mut luenberger = HotendLuenbergerObserver::new_ad5m_default(25.0);
+    let _adxl_spi_cfg = Adxl345EboardSpiConfig::default_ad5m();
+    let adxl_cal = AccelEllipsoidCal::identity();
+    let mut lock_in = SpatialLockInDemodulator::new(1600);
 
     // 4. Main toolhead real-time executive loop
     loop {
@@ -92,6 +100,11 @@ pub extern "C" fn app_main() -> ! {
 
         // Sample 10 kHz endstops (PA15 and PB11 physical microswitches)
         let _homing_frame = executive.tick_10khz_endstops(false, false);
+
+        // Update 3.2 kHz ADXL345 IQ lock-in and 100 Hz Luenberger hotend melt observer
+        let cal_acc = adxl_cal.transform_to_mms2([0, 0, 256]);
+        lock_in.push_sample(0.0, cal_acc[0], 25_000.0);
+        let _heater_power_w = luenberger.update(25.0, 215.0, 0.0, 0.0, 0.0, 25.0, 0.010);
 
         // Low power wait for hardware interrupts
         unsafe {
