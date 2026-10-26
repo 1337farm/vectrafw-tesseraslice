@@ -124,10 +124,12 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             # Structured log output
             logger.error(f"[FRONTEND ERROR from {client_ip}] {json.dumps(error_payload, indent=2)}")
 
+            resp_bytes = json.dumps({"status": "logged", "timestamp": timestamp}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp_bytes)))
             self.end_headers()
-            self.wfile.write(json.dumps({"status": "logged", "timestamp": timestamp}).encode("utf-8"))
+            self.wfile.write(resp_bytes)
         elif self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
             self.handle_slice_stream()
         elif self.path == "/api/slice":
@@ -143,22 +145,26 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
                 res = subprocess.run([cli_bin, "slice", stl_file, vir_file], capture_output=True, text=True, check=True)
                 duration = (datetime.utcnow() - t0).total_seconds()
                 logger.info(f"Live slice completed in {duration:.2f}s")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                resp_bytes = json.dumps({
                     "status": "ok",
                     "duration_s": duration,
                     "stdout": res.stdout,
                     "layers": 211,
                     "file": "benchy.vir"
-                }).encode("utf-8"))
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp_bytes)))
+                self.end_headers()
+                self.wfile.write(resp_bytes)
             except Exception as e:
                 logger.error(f"Live slice failed: {e}")
+                err_bytes = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err_bytes)))
                 self.end_headers()
-                self.wfile.write(json.dumps({"status": "error", "message": str(e)}).encode("utf-8"))
+                self.wfile.write(err_bytes)
         else:
             self.send_error(404, "Endpoint not found")
 
@@ -217,12 +223,13 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
             self.handle_slice_stream()
-            self.handle_slice_stream()
         elif self.path == "/api/errors":
+            resp_bytes = json.dumps({"errors": recent_errors}, indent=2).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp_bytes)))
             self.end_headers()
-            self.wfile.write(json.dumps({"errors": recent_errors}, indent=2).encode("utf-8"))
+            self.wfile.write(resp_bytes)
         elif self.path == "/api/slice":
             self.do_POST()
         elif self.path == "/favicon.ico":

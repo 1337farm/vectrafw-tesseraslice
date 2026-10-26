@@ -168,7 +168,7 @@ mod tests {
 
         assert!(ln_f32(1.0).abs() < 1e-5);
         assert!((exp_f32(0.0) - 1.0).abs() < 1e-5);
-        assert!((exp_f32(1.0) - 2.7182818).abs() < 1e-4);
+        assert!((exp_f32(1.0) - core::f32::consts::E).abs() < 1e-4);
 
         // ln(exp(x)) == x roundtrip
         for &val in &[0.25f32, 0.5, 1.0, 2.0, 4.5, 10.0] {

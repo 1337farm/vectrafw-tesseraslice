@@ -259,7 +259,7 @@ pub fn ln_f32(x: f32) -> f32 {
     if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
-    const LN_2: f32 = 0.69314718056;
+    const LN_2: f32 = core::f32::consts::LN_2;
     let bits = x.to_bits();
     let exp_raw = (bits >> 23) as i32;
     let k = exp_raw - 127;
@@ -284,8 +284,8 @@ pub fn exp_f32(x: f32) -> f32 {
     if x < -88.0 {
         return 0.0;
     }
-    const LN_2: f32 = 0.69314718056;
-    const INV_LN_2: f32 = 1.4426950408889634; // log2(e)
+    const LN_2: f32 = core::f32::consts::LN_2;
+    const INV_LN_2: f32 = core::f32::consts::LOG2_E;
     let k_f = round_f32(x * INV_LN_2);
     let k = k_f as i32;
     let r = x - k_f * LN_2;
