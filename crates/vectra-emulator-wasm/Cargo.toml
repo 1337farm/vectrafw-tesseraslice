@@ -1,0 +1,12 @@
+[package]
+name = "vectra-emulator-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "no_std closed-loop AD5M hardware-in-the-loop plant emulator (belt/tooth ripple + ADXL345 + hotend thermal) running the real firmware algorithms; builds to wasm32 for the browser viewer"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+vectra-motion = { path = "../vectra-motion" }
+vectra-mcu-tool = { path = "../vectra-mcu-tool" }

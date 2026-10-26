@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><title>VectraFW AD5M HIL Emulator</title>
+<style>body{background:#111;color:#ddd;font:14px monospace;padding:12px}canvas{background:#000;border:1px solid #333}td{padding:2px 10px}</style>
+<h3>AD5M HIL emulator (real firmware algorithms compiled to WASM)</h3>
+<p>Plant constants are emulator assumptions; firmware discovers belt/tooth ripple via 3200 Hz ADXL345 lock-in.</p>
+<button id=cal>Calibrate VFA @ 60 mm/s</button> <button id=th>Heat to 220 °C</button>
+<table id=t></table><canvas id=c width=720 height=240></canvas>
+<script>
+let M,T;const hist=[];
+WebAssembly.instantiateStreaming(fetch('hil.wasm')).then(r=>{M=r.instance.exports;
+ T=()=>new Float32Array(M.memory.buffer,M.emu_telemetry_ptr(),16);M.emu_reset(1);});
+const names=['2.0mm','1.0mm','0.8mm','0.4mm','0.2mm'];
+function show(rows){document.getElementById('t').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}
+cal.onclick=()=>{M.emu_calibrate(60,3200);const t=T();
+ show([...names.map((n,i)=>['est amp '+n+' (µm)',t[i].toFixed(2)]),['ripple RMS before (µm)',t[5].toFixed(2)],['ripple RMS after (µm)',t[6].toFixed(2)],['TIM ARR min..max',t[7]+'..'+t[8]]]);};
+th.onclick=()=>{hist.length=0;let n=0;const id=setInterval(()=>{M.emu_thermal(220,0,0,0.01,100);const t=T();
+ hist.push([t[9],t[10],t[12]]);draw();show([['block °C',t[9].toFixed(1)],['melt °C (true)',t[10].toFixed(1)],['melt °C (observer)',t[12].toFixed(1)],['heater W',t[13].toFixed(1)]]);if(++n>300)clearInterval(id)},30)};
+function draw(){const g=c.getContext('2d');g.clearRect(0,0,720,240);['#f80','#0f0','#0af'].forEach((col,k)=>{g.strokeStyle=col;g.beginPath();hist.forEach((h,i)=>{const x=i*720/300,y=240-h[k]/230*240;i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
+</script>

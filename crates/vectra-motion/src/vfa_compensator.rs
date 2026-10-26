@@ -401,6 +401,13 @@ pub fn fast_sin(mut x: f32) -> f32 {
     let k = round_f32(x * (1.0 / TAU));
     x -= k * TAU;
     // Bhaskara / minimax 5th-order polynomial
+    // Coefficients are a minimax fit on [-PI/2, PI/2] only: fold via sin(x) = sin(PI - x)
+    const HALF_PI: f32 = core::f32::consts::FRAC_PI_2;
+    if x > HALF_PI {
+        x = core::f32::consts::PI - x;
+    } else if x < -HALF_PI {
+        x = -core::f32::consts::PI - x;
+    }
     let x2 = x * x;
     x * (0.9999966_f32 + x2 * (-0.16664824_f32 + x2 * 0.00830629_f32))
 }

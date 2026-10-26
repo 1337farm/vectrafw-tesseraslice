@@ -51,6 +51,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vectra-emulator-wasm"
+version = "0.1.0"
+dependencies = [
+ "vectra-mcu-tool",
+ "vectra-motion",
+]
+
+[[package]]
 name = "vectra-host"
 version = "0.1.0"
 dependencies = [
