@@ -30,6 +30,7 @@ pub mod scarf_seam;
 pub mod slm_gbnf_compiler;
 pub mod solid_layers;
 pub mod stl_parser;
+pub mod tessera_vfa_and_brick;
 pub mod threemf_parser;
 pub mod travel_planner;
 pub mod variable_width;
@@ -37,6 +38,7 @@ pub mod variable_width;
 pub use ecs_world::VariableWidthBead;
 pub use ingest_vault::StlTriangle;
 pub use mesh_slicer::{coalesce_bead_knots_adaptive, ClosedContour};
+pub use tessera_vfa_and_brick::*;
 
 #[cfg(test)]
 mod tests {
@@ -65,6 +67,7 @@ mod tests {
     use super::slm_gbnf_compiler::*;
     use super::solid_layers::*;
     use super::stl_parser::*;
+    use super::tessera_vfa_and_brick::*;
     use super::threemf_parser::*;
     use super::travel_planner::*;
     use super::variable_width::*;
@@ -1862,6 +1865,133 @@ mod tests {
         for pkt in &pkts1 {
             assert!(pkt.verify(), "Packet must pass Castagnoli CRC32-C verification");
         }
+    }
+
+    #[test]
+    fn test_vfa_corexy_ray_angle_notch_repulsion_25_deg() {
+        use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
+
+        let cfg = CoreXyNotchConfig::ad5m_default();
+        assert_eq!(cfg.notch_min_mms, 38.0);
+        assert_eq!(cfg.notch_peak_mms, 55.0);
+        assert_eq!(cfg.notch_max_mms, 98.0);
+        assert_eq!(cfg.max_volumetric_mm3s, 18.0);
+
+        // 1. Evaluate a 25-degree move at requested 160 mm/s
+        let angle_25_rad = 25.0f32 * (core::f32::consts::PI / 180.0);
+        let dx_25 = cos_f32(angle_25_rad);
+        let dy_25 = sin_f32(angle_25_rad);
+        let dist = sqrt_f32(dx_25 * dx_25 + dy_25 * dy_25);
+        let ux_25 = dx_25 / dist;
+        let uy_25 = dy_25 / dist;
+        let factor_a_25 = (ux_25 + uy_25).abs();
+        let factor_b_25 = (ux_25 - uy_25).abs();
+
+        // At nominal 160 mm/s, Motor A is ~212.6 mm/s and Motor B is ~77.4 mm/s (inside [38, 98] resonance band)
+        let unrepelled_va = 160.0 * factor_a_25;
+        let unrepelled_vb = 160.0 * factor_b_25;
+        assert!((unrepelled_va - 212.6).abs() < 1.0, "Motor A expected ~212.6 mm/s, got {}", unrepelled_va);
+        assert!((unrepelled_vb - 77.4).abs() < 1.0, "Motor B expected ~77.4 mm/s, got {}", unrepelled_vb);
+        assert!(unrepelled_vb >= cfg.notch_min_mms && unrepelled_vb <= cfg.notch_max_mms);
+
+        // Standard wall cross-section: 0.45 mm x 0.20 mm = 0.09 mm^2 -> max_vol_speed = 18.0 / 0.09 = 200 mm/s
+        let cross_section_mm2 = 0.09f32;
+        let eff_speed = optimize_corexy_segment_speed(dx_25, dy_25, 160.0, cross_section_mm2, &cfg);
+
+        // Pushing Motor B above 98 mm/s requires (98 + 4) / 0.4837 = ~210.9 mm/s > 200 mm/s (volumetric limit).
+        // Therefore, repulsion drops tool speed below notch_min: (38 - 2) / 0.4837 = ~74.4 mm/s.
+        let new_va = eff_speed * factor_a_25;
+        let new_vb = eff_speed * factor_b_25;
+        assert!(new_vb < cfg.notch_min_mms, "Motor B speed {} must be repelled below notch minimum {}", new_vb, cfg.notch_min_mms);
+        assert!(!(new_va >= cfg.notch_min_mms && new_va <= cfg.notch_max_mms), "Motor A must not enter resonance band");
+        assert!(eff_speed * cross_section_mm2 <= cfg.max_volumetric_mm3s, "Volumetric flow rate must not exceed ceiling");
+
+        // 2. High-flow hotend / thin bead test: allow upward repulsion above notch_max
+        let thin_cross_section_mm2 = 0.05f32; // max_vol_speed = 18.0 / 0.05 = 360 mm/s
+        let eff_speed_high = optimize_corexy_segment_speed(dx_25, dy_25, 160.0, thin_cross_section_mm2, &cfg);
+        let high_vb = eff_speed_high * factor_b_25;
+        assert!(high_vb > cfg.notch_max_mms, "With volumetric headroom, Motor B should be repelled above notch_max, got {}", high_vb);
+        assert!(eff_speed_high * thin_cross_section_mm2 <= cfg.max_volumetric_mm3s);
+
+        // 3. Evaluate 65-degree move at 160 mm/s (symmetric condition: Motor A and B roles in x-y flip)
+        let angle_65_rad = 65.0f32 * (core::f32::consts::PI / 180.0);
+        let dx_65 = cos_f32(angle_65_rad);
+        let dy_65 = sin_f32(angle_65_rad);
+        let dist_65 = sqrt_f32(dx_65 * dx_65 + dy_65 * dy_65);
+        let factor_b_65 = ((dx_65 - dy_65) / dist_65).abs();
+        let eff_speed_65 = optimize_corexy_segment_speed(dx_65, dy_65, 160.0, cross_section_mm2, &cfg);
+        let vb_65 = eff_speed_65 * factor_b_65;
+        assert!(vb_65 < cfg.notch_min_mms || vb_65 > cfg.notch_max_mms, "Motor B at 65 deg must be outside resonance band, got {}", vb_65);
+    }
+
+    #[test]
+    fn test_vfa_interlocking_brick_layer_z_monotonic_weaver() {
+        const MAX_P: usize = 8;
+        let mut schedule = [BrickPassSpec::default(); MAX_P];
+        let h_mm = 0.20f32;
+        let total_layers = 20u32;
+        let slant_rad = 0.35f32; // Wall overhang angle
+        let expected_flow_boost = 1.05_f32 + 0.06_f32 * slant_rad.abs().min(1.0);
+
+        // 1. Layer 0 (first layer): starter pass with odd perimeters at 1.5h
+        let count_0 = plan_interlocking_brick_layer(0, total_layers, h_mm, slant_rad, 4, &mut schedule);
+        assert_eq!(count_0, 4);
+
+        // Even perimeters first: p=0 and p=2 at base_z = 0.20, flow = 1.0x
+        assert_eq!(schedule[0].perimeter_index, 0);
+        assert!((schedule[0].z_elevation_mm - 0.20).abs() < 1e-5);
+        assert!((schedule[0].layer_thickness_mm - 0.20).abs() < 1e-5);
+        assert_eq!(schedule[0].flow_multiplier, 1.0);
+
+        assert_eq!(schedule[1].perimeter_index, 2);
+        assert!((schedule[1].z_elevation_mm - 0.20).abs() < 1e-5);
+        assert!((schedule[1].layer_thickness_mm - 0.20).abs() < 1e-5);
+        assert_eq!(schedule[1].flow_multiplier, 1.0);
+
+        // Odd perimeters second: p=1 and p=3 at z = 1.5h = 0.30, thickness = 1.5h = 0.30, boosted flow
+        assert_eq!(schedule[2].perimeter_index, 1);
+        assert!((schedule[2].z_elevation_mm - 0.30).abs() < 1e-5);
+        assert!((schedule[2].layer_thickness_mm - 0.30).abs() < 1e-5);
+        assert!((schedule[2].flow_multiplier - expected_flow_boost).abs() < 1e-5);
+
+        assert_eq!(schedule[3].perimeter_index, 3);
+        assert!((schedule[3].z_elevation_mm - 0.30).abs() < 1e-5);
+        assert!((schedule[3].layer_thickness_mm - 0.30).abs() < 1e-5);
+        assert!((schedule[3].flow_multiplier - expected_flow_boost).abs() < 1e-5);
+
+        // Check non-colliding Z-monotonicity: even perimeters are printed before/below odd perimeters
+        assert!(schedule[0].z_elevation_mm <= schedule[2].z_elevation_mm);
+
+        // 2. Intermediate layer (layer 5): even at z_k = 1.20 mm, odd at z_k + 0.5h = 1.30 mm
+        let count_5 = plan_interlocking_brick_layer(5, total_layers, h_mm, slant_rad, 4, &mut schedule);
+        assert_eq!(count_5, 4);
+        let base_z_5 = (5 + 1) as f32 * h_mm; // 1.20 mm
+
+        // Outer wall p=0 at exact 1.0x flow
+        assert_eq!(schedule[0].perimeter_index, 0);
+        assert!((schedule[0].z_elevation_mm - base_z_5).abs() < 1e-5);
+        assert!((schedule[0].layer_thickness_mm - h_mm).abs() < 1e-5);
+        assert_eq!(schedule[0].flow_multiplier, 1.0);
+
+        // Inner odd wall p=1 at base_z + 0.5h with flow boost
+        assert_eq!(schedule[2].perimeter_index, 1);
+        assert!((schedule[2].z_elevation_mm - (base_z_5 + 0.5 * h_mm)).abs() < 1e-5);
+        assert!((schedule[2].layer_thickness_mm - h_mm).abs() < 1e-5);
+        assert!((schedule[2].flow_multiplier - expected_flow_boost).abs() < 1e-5);
+
+        // 3. Top layer (layer 19 of 20): final leveling cap with odd perimeters at 0.5h thickness
+        let count_top = plan_interlocking_brick_layer(19, total_layers, h_mm, slant_rad, 4, &mut schedule);
+        assert_eq!(count_top, 4);
+        let base_z_top = 20.0f32 * h_mm; // 4.00 mm
+
+        assert_eq!(schedule[0].perimeter_index, 0);
+        assert!((schedule[0].z_elevation_mm - base_z_top).abs() < 1e-5);
+        assert!((schedule[0].layer_thickness_mm - h_mm).abs() < 1e-5);
+
+        assert_eq!(schedule[2].perimeter_index, 1);
+        assert!((schedule[2].z_elevation_mm - base_z_top).abs() < 1e-5);
+        assert!((schedule[2].layer_thickness_mm - 0.5 * h_mm).abs() < 1e-5);
+        assert_eq!(schedule[2].flow_multiplier, 1.02);
     }
 }
 

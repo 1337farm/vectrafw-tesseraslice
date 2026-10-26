@@ -17,6 +17,8 @@ pub mod thermistor_table;
 pub mod tmc2209;
 pub mod watchdog_brownout;
 
+pub use tmc2209::*;
+
 #[cfg(test)]
 mod tests {
     use super::bed_leveling::*;

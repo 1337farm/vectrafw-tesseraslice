@@ -850,11 +850,19 @@ pub fn encode_bead_to_c4_multiphysics_splines(
 
                 *cumulative_extruder_mm += span_filament_mm;
 
-                let duration_sec = (span_arc_mm / feedrate_mm_s.max(5.0)).max(0.000_250);
-                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
-
                 let area_0 = (v0.width_mm * v0.height_mm) as f32;
                 let area_1 = (v1.width_mm * v1.height_mm) as f32;
+                let avg_area = 0.5 * (area_0 + area_1);
+                let eff_feedrate_mm_s = crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
+                    dx,
+                    dy,
+                    feedrate_mm_s,
+                    avg_area,
+                    &crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default(),
+                );
+
+                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(5.0)).max(0.000_250);
+                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
 
                 let seg_flags = if v1.width_mm == 0.0 {
                     flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
@@ -1169,11 +1177,19 @@ pub fn encode_bead_to_vectra_ir_splines(
 
                 *cumulative_extruder_mm += span_filament_mm;
 
-                let duration_sec = (span_arc_mm / feedrate_mm_s.max(5.0)).max(0.000_250);
-                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
-
                 let area_0 = (v0.width_mm * v0.height_mm) as f32;
                 let area_1 = (v1.width_mm * v1.height_mm) as f32;
+                let avg_area = 0.5 * (area_0 + area_1);
+                let eff_feedrate_mm_s = crate::tessera_vfa_and_brick::optimize_corexy_segment_speed(
+                    dx,
+                    dy,
+                    feedrate_mm_s,
+                    avg_area,
+                    &crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default(),
+                );
+
+                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(5.0)).max(0.000_250);
+                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
 
                 let seg_flags = if v1.width_mm == 0.0 {
                     flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)

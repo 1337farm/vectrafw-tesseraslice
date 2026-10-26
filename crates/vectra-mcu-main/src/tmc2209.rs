@@ -13,6 +13,14 @@
 use vectra_core::hardware_map::tmc2209_profiles::*;
 use vectra_core::math::{crc8_tmc2209, round_f32, sin_f32};
 
+/// TMC2209 Register Addresses (Section 5, TMC2209 Datasheet)
+pub const REG_GCONF: u8 = 0x00;
+pub const REG_IHOLD_IRUN: u8 = 0x10;
+pub const REG_TPWMTHRS: u8 = 0x13;
+pub const REG_MSCNT: u8 = 0x6A; // Read-Only 10-bit microstep phase counter (0..1023)
+pub const REG_MSCURACT: u8 = 0x6B; // Read-Only actual sin/cos current (CUR_A, CUR_B)
+pub const REG_CHOPCONF: u8 = 0x6C; // Chopper configuration register
+
 /// TMC2209 Diagnostic & Interface Counter Register Addresses.
 pub const REG_IFCNT: u8 = 0x02;
 pub const REG_DRV_STATUS: u8 = 0x6F;
@@ -390,6 +398,239 @@ impl Tmc2209Driver {
     }
 }
 
+/// Abstract single-wire UART trait for mainboard (PC2, PA4, PC5) and eboard (PB10)
+pub trait SingleWireUart {
+    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()>;
+    fn read_exact(&mut self, buf: &mut [u8], timeout_us: u32) -> Result<(), ()>;
+}
+
+/// Computes the Trinamic UART CRC-8 (polynomial x^8 + x^2 + x^1 + 1 = 0x07, LSB-first shift)
+#[inline]
+pub fn tmc2209_crc8(data: &[u8]) -> u8 {
+    let mut crc: u8 = 0;
+    for &byte in data {
+        let mut current = byte;
+        for _ in 0..8 {
+            if (crc >> 7) ^ (current & 0x01) != 0 {
+                crc = (crc << 1) ^ 0x07;
+            } else {
+                crc <<= 1;
+            }
+            current >>= 1;
+        }
+    }
+    crc
+}
+
+/// Builds an 8-byte Write Datagram for the TMC2209 (Addr | 0x80)
+pub fn encode_write_datagram(slave_addr: u8, reg_addr: u8, value: u32) -> [u8; 8] {
+    let mut frame = [
+        0x05, // Sync nibble (0b0101)
+        slave_addr & 0x03,
+        reg_addr | 0x80,
+        ((value >> 24) & 0xFF) as u8,
+        ((value >> 16) & 0xFF) as u8,
+        ((value >> 8) & 0xFF) as u8,
+        (value & 0xFF) as u8,
+        0x00,
+    ];
+    frame[7] = tmc2209_crc8(&frame[0..7]);
+    frame
+}
+
+/// Reads a 32-bit register (such as MSCNT 0x6A or MSCURACT 0x6B) over single-wire UART
+pub fn read_register<U: SingleWireUart>(
+    uart: &mut U,
+    slave_addr: u8,
+    reg_addr: u8,
+) -> Result<u32, ()> {
+    let mut req = [0x05, slave_addr & 0x03, reg_addr & 0x7F, 0x00];
+    req[3] = tmc2209_crc8(&req[0..3]);
+    uart.write_bytes(&req)?;
+    // Single-wire UART echoes the 4-byte request followed by the 8-byte reply
+    let mut rx_buf = [0u8; 12];
+    uart.read_exact(&mut rx_buf, 2000)?;
+    let reply = &rx_buf[4..12];
+    if reply[0] != 0x05 || reply[1] != 0xFF || reply[2] != (reg_addr & 0x7F) {
+        return Err(());
+    }
+    if tmc2209_crc8(&reply[0..7]) != reply[7] {
+        return Err(());
+    }
+    let val = ((reply[3] as u32) << 24)
+        | ((reply[4] as u32) << 16)
+        | ((reply[5] as u32) << 8)
+        | (reply[6] as u32);
+    Ok(val)
+}
+
+/// Reads the exact 10-bit electrical microstep phase (0..1023) from MSCNT (0x6A)
+pub fn read_mscnt_phase<U: SingleWireUart>(uart: &mut U, slave_addr: u8) -> Result<u16, ()> {
+    let raw = read_register(uart, slave_addr, REG_MSCNT)?;
+    Ok((raw & 0x03FF) as u16)
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ChopConfParams {
+    pub toff: u8,   // 1..15 (typically 1..8 for SpreadCycle)
+    pub hstrt: u8,  // 0..7 (Hysteresis start = hstrt + 1)
+    pub hend: u8,   // 0..15 (Hysteresis end = hend - 3)
+    pub tbl: u8,    // 0..3 (16, 24, 36, 54 clocks)
+    pub vsense: bool, // false: V_FS = 0.325V, true: V_FS = 0.180V
+    pub mres: u8,   // 0: 256, 1: 128, 2: 64, 3: 32, 4: 16, 5: 8, 6: 4, 7: 2, 8: 1
+    pub intpol: bool, // false recommended for VFA phase-stepping precision
+    pub dedge: bool, // Double-edge step pulses
+}
+
+impl ChopConfParams {
+    /// Packs parameters into the 32-bit CHOPCONF (0x6C) register word
+    #[inline]
+    pub const fn pack(&self) -> u32 {
+        ((self.toff as u32) & 0x0F)
+            | (((self.hstrt as u32) & 0x07) << 4)
+            | (((self.hend as u32) & 0x0F) << 7)
+            | (((self.tbl as u32) & 0x03) << 15)
+            | ((self.vsense as u32) << 17)
+            | (((self.mres as u32) & 0x0F) << 24)
+            | ((self.intpol as u32) << 28)
+            | ((self.dedge as u32) << 29)
+    }
+
+    /// Estimates the upper-bound SpreadCycle chopper frequency (in Hz) at f_clk = 12 MHz
+    #[inline]
+    pub const fn max_chopper_freq_hz(&self, f_clk_hz: u32) -> u32 {
+        let tbl_clks: u32 = match self.tbl & 0x03 {
+            0 => 16,
+            1 => 24,
+            2 => 36,
+            _ => 54,
+        };
+        let slow_decay_clks: u32 = 24 + 32 * (self.toff as u32);
+        let total_cycle_clks: u32 = 2 * slow_decay_clks + 2 * tbl_clks;
+        f_clk_hz / total_cycle_clks
+    }
+
+    /// Validates hardware constraints: HSTRT + HEND <= 16 and not (TOFF == 1 && TBL == 0)
+    #[inline]
+    pub const fn is_valid(&self) -> bool {
+        if self.toff == 0 || self.toff > 8 {
+            return false;
+        }
+        if self.toff == 1 && self.tbl == 0 {
+            return false; // 16-clock blanking invalid with TOFF=1
+        }
+        if (self.hstrt as u16 + self.hend as u16) > 16 {
+            return false;
+        }
+        true
+    }
+}
+
+/// Analytical seed generator for AD5M 0.9A RMS steppers on 24V supply with 0.10 Ohm Rsense
+pub fn analytical_ad5m_chopper_seed(
+    v_supply: f32,
+    i_rms: f32,
+    l_henry: f32,
+    r_ohm: f32,
+) -> ChopConfParams {
+    let f_clk = 12_000_000.0_f32;
+    let tbl: u8 = 1; // 24 clocks (2.0 us) optimal for <1.5A RMS at 24V
+    let toff: u8 = 3; // 41.67 kHz upper bound (>30 kHz ultrasonic threshold)
+
+    // Compute coil current ripple during slow decay and convert to hysteresis LSBs
+    let i_peak = i_rms * 1.41421356_f32;
+    let t_sd = (24.0 + 32.0 * (toff as f32)) / f_clk;
+    let di_decay = (i_peak * r_ohm + 0.7) * t_sd / l_henry;
+    let h_ratio = (di_decay / i_peak) * 64.0 * (v_supply / 24.0);
+    let h_total = (h_ratio as i32).clamp(-2, 12);
+
+    // Split rule: maximize HSTRT first, assign remainder to HEND (where H_eff = HSTRT + 1 + HEND - 3)
+    let target_sum = (h_total + 2).clamp(0, 16) as u8;
+    let hstrt = if target_sum > 7 { 7 } else { target_sum };
+    let hend = (target_sum - hstrt).min(15);
+
+    ChopConfParams {
+        toff,
+        hstrt,
+        hend,
+        tbl,
+        vsense: true, // At 0.10 Ohm & 0.9A RMS (1.27A peak), vsense=1 (180mV FS) gives finer DAC resolution
+        mres: 4,      // 16 native microsteps (matches AD5M stock microsteps: 16)
+        intpol: false, // Disable MicroPlyer delay for deterministic step-phase pre-distortion
+        dedge: false,
+    }
+}
+
+/// Coordinate-Descent Optimizer following Trinamic AN-001 tuning order:
+/// Phase 1: Joint (TBL, TOFF) -> Phase 2: HSTRT -> Phase 3: HEND
+pub fn coordinate_descent_chopper_tune<F>(
+    initial: ChopConfParams,
+    skip_audible_below_hz: u32,
+    mut measure_vibration_score: F,
+) -> (ChopConfParams, f32)
+where
+    F: FnMut(ChopConfParams) -> f32, // Returns mean(fwd, rev) RMS accel + click penalty
+{
+    let mut best_cfg = initial;
+    let mut best_score = f32::MAX;
+
+    // Evaluate candidate with ultrasonic penalty / exclusion
+    let mut eval = |cfg: ChopConfParams| -> f32 {
+        if !cfg.is_valid() {
+            return f32::MAX;
+        }
+        let f_chop = cfg.max_chopper_freq_hz(12_000_000);
+        if f_chop < skip_audible_below_hz {
+            return f32::MAX;
+        }
+        let raw_score = measure_vibration_score(cfg);
+        // Apply 25% penalty if below 30 kHz audible ceiling
+        if f_chop < 30_000 {
+            raw_score * 1.25
+        } else {
+            raw_score
+        }
+    };
+
+    // Step 1: Joint sweep over (TBL in 1..=2, TOFF in 2..=5) at seed HSTRT/HEND
+    for tbl in 1..=2 {
+        for toff in 2..=5 {
+            let mut cand = best_cfg;
+            cand.tbl = tbl;
+            cand.toff = toff;
+            let score = eval(cand);
+            if score < best_score {
+                best_score = score;
+                best_cfg = cand;
+            }
+        }
+    }
+
+    // Step 2: Sweep HSTRT in 0..=7 holding optimal (TBL, TOFF)
+    for hstrt in 0..=7 {
+        let mut cand = best_cfg;
+        cand.hstrt = hstrt;
+        let score = eval(cand);
+        if score < best_score {
+            best_score = score;
+            best_cfg = cand;
+        }
+    }
+
+    // Step 3: Sweep HEND in 0..=12 holding optimal (TBL, TOFF, HSTRT)
+    for hend in 0..=12 {
+        let mut cand = best_cfg;
+        cand.hend = hend;
+        let score = eval(cand);
+        if score < best_score {
+            best_score = score;
+            best_cfg = cand;
+        }
+    }
+
+    (best_cfg, best_score)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +677,102 @@ mod tests {
             };
             assert_eq!(dgram.bytes[2], target_reg | 0x80, "Register address mismatch");
         }
+    }
+
+    #[test]
+    fn test_analytical_ad5m_chopper_seed_frequency() {
+        let seed = analytical_ad5m_chopper_seed(24.0, 0.9, 0.003, 3.5);
+        assert!(seed.is_valid(), "Analytical seed must be a valid ChopConfParams");
+        assert_eq!(seed.toff, 3);
+        assert_eq!(seed.tbl, 1);
+        let freq = seed.max_chopper_freq_hz(12_000_000);
+        assert_eq!(
+            freq, 41666,
+            "Analytical seed SpreadCycle upper bound must be exactly 41,666 Hz, got {}",
+            freq
+        );
+        let packed = seed.pack();
+        assert_eq!(packed & 0x0F, 3); // toff
+        assert_eq!((packed >> 15) & 0x03, 1); // tbl
+        assert_ne!((packed >> 17) & 0x01, 0); // vsense = true
+        assert_eq!((packed >> 24) & 0x0F, 4); // mres = 4 (16 microsteps)
+    }
+
+    struct MockSingleWireUart {
+        last_tx: [u8; 4],
+        reply_val: u32,
+    }
+
+    impl SingleWireUart for MockSingleWireUart {
+        fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()> {
+            if buf.len() == 4 {
+                self.last_tx.copy_from_slice(buf);
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+
+        fn read_exact(&mut self, buf: &mut [u8], _timeout_us: u32) -> Result<(), ()> {
+            if buf.len() != 12 {
+                return Err(());
+            }
+            // Echo back the 4-byte request
+            buf[0..4].copy_from_slice(&self.last_tx);
+            // Append the 8-byte reply: [0x05, 0xFF, reg_addr, d3, d2, d1, d0, crc8]
+            let reg = self.last_tx[2] & 0x7F;
+            buf[4] = 0x05;
+            buf[5] = 0xFF;
+            buf[6] = reg;
+            buf[7] = ((self.reply_val >> 24) & 0xFF) as u8;
+            buf[8] = ((self.reply_val >> 16) & 0xFF) as u8;
+            buf[9] = ((self.reply_val >> 8) & 0xFF) as u8;
+            buf[10] = (self.reply_val & 0xFF) as u8;
+            buf[11] = tmc2209_crc8(&buf[4..11]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_read_mscnt_phase_and_read_register() {
+        let mut mock = MockSingleWireUart {
+            last_tx: [0u8; 4],
+            reply_val: 0x0000_02AB, // Phase 683 (out of 1023)
+        };
+
+        let phase = read_mscnt_phase(&mut mock, 0x00).expect("read_mscnt_phase must succeed");
+        assert_eq!(phase, 683);
+        assert_eq!(mock.last_tx[0], 0x05);
+        assert_eq!(mock.last_tx[1], 0x00);
+        assert_eq!(mock.last_tx[2], REG_MSCNT);
+
+        // Verify write datagram encoding
+        let dgram = encode_write_datagram(0x00, REG_CHOPCONF, 0x1234_5678);
+        assert_eq!(dgram[0], 0x05);
+        assert_eq!(dgram[1], 0x00);
+        assert_eq!(dgram[2], REG_CHOPCONF | 0x80);
+        assert_eq!(dgram[7], tmc2209_crc8(&dgram[0..7]));
+    }
+
+    #[test]
+    fn test_coordinate_descent_chopper_tune() {
+        let seed = analytical_ad5m_chopper_seed(24.0, 0.9, 0.003, 3.5);
+
+        // Synthetic vibration score: convex quadratic around optimal params (tbl=2, toff=3, hstrt=4, hend=2)
+        let eval_score = |cfg: ChopConfParams| -> f32 {
+            let dtbl = (cfg.tbl as f32) - 2.0;
+            let dtoff = (cfg.toff as f32) - 3.0;
+            let dhstrt = (cfg.hstrt as f32) - 4.0;
+            let dhend = (cfg.hend as f32) - 2.0;
+            10.0 + dtbl * dtbl * 5.0 + dtoff * dtoff * 3.0 + dhstrt * dhstrt * 2.0 + dhend * dhend * 1.5
+        };
+
+        let (best_cfg, best_score) = coordinate_descent_chopper_tune(seed, 25_000, eval_score);
+        assert!(best_cfg.is_valid());
+        assert_eq!(best_cfg.tbl, 2);
+        assert_eq!(best_cfg.toff, 3);
+        assert_eq!(best_cfg.hstrt, 4);
+        assert_eq!(best_cfg.hend, 2);
+        assert!((best_score - 10.0).abs() < 1e-4);
     }
 }

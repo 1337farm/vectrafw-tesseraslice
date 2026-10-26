@@ -1,17 +1,22 @@
 #![no_std]
 //! `vectra-mcu-tool`: Bare-Metal Firmware for the Toolhead Breakout Module (E-Board MCU).
 
+pub mod adxl345_lockin;
 pub mod boot;
 pub mod endstops;
 pub mod extruder_hotend;
 pub mod interrupts;
 pub mod lis2dw12;
+pub mod luenberger_observer;
 pub mod registers;
 pub mod resonance_sweep;
 pub mod sensors;
 pub mod tool_executive;
 pub mod toolhead_purge_ooze;
 pub mod watchdog_brownout;
+
+pub use adxl345_lockin::*;
+pub use luenberger_observer::*;
 
 #[cfg(test)]
 mod tests {

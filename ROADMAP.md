@@ -212,16 +212,17 @@ flowchart TD
   2. **Cross-Packet Fractional Tick & Arc-Length Continuity (`CrossPacketSplineEvaluator`)**:
      - Carry fractional tick time $\Delta t_{\text{rem}} \in [0, 250\,\mu\text{s})$ across `VectraIrQuinticSplinePacket` transitions so sub-millimeter spline spans never suffer integer-tick duration rounding jitter.
 
-### Task 13: Firmware Active Cancellation of Belt Tooth-Engagement & Motor Pole-Cogging VFA
-* **Complexity**: Very High (Spatial-domain harmonic pre-distortion, structural admittance inversion, spatial lock-in demodulation, TMC2209 `MSLUT` waveform synthesis).
-* **Target Crates**: `crates/vectra-motion/src/vfa_compensator.rs`, `crates/vectra-mcu-main/src/tmc2209.rs`, `crates/vectra-mcu-tool/src/lis2dw12.rs`.
-* **Status**: Complete (`BeltAndPoleVfaCompensator`, `SpatialLockInVfaCalibrator`, and `Tmc2209MslutTable` custom microstep LUT synthesis with $>98\%$ VFA ripple attenuation).
+### Task 13: Firmware & Slicer Active Cancellation of Belt Tooth-Engagement & Motor Pole-Cogging VFA (`vfa.md` Reference)
+* **Complexity**: Very High (Four-stage cross-domain VFA pipeline: SpreadCycle chopper coordinate-descent autotuning, 3.2 kHz `ADXL345` IQ lock-in demodulation, 144 MHz timer `ARR` step-interval phase modulation, 1-bit Sigma-Delta `MSLUT` encoding, Luenberger melt observer, and slicer-level CoreXY ray-angle notch repulsion & Z-monotonic brick weaving).
+* **Target Crates**: `crates/vectra-mcu-main/src/tmc2209.rs`, `crates/vectra-mcu-tool/src/adxl345_lockin.rs`, `crates/vectra-mcu-tool/src/luenberger_observer.rs`, `crates/vectra-motion/src/vfa_compensator.rs`, `crates/tessera-slicer/src/tessera_vfa_and_brick.rs`.
+* **Status**: Complete (Full 4-stage `vfa.md` reference architecture implemented, tested, and verified on bare-metal targets).
 * **Specific Issues & Deliverables**:
-  1. **Spatial-Harmonic Belt-Tooth & Motor-Pole Inverse Phase Pre-Distortion (`BeltAndPoleVfaCompensator`)**:
-     - Models 2GT belt tooth engagement & chordal polygonal action ($\lambda_{\text{tooth},1} = 2.000\text{ mm}$, $\lambda_{\text{tooth},2} = 1.000\text{ mm}$) and 1.8° hybrid stepper electrical/detent harmonics ($\lambda_{\text{elec}} = 0.800\text{ mm}$, $\lambda_{\text{cog},2} = 0.400\text{ mm}$, $\lambda_{\text{cog},4} = 0.200\text{ mm}$) directly in CoreXY belt coordinates $(u_A, u_B) = (x+y, x-y)$.
-     - Evaluates velocity-dependent dynamic structural admittance inversion $H^{-1}(j \omega_k v)$ (compensating gantry natural frequency $\omega_n$ and damping $\zeta$ phase lag) and injects sub-micron phase pre-distortion into $(u_A, u_B)$ at $4\text{ kHz}$.
-  2. **Closed-Loop `LIS2DW12` Spatial-Synchronous Lock-In VFA Autotuner (`SpatialLockInVfaCalibrator`)**:
-     - Sweeps constant CoreXY velocities while synchronously demodulating toolhead `LIS2DW12` $3.2\text{ kHz}$ accelerometer samples against spatial basis functions $\cos(2\pi u / \lambda_k)$ and $\sin(2\pi u / \lambda_k)$ to extract exact in-phase and quadrature VFA phasors $(c_k, s_k)$ per belt and motor.
-  3. **TMC2209 Custom Microstep Waveform Synthesis (`MSLUT[0..7]` `0x60..0x67`, `MSLUTSEL` `0x68`, `MSLUTSTART` `0x69`)**:
-     - Encodes custom non-sinusoidal microstep current LUT registers over single-wire UART to cancel 3rd/5th harmonic motor back-EMF and stator tooth reluctance torque ripple directly inside the TMC2209 current chopper.
+  1. **Stage 1 — TMC2209 SpreadCycle Chopper Analytical & Coordinate-Descent Autotuner (`tmc2209.rs`)**:
+     - Implements `ChopConfParams`, `read_mscnt_phase` (`0x6A`), `analytical_ad5m_chopper_seed` (`41.67 kHz > 30 kHz` ultrasonic threshold, `TBL=1, TOFF=3, vsense=true, mres=4, intpol=false`), and Trinamic AN-001 3-stage `coordinate_descent_chopper_tune`.
+  2. **Stage 2 — 3.2 kHz Toolhead `ADXL345` Synchronous IQ Lock-In Demodulator & `HotendLuenbergerObserver` (`adxl345_lockin.rs`, `luenberger_observer.rs`)**:
+     - Implements 3200 Hz `ADXL345` software SPI config (`eboard:PA4` CS, `eboard:PA5` SCLK, configurable `MOSI`/`MISO`), `AccelEllipsoidCal`, zero-heap 120-byte `SpatialLockInDemodulator` across $[2.0, 1.0, 0.8, 0.4, 0.2]\text{ mm}$, and 2-state `HotendLuenbergerObserver` ($[T_{\text{block}}, \hat{T}_{\text{melt}}]^T$) on the 50 W `eboard:PA8`/`PA0` nozzle assembly.
+  3. **Stage 3 — Real-Time Step-Interval (`ARR`) Phase Modulator & 1-Bit Sigma-Delta `MSLUT` Encoder (`vfa_compensator.rs`)**:
+     - Implements `VfaAxisCompensator` (`sync_from_mscnt`, smooth `fast_atan(v / v_dir)` directional asymmetry, inductive lead $\arctan(\omega_e L_0 / R)$, speed smoothstep decay over $[135, 175]\text{ mm/s}$, and 144 MHz `TIM1`/`TIM8` `modulate_timer_arr` at $6.9\text{ ns}$ resolution) for stock UART TMC2209 drivers, plus 1-bit Sigma-Delta `encode_custom_mslut` (`< 0.50 LSB` error) for SPI driver upgrades (`TMC2130`/`2240`/`5160`), `CubicKinematicSplineFrame24`, and `compute_corexy_belt_stiffness_tensor`.
+  4. **Stage 4 — Slicer CoreXY Ray-Angle Resonance Notch Repulsion & Interlocking Brick Weaver (`tessera_vfa_and_brick.rs`)**:
+     - Implements `optimize_corexy_segment_speed` (repelling per-motor speeds $|v_A|, |v_B|$ out of the $[38.0, 98.0]\text{ mm/s}$ resonance band) and `plan_interlocking_brick_layer` (collision-free Z-monotonic even-then-odd schedule with slant void-fill flow boost $\kappa_{\text{brick}}(\alpha) = 1.05 + 0.06\sin|\alpha|$).
 
