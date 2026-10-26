@@ -375,7 +375,7 @@ mod tests {
     fn hw_bed_firmware_loop_and_faults() {
         let mut b = hil_hw::BedLoop::new();
         for _ in 0..(1500 * 10) { b.tick(60.0); }
-        std::println!("fw bed {} duty {}", b.temp_c, b.duty);
+        std::println!("fw bed {} duty {} fault {:?} integ {}", b.temp_c, b.duty, b.fault, b.ctl.integral_error);
         assert!((b.temp_c - 60.0).abs() < 2.0 && b.fault.is_none());
         b.open_circuit = true;
         for _ in 0..20 { b.tick(60.0); }
@@ -384,6 +384,10 @@ mod tests {
         let mut c = hil_hw::BedLoop::new();
         assert!(c.ctl.set_bed_target_temp(150.0).is_err());
         let _ = &mut c;
+    }
+    #[test]
+    fn hw_lut_vs_steinhart_hart_report() {
+        for t in [25.0f32, 60.0, 100.0] { std::println!("LUT vs S-H @{t}C: {} C", hil_hw::lut_vs_sh_delta_c(t)); }
     }
     #[test]
     fn hw_runaway_guard() {

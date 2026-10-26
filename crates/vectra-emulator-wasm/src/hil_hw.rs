@@ -8,7 +8,7 @@ use vectra_core::vectra_ir::HomingSwitchId;
 use vectra_mcu_main::bed_leveling::{BedProbingState, UnderBedStrainLevelingController};
 use vectra_mcu_main::step_dma::{flush_dma_buffers_for_homing_halt, PersistentStepDdsState};
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
-use vectra_mcu_main::thermistor_table::{adc12_to_celsius_steinhart_hart, NtcThermistorConverter, ThermistorFault};
+use vectra_mcu_main::thermistor_table::{adc12_to_celsius_lut, adc12_to_celsius_steinhart_hart, NtcThermistorConverter, ThermistorFault};
 use vectra_mcu_main::tmc2209::{analytical_ad5m_chopper_seed, coordinate_descent_chopper_tune, ChopConfParams};
 use vectra_mcu_tool::endstops::ToolheadEndstopSampler;
 use vectra_safety::thermal_observer::LuenbergerThermalObserver;
@@ -49,14 +49,19 @@ pub fn tune_chopper() -> (f32, f32, u32, ChopConfParams) {
 }
 
 // ---------- bed loop ----------
-/// Maps temperature to 12-bit ADC by inverting the firmware's own Steinhart-Hart conversion
-/// (divider network is not specified in the docs, so the monotone inverse is used).
+/// LUT vs Steinhart-Hart disagreement (°C) at a given temperature: firmware self-consistency probe.
+pub fn lut_vs_sh_delta_c(t_c: f32) -> f32 {
+    let adc = temp_to_adc(t_c) as f32;
+    adc12_to_celsius_steinhart_hart(adc) - adc12_to_celsius_lut(adc)
+}
+/// Maps temperature to 12-bit ADC by inverting the firmware's 33-point LUT (the conversion the
+/// `NtcThermistorConverter` actually uses); the divider network is not given in the docs.
 pub fn temp_to_adc(t_c: f32) -> u16 {
     let (mut lo, mut hi) = (20.0f32, 4080.0f32);
-    let falling = adc12_to_celsius_steinhart_hart(lo) > adc12_to_celsius_steinhart_hart(hi);
+    let falling = adc12_to_celsius_lut(lo) > adc12_to_celsius_lut(hi);
     for _ in 0..24 {
         let mid = 0.5 * (lo + hi);
-        let t = adc12_to_celsius_steinhart_hart(mid);
+        let t = adc12_to_celsius_lut(mid);
         if (t > t_c) == falling { lo = mid } else { hi = mid }
     }
     (0.5 * (lo + hi)) as u16
