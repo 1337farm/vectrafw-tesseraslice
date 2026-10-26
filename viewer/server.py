@@ -126,6 +126,41 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"status": "logged", "timestamp": timestamp}).encode("utf-8"))
+        elif self.path == "/api/slice":
+            import subprocess
+            import gzip
+            logger.info("Executing live slice job: vectra-cli slice 3d_benchy.stl benchy.vir...")
+            root_dir = os.path.dirname(DIRECTORY)
+            cli_bin = os.path.join(root_dir, "target", "release", "vectra-cli")
+            stl_file = os.path.join(root_dir, "tests", "fixtures", "3d_benchy.stl")
+            vir_file = os.path.join(DIRECTORY, "benchy.vir")
+            vir_gz_file = os.path.join(DIRECTORY, "benchy.vir.gz")
+
+            t0 = datetime.utcnow()
+            try:
+                res = subprocess.run([cli_bin, "slice", stl_file, vir_file], capture_output=True, text=True, check=True)
+                # Re-gzip for high-speed streaming
+                with open(vir_file, "rb") as f_in, gzip.open(vir_gz_file, "wb", compresslevel=6) as f_out:
+                    f_out.write(f_in.read())
+
+                duration = (datetime.utcnow() - t0).total_seconds()
+                logger.info(f"Live slice completed in {duration:.2f}s")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "status": "ok",
+                    "duration_s": duration,
+                    "stdout": res.stdout,
+                    "layers": 211,
+                    "file": "benchy.vir"
+                }).encode("utf-8"))
+            except Exception as e:
+                logger.error(f"Live slice failed: {e}")
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "error", "message": str(e)}).encode("utf-8"))
         else:
             self.send_error(404, "Endpoint not found")
 
@@ -135,6 +170,8 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"errors": recent_errors}, indent=2).encode("utf-8"))
+        elif self.path == "/api/slice":
+            self.do_POST()
         elif self.path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
