@@ -35,6 +35,10 @@ pub mod threemf_parser;
 pub mod travel_planner;
 pub mod variable_width;
 
+pub use adhesion::{
+    calibrate_flow_ratio_yolo, AutoBrimSolver, BrimTopologyMode, DualDuctConvectionController,
+    ElephantFootCompensator, FilamentThermalMaterial,
+};
 pub use ecs_world::VariableWidthBead;
 pub use ingest_vault::StlTriangle;
 pub use mesh_slicer::{coalesce_bead_knots_adaptive, ClosedContour};

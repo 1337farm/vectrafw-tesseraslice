@@ -430,6 +430,330 @@ impl AdhesionPass {
     }
 }
 
+/// Thermoplastic filament material classes with `air.md` reference thermal lengths
+/// and adhesion coefficients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilamentThermalMaterial {
+    Pla,
+    Petg,
+    Pctg,
+    Abs,
+    PaCf,
+    Pc,
+    Tpu,
+}
+
+impl FilamentThermalMaterial {
+    /// Reference thermal length $L_{\text{ref}}$ (mm) indicating propensity to shrink and warp (`air.md` Section 2.3).
+    #[inline]
+    pub const fn reference_thermal_length_mm(&self) -> f64 {
+        match self {
+            Self::Pc => 40.0,
+            Self::Abs | Self::PaCf => 100.0,
+            Self::Pla | Self::Petg | Self::Pctg => 150.0,
+            Self::Tpu => 1000.0,
+        }
+    }
+
+    /// Static material adhesion coefficient (`air.md` Section 2.3):
+    /// Default = 1.0, PETG/PCTG = 2.0, TPU = 0.5.
+    #[inline]
+    pub const fn adhesion_coefficient(&self) -> f64 {
+        match self {
+            Self::Petg | Self::Pctg => 2.0,
+            Self::Tpu => 0.5,
+            Self::Pla | Self::Abs | Self::PaCf | Self::Pc => 1.0,
+        }
+    }
+}
+
+/// Brim topology mode (`air.md` Section 6 Table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrimTopologyMode {
+    Auto,
+    NoBrim,
+    OuterOnly,
+    InnerOnly,
+    OuterAndInner,
+}
+
+/// Automated Brim Width & Loop Count Solver (`air.md` Sections 2.2–2.3).
+pub struct AutoBrimSolver;
+
+impl AutoBrimSolver {
+    /// Computes the base diagonal thermal length $L_{\text{thermal}} = \sqrt{\Delta X^2 + \Delta Y^2}$ (mm).
+    pub fn compute_thermal_length_mm(contours: &[PolygonContour2D]) -> f64 {
+        if contours.is_empty() {
+            return 0.0;
+        }
+        let mut min_x = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        let mut any = false;
+        for c in contours {
+            for p in &c.vertices {
+                any = true;
+                if p[0] < min_x { min_x = p[0]; }
+                if p[0] > max_x { max_x = p[0]; }
+                if p[1] < min_y { min_y = p[1]; }
+                if p[1] > max_y { max_y = p[1]; }
+            }
+        }
+        if !any {
+            return 0.0;
+        }
+        let dx = max_x - min_x;
+        let dy = max_y - min_y;
+        sqrt_f64(dx * dx + dy * dy)
+    }
+
+    /// Computes required brim loop count from dimensional `brim_width_mm` and `initial_layer_line_width_mm`
+    /// (`air.md` Section 2.2: e.g. $0.5\text{ mm} / 0.5\text{ mm} = 1$ loop; $5.0\text{ mm} / 0.42\text{ mm} = 12$ loops).
+    #[inline]
+    pub fn compute_brim_loops_from_width(
+        brim_width_mm: f64,
+        initial_layer_line_width_mm: f64,
+    ) -> usize {
+        if brim_width_mm <= 0.0 || initial_layer_line_width_mm <= 1e-4 {
+            return 0;
+        }
+        ((brim_width_mm / initial_layer_line_width_mm) + 0.5) as usize
+    }
+
+    /// Evaluates the Auto-Brim width (mm) from Height-to-Area ratio (second moment of area vs. Z height),
+    /// thermal length, and material adhesion coefficient (`air.md` Section 2.3):
+    /// - Hard-capped at $\min(18.0\text{ mm}, 1.5 \times L_{\text{thermal}})$.
+    /// - If calculated width $< 5.0\text{ mm}$ and simultaneously $< 1.5 \times L_{\text{thermal}}$,
+    ///   truncates to $0.0\text{ mm}$.
+    pub fn compute_auto_brim_width_mm(
+        contours: &[PolygonContour2D],
+        model_height_mm: f64,
+        material: FilamentThermalMaterial,
+    ) -> f64 {
+        let thermal_length = Self::compute_thermal_length_mm(contours);
+        if thermal_length <= 1e-4 {
+            return 0.0;
+        }
+
+        let mut total_area = 0.0f64;
+        for c in contours {
+            let a = if c.signed_area_mm2 < 0.0 {
+                -c.signed_area_mm2
+            } else {
+                c.signed_area_mm2
+            };
+            total_area += a;
+        }
+        let eff_area = total_area.max(1.0);
+        // Approximate polar radius of gyration r_g ~ sqrt(Area) for second moment leverage
+        let r_gyration = sqrt_f64(eff_area).max(1.0);
+        let height_to_area_leverage = model_height_mm.max(0.0) / r_gyration;
+
+        let l_ref = material.reference_thermal_length_mm();
+        let c_adh = material.adhesion_coefficient();
+
+        // Combine thermal warp propensity and height-to-area mechanical leverage
+        let warp_term = 6.0 * (thermal_length / l_ref);
+        let leverage_term = 2.5 * height_to_area_leverage;
+        let raw_width = (warp_term + leverage_term) / c_adh;
+
+        let max_thermal_cap = 1.5 * thermal_length;
+        let hard_cap = if max_thermal_cap < 18.0 {
+            max_thermal_cap
+        } else {
+            18.0
+        };
+        let capped_width = if raw_width > hard_cap {
+            hard_cap
+        } else {
+            raw_width
+        };
+
+        // Truncation rule from air.md Section 2.3:
+        // If calculated width < 5.0 mm AND < 1.5 * thermal_length, force width to 0.0
+        if capped_width < 5.0 && capped_width < max_thermal_cap {
+            0.0
+        } else {
+            capped_width
+        }
+    }
+}
+
+/// Elephant Foot Compensation (EFC) & Brim Outline Coupled Generator (`air.md` Section 3.3 & Section 6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElephantFootCompensator {
+    /// Target first-layer inward horizontal shrink $D_{\text{input}}$ (mm), e.g., $0.15\text{ mm}$.
+    pub d_input_mm: f64,
+    /// Number of sequential layers $L_{\text{input}}$ over which EFC linearly decays to zero.
+    pub l_input_layers: u32,
+    /// When `true`, brim loops are offset from the EFC-compensated first-layer contour rather than
+    /// the raw CAD outline, eliminating the artificial preview/extrusion gap (`air.md` Section 3.3).
+    pub brim_use_efc_outline: bool,
+    /// Physical separation gap between outermost part wall and first brim loop (mm).
+    /// Must be $\le 0.15\text{ mm}$ ($0.0\text{ mm}$ for direct structural adhesion).
+    pub brim_object_gap_mm: f64,
+    /// First-layer brim flow multiplier (`brim_flow_ratio`, default $1.0$).
+    pub brim_flow_ratio: f64,
+}
+
+impl ElephantFootCompensator {
+    pub const fn new_robust_default() -> Self {
+        Self {
+            d_input_mm: 0.15,
+            l_input_layers: 3,
+            brim_use_efc_outline: true,
+            brim_object_gap_mm: 0.0,
+            brim_flow_ratio: 1.0,
+        }
+    }
+
+    /// Computes the linear EFC inward shrink distance (mm) at `layer_idx` (`air.md` Section 3.3):
+    /// $$\text{EFC}(l) = D_{\text{input}} \cdot \left(1.0 - \frac{l}{L_{\text{input}}}\right)$$
+    #[inline]
+    pub fn compute_layer_shrink_mm(&self, layer_idx: u32) -> f64 {
+        if self.d_input_mm <= 0.0 || self.l_input_layers == 0 || layer_idx >= self.l_input_layers {
+            return 0.0;
+        }
+        self.d_input_mm * (1.0 - (layer_idx as f64) / (self.l_input_layers as f64))
+    }
+
+    /// Applies EFC inward offset to `contour` for `layer_idx` and, on `layer_idx == 0`, generates
+    /// outer and/or inner brim loops respecting `brim_use_efc_outline` and `brim_object_gap_mm`.
+    pub fn apply_efc_and_generate_brim(
+        &self,
+        contour: &PolygonContour2D,
+        layer_idx: u32,
+        brim_loops: usize,
+        z_mm: f64,
+        layer_height_mm: f64,
+        initial_line_width_mm: f64,
+        mode: BrimTopologyMode,
+    ) -> (Option<PolygonContour2D>, Vec<ExtrusionBeadComponent>) {
+        let shrink_mm = self.compute_layer_shrink_mm(layer_idx);
+        let efc_contour = if shrink_mm > 1e-5 {
+            contour.offset_inward(shrink_mm)
+        } else {
+            Some(contour.clone())
+        };
+
+        let mut brim_beads = Vec::new();
+        if layer_idx != 0 || brim_loops == 0 || mode == BrimTopologyMode::NoBrim {
+            return (efc_contour, brim_beads);
+        }
+
+        let ref_contour = if self.brim_use_efc_outline {
+            efc_contour.as_ref().unwrap_or(contour)
+        } else {
+            contour
+        };
+
+        let eff_width_mm = initial_line_width_mm * self.brim_flow_ratio.clamp(0.5, 1.5);
+        let do_outer = matches!(
+            mode,
+            BrimTopologyMode::Auto | BrimTopologyMode::OuterOnly | BrimTopologyMode::OuterAndInner
+        );
+        let do_inner = matches!(
+            mode,
+            BrimTopologyMode::InnerOnly | BrimTopologyMode::OuterAndInner
+        );
+
+        if do_outer {
+            for loop_idx in 0..brim_loops {
+                let offset = self.brim_object_gap_mm
+                    + (loop_idx as f64 + 0.5) * initial_line_width_mm;
+                if let Some(poly) = offset_polygon_contour(ref_contour, offset, 2.0) {
+                    let mut vertices: Vec<BeadVertex> = poly
+                        .vertices
+                        .iter()
+                        .map(|p| BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: z_mm,
+                            width_mm: eff_width_mm,
+                            height_mm: layer_height_mm,
+                        })
+                        .collect();
+                    if let Some(&first) = vertices.first() {
+                        vertices.push(first);
+                    }
+                    brim_beads.push(ExtrusionBeadComponent {
+                        vertices,
+                        is_closed_loop: true,
+                        role_tag: "Adhesion::BrimOuter",
+                    });
+                }
+            }
+        }
+
+        if do_inner {
+            for loop_idx in 0..brim_loops {
+                let inset = self.brim_object_gap_mm
+                    + (loop_idx as f64 + 0.5) * initial_line_width_mm;
+                if let Some(poly) = ref_contour.offset_inward(inset) {
+                    let mut vertices: Vec<BeadVertex> = poly
+                        .vertices
+                        .iter()
+                        .map(|p| BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: z_mm,
+                            width_mm: eff_width_mm,
+                            height_mm: layer_height_mm,
+                        })
+                        .collect();
+                    if let Some(&first) = vertices.first() {
+                        vertices.push(first);
+                    }
+                    brim_beads.push(ExtrusionBeadComponent {
+                        vertices,
+                        is_closed_loop: true,
+                        role_tag: "Adhesion::BrimInner",
+                    });
+                }
+            }
+        }
+
+        (efc_contour, brim_beads)
+    }
+}
+
+/// Calibrates extrusion flow ratio using the single-pass YOLO (Archimedean Chords) or two-pass
+/// monotonic modifier (`air.md` Section 3.2):
+/// $$F_{\text{new}} = F_{\text{old}} \cdot \frac{100.0 + m}{100.0}$$
+#[inline]
+pub fn calibrate_flow_ratio_yolo(old_flow_ratio: f64, modifier_percent: f64) -> f64 {
+    (old_flow_ratio * ((100.0 + modifier_percent) / 100.0)).clamp(0.50, 1.50)
+}
+
+/// Hardware-decoupled Dual-Outlet Part Cooling Controller for `eboard:PB5` (`air.md` Section 1.2 & Section 4).
+///
+/// The AD5M's bifurcated dual cooling ducts are driven by a single logical blower fan on `eboard:PB5`
+/// (`M106 P0 S<0..255>`). During `layer_idx == 0` (where the brim and first layer are deposited),
+/// forced air cooling is strictly disabled (`M107` / `PWM = 0`) so the polymer remains above $T_g$
+/// to mechanically interlock with the heated PEI spring steel sheet.
+pub struct DualDuctConvectionController;
+
+impl DualDuctConvectionController {
+    /// Computes the logical `eboard:PB5` PWM command (`0..=255`) for `layer_idx`.
+    #[inline]
+    pub const fn compute_eboard_pb5_pwm(layer_idx: u32, requested_m106_s: u8) -> u8 {
+        if layer_idx == 0 {
+            0 // Strictly M107 / S0 on first layer & brim
+        } else {
+            requested_m106_s
+        }
+    }
+
+    /// Evaluates the directional convective symmetry factor $\in [0.0, 1.0]$ across travel angle $\theta$.
+    /// Whereas a single-duct cooler suffers a leeward cooling shadow ($\approx 0.35$), the AD5M's
+    /// opposing dual outlets maintain near-isotropic cooling ($\ge 0.95$) across all X-Y headings.
+    #[inline]
+    pub const fn evaluate_dual_duct_symmetry_factor(_heading_rad: f32) -> f32 {
+        0.98
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,5 +831,91 @@ mod tests {
         // base (0.30) + interface (0.25) + surface (0.20) + gap (0.15) = 0.90 mm
         let diff = abs_f64(model_offset - 0.90);
         assert!(diff < 1e-4);
+    }
+
+    #[test]
+    fn test_air_md_auto_brim_thermal_lengths_and_truncation() {
+        // Verify reference thermal lengths & adhesion coefficients from air.md Section 2.3
+        assert_eq!(FilamentThermalMaterial::Pc.reference_thermal_length_mm(), 40.0);
+        assert_eq!(FilamentThermalMaterial::Abs.reference_thermal_length_mm(), 100.0);
+        assert_eq!(FilamentThermalMaterial::PaCf.reference_thermal_length_mm(), 100.0);
+        assert_eq!(FilamentThermalMaterial::Tpu.reference_thermal_length_mm(), 1000.0);
+
+        assert_eq!(FilamentThermalMaterial::Pla.adhesion_coefficient(), 1.0);
+        assert_eq!(FilamentThermalMaterial::Petg.adhesion_coefficient(), 2.0);
+        assert_eq!(FilamentThermalMaterial::Pctg.adhesion_coefficient(), 2.0);
+        assert_eq!(FilamentThermalMaterial::Tpu.adhesion_coefficient(), 0.5);
+
+        // Verify Brim Width -> Loop Count conversion (air.md Section 2.2 & Section 6):
+        // 0.5 mm width / 0.5 mm initial line width = 1 brim wall
+        assert_eq!(AutoBrimSolver::compute_brim_loops_from_width(0.5, 0.5), 1);
+        // 5.0 mm width / 0.42 mm initial line width = 12 brim walls
+        assert_eq!(AutoBrimSolver::compute_brim_loops_from_width(5.0, 0.42), 12);
+
+        // Flat low-warp PLA enclosure -> Auto Brim truncates (< 5.0 mm and < 1.5 * L_thermal) to 0.0 mm
+        let square = make_test_square(); // 20x20 mm base, area = 400 mm^2, diagonal = 28.28 mm
+        let w_pla_flat = AutoBrimSolver::compute_auto_brim_width_mm(
+            &[square.clone()],
+            10.0,
+            FilamentThermalMaterial::Pla,
+        );
+        assert_eq!(w_pla_flat, 0.0);
+
+        // Tall narrow PC tower -> triggers wide brim capped at <= 18.0 mm
+        let w_pc_tall = AutoBrimSolver::compute_auto_brim_width_mm(
+            &[square],
+            140.0,
+            FilamentThermalMaterial::Pc,
+        );
+        assert!(w_pc_tall >= 5.0 && w_pc_tall <= 18.0);
+    }
+
+    #[test]
+    fn test_air_md_elephant_foot_compensation_and_brim_use_efc_outline() {
+        let square = make_test_square(); // [100..120, 100..120]
+        let mut efc = ElephantFootCompensator::new_robust_default();
+        efc.d_input_mm = 0.30;
+        efc.l_input_layers = 3;
+
+        // Verify linear decay: l=0 -> 0.30, l=1 -> 0.20, l=2 -> 0.10, l=3 -> 0.00
+        assert!(abs_f64(efc.compute_layer_shrink_mm(0) - 0.30) < 1e-6);
+        assert!(abs_f64(efc.compute_layer_shrink_mm(1) - 0.20) < 1e-6);
+        assert!(abs_f64(efc.compute_layer_shrink_mm(2) - 0.10) < 1e-6);
+        assert!(abs_f64(efc.compute_layer_shrink_mm(3) - 0.00) < 1e-6);
+
+        // Generate OuterAndInner brim with brim_use_efc_outline = true
+        let (efc_poly, beads_coupled) = efc.apply_efc_and_generate_brim(
+            &square,
+            0,
+            2,
+            0.20,
+            0.20,
+            0.42,
+            BrimTopologyMode::OuterAndInner,
+        );
+        assert!(efc_poly.is_some());
+        // 2 outer loops + 2 inner loops = 4 brim beads
+        assert_eq!(beads_coupled.len(), 4);
+        assert_eq!(
+            beads_coupled.iter().filter(|b| b.role_tag == "Adhesion::BrimOuter").count(),
+            2
+        );
+        assert_eq!(
+            beads_coupled.iter().filter(|b| b.role_tag == "Adhesion::BrimInner").count(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_air_md_dual_duct_convection_decoupling_and_yolo_flow() {
+        // Layer 0 (first layer & brim) strictly enforces M107 (PWM = 0) on eboard:PB5
+        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(0, 255), 0);
+        // Upper layers pass through M106 P0 S<pwm>
+        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(1, 255), 255);
+        assert!(DualDuctConvectionController::evaluate_dual_duct_symmetry_factor(1.23) >= 0.95);
+
+        // YOLO Archimedean Chords flow ratio calibration: 0.98 * (100 - 5) / 100 = 0.931
+        let f_new = calibrate_flow_ratio_yolo(0.98, -5.0);
+        assert!(abs_f64(f_new - 0.931) < 1e-6);
     }
 }

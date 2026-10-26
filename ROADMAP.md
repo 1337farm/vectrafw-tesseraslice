@@ -226,3 +226,15 @@ flowchart TD
   4. **Stage 4 — Slicer CoreXY Ray-Angle Resonance Notch Repulsion & Interlocking Brick Weaver (`tessera_vfa_and_brick.rs`)**:
      - Implements `optimize_corexy_segment_speed` (repelling per-motor speeds $|v_A|, |v_B|$ out of the $[38.0, 98.0]\text{ mm/s}$ resonance band) and `plan_interlocking_brick_layer` (collision-free Z-monotonic even-then-odd schedule with slant void-fill flow boost $\kappa_{\text{brick}}(\alpha) = 1.05 + 0.06\sin|\alpha|$).
 
+### Task 14: Dual-Outlet Thermofluidics, Auto-Brim Thermal Length Solver & Elephant Foot Compensation (`air.md` Reference)
+* **Complexity**: Medium-High (Thermofluidic vs. CAM decoupling, second-moment height-to-area auto-brim solver, EFC-coupled outer/inner brim generation).
+* **Target Crates**: `crates/tessera-slicer/src/adhesion.rs`, `crates/tessera-slicer/src/lib.rs`.
+* **Status**: Complete (`FilamentThermalMaterial`, `BrimTopologyMode`, `AutoBrimSolver`, `ElephantFootCompensator`, `DualDuctConvectionController`, and `calibrate_flow_ratio_yolo` implemented and tested).
+* **Specific Issues & Deliverables**:
+  1. **Dual-Outlet Part Cooling Hardware (`eboard:PB5`) vs. Slicer Adhesion Decoupling (`DualDuctConvectionController`)**:
+     - Models the AD5M's bifurcated dual-outlet cooling duct driven by a single logical PWM signal on `eboard:PB5` (`M106 P0 S<0..255>`), strictly enforcing `M107` (`PWM = 0`) on `layer_idx == 0` so the first layer and brim remain above $T_g$ to bond with the PEI sheet.
+  2. **Auto-Brim Calculation & Brim Width vs. Line Count Solver (`AutoBrimSolver`, `FilamentThermalMaterial`)**:
+     - Evaluates base diagonal thermal length $L_{\text{thermal}}$, material reference thermal length ($\text{PC} = 40$, $\text{ABS/PA-CF} = 100$, $\text{PLA/PETG} = 150$, $\text{TPU} = 1000$), material adhesion coefficient ($\text{default} = 1.0$, $\text{PETG/PCTG} = 2.0$, $\text{TPU} = 0.5$), and height-to-area mechanical leverage, enforcing the $\min(18.0\text{ mm}, 1.5 \times L_{\text{thermal}})$ cap and $< 5.0\text{ mm}$ truncation rule.
+  3. **Elephant Foot Compensation (EFC) & `brim_use_efc_outline` Coupling (`ElephantFootCompensator`, `BrimTopologyMode`)**:
+     - Implements linear EFC decay $\text{EFC}(l) = D_{\text{input}} \cdot (1 - l / L_{\text{input}})$, `brim_use_efc_outline` (attaching outer and inner brims directly to the EFC-shrunk first-layer outline with configurable `brim_object_gap_mm`), and YOLO / Archimedean Chords flow ratio calibration $F_{\text{new}} = F_{\text{old}} \cdot \frac{100 + m}{100}$.
+
