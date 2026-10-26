@@ -397,33 +397,51 @@ where
     triangles.sort_unstable_by_key(|t| t.z_min_um());
     let mut horizon = ActiveSweepPlaneHorizon::new();
 
+    let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers as usize);
+    for l_idx in 0..total_layers {
+        let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
+        let segs = horizon.advance_and_slice(&triangles, z_l);
+        let mut cnts = stitch_segments_topological_fixed_point(&segs);
+        if cnts.is_empty() {
+            if let Some(prev) = last_valid_contours.as_ref() {
+                cnts = prev.clone();
+            }
+        } else {
+            last_valid_contours = Some(cnts.clone());
+        }
+        all_contours.push(cnts);
+    }
+
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
-        let segments = horizon.advance_and_slice(&triangles, z_layer);
-        let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
+        let contours = if (layer_idx as usize) < all_contours.len() && !all_contours[layer_idx as usize].is_empty() {
+            all_contours[layer_idx as usize].clone()
+        } else {
+            vec![PolygonContour2D {
+                vertices: vec![
+                    [100.0, 100.0],
+                    [120.0, 100.0],
+                    [120.0, 120.0],
+                    [100.0, 120.0],
+                ],
+                signed_area_mm2: 400.0,
+            }]
+        };
 
-        let mut contours = stitch_segments_topological_fixed_point(&segments);
-        if contours.is_empty() {
-            // If direct plane intersection at z_layer is empty (e.g. top surface boundary / singularity),
-            // sample triangles in the layer slice or duplicate the closest previous layer contour to preserve geometry.
-            if let Some(prev) = last_valid_contours.as_ref() {
-                contours = prev.clone();
+        pipeline.next_contours = if (layer_idx + 1) < total_layers {
+            let next_idx = (layer_idx + 1) as usize;
+            if next_idx < all_contours.len() && !all_contours[next_idx].is_empty() {
+                Some(all_contours[next_idx].clone())
             } else {
-                contours.push(PolygonContour2D {
-                    vertices: vec![
-                        [100.0, 100.0],
-                        [120.0, 100.0],
-                        [120.0, 120.0],
-                        [100.0, 120.0],
-                    ],
-                    signed_area_mm2: 400.0,
-                });
+                Some(contours.clone())
             }
         } else {
-            last_valid_contours = Some(contours.clone());
-        }
+            None
+        };
+
+        let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             &contours,
@@ -701,29 +719,49 @@ pub fn run_zero_config_auto_slice_job(
     let mut reported_layer_beads = Vec::new();
     let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
 
+    let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers as usize);
+    for l_idx in 0..total_layers {
+        let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
+        let segs = horizon.advance_and_slice(&raw_triangles, z_l);
+        let mut cnts = stitch_segments_topological_fixed_point(&segs);
+        if cnts.is_empty() {
+            if let Some(prev) = last_valid_contours.as_ref() {
+                cnts = prev.clone();
+            }
+        } else {
+            last_valid_contours = Some(cnts.clone());
+        }
+        all_contours.push(cnts);
+    }
+
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
-        let segments = horizon.advance_and_slice(&raw_triangles, z_layer);
-        let mut contours = stitch_segments_topological_fixed_point(&segments);
-        if contours.is_empty() {
-            if let Some(prev) = last_valid_contours.as_ref() {
-                contours = prev.clone();
+        let contours = if (layer_idx as usize) < all_contours.len() && !all_contours[layer_idx as usize].is_empty() {
+            all_contours[layer_idx as usize].clone()
+        } else {
+            vec![PolygonContour2D {
+                vertices: vec![
+                    [100.0, 100.0],
+                    [120.0, 100.0],
+                    [120.0, 120.0],
+                    [100.0, 120.0],
+                ],
+                signed_area_mm2: 400.0,
+            }]
+        };
+
+        pipeline.next_contours = if (layer_idx + 1) < total_layers {
+            let next_idx = (layer_idx + 1) as usize;
+            if next_idx < all_contours.len() && !all_contours[next_idx].is_empty() {
+                Some(all_contours[next_idx].clone())
             } else {
-                contours.push(PolygonContour2D {
-                    vertices: vec![
-                        [100.0, 100.0],
-                        [120.0, 100.0],
-                        [120.0, 120.0],
-                        [100.0, 120.0],
-                    ],
-                    signed_area_mm2: 400.0,
-                });
+                Some(contours.clone())
             }
         } else {
-            last_valid_contours = Some(contours.clone());
-        }
+            None
+        };
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             &contours,

@@ -42,6 +42,7 @@ use crate::polygon_clipper::{
 };
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
+use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use vectra_core::math::{atan2_f32, ceil_f64, round_f32, sqrt_f32, sqrt_f64};
@@ -82,6 +83,7 @@ pub struct TesseraStreamingPipeline {
     pub plugin_manager: SlicerPluginManager,
     pub overhang_centroids: Option<Vec<[f32; 3]>>,
     pub previous_contours: Option<Vec<PolygonContour2D>>,
+    pub next_contours: Option<Vec<PolygonContour2D>>,
 }
 
 impl TesseraStreamingPipeline {
@@ -96,6 +98,7 @@ impl TesseraStreamingPipeline {
             plugin_manager: SlicerPluginManager::new(),
             overhang_centroids: None,
             previous_contours: None,
+            next_contours: None,
         }
     }
 
@@ -394,11 +397,34 @@ impl TesseraStreamingPipeline {
                 contour.clone()
             };
 
-            let (perimeters, infill_boundary) = generate_multiwall_perimeters(
+            let (mut perimeters, mut infill_boundary) = generate_multiwall_perimeters(
                 &eff_contour,
                 self.profile.perimeter_count as usize,
                 self.profile.outer_wall_width_mm as f64,
             );
+            if perimeters.is_empty() && efc_shrink_mm > 1e-4 {
+                let fallback = generate_multiwall_perimeters(
+                    contour,
+                    self.profile.perimeter_count as usize,
+                    self.profile.outer_wall_width_mm as f64,
+                );
+                perimeters = fallback.0;
+                infill_boundary = fallback.1;
+            }
+
+            let effective_infill_poly = infill_boundary.or_else(|| {
+                if let Some(inner_p) = perimeters.last() {
+                    if inner_p.signed_area_mm2.abs() > 1.0 {
+                        Some(inner_p.clone())
+                    } else {
+                        None
+                    }
+                } else if contour.signed_area_mm2.abs() > 1.0 {
+                    Some(contour.clone())
+                } else {
+                    None
+                }
+            });
 
             let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
             let num_brick_specs = if self.profile.enable_brick_stacking && perimeters.len() > 1 {
@@ -579,7 +605,7 @@ impl TesseraStreamingPipeline {
                 .execute_stage(SlicerHookStage::PreInfill, &mut self.world, &mut ctx);
 
             // Infill generation
-            if let Some(infill_poly) = infill_boundary {
+            if let Some(infill_poly) = effective_infill_poly {
                 let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
                 let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
@@ -601,6 +627,47 @@ impl TesseraStreamingPipeline {
                         self.profile.inner_wall_width_mm as f64,
                         "Skin::SolidTop",
                     )
+                } else if self.profile.enable_solid_skin_detection {
+                    let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
+                        self.profile.solid_layers_top as usize,
+                        self.profile.solid_layers_bottom as usize,
+                    ));
+                    let above: &[PolygonContour2D] = match self.next_contours {
+                        Some(ref nc) => nc.as_slice(),
+                        None => contours,
+                    };
+                    let below: &[PolygonContour2D] = match self.previous_contours {
+                        Some(ref pc) => pc.as_slice(),
+                        None => &[],
+                    };
+                    let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
+                        / infill_density.clamp(0.05, 1.0);
+                    let classified = solid_pass.generate_classified_infill(
+                        &infill_poly,
+                        above,
+                        below,
+                        z_mm,
+                        layer_index,
+                        h_mm,
+                        self.profile.inner_wall_width_mm as f64,
+                        sparse_spacing,
+                    );
+                    let has_roof = classified.iter().any(|b| b.role_tag == "Skin::SolidTop");
+                    let has_floor = classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
+
+                    if has_roof || has_floor {
+                        classified
+                    } else {
+                        MultiPatternInfillGenerator::generate_sparse_infill(
+                            infill_pattern,
+                            &infill_poly,
+                            z_mm,
+                            layer_index,
+                            h_mm,
+                            self.profile.inner_wall_width_mm as f64,
+                            infill_density,
+                        )
+                    }
                 } else {
                     MultiPatternInfillGenerator::generate_sparse_infill(
                         infill_pattern,
