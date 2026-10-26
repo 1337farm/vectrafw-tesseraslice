@@ -1647,8 +1647,8 @@ function updatePlayPauseButton() {
 const Playback = {
   isPlaying: false,
   speedMultiplier: 1.0,
-  speedOptions: [0.5, 1.0, 2.0, 4.0, 8.0],
-  speedIdx: 1,
+  speedOptions: [0.25, 0.5, 1.0, 2.0, 4.0, 8.0],
+  speedIdx: 2,
 
   cycleSpeed() {
     this.speedIdx = (this.speedIdx + 1) % this.speedOptions.length;
@@ -1666,8 +1666,9 @@ const Playback = {
       let curL = parseInt(layerSlider.value);
       let curI = parseFloat(intraSlider.value);
       const maxL = parseInt(layerSlider.max);
+
       // Rewind to start if at the end of the entire print
-      if (curL >= maxL && curI >= 999) {
+      if (curL >= maxL && curI >= 995) {
         curL = 0;
         curI = 0;
         layerSlider.value = 0;
@@ -1677,7 +1678,8 @@ const Playback = {
         document.getElementById('layer-range-display').textContent = '0';
         updateLayerDisplay(0);
         buildToolpathMeshes(0, 0);
-      } else if (curI >= 1000) {
+      } else if (curI >= 995) {
+        // If at the end of a layer, advance immediately to next layer
         if (curL < maxL) {
           curL++;
           curI = 0;
@@ -1688,6 +1690,13 @@ const Playback = {
           document.getElementById('layer-range-display').textContent = curL;
           updateLayerDisplay(curL);
           buildToolpathMeshes(curL, 0);
+        }
+      } else {
+        // Prime active layer so meshes and lower layers are fully displayed
+        if (!cachedLayerMeshes[curL]) {
+          buildToolpathMeshes(curL, curI / 1000.0);
+        } else {
+          applyLayerProgress(curL, curI / 1000.0);
         }
       }
     }
@@ -1704,24 +1713,44 @@ const Playback = {
     const vSlider = document.getElementById('v-layer-slider');
     let curLayer = parseInt(layerSlider.value);
     let curIntra = parseFloat(intraSlider.value); // 0 to 1000
+    const maxL = parseInt(layerSlider.max);
 
     const layer = parsedLayers[curLayer];
-    const durationS = Math.max(0.4, (layer && layer.durationS) ? layer.durationS : 2.0);
-    const deltaIntra = (dt / durationS) * 1000.0 * this.speedMultiplier;
+    // Normalize layer simulation pace so slow preheats/calibration moves (e.g. 200s layer 0) don't stall the animation
+    const rawDuration = (layer && layer.durationS && layer.durationS > 0.1 && layer.durationS < 90.0) ? layer.durationS : 4.0;
+    const simDurationS = Math.min(8.0, Math.max(1.5, rawDuration * 0.25));
+    const deltaIntra = (dt / simDurationS) * 1000.0 * this.speedMultiplier;
     curIntra += deltaIntra;
 
     if (curIntra >= 1000) {
-      if (curLayer < parseInt(layerSlider.max)) {
+      if (curLayer < maxL) {
+        // Solidify the finished layer completely before advancing
+        if (cachedLayerMeshes[curLayer]) {
+          const finished = cachedLayerMeshes[curLayer];
+          if (finished.extrusionMesh) finished.extrusionMesh.geometry.setDrawRange(0, finished.totalExtrusionVerts);
+          if (finished.travelMesh) finished.travelMesh.geometry.setDrawRange(0, finished.totalTravelVerts);
+        }
+
         curLayer++;
         curIntra = 0;
         layerSlider.value = curLayer;
         if (vSlider) vSlider.value = curLayer;
-        document.getElementById('current-layer-max').textContent = layerSlider.max;
+        document.getElementById('current-layer-max').textContent = maxL;
         document.getElementById('layer-range-display').textContent = curLayer;
         updateLayerDisplay(curLayer);
+
+        if (!cachedLayerMeshes[curLayer]) {
+          buildToolpathMeshes(curLayer, 0);
+        } else {
+          cachedLayerMeshes[curLayer].group.visible = true;
+        }
       } else {
         curIntra = 1000;
+        intraSlider.value = 1000;
+        document.getElementById('play-progress-display').textContent = '100%';
+        applyLayerProgress(curLayer, 1.0);
         this.toggle();
+        return;
       }
     }
 
@@ -3199,8 +3228,23 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
 }
 
 function applyLayerProgress(curLayer, intraRatio) {
-  if (cachedLayerMeshes[curLayer]) {
-    const top = cachedLayerMeshes[curLayer];
+  if (!cachedLayerMeshes[curLayer]) {
+    buildToolpathMeshes(curLayer, intraRatio);
+    return;
+  }
+
+  // 1. Ensure all completed lower layers (0 .. curLayer - 1) are visible with full 100% draw ranges
+  if (curLayer > 0 && cachedLayerMeshes[curLayer - 1]) {
+    const prev = cachedLayerMeshes[curLayer - 1];
+    if (!prev.group.visible) prev.group.visible = true;
+    if (prev.extrusionMesh) prev.extrusionMesh.geometry.setDrawRange(0, prev.totalExtrusionVerts);
+    if (prev.travelMesh) prev.travelMesh.geometry.setDrawRange(0, prev.totalTravelVerts);
+  }
+
+  // 2. Set current active layer visible and apply intra-layer progressive draw range
+  const top = cachedLayerMeshes[curLayer];
+  if (top) {
+    if (!top.group.visible) top.group.visible = true;
     if (top.extrusionMesh) {
       const v = Math.floor(top.totalExtrusionVerts * intraRatio);
       top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
@@ -3209,9 +3253,17 @@ function applyLayerProgress(curLayer, intraRatio) {
       const v = Math.floor(top.totalTravelVerts * intraRatio);
       top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
     }
-  } else {
-    buildToolpathMeshes(curLayer, intraRatio);
   }
+
+  // 3. Ensure layers above curLayer are hidden
+  if (cachedLayerMeshes[curLayer + 1] && cachedLayerMeshes[curLayer + 1].group.visible) {
+    for (let l = curLayer + 1; l < cachedLayerMeshes.length; l++) {
+      if (cachedLayerMeshes[l]) {
+        cachedLayerMeshes[l].group.visible = false;
+      }
+    }
+  }
+
   updateNozzlePosition(curLayer, intraRatio);
   requestRender();
 
