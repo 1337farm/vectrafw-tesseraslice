@@ -3088,23 +3088,17 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
   const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
   const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
-  // Build top layer immediately
-  if (maxLayerIdx >= 0 && maxLayerIdx < parsedLayers.length && !cachedLayerMeshes[maxLayerIdx]) {
-    const entry = buildLayerVolumetricMesh(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
-    if (entry) {
-      currentToolpathGroup.add(entry.group);
-      cachedLayerMeshes[maxLayerIdx] = entry;
-    } else {
-      cachedLayerMeshes[maxLayerIdx] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
-    }
+  if (progressiveTimer) {
+    cancelAnimationFrame(progressiveTimer);
+    progressiveTimer = null;
   }
 
-  // Show active layers and build as many lower layers as fit in 12ms budget
+  // Show active layers and build as many layers as fit in 12ms budget from bottom (0) upwards to maxLayerIdx
   const tStart = performance.now();
-  let l = maxLayerIdx;
+  let l = 0;
   let remainingStart = -1;
 
-  while (l >= 0) {
+  while (l <= maxLayerIdx && l < parsedLayers.length) {
     if (!cachedLayerMeshes[l]) {
       const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
       if (entry) {
@@ -3114,7 +3108,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
         cachedLayerMeshes[l] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
       }
       if (performance.now() - tStart > 12.0) {
-        remainingStart = l - 1;
+        remainingStart = l + 1;
         break;
       }
     }
@@ -3129,16 +3123,15 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
         }
       }
     }
-    l--;
+    l++;
   }
 
-  // If time budget reached, stream remaining lower layers progressively
-  if (remainingStart >= 0) {
-    if (progressiveTimer) cancelAnimationFrame(progressiveTimer);
+  // If time budget reached, stream remaining layers upwards progressively from bottom to top
+  if (remainingStart >= 0 && remainingStart <= maxLayerIdx) {
     let curL = remainingStart;
     function progressiveStep() {
       const t0 = performance.now();
-      while (curL >= 0 && performance.now() - t0 < 8.0) {
+      while (curL <= maxLayerIdx && curL < parsedLayers.length && performance.now() - t0 < 8.0) {
         if (!cachedLayerMeshes[curL]) {
           const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
           if (entry) {
@@ -3149,7 +3142,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
           }
         }
         if (cachedLayerMeshes[curL]) {
-          cachedLayerMeshes[curL].group.visible = (curL <= maxLayerIdx);
+          cachedLayerMeshes[curL].group.visible = true;
           if (curL < maxLayerIdx) {
             if (cachedLayerMeshes[curL].extrusionMesh) {
               cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalExtrusionVerts);
@@ -3157,12 +3150,21 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
             if (cachedLayerMeshes[curL].travelMesh) {
               cachedLayerMeshes[curL].travelMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalTravelVerts);
             }
+          } else if (curL === maxLayerIdx) {
+            if (cachedLayerMeshes[curL].extrusionMesh) {
+              const v = Math.floor(cachedLayerMeshes[curL].totalExtrusionVerts * intraLayerRatio);
+              cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
+            }
+            if (cachedLayerMeshes[curL].travelMesh) {
+              const v = Math.floor(cachedLayerMeshes[curL].totalTravelVerts * intraLayerRatio);
+              cachedLayerMeshes[curL].travelMesh.geometry.setDrawRange(0, v - (v % 2));
+            }
           }
         }
-        curL--;
+        curL++;
       }
       requestRender();
-      if (curL >= 0) {
+      if (curL <= maxLayerIdx && curL < parsedLayers.length) {
         progressiveTimer = requestAnimationFrame(progressiveStep);
       } else {
         progressiveTimer = null;
@@ -3868,7 +3870,9 @@ if (cardGxMetaHeader) {
   });
 }
 
-// Stream Progress Pill Controller
+// Stream Progress Pill Controller & Stream Session Token
+let currentStreamSessionId = 0;
+
 function showStreamProgressPill(title = 'Streaming Sliced Layers...', pct = 0, stats = '') {
   const pill = document.getElementById('stream-progress-pill');
   if (pill) {
@@ -3903,6 +3907,7 @@ function hideStreamProgressPill() {
 
 // Progressive Ingestion for ArrayBuffers (File Picker / Fallback)
 function streamArrayBufferProgressive(fileName, arrayBuffer) {
+  const streamSessionId = ++currentStreamSessionId;
   try {
     const bytes = new Uint8Array(arrayBuffer);
     const isVir = (
@@ -3963,6 +3968,8 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
     if (vSlider) vSlider.addEventListener('input', scrubHandler, { once: true });
 
     function buildStep() {
+      if (streamSessionId !== currentStreamSessionId) return;
+
       const t0 = performance.now();
       while (curL < layersCount && performance.now() - t0 < 12.0) {
         const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
@@ -4001,7 +4008,7 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
         }
         hideStreamProgressPill();
         hideLoading();
-        Telemetry.log('info', `Stream complete: All ${layersCount} layers rendered dynamically.`);
+        Telemetry.log('info', `Stream complete: All ${layersCount} layers rendered dynamically from bottom to top.`);
         requestRender();
       }
     }
@@ -4015,6 +4022,7 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
 
 // Live Sliced Layer Network Streamer (HTTP Chunked Streaming with Zero-Delay Materialization)
 async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
+  const streamSessionId = ++currentStreamSessionId;
   showStreamProgressPill('Connecting to native .vir spline stream...', 0, '0%');
   hideLoading();
 
@@ -4024,6 +4032,7 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
 
     if (!response.body || !response.body.getReader) {
       const buffer = await response.arrayBuffer();
+      if (streamSessionId !== currentStreamSessionId) return;
       streamArrayBufferProgressive(fileName, buffer);
       return;
     }
@@ -4039,6 +4048,8 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
     let packetStartOffset = 0;
     let layerTable = [];
     let nextLayerToBuild = 0;
+    let downloadDone = false;
+    let pumpStarted = false;
 
     parsedLayers = [];
     invalidateLayerMeshCache();
@@ -4078,8 +4089,105 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
     const pill = document.getElementById('hud-file-name-pill');
     if (pill) pill.textContent = fileName;
 
+    // Smooth Bottom-to-Top Progressive Sliced Layer Materialization Loop
+    function stepProgressivePump() {
+      if (streamSessionId !== currentStreamSessionId) return;
+
+      if (layerTable.length === 0) {
+        if (!downloadDone) {
+          requestAnimationFrame(stepProgressivePump);
+        }
+        return;
+      }
+
+      const t0 = performance.now();
+      let layersBuiltThisTick = 0;
+
+      while (nextLayerToBuild < layerCount && performance.now() - t0 < 10.0) {
+        const target = layerTable[nextLayerToBuild];
+        const neededEnd = packetStartOffset + (target.packetOffset + target.packetCount) * 132;
+        if (receivedBytes < neededEnd) break;
+
+        const entry = buildLayerVolumetricMesh(nextLayerToBuild, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
+        if (entry) {
+          currentToolpathGroup.add(entry.group);
+          cachedLayerMeshes[nextLayerToBuild] = entry;
+        } else {
+          cachedLayerMeshes[nextLayerToBuild] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
+        }
+
+        if (!isUserScrubbing) {
+          if (layerSlider) layerSlider.value = nextLayerToBuild;
+          if (vLayerSlider) vLayerSlider.value = nextLayerToBuild;
+          document.getElementById('layer-range-display').textContent = nextLayerToBuild;
+          updateLayerDisplay(nextLayerToBuild);
+          updateNozzlePosition(nextLayerToBuild, 1.0);
+        }
+
+        nextLayerToBuild++;
+        layersBuiltThisTick++;
+      }
+
+      if (layersBuiltThisTick > 0) {
+        requestRender();
+        const pct = Math.round((nextLayerToBuild / layerCount) * 100);
+        const mbRecv = (receivedBytes / (1024 * 1024)).toFixed(1);
+        updateStreamProgressPill(`Streaming layer ${nextLayerToBuild} / ${layerCount}`, pct, `${nextLayerToBuild}/${layerCount} (${pct}%) · ${mbRecv} MB`);
+      }
+
+      if (nextLayerToBuild < layerCount) {
+        requestAnimationFrame(stepProgressivePump);
+      } else {
+        // Stream completed all layers
+        if (!isUserScrubbing) {
+          const topLayer = layerCount - 1;
+          if (layerSlider) layerSlider.value = topLayer;
+          if (vLayerSlider) vLayerSlider.value = topLayer;
+          document.getElementById('layer-range-display').textContent = topLayer;
+          updateLayerDisplay(topLayer);
+          updateNozzlePosition(topLayer, 1.0);
+        }
+
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (let l = 0; l < parsedLayers.length; l += 5) {
+          const mvs = getLayerMoves(l);
+          for (let m = 0; m < mvs.length; m += 4) {
+            const mv = mvs[m];
+            if (mv.x1 < minX) minX = mv.x1; if (mv.x1 > maxX) maxX = mv.x1;
+            if (mv.y1 < minY) minY = mv.y1; if (mv.y1 > maxY) maxY = mv.y1;
+            if (mv.z1 < minZ) minZ = mv.z1; if (mv.z1 > maxZ) maxZ = mv.z1;
+          }
+        }
+        if (isFinite(minX)) {
+          globalBounds = {
+            dx: Math.max(0, maxX - minX).toFixed(1),
+            dy: Math.max(0, maxY - minY).toFixed(1),
+            dz: Math.max(0, maxZ - minZ).toFixed(1),
+            cx: (minX + maxX) / 2 || 110,
+            cy: (minY + maxY) / 2 || 110,
+            cz: (minZ + maxZ) / 2 || 24
+          };
+        }
+
+        const totalFilamentM = (layerCount * 0.062).toFixed(2);
+        const totalTimeMin = (layerTable[layerCount - 1].cumulativeTimeS / 60.0).toFixed(1);
+        document.getElementById('meta-layers').textContent = layerCount;
+        document.getElementById('meta-time').textContent = totalTimeMin + ' min';
+        document.getElementById('meta-filament').textContent = totalFilamentM + ' m';
+        document.getElementById('meta-temps').textContent = `${nozzleTemp}°C / 60°C`;
+        document.getElementById('card-gx-meta').style.display = 'block';
+
+        synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
+        hideStreamProgressPill();
+        hideLoading();
+        Telemetry.log('info', `Stream complete: All ${layerCount} layers rendered dynamically from bottom to top.`);
+        requestRender();
+      }
+    }
+
     while (true) {
       const { done, value } = await reader.read();
+      if (streamSessionId !== currentStreamSessionId) return;
 
       if (value) {
         if (!fullBuffer) {
@@ -4177,113 +4285,42 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
           };
           setIsometricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz);
           requestRender();
+
+          if (!pumpStarted) {
+            pumpStarted = true;
+            requestAnimationFrame(stepProgressivePump);
+          }
         }
 
-        if (layerTable.length > 0) {
-          if (virContainerContext) {
-            virContainerContext.bytes = fullBuffer.subarray(0, receivedBytes);
-          }
-
-          let layersBuiltThisTick = 0;
-          while (nextLayerToBuild < layerCount) {
-            const target = layerTable[nextLayerToBuild];
-            const neededEnd = packetStartOffset + (target.packetOffset + target.packetCount) * 132;
-            if (receivedBytes < neededEnd) break;
-
-            const entry = buildLayerVolumetricMesh(nextLayerToBuild, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
-            if (entry) {
-              currentToolpathGroup.add(entry.group);
-              cachedLayerMeshes[nextLayerToBuild] = entry;
-            } else {
-              cachedLayerMeshes[nextLayerToBuild] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
-            }
-
-            if (!isUserScrubbing) {
-              if (layerSlider) layerSlider.value = nextLayerToBuild;
-              if (vLayerSlider) vLayerSlider.value = nextLayerToBuild;
-              document.getElementById('layer-range-display').textContent = nextLayerToBuild;
-              updateLayerDisplay(nextLayerToBuild);
-              updateNozzlePosition(nextLayerToBuild, 1.0);
-            }
-
-            nextLayerToBuild++;
-            layersBuiltThisTick++;
-          }
-
-          if (layersBuiltThisTick > 0) {
-            requestRender();
-            const pct = Math.round((nextLayerToBuild / layerCount) * 100);
-            const mbRecv = (receivedBytes / (1024 * 1024)).toFixed(1);
-            updateStreamProgressPill(`Streaming layer ${nextLayerToBuild} / ${layerCount}`, pct, `${nextLayerToBuild}/${layerCount} (${pct}%) · ${mbRecv} MB`);
+        if (layerTable.length > 0 && virContainerContext) {
+          virContainerContext.bytes = fullBuffer.subarray(0, receivedBytes);
+          if (!pumpStarted) {
+            pumpStarted = true;
+            requestAnimationFrame(stepProgressivePump);
           }
         }
       }
 
-      if (done) break;
-    }
-
-    if (layerTable.length > 0) {
-      if (virContainerContext) {
-        virContainerContext.bytes = fullBuffer.subarray(0, receivedBytes);
-      }
-      while (nextLayerToBuild < layerCount) {
-        const entry = buildLayerVolumetricMesh(nextLayerToBuild, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
-        if (entry) {
-          currentToolpathGroup.add(entry.group);
-          cachedLayerMeshes[nextLayerToBuild] = entry;
+      if (done) {
+        downloadDone = true;
+        if (layerTable.length > 0 && virContainerContext) {
+          virContainerContext.bytes = fullBuffer.subarray(0, receivedBytes);
         }
-        nextLayerToBuild++;
-      }
-
-      if (!isUserScrubbing) {
-        const topLayer = layerCount - 1;
-        if (layerSlider) layerSlider.value = topLayer;
-        if (vLayerSlider) vLayerSlider.value = topLayer;
-        document.getElementById('layer-range-display').textContent = topLayer;
-        updateLayerDisplay(topLayer);
-        updateNozzlePosition(topLayer, 1.0);
-      }
-
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (let l = 0; l < parsedLayers.length; l += 5) {
-        const mvs = getLayerMoves(l);
-        for (let m = 0; m < mvs.length; m += 4) {
-          const mv = mvs[m];
-          if (mv.x1 < minX) minX = mv.x1; if (mv.x1 > maxX) maxX = mv.x1;
-          if (mv.y1 < minY) minY = mv.y1; if (mv.y1 > maxY) maxY = mv.y1;
-          if (mv.z1 < minZ) minZ = mv.z1; if (mv.z1 > maxZ) maxZ = mv.z1;
+        if (!pumpStarted) {
+          pumpStarted = true;
+          requestAnimationFrame(stepProgressivePump);
         }
+        break;
       }
-      if (isFinite(minX)) {
-        globalBounds = {
-          dx: Math.max(0, maxX - minX).toFixed(1),
-          dy: Math.max(0, maxY - minY).toFixed(1),
-          dz: Math.max(0, maxZ - minZ).toFixed(1),
-          cx: (minX + maxX) / 2 || 110,
-          cy: (minY + maxY) / 2 || 110,
-          cz: (minZ + maxZ) / 2 || 24
-        };
-      }
-
-      const totalFilamentM = (layerCount * 0.062).toFixed(2);
-      const totalTimeMin = (layerTable[layerCount - 1].cumulativeTimeS / 60.0).toFixed(1);
-      document.getElementById('meta-layers').textContent = layerCount;
-      document.getElementById('meta-time').textContent = totalTimeMin + ' min';
-      document.getElementById('meta-filament').textContent = totalFilamentM + ' m';
-      document.getElementById('meta-temps').textContent = `${nozzleTemp}°C / 60°C`;
-      document.getElementById('card-gx-meta').style.display = 'block';
-
-      synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
-      hideStreamProgressPill();
-      hideLoading();
-      Telemetry.log('info', `Stream complete: All ${layerCount} layers rendered dynamically as received.`);
-      requestRender();
     }
   } catch (err) {
     Telemetry.log('warn', `Direct streaming failed (${err.message}); falling back to fallback fetch...`);
     hideStreamProgressPill();
     fetchFileWithFallbacks(['benchy.vir', '/benchy.vir', '/viewer/benchy.vir', 'viewer/benchy.vir'])
-      .then(({ buffer }) => streamArrayBufferProgressive(fileName, buffer))
+      .then(({ buffer }) => {
+        if (streamSessionId !== currentStreamSessionId) return;
+        streamArrayBufferProgressive(fileName, buffer);
+      })
       .catch(fallbackErr => {
         Telemetry.log('warn', 'Fallback fetch failed: ' + fallbackErr.message);
         loadProceduralCalibrationJob('Flashforge AD5M HIL Spline Preview');
