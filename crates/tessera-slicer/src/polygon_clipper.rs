@@ -349,3 +349,54 @@ pub fn decimate_contour_douglas_peucker(
         signed_area_mm2: area,
     }
 }
+
+/// Returns `true` if 2D point `(px, py)` is inside or on the boundary of polygon `pts`.
+#[inline]
+pub fn point_in_polygon_vertices(px: f64, py: f64, pts: &[[f64; 2]]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = (pts[i][0], pts[i][1]);
+        let (xj, yj) = (pts[j][0], pts[j][1]);
+        let intersect = ((yi > py) != (yj > py))
+            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+        if intersect {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Computes the minimum squared distance ($\text{mm}^2$) from 2D point `(px, py)` to the boundary of polygon `pts`.
+#[inline]
+pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f64 {
+    let n = pts.len();
+    if n < 2 {
+        return f64::MAX;
+    }
+    let mut min_d2 = f64::MAX;
+    for i in 0..n {
+        let p1 = pts[i];
+        let p2 = pts[(i + 1) % n];
+        let dx = p2[0] - p1[0];
+        let dy = p2[1] - p1[1];
+        let len2 = dx * dx + dy * dy;
+        let d2 = if len2 < 1e-12 {
+            (px - p1[0]) * (px - p1[0]) + (py - p1[1]) * (py - p1[1])
+        } else {
+            let t = (((px - p1[0]) * dx + (py - p1[1]) * dy) / len2).clamp(0.0, 1.0);
+            let qx = p1[0] + t * dx;
+            let qy = p1[1] + t * dy;
+            (px - qx) * (px - qx) + (py - qy) * (py - qy)
+        };
+        if d2 < min_d2 {
+            min_d2 = d2;
+        }
+    }
+    min_d2
+}

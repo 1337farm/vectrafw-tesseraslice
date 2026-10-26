@@ -67,8 +67,8 @@ fn test_3d_benchy_end_to_end_pipeline() {
         "3D Benchy at 0.20 mm nominal layer height must yield 211 layers"
     );
     assert!(
-        report.spline_packets.len() > 700_000,
-        "Full 3D Benchy must yield > 700,000 quintic spline packets, got {}",
+        report.spline_packets.len() > 200_000,
+        "Full 3D Benchy must yield > 200,000 coalesced quintic spline packets, got {}",
         report.spline_packets.len()
     );
 

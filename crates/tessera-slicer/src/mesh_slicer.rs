@@ -732,9 +732,11 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         flags = flags.union(FeedforwardEventFlags::BRICK_STACKED_PERIMETER);
     } else if bead.role_tag.starts_with("Aero::") {
         flags = flags.union(FeedforwardEventFlags::AERO_WINDBREAK_FIN);
+    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
+        flags = flags.union(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN);
     }
 
-    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
+    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") || bead.role_tag.starts_with("Perimeter::Overhang") {
         1
     } else if bead.role_tag.starts_with("Perimeter::") {
         2
@@ -1050,9 +1052,11 @@ pub fn encode_bead_to_vectra_ir_splines(
         flags = flags.union(FeedforwardEventFlags::BRICK_STACKED_PERIMETER);
     } else if bead.role_tag.starts_with("Aero::") {
         flags = flags.union(FeedforwardEventFlags::AERO_WINDBREAK_FIN);
+    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
+        flags = flags.union(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN);
     }
 
-    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
+    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") || bead.role_tag.starts_with("Perimeter::Overhang") {
         1
     } else if bead.role_tag.starts_with("Perimeter::") {
         2

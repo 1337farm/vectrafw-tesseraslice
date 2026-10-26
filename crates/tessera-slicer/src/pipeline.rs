@@ -34,13 +34,15 @@ use crate::infill_patterns::{InfillPatternKind, MultiPatternInfillGenerator};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::overhang_support::OverhangSupportPass;
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
-use crate::polygon_clipper::generate_multiwall_perimeters;
+use crate::polygon_clipper::{
+    generate_multiwall_perimeters, min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
+};
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
 use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
-use vectra_core::math::{ceil_f64, round_f32, sqrt_f32};
+use vectra_core::math::{atan2_f32, ceil_f64, round_f32, sqrt_f32, sqrt_f64};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 
 /// Telemetry and geometry analytics resulting from automated zero-config mesh analysis.
@@ -77,6 +79,7 @@ pub struct TesseraStreamingPipeline {
     pub cumulative_extruder_mm: f32,
     pub plugin_manager: SlicerPluginManager,
     pub overhang_centroids: Option<Vec<[f32; 3]>>,
+    pub previous_contours: Option<Vec<PolygonContour2D>>,
 }
 
 impl TesseraStreamingPipeline {
@@ -90,6 +93,22 @@ impl TesseraStreamingPipeline {
             cumulative_extruder_mm: 0.0,
             plugin_manager: SlicerPluginManager::new(),
             overhang_centroids: None,
+            previous_contours: None,
+        }
+    }
+
+    /// Evaluates the target printing speed for `bead` based on normal feedrate and overhang status.
+    #[inline]
+    pub fn speed_for_bead(&self, bead: &ExtrusionBeadComponent, base_feedrate_mm_s: f32) -> f32 {
+        let cfg = &self.profile.overhang_wall_config;
+        if bead.role_tag.starts_with("Perimeter::Overhang::Severe") {
+            (base_feedrate_mm_s * cfg.overhanging_wall_speeds[2]).max(cfg.min_print_speed_mm_s)
+        } else if bead.role_tag.starts_with("Perimeter::Overhang::Medium") {
+            (base_feedrate_mm_s * cfg.overhanging_wall_speeds[1]).max(cfg.min_print_speed_mm_s)
+        } else if bead.role_tag.starts_with("Perimeter::Overhang") {
+            (base_feedrate_mm_s * cfg.overhanging_wall_speeds[0]).max(cfg.min_print_speed_mm_s)
+        } else {
+            base_feedrate_mm_s
         }
     }
 
@@ -341,6 +360,8 @@ impl TesseraStreamingPipeline {
             );
         }
 
+        let mut layer_has_qualifying_overhang = false;
+
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         for (island_idx, contour) in contours.iter().enumerate() {
             let (perimeters, infill_boundary) = generate_multiwall_perimeters(
@@ -380,6 +401,101 @@ impl TesseraStreamingPipeline {
                         "Perimeter::Inner"
                     },
                 };
+
+                // Evaluate overhang physics on outer perimeters
+                if ring == 0
+                    && layer_index > 0
+                    && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0
+                {
+                    if let Some(ref prev) = self.previous_contours {
+                        let cfg = &self.profile.overhang_wall_config;
+                        let threshold_angle = cfg.overhanging_wall_angle_deg;
+                        let n_pts = poly.vertices.len();
+                        let mut max_overhang_tier = 0usize;
+                        let mut consecutive_len = 0.0f32;
+                        let mut max_consecutive_len = 0.0f32;
+
+                        for i in 0..n_pts {
+                            let p0 = poly.vertices[i];
+                            let p1 = poly.vertices[(i + 1) % n_pts];
+                            let mx = 0.5 * (p0[0] + p1[0]);
+                            let my = 0.5 * (p0[1] + p1[1]);
+                            let seg_len = sqrt_f64((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1])) as f32;
+
+                            let inside_prev = prev.iter().any(|c| point_in_polygon_vertices(mx, my, &c.vertices));
+                            if inside_prev {
+                                consecutive_len = 0.0;
+                                continue;
+                            }
+
+                            let mut min_d2 = f64::MAX;
+                            for c in prev {
+                                let d2 = min_dist_sq_to_polygon_boundary(mx, my, &c.vertices);
+                                if d2 < min_d2 {
+                                    min_d2 = d2;
+                                }
+                            }
+                            let cantilever_d = sqrt_f64(min_d2);
+
+                            // Less than half overhanging is not treated as overhang
+                            if cantilever_d <= 0.5 * wall_w {
+                                consecutive_len = 0.0;
+                                continue;
+                            }
+
+                            // Supported by support pillar/tree is not treated as overhang
+                            let is_supported = if let Some(ref cents) = self.overhang_centroids {
+                                cents.iter().any(|c| {
+                                    let dx = c[0] as f64 - mx;
+                                    let dy = c[1] as f64 - my;
+                                    (dx * dx + dy * dy) < 4.0
+                                })
+                            } else {
+                                false
+                            };
+                            if is_supported {
+                                consecutive_len = 0.0;
+                                continue;
+                            }
+
+                            // Overhang angle relative to horizontal
+                            let theta_deg = atan2_f32(h_mm as f32, cantilever_d as f32) * (180.0 / core::f32::consts::PI);
+                            if theta_deg <= threshold_angle {
+                                let tier = if theta_deg > 45.0 {
+                                    1 // mild
+                                } else if theta_deg > 30.0 {
+                                    2 // medium
+                                } else {
+                                    3 // severe
+                                };
+                                if tier > max_overhang_tier {
+                                    max_overhang_tier = tier;
+                                }
+                                consecutive_len += seg_len;
+                                if consecutive_len > max_consecutive_len {
+                                    max_consecutive_len = consecutive_len;
+                                }
+                            } else {
+                                consecutive_len = 0.0;
+                            }
+                        }
+
+                        if max_overhang_tier > 0 {
+                            if max_consecutive_len >= cfg.min_overhang_segment_length_mm {
+                                layer_has_qualifying_overhang = true;
+                            }
+                            bead.role_tag = match max_overhang_tier {
+                                3 => "Perimeter::Overhang::Severe",
+                                2 => "Perimeter::Overhang::Medium",
+                                _ => "Perimeter::Overhang::Mild",
+                            };
+                            // Scale flow for overhanging wall
+                            for v in &mut bead.vertices {
+                                v.width_mm *= cfg.overhanging_flow_ratio as f64;
+                            }
+                        }
+                    }
+                }
 
                 if self.profile.enable_fuzzy_skin && ring == 0 {
                     let fuzzy_cfg = FuzzySkinConfig {
@@ -651,9 +767,10 @@ impl TesseraStreamingPipeline {
             }
             let report = planner.plan_layer_travel(&layer_beads, contours);
             for bead in &report.ordered_beads {
+                let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
                 let mut seg_pkts = encode_bead_to_vectra_ir_splines(
                     bead,
-                    feedrate_mm_s,
+                    bead_speed,
                     layer_temp_c,
                     layer_fan_pwm,
                     &mut self.cumulative_extruder_mm,
@@ -663,9 +780,10 @@ impl TesseraStreamingPipeline {
         } else {
             for id in layer_entities {
                 if let Some(bead) = self.world.beads.get(&id) {
+                    let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
                     let mut seg_pkts = encode_bead_to_vectra_ir_splines(
                         bead,
-                        feedrate_mm_s,
+                        bead_speed,
                         layer_temp_c,
                         layer_fan_pwm,
                         &mut self.cumulative_extruder_mm,
@@ -674,6 +792,24 @@ impl TesseraStreamingPipeline {
                 }
             }
         }
+
+        // Enforce Minimum Layer Time with Overhang for proper cooling
+        if layer_has_qualifying_overhang && !packets.is_empty() {
+            let cfg = &self.profile.overhang_wall_config;
+            let layer_dur_s: f32 = packets.iter().map(|p| p.duration_ticks as f32 * 0.000_250).sum();
+            if layer_dur_s < cfg.min_layer_time_overhang_s {
+                let max_slowdown = feedrate_mm_s / cfg.min_print_speed_mm_s.max(1.0);
+                let factor = (cfg.min_layer_time_overhang_s / layer_dur_s.max(0.001)).min(max_slowdown);
+                if factor > 1.001 {
+                    for p in &mut packets {
+                        p.duration_ticks = ((p.duration_ticks as f32 * factor) as u32).max(1);
+                        p.crc32c = p.compute_crc32c();
+                    }
+                }
+            }
+        }
+
+        self.previous_contours = Some(contours.to_vec());
 
         // PostVectraIrCompile plugin hook
         self.plugin_manager

@@ -86,6 +86,43 @@ pub struct SynthesizedSliceProfile {
     pub enable_fuzzy_skin: bool,
     pub fuzzy_skin_thickness_mm: f32,
     pub fuzzy_skin_point_distance_mm: f32,
+    pub overhang_wall_config: OverhangWallConfig,
+}
+
+/// Pragmatic, deterministic configuration for overhanging perimeters & cooling physics.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverhangWallConfig {
+    /// Overhanging Wall Angle threshold in degrees [10.0..=90.0]. 90.0 disables overhang processing.
+    pub overhanging_wall_angle_deg: f32,
+    /// Multi-tier speed scaling factors for [mild, medium, severe] overhang angles (e.g. [0.75, 0.50, 0.25]).
+    pub overhanging_wall_speeds: [f32; 3],
+    /// Proportional volumetric flow multiplier for overhanging walls (e.g. 0.90..=1.00).
+    pub overhanging_flow_ratio: f32,
+    /// Minimum time spent on a layer containing qualifying overhangs (seconds) to allow cooling.
+    pub min_layer_time_overhang_s: f32,
+    /// Minimum consecutive overhang segment length (mm) required to trigger `min_layer_time_overhang_s`.
+    pub min_overhang_segment_length_mm: f32,
+    /// Absolute minimum print speed floor (mm/s) to prevent over-dwelling or burning filament.
+    pub min_print_speed_mm_s: f32,
+}
+
+impl Default for OverhangWallConfig {
+    fn default() -> Self {
+        Self::new_default()
+    }
+}
+
+impl OverhangWallConfig {
+    pub const fn new_default() -> Self {
+        Self {
+            overhanging_wall_angle_deg: 60.0,
+            overhanging_wall_speeds: [0.75, 0.50, 0.25],
+            overhanging_flow_ratio: 0.92,
+            min_layer_time_overhang_s: 12.0,
+            min_overhang_segment_length_mm: 2.0,
+            min_print_speed_mm_s: 10.0,
+        }
+    }
 }
 
 /// Candidate $SO(3)$ build-plate Z-axis normal evaluated by Stage 1 orientation search.
@@ -213,6 +250,19 @@ impl MultiObjectiveIntentSolver {
             (8_000.0 + 12_000.0 * w.speed - 4_000.0 * w.quality).clamp(4_000.0, 20_000.0);
         let fir_cutoff_hz = (110.0 + 50.0 * w.speed - 25.0 * w.quality).clamp(80.0, 180.0);
 
+        let overhang_wall_config = OverhangWallConfig {
+            overhanging_wall_angle_deg: (55.0 + 20.0 * w.speed - 15.0 * w.quality).clamp(30.0, 75.0),
+            overhanging_wall_speeds: [
+                (0.75 - 0.10 * w.quality + 0.10 * w.speed).clamp(0.40, 0.90),
+                (0.50 - 0.10 * w.quality + 0.10 * w.speed).clamp(0.25, 0.70),
+                (0.25 - 0.08 * w.quality + 0.05 * w.speed).clamp(0.15, 0.45),
+            ],
+            overhanging_flow_ratio: (0.92 - 0.04 * w.quality).clamp(0.85, 0.98),
+            min_layer_time_overhang_s: (10.0 + 8.0 * w.quality - 4.0 * w.speed).clamp(6.0, 20.0),
+            min_overhang_segment_length_mm: 2.0,
+            min_print_speed_mm_s: 10.0,
+        };
+
         SynthesizedSliceProfile {
             layer_height_mm,
             outer_wall_width_mm,
@@ -236,6 +286,7 @@ impl MultiObjectiveIntentSolver {
             enable_fuzzy_skin: false,
             fuzzy_skin_thickness_mm: 0.30,
             fuzzy_skin_point_distance_mm: 0.80,
+            overhang_wall_config,
         }
     }
 

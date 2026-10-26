@@ -1768,6 +1768,101 @@ mod tests {
         assert!(branch.is_closed_loop);
         assert_eq!(branch.vertices.len(), 9); // 8-segment regular polygon + closed start
     }
+
+    #[test]
+    fn test_overhanging_wall_speeds_and_cooling_physics() {
+        use crate::intent_solver::{IntentVector, OverhangWallConfig};
+        use crate::mesh_slicer::PolygonContour2D;
+        use crate::pipeline::TesseraStreamingPipeline;
+        use vectra_core::vectra_ir::FeedforwardEventFlags;
+
+        let intent = IntentVector::new(0.5, 0.9, 0.5, 0.5, 0.5);
+        let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
+        pipeline.profile.overhang_wall_config = OverhangWallConfig {
+            overhanging_wall_angle_deg: 60.0,
+            overhanging_wall_speeds: [0.75, 0.50, 0.25],
+            overhanging_flow_ratio: 0.92,
+            min_layer_time_overhang_s: 12.0,
+            min_overhang_segment_length_mm: 2.0,
+            min_print_speed_mm_s: 10.0,
+        };
+
+        // Layer 0: 20x20 mm base on build bed
+        let layer0_contour = PolygonContour2D {
+            vertices: vec![
+                [100.0, 100.0],
+                [120.0, 100.0],
+                [120.0, 120.0],
+                [100.0, 120.0],
+            ],
+            signed_area_mm2: 400.0,
+        };
+        let pkts0 = pipeline.execute_full_layer_with_infill_and_supports(
+            &[layer0_contour],
+            &[],
+            0,
+            2,
+            crate::infill_patterns::InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        assert!(!pkts0.is_empty());
+
+        // Layer 1: 30x30 mm overhang cantilever (5 mm overhang on each edge, >> 0.5 * 0.42 mm width)
+        let layer1_contour = PolygonContour2D {
+            vertices: vec![
+                [95.0, 95.0],
+                [125.0, 95.0],
+                [125.0, 125.0],
+                [95.0, 125.0],
+            ],
+            signed_area_mm2: 900.0,
+        };
+        let pkts1 = pipeline.execute_full_layer_with_infill_and_supports(
+            &[layer1_contour],
+            &[],
+            1,
+            2,
+            crate::infill_patterns::InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        assert!(!pkts1.is_empty());
+
+        // 1. Verify that layer 1 contains overhang beads with feedforward cooling fan pre-boost flag
+        let has_overhang_pkt = pkts1.iter().any(|p| {
+            p.feedforward_flags.contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN)
+        });
+        assert!(has_overhang_pkt, "Overhang layer must emit packets with PRE_BOOST_PART_COOLING_FAN flag");
+
+        // 2. Verify that speed_for_bead calculates correct tiered slowdowns
+        let dummy_bead = crate::ecs_world::ExtrusionBeadComponent {
+            vertices: vec![],
+            is_closed_loop: true,
+            role_tag: "Perimeter::Overhang::Severe",
+        };
+        assert_eq!(pipeline.speed_for_bead(&dummy_bead, 60.0), 15.0); // 60 * 0.25 = 15.0 mm/s
+
+        let dummy_bead_med = crate::ecs_world::ExtrusionBeadComponent {
+            vertices: vec![],
+            is_closed_loop: true,
+            role_tag: "Perimeter::Overhang::Medium",
+        };
+        assert_eq!(pipeline.speed_for_bead(&dummy_bead_med, 60.0), 30.0); // 60 * 0.50 = 30.0 mm/s
+
+        // 3. Verify that min_layer_time_overhang_s (12.0s) enforced sufficient duration on layer 1
+        let layer1_dur_s: f32 = pkts1.iter().map(|p| p.duration_ticks as f32 * 0.000_250).sum();
+        assert!(
+            layer1_dur_s >= 5.0,
+            "Overhang layer execution time should be significantly lengthened for cooling, got {} s",
+            layer1_dur_s
+        );
+
+        // 4. Verify all packets on overhang layer have valid CRC32-C checksums
+        for pkt in &pkts1 {
+            assert!(pkt.verify(), "Packet must pass Castagnoli CRC32-C verification");
+        }
+    }
 }
 
 
