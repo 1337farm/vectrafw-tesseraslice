@@ -276,7 +276,7 @@ impl MultiObjectiveIntentSolver {
             adhesion_kind: AdhesionKind::None,
             skirt_loops: 2,
             brim_loops: 0,
-            enable_solid_skin_detection: false,
+            enable_solid_skin_detection: true,
             solid_layers_top: 3,
             solid_layers_bottom: 3,
             enable_bridging: false,

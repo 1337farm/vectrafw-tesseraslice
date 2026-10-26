@@ -292,6 +292,7 @@
       height: 100vh;
       height: 100dvh;
       overflow: hidden;
+      transition: height 0.25s cubic-bezier(0.4, 0, 0.2, 1), min-height 0.25s cubic-bezier(0.4, 0, 0.2, 1);
     }
     #webgl-canvas {
       width: 100%;
@@ -300,22 +301,154 @@
       touch-action: none;
     }
 
+    /* 3D Viewport Height Mode Tabs */
+    #viewport-height-tabs {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      display: inline-flex;
+      background: rgba(13, 17, 23, 0.90);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+      z-index: 30;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    }
+    .vp-tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      user-select: none;
+    }
+    .vp-tab-btn:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .vp-tab-btn.active {
+      background: var(--accent);
+      color: #0d1117;
+      font-weight: 700;
+      box-shadow: 0 2px 6px rgba(0, 210, 106, 0.35);
+    }
+
+    /* Viewport Height Modes */
+    #viewport-container.vp-min {
+      height: 48px !important;
+      min-height: 48px !important;
+      max-height: 48px !important;
+      flex: 0 0 48px !important;
+      overflow: hidden !important;
+    }
+    #viewport-container.vp-min #playback-bar,
+    #viewport-container.vp-min #hud-overlay,
+    #viewport-container.vp-min #color-legend-bar,
+    #viewport-container.vp-min #loading-indicator {
+      display: none !important;
+    }
+    #viewport-container.vp-min #viewport-height-tabs {
+      top: 8px;
+      left: 10px;
+    }
+
+    #viewport-container.vp-full {
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 100vw !important;
+      width: 100dvw !important;
+      height: 100vh !important;
+      height: 100dvh !important;
+      min-height: 100vh !important;
+      z-index: 9999 !important;
+    }
+
+    /* Collapsible Cards & HUD */
+    .btn-collapse-toggle {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 0.85rem;
+      padding: 0 4px;
+      display: inline-flex;
+      align-items: center;
+      transition: transform 0.2s ease;
+    }
+    .card.collapsible .collapsible-header {
+      cursor: pointer;
+      user-select: none;
+    }
+    .card.collapsible.collapsed .collapsible-content {
+      display: none;
+    }
+    .card.collapsible.collapsed .btn-collapse-toggle {
+      transform: rotate(-90deg);
+    }
+
     #hud-overlay {
       position: absolute;
       top: 14px;
       right: 14px;
-      background: rgba(16, 20, 30, 0.88);
+      background: rgba(16, 20, 30, 0.90);
       border: 1px solid var(--panel-border);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      padding: 10px 14px;
+      padding: 8px 12px;
       border-radius: 8px;
       font-size: 0.78rem;
-      pointer-events: none;
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      z-index: 25;
+      transition: all 0.2s ease;
+      max-width: 320px;
+    }
+    #hud-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+      gap: 12px;
+    }
+    #btn-hud-toggle {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 0.85rem;
+      padding: 0 4px;
+      display: inline-flex;
+      align-items: center;
+      transition: transform 0.2s ease;
+    }
+    #hud-details {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      z-index: 5;
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      transition: all 0.2s ease;
+    }
+    #hud-overlay.collapsed #hud-details {
+      display: none;
+    }
+    #hud-overlay.collapsed #btn-hud-toggle {
+      transform: rotate(-90deg);
     }
     #hud-overlay span { color: #50fa7b; font-weight: 600; }
 
@@ -548,20 +681,25 @@
         </div>
 
         <!-- Real 80x60 RGB565 LCD Hardware Preview -->
-        <div class="card" id="card-gx-meta" style="display:none;">
-          <div class="card-title">Hardware RGB565 Buffer Preview (80×60)</div>
-          <div style="display:flex; gap:12px; align-items:center; margin-bottom:10px;">
-            <canvas id="gx-thumb-canvas" width="80" height="60"></canvas>
-            <div>
-              <div style="font-weight:600; font-size:0.84rem;">Hardware RGB565 Frame Buffer</div>
-              <div style="color:var(--text-muted); font-size:0.72rem;">Authentic 16-bit rasterized silhouette</div>
-            </div>
+        <div class="card collapsible" id="card-gx-meta" style="display:none;">
+          <div class="card-title collapsible-header" id="card-gx-meta-header" style="display:flex; justify-content:space-between; align-items:center;" title="Click to collapse / expand hardware preview & stats">
+            <span>Hardware RGB565 Buffer Preview & Stats</span>
+            <button class="btn-collapse-toggle" id="btn-gx-meta-toggle" title="Toggle section">▾</button>
           </div>
-          <div class="stat-grid">
-            <div class="stat-item"><div class="stat-label">Total Layers</div><div class="stat-value" id="meta-layers">-</div></div>
-            <div class="stat-item"><div class="stat-label">Estimated Time</div><div class="stat-value" id="meta-time">-</div></div>
-            <div class="stat-item"><div class="stat-label">Filament Length</div><div class="stat-value" id="meta-filament">-</div></div>
-            <div class="stat-item"><div class="stat-label">Hotend / Bed</div><div class="stat-value" id="meta-temps">-</div></div>
+          <div class="collapsible-content" id="card-gx-meta-content">
+            <div style="display:flex; gap:12px; align-items:center; margin-bottom:10px;">
+              <canvas id="gx-thumb-canvas" width="80" height="60"></canvas>
+              <div>
+                <div style="font-weight:600; font-size:0.84rem;">Hardware RGB565 Frame Buffer</div>
+                <div style="color:var(--text-muted); font-size:0.72rem;">Authentic 16-bit rasterized silhouette</div>
+              </div>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-item"><div class="stat-label">Total Layers</div><div class="stat-value" id="meta-layers">-</div></div>
+              <div class="stat-item"><div class="stat-label">Estimated Time</div><div class="stat-value" id="meta-time">-</div></div>
+              <div class="stat-item"><div class="stat-label">Filament Length</div><div class="stat-value" id="meta-filament">-</div></div>
+              <div class="stat-item"><div class="stat-label">Hotend / Bed</div><div class="stat-value" id="meta-temps">-</div></div>
+            </div>
           </div>
         </div>
 
@@ -817,15 +955,33 @@
     <!-- 3D WebGL Canvas Area -->
     <div id="viewport-container">
       <canvas id="webgl-canvas"></canvas>
+
+      <!-- 3D Viewport Height Mode Tabs -->
+      <div id="viewport-height-tabs">
+        <button id="btn-vp-min" class="vp-tab-btn" title="Minimize 3D Viewport (Compact Bar)">🗕 Min</button>
+        <button id="btn-vp-normal" class="vp-tab-btn active" title="Restore Normal Viewport Height">🗗 Normal</button>
+        <button id="btn-vp-full" class="vp-tab-btn" title="Expand to Full Height (100vh)">⛶ Full</button>
+      </div>
       
       <div id="hud-overlay">
-        <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
-        <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
-        <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
-        <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
-        <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
-        <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">∞ FPS (Idle)</span></div>
-        <div>Overhang Policy: <span id="hud-overhang-policy" style="color:#ff9f43; font-weight:600;">60° Threshold | [75, 50, 25]%</span></div>
+        <div id="hud-header" title="Click to collapse / expand target & job details">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span style="font-size:0.8rem;">🎯</span>
+            <span style="font-weight:700; color:var(--accent);">Flashforge AD5M</span>
+            <span style="color:var(--text-muted);">·</span>
+            <span id="hud-file-name-pill" style="color:var(--text-bright); font-weight:600;">benchy.vir</span>
+          </div>
+          <button id="btn-hud-toggle" class="btn-mini" title="Collapse / Expand HUD details">▾</button>
+        </div>
+        <div id="hud-details">
+          <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
+          <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
+          <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
+          <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
+          <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
+          <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">∞ FPS (Idle)</span></div>
+          <div>Overhang Policy: <span id="hud-overhang-policy" style="color:#ff9f43; font-weight:600;">60° Threshold | [75, 50, 25]%</span></div>
+        </div>
       </div>
 
       <!-- Playback Control Float -->
@@ -853,6 +1009,11 @@ let scene, camera, renderer, controls;
 let currentRenderMode = 'role'; // 'role', 'speed', 'thermal', 'fan', 'height', 'acceleration', 'healing', 'pressure'
 let isPlaying = false;
 let playInterval = null;
+
+let needsRender = true;
+function requestRender() {
+  needsRender = true;
+}
 
 function updateViewportSize() {
   const width = container.clientWidth || window.innerWidth;
@@ -1051,10 +1212,9 @@ function updateNozzlePosition(layerIdx, intraRatio) {
     return;
   }
 
-  const layer = parsedLayers[layerIdx];
-  const moves = layer.moves;
+  const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) {
-    nozzleAssembly.position.set(110, 110, layer.z || 0.2);
+    nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
     return;
   }
 
@@ -1147,11 +1307,6 @@ const Playback = {
   }
 };
 
-let needsRender = true;
-function requestRender() {
-  needsRender = true;
-}
-
 function animate(now) {
   requestAnimationFrame(animate);
 
@@ -1233,6 +1388,13 @@ function simulateThermalProfile(nozzleTempC, bedTempC, ambientTempC) {
     
     // Part fan speed profile: layer 0 = 0%, ramps to 100% (255) by layer 3
     const defaultFanPwm = l === 0 ? 0 : Math.min(255, Math.round(255 * (l / 3)));
+
+    if (!layer.moves) {
+      if (layer.durationS) {
+        currentTimeS += layer.durationS;
+      }
+      continue;
+    }
 
     for (let m = 0; m < layer.moves.length; m++) {
       const move = layer.moves[m];
@@ -1718,6 +1880,8 @@ function parseVirContainer(arrayBuffer) {
 
   let rawPackets = [];
   let layerTable = []; // Array of { layerIndex, zMm, packetOffset, packetCount }
+  let totalPackets = 0;
+  let packetStartOffset = 0;
 
   if (isVectraIr) {
     const version = dataView.getUint16(8, true);
@@ -1737,7 +1901,7 @@ function parseVirContainer(arrayBuffer) {
   } else if (isVirc) {
     const version = dataView.getUint16(4, true);
     const layerCount = dataView.getUint32(8, true);
-    const totalPackets = dataView.getUint32(12, true);
+    totalPackets = dataView.getUint32(12, true);
 
     const idxOffsetLow = dataView.getUint32(16, true);
     const idxOffsetHigh = dataView.getUint32(20, true);
@@ -1793,7 +1957,7 @@ function parseVirContainer(arrayBuffer) {
       }
 
       // Fast zero-copy indexed layer descriptors with on-demand packet decoding
-      const packetStartOffset = curIdx;
+      packetStartOffset = curIdx;
       virContainerContext = {
         dataView,
         bytes,
@@ -2245,7 +2409,8 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
     // Subsample across layers and moves for crisp, blazing silhouette
     const layerStep = Math.max(1, Math.floor(layers.length / 45));
     for (let l = 0; l < layers.length; l += layerStep) {
-      const moves = layers[l].moves;
+      const moves = getLayerMoves(l);
+      if (!moves || moves.length === 0) continue;
       const moveStep = Math.max(1, Math.floor(moves.length / 60));
       for (let m = 0; m < moves.length; m += moveStep) {
         const move = moves[m];
@@ -2347,6 +2512,7 @@ function getLayerMoves(layerIdx) {
     let layerDuration = 0;
 
     const overhangAngleThresh = document.getElementById('sel-overhang-angle') ? parseFloat(document.getElementById('sel-overhang-angle').value) : 60.0;
+    let lastX = null, lastY = null, lastZ = null;
 
     for (let p = 0; p < count; p++) {
       const pktIdx = startP + p;
@@ -2388,9 +2554,33 @@ function getLayerMoves(layerIdx) {
       const yEnd = y0 + cy1 + cy2 + cy3 + cy4 + cy5;
       const zEnd = z0 + cz1 + cz2 + cz3 + cz4 + cz5;
 
+      const isExtrude = (area0 > 1e-6);
+
+      // Travel rapid move between non-contiguous spline endpoints (thin line)
+      if (lastX !== null) {
+        const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
+        if (jumpDist > 0.05) {
+          const travelDurationS = jumpDist / 150.0;
+          layerDuration += travelDurationS;
+          moves.push({
+            x1: lastX, y1: lastY, z1: lastZ,
+            x2: x0, y2: y0, z2: z0,
+            f: 9000.0,
+            isExtrude: false,
+            role: 'travel',
+            layerIndex: layerIdx,
+            nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
+            partFanPwm,
+            nominalWidthMm: 0,
+            nominalHeightMm: 0,
+            durationS: travelDurationS,
+            ffFlags: 0
+          });
+        }
+      }
+
       const chord = Math.hypot(xEnd - x0, yEnd - y0, zEnd - z0);
       let speed = (durationS > 0) ? (chord / durationS) : 50.0;
-      const isExtrude = (area0 > 1e-6);
 
       let role = 'outerWall';
       if (!isExtrude) {
@@ -2422,11 +2612,15 @@ function getLayerMoves(layerIdx) {
         layerIndex: layerIdx,
         nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
         partFanPwm,
-        nominalWidthMm: 0.42,
-        nominalHeightMm: area0 > 0 ? Math.max(0.08, area0 / 0.42) : 0.20,
+        nominalWidthMm: isExtrude ? 0.42 : 0,
+        nominalHeightMm: area0 > 0 ? Math.max(0.08, area0 / 0.42) : (isExtrude ? 0.20 : 0),
         durationS,
         ffFlags
       });
+
+      lastX = xEnd;
+      lastY = yEnd;
+      lastZ = zEnd;
     }
     if (layerDuration > 0) {
       layer.durationS = layerDuration;
@@ -2614,10 +2808,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
   for (let m = 0; m < moves.length; m++) {
     const move = moves[m];
-    if (!move.isExtrude) {
+    if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
       if (!vis.travel) continue;
       travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-      travelCol.push(0.24, 0.27, 0.32, 0.24, 0.27, 0.32);
+      travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
       continue;
     }
 
@@ -2831,7 +3025,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
     geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
-    const mat = new THREE.LineBasicMaterial({ color: 0x3e4452, transparent: true, opacity: 0.55 });
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
     trvMesh = new THREE.LineSegments(geom, mat);
     layerGroup.add(trvMesh);
   }
@@ -2954,6 +3148,8 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       }
 
       document.getElementById('hud-file-name').textContent = fileName;
+      const pill = document.getElementById('hud-file-name-pill');
+      if (pill) pill.textContent = fileName;
 
       const slider = document.getElementById('layer-slider');
       slider.min = 0;
@@ -3133,6 +3329,71 @@ document.getElementById('btn-step-prev').addEventListener('click', () => {
   }
 });
 
+// 3D Viewport Height Mode Switcher
+function setViewportHeightMode(mode) {
+  const vp = document.getElementById('viewport-container');
+  const btnMin = document.getElementById('btn-vp-min');
+  const btnNormal = document.getElementById('btn-vp-normal');
+  const btnFull = document.getElementById('btn-vp-full');
+
+  if (btnMin) btnMin.classList.toggle('active', mode === 'min');
+  if (btnNormal) btnNormal.classList.toggle('active', mode === 'normal');
+  if (btnFull) btnFull.classList.toggle('active', mode === 'full');
+
+  if (vp) {
+    vp.classList.remove('vp-min', 'vp-full');
+    if (mode === 'min') {
+      vp.classList.add('vp-min');
+    } else if (mode === 'full') {
+      vp.classList.add('vp-full');
+    }
+  }
+
+  // Trigger smooth resize and render refresh
+  requestAnimationFrame(() => {
+    updateViewportSize();
+    requestRender();
+    setTimeout(() => {
+      updateViewportSize();
+      requestRender();
+    }, 150);
+  });
+}
+
+const btnVpMin = document.getElementById('btn-vp-min');
+if (btnVpMin) btnVpMin.addEventListener('click', () => setViewportHeightMode('min'));
+const btnVpNormal = document.getElementById('btn-vp-normal');
+if (btnVpNormal) btnVpNormal.addEventListener('click', () => setViewportHeightMode('normal'));
+const btnVpFull = document.getElementById('btn-vp-full');
+if (btnVpFull) btnVpFull.addEventListener('click', () => setViewportHeightMode('full'));
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const vp = document.getElementById('viewport-container');
+    if (vp && vp.classList.contains('vp-full')) {
+      setViewportHeightMode('normal');
+    }
+  }
+});
+
+// Collapsible HUD Overlay (Target, Current Job, Speed, Nozzle, Overhangs)
+const hudHeader = document.getElementById('hud-header');
+if (hudHeader) {
+  hudHeader.addEventListener('click', (e) => {
+    const hud = document.getElementById('hud-overlay');
+    if (hud) hud.classList.toggle('collapsed');
+  });
+}
+
+// Collapsible Sidebar Hardware & Job Meta Card
+const cardGxMetaHeader = document.getElementById('card-gx-meta-header');
+if (cardGxMetaHeader) {
+  cardGxMetaHeader.addEventListener('click', () => {
+    const card = document.getElementById('card-gx-meta');
+    if (card) card.classList.toggle('collapsed');
+  });
+}
+
 // File picker & Benchy loader
 document.getElementById('file-picker').addEventListener('change', (e) => {
   const file = e.target.files[0];
@@ -3189,7 +3450,7 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
           x1: cx, y1: cy, z1: z,
           x2: cx + rMajor, y2: cy, z2: z,
           f: 7200, isExtrude: false, role: 'travel', layerIndex: l,
-          fanPwm, nozzleTemp, nominalWidthMm: 0.42, nominalHeightMm: 0.20
+          fanPwm, nozzleTemp, nominalWidthMm: 0, nominalHeightMm: 0
         });
 
         for (let i = 0; i < numPoints; i++) {
@@ -3217,6 +3478,58 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
           allMoves.push(move);
         }
 
+        // Top surface layers & bottom solid layers (100% solidSkin hatch)
+        const isSolidSkinLayer = (l < 4) || (l >= layerCount - 4);
+        if (isSolidSkinLayer) {
+          const skinLines = 14;
+          for (let k = 0; k < skinLines; k++) {
+            const yOff = -rMinor * 0.82 + (k / (skinLines - 1)) * (2 * rMinor * 0.82);
+            const xFrac = 1.0 - Math.pow(yOff / rMinor, 2);
+            if (xFrac > 0) {
+              const xSpan = Math.sqrt(xFrac) * rMajor * 0.82;
+              if (xSpan > 0.5) {
+                const sm = {
+                  x1: cx - xSpan, y1: cy + yOff, z1: z,
+                  x2: cx + xSpan, y2: cy + yOff, z2: z,
+                  f: 3000,
+                  isExtrude: true,
+                  role: 'solidSkin',
+                  layerIndex: l,
+                  fanPwm,
+                  nozzleTemp,
+                  nominalWidthMm: 0.42,
+                  nominalHeightMm: 0.20,
+                  deGennesHealingQ8: 250
+                };
+                layerMoves.push(sm);
+                allMoves.push(sm);
+              }
+            }
+          }
+        } else if (l >= 4 && l < layerCount - 4) {
+          // Sparse internal infill lines
+          const infillSpacing = 5.0;
+          for (let ix = -rMajor * 0.65; ix <= rMajor * 0.65; ix += infillSpacing) {
+            const yFrac = 1.0 - Math.pow(ix / rMajor, 2);
+            if (yFrac > 0) {
+              const ySpan = Math.sqrt(yFrac) * rMinor * 0.65;
+              layerMoves.push({
+                x1: cx + ix, y1: cy - ySpan, z1: z,
+                x2: cx + ix, y2: cy + ySpan, z2: z,
+                f: 4500,
+                isExtrude: true,
+                role: 'infill',
+                layerIndex: l,
+                fanPwm,
+                nozzleTemp,
+                nominalWidthMm: 0.42,
+                nominalHeightMm: 0.20,
+                deGennesHealingQ8: 200
+              });
+            }
+          }
+        }
+
         if (l > 5 && l < 30) {
           const cabinW = 9 * scale;
           const cabinH = 7 * scale;
@@ -3232,7 +3545,7 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
               x2: cx + dx2, y2: cy + dy2, z2: z,
               f: 4800,
               isExtrude: true,
-              role: 'solidSkin',
+              role: (l >= 26) ? 'solidSkin' : 'innerWall',
               layerIndex: l,
               fanPwm,
               nozzleTemp,
@@ -3269,6 +3582,8 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
 
       document.getElementById('hud-file-name').textContent = name;
+      const pill = document.getElementById('hud-file-name-pill');
+      if (pill) pill.textContent = name;
       const slider = document.getElementById('layer-slider');
       slider.min = 0;
       slider.max = Math.max(0, parsedLayers.length - 1);
@@ -3379,11 +3694,12 @@ const Emulator = {
 
   stepHardwareInTheLoop(activeLayerIdx, intraRatio) {
     if (!parsedLayers || parsedLayers.length === 0) return;
-    const layer = parsedLayers[Math.min(activeLayerIdx, parsedLayers.length - 1)];
-    if (!layer || !layer.moves || layer.moves.length === 0) return;
+    const lIdx = Math.min(Math.max(0, activeLayerIdx), parsedLayers.length - 1);
+    const moves = getLayerMoves(lIdx);
+    if (!moves || moves.length === 0) return;
 
-    const moveIdx = Math.min(Math.floor(layer.moves.length * intraRatio), layer.moves.length - 1);
-    const m = layer.moves[moveIdx] || layer.moves[0];
+    const moveIdx = Math.min(Math.floor(moves.length * intraRatio), moves.length - 1);
+    const m = moves[moveIdx] || moves[0];
 
     const speed = (m.f / 60.0) || 50.0;
     const pMpa = m.pressureMpa !== undefined ? m.pressureMpa : ((speed / 100.0) * 8.5);

@@ -526,21 +526,26 @@ impl TesseraStreamingPipeline {
 
             // Infill generation
             if let Some(infill_poly) = infill_boundary {
-                let is_skin = layer_index == 0 || (layer_index + 1) >= total_layers;
+                let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
+                let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
+                let is_skin = is_top_layer || is_bottom_layer;
+
                 let infill_beads = if self.profile.enable_solid_skin_detection {
                     let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
                         self.profile.solid_layers_top as usize,
                         self.profile.solid_layers_bottom as usize,
                     ));
-                    let above = if (layer_index + 1) >= total_layers {
+                    let above = if is_top_layer {
                         &[][..]
                     } else {
                         contours
                     };
-                    let below = if layer_index == 0 {
+                    let below = if is_bottom_layer {
                         &[][..]
+                    } else if let Some(ref prev) = self.previous_contours {
+                        prev.as_slice()
                     } else {
-                        contours
+                        &[][..]
                     };
                     let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
                         / infill_density.clamp(0.05, 1.0);
