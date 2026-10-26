@@ -301,21 +301,113 @@
       touch-action: none;
     }
 
+    /* 3D Viewport Header Bar (Unified Toolbar) */
+    #viewport-topbar {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      z-index: 25;
+      pointer-events: none;
+      gap: 10px;
+    }
+
+    /* Target & Current Job Overlay Dropdown */
+    #hud-overlay {
+      pointer-events: auto;
+      position: relative;
+      display: inline-flex;
+      flex-direction: column;
+      max-width: calc(100% - 150px);
+    }
+    #hud-header {
+      background: rgba(16, 20, 30, 0.92);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      user-select: none;
+    }
+    #hud-header:hover {
+      border-color: var(--accent);
+      background: rgba(22, 28, 42, 0.96);
+    }
+    .hud-target-name {
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .hud-sep {
+      color: var(--text-muted);
+    }
+    #hud-file-name-pill {
+      color: #fff;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 140px;
+      display: inline-block;
+      vertical-align: middle;
+    }
+    .hud-chevron {
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      transition: transform 0.2s ease;
+      margin-left: 2px;
+    }
+    #hud-overlay.collapsed .hud-chevron {
+      transform: rotate(-90deg);
+    }
+    #hud-details {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      background: rgba(16, 20, 30, 0.96);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 260px;
+      max-width: 320px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+      z-index: 50;
+      transition: all 0.2s ease;
+    }
+    #hud-overlay.collapsed #hud-details {
+      display: none;
+    }
+    #hud-details span { color: #50fa7b; font-weight: 600; }
+
     /* 3D Viewport Height Mode Tabs */
     #viewport-height-tabs {
-      position: absolute;
-      top: 14px;
-      left: 14px;
+      pointer-events: auto;
       display: inline-flex;
-      background: rgba(13, 17, 23, 0.90);
+      background: rgba(13, 17, 23, 0.92);
       border: 1px solid var(--panel-border);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       border-radius: 8px;
       padding: 3px;
       gap: 3px;
-      z-index: 30;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      flex-shrink: 0;
     }
     .vp-tab-btn {
       background: transparent;
@@ -323,7 +415,7 @@
       color: var(--text-muted);
       font-size: 0.72rem;
       font-weight: 600;
-      padding: 4px 10px;
+      padding: 4px 8px;
       border-radius: 5px;
       cursor: pointer;
       transition: all 0.15s ease;
@@ -331,6 +423,7 @@
       align-items: center;
       gap: 4px;
       user-select: none;
+      white-space: nowrap;
     }
     .vp-tab-btn:hover {
       color: #ffffff;
@@ -352,14 +445,18 @@
       overflow: hidden !important;
     }
     #viewport-container.vp-min #playback-bar,
-    #viewport-container.vp-min #hud-overlay,
-    #viewport-container.vp-min #color-legend-bar,
     #viewport-container.vp-min #loading-indicator {
       display: none !important;
     }
-    #viewport-container.vp-min #viewport-height-tabs {
-      top: 8px;
+    #viewport-container.vp-min #viewport-topbar {
+      top: 6px;
       left: 10px;
+      right: 10px;
+      height: 36px;
+      align-items: center;
+    }
+    #viewport-container.vp-min #hud-details {
+      display: none !important;
     }
 
     #viewport-container.vp-full {
@@ -374,7 +471,7 @@
       z-index: 9999 !important;
     }
 
-    /* Collapsible Cards & HUD */
+    /* Collapsible Cards */
     .btn-collapse-toggle {
       background: transparent;
       border: none;
@@ -397,60 +494,29 @@
       transform: rotate(-90deg);
     }
 
-    #hud-overlay {
-      position: absolute;
-      top: 14px;
-      right: 14px;
-      background: rgba(16, 20, 30, 0.90);
-      border: 1px solid var(--panel-border);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      padding: 8px 12px;
-      border-radius: 8px;
-      font-size: 0.78rem;
-      pointer-events: auto;
-      display: flex;
-      flex-direction: column;
-      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
-      z-index: 25;
-      transition: all 0.2s ease;
-      max-width: 320px;
+    @media (max-width: 540px) {
+      #viewport-topbar {
+        top: 6px;
+        left: 6px;
+        right: 6px;
+        gap: 6px;
+      }
+      #hud-header {
+        padding: 5px 8px;
+        font-size: 0.72rem;
+        gap: 3px;
+      }
+      #hud-file-name-pill {
+        max-width: 80px;
+      }
+      .vp-tab-btn {
+        padding: 4px 6px;
+        font-size: 0.78rem;
+      }
+      .vp-tab-btn .vp-label {
+        display: none;
+      }
     }
-    #hud-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      cursor: pointer;
-      user-select: none;
-      gap: 12px;
-    }
-    #btn-hud-toggle {
-      background: transparent;
-      border: none;
-      color: var(--text-muted);
-      cursor: pointer;
-      font-size: 0.85rem;
-      padding: 0 4px;
-      display: inline-flex;
-      align-items: center;
-      transition: transform 0.2s ease;
-    }
-    #hud-details {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      margin-top: 6px;
-      padding-top: 6px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      transition: all 0.2s ease;
-    }
-    #hud-overlay.collapsed #hud-details {
-      display: none;
-    }
-    #hud-overlay.collapsed #btn-hud-toggle {
-      transform: rotate(-90deg);
-    }
-    #hud-overlay span { color: #50fa7b; font-weight: 600; }
 
     #playback-bar {
       position: absolute;
@@ -956,31 +1022,39 @@
     <div id="viewport-container">
       <canvas id="webgl-canvas"></canvas>
 
-      <!-- 3D Viewport Height Mode Tabs -->
-      <div id="viewport-height-tabs">
-        <button id="btn-vp-min" class="vp-tab-btn" title="Minimize 3D Viewport (Compact Bar)">🗕 Min</button>
-        <button id="btn-vp-normal" class="vp-tab-btn active" title="Restore Normal Viewport Height">🗗 Normal</button>
-        <button id="btn-vp-full" class="vp-tab-btn" title="Expand to Full Height (100vh)">⛶ Full</button>
-      </div>
-      
-      <div id="hud-overlay">
-        <div id="hud-header" title="Click to collapse / expand target & job details">
-          <div style="display:flex; align-items:center; gap:6px;">
-            <span style="font-size:0.8rem;">🎯</span>
-            <span style="font-weight:700; color:var(--accent);">Flashforge AD5M</span>
-            <span style="color:var(--text-muted);">·</span>
-            <span id="hud-file-name-pill" style="color:var(--text-bright); font-weight:600;">benchy.vir</span>
+      <!-- 3D Viewport Header Bar (Unified Toolbar) -->
+      <div id="viewport-topbar">
+        <!-- Target & Current Job Badge with Dropdown Details -->
+        <div id="hud-overlay" class="collapsed">
+          <div id="hud-header" title="Click to expand / collapse target and job details">
+            <span style="font-size:0.82rem;">🎯</span>
+            <span class="hud-target-name">AD5M</span>
+            <span class="hud-sep">·</span>
+            <span id="hud-file-name-pill">benchy.vir</span>
+            <span id="btn-hud-toggle" class="hud-chevron">▾</span>
           </div>
-          <button id="btn-hud-toggle" class="btn-mini" title="Collapse / Expand HUD details">▾</button>
+          <div id="hud-details">
+            <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
+            <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
+            <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
+            <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
+            <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
+            <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">∞ FPS (Idle)</span></div>
+            <div>Overhang Policy: <span id="hud-overhang-policy" style="color:#ff9f43; font-weight:600;">60° Threshold | [75, 50, 25]%</span></div>
+          </div>
         </div>
-        <div id="hud-details">
-          <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
-          <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
-          <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
-          <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
-          <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
-          <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">∞ FPS (Idle)</span></div>
-          <div>Overhang Policy: <span id="hud-overhang-policy" style="color:#ff9f43; font-weight:600;">60° Threshold | [75, 50, 25]%</span></div>
+
+        <!-- 3D Viewport Height Mode Switcher -->
+        <div id="viewport-height-tabs">
+          <button id="btn-vp-min" class="vp-tab-btn" title="Minimize Viewport (Compact Bar)">
+            <span class="vp-icon">🗕</span><span class="vp-label">Min</span>
+          </button>
+          <button id="btn-vp-normal" class="vp-tab-btn active" title="Restore Normal Viewport Height">
+            <span class="vp-icon">🗗</span><span class="vp-label">Normal</span>
+          </button>
+          <button id="btn-vp-full" class="vp-tab-btn" title="Expand to Full Height (100vh)">
+            <span class="vp-icon">⛶</span><span class="vp-label">Full</span>
+          </button>
         </div>
       </div>
 
@@ -3380,10 +3454,18 @@ window.addEventListener('keydown', (e) => {
 const hudHeader = document.getElementById('hud-header');
 if (hudHeader) {
   hudHeader.addEventListener('click', (e) => {
+    e.stopPropagation();
     const hud = document.getElementById('hud-overlay');
     if (hud) hud.classList.toggle('collapsed');
   });
 }
+
+document.addEventListener('click', (e) => {
+  const hud = document.getElementById('hud-overlay');
+  if (hud && !hud.contains(e.target) && !hud.classList.contains('collapsed')) {
+    hud.classList.add('collapsed');
+  }
+});
 
 // Collapsible Sidebar Hardware & Job Meta Card
 const cardGxMetaHeader = document.getElementById('card-gx-meta-header');
