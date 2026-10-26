@@ -41,6 +41,8 @@ recent_errors = []
 MAX_RECENT_ERRORS = 100
 
 class ErrorReportingHandler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def __init__(self, *args, **kwargs):
         self._is_gzipped = False
         super().__init__(*args, directory=DIRECTORY, **kwargs)
@@ -186,7 +188,10 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
                 bufsize=1
             )
 
-            for line in proc.stdout:
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    break
                 clean = line.strip()
                 if clean:
                     chunk = f"data: {clean}\n\n".encode("utf-8")

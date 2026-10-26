@@ -1737,7 +1737,7 @@ const Playback = {
     const layer = parsedLayers[curLayer];
     // Normalize layer simulation pace so slow preheats/calibration moves (e.g. 200s layer 0) don't stall the animation
     const rawDuration = (layer && layer.durationS && layer.durationS > 0.1 && layer.durationS < 90.0) ? layer.durationS : 4.0;
-    const simDurationS = Math.min(8.0, Math.max(1.5, rawDuration * 0.25));
+    const simDurationS = Math.min(18.0, Math.max(1.5, rawDuration));
     const deltaIntra = (dt / simDurationS) * 1000.0 * this.speedMultiplier;
     curIntra += deltaIntra;
 
@@ -4815,6 +4815,9 @@ async function streamLiveSlicePipeline() {
           const pct = totalLayers > 0 ? Math.round(((layerIdx + 1) / totalLayers) * 100) : 50;
           updateStreamProgressPill(`Optimizing Layer ${layerIdx + 1} / ${totalLayers}`, pct, `${layerIdx + 1}/${totalLayers} (${pct}%) · Z=${ev.z.toFixed(2)}mm`);
           requestRender();
+          if (layerIdx % 2 === 0) {
+            await new Promise(r => requestAnimationFrame(r));
+          }
         } else if (ev.event === 'complete') {
           Telemetry.log('info', `[Slicer Stream] Complete: ${ev.total_layers} layers in ${ev.duration_s ? ev.duration_s.toFixed(1) : 0}s (${ev.filament_m || 0}m).`);
           updateStreamProgressPill('Slicing & Optimization Complete', 100, `Done: ${ev.total_layers} layers (${ev.filament_m || 0}m)`);
