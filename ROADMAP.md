@@ -181,3 +181,47 @@ flowchart TD
   2. **Layer-by-layer animated playback & Resilience Fallbacks**:
      - Full interactive scrubber, playback loop, and synchronized telemetry legend bars.
      - Offline / fetch-failure procedural calibration model generator ensuring 3D WebGL canvas remains fully operational under any network condition.
+
+---
+
+## Tier 5: Phase 3 — Sub-Second Slicing, Zero Micro-Stutter & Firmware Belt/Pole VFA Cancellation
+
+### Task 11: 10×–20× Faster Slicing Engine & Curvature-Adaptive $C^4$ Spline Coalescing
+* **Complexity**: High (Computational geometry optimization, spatial indexing, pentadiagonal B-spline coalescing).
+* **Target Crates**: `crates/tessera-slicer/src/mesh_slicer.rs`, `crates/tessera-slicer/src/gyroid_infill.rs`, `crates/tessera-slicer/src/overhang_support.rs`, `crates/tessera-slicer/src/variable_width.rs`, `crates/tessera-slicer/src/ecs_world.rs`, `crates/tessera-slicer/src/pipeline.rs`.
+* **Status**: Planned (Next Phase).
+* **Specific Issues & Deliverables**:
+  1. **Curvature-Adaptive Ramer-Douglas-Peucker (RDP) + Multi-Span $C^4$ Quintic Spline Coalescing**:
+     - Coalesce dense triangle-intersection micro-chords ($\Delta s \approx 10\text{--}50\,\mu\text{m}$) into macro-spans ($1.0\text{--}5.0\text{ mm}$) bounded by a strict chordal deviation tolerance ($\varepsilon_{\text{chord}} \le 2.5\,\mu\text{m}$) and bead-area variation tolerance ($\varepsilon_A \le 1\%$) prior to quintic spline encoding.
+     - Reduces `.vir` packet count and container size by **8×–15×** (e.g., 3D Benchy from ~776k packets / 141 MB down to ~60k packets / ~10 MB) while eliminating sub-tick packet starvation.
+  2. **$O(S)$ Fixed-Point Spatial Hash Chaining & Scanline Interval Clipping in `gyroid_infill.rs`**:
+     - Replace the per-segment `point_in_polygon` ray-casts and $O(S^2)$ triple-nested segment chaining loop (`gyroid_infill.rs`) with row-wise sorted X-interval scanline tables and $O(S)$ quantized fixed-point spatial hash stitching.
+  3. **Single-Pass Overhang & Curvature Indexing (`overhang_support.rs`, `adaptive_layers.rs`)**:
+     - Pre-index overhang seed triangles and Z-band normal variance once during Pass 1 rather than scanning all $N_{\text{tri}}$ triangles on every layer ($O(N_{\text{tri}} + L \cdot N_{\text{pillars}})$ instead of $O(L \cdot N_{\text{tri}})$).
+  4. **$O(V)$ Spatial-Grid Medial Axis (`variable_width.rs`) & $O(V + E)$ Flat-Array Kahn's Topological Sort (`ecs_world.rs`)**:
+     - Accelerate opposite-wall medial-axis distance queries via a uniform 2D spatial grid and replace `BTreeMap` + `Vec::remove(0)` in `SliceWorld::topological_sort_entities` with flat CSR-style adjacency slices.
+
+### Task 12: Zero Micro-Stutter Motion Pipeline & Persistent Sub-Step DDS Phase Accumulation
+* **Complexity**: High (Hard real-time fractional phase accumulation, cross-packet arc-length continuity, DMA sub-tick timing).
+* **Target Crates**: `crates/vectra-motion/src/spline_evaluator.rs`, `crates/vectra-mcu-main/src/step_dma.rs`.
+* **Status**: Planned (Next Phase).
+* **Specific Issues & Deliverables**:
+  1. **Persistent Fractional Step DDS Accumulator (`PersistentStepDdsState`)**:
+     - Eliminate the $4\text{ kHz}$ periodic Bresenham error reset (`err_x = 0`, `err_y = 0` every $250\,\mu\text{s}$ frame) in `encode_subtick_pbsc_masks` (`crates/vectra-mcu-main/src/step_dma.rs`).
+     - Maintain continuous `Q32.32` / `Q16.16` fractional step phase and DDS accumulator state across $250\,\mu\text{s}$ frame boundaries so step pulse intervals never exhibit $4\text{ kHz}$ beat jitter.
+  2. **Cross-Packet Fractional Tick & Arc-Length Continuity**:
+     - Carry fractional tick time $\Delta t_{\text{rem}} \in [0, 250\,\mu\text{s})$ across `VectraIrQuinticSplinePacket` transitions so sub-millimeter spline spans never suffer integer-tick duration rounding jitter.
+
+### Task 13: Firmware Active Cancellation of Belt Tooth-Engagement & Motor Pole-Cogging VFA
+* **Complexity**: Very High (Spatial-domain harmonic pre-distortion, structural admittance inversion, spatial lock-in demodulation, TMC2209 `MSLUT` waveform synthesis).
+* **Target Crates**: `crates/vectra-motion/src/vfa_compensator.rs`, `crates/vectra-mcu-main/src/tmc2209.rs`, `crates/vectra-mcu-tool/src/lis2dw12.rs`.
+* **Status**: Planned (Next Phase).
+* **Specific Issues & Deliverables**:
+  1. **Spatial-Harmonic Belt-Tooth & Motor-Pole Inverse Phase Pre-Distortion (`BeltAndPoleVfaCompensator`)**:
+     - Models 2GT belt tooth engagement & chordal polygonal action ($\lambda_{\text{tooth},1} = 2.000\text{ mm}$, $\lambda_{\text{tooth},2} = 1.000\text{ mm}$) and 1.8° hybrid stepper electrical/detent harmonics ($\lambda_{\text{elec}} = 0.800\text{ mm}$, $\lambda_{\text{cog},2} = 0.400\text{ mm}$, $\lambda_{\text{cog},4} = 0.200\text{ mm}$) directly in CoreXY belt coordinates $(u_A, u_B) = (x+y, x-y)$.
+     - Evaluates velocity-dependent dynamic structural admittance inversion $H^{-1}(j \omega_k v)$ (compensating gantry natural frequency $\omega_n$ and damping $\zeta$ phase lag) and injects sub-micron phase pre-distortion into $(u_A, u_B)$ at $4\text{ kHz}$.
+  2. **Closed-Loop `LIS2DW12` Spatial-Synchronous Lock-In VFA Autotuner (`SpatialLockInVfaCalibrator`)**:
+     - Sweeps constant CoreXY velocities while synchronously demodulating toolhead `LIS2DW12` $3.2\text{ kHz}$ accelerometer samples against spatial basis functions $\cos(2\pi u / \lambda_k)$ and $\sin(2\pi u / \lambda_k)$ to extract exact in-phase and quadrature VFA phasors $(c_k, s_k)$ per belt and motor.
+  3. **TMC2209 Custom Microstep Waveform Synthesis (`MSLUT[0..7]` `0x60..0x67`, `MSLUTSEL` `0x68`, `MSLUTSTART` `0x69`)**:
+     - Encodes custom non-sinusoidal microstep current LUT registers over single-wire UART to cancel 3rd/5th harmonic motor back-EMF and stator tooth reluctance torque ripple directly inside the TMC2209 current chopper.
+

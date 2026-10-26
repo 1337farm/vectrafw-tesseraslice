@@ -662,6 +662,33 @@
           </div>
         </div>
 
+        <!-- Volumetric Fluid Bead & Rheology Engine -->
+        <div class="card">
+          <div class="card-title">Volumetric Fluid Dynamics & Kinodynamics</div>
+          <div class="toggle-grid">
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-volumetric" checked>
+              <div class="color-dot" style="background:#50fa7b;"></div>
+              <span>Volumetric 3D Beads</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-squish-droop" checked>
+              <div class="color-dot" style="background:#ffb86c;"></div>
+              <span>Dynamic Squish & Droop</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-wave-stabilizer" checked>
+              <div class="color-dot" style="background:#bd93f9;"></div>
+              <span>Wave Overhang / Mazing</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-nozzle-indicator" checked>
+              <div class="color-dot" style="background:#ff5555;"></div>
+              <span>Nozzle Toolhead</span>
+            </label>
+          </div>
+        </div>
+
         <!-- Camera Perspective Views -->
         <div class="card">
           <div class="card-title">Camera Angles & Projections</div>
@@ -694,6 +721,8 @@
         <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
         <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
         <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>
+        <div>Nozzle: <span id="hud-nozzle-pos" style="color:#50fa7b; font-family:monospace; font-weight:600;">X: 110.0 Y: 110.0 Z: 0.20 mm</span></div>
+        <div>Framerate: <span id="hud-fps" style="color:#8be9fd; font-weight:700;">120 FPS</span></div>
       </div>
 
       <!-- Playback Control Float -->
@@ -701,7 +730,8 @@
         <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">▶</button>
         <button class="playback-btn" id="btn-step-prev" title="Previous Layer">⏮</button>
         <button class="playback-btn" id="btn-step-next" title="Next Layer">⏭</button>
-        <span style="font-size:0.75rem; color:var(--text-muted); margin-left:4px;">1x Real-time HIL</span>
+        <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:auto; padding:0 8px; border-radius:12px; font-size:0.7rem; font-weight:600;">1x</button>
+        <span style="font-size:0.75rem; color:var(--text-muted); margin-left:4px;">120Hz HIL Stream</span>
       </div>
 
       <div id="loading-indicator">
@@ -1150,26 +1180,31 @@ function safeDecodeUtf8(bytes) {
   return str;
 }
 
-function renderRgb565Thumbnail(rgb565) {
+function renderRgb565Thumbnail(rgb565, isBmpBottomUp = false) {
   try {
     const canvas = document.getElementById('gx-thumb-canvas');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const imgData = ctx.createImageData(80, 60);
-    
-    for (let i = 0; i < 80 * 60; i++) {
-      const low = rgb565[i * 2];
-      const high = rgb565[i * 2 + 1];
-      const val = (high << 8) | low;
 
-      const r = ((val >> 11) & 0x1F) * 255 / 31;
-      const g = ((val >> 5) & 0x3F) * 255 / 63;
-      const b = (val & 0x1F) * 255 / 31;
+    for (let y = 0; y < 60; y++) {
+      const srcY = isBmpBottomUp ? (59 - y) : y;
+      for (let x = 0; x < 80; x++) {
+        const srcIdx = (srcY * 80 + x) * 2;
+        const low = rgb565[srcIdx];
+        const high = rgb565[srcIdx + 1];
+        const val = (high << 8) | low;
 
-      const idx = i * 4;
-      imgData.data[idx] = r;
-      imgData.data[idx + 1] = g;
-      imgData.data[idx + 2] = b;
-      imgData.data[idx + 3] = 255;
+        const r = ((val >> 11) & 0x1F) * 255 / 31;
+        const g = ((val >> 5) & 0x3F) * 255 / 63;
+        const b = (val & 0x1F) * 255 / 31;
+
+        const dstIdx = (y * 80 + x) * 4;
+        imgData.data[dstIdx] = r;
+        imgData.data[dstIdx + 1] = g;
+        imgData.data[dstIdx + 2] = b;
+        imgData.data[dstIdx + 3] = 255;
+      }
     }
     ctx.putImageData(imgData, 0, 0);
     document.getElementById('card-gx-meta').style.display = 'block';
@@ -1875,8 +1910,13 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
     const width = 80;
     const height = 60;
 
-    ctx.fillStyle = '#10131d';
+    ctx.fillStyle = '#0a0d15';
     ctx.fillRect(0, 0, width, height);
+
+    // Subtle build plate perimeter grid
+    ctx.strokeStyle = '#182236';
+    ctx.lineWidth = 0.5;
+    ctx.strokeRect(3, 3, width - 6, height - 6);
 
     const cos30 = 0.8660254;
     const sin30 = 0.5;
@@ -1884,15 +1924,28 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
     let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
     const projLines = [];
 
-    for (let l = 0; l < layers.length; l++) {
+    // Subsample across layers and moves for crisp, blazing silhouette
+    const layerStep = Math.max(1, Math.floor(layers.length / 45));
+    for (let l = 0; l < layers.length; l += layerStep) {
       const moves = layers[l].moves;
-      for (let m = 0; m < moves.length; m++) {
+      const moveStep = Math.max(1, Math.floor(moves.length / 60));
+      for (let m = 0; m < moves.length; m += moveStep) {
         const move = moves[m];
         if (!move.isExtrude) continue;
-        const u1 = (move.x1 - bounds.cx - (move.y1 - bounds.cy)) * cos30;
-        const v1 = (move.x1 - bounds.cx + (move.y1 - bounds.cy)) * sin30 - (move.z1 - bounds.cz);
-        const u2 = (move.x2 - bounds.cx - (move.y2 - bounds.cy)) * cos30;
-        const v2 = (move.x2 - bounds.cx + (move.y2 - bounds.cy)) * sin30 - (move.z2 - bounds.cz);
+
+        const dx1 = move.x1 - bounds.cx;
+        const dy1 = move.y1 - bounds.cy;
+        const dz1 = move.z1 - bounds.cz;
+
+        const dx2 = move.x2 - bounds.cx;
+        const dy2 = move.y2 - bounds.cy;
+        const dz2 = move.z2 - bounds.cz;
+
+        // True upright isometric projection: +dz points UP
+        const u1 = (dx1 - dy1) * cos30;
+        const v1 = (dx1 + dy1) * sin30 * 0.75 + dz1 * 0.95;
+        const u2 = (dx2 - dy2) * cos30;
+        const v2 = (dx2 + dy2) * sin30 * 0.75 + dz2 * 0.95;
 
         minU = Math.min(minU, u1, u2);
         maxU = Math.max(maxU, u1, u2);
@@ -1903,7 +1956,7 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
     }
 
     if (projLines.length > 0 && maxU > minU && maxV > minV) {
-      const margin = 4;
+      const margin = 5;
       const scaleU = (width - 2 * margin) / (maxU - minU);
       const scaleV = (height - 2 * margin) / (maxV - minV);
       const scale = Math.min(scaleU, scaleV);
@@ -1911,6 +1964,10 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
       const midV = (minV + maxV) / 2;
 
       ctx.lineWidth = 1;
+      const zMin = bounds.cz - (bounds.dz || 48) / 2;
+      const zMax = bounds.cz + (bounds.dz || 48) / 2;
+      const zSpan = Math.max(1.0, zMax - zMin);
+
       for (let i = 0; i < projLines.length; i++) {
         const l = projLines[i];
         const px1 = (width / 2) + (l.u1 - midU) * scale;
@@ -1918,7 +1975,13 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
         const px2 = (width / 2) + (l.u2 - midU) * scale;
         const py2 = (height / 2) - (l.v2 - midV) * scale;
 
-        ctx.strokeStyle = '#50fa7b';
+        // Shading: bottom = deep cyan (#00d26a), top = bright neon green/gold (#50fa7b)
+        const zNorm = Math.max(0, Math.min(1, (l.z - zMin) / zSpan));
+        const r = Math.round(20 + 200 * zNorm);
+        const g = Math.round(210 + 45 * (1 - zNorm));
+        const b = Math.round(110 * (1 - zNorm));
+        ctx.strokeStyle = `rgb(${r},${g},${b})`;
+
         ctx.beginPath();
         ctx.moveTo(px1, py1);
         ctx.lineTo(px2, py2);
@@ -1942,7 +2005,7 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
       rgb565[i * 2 + 1] = (val >> 8) & 0xFF;
     }
 
-    renderRgb565Thumbnail(rgb565);
+    renderRgb565Thumbnail(rgb565, false);
   } catch (err) {
     Telemetry.log('error', 'Thumbnail synthesis error: ' + err.message);
   }
