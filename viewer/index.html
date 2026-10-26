@@ -852,15 +852,237 @@ function createPrinterBed() {
 }
 createPrinterBed();
 
+// --- Cinematic Lighting for Volumetric Extrusions & Metallic Toolhead ---
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
+scene.add(ambientLight);
+
+const keyLight = new THREE.DirectionalLight(0xffffff, 0.88);
+keyLight.position.set(160, 90, 260);
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0x7aa2f7, 0.45);
+fillLight.position.set(-90, 220, 160);
+scene.add(fillLight);
+
+// --- 3D Precision Toolhead & Nozzle Position Indicator ---
+let nozzleAssembly = null;
+let nozzleLight = null;
+let nozzleOrificeRing = null;
+let nozzleReticle = null;
+
+function createNozzleIndicator() {
+  if (nozzleAssembly) scene.remove(nozzleAssembly);
+
+  nozzleAssembly = new THREE.Group();
+
+  // 1. Brass Nozzle Tip (inverted cone pointing downward at (0, 0, 0))
+  const coneGeom = new THREE.ConeGeometry(2.4, 4.2, 24);
+  coneGeom.rotateX(Math.PI);
+  coneGeom.translate(0, 0, 2.1);
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a017,
+    metalness: 0.86,
+    roughness: 0.28
+  });
+  const nozzleCone = new THREE.Mesh(coneGeom, brassMat);
+  nozzleAssembly.add(nozzleCone);
+
+  // 2. Orifice Ring with dynamic melt glow
+  const ringGeom = new THREE.TorusGeometry(0.35, 0.12, 16, 24);
+  ringGeom.translate(0, 0, 0.1);
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xff4500,
+    emissive: 0xff3300,
+    emissiveIntensity: 1.0,
+    roughness: 0.2
+  });
+  nozzleOrificeRing = new THREE.Mesh(ringGeom, ringMat);
+  nozzleAssembly.add(nozzleOrificeRing);
+
+  // 3. Aluminum Heater Block
+  const blockGeom = new THREE.BoxGeometry(8.5, 9.5, 5.5);
+  blockGeom.translate(1.0, 0, 6.8);
+  const aluMat = new THREE.MeshStandardMaterial({
+    color: 0xcdd6f4,
+    metalness: 0.88,
+    roughness: 0.22
+  });
+  const heaterBlock = new THREE.Mesh(blockGeom, aluMat);
+  nozzleAssembly.add(heaterBlock);
+
+  // 4. Stainless Heatbreak Tube & Finned Heatsink Discs
+  const neckGeom = new THREE.CylinderGeometry(1.8, 1.8, 7.0, 16);
+  neckGeom.rotateX(Math.PI / 2);
+  neckGeom.translate(0, 0, 13.0);
+  const neckMat = new THREE.MeshStandardMaterial({
+    color: 0x999999,
+    metalness: 0.8,
+    roughness: 0.35
+  });
+  nozzleAssembly.add(new THREE.Mesh(neckGeom, neckMat));
+
+  for (let f = 0; f < 3; f++) {
+    const finGeom = new THREE.CylinderGeometry(4.6, 4.6, 0.8, 20);
+    finGeom.rotateX(Math.PI / 2);
+    finGeom.translate(0, 0, 11.5 + f * 2.2);
+    nozzleAssembly.add(new THREE.Mesh(finGeom, neckMat));
+  }
+
+  // 5. Melt-zone point light
+  nozzleLight = new THREE.PointLight(0xff6622, 1.4, 30, 1.8);
+  nozzleLight.position.set(0, 0, 0.5);
+  nozzleAssembly.add(nozzleLight);
+
+  // 6. Projected Laser Reticle / Bed Crosshair
+  const reticleGeom = new THREE.BufferGeometry();
+  const rPts = [];
+  const retRadius = 3.5;
+  for (let i = 0; i <= 32; i++) {
+    const th = (i / 32) * Math.PI * 2;
+    rPts.push(retRadius * Math.cos(th), retRadius * Math.sin(th), 0.05);
+  }
+  rPts.push(-retRadius * 1.5, 0, 0.05, retRadius * 1.5, 0, 0.05);
+  rPts.push(0, -retRadius * 1.5, 0.05, 0, retRadius * 1.5, 0.05);
+  reticleGeom.setAttribute('position', new THREE.Float32BufferAttribute(rPts, 3));
+  const reticleMat = new THREE.LineBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.8 });
+  nozzleReticle = new THREE.LineSegments(reticleGeom, reticleMat);
+  nozzleAssembly.add(nozzleReticle);
+
+  nozzleAssembly.position.set(110, 110, 0.2);
+  scene.add(nozzleAssembly);
+}
+createNozzleIndicator();
+
+function updateNozzlePosition(layerIdx, intraRatio) {
+  if (!nozzleAssembly) return;
+  const showNozzle = document.getElementById('chk-nozzle-indicator') ? document.getElementById('chk-nozzle-indicator').checked : true;
+  nozzleAssembly.visible = showNozzle;
+  if (!showNozzle) return;
+
+  if (layerIdx >= parsedLayers.length || !parsedLayers[layerIdx]) {
+    nozzleAssembly.position.set(110, 110, 0.2);
+    return;
+  }
+
+  const layer = parsedLayers[layerIdx];
+  const moves = layer.moves;
+  if (!moves || moves.length === 0) {
+    nozzleAssembly.position.set(110, 110, layer.z || 0.2);
+    return;
+  }
+
+  const count = moves.length;
+  const moveFloat = Math.min(count - 1, Math.max(0, intraRatio * (count - 1)));
+  const moveIdx = Math.floor(moveFloat);
+  const frac = moveFloat - moveIdx;
+  const m = moves[moveIdx];
+
+  const curX = m.x1 + (m.x2 - m.x1) * frac;
+  const curY = m.y1 + (m.y2 - m.y1) * frac;
+  const curZ = m.z1 + (m.z2 - m.z1) * frac;
+
+  nozzleAssembly.position.set(curX, curY, curZ);
+
+  if (m.isExtrude) {
+    if (nozzleLight) { nozzleLight.color.setHex(0xff6622); nozzleLight.intensity = 1.6; }
+    if (nozzleOrificeRing) { nozzleOrificeRing.material.emissive.setHex(0xff3300); nozzleOrificeRing.material.emissiveIntensity = 1.0; }
+  } else {
+    if (nozzleLight) { nozzleLight.color.setHex(0x4488ff); nozzleLight.intensity = 0.5; }
+    if (nozzleOrificeRing) { nozzleOrificeRing.material.emissive.setHex(0x113388); nozzleOrificeRing.material.emissiveIntensity = 0.4; }
+  }
+
+  const badge = document.getElementById('hud-nozzle-pos');
+  if (badge) {
+    const spd = Math.round(m.f / 60.0);
+    badge.textContent = `X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
+  }
+}
+
 window.addEventListener('resize', updateViewportSize);
 window.addEventListener('orientationchange', () => setTimeout(updateViewportSize, 200));
 
-function animate() {
+// --- 120 FPS High-Refresh Animation & Real-Time HIL Playback Engine ---
+let lastFrameTime = performance.now();
+let frameCount = 0;
+let lastFpsTime = performance.now();
+
+const Playback = {
+  isPlaying: false,
+  speedMultiplier: 1.0,
+  speedOptions: [0.5, 1.0, 2.0, 4.0, 8.0],
+  speedIdx: 1,
+
+  cycleSpeed() {
+    this.speedIdx = (this.speedIdx + 1) % this.speedOptions.length;
+    this.speedMultiplier = this.speedOptions[this.speedIdx];
+    const btn = document.getElementById('btn-speed-toggle');
+    if (btn) btn.textContent = `${this.speedMultiplier}x`;
+    Telemetry.log('info', `Simulation playback speed: ${this.speedMultiplier}x`);
+  },
+
+  toggle() {
+    this.isPlaying = !this.isPlaying;
+    const btn = document.getElementById('btn-play-pause');
+    if (btn) btn.textContent = this.isPlaying ? '⏸' : '▶';
+  },
+
+  step(dt) {
+    if (!this.isPlaying || parsedLayers.length === 0) return;
+
+    const layerSlider = document.getElementById('layer-slider');
+    const intraSlider = document.getElementById('intralayer-slider');
+    let curLayer = parseInt(layerSlider.value);
+    let curIntra = parseFloat(intraSlider.value); // 0 to 1000
+
+    const layer = parsedLayers[curLayer];
+    const durationS = Math.max(0.4, (layer && layer.durationS) ? layer.durationS : 2.0);
+    const deltaIntra = (dt / durationS) * 1000.0 * this.speedMultiplier;
+    curIntra += deltaIntra;
+
+    if (curIntra >= 1000) {
+      if (curLayer < parseInt(layerSlider.max)) {
+        curLayer++;
+        curIntra = 0;
+        layerSlider.value = curLayer;
+        document.getElementById('current-layer-max').textContent = layerSlider.max;
+        document.getElementById('layer-range-display').textContent = curLayer;
+        updateLayerDisplay(curLayer);
+      } else {
+        curIntra = 1000;
+        this.toggle();
+      }
+    }
+
+    intraSlider.value = curIntra;
+    document.getElementById('play-progress-display').textContent = `${Math.round((curIntra / 1000.0) * 100)}%`;
+
+    applyLayerProgress(curLayer, curIntra / 1000.0);
+  }
+};
+
+function animate(now) {
   requestAnimationFrame(animate);
+
+  const dt = Math.min(0.05, (now - lastFrameTime) * 0.001);
+  lastFrameTime = now;
+
+  Playback.step(dt);
+
   if (controls) controls.update();
-  if (renderer && scene && camera) renderer.render(scene, camera);
+  if (renderer && scene && camera) {
+    renderer.render(scene, camera);
+  }
+
+  frameCount++;
+  if (now - lastFpsTime >= 400) {
+    const fps = Math.round((frameCount * 1000) / (now - lastFpsTime));
+    frameCount = 0;
+    lastFpsTime = now;
+    const fpsBadge = document.getElementById('hud-fps');
+    if (fpsBadge) fpsBadge.textContent = `${fps} FPS`;
+  }
 }
-animate();
+animate(performance.now());
 
 // --- Slicer & Physics Models ---
 let currentToolpathGroup = null;
@@ -873,7 +1095,10 @@ function invalidateLayerMeshCache() {
     if (scene) scene.remove(currentToolpathGroup);
     currentToolpathGroup.traverse(obj => {
       if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+        else obj.material.dispose();
+      }
     });
   }
   currentToolpathGroup = new THREE.Group();
@@ -1159,7 +1384,7 @@ function parseGxContainer(arrayBuffer) {
       bed_c: (headerAscii.match(/;\s*bed_temperature:\s*(\d+)/i) || [])[1] || '?',
     };
 
-    renderRgb565Thumbnail(bytes.subarray(bmpOffset, bmpOffset + 9600));
+    renderRgb565Thumbnail(bytes.subarray(bmpOffset, bmpOffset + 9600), true);
     gcodeText = safeDecodeUtf8(bytes.subarray(gcodeOffset));
   } else {
     gcodeText = safeDecodeUtf8(bytes);
@@ -1318,9 +1543,9 @@ function parseGCode(gcodeText) {
   }
 
   globalBounds = {
-    dx: (maxX - minX > 0 ? (maxX - minX).toFixed(1) : 0),
-    dy: (maxY - minY > 0 ? (maxY - minY).toFixed(1) : 0),
-    dz: (maxZ - minZ > 0 ? (maxZ - minZ).toFixed(1) : 0),
+    dx: Math.max(0, maxX - minX),
+    dy: Math.max(0, maxY - minY),
+    dz: Math.max(0, maxZ - minZ),
     cx: (minX + maxX) / 2 || 110,
     cy: (minY + maxY) / 2 || 110,
     cz: (minZ + maxZ) / 2 || 24
@@ -1663,9 +1888,9 @@ function parseVirContainer(arrayBuffer) {
   if (!isFinite(minZ)) { minZ = 0; maxZ = 20; }
 
   globalBounds = {
-    dx: (maxX - minX > 0 ? (maxX - minX).toFixed(1) : 0),
-    dy: (maxY - minY > 0 ? (maxY - minY).toFixed(1) : 0),
-    dz: (maxZ - minZ > 0 ? (maxZ - minZ).toFixed(1) : 0),
+    dx: Math.max(0, maxX - minX),
+    dy: Math.max(0, maxY - minY),
+    dz: Math.max(0, maxZ - minZ),
     cx: (minX + maxX) / 2 || 110,
     cy: (minY + maxY) / 2 || 110,
     cz: (minZ + maxZ) / 2 || 24
@@ -2011,13 +2236,17 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
   }
 }
 
-// High Performance Toolpath Mesh Builder with Feature Visibility & Heatmap Shading
+// High Performance Volumetric Toolpath Mesh Builder with Fluid Rheology & Squish Simulation
 
 function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
   if (!currentToolpathGroup) {
     currentToolpathGroup = new THREE.Group();
     scene.add(currentToolpathGroup);
   }
+
+  const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
+  const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
+  const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : true;
 
   const vis = {
     outerWall: document.getElementById('chk-outer-wall').checked,
@@ -2028,7 +2257,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     travel: document.getElementById('chk-travel').checked
   };
 
-  const visHash = String(currentRenderMode) + ":" + (vis.outerWall?1:0) + (vis.innerWall?1:0) + (vis.infill?1:0) + (vis.solidSkin?1:0) + (vis.bridge?1:0) + (vis.travel?1:0);
+  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.travel}`;
   if (visHash !== cachedVisHash) {
     invalidateLayerMeshCache();
     cachedVisHash = visHash;
@@ -2037,136 +2266,314 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
   const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
   const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
-  function buildLayerMesh(layerIdx, ratio = 1.0) {
-    if (layerIdx >= parsedLayers.length) return null;
-    const layer = parsedLayers[layerIdx];
-    const limitMoves = (ratio < 1.0) ? Math.ceil(layer.moves.length * ratio) : layer.moves.length;
-    
-    // Quick count
-    let moveCount = 0;
-    for (let m = 0; m < limitMoves; m++) {
-      const move = layer.moves[m];
-      if (!move.isExtrude) {
-        if (vis.travel) moveCount++;
+  // Build each layer once into cachedLayerMeshes[l]
+  for (let l = 0; l <= maxLayerIdx && l < parsedLayers.length; l++) {
+    if (!cachedLayerMeshes[l]) {
+      const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
+      if (entry) {
+        currentToolpathGroup.add(entry.group);
+        cachedLayerMeshes[l] = entry;
       } else {
-        if (move.role === 'outerWall' && !vis.outerWall) continue;
-        if (move.role === 'innerWall' && !vis.innerWall) continue;
-        if (move.role === 'infill' && !vis.infill) continue;
-        if (move.role === 'solidSkin' && !vis.solidSkin) continue;
-        if (move.role === 'bridge' && !vis.bridge) continue;
-        moveCount++;
+        cachedLayerMeshes[l] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
       }
     }
-    if (moveCount === 0) return null;
-
-    const positions = new Float32Array(moveCount * 6);
-    const colors = new Float32Array(moveCount * 6);
-    let pIdx = 0, cIdx = 0;
-
-    for (let m = 0; m < limitMoves; m++) {
-      const move = layer.moves[m];
-      if (!move.isExtrude) {
-        if (!vis.travel) continue;
-      } else {
-        if (move.role === 'outerWall' && !vis.outerWall) continue;
-        if (move.role === 'innerWall' && !vis.innerWall) continue;
-        if (move.role === 'infill' && !vis.infill) continue;
-        if (move.role === 'solidSkin' && !vis.solidSkin) continue;
-        if (move.role === 'bridge' && !vis.bridge) continue;
-      }
-
-      positions[pIdx++] = move.x1;
-      positions[pIdx++] = move.y1;
-      positions[pIdx++] = move.z1;
-      positions[pIdx++] = move.x2;
-      positions[pIdx++] = move.y2;
-      positions[pIdx++] = move.z2;
-
-      let c = new THREE.Color();
-      if (!move.isExtrude) {
-        c.setHex(0x3e4452);
-      } else {
-        switch (currentRenderMode) {
-          case 'speed':
-            c = getSpeedColor(move.f / 60.0, 300);
-            break;
-          case 'thermal':
-            c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp);
-            break;
-          case 'fan':
-            c = getFanColor(move.fanPwm || 0);
-            break;
-          case 'height':
-            c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
-            break;
-          case 'acceleration':
-            const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
-            c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
-            break;
-          case 'healing':
-            c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
-            break;
-          case 'pressure':
-            c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
-            break;
-          case 'role':
-          default:
-            c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
-            break;
+    if (cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].group.visible = true;
+      if (l < maxLayerIdx) {
+        if (cachedLayerMeshes[l].extrusionMesh) {
+          cachedLayerMeshes[l].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalExtrusionVerts);
+        }
+        if (cachedLayerMeshes[l].travelMesh) {
+          cachedLayerMeshes[l].travelMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalTravelVerts);
         }
       }
-      colors[cIdx++] = c.r; colors[cIdx++] = c.g; colors[cIdx++] = c.b;
-      colors[cIdx++] = c.r; colors[cIdx++] = c.g; colors[cIdx++] = c.b;
     }
-
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const mat = new THREE.LineBasicMaterial({
-      vertexColors: true,
-      linewidth: 1,
-      transparent: true,
-      opacity: 0.95
-    });
-    return new THREE.LineSegments(geom, mat);
   }
 
-  // Manage existing layer meshes
-  for (let l = 0; l <= maxLayerIdx && l < parsedLayers.length; l++) {
-    const isTop = (l === maxLayerIdx);
-    if (!isTop && cachedLayerMeshes[l]) {
-      cachedLayerMeshes[l].visible = true;
-      continue;
+  // Active top layer draw range
+  if (cachedLayerMeshes[maxLayerIdx]) {
+    const top = cachedLayerMeshes[maxLayerIdx];
+    if (top.extrusionMesh) {
+      const v = Math.floor(top.totalExtrusionVerts * intraLayerRatio);
+      top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
     }
-
-    // Top layer with partial intraLayerRatio or unbuilt layer
-    if (isTop) {
-      if (cachedLayerMeshes[l]) {
-        currentToolpathGroup.remove(cachedLayerMeshes[l]);
-        cachedLayerMeshes[l].geometry.dispose();
-        cachedLayerMeshes[l].material.dispose();
-        cachedLayerMeshes[l] = null;
-      }
-      const mesh = buildLayerMesh(l, intraLayerRatio);
-      if (mesh) {
-        currentToolpathGroup.add(mesh);
-        cachedLayerMeshes[l] = mesh;
-      }
-    } else {
-      const mesh = buildLayerMesh(l, 1.0);
-      if (mesh) {
-        currentToolpathGroup.add(mesh);
-        cachedLayerMeshes[l] = mesh;
-      }
+    if (top.travelMesh) {
+      const v = Math.floor(top.totalTravelVerts * intraLayerRatio);
+      top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
     }
   }
 
   // Hide higher layers
   for (let l = maxLayerIdx + 1; l < cachedLayerMeshes.length; l++) {
     if (cachedLayerMeshes[l]) {
-      cachedLayerMeshes[l].visible = false;
+      cachedLayerMeshes[l].group.visible = false;
     }
   }
+
+  updateNozzlePosition(maxLayerIdx, intraLayerRatio);
+}
+
+function applyLayerProgress(curLayer, intraRatio) {
+  if (cachedLayerMeshes[curLayer]) {
+    const top = cachedLayerMeshes[curLayer];
+    if (top.extrusionMesh) {
+      const v = Math.floor(top.totalExtrusionVerts * intraRatio);
+      top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
+    }
+    if (top.travelMesh) {
+      const v = Math.floor(top.totalTravelVerts * intraRatio);
+      top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
+    }
+  } else {
+    buildToolpathMeshes(curLayer, intraRatio);
+  }
+  updateNozzlePosition(curLayer, intraRatio);
+
+  if (window.Emulator && window.Emulator.stepHardwareInTheLoop) {
+    window.Emulator.stepHardwareInTheLoop(curLayer, intraRatio);
+  }
+}
+
+function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp) {
+  if (layerIdx >= parsedLayers.length) return null;
+  const layer = parsedLayers[layerIdx];
+  const moves = layer.moves;
+  if (!moves || moves.length === 0) return null;
+
+  const layerGroup = new THREE.Group();
+
+  const travelPos = [];
+  const travelCol = [];
+
+  const extPos = [];
+  const extNorm = [];
+  const extCol = [];
+
+  for (let m = 0; m < moves.length; m++) {
+    const move = moves[m];
+    if (!move.isExtrude) {
+      if (!vis.travel) continue;
+      travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
+      travelCol.push(0.24, 0.27, 0.32, 0.24, 0.27, 0.32);
+      continue;
+    }
+
+    if (move.role === 'outerWall' && !vis.outerWall) continue;
+    if (move.role === 'innerWall' && !vis.innerWall) continue;
+    if (move.role === 'infill' && !vis.infill) continue;
+    if (move.role === 'solidSkin' && !vis.solidSkin) continue;
+    if (move.role === 'bridge' && !vis.bridge) continue;
+
+    let c = new THREE.Color();
+    switch (currentRenderMode) {
+      case 'speed':
+        c = getSpeedColor(move.f / 60.0, 300);
+        break;
+      case 'thermal':
+        c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp);
+        break;
+      case 'fan':
+        c = getFanColor(move.fanPwm || 0);
+        break;
+      case 'height':
+        c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
+        break;
+      case 'acceleration':
+        const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
+        c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+        break;
+      case 'healing':
+        c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
+        break;
+      case 'pressure':
+        c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
+        break;
+      case 'role':
+      default:
+        c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
+        break;
+    }
+
+    if (!isVol) {
+      extPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
+      extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      continue;
+    }
+
+    const dx = move.x2 - move.x1;
+    const dy = move.y2 - move.y1;
+    const dz = move.z2 - move.z1;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.0001) continue;
+
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+
+    const wNom = move.nominalWidthMm || 0.42;
+    const hNom = move.nominalHeightMm || 0.20;
+    const speed = Math.max(10.0, move.f / 60.0);
+
+    let wEff = wNom;
+    let hEff = hNom;
+
+    // Physical squish factor: compression under nozzle flat expands bead laterally
+    if (isSquishDroop && move.role !== 'bridge') {
+      const squish = Math.min(1.42, Math.max(1.04, 1.0 + 0.32 * Math.pow(42.0 / speed, 0.45)));
+      wEff = wNom * squish;
+      if (move.role === 'solidSkin' || move.role === 'infill') {
+        wEff *= 1.08; // 100% gapless fill-in
+      }
+      hEff = hNom / Math.sqrt(squish);
+    } else if (move.role === 'bridge') {
+      wEff = wNom * 0.88;
+      hEff = hNom * 0.95;
+    }
+
+    // Brick stacked perimeter radial offset: alternates radial offset across layers for interlocking keys
+    let staggerX = 0, staggerY = 0;
+    if (move.ffFlags && (move.ffFlags & 0x08)) {
+      const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
+      staggerX = stagger * nx;
+      staggerY = stagger * ny;
+    }
+
+    let subSegs = [];
+    if (isSquishDroop && move.role === 'bridge' && len > 1.2) {
+      // Bridge catenary sag: fast movement keeps it taut; slow extrusion sags down under gravity
+      const sag = Math.min(hNom * 1.4, (0.00045 * len * len) / Math.max(0.12, Math.pow(speed / 42.0, 1.35)));
+      const mx = (move.x1 + move.x2) * 0.5 + staggerX;
+      const my = (move.y1 + move.y2) * 0.5 + staggerY;
+      const mz = (move.z1 + move.z2) * 0.5 - sag;
+      subSegs.push(
+        { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: mx, y2: my, z2: mz },
+        { x1: mx, y1: my, z1: mz, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
+      );
+    } else if (isWave && move.role === 'outerWall' && (layerIdx > 5 || (move.ffFlags && (move.ffFlags & 0x10))) && len > 1.0) {
+      // Wave overhang / mazing perimeter anchoring
+      const waveAmp = 0.07;
+      const m1x = move.x1 + dx * 0.33 + waveAmp * nx + staggerX;
+      const m1y = move.y1 + dy * 0.33 + waveAmp * ny + staggerY;
+      const m2x = move.x1 + dx * 0.67 - waveAmp * nx + staggerX;
+      const m2y = move.y1 + dy * 0.67 - waveAmp * ny + staggerY;
+      subSegs.push(
+        { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: m1x, y2: m1y, z2: move.z1 + dz * 0.33 },
+        { x1: m1x, y1: m1y, z1: move.z1 + dz * 0.33, x2: m2x, y2: m2y, z2: move.z1 + dz * 0.67 },
+        { x1: m2x, y1: m2y, z1: move.z1 + dz * 0.67, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
+      );
+    } else {
+      subSegs.push({
+        x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1,
+        x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2
+      });
+    }
+
+    const w2 = wEff * 0.5;
+    const h2 = hEff * 0.5;
+    const wBot2 = w2 * 0.82;
+
+    for (let s = 0; s < subSegs.length; s++) {
+      const seg = subSegs[s];
+      const sdx = seg.x2 - seg.x1;
+      const sdy = seg.y2 - seg.y1;
+      const slen = Math.hypot(sdx, sdy);
+      if (slen < 0.0001) continue;
+      const snx = -sdy / slen;
+      const sny = sdx / slen;
+
+      const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1 + h2;
+      const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1 + h2;
+      const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2 + h2;
+      const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2 + h2;
+
+      const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - h2;
+      const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - h2;
+      const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - h2;
+      const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - h2;
+
+      const invL = 1.0 / Math.hypot(snx, sny, 0.25);
+      const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
+      const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
+
+      // Tri 1 & 2: Top Face (Flat Land)
+      extPos.push(
+        v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
+        v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
+      );
+      extNorm.push(
+        0, 0, 1,  0, 0, 1,  0, 0, 1,
+        0, 0, 1,  0, 0, 1,  0, 0, 1
+      );
+      for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+
+      // Tri 3 & 4: Left Side Wall
+      extPos.push(
+        v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
+        v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
+      );
+      extNorm.push(
+        lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
+        lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
+      );
+      for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+
+      // Tri 5 & 6: Right Side Wall
+      extPos.push(
+        v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
+        v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
+      );
+      extNorm.push(
+        rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
+        rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
+      );
+      for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+    }
+  }
+
+  let extMesh = null;
+  let trvMesh = null;
+  let totalExtVerts = 0;
+  let totalTrvVerts = 0;
+
+  if (extPos.length > 0) {
+    totalExtVerts = extPos.length / 3;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(extPos, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(extCol, 3));
+    if (isVol) {
+      geom.setAttribute('normal', new THREE.Float32BufferAttribute(extNorm, 3));
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.35,
+        metalness: 0.15,
+        side: THREE.DoubleSide
+      });
+      extMesh = new THREE.Mesh(geom, mat);
+    } else {
+      const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+      extMesh = new THREE.LineSegments(geom, mat);
+    }
+    layerGroup.add(extMesh);
+  }
+
+  if (travelPos.length > 0) {
+    totalTrvVerts = travelPos.length / 3;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
+    const mat = new THREE.LineBasicMaterial({ color: 0x3e4452, transparent: true, opacity: 0.55 });
+    trvMesh = new THREE.LineSegments(geom, mat);
+    layerGroup.add(trvMesh);
+  }
+
+  return {
+    group: layerGroup,
+    extrusionMesh: extMesh,
+    travelMesh: trvMesh,
+    totalExtrusionVerts: totalExtVerts,
+    totalTravelVerts: totalTrvVerts
+  };
 }
 
 // Update Legend UI according to heatmap mode
@@ -2364,16 +2771,27 @@ layerSlider.addEventListener('input', (e) => {
 const intraSlider = document.getElementById('intralayer-slider');
 intraSlider.addEventListener('input', (e) => {
   const ratio = parseFloat(e.target.value) / 1000.0;
-  document.getElementById('play-progress-display').textContent = `${Math.round(ratio * 100)}%`; if (window.Emulator) window.Emulator.stepHardwareInTheLoop(parseInt(layerSlider.value), ratio);
-  buildToolpathMeshes(parseInt(layerSlider.value), ratio);
+  document.getElementById('play-progress-display').textContent = `${Math.round(ratio * 100)}%`;
+  applyLayerProgress(parseInt(layerSlider.value), ratio);
 });
 
-// Feature toggles
-['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-travel'].forEach(id => {
-  document.getElementById(id).addEventListener('change', () => {
-    buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
-  });
+// Feature & Volumetric toggles
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('change', () => {
+      invalidateLayerMeshCache();
+      buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+    });
+  }
 });
+
+const chkNozzle = document.getElementById('chk-nozzle-indicator');
+if (chkNozzle) {
+  chkNozzle.addEventListener('change', () => {
+    if (nozzleAssembly) nozzleAssembly.visible = chkNozzle.checked;
+  });
+}
 
 // Recompute thermal parameters
 document.getElementById('btn-recompute-thermal').addEventListener('click', () => {
@@ -2382,6 +2800,7 @@ document.getElementById('btn-recompute-thermal').addEventListener('click', () =>
   const amb = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
   simulateThermalProfile(nozzle, bed, amb);
   updateLegendUI(currentRenderMode);
+  invalidateLayerMeshCache();
   buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
   Telemetry.log('info', `Thermal profile recomputed: Nozzle=${nozzle}°C, Bed=${bed}°C, Ambient=${amb}°C`);
 });
@@ -2389,45 +2808,35 @@ document.getElementById('btn-recompute-thermal').addEventListener('click', () =>
 // Playback loop
 const playBtn = document.getElementById('btn-play-pause');
 playBtn.addEventListener('click', () => {
-  isPlaying = !isPlaying;
-  playBtn.textContent = isPlaying ? '⏸' : '▶';
-  if (isPlaying) {
-    playInterval = setInterval(() => {
-      let cur = parseInt(intraSlider.value);
-      if (cur < 1000) {
-        intraSlider.value = cur + 20;
-        intraSlider.dispatchEvent(new Event('input'));
-      } else {
-        let curLayer = parseInt(layerSlider.value);
-        if (curLayer < parseInt(layerSlider.max)) {
-          layerSlider.value = curLayer + 1;
-          layerSlider.dispatchEvent(new Event('input'));
-          intraSlider.value = 0;
-          intraSlider.dispatchEvent(new Event('input'));
-        } else {
-          isPlaying = false;
-          playBtn.textContent = '▶';
-          clearInterval(playInterval);
-        }
-      }
-    }, 40);
-  } else {
-    clearInterval(playInterval);
-  }
+  Playback.toggle();
 });
+
+const speedBtn = document.getElementById('btn-speed-toggle');
+if (speedBtn) {
+  speedBtn.addEventListener('click', () => {
+    Playback.cycleSpeed();
+  });
+}
 
 document.getElementById('btn-step-next').addEventListener('click', () => {
   let curLayer = parseInt(layerSlider.value);
   if (curLayer < parseInt(layerSlider.max)) {
-    layerSlider.value = curLayer + 1;
-    layerSlider.dispatchEvent(new Event('input'));
+    curLayer++;
+    layerSlider.value = curLayer;
+    document.getElementById('layer-range-display').textContent = curLayer;
+    updateLayerDisplay(curLayer);
+    buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
   }
 });
+
 document.getElementById('btn-step-prev').addEventListener('click', () => {
   let curLayer = parseInt(layerSlider.value);
   if (curLayer > 0) {
-    layerSlider.value = curLayer - 1;
-    layerSlider.dispatchEvent(new Event('input'));
+    curLayer--;
+    layerSlider.value = curLayer;
+    document.getElementById('layer-range-display').textContent = curLayer;
+    updateLayerDisplay(curLayer);
+    buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
   }
 });
 
