@@ -174,3 +174,113 @@ impl SplitMcuHomingCoordinator {
         ])
     }
 }
+
+/// Coordinated End-to-End Print-Start State Machine across Toolhead, Mainboard, and Host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrintStartStage {
+    Idle,
+    HomingAxes,
+    BedStrainTare,
+    BedMeshProbing { point_idx: usize },
+    ThermalPreheat { target_hotend_c: f32, target_bed_c: f32 },
+    HelicalPurgePrime,
+    ReadyToStream,
+}
+
+/// Coordinates the full hardware print start sequence:
+/// Strict serial Homing (Z -> X -> Y) -> Bed Strain Tare -> 5x5 Bed Probing -> Preheat -> Purge.
+pub struct PrintStartSequenceCoordinator {
+    pub stage: PrintStartStage,
+    pub homing: SplitMcuHomingCoordinator,
+    pub bed_mesh_5x5_nm: [[i32; 5]; 5],
+    pub hotend_temp_settled: bool,
+    pub bed_temp_settled: bool,
+}
+
+impl PrintStartSequenceCoordinator {
+    pub const fn new() -> Self {
+        Self {
+            stage: PrintStartStage::Idle,
+            homing: SplitMcuHomingCoordinator::new(),
+            bed_mesh_5x5_nm: [[0; 5]; 5],
+            hotend_temp_settled: false,
+            bed_temp_settled: false,
+        }
+    }
+
+    pub fn start(&mut self, target_hotend_c: f32, target_bed_c: f32) {
+        self.stage = PrintStartStage::HomingAxes;
+        self.homing.begin_homing_sequence();
+        self.hotend_temp_settled = false;
+        self.bed_temp_settled = false;
+        let _ = (target_hotend_c, target_bed_c);
+    }
+
+    /// Advances the sequence when all axes are homed
+    pub fn on_homing_complete(&mut self) {
+        if self.stage == PrintStartStage::HomingAxes && self.homing.is_fully_homed() {
+            self.stage = PrintStartStage::BedStrainTare;
+        }
+    }
+
+    /// Records under-bed strain gauge tare completion
+    pub fn on_strain_tare_complete(&mut self) {
+        if self.stage == PrintStartStage::BedStrainTare {
+            self.stage = PrintStartStage::BedMeshProbing { point_idx: 0 };
+        }
+    }
+
+    /// Records height sample at current 5x5 probe point and advances to next
+    pub fn on_bed_probe_point_latch(&mut self, height_nm: i32) -> bool {
+        if let PrintStartStage::BedMeshProbing { point_idx } = self.stage {
+            let row = point_idx / 5;
+            let col = point_idx % 5;
+            if row < 5 && col < 5 {
+                self.bed_mesh_5x5_nm[row][col] = height_nm;
+            }
+            let next_idx = point_idx + 1;
+            if next_idx >= 25 {
+                self.stage = PrintStartStage::ThermalPreheat {
+                    target_hotend_c: 215.0,
+                    target_bed_c: 60.0,
+                };
+                true // 5x5 grid complete
+            } else {
+                self.stage = PrintStartStage::BedMeshProbing { point_idx: next_idx };
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    /// Updates temperatures and advances to purge prime once thermal targets settle within 0.5C
+    pub fn update_thermal_settling(&mut self, measured_hotend_c: f32, measured_bed_c: f32) -> bool {
+        if let PrintStartStage::ThermalPreheat { target_hotend_c, target_bed_c } = self.stage {
+            let hotend_diff = (measured_hotend_c - target_hotend_c).abs();
+            let bed_diff = (measured_bed_c - target_bed_c).abs();
+            if hotend_diff <= 0.5 {
+                self.hotend_temp_settled = true;
+            }
+            if bed_diff <= 1.0 {
+                self.bed_temp_settled = true;
+            }
+            if self.hotend_temp_settled && self.bed_temp_settled {
+                self.stage = PrintStartStage::HelicalPurgePrime;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Finalizes helical purge prime and marks sequence ready for streaming
+    pub fn on_purge_complete(&mut self) {
+        if self.stage == PrintStartStage::HelicalPurgePrime {
+            self.stage = PrintStartStage::ReadyToStream;
+        }
+    }
+
+    pub const fn is_ready_to_stream(&self) -> bool {
+        matches!(self.stage, PrintStartStage::ReadyToStream)
+    }
+}

@@ -390,3 +390,96 @@ impl Default for ToolTim1RegisterBlock {
         }
     }
 }
+
+/// Reset and Clock Controller (`RCC`) Register Block for Toolhead E-Board MCU (`0x4002_1000`).
+#[repr(C)]
+pub struct ToolRccRegisterBlock {
+    pub ctrl: VolatileRegister<u32>,       // 0x00
+    pub cfg: VolatileRegister<u32>,        // 0x04
+    pub cir: VolatileRegister<u32>,        // 0x08
+    pub apb2rst: VolatileRegister<u32>,    // 0x0C
+    pub apb1rst: VolatileRegister<u32>,    // 0x10
+    pub ahben: VolatileRegister<u32>,      // 0x14
+    pub apb2en: VolatileRegister<u32>,     // 0x18
+    pub apb1en: VolatileRegister<u32>,     // 0x1C
+}
+
+pub const TOOL_RCC_BASE: usize = 0x4002_1000;
+
+impl ToolRccRegisterBlock {
+    #[inline(always)]
+    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
+        &*(base as *const Self)
+    }
+
+    #[inline(always)]
+    pub unsafe fn rcc<'a>() -> &'a Self {
+        Self::from_base(TOOL_RCC_BASE)
+    }
+}
+
+impl Default for ToolRccRegisterBlock {
+    fn default() -> Self {
+        Self {
+            ctrl: VolatileRegister::new(0),
+            cfg: VolatileRegister::new(0),
+            cir: VolatileRegister::new(0),
+            apb2rst: VolatileRegister::new(0),
+            apb1rst: VolatileRegister::new(0),
+            ahben: VolatileRegister::new(0),
+            apb2en: VolatileRegister::new(0),
+            apb1en: VolatileRegister::new(0),
+        }
+    }
+}
+
+/// Configures Toolhead E-Board clock tree and GPIO pinmux for extruder, hotend, fans, endstops, and ADXL345 SPI.
+pub unsafe fn init_toolhead_clock_tree_and_gpio_pinmux(
+    rcc: &ToolRccRegisterBlock,
+    gpioa: &ToolGpioRegisterBlock,
+    gpiob: &ToolGpioRegisterBlock,
+) {
+    // 1. Enable HSE and switch SYSCLK to 144 MHz PLL (or 72 MHz)
+    rcc.ctrl.write(rcc.ctrl.read() | (1 << 16));
+    let mut timeout = 100_000;
+    while (rcc.ctrl.read() & (1 << 17)) == 0 && timeout > 0 {
+        timeout -= 1;
+    }
+
+    let cfg_val = (1 << 16) | (16 << 18) | (4 << 8); // HSE, PLLMUL=18, APB1=HCLK/2
+    rcc.cfg.write(cfg_val);
+    rcc.ctrl.write(rcc.ctrl.read() | (1 << 24));
+    timeout = 100_000;
+    while (rcc.ctrl.read() & (1 << 25)) == 0 && timeout > 0 {
+        timeout -= 1;
+    }
+    rcc.cfg.write((rcc.cfg.read() & !0x03) | 0x02);
+
+    // 2. Enable peripheral clocks on Toolhead:
+    // AHB: DMA1EN (bit 0)
+    rcc.ahben.write(rcc.ahben.read() | 0x0000_0001);
+    // APB2: AFIOEN (bit 0), GPIOAEN (bit 2), GPIOBEN (bit 3), ADC1EN (bit 9), TIM1EN (bit 11), SPI1EN (bit 12), USART1EN (bit 14)
+    rcc.apb2en.write(rcc.apb2en.read() | 0x0000_5A0D);
+
+    // 3. Configure GPIOA pins:
+    // PA0 (HOTEND_THERMISTOR): Analog Input (0x00)
+    gpioa.pl_cfg.write(gpioa.pl_cfg.read() & !0x0000_000F);
+    // PA4 (ADXL_CS): Output Push-Pull 50 MHz (0x03), set high
+    // PA5 (ADXL_SCK), PA7 (ADXL_MOSI): AF Push-Pull (0x0B)
+    // PA6 (ADXL_MISO): Input Pull-Up (0x08)
+    gpioa.pl_cfg.write((gpioa.pl_cfg.read() & !0xFFF0_0000) | 0xB8B3_0000);
+    gpioa.pbsc.write(1 << 4); // Deselect ADXL345 CS
+    // PA8 (HOTEND_PWM): AF Push-Pull (0x0B) for TIM1_CH1
+    gpioa.ph_cfg.write((gpioa.ph_cfg.read() & !0x0000_000F) | 0x0000_000B);
+    // PA15 (X_ENDSTOP): Input with Pull-Up (0x08)
+    gpioa.ph_cfg.write((gpioa.ph_cfg.read() & !0xF000_0000) | 0x8000_0000);
+    gpioa.pod.write(gpioa.pod.read() | (1 << 15));
+
+    // 4. Configure GPIOB pins:
+    // PB4 (HEATBREAK_FAN), PB5 (PART_COOLING), PB7 (POWER_GATE): Output Push-Pull (0x03)
+    gpiob.pl_cfg.write((gpiob.pl_cfg.read() & !0xF0FF_0000) | 0x3033_0000);
+    // PB11 (Y_ENDSTOP): Input with Pull-Up (0x08)
+    // PB12 (!E_EN), PB14 (E_STEP), PB15 (E_DIR): Output Push-Pull (0x03)
+    gpiob.ph_cfg.write((gpiob.ph_cfg.read() & !0xFF0F_F000) | 0x3308_3000);
+    gpiob.pod.write(gpiob.pod.read() | (1 << 11)); // Pull-up for Y endstop
+}

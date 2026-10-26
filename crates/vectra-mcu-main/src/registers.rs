@@ -497,3 +497,157 @@ impl Default for UartRegisterBlock {
         }
     }
 }
+
+/// Reset and Clock Controller (`RCC`) Register Block for N32G455VEL7 (`0x4002_1000`).
+#[repr(C)]
+pub struct RccRegisterBlock {
+    pub ctrl: VolatileRegister<u32>,       // 0x00
+    pub cfg: VolatileRegister<u32>,        // 0x04
+    pub cir: VolatileRegister<u32>,        // 0x08
+    pub apb2rst: VolatileRegister<u32>,    // 0x0C
+    pub apb1rst: VolatileRegister<u32>,    // 0x10
+    pub ahben: VolatileRegister<u32>,      // 0x14
+    pub apb2en: VolatileRegister<u32>,     // 0x18
+    pub apb1en: VolatileRegister<u32>,     // 0x1C
+    pub bdctrl: VolatileRegister<u32>,     // 0x20
+    pub rsts: VolatileRegister<u32>,       // 0x24
+    pub ahbrst: VolatileRegister<u32>,     // 0x28
+    pub cfg2: VolatileRegister<u32>,       // 0x2C
+}
+
+pub const RCC_BASE: usize = 0x4002_1000;
+
+impl RccRegisterBlock {
+    #[inline(always)]
+    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
+        &*(base as *const Self)
+    }
+
+    #[inline(always)]
+    pub unsafe fn rcc<'a>() -> &'a Self {
+        Self::from_base(RCC_BASE)
+    }
+}
+
+impl Default for RccRegisterBlock {
+    fn default() -> Self {
+        Self {
+            ctrl: VolatileRegister::new(0),
+            cfg: VolatileRegister::new(0),
+            cir: VolatileRegister::new(0),
+            apb2rst: VolatileRegister::new(0),
+            apb1rst: VolatileRegister::new(0),
+            ahben: VolatileRegister::new(0),
+            apb2en: VolatileRegister::new(0),
+            apb1en: VolatileRegister::new(0),
+            bdctrl: VolatileRegister::new(0),
+            rsts: VolatileRegister::new(0),
+            ahbrst: VolatileRegister::new(0),
+            cfg2: VolatileRegister::new(0),
+        }
+    }
+}
+
+/// Alternate Function I/O (`AFIO`) Register Block for N32G455VEL7 (`0x4001_0000`).
+#[repr(C)]
+pub struct AfioRegisterBlock {
+    pub ecr: VolatileRegister<u32>,
+    pub map: VolatileRegister<u32>,
+    pub extic1: VolatileRegister<u32>,
+    pub extic2: VolatileRegister<u32>,
+    pub extic3: VolatileRegister<u32>,
+    pub extic4: VolatileRegister<u32>,
+    pub map2: VolatileRegister<u32>,
+}
+
+pub const AFIO_BASE: usize = 0x4001_0000;
+
+impl AfioRegisterBlock {
+    #[inline(always)]
+    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
+        &*(base as *const Self)
+    }
+
+    #[inline(always)]
+    pub unsafe fn afio<'a>() -> &'a Self {
+        Self::from_base(AFIO_BASE)
+    }
+}
+
+impl Default for AfioRegisterBlock {
+    fn default() -> Self {
+        Self {
+            ecr: VolatileRegister::new(0),
+            map: VolatileRegister::new(0),
+            extic1: VolatileRegister::new(0),
+            extic2: VolatileRegister::new(0),
+            extic3: VolatileRegister::new(0),
+            extic4: VolatileRegister::new(0),
+            map2: VolatileRegister::new(0),
+        }
+    }
+}
+
+/// Configures N32G455 clock tree from 8 MHz internal HSI to **144 MHz HSE PLL**
+/// and sets all stepper, heater, endstop, and serial pin directions.
+pub unsafe fn init_144mhz_clock_tree_and_gpio_pinmux(
+    rcc: &RccRegisterBlock,
+    gpioa: &GpioRegisterBlock,
+    gpiob: &GpioRegisterBlock,
+    gpioc: &GpioRegisterBlock,
+    gpiod: &GpioRegisterBlock,
+    afio: &AfioRegisterBlock,
+) {
+    // 1. Enable HSE (High-Speed External Oscillator)
+    rcc.ctrl.write(rcc.ctrl.read() | (1 << 16));
+    // In bare-metal loop wait until HSERDY bit 17 is high (clamped loop for mock safety)
+    let mut timeout = 100_000;
+    while (rcc.ctrl.read() & (1 << 17)) == 0 && timeout > 0 {
+        timeout -= 1;
+    }
+
+    // 2. Configure PLL: HSE source, PLLMUL x18 (8 MHz * 18 = 144 MHz), APB1 div 2 (72 MHz max)
+    let cfg_val = (1 << 16) | (16 << 18) | (4 << 8); // HSE, PLLMUL=18 (0x10), APB1 = HCLK/2
+    rcc.cfg.write(cfg_val);
+
+    // 3. Enable PLL and wait for PLLRDY bit 25
+    rcc.ctrl.write(rcc.ctrl.read() | (1 << 24));
+    timeout = 100_000;
+    while (rcc.ctrl.read() & (1 << 25)) == 0 && timeout > 0 {
+        timeout -= 1;
+    }
+
+    // 4. Switch SYSCLK to PLL (SW = 0b10)
+    rcc.cfg.write((rcc.cfg.read() & !0x03) | 0x02);
+
+    // 5. Enable peripheral clock gates:
+    // AHB: DMA1EN (bit 0), CRCEN (bit 6)
+    rcc.ahben.write(rcc.ahben.read() | 0x0000_0041);
+    // APB2: AFIOEN (bit 0), GPIOAEN (bit 2), GPIOBEN (bit 3), GPIOCEN (bit 4), GPIODEN (bit 5), ADC1EN (bit 9), TIM1EN (bit 11)
+    rcc.apb2en.write(rcc.apb2en.read() | 0x0000_0A3D);
+    // APB1: TIM4EN (bit 2), UART5EN (bit 14), PWREN (bit 28)
+    rcc.apb1en.write(rcc.apb1en.read() | 0x1000_4004);
+
+    // 6. Stepper Output Pin Directions (Output Push-Pull 50 MHz = 0x03 per pin)
+    // PC1 (X_STEP), PC0 (X_DIR), PC4 (Z_STEP): bits 0..7 and 16..19 in gpioc.pl_cfg
+    gpioc.pl_cfg.write((gpioc.pl_cfg.read() & !0x000F_00FF) | 0x0003_0033);
+    // PA1 (!X_EN), PA2 (Y_DIR), PA3 (Y_STEP), PA6 (!Y_EN), PA7 (Z_DIR): in gpioa.pl_cfg
+    gpioa.pl_cfg.write((gpioa.pl_cfg.read() & !0xFF00_FFF0) | 0x3300_3330);
+    // PB1 (!Z_EN), PB9 (BED_HEATER_PWM): output push-pull
+    gpiob.pl_cfg.write((gpiob.pl_cfg.read() & !0x0000_00F0) | 0x0000_0030);
+    gpiob.ph_cfg.write((gpiob.ph_cfg.read() & !0x0000_00F0) | 0x0000_0030);
+
+    // 7. Analog Input for PC3 (Bed Thermistor ADC1_IN13): mode 00, cnf 00 = 0x00 in bits 12..15
+    gpioc.pl_cfg.write(gpioc.pl_cfg.read() & !0x0000_F000);
+
+    // 8. UART5 Pins: PC12 (TX, AF PP = 0x0B), PD2 (RX, Input Pull-Up = 0x08)
+    gpioc.ph_cfg.write((gpioc.ph_cfg.read() & !0x000F_0000) | 0x000B_0000);
+    gpiod.pl_cfg.write((gpiod.pl_cfg.read() & !0x0000_0F00) | 0x0000_0800);
+    gpiod.pod.write(gpiod.pod.read() | (1 << 2)); // Pull-up on PD2
+
+    // 9. Input Pull-Ups for PB15 (Z Endstop) and PB14 (Filament Runout):
+    gpiob.ph_cfg.write((gpiob.ph_cfg.read() & !0xFF00_0000) | 0x8800_0000);
+    gpiob.pod.write(gpiob.pod.read() | (1 << 15) | (1 << 14));
+
+    let _ = afio;
+}

@@ -11,7 +11,8 @@ use vectra_mcu_tool::adxl345_lockin::{
 };
 use vectra_mcu_tool::luenberger_observer::HotendLuenbergerObserver;
 use vectra_mcu_tool::registers::{
-    ToolAdcRegisterBlock, ToolGpioRegisterBlock, ToolIwdgRegisterBlock, ToolTim1RegisterBlock,
+    init_toolhead_clock_tree_and_gpio_pinmux, ToolAdcRegisterBlock, ToolGpioRegisterBlock,
+    ToolIwdgRegisterBlock, ToolRccRegisterBlock, ToolTim1RegisterBlock,
 };
 use vectra_mcu_tool::sensors::hotend_adc12_to_celsius_b4267;
 use vectra_mcu_tool::tool_executive::ToolheadMcuExecutive;
@@ -85,11 +86,16 @@ pub extern "C" fn app_main() -> ! {
     let iwdg = unsafe { ToolIwdgRegisterBlock::iwdg() };
     watchdog.init(iwdg);
 
-    // 2. Initialize GPIO & peripheral register blocks
+    // 2. Initialize GPIO & peripheral register blocks and configure 144 MHz clock tree
+    let rcc = unsafe { ToolRccRegisterBlock::rcc() };
     let gpioa = unsafe { ToolGpioRegisterBlock::gpioa() };
     let gpiob = unsafe { ToolGpioRegisterBlock::gpiob() };
     let adc1 = unsafe { ToolAdcRegisterBlock::adc1() };
     let tim1 = unsafe { ToolTim1RegisterBlock::tim1() };
+
+    unsafe {
+        init_toolhead_clock_tree_and_gpio_pinmux(rcc, gpioa, gpiob);
+    }
 
     // 3. Initialize complete Toolhead E-Board executive (endstops, hotend Luenberger observer, 3.2 kHz ADXL345 lock-in)
     let mut executive = ToolheadMcuExecutive::new();

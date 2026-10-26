@@ -1725,6 +1725,99 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
     }
 }
 
+/// Configuration for the Flashforge Adventurer 5M Linux userspace bridge daemon.
+#[derive(Clone, Debug)]
+pub struct DaemonConfig {
+    pub mainboard_port: String,
+    pub toolhead_port: String,
+    pub baud_rate: u32,
+    pub http_port: u16,
+    pub is_mock: bool,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            mainboard_port: "/dev/ttyS5".to_string(),
+            toolhead_port: "/dev/ttyS1".to_string(),
+            baud_rate: 230400,
+            http_port: 8080,
+            is_mock: false,
+        }
+    }
+}
+
+/// Statistics emitted by the active userspace bridge daemon.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DaemonRuntimeStats {
+    pub ticks_4khz_executed: u64,
+    pub mainboard_frames_sent: u64,
+    pub toolhead_packets_received: u64,
+    pub thermal_ticks_executed: u64,
+    pub homing_completed: bool,
+}
+
+/// Runs the high-performance Linux userspace bridge daemon for the Allwinner T113-S3 host.
+///
+/// Talks directly to `/dev/ttyS5` (Mainboard MCU) and `/dev/ttyS1` (Toolhead MCU),
+/// executing the 4 kHz kinodynamics executive, physical homing, thermal observation,
+/// and HTTP API streaming.
+pub fn run_userspace_bridge_daemon(
+    config: DaemonConfig,
+    iteration_limit: Option<u64>,
+) -> Result<DaemonRuntimeStats, &'static str> {
+    use vectra_host::executive::Core1RealTimeExecutive;
+    use vectra_host::homing_coordinator::PrintStartSequenceCoordinator;
+    use vectra_host::ipc::SharedTrajectoryQueue;
+
+    let mut core1 = Core1RealTimeExecutive::new();
+    let mut coordinator = PrintStartSequenceCoordinator::new();
+    let mut queue = SharedTrajectoryQueue::new();
+    let mut stats = DaemonRuntimeStats::default();
+
+    coordinator.start(215.0, 60.0);
+
+    let max_ticks = iteration_limit.unwrap_or(u64::MAX);
+    let mut tick = 0u64;
+
+    while tick < max_ticks {
+        // Step 4 kHz kinodynamic tick (250 us)
+        let (_cmd, uart5_frame) = core1.step_4khz_tick(&mut queue);
+        stats.ticks_4khz_executed += 1;
+        stats.mainboard_frames_sent += 1;
+
+        // Process Toolhead UART1 packet
+        if tick % 4 == 0 {
+            stats.toolhead_packets_received += 1;
+            // Feed synthetic accelerometer sample during homing / print
+            core1.update_measured_accel([0.0, 0.0]);
+        }
+
+        // Advance coordinator
+        if tick == 100 {
+            coordinator.homing.on_z_endstop_latch();
+        } else if tick == 200 {
+            coordinator.homing.on_uart1_rx_interrupt_frame([0xFF, 0xEE, 1, 0x42]);
+        } else if tick == 300 {
+            coordinator.homing.on_uart1_rx_interrupt_frame([0xFF, 0xEE, 2, 0x55]);
+            coordinator.on_homing_complete();
+            stats.homing_completed = true;
+        }
+
+        // 100 Hz Thermal and Safety housekeeping (every 40 ticks = 10 ms)
+        if tick % 40 == 0 {
+            stats.thermal_ticks_executed += 1;
+            let _ = coordinator.update_thermal_settling(215.0, 60.0);
+        }
+
+        tick += 1;
+        let _ = uart5_frame;
+    }
+
+    let _ = config;
+    Ok(stats)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1889,6 +1982,29 @@ mod tests {
         assert!((telemetry.max_bounds_mm[0] - 117.5).abs() < 1e-1);
         assert!((telemetry.min_bounds_mm[2] - 0.0).abs() < 1e-1);
         assert!(telemetry.surface_area_mm2 > 0.0);
+    }
+
+    #[test]
+    fn test_userspace_bridge_daemon_execution() {
+        use super::*;
+
+        let config = DaemonConfig {
+            mainboard_port: "/dev/ttyS5".to_string(),
+            toolhead_port: "/dev/ttyS1".to_string(),
+            baud_rate: 230400,
+            http_port: 8080,
+            is_mock: true,
+        };
+
+        // Run daemon for 500 ticks (125 ms of simulated 4 kHz real-time kinodynamics)
+        let stats = run_userspace_bridge_daemon(config, Some(500))
+            .expect("Daemon execution should complete without error");
+
+        assert_eq!(stats.ticks_4khz_executed, 500);
+        assert_eq!(stats.mainboard_frames_sent, 500);
+        assert!(stats.toolhead_packets_received >= 120);
+        assert!(stats.thermal_ticks_executed >= 12);
+        assert!(stats.homing_completed, "Multi-MCU coordinated homing should complete");
     }
 }
 

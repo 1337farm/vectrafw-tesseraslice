@@ -9,6 +9,7 @@ use vectra_cli::{
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
     run_closed_loop_hil_simulation, run_full_featured_enterprise_pipeline_verification,
     run_stl_to_vectra_ir_slice_job, run_zero_config_auto_slice_job,
+    run_userspace_bridge_daemon, DaemonConfig,
 };
 use vectra_host::ota_update::OtaBundle;
 use vectra_host::ui_screens::UiScreenId;
@@ -522,9 +523,93 @@ fn main() {
             );
             println!("  M500 Saved parameters to flash");
         }
+        "daemon" | "bridge" => {
+            if args.iter().any(|a| a == "--help" || a == "-h") {
+                println!("Usage: vectra-cli daemon [--mainboard /dev/ttyS5] [--toolhead /dev/ttyS1] [--baud 230400] [--port 8080] [--mock] [--ticks N]");
+                return;
+            }
+            let mut config = DaemonConfig::default();
+            let mut iteration_limit: Option<u64> = None;
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--mainboard" => {
+                        if i + 1 < args.len() {
+                            config.mainboard_port = args[i + 1].clone();
+                            i += 1;
+                        }
+                    }
+                    "--toolhead" => {
+                        if i + 1 < args.len() {
+                            config.toolhead_port = args[i + 1].clone();
+                            i += 1;
+                        }
+                    }
+                    "--baud" => {
+                        if i + 1 < args.len() {
+                            if let Ok(b) = args[i + 1].parse::<u32>() {
+                                config.baud_rate = b;
+                            }
+                            i += 1;
+                        }
+                    }
+                    "--port" => {
+                        if i + 1 < args.len() {
+                            if let Ok(p) = args[i + 1].parse::<u16>() {
+                                config.http_port = p;
+                            }
+                            i += 1;
+                        }
+                    }
+                    "--mock" => {
+                        config.is_mock = true;
+                    }
+                    "--ticks" => {
+                        if i + 1 < args.len() {
+                            if let Ok(t) = args[i + 1].parse::<u64>() {
+                                iteration_limit = Some(t);
+                            }
+                            i += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+
+            println!("========================================================================");
+            println!("VECTRA LINUX USERSPACE BRIDGE DAEMON (AD5M HOST)");
+            println!("========================================================================");
+            println!("  Mainboard Port:   {} (baud: {})", config.mainboard_port, config.baud_rate);
+            println!("  Toolhead Port:    {} (baud: {})", config.toolhead_port, config.baud_rate);
+            println!("  HTTP Stream Port: {}", config.http_port);
+            println!("  Mock Hardware:    {}", config.is_mock);
+            if let Some(ticks) = iteration_limit {
+                println!("  Tick Limit:       {} ticks ({} ms)", ticks, ticks / 4);
+            } else {
+                println!("  Tick Limit:       Continuous real-time (4 kHz kinodynamics)");
+            }
+            println!("========================================================================");
+
+            match run_userspace_bridge_daemon(config, iteration_limit) {
+                Ok(stats) => {
+                    println!("Daemon finished successfully:");
+                    println!("  4 kHz Ticks:           {}", stats.ticks_4khz_executed);
+                    println!("  Mainboard Frames:      {}", stats.mainboard_frames_sent);
+                    println!("  Toolhead Packets:      {}", stats.toolhead_packets_received);
+                    println!("  Thermal Control Ticks: {}", stats.thermal_ticks_executed);
+                    println!("  Homing Complete:       {}", stats.homing_completed);
+                }
+                Err(e) => {
+                    eprintln!("Daemon execution error: {}", e);
+                    process::exit(1);
+                }
+            }
+        }
         other => {
             eprintln!("Unknown command: '{}'", other);
-            eprintln!("Available commands: demo, slice, estimate, ota-verify, render-ui, package-fw, test-twin, shaper-tune");
+            eprintln!("Available commands: demo, slice, estimate, ota-verify, render-ui, package-fw, test-twin, shaper-tune, daemon");
             process::exit(1);
         }
     }

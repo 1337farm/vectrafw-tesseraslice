@@ -8,8 +8,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use vectra_mcu_main::protocol_executive::{ntc3950_adc12_to_celsius, MainboardMcuExecutive};
 use vectra_mcu_main::registers::{
-    Adc1RegisterBlock, Dma1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, Tim1RegisterBlock,
-    UartRegisterBlock,
+    init_144mhz_clock_tree_and_gpio_pinmux, Adc1RegisterBlock, AfioRegisterBlock,
+    Dma1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, RccRegisterBlock,
+    Tim1RegisterBlock, UartRegisterBlock, GPIOD_BASE,
 };
 use vectra_mcu_main::step_dma::PersistentStepDdsState;
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
@@ -85,14 +86,21 @@ pub extern "C" fn app_main() -> ! {
     let iwdg_block = unsafe { IwdgRegisterBlock::iwdg() };
     iwdg.init(iwdg_block);
 
-    // 2. Initialize N32G455 register blocks
+    // 2. Initialize N32G455 register blocks & configure 144 MHz HSE PLL clock tree
+    let rcc = unsafe { RccRegisterBlock::rcc() };
+    let afio = unsafe { AfioRegisterBlock::afio() };
     let gpioa = unsafe { GpioRegisterBlock::gpioa() };
     let gpiob = unsafe { GpioRegisterBlock::gpiob() };
     let gpioc = unsafe { GpioRegisterBlock::gpioc() };
+    let gpiod = unsafe { GpioRegisterBlock::from_base(GPIOD_BASE) };
     let tim1 = unsafe { Tim1RegisterBlock::tim1() };
     let adc1 = unsafe { Adc1RegisterBlock::adc1() };
     let uart5 = unsafe { UartRegisterBlock::uart5() };
     let _dma1 = unsafe { Dma1RegisterBlock::dma1() };
+
+    unsafe {
+        init_144mhz_clock_tree_and_gpio_pinmux(rcc, gpioa, gpiob, gpioc, gpiod, afio);
+    }
 
     // 3. Initialize TMC2209 single-wire UART driver sequences & SpreadCycle analytical seed (41.67 kHz)
     let mut executive = MainboardMcuExecutive::new();

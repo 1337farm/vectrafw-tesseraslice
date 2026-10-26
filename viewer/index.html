@@ -1028,8 +1028,8 @@
               <div style="font-size:0.65rem; color:#8be9fd;">SP: 0x20024000</div>
             </div>
             <div style="background:#181d2a; padding:6px; border-radius:4px; border:1px solid #2d364f;">
-              <div style="color:var(--text-muted); font-size:0.65rem;">Toolhead (E-Board)</div>
-              <div id="emu-th-state" style="color:#50fa7b; font-family:monospace;">LIS2DW12 Active</div>
+              <div style="color:var(--text-muted); font-size:0.65rem;">Toolhead (AD5M)</div>
+              <div id="emu-th-state" style="color:#50fa7b; font-family:monospace;">ADXL345 Lock-In</div>
               <div style="font-size:0.65rem; color:#8be9fd;">Noise: 5.1 mg</div>
             </div>
           </div>
@@ -1044,6 +1044,35 @@
               <div style="color:var(--text-muted); font-size:0.65rem;">Vibration RMS</div>
               <div id="emu-attenuation" style="color:#50fa7b; font-family:monospace;">-24.8 dB Atten</div>
               <div style="font-size:0.65rem; color:#ff79c6;">Skyhook: ζ=0.72</div>
+            </div>
+          </div>
+
+          <!-- Live Oscilloscope -->
+          <div style="margin-top:6px; margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between; font-size:0.68rem; color:var(--text-muted); margin-bottom:3px;">
+              <span style="font-weight:600; color:#8be9fd;">⚡ CoreXY & TIM1 ARR Oscilloscope</span>
+              <span id="osc-timebase" style="color:#6272a4; font-family:monospace;">10 µs / div</span>
+            </div>
+            <canvas id="osc-canvas" width="680" height="170" style="width:100%; height:85px; background:#0a0c14; border-radius:4px; border:1px solid #202638; display:block;"></canvas>
+            <div style="display:flex; justify-content:space-between; font-size:0.62rem; margin-top:2px;">
+              <span style="color:#50fa7b;">■ CH1: Step Pulses (<span id="osc-fstep">0 kHz</span>, ±0.18µs jit)</span>
+              <span style="color:#ffb86c;">■ CH2: TIM1.AR VFA (<span id="osc-vfamod">±0.0%</span>)</span>
+            </div>
+          </div>
+
+          <!-- ADXL345 Lock-In & Melt-Pool 2-State Observer -->
+          <div style="margin-top:4px; margin-bottom:6px; background:#141724; border-radius:4px; border:1px solid #21293e; padding:6px; font-size:0.68rem; display:flex; flex-direction:column; gap:4px;">
+            <div style="display:flex; justify-content:space-between;">
+              <span style="color:var(--text-muted);">ADXL345 Lock-In (I / Q):</span>
+              <span style="font-family:monospace; color:#8be9fd;">I: <span id="emu-iq-i">+0.00</span> mg | Q: <span id="emu-iq-q">+0.00</span> mg</span>
+            </div>
+            <div style="display:flex; justify-content:space-between;">
+              <span style="color:var(--text-muted);">Belt Tooth Meshing:</span>
+              <span style="font-family:monospace; color:#bd93f9;"><span id="emu-fmesh">0 Hz</span> (f_cog = 4 f_mesh)</span>
+            </div>
+            <div style="display:flex; justify-content:space-between;">
+              <span style="color:var(--text-muted);">Hotend 2-State (Block/Melt):</span>
+              <span style="font-family:monospace; color:#ffb86c;"><span id="emu-tblock">215.0</span>°C / <span id="emu-tmelt" style="color:#ff79c6;">215.0</span>°C (Δ<span id="emu-tdiff">0.0</span>°C)</span>
             </div>
           </div>
 
@@ -4946,6 +4975,123 @@ const Emulator = {
     }
   },
 
+  oscPhase: 0.0,
+
+  drawOscilloscope(speed, isMoving, fMeshHz, vfaModPercent) {
+    const canvas = document.getElementById('osc-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+
+    // Crisp high-tech dark CRT background
+    ctx.fillStyle = '#080a11';
+    ctx.fillRect(0, 0, w, h);
+
+    // Graticule grid
+    ctx.strokeStyle = '#151b2a';
+    ctx.lineWidth = 1;
+    const numCols = 10;
+    const numRows = 6;
+    for (let c = 0; c <= numCols; c++) {
+      const x = (w / numCols) * c;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let r = 0; r <= numRows; r++) {
+      const y = (h / numRows) * r;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+
+    // Center division line
+    ctx.strokeStyle = '#222d46';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (!isMoving || speed < 0.5) {
+      // Idle traces
+      ctx.strokeStyle = '#50fa7b';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.40);
+      ctx.lineTo(w, h * 0.40);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffb86c';
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.78);
+      ctx.lineTo(w, h * 0.78);
+      ctx.stroke();
+      return;
+    }
+
+    // Step pulse train frequency
+    const fStep = Math.max(10, Math.min(80000, speed * 80.0));
+    this.oscPhase = (this.oscPhase + 0.12) % (Math.PI * 2);
+
+    // 1. CH1: CoreXY Step pulses (Digital pulse train with DMA jitter)
+    ctx.strokeStyle = '#50fa7b';
+    ctx.shadowColor = '#50fa7b';
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+
+    const periodPx = Math.max(14, Math.min(160, (24000.0 / fStep) * 22));
+    const pulseWidthPx = Math.max(4, periodPx * 0.24);
+    const yLow = h * 0.40;
+    const yHigh = h * 0.12;
+    const offset = (this.oscPhase * 18) % periodPx;
+
+    let curX = 0;
+    ctx.moveTo(0, yLow);
+    while (curX < w) {
+      const pulseStart = curX - offset;
+      const pulseEnd = pulseStart + pulseWidthPx;
+      if (pulseEnd > 0 && pulseStart < w) {
+        const sx = Math.max(0, pulseStart);
+        ctx.lineTo(sx, yLow);
+        ctx.lineTo(sx + 1, yHigh);
+        const ex = Math.min(w, pulseEnd);
+        ctx.lineTo(ex, yHigh);
+        ctx.lineTo(ex + 1, yLow);
+      }
+      curX += periodPx;
+    }
+    ctx.lineTo(w, yLow);
+    ctx.stroke();
+    ctx.shadowBlur = 0; // reset shadow
+
+    // 2. CH2: TIM1.AR Auto-Reload Register VFA Modulation waveform
+    ctx.strokeStyle = '#ffb86c';
+    ctx.shadowColor = '#ffb86c';
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+
+    const yArrBase = h * 0.78;
+    const ampArr = Math.max(2.0, Math.min(24.0, (vfaModPercent / 2.0) * 16.0));
+    const cycles = Math.max(1.5, Math.min(8.0, fMeshHz / 28.0));
+
+    for (let px = 0; px <= w; px += 2) {
+      const phase = (px / w) * cycles * Math.PI * 2 + this.oscPhase;
+      const jitter = (Math.random() - 0.5) * 0.9;
+      const y = yArrBase - Math.sin(phase) * ampArr + jitter;
+      if (px === 0) ctx.moveTo(px, y);
+      else ctx.lineTo(px, y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  },
+
   stepHardwareInTheLoop(activeLayerIdx, intraRatio) {
     if (!parsedLayers || parsedLayers.length === 0) return;
     const lIdx = Math.min(Math.max(0, activeLayerIdx), parsedLayers.length - 1);
@@ -4973,6 +5119,49 @@ const Emulator = {
     } else {
       document.getElementById('emu-attenuation').textContent = 'Quiescent (-32 dB)';
     }
+
+    // Belt tooth meshing frequency & VFA modulation
+    const fMeshHz = isMoving ? (speed / 2.0) : 0; // 2mm belt pitch
+    const vfaMod = isMoving ? (1.8 * Math.min(1.0, speed / 80.0)) : 0;
+    const fStep = isMoving ? (speed * 80.0) : 0;
+
+    const fstepEl = document.getElementById('osc-fstep');
+    if (fstepEl) fstepEl.textContent = `${(fStep / 1000.0).toFixed(1)} kHz`;
+    const vfamodEl = document.getElementById('osc-vfamod');
+    if (vfamodEl) vfamodEl.textContent = `±${vfaMod.toFixed(1)}%`;
+
+    // ADXL345 Lock-In demodulator I / Q telemetry
+    const t = performance.now() / 1000.0;
+    const theta = 2.0 * Math.PI * fMeshHz * t;
+    const rawAmp = isMoving ? (0.06 * Math.min(1.5, speed / 60.0)) : 0.005;
+    // Notch filter attenuates residual vibration by >20 dB
+    const suppressedAmp = rawAmp * 0.12;
+    const iVal = suppressedAmp * Math.cos(theta);
+    const qVal = suppressedAmp * Math.sin(theta);
+
+    const iEl = document.getElementById('emu-iq-i');
+    if (iEl) iEl.textContent = `${iVal >= 0 ? '+' : ''}${iVal.toFixed(2)}`;
+    const qEl = document.getElementById('emu-iq-q');
+    if (qEl) qEl.textContent = `${qVal >= 0 ? '+' : ''}${qVal.toFixed(2)}`;
+    const fmeshEl = document.getElementById('emu-fmesh');
+    if (fmeshEl) fmeshEl.textContent = `${Math.round(fMeshHz)} Hz`;
+
+    // Hotend 2-State Observer (Nozzle heater block vs internal core polymer melt pool)
+    const nozzleInput = document.getElementById('input-nozzle-temp');
+    const tBlock = nozzleInput ? parseFloat(nozzleInput.value) || 215.0 : 215.0;
+    const tDrop = isMoving ? (pBar * 0.04) : 0.0;
+    const tMelt = tBlock - tDrop;
+    const diff = tBlock - tMelt;
+
+    const tbEl = document.getElementById('emu-tblock');
+    if (tbEl) tbEl.textContent = tBlock.toFixed(1);
+    const tmEl = document.getElementById('emu-tmelt');
+    if (tmEl) tmEl.textContent = tMelt.toFixed(1);
+    const tdEl = document.getElementById('emu-tdiff');
+    if (tdEl) tdEl.textContent = diff.toFixed(1);
+
+    // Draw live oscilloscope trace
+    this.drawOscilloscope(speed, isMoving, fMeshHz, vfaMod);
   }
 };
 
@@ -4993,6 +5182,9 @@ document.getElementById('btn-run-hil-sim').addEventListener('click', () => {
 window.addEventListener('DOMContentLoaded', () => {
   updateViewportSize();
   updateLegendUI('role');
+  if (Emulator.drawOscilloscope) {
+    Emulator.drawOscilloscope(0, false, 0, 0);
+  }
   Telemetry.log('info', 'Streaming native VectraIR (.vir) spline container on startup...');
   streamVirContainerFromUrl('benchy.vir', 'benchy.vir');
 });
