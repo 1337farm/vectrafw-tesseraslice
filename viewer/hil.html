@@ -222,6 +222,35 @@
   <button class="nav-tab" id="tab-btn-pipeline">📐 Slicer-to-Electrons Pipeline & Registers</button>
 </nav>
 
+<!-- PERSISTENT FAULT INJECTION CONTROLS & FIRMWARE ACTION BANNER (SHARED ACROSS ALL VIEWS) -->
+<div class="card" style="margin-bottom:14px; padding:12px 16px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+    <div style="font-size:0.78rem; font-weight:700; color:var(--accent);">⚡ INJECT PHYSICAL FAULT SCENARIO (CLICK TO TEST AUTONOMOUS FIRMWARE RESPONSE & BUS PROPAGATION):</div>
+    <div class="btn-group">
+      <button id="f-none" class="active btn-success">🟢 Nominal (No Fault)</button>
+      <button id="f-ptfe" class="btn-danger">🔴 PTFE Tube Break (Sensor Present)</button>
+      <button id="f-jam" class="btn-danger">🛑 Nozzle Jam / Full Clog</button>
+      <button id="f-partial" class="btn-warn">🟠 Partial Clog (40% Flow)</button>
+      <button id="f-runout">🟡 Spool Runout (60mm Out)</button>
+      <button id="f-grind">⚡ Gear Grinding</button>
+      <button id="f-pressure">🔵 High Backpressure</button>
+      <button id="f-recover" class="btn-success">🔄 Reload & Resume Print</button>
+    </div>
+  </div>
+
+  <!-- Status Banner -->
+  <div id="action-banner" class="status-banner" style="margin-top:0;">
+    <div>
+      <div style="font-size:0.7rem; color:var(--text-muted);">FIRMWARE RECOVERY ACTION</div>
+      <div id="action-text" style="font-weight:700; color:#50fa7b;">CONTINUE PRINTING: Extruder feeding normally at 8.0 mm³/s</div>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:0.7rem; color:var(--text-muted);">DETECTION LATENCY</div>
+      <div id="latency-text" style="font-family:monospace; font-weight:700;">--</div>
+    </div>
+  </div>
+</div>
+
 <!-- TAB 1: Real-Time Plant Multiphysics & Peripheral HIL Tests -->
 <div id="view-hil" class="tab-view active">
   <div class="grid">
@@ -250,35 +279,6 @@
           </div>
         </div>
         <canvas id="cv-fault" width="800" height="240"></canvas>
-      </div>
-
-      <!-- Fault Injection Control Panel -->
-      <div>
-        <div style="font-size:0.75rem; font-weight:600; color:var(--text-muted); margin-bottom:6px;">
-          INJECT PHYSICAL FAULT SCENARIO (CLICK TO TEST AUTONOMOUS FIRMWARE RESPONSE):
-        </div>
-        <div class="btn-group">
-          <button id="f-none" class="active btn-success">🟢 Nominal (No Fault)</button>
-          <button id="f-ptfe" class="btn-danger">🔴 PTFE Tube Break (Sensor Present)</button>
-          <button id="f-jam" class="btn-danger">🛑 Nozzle Jam / Full Clog</button>
-          <button id="f-partial" class="btn-warn">🟠 Partial Clog (40% Flow)</button>
-          <button id="f-runout">🟡 Spool Runout (60mm Out)</button>
-          <button id="f-grind">⚡ Gear Grinding</button>
-          <button id="f-pressure">🔵 High Backpressure</button>
-          <button id="f-recover" class="btn-success">🔄 Reload & Resume Print</button>
-        </div>
-      </div>
-
-      <!-- Status Banner -->
-      <div id="action-banner" class="status-banner">
-        <div>
-          <div style="font-size:0.7rem; color:var(--text-muted);">FIRMWARE RECOVERY ACTION</div>
-          <div id="action-text" style="font-weight:700; color:#50fa7b;">CONTINUE PRINTING: Extruder feeding normally at 8.0 mm³/s</div>
-        </div>
-        <div style="text-align:right;">
-          <div style="font-size:0.7rem; color:var(--text-muted);">DETECTION LATENCY</div>
-          <div id="latency-text" style="font-family:monospace; font-weight:700;">--</div>
-        </div>
       </div>
 
       <!-- Real-Time Sensor Metrics -->
@@ -363,23 +363,6 @@
 
 <!-- TAB 2: Interactive System Architecture & Live Bus Data Flow Map -->
 <div id="view-dataflow" class="tab-view">
-  <!-- Shared Fault Controls for immediate testing while viewing data flow -->
-  <div class="card" style="margin-bottom:14px; padding:10px 14px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-      <div style="font-size:0.75rem; font-weight:700; color:var(--accent);">⚡ LIVE FAULT INJECTION (WATCH BUS & PROCESSOR SIGNALS REACT):</div>
-      <div class="btn-group">
-        <button id="df-f-none" class="active btn-success">🟢 Nominal</button>
-        <button id="df-f-ptfe" class="btn-danger">🔴 PTFE Break</button>
-        <button id="df-f-jam" class="btn-danger">🛑 Nozzle Jam</button>
-        <button id="df-f-partial" class="btn-warn">🟠 Partial Clog</button>
-        <button id="df-f-runout">🟡 Spool Runout</button>
-        <button id="df-f-grind">⚡ Gear Grind</button>
-        <button id="df-f-pressure">🔵 High Pressure</button>
-        <button id="df-f-recover" class="btn-success">🔄 Reload & Resume</button>
-      </div>
-    </div>
-  </div>
-
   <div class="grid-dataflow">
     <!-- Left Column: Interactive Vector Bus Topology & Animated Signal Pulses -->
     <div class="card" style="padding:10px;">
@@ -876,37 +859,30 @@ function setFault(btnId, kind) {
   }
 }
 
-// Bind both sets of buttons (Oscilloscope view & Dataflow view)
-function bindFaultButton(id1, id2, kind) {
-  const handler = () => {
-    setFault(id1, kind);
-    const b2 = document.getElementById(id2);
-    if (b2) b2.classList.add('active');
-  };
-  const b1 = document.getElementById(id1);
-  const b2 = document.getElementById(id2);
-  if (b1) b1.onclick = handler;
-  if (b2) b2.onclick = handler;
-}
+// Single consolidated fault button configuration
+const FAULT_CONFIG = [
+  { id: 'f-none', kind: 0 },
+  { id: 'f-ptfe', kind: 2 },
+  { id: 'f-jam', kind: 4 },
+  { id: 'f-partial', kind: 5 },
+  { id: 'f-runout', kind: 1 },
+  { id: 'f-grind', kind: 3 },
+  { id: 'f-pressure', kind: 6 },
+];
 
-bindFaultButton('f-none', 'df-f-none', 0);
-bindFaultButton('f-ptfe', 'df-f-ptfe', 2);
-bindFaultButton('f-jam', 'df-f-jam', 4);
-bindFaultButton('f-partial', 'df-f-partial', 5);
-bindFaultButton('f-runout', 'df-f-runout', 1);
-bindFaultButton('f-grind', 'df-f-grind', 3);
-bindFaultButton('f-pressure', 'df-f-pressure', 6);
+FAULT_CONFIG.forEach(({ id, kind }) => {
+  const btn = document.getElementById(id);
+  if (btn) btn.onclick = () => setFault(id, kind);
+});
 
 const handleRecover = () => {
   setFault('f-none', 0);
-  const b2 = document.getElementById('df-f-none');
-  if (b2) b2.classList.add('active');
   if (WasmModule) {
     WasmModule.emu_fault_reload_recover();
   }
 };
-document.getElementById('f-recover').onclick = handleRecover;
-document.getElementById('df-f-recover').onclick = handleRecover;
+const btnRecover = document.getElementById('f-recover');
+if (btnRecover) btnRecover.onclick = handleRecover;
 
 document.getElementById('btn-play-pause').onclick = () => {
   isPlaying = !isPlaying;

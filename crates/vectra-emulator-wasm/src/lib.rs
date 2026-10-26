@@ -13,15 +13,8 @@ use vectra_motion::{fast_cos, fast_sin, SpatialHarmonic, VfaAxisCompensator};
 pub const ODR_HZ: f32 = 3200.0; // vfa.md: ADXL345 3200 Hz
 pub const WAVELENGTHS_MM: [f32; 5] = [2.0, 1.0, 0.8, 0.4, 0.2]; // vfa.md harmonics
 const TAU: f32 = 6.283_185_5;
-const STEPS_PER_MM: f32 = 80.0; // emulator assumption: 0.0125 mm/step
-
-struct Lcg(u32);
-impl Lcg {
-    fn next_unit(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
-        ((self.0 >> 8) as f32) / 8388608.0 - 1.0 // [-1,1)
-    }
-}
+pub use fault_sim::Lcg;
+pub use hil_ext::STEPS_PER_MM;
 
 fn atan2(y: f32, x: f32) -> f32 {
     let pi = TAU / 2.0;

@@ -14,24 +14,9 @@ use crate::mesh_slicer::{PolygonContour2D, SliceSegment2D};
 use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
 
 /// Ray-casting point-in-polygon containment test for closed planar contours.
+#[inline]
 pub fn point_in_polygon(pt: [f64; 2], poly: &PolygonContour2D) -> bool {
-    let n = poly.vertices.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let vi = poly.vertices[i];
-        let vj = poly.vertices[j];
-        if ((vi[1] > pt[1]) != (vj[1] > pt[1]))
-            && (pt[0] < (vj[0] - vi[0]) * (pt[1] - vi[1]) / (vj[1] - vi[1] + 1e-12) + vi[0])
-        {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
+    crate::polygon_clipper::point_in_polygon_vertices(pt[0], pt[1], &poly.vertices)
 }
 
 /// 3D Isotropic Triply Periodic Minimal Surface (TPMS) Gyroid Lattice Infill Pass.

@@ -84,6 +84,10 @@ impl Lcg {
         self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
         ((self.0 >> 8) as f32) / 8388608.0 - 1.0
     }
+    #[inline(always)]
+    pub fn next_unit(&mut self) -> f32 {
+        self.n()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

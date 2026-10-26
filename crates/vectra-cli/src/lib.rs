@@ -229,102 +229,64 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
     Ok(triangles)
 }
 
-/// Executes an end-to-end STL to `VectraIR` binary spline slicing job.
-pub fn run_stl_to_vectra_ir_slice_job(
-    stl_bytes: &[u8],
-    natural_language_intent: &str,
-) -> Result<SliceJobReport, &'static str> {
-    run_stl_to_vectra_ir_slice_job_streaming(stl_bytes, natural_language_intent, None::<fn(&str)>)
+/// Applies auto-centering translation offsets to a slice of quantized triangles.
+fn apply_auto_centering_to_triangles(tris: &mut [QuantizedTriangleMicron]) -> [f32; 3] {
+    let mut vault = IngestVault::new();
+    for t in tris.iter() {
+        vault.pass1_tally_triangle(t);
+    }
+    let off = vault.compute_auto_centering_offset();
+    if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
+        for tri in tris.iter_mut() {
+            let v0 = [
+                tri.v0[0] as f32 * 0.004 + off[0],
+                tri.v0[1] as f32 * 0.004 + off[1],
+                tri.v0[2] as f32 * 0.004 + off[2],
+            ];
+            let v1 = [
+                tri.v1[0] as f32 * 0.004 + off[0],
+                tri.v1[1] as f32 * 0.004 + off[1],
+                tri.v1[2] as f32 * 0.004 + off[2],
+            ];
+            let v2 = [
+                tri.v2[0] as f32 * 0.004 + off[0],
+                tri.v2[1] as f32 * 0.004 + off[1],
+                tri.v2[2] as f32 * 0.004 + off[2],
+            ];
+            *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
+        }
+    }
+    off
 }
 
-/// Executes an end-to-end STL to `VectraIR` binary spline slicing job with real-time stage & layer streaming callback.
-pub fn run_stl_to_vectra_ir_slice_job_streaming<F>(
-    stl_bytes: &[u8],
-    natural_language_intent: &str,
-    mut stage_callback: Option<F>,
-) -> Result<SliceJobReport, &'static str>
-where
-    F: FnMut(&str),
-{
-    if let Some(ref mut cb) = stage_callback {
-        cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-centering bed volume...\"}\n");
-    }
-    let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
-    let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
-
-    // 2. Auto-detect input format and stream triangles into IngestVault
-    let format = detect_mesh_format(stl_bytes);
-    let (raw_triangles, _offset) = match format {
+/// Ingests STL or 3MF bytes into quantized triangles with deterministic auto-centering.
+pub fn ingest_and_autocenter_mesh(
+    mesh_bytes: &[u8],
+) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
+    let format = detect_mesh_format(mesh_bytes);
+    let (raw_triangles, offset) = match format {
         MeshFormat::AsciiStl => {
-            let mut tris = ingest_ascii_stl_bytes(stl_bytes)?;
-            let mut vault = IngestVault::new();
-            for t in &tris {
-                vault.pass1_tally_triangle(t);
-            }
-            let off = vault.compute_auto_centering_offset();
-            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
-                for tri in &mut tris {
-                    let v0 = [
-                        tri.v0[0] as f32 * 0.004 + off[0],
-                        tri.v0[1] as f32 * 0.004 + off[1],
-                        tri.v0[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v1 = [
-                        tri.v1[0] as f32 * 0.004 + off[0],
-                        tri.v1[1] as f32 * 0.004 + off[1],
-                        tri.v1[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v2 = [
-                        tri.v2[0] as f32 * 0.004 + off[0],
-                        tri.v2[1] as f32 * 0.004 + off[1],
-                        tri.v2[2] as f32 * 0.004 + off[2],
-                    ];
-                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
-                }
-            }
+            let mut tris = ingest_ascii_stl_bytes(mesh_bytes)?;
+            let off = apply_auto_centering_to_triangles(&mut tris);
             (tris, off)
         }
         MeshFormat::ThreeMf => {
             let mut parser = ThreeMfXmlStreamParser::new();
             let mut tris = Vec::new();
-            if stl_bytes.starts_with(b"<?xml") || stl_bytes.starts_with(b"<model") {
-                parser.feed_chunk(stl_bytes, |t| tris.push(t)).map_err(|_| "Failed parsing 3MF XML")?;
-            } else if let Some(pos) = stl_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode") {
-                parser.feed_chunk(&stl_bytes[pos..], |t| tris.push(t)).map_err(|_| "Failed parsing 3MF payload")?;
+            if mesh_bytes.starts_with(b"<?xml") || mesh_bytes.starts_with(b"<model") {
+                parser.feed_chunk(mesh_bytes, |t| tris.push(t)).map_err(|_| "Failed parsing 3MF XML")?;
+            } else if let Some(pos) = mesh_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode") {
+                parser.feed_chunk(&mesh_bytes[pos..], |t| tris.push(t)).map_err(|_| "Failed parsing 3MF payload")?;
             } else {
                 return Err("Could not locate 3D model XML in 3MF file");
             }
-            let mut vault = IngestVault::new();
-            for t in &tris {
-                vault.pass1_tally_triangle(t);
-            }
-            let off = vault.compute_auto_centering_offset();
-            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
-                for tri in &mut tris {
-                    let v0 = [
-                        tri.v0[0] as f32 * 0.004 + off[0],
-                        tri.v0[1] as f32 * 0.004 + off[1],
-                        tri.v0[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v1 = [
-                        tri.v1[0] as f32 * 0.004 + off[0],
-                        tri.v1[1] as f32 * 0.004 + off[1],
-                        tri.v1[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v2 = [
-                        tri.v2[0] as f32 * 0.004 + off[0],
-                        tri.v2[1] as f32 * 0.004 + off[1],
-                        tri.v2[2] as f32 * 0.004 + off[2],
-                    ];
-                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
-                }
-            }
+            let off = apply_auto_centering_to_triangles(&mut tris);
             (tris, off)
         }
         MeshFormat::BinaryStl => {
             let mut parser_pass1 = BinaryStlStreamParser::new();
             let mut vault = IngestVault::new();
-            for chunk in stl_bytes.chunks(256) {
+            for chunk in mesh_bytes.chunks(256) {
                 vault
                     .stream_feed_pass1(&mut parser_pass1, chunk)
                     .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
@@ -334,7 +296,7 @@ where
             let mut parser_pass2 = BinaryStlStreamParser::new();
             parser_pass2.set_translation_offset(off);
             let mut tris = Vec::with_capacity(vault.total_triangles as usize);
-            for chunk in stl_bytes.chunks(256) {
+            for chunk in mesh_bytes.chunks(256) {
                 parser_pass2
                     .feed_chunk(chunk, |t| {
                         tris.push(t);
@@ -346,43 +308,46 @@ where
     };
 
     if raw_triangles.is_empty() {
-        return Err("No triangles found in STL payload");
+        return Err("No triangles found in input mesh");
     }
+    Ok((raw_triangles, offset))
+}
 
-    // Pass 2: Radix scatter into sorted vault array and drop raw buffer to conserve memory
+/// Radix scatter into sorted vault array and sort by Z-minimum micron.
+fn vault_and_sort_triangles(raw: &[QuantizedTriangleMicron]) -> Vec<QuantizedTriangleMicron> {
     let mut vault = IngestVault::new();
-    for tri in &raw_triangles {
+    for tri in raw {
         vault.pass1_tally_triangle(tri);
     }
-    let mut triangles = vec![QuantizedTriangleMicron::default(); raw_triangles.len()];
-    vault.pass2_radix_scatter_and_vault(&raw_triangles, &mut triangles);
-    drop(raw_triangles);
+    let mut triangles = vec![QuantizedTriangleMicron::default(); raw.len()];
+    vault.pass2_radix_scatter_and_vault(raw, &mut triangles);
+    triangles.sort_unstable_by_key(|t| t.z_min_um());
+    triangles
+}
 
-    // Determine vertical span
-    let z_min_um = triangles.iter().map(|t| t.z_min_um()).min().unwrap_or(0);
-    let z_max_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);
-    let z_min_mm = z_min_um as f64 / 1000.0;
-    let z_max_mm = z_max_um as f64 / 1000.0;
-    let h_mm = (profile.layer_height_mm as f64).max(0.1);
-    let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
-
-    if let Some(ref mut cb) = stage_callback {
-        let msg = format!(
-            "{{\"event\":\"stage\",\"stage\":\"horizon\",\"progress\":0.08,\"total_layers\":{},\"z_min\":{:.2},\"z_max\":{:.2},\"message\":\"Initialized out-of-core sweep plane horizon ({} layers with Gyroid infill & CoreXY VFA notch evasion)...\"}}\n",
-            total_layers, z_min_mm, z_max_mm, total_layers
-        );
-        cb(&msg);
+/// Shared execution engine for out-of-core layer-by-layer slicing, G-code writer,
+/// quintic spline generation, VIR stream indexing, estimation, and GX bundle creation.
+fn execute_slicing_pipeline_layers<F>(
+    mut pipeline: TesseraStreamingPipeline,
+    triangles: &[QuantizedTriangleMicron],
+    total_layers: u32,
+    z_min_mm: f64,
+    h_mm: f64,
+    mut stage_callback: Option<F>,
+) -> Result<SliceJobReport, &'static str>
+where
+    F: FnMut(&str),
+{
+    let mut vault = IngestVault::new();
+    for tri in triangles {
+        vault.pass1_tally_triangle(tri);
     }
 
-    // 3. Slice layers with TesseraStreamingPipeline using Gyroid infill
-    let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
-    pipeline.profile = profile;
-
+    let mut horizon = ActiveSweepPlaneHorizon::new();
     let mut spline_packets = Vec::new();
     let mut vir_writer = tessera_export::VirWriter::new();
     let mut cumulative_time_us = 0u64;
 
-    // Stream G-code layer-by-layer directly into String buffer rather than buffering all LayerBeads in RAM
     let mut gcode_writer = tessera_export::GcodeWriter::new();
     gcode_writer.config.hotend_temp_c = pipeline.base_nozzle_temp_c as f64;
     gcode_writer.config.bed_temp_c = 60.0;
@@ -394,13 +359,11 @@ where
     let mut total_filament_mm = 0.0f64;
     let mut reported_layer_beads = Vec::new();
     let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
-    triangles.sort_unstable_by_key(|t| t.z_min_um());
-    let mut horizon = ActiveSweepPlaneHorizon::new();
 
     let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers as usize);
     for l_idx in 0..total_layers {
         let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
-        let segs = horizon.advance_and_slice(&triangles, z_l);
+        let segs = horizon.advance_and_slice(triangles, z_l);
         let mut cnts = stitch_segments_topological_fixed_point(&segs);
         if cnts.is_empty() {
             if let Some(prev) = last_valid_contours.as_ref() {
@@ -467,7 +430,6 @@ where
             120.0,
         );
 
-        // Collect beads for this layer from the ECS world
         let mut layer_beads_for_this_layer = Vec::new();
         for (id, meta) in &pipeline.world.perimeters {
             if meta.layer_index == layer_idx {
@@ -477,12 +439,10 @@ where
             }
         }
 
-        // Stream G-code layer directly (skip massive string formatting on middle layers of large meshes in native .vir pipeline)
         if triangles.len() <= 5_000 || layer_idx == 0 || layer_idx + 1 == total_layers {
             gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
         }
 
-        // Incrementally estimate layer duration and filament consumption
         let current_layer = tessera_export::LayerBeads {
             layer_index: layer_idx,
             z_mm: z_layer,
@@ -492,7 +452,6 @@ where
         total_time_s += layer_est.total_time_s;
         total_filament_mm += layer_est.filament_length_mm;
 
-        // Retain only sliding window / summary beads to enforce the 16 MB DDR3 swap arena budget
         if reported_layer_beads.len() < 16 || layer_idx + 1 == total_layers {
             reported_layer_beads.push(current_layer);
         }
@@ -571,7 +530,6 @@ where
         spline_packets.extend(layer_packets);
     }
 
-    // Complete G-code stream
     gcode_writer.write_end_sequence(&mut gcode);
 
     let fil_area = estimator.filament_cross_section_mm2();
@@ -589,7 +547,6 @@ where
         layer_count: total_layers,
     };
 
-    // 4. Encode spline packets into binary VectraIR stream
     let mut binary_vir_stream = Vec::new();
     binary_vir_stream.extend_from_slice(&VECTRA_IR_MAGIC);
     binary_vir_stream.extend_from_slice(&(spline_packets.len() as u32).to_le_bytes());
@@ -608,20 +565,11 @@ where
             binary_vir_stream.extend_from_slice(&v.to_le_bytes());
         }
         binary_vir_stream.extend_from_slice(&pkt.duration_ticks.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.target_extruder_mm.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
-        binary_vir_stream.push(pkt.part_fan_pwm);
-        binary_vir_stream.push(pkt.reserved_pad);
         binary_vir_stream.extend_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.crc32c.to_le_bytes());
+        binary_vir_stream.extend_from_slice(&pkt.reserved_pad.to_le_bytes());
     }
 
-    // 5. Phase 2 Export Formats & Estimation
     let indexed_vir_container = vir_writer.finish();
-
-    if let Some(ref mut cb) = stage_callback {
-        cb("{\"event\":\"stage\",\"stage\":\"seal\",\"progress\":0.98,\"message\":\"Synthesizing indexed .vir quintic spline container & sealing PLR...\"}\n");
-    }
 
     let mut gx_header = tessera_export::GxHeader::new(
         total_layers,
@@ -632,7 +580,6 @@ where
         estimate.filament_length_mm as f32,
     );
 
-    // Sample points from the triangle mesh for realistic 3D thumbnail rendering
     let mut thumbnail_points = Vec::with_capacity(triangles.len().min(4000));
     let step = (triangles.len() / 3000).max(1);
     for i in (0..triangles.len()).step_by(step) {
@@ -665,6 +612,53 @@ where
     })
 }
 
+/// Executes an end-to-end STL to `VectraIR` binary spline slicing job.
+pub fn run_stl_to_vectra_ir_slice_job(
+    stl_bytes: &[u8],
+    natural_language_intent: &str,
+) -> Result<SliceJobReport, &'static str> {
+    run_stl_to_vectra_ir_slice_job_streaming(stl_bytes, natural_language_intent, None::<fn(&str)>)
+}
+
+/// Executes an end-to-end STL to `VectraIR` binary spline slicing job with real-time stage & layer streaming callback.
+pub fn run_stl_to_vectra_ir_slice_job_streaming<F>(
+    stl_bytes: &[u8],
+    natural_language_intent: &str,
+    mut stage_callback: Option<F>,
+) -> Result<SliceJobReport, &'static str>
+where
+    F: FnMut(&str),
+{
+    if let Some(ref mut cb) = stage_callback {
+        cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-centering bed volume...\"}\n");
+    }
+    let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
+    let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
+
+    let (raw_triangles, _offset) = ingest_and_autocenter_mesh(stl_bytes)?;
+    let triangles = vault_and_sort_triangles(&raw_triangles);
+
+    let z_min_um = triangles.iter().map(|t| t.z_min_um()).min().unwrap_or(0);
+    let z_max_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);
+    let z_min_mm = z_min_um as f64 / 1000.0;
+    let z_max_mm = z_max_um as f64 / 1000.0;
+    let h_mm = (profile.layer_height_mm as f64).max(0.1);
+    let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
+
+    if let Some(ref mut cb) = stage_callback {
+        let msg = format!(
+            "{{\"event\":\"stage\",\"stage\":\"horizon\",\"progress\":0.08,\"total_layers\":{},\"z_min\":{:.2},\"z_max\":{:.2},\"message\":\"Initialized out-of-core sweep plane horizon ({} layers with Gyroid infill & CoreXY VFA notch evasion)...\"}}\n",
+            total_layers, z_min_mm, z_max_mm, total_layers
+        );
+        cb(&msg);
+    }
+
+    let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
+    pipeline.profile = profile;
+
+    execute_slicing_pipeline_layers(pipeline, &triangles, total_layers, z_min_mm, h_mm, stage_callback)
+}
+
 /// Zero-configuration automated slice job:
 /// Ingests any format (Binary STL, ASCII STL, 3MF), performs deep geometry analysis &
 /// SO(3) auto-orientation, auto-centers on bed, synthesizes adaptive profile settings,
@@ -694,101 +688,7 @@ where
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
     let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
 
-    let format = detect_mesh_format(stl_bytes);
-    let (mut raw_triangles, _offset) = match format {
-        MeshFormat::AsciiStl => {
-            let mut tris = ingest_ascii_stl_bytes(stl_bytes)?;
-            let mut vault = IngestVault::new();
-            for t in &tris {
-                vault.pass1_tally_triangle(t);
-            }
-            let off = vault.compute_auto_centering_offset();
-            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
-                for tri in &mut tris {
-                    let v0 = [
-                        tri.v0[0] as f32 * 0.004 + off[0],
-                        tri.v0[1] as f32 * 0.004 + off[1],
-                        tri.v0[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v1 = [
-                        tri.v1[0] as f32 * 0.004 + off[0],
-                        tri.v1[1] as f32 * 0.004 + off[1],
-                        tri.v1[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v2 = [
-                        tri.v2[0] as f32 * 0.004 + off[0],
-                        tri.v2[1] as f32 * 0.004 + off[1],
-                        tri.v2[2] as f32 * 0.004 + off[2],
-                    ];
-                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
-                }
-            }
-            (tris, off)
-        }
-        MeshFormat::ThreeMf => {
-            let mut parser = ThreeMfXmlStreamParser::new();
-            let mut tris = Vec::new();
-            if stl_bytes.starts_with(b"<?xml") || stl_bytes.starts_with(b"<model") {
-                parser.feed_chunk(stl_bytes, |t| tris.push(t)).map_err(|_| "Failed parsing 3MF XML")?;
-            } else if let Some(pos) = stl_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode") {
-                parser.feed_chunk(&stl_bytes[pos..], |t| tris.push(t)).map_err(|_| "Failed parsing 3MF payload")?;
-            } else {
-                return Err("Could not locate 3D model XML in 3MF file");
-            }
-            let mut vault = IngestVault::new();
-            for t in &tris {
-                vault.pass1_tally_triangle(t);
-            }
-            let off = vault.compute_auto_centering_offset();
-            if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
-                for tri in &mut tris {
-                    let v0 = [
-                        tri.v0[0] as f32 * 0.004 + off[0],
-                        tri.v0[1] as f32 * 0.004 + off[1],
-                        tri.v0[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v1 = [
-                        tri.v1[0] as f32 * 0.004 + off[0],
-                        tri.v1[1] as f32 * 0.004 + off[1],
-                        tri.v1[2] as f32 * 0.004 + off[2],
-                    ];
-                    let v2 = [
-                        tri.v2[0] as f32 * 0.004 + off[0],
-                        tri.v2[1] as f32 * 0.004 + off[1],
-                        tri.v2[2] as f32 * 0.004 + off[2],
-                    ];
-                    *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
-                }
-            }
-            (tris, off)
-        }
-        MeshFormat::BinaryStl => {
-            let mut parser_pass1 = BinaryStlStreamParser::new();
-            let mut vault = IngestVault::new();
-            for chunk in stl_bytes.chunks(256) {
-                vault
-                    .stream_feed_pass1(&mut parser_pass1, chunk)
-                    .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
-            }
-            let off = vault.compute_auto_centering_offset();
-
-            let mut parser_pass2 = BinaryStlStreamParser::new();
-            parser_pass2.set_translation_offset(off);
-            let mut tris = Vec::with_capacity(vault.total_triangles as usize);
-            for chunk in stl_bytes.chunks(256) {
-                parser_pass2
-                    .feed_chunk(chunk, |t| {
-                        tris.push(t);
-                    })
-                    .map_err(|_| "Failed parsing STL triangles in pass 2")?;
-            }
-            (tris, off)
-        }
-    };
-
-    if raw_triangles.is_empty() {
-        return Err("No triangles found in input mesh");
-    }
+    let (mut raw_triangles, _offset) = ingest_and_autocenter_mesh(stl_bytes)?;
 
     let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
     pipeline.profile = profile;
@@ -798,15 +698,7 @@ where
     }
 
     let telemetry = pipeline.analyze_and_auto_orient_mesh(&mut raw_triangles);
-
-    let mut vault = IngestVault::new();
-    for tri in &raw_triangles {
-        vault.pass1_tally_triangle(tri);
-    }
-    let mut triangles = vec![QuantizedTriangleMicron::default(); raw_triangles.len()];
-    vault.pass2_radix_scatter_and_vault(&raw_triangles, &mut triangles);
-    triangles.sort_unstable_by_key(|t| t.z_min_um());
-    drop(raw_triangles);
+    let triangles = vault_and_sort_triangles(&raw_triangles);
 
     if let Some(ref mut cb) = stage_callback {
         let msg = format!(
@@ -840,282 +732,9 @@ where
         cb(&msg);
     }
 
-    let mut horizon = ActiveSweepPlaneHorizon::new();
-    let mut spline_packets = Vec::new();
-    let mut vir_writer = tessera_export::VirWriter::new();
-    let mut cumulative_time_us = 0u64;
-
-    let mut gcode_writer = tessera_export::GcodeWriter::new();
-    gcode_writer.config.hotend_temp_c = pipeline.base_nozzle_temp_c as f64;
-    gcode_writer.config.bed_temp_c = 60.0;
-    let mut gcode = String::new();
-    gcode_writer.write_header_and_start_sequence(&mut gcode, total_layers);
-
-    let estimator = tessera_export::PrintEstimator::new();
-    let mut total_time_s = 0.0f64;
-    let mut total_filament_mm = 0.0f64;
-    let mut reported_layer_beads = Vec::new();
-    let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
-
-    let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers as usize);
-    for l_idx in 0..total_layers {
-        let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
-        let segs = horizon.advance_and_slice(&triangles, z_l);
-        let mut cnts = stitch_segments_topological_fixed_point(&segs);
-        if cnts.is_empty() {
-            if let Some(prev) = last_valid_contours.as_ref() {
-                cnts = prev.clone();
-            }
-        } else {
-            last_valid_contours = Some(cnts.clone());
-        }
-        all_contours.push(cnts);
-    }
-
-    for layer_idx in 0..total_layers {
-        let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
-        let z_um = (z_layer * 1000.0) as u32;
-
-        let contours = if (layer_idx as usize) < all_contours.len() && !all_contours[layer_idx as usize].is_empty() {
-            all_contours[layer_idx as usize].clone()
-        } else {
-            vec![PolygonContour2D {
-                vertices: vec![
-                    [100.0, 100.0],
-                    [120.0, 100.0],
-                    [120.0, 120.0],
-                    [100.0, 120.0],
-                ],
-                signed_area_mm2: 400.0,
-            }]
-        };
-
-        let n_top = pipeline.profile.solid_layers_top as usize;
-        let n_bottom = pipeline.profile.solid_layers_bottom as usize;
-
-        let mut next_stack = Vec::with_capacity(n_top);
-        for k in 1..=n_top {
-            let next_idx = (layer_idx as usize) + k;
-            if next_idx < all_contours.len() && !all_contours[next_idx].is_empty() {
-                next_stack.push(all_contours[next_idx].clone());
-            }
-        }
-        pipeline.next_contours_stack = next_stack;
-        pipeline.next_contours = pipeline.next_contours_stack.first().cloned();
-
-        let mut prev_stack = Vec::with_capacity(n_bottom);
-        for k in 1..=n_bottom {
-            if (layer_idx as usize) >= k {
-                let prev_idx = (layer_idx as usize) - k;
-                if prev_idx < all_contours.len() && !all_contours[prev_idx].is_empty() {
-                    prev_stack.push(all_contours[prev_idx].clone());
-                }
-            }
-        }
-        pipeline.previous_contours_stack = prev_stack;
-        pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
-
-        let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
-
-        let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
-            &contours,
-            &triangles[b_start..b_end],
-            layer_idx,
-            total_layers,
-            InfillPatternKind::Gyroid,
-            0.20,
-            120.0,
-        );
-
-        let mut layer_beads_for_this_layer = Vec::new();
-        for (id, meta) in &pipeline.world.perimeters {
-            if meta.layer_index == layer_idx {
-                if let Some(bead) = pipeline.world.beads.get(id) {
-                    layer_beads_for_this_layer.push(bead.clone());
-                }
-            }
-        }
-
-        gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
-
-        let current_layer = tessera_export::LayerBeads {
-            layer_index: layer_idx,
-            z_mm: z_layer,
-            beads: layer_beads_for_this_layer,
-        };
-        let layer_est = estimator.estimate_beads(&[current_layer.clone()]);
-        total_time_s += layer_est.total_time_s;
-        total_filament_mm += layer_est.filament_length_mm;
-
-        if reported_layer_beads.len() < 16 || layer_idx + 1 == total_layers {
-            reported_layer_beads.push(current_layer);
-        }
-
-        let layer_duration_us: u64 = layer_packets
-            .iter()
-            .map(|p| p.duration_ticks as u64 * 250)
-            .sum();
-        cumulative_time_us += layer_duration_us;
-        vir_writer.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets);
-
-        if let Some(ref mut cb) = stage_callback {
-            let mut moves_json = String::with_capacity(layer_packets.len() * 45 + 16);
-            moves_json.push('[');
-            let mut last_pos: Option<[f32; 3]> = None;
-            let mut first = true;
-
-            for pkt in &layer_packets {
-                let x0 = pkt.poly_x[0];
-                let y0 = pkt.poly_y[0];
-                let z0 = pkt.poly_z[0];
-                let x1: f32 = pkt.poly_x.iter().sum();
-                let y1: f32 = pkt.poly_y.iter().sum();
-                let z1: f32 = pkt.poly_z.iter().sum();
-
-                if let Some(lp) = last_pos {
-                    let dx = x0 - lp[0];
-                    let dy = y0 - lp[1];
-                    let dz = z0 - lp[2];
-                    let jump_sq = dx * dx + dy * dy + dz * dz;
-                    if jump_sq > 0.0025 {
-                        if !first {
-                            moves_json.push(',');
-                        }
-                        first = false;
-                        moves_json.push_str(&format!(
-                            "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},150,0,0]",
-                            lp[0], lp[1], lp[2], x0, y0, z0
-                        ));
-                    }
-                }
-
-                let dur_s = pkt.duration_ticks as f32 * 0.00025;
-                let chord = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt();
-                let spd = if dur_s > 0.0 { chord / dur_s } else { 50.0 };
-                let is_ext = if pkt.area_poly[0] > 1e-6 { 1 } else { 0 };
-                let role_code = if is_ext == 0 {
-                    0 // travel
-                } else if pkt.feedforward_flags.0 & 0x01 != 0 {
-                    7 // overhang
-                } else if pkt.reserved_pad > 0 {
-                    pkt.reserved_pad
-                } else {
-                    1 // perimeter
-                };
-
-                if !first {
-                    moves_json.push(',');
-                }
-                first = false;
-                moves_json.push_str(&format!(
-                    "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
-                    x0, y0, z0, x1, y1, z1, spd, is_ext, role_code
-                ));
-                last_pos = Some([x1, y1, z1]);
-            }
-            moves_json.push(']');
-
-            let layer_event = format!(
-                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"moves\":{}}}\n",
-                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, moves_json
-            );
-            cb(&layer_event);
-        }
-
-        spline_packets.extend(layer_packets);
-    }
-
-    gcode_writer.write_end_sequence(&mut gcode);
-
-    let fil_area = estimator.filament_cross_section_mm2();
-    let volume_mm3 = total_filament_mm * fil_area;
-    let volume_cm3 = volume_mm3 / 1000.0;
-    let mass_g = volume_cm3 * estimator.config.filament_density_g_cm3;
-    let cost = (mass_g / 1000.0) * estimator.config.filament_cost_per_kg;
-
-    let estimate = tessera_export::PrintEstimate {
-        total_time_s,
-        filament_length_mm: total_filament_mm,
-        filament_volume_cm3: volume_cm3,
-        filament_mass_g: mass_g,
-        filament_cost: cost,
-        layer_count: total_layers,
-    };
-
-    let mut binary_vir_stream = Vec::new();
-    binary_vir_stream.extend_from_slice(&VECTRA_IR_MAGIC);
-    binary_vir_stream.extend_from_slice(&(spline_packets.len() as u32).to_le_bytes());
-    for pkt in &spline_packets {
-        for v in &pkt.poly_x {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in &pkt.poly_y {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in &pkt.poly_z {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in &pkt.area_poly {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        binary_vir_stream.extend_from_slice(&pkt.duration_ticks.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.target_extruder_mm.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
-        binary_vir_stream.push(pkt.part_fan_pwm);
-        binary_vir_stream.push(pkt.reserved_pad);
-        binary_vir_stream.extend_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.crc32c.to_le_bytes());
-    }
-
-    let indexed_vir_container = vir_writer.finish();
-
-    if let Some(ref mut cb) = stage_callback {
-        cb("{\"event\":\"stage\",\"stage\":\"seal\",\"progress\":0.98,\"message\":\"Synthesizing indexed .vir quintic spline container & sealing PLR...\"}\n");
-    }
-
-    let mut gx_header = tessera_export::GxHeader::new(
-        total_layers,
-        1.75f32,
-        pipeline.base_nozzle_temp_c as u16,
-        60u16,
-        estimate.total_time_s as u32,
-        estimate.filament_length_mm as f32,
-    );
-
-    let mut thumbnail_points = Vec::with_capacity(triangles.len().min(4000));
-    let step = (triangles.len() / 3000).max(1);
-    for i in (0..triangles.len()).step_by(step) {
-        let tri = &triangles[i];
-        thumbnail_points.push([
-            tri.v0[0] as f32 * 0.004,
-            tri.v0[1] as f32 * 0.004,
-            tri.v0[2] as f32 * 0.004,
-        ]);
-        thumbnail_points.push([
-            tri.v1[0] as f32 * 0.004,
-            tri.v1[1] as f32 * 0.004,
-            tri.v1[2] as f32 * 0.004,
-        ]);
-    }
-    let thumbnail = tessera_export::GxHeader::render_isometric_thumbnail(&thumbnail_points);
-    gx_header.set_thumbnail(&thumbnail);
-    let gx_bundle = gx_header.build_gx(&gcode);
-
-    let report = SliceJobReport {
-        triangle_count: triangles.len(),
-        layer_count: total_layers,
-        spline_packets,
-        binary_vir_stream,
-        layer_beads: reported_layer_beads,
-        indexed_vir_container,
-        gcode,
-        gx_bundle,
-        estimate,
-    };
-
+    let report = execute_slicing_pipeline_layers(pipeline, &triangles, total_layers, z_min_mm, h_mm, stage_callback)?;
     Ok((report, telemetry))
 }
-
 
 /// Simulation metrics generated during closed-loop multi-core / multi-MCU execution.
 #[derive(Clone, Debug, PartialEq)]

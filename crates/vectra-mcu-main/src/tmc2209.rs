@@ -405,21 +405,9 @@ pub trait SingleWireUart {
 }
 
 /// Computes the Trinamic UART CRC-8 (polynomial x^8 + x^2 + x^1 + 1 = 0x07, LSB-first shift)
-#[inline]
+#[inline(always)]
 pub fn tmc2209_crc8(data: &[u8]) -> u8 {
-    let mut crc: u8 = 0;
-    for &byte in data {
-        let mut current = byte;
-        for _ in 0..8 {
-            if (crc >> 7) ^ (current & 0x01) != 0 {
-                crc = (crc << 1) ^ 0x07;
-            } else {
-                crc <<= 1;
-            }
-            current >>= 1;
-        }
-    }
-    crc
+    vectra_core::math::crc8_tmc2209(data)
 }
 
 /// Builds an 8-byte Write Datagram for the TMC2209 (Addr | 0x80)

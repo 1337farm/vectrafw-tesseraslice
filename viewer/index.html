@@ -1755,33 +1755,93 @@ const ROLE_NAMES = {
 };
 
 function updateNozzlePosition(layerIdx, intraRatio) {
-  if (!nozzleAssembly) return;
-  const showNozzle = document.getElementById('chk-nozzle-indicator') ? document.getElementById('chk-nozzle-indicator').checked : true;
-  nozzleAssembly.visible = showNozzle;
-  if (!showNozzle) return;
-
   if (layerIdx >= parsedLayers.length || !parsedLayers[layerIdx]) {
-    nozzleAssembly.position.set(110, 110, 0.2);
+    if (nozzleAssembly) nozzleAssembly.position.set(110, 110, 0.2);
     return;
   }
 
   const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) {
-    nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
+    if (nozzleAssembly) nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
     return;
   }
 
   const count = moves.length;
-  const moveFloat = Math.min(count - 1, Math.max(0, intraRatio * (count - 1)));
-  const moveIdx = Math.floor(moveFloat);
-  const frac = moveFloat - moveIdx;
-  const m = moves[moveIdx];
+  const top = cachedLayerMeshes[layerIdx];
+  let moveIdx = 0;
+  let frac = 0.0;
 
+  if (top && top.cumDistances && top.totalDist > 0) {
+    const targetDist = Math.max(0, Math.min(top.totalDist, intraRatio * top.totalDist));
+    const cum = top.cumDistances;
+    let low = 0, high = count - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (cum[mid] < targetDist) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    moveIdx = low;
+    const dStart = (moveIdx > 0 ? cum[moveIdx - 1] : 0);
+    const dEnd = cum[moveIdx];
+    frac = (dEnd > dStart) ? Math.min(1.0, Math.max(0.0, (targetDist - dStart) / (dEnd - dStart))) : 0.0;
+  } else {
+    const moveFloat = Math.min(count - 1, Math.max(0, intraRatio * (count - 1)));
+    moveIdx = Math.floor(moveFloat);
+    frac = moveFloat - moveIdx;
+  }
+
+  const m = moves[moveIdx];
   const curX = m.x1 + (m.x2 - m.x1) * frac;
   const curY = m.y1 + (m.y2 - m.y1) * frac;
   const curZ = m.z1 + (m.z2 - m.z1) * frac;
 
-  nozzleAssembly.position.set(curX, curY, curZ);
+  if (nozzleAssembly) {
+    const showNozzle = document.getElementById('chk-nozzle-indicator') ? document.getElementById('chk-nozzle-indicator').checked : true;
+    nozzleAssembly.visible = showNozzle;
+    nozzleAssembly.position.set(curX, curY, curZ);
+  }
+
+  // Synchronize active layer's drawRange to exact move fraction
+  if (top) {
+    if (top.extrusionMesh) {
+      if (intraRatio >= 0.999) {
+        top.extrusionMesh.geometry.setDrawRange(0, top.totalExtrusionVerts);
+      } else if (top.moveExtOffsets) {
+        const vStart = (moveIdx > 0 ? top.moveExtOffsets[moveIdx - 1] : 0);
+        const vEnd = top.moveExtOffsets[moveIdx];
+        let vDraw = vStart;
+        if (m.isExtrude && m.role !== 'travel') {
+          vDraw = vStart + Math.round(frac * (vEnd - vStart));
+        }
+        vDraw = Math.min(top.totalExtrusionVerts, Math.max(0, Math.floor(vDraw / 3) * 3));
+        top.extrusionMesh.geometry.setDrawRange(0, vDraw);
+      } else {
+        const v = Math.floor(top.totalExtrusionVerts * intraRatio);
+        top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
+      }
+    }
+
+    if (top.travelMesh) {
+      if (intraRatio >= 0.999) {
+        top.travelMesh.geometry.setDrawRange(0, top.totalTravelVerts);
+      } else if (top.moveTrvOffsets) {
+        const tStart = (moveIdx > 0 ? top.moveTrvOffsets[moveIdx - 1] : 0);
+        const tEnd = top.moveTrvOffsets[moveIdx];
+        let tDraw = tStart;
+        if (!m.isExtrude || m.role === 'travel') {
+          tDraw = tStart + Math.round(frac * (tEnd - tStart));
+        }
+        tDraw = Math.min(top.totalTravelVerts, Math.max(0, Math.floor(tDraw / 2) * 2));
+        top.travelMesh.geometry.setDrawRange(0, tDraw);
+      } else {
+        const v = Math.floor(top.totalTravelVerts * intraRatio);
+        top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
+      }
+    }
+  }
 
   // Active feature & line type display
   const roleKey = (!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall');
@@ -3383,18 +3443,9 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     progressiveTimer = requestAnimationFrame(progressiveStep);
   }
 
-  // Active top layer draw range
+  // Active top layer draw range & nozzle synchronization
   if (cachedLayerMeshes[maxLayerIdx]) {
-    const top = cachedLayerMeshes[maxLayerIdx];
-    top.group.visible = true;
-    if (top.extrusionMesh) {
-      const v = Math.floor(top.totalExtrusionVerts * intraLayerRatio);
-      top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
-    }
-    if (top.travelMesh) {
-      const v = Math.floor(top.totalTravelVerts * intraLayerRatio);
-      top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
-    }
+    cachedLayerMeshes[maxLayerIdx].group.visible = true;
   }
 
   // Hide higher layers
@@ -3422,19 +3473,12 @@ function applyLayerProgress(curLayer, intraRatio) {
     if (prev.travelMesh) prev.travelMesh.geometry.setDrawRange(0, prev.totalTravelVerts);
   }
 
-  // 2. Set current active layer visible and apply intra-layer progressive draw range
+  // 2. Set current active layer visible and apply intra-layer progressive draw range & nozzle sync
   const top = cachedLayerMeshes[curLayer];
-  if (top) {
-    if (!top.group.visible) top.group.visible = true;
-    if (top.extrusionMesh) {
-      const v = Math.floor(top.totalExtrusionVerts * intraRatio);
-      top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
-    }
-    if (top.travelMesh) {
-      const v = Math.floor(top.totalTravelVerts * intraRatio);
-      top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
-    }
+  if (top && !top.group.visible) {
+    top.group.visible = true;
   }
+  updateNozzlePosition(curLayer, intraRatio);
 
   // 3. Ensure layers above curLayer are hidden
   if (cachedLayerMeshes[curLayer + 1] && cachedLayerMeshes[curLayer + 1].group.visible) {
@@ -3467,22 +3511,34 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const extNorm = [];
   const extCol = [];
 
+  const moveExtOffsets = new Int32Array(moves.length);
+  const moveTrvOffsets = new Int32Array(moves.length);
+  const cumDistances = new Float32Array(moves.length);
+  let totalDist = 0;
+
   for (let m = 0; m < moves.length; m++) {
     const move = moves[m];
+    const mLen = Math.hypot(move.x2 - move.x1, move.y2 - move.y1, move.z2 - move.z1);
+    totalDist += mLen;
+    cumDistances[m] = totalDist;
+
     if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
-      if (!vis.travel) continue;
-      travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-      travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
+      if (vis.travel) {
+        travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
+        travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
+      }
+      moveExtOffsets[m] = extPos.length / 3;
+      moveTrvOffsets[m] = travelPos.length / 3;
       continue;
     }
 
-    if (move.role === 'outerWall' && !vis.outerWall) continue;
-    if (move.role === 'innerWall' && !vis.innerWall) continue;
-    if (move.role === 'infill' && !vis.infill) continue;
-    if (move.role === 'solidSkin' && !vis.solidSkin) continue;
-    if (move.role === 'bridge' && !vis.bridge) continue;
-    if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) continue;
-    if (move.role === 'support' && vis.support !== undefined && !vis.support) continue;
+    if (move.role === 'outerWall' && !vis.outerWall) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'innerWall' && !vis.innerWall) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'infill' && !vis.infill) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'solidSkin' && !vis.solidSkin) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'bridge' && !vis.bridge) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'support' && vis.support !== undefined && !vis.support) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
 
     let c = new THREE.Color();
     switch (currentRenderMode) {
@@ -3607,15 +3663,15 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       const snx = -sdy / slen;
       const sny = sdx / slen;
 
-      const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1 + h2;
-      const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1 + h2;
-      const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2 + h2;
-      const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2 + h2;
+      const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1;
+      const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1;
+      const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2;
+      const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2;
 
-      const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - h2;
-      const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - h2;
-      const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - h2;
-      const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - h2;
+      const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - hEff;
+      const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - hEff;
+      const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - hEff;
+      const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - hEff;
 
       const invL = 1.0 / Math.hypot(snx, sny, 0.25);
       const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
@@ -3654,6 +3710,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       );
       for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
     }
+    moveExtOffsets[m] = extPos.length / 3;
+    moveTrvOffsets[m] = travelPos.length / 3;
   }
 
   let extMesh = null;
@@ -3697,7 +3755,11 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     extrusionMesh: extMesh,
     travelMesh: trvMesh,
     totalExtrusionVerts: totalExtVerts,
-    totalTravelVerts: totalTrvVerts
+    totalTravelVerts: totalTrvVerts,
+    moveExtOffsets,
+    moveTrvOffsets,
+    cumDistances,
+    totalDist
   };
 }
 

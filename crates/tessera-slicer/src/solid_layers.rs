@@ -195,7 +195,7 @@ impl SolidLayersPass {
                     };
 
                     // 3. Multi-layer floor lookbehind (layers i-1 .. i-N_bottom)
-                    let needs_bottom = if is_bottom_zone || layers_below.is_empty() {
+                    let needs_bottom = if is_bottom_zone {
                         true
                     } else {
                         let n_check = self.config.solid_layers_bottom;
