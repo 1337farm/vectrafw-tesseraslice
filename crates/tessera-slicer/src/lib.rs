@@ -34,6 +34,10 @@ pub mod threemf_parser;
 pub mod travel_planner;
 pub mod variable_width;
 
+pub use ecs_world::VariableWidthBead;
+pub use ingest_vault::StlTriangle;
+pub use mesh_slicer::{coalesce_bead_knots_adaptive, ClosedContour};
+
 #[cfg(test)]
 mod tests {
     use super::adaptive_layers::*;
@@ -1561,6 +1565,208 @@ mod tests {
         assert!((telemetry.max_bounds_mm[1] - 120.0).abs() < 1e-2);
         assert!((telemetry.min_bounds_mm[2] - 0.0).abs() < 1e-2);
         assert!(telemetry.surface_area_mm2 > 0.0);
+    }
+
+    #[test]
+    fn test_task11_adaptive_spline_coalescing_compression_and_accuracy() {
+        use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+        use crate::mesh_slicer::{coalesce_bead_knots_adaptive, encode_bead_to_c4_multiphysics_splines, encode_bead_to_vectra_ir_splines};
+        use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
+
+        // 1. Synthesize a circular bead with 120 dense micro-chords
+        let num_pts = 120usize;
+        let radius = 10.0f32;
+        let center = [100.0f32, 100.0f32, 0.20f32];
+        let mut vertices = Vec::with_capacity(num_pts);
+
+        for i in 0..num_pts {
+            let angle = (i as f32) * (core::f32::consts::TAU / (num_pts as f32));
+            let x = center[0] + radius * cos_f32(angle);
+            let y = center[1] + radius * sin_f32(angle);
+            vertices.push(BeadVertex {
+                x: x as f64,
+                y: y as f64,
+                z: center[2] as f64,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            });
+        }
+
+        let dense_bead = ExtrusionBeadComponent {
+            vertices,
+            is_closed_loop: true,
+            role_tag: "Perimeter::Outer",
+        };
+
+        // Coalesce knots with chord_tol = 4 um, width_tol = 0.015 mm, max_span = 3.0 mm
+        let knots = coalesce_bead_knots_adaptive(&dense_bead, 0.004, 0.015, 3.0);
+        assert_eq!(knots.first(), Some(&0));
+        assert_eq!(knots.last(), Some(&(num_pts - 1)));
+        assert!(knots.len() < num_pts / 3, "Dense bead with 120 points should compress substantially, got {} knots", knots.len());
+
+        // Verify strictly monotonic knots
+        for i in 0..(knots.len() - 1) {
+            assert!(knots[i] < knots[i + 1]);
+        }
+
+        // Test C^4 multiphysics spline encoding with coalesced knots
+        let mut cum_e1 = 0.0f32;
+        let pkts_c4 = encode_bead_to_c4_multiphysics_splines(&dense_bead, 100.0, 215.0, 180, &mut cum_e1);
+        assert_eq!(pkts_c4.len(), knots.len() - 1);
+        assert!(cum_e1 > 0.0);
+
+        for (j, pkt) in pkts_c4.iter().enumerate() {
+            assert!(pkt.verify(), "All C4 spline packets must pass CRC32C seal");
+
+            let k0 = knots[j];
+            let k1 = knots[j + 1];
+            let p0_exp = [dense_bead.vertices[k0].x as f32, dense_bead.vertices[k0].y as f32, dense_bead.vertices[k0].z as f32];
+            let p1_exp = [dense_bead.vertices[k1].x as f32, dense_bead.vertices[k1].y as f32, dense_bead.vertices[k1].z as f32];
+
+            let p0_eval = pkt.eval_position(0.0);
+            let p1_eval = pkt.eval_position(1.0);
+
+            // Micron-level endpoint accuracy
+            assert!((p0_eval[0] - p0_exp[0]).abs() < 1e-3);
+            assert!((p0_eval[1] - p0_exp[1]).abs() < 1e-3);
+            assert!((p1_eval[0] - p1_exp[0]).abs() < 1e-3);
+            assert!((p1_eval[1] - p1_exp[1]).abs() < 1e-3);
+
+            // Midpoint radius check: must stay within 0.1 mm of nominal circle
+            let mid_eval = pkt.eval_position(0.5);
+            let r_eval = sqrt_f32((mid_eval[0] - center[0]) * (mid_eval[0] - center[0]) + (mid_eval[1] - center[1]) * (mid_eval[1] - center[1]));
+            assert!((r_eval - radius).abs() < 0.10, "Midpoint radius {} deviates too far from circle radius {}", r_eval, radius);
+        }
+
+        // Test VectraIR spline encoding
+        let mut cum_e2 = 0.0f32;
+        let pkts_ir = encode_bead_to_vectra_ir_splines(&dense_bead, 100.0, 215.0, 180, &mut cum_e2);
+        assert_eq!(pkts_ir.len(), knots.len() - 1);
+        assert!(pkts_ir.iter().all(|p| p.verify()));
+
+        // Test sharp 90-degree corner retention
+        let sharp_vertices = vec![
+            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            BeadVertex { x: 0.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            BeadVertex { x: 0.0, y: -5.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+        ];
+        let sharp_bead = ExtrusionBeadComponent {
+            vertices: sharp_vertices,
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+        let sharp_knots = coalesce_bead_knots_adaptive(&sharp_bead, 0.004, 0.015, 30.0);
+        // Each 90-degree turn must be kept as a knot
+        assert!(sharp_knots.contains(&1));
+        assert!(sharp_knots.contains(&2));
+        assert!(sharp_knots.contains(&3));
+    }
+
+    #[test]
+    fn test_task11_fast_gyroid_scanline_and_stitching() {
+        use crate::gyroid_infill::GyroidLatticeInfillPass;
+        use crate::mesh_slicer::PolygonContour2D;
+        use vectra_core::math::sqrt_f64;
+
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [20.0, 20.0],
+                [60.0, 20.0],
+                [60.0, 60.0],
+                [40.0, 60.0],
+                [40.0, 40.0],
+                [20.0, 40.0],
+            ],
+            signed_area_mm2: 1200.0,
+        };
+
+        let gyroid = GyroidLatticeInfillPass::new(10.0, 0.0);
+        let beads = gyroid.generate_gyroid_infill_for_contour(&contour, 1.0, 0.20, 0.42);
+        assert!(!beads.is_empty(), "Fast scanline gyroid infill must generate beads");
+
+        for bead in &beads {
+            assert_eq!(bead.role_tag, "Infill::Gyroid");
+            assert!(!bead.is_closed_loop);
+            assert!(bead.vertices.len() >= 2);
+
+            // Bounding box validation
+            for v in &bead.vertices {
+                assert!(v.x >= 19.0 && v.x <= 61.0, "Vertex X out of bounds: {}", v.x);
+                assert!(v.y >= 19.0 && v.y <= 61.0, "Vertex Y out of bounds: {}", v.y);
+            }
+
+            // Consecutive stitching continuity
+            for w in 0..(bead.vertices.len() - 1) {
+                let dx = bead.vertices[w + 1].x - bead.vertices[w].x;
+                let dy = bead.vertices[w + 1].y - bead.vertices[w].y;
+                let d = sqrt_f64(dx * dx + dy * dy);
+                assert!(d <= 2.5, "Consecutive stitched vertices too far apart: {}", d);
+            }
+        }
+    }
+
+    #[test]
+    fn test_task11_indexed_overhang_and_adaptive_layers() {
+        use crate::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner};
+        use crate::ingest_vault::QuantizedTriangleMicron;
+        use crate::mesh_slicer::PolygonContour2D;
+        use crate::overhang_support::OverhangSupportPass;
+
+        // 1. Adaptive Layers with 100 triangles
+        let mut triangles = Vec::new();
+        for i in 0..100 {
+            let z0 = (i as f32) * 0.20;
+            let z1 = z0 + 0.20;
+            let slope_offset = if i % 2 == 0 { 0.5 } else { 0.0 };
+            triangles.push(QuantizedTriangleMicron::from_mm(
+                [100.0, 100.0, z0],
+                [110.0 + slope_offset, 100.0, z0],
+                [105.0, 105.0, z1],
+                0,
+            ));
+        }
+
+        let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let schedule_indexed = planner.compute_adaptive_z_schedule_indexed(&triangles, 0.0, 20.0);
+        let schedule_general = planner.compute_adaptive_z_schedule(&triangles, 0.0, 20.0);
+
+        assert_eq!(schedule_indexed.len(), schedule_general.len(), "Indexed and general schedule should match for > 64 triangles");
+        assert!(schedule_indexed.len() >= 60);
+
+        for (z, h) in &schedule_indexed {
+            assert!(*h >= 0.08 - 1e-4 && *h <= 0.28 + 1e-4, "Layer height {} out of bounds", h);
+            assert!(*z > 0.0 && *z <= 21.0);
+        }
+
+        // 2. Overhang support centroid indexing
+        let overhang_tri = QuantizedTriangleMicron::from_mm(
+            [50.0, 50.0, 5.0],
+            [55.0, 60.0, 5.0],
+            [60.0, 50.0, 5.0],
+            0,
+        );
+        let support_pass = OverhangSupportPass::new_default();
+        let centroids = support_pass.extract_overhang_centroids(&[overhang_tri], 0.0);
+        assert_eq!(centroids.len(), 1);
+        let seed = centroids[0];
+        assert!((seed[0] - 55.0).abs() < 1.0);
+        assert!((seed[1] - 53.33).abs() < 1.0);
+        assert!((seed[2] - 5.0).abs() < 0.1);
+
+        // Generate tree support branches from seeds
+        let dummy_contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let branches = support_pass.generate_organic_tree_support_branches_from_seeds(&centroids, 2.5, &[dummy_contour]);
+        assert_eq!(branches.len(), 1);
+        let branch = &branches[0];
+        assert_eq!(branch.role_tag, "Support::OrganicTree");
+        assert!(branch.is_closed_loop);
+        assert_eq!(branch.vertices.len(), 9); // 8-segment regular polygon + closed start
     }
 }
 

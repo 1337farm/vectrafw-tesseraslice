@@ -40,6 +40,9 @@ pub struct QuantizedTriangleMicron {
     pub flags: u16,
 }
 
+/// Type alias for `QuantizedTriangleMicron` representing an ingested STL triangle.
+pub type StlTriangle = QuantizedTriangleMicron;
+
 impl QuantizedTriangleMicron {
     /// Quantizes floating-point millimeter coordinates into $4\ \mu\text{m}$ fixed-point `u16` units.
     #[inline(always)]

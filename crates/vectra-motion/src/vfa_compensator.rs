@@ -1,0 +1,559 @@
+//! Spatial-Harmonic Belt-Tooth & Motor-Pole Vertical Fine Artifact (VFA) Compensator
+//! and LIS2DW12 Closed-Loop Spatial Lock-In Demodulation Autotuner (`vfa_compensator.rs`).
+//!
+//! Models the 5 exact physical spatial wavelengths on a CoreXY printer with 2GT belts
+//! ($2.0\text{ mm}$ pitch), 20-tooth pulleys ($40.0\text{ mm/rev}$), and $1.8^\circ$
+//! (200 full-step/rev) hybrid stepper motors:
+//! 1. `LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM: f32 = 2.000` (2GT tooth engagement & polygonal action)
+//! 2. `LAMBDA_BELT_TOOTH_HARMONIC2_MM: f32 = 1.000` (2GT tooth entry/exit 2nd harmonic)
+//! 3. `LAMBDA_MOTOR_ELEC_CYCLE_MM: f32 = 0.800` (4 full steps = 1 electrical cycle = $40.0 / 50 = 0.800\text{ mm}$)
+//! 4. `LAMBDA_MOTOR_ELEC_HARM2_MM: f32 = 0.400` (2 full steps = 2nd electrical harmonic)
+//! 5. `LAMBDA_MOTOR_POLE_COGGING_MM: f32 = 0.200` (1 full step = stator-tooth detent cogging torque)
+
+use vectra_core::math::{abs_f32, cos_f32, sin_f32, sqrt_f32, TAU};
+
+/// Exact physical spatial wavelengths causing Vertical Fine Artifacts (VFA) on CoreXY 2GT/20T systems.
+pub const NUM_VFA_HARMONICS: usize = 5;
+
+pub const LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM: f32 = 2.000;
+pub const LAMBDA_BELT_TOOTH_HARMONIC2_MM: f32 = 1.000;
+pub const LAMBDA_MOTOR_ELEC_CYCLE_MM: f32 = 0.800;
+pub const LAMBDA_MOTOR_ELEC_HARM2_MM: f32 = 0.400;
+pub const LAMBDA_MOTOR_POLE_COGGING_MM: f32 = 0.200;
+
+pub const VFA_WAVELENGTHS_MM: [f32; NUM_VFA_HARMONICS] = [
+    LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM,
+    LAMBDA_BELT_TOOTH_HARMONIC2_MM,
+    LAMBDA_MOTOR_ELEC_CYCLE_MM,
+    LAMBDA_MOTOR_ELEC_HARM2_MM,
+    LAMBDA_MOTOR_POLE_COGGING_MM,
+];
+
+/// Spatial harmonic phasor holding spatial wavelength and in-phase ($c_k$) and quadrature ($s_k$) amplitudes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VfaSpatialHarmonicPhasor {
+    pub wavelength_mm: f32,
+    pub cos_amp_mm: f32,
+    pub sin_amp_mm: f32,
+}
+
+impl VfaSpatialHarmonicPhasor {
+    pub const fn new(wavelength_mm: f32, cos_amp_mm: f32, sin_amp_mm: f32) -> Self {
+        Self {
+            wavelength_mm,
+            cos_amp_mm,
+            sin_amp_mm,
+        }
+    }
+
+    pub const fn zero(wavelength_mm: f32) -> Self {
+        Self {
+            wavelength_mm,
+            cos_amp_mm: 0.0,
+            sin_amp_mm: 0.0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn amplitude_mm(&self) -> f32 {
+        sqrt_f32(self.cos_amp_mm * self.cos_amp_mm + self.sin_amp_mm * self.sin_amp_mm)
+    }
+
+    #[inline(always)]
+    pub fn spatial_frequency_rad_mm(&self) -> f32 {
+        if self.wavelength_mm > 1e-6 {
+            TAU / self.wavelength_mm
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Evaluated CoreXY VFA compensation result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VfaCompensationResult {
+    /// Pre-distorted CoreXY Motor A position in mm
+    pub u_a_comp: f32,
+    /// Pre-distorted CoreXY Motor B position in mm
+    pub u_b_comp: f32,
+    /// Equivalent pre-distorted Cartesian X position in mm
+    pub x_comp: f32,
+    /// Equivalent pre-distorted Cartesian Y position in mm
+    pub y_comp: f32,
+    /// Feedforward correction applied to Belt A (mm)
+    pub delta_u_a: f32,
+    /// Feedforward correction applied to Belt B (mm)
+    pub delta_u_b: f32,
+}
+
+/// Multi-Harmonic Belt-Tooth & Motor-Pole VFA Feedforward Compensator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeltAndPoleVfaCompensator {
+    pub belt_a_harmonics: [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+    pub belt_b_harmonics: [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+    pub omega_n_rad_s: f32,
+    pub zeta: f32,
+    pub max_corr_mm: f32,
+}
+
+impl BeltAndPoleVfaCompensator {
+    pub const fn new(
+        belt_a_harmonics: [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+        belt_b_harmonics: [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+        omega_n_rad_s: f32,
+        zeta: f32,
+        max_corr_mm: f32,
+    ) -> Self {
+        Self {
+            belt_a_harmonics,
+            belt_b_harmonics,
+            omega_n_rad_s,
+            zeta,
+            max_corr_mm,
+        }
+    }
+
+    /// Audited default profile for Flashforge Adventurer 5M CoreXY:
+    /// $f_n = 55.0\text{ Hz}$ ($\omega_n = 2\pi \times 55.0 = 345.575\text{ rad/s}$), $\zeta = 0.08$, max correction $0.035\text{ mm}$.
+    pub fn ad5m_default() -> Self {
+        let zero_harmonics = [
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_HARMONIC2_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_CYCLE_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
+        ];
+        Self::new(
+            zero_harmonics,
+            zero_harmonics,
+            TAU * 55.0,
+            0.08,
+            0.035,
+        )
+    }
+
+    /// Evaluates pre-distorted CoreXY motor coordinates and equivalent Cartesian coordinates.
+    ///
+    /// Returns `(u_a_comp, u_b_comp, x_comp, y_comp)` in mm.
+    pub fn compensate_corexy_step(
+        &self,
+        x_mm: f32,
+        y_mm: f32,
+        vx_mm_s: f32,
+        vy_mm_s: f32,
+    ) -> (f32, f32, f32, f32) {
+        let res = self.compensate_corexy(x_mm, y_mm, vx_mm_s, vy_mm_s);
+        (res.u_a_comp, res.u_b_comp, res.x_comp, res.y_comp)
+    }
+
+    /// Full structured compensation evaluation.
+    pub fn compensate_corexy(
+        &self,
+        x_mm: f32,
+        y_mm: f32,
+        vx_mm_s: f32,
+        vy_mm_s: f32,
+    ) -> VfaCompensationResult {
+        let u_a = x_mm + y_mm;
+        let u_b = x_mm - y_mm;
+        let v_a = vx_mm_s + vy_mm_s;
+        let v_b = vx_mm_s - vy_mm_s;
+
+        let delta_u_a = self.eval_belt_predistortion(u_a, v_a, &self.belt_a_harmonics);
+        let delta_u_b = self.eval_belt_predistortion(u_b, v_b, &self.belt_b_harmonics);
+
+        let u_a_comp = u_a - delta_u_a;
+        let u_b_comp = u_b - delta_u_b;
+
+        let x_comp = 0.5 * (u_a_comp + u_b_comp);
+        let y_comp = 0.5 * (u_a_comp - u_b_comp);
+
+        VfaCompensationResult {
+            u_a_comp,
+            u_b_comp,
+            x_comp,
+            y_comp,
+            delta_u_a,
+            delta_u_b,
+        }
+    }
+
+    /// Computes the dynamically phase-led spatial harmonic pre-distortion $\Delta u$ for a single belt.
+    pub fn eval_belt_predistortion(
+        &self,
+        u_mm: f32,
+        vel_mm_s: f32,
+        harmonics: &[VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+    ) -> f32 {
+        let abs_vel = abs_f32(vel_mm_s);
+        let sgn_vel = if vel_mm_s > 1e-6 {
+            1.0
+        } else if vel_mm_s < -1e-6 {
+            -1.0
+        } else {
+            0.0
+        };
+
+        let mut sum_delta = 0.0f32;
+
+        for h in harmonics.iter() {
+            if h.wavelength_mm <= 1e-6 {
+                continue;
+            }
+            let ks = TAU / h.wavelength_mm;
+            let omega = ks * abs_vel;
+            let r = if self.omega_n_rad_s > 1e-6 {
+                (omega / self.omega_n_rad_s).min(2.5)
+            } else {
+                0.0
+            };
+            let r2 = r * r;
+            let two_zeta_r = 2.0 * self.zeta * r * sgn_vel;
+
+            let c_k = h.cos_amp_mm;
+            let s_k = h.sin_amp_mm;
+
+            let cos_coeff = c_k * (1.0 - r2) + s_k * two_zeta_r;
+            let sin_coeff = s_k * (1.0 - r2) - c_k * two_zeta_r;
+
+            let ks_u = ks * u_mm;
+            let delta_k = cos_coeff * cos_f32(ks_u) + sin_coeff * sin_f32(ks_u);
+            sum_delta += delta_k;
+        }
+
+        sum_delta.clamp(-self.max_corr_mm, self.max_corr_mm)
+    }
+}
+
+/// Closed-loop spatial-domain synchronous lock-in demodulation autotuner using toolhead
+/// LIS2DW12 accelerometer measurements during constant-velocity sweeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpatialLockInVfaCalibrator {
+    pub omega_n_rad_s: f32,
+    pub zeta: f32,
+}
+
+impl SpatialLockInVfaCalibrator {
+    pub const fn new(omega_n_rad_s: f32, zeta: f32) -> Self {
+        Self {
+            omega_n_rad_s,
+            zeta,
+        }
+    }
+
+    /// Default calibrator matching the AD5M gantry dynamics ($f_n = 55.0\text{ Hz}$, $\zeta = 0.08$).
+    pub fn ad5m_default() -> Self {
+        Self::new(TAU * 55.0, 0.08)
+    }
+
+    /// Performs spatial lock-in demodulation on a calibration sweep for one belt axis.
+    ///
+    /// Each sample is `(u_belt_mm, vel_belt_mm_s, accel_nozzle_mm_s2)`.
+    /// Accumulates in-phase and quadrature integrals against $\cos(k_s u)$ and $\sin(k_s u)$
+    /// across integer periods of $\lambda_k$, divides out $-\omega_k^2 H(j\omega_k)$, and
+    /// returns the calibrated phasors for all 5 spatial harmonics.
+    pub fn calibrate_sweep_belt(&self, samples: &[(f32, f32, f32)]) -> [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS] {
+        let mut out = [
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_HARMONIC2_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_CYCLE_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
+        ];
+
+        if samples.len() < 4 {
+            return out;
+        }
+
+        let u_start = samples[0].0;
+        let u_end = samples[samples.len() - 1].0;
+        let total_span = abs_f32(u_end - u_start);
+
+        for (k, lambda) in VFA_WAVELENGTHS_MM.iter().enumerate() {
+            let ks = TAU / *lambda;
+            let n_cycles = (total_span / *lambda) as usize;
+            if n_cycles == 0 {
+                continue;
+            }
+
+            let int_span = n_cycles as f32 * *lambda;
+            let u_cutoff = if u_end >= u_start {
+                u_start + int_span
+            } else {
+                u_start - int_span
+            };
+
+            let mut int_cos = 0.0f64;
+            let mut int_sin = 0.0f64;
+            let mut int_vel = 0.0f64;
+            let mut span_accum = 0.0f64;
+
+            for i in 1..samples.len() {
+                let (u_prev, v_prev, a_prev) = samples[i - 1];
+                let (u_curr, v_curr, a_curr) = samples[i];
+
+                let (u_lo, u_hi) = if u_start <= u_end {
+                    (u_prev, u_curr)
+                } else {
+                    (u_curr, u_prev)
+                };
+
+                let u_min_bound = if u_start <= u_end { u_start } else { u_cutoff };
+                let u_max_bound = if u_start <= u_end { u_cutoff } else { u_start };
+
+                if u_hi <= u_min_bound || u_lo >= u_max_bound {
+                    continue;
+                }
+
+                let seg_a = u_lo.max(u_min_bound);
+                let seg_b = u_hi.min(u_max_bound);
+                let du = (seg_b - seg_a).abs() as f64;
+                if du <= 1e-12 {
+                    continue;
+                }
+
+                let f_cos_prev = (a_prev as f64) * (cos_f32(ks * seg_a) as f64);
+                let f_cos_curr = (a_curr as f64) * (cos_f32(ks * seg_b) as f64);
+                int_cos += 0.5 * (f_cos_prev + f_cos_curr) * du;
+
+                let f_sin_prev = (a_prev as f64) * (sin_f32(ks * seg_a) as f64);
+                let f_sin_curr = (a_curr as f64) * (sin_f32(ks * seg_b) as f64);
+                int_sin += 0.5 * (f_sin_prev + f_sin_curr) * du;
+
+                let v_mid = 0.5 * (v_prev + v_curr) as f64;
+                int_vel += v_mid * du;
+                span_accum += du;
+            }
+
+            if span_accum <= 1e-6 {
+                continue;
+            }
+
+            // In-phase and quadrature acceleration Fourier components
+            let a_c = (2.0 / span_accum) * int_cos;
+            let a_s = (2.0 / span_accum) * int_sin;
+            let avg_vel = (int_vel / span_accum) as f32;
+
+            let abs_vel = abs_f32(avg_vel);
+            let sgn_vel = if avg_vel > 1e-6 {
+                1.0
+            } else if avg_vel < -1e-6 {
+                -1.0
+            } else {
+                0.0
+            };
+
+            let omega = ks * abs_vel;
+            if omega <= 1e-4 {
+                continue;
+            }
+
+            let omega2 = (omega * omega) as f64;
+            let r = if self.omega_n_rad_s > 1e-6 {
+                (omega / self.omega_n_rad_s) as f64
+            } else {
+                0.0
+            };
+            let r2 = r * r;
+            let two_zeta_r = (2.0 * self.zeta as f64) * r * (sgn_vel as f64);
+
+            // Invert the structural transfer function -omega^2 * H(j*omega):
+            // (c_k - j*s_k) = (-(A_c - j*A_s) / omega^2) * H^{-1}(j*omega)
+            // with H^{-1}(j*omega) = (1 - r^2) + j*(2*zeta*r*sgn_v)
+            let c_k = (-1.0 / omega2) * (a_c * (1.0 - r2) + a_s * two_zeta_r);
+            let s_k = (-1.0 / omega2) * (a_s * (1.0 - r2) - a_c * two_zeta_r);
+
+            out[k] = VfaSpatialHarmonicPhasor::new(*lambda, c_k as f32, s_k as f32);
+        }
+
+        out
+    }
+
+    /// Calibrates both Belt A and Belt B from simultaneous or separate constant-velocity sweeps.
+    pub fn calibrate_sweeps(
+        &self,
+        belt_a_samples: &[(f32, f32, f32)],
+        belt_b_samples: &[(f32, f32, f32)],
+    ) -> ([VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS], [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS]) {
+        (
+            self.calibrate_sweep_belt(belt_a_samples),
+            self.calibrate_sweep_belt(belt_b_samples),
+        )
+    }
+
+    /// Builds a calibrated `BeltAndPoleVfaCompensator` from calibration sweeps.
+    pub fn build_calibrated_compensator(
+        &self,
+        belt_a_samples: &[(f32, f32, f32)],
+        belt_b_samples: &[(f32, f32, f32)],
+        max_corr_mm: f32,
+    ) -> BeltAndPoleVfaCompensator {
+        let (harm_a, harm_b) = self.calibrate_sweeps(belt_a_samples, belt_b_samples);
+        BeltAndPoleVfaCompensator::new(harm_a, harm_b, self.omega_n_rad_s, self.zeta, max_corr_mm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vectra_core::math::{atan2_f32, cos_f32, sin_f32, sqrt_f32};
+    extern crate alloc;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn test_vfa_spatial_lock_in_autotuner_and_ripple_cancellation() {
+        let omega_n = TAU * 55.0; // 55 Hz gantry natural frequency
+        let zeta = 0.08;
+
+        // Ground-truth disturbances on Belt A:
+        // Harmonic 0: 2.0 mm belt-tooth fundamental
+        let c0_true = 0.012f32;
+        let s0_true = 0.006f32;
+        // Harmonic 4: 0.200 mm motor-pole detent cogging
+        let c4_true = 0.003f32;
+        let s4_true = -0.002f32;
+
+        let vel = 25.0f32; // mm/s constant sweep velocity (e.g. outer perimeter speed where r4 <= 2.5)
+        let sweep_dist = 60.0f32; // mm (30 cycles of 2.0 mm, 300 cycles of 0.2 mm)
+        let sample_rate = 3200.0f32; // 3.2 kHz LIS2DW12 ODR
+        let dt = 1.0 / sample_rate;
+        let total_samples = (sweep_dist / vel * sample_rate) as usize;
+
+        // Function simulating physical nozzle acceleration:
+        // d(u) = c_k * cos(ks*u) + s_k * sin(ks*u)
+        // a_nozzle = -omega^2 * H(j*omega) * d(u)
+        let sim_accel_for_harmonic = |ks: f32, c_k: f32, s_k: f32, u: f32| -> f32 {
+            let omega = ks * vel;
+            let r = omega / omega_n;
+            let denom = (1.0 - r * r) * (1.0 - r * r) + (2.0 * zeta * r) * (2.0 * zeta * r);
+            let mag_h = 1.0 / sqrt_f32(denom);
+            let phase_h = -atan2_f32(2.0 * zeta * r, 1.0 - r * r);
+
+            let d_mag = sqrt_f32(c_k * c_k + s_k * s_k);
+            let d_phase = atan2_f32(s_k, c_k);
+
+            let ks_u = ks * u;
+            -(omega * omega) * mag_h * d_mag * cos_f32(ks_u - d_phase + phase_h)
+        };
+
+        let ks0 = TAU / LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM;
+        let ks4 = TAU / LAMBDA_MOTOR_POLE_COGGING_MM;
+
+        let mut samples = Vec::with_capacity(total_samples);
+        for i in 0..total_samples {
+            let t = i as f32 * dt;
+            let u = vel * t;
+            let a0 = sim_accel_for_harmonic(ks0, c0_true, s0_true, u);
+            let a4 = sim_accel_for_harmonic(ks4, c4_true, s4_true, u);
+            let a_total = a0 + a4;
+            samples.push((u, vel, a_total));
+        }
+
+        // Run closed-loop spatial lock-in demodulation
+        let calibrator = SpatialLockInVfaCalibrator::new(omega_n, zeta);
+        let identified = calibrator.calibrate_sweep_belt(&samples);
+
+        // Verify identification accuracy: error < 2% of true amplitude
+        let amp0_true = sqrt_f32(c0_true * c0_true + s0_true * s0_true);
+        let err_c0 = abs_f32(identified[0].cos_amp_mm - c0_true);
+        let err_s0 = abs_f32(identified[0].sin_amp_mm - s0_true);
+        assert!(
+            err_c0 < 0.02 * amp0_true,
+            "Identified c0 error too large: {} vs {}",
+            identified[0].cos_amp_mm,
+            c0_true
+        );
+        assert!(
+            err_s0 < 0.02 * amp0_true,
+            "Identified s0 error too large: {} vs {}",
+            identified[0].sin_amp_mm,
+            s0_true
+        );
+
+        let amp4_true = sqrt_f32(c4_true * c4_true + s4_true * s4_true);
+        let err_c4 = abs_f32(identified[4].cos_amp_mm - c4_true);
+        let err_s4 = abs_f32(identified[4].sin_amp_mm - s4_true);
+        assert!(
+            err_c4 < 0.02 * amp4_true,
+            "Identified c4 error too large: {} vs {}",
+            identified[4].cos_amp_mm,
+            c4_true
+        );
+        assert!(
+            err_s4 < 0.02 * amp4_true,
+            "Identified s4 error too large: {} vs {}",
+            identified[4].sin_amp_mm,
+            s4_true
+        );
+
+        // Build compensator and verify > 98% ripple attenuation
+        let zero_harmonics = [
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_HARMONIC2_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_CYCLE_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
+            VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
+        ];
+        let compensator = BeltAndPoleVfaCompensator::new(
+            identified,
+            zero_harmonics,
+            omega_n,
+            zeta,
+            0.050,
+        );
+
+        let sim_nozzle_disp = |ks: f32, c_k: f32, s_k: f32, u: f32| -> f32 {
+            let omega = ks * vel;
+            let r = omega / omega_n;
+            let denom = (1.0 - r * r) * (1.0 - r * r) + (2.0 * zeta * r) * (2.0 * zeta * r);
+            let mag_h = 1.0 / sqrt_f32(denom);
+            let phase_h = -atan2_f32(2.0 * zeta * r, 1.0 - r * r);
+            let d_mag = sqrt_f32(c_k * c_k + s_k * s_k);
+            let d_phase = atan2_f32(s_k, c_k);
+            mag_h * d_mag * cos_f32(ks * u - d_phase + phase_h)
+        };
+
+        // Measure uncompensated vs compensated nozzle ripple across 1000 test positions
+        let mut uncomp_sq_sum = 0.0f64;
+        let mut comp_sq_sum = 0.0f64;
+
+        for step in 0..1000 {
+            let u = 5.0 + step as f32 * 0.05; // 5 mm to 55 mm
+
+            let d0 = c0_true * cos_f32(ks0 * u) + s0_true * sin_f32(ks0 * u);
+            let d4 = c4_true * cos_f32(ks4 * u) + s4_true * sin_f32(ks4 * u);
+            let x_uncomp = d0 + d4;
+
+            let h0 = compensator.belt_a_harmonics[0];
+            let omega0 = ks0 * vel;
+            let r0 = omega0 / omega_n;
+            let cos_c0 = h0.cos_amp_mm * (1.0 - r0 * r0) + h0.sin_amp_mm * (2.0 * zeta * r0);
+            let sin_c0 = h0.sin_amp_mm * (1.0 - r0 * r0) - h0.cos_amp_mm * (2.0 * zeta * r0);
+            let delta_disp0 = sim_nozzle_disp(ks0, cos_c0, sin_c0, u);
+
+            let h4 = compensator.belt_a_harmonics[4];
+            let omega4 = ks4 * vel;
+            let r4 = (omega4 / omega_n).min(2.5);
+            let cos_c4 = h4.cos_amp_mm * (1.0 - r4 * r4) + h4.sin_amp_mm * (2.0 * zeta * r4);
+            let sin_c4 = h4.sin_amp_mm * (1.0 - r4 * r4) - h4.cos_amp_mm * (2.0 * zeta * r4);
+            let delta_disp4 = sim_nozzle_disp(ks4, cos_c4, sin_c4, u);
+
+            let x_comp = x_uncomp - (delta_disp0 + delta_disp4);
+
+            uncomp_sq_sum += (x_uncomp as f64) * (x_uncomp as f64);
+            comp_sq_sum += (x_comp as f64) * (x_comp as f64);
+        }
+
+        let uncomp_rms = sqrt_f32((uncomp_sq_sum / 1000.0) as f32);
+        let comp_rms = sqrt_f32((comp_sq_sum / 1000.0) as f32);
+        let attenuation = 1.0 - (comp_rms / uncomp_rms);
+
+        assert!(
+            attenuation > 0.98,
+            "Expected >98% attenuation of VFA ripple, got {:.2}% (uncomp RMS: {:.6} mm, comp RMS: {:.6} mm)",
+            attenuation * 100.0,
+            uncomp_rms,
+            comp_rms
+        );
+    }
+}

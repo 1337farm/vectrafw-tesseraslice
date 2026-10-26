@@ -186,6 +186,34 @@ impl PurgeAndAntiOozePass {
         modified
     }
 
+    /// Modulates the trailing vertices of extrusion beads belonging strictly to `layer_index`.
+    pub fn apply_viscoelastic_coasting_and_wipe_for_layer(
+        &self,
+        world: &mut SliceWorld,
+        layer_index: u32,
+    ) -> usize {
+        let mut modified = 0usize;
+        let taper_factor = 1.0 - self.taper_ratio;
+        for (id, meta) in &world.perimeters {
+            if meta.layer_index != layer_index {
+                continue;
+            }
+            if let Some(bead) = world.beads.get_mut(id) {
+                let n = bead.vertices.len();
+                if n < 2 {
+                    continue;
+                }
+                let last_idx = n - 1;
+                bead.vertices[last_idx].width_mm *= taper_factor;
+                if n >= 3 {
+                    bead.vertices[last_idx - 1].width_mm *= (1.0 + taper_factor) * 0.5;
+                }
+                modified += 1;
+            }
+        }
+        modified
+    }
+
     /// Synthesizes a spiral/ramped Z-hop lift with simultaneous negative E retraction and
     /// zero-ooze shear wipe into 2 sealed `VectraIrQuinticSplinePacket` frames.
     pub fn generate_helical_zhop_anti_ooze_move(

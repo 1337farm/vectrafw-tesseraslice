@@ -34,6 +34,12 @@ pub struct PolygonContour2D {
     pub signed_area_mm2: f64,
 }
 
+/// Type alias for `PolygonContour2D` representing a closed planar contour.
+pub type ClosedContour = PolygonContour2D;
+
+/// Type alias for `ExtrusionBeadComponent` representing a variable-width deposition bead.
+pub type VariableWidthBead = crate::ecs_world::ExtrusionBeadComponent;
+
 impl PolygonContour2D {
     /// Computes the signed 2D shoelace area ($\text{mm}^2$). Positive = CCW outer contour, Negative = CW hole.
     pub fn compute_signed_area(pts: &[[f64; 2]]) -> f64 {
@@ -423,6 +429,41 @@ pub fn stitch_segments_topological_fixed_point(segments: &[LineSegment2D]) -> Ve
                     chain.reverse();
                     area = abs_area;
                 }
+                // Fast micro-chord collinearity decimation for dense STL triangle intersections
+                if chain.len() > 16 {
+                    let mut decimated = Vec::with_capacity(chain.len() / 4 + 4);
+                    decimated.push(chain[0]);
+                    let mut anchor = chain[0];
+                    for idx in 1..(chain.len() - 1) {
+                        let pt = chain[idx];
+                        let next_pt = chain[idx + 1];
+                        let dx = next_pt[0] - anchor[0];
+                        let dy = next_pt[1] - anchor[1];
+                        let span_sq = dx * dx + dy * dy;
+                        if span_sq > 2.25 {
+                            // Span > 1.5 mm: commit vertex
+                            decimated.push(pt);
+                            anchor = pt;
+                        } else if span_sq > 1e-8 {
+                            // Perpendicular distance of `pt` to chord `anchor -> next_pt`
+                            let px = pt[0] - anchor[0];
+                            let py = pt[1] - anchor[1];
+                            let cross = (px * dy - py * dx).abs();
+                            let perp_sq = (cross * cross) / span_sq;
+                            let dot = px * dx + py * dy;
+                            // Keep vertex if deviation > 8 microns (6.4e-5 mm^2) or reversal
+                            if perp_sq > 6.4e-5 || dot < 0.0 || dot > span_sq {
+                                decimated.push(pt);
+                                anchor = pt;
+                            }
+                        }
+                    }
+                    let last_pt = chain[chain.len() - 1];
+                    decimated.push(last_pt);
+                    if decimated.len() >= 3 {
+                        chain = decimated;
+                    }
+                }
                 polygons.push(PolygonContour2D {
                     vertices: chain,
                     signed_area_mm2: area,
@@ -439,6 +480,214 @@ pub fn stitch_segments_topological_fixed_point(segments: &[LineSegment2D]) -> Ve
 /// and eliminate degenerate artifacts.
 pub fn chain_segments_into_polygons(segments: &[SliceSegment2D]) -> Vec<PolygonContour2D> {
     stitch_segments_topological_fixed_point(segments)
+}
+
+/// Coalesces dense micro-chords along a toolpath bead into an adaptive subset of knot indices
+/// using curvature-adaptive Ramer-Douglas-Peucker & chord error tolerance.
+///
+/// Ensures between knot $k_j$ and $k_{j+1}$:
+/// 1. Arc length $\Delta s \le \text{max\_span\_mm}$.
+/// 2. Intermediate perpendicular chord deviation $\le \text{chord\_tol\_mm}$.
+/// 3. Cross-sectional width variation $|w_r - \text{lerp}(w_0, w_1)| \le \text{width\_tol\_mm}$.
+/// 4. Cumulative turning angle $\le 0.45\text{ rad}$ ($\approx 25^\circ$) to avoid quintic overshoot.
+pub fn coalesce_bead_knots_adaptive(
+    bead: &VariableWidthBead,
+    chord_tol_mm: f32,
+    width_tol_mm: f32,
+    max_span_mm: f32,
+) -> Vec<usize> {
+    let n = bead.vertices.len();
+    if n <= 2 {
+        return (0..n).collect();
+    }
+
+    let dist_pt = |p: [f32; 3], q: [f32; 3]| -> f32 {
+        let dx = q[0] - p[0];
+        let dy = q[1] - p[1];
+        let dz = q[2] - p[2];
+        sqrt_f32(dx * dx + dy * dy + dz * dz)
+    };
+
+    let get_tangent = |idx: usize| -> [f32; 3] {
+        let p_curr = [
+            bead.vertices[idx].x as f32,
+            bead.vertices[idx].y as f32,
+            bead.vertices[idx].z as f32,
+        ];
+        let p_prev = if idx > 0 {
+            [bead.vertices[idx - 1].x as f32, bead.vertices[idx - 1].y as f32, bead.vertices[idx - 1].z as f32]
+        } else if bead.is_closed_loop && n >= 3 {
+            [bead.vertices[n - 2].x as f32, bead.vertices[n - 2].y as f32, bead.vertices[n - 2].z as f32]
+        } else {
+            p_curr
+        };
+        let p_next = if idx + 1 < n {
+            [bead.vertices[idx + 1].x as f32, bead.vertices[idx + 1].y as f32, bead.vertices[idx + 1].z as f32]
+        } else if bead.is_closed_loop && n >= 3 {
+            [bead.vertices[1].x as f32, bead.vertices[1].y as f32, bead.vertices[1].z as f32]
+        } else {
+            p_curr
+        };
+        let d_prev = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1], p_curr[2] - p_prev[2]];
+        let d_next = [p_next[0] - p_curr[0], p_next[1] - p_curr[1], p_next[2] - p_curr[2]];
+        let l_prev = sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
+        let l_next = sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
+        let u_prev = if l_prev > 1e-6 { [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev] } else { [0.0, 0.0, 0.0] };
+        let u_next = if l_next > 1e-6 { [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next] } else { [0.0, 0.0, 0.0] };
+        let t = if l_prev > 1e-6 && l_next > 1e-6 {
+            [0.5 * (u_prev[0] + u_next[0]), 0.5 * (u_prev[1] + u_next[1]), 0.5 * (u_prev[2] + u_next[2])]
+        } else if l_next > 1e-6 {
+            u_next
+        } else {
+            u_prev
+        };
+        let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+        if lt > 1e-4 {
+            [t[0] / lt, t[1] / lt, t[2] / lt]
+        } else {
+            [0.0, 0.0, 0.0]
+        }
+    };
+
+    let mut knots = Vec::new();
+    knots.push(0);
+    let mut start = 0;
+
+    while start < n - 1 {
+        let mut best_cand = start + 1;
+        let mut cum_arc = 0.0f32;
+        let mut cum_turn = 0.0f32;
+        let mut prev_dir: Option<[f32; 3]> = None;
+
+        let p_start = [
+            bead.vertices[start].x as f32,
+            bead.vertices[start].y as f32,
+            bead.vertices[start].z as f32,
+        ];
+        let w_start = bead.vertices[start].width_mm as f32;
+
+        for cand in (start + 1)..n {
+            let p_prev = [
+                bead.vertices[cand - 1].x as f32,
+                bead.vertices[cand - 1].y as f32,
+                bead.vertices[cand - 1].z as f32,
+            ];
+            let p_curr = [
+                bead.vertices[cand].x as f32,
+                bead.vertices[cand].y as f32,
+                bead.vertices[cand].z as f32,
+            ];
+            let seg_len = dist_pt(p_prev, p_curr);
+            cum_arc += seg_len;
+
+            if (cand - start > 24 || cum_arc > max_span_mm) && cand > start + 1 {
+                break;
+            }
+
+            if seg_len > 1e-6 {
+                let dir = [
+                    (p_curr[0] - p_prev[0]) / seg_len,
+                    (p_curr[1] - p_prev[1]) / seg_len,
+                    (p_curr[2] - p_prev[2]) / seg_len,
+                ];
+                if let Some(pdir) = prev_dir {
+                    let dot = (pdir[0] * dir[0] + pdir[1] * dir[1] + pdir[2] * dir[2]).clamp(-1.0, 1.0);
+                    // Single sharp macro-turn > 35 deg (cos < 0.82) breaks immediately
+                    if dot < 0.82 && seg_len > 0.08 && cand > start + 1 {
+                        break;
+                    }
+                    let turn = sqrt_f32((2.0 * (1.0 - dot)).max(0.0));
+                    cum_turn += turn;
+                    if cum_turn > 0.75 && cand > start + 1 {
+                        break;
+                    }
+                }
+                prev_dir = Some(dir);
+            }
+
+            // Check intermediate vertices between start and cand
+            let mut valid = true;
+            let p_cand = p_curr;
+            let w_cand = bead.vertices[cand].width_mm as f32;
+            let chord_vec = [
+                p_cand[0] - p_start[0],
+                p_cand[1] - p_start[1],
+                p_cand[2] - p_start[2],
+            ];
+            let chord_len_sq = chord_vec[0] * chord_vec[0] + chord_vec[1] * chord_vec[1] + chord_vec[2] * chord_vec[2];
+
+            if cand > start + 1 {
+                let t_start = get_tangent(start);
+                let t_cand = get_tangent(cand);
+                let mut partial_arc = 0.0f32;
+                for r in (start + 1)..cand {
+                    let pr_prev = [
+                        bead.vertices[r - 1].x as f32,
+                        bead.vertices[r - 1].y as f32,
+                        bead.vertices[r - 1].z as f32,
+                    ];
+                    let pr = [
+                        bead.vertices[r].x as f32,
+                        bead.vertices[r].y as f32,
+                        bead.vertices[r].z as f32,
+                    ];
+                    partial_arc += dist_pt(pr_prev, pr);
+
+                    let perp_dist = if chord_len_sq > 1e-8 {
+                        let ap = [pr[0] - p_start[0], pr[1] - p_start[1], pr[2] - p_start[2]];
+                        let t = ((ap[0] * chord_vec[0] + ap[1] * chord_vec[1] + ap[2] * chord_vec[2]) / chord_len_sq).clamp(0.0, 1.0);
+                        let proj = [
+                            p_start[0] + t * chord_vec[0],
+                            p_start[1] + t * chord_vec[1],
+                            p_start[2] + t * chord_vec[2],
+                        ];
+                        dist_pt(pr, proj)
+                    } else {
+                        dist_pt(pr, p_start)
+                    };
+
+                    let u = if cum_arc > 1e-6 { (partial_arc / cum_arc).clamp(0.0, 1.0) } else { 0.5 };
+                    let u2 = u * u;
+                    let u3 = u2 * u;
+                    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+                    let h10 = u3 - 2.0 * u2 + u;
+                    let h01 = -2.0 * u3 + 3.0 * u2;
+                    let h11 = u3 - u2;
+                    let h_pt = [
+                        h00 * p_start[0] + h10 * cum_arc * t_start[0] + h01 * p_cand[0] + h11 * cum_arc * t_cand[0],
+                        h00 * p_start[1] + h10 * cum_arc * t_start[1] + h01 * p_cand[1] + h11 * cum_arc * t_cand[1],
+                        h00 * p_start[2] + h10 * cum_arc * t_start[2] + h01 * p_cand[2] + h11 * cum_arc * t_cand[2],
+                    ];
+                    let dev_hermite = dist_pt(pr, h_pt);
+                    let effective_err = perp_dist.min(dev_hermite);
+
+                    if effective_err > chord_tol_mm {
+                        valid = false;
+                        break;
+                    }
+
+                    let w_lerp = w_start + u * (w_cand - w_start);
+                    let wr = bead.vertices[r].width_mm as f32;
+                    let w_diff = if wr > w_lerp { wr - w_lerp } else { w_lerp - wr };
+                    if w_diff > width_tol_mm {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+
+            if valid {
+                best_cand = cand;
+            } else {
+                break;
+            }
+        }
+
+        knots.push(best_cand);
+        start = best_cand;
+    }
+
+    knots
 }
 
 /// Encodes an `ExtrusionBeadComponent` into a sequence of $C^4$-continuous Quintic B-Spline
@@ -503,6 +752,172 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     } else {
         2
     };
+
+    if n > 4 {
+        let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
+        let num_knots = knots.len();
+        if num_knots >= 2 {
+            let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
+            let mut knot_curvatures = alloc::vec![[0.0f32; 3]; num_knots];
+
+            for (ki, &idx) in knots.iter().enumerate() {
+                let p_curr = [bead.vertices[idx].x as f32, bead.vertices[idx].y as f32, bead.vertices[idx].z as f32];
+                let p_prev = if idx > 0 {
+                    [bead.vertices[idx - 1].x as f32, bead.vertices[idx - 1].y as f32, bead.vertices[idx - 1].z as f32]
+                } else if bead.is_closed_loop && n >= 3 {
+                    [bead.vertices[n - 2].x as f32, bead.vertices[n - 2].y as f32, bead.vertices[n - 2].z as f32]
+                } else {
+                    p_curr
+                };
+                let p_next = if idx + 1 < n {
+                    [bead.vertices[idx + 1].x as f32, bead.vertices[idx + 1].y as f32, bead.vertices[idx + 1].z as f32]
+                } else if bead.is_closed_loop && n >= 3 {
+                    [bead.vertices[1].x as f32, bead.vertices[1].y as f32, bead.vertices[1].z as f32]
+                } else {
+                    p_curr
+                };
+
+                let d_prev = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1], p_curr[2] - p_prev[2]];
+                let d_next = [p_next[0] - p_curr[0], p_next[1] - p_curr[1], p_next[2] - p_curr[2]];
+                let l_prev = sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
+                let l_next = sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
+
+                let u_prev = if l_prev > 1e-6 { [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev] } else { [0.0, 0.0, 0.0] };
+                let u_next = if l_next > 1e-6 { [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next] } else { [0.0, 0.0, 0.0] };
+
+                let mut t = if l_prev > 1e-6 && l_next > 1e-6 {
+                    [0.5 * (u_prev[0] + u_next[0]), 0.5 * (u_prev[1] + u_next[1]), 0.5 * (u_prev[2] + u_next[2])]
+                } else if l_next > 1e-6 {
+                    u_next
+                } else {
+                    u_prev
+                };
+                let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                if lt > 1e-4 {
+                    t = [t[0] / lt, t[1] / lt, t[2] / lt];
+                }
+                knot_tangents[ki] = t;
+
+                let avg_l = 0.5 * (l_prev + l_next);
+                if avg_l > 1e-6 && l_prev > 1e-6 && l_next > 1e-6 {
+                    knot_curvatures[ki] = [
+                        (u_next[0] - u_prev[0]) / avg_l,
+                        (u_next[1] - u_prev[1]) / avg_l,
+                        (u_next[2] - u_prev[2]) / avg_l,
+                    ];
+                }
+            }
+
+            for j in 0..(num_knots - 1) {
+                let k0 = knots[j];
+                let k1 = knots[j + 1];
+                let v0: BeadVertex = bead.vertices[k0];
+                let v1: BeadVertex = bead.vertices[k1];
+                let dx = (v1.x - v0.x) as f32;
+                let dy = (v1.y - v0.y) as f32;
+                let dz = (v1.z - v0.z) as f32;
+
+                let mut span_arc_mm = 0.0f32;
+                let mut span_filament_mm = 0.0f32;
+                for r in k0..k1 {
+                    let vr0 = bead.vertices[r];
+                    let vr1 = bead.vertices[r + 1];
+                    let drx = (vr1.x - vr0.x) as f32;
+                    let dry = (vr1.y - vr0.y) as f32;
+                    let drz = (vr1.z - vr0.z) as f32;
+                    let dr_len = sqrt_f32(drx * drx + dry * dry + drz * drz);
+                    span_arc_mm += dr_len;
+
+                    let area_r0 = (vr0.width_mm * vr0.height_mm) as f32;
+                    let area_r1 = (vr1.width_mm * vr1.height_mm) as f32;
+                    let avg_area_r = 0.5 * (area_r0 + area_r1);
+                    let flow_rate_mm3_s = avg_area_r * feedrate_mm_s;
+                    let gamma_dot_app = (gamma_app_factor * flow_rate_mm3_s).max(1.0);
+                    let tau_w = (eta_0 * pow_f32(gamma_dot_app, 0.35)).min(500_000.0);
+                    let s_r = (lambda_sec * tau_w / eta_0).min(5.0);
+                    let barus_b = pow_f32(1.0 + 0.5 * s_r * s_r, 1.0 / 6.0).clamp(1.00, 1.35);
+                    span_filament_mm += ((avg_area_r * dr_len) / filament_area_mm2) * (1.0 / barus_b);
+                }
+                if span_arc_mm < 1e-4 {
+                    continue;
+                }
+
+                *cumulative_extruder_mm += span_filament_mm;
+
+                let duration_sec = (span_arc_mm / feedrate_mm_s.max(5.0)).max(0.000_250);
+                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
+
+                let area_0 = (v0.width_mm * v0.height_mm) as f32;
+                let area_1 = (v1.width_mm * v1.height_mm) as f32;
+
+                let seg_flags = if v1.width_mm == 0.0 {
+                    flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
+                } else {
+                    flags
+                };
+
+                let t0 = knot_tangents[j];
+                let t1 = knot_tangents[j + 1];
+                let k0_curv = knot_curvatures[j];
+                let k1_curv = knot_curvatures[j + 1];
+
+                let vs = [span_arc_mm * t0[0], span_arc_mm * t0[1], span_arc_mm * t0[2]];
+                let ve = [span_arc_mm * t1[0], span_arc_mm * t1[1], span_arc_mm * t1[2]];
+                let as_ = [
+                    (span_arc_mm * span_arc_mm * k0_curv[0]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k0_curv[1]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k0_curv[2]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                ];
+                let ae = [
+                    (span_arc_mm * span_arc_mm * k1_curv[0]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k1_curv[1]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k1_curv[2]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                ];
+
+                let poly_x = [
+                    v0.x as f32,
+                    vs[0],
+                    0.5 * as_[0],
+                    10.0 * dx - 6.0 * vs[0] - 4.0 * ve[0] - 1.5 * as_[0] + 0.5 * ae[0],
+                    -15.0 * dx + 8.0 * vs[0] + 7.0 * ve[0] + 1.5 * as_[0] - ae[0],
+                    6.0 * dx - 3.0 * (vs[0] + ve[0]) - 0.5 * as_[0] + 0.5 * ae[0],
+                ];
+                let poly_y = [
+                    v0.y as f32,
+                    vs[1],
+                    0.5 * as_[1],
+                    10.0 * dy - 6.0 * vs[1] - 4.0 * ve[1] - 1.5 * as_[1] + 0.5 * ae[1],
+                    -15.0 * dy + 8.0 * vs[1] + 7.0 * ve[1] + 1.5 * as_[1] - ae[1],
+                    6.0 * dy - 3.0 * (vs[1] + ve[1]) - 0.5 * as_[1] + 0.5 * ae[1],
+                ];
+                let poly_z = [
+                    v0.z as f32,
+                    vs[2],
+                    0.5 * as_[2],
+                    10.0 * dz - 6.0 * vs[2] - 4.0 * ve[2] - 1.5 * as_[2] + 0.5 * ae[2],
+                    -15.0 * dz + 8.0 * vs[2] + 7.0 * ve[2] + 1.5 * as_[2] - ae[2],
+                    6.0 * dz - 3.0 * (vs[2] + ve[2]) - 0.5 * as_[2] + 0.5 * ae[2],
+                ];
+
+                let mut pkt = VectraIrQuinticSplinePacket {
+                    poly_x,
+                    poly_y,
+                    poly_z,
+                    area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
+                    duration_ticks,
+                    target_extruder_mm: *cumulative_extruder_mm,
+                    target_hotend_temp_c: hotend_temp_c,
+                    part_fan_pwm,
+                    reserved_pad: role_code,
+                    feedforward_flags: seg_flags,
+                    crc32c: 0,
+                };
+                pkt.seal();
+                packets.push(pkt);
+            }
+            return packets;
+        }
+    }
 
     // 1. Compute knot velocities and accelerations for C^4 spline continuity
     let mut vels = alloc::vec![[0.0f32; 3]; n];
@@ -655,6 +1070,167 @@ pub fn encode_bead_to_vectra_ir_splines(
     } else {
         2
     };
+
+    if n > 4 {
+        let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
+        let num_knots = knots.len();
+        if num_knots >= 2 {
+            let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
+            let mut knot_curvatures = alloc::vec![[0.0f32; 3]; num_knots];
+
+            for (ki, &idx) in knots.iter().enumerate() {
+                let p_curr = [bead.vertices[idx].x as f32, bead.vertices[idx].y as f32, bead.vertices[idx].z as f32];
+                let p_prev = if idx > 0 {
+                    [bead.vertices[idx - 1].x as f32, bead.vertices[idx - 1].y as f32, bead.vertices[idx - 1].z as f32]
+                } else if bead.is_closed_loop && n >= 3 {
+                    [bead.vertices[n - 2].x as f32, bead.vertices[n - 2].y as f32, bead.vertices[n - 2].z as f32]
+                } else {
+                    p_curr
+                };
+                let p_next = if idx + 1 < n {
+                    [bead.vertices[idx + 1].x as f32, bead.vertices[idx + 1].y as f32, bead.vertices[idx + 1].z as f32]
+                } else if bead.is_closed_loop && n >= 3 {
+                    [bead.vertices[1].x as f32, bead.vertices[1].y as f32, bead.vertices[1].z as f32]
+                } else {
+                    p_curr
+                };
+
+                let d_prev = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1], p_curr[2] - p_prev[2]];
+                let d_next = [p_next[0] - p_curr[0], p_next[1] - p_curr[1], p_next[2] - p_curr[2]];
+                let l_prev = sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
+                let l_next = sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
+
+                let u_prev = if l_prev > 1e-6 { [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev] } else { [0.0, 0.0, 0.0] };
+                let u_next = if l_next > 1e-6 { [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next] } else { [0.0, 0.0, 0.0] };
+
+                let mut t = if l_prev > 1e-6 && l_next > 1e-6 {
+                    [0.5 * (u_prev[0] + u_next[0]), 0.5 * (u_prev[1] + u_next[1]), 0.5 * (u_prev[2] + u_next[2])]
+                } else if l_next > 1e-6 {
+                    u_next
+                } else {
+                    u_prev
+                };
+                let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                if lt > 1e-4 {
+                    t = [t[0] / lt, t[1] / lt, t[2] / lt];
+                }
+                knot_tangents[ki] = t;
+
+                let avg_l = 0.5 * (l_prev + l_next);
+                if avg_l > 1e-6 && l_prev > 1e-6 && l_next > 1e-6 {
+                    knot_curvatures[ki] = [
+                        (u_next[0] - u_prev[0]) / avg_l,
+                        (u_next[1] - u_prev[1]) / avg_l,
+                        (u_next[2] - u_prev[2]) / avg_l,
+                    ];
+                }
+            }
+
+            for j in 0..(num_knots - 1) {
+                let k0 = knots[j];
+                let k1 = knots[j + 1];
+                let v0: BeadVertex = bead.vertices[k0];
+                let v1: BeadVertex = bead.vertices[k1];
+                let dx = (v1.x - v0.x) as f32;
+                let dy = (v1.y - v0.y) as f32;
+                let dz = (v1.z - v0.z) as f32;
+
+                let mut span_arc_mm = 0.0f32;
+                let mut span_filament_mm = 0.0f32;
+                for r in k0..k1 {
+                    let vr0 = bead.vertices[r];
+                    let vr1 = bead.vertices[r + 1];
+                    let drx = (vr1.x - vr0.x) as f32;
+                    let dry = (vr1.y - vr0.y) as f32;
+                    let drz = (vr1.z - vr0.z) as f32;
+                    let dr_len = sqrt_f32(drx * drx + dry * dry + drz * drz);
+                    span_arc_mm += dr_len;
+
+                    let area_r0 = (vr0.width_mm * vr0.height_mm) as f32;
+                    let area_r1 = (vr1.width_mm * vr1.height_mm) as f32;
+                    let avg_area_r = 0.5 * (area_r0 + area_r1);
+                    span_filament_mm += (avg_area_r * dr_len) / filament_area_mm2;
+                }
+                if span_arc_mm < 1e-4 {
+                    continue;
+                }
+
+                *cumulative_extruder_mm += span_filament_mm;
+
+                let duration_sec = (span_arc_mm / feedrate_mm_s.max(5.0)).max(0.000_250);
+                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
+
+                let area_0 = (v0.width_mm * v0.height_mm) as f32;
+                let area_1 = (v1.width_mm * v1.height_mm) as f32;
+
+                let seg_flags = if v1.width_mm == 0.0 {
+                    flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
+                } else {
+                    flags
+                };
+
+                let t0 = knot_tangents[j];
+                let t1 = knot_tangents[j + 1];
+                let k0_curv = knot_curvatures[j];
+                let k1_curv = knot_curvatures[j + 1];
+
+                let vs = [span_arc_mm * t0[0], span_arc_mm * t0[1], span_arc_mm * t0[2]];
+                let ve = [span_arc_mm * t1[0], span_arc_mm * t1[1], span_arc_mm * t1[2]];
+                let as_ = [
+                    (span_arc_mm * span_arc_mm * k0_curv[0]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k0_curv[1]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k0_curv[2]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                ];
+                let ae = [
+                    (span_arc_mm * span_arc_mm * k1_curv[0]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k1_curv[1]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (span_arc_mm * span_arc_mm * k1_curv[2]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                ];
+
+                let poly_x = [
+                    v0.x as f32,
+                    vs[0],
+                    0.5 * as_[0],
+                    10.0 * dx - 6.0 * vs[0] - 4.0 * ve[0] - 1.5 * as_[0] + 0.5 * ae[0],
+                    -15.0 * dx + 8.0 * vs[0] + 7.0 * ve[0] + 1.5 * as_[0] - ae[0],
+                    6.0 * dx - 3.0 * (vs[0] + ve[0]) - 0.5 * as_[0] + 0.5 * ae[0],
+                ];
+                let poly_y = [
+                    v0.y as f32,
+                    vs[1],
+                    0.5 * as_[1],
+                    10.0 * dy - 6.0 * vs[1] - 4.0 * ve[1] - 1.5 * as_[1] + 0.5 * ae[1],
+                    -15.0 * dy + 8.0 * vs[1] + 7.0 * ve[1] + 1.5 * as_[1] - ae[1],
+                    6.0 * dy - 3.0 * (vs[1] + ve[1]) - 0.5 * as_[1] + 0.5 * ae[1],
+                ];
+                let poly_z = [
+                    v0.z as f32,
+                    vs[2],
+                    0.5 * as_[2],
+                    10.0 * dz - 6.0 * vs[2] - 4.0 * ve[2] - 1.5 * as_[2] + 0.5 * ae[2],
+                    -15.0 * dz + 8.0 * vs[2] + 7.0 * ve[2] + 1.5 * as_[2] - ae[2],
+                    6.0 * dz - 3.0 * (vs[2] + ve[2]) - 0.5 * as_[2] + 0.5 * ae[2],
+                ];
+
+                let mut pkt = VectraIrQuinticSplinePacket {
+                    poly_x,
+                    poly_y,
+                    poly_z,
+                    area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
+                    duration_ticks,
+                    target_extruder_mm: *cumulative_extruder_mm,
+                    target_hotend_temp_c: hotend_temp_c,
+                    part_fan_pwm,
+                    reserved_pad: role_code,
+                    feedforward_flags: seg_flags,
+                    crc32c: 0,
+                };
+                pkt.seal();
+                packets.push(pkt);
+            }
+            return packets;
+        }
+    }
 
     let mut vels = alloc::vec![[0.0f32; 3]; n];
     let mut accs = alloc::vec![[0.0f32; 3]; n];

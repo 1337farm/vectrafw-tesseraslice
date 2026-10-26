@@ -64,6 +64,9 @@ pub struct ExtrusionBeadComponent {
     pub role_tag: &'static str,
 }
 
+/// Alias for `ExtrusionBeadComponent` representing a variable-width deposition bead.
+pub type VariableWidthBead = ExtrusionBeadComponent;
+
 /// `DependencyEdgeComponent` (`PrintOrderConstraint`): Directed topological graph edge enforcing
 /// non-collision print order (`predecessor -> successor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +169,10 @@ impl SliceWorld {
     /// Performs Kahn's Algorithm topological sort over `candidates`, respecting all
     /// `PrintOrderConstraint` edges (`predecessor -> successor`) and breaking ties by
     /// ascending Z elevation (ensuring monotonic Z progression for the 3D nozzle cone check).
+    /// Optimized to $O(V + E)$ using pre-grouped adjacency lists.
     pub fn topological_sort_entities(&self, candidates: &[EntityId]) -> Vec<EntityId> {
         let mut in_degree: BTreeMap<EntityId, usize> = BTreeMap::new();
+        let mut adj: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         for &id in candidates {
             in_degree.insert(id, 0);
         }
@@ -177,6 +182,7 @@ impl SliceWorld {
                 if let Some(deg) = in_degree.get_mut(&edge.successor) {
                     *deg += 1;
                 }
+                adj.entry(edge.predecessor).or_default().push(edge.successor);
             }
         }
 
@@ -188,35 +194,35 @@ impl SliceWorld {
                 .unwrap_or(0.0)
         };
 
+        // Sort descending so pop() returns the minimal element in O(1) without shifting elements
         let mut ready: Vec<EntityId> = in_degree
             .iter()
             .filter(|(_, &deg)| deg == 0)
             .map(|(&id, _)| id)
             .collect();
         ready.sort_by(|a, b| {
-            z_of(a)
-                .partial_cmp(&z_of(b))
+            z_of(b)
+                .partial_cmp(&z_of(a))
                 .unwrap_or(core::cmp::Ordering::Equal)
-                .then_with(|| a.cmp(b))
+                .then_with(|| b.cmp(a))
         });
 
         let mut ordered = Vec::with_capacity(candidates.len());
-        while !ready.is_empty() {
-            let current = ready.remove(0);
+        while let Some(current) = ready.pop() {
             ordered.push(current);
 
-            for edge in &self.order_constraints {
-                if edge.predecessor == current {
-                    if let Some(deg) = in_degree.get_mut(&edge.successor) {
+            if let Some(neighbors) = adj.get(&current) {
+                for &successor in neighbors {
+                    if let Some(deg) = in_degree.get_mut(&successor) {
                         if *deg > 0 {
                             *deg -= 1;
                             if *deg == 0 {
-                                ready.push(edge.successor);
+                                ready.push(successor);
                                 ready.sort_by(|a, b| {
-                                    z_of(a)
-                                        .partial_cmp(&z_of(b))
+                                    z_of(b)
+                                        .partial_cmp(&z_of(a))
                                         .unwrap_or(core::cmp::Ordering::Equal)
-                                        .then_with(|| a.cmp(b))
+                                        .then_with(|| b.cmp(a))
                                 });
                             }
                         }

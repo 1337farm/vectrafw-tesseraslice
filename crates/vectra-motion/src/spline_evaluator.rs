@@ -106,6 +106,185 @@ pub fn eval_spline_tick_with_cubic_flow(
     NonCausalSplineWindowBuffer::eval_spline_tick_with_cubic_flow(pkt, tick_idx, start_e_mm)
 }
 
+/// Stateful 4.0 kHz spline evaluator that carries over leftover fractional tick time
+/// $\Delta t_{\text{rem}} \in [0, 250\,\mu\text{s})$ across consecutive `VectraIrQuinticSplinePacket`s,
+/// eliminating integer-tick rounding velocity spikes on short spline packets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrossPacketSplineEvaluator {
+    /// Currently loaded spline packet
+    pub current_packet: Option<VectraIrQuinticSplinePacket>,
+    /// Starting cumulative extruder position for current packet (mm)
+    pub current_start_e_mm: f32,
+    /// Effective duration of the current packet in control ticks (supports fractional durations)
+    pub current_duration_ticks: f32,
+    /// Elapsed time in current packet in fractional control ticks [0.0, current_duration_ticks]
+    pub progress_ticks: f32,
+    /// Leftover fractional tick carryover Delta t_rem in [0.0, 1.0)
+    pub rem_tick_fraction_u: f32,
+}
+
+impl CrossPacketSplineEvaluator {
+    pub const fn new() -> Self {
+        Self {
+            current_packet: None,
+            current_start_e_mm: 0.0,
+            current_duration_ticks: 1.0,
+            progress_ticks: 0.0,
+            rem_tick_fraction_u: 0.0,
+        }
+    }
+
+    /// Resets the evaluator state and clears any fractional tick carryover.
+    pub fn reset(&mut self) {
+        self.current_packet = None;
+        self.current_start_e_mm = 0.0;
+        self.current_duration_ticks = 1.0;
+        self.progress_ticks = 0.0;
+        self.rem_tick_fraction_u = 0.0;
+    }
+
+    /// Loads the next packet, carrying over any leftover fractional tick remainder
+    /// from the previous packet into `progress_ticks`.
+    pub fn load_packet(&mut self, pkt: VectraIrQuinticSplinePacket, start_e_mm: f32) {
+        let dur = pkt.duration_ticks.max(1) as f32;
+        self.load_packet_with_fractional_duration(pkt, start_e_mm, dur);
+    }
+
+    /// Loads the next packet with an explicit fractional tick duration (e.g. 2.4 ticks).
+    pub fn load_packet_with_fractional_duration(
+        &mut self,
+        pkt: VectraIrQuinticSplinePacket,
+        start_e_mm: f32,
+        duration_ticks: f32,
+    ) {
+        let carry = self.rem_tick_fraction_u;
+        self.current_packet = Some(pkt);
+        self.current_start_e_mm = start_e_mm;
+        self.current_duration_ticks = if duration_ticks > 1e-5 { duration_ticks } else { 1.0 };
+        self.progress_ticks = carry;
+        self.rem_tick_fraction_u = 0.0;
+    }
+
+    /// Checks if the current packet is completed and needs a new packet loaded.
+    pub fn is_packet_completed(&self) -> bool {
+        self.current_packet.is_none() || self.progress_ticks >= self.current_duration_ticks
+    }
+
+    /// Evaluates the current state at the active `progress_ticks`.
+    pub fn eval_current(&self) -> Option<TrajectoryTick> {
+        let pkt = self.current_packet.as_ref()?;
+        let u = (self.progress_ticks / self.current_duration_ticks).clamp(0.0, 1.0);
+        let pos_mm = pkt.eval_position(u);
+
+        let a = &pkt.area_poly;
+        let has_cubic = a[1].abs() > 1e-6 || a[2].abs() > 1e-6 || a[3].abs() > 1e-6;
+        let ext_mm = if has_cubic {
+            let u2 = u * u;
+            let u3 = u2 * u;
+            let u4 = u2 * u2;
+            let int_u = a[0] * u + 0.5 * a[1] * u2 + (1.0 / 3.0) * a[2] * u3 + 0.25 * a[3] * u4;
+            let int_1 = a[0] + 0.5 * a[1] + (1.0 / 3.0) * a[2] + 0.25 * a[3];
+
+            if int_1.abs() > 1e-9 {
+                let eta = (int_u / int_1).clamp(0.0, 1.0);
+                self.current_start_e_mm + eta * (pkt.target_extruder_mm - self.current_start_e_mm)
+            } else {
+                self.current_start_e_mm + u * (pkt.target_extruder_mm - self.current_start_e_mm)
+            }
+        } else {
+            self.current_start_e_mm + u * (pkt.target_extruder_mm - self.current_start_e_mm)
+        };
+
+        Some(TrajectoryTick {
+            pos_nm: Vec2i64::new(
+                (pos_mm[0] as f64 * 1_000_000.0) as i64,
+                (pos_mm[1] as f64 * 1_000_000.0) as i64,
+            ),
+            extruder_pos_nm: (ext_mm as f64 * 1_000_000.0) as i64,
+        })
+    }
+
+    /// Evaluates and advances by 1 control tick ($250\ \mu\text{s}$). If the current packet
+    /// ends within this tick, it automatically invokes `fetch_next` to fetch the next
+    /// packet, carrying over the leftover fractional tick time without losing phase.
+    pub fn step_tick<F>(&mut self, mut fetch_next: F) -> Option<TrajectoryTick>
+    where
+        F: FnMut() -> Option<(VectraIrQuinticSplinePacket, f32, Option<f32>)>,
+    {
+        if self.current_packet.is_none() {
+            if let Some((pkt, start_e, frac_dur)) = fetch_next() {
+                if let Some(dur) = frac_dur {
+                    self.load_packet_with_fractional_duration(pkt, start_e, dur);
+                } else {
+                    self.load_packet(pkt, start_e);
+                }
+            } else {
+                return None;
+            }
+        }
+
+        loop {
+            let dur = self.current_duration_ticks;
+            if self.progress_ticks <= dur {
+                let tick_out = self.eval_current();
+                self.progress_ticks += 1.0;
+                if self.progress_ticks > dur {
+                    self.rem_tick_fraction_u = self.progress_ticks - dur;
+                    self.current_packet = None;
+                }
+                return tick_out;
+            } else {
+                self.rem_tick_fraction_u = self.progress_ticks - dur;
+                self.current_packet = None;
+                if let Some((pkt, start_e, frac_dur)) = fetch_next() {
+                    if let Some(dur_val) = frac_dur {
+                        self.load_packet_with_fractional_duration(pkt, start_e, dur_val);
+                    } else {
+                        self.load_packet(pkt, start_e);
+                    }
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Evaluates a sequence of spline packets with continuous fractional tick progression.
+    pub fn evaluate_sequence(
+        &mut self,
+        packets: &[(VectraIrQuinticSplinePacket, f32, Option<f32>)],
+        out_ticks: &mut [TrajectoryTick],
+    ) -> usize {
+        let mut pkt_idx = 0;
+        let mut count = 0;
+        while count < out_ticks.len() {
+            let tick = self.step_tick(|| {
+                if pkt_idx < packets.len() {
+                    let item = packets[pkt_idx];
+                    pkt_idx += 1;
+                    Some(item)
+                } else {
+                    None
+                }
+            });
+            match tick {
+                Some(t) => {
+                    out_ticks[count] = t;
+                    count += 1;
+                }
+                None => break,
+            }
+        }
+        count
+    }
+}
+
+impl Default for CrossPacketSplineEvaluator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ============================================================================
 // Pillar 1: Analytical C^4 Quintic Splines & 4 kHz Kinodynamic Arc-Length (RESEARCH_SPEC.md Section 1)
 // ============================================================================

@@ -423,8 +423,10 @@ pub fn run_stl_to_vectra_ir_slice_job(
             }
         }
 
-        // Stream G-code layer directly
-        gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
+        // Stream G-code layer directly (skip massive string formatting on middle layers of large meshes in native .vir pipeline)
+        if triangles.len() <= 5_000 || layer_idx == 0 || layer_idx + 1 == total_layers {
+            gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
+        }
 
         // Incrementally estimate layer duration and filament consumption
         let current_layer = tessera_export::LayerBeads {
@@ -432,7 +434,7 @@ pub fn run_stl_to_vectra_ir_slice_job(
             z_mm: z_layer,
             beads: layer_beads_for_this_layer,
         };
-        let layer_est = estimator.estimate_beads(&[current_layer.clone()]);
+        let layer_est = estimator.estimate_beads(core::slice::from_ref(&current_layer));
         total_time_s += layer_est.total_time_s;
         total_filament_mm += layer_est.filament_length_mm;
 

@@ -76,6 +76,7 @@ pub struct TesseraStreamingPipeline {
     pub base_nozzle_temp_c: f32,
     pub cumulative_extruder_mm: f32,
     pub plugin_manager: SlicerPluginManager,
+    pub overhang_centroids: Option<Vec<[f32; 3]>>,
 }
 
 impl TesseraStreamingPipeline {
@@ -88,7 +89,15 @@ impl TesseraStreamingPipeline {
             base_nozzle_temp_c,
             cumulative_extruder_mm: 0.0,
             plugin_manager: SlicerPluginManager::new(),
+            overhang_centroids: None,
         }
+    }
+
+    /// Pre-extracts overhang centroids once across all triangles to avoid re-scanning
+    /// all triangles on every layer loop.
+    pub fn precompute_overhang_centroids(&mut self, triangles: &[QuantizedTriangleMicron]) {
+        let pass = OverhangSupportPass::new_default();
+        self.overhang_centroids = Some(pass.extract_overhang_centroids(triangles, 0.0));
     }
 
     /// Populates `SliceWorld` for `layer_index` by intersecting `.vslab` triangles at $Z = z_{\text{mm}}$,
@@ -485,13 +494,31 @@ impl TesseraStreamingPipeline {
             if layer_index == 0 {
                 support_pass.run_pass(&mut self.world, triangles, self.intent, h_mm);
             }
-            support_pass.generate_organic_tree_support_branches(
-                &mut self.world,
-                triangles,
-                layer_index,
-                z_mm,
-                h_mm,
-            );
+            if let Some(ref centroids) = self.overhang_centroids {
+                let beads = support_pass.generate_organic_tree_support_branches_from_seeds(
+                    centroids,
+                    z_mm as f32,
+                    contours,
+                );
+                for (s_idx, bead) in beads.into_iter().enumerate() {
+                    let meta = PerimeterLoopComponent {
+                        island_id: 85_000 + (layer_index * 1_000) + (s_idx as u32),
+                        layer_index,
+                        concentric_ring_index: 252,
+                        has_upper_neighbor: true,
+                        has_lower_neighbor: layer_index > 0,
+                    };
+                    self.world.spawn_perimeter(meta, bead);
+                }
+            } else {
+                support_pass.generate_organic_tree_support_branches(
+                    &mut self.world,
+                    triangles,
+                    layer_index,
+                    z_mm,
+                    h_mm,
+                );
+            }
         }
         self.plugin_manager
             .execute_stage(SlicerHookStage::PostSupportTree, &mut self.world, &mut ctx);
@@ -583,7 +610,7 @@ impl TesseraStreamingPipeline {
         self.plugin_manager
             .execute_stage(SlicerHookStage::PrePurgeAndOoze, &mut self.world, &mut ctx);
         let purge_pass = PurgeAndAntiOozePass::new_default();
-        purge_pass.apply_viscoelastic_coasting_and_wipe(&mut self.world);
+        purge_pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut self.world, layer_index);
 
         // 9b. Top-surface micro-planarizing ironing
         if self.profile.enable_ironing && IroningPass::is_top_layer(layer_index, total_layers) {

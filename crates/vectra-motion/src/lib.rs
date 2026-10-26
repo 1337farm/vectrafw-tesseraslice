@@ -13,9 +13,11 @@ pub mod pa_calibration;
 pub mod proactive_controller;
 pub mod shaper_autotune;
 pub mod spline_evaluator;
+pub mod vfa_compensator;
 pub mod vibration_control;
 
 pub use bed_mesh::{BedMeshGrid, BedMeshGrid4x4, BedMeshGrid5x5};
+pub use vfa_compensator::*;
 pub use lookahead_planner::{
     compute_junction_speed, solve_pentadiagonal_c4_bspline_segments,
     solve_pentadiagonal_c4_bspline_segments_with_bc, subdivide_helical_arc_g2_g3,
@@ -33,8 +35,9 @@ pub use spline_evaluator::{
     eval_quintic_curvature_and_speed, eval_quintic_curvature_and_speed_raw,
     eval_spline_tick_with_cubic_flow, eval_taylor_arc_length_step, horner_quintic_jet_3d,
     step_quintic_arc_length_tick, step_quintic_arc_length_tick_gl3_newton,
-    CartesianTickOutput, KinodynamicCeilingResult, KinodynamicLimits, KinodynamicTickInput,
-    NonCausalSplineWindowBuffer, QuinticSplineState, EPS_REG_CURVATURE, GL3_NODES, GL3_WEIGHTS,
+    CartesianTickOutput, CrossPacketSplineEvaluator, KinodynamicCeilingResult, KinodynamicLimits,
+    KinodynamicTickInput, NonCausalSplineWindowBuffer, QuinticSplineState, EPS_REG_CURVATURE,
+    GL3_NODES, GL3_WEIGHTS,
 };
 
 #[cfg(test)]
@@ -227,6 +230,62 @@ mod tests {
         // eta = 0.075 / 0.20 = 0.375
         // ext_mm = 10.0 + 0.375 * 2.0 = 10.75 mm => 10_750_000 nm
         assert_eq!(tick500.extruder_pos_nm, 10_750_000);
+    }
+
+    #[test]
+    fn test_cross_packet_fractional_tick_continuity() {
+        use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
+
+        // Linear segment 1: 0.0 mm to 0.060 mm over 2.4 ticks (nominal speed = 0.025 mm/tick = 25,000 nm/tick)
+        let pkt1 = VectraIrQuinticSplinePacket {
+            poly_x: [0.0, 0.060, 0.0, 0.0, 0.0, 0.0],
+            poly_y: [0.0; 6],
+            poly_z: [0.0; 6],
+            area_poly: [0.1, 0.0, 0.0, 0.0],
+            duration_ticks: 2, // Integer approximation
+            target_extruder_mm: 1.0,
+            target_hotend_temp_c: 215.0,
+            part_fan_pwm: 0,
+            reserved_pad: 0,
+            feedforward_flags: FeedforwardEventFlags::NONE,
+            crc32c: 0,
+        };
+
+        // Linear segment 2: 0.060 mm to 0.150 mm over 3.6 ticks (nominal speed = 0.025 mm/tick = 25,000 nm/tick)
+        let pkt2 = VectraIrQuinticSplinePacket {
+            poly_x: [0.060, 0.090, 0.0, 0.0, 0.0, 0.0],
+            poly_y: [0.0; 6],
+            poly_z: [0.0; 6],
+            area_poly: [0.1, 0.0, 0.0, 0.0],
+            duration_ticks: 4, // Integer approximation
+            target_extruder_mm: 2.5,
+            target_hotend_temp_c: 215.0,
+            part_fan_pwm: 0,
+            reserved_pad: 0,
+            feedforward_flags: FeedforwardEventFlags::NONE,
+            crc32c: 0,
+        };
+
+        let mut evaluator = CrossPacketSplineEvaluator::new();
+        let packets = [
+            (pkt1, 0.0f32, Some(2.4f32)),
+            (pkt2, 1.0f32, Some(3.6f32)),
+        ];
+
+        let mut ticks = [TrajectoryTick::default(); 7];
+        let count = evaluator.evaluate_sequence(&packets, &mut ticks);
+        assert_eq!(count, 7);
+
+        // Verify that exact constant velocity (25,000 nm/tick) is maintained across the packet boundary
+        for i in 1..count {
+            let dx_nm = ticks[i].pos_nm.x - ticks[i - 1].pos_nm.x;
+            assert!(
+                (dx_nm - 25_000).abs() <= 5,
+                "Tick {} delta X is {} nm, expected exactly 25,000 nm (micro-stutter detected!)",
+                i,
+                dx_nm
+            );
+        }
     }
 
     #[test]

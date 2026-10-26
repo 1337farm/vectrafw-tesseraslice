@@ -12,7 +12,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::ingest_vault::QuantizedTriangleMicron;
+use crate::ingest_vault::{QuantizedTriangleMicron, StlTriangle};
 use vectra_core::math::sqrt_f32;
 
 /// Individual layer allocation record.
@@ -137,6 +137,103 @@ impl AdaptiveLayerPlanner {
         }
     }
 
+    /// Computes full adaptive layer Z schedule bucketed into fine Z-bins once in $O(N_{\text{tri}})$
+    /// and then constructs the adaptive Z schedule in $O(L)$ without re-scanning `triangles` at every Z step.
+    pub fn compute_adaptive_z_schedule_indexed(
+        &self,
+        triangles: &[StlTriangle],
+        z_min: f32,
+        z_max: f32,
+    ) -> Vec<(f32, f32)> {
+        let mut schedule = Vec::new();
+        if z_max <= z_min {
+            return schedule;
+        }
+
+        let bin_size_mm = 0.20f32;
+        let num_bins = (((z_max - z_min).max(0.0) / bin_size_mm) as usize + 3).max(1);
+        let mut bin_min_h = alloc::vec![self.config.max_layer_height_mm as f32; num_bins];
+        let mut bin_has_tri = alloc::vec![false; num_bins];
+
+        let min_h = self.config.min_layer_height_mm as f32;
+        let max_h = self.config.max_layer_height_mm as f32;
+
+        for tri in triangles {
+            let z_tri_min = (tri.z_min_um() as f32) * 0.001;
+            let z_tri_max = (tri.z_max_um() as f32) * 0.001;
+            let nz = Self::compute_triangle_nz(tri);
+            let slope_h = (max_h - (max_h - min_h) * (nz * nz)).clamp(min_h, max_h);
+
+            let b_start = (((z_tri_min - 0.2 - z_min).max(0.0) / bin_size_mm) as usize).min(num_bins - 1);
+            let b_end = ((((z_tri_max + 0.2 - z_min).max(0.0) / bin_size_mm) as usize) + 1).min(num_bins - 1);
+
+            for b in b_start..=b_end {
+                bin_has_tri[b] = true;
+                if slope_h < bin_min_h[b] {
+                    bin_min_h[b] = slope_h;
+                }
+            }
+        }
+
+        let mut current_z = z_min;
+        let mut prev_h = self.config.nominal_layer_height_mm as f32;
+        let step = self.config.max_adjacent_step_mm as f32;
+
+        while current_z < z_max {
+            let b = (((current_z - z_min).max(0.0) / bin_size_mm) as usize).min(num_bins - 1);
+            let target_h = if bin_has_tri[b] {
+                bin_min_h[b]
+            } else {
+                self.config.nominal_layer_height_mm as f32
+            };
+
+            let smoothed_h = target_h
+                .clamp(prev_h - step, prev_h + step)
+                .clamp(min_h, max_h);
+
+            current_z += smoothed_h;
+            schedule.push((current_z, smoothed_h));
+            prev_h = smoothed_h;
+        }
+
+        schedule
+    }
+
+    /// Evaluates adaptive layer Z schedule. Uses `compute_adaptive_z_schedule_indexed`
+    /// when `triangles.len() > 64` for $O(N_{\text{tri}} + L)$ fast execution.
+    pub fn compute_adaptive_z_schedule(
+        &self,
+        triangles: &[StlTriangle],
+        z_min: f32,
+        z_max: f32,
+    ) -> Vec<(f32, f32)> {
+        if triangles.len() > 64 {
+            self.compute_adaptive_z_schedule_indexed(triangles, z_min, z_max)
+        } else {
+            let mut schedule = Vec::new();
+            if z_max <= z_min {
+                return schedule;
+            }
+            let mut current_z = z_min as f64;
+            let mut prev_h = self.config.nominal_layer_height_mm;
+            let step = self.config.max_adjacent_step_mm;
+
+            while current_z < z_max as f64 {
+                let target_h = self.evaluate_target_layer_height_at_z(triangles, current_z);
+                let smoothed_h = target_h
+                    .clamp(prev_h - step, prev_h + step)
+                    .clamp(
+                        self.config.min_layer_height_mm,
+                        self.config.max_layer_height_mm,
+                    );
+                current_z += smoothed_h;
+                schedule.push((current_z as f32, smoothed_h as f32));
+                prev_h = smoothed_h;
+            }
+            schedule
+        }
+    }
+
     /// Computes full adaptive layer allocation stack from $z_{\min}$ to $z_{\max}$,
     /// enforcing smoothness constraint $|\Delta h| \le 0.04\text{ mm}$ between adjacent layers.
     pub fn plan_adaptive_layers(
@@ -150,34 +247,45 @@ impl AdaptiveLayerPlanner {
             return layers;
         }
 
-        let mut current_z = z_min_mm;
-        let mut prev_h = self.config.nominal_layer_height_mm;
-        let mut layer_idx = 0u32;
-
-        while current_z < z_max_mm {
-            let target_h = self.evaluate_target_layer_height_at_z(triangles, current_z);
-
-            // Apply smoothing constraint: |h_k - h_{k-1}| <= max_step
+        if triangles.len() > 64 {
+            let sched = self.compute_adaptive_z_schedule_indexed(triangles, z_min_mm as f32, z_max_mm as f32);
+            sched
+                .into_iter()
+                .enumerate()
+                .map(|(layer_index, (z_mm, layer_height_mm))| LayerAllocation {
+                    layer_index: layer_index as u32,
+                    z_mm: z_mm as f64,
+                    layer_height_mm: (layer_height_mm as f64).min(self.config.max_layer_height_mm),
+                })
+                .collect()
+        } else {
+            let mut current_z = z_min_mm;
+            let mut prev_h = self.config.nominal_layer_height_mm;
+            let mut layer_idx = 0u32;
             let step = self.config.max_adjacent_step_mm;
-            let smoothed_h = target_h
-                .clamp(prev_h - step, prev_h + step)
-                .clamp(
-                    self.config.min_layer_height_mm,
-                    self.config.max_layer_height_mm,
-                );
 
-            current_z += smoothed_h;
-            layers.push(LayerAllocation {
-                layer_index: layer_idx,
-                z_mm: current_z,
-                layer_height_mm: smoothed_h,
-            });
+            while current_z < z_max_mm {
+                let target_h = self.evaluate_target_layer_height_at_z(triangles, current_z);
+                let smoothed_h = target_h
+                    .clamp(prev_h - step, prev_h + step)
+                    .clamp(
+                        self.config.min_layer_height_mm,
+                        self.config.max_layer_height_mm,
+                    );
 
-            prev_h = smoothed_h;
-            layer_idx += 1;
+                current_z += smoothed_h;
+                layers.push(LayerAllocation {
+                    layer_index: layer_idx,
+                    z_mm: current_z,
+                    layer_height_mm: smoothed_h,
+                });
+
+                prev_h = smoothed_h;
+                layer_idx += 1;
+            }
+
+            layers
         }
-
-        layers
     }
 }
 

@@ -7,6 +7,7 @@
 //! continuous extrusion beads tagged `"Infill::Gyroid"` with `is_closed_loop: false`.
 
 extern crate alloc;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use crate::mesh_slicer::{PolygonContour2D, SliceSegment2D};
@@ -227,17 +228,62 @@ impl GyroidLatticeInfillPass {
             }
         }
 
-        // Filter segments: keep those whose midpoints fall inside the contour
+        // Precompute row-wise scanline X-intervals for rapid O(1) containment queries
+        let mut row_intervals: Vec<Vec<(f64, f64)>> = Vec::with_capacity(ny);
+        let num_v = contour.vertices.len();
+        for j in 0..ny {
+            let scan_y = min_y + (j as f64 + 0.5) * step;
+            let mut x_inters = Vec::new();
+            for vi in 0..num_v {
+                let p0 = contour.vertices[vi];
+                let p1 = contour.vertices[(vi + 1) % num_v];
+                if (p0[1] <= scan_y && p1[1] > scan_y) || (p1[1] <= scan_y && p0[1] > scan_y) {
+                    let dy = p1[1] - p0[1];
+                    if dy.abs() > 1e-12 {
+                        let t = (scan_y - p0[1]) / dy;
+                        let x = p0[0] + t * (p1[0] - p0[0]);
+                        x_inters.push(x);
+                    }
+                }
+            }
+            x_inters.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            let mut intervals = Vec::new();
+            let mut idx = 0;
+            while idx + 1 < x_inters.len() {
+                intervals.push((x_inters[idx], x_inters[idx + 1]));
+                idx += 2;
+            }
+            row_intervals.push(intervals);
+        }
+
+        // Fast scanline clipping: test midpoint against row X-intervals
+        let is_inside_scanline = |mid: [f64; 2]| -> bool {
+            let dy = mid[1] - min_y;
+            let row = if dy >= 0.0 { (dy / step) as isize } else { -1 };
+            if row >= 0 && (row as usize) < row_intervals.len() {
+                let intervals = &row_intervals[row as usize];
+                for &(x0, x1) in intervals {
+                    if mid[0] >= x0 && mid[0] <= x1 {
+                        return true;
+                    }
+                }
+                // Fallback for points close to polygon boundaries
+                point_in_polygon(mid, contour)
+            } else {
+                point_in_polygon(mid, contour)
+            }
+        };
+
         segments.retain(|seg| {
             let mid = [0.5 * (seg.p0[0] + seg.p1[0]), 0.5 * (seg.p0[1] + seg.p1[1])];
-            point_in_polygon(mid, contour)
+            is_inside_scanline(mid)
         });
 
         if segments.is_empty() {
             return Vec::new();
         }
 
-        // Chain segments into open polylines
+        // Chain segments into open polylines using O(S) quantized endpoint spatial hash
         let tol_sq = (step * 0.35) * (step * 0.35);
         let dist_sq = |a: [f64; 2], b: [f64; 2]| -> f64 {
             let dx = a[0] - b[0];
@@ -245,70 +291,99 @@ impl GyroidLatticeInfillPass {
             dx * dx + dy * dy
         };
 
+        let quantize = |p: [f64; 2]| -> (i64, i64) {
+            ((p[0] * 100.0) as i64, (p[1] * 100.0) as i64)
+        };
+
+        let mut spatial_map: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
+        for (idx, seg) in segments.iter().enumerate() {
+            spatial_map.entry(quantize(seg.p0)).or_default().push((idx, 0));
+            spatial_map.entry(quantize(seg.p1)).or_default().push((idx, 1));
+        }
+
         let mut used = alloc::vec![false; segments.len()];
         let mut polylines: Vec<Vec<[f64; 2]>> = Vec::new();
+
+        let find_neighbor = |pt: [f64; 2],
+                             used: &[bool],
+                             segments: &[SliceSegment2D],
+                             map: &BTreeMap<(i64, i64), Vec<(usize, u8)>>,
+                             tol_sq: f64|
+         -> Option<(usize, u8)> {
+            let q = quantize(pt);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(candidates) = map.get(&(q.0 + dx, q.1 + dy)) {
+                        for &(cand_idx, which_end) in candidates {
+                            if !used[cand_idx] {
+                                let cand_pt = if which_end == 0 {
+                                    segments[cand_idx].p0
+                                } else {
+                                    segments[cand_idx].p1
+                                };
+                                if dist_sq(cand_pt, pt) <= tol_sq {
+                                    return Some((cand_idx, which_end));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
 
         for i in 0..segments.len() {
             if used[i] {
                 continue;
             }
             used[i] = true;
-            let mut line = Vec::new();
-            line.push(segments[i].p0);
-            line.push(segments[i].p1);
+            let mut forward = Vec::new();
+            forward.push(segments[i].p0);
+            forward.push(segments[i].p1);
 
             // Grow forward
             loop {
-                let tail = *line.last().unwrap();
-                let mut extended = false;
-                for k in 0..segments.len() {
-                    if used[k] {
-                        continue;
-                    }
-                    if dist_sq(segments[k].p0, tail) <= tol_sq {
-                        used[k] = true;
-                        line.push(segments[k].p1);
-                        extended = true;
-                        break;
-                    } else if dist_sq(segments[k].p1, tail) <= tol_sq {
-                        used[k] = true;
-                        line.push(segments[k].p0);
-                        extended = true;
-                        break;
-                    }
-                }
-                if !extended {
+                let tail = *forward.last().unwrap();
+                if let Some((next_idx, which_end)) =
+                    find_neighbor(tail, &used, &segments, &spatial_map, tol_sq)
+                {
+                    used[next_idx] = true;
+                    let next_pt = if which_end == 0 {
+                        segments[next_idx].p1
+                    } else {
+                        segments[next_idx].p0
+                    };
+                    forward.push(next_pt);
+                } else {
                     break;
                 }
             }
 
             // Grow backward
+            let mut backward = Vec::new();
+            let mut head = forward[0];
             loop {
-                let head = line[0];
-                let mut extended = false;
-                for k in 0..segments.len() {
-                    if used[k] {
-                        continue;
-                    }
-                    if dist_sq(segments[k].p1, head) <= tol_sq {
-                        used[k] = true;
-                        line.insert(0, segments[k].p0);
-                        extended = true;
-                        break;
-                    } else if dist_sq(segments[k].p0, head) <= tol_sq {
-                        used[k] = true;
-                        line.insert(0, segments[k].p1);
-                        extended = true;
-                        break;
-                    }
-                }
-                if !extended {
+                if let Some((next_idx, which_end)) =
+                    find_neighbor(head, &used, &segments, &spatial_map, tol_sq)
+                {
+                    used[next_idx] = true;
+                    let prev_pt = if which_end == 0 {
+                        segments[next_idx].p1
+                    } else {
+                        segments[next_idx].p0
+                    };
+                    backward.push(prev_pt);
+                    head = prev_pt;
+                } else {
                     break;
                 }
             }
 
-            if line.len() >= 2 {
-                polylines.push(line);
+            backward.reverse();
+            backward.extend(forward);
+
+            if backward.len() >= 2 {
+                polylines.push(backward);
             }
         }
 
@@ -333,6 +408,17 @@ impl GyroidLatticeInfillPass {
                 }
             })
             .collect()
+    }
+
+    /// Alias for `generate_infill_beads_for_contour` implementing fast scanline and spatial hash infill generation.
+    pub fn generate_gyroid_infill_for_contour(
+        &self,
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        self.generate_infill_beads_for_contour(contour, z_mm, layer_height_mm, width_mm)
     }
 
     /// Executes the Gyroid lattice infill pass over `contours`, spawning infill beads

@@ -12,10 +12,21 @@
 //! preventing machine shaking and resonance on CoreXY kinematics.
 
 extern crate alloc;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::sqrt_f64;
+
+#[inline(always)]
+fn floor_f64_to_i32(x: f64) -> i32 {
+    let i = x as i32;
+    if x < (i as f64) {
+        i - 1
+    } else {
+        i
+    }
+}
 
 /// Minimum nozzle extrusion width (0.25 mm for a standard 0.40 mm nozzle).
 pub const DEFAULT_W_MIN_MM: f64 = 0.25;
@@ -134,6 +145,7 @@ impl VariableWidthWallPass {
     /// Generates continuous medial-axis variable-width beads along thin geometric regions
     /// of `contour` where wall thickness $T \in [2 w_{\min}, 2 w_{\max}]$, avoiding
     /// high-frequency zigzag gap fill. Splits disjoint thin segments when step distance > 3.0 mm.
+    /// When `n > 48`, uses a 2D spatial grid for $O(V)$ performance.
     pub fn generate_medial_axis_variable_beads(
         &self,
         contour: &PolygonContour2D,
@@ -148,24 +160,45 @@ impl VariableWidthWallPass {
         let mut beads = Vec::new();
         let mut current_vertices: Vec<BeadVertex> = Vec::new();
 
+        let cell_size = (2.0 * self.max_width_mm).max(1.0);
+        let grid: Option<BTreeMap<(i32, i32), Vec<usize>>> = if n > 48 {
+            let mut map: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+            for j in 0..n {
+                let a = contour.vertices[j];
+                let b = contour.vertices[(j + 1) % n];
+                let min_gx = floor_f64_to_i32(a[0].min(b[0]) / cell_size);
+                let max_gx = floor_f64_to_i32(a[0].max(b[0]) / cell_size);
+                let min_gy = floor_f64_to_i32(a[1].min(b[1]) / cell_size);
+                let max_gy = floor_f64_to_i32(a[1].max(b[1]) / cell_size);
+                for gx in min_gx..=max_gx {
+                    for gy in min_gy..=max_gy {
+                        map.entry((gx, gy)).or_default().push(j);
+                    }
+                }
+            }
+            Some(map)
+        } else {
+            None
+        };
+
         for i in 0..n {
             let curr = contour.vertices[i];
             let mut best_dist = f64::MAX;
             let mut best_mid = curr;
 
-            for j in 0..n {
-                let prev_j = (i + n - 1) % n;
-                let next_j = (i + 1) % n;
-                if j == i || j == prev_j || j == next_j {
-                    continue;
-                }
+            let prev_j = (i + n - 1) % n;
+            let next_j = (i + 1) % n;
 
+            let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
+                if j == i || j == prev_j || j == next_j {
+                    return;
+                }
                 let a = contour.vertices[j];
                 let b = contour.vertices[(j + 1) % n];
                 let d = Self::distance_point_to_segment(curr, a, b);
 
-                if d < best_dist {
-                    best_dist = d;
+                if d < *b_dist {
+                    *b_dist = d;
                     let ab = [b[0] - a[0], b[1] - a[1]];
                     let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
                     let t = if l_sq > 1e-12 {
@@ -175,7 +208,25 @@ impl VariableWidthWallPass {
                         0.5
                     };
                     let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
-                    best_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                    *b_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                }
+            };
+
+            if let Some(ref map) = grid {
+                let cx = floor_f64_to_i32(curr[0] / cell_size);
+                let cy = floor_f64_to_i32(curr[1] / cell_size);
+                for gx in (cx - 1)..=(cx + 1) {
+                    for gy in (cy - 1)..=(cy + 1) {
+                        if let Some(edges) = map.get(&(gx, gy)) {
+                            for &j in edges {
+                                check_edge(j, &mut best_dist, &mut best_mid);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for j in 0..n {
+                    check_edge(j, &mut best_dist, &mut best_mid);
                 }
             }
 
@@ -244,24 +295,45 @@ impl VariableWidthWallPass {
 
         let mut medial_vertices = Vec::new();
 
+        let cell_size = (2.0 * self.max_width_mm).max(1.0);
+        let grid: Option<BTreeMap<(i32, i32), Vec<usize>>> = if n > 48 {
+            let mut map: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+            for j in 0..n {
+                let a = contour.vertices[j];
+                let b = contour.vertices[(j + 1) % n];
+                let min_gx = floor_f64_to_i32(a[0].min(b[0]) / cell_size);
+                let max_gx = floor_f64_to_i32(a[0].max(b[0]) / cell_size);
+                let min_gy = floor_f64_to_i32(a[1].min(b[1]) / cell_size);
+                let max_gy = floor_f64_to_i32(a[1].max(b[1]) / cell_size);
+                for gx in min_gx..=max_gx {
+                    for gy in min_gy..=max_gy {
+                        map.entry((gx, gy)).or_default().push(j);
+                    }
+                }
+            }
+            Some(map)
+        } else {
+            None
+        };
+
         for i in 0..n {
             let curr = contour.vertices[i];
             let mut best_dist = f64::MAX;
             let mut best_mid = curr;
 
-            for j in 0..n {
-                let prev_j = (i + n - 1) % n;
-                let next_j = (i + 1) % n;
-                if j == i || j == prev_j || j == next_j {
-                    continue;
-                }
+            let prev_j = (i + n - 1) % n;
+            let next_j = (i + 1) % n;
 
+            let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
+                if j == i || j == prev_j || j == next_j {
+                    return;
+                }
                 let a = contour.vertices[j];
                 let b = contour.vertices[(j + 1) % n];
                 let d = Self::distance_point_to_segment(curr, a, b);
 
-                if d < best_dist {
-                    best_dist = d;
+                if d < *b_dist {
+                    *b_dist = d;
                     let ab = [b[0] - a[0], b[1] - a[1]];
                     let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
                     let t = if l_sq > 1e-12 {
@@ -271,7 +343,25 @@ impl VariableWidthWallPass {
                         0.5
                     };
                     let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
-                    best_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                    *b_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
+                }
+            };
+
+            if let Some(ref map) = grid {
+                let cx = floor_f64_to_i32(curr[0] / cell_size);
+                let cy = floor_f64_to_i32(curr[1] / cell_size);
+                for gx in (cx - 1)..=(cx + 1) {
+                    for gy in (cy - 1)..=(cy + 1) {
+                        if let Some(edges) = map.get(&(gx, gy)) {
+                            for &j in edges {
+                                check_edge(j, &mut best_dist, &mut best_mid);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for j in 0..n {
+                    check_edge(j, &mut best_dist, &mut best_mid);
                 }
             }
 

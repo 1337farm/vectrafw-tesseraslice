@@ -9,9 +9,10 @@
 extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
-use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
-use crate::ingest_vault::QuantizedTriangleMicron;
+use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld, VariableWidthBead};
+use crate::ingest_vault::{QuantizedTriangleMicron, StlTriangle};
 use crate::intent_solver::IntentVector;
+use crate::mesh_slicer::ClosedContour;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
 
 /// Default critical overhang downward normal threshold: $\cos(180^\circ - 132^\circ) \approx -0.6691$
@@ -288,5 +289,105 @@ impl OverhangSupportPass {
         }
 
         spawned
+    }
+
+    /// Extracts spatially deduplicated 3D centroids $[cx, cy, cz_{\min}]$ of downward-facing overhang
+    /// regions in $O(N_{\text{tri}})$ using a $6.0\text{ mm}$ XY grid.
+    pub fn extract_overhang_centroids(&self, triangles: &[StlTriangle], z_min: f32) -> Vec<[f32; 3]> {
+        let mut grid: alloc::collections::BTreeMap<(i32, i32), [f32; 3]> = alloc::collections::BTreeMap::new();
+        for tri in triangles {
+            if !self.is_quantized_triangle_overhang(tri) {
+                continue;
+            }
+            let p0 = [tri.v0[0] as f32 * 0.004, tri.v0[1] as f32 * 0.004, tri.v0[2] as f32 * 0.004];
+            let p1 = [tri.v1[0] as f32 * 0.004, tri.v1[1] as f32 * 0.004, tri.v1[2] as f32 * 0.004];
+            let p2 = [tri.v2[0] as f32 * 0.004, tri.v2[1] as f32 * 0.004, tri.v2[2] as f32 * 0.004];
+            let z_min_tri = p0[2].min(p1[2]).min(p2[2]);
+            if z_min_tri <= z_min + 0.8 {
+                continue;
+            }
+            let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+            let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+            let cell = ((cx / 6.0) as i32, (cy / 6.0) as i32);
+            grid.entry(cell).or_insert([cx, cy, z_min_tri]);
+            if grid.len() >= 12 {
+                break;
+            }
+        }
+        grid.into_values().collect()
+    }
+
+    /// Generates organic tree support branches from pre-extracted overhang centroids for elevation `current_z`.
+    pub fn generate_organic_tree_support_branches_from_seeds(
+        &self,
+        overhang_centroids: &[[f32; 3]],
+        current_z: f32,
+        layer_contours: &[ClosedContour],
+    ) -> Vec<VariableWidthBead> {
+        let mut beads = Vec::new();
+        let segments = 8usize;
+        let layer_height_mm = 0.20f64;
+
+        for seed in overhang_centroids {
+            let z_contact = seed[2];
+            // Only generate branches beneath the overhang contact point
+            if current_z >= z_contact {
+                continue;
+            }
+
+            let cx = seed[0] as f64;
+            let cy = seed[1] as f64;
+
+            // Height fraction t from bed (z=0) to overhang contact point (z=z_contact)
+            let t = if z_contact > 1e-4 {
+                (current_z / z_contact).clamp(0.0, 1.0) as f64
+            } else {
+                1.0
+            };
+
+            // Taper branch radius from trunk base (4.0 mm) to tip (1.2 mm)
+            let branch_radius = 4.0 * (1.0 - t) + 1.2 * t;
+
+            // Breakaway Z-interface: if within 1 layer height of the overhang, decrease width for easy detachment
+            let is_interface = ((z_contact - current_z) as f64) <= (layer_height_mm * 1.5);
+            let bead_width = if is_interface { 0.35 } else { self.pillar_bead_width_mm };
+
+            // Check if centroid falls deep inside any model contour (avoid spawning support inside solid body)
+            let mut inside_model = false;
+            for poly in layer_contours {
+                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                    inside_model = true;
+                    break;
+                }
+            }
+            if inside_model && !is_interface {
+                continue;
+            }
+
+            let mut vertices = Vec::with_capacity(segments + 1);
+            for k in 0..segments {
+                let angle = (k as f32) * (core::f32::consts::TAU / (segments as f32));
+                let vx = cx + branch_radius * (cos_f32(angle) as f64);
+                let vy = cy + branch_radius * (sin_f32(angle) as f64);
+                vertices.push(BeadVertex {
+                    x: vx,
+                    y: vy,
+                    z: current_z as f64,
+                    width_mm: bead_width,
+                    height_mm: layer_height_mm,
+                });
+            }
+            if let Some(&first) = vertices.first() {
+                vertices.push(first);
+            }
+
+            beads.push(ExtrusionBeadComponent {
+                vertices,
+                is_closed_loop: true,
+                role_tag: "Support::OrganicTree",
+            });
+        }
+
+        beads
     }
 }
