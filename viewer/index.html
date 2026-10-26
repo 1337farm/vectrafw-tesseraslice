@@ -469,13 +469,13 @@
     #vertical-layer-slider-container input {
       pointer-events: auto;
     }
-    #v-layer-slider {
+    #v-layer-slider, #v-layer-min-slider {
       -webkit-appearance: slider-vertical;
       appearance: slider-vertical;
       writing-mode: vertical-lr;
       direction: rtl; /* 0 at bottom, max at top */
       width: 8px;
-      height: 100%;
+      height: 48%;
       cursor: pointer;
       accent-color: var(--accent);
       background: rgba(16, 20, 30, 0.75);
@@ -888,25 +888,65 @@
     const Telemetry = {
       endpoint: '/api/log-error',
       log(level, message, details = {}) {
+        let line = (details && (details.lineno !== undefined ? details.lineno : details.line));
+        let col = (details && (details.colno !== undefined ? details.colno : details.col));
+        let filename = (details && details.filename) || '';
+
+        // If line is not provided, automatically inspect the callstack
+        if (line === undefined || line === null) {
+          try {
+            const stack = (new Error()).stack;
+            if (stack) {
+              const lines = stack.split('\n');
+              for (let i = 1; i < lines.length; i++) {
+                const l = lines[i];
+                if (!l.includes('Telemetry.log') && !l.includes('reportToServer')) {
+                  const m = l.match(/(?:at\s+)?(?:.*?@)?(?:.*\/)?([^:\/\s]+):(\d+):(\d+)/);
+                  if (m) {
+                    filename = filename || m[1];
+                    line = parseInt(m[2]);
+                    col = parseInt(m[3]);
+                    break;
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        const enrichedDetails = Object.assign({}, details, {
+          lineno: (line !== undefined && line !== null) ? line : null,
+          colno: (col !== undefined && col !== null) ? col : null,
+          filename: filename || null
+        });
+
         const consoleEl = document.getElementById('log-console');
         if (consoleEl) {
           const entry = document.createElement('div');
           entry.className = `log-entry ${level}`;
-          entry.textContent = `[${new Date().toLocaleTimeString()}] ${level.toUpperCase()}: ${message}`;
+          const locStr = (line !== undefined && line !== null)
+            ? ` [${filename ? filename + ':' : 'line '}${line}${col ? ':' + col : ''}]`
+            : '';
+          entry.textContent = `[${new Date().toLocaleTimeString()}] ${level.toUpperCase()}${locStr}: ${message}`;
           consoleEl.appendChild(entry);
           consoleEl.scrollTop = consoleEl.scrollHeight;
         }
         if (level === 'error') {
-          this.reportToServer(message, details);
+          this.reportToServer(message, enrichedDetails);
         }
       },
       reportToServer(message, details = {}) {
         try {
+          const line = details.lineno !== undefined ? details.lineno : details.line;
+          const col = details.colno !== undefined ? details.colno : details.col;
           fetch(this.endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               message: String(message),
+              line: line !== undefined ? line : null,
+              column: col !== undefined ? col : null,
+              filename: details.filename || null,
               url: window.location.href,
               userAgent: navigator.userAgent,
               timestamp: new Date().toISOString(),
@@ -961,8 +1001,37 @@
         }
       }
     };
-    window.addEventListener('error', e => Telemetry.log('error', e.message, { stack: e.error ? e.error.stack : null }));
-    window.addEventListener('unhandledrejection', e => Telemetry.log('error', 'Unhandled Rejection: ' + e.reason));
+
+    window.addEventListener('error', e => {
+      const filename = e.filename ? e.filename.split('/').pop().split('?')[0] : '';
+      Telemetry.log('error', e.message, {
+        lineno: e.lineno,
+        colno: e.colno,
+        filename: filename || (e.filename || 'index.html'),
+        stack: e.error ? e.error.stack : null
+      });
+    });
+
+    window.addEventListener('unhandledrejection', e => {
+      let reasonMsg = e.reason ? (e.reason.message || String(e.reason)) : 'Unknown rejection';
+      let line = null, col = null, filename = null, stack = null;
+      if (e.reason && e.reason.stack) {
+        stack = e.reason.stack;
+        const m = stack.match(/(?:at\s+)?(?:.*?@)?(?:.*\/)?([^:\/\s]+):(\d+):(\d+)/);
+        if (m) {
+          filename = m[1];
+          line = parseInt(m[2]);
+          col = parseInt(m[3]);
+        }
+      }
+      Telemetry.log('error', 'Unhandled Rejection: ' + reasonMsg, {
+        lineno: line,
+        colno: col,
+        filename: filename,
+        stack: stack
+      });
+    });
+
     document.addEventListener('DOMContentLoaded', () => {
       const copyBtn = document.getElementById('btn-copy-telemetry');
       if (copyBtn) {
@@ -1021,15 +1090,22 @@
         <!-- Layer Inspection & Playback -->
         <div class="card">
           <div class="card-title">
-            <span>Layer Inspection & Playback</span>
+            <span>Layer Range & Inspection</span>
             <span id="stat-layer-time" style="color:var(--accent); font-weight:600;">0.0 s</span>
           </div>
           <div class="slider-group">
             <div class="slider-header">
-              <span>Layer: <strong id="layer-range-display" style="color:var(--accent);">0</strong> / <span id="current-layer-max">0</span></span>
+              <span>Top Layer: <strong id="layer-range-display" style="color:var(--accent);">0</strong> / <span id="current-layer-max">0</span></span>
               <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">0.00</strong> mm</span>
             </div>
             <input type="range" id="layer-slider" min="0" max="0" value="0" step="1">
+          </div>
+          <div class="slider-group" style="margin-top:8px;">
+            <div class="slider-header">
+              <span>Bottom Layer Limit: <strong id="layer-min-display" style="color:#38bdf8;">0</strong> / <span id="current-layer-min-max">0</span></span>
+              <span>Z: <strong id="current-layer-min-z" style="color:#38bdf8;">0.00</strong> mm</span>
+            </div>
+            <input type="range" id="layer-min-slider" min="0" max="0" value="0" step="1">
           </div>
           <div class="slider-group" style="margin-top:8px;">
             <div class="slider-header">
@@ -1393,8 +1469,12 @@
 
       <!-- Vertical Layer Slider overlay on the right of the 3D preview -->
       <div id="vertical-layer-slider-container">
-        <div id="v-layer-tooltip">L: 0 · 0.20mm</div>
-        <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1">
+        <div id="v-layer-tooltip">Top: L:0 · 0.20mm</div>
+        <div style="font-size:9px; font-weight:700; color:var(--accent); margin-bottom:2px; text-shadow:0 1px 3px rgba(0,0,0,0.8);" id="v-label-top">T:0</div>
+        <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1" title="Top Visible Layer">
+        <div style="height:8px;"></div>
+        <input type="range" id="v-layer-min-slider" min="0" max="0" value="0" step="1" title="Bottom Visible Layer" style="accent-color:#38bdf8;">
+        <div style="font-size:9px; font-weight:700; color:#38bdf8; margin-top:2px; text-shadow:0 1px 3px rgba(0,0,0,0.8);" id="v-label-bot">B:0</div>
       </div>
 
       <!-- Playback Control Float -->
@@ -3374,7 +3454,7 @@ function getLayerMoves(layerIdx) {
 
 let progressiveTimer = null;
 
-function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
+function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = 0) {
   if (!currentToolpathGroup) {
     currentToolpathGroup = new THREE.Group();
     scene.add(currentToolpathGroup);
@@ -3433,7 +3513,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
       }
     }
     if (cachedLayerMeshes[l]) {
-      cachedLayerMeshes[l].group.visible = true;
+      cachedLayerMeshes[l].group.visible = (l >= minLayerIdx && l <= maxLayerIdx);
       if (l < maxLayerIdx) {
         if (cachedLayerMeshes[l].extrusionMesh) {
           cachedLayerMeshes[l].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalExtrusionVerts);
@@ -3462,7 +3542,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
           }
         }
         if (cachedLayerMeshes[curL]) {
-          cachedLayerMeshes[curL].group.visible = true;
+          cachedLayerMeshes[curL].group.visible = (curL >= minLayerIdx && curL <= maxLayerIdx);
           if (curL < maxLayerIdx) {
             if (cachedLayerMeshes[curL].extrusionMesh) {
               cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalExtrusionVerts);
@@ -3493,9 +3573,16 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     progressiveTimer = requestAnimationFrame(progressiveStep);
   }
 
+  // Enforce lower layer visibility cutoff (hide below minLayerIdx)
+  for (let l = 0; l < minLayerIdx; l++) {
+    if (cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].group.visible = false;
+    }
+  }
+
   // Active top layer draw range & nozzle synchronization
   if (cachedLayerMeshes[maxLayerIdx]) {
-    cachedLayerMeshes[maxLayerIdx].group.visible = true;
+    cachedLayerMeshes[maxLayerIdx].group.visible = (maxLayerIdx >= minLayerIdx);
   }
 
   // Hide higher layers
@@ -4024,27 +4111,62 @@ document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
   });
 });
 
-// Layer slider (horizontal)
+// Layer slider (horizontal top layer)
 const layerSlider = document.getElementById('layer-slider');
-layerSlider.addEventListener('input', (e) => {
-  const val = parseInt(e.target.value);
+const layerMinSlider = document.getElementById('layer-min-slider');
+
+function syncLayerSlidersAndRender() {
+  let maxVal = parseInt(layerSlider.value);
+  let minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+  if (minVal > maxVal) {
+    minVal = maxVal;
+    if (layerMinSlider) layerMinSlider.value = minVal;
+  }
   const vSlider = document.getElementById('v-layer-slider');
-  if (vSlider) vSlider.value = val;
-  document.getElementById('layer-range-display').textContent = val;
-  updateLayerDisplay(val);
-  buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
-});
+  const vMinSlider = document.getElementById('v-layer-min-slider');
+  if (vSlider) vSlider.value = maxVal;
+  if (vMinSlider) vMinSlider.value = minVal;
+
+  document.getElementById('layer-range-display').textContent = maxVal;
+  const minDisp = document.getElementById('layer-min-display');
+  if (minDisp) minDisp.textContent = minVal;
+
+  const vLabelTop = document.getElementById('v-label-top');
+  const vLabelBot = document.getElementById('v-label-bot');
+  if (vLabelTop) vLabelTop.textContent = `T:${maxVal}`;
+  if (vLabelBot) vLabelBot.textContent = `B:${minVal}`;
+
+  updateLayerDisplay(maxVal);
+  if (parsedLayers[minVal] && document.getElementById('current-layer-min-z')) {
+    document.getElementById('current-layer-min-z').textContent = parsedLayers[minVal].z.toFixed(2);
+  }
+
+  const vTip = document.getElementById('v-layer-tooltip');
+  if (vTip && parsedLayers[maxVal]) {
+    vTip.textContent = `L:${minVal}..${maxVal} · ${parsedLayers[maxVal].z.toFixed(2)}mm`;
+  }
+
+  buildToolpathMeshes(maxVal, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0, minVal);
+}
+
+layerSlider.addEventListener('input', syncLayerSlidersAndRender);
+if (layerMinSlider) {
+  layerMinSlider.addEventListener('input', syncLayerSlidersAndRender);
+}
 
 // Vertical layer slider overlay on 3D view
 const vLayerSlider = document.getElementById('v-layer-slider');
+const vLayerMinSlider = document.getElementById('v-layer-min-slider');
 if (vLayerSlider) {
   vLayerSlider.addEventListener('input', (e) => {
-    const val = parseInt(e.target.value);
-    const hSlider = document.getElementById('layer-slider');
-    if (hSlider) hSlider.value = val;
-    document.getElementById('layer-range-display').textContent = val;
-    updateLayerDisplay(val);
-    buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+    layerSlider.value = e.target.value;
+    syncLayerSlidersAndRender();
+  });
+}
+if (vLayerMinSlider) {
+  vLayerMinSlider.addEventListener('input', (e) => {
+    if (layerMinSlider) layerMinSlider.value = e.target.value;
+    syncLayerSlidersAndRender();
   });
 }
 
@@ -4622,16 +4744,33 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
           if (layerSlider) {
             layerSlider.min = 0;
             layerSlider.max = layerCount - 1;
-            layerSlider.value = 0;
+            layerSlider.value = layerCount - 1;
+          }
+          if (layerMinSlider) {
+            layerMinSlider.min = 0;
+            layerMinSlider.max = layerCount - 1;
+            layerMinSlider.value = 0;
           }
           if (vLayerSlider) {
             vLayerSlider.min = 0;
             vLayerSlider.max = layerCount - 1;
-            vLayerSlider.value = 0;
+            vLayerSlider.value = layerCount - 1;
+          }
+          if (vLayerMinSlider) {
+            vLayerMinSlider.min = 0;
+            vLayerMinSlider.max = layerCount - 1;
+            vLayerMinSlider.value = 0;
           }
           document.getElementById('current-layer-max').textContent = layerCount - 1;
-          document.getElementById('layer-range-display').textContent = '0';
-          updateLayerDisplay(0);
+          if (document.getElementById('current-layer-min-max')) {
+            document.getElementById('current-layer-min-max').textContent = layerCount - 1;
+          }
+          document.getElementById('layer-range-display').textContent = layerCount - 1;
+          const vLabelTop = document.getElementById('v-label-top');
+          const vLabelBot = document.getElementById('v-label-bot');
+          if (vLabelTop) vLabelTop.textContent = `T:${layerCount - 1}`;
+          if (vLabelBot) vLabelBot.textContent = `B:0`;
+          updateLayerDisplay(layerCount - 1);
 
           globalBounds = {
             dx: 60.0, dy: 31.0, dz: (layerTable[layerCount - 1].zMm || 48.0).toFixed(1),

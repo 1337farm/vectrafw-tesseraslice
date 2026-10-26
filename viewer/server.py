@@ -12,7 +12,7 @@ import os
 import sys
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 PORT = 8080
@@ -110,7 +110,7 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
                 error_payload = {"raw": post_data.decode("utf-8", errors="replace"), "parse_error": str(e)}
 
             client_ip = self.client_address[0]
-            timestamp = datetime.utcnow().isoformat() + "Z"
+            timestamp = datetime.now(timezone.utc).isoformat()
             
             record = {
                 "timestamp": timestamp,
@@ -121,8 +121,16 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             if len(recent_errors) > MAX_RECENT_ERRORS:
                 recent_errors.pop(0)
 
+            # Extract line, column and filename for clean location prefix
+            line = error_payload.get("line") or (isinstance(error_payload.get("details"), dict) and error_payload["details"].get("lineno"))
+            col = error_payload.get("column") or (isinstance(error_payload.get("details"), dict) and error_payload["details"].get("colno"))
+            filename = error_payload.get("filename") or (isinstance(error_payload.get("details"), dict) and error_payload["details"].get("filename"))
+            loc_str = ""
+            if line is not None:
+                loc_str = f" at {filename or 'script'}:{line}" + (f":{col}" if col else "")
+
             # Structured log output
-            logger.error(f"[FRONTEND ERROR from {client_ip}] {json.dumps(error_payload, indent=2)}")
+            logger.error(f"[FRONTEND ERROR from {client_ip}{loc_str}] {json.dumps(error_payload, indent=2)}")
 
             resp_bytes = json.dumps({"status": "logged", "timestamp": timestamp}).encode("utf-8")
             self.send_response(200)

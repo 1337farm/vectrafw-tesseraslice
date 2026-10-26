@@ -589,6 +589,46 @@
 
 <script src="arch_visualizer.js"></script>
 <script>
+window.addEventListener('error', e => {
+  const filename = e.filename ? e.filename.split('/').pop().split('?')[0] : 'hil.html';
+  fetch('/api/log-error', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: String(e.message),
+      line: e.lineno,
+      column: e.colno,
+      filename: filename,
+      url: window.location.href,
+      userAgent: navigator.userAgent,
+      timestamp: new Date().toISOString(),
+      details: { stack: e.error ? e.error.stack : null, lineno: e.lineno, colno: e.colno, filename: filename }
+    })
+  }).catch(() => {});
+});
+window.addEventListener('unhandledrejection', e => {
+  let reasonMsg = e.reason ? (e.reason.message || String(e.reason)) : 'Unknown rejection';
+  let line = null, col = null, filename = 'hil.html', stack = null;
+  if (e.reason && e.reason.stack) {
+    stack = e.reason.stack;
+    const m = stack.match(/(?:at\s+)?(?:.*?@)?(?:.*\/)?([^:\/\s]+):(\d+):(\d+)/);
+    if (m) { filename = m[1]; line = parseInt(m[2]); col = parseInt(m[3]); }
+  }
+  fetch('/api/log-error', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: 'Unhandled Rejection: ' + reasonMsg,
+      line: line,
+      column: col,
+      filename: filename,
+      url: window.location.href,
+      userAgent: navigator.userAgent,
+      timestamp: new Date().toISOString(),
+      details: { stack: stack, lineno: line, colno: col, filename: filename }
+    })
+  }).catch(() => {});
+});
 let WasmModule = null;
 let TelemetryBuf = null;
 let isPlaying = true;
