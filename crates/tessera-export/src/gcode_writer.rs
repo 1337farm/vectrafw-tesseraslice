@@ -24,6 +24,8 @@ pub enum BeadRole {
     Support,
     Bridge,
     Ironing,
+    Brim,
+    Skirt,
     Purge,
     Custom,
 }
@@ -31,7 +33,11 @@ pub enum BeadRole {
 impl BeadRole {
     /// Classifies an `ExtrusionBeadComponent.role_tag` into a standard `BeadRole`.
     pub fn from_tag(tag: &str) -> Self {
-        if tag.contains("Outer") {
+        if tag.contains("Brim") {
+            Self::Brim
+        } else if tag.contains("Skirt") || tag.contains("Raft") {
+            Self::Skirt
+        } else if tag.contains("Outer") {
             Self::OuterPerimeter
         } else if tag.contains("Inner")
             || tag.contains("Brick")
@@ -66,6 +72,8 @@ impl BeadRole {
             Self::Support => ";TYPE:Support",
             Self::Bridge => ";TYPE:Bridge",
             Self::Ironing => ";TYPE:Ironing",
+            Self::Brim => ";TYPE:Brim",
+            Self::Skirt => ";TYPE:Skirt",
             Self::Purge => ";TYPE:Custom",
             Self::Custom => ";TYPE:Custom",
         }
@@ -309,6 +317,7 @@ impl GcodeWriter {
                 BeadRole::Support => self.config.support_speed_mms,
                 BeadRole::Bridge => self.config.bridge_speed_mms,
                 BeadRole::Ironing => self.config.ironing_speed_mms,
+                BeadRole::Brim | BeadRole::Skirt => self.config.inner_wall_speed_mms,
                 BeadRole::Purge | BeadRole::Custom => self.config.inner_wall_speed_mms,
             };
             let role_feedrate_min = role_speed_mms * 60.0;

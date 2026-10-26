@@ -207,6 +207,7 @@ impl OverhangSupportPass {
         layer_index: u32,
         z_mm: f64,
         layer_height_mm: f64,
+        layer_contours: &[ClosedContour],
     ) -> usize {
         let mut spawned = 0usize;
 
@@ -239,6 +240,25 @@ impl OverhangSupportPass {
             let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
             let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
 
+            // Strict XY wall clearance to prevent lateral fusing to part perimeters:
+            const XY_CLEARANCE_MM: f64 = 0.60;
+            let mut min_dist_to_contour = f64::MAX;
+            for poly in layer_contours {
+                let d_sq = crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
+                let d = sqrt_f32(d_sq as f32) as f64;
+                if d < min_dist_to_contour {
+                    min_dist_to_contour = d;
+                }
+                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                    min_dist_to_contour = 0.0;
+                    break;
+                }
+            }
+
+            if min_dist_to_contour < XY_CLEARANCE_MM {
+                continue;
+            }
+
             // Height fraction t from bed (z=0) to overhang contact point (z=z_min_mm)
             let t = if z_min_mm > 1e-4 {
                 (z_mm / z_min_mm).clamp(0.0, 1.0)
@@ -246,8 +266,14 @@ impl OverhangSupportPass {
                 1.0
             };
 
-            // Taper branch radius from trunk base (4.0 mm) to tip (1.2 mm)
-            let branch_radius = 4.0 * (1.0 - t) + 1.2 * t;
+            // Taper branch radius from trunk base (4.0 mm) to tip (1.2 mm), clamped by wall clearance
+            let mut branch_radius = 4.0 * (1.0 - t) + 1.2 * t;
+            if min_dist_to_contour < f64::MAX * 0.5 {
+                branch_radius = branch_radius.min((min_dist_to_contour - XY_CLEARANCE_MM).max(0.5));
+            }
+            if branch_radius < 0.6 {
+                continue;
+            }
 
             // Breakaway Z-interface: if within 1 layer height of the overhang, decrease width for easy detachment
             let is_interface = (z_min_mm - z_mm) <= (layer_height_mm * 1.5);

@@ -21,6 +21,9 @@
       --solid-skin: #e5c07b;
       --support: #c678dd;
       --bridge: #56b6c2;
+      --brim: #1dd1a1;
+      --skirt: #a4b0be;
+      --aero: #f368e0;
       --ironing: #d19a66;
       --travel: #3e4452;
     }
@@ -1160,7 +1163,9 @@
         <!-- Feature Filter / Visibility Chips -->
         <div class="card">
           <div class="card-title">Feature Visibility Filter</div>
-          <div class="toggle-grid">
+          
+          <div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin: 6px 0 4px 2px; letter-spacing:0.5px;">Walls & Perimeters</div>
+          <div class="toggle-grid" style="margin-bottom:8px;">
             <label class="toggle-chip">
               <input type="checkbox" id="chk-outer-wall" checked>
               <div class="color-dot" style="background:var(--outer-wall);"></div>
@@ -1171,6 +1176,15 @@
               <div class="color-dot" style="background:var(--inner-wall);"></div>
               <span>Inner Wall</span>
             </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-overhang" checked>
+              <div class="color-dot" style="background:#ff9f43;"></div>
+              <span>Overhanging Walls</span>
+            </label>
+          </div>
+
+          <div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin: 6px 0 4px 2px; letter-spacing:0.5px;">Infill & Solid Skin</div>
+          <div class="toggle-grid" style="margin-bottom:8px;">
             <label class="toggle-chip">
               <input type="checkbox" id="chk-infill" checked>
               <div class="color-dot" style="background:var(--infill);"></div>
@@ -1186,16 +1200,34 @@
               <div class="color-dot" style="background:var(--bridge);"></div>
               <span>Bridge Infill</span>
             </label>
+          </div>
+
+          <div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin: 6px 0 4px 2px; letter-spacing:0.5px;">Supports & Bed Adhesion</div>
+          <div class="toggle-grid" style="margin-bottom:8px;">
             <label class="toggle-chip">
-              <input type="checkbox" id="chk-overhang" checked>
-              <div class="color-dot" style="background:#ff9f43;"></div>
-              <span>Overhanging Walls</span>
+              <input type="checkbox" id="chk-brim" checked>
+              <div class="color-dot" style="background:var(--brim, #1dd1a1);"></div>
+              <span>Bed Brim</span>
             </label>
             <label class="toggle-chip">
               <input type="checkbox" id="chk-support" checked>
               <div class="color-dot" style="background:var(--support, #c678dd);"></div>
-              <span>Support / Brim</span>
+              <span>Sacrificial Support</span>
             </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-skirt" checked>
+              <div class="color-dot" style="background:var(--skirt, #a4b0be);"></div>
+              <span>Skirt / Raft</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-aero" checked>
+              <div class="color-dot" style="background:var(--aero, #f368e0);"></div>
+              <span>Aero Fin</span>
+            </label>
+          </div>
+
+          <div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin: 6px 0 4px 2px; letter-spacing:0.5px;">Travel & Non-Print</div>
+          <div class="toggle-grid">
             <label class="toggle-chip">
               <input type="checkbox" id="chk-travel" checked>
               <div class="color-dot" style="background:var(--travel);"></div>
@@ -1750,7 +1782,10 @@ const ROLE_NAMES = {
   solidSkin: 'Solid Skin',
   bridge: 'Bridge',
   overhang: 'Overhang Wall',
-  support: 'Support / Brim',
+  support: 'Sacrificial Support',
+  brim: 'Bed Brim Adhesion',
+  skirt: 'Skirt / Raft',
+  aero: 'Aero Windbreak Fin',
   travel: 'Travel Move'
 };
 
@@ -2245,9 +2280,12 @@ const ROLE_COLORS = {
   innerWall: new THREE.Color(0x61afef), // Cyan Blue
   infill:    new THREE.Color(0x98c379), // Bright Olive Green
   solidSkin: new THREE.Color(0xe5c07b), // Warm Gold
-  support:   new THREE.Color(0xc678dd), // Purple
+  support:   new THREE.Color(0xc678dd), // Purple (Sacrificial Support)
   bridge:    new THREE.Color(0x56b6c2), // Teal
   overhang:  new THREE.Color(0xff9f43), // Vivid Amber Orange for Overhangs
+  brim:      new THREE.Color(0x1dd1a1), // Mint / Emerald for Bed Brim
+  skirt:     new THREE.Color(0xa4b0be), // Silver / Steel for Skirt / Raft
+  aero:      new THREE.Color(0xf368e0), // Pink for Aero Windbreak Fin
   travel:    new THREE.Color(0x3e4452)  // Slate
 };
 
@@ -3026,8 +3064,11 @@ function mapRoleFromPacket(pkt, isExtrude) {
   if (pkt.roleCode === 4) return 'infill';
   if (pkt.roleCode === 5) return 'bridge';
   if (pkt.roleCode === 6) return 'support';
+  if (pkt.roleCode === 8) return 'brim';
+  if (pkt.roleCode === 9) return 'skirt';
+  if (pkt.roleCode === 10) return 'aero';
   if (pkt.ffFlags && (pkt.ffFlags & 0x08)) return 'innerWall'; // BRICK_STACKED_PERIMETER
-  if (pkt.ffFlags && (pkt.ffFlags & 0x10)) return 'support';   // AERO_WINDBREAK_FIN
+  if (pkt.ffFlags && (pkt.ffFlags & 0x10)) return 'aero';      // AERO_WINDBREAK_FIN
   return 'outerWall';
 }
 
@@ -3296,6 +3337,12 @@ function getLayerMoves(layerIdx) {
         role = 'bridge';
       } else if (roleCode === 6) {
         role = 'support';
+      } else if (roleCode === 8) {
+        role = 'brim';
+      } else if (roleCode === 9) {
+        role = 'skirt';
+      } else if (roleCode === 10) {
+        role = 'aero';
       }
 
       moves.push({
@@ -3335,7 +3382,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
 
   const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
   const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
-  const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : true;
+  const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
 
   const vis = {
     outerWall: document.getElementById('chk-outer-wall').checked,
@@ -3345,11 +3392,14 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     bridge: document.getElementById('chk-bridge').checked,
     overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
     support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+    brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
+    skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
+    aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
     travel: document.getElementById('chk-travel').checked
   };
 
   const ovAngle = document.getElementById('sel-overhang-angle') ? document.getElementById('sel-overhang-angle').value : '60';
-  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.travel}`;
+  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.brim}:${vis.skirt}:${vis.aero}:${vis.travel}`;
   if (visHash !== cachedVisHash) {
     invalidateLayerMeshCache();
     cachedVisHash = visHash;
@@ -3539,6 +3589,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     if (move.role === 'bridge' && !vis.bridge) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
     if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
     if (move.role === 'support' && vis.support !== undefined && !vis.support) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'brim' && vis.brim !== undefined && !vis.brim) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
+    if (move.role === 'aero' && vis.aero !== undefined && !vis.aero) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
 
     let c = new THREE.Color();
     switch (currentRenderMode) {
@@ -4004,7 +4057,7 @@ intraSlider.addEventListener('input', (e) => {
 });
 
 // Feature & Volumetric toggles
-['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-brim', 'chk-skirt', 'chk-aero', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
   const el = document.getElementById(id);
   if (el) {
     el.addEventListener('change', () => {
@@ -4251,6 +4304,9 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
       bridge: document.getElementById('chk-bridge').checked,
       overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
       support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+      brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
+      skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
+      aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
       travel: document.getElementById('chk-travel').checked
     };
     const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
@@ -4367,6 +4423,9 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
       bridge: document.getElementById('chk-bridge').checked,
       overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
       support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+      brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
+      skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
+      aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
       travel: document.getElementById('chk-travel').checked
     };
     const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
@@ -4881,6 +4940,9 @@ async function streamLiveSlicePipeline() {
     bridge: document.getElementById('chk-bridge').checked,
     overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
     support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+    brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
+    skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
+    aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
     travel: document.getElementById('chk-travel').checked
   };
   const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
@@ -4987,6 +5049,9 @@ async function streamLiveSlicePipeline() {
             else if (roleCode === 5) role = 'bridge';
             else if (roleCode === 6) role = 'support';
             else if (roleCode === 7) role = 'overhang';
+            else if (roleCode === 8) role = 'brim';
+            else if (roleCode === 9) role = 'skirt';
+            else if (roleCode === 10) role = 'aero';
             else role = 'outerWall';
 
             if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1;

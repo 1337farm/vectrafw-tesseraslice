@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use crate::cooling_fins::CoolingFinPass;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use crate::mesh_slicer::PolygonContour2D;
-use crate::polygon_clipper::offset_polygon_contour;
+use crate::polygon_clipper::{offset_polygon_contour, point_in_polygon_vertices};
 use vectra_core::math::sqrt_f64;
 
 /// Supported first-layer bed adhesion strategies.
@@ -191,7 +191,10 @@ impl AdhesionPass {
         let safe_r2 = self.config.mouse_ear_radius_mm * self.config.mouse_ear_radius_mm;
 
         for contour in contours {
-            if contour.vertices.len() < 3 {
+            // Only outer boundary contours (positive signed area) generate external brim loops.
+            // Internal hole contours (CW winding, negative signed area) are strictly skipped so
+            // internal channels and cavities do not receive offset ghosts.
+            if contour.vertices.len() < 3 || contour.signed_area_mm2 <= 0.0 {
                 continue;
             }
 
@@ -202,6 +205,15 @@ impl AdhesionPass {
 
                     for p in &poly.vertices {
                         let mut pt = *p;
+
+                        // Cull vertices that accidentally overlap the model interior
+                        let inside_part = contours.iter().any(|c| {
+                            c.signed_area_mm2 > 0.0 && point_in_polygon_vertices(pt[0], pt[1], &c.vertices)
+                        });
+                        if inside_part {
+                            continue;
+                        }
+
                         // Check if vertex falls inside any mouse-ear circle
                         for c in &mouse_ear_centers {
                             let dx = pt[0] - c[0];

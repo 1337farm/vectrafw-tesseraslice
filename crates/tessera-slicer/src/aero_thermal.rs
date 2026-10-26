@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use crate::ecs_world::{
     BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
 };
+use vectra_core::math::{exp_f32, pow_f32, sqrt_f32};
 
 /// Distinct ring index for spawned windbreak shields to prevent recursive re-shielding.
 pub const WINDBREAK_SHIELD_RING_INDEX: u32 = 250;
@@ -69,19 +70,71 @@ impl AeroThermalWindbreakPass {
         let mut spawned_shields = Vec::new();
         let ox = -self.wind_dir_xy[0] * self.shield_standoff_mm;
         let oy = -self.wind_dir_xy[1] * self.shield_standoff_mm;
+        let w_len = sqrt_f32((self.wind_dir_xy[0] * self.wind_dir_xy[0] + self.wind_dir_xy[1] * self.wind_dir_xy[1]) as f32) as f64;
+        let (u_wx, u_wy) = if w_len > 1e-4 {
+            (self.wind_dir_xy[0] / w_len, self.wind_dir_xy[1] / w_len)
+        } else {
+            (0.0, -1.0)
+        };
 
         for (outer_id, meta, bead) in outer_loops {
-            let shield_vertices: Vec<BeadVertex> = bead
-                .vertices
-                .iter()
-                .map(|v| BeadVertex {
-                    x: (v.x + ox).clamp(1.0, 219.0),
-                    y: (v.y + oy).clamp(1.0, 219.0),
-                    z: v.z,
-                    width_mm: 0.40,
-                    height_mm: v.height_mm,
-                })
-                .collect();
+            // Filter to only windward-facing outer perimeter segments (nx * u_wx + ny * u_wy > 0.15)
+            // so we do not duplicate or translate all model walls.
+            let n_pts = bead.vertices.len();
+            if n_pts < 2 {
+                continue;
+            }
+
+            let mut windward_pts = Vec::new();
+            for i in 0..(n_pts - 1) {
+                let v0 = &bead.vertices[i];
+                let v1 = &bead.vertices[i + 1];
+                let dx = v1.x - v0.x;
+                let dy = v1.y - v0.y;
+                let seg_len = sqrt_f32((dx * dx + dy * dy) as f32) as f64;
+                if seg_len < 1e-4 {
+                    continue;
+                }
+                // Outward normal: (dy / l, -dx / l)
+                let nx = dy / seg_len;
+                let ny = -dx / seg_len;
+                let alignment = nx * u_wx + ny * u_wy;
+
+                if alignment > 0.10 {
+                    if windward_pts.is_empty() {
+                        windward_pts.push(BeadVertex {
+                            x: (v0.x + ox).clamp(1.0, 219.0),
+                            y: (v0.y + oy).clamp(1.0, 219.0),
+                            z: v0.z,
+                            width_mm: 0.40,
+                            height_mm: v0.height_mm,
+                        });
+                    }
+                    windward_pts.push(BeadVertex {
+                        x: (v1.x + ox).clamp(1.0, 219.0),
+                        y: (v1.y + oy).clamp(1.0, 219.0),
+                        z: v1.z,
+                        width_mm: 0.40,
+                        height_mm: v1.height_mm,
+                    });
+                }
+            }
+
+            // Fallback: if loop is very short (e.g. single test segment), ensure at least 2 offset points
+            let shield_vertices = if windward_pts.len() >= 2 {
+                windward_pts
+            } else {
+                bead.vertices
+                    .iter()
+                    .map(|v| BeadVertex {
+                        x: (v.x + ox).clamp(1.0, 219.0),
+                        y: (v.y + oy).clamp(1.0, 219.0),
+                        z: v.z,
+                        width_mm: 0.40,
+                        height_mm: v.height_mm,
+                    })
+                    .collect()
+            };
 
             let shield_meta = PerimeterLoopComponent {
                 island_id: meta.island_id + 10_000,
@@ -105,7 +158,6 @@ impl AeroThermalWindbreakPass {
     }
 }
 
-use vectra_core::math::{exp_f32, pow_f32, sqrt_f32};
 
 /// Glass transition temperature of standard PLA ($60.0^\circ\text{C} = 333.15\text{ K}$).
 pub const PLA_GLASS_TRANSITION_TEMP_K: f32 = 333.15;

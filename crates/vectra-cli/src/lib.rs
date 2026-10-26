@@ -375,6 +375,9 @@ where
         all_contours.push(cnts);
     }
 
+    // Precompute overhang centroids to enable organic tree supports with collision avoidance
+    pipeline.precompute_overhang_centroids(triangles);
+
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
@@ -1410,6 +1413,7 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
         0,
         0.20,
         0.20,
+        &[],
     );
 
     // 5. Vibration Control in 4 kHz Motion Loop

@@ -97,6 +97,11 @@ elf_to_bin('$HOST_ELF', '$HOST_BIN')
 "
 fi
 
+# Copy release ROM binaries to viewer directory for download/inspection
+cp "$MAIN_BIN" "$REPO_ROOT/viewer/mainboard-firmware.bin"
+cp "$TOOL_BIN" "$REPO_ROOT/viewer/toolhead-firmware.bin"
+cp "$HOST_BIN" "$REPO_ROOT/viewer/host-firmware.bin"
+
 # 6. Verify vector table initial SP and reset vector in flat binaries
 echo "--- Validating Flash Vector Tables (First 8 Bytes) ---"
 python3 -c "

@@ -404,7 +404,34 @@ impl TesseraStreamingPipeline {
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
 
+        // Classify contours into exterior islands and nested interior holes for accurate hole subtraction
+        let mut holes_for_contour: Vec<Vec<PolygonContour2D>> = alloc::vec![Vec::new(); contours.len()];
+        for (i, c_outer) in contours.iter().enumerate() {
+            if c_outer.signed_area_mm2 <= 0.0 {
+                continue;
+            }
+            for (j, c_inner) in contours.iter().enumerate() {
+                if i != j {
+                    // If c_inner's vertices indicate a hole/interior cutout inside c_outer
+                    let is_inside = c_inner.vertices.iter().all(|v| point_in_polygon_vertices(v[0], v[1], &c_outer.vertices));
+                    if is_inside {
+                        holes_for_contour[i].push(c_inner.clone());
+                    }
+                }
+            }
+        }
+
         for (island_idx, contour) in contours.iter().enumerate() {
+            // If contour is an internal hole of another island, only generate perimeter boundary walls, not infill
+            let is_hole = contour.signed_area_mm2 < 0.0 || holes_for_contour.iter().enumerate().any(|(p_idx, hs)| {
+                p_idx != island_idx && hs.iter().any(|h| {
+                    h.vertices.len() == contour.vertices.len()
+                        && !h.vertices.is_empty()
+                        && (h.vertices[0][0] - contour.vertices[0][0]).abs() < 1e-4
+                        && (h.vertices[0][1] - contour.vertices[0][1]).abs() < 1e-4
+                })
+            });
+
             let eff_contour = if efc_shrink_mm > 1e-4 {
                 contour.offset_inward(efc_shrink_mm).unwrap_or_else(|| contour.clone())
             } else {
@@ -618,36 +645,41 @@ impl TesseraStreamingPipeline {
             self.plugin_manager
                 .execute_stage(SlicerHookStage::PreInfill, &mut self.world, &mut ctx);
 
-            // Infill generation
-            if let Some(infill_poly) = effective_infill_poly {
-                let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
-                let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
+            // Infill generation (only for non-hole islands)
+            if !is_hole {
+                if let Some(infill_poly) = effective_infill_poly {
+                    let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
+                    let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
-                let infill_beads = if is_bottom_layer {
-                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_role(
-                        &infill_poly,
-                        z_mm,
-                        layer_index,
-                        h_mm,
-                        self.profile.inner_wall_width_mm as f64,
-                        "Skin::SolidBottom",
-                    )
-                } else if is_top_layer {
-                    let is_very_top = (layer_index + 1) >= total_layers;
-                    let role = if is_very_top && self.profile.enable_monotonic_top_surface {
-                        "Skin::TopSurface"
-                    } else {
-                        "Skin::SolidTop"
-                    };
-                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_role(
-                        &infill_poly,
-                        z_mm,
-                        layer_index,
-                        h_mm,
-                        self.profile.inner_wall_width_mm as f64,
-                        role,
-                    )
-                } else if self.profile.enable_solid_skin_detection {
+                    let island_holes = &holes_for_contour[island_idx];
+
+                    let infill_beads = if is_bottom_layer {
+                        MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                            &infill_poly,
+                            island_holes,
+                            z_mm,
+                            layer_index,
+                            h_mm,
+                            self.profile.inner_wall_width_mm as f64,
+                            "Skin::SolidBottom",
+                        )
+                    } else if is_top_layer {
+                        let is_very_top = (layer_index + 1) >= total_layers;
+                        let role = if is_very_top && self.profile.enable_monotonic_top_surface {
+                            "Skin::TopSurface"
+                        } else {
+                            "Skin::SolidTop"
+                        };
+                        MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                            &infill_poly,
+                            island_holes,
+                            z_mm,
+                            layer_index,
+                            h_mm,
+                            self.profile.inner_wall_width_mm as f64,
+                            role,
+                        )
+                    } else if self.profile.enable_solid_skin_detection {
                     let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
                         self.profile.solid_layers_top as usize,
                         self.profile.solid_layers_bottom as usize,
@@ -721,6 +753,7 @@ impl TesseraStreamingPipeline {
                 }
             }
         }
+    }
 
         // 2. Variable-width wall pass
         let vw_pass = VariableWidthWallPass::new_default();
@@ -742,9 +775,6 @@ impl TesseraStreamingPipeline {
         // 3. Sacrificial overhang supports & organic tree branches
         if !triangles.is_empty() && self.intent.support_free < 0.80 {
             let support_pass = OverhangSupportPass::new_default();
-            if layer_index == 0 {
-                support_pass.run_pass(&mut self.world, triangles, self.intent, h_mm);
-            }
             if let Some(ref centroids) = self.overhang_centroids {
                 let beads = support_pass.generate_organic_tree_support_branches_from_seeds(
                     centroids,
@@ -768,6 +798,7 @@ impl TesseraStreamingPipeline {
                     layer_index,
                     z_mm,
                     h_mm,
+                    contours,
                 );
             }
         }

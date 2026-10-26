@@ -35,9 +35,10 @@ pub struct MultiPatternInfillGenerator;
 
 impl MultiPatternInfillGenerator {
     /// Helper that sweeps parallel scanlines at `angle_rad` across `contour`, clips them against
-    /// the polygon boundaries, and yields `ExtrusionBeadComponent` toolpaths.
-    pub fn generate_parallel_scanlines(
+    /// the polygon boundaries, subtracts any inner `holes`, and yields `ExtrusionBeadComponent` toolpaths.
+    pub fn generate_parallel_scanlines_with_holes(
         contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
         angle_rad: f64,
         spacing_mm: f64,
         phase_mm: f64,
@@ -110,25 +111,96 @@ impl MultiPatternInfillGenerator {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-            // Form segments from consecutive inside pairs
+            // Form base intervals from outer boundary
+            let mut intervals = Vec::new();
             for pair in s_hits.chunks_exact(2) {
                 let s0 = pair[0];
                 let s1 = pair[1];
+                if s1 - s0 > 0.05 {
+                    let mid_s = 0.5 * (s0 + s1);
+                    let mid_x = c * nx + mid_s * ux;
+                    let mid_y = c * ny + mid_s * uy;
+                    if point_in_polygon([mid_x, mid_y], contour) {
+                        intervals.push((s0, s1));
+                    }
+                }
+            }
+
+            // Subtract all inner holes from the intervals
+            if !holes.is_empty() && !intervals.is_empty() {
+                for hole in holes {
+                    let h_verts = hole.vertices.len();
+                    if h_verts < 3 {
+                        continue;
+                    }
+                    let mut hole_s_hits = Vec::new();
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[(i + 1) % h_verts];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hdenom = hc1 - hc0;
+                        if hdenom.abs() > 1e-9 {
+                            let ht = (c - hc0) / hdenom;
+                            if (0.0..=1.0).contains(&ht) {
+                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                let hs = hix * ux + hiy * uy;
+                                if !hole_s_hits.iter().any(|&prev: &f64| (prev - hs).abs() < 1e-4) {
+                                    hole_s_hits.push(hs);
+                                }
+                            }
+                        }
+                    }
+                    hole_s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+
+                    let mut next_intervals = Vec::new();
+                    for &(int_s0, int_s1) in &intervals {
+                        // Subtract hole chords from [int_s0, int_s1]
+                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        for h_pair in hole_s_hits.chunks_exact(2) {
+                            let hs0 = h_pair[0];
+                            let hs1 = h_pair[1];
+                            let mut split = Vec::new();
+                            for &(cs0, cs1) in &current_sub {
+                                if hs1 <= cs0 || hs0 >= cs1 {
+                                    // Disjoint
+                                    split.push((cs0, cs1));
+                                } else {
+                                    // Overlaps hole
+                                    if hs0 > cs0 + 0.05 {
+                                        split.push((cs0, hs0));
+                                    }
+                                    if hs1 < cs1 - 0.05 {
+                                        split.push((hs1, cs1));
+                                    }
+                                }
+                            }
+                            current_sub = split;
+                        }
+                        next_intervals.extend(current_sub);
+                    }
+                    intervals = next_intervals;
+                }
+            }
+
+            // Emit valid segments strictly outside all holes
+            for (s0, s1) in intervals {
                 let chord = s1 - s0;
                 if chord > 0.05 {
-                    // Check midpoint containment in polygon
                     let mid_s = 0.5 * (s0 + s1);
                     let mid_x = c * nx + mid_s * ux;
                     let mid_y = c * ny + mid_s * uy;
 
-                    if point_in_polygon([mid_x, mid_y], contour) {
+                    let inside_any_hole = holes.iter().any(|h| point_in_polygon([mid_x, mid_y], h));
+                    if !inside_any_hole {
                         let p_start = [c * nx + s0 * ux, c * ny + s0 * uy];
                         let p_end = [c * nx + s1 * ux, c * ny + s1 * uy];
 
                         let (v_from, v_to) = if !unidirectional && (line_idx % 2 == 1) {
-                            (p_end, p_start) // Boustrophedon snake turn
+                            (p_end, p_start)
                         } else {
-                            (p_start, p_end) // Strictly monotonic forward direction
+                            (p_start, p_end)
                         };
 
                         beads.push(ExtrusionBeadComponent {
@@ -162,6 +234,33 @@ impl MultiPatternInfillGenerator {
         beads
     }
 
+    /// Helper that sweeps parallel scanlines at `angle_rad` across `contour`, clips them against
+    /// the polygon boundaries, and yields `ExtrusionBeadComponent` toolpaths.
+    pub fn generate_parallel_scanlines(
+        contour: &PolygonContour2D,
+        angle_rad: f64,
+        spacing_mm: f64,
+        phase_mm: f64,
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+        role_tag: &'static str,
+        unidirectional: bool,
+    ) -> Vec<ExtrusionBeadComponent> {
+        Self::generate_parallel_scanlines_with_holes(
+            contour,
+            &[],
+            angle_rad,
+            spacing_mm,
+            phase_mm,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            role_tag,
+            unidirectional,
+        )
+    }
+
     /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
     /// clipped against `contour` with `role_tag: "Skin::Monotonic"` for ridge-free top and bottom surfaces.
     pub fn generate_monotonic_solid_skin(
@@ -182,6 +281,39 @@ impl MultiPatternInfillGenerator {
     }
 
     /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
+    /// clipped against `contour` and subtracting `holes` with a specified `role_tag`.
+    pub fn generate_monotonic_solid_skin_with_holes(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        role_tag: &'static str,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let angle_rad = if layer_index % 2 == 0 {
+            0.785_398_163_397_448_3
+        } else {
+            -0.785_398_163_397_448_3
+        };
+
+        let is_top_surface = role_tag == "Skin::TopSurface" || role_tag == "Skin::MonotonicTop";
+
+        Self::generate_parallel_scanlines_with_holes(
+            contour,
+            holes,
+            angle_rad,
+            width_mm,
+            0.0,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            role_tag,
+            is_top_surface,
+        )
+    }
+
+    /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
     /// clipped against `contour` with a specified `role_tag` for top or bottom surfaces.
     pub fn generate_monotonic_solid_skin_with_role(
         contour: &PolygonContour2D,
@@ -191,25 +323,14 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         role_tag: &'static str,
     ) -> Vec<ExtrusionBeadComponent> {
-        // Alternate orientation between +45 deg (0.785398 rad) and -45 deg (-0.785398 rad)
-        let angle_rad = if layer_index % 2 == 0 {
-            0.785_398_163_397_448_3
-        } else {
-            -0.785_398_163_397_448_3
-        };
-
-        let is_top_surface = role_tag == "Skin::TopSurface" || role_tag == "Skin::MonotonicTop";
-
-        Self::generate_parallel_scanlines(
+        Self::generate_monotonic_solid_skin_with_holes(
             contour,
-            angle_rad,
-            width_mm,
-            0.0,
+            &[],
             z_mm,
+            layer_index,
             layer_height_mm,
             width_mm,
             role_tag,
-            is_top_surface, // Unidirectional strictly monotonic for top surfaces
         )
     }
 

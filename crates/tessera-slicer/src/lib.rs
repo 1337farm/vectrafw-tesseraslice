@@ -981,6 +981,7 @@ mod tests {
             5,
             1.0,
             0.20,
+            &[],
         );
         assert!(spawned > 0);
         let bead = world.beads.values().next().unwrap();
@@ -995,6 +996,7 @@ mod tests {
             25,
             5.0,
             0.20,
+            &[],
         );
         assert_eq!(spawned_high, 0);
     }

@@ -749,12 +749,17 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         4
     } else if bead.role_tag.starts_with("Bridge::") {
         5
-    } else if bead.role_tag.starts_with("Support::")
-        || bead.role_tag.starts_with("Adhesion::")
-        || bead.role_tag.starts_with("Aero::")
-        || bead.role_tag.starts_with("Fin::")
-    {
+    } else if bead.role_tag.starts_with("Support::") {
         6
+    } else if bead.role_tag.starts_with("Adhesion::Brim") {
+        8
+    } else if bead.role_tag.starts_with("Adhesion::Skirt")
+        || bead.role_tag.starts_with("Adhesion::Raft")
+        || bead.role_tag.starts_with("Raft::")
+    {
+        9
+    } else if bead.role_tag.starts_with("Aero::") || bead.role_tag.starts_with("Fin::") {
+        10
     } else {
         2
     };
@@ -1081,12 +1086,17 @@ pub fn encode_bead_to_vectra_ir_splines(
         4
     } else if bead.role_tag.starts_with("Bridge::") {
         5
-    } else if bead.role_tag.starts_with("Support::")
-        || bead.role_tag.starts_with("Adhesion::")
-        || bead.role_tag.starts_with("Aero::")
-        || bead.role_tag.starts_with("Fin::")
-    {
+    } else if bead.role_tag.starts_with("Support::") {
         6
+    } else if bead.role_tag.starts_with("Adhesion::Brim") {
+        8
+    } else if bead.role_tag.starts_with("Adhesion::Skirt")
+        || bead.role_tag.starts_with("Adhesion::Raft")
+        || bead.role_tag.starts_with("Raft::")
+    {
+        9
+    } else if bead.role_tag.starts_with("Aero::") || bead.role_tag.starts_with("Fin::") {
+        10
     } else {
         2
     };

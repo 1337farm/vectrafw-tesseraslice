@@ -455,6 +455,8 @@ mod tests {
             ("Support::OverhangPillar", BeadRole::Support, ";TYPE:Support"),
             ("Bridge::Overhang", BeadRole::Bridge, ";TYPE:Bridge"),
             ("Ironing::Top", BeadRole::Ironing, ";TYPE:Ironing"),
+            ("Adhesion::Brim", BeadRole::Brim, ";TYPE:Brim"),
+            ("Adhesion::Skirt", BeadRole::Skirt, ";TYPE:Skirt"),
             ("Purge::Ooze", BeadRole::Purge, ";TYPE:Custom"),
         ];
 
