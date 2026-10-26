@@ -2,6 +2,7 @@
 //! `vectra-safety`: Hard Real-Time Deterministic Safety Gatekeeper (`SafetyKernel`)
 //! and Luenberger Thermal State Observer.
 
+pub mod filament_fault;
 pub mod filament_monitor;
 pub mod gatekeeper;
 pub mod pid_autotune;

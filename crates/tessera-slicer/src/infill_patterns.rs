@@ -198,6 +198,8 @@ impl MultiPatternInfillGenerator {
             -0.785_398_163_397_448_3
         };
 
+        let is_top_surface = role_tag == "Skin::TopSurface" || role_tag == "Skin::MonotonicTop";
+
         Self::generate_parallel_scanlines(
             contour,
             angle_rad,
@@ -207,7 +209,25 @@ impl MultiPatternInfillGenerator {
             layer_height_mm,
             width_mm,
             role_tag,
-            true, // Unidirectional strictly monotonic
+            is_top_surface, // Unidirectional strictly monotonic for top surfaces
+        )
+    }
+
+    /// Generates strictly monotonic unidirectional scanlines specifically for exposed top surfaces (`Skin::TopSurface`).
+    pub fn generate_top_surface_monotonic(
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        Self::generate_monotonic_solid_skin_with_role(
+            contour,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            "Skin::TopSurface",
         )
     }
 

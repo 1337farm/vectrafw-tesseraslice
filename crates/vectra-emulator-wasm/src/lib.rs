@@ -6,6 +6,7 @@
 
 pub mod hil_ext;
 pub mod hil_hw;
+pub mod fault_sim;
 use vectra_mcu_tool::{HotendLuenbergerObserver, SpatialLockInDemodulator};
 use vectra_motion::{fast_cos, fast_sin, SpatialHarmonic, VfaAxisCompensator};
 
@@ -388,6 +389,20 @@ mod tests {
     #[test]
     fn hw_lut_vs_steinhart_hart_report() {
         for t in [25.0f32, 60.0, 100.0] { std::println!("LUT vs S-H @{t}C: {} C", hil_hw::lut_vs_sh_delta_c(t)); }
+    }
+    #[test]
+    fn fault_matrix_complete_and_accurate() {
+        use crate::fault_sim::*;
+        for k in FaultKind::ALL {
+            let o = HotendRig::new(11).run(k);
+            let (ev, max_s) = k.expected();
+            std::println!("{:?}: verdict {:?} detect {:?} false_alarm {} peak {:.1}", k, o.verdict, o.detect_s, o.false_alarm, o.peak_block_c);
+            assert!(!o.false_alarm, "{k:?} false alarm");
+            if k == FaultKind::None { assert_eq!(o.verdict, vectra_safety::filament_fault::FilamentVerdict::Ok); continue; }
+            assert_eq!(o.verdict, ev, "{k:?}");
+            let d = o.detect_s.unwrap_or(999.0);
+            assert!(d <= max_s, "{k:?} detected after {d}s > {max_s}");
+        }
     }
     #[test]
     fn hw_runaway_guard() {

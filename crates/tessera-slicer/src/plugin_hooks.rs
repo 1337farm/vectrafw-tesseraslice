@@ -133,3 +133,102 @@ impl SlicerPluginManager {
         }
     }
 }
+
+/// Built-in plugin: Enforces monotonic surface finishing parameters on exposed top layers.
+#[derive(Clone, Debug, Default)]
+pub struct MonotonicSurfaceFinishingPlugin {
+    pub top_surfaces_tuned: usize,
+}
+
+impl MonotonicSurfaceFinishingPlugin {
+    pub const fn new() -> Self {
+        Self { top_surfaces_tuned: 0 }
+    }
+}
+
+impl SlicerPluginHook for MonotonicSurfaceFinishingPlugin {
+    fn name(&self) -> &'static str {
+        "MonotonicSurfaceFinishingPlugin"
+    }
+
+    fn on_stage(
+        &mut self,
+        stage: SlicerHookStage,
+        world: &mut SliceWorld,
+        ctx: &mut HookExecutionContext,
+    ) {
+        if stage == SlicerHookStage::PrePurgeAndOoze {
+            // Find all top surface beads and optimize their width/height ratios
+            for (_id, bead) in &mut world.beads {
+                if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
+                    self.top_surfaces_tuned += 1;
+                    // Slightly increase cooling fan to lock in monotonic sheen
+                    ctx.part_fan_pwm = ctx.part_fan_pwm.max(200);
+                }
+            }
+        }
+    }
+}
+
+/// Built-in plugin: Audits layer-by-layer telemetry, active bead counts, and lifecycle stages.
+#[derive(Clone, Debug, Default)]
+pub struct LayerTelemetryAuditPlugin {
+    pub total_stage_events: usize,
+    pub max_bead_count: usize,
+}
+
+impl LayerTelemetryAuditPlugin {
+    pub const fn new() -> Self {
+        Self {
+            total_stage_events: 0,
+            max_bead_count: 0,
+        }
+    }
+}
+
+impl SlicerPluginHook for LayerTelemetryAuditPlugin {
+    fn name(&self) -> &'static str {
+        "LayerTelemetryAuditPlugin"
+    }
+
+    fn on_stage(
+        &mut self,
+        _stage: SlicerHookStage,
+        _world: &mut SliceWorld,
+        ctx: &mut HookExecutionContext,
+    ) {
+        self.total_stage_events += 1;
+        if ctx.active_bead_count > self.max_bead_count {
+            self.max_bead_count = ctx.active_bead_count;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_plugin_manager_lifecycle_dispatch() {
+        let mut manager = SlicerPluginManager::new();
+        let telemetry_plugin = Box::new(LayerTelemetryAuditPlugin::new());
+        let monotonic_plugin = Box::new(MonotonicSurfaceFinishingPlugin::new());
+
+        manager.register_hook(telemetry_plugin);
+        manager.register_hook(monotonic_plugin);
+
+        assert_eq!(manager.hook_count(), 2);
+
+        let mut world = SliceWorld::new();
+        let mut ctx = HookExecutionContext::new(0, 0.20, 215.0, 128);
+
+        manager.execute_stage(SlicerHookStage::PreMultiWall, &mut world, &mut ctx);
+        manager.execute_stage(SlicerHookStage::PreInfill, &mut world, &mut ctx);
+        manager.execute_stage(SlicerHookStage::PrePurgeAndOoze, &mut world, &mut ctx);
+
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreMultiWall), 1);
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreInfill), 1);
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PrePurgeAndOoze), 1);
+        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PostBrickStack), 0);
+    }
+}

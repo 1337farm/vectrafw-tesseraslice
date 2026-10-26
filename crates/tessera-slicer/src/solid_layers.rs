@@ -23,6 +23,7 @@ use vectra_core::math::{abs_f64, cos_f32, sin_f32};
 /// Classification of a subsegment along an infill scanline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfillRegionKind {
+    TopSurface,
     SolidTop,
     SolidBottom,
     SparseInternal,
@@ -52,7 +53,7 @@ impl SolidLayersConfig {
     }
 
     pub const fn new_default() -> Self {
-        Self::new(3, 3)
+        Self::new(4, 3)
     }
 }
 
@@ -66,13 +67,13 @@ impl SolidLayersPass {
         Self { config }
     }
 
-    /// Evaluates `contour_current` against preceding and succeeding layer contours,
-    /// generating solid monotonic skin for exposed roofs/floors and sparse infill for the core.
-    pub fn generate_classified_infill(
+    /// Evaluates `contour_current` against multi-layer stacks of preceding and succeeding layer contours,
+    /// generating solid monotonic skin for exposed roofs/floors, monotonic top surface finish, and sparse infill for the core.
+    pub fn generate_classified_infill_multilayer(
         &self,
         contour_current: &PolygonContour2D,
-        contours_above: &[PolygonContour2D],
-        contours_below: &[PolygonContour2D],
+        layers_above: &[Vec<PolygonContour2D>],
+        layers_below: &[Vec<PolygonContour2D>],
         z_mm: f64,
         layer_index: u32,
         layer_height_mm: f64,
@@ -117,6 +118,8 @@ impl SolidLayersPass {
         let spacing = width_mm;
         let mut c = min_c + 0.5 * spacing;
         let sample_step = (width_mm * 0.5).min(self.config.sample_step_mm).max(0.05);
+
+        let mut line_counter = 0usize;
 
         while c < max_c {
             let mut s_hits = Vec::new();
@@ -171,17 +174,43 @@ impl SolidLayersPass {
                     let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
                     let is_bottom_zone = layer_index < self.config.solid_layers_bottom as u32;
-                    let needs_bottom = is_bottom_zone
-                        || contours_below.is_empty()
-                        || !contours_below.iter().any(|cb| point_in_polygon(pt, cb));
 
-                    let needs_top = contours_above.is_empty()
-                        || !contours_above.iter().any(|ca| point_in_polygon(pt, ca));
+                    // 1. Direct exposed top surface check (immediately above, layer i+1)
+                    let is_top_surface = layers_above.is_empty()
+                        || (!layers_above[0].is_empty() && !layers_above[0].iter().any(|ca| point_in_polygon(pt, ca)));
 
-                    let sample_kind = if needs_bottom
-                        && layer_index < self.config.solid_layers_bottom as u32
-                    {
-                        InfillRegionKind::SolidBottom
+                    // 2. Multi-layer roof lookahead (layers i+1 .. i+N_top)
+                    let needs_top = if is_top_surface {
+                        true
+                    } else {
+                        let n_check = self.config.solid_layers_top;
+                        (1..n_check).any(|k| {
+                            if k < layers_above.len() {
+                                layers_above[k].is_empty()
+                                    || !layers_above[k].iter().any(|ca| point_in_polygon(pt, ca))
+                            } else {
+                                false
+                            }
+                        })
+                    };
+
+                    // 3. Multi-layer floor lookbehind (layers i-1 .. i-N_bottom)
+                    let needs_bottom = if is_bottom_zone || layers_below.is_empty() {
+                        true
+                    } else {
+                        let n_check = self.config.solid_layers_bottom;
+                        (0..n_check).any(|k| {
+                            if k < layers_below.len() {
+                                layers_below[k].is_empty()
+                                    || !layers_below[k].iter().any(|cb| point_in_polygon(pt, cb))
+                            } else {
+                                false
+                            }
+                        })
+                    };
+
+                    let sample_kind = if is_top_surface {
+                        InfillRegionKind::TopSurface
                     } else if needs_top {
                         InfillRegionKind::SolidTop
                     } else if needs_bottom {
@@ -203,21 +232,27 @@ impl SolidLayersPass {
                             let sub_chord = seg_end_s - seg_start_s;
 
                             if sub_chord >= 0.05 {
-                                let (tag, emit) = match k {
-                                    InfillRegionKind::SolidTop => ("Skin::SolidTop", true),
-                                    InfillRegionKind::SolidBottom => ("Skin::SolidBottom", true),
+                                let (tag, emit, is_unidirectional) = match k {
+                                    InfillRegionKind::TopSurface => ("Skin::TopSurface", true, true),
+                                    InfillRegionKind::SolidTop => ("Skin::SolidTop", true, false),
+                                    InfillRegionKind::SolidBottom => ("Skin::SolidBottom", true, false),
                                     InfillRegionKind::SparseInternal => {
                                         // Decimate sparse infill scanlines to match sparse_spacing_mm
                                         let sparse_stride =
                                             (sparse_spacing_mm / spacing).max(1.0) as usize;
-                                        let line_idx = ((c - min_c) / spacing) as usize;
-                                        ("Infill::Sparse", line_idx % sparse_stride == 0)
+                                        ("Infill::Sparse", line_counter % sparse_stride == 0, false)
                                     }
                                 };
 
                                 if emit {
-                                    let p_from = [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
-                                    let p_to = [c * nx + seg_end_s * ux, c * ny + seg_end_s * uy];
+                                    let p_start = [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
+                                    let p_end = [c * nx + seg_end_s * ux, c * ny + seg_end_s * uy];
+
+                                    let (p_from, p_to) = if !is_unidirectional && (line_counter % 2 == 1) {
+                                        (p_end, p_start) // Boustrophedon snake turn for internal solid
+                                    } else {
+                                        (p_start, p_end) // Strictly monotonic forward direction for top surface
+                                    };
 
                                     beads.push(ExtrusionBeadComponent {
                                         vertices: vec![
@@ -250,9 +285,44 @@ impl SolidLayersPass {
             }
 
             c += spacing;
+            line_counter += 1;
         }
 
         beads
+    }
+
+    /// Backward-compatible single-slice entry point delegating to `generate_classified_infill_multilayer`.
+    pub fn generate_classified_infill(
+        &self,
+        contour_current: &PolygonContour2D,
+        contours_above: &[PolygonContour2D],
+        contours_below: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        sparse_spacing_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let above_stack = if contours_above.is_empty() {
+            alloc::vec![]
+        } else {
+            alloc::vec![contours_above.to_vec()]
+        };
+        let below_stack = if contours_below.is_empty() {
+            alloc::vec![]
+        } else {
+            alloc::vec![contours_below.to_vec()]
+        };
+        self.generate_classified_infill_multilayer(
+            contour_current,
+            &above_stack,
+            &below_stack,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            sparse_spacing_mm,
+        )
     }
 }
 
@@ -297,11 +367,11 @@ mod tests {
         assert!(!beads_l0.is_empty());
         // Layer 0 with no layers below must have solid bottom or solid top
         let has_solid_bottom = beads_l0.iter().any(|b| b.role_tag == "Skin::SolidBottom");
-        let has_solid_top = beads_l0.iter().any(|b| b.role_tag == "Skin::SolidTop");
+        let has_solid_top = beads_l0.iter().any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
         assert!(has_solid_bottom || has_solid_top);
 
         // Evaluate Layer 0 with layer below present, layer 1 above:
-        // Region outside central 10x10 is uncovered from above -> SolidTop
+        // Region outside central 10x10 is uncovered from above -> SolidTop / TopSurface
         // Region inside central 10x10 is covered from above -> SparseInternal
         let beads_l0_with_base = pass.generate_classified_infill(
             &layer0,
@@ -316,13 +386,53 @@ mod tests {
 
         let has_solid_top_roof = beads_l0_with_base
             .iter()
-            .any(|b| b.role_tag == "Skin::SolidTop");
+            .any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
         let has_sparse = beads_l0_with_base
             .iter()
             .any(|b| b.role_tag == "Infill::Sparse");
 
         assert!(has_solid_top_roof, "Stepped ledge must require solid top skin");
         assert!(has_sparse, "Central core covered by upper layer must receive sparse infill");
+    }
+
+    #[test]
+    fn test_multilayer_top_skin_propagation() {
+        // Multi-layer stack test:
+        // Layer 0 is 20x20 mm
+        let layer0 = make_square(100.0, 100.0, 10.0);
+        // Layer 1 is 20x20 mm (covers layer 0 completely)
+        let layer1 = make_square(100.0, 100.0, 10.0);
+        // Layer 2 is 10x10 mm (stepped down roof above layer 1)
+        let layer2 = make_square(100.0, 100.0, 5.0);
+
+        // Configure 2 solid top layers
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(2, 1));
+
+        // Evaluate Layer 0 with layers above: [layer1, layer2]
+        // Even though layer 1 fully covers layer 0, layer 2 does NOT cover the outer margin!
+        // Because solid_layers_top = 2, Layer 0 must generate solid top skin for that outer margin!
+        let layers_above = vec![vec![layer1], vec![layer2]];
+        let layers_below = vec![vec![layer0.clone()]];
+
+        let beads = pass.generate_classified_infill_multilayer(
+            &layer0,
+            &layers_above,
+            &layers_below,
+            0.20,
+            1,
+            0.20,
+            0.40,
+            2.00,
+        );
+
+        let has_subsurface_solid_top = beads.iter().any(|b| b.role_tag == "Skin::SolidTop");
+        let has_sparse = beads.iter().any(|b| b.role_tag == "Infill::Sparse");
+
+        assert!(
+            has_subsurface_solid_top,
+            "Multi-layer lookahead must propagate solid skin down through solid_layers_top substrate"
+        );
+        assert!(has_sparse, "Center core covered by layer 2 must receive sparse infill");
     }
 
     #[test]

@@ -1219,8 +1219,8 @@ mod tests {
             .world
             .beads
             .values()
-            .any(|b| b.role_tag == "Skin::SolidTop");
-        assert!(has_top_skin, "Terminal top Layer 9 must emit Skin::SolidTop");
+            .any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
+        assert!(has_top_skin, "Terminal top Layer 9 must emit Skin::SolidTop or Skin::TopSurface");
     }
 
     #[test]

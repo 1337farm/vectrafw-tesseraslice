@@ -430,16 +430,30 @@ where
             }]
         };
 
-        pipeline.next_contours = if (layer_idx + 1) < total_layers {
-            let next_idx = (layer_idx + 1) as usize;
+        let n_top = pipeline.profile.solid_layers_top as usize;
+        let n_bottom = pipeline.profile.solid_layers_bottom as usize;
+
+        let mut next_stack = Vec::with_capacity(n_top);
+        for k in 1..=n_top {
+            let next_idx = (layer_idx as usize) + k;
             if next_idx < all_contours.len() && !all_contours[next_idx].is_empty() {
-                Some(all_contours[next_idx].clone())
-            } else {
-                Some(contours.clone())
+                next_stack.push(all_contours[next_idx].clone());
             }
-        } else {
-            None
-        };
+        }
+        pipeline.next_contours_stack = next_stack;
+        pipeline.next_contours = pipeline.next_contours_stack.first().cloned();
+
+        let mut prev_stack = Vec::with_capacity(n_bottom);
+        for k in 1..=n_bottom {
+            if (layer_idx as usize) >= k {
+                let prev_idx = (layer_idx as usize) - k;
+                if prev_idx < all_contours.len() && !all_contours[prev_idx].is_empty() {
+                    prev_stack.push(all_contours[prev_idx].clone());
+                }
+            }
+        }
+        pipeline.previous_contours_stack = prev_stack;
+        pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
 
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
 
@@ -752,16 +766,30 @@ pub fn run_zero_config_auto_slice_job(
             }]
         };
 
-        pipeline.next_contours = if (layer_idx + 1) < total_layers {
-            let next_idx = (layer_idx + 1) as usize;
+        let n_top = pipeline.profile.solid_layers_top as usize;
+        let n_bottom = pipeline.profile.solid_layers_bottom as usize;
+
+        let mut next_stack = Vec::with_capacity(n_top);
+        for k in 1..=n_top {
+            let next_idx = (layer_idx as usize) + k;
             if next_idx < all_contours.len() && !all_contours[next_idx].is_empty() {
-                Some(all_contours[next_idx].clone())
-            } else {
-                Some(contours.clone())
+                next_stack.push(all_contours[next_idx].clone());
             }
-        } else {
-            None
-        };
+        }
+        pipeline.next_contours_stack = next_stack;
+        pipeline.next_contours = pipeline.next_contours_stack.first().cloned();
+
+        let mut prev_stack = Vec::with_capacity(n_bottom);
+        for k in 1..=n_bottom {
+            if (layer_idx as usize) >= k {
+                let prev_idx = (layer_idx as usize) - k;
+                if prev_idx < all_contours.len() && !all_contours[prev_idx].is_empty() {
+                    prev_stack.push(all_contours[prev_idx].clone());
+                }
+            }
+        }
+        pipeline.previous_contours_stack = prev_stack;
+        pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             &contours,

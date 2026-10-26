@@ -84,6 +84,8 @@ pub struct TesseraStreamingPipeline {
     pub overhang_centroids: Option<Vec<[f32; 3]>>,
     pub previous_contours: Option<Vec<PolygonContour2D>>,
     pub next_contours: Option<Vec<PolygonContour2D>>,
+    pub previous_contours_stack: Vec<Vec<PolygonContour2D>>,
+    pub next_contours_stack: Vec<Vec<PolygonContour2D>>,
 }
 
 impl TesseraStreamingPipeline {
@@ -99,7 +101,19 @@ impl TesseraStreamingPipeline {
             overhang_centroids: None,
             previous_contours: None,
             next_contours: None,
+            previous_contours_stack: Vec::new(),
+            next_contours_stack: Vec::new(),
         }
+    }
+
+    /// Registers a custom lifecycle plugin hook into the slicing pipeline.
+    pub fn register_plugin(&mut self, hook: alloc::boxed::Box<dyn crate::plugin_hooks::SlicerPluginHook>) {
+        self.plugin_manager.register_hook(hook);
+    }
+
+    /// Returns the number of currently registered plugins.
+    pub fn plugin_count(&self) -> usize {
+        self.plugin_manager.hook_count()
     }
 
     /// Evaluates the target printing speed for `bead` based on normal feedrate and overhang status.
@@ -619,40 +633,55 @@ impl TesseraStreamingPipeline {
                         "Skin::SolidBottom",
                     )
                 } else if is_top_layer {
+                    let is_very_top = (layer_index + 1) >= total_layers;
+                    let role = if is_very_top && self.profile.enable_monotonic_top_surface {
+                        "Skin::TopSurface"
+                    } else {
+                        "Skin::SolidTop"
+                    };
                     MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_role(
                         &infill_poly,
                         z_mm,
                         layer_index,
                         h_mm,
                         self.profile.inner_wall_width_mm as f64,
-                        "Skin::SolidTop",
+                        role,
                     )
                 } else if self.profile.enable_solid_skin_detection {
                     let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
                         self.profile.solid_layers_top as usize,
                         self.profile.solid_layers_bottom as usize,
                     ));
-                    let above: &[PolygonContour2D] = match self.next_contours {
-                        Some(ref nc) => nc.as_slice(),
-                        None => contours,
+                    let default_above = [contours.to_vec()];
+                    let above_stack = if !self.next_contours_stack.is_empty() {
+                        self.next_contours_stack.as_slice()
+                    } else {
+                        match self.next_contours {
+                            Some(ref nc) => core::slice::from_ref(nc),
+                            None => &default_above,
+                        }
                     };
-                    let below: &[PolygonContour2D] = match self.previous_contours {
-                        Some(ref pc) => pc.as_slice(),
-                        None => &[],
+                    let below_stack = if !self.previous_contours_stack.is_empty() {
+                        self.previous_contours_stack.as_slice()
+                    } else {
+                        match self.previous_contours {
+                            Some(ref pc) => core::slice::from_ref(pc),
+                            None => &[],
+                        }
                     };
                     let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
                         / infill_density.clamp(0.05, 1.0);
-                    let classified = solid_pass.generate_classified_infill(
+                    let classified = solid_pass.generate_classified_infill_multilayer(
                         &infill_poly,
-                        above,
-                        below,
+                        above_stack,
+                        below_stack,
                         z_mm,
                         layer_index,
                         h_mm,
                         self.profile.inner_wall_width_mm as f64,
                         sparse_spacing,
                     );
-                    let has_roof = classified.iter().any(|b| b.role_tag == "Skin::SolidTop");
+                    let has_roof = classified.iter().any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
                     let has_floor = classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
 
                     if has_roof || has_floor {
