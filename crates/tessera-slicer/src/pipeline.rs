@@ -42,7 +42,6 @@ use crate::polygon_clipper::{
 };
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
-use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use vectra_core::math::{atan2_f32, ceil_f64, round_f32, sqrt_f32, sqrt_f64};
@@ -583,44 +582,24 @@ impl TesseraStreamingPipeline {
             if let Some(infill_poly) = infill_boundary {
                 let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
                 let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
-                let is_skin = is_top_layer || is_bottom_layer;
 
-                let infill_beads = if self.profile.enable_solid_skin_detection {
-                    let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
-                        self.profile.solid_layers_top as usize,
-                        self.profile.solid_layers_bottom as usize,
-                    ));
-                    let above = if is_top_layer {
-                        &[][..]
-                    } else {
-                        contours
-                    };
-                    let below = if is_bottom_layer {
-                        &[][..]
-                    } else if let Some(ref prev) = self.previous_contours {
-                        prev.as_slice()
-                    } else {
-                        &[][..]
-                    };
-                    let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
-                        / infill_density.clamp(0.05, 1.0);
-                    solid_pass.generate_classified_infill(
+                let infill_beads = if is_bottom_layer {
+                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_role(
                         &infill_poly,
-                        above,
-                        below,
                         z_mm,
                         layer_index,
                         h_mm,
                         self.profile.inner_wall_width_mm as f64,
-                        sparse_spacing,
+                        "Skin::SolidBottom",
                     )
-                } else if is_skin {
-                    MultiPatternInfillGenerator::generate_monotonic_solid_skin(
+                } else if is_top_layer {
+                    MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_role(
                         &infill_poly,
                         z_mm,
                         layer_index,
                         h_mm,
                         self.profile.inner_wall_width_mm as f64,
+                        "Skin::SolidTop",
                     )
                 } else {
                     MultiPatternInfillGenerator::generate_sparse_infill(
@@ -702,10 +681,14 @@ impl TesseraStreamingPipeline {
         // 3b. Unsupported void bridging
         if self.profile.enable_bridging && layer_index > 0 {
             let bridge_pass = BridgingPass::new(BridgeConfig::new_default());
+            let prev_slice: &[PolygonContour2D] = match self.previous_contours {
+                Some(ref p) => p.as_slice(),
+                None => &[],
+            };
             for (island_idx, contour) in contours.iter().enumerate() {
                 let bridge_beads = bridge_pass.generate_bridge_lines(
                     contour,
-                    contours,
+                    prev_slice,
                     z_mm,
                     h_mm,
                     self.profile.inner_wall_width_mm as f64,

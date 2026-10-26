@@ -1187,6 +1187,40 @@ mod tests {
             .values()
             .any(|b| b.role_tag == "Skin::SolidBottom");
         assert!(has_bottom_skin, "Layer 0 must emit Skin::SolidBottom");
+
+        // Layer 5: Intermediate layer should emit sparse infill (e.g. Infill::Gyroid)
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour.clone()],
+            &[],
+            5,
+            10,
+            InfillPatternKind::Gyroid,
+            0.20,
+            60.0,
+        );
+        let has_sparse_gyroid = pipeline
+            .world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Infill::Gyroid");
+        assert!(has_sparse_gyroid, "Intermediate Layer 5 must emit Infill::Gyroid");
+
+        // Layer 9: Terminal top layer should have SolidTop skin
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[contour],
+            &[],
+            9,
+            10,
+            InfillPatternKind::Gyroid,
+            0.20,
+            60.0,
+        );
+        let has_top_skin = pipeline
+            .world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Skin::SolidTop");
+        assert!(has_top_skin, "Terminal top Layer 9 must emit Skin::SolidTop");
     }
 
     #[test]

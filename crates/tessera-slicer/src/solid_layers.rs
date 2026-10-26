@@ -170,11 +170,13 @@ impl SolidLayersPass {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
                     let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
-                    let needs_bottom = contours_below.len() < self.config.solid_layers_bottom
-                        || contours_below.iter().any(|cb| !point_in_polygon(pt, cb));
+                    let is_bottom_zone = layer_index < self.config.solid_layers_bottom as u32;
+                    let needs_bottom = is_bottom_zone
+                        || contours_below.is_empty()
+                        || !contours_below.iter().any(|cb| point_in_polygon(pt, cb));
 
-                    let needs_top = contours_above.len() < self.config.solid_layers_top
-                        || contours_above.iter().any(|ca| !point_in_polygon(pt, ca));
+                    let needs_top = contours_above.is_empty()
+                        || !contours_above.iter().any(|ca| point_in_polygon(pt, ca));
 
                     let sample_kind = if needs_bottom
                         && layer_index < self.config.solid_layers_bottom as u32

@@ -171,6 +171,26 @@ impl MultiPatternInfillGenerator {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
+        Self::generate_monotonic_solid_skin_with_role(
+            contour,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            "Skin::Monotonic",
+        )
+    }
+
+    /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
+    /// clipped against `contour` with a specified `role_tag` for top or bottom surfaces.
+    pub fn generate_monotonic_solid_skin_with_role(
+        contour: &PolygonContour2D,
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        role_tag: &'static str,
+    ) -> Vec<ExtrusionBeadComponent> {
         // Alternate orientation between +45 deg (0.785398 rad) and -45 deg (-0.785398 rad)
         let angle_rad = if layer_index % 2 == 0 {
             0.785_398_163_397_448_3
@@ -186,7 +206,7 @@ impl MultiPatternInfillGenerator {
             z_mm,
             layer_height_mm,
             width_mm,
-            "Skin::Monotonic",
+            role_tag,
             true, // Unidirectional strictly monotonic
         )
     }
