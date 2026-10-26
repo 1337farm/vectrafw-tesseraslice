@@ -10,7 +10,10 @@ use vectra_mcu_tool::adxl345_lockin::{
     AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator,
 };
 use vectra_mcu_tool::luenberger_observer::HotendLuenbergerObserver;
-use vectra_mcu_tool::registers::{ToolGpioRegisterBlock, ToolIwdgRegisterBlock};
+use vectra_mcu_tool::registers::{
+    ToolAdcRegisterBlock, ToolGpioRegisterBlock, ToolIwdgRegisterBlock, ToolTim1RegisterBlock,
+};
+use vectra_mcu_tool::sensors::hotend_adc12_to_celsius_b4267;
 use vectra_mcu_tool::tool_executive::ToolheadMcuExecutive;
 use vectra_mcu_tool::watchdog_brownout::ToolheadWatchdog;
 
@@ -82,14 +85,17 @@ pub extern "C" fn app_main() -> ! {
     let iwdg = unsafe { ToolIwdgRegisterBlock::iwdg() };
     watchdog.init(iwdg);
 
-    // 2. Initialize GPIO register blocks
-    let _gpioa = unsafe { ToolGpioRegisterBlock::gpioa() };
-    let _gpiob = unsafe { ToolGpioRegisterBlock::gpiob() };
+    // 2. Initialize GPIO & peripheral register blocks
+    let gpioa = unsafe { ToolGpioRegisterBlock::gpioa() };
+    let gpiob = unsafe { ToolGpioRegisterBlock::gpiob() };
+    let adc1 = unsafe { ToolAdcRegisterBlock::adc1() };
+    let tim1 = unsafe { ToolTim1RegisterBlock::tim1() };
 
     // 3. Initialize complete Toolhead E-Board executive (endstops, hotend Luenberger observer, 3.2 kHz ADXL345 lock-in)
     let mut executive = ToolheadMcuExecutive::new();
     let mut luenberger = HotendLuenbergerObserver::new_ad5m_default(25.0);
-    let _adxl_spi_cfg = Adxl345EboardSpiConfig::default_ad5m();
+    let adxl_spi_cfg = Adxl345EboardSpiConfig::default_ad5m_verified();
+    let _continuity_ok = adxl_spi_cfg.verify_continuity(gpioa);
     let adxl_cal = AccelEllipsoidCal::identity();
     let mut lock_in = SpatialLockInDemodulator::new(1600);
 
@@ -98,13 +104,37 @@ pub extern "C" fn app_main() -> ! {
         // Feed watchdog
         watchdog.kick(iwdg);
 
-        // Sample 10 kHz endstops (PA15 and PB11 physical microswitches)
-        let _homing_frame = executive.tick_10khz_endstops(false, false);
+        // Sample 10 kHz physical endstops (PA15 and PB11 active-low microswitches)
+        let x_hit = (gpioa.pid.read() & (1 << 15)) == 0;
+        let y_hit = (gpiob.pid.read() & (1 << 11)) == 0;
+        let _homing_frame = executive.tick_10khz_endstops(x_hit, y_hit);
 
-        // Update 3.2 kHz ADXL345 IQ lock-in and 100 Hz Luenberger hotend melt observer
+        // Sample live PA0 hotend thermistor ADC and convert to Celsius
+        let raw_adc = adc1.read_dat12();
+        let hotend_temp_c = hotend_adc12_to_celsius_b4267(raw_adc as f32);
+
+        // Update 3.2 kHz ADXL345 IQ lock-in demodulation
         let cal_acc = adxl_cal.transform_to_mms2([0, 0, 256]);
         lock_in.push_sample(0.0, cal_acc[0], 25_000.0);
-        let _heater_power_w = luenberger.update(25.0, 215.0, 0.0, 0.0, 0.0, 25.0, 0.010);
+
+        // Update 100 Hz Luenberger hotend melt observer
+        let heater_power_w = luenberger.update(hotend_temp_c, 215.0, 0.0, 0.0, 0.0, 25.0, 0.010);
+
+        // Apply PWM duty cycle to TIM1_CH1 (PA8) and gate PB7
+        let pwm_duty = ((heater_power_w / 50.0).clamp(0.0, 1.0) * 1000.0) as u16;
+        tim1.set_ch1_duty(pwm_duty);
+        if heater_power_w > 0.0 {
+            gpiob.pbsc.write(1 << 7); // PB7 HIGH: Hotend power gate enabled
+        } else {
+            gpiob.pbsc.write(1 << (7 + 16)); // PB7 LOW: Hotend power gate disabled
+        }
+
+        // Automatic heatbreak fan trigger at T > 50C (PB4)
+        if hotend_temp_c > 50.0 {
+            gpiob.pbsc.write(1 << 4); // PB4 HIGH: Fan ON
+        } else {
+            gpiob.pbsc.write(1 << (4 + 16)); // PB4 LOW: Fan OFF
+        }
 
         // Low power wait for hardware interrupts
         unsafe {

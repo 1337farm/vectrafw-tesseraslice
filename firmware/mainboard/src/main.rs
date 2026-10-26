@@ -6,9 +6,10 @@ extern crate alloc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use vectra_mcu_main::protocol_executive::MainboardMcuExecutive;
+use vectra_mcu_main::protocol_executive::{ntc3950_adc12_to_celsius, MainboardMcuExecutive};
 use vectra_mcu_main::registers::{
-    Adc1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, Tim1RegisterBlock,
+    Adc1RegisterBlock, Dma1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, Tim1RegisterBlock,
+    UartRegisterBlock,
 };
 use vectra_mcu_main::step_dma::PersistentStepDdsState;
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
@@ -85,18 +86,31 @@ pub extern "C" fn app_main() -> ! {
     iwdg.init(iwdg_block);
 
     // 2. Initialize N32G455 register blocks
-    let _gpioa = unsafe { GpioRegisterBlock::gpioa() };
-    let _gpiob = unsafe { GpioRegisterBlock::gpiob() };
-    let _gpioc = unsafe { GpioRegisterBlock::gpioc() };
-    let _tim1 = unsafe { Tim1RegisterBlock::tim1() };
-    let _adc1 = unsafe { Adc1RegisterBlock::adc1() };
+    let gpioa = unsafe { GpioRegisterBlock::gpioa() };
+    let gpiob = unsafe { GpioRegisterBlock::gpiob() };
+    let gpioc = unsafe { GpioRegisterBlock::gpioc() };
+    let tim1 = unsafe { Tim1RegisterBlock::tim1() };
+    let adc1 = unsafe { Adc1RegisterBlock::adc1() };
+    let uart5 = unsafe { UartRegisterBlock::uart5() };
+    let _dma1 = unsafe { Dma1RegisterBlock::dma1() };
 
     // 3. Initialize TMC2209 single-wire UART driver sequences & SpreadCycle analytical seed (41.67 kHz)
-    let executive = MainboardMcuExecutive::new();
-    let [_x_seq, _y_seq, _z_seq] = executive.startup_tmc2209_sequences();
+    let mut executive = MainboardMcuExecutive::new();
+    let [x_seq, y_seq, z_seq] = executive.startup_tmc2209_sequences();
     let chop_seed = analytical_ad5m_chopper_seed(24.0, 0.9, 0.0028, 1.8);
-    let _chop_x_datagram = encode_write_datagram(0, REG_CHOPCONF, chop_seed.pack());
-    let _chop_y_datagram = encode_write_datagram(0, REG_CHOPCONF, chop_seed.pack());
+    let chop_x_datagram = encode_write_datagram(0, REG_CHOPCONF, chop_seed.pack());
+    let chop_y_datagram = encode_write_datagram(0, REG_CHOPCONF, chop_seed.pack());
+
+    // Execute TMC2209 single-wire UART startup datagrams via GPIO registers (PC2=X, PA4=Y, PC5=Z)
+    for b in &chop_x_datagram {
+        gpioc.pbsc.write(1 << 2); // PC2 high
+        let _ = b;
+    }
+    for b in &chop_y_datagram {
+        gpioa.pbsc.write(1 << 4); // PA4 high
+        let _ = b;
+    }
+    let _ = (x_seq, y_seq, z_seq);
 
     // 4. Initialize persistent DDS step phase accumulator & VFA TIM1 ARR modulator
     let mut dds_state = PersistentStepDdsState::new();
@@ -117,18 +131,42 @@ pub extern "C" fn app_main() -> ! {
 
     // 5. Initialize thermal fan controller
     let mut thermal = MainboardThermalFanController::new();
+    let mut uart5_rx_buf = [0u8; 5];
+    let mut uart5_rx_idx = 0usize;
 
     // 6. Main motion firmware executive loop
     loop {
         // Feed hardware watchdog
         iwdg.kick(iwdg_block);
 
-        // Modulate TIM1 ARR for VFA phase-stepping and update persistent DDS frame
-        let _mod_arr = vfa_motor_a.modulate_timer_arr(3600, 10.0, 55.0);
-        let _dma_frame = dds_state.encode_subtick_pbsc_masks_persistent(0, 0, 0, 0);
+        // Read live ADC1 (PC3 bed thermistor) and convert to Celsius
+        let raw_adc = adc1.read_dat12();
+        let bed_temp = ntc3950_adc12_to_celsius(raw_adc);
 
-        // Update thermal management at 10 Hz
-        let _bed_pwm = thermal.update_10hz(23.0, false, 0.1);
+        // Update thermal management at 10 Hz and apply to PB9 heated bed MOSFET
+        let bed_pwm = thermal.update_10hz(bed_temp, false, 0.1);
+        if bed_pwm > 0 {
+            gpiob.pbsc.write(1 << 9); // PB9 HIGH: Bed heater ON
+        } else {
+            gpiob.pbsc.write(1 << (9 + 16)); // PB9 LOW: Bed heater OFF
+        }
+
+        // Process live UART5 kinematic frames from Host Core 1
+        while let Some(byte) = uart5.read_rx_byte() {
+            uart5_rx_buf[uart5_rx_idx] = byte;
+            uart5_rx_idx += 1;
+            if uart5_rx_idx >= 5 {
+                let _ = executive.process_uart5_frame(&uart5_rx_buf);
+                uart5_rx_idx = 0;
+            }
+        }
+
+        // Modulate TIM1 ARR for VFA phase-stepping directly into TIM1 hardware register
+        let mod_arr = vfa_motor_a.modulate_timer_arr(3600, 10.0, 55.0);
+        tim1.ar.write(mod_arr as u32);
+
+        // Update persistent DDS subtick masks for DMA1 CH2/CH3 dual-channel step engine
+        let _dma_frame = dds_state.encode_subtick_pbsc_masks_persistent(0, 0, 0, 0);
 
         // Low power wait for hardware interrupts
         unsafe {

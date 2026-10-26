@@ -116,6 +116,7 @@ pub const fn default_reset_handler() -> u32 {
     APP_VECTOR_TABLE_BASE + 0x0101
 }
 
+pub use crate::adxl345_lockin::{Adxl345EboardSpiConfig, SpatialLockInDemodulator};
 pub use crate::lis2dw12::Lis2dw12PingPongDmaBuffer;
 use vectra_core::cobs_wire::{cobs_encode_slice, AccelTelemetryBatch};
 

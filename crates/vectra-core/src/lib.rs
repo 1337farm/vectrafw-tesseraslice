@@ -262,6 +262,14 @@ mod tests {
         assert_eq!(recovered_cmd.payload_len, 5);
         assert_eq!(&recovered_cmd.payload[..5], &cmd_payload);
 
+        // CubicKinematicSplineFrame24 24-byte envelope roundtrip
+        let spline_cmd = McuCommandEnvelope::new_cubic_spline_frame_24(12, 11, 50_000, 100_000, 50_000, 2_000_000, 10_000_000, 0x1234_5678)
+            .expect("spline 24 cmd failed");
+        assert_eq!(spline_cmd.cmd_type, CMD_CUBIC_SPLINE_FRAME_24);
+        assert_eq!(spline_cmd.payload_len, 24);
+        let decoded_spline = spline_cmd.decode_cubic_spline_frame_24().expect("decode spline 24 failed");
+        assert_eq!(decoded_spline, (50_000, 100_000, 50_000, 2_000_000, 10_000_000, 0x1234_5678));
+
         // McuTelemetryEnvelope roundtrip and corruption test
         let telem_payload = [1, 2, 3, 4, 5, 6, 7, 8];
         let telem = McuTelemetryEnvelope::new(100, 99, 0x00, &telem_payload).expect("new telem envelope failed");

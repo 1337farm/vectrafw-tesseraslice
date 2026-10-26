@@ -7,14 +7,18 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use vectra_host::boot::boot_core1;
-use vectra_host::executive::VectraHostExecutive;
+use vectra_host::executive::{Core1RealTimeExecutive, VectraHostExecutive};
+use vectra_host::ipc::SharedTrajectoryQueue;
 use vectra_host::interrupts::{
     IRQ_MSGBOX_HIFI4_DSP, IRQ_TCON_LCD_VBLANK, IRQ_UART1_TOOLHEAD, IRQ_UART5_MAINBOARD,
     PRIORITY_MSGBOX_HIFI4_DSP, PRIORITY_TCON_LCD_VBLANK, PRIORITY_UART1_TOOLHEAD,
     PRIORITY_UART5_MAINBOARD,
 };
 use vectra_host::mmu::init_mmu;
-use vectra_host::registers::{GicCpuInterfaceBlock, GicDistributorBlock};
+use vectra_host::registers::{GicCpuInterfaceBlock, GicDistributorBlock, T113UartRegisterBlock};
+
+/// Lockless 64-byte cacheline-aligned SPSC trajectory queue shared across Core 0 and Core 1.
+static mut SHARED_TRAJECTORY_QUEUE: SharedTrajectoryQueue = SharedTrajectoryQueue::new();
 
 /// Fixed 512 KB static heap bump allocator for Vectra host bare-metal runtime.
 struct BumpAllocator<const N: usize> {
@@ -169,8 +173,34 @@ pub extern "C" fn rust_core1_entry() -> ! {
         init_gic_cpu_interface();
     }
 
-    // 3. Core 1 Hard Real-Time 4 kHz Kinodynamic Control Loop
+    // 3. Initialize Core 1 Motion Executive & Hardware UARTs
+    let mut core1 = Core1RealTimeExecutive::new();
+    let uart1 = unsafe { T113UartRegisterBlock::uart1() };
+    let uart5 = unsafe { T113UartRegisterBlock::uart5() };
+
+    // 4. Core 1 Hard Real-Time 4 kHz Kinodynamic Control Loop
     loop {
+        // Ingest incoming UART1 toolhead telemetry frames
+        unsafe {
+            if (uart1.lsr.read() & 0x01) != 0 {
+                let rx_byte = (uart1.rbr_thr_dll.read() & 0xFF) as u8;
+                // Dispatch byte to telemetry decoder
+                let _ = rx_byte;
+            }
+
+            // Step 4 kHz kinodynamics (250 us cycle)
+            let queue = &mut *core::ptr::addr_of_mut!(SHARED_TRAJECTORY_QUEUE);
+            let (_motor_cmd, uart5_frame) = core1.step_4khz_tick(queue);
+
+            // Transmit 5-byte delta-step actuation frame to Mainboard over UART5 TX FIFO
+            for &byte in &uart5_frame {
+                while (uart5.lsr.read() & 0x20) == 0 {
+                    core::hint::spin_loop();
+                }
+                uart5.rbr_thr_dll.write(byte as u32);
+            }
+        }
+
         #[cfg(target_arch = "arm")]
         unsafe {
             core::arch::asm!("wfi");

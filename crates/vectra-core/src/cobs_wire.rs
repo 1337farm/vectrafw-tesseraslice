@@ -101,6 +101,22 @@ pub fn cobs_decode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
     Ok(write_idx)
 }
 
+/// Host-to-MCU Command Type: Legacy 32-byte polynomial spline command frame.
+pub const CMD_SPLINE_SEGMENT_32: u8 = 0x10;
+
+/// Host-to-MCU Command Type: End-to-end 24-byte packed cubic kinematic spline frame
+/// (`CubicKinematicSplineFrame24`: dt_us, x0_um, v0_ums, a0_ums2, j_ums3, flags_crc).
+pub const CMD_CUBIC_SPLINE_FRAME_24: u8 = 0x18;
+
+/// Host-to-MCU Command Type: Step Batch.
+pub const CMD_STEP_BATCH: u8 = 0x20;
+
+/// Host-to-MCU Command Type: PLL Clock Sync.
+pub const CMD_PLL_CLOCK_SYNC: u8 = 0x30;
+
+/// Host-to-MCU Command Type: Emergency Halt.
+pub const CMD_EMERGENCY_HALT: u8 = 0xEE;
+
 /// Host-to-MCU Command Envelope with sequence numbering, acknowledgement,
 /// CRC-8-ATM header integrity, and CRC-32C payload verification.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,6 +152,41 @@ impl McuCommandEnvelope {
             crc8_header,
             crc32c_payload,
         })
+    }
+
+    /// Constructs a `CubicKinematicSplineFrame24` command envelope (24 bytes payload).
+    pub fn new_cubic_spline_frame_24(
+        seq_num: u8,
+        ack_num: u8,
+        dt_us: u32,
+        x0_um: i32,
+        v0_ums: i32,
+        a0_ums2: i32,
+        j_ums3: i32,
+        flags_crc: u32,
+    ) -> Result<Self, ()> {
+        let mut payload = [0u8; 24];
+        payload[0..4].copy_from_slice(&dt_us.to_le_bytes());
+        payload[4..8].copy_from_slice(&x0_um.to_le_bytes());
+        payload[8..12].copy_from_slice(&v0_ums.to_le_bytes());
+        payload[12..16].copy_from_slice(&a0_ums2.to_le_bytes());
+        payload[16..20].copy_from_slice(&j_ums3.to_le_bytes());
+        payload[20..24].copy_from_slice(&flags_crc.to_le_bytes());
+        Self::new(seq_num, ack_num, CMD_CUBIC_SPLINE_FRAME_24, &payload)
+    }
+
+    /// Decodes a 24-byte `CubicKinematicSplineFrame24` payload into `(dt_us, x0_um, v0_ums, a0_ums2, j_ums3, flags_crc)`.
+    pub fn decode_cubic_spline_frame_24(&self) -> Result<(u32, i32, i32, i32, i32, u32), ()> {
+        if self.cmd_type != CMD_CUBIC_SPLINE_FRAME_24 || self.payload_len < 24 {
+            return Err(());
+        }
+        let dt_us = u32::from_le_bytes(self.payload[0..4].try_into().map_err(|_| ())?);
+        let x0_um = i32::from_le_bytes(self.payload[4..8].try_into().map_err(|_| ())?);
+        let v0_ums = i32::from_le_bytes(self.payload[8..12].try_into().map_err(|_| ())?);
+        let a0_ums2 = i32::from_le_bytes(self.payload[12..16].try_into().map_err(|_| ())?);
+        let j_ums3 = i32::from_le_bytes(self.payload[16..20].try_into().map_err(|_| ())?);
+        let flags_crc = u32::from_le_bytes(self.payload[20..24].try_into().map_err(|_| ())?);
+        Ok((dt_us, x0_um, v0_ums, a0_ums2, j_ums3, flags_crc))
     }
 
     /// Serializes envelope into raw binary format:

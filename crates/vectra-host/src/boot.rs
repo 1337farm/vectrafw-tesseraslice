@@ -150,6 +150,10 @@ pub mod armv7a_vectors {
         "ldr r2, =1023",       // Spurious IRQ check (0x3FF = 1023)
         "cmp r1, r2",
         "beq 1f",
+        "push {{r1}}",
+        "mov r0, r1",
+        "bl rust_gic_irq_dispatch",
+        "pop {{r1}}",
         "ldr r0, =0x03022010", // GICC_EOIR (0x0302_2010): End of interrupt
         "str r1, [r0]",        // Write acknowledge word to complete interrupt
         "1:",

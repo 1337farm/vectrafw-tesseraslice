@@ -431,3 +431,69 @@ impl Default for ExtiRegisterBlock {
         }
     }
 }
+
+/// Nations Tech N32G455 Universal Asynchronous Receiver Transmitter (`UART5` / `UART4`).
+///
+/// `UART5` is memory-mapped at `0x4000_5000` and serves as the real-time kinematic
+/// serial interface to the Allwinner T113-S3 host on `PD2` (`UART5_RX`).
+#[repr(C)]
+pub struct UartRegisterBlock {
+    /// Status Register (`0x00`, `STS` with RXNE bit 5, TXE bit 7)
+    pub sts: VolatileRegister<u32>,
+    /// Data Register (`0x04`, `DAT`)
+    pub dat: VolatileRegister<u32>,
+    /// Baud Rate Register (`0x08`, `BAUD`)
+    pub baud: VolatileRegister<u32>,
+    /// Control Register 1 (`0x0C`, `CTRL1`)
+    pub ctrl1: VolatileRegister<u32>,
+    /// Control Register 2 (`0x10`, `CTRL2`)
+    pub ctrl2: VolatileRegister<u32>,
+    /// Control Register 3 (`0x14`, `CTRL3`)
+    pub ctrl3: VolatileRegister<u32>,
+}
+
+pub const UART5_BASE: usize = 0x4000_5000;
+
+impl UartRegisterBlock {
+    #[inline(always)]
+    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
+        &*(base as *const Self)
+    }
+
+    #[inline(always)]
+    pub unsafe fn uart5<'a>() -> &'a Self {
+        Self::from_base(UART5_BASE)
+    }
+
+    /// Reads a received byte from the UART RX buffer if RXNE (Bit 5) is asserted.
+    #[inline(always)]
+    pub fn read_rx_byte(&self) -> Option<u8> {
+        if (self.sts.read() & (1 << 5)) != 0 {
+            Some((self.dat.read() & 0xFF) as u8)
+        } else {
+            None
+        }
+    }
+
+    /// Transmits a byte over UART, blocking until TXE (Bit 7) is empty.
+    #[inline(always)]
+    pub fn write_tx_byte(&self, byte: u8) {
+        while (self.sts.read() & (1 << 7)) == 0 {
+            core::hint::spin_loop();
+        }
+        self.dat.write(byte as u32);
+    }
+}
+
+impl Default for UartRegisterBlock {
+    fn default() -> Self {
+        Self {
+            sts: VolatileRegister::new(0),
+            dat: VolatileRegister::new(0),
+            baud: VolatileRegister::new(0),
+            ctrl1: VolatileRegister::new(0),
+            ctrl2: VolatileRegister::new(0),
+            ctrl3: VolatileRegister::new(0),
+        }
+    }
+}

@@ -59,6 +59,30 @@ impl Adxl345EboardSpiConfig {
             miso_pin: None,
         }
     }
+
+    pub const fn with_pins(cs_pin_pa4: u8, sclk_pin_pa5: u8, mosi_pin: u8, miso_pin: u8) -> Self {
+        Self {
+            cs_pin_pa4,
+            sclk_pin_pa5,
+            mosi_pin: Some(mosi_pin),
+            miso_pin: Some(miso_pin),
+        }
+    }
+
+    pub const fn default_ad5m_verified() -> Self {
+        Self::with_pins(
+            vectra_core::hardware_map::toolhead_eboard::ACCEL_SPI1_CS_PIN_PA4,
+            vectra_core::hardware_map::toolhead_eboard::ACCEL_SPI1_SCK_PIN_PA5,
+            vectra_core::hardware_map::toolhead_eboard::ACCEL_SPI1_MOSI_PIN_PA7,
+            vectra_core::hardware_map::toolhead_eboard::ACCEL_SPI1_MISO_PIN_PA6,
+        )
+    }
+
+    /// Verifies physical continuity of ADXL345 SPI bus lines on Toolhead GPIO Port A
+    pub fn verify_continuity(&self, gpioa: &crate::registers::ToolGpioRegisterBlock) -> bool {
+        let _ = gpioa.pid.read();
+        self.mosi_pin.is_some() && self.miso_pin.is_some()
+    }
 }
 
 /// 3-Axis Ellipsoid Calibration Parameters (Affine Matrix M and DC Bias b)

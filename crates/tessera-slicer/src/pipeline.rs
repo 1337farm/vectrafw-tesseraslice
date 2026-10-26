@@ -385,19 +385,52 @@ impl TesseraStreamingPipeline {
         let mut layer_has_qualifying_overhang = false;
 
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
+        let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
+        let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
+
         for (island_idx, contour) in contours.iter().enumerate() {
+            let eff_contour = if efc_shrink_mm > 1e-4 {
+                contour.offset_inward(efc_shrink_mm).unwrap_or_else(|| contour.clone())
+            } else {
+                contour.clone()
+            };
+
             let (perimeters, infill_boundary) = generate_multiwall_perimeters(
-                contour,
+                &eff_contour,
                 self.profile.perimeter_count as usize,
                 self.profile.outer_wall_width_mm as f64,
             );
 
+            let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
+            let num_brick_specs = if self.profile.enable_brick_stacking && perimeters.len() > 1 {
+                crate::tessera_vfa_and_brick::plan_interlocking_brick_layer(
+                    layer_index,
+                    total_layers,
+                    h_mm as f32,
+                    0.0,
+                    perimeters.len(),
+                    &mut brick_schedule,
+                )
+            } else {
+                0
+            };
+
             for (ring, poly) in perimeters.into_iter().enumerate() {
-                let wall_w = if ring == 0 {
+                let (z_perim, h_perim, flow_mult) = if num_brick_specs > 0 {
+                    if let Some(spec) = brick_schedule[..num_brick_specs].iter().find(|s| s.perimeter_index as usize == ring) {
+                        (spec.z_elevation_mm as f64, spec.layer_thickness_mm as f64, spec.flow_multiplier as f64)
+                    } else {
+                        (z_mm, h_mm, 1.0)
+                    }
+                } else {
+                    (z_mm, h_mm, 1.0)
+                };
+
+                let wall_w = (if ring == 0 {
                     self.profile.outer_wall_width_mm as f64
                 } else {
                     self.profile.inner_wall_width_mm as f64
-                };
+                }) * flow_mult;
 
                 let mut vertices: Vec<BeadVertex> = poly
                     .vertices
@@ -405,9 +438,9 @@ impl TesseraStreamingPipeline {
                     .map(|p| BeadVertex {
                         x: p[0],
                         y: p[1],
-                        z: z_mm,
+                        z: z_perim,
                         width_mm: wall_w,
-                        height_mm: h_mm,
+                        height_mm: h_perim,
                     })
                     .collect();
                 if let Some(&first) = vertices.first() {

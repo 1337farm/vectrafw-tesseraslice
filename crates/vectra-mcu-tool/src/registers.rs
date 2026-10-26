@@ -278,3 +278,115 @@ impl Default for ToolDma1RegisterBlock {
         }
     }
 }
+
+/// Toolhead E-Board Analog-to-Digital Converter (`ADC1` at `0x4001_2400`).
+///
+/// Samples the 100k NTC 3950 hotend thermistor on `eboard:PA0`.
+#[repr(C)]
+pub struct ToolAdcRegisterBlock {
+    pub sts: VolatileRegister<u32>,
+    pub ctrl1: VolatileRegister<u32>,
+    pub ctrl2: VolatileRegister<u32>,
+    pub sampt1: VolatileRegister<u32>,
+    pub sampt2: VolatileRegister<u32>,
+    pub dat: VolatileRegister<u32>,
+}
+
+pub const TOOL_ADC1_BASE: usize = 0x4001_2400;
+
+impl ToolAdcRegisterBlock {
+    #[inline(always)]
+    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
+        &*(base as *const Self)
+    }
+
+    #[inline(always)]
+    pub unsafe fn adc1<'a>() -> &'a Self {
+        Self::from_base(TOOL_ADC1_BASE)
+    }
+
+    #[inline(always)]
+    pub fn read_dat12(&self) -> u16 {
+        (self.dat.read() & 0x0FFF) as u16
+    }
+}
+
+impl Default for ToolAdcRegisterBlock {
+    fn default() -> Self {
+        Self {
+            sts: VolatileRegister::new(0),
+            ctrl1: VolatileRegister::new(0),
+            ctrl2: VolatileRegister::new(0),
+            sampt1: VolatileRegister::new(0),
+            sampt2: VolatileRegister::new(0),
+            dat: VolatileRegister::new(0),
+        }
+    }
+}
+
+/// Toolhead E-Board Advanced Timer 1 (`TIM1` at `0x4001_2C00`).
+///
+/// Drives the 50W ceramic heater PWM on `PA8` (`TIM1_CH1`).
+#[repr(C)]
+pub struct ToolTim1RegisterBlock {
+    pub ctrl1: VolatileRegister<u32>,
+    pub ctrl2: VolatileRegister<u32>,
+    pub smctrl: VolatileRegister<u32>,
+    pub dintent: VolatileRegister<u32>,
+    pub sts: VolatileRegister<u32>,
+    pub evtgen: VolatileRegister<u32>,
+    pub ccmod1: VolatileRegister<u32>,
+    pub ccmod2: VolatileRegister<u32>,
+    pub cctl: VolatileRegister<u32>,
+    pub cnt: VolatileRegister<u32>,
+    pub psc: VolatileRegister<u32>,
+    pub ar: VolatileRegister<u32>,
+    pub repcnt: VolatileRegister<u32>,
+    pub ccdat1: VolatileRegister<u32>,
+    pub ccdat2: VolatileRegister<u32>,
+    pub ccdat3: VolatileRegister<u32>,
+    pub ccdat4: VolatileRegister<u32>,
+}
+
+pub const TOOL_TIM1_BASE: usize = 0x4001_2C00;
+
+impl ToolTim1RegisterBlock {
+    #[inline(always)]
+    pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
+        &*(base as *const Self)
+    }
+
+    #[inline(always)]
+    pub unsafe fn tim1<'a>() -> &'a Self {
+        Self::from_base(TOOL_TIM1_BASE)
+    }
+
+    #[inline(always)]
+    pub fn set_ch1_duty(&self, duty: u16) {
+        self.ccdat1.write(duty as u32);
+    }
+}
+
+impl Default for ToolTim1RegisterBlock {
+    fn default() -> Self {
+        Self {
+            ctrl1: VolatileRegister::new(0),
+            ctrl2: VolatileRegister::new(0),
+            smctrl: VolatileRegister::new(0),
+            dintent: VolatileRegister::new(0),
+            sts: VolatileRegister::new(0),
+            evtgen: VolatileRegister::new(0),
+            ccmod1: VolatileRegister::new(0),
+            ccmod2: VolatileRegister::new(0),
+            cctl: VolatileRegister::new(0),
+            cnt: VolatileRegister::new(0),
+            psc: VolatileRegister::new(0),
+            ar: VolatileRegister::new(0),
+            repcnt: VolatileRegister::new(0),
+            ccdat1: VolatileRegister::new(0),
+            ccdat2: VolatileRegister::new(0),
+            ccdat3: VolatileRegister::new(0),
+            ccdat4: VolatileRegister::new(0),
+        }
+    }
+}
