@@ -145,7 +145,7 @@ fn main() {
         }
         "slice" => {
             if args.len() < 4 {
-                eprintln!("Usage: vectra-cli slice <input.stl> <output_file.vir> [intent]");
+                eprintln!("Usage: vectra-cli slice <input.stl> <output_file.vir> [intent] [--stream]");
                 process::exit(1);
             }
             let input_path = &args[2];
@@ -158,9 +158,11 @@ fn main() {
                 }
             }
 
-            if args.iter().any(|a| a == "--gcode" || a == "--gx")
+            let is_streaming = args.iter().any(|a| a == "--stream");
+
+            if !is_streaming && (args.iter().any(|a| a == "--gcode" || a == "--gx")
                 || raw_output_path.ends_with(".gcode")
-                || raw_output_path.ends_with(".gx")
+                || raw_output_path.ends_with(".gx"))
             {
                 eprintln!("[NOTE] Legacy ASCII G-Code and Flashforge .gx containers have been retired in VectraFW.");
                 eprintln!("[NOTE] Emitting native .vir (Vectra Intermediate Representation quintic spline container).");
@@ -184,8 +186,23 @@ fn main() {
                 }
             };
 
-            println!("Slicing '{}' with intent '{}'...", input_path, intent);
-            match run_stl_to_vectra_ir_slice_job(&stl_bytes, intent) {
+            if !is_streaming {
+                println!("Slicing '{}' with intent '{}'...", input_path, intent);
+            }
+
+            let callback = if is_streaming {
+                Some(|line: &str| {
+                    use std::io::Write;
+                    let stdout = std::io::stdout();
+                    let mut handle = stdout.lock();
+                    let _ = handle.write_all(line.as_bytes());
+                    let _ = handle.flush();
+                })
+            } else {
+                None
+            };
+
+            match vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, callback) {
                 Ok(report) => {
                     let data_to_write = report.indexed_vir_container.as_slice();
                     let format_name = "Indexed Quintic Spline Container (.vir)";
@@ -194,20 +211,46 @@ fn main() {
                         eprintln!("Error writing output file '{}': {}", output_path, e);
                         process::exit(1);
                     }
-                    println!("Slicing complete:");
-                    println!("  Triangles:       {}", report.triangle_count);
-                    println!("  Layers:          {}", report.layer_count);
-                    println!("  Spline Packets:  {}", report.spline_packets.len());
-                    println!("  Format:          {}", format_name);
-                    println!("  Output Stream:   {} bytes written to {}", data_to_write.len(), output_path);
-                    println!("Kinodynamic Print Estimate:");
-                    println!("  Total Time:      {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
-                    println!("  Filament Length: {:.2} m", report.estimate.filament_length_mm / 1000.0);
-                    println!("  Filament Mass:   {:.2} g", report.estimate.filament_mass_g);
-                    println!("  Material Cost:   ${:.2}", report.estimate.filament_cost);
+
+                    if is_streaming {
+                        use std::io::Write;
+                        let complete_msg = format!(
+                            "{{\"event\":\"complete\",\"total_layers\":{},\"total_packets\":{},\"duration_s\":{:.2},\"filament_m\":{:.2},\"file\":\"{}\"}}\n",
+                            report.layer_count,
+                            report.spline_packets.len(),
+                            report.estimate.total_time_s,
+                            report.estimate.filament_length_mm / 1000.0,
+                            output_path
+                        );
+                        let stdout = std::io::stdout();
+                        let mut handle = stdout.lock();
+                        let _ = handle.write_all(complete_msg.as_bytes());
+                        let _ = handle.flush();
+                    } else {
+                        println!("Slicing complete:");
+                        println!("  Triangles:       {}", report.triangle_count);
+                        println!("  Layers:          {}", report.layer_count);
+                        println!("  Spline Packets:  {}", report.spline_packets.len());
+                        println!("  Format:          {}", format_name);
+                        println!("  Output Stream:   {} bytes written to {}", data_to_write.len(), output_path);
+                        println!("Kinodynamic Print Estimate:");
+                        println!("  Total Time:      {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
+                        println!("  Filament Length: {:.2} m", report.estimate.filament_length_mm / 1000.0);
+                        println!("  Filament Mass:   {:.2} g", report.estimate.filament_mass_g);
+                        println!("  Material Cost:   ${:.2}", report.estimate.filament_cost);
+                    }
                 }
                 Err(err) => {
-                    eprintln!("Slicing failed: {}", err);
+                    if is_streaming {
+                        use std::io::Write;
+                        let err_msg = format!("{{\"event\":\"error\",\"message\":\"{}\"}}\n", err);
+                        let stdout = std::io::stdout();
+                        let mut handle = stdout.lock();
+                        let _ = handle.write_all(err_msg.as_bytes());
+                        let _ = handle.flush();
+                    } else {
+                        eprintln!("Slicing failed: {}", err);
+                    }
                     process::exit(1);
                 }
             }

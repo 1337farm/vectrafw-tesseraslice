@@ -126,6 +126,8 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"status": "logged", "timestamp": timestamp}).encode("utf-8"))
+        elif self.path.startswith("/api/slice-stream"):
+            self.handle_slice_stream()
         elif self.path == "/api/slice":
             import subprocess
             import gzip
@@ -164,8 +166,63 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         else:
             self.send_error(404, "Endpoint not found")
 
+    def handle_slice_stream(self):
+        """Streams real-time raw slicing stages and individual layer toolpaths via Server-Sent Events (SSE)."""
+        import subprocess
+        import gzip
+        logger.info("Executing pure raw process & stage streaming slice job: vectra-cli slice ... --stream")
+        root_dir = os.path.dirname(DIRECTORY)
+        cli_bin = os.path.join(root_dir, "target", "release", "vectra-cli")
+        stl_file = os.path.join(root_dir, "tests", "fixtures", "3d_benchy.stl")
+        vir_file = os.path.join(DIRECTORY, "benchy.vir")
+        vir_gz_file = os.path.join(DIRECTORY, "benchy.vir.gz")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        try:
+            proc = subprocess.Popen(
+                [cli_bin, "slice", stl_file, vir_file, "fast prototype, structural", "--stream"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1
+            )
+
+            for line in proc.stdout:
+                clean = line.strip()
+                if clean:
+                    chunk = f"data: {clean}\n\n".encode("utf-8")
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+
+            proc.wait()
+
+            # Background pre-compress for static downloads
+            try:
+                with open(vir_file, "rb") as f_in, gzip.open(vir_gz_file, "wb", compresslevel=6) as f_out:
+                    f_out.write(f_in.read())
+            except Exception as gz_err:
+                logger.warning(f"Gzip precompression notice: {gz_err}")
+
+        except Exception as e:
+            logger.error(f"Streaming slice execution failed: {e}")
+            try:
+                err_chunk = f"data: {{\"event\":\"error\",\"message\":\"{str(e)}\"}}\n\n".encode("utf-8")
+                self.wfile.write(err_chunk)
+                self.wfile.flush()
+            except Exception:
+                pass
+
     def do_GET(self):
-        if self.path == "/api/errors":
+        if self.path.startswith("/api/slice-stream"):
+            self.handle_slice_stream()
+        elif self.path == "/api/errors":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

@@ -4607,24 +4607,270 @@ if (btnLoadVir) {
   });
 }
 
+// Pure Raw Process and Stage Streaming for Optimize & Slice
+async function streamLiveSlicePipeline() {
+  const btnReSlice = document.getElementById('btn-re-slice-stream');
+  const origBtnHtml = btnReSlice ? btnReSlice.innerHTML : '';
+  if (btnReSlice) {
+    btnReSlice.disabled = true;
+    btnReSlice.innerHTML = '⚡ Live Slicing & Optimizing...';
+  }
+
+  const streamSessionId = ++currentStreamSessionId;
+  virContainerContext = null;
+  showStreamProgressPill('Starting out-of-core pipeline...', 0, 'Stage: Ingest');
+  Telemetry.log('info', '[Slicer Stream] Connecting to real-time process and stage stream (/api/slice-stream)...');
+
+  // Reset toolpath and layers for clean live rendering
+  parsedLayers = [];
+  invalidateLayerMeshCache();
+  allMoves = [];
+  if (currentToolpathGroup) {
+    scene.remove(currentToolpathGroup);
+    currentToolpathGroup = null;
+  }
+  currentToolpathGroup = new THREE.Group();
+  scene.add(currentToolpathGroup);
+
+  const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
+  const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
+  const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
+  const vis = {
+    outerWall: document.getElementById('chk-outer-wall').checked,
+    innerWall: document.getElementById('chk-inner-wall').checked,
+    infill: document.getElementById('chk-infill').checked,
+    solidSkin: document.getElementById('chk-solid-skin').checked,
+    bridge: document.getElementById('chk-bridge').checked,
+    overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
+    support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+    travel: document.getElementById('chk-travel').checked
+  };
+  const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+  const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
+
+  const layerSlider = document.getElementById('layer-slider');
+  const vLayerSlider = document.getElementById('v-layer-slider');
+  let isUserScrubbing = false;
+
+  const scrubHandler = () => { isUserScrubbing = true; };
+  if (layerSlider) {
+    layerSlider.addEventListener('input', scrubHandler, { once: true });
+    layerSlider.min = 0;
+    layerSlider.max = 0;
+    layerSlider.value = 0;
+  }
+  if (vLayerSlider) {
+    vLayerSlider.addEventListener('input', scrubHandler, { once: true });
+    vLayerSlider.min = 0;
+    vLayerSlider.max = 0;
+    vLayerSlider.value = 0;
+  }
+
+  const fileName = '3d_benchy.stl (Live Pipeline)';
+  document.getElementById('hud-file-name').textContent = fileName;
+  const pill = document.getElementById('hud-file-name-pill');
+  if (pill) pill.textContent = fileName;
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  let totalLayers = 0;
+
+  try {
+    const res = await fetch('/api/slice-stream');
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    if (!res.body || !res.body.getReader) {
+      throw new Error('ReadableStream not supported in this environment');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let partialLine = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (streamSessionId !== currentStreamSessionId) {
+        try { reader.cancel(); } catch (_) {}
+        return;
+      }
+      if (done) break;
+
+      partialLine += decoder.decode(value, { stream: true });
+      const lines = partialLine.split('\n');
+      partialLine = lines.pop(); // Retain incomplete trailing token
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line || !line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+
+        let ev;
+        try {
+          ev = JSON.parse(payload);
+        } catch (parseErr) {
+          console.warn('[Slicer Stream] JSON parse error:', parseErr, payload);
+          continue;
+        }
+
+        if (ev.event === 'stage') {
+          Telemetry.log('info', `[Pipeline Stage: ${ev.stage.toUpperCase()}] ${ev.message}`);
+          const pct = Math.round((ev.progress || 0) * 100);
+          updateStreamProgressPill(ev.message, pct, `Stage: ${ev.stage.toUpperCase()} (${pct}%)`);
+          if (ev.total_layers) {
+            totalLayers = ev.total_layers;
+            if (layerSlider) layerSlider.max = totalLayers - 1;
+            if (vLayerSlider) vLayerSlider.max = totalLayers - 1;
+          }
+        } else if (ev.event === 'layer') {
+          const layerIdx = ev.layer;
+          totalLayers = ev.total_layers || totalLayers;
+          if (layerSlider && layerSlider.max < totalLayers - 1) {
+            layerSlider.max = totalLayers - 1;
+            if (vLayerSlider) vLayerSlider.max = totalLayers - 1;
+          }
+
+          const rawMoves = ev.moves || [];
+          const moves = [];
+          for (let m = 0; m < rawMoves.length; m++) {
+            const [x1, y1, z1, x2, y2, z2, spd, isExt, roleCode] = rawMoves[m];
+            const isExtrude = (isExt === 1);
+            let role = 'travel';
+            if (!isExtrude || roleCode === 0) role = 'travel';
+            else if (roleCode === 1) role = 'outerWall';
+            else if (roleCode === 2) role = 'innerWall';
+            else if (roleCode === 3) role = 'solidSkin';
+            else if (roleCode === 4) role = 'infill';
+            else if (roleCode === 5) role = 'bridge';
+            else if (roleCode === 6) role = 'support';
+            else if (roleCode === 7) role = 'overhang';
+            else role = 'outerWall';
+
+            if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1;
+            if (y1 < minY) minY = y1; if (y1 > maxY) maxY = y1;
+            if (z1 < minZ) minZ = z1; if (z1 > maxZ) maxZ = z1;
+            if (x2 < minX) minX = x2; if (x2 > maxX) maxX = x2;
+            if (y2 < minY) minY = y2; if (y2 > maxY) maxY = y2;
+            if (z2 < minZ) minZ = z2; if (z2 > maxZ) maxZ = z2;
+
+            const moveObj = {
+              x1, y1, z1,
+              x2, y2, z2,
+              f: spd * 60.0,
+              isExtrude,
+              role,
+              layerIndex: layerIdx,
+              nozzleTemp,
+              partFanPwm: (layerIdx === 0 ? 0 : 255),
+              nominalWidthMm: isExtrude ? 0.42 : 0,
+              nominalHeightMm: isExtrude ? 0.20 : 0,
+              durationS: 0
+            };
+            moves.push(moveObj);
+            allMoves.push(moveObj);
+          }
+
+          parsedLayers[layerIdx] = {
+            z: ev.z,
+            durationS: ev.duration_s || 0.1,
+            cumulativeTimeS: ev.cumulative_time_s || 0,
+            filamentMm: ev.filament_mm || 0,
+            moves
+          };
+
+          // Materialize volumetric 3D beads directly on the bed
+          const entry = buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
+          if (entry) {
+            currentToolpathGroup.add(entry.group);
+            cachedLayerMeshes[layerIdx] = entry;
+          } else {
+            cachedLayerMeshes[layerIdx] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
+          }
+
+          if (!isUserScrubbing) {
+            if (layerSlider) layerSlider.value = layerIdx;
+            if (vLayerSlider) vLayerSlider.value = layerIdx;
+            const disp = document.getElementById('layer-range-display');
+            if (disp) disp.textContent = layerIdx;
+            updateLayerDisplay(layerIdx);
+            updateNozzlePosition(layerIdx, 1.0);
+          }
+
+          const pct = totalLayers > 0 ? Math.round(((layerIdx + 1) / totalLayers) * 100) : 50;
+          updateStreamProgressPill(`Optimizing Layer ${layerIdx + 1} / ${totalLayers}`, pct, `${layerIdx + 1}/${totalLayers} (${pct}%) · Z=${ev.z.toFixed(2)}mm`);
+          requestRender();
+        } else if (ev.event === 'complete') {
+          Telemetry.log('info', `[Slicer Stream] Complete: ${ev.total_layers} layers in ${ev.duration_s ? ev.duration_s.toFixed(1) : 0}s (${ev.filament_m || 0}m).`);
+        } else if (ev.event === 'error') {
+          throw new Error(ev.message || 'Slicer streaming error');
+        }
+      }
+    }
+
+    if (streamSessionId !== currentStreamSessionId) return;
+
+    if (isFinite(minX)) {
+      globalBounds = {
+        dx: Math.max(0, maxX - minX).toFixed(1),
+        dy: Math.max(0, maxY - minY).toFixed(1),
+        dz: Math.max(0, maxZ - minZ).toFixed(1),
+        cx: (minX + maxX) / 2 || 110,
+        cy: (minY + maxY) / 2 || 110,
+        cz: (minZ + maxZ) / 2 || 24
+      };
+    }
+
+    const finalLayers = parsedLayers.length;
+    let totalDurationS = 0;
+    let totalFilamentMm = 0;
+    for (let i = 0; i < parsedLayers.length; i++) {
+      if (parsedLayers[i]) {
+        totalDurationS += parsedLayers[i].durationS || 0;
+        totalFilamentMm += parsedLayers[i].filamentMm || 0;
+      }
+    }
+    document.getElementById('meta-layers').textContent = finalLayers;
+    document.getElementById('meta-time').textContent = (totalDurationS / 60.0).toFixed(1) + ' min';
+    document.getElementById('meta-filament').textContent = ((totalFilamentMm || finalLayers * 62) / 1000.0).toFixed(2) + ' m';
+    document.getElementById('meta-temps').textContent = `${nozzleTemp}°C / 60°C`;
+    document.getElementById('card-gx-meta').style.display = 'block';
+
+    if (!isUserScrubbing && finalLayers > 0) {
+      const topLayer = finalLayers - 1;
+      if (layerSlider) { layerSlider.max = topLayer; layerSlider.value = topLayer; }
+      if (vLayerSlider) { vLayerSlider.max = topLayer; vLayerSlider.value = topLayer; }
+      const disp = document.getElementById('layer-range-display');
+      if (disp) disp.textContent = topLayer;
+      updateLayerDisplay(topLayer);
+      updateNozzlePosition(topLayer, 1.0);
+    }
+
+    synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
+    hideStreamProgressPill();
+    hideLoading();
+    Telemetry.log('info', `[Slicer Stream] Live optimization and real-time streaming finished: All ${finalLayers} layers visualized.`);
+    requestRender();
+
+  } catch (err) {
+    if (streamSessionId !== currentStreamSessionId) return;
+    Telemetry.log('warn', `Live slice stream failed: ${err.message}. Falling back to benchy.vir...`);
+    hideStreamProgressPill();
+    hideLoading();
+    streamVirContainerFromUrl('benchy.vir', 'benchy.vir');
+  } finally {
+    if (btnReSlice) {
+      btnReSlice.disabled = false;
+      btnReSlice.innerHTML = origBtnHtml;
+    }
+  }
+}
+
+window.streamLiveSlicePipeline = streamLiveSlicePipeline;
+
 const btnReSlice = document.getElementById('btn-re-slice-stream');
 if (btnReSlice) {
-  btnReSlice.addEventListener('click', async () => {
-    showStreamProgressPill('Executing VectraFW Core Slicer...', 0, 'Slicing...');
-    Telemetry.log('info', 'Invoking high-speed live slicer: target/release/vectra-cli slice 3d_benchy.stl benchy.vir...');
-    try {
-      const res = await fetch('/api/slice', { method: 'POST' });
-      const data = await res.json();
-      if (data.status === 'ok') {
-        Telemetry.log('info', `Slice complete in ${data.duration_s.toFixed(2)}s (${data.layers} layers). Initiating live stream...`);
-        streamVirContainerFromUrl('benchy.vir?t=' + Date.now(), 'benchy.vir');
-      } else {
-        throw new Error(data.message || 'Slicer returned error');
-      }
-    } catch (err) {
-      Telemetry.log('warn', 'Live slice API call failed: ' + err.message + '; streaming current benchy.vir');
-      streamVirContainerFromUrl('benchy.vir', 'benchy.vir');
-    }
+  btnReSlice.addEventListener('click', () => {
+    streamLiveSlicePipeline();
   });
 }
 
