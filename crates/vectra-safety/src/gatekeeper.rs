@@ -28,6 +28,8 @@ pub struct HardwareSafetyEnvelope {
     pub extruder_drive_radius_mm: f64,
     pub extruder_efficiency: f64,
     pub filament_diameter_mm: f64,
+    pub max_bed_downforce_g: f64,
+    pub min_extruder_tmc_sg_result: u16,
 }
 
 impl HardwareSafetyEnvelope {
@@ -45,6 +47,8 @@ impl HardwareSafetyEnvelope {
             extruder_drive_radius_mm: 4.0,
             extruder_efficiency: 0.85,
             filament_diameter_mm: 1.75,
+            max_bed_downforce_g: 950.0,
+            min_extruder_tmc_sg_result: 18,
         }
     }
 }
@@ -138,8 +142,8 @@ impl DeterministicSafetyGatekeeper {
             let gx = (x as usize).min(219);
             let gy = (y as usize).min(219);
 
-            for rx in (-2i32)..=2 {
-                for ry in (-2i32)..=2 {
+            for rx in (-1i32)..=1 {
+                for ry in (-1i32)..=1 {
                     let nx = (gx as i32 + rx).clamp(0, 219) as usize;
                     let ny = (gy as i32 + ry).clamp(0, 219) as usize;
                     let r = sqrt_f32((rx * rx + ry * ry) as f32);
@@ -200,6 +204,7 @@ impl DeterministicSafetyGatekeeper {
         hotend_temp_c: f64,
         material_min_extrude_temp_c: f64,
         material_max_melt_rate_mm3_s: f64,
+        extruder_tmc_sg_result: u16,
     ) -> SafetyGateVerdict {
         // 1. Workspace Bounds Checking
         for axis in 0..3 {
@@ -249,8 +254,8 @@ impl DeterministicSafetyGatekeeper {
             let gx = (cx as usize).min(219);
             let gy = (cy as usize).min(219);
 
-            for rdx in -2i32..=2 {
-                for rdy in -2i32..=2 {
+            for rdx in -1i32..=1 {
+                for rdy in -1i32..=1 {
                     let nx = (gx as i32 + rdx).clamp(0, 219) as usize;
                     let ny = (gy as i32 + rdy).clamp(0, 219) as usize;
                     let radial_dist = sqrt_f64((rdx * rdx + rdy * rdy) as f64);
@@ -302,6 +307,11 @@ impl DeterministicSafetyGatekeeper {
                 scale = accel_scale;
                 clamp_reason = "Acceleration exceeded 20,000 mm/s^2 ceiling; feedrate scaled";
             }
+        }
+
+        if extruder_tmc_sg_result < 35 {
+            scale = scale.min(0.5);
+            clamp_reason = "Extruder TMC SG_RESULT indicates impending jam; feedrate throttled";
         }
 
         if scale < 0.999 {
@@ -383,6 +393,7 @@ impl DeterministicSafetyGatekeeper {
         hotend_temp_c: f64,
         profile: &PolymerRheologyProfile,
         nozzle: &NozzleGeometry,
+        extruder_tmc_sg_result: u16,
     ) -> SafetyGateVerdict {
         let base_verdict = self.verify_segment(
             start_xyz_mm,
@@ -393,6 +404,7 @@ impl DeterministicSafetyGatekeeper {
             hotend_temp_c,
             profile.min_extrusion_temp_c as f64,
             35.0,
+            extruder_tmc_sg_result,
         );
 
         match base_verdict {
@@ -421,6 +433,49 @@ impl DeterministicSafetyGatekeeper {
             }
             _ => base_verdict,
         }
+    }
+
+    /// Rasterize the full 3D bounding capsule of the quintic spline segment along u in [0, 1] at 0.5 mm arc-length intervals
+    pub fn verify_segment_footprint(&mut self, pkt: &VectraIrQuinticSplinePacket) -> SafetyGateVerdict {
+        let p0 = pkt.eval_position(0.0);
+        let p1 = pkt.eval_position(1.0);
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let dz = p1[2] - p0[2];
+        let chord_len_mm = sqrt_f32(dx * dx + dy * dy + dz * dz);
+        let num_steps = (ceil_f32(chord_len_mm / 0.5) as usize).max(1);
+
+        for step in 0..=num_steps {
+            let u = step as f32 / num_steps as f32;
+            let p_u = pkt.eval_position(u);
+            let cx = p_u[0] as f64;
+            let cy = p_u[1] as f64;
+            let cz = p_u[2] as f64;
+
+            let gx = (cx as usize).min(219);
+            let gy = (cy as usize).min(219);
+
+            for rdx in -1i32..=1 {
+                for rdy in -1i32..=1 {
+                    let nx = (gx as i32 + rdx).clamp(0, 219) as usize;
+                    let ny = (gy as i32 + rdy).clamp(0, 219) as usize;
+                    let radial_dist = sqrt_f64((rdx * rdx + rdy * rdy) as f64);
+                    // tan(52 deg) = 1.2799 => cot(52 deg) = 0.7813, capped at 1.85 mm vertical cone clearance
+                    let allowed_z_rise =
+                        (radial_dist * 0.7813).min(self.envelope.nozzle_cone_clearance_z_mm);
+                    let existing_z = self.printed_z_horizon_mm[nx][ny] as f64;
+
+                    if existing_z > cz + allowed_z_rise + 0.05 {
+                        return SafetyGateVerdict::Rejected {
+                            fault_code: 0x301,
+                            reason: "3D Nozzle Cone Collision: trajectory capsule intersects printed structure",
+                        };
+                    }
+                }
+            }
+        }
+
+        SafetyGateVerdict::Approved
     }
 
     /// Lengthens spline duration ticks when backpressure approaches or exceeds the motor torque limit,

@@ -20,6 +20,40 @@ mod tests {
     use super::thermal_observer::*;
 
     #[test]
+    fn test_nozzle_cone_collision() {
+        let mut gate = DeterministicSafetyGatekeeper::new_ad5m_default();
+
+        // Pre-fill a localized area in printed_z_horizon_mm to 5.0mm height
+        let _ = gate.verify_and_rasterize_segment(
+            [100.0, 100.0, 5.0],
+            [102.0, 100.0, 5.0],
+            8.0,
+            220.0,
+            60.0,
+        );
+
+        // Attempt to route a segment at Z=4.0mm through it
+        let v2 = gate.verify_segment(
+            [99.0, 100.0, 4.0],
+            [101.0, 100.0, 4.0],
+            10.0,
+            1000.0,
+            1.0,
+            200.0,
+            170.0,
+            15.0,
+            45,
+        );
+        assert!(matches!(
+            v2,
+            SafetyGateVerdict::Rejected {
+                fault_code: 0x301,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn test_3d_nozzle_clearance_cone_collision_detection() {
         let mut gate = DeterministicSafetyGatekeeper::new_ad5m_default();
 
@@ -64,6 +98,7 @@ mod tests {
             220.0,
             190.0,
             25.0,
+            45,
         );
         assert!(matches!(
             out_bounds,
@@ -83,6 +118,7 @@ mod tests {
             285.0,
             190.0,
             25.0,
+            45,
         );
         assert!(matches!(
             over_temp,
@@ -102,6 +138,7 @@ mod tests {
             160.0,
             190.0,
             25.0,
+            45,
         );
         assert!(matches!(
             cold_ext,
@@ -121,6 +158,7 @@ mod tests {
             220.0,
             190.0,
             20.0,
+            45,
         );
         assert!(matches!(
             clamped,
