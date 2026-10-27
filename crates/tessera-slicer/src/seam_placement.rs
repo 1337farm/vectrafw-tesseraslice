@@ -42,22 +42,64 @@ impl Default for SeamPolicy {
 /// `1.0` so a duplicated vertex is never chosen as a seam.
 fn corner_metrics(vertices: &[[f64; 2]]) -> impl Iterator<Item = f64> + '_ {
     let n = vertices.len();
-    (0..n).map(move |i| {
-        let prev = vertices[(i + n - 1) % n];
-        let cur = vertices[i];
-        let next = vertices[(i + 1) % n];
-        let in_x = cur[0] - prev[0];
-        let in_y = cur[1] - prev[1];
-        let out_x = next[0] - cur[0];
-        let out_y = next[1] - cur[1];
-        let in_len = sqrt_f64(in_x * in_x + in_y * in_y);
-        let out_len = sqrt_f64(out_x * out_x + out_y * out_y);
-        if in_len > 1e-6 && out_len > 1e-6 {
-            (in_x * out_x + in_y * out_y) / (in_len * out_len)
-        } else {
-            1.0
+
+    struct CornerMetricsIter<'a> {
+        vertices: &'a [[f64; 2]],
+        n: usize,
+        i: usize,
+        in_x: f64,
+        in_y: f64,
+        in_len: f64,
+    }
+
+    impl<'a> Iterator for CornerMetricsIter<'a> {
+        type Item = f64;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            if self.i >= self.n {
+                return None;
+            }
+
+            let cur = self.vertices[self.i];
+            let next = if self.i + 1 < self.n { self.vertices[self.i + 1] } else { self.vertices[0] };
+
+            let out_x = next[0] - cur[0];
+            let out_y = next[1] - cur[1];
+            let out_len = sqrt_f64(out_x * out_x + out_y * out_y);
+
+            let result = if self.in_len > 1e-6 && out_len > 1e-6 {
+                (self.in_x * out_x + self.in_y * out_y) / (self.in_len * out_len)
+            } else {
+                1.0
+            };
+
+            self.i += 1;
+            self.in_x = out_x;
+            self.in_y = out_y;
+            self.in_len = out_len;
+
+            Some(result)
         }
-    })
+    }
+
+    let (in_x, in_y, in_len) = if n > 0 {
+        let cur = vertices[0];
+        let prev = vertices[n - 1];
+        let ix = cur[0] - prev[0];
+        let iy = cur[1] - prev[1];
+        (ix, iy, sqrt_f64(ix * ix + iy * iy))
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+
+    CornerMetricsIter {
+        vertices,
+        n,
+        i: 0,
+        in_x,
+        in_y,
+        in_len,
+    }
 }
 
 /// Weight of the previous-seam distance term in [`SeamPolicy::SharpestCornerAligned`].

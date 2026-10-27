@@ -106,24 +106,26 @@ pub fn offset_polygon_contour(
 
     let mut out_pts = Vec::with_capacity(n);
 
+    let mut curr = contour.vertices[0];
+    let prev = contour.vertices[n - 1];
+
+    let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
+    let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
+    let mut n1 = if l1 >= 1e-9 { [sign * e1[1] / l1, -sign * e1[0] / l1] } else { [0.0, 0.0] };
+
     for i in 0..n {
-        let prev = contour.vertices[(i + n - 1) % n];
-        let curr = contour.vertices[i];
-        let next = contour.vertices[(i + 1) % n];
+        let next = if i + 1 < n { contour.vertices[i + 1] } else { contour.vertices[0] };
 
-        let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
         let e2 = [next[0] - curr[0], next[1] - curr[1]];
-
-        let l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
         let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
+        let n2 = if l2 >= 1e-9 { [sign * e2[1] / l2, -sign * e2[0] / l2] } else { [0.0, 0.0] };
 
         if l1 < 1e-9 || l2 < 1e-9 {
+            curr = next;
+            l1 = l2;
+            n1 = n2;
             continue;
         }
-
-        // Outward unit normals for CCW loop: (sign * dy/l, -sign * dx/l)
-        let n1 = [sign * e1[1] / l1, -sign * e1[0] / l1];
-        let n2 = [sign * e2[1] / l2, -sign * e2[0] / l2];
 
         // Vertex bisector
         let bx = n1[0] + n2[0];
@@ -161,6 +163,10 @@ pub fn offset_polygon_contour(
         };
 
         out_pts.push([curr[0] + ox, curr[1] + oy]);
+
+        curr = next;
+        l1 = l2;
+        n1 = n2;
     }
 
     if out_pts.len() < 3 {

@@ -51,23 +51,26 @@ impl CoolingFinPass {
                 continue;
             }
 
+            let mut p_curr = contour.vertices[0];
+            let p_prev = contour.vertices[n - 1];
+
+            let e1 = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]];
+            let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
+            let mut u1 = if l1 >= 1e-4 { [e1[0] / l1, e1[1] / l1] } else { [0.0, 0.0] };
+
             for i in 0..n {
-                let p_prev = contour.vertices[(i + n - 1) % n];
-                let p_curr = contour.vertices[i];
-                let p_next = contour.vertices[(i + 1) % n];
+                let p_next = if i + 1 < n { contour.vertices[i + 1] } else { contour.vertices[0] };
 
-                let e1 = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]];
                 let e2 = [p_next[0] - p_curr[0], p_next[1] - p_curr[1]];
-
-                let l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
                 let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
+                let u2 = if l2 >= 1e-4 { [e2[0] / l2, e2[1] / l2] } else { [0.0, 0.0] };
 
                 if l1 < 1e-4 || l2 < 1e-4 {
+                    p_curr = p_next;
+                    l1 = l2;
+                    u1 = u2;
                     continue;
                 }
-
-                let u1 = [e1[0] / l1, e1[1] / l1];
-                let u2 = [e2[0] / l2, e2[1] / l2];
 
                 // Convex turn in CCW contour has cross > 0
                 let cross = u1[0] * u2[1] - u1[1] * u2[0];
@@ -117,6 +120,10 @@ impl CoolingFinPass {
                         role_tag: "Fin::AntiWarpMouseEar",
                     });
                 }
+
+                p_curr = p_next;
+                l1 = l2;
+                u1 = u2;
             }
         }
 
