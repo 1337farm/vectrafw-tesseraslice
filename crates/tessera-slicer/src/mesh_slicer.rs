@@ -43,15 +43,19 @@ pub type VariableWidthBead = crate::ecs_world::ExtrusionBeadComponent;
 impl PolygonContour2D {
     /// Computes the signed 2D shoelace area ($\text{mm}^2$). Positive = CCW outer contour, Negative = CW hole.
     pub fn compute_signed_area(pts: &[[f64; 2]]) -> f64 {
-        if pts.len() < 3 {
+        let n = pts.len();
+        if n < 3 {
             return 0.0;
         }
         let mut sum = 0.0;
-        for i in 0..pts.len() {
+        for i in 0..n - 1 {
             let p = pts[i];
-            let q = pts[(i + 1) % pts.len()];
+            let q = pts[i + 1];
             sum += p[0] * q[1] - q[0] * p[1];
         }
+        let p = pts[n - 1];
+        let q = pts[0];
+        sum += p[0] * q[1] - q[0] * p[1];
         0.5 * sum
     }
 
@@ -68,32 +72,50 @@ impl PolygonContour2D {
             -1.0
         };
 
-        for i in 0..n {
-            let prev = self.vertices[(i + n - 1) % n];
-            let curr = self.vertices[i];
-            let next = self.vertices[(i + 1) % n];
+        let mut curr_x = self.vertices[0][0];
+        let mut curr_y = self.vertices[0][1];
 
-            let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
-            let e2 = [next[0] - curr[0], next[1] - curr[1]];
-            let l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]).max(1e-6);
-            let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]).max(1e-6);
+        let prev_x = self.vertices[n - 1][0];
+        let prev_y = self.vertices[n - 1][1];
+
+        let e1x = curr_x - prev_x;
+        let e1y = curr_y - prev_y;
+        let l1 = sqrt_f64(e1x * e1x + e1y * e1y).max(1e-6);
+        let mut n1x = -sign * e1y / l1;
+        let mut n1y = sign * e1x / l1;
+
+        for i in 0..n {
+            let next_idx = if i + 1 == n { 0 } else { i + 1 };
+            let next_x = self.vertices[next_idx][0];
+            let next_y = self.vertices[next_idx][1];
+
+            let e2x = next_x - curr_x;
+            let e2y = next_y - curr_y;
+            let l2 = sqrt_f64(e2x * e2x + e2y * e2y).max(1e-6);
 
             // Inward unit normals for CCW loop: (-dy, dx)
-            let n1 = [-sign * e1[1] / l1, sign * e1[0] / l1];
-            let n2 = [-sign * e2[1] / l2, sign * e2[0] / l2];
+            let n2x = -sign * e2y / l2;
+            let n2y = sign * e2x / l2;
 
-            let bx = n1[0] + n2[0];
-            let by = n1[1] + n2[1];
+            let bx = n1x + n2x;
+            let by = n1y + n2y;
             let b_len = sqrt_f64(bx * bx + by * by);
+
             let (ox, oy) = if b_len > 1e-4 {
-                let cos_half = (bx * n1[0] + by * n1[1]) / b_len;
+                let cos_half = (bx * n1x + by * n1y) / b_len;
                 let miter = (inset_mm / cos_half.max(0.35)).min(inset_mm * 2.5);
                 ((bx / b_len) * miter, (by / b_len) * miter)
             } else {
-                (n1[0] * inset_mm, n1[1] * inset_mm)
+                (n1x * inset_mm, n1y * inset_mm)
             };
 
-            out_pts.push([curr[0] + ox, curr[1] + oy]);
+            out_pts.push([curr_x + ox, curr_y + oy]);
+
+            // Shift state for next iteration
+            curr_x = next_x;
+            curr_y = next_y;
+            n1x = n2x;
+            n1y = n2y;
         }
 
         let area = Self::compute_signed_area(&out_pts);

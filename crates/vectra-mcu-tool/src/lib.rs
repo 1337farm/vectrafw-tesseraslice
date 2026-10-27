@@ -9,6 +9,7 @@ pub mod interrupts;
 pub mod lis2dw12;
 pub mod luenberger_observer;
 pub mod registers;
+pub mod thermal;
 pub mod resonance_sweep;
 pub mod sensors;
 pub mod tool_executive;

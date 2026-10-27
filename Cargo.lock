@@ -67,6 +67,10 @@ name = "vectra-core"
 version = "0.1.0"
 
 [[package]]
+name = "vectra-drivers"
+version = "0.1.0"
+
+[[package]]
 name = "vectra-e2e-tests"
 version = "0.1.0"
 dependencies = [
