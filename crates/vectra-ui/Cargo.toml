@@ -2,9 +2,9 @@
 name = "vectra-ui"
 version = "0.1.0"
 edition = "2024"
-
-[build-dependencies]
-ttf-parser = { version = "0.25.1", features = ["std"] }
-fontdue = "0.9.5"
+build = "build.rs"
 
 [dependencies]
+
+[build-dependencies]
+rusttype = "0.9"

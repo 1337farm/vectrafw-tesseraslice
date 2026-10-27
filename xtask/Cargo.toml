@@ -4,5 +4,3 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-fontdue = "0.9.5"
-image = "0.25.10"
