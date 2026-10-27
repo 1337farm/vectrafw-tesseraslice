@@ -41,6 +41,7 @@ use crate::polygon_clipper::{
 };
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
+use crate::seam_placement::{select_seam_index, SeamPolicy};
 use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
@@ -85,6 +86,8 @@ pub struct TesseraStreamingPipeline {
     pub next_contours_stack: Vec<Vec<PolygonContour2D>>,
     pub last_layer_exit_xy: Option<[f64; 2]>,
     pub last_seam_xy: Option<[f64; 2]>,
+    /// Where each closed perimeter loop starts and ends.
+    pub seam_policy: SeamPolicy,
 }
 
 impl TesseraStreamingPipeline {
@@ -104,6 +107,7 @@ impl TesseraStreamingPipeline {
             next_contours_stack: Vec::new(),
             last_layer_exit_xy: None,
             last_seam_xy: None,
+            seam_policy: SeamPolicy::default(),
         }
     }
 
@@ -504,55 +508,15 @@ impl TesseraStreamingPipeline {
                 }) * flow_mult;
 
                 let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
-                if vertices_2d.len() >= 3 {
-                    let mut best_idx = 0usize;
-                    let mut best_score = f64::MAX;
-                    let n_pts = vertices_2d.len();
-
-                    for i in 0..n_pts {
-                        let prev_p = vertices_2d[(i + n_pts - 1) % n_pts];
-                        let cur_p = vertices_2d[i];
-                        let next_p = vertices_2d[(i + 1) % n_pts];
-
-                        let v1x = cur_p[0] - prev_p[0];
-                        let v1y = cur_p[1] - prev_p[1];
-                        let v2x = next_p[0] - cur_p[0];
-                        let v2y = next_p[1] - cur_p[1];
-
-                        let len1 = sqrt_f64(v1x * v1x + v1y * v1y);
-                        let len2 = sqrt_f64(v2x * v2x + v2y * v2y);
-
-                        // Corner angle metric: dot product normalized. Smaller (more negative) = sharper corner.
-                        let corner_metric = if len1 > 1e-6 && len2 > 1e-6 {
-                            (v1x * v2x + v1y * v2y) / (len1 * len2)
-                        } else {
-                            1.0
-                        };
-
-                        // Vertical alignment bonus if last_seam_xy is available
-                        let align_dist = if let Some(last_seam) = self.last_seam_xy {
-                            let dx = cur_p[0] - last_seam[0];
-                            let dy = cur_p[1] - last_seam[1];
-                            sqrt_f64(dx * dx + dy * dy)
-                        } else {
-                            0.0
-                        };
-
-                        // Combined score: prioritize sharp corner, but heavily favor proximity to previous seam
-                        // corner_metric in [-1, 1], align_dist in mm.
-                        let score = corner_metric + (align_dist * 0.25);
-                        if score < best_score {
-                            best_score = score;
-                            best_idx = i;
-                        }
-                    }
-
-                    if best_idx > 0 {
-                        vertices_2d.rotate_left(best_idx);
-                    }
-                    if ring == 0 {
-                        self.last_seam_xy = Some(vertices_2d[0]);
-                    }
+                // The seam is a policy choice, not a property of the contour:
+                // `seam_policy` decides which vertex the loop starts at.
+                let seam_idx =
+                    select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
+                if seam_idx > 0 {
+                    vertices_2d.rotate_left(seam_idx);
+                }
+                if ring == 0 && !vertices_2d.is_empty() {
+                    self.last_seam_xy = Some(vertices_2d[0]);
                 }
 
                 let mut vertices: Vec<BeadVertex> = vertices_2d

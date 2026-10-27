@@ -27,6 +27,7 @@ pub mod plugin_hooks;
 pub mod polygon_clipper;
 pub mod purge_ooze;
 pub mod scarf_seam;
+pub mod seam_placement;
 pub mod slm_gbnf_compiler;
 pub mod solid_layers;
 pub mod stl_parser;
@@ -42,6 +43,7 @@ pub use adhesion::{
 pub use ecs_world::VariableWidthBead;
 pub use ingest_vault::StlTriangle;
 pub use mesh_slicer::{coalesce_bead_knots_adaptive, ClosedContour};
+pub use seam_placement::{select_seam_index, SeamPolicy};
 pub use tessera_vfa_and_brick::*;
 
 #[cfg(test)]
@@ -2046,3 +2048,64 @@ mod tests {
 }
 
 
+
+#[cfg(test)]
+mod seam_wiring_tests {
+    use alloc::vec;
+    use super::intent_solver::IntentVector;
+    use super::mesh_slicer::PolygonContour2D;
+    use super::pipeline::TesseraStreamingPipeline;
+    use super::seam_placement::SeamPolicy;
+
+    fn square() -> PolygonContour2D {
+        PolygonContour2D {
+            vertices: vec![[30.0, 30.0], [60.0, 30.0], [60.0, 60.0], [30.0, 60.0]],
+            signed_area_mm2: 900.0,
+        }
+    }
+
+    fn first_outer_vertex(pipeline: &TesseraStreamingPipeline) -> [f64; 2] {
+        pipeline
+            .world
+            .beads
+            .values()
+            .find(|b| b.role_tag == "Perimeter::Outer")
+            .map(|b| [b.vertices[0].x, b.vertices[0].y])
+            .expect("an outer perimeter bead")
+    }
+
+    fn slice_layer_zero(policy: SeamPolicy) -> [f64; 2] {
+        let mut pipeline =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipeline.seam_policy = policy;
+        let _ = pipeline.execute_full_layer_with_infill_and_supports(
+            &[square()],
+            &[],
+            0,
+            10,
+            super::infill_patterns::InfillPatternKind::Grid,
+            0.20,
+            60.0,
+        );
+        first_outer_vertex(&pipeline)
+    }
+
+    #[test]
+    fn seam_policy_reaches_the_outer_perimeter() {
+        // A square scores every corner the same, so the default falls back to the
+        // first vertex while `Rear` jumps to the top-right corner. If the policy
+        // were not wired through, both would start at the same place.
+        let default_start = slice_layer_zero(SeamPolicy::default());
+        let rear_start = slice_layer_zero(SeamPolicy::Rear);
+        assert!(
+            (default_start[0] - 30.0).abs() < 1.0 && (default_start[1] - 30.0).abs() < 1.0,
+            "default seam should sit on the first corner, got {:?}",
+            default_start
+        );
+        assert!(
+            (rear_start[0] - 60.0).abs() < 1.0 && (rear_start[1] - 60.0).abs() < 1.0,
+            "Rear seam should sit on the top-right corner, got {:?}",
+            rear_start
+        );
+    }
+}
