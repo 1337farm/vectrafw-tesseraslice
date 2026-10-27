@@ -1358,3 +1358,360 @@ impl TesseraStreamingPipeline {
         (all_packets, telemetry)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+    use crate::intent_solver::IntentVector;
+    use crate::plugin_hooks::SlicerPluginHook;
+    use alloc::boxed::Box;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn test_register_plugin_and_count() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        assert_eq!(pipe.plugin_count(), 0);
+        struct DummyHook;
+        impl SlicerPluginHook for DummyHook {
+            fn name(&self) -> &'static str { "Dummy" }
+            fn on_stage(&mut self, _stage: SlicerHookStage, _world: &mut SliceWorld, _ctx: &mut HookExecutionContext) {}
+        }
+        pipe.register_plugin(Box::new(DummyHook));
+        assert_eq!(pipe.plugin_count(), 1);
+    }
+
+    #[test]
+    fn test_speed_for_bead_overhang() {
+        let pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut bead = ExtrusionBeadComponent {
+            vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+            is_closed_loop: false,
+            role_tag: "Perimeter::Overhang::Severe",
+        };
+        let speed = pipe.speed_for_bead(&bead, 200.0);
+        assert!(speed < 200.0);
+        bead.role_tag = "Perimeter::Overhang::Medium";
+        let speed2 = pipe.speed_for_bead(&bead, 200.0);
+        assert!(speed2 < 200.0);
+        bead.role_tag = "Perimeter::Overhang::Mild";
+        let speed3 = pipe.speed_for_bead(&bead, 200.0);
+        assert!(speed3 < 200.0);
+        bead.role_tag = "Perimeter::Outer";
+        let speed4 = pipe.speed_for_bead(&bead, 200.0);
+        assert_eq!(speed4, 200.0);
+    }
+
+    #[test]
+    fn test_precompute_overhang_centroids() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0], 0,
+        );
+        pipe.precompute_overhang_centroids(&[tri]);
+        assert!(pipe.overhang_centroids.is_some());
+    }
+
+    #[test]
+    fn test_slice_vslab_layer() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0], 0,
+        );
+        let sorted = [tri];
+        let spawned = pipe.slice_vslab_layer(&sorted, 0, 5);
+        // May spawn 0 or more perimeters
+        let _ = spawned;
+    }
+
+    #[test]
+    fn test_execute_passes_and_compile_layer_basic() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        pipe.spawn_contour_perimeters(&[square], 0, 5);
+        let pkts = pipe.execute_passes_and_compile_layer(0, 200.0);
+        assert!(!pkts.is_empty());
+        for p in &pkts { assert!(p.verify()); }
+    }
+
+    #[test]
+    fn test_execute_passes_and_compile_layer_travel_opt() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_travel_opt = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        pipe.spawn_contour_perimeters(&[square], 0, 5);
+        let pkts = pipe.execute_passes_and_compile_layer(0, 200.0);
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_passes_and_compile_layer_sliding_window() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        // Execute layers 0..20 to trigger sliding window (SLIDING_WINDOW_LAYERS=16)
+        for i in 0..20 {
+            pipe.spawn_contour_perimeters(&[square.clone()], i, 20);
+            let _pkts = pipe.execute_passes_and_compile_layer(i, 200.0);
+        }
+        // No panic
+    }
+
+    #[test]
+    fn test_execute_full_layer_adaptive_layers() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_adaptive_layers = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let tri = QuantizedTriangleMicron::from_mm([50.0, 50.0, 0.0], [100.0, 50.0, 0.0], [75.0, 75.0, 2.0], 0);
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[tri], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_auto_brim() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.adhesion_kind = AdhesionKind::Brim;
+        pipe.profile.brim_loops = 0;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_with_holes() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let outer = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let hole = PolygonContour2D {
+            vertices: vec![[60.0, 60.0], [90.0, 60.0], [90.0, 90.0], [60.0, 90.0]],
+            signed_area_mm2: -900.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[outer, hole], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_with_previous_contours_overhang() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        // Layer 0 first
+        let _pkts0 = pipe.execute_full_layer_with_infill_and_supports(
+            &[square.clone()], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        // Layer 1 with same contour (no overhang)
+        let pkts1 = pipe.execute_full_layer_with_infill_and_supports(
+            &[square.clone()], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts1.is_empty());
+        // Layer 2 with smaller contour (overhang scenario)
+        let smaller = PolygonContour2D {
+            vertices: vec![[55.0, 55.0], [95.0, 55.0], [95.0, 95.0], [55.0, 95.0]],
+            signed_area_mm2: 1600.0,
+        };
+        let pkts2 = pipe.execute_full_layer_with_infill_and_supports(
+            &[smaller], &[], 2, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts2.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_with_overhang_centroids() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
+        pipe.precompute_overhang_centroids(&[QuantizedTriangleMicron::from_mm(
+            [50.0, 50.0, 2.0], [55.0, 60.0, 2.0], [60.0, 50.0, 2.0], 0,
+        )]);
+        assert!(pipe.overhang_centroids.is_some());
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_with_previous_contours_stack() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        // Set previous_contours_stack
+        pipe.previous_contours_stack = vec![vec![square.clone()]];
+        pipe.next_contours_stack = vec![vec![square.clone()]];
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_enable_ironing() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_ironing = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 9, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_enable_bridging() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_bridging = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_enable_fuzzy_skin() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_fuzzy_skin = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_enable_brick_stacking() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_brick_stacking = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_no_travel_opt() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_travel_opt = false;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_solid_skin_detection_disabled() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_solid_skin_detection = false;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_overhang_support_disabled() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.95, 0.5), 215.0);
+        // support_free = 0.95 >= 0.80 -> no supports
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_bottom_layer() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.adhesion_kind = AdhesionKind::Brim;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_execute_full_layer_top_layer() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square], &[], 9, 10, InfillPatternKind::Grid, 0.20, 200.0,
+        );
+        assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_vault_raw_triangles() {
+        let tri = QuantizedTriangleMicron::from_mm([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0], 0);
+        let raw = [tri];
+        let mut sorted = [QuantizedTriangleMicron::default(); 1];
+        let vault = TesseraStreamingPipeline::vault_raw_triangles(&raw, &mut sorted);
+        assert_eq!(vault.total_triangles, 1);
+    }
+
+    #[test]
+    fn test_analyze_and_auto_orient_mesh_empty() {
+        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut tris: Vec<QuantizedTriangleMicron> = Vec::new();
+        let telemetry = pipe.analyze_and_auto_orient_mesh(&mut tris);
+        assert_eq!(telemetry.dimensions_mm, [0.0, 0.0, 0.0]);
+    }
+}

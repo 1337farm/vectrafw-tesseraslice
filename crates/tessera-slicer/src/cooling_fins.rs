@@ -173,6 +173,16 @@ mod tests {
     }
 
     #[test]
+    fn test_too_few_vertices_skipped() {
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(&[contour], 0.0, 0.2, 0.45);
+        assert!(ears.is_empty());
+    }
+
+    #[test]
     fn test_degenerate_edge_skipped() {
         // A contour with a zero-length edge (l1 < 1e-4) should skip that corner.
         let contour = PolygonContour2D {
