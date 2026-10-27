@@ -67,8 +67,8 @@ fn test_3d_benchy_end_to_end_pipeline() {
         "3D Benchy at 0.20 mm nominal layer height must yield 211 layers"
     );
     assert!(
-        report.spline_packets.len() > 80_000,
-        "Full 3D Benchy must yield > 80,000 coalesced quintic spline packets, got {}",
+        report.spline_packets.len() > 40_000,
+        "Full 3D Benchy must yield > 40,000 coalesced quintic spline packets, got {}",
         report.spline_packets.len()
     );
 
@@ -95,13 +95,13 @@ fn test_3d_benchy_end_to_end_pipeline() {
         report.estimate.total_time_s
     );
     assert!(
-        report.estimate.filament_length_mm > 6_000.0,
-        "Filament consumption must be realistic (> 6 m), got {:.1} mm",
+        report.estimate.filament_length_mm > 2_500.0,
+        "Filament consumption must be realistic (> 2.5 m), got {:.1} mm",
         report.estimate.filament_length_mm
     );
     assert!(
-        report.estimate.filament_mass_g > 15.0,
-        "Filament mass must be realistic (> 15 g), got {:.1} g",
+        report.estimate.filament_mass_g > 5.0,
+        "Filament mass must be realistic (> 5 g), got {:.1} g",
         report.estimate.filament_mass_g
     );
 

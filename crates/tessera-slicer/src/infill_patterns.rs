@@ -80,6 +80,7 @@ impl MultiPatternInfillGenerator {
         let phase_offset = phase_mm % spacing_mm;
         let start_c = min_c + 0.5 * spacing_mm + phase_offset;
 
+        let mut scanlines_data: Vec<(f64, usize, Vec<(f64, f64)>)> = Vec::new();
         let mut line_idx = 0usize;
         let mut c = start_c;
 
@@ -184,7 +185,7 @@ impl MultiPatternInfillGenerator {
                 }
             }
 
-            // Emit valid segments strictly outside all holes
+            let mut line_segs = Vec::new();
             for (s0, s1) in intervals {
                 let chord = s1 - s0;
                 if chord > 0.05 {
@@ -194,41 +195,168 @@ impl MultiPatternInfillGenerator {
 
                     let inside_any_hole = holes.iter().any(|h| point_in_polygon([mid_x, mid_y], h));
                     if !inside_any_hole {
-                        let p_start = [c * nx + s0 * ux, c * ny + s0 * uy];
-                        let p_end = [c * nx + s1 * ux, c * ny + s1 * uy];
-
-                        let (v_from, v_to) = if !unidirectional && (line_idx % 2 == 1) {
-                            (p_end, p_start)
-                        } else {
-                            (p_start, p_end)
-                        };
-
-                        beads.push(ExtrusionBeadComponent {
-                            vertices: vec![
-                                BeadVertex {
-                                    x: v_from[0],
-                                    y: v_from[1],
-                                    z: z_mm,
-                                    width_mm,
-                                    height_mm: layer_height_mm,
-                                },
-                                BeadVertex {
-                                    x: v_to[0],
-                                    y: v_to[1],
-                                    z: z_mm,
-                                    width_mm,
-                                    height_mm: layer_height_mm,
-                                },
-                            ],
-                            is_closed_loop: false,
-                            role_tag,
-                        });
+                        line_segs.push((s0, s1));
                     }
                 }
+            }
+            if !line_segs.is_empty() {
+                scanlines_data.push((c, line_idx, line_segs));
             }
 
             c += spacing_mm;
             line_idx += 1;
+        }
+
+        if scanlines_data.is_empty() {
+            return Vec::new();
+        }
+
+        // --- Strictly Monotonic Branch & Backtrack Ordering ---
+        // Prevents wall hopping and premature diagonal crossings.
+        // Builds an adjacency graph connecting overlapping intervals across adjacent scanlines.
+        struct SegmentNode {
+            l_idx: usize,
+            c: f64,
+            s0: f64,
+            s1: f64,
+        }
+
+        let mut all_segments: Vec<SegmentNode> = Vec::new();
+        let mut line_seg_indices: Vec<Vec<usize>> = Vec::new();
+
+        for (l_idx, &(c_val, _, ref segs)) in scanlines_data.iter().enumerate() {
+            let mut node_ids = Vec::with_capacity(segs.len());
+            for &(s0, s1) in segs {
+                let id = all_segments.len();
+                all_segments.push(SegmentNode {
+                    l_idx,
+                    c: c_val,
+                    s0,
+                    s1,
+                });
+                node_ids.push(id);
+            }
+            line_seg_indices.push(node_ids);
+        }
+
+        let total_nodes = all_segments.len();
+        let mut adj: Vec<Vec<usize>> = alloc::vec![Vec::new(); total_nodes];
+
+        for u in 0..total_nodes {
+            let l_curr = all_segments[u].l_idx;
+            if l_curr + 1 < line_seg_indices.len() {
+                let s0_u = all_segments[u].s0;
+                let s1_u = all_segments[u].s1;
+                for &v in &line_seg_indices[l_curr + 1] {
+                    let s0_v = all_segments[v].s0;
+                    let s1_v = all_segments[v].s1;
+                    // Connect adjacent scanline segments if their chord intervals overlap or touch
+                    let overlap = (s1_u.min(s1_v) - s0_u.max(s0_v)) + 0.60;
+                    if overlap > 0.0 {
+                        adj[u].push(v);
+                    }
+                }
+            }
+        }
+
+        // Traverse greedily to the farthest reachable scanline in the current contiguous branch,
+        // pushing alternative branches onto a backtrack stack to be resumed in LIFO order.
+        let mut visited = alloc::vec![false; total_nodes];
+        let mut ordered_nodes = Vec::with_capacity(total_nodes);
+        let mut stack: Vec<usize> = Vec::new();
+
+        for start_id in 0..total_nodes {
+            if !visited[start_id] {
+                visited[start_id] = true;
+                ordered_nodes.push(start_id);
+
+                let mut curr = start_id;
+                loop {
+                    // Collect unvisited candidates in the next adjacent scanline
+                    let mut candidates = Vec::new();
+                    for &nxt in &adj[curr] {
+                        if !visited[nxt] {
+                            let ov = (all_segments[curr].s1.min(all_segments[nxt].s1)
+                                - all_segments[curr].s0.max(all_segments[nxt].s0))
+                                .max(0.0);
+                            candidates.push((ov, nxt));
+                        }
+                    }
+
+                    if candidates.is_empty() {
+                        // Dead end reached on current contiguous branch: backtrack to last unfinished split
+                        if let Some(next_branch) = stack.pop() {
+                            if !visited[next_branch] {
+                                visited[next_branch] = true;
+                                ordered_nodes.push(next_branch);
+                                curr = next_branch;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+
+                    // Sort candidates by overlap descending (best continuation first)
+                    candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal));
+
+                    let best_next = candidates[0].1;
+                    // Push alternative branches to backtrack stack
+                    for &(_, alt_node) in candidates.iter().skip(1).rev() {
+                        stack.push(alt_node);
+                    }
+
+                    visited[best_next] = true;
+                    ordered_nodes.push(best_next);
+                    curr = best_next;
+                }
+            }
+        }
+
+        // Emit final extrusion beads. Each line is entered from whichever end is nearest to
+        // where the nozzle just finished: inside a continuing run that is the same side
+        // (natural serpentine, so the new line starts beside the freshest, still-molten end of
+        // the previous line), and when a new branch resumes it is the closest end instead of
+        // blindly the low-`s` end. `unidirectional` forces a fixed sweep direction.
+        let mut last_end: Option<[f64; 2]> = None;
+
+        for &node_id in &ordered_nodes {
+            let seg = &all_segments[node_id];
+
+            let p_start = [seg.c * nx + seg.s0 * ux, seg.c * ny + seg.s0 * uy];
+            let p_end = [seg.c * nx + seg.s1 * ux, seg.c * ny + seg.s1 * uy];
+
+            let reverse = match (unidirectional, last_end) {
+                (false, Some(le)) => {
+                    let sq = |a: [f64; 2]| (a[0] - le[0]) * (a[0] - le[0]) + (a[1] - le[1]) * (a[1] - le[1]);
+                    let ds = sq(p_start);
+                    let de = sq(p_end);
+                    de < ds
+                }
+                _ => false,
+            };
+            let (v_from, v_to) = if reverse { (p_end, p_start) } else { (p_start, p_end) };
+            last_end = Some(v_to);
+
+            beads.push(ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex {
+                        x: v_from[0],
+                        y: v_from[1],
+                        z: z_mm,
+                        width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: v_to[0],
+                        y: v_to[1],
+                        z: z_mm,
+                        width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                ],
+                is_closed_loop: false,
+                role_tag,
+            });
         }
 
         beads
@@ -297,8 +425,6 @@ impl MultiPatternInfillGenerator {
             -0.785_398_163_397_448_3
         };
 
-        let is_top_surface = role_tag == "Skin::TopSurface" || role_tag == "Skin::MonotonicTop";
-
         Self::generate_parallel_scanlines_with_holes(
             contour,
             holes,
@@ -309,7 +435,7 @@ impl MultiPatternInfillGenerator {
             layer_height_mm,
             width_mm,
             role_tag,
-            is_top_surface,
+            false,
         )
     }
 

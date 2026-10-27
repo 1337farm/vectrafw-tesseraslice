@@ -1,0 +1,58 @@
+//! Debug tool: report why concentric wall offsets fail for one benchy layer's contours.
+use tessera_slicer::mesh_slicer::{stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon};
+use tessera_slicer::polygon_clipper::{generate_multiwall_perimeters, offset_polygon_contour};
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let stl = std::fs::read(&a[1]).unwrap();
+    let layer: u32 = a[2].parse().unwrap();
+    let h: f64 = a[3].parse().unwrap();
+    if a.len() > 4 {
+        let txt = std::fs::read_to_string(&a[4]).unwrap();
+        let v: Vec<[f64; 2]> = txt.lines().map(|l| { let mut it = l.split(' '); [it.next().unwrap().parse().unwrap(), it.next().unwrap().parse().unwrap()] }).collect();
+        let n = v.len();
+        for i in 0..n {
+            let (p, q) = (v[i], v[(i + 1) % n]);
+            let d = ((p[0]-q[0]).powi(2)+(p[1]-q[1]).powi(2)).sqrt();
+            if d < 0.2 { println!("short edge {i}: {d:.5} at {:?}", p); }
+        }
+        let c = tessera_slicer::mesh_slicer::PolygonContour2D { vertices: v, signed_area_mm2: 0.0 };
+        for area in [0.0, 580.12, -580.12] {
+            let cc = tessera_slicer::mesh_slicer::PolygonContour2D { vertices: c.vertices.clone(), signed_area_mm2: area };
+            let (w, i) = generate_multiwall_perimeters(&cc, 4, 0.42);
+            println!("stored area {area}: multiwall -> walls={} infill={}", w.len(), i.is_some());
+        }
+        for k in 0..5 {
+            let r = offset_polygon_contour(&c, -(k as f64 + 0.5) * 0.42, 2.5);
+            println!("exact contour offset k={k}: {}", r.is_some());
+        }
+        return;
+    }
+    let (mut tris, _) = vectra_cli::ingest_and_autocenter_mesh(&stl).unwrap();
+    tris.sort_unstable_by_key(|t| t.z_min_um());
+    let zmin = tris.iter().map(|t| t.z_min_um()).min().unwrap() as f64 / 1000.0;
+    let mut hz = ActiveSweepPlaneHorizon::new();
+    for l in 0..=layer {
+        let z = zmin + (l as f64 + 1.0) * h;
+        let segs = hz.advance_and_slice(&tris, z);
+        let cnts = stitch_segments_topological_fixed_point(&segs);
+        if l != layer { continue; }
+        println!("layer {} z={:.3}: {} contours", l, z, cnts.len());
+        for (ci, c) in cnts.iter().enumerate() {
+            let n = c.vertices.len();
+            let mut minlen = f64::MAX;
+            let mut short = 0;
+            for i in 0..n {
+                let p = c.vertices[i]; let q = c.vertices[(i + 1) % n];
+                let d = ((p[0]-q[0]).powi(2) + (p[1]-q[1]).powi(2)).sqrt();
+                minlen = minlen.min(d); if d < 1.0 { println!("    edge {i}: len={d:.5} p={:?} q={:?}", p, q); short += 1; }
+            }
+            let (w, inf) = generate_multiwall_perimeters(c, 4, 0.42);
+            println!("  contour {ci}: n={n} area={:.2} minEdge={:.4} edges<0.1mm={short} -> walls={} infill={}", c.signed_area_mm2, minlen, w.len(), inf.is_some());
+            for k in 0..5 {
+                let r = offset_polygon_contour(c, -(k as f64 + 0.5) * 0.42, 2.5);
+                println!("     offset k={k}: {}", r.is_some());
+            }
+        }
+    }
+}

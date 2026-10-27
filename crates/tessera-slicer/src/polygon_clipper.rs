@@ -61,6 +61,22 @@ pub fn offset_polygon_contour(
     offset_mm: f64,
     miter_limit_ratio: f64,
 ) -> Option<PolygonContour2D> {
+    let mut clean_verts = contour.vertices.clone();
+    if clean_verts.len() >= 2 {
+        let first = clean_verts[0];
+        let last = clean_verts[clean_verts.len() - 1];
+        let dx = last[0] - first[0];
+        let dy = last[1] - first[1];
+        if dx * dx + dy * dy < 1e-8 {
+            clean_verts.pop();
+        }
+    }
+    let sanitized_contour = PolygonContour2D {
+        vertices: clean_verts,
+        signed_area_mm2: contour.signed_area_mm2,
+    };
+    let contour = &sanitized_contour;
+
     let n = contour.vertices.len();
     if n < 3 {
         return None;
@@ -186,19 +202,64 @@ pub fn offset_polygon_contour(
         return None;
     }
 
-    // Check for edge-vector reversal (when both X and Y collapse simultaneously, signed area stays positive,
-    // but individual edges reverse direction: dot(e_orig, e_new) <= 0.0).
+    // Check for global collapse: if a majority of non-tiny edges reverse direction
+    // (e.g., when a small square or rectangle offsets inward past its center, both X and Y
+    // invert simultaneously so signed area stays positive, but all edges reverse).
+    // Note: individual short edges on complex curved meshes may legitimately collapse when
+    // adjacent vertices merge at their bisector focal point; those must not reject the whole polygon.
     if offset_mm < 0.0 && candidate.vertices.len() == n {
+        let mut reversed_count = 0usize;
+        let mut significant_count = 0usize;
         for i in 0..n {
+            let next_i = (i + 1) % n;
+            let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
+            let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
+            let orig_len_sq = orig_dx * orig_dx + orig_dy * orig_dy;
+            if orig_len_sq < 0.25 {
+                continue;
+            }
+            significant_count += 1;
+            let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
+            let new_dy = candidate.vertices[next_i][1] - candidate.vertices[i][1];
+            if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
+                reversed_count += 1;
+            }
+        }
+        if significant_count > 0 && reversed_count * 2 >= significant_count {
+            return None;
+        }
+    }
+
+    // Filter out local edge inversions (bowties where adjacent vertices crossed due to sharp curvature)
+    let mut cleaned_pts: Vec<[f64; 2]> = Vec::with_capacity(candidate.vertices.len());
+    if offset_mm < 0.0 && candidate.vertices.len() == n {
+        let mut skip_next = false;
+        for i in 0..n {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
             let next_i = (i + 1) % n;
             let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
             let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
             let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
             let new_dy = candidate.vertices[next_i][1] - candidate.vertices[i][1];
             if orig_dx * new_dx + orig_dy * new_dy <= 0.0 {
-                return None;
+                // Merge the inverted short edge into its midpoint
+                let mx = 0.5 * (candidate.vertices[i][0] + candidate.vertices[next_i][0]);
+                let my = 0.5 * (candidate.vertices[i][1] + candidate.vertices[next_i][1]);
+                cleaned_pts.push([mx, my]);
+                skip_next = true;
+            } else {
+                cleaned_pts.push(candidate.vertices[i]);
             }
         }
+    } else {
+        cleaned_pts = candidate.vertices;
+    }
+
+    if cleaned_pts.len() < 3 {
+        return None;
     }
 
     // Inward offset of CCW contour must reduce magnitude of area
@@ -207,7 +268,7 @@ pub fn offset_polygon_contour(
     }
 
     Some(PolygonContour2D {
-        vertices: candidate.vertices,
+        vertices: cleaned_pts,
         signed_area_mm2: new_area,
     })
 }

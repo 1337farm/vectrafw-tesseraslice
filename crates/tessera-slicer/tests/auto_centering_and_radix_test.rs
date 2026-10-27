@@ -3,7 +3,6 @@ use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use tessera_slicer::stl_parser::{write_binary_stl_buffer, BinaryStlStreamParser};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::brick_stack_plugin::BrickStackPerimeterPass;
-use tessera_slicer::aero_thermal::{AeroThermalWindbreakPass, WINDBREAK_SHIELD_RING_INDEX};
 use tessera_slicer::scarf_seam::ScarfJointSeamPass;
 use tessera_slicer::infill_patterns::MultiPatternInfillGenerator;
 use tessera_slicer::variable_width::VariableWidthWallPass;
@@ -167,18 +166,6 @@ fn test_sliding_window_scoping_guards() {
             role_tag: "Perimeter::Outer",
         },
     );
-
-    let aero_pass = AeroThermalWindbreakPass::with_layer(2.0, [0.0, -1.0], 1);
-    let shields = aero_pass.run_pass(&mut world);
-    assert_eq!(shields.len(), 1, "Only layer 1 outer loop should generate a draft shield");
-
-    let shield_meta = &world.perimeters[&shields[0]];
-    assert_eq!(shield_meta.concentric_ring_index, WINDBREAK_SHIELD_RING_INDEX);
-    assert_eq!(shield_meta.layer_index, 1);
-
-    // Re-running aero_pass on layer 1 should NOT create a shield of the shield
-    let shields2 = aero_pass.run_pass(&mut world);
-    assert_eq!(shields2.len(), 1, "Must not recursively re-shield prior shields");
 }
 
 #[test]

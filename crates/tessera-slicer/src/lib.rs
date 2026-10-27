@@ -48,7 +48,6 @@ pub use tessera_vfa_and_brick::*;
 mod tests {
     use super::adaptive_layers::*;
     use super::adhesion::*;
-    use super::aero_thermal::*;
     use super::brick_stack_plugin::*;
     use super::bridging::*;
     use super::cooling_fins::*;
@@ -209,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn test_aero_windbreak_and_first_layer_rheology_and_sliding_window() {
+    fn test_first_layer_rheology_and_sliding_window() {
         let mut world = SliceWorld::new();
         world.spawn_perimeter(
             PerimeterLoopComponent {
@@ -241,10 +240,6 @@ mod tests {
             },
         );
 
-        let aero = AeroThermalWindbreakPass::ad5m_open_frame_default();
-        let shields = aero.run_pass(&mut world);
-        assert_eq!(shields.len(), 1);
-
         let rheo = FirstLayerRheologyPass::new_default();
         rheo.run_pass(&mut world);
         let outer_bead = world
@@ -256,7 +251,7 @@ mod tests {
         assert_eq!(outer_bead.vertices[2].width_mm, 0.0);
 
         let evicted = world.advance_sliding_window(2);
-        assert_eq!(evicted, 2);
+        assert_eq!(evicted, 1);
         assert!(world.perimeters.is_empty());
     }
 
@@ -647,6 +642,29 @@ mod tests {
     }
 
     #[test]
+    fn test_monotonic_top_skin_is_serpentine_no_return_sweeps() {
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [80.0, 50.0], [80.0, 80.0], [50.0, 80.0]],
+            signed_area_mm2: 900.0,
+        };
+        for role in ["Skin::TopSurface", "Skin::MonotonicTop", "Skin::Monotonic"] {
+            let beads = MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_role(
+                &square, 0.4, 3, 0.2, 0.45, role,
+            );
+            assert!(beads.len() > 10);
+            let mut worst = 0.0f64;
+            for w in beads.windows(2) {
+                let e = w[0].vertices.last().unwrap();
+                let s = w[1].vertices.first().unwrap();
+                worst = worst.max((e.x - s.x) * (e.x - s.x) + (e.y - s.y) * (e.y - s.y));
+            }
+            // Next line must begin next to where the last ended (a line pitch away), never a
+            // full-width return across the part.
+            assert!(worst < 4.0, "{role}: inter-line hop^2 {worst} mm^2");
+        }
+    }
+
+    #[test]
     fn test_multipattern_infill_generator_all_patterns() {
         let square = PolygonContour2D {
             vertices: vec![
@@ -869,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cooling_fins_mouse_ears_and_aero_cooling() {
+    fn test_cooling_fins_mouse_ears_only() {
         let cooling = CoolingFinPass::ad5m_default();
 
         let square = PolygonContour2D {
@@ -891,22 +909,14 @@ mod tests {
             assert_eq!(ear.vertices.len(), 13); // 12 segments + 1 closing vertex
         }
 
-        // Layer 1: Convective aero cooling fins aligned with front blower stream
-        let aero_fins = cooling.generate_aero_cooling_fins(&[square.clone()], 0.40, 0.20, 0.45);
-        assert!(!aero_fins.is_empty());
-        for fin in &aero_fins {
-            assert_eq!(fin.role_tag, "Fin::AeroCooling");
-            assert!(!fin.is_closed_loop);
-            assert_eq!(fin.vertices.len(), 2);
-        }
-
         // Test run_pass integration
         let mut world = SliceWorld::new();
         let spawned_l0 = cooling.run_pass(&mut world, &[square.clone()], 0, 0.20, 0.20, 0.45);
         assert_eq!(spawned_l0, 4);
 
+        // Upper layers must not spawn any free-floating fins
         let spawned_l1 = cooling.run_pass(&mut world, &[square], 1, 0.40, 0.20, 0.45);
-        assert!(spawned_l1 > 0);
+        assert_eq!(spawned_l1, 0);
     }
 
     #[test]

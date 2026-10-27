@@ -5,13 +5,12 @@
 //! 2. Compiles user intent (via GBNF SLM JSON or prompt) -> Stage 1 $SO(3)$ orientation
 //!    & Stage 2 parameter synthesis (`SynthesizedSliceProfile`).
 //! 3. Slices each Z-slab layer into closed `PolygonContour2D` islands, generates concentric
-//!    perimeter rings, runs `BrickStackPerimeterPass`, `AeroThermalWindbreakPass`, and
+//!    perimeter rings, runs `BrickStackPerimeterPass`, and
 //!    `FirstLayerRheologyPass`, topologically orders entities via `PrintOrderConstraint`,
 //!    and emits sealed `VectraIrQuinticSplinePacket` frames while evicting completed layers.
 
 extern crate alloc;
 use alloc::vec::Vec;
-use crate::aero_thermal::AeroThermalWindbreakPass;
 use crate::brick_stack_plugin::BrickStackPerimeterPass;
 use crate::ecs_world::{
     BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
@@ -67,8 +66,6 @@ pub struct AutoMeshTelemetry {
 /// Alias for `BrickStackPerimeterPass` representing the Brick-Stacking Topology Plugin.
 pub type BrickStackTopologyPlugin = BrickStackPerimeterPass;
 
-/// Alias for `AeroThermalWindbreakPass` representing the Aero-Thermal Cooling and Draft Shield Pass.
-pub type AeroThermalCoolingPass = AeroThermalWindbreakPass;
 
 /// Alias for `ScarfJointSeamPass` representing the continuous scarf seam pass.
 pub type ScarfSeamPass = ScarfJointSeamPass;
@@ -86,6 +83,8 @@ pub struct TesseraStreamingPipeline {
     pub next_contours: Option<Vec<PolygonContour2D>>,
     pub previous_contours_stack: Vec<Vec<PolygonContour2D>>,
     pub next_contours_stack: Vec<Vec<PolygonContour2D>>,
+    pub last_layer_exit_xy: Option<[f64; 2]>,
+    pub last_seam_xy: Option<[f64; 2]>,
 }
 
 impl TesseraStreamingPipeline {
@@ -103,6 +102,8 @@ impl TesseraStreamingPipeline {
             next_contours: None,
             previous_contours_stack: Vec::new(),
             next_contours_stack: Vec::new(),
+            last_layer_exit_xy: None,
+            last_seam_xy: None,
         }
     }
 
@@ -230,7 +231,7 @@ impl TesseraStreamingPipeline {
         spawned
     }
 
-    /// Executes the active DAG slicing passes (`BrickStackPerimeterPass`, `AeroThermalWindbreakPass`,
+    /// Executes the active DAG slicing passes (`BrickStackPerimeterPass`,
     /// `FirstLayerRheologyPass`), compiles `layer_index` into `VectraIrQuinticSplinePacket` frames,
     /// and advances the 16-layer sliding window to reclaim memory.
     pub fn execute_passes_and_compile_layer(
@@ -243,7 +244,6 @@ impl TesseraStreamingPipeline {
                 .run_pass(&mut self.world);
         }
         ScarfJointSeamPass::new_default().run_pass(&mut self.world);
-        AeroThermalWindbreakPass::ad5m_open_frame_default().run_pass(&mut self.world);
         let rheo = FirstLayerRheologyPass::new_default();
         rheo.run_pass(&mut self.world);
 
@@ -289,8 +289,11 @@ impl TesseraStreamingPipeline {
                     layer_beads.push(bead.clone());
                 }
             }
-            let report = planner.plan_layer_travel(&layer_beads, &[]);
+            let report = planner.plan_layer_travel_from(&layer_beads, &[], self.last_layer_exit_xy);
             for bead in &report.ordered_beads {
+                if let Some(last_v) = bead.vertices.last() {
+                    self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                }
                 let mut seg_pkts = encode_bead_to_vectra_ir_splines(
                     bead,
                     feedrate_mm_s,
@@ -303,6 +306,9 @@ impl TesseraStreamingPipeline {
         } else {
             for id in layer_entities {
                 if let Some(bead) = self.world.beads.get(&id) {
+                    if let Some(last_v) = bead.vertices.last() {
+                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                    }
                     let mut seg_pkts = encode_bead_to_vectra_ir_splines(
                         bead,
                         feedrate_mm_s,
@@ -332,7 +338,6 @@ impl TesseraStreamingPipeline {
     /// 4. Overhang sacrificial support pillars via `OverhangSupportPass`.
     /// 5. Interleaved brick stacking via `BrickStackTopologyPlugin` (`BrickStackPerimeterPass`).
     /// 6. Continuous scarf joint seams via `ScarfSeamPass` (`ScarfJointSeamPass`).
-    /// 7. Aerothermal draft shield generation via `AeroThermalCoolingPass` (`AeroThermalWindbreakPass`).
     /// 8. First-layer rheology thermal/cooling ramp (`FirstLayerRheologyPass`).
     /// 9. Topological DAG sorting and compilation to sealed `VectraIrQuinticSplinePacket` frames.
     pub fn execute_full_layer_with_infill_and_supports(
@@ -498,8 +503,59 @@ impl TesseraStreamingPipeline {
                     self.profile.inner_wall_width_mm as f64
                 }) * flow_mult;
 
-                let mut vertices: Vec<BeadVertex> = poly
-                    .vertices
+                let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
+                if vertices_2d.len() >= 3 {
+                    let mut best_idx = 0usize;
+                    let mut best_score = f64::MAX;
+                    let n_pts = vertices_2d.len();
+
+                    for i in 0..n_pts {
+                        let prev_p = vertices_2d[(i + n_pts - 1) % n_pts];
+                        let cur_p = vertices_2d[i];
+                        let next_p = vertices_2d[(i + 1) % n_pts];
+
+                        let v1x = cur_p[0] - prev_p[0];
+                        let v1y = cur_p[1] - prev_p[1];
+                        let v2x = next_p[0] - cur_p[0];
+                        let v2y = next_p[1] - cur_p[1];
+
+                        let len1 = sqrt_f64(v1x * v1x + v1y * v1y);
+                        let len2 = sqrt_f64(v2x * v2x + v2y * v2y);
+
+                        // Corner angle metric: dot product normalized. Smaller (more negative) = sharper corner.
+                        let corner_metric = if len1 > 1e-6 && len2 > 1e-6 {
+                            (v1x * v2x + v1y * v2y) / (len1 * len2)
+                        } else {
+                            1.0
+                        };
+
+                        // Vertical alignment bonus if last_seam_xy is available
+                        let align_dist = if let Some(last_seam) = self.last_seam_xy {
+                            let dx = cur_p[0] - last_seam[0];
+                            let dy = cur_p[1] - last_seam[1];
+                            sqrt_f64(dx * dx + dy * dy)
+                        } else {
+                            0.0
+                        };
+
+                        // Combined score: prioritize sharp corner, but heavily favor proximity to previous seam
+                        // corner_metric in [-1, 1], align_dist in mm.
+                        let score = corner_metric + (align_dist * 0.25);
+                        if score < best_score {
+                            best_score = score;
+                            best_idx = i;
+                        }
+                    }
+
+                    if best_idx > 0 {
+                        vertices_2d.rotate_left(best_idx);
+                    }
+                    if ring == 0 {
+                        self.last_seam_xy = Some(vertices_2d[0]);
+                    }
+                }
+
+                let mut vertices: Vec<BeadVertex> = vertices_2d
                     .iter()
                     .map(|p| BeadVertex {
                         x: p[0],
@@ -862,10 +918,6 @@ impl TesseraStreamingPipeline {
         scarf_pass.current_layer = Some(layer_index);
         scarf_pass.run_pass(&mut self.world);
 
-        // 7. Open-frame aerothermal windbreak shields
-        let mut aero_pass = AeroThermalCoolingPass::ad5m_open_frame_default();
-        aero_pass.current_layer = Some(layer_index);
-        aero_pass.run_pass(&mut self.world);
 
         // 8. Rheology and layer thermal ramping
         let rheo = FirstLayerRheologyPass::new_default();
@@ -932,27 +984,49 @@ impl TesseraStreamingPipeline {
         let mut packets = Vec::new();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let mut layer_beads: Vec<ExtrusionBeadComponent> = Vec::new();
+            let mut perim_beads: Vec<ExtrusionBeadComponent> = Vec::new();
+            let mut infill_skin_beads: Vec<ExtrusionBeadComponent> = Vec::new();
+            let mut other_beads: Vec<ExtrusionBeadComponent> = Vec::new();
+
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
-                    layer_beads.push(bead.clone());
+                    if bead.role_tag.starts_with("Perimeter::") {
+                        perim_beads.push(bead.clone());
+                    } else if bead.role_tag.starts_with("Infill::") || bead.role_tag.starts_with("Skin::") {
+                        infill_skin_beads.push(bead.clone());
+                    } else {
+                        other_beads.push(bead.clone());
+                    }
                 }
             }
-            let report = planner.plan_layer_travel(&layer_beads, contours);
-            for bead in &report.ordered_beads {
-                let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                    bead,
-                    bead_speed,
-                    layer_temp_c,
-                    layer_fan_pwm,
-                    &mut self.cumulative_extruder_mm,
-                );
-                packets.append(&mut seg_pkts);
+
+            // Standard order: Adhesion/other -> All perimeter walls -> Infill & solid skins
+            let ordered_groups = [other_beads, perim_beads, infill_skin_beads];
+            for group in ordered_groups {
+                if !group.is_empty() {
+                    let report = planner.plan_layer_travel_from(&group, contours, self.last_layer_exit_xy);
+                    for bead in &report.ordered_beads {
+                        if let Some(last_v) = bead.vertices.last() {
+                            self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                        }
+                        let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
+                        let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                            bead,
+                            bead_speed,
+                            layer_temp_c,
+                            layer_fan_pwm,
+                            &mut self.cumulative_extruder_mm,
+                        );
+                        packets.append(&mut seg_pkts);
+                    }
+                }
             }
         } else {
             for id in layer_entities {
                 if let Some(bead) = self.world.beads.get(&id) {
+                    if let Some(last_v) = bead.vertices.last() {
+                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                    }
                     let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
                     let mut seg_pkts = encode_bead_to_vectra_ir_splines(
                         bead,

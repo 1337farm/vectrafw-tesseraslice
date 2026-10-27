@@ -8,6 +8,7 @@
 //! 5. Z-hop policy: applies a $+0.40\text{ mm}$ clearance lift on long or perimeter-crossing travel moves.
 
 extern crate alloc;
+#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -74,6 +75,47 @@ impl TravelPlannerConfig {
     }
 }
 
+/// Traversal unit: a free bead or a locked monotonic chain, with its current orientation.
+#[derive(Clone, Debug)]
+struct Unit {
+    beads: Vec<ExtrusionBeadComponent>,
+    reversible: bool,
+    flipped: bool,
+}
+
+impl Unit {
+    fn first_pt(&self) -> [f64; 2] {
+        self.beads
+            .first()
+            .and_then(|b| b.vertices.first())
+            .map_or([0.0, 0.0], |v| [v.x, v.y])
+    }
+    fn last_pt(&self) -> [f64; 2] {
+        self.beads
+            .last()
+            .and_then(|b| b.vertices.last())
+            .map_or([0.0, 0.0], |v| [v.x, v.y])
+    }
+    fn entry(&self) -> [f64; 2] {
+        self.first_pt()
+    }
+    fn exit(&self) -> [f64; 2] {
+        self.last_pt()
+    }
+    /// Entry point this unit would have if flipped (`true`) or left as-is (`false`).
+    fn entry_if(&self, flip: bool) -> [f64; 2] {
+        if flip { self.last_pt() } else { self.first_pt() }
+    }
+    /// Reverses chain order and every bead's vertex order in place.
+    fn flip(&mut self) {
+        self.beads.reverse();
+        for b in &mut self.beads {
+            b.vertices.reverse();
+        }
+        self.flipped = !self.flipped;
+    }
+}
+
 /// Layer Travel Planner & Path Optimizer.
 pub struct TravelPlanner {
     pub config: TravelPlannerConfig,
@@ -108,102 +150,133 @@ impl TravelPlanner {
         total
     }
 
-    /// Performs Nearest-Neighbour Greedy Sequencing over `beads`.
-    fn nearest_neighbour_ordering(
-        &self,
-        beads: &[ExtrusionBeadComponent],
-    ) -> Vec<ExtrusionBeadComponent> {
-        let n = beads.len();
-        if n <= 1 {
-            return beads.to_vec();
+    /// Roles whose relative order is load-bearing (monotonic skin sweeps). Consecutive beads of
+    /// the same such role are kept together as one chain that may only be traversed whole,
+    /// either forward or fully reversed (which is the same monotonic sweep run backwards).
+    fn is_order_locked(role: &str) -> bool {
+        role.starts_with("Skin::")
+    }
+
+    fn shares_order_lock(role_a: &str, role_b: &str) -> bool {
+        Self::is_order_locked(role_a) && Self::is_order_locked(role_b)
+    }
+
+    /// A bead can have its travel direction flipped only if it is an open polyline.
+    fn bead_reversible(b: &ExtrusionBeadComponent) -> bool {
+        !b.is_closed_loop && b.vertices.len() >= 2
+    }
+
+    /// Groups beads into traversal units (single free beads or locked monotonic chains).
+    fn build_units(beads: &[ExtrusionBeadComponent]) -> Vec<Unit> {
+        let mut units: Vec<Unit> = Vec::new();
+        let mut i = 0usize;
+        while i < beads.len() {
+            let mut j = i + 1;
+            if Self::is_order_locked(beads[i].role_tag) {
+                while j < beads.len() && Self::shares_order_lock(beads[i].role_tag, beads[j].role_tag) {
+                    j += 1;
+                }
+            }
+            let chunk = &beads[i..j];
+            let reversible = chunk.iter().all(Self::bead_reversible);
+            units.push(Unit { beads: chunk.to_vec(), reversible, flipped: false });
+            i = j;
         }
+        units
+    }
 
-        let mut visited = vec![false; n];
-        let mut ordered = Vec::with_capacity(n);
+    /// Bidirectional greedy nearest-endpoint sequencing. Starting from `start` (the current
+    /// nozzle position, when known) it repeatedly picks the unvisited unit whose nearest
+    /// endpoint is closest, entering it from that end. Unit 0 stays first and unflipped when no
+    /// start position is supplied, preserving caller-chosen entry points.
+    fn nearest_neighbour_units(units: Vec<Unit>, start: Option<[f64; 2]>) -> Vec<Unit> {
+        let n = units.len();
+        if n == 0 || (n == 1 && start.is_none()) {
+            return units;
+        }
+        let mut pool: Vec<Option<Unit>> = units.into_iter().map(Some).collect();
+        let mut out: Vec<Unit> = Vec::with_capacity(n);
 
-        // Start with the first bead
-        ordered.push(beads[0].clone());
-        visited[0] = true;
+        let mut cursor = match start {
+            Some(p) => p,
+            None => {
+                let u = pool[0].take().unwrap();
+                let e = u.exit();
+                out.push(u);
+                e
+            }
+        };
 
-        for _ in 1..n {
-            let last_v = match ordered.last().and_then(|b| b.vertices.last()) {
-                Some(v) => [v.x, v.y],
-                None => [0.0, 0.0],
-            };
-
-            let mut best_idx = 0usize;
-            let mut best_dist = f64::MAX;
-
-            for j in 0..n {
-                if !visited[j] {
-                    if let Some(first_v) = beads[j].vertices.first() {
-                        let d = Self::dist_2d(last_v, [first_v.x, first_v.y]);
-                        if d < best_dist {
-                            best_dist = d;
-                            best_idx = j;
-                        }
+        while out.len() < n {
+            let mut best: Option<(usize, bool, f64)> = None;
+            for (idx, slot) in pool.iter().enumerate() {
+                let Some(u) = slot else { continue };
+                let d_fwd = Self::dist_2d(cursor, u.entry_if(false));
+                if best.map_or(true, |(_, _, bd)| d_fwd < bd) {
+                    best = Some((idx, false, d_fwd));
+                }
+                if u.reversible {
+                    let d_rev = Self::dist_2d(cursor, u.entry_if(true));
+                    if best.map_or(true, |(_, _, bd)| d_rev < bd) {
+                        best = Some((idx, true, d_rev));
                     }
                 }
             }
-
-            visited[best_idx] = true;
-            ordered.push(beads[best_idx].clone());
+            let (idx, flip, _) = best.unwrap();
+            let mut u = pool[idx].take().unwrap();
+            if flip {
+                u.flip();
+            }
+            cursor = u.exit();
+            out.push(u);
         }
-
-        ordered
+        out
     }
 
-    /// Applies 2-Opt local search edge-swaps to untangle travel paths.
-    fn two_opt_optimize(&self, mut beads: Vec<ExtrusionBeadComponent>) -> Vec<ExtrusionBeadComponent> {
-        let n = beads.len();
+    /// Orientation-aware 2-Opt: reversing a run of units also flips each unit in it, so the
+    /// delta is d(exit_i, exit_j) + d(entry_i+1, entry_j+1). Runs containing a non-reversible
+    /// unit are skipped. Index 0 (or the start position pseudo-unit) is never moved.
+    fn two_opt_units(&self, mut units: Vec<Unit>) -> Vec<Unit> {
+        let n = units.len();
         if n <= 3 {
-            return beads;
+            return units;
         }
-
-        for _ in 0..self.config.max_2opt_iterations {
+        for _ in 0..self.config.max_2opt_iterations.max(1) {
             let mut improved = false;
-
             for i in 0..(n - 2) {
+                let mut run_ok = true;
                 for j in (i + 1)..(n - 1) {
-                    let p_i_end = match beads[i].vertices.last() {
-                        Some(v) => [v.x, v.y],
-                        None => continue,
-                    };
-                    let p_i1_start = match beads[i + 1].vertices.first() {
-                        Some(v) => [v.x, v.y],
-                        None => continue,
-                    };
-                    let p_j_end = match beads[j].vertices.last() {
-                        Some(v) => [v.x, v.y],
-                        None => continue,
-                    };
-                    let p_j1_start = match beads[j + 1].vertices.first() {
-                        Some(v) => [v.x, v.y],
-                        None => continue,
-                    };
-
-                    let current_dist =
-                        Self::dist_2d(p_i_end, p_i1_start) + Self::dist_2d(p_j_end, p_j1_start);
-                    let swapped_dist =
-                        Self::dist_2d(p_i_end, p_j_end) + Self::dist_2d(p_i1_start, p_j1_start);
-
-                    if swapped_dist < current_dist - 1e-4 {
-                        beads[i + 1..=j].reverse();
+                    run_ok &= units[j].reversible;
+                    if !units[i + 1].reversible {
+                        break;
+                    }
+                    if !run_ok {
+                        break;
+                    }
+                    let cur = Self::dist_2d(units[i].exit(), units[i + 1].entry())
+                        + Self::dist_2d(units[j].exit(), units[j + 1].entry());
+                    let swp = Self::dist_2d(units[i].exit(), units[j].exit())
+                        + Self::dist_2d(units[i + 1].entry(), units[j + 1].entry());
+                    if swp < cur - 1e-4 {
+                        units[i + 1..=j].reverse();
+                        for u in &mut units[i + 1..=j] {
+                            u.flip();
+                        }
                         improved = true;
                         break;
                     }
                 }
-                if improved {
-                    break;
-                }
             }
-
             if !improved {
                 break;
             }
         }
+        units
+    }
 
-        beads
+    /// Flattens units back into an ordered bead list, honouring each unit's orientation.
+    fn flatten_units(units: Vec<Unit>) -> Vec<ExtrusionBeadComponent> {
+        units.into_iter().flat_map(|u| u.beads).collect()
     }
 
     /// Checks whether a straight line segment crosses outside all provided island perimeters.
@@ -239,10 +312,22 @@ impl TravelPlanner {
         beads: &[ExtrusionBeadComponent],
         island_perimeters: &[PolygonContour2D],
     ) -> TravelPlanReport {
+        self.plan_layer_travel_from(beads, island_perimeters, None)
+    }
+
+    /// Same as [`Self::plan_layer_travel`] but begins from the known nozzle position `start`, so
+    /// the first bead (or monotonic chain) is entered from its nearest end.
+    pub fn plan_layer_travel_from(
+        &self,
+        beads: &[ExtrusionBeadComponent],
+        island_perimeters: &[PolygonContour2D],
+        start: Option<[f64; 2]>,
+    ) -> TravelPlanReport {
         let initial_travel = Self::eval_total_travel(beads);
 
-        let greedy = self.nearest_neighbour_ordering(beads);
-        let optimized = self.two_opt_optimize(greedy);
+        let units = Self::build_units(beads);
+        let greedy = Self::nearest_neighbour_units(units, start);
+        let optimized = Self::flatten_units(self.two_opt_units(greedy));
 
         let optimized_travel = Self::eval_total_travel(&optimized);
         let reduction = if initial_travel > 1e-4 {
@@ -403,5 +488,43 @@ mod tests {
         assert!(tmove.is_retract);
         assert!(tmove.is_zhop);
         assert!((tmove.from[2] - 0.60).abs() < 1e-4); // 0.20 + 0.40 zhop = 0.60
+    }
+
+    fn skin_bead(x0: f64, y0: f64, x1: f64, y1: f64) -> ExtrusionBeadComponent {
+        let mut b = make_bead(x0, y0, x1, y1);
+        b.role_tag = "Skin::MonotonicTop";
+        b
+    }
+
+    #[test]
+    fn test_beads_are_entered_from_nearest_end() {
+        // Line A ends at x=20; line B is stored 30->21 direction-wise reversed (starts far end).
+        let a = make_bead(0.0, 0.0, 20.0, 0.0);
+        let b = make_bead(40.0, 1.0, 21.0, 1.0); // nearest end to A's exit is (21,1) = its LAST vertex
+        let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
+        let r = planner.plan_layer_travel(&[a, b], &[]);
+        // Planner keeps A first; B must be flipped to start at (21,1).
+        assert_eq!(r.ordered_beads[1].vertices[0].x, 21.0);
+        assert!(r.optimized_travel_length_mm < 2.0);
+    }
+
+    #[test]
+    fn test_start_position_picks_closest_end_and_reverses_chain() {
+        // Monotonic chain of 3 lines laid out bottom-to-top, nozzle sits at the top.
+        let chain = [
+            skin_bead(0.0, 0.0, 10.0, 0.0),
+            skin_bead(10.0, 1.0, 0.0, 1.0),
+            skin_bead(0.0, 2.0, 10.0, 2.0),
+        ];
+        let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
+        let r = planner.plan_layer_travel_from(&chain, &[], Some([10.0, 3.0]));
+        let o = &r.ordered_beads;
+        // Whole chain run in reverse: y descends 2,1,0 (still monotonic), starting at (10,2).
+        assert_eq!((o[0].vertices[0].x, o[0].vertices[0].y), (10.0, 2.0));
+        assert_eq!(o[1].vertices[0].y, 1.0);
+        assert_eq!(o[2].vertices[0].y, 0.0);
+        // Serpentine preserved: each line starts where the previous one ended's side.
+        assert_eq!(o[1].vertices[0].x, o[0].vertices[1].x);
+        assert_eq!(o[2].vertices[0].x, o[1].vertices[1].x);
     }
 }

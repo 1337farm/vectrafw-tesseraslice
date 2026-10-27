@@ -422,6 +422,7 @@ where
         pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
 
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
+        let prev_layer_exit = pipeline.last_layer_exit_xy;
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             &contours,
@@ -433,13 +434,57 @@ where
             120.0,
         );
 
-        let mut layer_beads_for_this_layer = Vec::new();
-        for (id, meta) in &pipeline.world.perimeters {
-            if meta.layer_index == layer_idx {
-                if let Some(bead) = pipeline.world.beads.get(id) {
-                    layer_beads_for_this_layer.push(bead.clone());
+        let raw_layer_ids: Vec<tessera_slicer::ecs_world::EntityId> = pipeline
+            .world
+            .perimeters
+            .iter()
+            .filter(|(_, m)| m.layer_index == layer_idx)
+            .map(|(id, _)| *id)
+            .collect();
+        let sorted_layer_ids = pipeline.world.topological_sort_entities(&raw_layer_ids);
+
+        let layer_beads_for_this_layer;
+        let mut unoptimized_beads = Vec::new();
+        for id in sorted_layer_ids {
+            if let Some(bead) = pipeline.world.beads.get(&id) {
+                unoptimized_beads.push(bead.clone());
+            }
+        }
+        if pipeline.profile.enable_travel_opt {
+            let planner = tessera_slicer::travel_planner::TravelPlanner::new(
+                tessera_slicer::travel_planner::TravelPlannerConfig::new_default(),
+            );
+            let mut perim_beads = Vec::new(); 
+            let mut infill_skin_beads = Vec::new();
+            let mut other_beads = Vec::new();
+
+            for bead in unoptimized_beads {
+                if bead.role_tag.starts_with("Perimeter::") {
+                    perim_beads.push(bead);
+                } else if bead.role_tag.starts_with("Infill::") || bead.role_tag.starts_with("Skin::") {
+                    infill_skin_beads.push(bead);
+                } else {
+                    other_beads.push(bead);
                 }
             }
+
+            let mut ordered = Vec::new();
+            let mut current_exit = prev_layer_exit;
+            for group in [other_beads, perim_beads, infill_skin_beads] {
+                if !group.is_empty() {
+                    let r = planner.plan_layer_travel_from(&group, &contours, current_exit);
+                    if let Some(last_b) = r.ordered_beads.last() {
+                        if let Some(last_v) = last_b.vertices.last() {
+                            current_exit = Some([last_v.x, last_v.y]);
+                        }
+                    }
+                    ordered.extend(r.ordered_beads);
+                }
+            }
+            pipeline.last_layer_exit_xy = current_exit;
+            layer_beads_for_this_layer = ordered;
+        } else {
+            layer_beads_for_this_layer = unoptimized_beads;
         }
 
         if triangles.len() <= 5_000 || layer_idx == 0 || layer_idx + 1 == total_layers {
@@ -1551,7 +1596,7 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
         && registered_plugins_count == 1
         && multi_layer_slices_verified >= 3
         && mouse_ear_fins_layer0 > 0
-        && aero_cooling_fins_upper > 0
+        && aero_cooling_fins_upper == 0 // open-air fins were removed; none may be emitted
         && front_bed_purge_beads == 2
         && prime_tower_beads > 0
         && coasting_beads_tapered > 0
@@ -1794,7 +1839,7 @@ mod tests {
         assert_eq!(report.multi_layer_slices_verified, 3, "Must verify 3 layers");
 
         assert!(report.mouse_ear_fins_layer0 > 0, "Layer 0 must generate anti-warp mouse-ear fins");
-        assert!(report.aero_cooling_fins_upper > 0, "Upper layers must generate aero-cooling fins");
+        assert_eq!(report.aero_cooling_fins_upper, 0, "Open-air aero fins were removed; upper layers must emit none");
 
         assert_eq!(report.front_bed_purge_beads, 2, "Front-bed purge strip must generate 2 beads");
         assert!(report.prime_tower_beads > 0, "Prime tower must generate beads");

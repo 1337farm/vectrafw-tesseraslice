@@ -213,6 +213,110 @@
       cursor: pointer;
     }
 
+    /* Dual-handle slider container */
+    .dual-slider-container {
+      position: relative;
+      height: 28px;
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+    }
+    .dual-slider-track-bg {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      height: 6px;
+      background: #1a2030;
+      border-radius: 3px;
+      border: 1px solid #2a3348;
+      pointer-events: none;
+    }
+    .dual-slider-highlight {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      height: 6px;
+      background: linear-gradient(90deg, #38bdf8, var(--accent));
+      border-radius: 3px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .dual-slider-container input[type=range] {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 28px;
+      margin: 0;
+      padding: 0;
+      background: none;
+      pointer-events: none;
+      -webkit-appearance: none;
+      appearance: none;
+      z-index: 2;
+    }
+    .dual-slider-container input[type=range]::-webkit-slider-thumb {
+      pointer-events: auto;
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      box-sizing: border-box;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.7);
+      cursor: grab;
+      margin-top: -6px;
+      transition: transform 0.1s ease, box-shadow 0.1s ease;
+    }
+    .dual-slider-container input[type=range]::-webkit-slider-thumb:active {
+      cursor: grabbing;
+      transform: scale(1.15);
+      box-shadow: 0 0 10px #38bdf8;
+    }
+    .dual-slider-container input[type=range]::-moz-range-thumb {
+      pointer-events: auto;
+      width: 18px;
+      height: 18px;
+      box-sizing: border-box;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.7);
+      cursor: grab;
+      transition: transform 0.1s ease, box-shadow 0.1s ease;
+    }
+    .dual-slider-container input[type=range]::-moz-range-thumb:active {
+      cursor: grabbing;
+      transform: scale(1.15);
+      box-shadow: 0 0 10px #38bdf8;
+    }
+    .dual-slider-container input#layer-slider::-webkit-slider-thumb {
+      background: var(--accent);
+    }
+    .dual-slider-container input#layer-slider::-moz-range-thumb {
+      background: var(--accent);
+    }
+    .dual-slider-container input#layer-slider::-webkit-slider-thumb:active {
+      box-shadow: 0 0 10px var(--accent);
+    }
+    .dual-slider-container input#layer-slider::-moz-range-thumb:active {
+      box-shadow: 0 0 10px var(--accent);
+    }
+    .dual-slider-container input[type=range]::-webkit-slider-runnable-track {
+      height: 6px;
+      background: transparent;
+      border: none;
+    }
+    .dual-slider-container input[type=range]::-moz-range-track {
+      height: 6px;
+      background: transparent;
+      border: none;
+    }
+
     .toggle-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -428,6 +532,9 @@
       user-select: none;
       white-space: nowrap;
     }
+    .vp-tab-btn * {
+      pointer-events: none;
+    }
     .vp-icon {
       display: inline-flex;
       align-items: center;
@@ -455,35 +562,94 @@
     /* Vertical Layer Slider overlay on right side of 3D Viewport */
     #vertical-layer-slider-container {
       position: absolute;
-      top: 56px;
-      bottom: 74px;
+      top: 48px;
+      bottom: 78px;
       right: 14px;
-      width: 26px;
+      width: 38px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
+      justify-content: space-between;
       z-index: 20;
       pointer-events: none;
+      user-select: none;
     }
-    #vertical-layer-slider-container input {
-      pointer-events: auto;
-    }
-    #v-layer-slider, #v-layer-min-slider {
-      -webkit-appearance: slider-vertical;
-      appearance: slider-vertical;
-      writing-mode: vertical-lr;
-      direction: rtl; /* 0 at bottom, max at top */
-      width: 8px;
-      height: 48%;
-      cursor: pointer;
-      accent-color: var(--accent);
-      background: rgba(16, 20, 30, 0.75);
-      border: 1px solid var(--panel-border);
+    .v-label-badge {
+      font-size: 10px;
+      font-weight: 800;
+      font-family: monospace;
+      padding: 2px 6px;
       border-radius: 4px;
-      outline: none;
-      padding: 0;
-      margin: 0;
+      background: rgba(13, 17, 23, 0.90);
+      border: 1px solid var(--panel-border);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.7);
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    #v-label-top {
+      color: var(--accent);
+      margin-bottom: 12px; /* Generous breathing room away from the top handle */
+    }
+    #v-label-bot {
+      color: #38bdf8;
+      margin-top: 12px; /* Generous breathing room away from the bottom handle */
+    }
+    #v-slider-box {
+      position: relative;
+      width: 32px;
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      pointer-events: auto;
+      cursor: pointer;
+      touch-action: none;
+    }
+    #v-track-bg {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+      background: #151926;
+      border: 1px solid #2a3348;
+      border-radius: 3px;
+      pointer-events: none;
+    }
+    #v-track-highlight {
+      position: absolute;
+      width: 6px;
+      bottom: 0%;
+      top: 0%;
+      background: linear-gradient(180deg, var(--accent), #38bdf8);
+      border-radius: 3px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .v-thumb {
+      position: absolute;
+      left: 6px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.85);
+      cursor: grab;
+      pointer-events: auto;
+      z-index: 3;
+      transform: translateY(50%); /* Center on coordinate */
+      touch-action: none;
+    }
+    .v-thumb:active {
+      cursor: grabbing;
+      transform: translateY(50%) scale(1.22);
+    }
+    #v-thumb-max {
+      background: var(--accent);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.85), 0 0 10px rgba(0,210,106,0.6);
+    }
+    #v-thumb-min {
+      background: #38bdf8;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.85), 0 0 10px rgba(56,189,248,0.6);
     }
     #v-layer-tooltip {
       position: absolute;
@@ -615,12 +781,44 @@
       position: fixed !important;
       top: 0 !important;
       left: 0 !important;
-      width: 100vw !important;
-      width: 100dvw !important;
-      height: 100vh !important;
+      right: 0 !important;
+      bottom: 0 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      height: 100% !important;
       height: 100dvh !important;
-      min-height: 100vh !important;
+      max-height: 100% !important;
+      max-height: 100dvh !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: none !important;
       z-index: 9999 !important;
+      overflow: hidden !important;
+    }
+    body.vp-fullscreen-active,
+    html.vp-fullscreen-active {
+      overflow: hidden !important;
+      height: 100% !important;
+      height: 100dvh !important;
+    }
+    #viewport-container.vp-full #vertical-layer-slider-container {
+      top: 56px;
+      bottom: 84px;
+      right: 16px;
+    }
+    #viewport-container.vp-full #playback-bar {
+      bottom: max(20px, env(safe-area-inset-bottom, 20px));
+    }
+    @media (max-width: 840px) {
+      #viewport-container.vp-full #vertical-layer-slider-container {
+        top: 54px;
+        bottom: 80px;
+        right: 10px;
+      }
+      #viewport-container.vp-full #playback-bar {
+        bottom: max(16px, env(safe-area-inset-bottom, 16px));
+      }
     }
 
     /* Collapsible Cards */
@@ -672,30 +870,35 @@
 
     #playback-bar {
       position: absolute;
-      bottom: 20px;
+      bottom: max(16px, env(safe-area-inset-bottom, 16px));
       left: 50%;
       transform: translateX(-50%);
-      background: rgba(16, 20, 30, 0.92);
+      max-width: calc(100% - 24px);
+      box-sizing: border-box;
+      background: rgba(16, 20, 30, 0.94);
       border: 1px solid var(--panel-border);
-      backdrop-filter: blur(10px);
-      padding: 8px 16px;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      padding: 5px 10px;
       border-radius: 30px;
       display: flex;
       align-items: center;
-      gap: 12px;
-      z-index: 10;
-      box-shadow: 0 4px 24px rgba(0,0,0,0.6);
+      justify-content: center;
+      gap: 7px;
+      z-index: 25;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+      pointer-events: auto;
     }
     .playback-btn {
       background: #252c3e;
       border: 1px solid #3c4562;
       border-radius: 50%;
-      width: 38px;
-      height: 38px;
-      min-width: 38px;
-      min-height: 38px;
-      max-width: 38px;
-      max-height: 38px;
+      width: 32px;
+      height: 32px;
+      min-width: 32px;
+      min-height: 32px;
+      max-width: 32px;
+      max-height: 32px;
       aspect-ratio: 1 / 1;
       flex-shrink: 0;
       color: #fff;
@@ -712,38 +915,97 @@
       touch-action: manipulation;
     }
     .playback-btn svg {
-      width: 14px;
-      height: 14px;
+      width: 12px;
+      height: 12px;
       display: block;
       fill: currentColor;
     }
     .playback-btn:hover { background: var(--accent); color: #0c1a10; }
+    #btn-speed-toggle {
+      width: 40px !important;
+      min-width: 40px !important;
+      max-width: 40px !important;
+      height: 26px !important;
+      min-height: 26px !important;
+      max-height: 26px !important;
+      aspect-ratio: auto !important;
+      padding: 0 !important;
+      border-radius: 12px !important;
+      font-size: 0.68rem !important;
+      font-weight: 700 !important;
+      flex-shrink: 0 !important;
+      text-align: center !important;
+    }
+
+    #btn-repeat { position: relative; }
+    #btn-repeat svg { width: 14px; height: 14px; }
+    #btn-repeat .repeat-one-badge {
+      display: none;
+      position: absolute;
+      font-size: 8px;
+      font-weight: 800;
+      line-height: 1;
+      pointer-events: none;
+    }
+    #btn-repeat[data-mode="off"] { color: #8a93ab; }
+    #btn-repeat[data-mode="all"], #btn-repeat[data-mode="one"] {
+      color: var(--accent);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent) inset;
+    }
+    #btn-repeat[data-mode="one"] .repeat-one-badge { display: block; }
+    #btn-repeat:hover { color: #0c1a10 !important; }
 
     #playback-active-feature {
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 0.72rem;
-      font-weight: 600;
-      padding: 3px 10px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.09);
+      gap: 7px;
+      padding: 3px 9px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      width: 144px;
+      min-width: 144px;
+      max-width: 144px;
+      flex: 0 0 144px;
+      box-sizing: border-box;
+    }
+    #playback-active-feature .color-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      box-shadow: 0 0 6px currentColor;
+    }
+    #paf-content {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+      min-width: 0;
+      flex: 1;
+      text-align: left;
+      justify-content: center;
+      overflow: hidden;
+    }
+    #paf-role {
+      color: #ffffff;
+      font-size: 0.68rem;
+      font-weight: 700;
       white-space: nowrap;
-      max-width: 240px;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    #playback-active-feature .color-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
+    #paf-speed {
+      color: var(--accent);
+      font-family: monospace;
+      font-size: 0.63rem;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     #paf-text {
-      color: #ffffff;
-      font-family: monospace;
-      font-size: 0.70rem;
+      display: none;
     }
 
     #loading-indicator {
@@ -815,7 +1077,42 @@
         padding-bottom: 30px;
       }
       .content { overflow-y: visible; height: auto; padding: 12px; }
-      #playback-bar { bottom: 10px; padding: 6px 12px; }
+      #playback-bar {
+        bottom: max(12px, env(safe-area-inset-bottom, 12px));
+        padding: 4px 8px;
+        gap: 5px;
+        max-width: calc(100% - 16px);
+      }
+    }
+
+    @media (max-width: 480px) {
+      .playback-btn {
+        width: 30px;
+        height: 30px;
+        min-width: 30px;
+        min-height: 30px;
+        max-width: 30px;
+        max-height: 30px;
+      }
+      #playback-bar {
+        padding: 3px 6px;
+        gap: 4px;
+        max-width: calc(100% - 12px);
+      }
+      #playback-active-feature {
+        padding: 2px 6px;
+        gap: 5px;
+        width: 126px;
+        min-width: 126px;
+        max-width: 126px;
+        flex: 0 0 126px;
+      }
+      #paf-role {
+        font-size: 0.63rem;
+      }
+      #paf-speed {
+        font-size: 0.58rem;
+      }
     }
 
     /* System Architecture & Data Flow Modal */
@@ -1095,23 +1392,21 @@
           </div>
           <div class="slider-group">
             <div class="slider-header">
-              <span>Top Layer: <strong id="layer-range-display" style="color:var(--accent);">0</strong> / <span id="current-layer-max">0</span></span>
-              <span>Z: <strong id="current-layer-z" style="color:#50fa7b;">0.00</strong> mm</span>
+              <span>Layers: <strong id="layer-min-display" style="color:#38bdf8;">0</strong> – <strong id="layer-range-display" style="color:var(--accent);">0</strong> / <span id="current-layer-max">0</span></span>
+              <span>Z: <strong id="current-layer-min-z" style="color:#38bdf8;">0.00</strong> – <strong id="current-layer-z" style="color:#50fa7b;">0.00</strong> mm</span>
             </div>
-            <input type="range" id="layer-slider" min="0" max="0" value="0" step="1">
-          </div>
-          <div class="slider-group" style="margin-top:8px;">
-            <div class="slider-header">
-              <span>Bottom Layer Limit: <strong id="layer-min-display" style="color:#38bdf8;">0</strong> / <span id="current-layer-min-max">0</span></span>
-              <span>Z: <strong id="current-layer-min-z" style="color:#38bdf8;">0.00</strong> mm</span>
+            <div class="dual-slider-container" id="horizontal-dual-slider">
+              <div class="dual-slider-track-bg"></div>
+              <div class="dual-slider-highlight" id="layer-track-highlight"></div>
+              <input type="range" id="layer-min-slider" min="0" max="0" value="0" step="1" title="Bottom Layer Limit">
+              <input type="range" id="layer-slider" min="0" max="0" value="0" step="1" title="Top Layer Limit">
             </div>
-            <input type="range" id="layer-min-slider" min="0" max="0" value="0" step="1">
           </div>
-          <div class="slider-group" style="margin-top:8px;">
+          <div class="slider-group" style="margin-top:10px;">
             <div class="slider-header">
               <span>Intra-Layer Progress: <strong id="play-progress-display">100%</strong></span>
             </div>
-            <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="1">
+            <input type="range" id="intralayer-slider" min="0" max="1000" value="1000" step="any">
           </div>
         </div>
 
@@ -1257,6 +1552,30 @@
               <div class="color-dot" style="background:#ff9f43;"></div>
               <span>Overhanging Walls</span>
             </label>
+          </div>
+
+          <div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin: 8px 0 4px 2px; letter-spacing:0.5px; display:flex; justify-content:space-between; align-items:center;">
+            <span>Seam Positions (Start / End)</span>
+            <span id="seam-shape-badge" style="font-size:9px; text-transform:none; color:var(--accent); font-weight:600;">● Sphere</span>
+          </div>
+          <div class="toggle-grid" style="margin-bottom:6px;">
+            <label class="toggle-chip" title="Toggle 3D visual markers at seam start points (Outer wall start)">
+              <input type="checkbox" id="chk-seam-start" checked>
+              <div class="color-dot" style="background:#ffffff; box-shadow:0 0 5px rgba(255,255,255,0.7); border:1px solid #cdd6f4;"></div>
+              <span>Seam Start (White)</span>
+            </label>
+            <label class="toggle-chip" title="Toggle 3D visual markers at seam end points (Outer wall finish)">
+              <input type="checkbox" id="chk-seam-end" checked>
+              <div class="color-dot" style="background:#ff2255; box-shadow:0 0 5px rgba(255,34,85,0.7);"></div>
+              <span>Seam End (Red)</span>
+            </label>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding:0 2px; font-size:11px;">
+            <span style="color:var(--text-muted);">Marker Shape:</span>
+            <select id="sel-seam-shape" style="background:#1e1e2e; color:#cdd6f4; border:1px solid #313244; border-radius:4px; padding:3px 8px; font-size:11px; cursor:pointer;">
+              <option value="sphere" selected>Sphere (●)</option>
+              <option value="cube">Square / Cube (■)</option>
+            </select>
           </div>
 
           <div style="font-size:10px; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin: 6px 0 4px 2px; letter-spacing:0.5px;">Infill & Solid Skin</div>
@@ -1430,26 +1749,36 @@
           </div>
         </div>
 
-        <!-- 3D Viewport Height Mode Switcher -->
-        <div id="viewport-height-tabs">
-          <button id="btn-vp-min" class="vp-tab-btn" title="Minimize Viewport (Compact Bar)">
-            <span class="vp-icon">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="11" width="12" height="2.5" rx="1"/></svg>
+        <!-- Viewport Controls: Quick Seams Toggle & Height Mode Switcher -->
+        <div style="display:flex; align-items:center; gap:8px; pointer-events:auto;">
+          <button id="btn-vp-seams" class="vp-tab-btn active" title="Toggle Seam Markers on 3D Model (Start: White, End: Red)">
+            <span class="vp-icon" id="quick-seam-icon">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="4.5"/></svg>
             </span>
-            <span class="vp-label">Min</span>
+            <span class="vp-label">Seams</span>
           </button>
-          <button id="btn-vp-normal" class="vp-tab-btn active" title="Restore Normal Viewport Height">
-            <span class="vp-icon">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="9" height="9" rx="1.5"/><path d="M5 2h7a1.5 1.5 0 0 1 1.5 1.5V11"/></svg>
-            </span>
-            <span class="vp-label">Normal</span>
-          </button>
-          <button id="btn-vp-full" class="vp-tab-btn" title="Expand to Full Height (100vh)">
-            <span class="vp-icon">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg>
-            </span>
-            <span class="vp-label">Full</span>
-          </button>
+
+          <!-- 3D Viewport Height Mode Switcher -->
+          <div id="viewport-height-tabs">
+            <button id="btn-vp-min" class="vp-tab-btn" title="Minimize Viewport (Compact Bar)">
+              <span class="vp-icon">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="11" width="12" height="2.5" rx="1"/></svg>
+              </span>
+              <span class="vp-label">Min</span>
+            </button>
+            <button id="btn-vp-normal" class="vp-tab-btn active" title="Restore Normal Viewport Height">
+              <span class="vp-icon">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="9" height="9" rx="1.5"/><path d="M5 2h7a1.5 1.5 0 0 1 1.5 1.5V11"/></svg>
+              </span>
+              <span class="vp-label">Normal</span>
+            </button>
+            <button id="btn-vp-full" class="vp-tab-btn" title="Expand to Full Height (100vh)">
+              <span class="vp-icon">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg>
+              </span>
+              <span class="vp-label">Full</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1467,31 +1796,42 @@
         </div>
       </div>
 
-      <!-- Vertical Layer Slider overlay on the right of the 3D preview -->
+      <!-- Vertical Layer Slider overlay on the right of the 3D preview (Single slider track with dual handle points) -->
       <div id="vertical-layer-slider-container">
-        <div id="v-layer-tooltip">Top: L:0 · 0.20mm</div>
-        <div style="font-size:9px; font-weight:700; color:var(--accent); margin-bottom:2px; text-shadow:0 1px 3px rgba(0,0,0,0.8);" id="v-label-top">T:0</div>
-        <input type="range" id="v-layer-slider" min="0" max="0" value="0" step="1" title="Top Visible Layer">
-        <div style="height:8px;"></div>
-        <input type="range" id="v-layer-min-slider" min="0" max="0" value="0" step="1" title="Bottom Visible Layer" style="accent-color:#38bdf8;">
-        <div style="font-size:9px; font-weight:700; color:#38bdf8; margin-top:2px; text-shadow:0 1px 3px rgba(0,0,0,0.8);" id="v-label-bot">B:0</div>
+        <div id="v-layer-tooltip">L: 0 – 0 · 0.20mm</div>
+        <div class="v-label-badge" id="v-label-top">T:0</div>
+        <div id="v-slider-box">
+          <div id="v-track-bg"></div>
+          <div id="v-track-highlight"></div>
+          <div id="v-thumb-max" class="v-thumb" title="Top Visible Layer (Drag to limit top)"></div>
+          <div id="v-thumb-min" class="v-thumb" title="Bottom Visible Layer (Drag to limit bottom)"></div>
+        </div>
+        <div class="v-label-badge" id="v-label-bot">B:0</div>
       </div>
 
       <!-- Playback Control Float -->
       <div id="playback-bar">
         <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
         </button>
         <button class="playback-btn" id="btn-step-prev" title="Previous Layer">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="12,2 4,8 12,14"/><rect x="2" y="2" width="2" height="12" rx="0.5"/></svg>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><polygon points="12,2 4,8 12,14"/><rect x="2" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
         <button class="playback-btn" id="btn-step-next" title="Next Layer">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
-        <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:auto; padding:0 8px; border-radius:12px; font-size:0.7rem; font-weight:600;">1x</button>
-        <div id="playback-active-feature">
+        <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed">1x</button>
+        <button class="playback-btn" id="btn-repeat" data-mode="off" title="Repeat: off (click: repeat all, again: repeat current layer, again: off)" aria-label="Repeat: off">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V6a2 2 0 0 1 2-2h7"/><path d="M10 1.5 12.5 4 10 6.5" /><path d="M13 9v1a2 2 0 0 1-2 2H4"/><path d="M6 14.5 3.5 12 6 9.5"/></svg>
+          <span class="repeat-one-badge">1</span>
+        </button>
+        <div id="playback-active-feature" title="Active Feature & Kinematic Speed">
           <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
-          <span id="paf-text">Outer Wall · 60 mm/s</span>
+          <div id="paf-content">
+            <span id="paf-role">Outer Wall</span>
+            <span id="paf-speed">60 mm/s</span>
+          </div>
+          <span id="paf-text" style="display:none;">Outer Wall · 60 mm/s</span>
         </div>
       </div>
 
@@ -1855,6 +2195,126 @@ function createNozzleIndicator(nozzleSize = '0.4') {
 }
 createNozzleIndicator();
 
+// Dedicated dynamic meshes for progressively extruding the active segment up to the nozzle orifice
+let activeExtrusionMesh = null;
+let activeLineMesh = null;
+let activeTravelMesh = null;
+
+function initActiveSegmentMeshes() {
+  if (activeExtrusionMesh && scene) scene.remove(activeExtrusionMesh);
+  if (activeLineMesh && scene) scene.remove(activeLineMesh);
+  if (activeTravelMesh && scene) scene.remove(activeTravelMesh);
+
+  // Volumetric active bead mesh (18 vertices = 6 triangles)
+  const volGeom = new THREE.BufferGeometry();
+  volGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  volGeom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(18 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  volGeom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(18 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const volMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.35,
+    metalness: 0.15,
+    side: THREE.DoubleSide
+  });
+  activeExtrusionMesh = new THREE.Mesh(volGeom, volMat);
+  activeExtrusionMesh.visible = false;
+  activeExtrusionMesh.frustumCulled = false;
+  scene.add(activeExtrusionMesh);
+
+  // Wireframe line active mesh (2 vertices)
+  const lineGeom = new THREE.BufferGeometry();
+  lineGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  lineGeom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const lineMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+  activeLineMesh = new THREE.LineSegments(lineGeom, lineMat);
+  activeLineMesh.visible = false;
+  activeLineMesh.frustumCulled = false;
+  scene.add(activeLineMesh);
+
+  // Travel active line mesh (2 vertices)
+  const trvGeom = new THREE.BufferGeometry();
+  trvGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  trvGeom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const trvMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
+  activeTravelMesh = new THREE.LineSegments(trvGeom, trvMat);
+  activeTravelMesh.visible = false;
+  activeTravelMesh.frustumCulled = false;
+  scene.add(activeTravelMesh);
+}
+initActiveSegmentMeshes();
+
+function isMoveVisible(move, vis) {
+  if (!move) return false;
+  if (!move.isExtrude || move.role === 'travel') return vis.travel !== false;
+  if (move.role === 'outerWall' && !vis.outerWall) return false;
+  if (move.role === 'innerWall' && !vis.innerWall) return false;
+  if (move.role === 'infill' && !vis.infill) return false;
+  if (move.role === 'solidSkin' && !vis.solidSkin) return false;
+  if (move.role === 'bridge' && !vis.bridge) return false;
+  if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) return false;
+  if (move.role === 'support' && vis.support !== undefined && !vis.support) return false;
+  if (move.role === 'brim' && vis.brim !== undefined && !vis.brim) return false;
+  if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) return false;
+  if (move.role === 'aero' && vis.aero !== undefined && !vis.aero) return false;
+  return true;
+}
+
+function getMoveDimensions(move, isSquishDroop) {
+  const wNom = move.nominalWidthMm || 0.42;
+  const hNom = move.nominalHeightMm || 0.20;
+  const speed = Math.max(10.0, (move.f || 3600) / 60.0);
+  let wEff = wNom;
+  let hEff = hNom;
+  if (isSquishDroop && move.role !== 'bridge' && move.role !== 'overhang') {
+    const squish = Math.min(1.42, Math.max(1.04, 1.0 + 0.32 * Math.pow(42.0 / speed, 0.45)));
+    wEff = wNom * squish;
+    if (move.role === 'solidSkin' || move.role === 'infill') {
+      wEff *= 1.08;
+    }
+    hEff = hNom / Math.sqrt(squish);
+  } else if (move.role === 'bridge') {
+    wEff = wNom * 0.88;
+    hEff = hNom * 0.95;
+  } else if (move.role === 'overhang') {
+    wEff = wNom * 0.94;
+    hEff = hNom * 0.98;
+  }
+  return { wEff, hEff };
+}
+
+function getMoveColor(move, layerIdx, ambTemp, nozzleTemp) {
+  let c = new THREE.Color();
+  switch (currentRenderMode) {
+    case 'speed':
+      c = getSpeedColor((move.f || 3600) / 60.0, 300);
+      break;
+    case 'thermal':
+      c = getThermalColor(move.tempC || 200, ambTemp || 25, nozzleTemp || 215);
+      break;
+    case 'fan':
+      c = getFanColor(move.fanPwm || 0);
+      break;
+    case 'height':
+      c.setHSL(Math.max(0, Math.min(1, (move.z2 || 0) / 50.0)) * 0.7, 0.9, 0.5);
+      break;
+    case 'acceleration':
+      const flow = ((move.f || 3600) / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
+      c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+      break;
+    case 'healing':
+      c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
+      break;
+    case 'pressure':
+      c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
+      break;
+    case 'role':
+    default:
+      c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
+      break;
+  }
+  return c;
+}
+
 const ROLE_NAMES = {
   outerWall: 'Outer Wall',
   innerWall: 'Inner Wall',
@@ -1872,12 +2332,18 @@ const ROLE_NAMES = {
 function updateNozzlePosition(layerIdx, intraRatio) {
   if (layerIdx >= parsedLayers.length || !parsedLayers[layerIdx]) {
     if (nozzleAssembly) nozzleAssembly.position.set(110, 110, 0.2);
+    if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+    if (activeLineMesh) activeLineMesh.visible = false;
+    if (activeTravelMesh) activeTravelMesh.visible = false;
     return;
   }
 
   const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) {
     if (nozzleAssembly) nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
+    if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+    if (activeLineMesh) activeLineMesh.visible = false;
+    if (activeTravelMesh) activeTravelMesh.visible = false;
     return;
   }
 
@@ -1919,41 +2385,163 @@ function updateNozzlePosition(layerIdx, intraRatio) {
     nozzleAssembly.position.set(curX, curY, curZ);
   }
 
-  // Synchronize active layer's drawRange to exact move fraction
-  if (top) {
-    if (top.extrusionMesh) {
-      if (intraRatio >= 0.999) {
-        top.extrusionMesh.geometry.setDrawRange(0, top.totalExtrusionVerts);
-      } else if (top.moveExtOffsets) {
-        const vStart = (moveIdx > 0 ? top.moveExtOffsets[moveIdx - 1] : 0);
-        const vEnd = top.moveExtOffsets[moveIdx];
-        let vDraw = vStart;
-        if (m.isExtrude && m.role !== 'travel') {
-          vDraw = vStart + Math.round(frac * (vEnd - vStart));
-        }
-        vDraw = Math.min(top.totalExtrusionVerts, Math.max(0, Math.floor(vDraw / 3) * 3));
-        top.extrusionMesh.geometry.setDrawRange(0, vDraw);
-      } else {
-        const v = Math.floor(top.totalExtrusionVerts * intraRatio);
-        top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
-      }
-    }
+  const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
+  const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
+  const vis = getFeatureVisibility();
+  const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+  const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
-    if (top.travelMesh) {
-      if (intraRatio >= 0.999) {
-        top.travelMesh.geometry.setDrawRange(0, top.totalTravelVerts);
-      } else if (top.moveTrvOffsets) {
-        const tStart = (moveIdx > 0 ? top.moveTrvOffsets[moveIdx - 1] : 0);
-        const tEnd = top.moveTrvOffsets[moveIdx];
-        let tDraw = tStart;
-        if (!m.isExtrude || m.role === 'travel') {
-          tDraw = tStart + Math.round(frac * (tEnd - tStart));
+  // Synchronize active layer's drawRange:
+  // Render completed moves up to (moveIdx - 1) in the static mesh buffer.
+  // The current active move (moveIdx) is progressively rendered up to (curX, curY, curZ) via activeSegmentMesh.
+  if (top) {
+    if (intraRatio >= 0.999) {
+      if (top.extrusionMesh) top.extrusionMesh.geometry.setDrawRange(0, top.totalExtrusionVerts);
+      if (top.travelMesh) top.travelMesh.geometry.setDrawRange(0, top.totalTravelVerts);
+      if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+      if (activeLineMesh) activeLineMesh.visible = false;
+      if (activeTravelMesh) activeTravelMesh.visible = false;
+    } else {
+      const vStart = (moveIdx > 0 && top.moveExtOffsets ? top.moveExtOffsets[moveIdx - 1] : 0);
+      const tStart = (moveIdx > 0 && top.moveTrvOffsets ? top.moveTrvOffsets[moveIdx - 1] : 0);
+      if (top.extrusionMesh) top.extrusionMesh.geometry.setDrawRange(0, Math.min(top.totalExtrusionVerts, vStart));
+      if (top.travelMesh) top.travelMesh.geometry.setDrawRange(0, Math.min(top.totalTravelVerts, tStart));
+
+      // Progressively render the active segment between move start and nozzle middle hole
+      const isVisible = isMoveVisible(m, vis);
+      if (isVisible && frac > 0.001) {
+        let staggerX = 0, staggerY = 0;
+        const dx = m.x2 - m.x1;
+        const dy = m.y2 - m.y1;
+        const len = Math.hypot(dx, dy);
+        if (len > 0.0001) {
+          const nx = -dy / len;
+          const ny = dx / len;
+          if (m.ffFlags && (m.ffFlags & 0x08)) {
+            const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
+            staggerX = stagger * nx;
+            staggerY = stagger * ny;
+          }
         }
-        tDraw = Math.min(top.totalTravelVerts, Math.max(0, Math.floor(tDraw / 2) * 2));
-        top.travelMesh.geometry.setDrawRange(0, tDraw);
+
+        const p1x = m.x1 + staggerX, p1y = m.y1 + staggerY, p1z = m.z1;
+        const p2x = curX + staggerX, p2y = curY + staggerY, p2z = curZ;
+        const sLen = Math.hypot(p2x - p1x, p2y - p1y);
+
+        if (m.isExtrude && m.role !== 'travel') {
+          if (activeTravelMesh) activeTravelMesh.visible = false;
+
+          const c = getMoveColor(m, layerIdx, ambTemp, nozzleTemp);
+
+          if (isVol && sLen > 0.0001) {
+            const { wEff, hEff } = getMoveDimensions(m, isSquishDroop);
+            const snx = -(p2y - p1y) / sLen;
+            const sny = (p2x - p1x) / sLen;
+            const w2 = wEff * 0.5;
+            const h2 = hEff * 0.5;
+            const wBot2 = w2 * 0.82;
+
+            const v1x = p1x + w2 * snx, v1y = p1y + w2 * sny, v1z = p1z;
+            const v2x = p1x - w2 * snx, v2y = p1y - w2 * sny, v2z = p1z;
+            const v3x = p2x + w2 * snx, v3y = p2y + w2 * sny, v3z = p2z;
+            const v4x = p2x - w2 * snx, v4y = p2y - w2 * sny, v4z = p2z;
+
+            const v5x = p1x + wBot2 * snx, v5y = p1y + wBot2 * sny, v5z = p1z - hEff;
+            const v6x = p1x - wBot2 * snx, v6y = p1y - wBot2 * sny, v6z = p1z - hEff;
+            const v7x = p2x + wBot2 * snx, v7y = p2y + wBot2 * sny, v7z = p2z - hEff;
+            const v8x = p2x - wBot2 * snx, v8y = p2y - wBot2 * sny, v8z = p2z - hEff;
+
+            const invL = 1.0 / Math.hypot(snx, sny, 0.25);
+            const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
+            const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
+
+            if (activeExtrusionMesh) {
+              const posAttr = activeExtrusionMesh.geometry.attributes.position;
+              const nrmAttr = activeExtrusionMesh.geometry.attributes.normal;
+              const colAttr = activeExtrusionMesh.geometry.attributes.color;
+              const pArr = posAttr.array;
+              const nArr = nrmAttr.array;
+              const cArr = colAttr.array;
+
+              // Top face (Tri 1 & 2)
+              pArr[0] = v1x; pArr[1] = v1y; pArr[2] = v1z;
+              pArr[3] = v2x; pArr[4] = v2y; pArr[5] = v2z;
+              pArr[6] = v3x; pArr[7] = v3y; pArr[8] = v3z;
+              pArr[9] = v2x; pArr[10] = v2y; pArr[11] = v2z;
+              pArr[12] = v4x; pArr[13] = v4y; pArr[14] = v4z;
+              pArr[15] = v3x; pArr[16] = v3y; pArr[17] = v3z;
+              for (let i = 0; i < 6; i++) {
+                nArr[i * 3] = 0; nArr[i * 3 + 1] = 0; nArr[i * 3 + 2] = 1;
+                cArr[i * 3] = c.r; cArr[i * 3 + 1] = c.g; cArr[i * 3 + 2] = c.b;
+              }
+
+              // Left side wall (Tri 3 & 4)
+              pArr[18] = v1x; pArr[19] = v1y; pArr[20] = v1z;
+              pArr[21] = v3x; pArr[22] = v3y; pArr[23] = v3z;
+              pArr[24] = v5x; pArr[25] = v5y; pArr[26] = v5z;
+              pArr[27] = v3x; pArr[28] = v3y; pArr[29] = v3z;
+              pArr[30] = v7x; pArr[31] = v7y; pArr[32] = v7z;
+              pArr[33] = v5x; pArr[34] = v5y; pArr[35] = v5z;
+              for (let i = 6; i < 12; i++) {
+                nArr[i * 3] = lnx; nArr[i * 3 + 1] = lny; nArr[i * 3 + 2] = lnz;
+                cArr[i * 3] = c.r * 0.82; cArr[i * 3 + 1] = c.g * 0.82; cArr[i * 3 + 2] = c.b * 0.82;
+              }
+
+              // Right side wall (Tri 5 & 6)
+              pArr[36] = v2x; pArr[37] = v2y; pArr[38] = v2z;
+              pArr[39] = v6x; pArr[40] = v6y; pArr[41] = v6z;
+              pArr[42] = v4x; pArr[43] = v4y; pArr[44] = v4z;
+              pArr[45] = v4x; pArr[46] = v4y; pArr[47] = v4z;
+              pArr[48] = v6x; pArr[49] = v6y; pArr[50] = v6z;
+              pArr[51] = v8x; pArr[52] = v8y; pArr[53] = v8z;
+              for (let i = 12; i < 18; i++) {
+                nArr[i * 3] = rnx; nArr[i * 3 + 1] = rny; nArr[i * 3 + 2] = rnz;
+                cArr[i * 3] = c.r * 0.82; cArr[i * 3 + 1] = c.g * 0.82; cArr[i * 3 + 2] = c.b * 0.82;
+              }
+
+              posAttr.needsUpdate = true;
+              nrmAttr.needsUpdate = true;
+              colAttr.needsUpdate = true;
+              activeExtrusionMesh.visible = true;
+            }
+            if (activeLineMesh) activeLineMesh.visible = false;
+          } else {
+            // Non-volumetric line segment
+            if (activeLineMesh) {
+              const pArr = activeLineMesh.geometry.attributes.position.array;
+              const cArr = activeLineMesh.geometry.attributes.color.array;
+              pArr[0] = p1x; pArr[1] = p1y; pArr[2] = p1z;
+              pArr[3] = p2x; pArr[4] = p2y; pArr[5] = p2z;
+              cArr[0] = c.r; cArr[1] = c.g; cArr[2] = c.b;
+              cArr[3] = c.r; cArr[4] = c.g; cArr[5] = c.b;
+              activeLineMesh.geometry.attributes.position.needsUpdate = true;
+              activeLineMesh.geometry.attributes.color.needsUpdate = true;
+              activeLineMesh.visible = true;
+            }
+            if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+          }
+        } else {
+          // Travel move
+          if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+          if (activeLineMesh) activeLineMesh.visible = false;
+          if (activeTravelMesh && vis.travel) {
+            const pArr = activeTravelMesh.geometry.attributes.position.array;
+            const cArr = activeTravelMesh.geometry.attributes.color.array;
+            pArr[0] = m.x1; pArr[1] = m.y1; pArr[2] = m.z1;
+            pArr[3] = curX; pArr[4] = curY; pArr[5] = curZ;
+            cArr[0] = 0.32; cArr[1] = 0.42; cArr[2] = 0.52;
+            cArr[3] = 0.32; cArr[4] = 0.42; cArr[5] = 0.52;
+            activeTravelMesh.geometry.attributes.position.needsUpdate = true;
+            activeTravelMesh.geometry.attributes.color.needsUpdate = true;
+            activeTravelMesh.visible = true;
+          } else if (activeTravelMesh) {
+            activeTravelMesh.visible = false;
+          }
+        }
       } else {
-        const v = Math.floor(top.totalTravelVerts * intraRatio);
-        top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
+        if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+        if (activeLineMesh) activeLineMesh.visible = false;
+        if (activeTravelMesh) activeTravelMesh.visible = false;
       }
     }
   }
@@ -1965,11 +2553,19 @@ function updateNozzlePosition(layerIdx, intraRatio) {
   const featureStr = `${roleName} · ${spd} mm/s`;
   const roleColorHex = (ROLE_COLORS[roleKey] ? '#' + ROLE_COLORS[roleKey].getHexString() : '#50fa7b');
 
-  const pafText = document.getElementById('paf-text');
+  const pafRole = document.getElementById('paf-role');
+  const pafSpeed = document.getElementById('paf-speed');
   const pafDot = document.getElementById('paf-dot');
-  if (pafText && pafDot) {
-    pafText.textContent = featureStr;
+  if (pafRole) pafRole.textContent = roleName;
+  if (pafSpeed) pafSpeed.textContent = `${spd} mm/s`;
+  if (pafDot) {
     pafDot.style.background = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
+    pafDot.style.color = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
+  }
+
+  const pafText = document.getElementById('paf-text');
+  if (pafText) {
+    pafText.textContent = featureStr;
   }
 
   const hudActive = document.getElementById('hud-active-feature');
@@ -2003,8 +2599,24 @@ function updatePlayPauseButton() {
 const Playback = {
   isPlaying: false,
   speedMultiplier: 1.0,
-  speedOptions: [0.25, 0.5, 1.0, 2.0, 4.0, 8.0],
-  speedIdx: 2,
+  speedOptions: [0.05, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0],
+  speedIdx: 3,
+  currentIntra: 1000.0,
+  // Media-player style repeat: 'off' -> 'all' (loop whole print) -> 'one' (loop current layer)
+  repeatMode: 'off',
+
+  cycleRepeat() {
+    const order = ['off', 'all', 'one'];
+    this.repeatMode = order[(order.indexOf(this.repeatMode) + 1) % order.length];
+    const btn = document.getElementById('btn-repeat');
+    if (btn) {
+      const label = { off: 'Repeat: off', all: 'Repeat: whole print', one: 'Repeat: current layer' }[this.repeatMode];
+      btn.dataset.mode = this.repeatMode;
+      btn.title = label + ' (R)';
+      btn.setAttribute('aria-label', label);
+    }
+    Telemetry.log('info', `Playback repeat mode: ${this.repeatMode}`);
+  },
 
   cycleSpeed() {
     this.speedIdx = (this.speedIdx + 1) % this.speedOptions.length;
@@ -2020,17 +2632,19 @@ const Playback = {
       const layerSlider = document.getElementById('layer-slider');
       const intraSlider = document.getElementById('intralayer-slider');
       let curL = parseInt(layerSlider.value);
-      let curI = parseFloat(intraSlider.value);
+      let curI = parseFloat(intraSlider.value) || 0.0;
       const maxL = parseInt(layerSlider.max);
 
       // Rewind to start if at the end of the entire print
       if (curL >= maxL && curI >= 995) {
         curL = 0;
-        curI = 0;
+        curI = 0.0;
+        this.currentIntra = 0.0;
         layerSlider.value = 0;
         intraSlider.value = 0;
-        const vSlider = document.getElementById('v-layer-slider');
-        if (vSlider) vSlider.value = 0;
+        const total = parseInt(layerSlider.max) || 0;
+        const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+        updateSliderTracks(minVal, 0, total);
         document.getElementById('layer-range-display').textContent = '0';
         updateLayerDisplay(0);
         buildToolpathMeshes(0, 0);
@@ -2038,16 +2652,19 @@ const Playback = {
         // If at the end of a layer, advance immediately to next layer
         if (curL < maxL) {
           curL++;
-          curI = 0;
+          curI = 0.0;
+          this.currentIntra = 0.0;
           layerSlider.value = curL;
           intraSlider.value = 0;
-          const vSlider = document.getElementById('v-layer-slider');
-          if (vSlider) vSlider.value = curL;
+          const total = parseInt(layerSlider.max) || 0;
+          const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+          updateSliderTracks(minVal, curL, total);
           document.getElementById('layer-range-display').textContent = curL;
           updateLayerDisplay(curL);
           buildToolpathMeshes(curL, 0);
         }
       } else {
+        this.currentIntra = curI;
         // Prime active layer so meshes and lower layers are fully displayed
         if (!cachedLayerMeshes[curL]) {
           buildToolpathMeshes(curL, curI / 1000.0);
@@ -2066,33 +2683,51 @@ const Playback = {
 
     const layerSlider = document.getElementById('layer-slider');
     const intraSlider = document.getElementById('intralayer-slider');
-    const vSlider = document.getElementById('v-layer-slider');
     let curLayer = parseInt(layerSlider.value);
-    let curIntra = parseFloat(intraSlider.value); // 0 to 1000
     const maxL = parseInt(layerSlider.max);
 
     const layer = parsedLayers[curLayer];
-    // Normalize layer simulation pace so slow preheats/calibration moves (e.g. 200s layer 0) don't stall the animation
+    // Normalize layer simulation pace so slow preheats/calibration moves don't stall the animation
     const rawDuration = (layer && layer.durationS && layer.durationS > 0.1 && layer.durationS < 90.0) ? layer.durationS : 4.0;
     const simDurationS = Math.min(18.0, Math.max(1.5, rawDuration));
     const deltaIntra = (dt / simDurationS) * 1000.0 * this.speedMultiplier;
-    curIntra += deltaIntra;
 
-    if (curIntra >= 1000) {
+    if (typeof this.currentIntra !== 'number' || isNaN(this.currentIntra)) {
+      this.currentIntra = parseFloat(intraSlider.value) || 0.0;
+    }
+    this.currentIntra += deltaIntra;
+
+    if (this.currentIntra >= 1000.0 && this.repeatMode === 'one') {
+      // Repeat-one: replay the current layer from its start, never advancing.
+      this.currentIntra = 0.0;
+      intraSlider.value = 0;
+      document.getElementById('play-progress-display').textContent = '0%';
+      applyLayerProgress(curLayer, 0.0);
+      return;
+    }
+
+    if (this.currentIntra >= 1000.0) {
       if (curLayer < maxL) {
         // Solidify the finished layer completely before advancing
         if (cachedLayerMeshes[curLayer]) {
           const finished = cachedLayerMeshes[curLayer];
           if (finished.extrusionMesh) finished.extrusionMesh.geometry.setDrawRange(0, finished.totalExtrusionVerts);
           if (finished.travelMesh) finished.travelMesh.geometry.setDrawRange(0, finished.totalTravelVerts);
+          if (finished.seamMeshes) {
+            for (let sm of finished.seamMeshes) sm.visible = true;
+          }
         }
 
         curLayer++;
-        curIntra = 0;
+        this.currentIntra = 0.0;
         layerSlider.value = curLayer;
-        if (vSlider) vSlider.value = curLayer;
+        const total = parseInt(layerSlider.max) || 0;
+        const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+        updateSliderTracks(minVal, curLayer, total);
         document.getElementById('current-layer-max').textContent = maxL;
         document.getElementById('layer-range-display').textContent = curLayer;
+        const vLabelTop = document.getElementById('v-label-top');
+        if (vLabelTop) vLabelTop.textContent = `T:${curLayer}`;
         updateLayerDisplay(curLayer);
 
         if (!cachedLayerMeshes[curLayer]) {
@@ -2100,8 +2735,22 @@ const Playback = {
         } else {
           cachedLayerMeshes[curLayer].group.visible = true;
         }
+      } else if (this.repeatMode === 'all') {
+        // Repeat-all: wrap back to the first visible layer and keep playing.
+        const startL = layerMinSlider ? (parseInt(layerMinSlider.value) || 0) : 0;
+        this.currentIntra = 0.0;
+        layerSlider.value = startL;
+        intraSlider.value = 0;
+        const total = parseInt(layerSlider.max) || 0;
+        updateSliderTracks(startL, startL, total);
+        document.getElementById('layer-range-display').textContent = startL;
+        const vLabelTop = document.getElementById('v-label-top');
+        if (vLabelTop) vLabelTop.textContent = `T:${startL}`;
+        updateLayerDisplay(startL);
+        buildToolpathMeshes(startL, 0, startL);
+        return;
       } else {
-        curIntra = 1000;
+        this.currentIntra = 1000.0;
         intraSlider.value = 1000;
         document.getElementById('play-progress-display').textContent = '100%';
         applyLayerProgress(curLayer, 1.0);
@@ -2110,10 +2759,10 @@ const Playback = {
       }
     }
 
-    intraSlider.value = curIntra;
-    document.getElementById('play-progress-display').textContent = `${Math.round((curIntra / 1000.0) * 100)}%`;
+    intraSlider.value = this.currentIntra;
+    document.getElementById('play-progress-display').textContent = `${Math.round((this.currentIntra / 1000.0) * 100)}%`;
 
-    applyLayerProgress(curLayer, curIntra / 1000.0);
+    applyLayerProgress(curLayer, Math.min(1.0, Math.max(0.0, this.currentIntra / 1000.0)));
   }
 };
 
@@ -2166,20 +2815,82 @@ let cachedLayerMeshes = [];
 let cachedRenderMode = null;
 let cachedVisHash = '';
 
+// Shared Seam Geometry & Material Singletons for High-Performance Rendering
+let sharedSeamSphereGeom = null;
+let sharedSeamBoxGeom = null;
+let sharedSeamStartMat = null;
+let sharedSeamEndMat = null;
+
+function getSharedSeamResources(shape) {
+  if (!sharedSeamSphereGeom) {
+    sharedSeamSphereGeom = new THREE.SphereGeometry(0.42, 12, 10);
+    sharedSeamSphereGeom.userData = { isShared: true };
+  }
+  if (!sharedSeamBoxGeom) {
+    sharedSeamBoxGeom = new THREE.BoxGeometry(0.70, 0.70, 0.70);
+    sharedSeamBoxGeom.userData = { isShared: true };
+  }
+  if (!sharedSeamStartMat) {
+    sharedSeamStartMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.22,
+      metalness: 0.15,
+      emissive: 0x444444
+    });
+    sharedSeamStartMat.userData = { isShared: true };
+  }
+  if (!sharedSeamEndMat) {
+    sharedSeamEndMat = new THREE.MeshStandardMaterial({
+      color: 0xff2255,
+      roughness: 0.22,
+      metalness: 0.15,
+      emissive: 0x441111
+    });
+    sharedSeamEndMat.userData = { isShared: true };
+  }
+  const geom = (shape === 'cube') ? sharedSeamBoxGeom : sharedSeamSphereGeom;
+  return { geom, startMat: sharedSeamStartMat, endMat: sharedSeamEndMat };
+}
+
+function getFeatureVisibility() {
+  return {
+    outerWall: document.getElementById('chk-outer-wall') ? document.getElementById('chk-outer-wall').checked : true,
+    innerWall: document.getElementById('chk-inner-wall') ? document.getElementById('chk-inner-wall').checked : true,
+    infill: document.getElementById('chk-infill') ? document.getElementById('chk-infill').checked : true,
+    solidSkin: document.getElementById('chk-solid-skin') ? document.getElementById('chk-solid-skin').checked : true,
+    bridge: document.getElementById('chk-bridge') ? document.getElementById('chk-bridge').checked : true,
+    overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
+    support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+    brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
+    skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
+    aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
+    travel: document.getElementById('chk-travel') ? document.getElementById('chk-travel').checked : true,
+    seamStart: document.getElementById('chk-seam-start') ? document.getElementById('chk-seam-start').checked : true,
+    seamEnd: document.getElementById('chk-seam-end') ? document.getElementById('chk-seam-end').checked : true,
+    seamShape: document.getElementById('sel-seam-shape') ? document.getElementById('sel-seam-shape').value : 'sphere'
+  };
+}
+
 function invalidateLayerMeshCache() {
   if (currentToolpathGroup) {
     if (scene) scene.remove(currentToolpathGroup);
     currentToolpathGroup.traverse(obj => {
-      if (obj.geometry) obj.geometry.dispose();
+      if (obj.geometry && !obj.geometry.userData?.isShared) obj.geometry.dispose();
       if (obj.material) {
-        if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
-        else obj.material.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach(m => { if (!m.userData?.isShared) m.dispose(); });
+        } else if (!obj.material.userData?.isShared) {
+          obj.material.dispose();
+        }
       }
     });
   }
   currentToolpathGroup = new THREE.Group();
   if (scene) scene.add(currentToolpathGroup);
   cachedLayerMeshes = [];
+  if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+  if (activeLineMesh) activeLineMesh.visible = false;
+  if (activeTravelMesh) activeTravelMesh.visible = false;
 }
 let parsedLayers = [];
 let allMoves = [];
@@ -3454,32 +4165,33 @@ function getLayerMoves(layerIdx) {
 
 let progressiveTimer = null;
 
-function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = 0) {
+function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = null) {
   if (!currentToolpathGroup) {
     currentToolpathGroup = new THREE.Group();
     scene.add(currentToolpathGroup);
   }
 
+  // Cancel any running animation timers
+  if (progressiveTimer) {
+    cancelAnimationFrame(progressiveTimer);
+    progressiveTimer = null;
+  }
+
+  // Always strictly read current minLayer from the bottom layer slider if not explicitly passed
+  if (minLayerIdx === null || minLayerIdx === undefined) {
+    const minSlider = document.getElementById('layer-min-slider');
+    minLayerIdx = minSlider ? (parseInt(minSlider.value) || 0) : 0;
+  }
+  const curMin = Math.max(0, parseInt(minLayerIdx) || 0);
+  const curMax = Math.max(curMin, parseInt(maxLayerIdx) || 0);
+
   const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
   const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
   const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
 
-  const vis = {
-    outerWall: document.getElementById('chk-outer-wall').checked,
-    innerWall: document.getElementById('chk-inner-wall').checked,
-    infill: document.getElementById('chk-infill').checked,
-    solidSkin: document.getElementById('chk-solid-skin').checked,
-    bridge: document.getElementById('chk-bridge').checked,
-    overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
-    support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
-    brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
-    skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
-    aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
-    travel: document.getElementById('chk-travel').checked
-  };
-
+  const vis = getFeatureVisibility();
   const ovAngle = document.getElementById('sel-overhang-angle') ? document.getElementById('sel-overhang-angle').value : '60';
-  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.brim}:${vis.skirt}:${vis.aero}:${vis.travel}`;
+  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.brim}:${vis.skirt}:${vis.aero}:${vis.travel}:${vis.seamStart}:${vis.seamEnd}:${vis.seamShape}`;
   if (visHash !== cachedVisHash) {
     invalidateLayerMeshCache();
     cachedVisHash = visHash;
@@ -3488,141 +4200,102 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = 0
   const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
   const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
-  if (progressiveTimer) {
-    cancelAnimationFrame(progressiveTimer);
-    progressiveTimer = null;
+  // 1. Strictly enforce lower boundary: hide all cached layers below curMin
+  for (let l = 0; l < curMin; l++) {
+    if (cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].group.visible = false;
+    }
   }
 
-  // Show active layers and build as many layers as fit in 12ms budget from bottom (0) upwards to maxLayerIdx
-  const tStart = performance.now();
-  let l = 0;
-  let remainingStart = -1;
-
-  while (l <= maxLayerIdx && l < parsedLayers.length) {
+  // 2. Synchronously construct and display ONLY the active layer range [curMin, curMax] with NO bottom-to-top animation
+  for (let l = curMin; l <= curMax && l < parsedLayers.length; l++) {
     if (!cachedLayerMeshes[l]) {
       const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[l] = entry;
       } else {
-        cachedLayerMeshes[l] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
-      }
-      if (performance.now() - tStart > 12.0) {
-        remainingStart = l + 1;
-        break;
+        cachedLayerMeshes[l] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0, seamMeshes: [] };
       }
     }
-    if (cachedLayerMeshes[l]) {
-      cachedLayerMeshes[l].group.visible = (l >= minLayerIdx && l <= maxLayerIdx);
-      if (l < maxLayerIdx) {
-        if (cachedLayerMeshes[l].extrusionMesh) {
-          cachedLayerMeshes[l].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalExtrusionVerts);
+    const entry = cachedLayerMeshes[l];
+    if (entry) {
+      entry.group.visible = true;
+      if (l < curMax) {
+        if (entry.extrusionMesh) entry.extrusionMesh.geometry.setDrawRange(0, entry.totalExtrusionVerts);
+        if (entry.travelMesh) entry.travelMesh.geometry.setDrawRange(0, entry.totalTravelVerts);
+        if (entry.seamMeshes) {
+          for (let sm of entry.seamMeshes) sm.visible = true;
         }
-        if (cachedLayerMeshes[l].travelMesh) {
-          cachedLayerMeshes[l].travelMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalTravelVerts);
-        }
-      }
-    }
-    l++;
-  }
-
-  // If time budget reached, stream remaining layers upwards progressively from bottom to top
-  if (remainingStart >= 0 && remainingStart <= maxLayerIdx) {
-    let curL = remainingStart;
-    function progressiveStep() {
-      const t0 = performance.now();
-      while (curL <= maxLayerIdx && curL < parsedLayers.length && performance.now() - t0 < 8.0) {
-        if (!cachedLayerMeshes[curL]) {
-          const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
-          if (entry) {
-            currentToolpathGroup.add(entry.group);
-            cachedLayerMeshes[curL] = entry;
-          } else {
-            cachedLayerMeshes[curL] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
+      } else if (l === curMax) {
+        if (entry.seamMeshes) {
+          const layerMoves = getLayerMoves(curMax);
+          const maxMove = Math.floor(intraLayerRatio * (layerMoves ? Math.max(0, layerMoves.length - 1) : 0));
+          for (let sm of entry.seamMeshes) {
+            sm.visible = (maxMove >= sm.userData.moveIdx);
           }
         }
-        if (cachedLayerMeshes[curL]) {
-          cachedLayerMeshes[curL].group.visible = (curL >= minLayerIdx && curL <= maxLayerIdx);
-          if (curL < maxLayerIdx) {
-            if (cachedLayerMeshes[curL].extrusionMesh) {
-              cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalExtrusionVerts);
-            }
-            if (cachedLayerMeshes[curL].travelMesh) {
-              cachedLayerMeshes[curL].travelMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalTravelVerts);
-            }
-          } else if (curL === maxLayerIdx) {
-            if (cachedLayerMeshes[curL].extrusionMesh) {
-              const v = Math.floor(cachedLayerMeshes[curL].totalExtrusionVerts * intraLayerRatio);
-              cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
-            }
-            if (cachedLayerMeshes[curL].travelMesh) {
-              const v = Math.floor(cachedLayerMeshes[curL].totalTravelVerts * intraLayerRatio);
-              cachedLayerMeshes[curL].travelMesh.geometry.setDrawRange(0, v - (v % 2));
-            }
-          }
-        }
-        curL++;
-      }
-      requestRender();
-      if (curL <= maxLayerIdx && curL < parsedLayers.length) {
-        progressiveTimer = requestAnimationFrame(progressiveStep);
-      } else {
-        progressiveTimer = null;
       }
     }
-    progressiveTimer = requestAnimationFrame(progressiveStep);
   }
 
-  // Enforce lower layer visibility cutoff (hide below minLayerIdx)
-  for (let l = 0; l < minLayerIdx; l++) {
+  // 3. Strictly enforce upper boundary: hide all cached layers above curMax
+  for (let l = curMax + 1; l < cachedLayerMeshes.length; l++) {
     if (cachedLayerMeshes[l]) {
       cachedLayerMeshes[l].group.visible = false;
     }
   }
 
-  // Active top layer draw range & nozzle synchronization
-  if (cachedLayerMeshes[maxLayerIdx]) {
-    cachedLayerMeshes[maxLayerIdx].group.visible = (maxLayerIdx >= minLayerIdx);
-  }
-
-  // Hide higher layers
-  for (let l = maxLayerIdx + 1; l < cachedLayerMeshes.length; l++) {
-    if (cachedLayerMeshes[l]) {
-      cachedLayerMeshes[l].group.visible = false;
-    }
-  }
-
-  updateNozzlePosition(maxLayerIdx, intraLayerRatio);
+  updateNozzlePosition(curMax, intraLayerRatio);
   requestRender();
 }
 
 function applyLayerProgress(curLayer, intraRatio) {
+  const minSlider = document.getElementById('layer-min-slider');
+  const curMin = minSlider ? (parseInt(minSlider.value) || 0) : 0;
+
   if (!cachedLayerMeshes[curLayer]) {
-    buildToolpathMeshes(curLayer, intraRatio);
+    buildToolpathMeshes(curLayer, intraRatio, curMin);
     return;
   }
 
-  // 1. Ensure all completed lower layers (0 .. curLayer - 1) are visible with full 100% draw ranges
-  if (curLayer > 0 && cachedLayerMeshes[curLayer - 1]) {
-    const prev = cachedLayerMeshes[curLayer - 1];
-    if (!prev.group.visible) prev.group.visible = true;
-    if (prev.extrusionMesh) prev.extrusionMesh.geometry.setDrawRange(0, prev.totalExtrusionVerts);
-    if (prev.travelMesh) prev.travelMesh.geometry.setDrawRange(0, prev.totalTravelVerts);
+  // Strictly hide all layers below curMin
+  for (let l = 0; l < curMin; l++) {
+    if (cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].group.visible = false;
+    }
   }
 
-  // 2. Set current active layer visible and apply intra-layer progressive draw range & nozzle sync
-  const top = cachedLayerMeshes[curLayer];
-  if (top && !top.group.visible) {
-    top.group.visible = true;
+  // 1. Ensure completed layers between [curMin, curLayer - 1] are visible with full draw ranges
+  for (let l = curMin; l < curLayer; l++) {
+    const prev = cachedLayerMeshes[l];
+    if (prev) {
+      if (!prev.group.visible) prev.group.visible = true;
+      if (prev.extrusionMesh) prev.extrusionMesh.geometry.setDrawRange(0, prev.totalExtrusionVerts);
+      if (prev.travelMesh) prev.travelMesh.geometry.setDrawRange(0, prev.totalTravelVerts);
+      if (prev.seamMeshes) {
+        for (let sm of prev.seamMeshes) sm.visible = true;
+      }
+    }
   }
-  updateNozzlePosition(curLayer, intraRatio);
+
+  // 2. Set current active layer visible (only if >= curMin) and apply intra-layer progressive draw range & nozzle sync
+  const top = cachedLayerMeshes[curLayer];
+  if (top) {
+    top.group.visible = (curLayer >= curMin);
+    if (top.seamMeshes) {
+      const layerMoves = getLayerMoves(curLayer);
+      const maxMove = Math.floor(intraRatio * (layerMoves ? Math.max(0, layerMoves.length - 1) : 0));
+      for (let sm of top.seamMeshes) {
+        sm.visible = (maxMove >= sm.userData.moveIdx);
+      }
+    }
+  }
 
   // 3. Ensure layers above curLayer are hidden
-  if (cachedLayerMeshes[curLayer + 1] && cachedLayerMeshes[curLayer + 1].group.visible) {
-    for (let l = curLayer + 1; l < cachedLayerMeshes.length; l++) {
-      if (cachedLayerMeshes[l]) {
-        cachedLayerMeshes[l].group.visible = false;
-      }
+  for (let l = curLayer + 1; l < cachedLayerMeshes.length; l++) {
+    if (cachedLayerMeshes[l]) {
+      cachedLayerMeshes[l].group.visible = false;
     }
   }
 
@@ -3890,10 +4563,147 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     layerGroup.add(trvMesh);
   }
 
+  // Extract and build Seam Start and End markers on outer wall loops
+  const showSeamStart = vis.seamStart !== undefined ? vis.seamStart : true;
+  const showSeamEnd = vis.seamEnd !== undefined ? vis.seamEnd : true;
+  const seamShape = vis.seamShape || 'sphere';
+  const seamMeshes = [];
+  let seamGroup = null;
+
+  if (showSeamStart || showSeamEnd) {
+    const seams = [];
+    let inChain = false;
+    let chainStart = null;
+    let chainEnd = null;
+    let chainStartMoveIdx = 0;
+    let chainEndMoveIdx = 0;
+    let chainLen = 0;
+    let firstVec = [0, 0, 0];
+    let lastVec = [0, 0, 0];
+
+    for (let m = 0; m < moves.length; m++) {
+      const move = moves[m];
+      const isOuter = move.isExtrude && (
+        move.role === 'outerWall' ||
+        (move.role === 'overhang' && (move.ffFlags & 0x01))
+      );
+
+      if (isOuter) {
+        const dx = move.x2 - move.x1;
+        const dy = move.y2 - move.y1;
+        const dz = move.z2 - move.z1;
+        const segLen = Math.hypot(dx, dy, dz);
+
+        if (!inChain) {
+          inChain = true;
+          chainStart = [move.x1, move.y1, move.z1];
+          chainStartMoveIdx = m;
+          chainLen = segLen;
+          firstVec = [dx, dy, dz];
+        } else {
+          const gap = Math.hypot(move.x1 - chainEnd[0], move.y1 - chainEnd[1], move.z1 - chainEnd[2]);
+          if (gap > 0.05) {
+            if (chainLen > 0.3) {
+              seams.push({
+                start: chainStart,
+                end: chainEnd,
+                startMoveIdx: chainStartMoveIdx,
+                endMoveIdx: chainEndMoveIdx,
+                firstVec: firstVec,
+                lastVec: lastVec
+              });
+            }
+            chainStart = [move.x1, move.y1, move.z1];
+            chainStartMoveIdx = m;
+            chainLen = segLen;
+            firstVec = [dx, dy, dz];
+          } else {
+            chainLen += segLen;
+          }
+        }
+        chainEnd = [move.x2, move.y2, move.z2];
+        chainEndMoveIdx = m;
+        lastVec = [dx, dy, dz];
+      } else {
+        if (inChain) {
+          if (chainLen > 0.3) {
+            seams.push({
+              start: chainStart,
+              end: chainEnd,
+              startMoveIdx: chainStartMoveIdx,
+              endMoveIdx: chainEndMoveIdx,
+              firstVec: firstVec,
+              lastVec: lastVec
+            });
+          }
+          inChain = false;
+        }
+      }
+    }
+    if (inChain && chainLen > 0.3) {
+      seams.push({
+        start: chainStart,
+        end: chainEnd,
+        startMoveIdx: chainStartMoveIdx,
+        endMoveIdx: chainEndMoveIdx,
+        firstVec: firstVec,
+        lastVec: lastVec
+      });
+    }
+
+    if (seams.length > 0) {
+      const { geom, startMat, endMat } = getSharedSeamResources(seamShape);
+      seamGroup = new THREE.Group();
+      seamGroup.name = 'seams';
+
+      for (let s = 0; s < seams.length; s++) {
+        const seam = seams[s];
+        let sX = seam.start[0], sY = seam.start[1], sZ = seam.start[2];
+        let eX = seam.end[0], eY = seam.end[1], eZ = seam.end[2];
+
+        // If closed loop with tiny gap, slightly nudge along tangent to avoid visual collision
+        const gap = Math.hypot(eX - sX, eY - sY, eZ - sZ);
+        if (gap < 0.25 && showSeamStart && showSeamEnd) {
+          const fL = Math.hypot(seam.firstVec[0], seam.firstVec[1]);
+          if (fL > 1e-4) {
+            sX += (seam.firstVec[0] / fL) * 0.18;
+            sY += (seam.firstVec[1] / fL) * 0.18;
+          }
+          const lL = Math.hypot(seam.lastVec[0], seam.lastVec[1]);
+          if (lL > 1e-4) {
+            eX -= (seam.lastVec[0] / lL) * 0.18;
+            eY -= (seam.lastVec[1] / lL) * 0.18;
+          }
+        }
+
+        // Center vertically on bead
+        const zOffset = isVol ? -0.08 : 0.0;
+
+        if (showSeamStart) {
+          const meshStart = new THREE.Mesh(geom, startMat);
+          meshStart.position.set(sX, sY, sZ + zOffset);
+          meshStart.userData = { type: 'seamStart', moveIdx: seam.startMoveIdx, layerIdx };
+          seamGroup.add(meshStart);
+          seamMeshes.push(meshStart);
+        }
+        if (showSeamEnd) {
+          const meshEnd = new THREE.Mesh(geom, endMat);
+          meshEnd.position.set(eX, eY, eZ + zOffset);
+          meshEnd.userData = { type: 'seamEnd', moveIdx: seam.endMoveIdx, layerIdx };
+          seamGroup.add(meshEnd);
+          seamMeshes.push(meshEnd);
+        }
+      }
+      layerGroup.add(seamGroup);
+    }
+  }
+
   return {
     group: layerGroup,
     extrusionMesh: extMesh,
     travelMesh: trvMesh,
+    seamGroup: seamGroup,
+    seamMeshes: seamMeshes,
     totalExtrusionVerts: totalExtVerts,
     totalTravelVerts: totalTrvVerts,
     moveExtOffsets,
@@ -3966,9 +4776,9 @@ function updateLegendUI(mode) {
     case 'role':
     default:
       bar.style.background = 'linear-gradient(to right, #e06c75, #61afef, #98c379, #e5c07b, #56b6c2)';
-      minL.textContent = 'Outer Wall';
+      minL.textContent = 'Outer (Coral) · Seam Start (White)';
       midL.textContent = 'Inner Wall / Infill';
-      maxL.textContent = 'Bridge / Skin';
+      maxL.textContent = 'Seam End (Red) · Skin (Gold)';
       hudMode.textContent = 'Feature Role Class';
       break;
   }
@@ -4019,6 +4829,12 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       slider.min = 0;
       slider.max = Math.max(0, layersCount - 1);
       slider.value = slider.max;
+      const minSlider = document.getElementById('layer-min-slider');
+      if (minSlider) {
+        minSlider.min = 0;
+        minSlider.max = slider.max;
+        minSlider.value = 0;
+      }
       const vSlider = document.getElementById('v-layer-slider');
       if (vSlider) {
         vSlider.min = 0;
@@ -4047,11 +4863,10 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
 }
 
 function updateLayerDisplay(layerIdx) {
-  const vSlider = document.getElementById('v-layer-slider');
-  if (vSlider && parseInt(vSlider.value) !== layerIdx) {
-    vSlider.value = layerIdx;
-  }
-  const max = vSlider ? (parseInt(vSlider.max) || 1) : 1;
+  const layerSlider = document.getElementById('layer-slider');
+  const layerMinSlider = document.getElementById('layer-min-slider');
+  const max = layerSlider ? (parseInt(layerSlider.max) || 1) : 1;
+  const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
   const pct = max > 0 ? (layerIdx / max) : 0;
   const vTooltip = document.getElementById('v-layer-tooltip');
   if (parsedLayers[layerIdx]) {
@@ -4059,12 +4874,16 @@ function updateLayerDisplay(layerIdx) {
     document.getElementById('current-layer-z').textContent = layer.z.toFixed(2);
     document.getElementById('stat-layer-time').textContent = `${(layer.durationS || 0).toFixed(1)} s`;
     if (vTooltip) {
-      vTooltip.textContent = `L: ${layerIdx} · ${layer.z.toFixed(2)}mm`;
+      const minZ = parsedLayers[minVal] ? parsedLayers[minVal].z.toFixed(2) : '0.00';
+      vTooltip.textContent = `L: ${minVal}–${layerIdx} · ${minZ}–${layer.z.toFixed(2)}mm`;
       vTooltip.style.bottom = `${Math.min(92, Math.max(4, pct * 88 + 4))}%`;
     }
   } else if (vTooltip) {
-    vTooltip.textContent = `L: ${layerIdx}`;
+    vTooltip.textContent = `L: ${minVal}–${layerIdx}`;
     vTooltip.style.bottom = `${Math.min(92, Math.max(4, pct * 88 + 4))}%`;
+  }
+  if (typeof updateSliderTracks === 'function') {
+    updateSliderTracks(minVal, layerIdx, max);
   }
 }
 
@@ -4107,25 +4926,76 @@ document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
     e.target.classList.add('active');
     currentRenderMode = e.target.dataset.mode;
     updateLegendUI(currentRenderMode);
-    buildToolpathMeshes(parseInt(document.getElementById('layer-slider').value), parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+    const minVal = document.getElementById('layer-min-slider') ? (parseInt(document.getElementById('layer-min-slider').value) || 0) : 0;
+    buildToolpathMeshes(parseInt(document.getElementById('layer-slider').value), parseFloat(document.getElementById('intralayer-slider').value) / 1000.0, minVal);
   });
 });
 
-// Layer slider (horizontal top layer)
+// Unified Dual-Handle Layer Range Slider (Horizontal & Vertical)
 const layerSlider = document.getElementById('layer-slider');
 const layerMinSlider = document.getElementById('layer-min-slider');
+const vThumbMax = document.getElementById('v-thumb-max');
+const vThumbMin = document.getElementById('v-thumb-min');
+const vSliderBox = document.getElementById('v-slider-box');
 
-function syncLayerSlidersAndRender() {
-  let maxVal = parseInt(layerSlider.value);
-  let minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
-  if (minVal > maxVal) {
-    minVal = maxVal;
-    if (layerMinSlider) layerMinSlider.value = minVal;
+function updateSliderTracks(minVal, maxVal, total) {
+  const maxRange = Math.max(1, total);
+  const minPct = Math.max(0, Math.min(100, (minVal / maxRange) * 100));
+  const maxPct = Math.max(0, Math.min(100, (maxVal / maxRange) * 100));
+
+  // Horizontal track highlight
+  const hHighlight = document.getElementById('layer-track-highlight');
+  if (hHighlight) {
+    hHighlight.style.left = `${minPct}%`;
+    hHighlight.style.width = `${Math.max(0, maxPct - minPct)}%`;
   }
-  const vSlider = document.getElementById('v-layer-slider');
-  const vMinSlider = document.getElementById('v-layer-min-slider');
-  if (vSlider) vSlider.value = maxVal;
-  if (vMinSlider) vMinSlider.value = minVal;
+
+  // Vertical track highlight: from minPct (bottom) up to maxPct (top)
+  const vHighlight = document.getElementById('v-track-highlight');
+  if (vHighlight) {
+    vHighlight.style.bottom = `${minPct}%`;
+    vHighlight.style.top = `${100 - maxPct}%`;
+  }
+
+  // Position vertical custom handle points (0 is bottom, total is top)
+  if (vThumbMin) {
+    vThumbMin.style.bottom = `${minPct}%`;
+  }
+  if (vThumbMax) {
+    vThumbMax.style.bottom = `${maxPct}%`;
+  }
+
+  // Tooltip position tracking top handle
+  const vTip = document.getElementById('v-layer-tooltip');
+  if (vTip) {
+    vTip.style.bottom = `${Math.min(92, Math.max(4, maxPct * 0.88 + 4))}%`;
+  }
+}
+
+function syncLayerSlidersAndRender(changedHandle) {
+  let minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+  let maxVal = layerSlider ? parseInt(layerSlider.value) : 0;
+  const total = layerSlider ? parseInt(layerSlider.max) : 0;
+
+  // Cooperative pushing behavior: as one handle slides past the other, push it along
+  if (changedHandle === 'min') {
+    if (minVal > maxVal) {
+      maxVal = minVal;
+      if (layerSlider) layerSlider.value = maxVal;
+    }
+  } else if (changedHandle === 'max') {
+    if (maxVal < minVal) {
+      minVal = maxVal;
+      if (layerMinSlider) layerMinSlider.value = minVal;
+    }
+  } else {
+    if (minVal > maxVal) {
+      maxVal = minVal;
+      if (layerSlider) layerSlider.value = maxVal;
+    }
+  }
+
+  updateSliderTracks(minVal, maxVal, total);
 
   document.getElementById('layer-range-display').textContent = maxVal;
   const minDisp = document.getElementById('layer-min-display');
@@ -4143,52 +5013,207 @@ function syncLayerSlidersAndRender() {
 
   const vTip = document.getElementById('v-layer-tooltip');
   if (vTip && parsedLayers[maxVal]) {
-    vTip.textContent = `L:${minVal}..${maxVal} · ${parsedLayers[maxVal].z.toFixed(2)}mm`;
+    const minZ = parsedLayers[minVal] ? parsedLayers[minVal].z.toFixed(2) : '0.00';
+    const maxZ = parsedLayers[maxVal].z.toFixed(2);
+    vTip.textContent = `L: ${minVal}–${maxVal} · ${minZ}–${maxZ}mm`;
   }
 
   buildToolpathMeshes(maxVal, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0, minVal);
 }
 
-layerSlider.addEventListener('input', syncLayerSlidersAndRender);
-if (layerMinSlider) {
-  layerMinSlider.addEventListener('input', syncLayerSlidersAndRender);
+// Proximity-based pointer routing for horizontal dual-slider container
+const hDualContainer = document.getElementById('horizontal-dual-slider');
+if (hDualContainer && layerSlider && layerMinSlider) {
+  function routeHorizontalPointer(e) {
+    const rect = hDualContainer.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const total = parseInt(layerSlider.max) || (parsedLayers.length > 0 ? parsedLayers.length - 1 : 1);
+    if (parseInt(layerMinSlider.max) !== total) layerMinSlider.max = total;
+    if (parseInt(layerSlider.max) !== total) layerSlider.max = total;
+
+    const targetLayer = ratio * total;
+    const minVal = parseInt(layerMinSlider.value) || 0;
+    const maxVal = parseInt(layerSlider.value) || 0;
+
+    // Direct pointer events to whichever handle thumb is closer to the cursor position
+    if (Math.abs(targetLayer - minVal) <= Math.abs(targetLayer - maxVal)) {
+      layerMinSlider.style.zIndex = '5';
+      layerSlider.style.zIndex = '4';
+    } else {
+      layerSlider.style.zIndex = '5';
+      layerMinSlider.style.zIndex = '4';
+    }
+  }
+
+  hDualContainer.addEventListener('pointermove', routeHorizontalPointer);
+  hDualContainer.addEventListener('pointerdown', routeHorizontalPointer, true);
 }
 
-// Vertical layer slider overlay on 3D view
-const vLayerSlider = document.getElementById('v-layer-slider');
-const vLayerMinSlider = document.getElementById('v-layer-min-slider');
-if (vLayerSlider) {
-  vLayerSlider.addEventListener('input', (e) => {
-    layerSlider.value = e.target.value;
-    syncLayerSlidersAndRender();
+// Full Native Drag & Pointer Capture for Vertical Dual Handles
+let activeVerticalDrag = null; // 'min' | 'max' | null
+
+function handleVerticalPointerMove(e) {
+  if (!activeVerticalDrag || !vSliderBox) return;
+  const rect = vSliderBox.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (rect.bottom - e.clientY) / rect.height));
+  const total = layerSlider ? (parseInt(layerSlider.max) || (parsedLayers.length > 0 ? parsedLayers.length - 1 : 0)) : 0;
+  const newLayer = Math.round(ratio * total);
+
+  if (activeVerticalDrag === 'min') {
+    if (layerMinSlider) {
+      if (parseInt(layerMinSlider.max) !== total) layerMinSlider.max = total;
+      layerMinSlider.value = newLayer;
+    }
+    syncLayerSlidersAndRender('min');
+  } else if (activeVerticalDrag === 'max') {
+    if (layerSlider) {
+      if (parseInt(layerSlider.max) !== total) layerSlider.max = total;
+      layerSlider.value = newLayer;
+    }
+    syncLayerSlidersAndRender('max');
+  }
+}
+
+function handleVerticalPointerUp(e) {
+  if (activeVerticalDrag) {
+    if (vSliderBox && vSliderBox.hasPointerCapture && e.pointerId !== undefined) {
+      try { vSliderBox.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+    activeVerticalDrag = null;
+    window.removeEventListener('pointermove', handleVerticalPointerMove);
+    window.removeEventListener('pointerup', handleVerticalPointerUp);
+    window.removeEventListener('pointercancel', handleVerticalPointerUp);
+  }
+}
+
+function startVerticalDrag(handle, e) {
+  activeVerticalDrag = handle;
+  if (handle === 'min') {
+    if (vThumbMin) vThumbMin.style.zIndex = '8';
+    if (vThumbMax) vThumbMax.style.zIndex = '4';
+  } else {
+    if (vThumbMax) vThumbMax.style.zIndex = '8';
+    if (vThumbMin) vThumbMin.style.zIndex = '4';
+  }
+  if (vSliderBox && vSliderBox.setPointerCapture && e.pointerId !== undefined) {
+    try { vSliderBox.setPointerCapture(e.pointerId); } catch (_) {}
+  }
+  window.addEventListener('pointermove', handleVerticalPointerMove, { passive: false });
+  window.addEventListener('pointerup', handleVerticalPointerUp);
+  window.addEventListener('pointercancel', handleVerticalPointerUp);
+  handleVerticalPointerMove(e);
+}
+
+if (vThumbMin) {
+  vThumbMin.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    startVerticalDrag('min', e);
   });
 }
-if (vLayerMinSlider) {
-  vLayerMinSlider.addEventListener('input', (e) => {
-    if (layerMinSlider) layerMinSlider.value = e.target.value;
-    syncLayerSlidersAndRender();
+
+if (vThumbMax) {
+  vThumbMax.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    startVerticalDrag('max', e);
   });
+}
+
+// Clicking anywhere on track grabs whichever handle is closer and initiates smooth sliding immediately
+if (vSliderBox) {
+  vSliderBox.addEventListener('pointerdown', (e) => {
+    if (e.target === vThumbMin || e.target === vThumbMax) return;
+    e.preventDefault();
+    const rect = vSliderBox.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (rect.bottom - e.clientY) / rect.height));
+    const total = layerSlider ? (parseInt(layerSlider.max) || (parsedLayers.length > 0 ? parsedLayers.length - 1 : 0)) : 0;
+    const targetLayer = Math.round(ratio * total);
+    const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+    const maxVal = layerSlider ? parseInt(layerSlider.value) : 0;
+
+    const chosen = (Math.abs(targetLayer - minVal) <= Math.abs(targetLayer - maxVal)) ? 'min' : 'max';
+    startVerticalDrag(chosen, e);
+  });
+}
+
+if (layerSlider) {
+  layerSlider.addEventListener('input', () => syncLayerSlidersAndRender('max'));
+}
+if (layerMinSlider) {
+  layerMinSlider.addEventListener('input', () => syncLayerSlidersAndRender('min'));
 }
 
 // Intra-layer slider
 const intraSlider = document.getElementById('intralayer-slider');
 intraSlider.addEventListener('input', (e) => {
-  const ratio = parseFloat(e.target.value) / 1000.0;
+  const val = parseFloat(e.target.value) || 0.0;
+  Playback.currentIntra = val;
+  const ratio = val / 1000.0;
   document.getElementById('play-progress-display').textContent = `${Math.round(ratio * 100)}%`;
   applyLayerProgress(parseInt(layerSlider.value), ratio);
 });
 
-// Feature & Volumetric toggles
-['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-brim', 'chk-skirt', 'chk-aero', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
+// Feature, Seam & Volumetric toggles
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-brim', 'chk-skirt', 'chk-aero', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-seam-start', 'chk-seam-end'].forEach(id => {
   const el = document.getElementById(id);
   if (el) {
     el.addEventListener('change', () => {
+      if (id === 'chk-seam-start' || id === 'chk-seam-end') {
+        const sStart = document.getElementById('chk-seam-start');
+        const sEnd = document.getElementById('chk-seam-end');
+        const btnVp = document.getElementById('btn-vp-seams');
+        if (btnVp) btnVp.classList.toggle('active', (sStart && sStart.checked) || (sEnd && sEnd.checked));
+      }
       invalidateLayerMeshCache();
-      buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+      const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+      buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0, minVal);
       requestRender();
     });
   }
 });
+
+// Quick Seam Toggle Button in 3D Viewport Header
+const btnVpSeams = document.getElementById('btn-vp-seams');
+if (btnVpSeams) {
+  btnVpSeams.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const chkStart = document.getElementById('chk-seam-start');
+    const chkEnd = document.getElementById('chk-seam-end');
+    const newState = !(chkStart && chkStart.checked) || !(chkEnd && chkEnd.checked);
+    if (chkStart) chkStart.checked = newState;
+    if (chkEnd) chkEnd.checked = newState;
+    btnVpSeams.classList.toggle('active', newState);
+    invalidateLayerMeshCache();
+    const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+    const maxVal = layerSlider ? parseInt(layerSlider.value) : 0;
+    const intra = intraSlider ? (parseFloat(intraSlider.value) / 1000.0) : 1.0;
+    buildToolpathMeshes(maxVal, intra, minVal);
+    requestRender();
+  });
+}
+
+// Seam Marker Shape Selector (Sphere vs Cube)
+const selSeamShape = document.getElementById('sel-seam-shape');
+if (selSeamShape) {
+  selSeamShape.addEventListener('change', () => {
+    const shape = selSeamShape.value;
+    const badge = document.getElementById('seam-shape-badge');
+    if (badge) badge.textContent = (shape === 'cube') ? '■ Cube' : '● Sphere';
+    const icon = document.getElementById('quick-seam-icon');
+    if (icon) {
+      icon.innerHTML = (shape === 'cube')
+        ? `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1"/></svg>`
+        : `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="4.5"/></svg>`;
+    }
+    invalidateLayerMeshCache();
+    const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+    const maxVal = layerSlider ? parseInt(layerSlider.value) : 0;
+    const intra = intraSlider ? (parseFloat(intraSlider.value) / 1000.0) : 1.0;
+    buildToolpathMeshes(maxVal, intra, minVal);
+    requestRender();
+  });
+}
 
 const selOverhang = document.getElementById('sel-overhang-angle');
 if (selOverhang) {
@@ -4202,7 +5227,8 @@ if (selOverhang) {
       parsedLayers[l].moves = null;
     }
     invalidateLayerMeshCache();
-    buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+    const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+    buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0, minVal);
     requestRender();
     Telemetry.log('info', `Updated overhang policy threshold angle to ${angle}°`);
   });
@@ -4224,7 +5250,8 @@ document.getElementById('btn-recompute-thermal').addEventListener('click', () =>
   simulateThermalProfile(nozzle, bed, amb);
   updateLegendUI(currentRenderMode);
   invalidateLayerMeshCache();
-  buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+  const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+  buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0, minVal);
   Telemetry.log('info', `Thermal profile recomputed: Nozzle=${nozzle}°C, Bed=${bed}°C, Ambient=${amb}°C`);
 });
 
@@ -4241,16 +5268,31 @@ if (speedBtn) {
   });
 }
 
+const repeatBtn = document.getElementById('btn-repeat');
+if (repeatBtn) {
+  repeatBtn.addEventListener('click', () => Playback.cycleRepeat());
+}
+window.addEventListener('keydown', (e) => {
+  if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey &&
+      !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) {
+    Playback.cycleRepeat();
+  }
+});
+
 document.getElementById('btn-step-next').addEventListener('click', () => {
   let curLayer = parseInt(layerSlider.value);
   if (curLayer < parseInt(layerSlider.max)) {
     curLayer++;
     layerSlider.value = curLayer;
-    const vSlider = document.getElementById('v-layer-slider');
-    if (vSlider) vSlider.value = curLayer;
+    const total = parseInt(layerSlider.max) || 0;
+    const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+    updateSliderTracks(minVal, curLayer, total);
     document.getElementById('layer-range-display').textContent = curLayer;
+    const vLabelTop = document.getElementById('v-label-top');
+    if (vLabelTop) vLabelTop.textContent = `T:${curLayer}`;
     updateLayerDisplay(curLayer);
-    buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
+    Playback.currentIntra = parseFloat(intraSlider.value) || 0.0;
+    buildToolpathMeshes(curLayer, Playback.currentIntra / 1000.0, minVal);
   }
 });
 
@@ -4259,31 +5301,63 @@ document.getElementById('btn-step-prev').addEventListener('click', () => {
   if (curLayer > 0) {
     curLayer--;
     layerSlider.value = curLayer;
-    const vSlider = document.getElementById('v-layer-slider');
-    if (vSlider) vSlider.value = curLayer;
+    const total = parseInt(layerSlider.max) || 0;
+    const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+    updateSliderTracks(minVal, curLayer, total);
     document.getElementById('layer-range-display').textContent = curLayer;
+    const vLabelTop = document.getElementById('v-label-top');
+    if (vLabelTop) vLabelTop.textContent = `T:${curLayer}`;
     updateLayerDisplay(curLayer);
-    buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
+    Playback.currentIntra = parseFloat(intraSlider.value) || 0.0;
+    buildToolpathMeshes(curLayer, Playback.currentIntra / 1000.0, minVal);
   }
 });
 
-// 3D Viewport Height Mode Switcher
+// 3D Viewport Height Mode Switcher with Seamless Toggle
+let currentViewportMode = 'normal'; // 'min' | 'normal' | 'full'
+
 function setViewportHeightMode(mode) {
   const vp = document.getElementById('viewport-container');
   const btnMin = document.getElementById('btn-vp-min');
   const btnNormal = document.getElementById('btn-vp-normal');
   const btnFull = document.getElementById('btn-vp-full');
 
+  currentViewportMode = mode;
+
   if (btnMin) btnMin.classList.toggle('active', mode === 'min');
   if (btnNormal) btnNormal.classList.toggle('active', mode === 'normal');
-  if (btnFull) btnFull.classList.toggle('active', mode === 'full');
+  if (btnFull) {
+    btnFull.classList.toggle('active', mode === 'full');
+    const fullIcon = btnFull.querySelector('.vp-icon');
+    const fullLabel = btnFull.querySelector('.vp-label');
+    if (mode === 'full') {
+      btnFull.title = "Exit Full Screen / Shared View (Esc)";
+      if (fullLabel) fullLabel.textContent = "Exit";
+      if (fullIcon) {
+        fullIcon.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v-6M12 2h-6v6"/></svg>`;
+      }
+    } else {
+      btnFull.title = "Expand to Full Height (100vh)";
+      if (fullLabel) fullLabel.textContent = "Full";
+      if (fullIcon) {
+        fullIcon.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg>`;
+      }
+    }
+  }
 
   if (vp) {
     vp.classList.remove('vp-min', 'vp-full');
     if (mode === 'min') {
       vp.classList.add('vp-min');
+      document.body.classList.remove('vp-fullscreen-active');
+      document.documentElement.classList.remove('vp-fullscreen-active');
     } else if (mode === 'full') {
       vp.classList.add('vp-full');
+      document.body.classList.add('vp-fullscreen-active');
+      document.documentElement.classList.add('vp-fullscreen-active');
+    } else {
+      document.body.classList.remove('vp-fullscreen-active');
+      document.documentElement.classList.remove('vp-fullscreen-active');
     }
   }
 
@@ -4299,11 +5373,31 @@ function setViewportHeightMode(mode) {
 }
 
 const btnVpMin = document.getElementById('btn-vp-min');
-if (btnVpMin) btnVpMin.addEventListener('click', () => setViewportHeightMode('min'));
+if (btnVpMin) {
+  btnVpMin.addEventListener('click', (e) => {
+    e.stopPropagation();
+    // Toggle: if already minimized, restore normal shared view; otherwise minimize
+    setViewportHeightMode(currentViewportMode === 'min' ? 'normal' : 'min');
+  });
+}
+
 const btnVpNormal = document.getElementById('btn-vp-normal');
-if (btnVpNormal) btnVpNormal.addEventListener('click', () => setViewportHeightMode('normal'));
+if (btnVpNormal) {
+  btnVpNormal.addEventListener('click', (e) => {
+    e.stopPropagation();
+    // Always restore shared split view
+    setViewportHeightMode('normal');
+  });
+}
+
 const btnVpFull = document.getElementById('btn-vp-full');
-if (btnVpFull) btnVpFull.addEventListener('click', () => setViewportHeightMode('full'));
+if (btnVpFull) {
+  btnVpFull.addEventListener('click', (e) => {
+    e.stopPropagation();
+    // Toggle: if already in full screen, toggle back to normal shared view; otherwise go full screen
+    setViewportHeightMode(currentViewportMode === 'full' ? 'normal' : 'full');
+  });
+}
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
@@ -4403,6 +5497,8 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
     slider.min = 0;
     slider.max = Math.max(0, layersCount - 1);
     slider.value = 0;
+    const minSlider1 = document.getElementById('layer-min-slider');
+    if (minSlider1) { minSlider1.min = 0; minSlider1.max = slider.max; minSlider1.value = 0; }
     const vSlider = document.getElementById('v-layer-slider');
     if (vSlider) {
       vSlider.min = 0;
@@ -4418,19 +5514,7 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
     const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
     const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
     const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
-    const vis = {
-      outerWall: document.getElementById('chk-outer-wall').checked,
-      innerWall: document.getElementById('chk-inner-wall').checked,
-      infill: document.getElementById('chk-infill').checked,
-      solidSkin: document.getElementById('chk-solid-skin').checked,
-      bridge: document.getElementById('chk-bridge').checked,
-      overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
-      support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
-      brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
-      skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
-      aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
-      travel: document.getElementById('chk-travel').checked
-    };
+    const vis = getFeatureVisibility();
     const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
     const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
@@ -4537,28 +5621,18 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
     const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
     const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
     const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
-    const vis = {
-      outerWall: document.getElementById('chk-outer-wall').checked,
-      innerWall: document.getElementById('chk-inner-wall').checked,
-      infill: document.getElementById('chk-infill').checked,
-      solidSkin: document.getElementById('chk-solid-skin').checked,
-      bridge: document.getElementById('chk-bridge').checked,
-      overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
-      support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
-      brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
-      skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
-      aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
-      travel: document.getElementById('chk-travel').checked
-    };
+    const vis = getFeatureVisibility();
     const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
     const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
     const layerSlider = document.getElementById('layer-slider');
+    const layerMinSlider = document.getElementById('layer-min-slider');
     const vLayerSlider = document.getElementById('v-layer-slider');
     let isUserScrubbing = false;
 
     const scrubHandler = () => { isUserScrubbing = true; };
     if (layerSlider) layerSlider.addEventListener('input', scrubHandler, { once: true });
+    if (layerMinSlider) layerMinSlider.addEventListener('input', scrubHandler, { once: true });
     if (vLayerSlider) vLayerSlider.addEventListener('input', scrubHandler, { once: true });
 
     document.getElementById('hud-file-name').textContent = fileName;
@@ -4617,8 +5691,11 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
         // Stream completed all layers
         if (!isUserScrubbing) {
           const topLayer = layerCount - 1;
-          if (layerSlider) layerSlider.value = topLayer;
-          if (vLayerSlider) vLayerSlider.value = topLayer;
+          if (layerSlider) { layerSlider.max = topLayer; layerSlider.value = topLayer; }
+          if (layerMinSlider) { layerMinSlider.max = topLayer; }
+          if (vLayerSlider) { vLayerSlider.max = topLayer; vLayerSlider.value = topLayer; }
+          const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+          updateSliderTracks(minVal, topLayer, topLayer);
           document.getElementById('layer-range-display').textContent = topLayer;
           updateLayerDisplay(topLayer);
           updateNozzlePosition(topLayer, 1.0);
@@ -4770,6 +5847,9 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
           const vLabelBot = document.getElementById('v-label-bot');
           if (vLabelTop) vLabelTop.textContent = `T:${layerCount - 1}`;
           if (vLabelBot) vLabelBot.textContent = `B:0`;
+          if (typeof updateSliderTracks === 'function') {
+            updateSliderTracks(0, layerCount - 1, layerCount - 1);
+          }
           updateLayerDisplay(layerCount - 1);
 
           globalBounds = {
@@ -5018,6 +6098,8 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       slider.min = 0;
       slider.max = Math.max(0, parsedLayers.length - 1);
       slider.value = slider.max;
+      const minSlider2 = document.getElementById('layer-min-slider');
+      if (minSlider2) { minSlider2.min = 0; minSlider2.max = slider.max; minSlider2.value = 0; }
       const vSlider = document.getElementById('v-layer-slider');
       if (vSlider) {
         vSlider.min = 0;
@@ -5071,23 +6153,12 @@ async function streamLiveSlicePipeline() {
   const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
   const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
   const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
-  const vis = {
-    outerWall: document.getElementById('chk-outer-wall').checked,
-    innerWall: document.getElementById('chk-inner-wall').checked,
-    infill: document.getElementById('chk-infill').checked,
-    solidSkin: document.getElementById('chk-solid-skin').checked,
-    bridge: document.getElementById('chk-bridge').checked,
-    overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
-    support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
-    brim: document.getElementById('chk-brim') ? document.getElementById('chk-brim').checked : true,
-    skirt: document.getElementById('chk-skirt') ? document.getElementById('chk-skirt').checked : true,
-    aero: document.getElementById('chk-aero') ? document.getElementById('chk-aero').checked : true,
-    travel: document.getElementById('chk-travel').checked
-  };
+  const vis = getFeatureVisibility();
   const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
   const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
   const layerSlider = document.getElementById('layer-slider');
+  const layerMinSlider = document.getElementById('layer-min-slider');
   const vLayerSlider = document.getElementById('v-layer-slider');
   let isUserScrubbing = false;
 
@@ -5097,6 +6168,12 @@ async function streamLiveSlicePipeline() {
     layerSlider.min = 0;
     layerSlider.max = 0;
     layerSlider.value = 0;
+  }
+  if (layerMinSlider) {
+    layerMinSlider.addEventListener('input', scrubHandler, { once: true });
+    layerMinSlider.min = 0;
+    layerMinSlider.max = 0;
+    layerMinSlider.value = 0;
   }
   if (vLayerSlider) {
     vLayerSlider.addEventListener('input', scrubHandler, { once: true });
@@ -5164,6 +6241,7 @@ async function streamLiveSlicePipeline() {
           if (ev.total_layers) {
             totalLayers = ev.total_layers;
             if (layerSlider) layerSlider.max = totalLayers - 1;
+            if (layerMinSlider) layerMinSlider.max = totalLayers - 1;
             if (vLayerSlider) vLayerSlider.max = totalLayers - 1;
           }
         } else if (ev.event === 'layer') {
@@ -5171,6 +6249,7 @@ async function streamLiveSlicePipeline() {
           totalLayers = ev.total_layers || totalLayers;
           if (layerSlider && layerSlider.max < totalLayers - 1) {
             layerSlider.max = totalLayers - 1;
+            if (layerMinSlider) layerMinSlider.max = totalLayers - 1;
             if (vLayerSlider) vLayerSlider.max = totalLayers - 1;
           }
 
@@ -5293,7 +6372,10 @@ async function streamLiveSlicePipeline() {
     if (!isUserScrubbing && finalLayers > 0) {
       const topLayer = finalLayers - 1;
       if (layerSlider) { layerSlider.max = topLayer; layerSlider.value = topLayer; }
+      if (layerMinSlider) { layerMinSlider.max = topLayer; }
       if (vLayerSlider) { vLayerSlider.max = topLayer; vLayerSlider.value = topLayer; }
+      const minVal = layerMinSlider ? parseInt(layerMinSlider.value) : 0;
+      updateSliderTracks(minVal, topLayer, topLayer);
       const disp = document.getElementById('layer-range-display');
       if (disp) disp.textContent = topLayer;
       updateLayerDisplay(topLayer);

@@ -120,6 +120,7 @@ impl SolidLayersPass {
         let sample_step = (width_mm * 0.5).min(self.config.sample_step_mm).max(0.05);
 
         let mut line_counter = 0usize;
+        let mut last_end_pt: Option<[f64; 2]> = None;
 
         while c < max_c {
             let mut s_hits = Vec::new();
@@ -248,11 +249,24 @@ impl SolidLayersPass {
                                     let p_start = [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
                                     let p_end = [c * nx + seg_end_s * ux, c * ny + seg_end_s * uy];
 
-                                    let (p_from, p_to) = if !is_unidirectional && (line_counter % 2 == 1) {
-                                        (p_end, p_start) // Boustrophedon snake turn for internal solid
+                                    let (p_from, p_to) = if !is_unidirectional {
+                                        if let Some(prev) = last_end_pt {
+                                            let d_start_sq = (p_start[0] - prev[0]) * (p_start[0] - prev[0]) + (p_start[1] - prev[1]) * (p_start[1] - prev[1]);
+                                            let d_end_sq = (p_end[0] - prev[0]) * (p_end[0] - prev[0]) + (p_end[1] - prev[1]) * (p_end[1] - prev[1]);
+                                            if d_end_sq < d_start_sq {
+                                                (p_end, p_start)
+                                            } else {
+                                                (p_start, p_end)
+                                            }
+                                        } else if line_counter % 2 == 1 {
+                                            (p_end, p_start)
+                                        } else {
+                                            (p_start, p_end)
+                                        }
                                     } else {
                                         (p_start, p_end) // Strictly monotonic forward direction for top surface
                                     };
+                                    last_end_pt = Some(p_to);
 
                                     beads.push(ExtrusionBeadComponent {
                                         vertices: vec![
