@@ -1,15 +1,24 @@
 //! Staggered Perimeter Interleaving ("Brick Stacking") Slicer Pass (`brick_stack_plugin.rs`).
 //!
-//! Eliminates vertical crack-propagation planes across perimeter walls by vertically staggering
-//! alternating concentric perimeter loops (`concentric_ring_index % 2 == 1`) by
-//! $\Delta z = +0.5 \cdot h_{\text{layer}}$:
-//! - Layer 0 Base (`!has_lower_neighbor`): Printed at half height ($0.5 \cdot h_{\text{layer}}$)
-//!   with role tag `"Perimeter::BrickBaseHalf"`.
-//! - Intermediate Layers: Shifted upward by $+0.5 \cdot h_{\text{layer}}$ to straddle the horizontal
-//!   seam plane of adjacent even rings, with role tag `"Perimeter::BrickStaggeredFull"`.
-//! - Terminal Top Layer (`!has_upper_neighbor`): Emits a closing half-height cap bead
-//!   ($0.5 \cdot h_{\text{layer}}$) with role tag `"Perimeter::BrickTopCapHalf"`.
-//! - Topological Dependency Wiring: Connects `OuterRing(L) -> OddRing(L) -> TopCap(L)`.
+//! Eliminates vertical crack-propagation planes across perimeter walls by vertically
+//! staggering alternating concentric perimeter loops (`concentric_ring_index % 2 == 1`)
+//! relative to the nominal layer grid — geometrically consistent with the streaming
+//! `plan_interlocking_brick_layer` weaver (`tessera_vfa_and_brick.rs`):
+//! - Layer 0 Base (`!has_lower_neighbor`): a full `(2 - ratio) * h` first course
+//!   (`1.5 * h` at the default ratio `0.50`) extruded upward from the plate, flush with
+//!   the bottom of the first raised odd ring at layer 1. Role tag
+//!   `"Perimeter::BrickBaseFirstCourse"`. (A half-height base previously left a
+//!   `1.0 * h` unbonded air gap below the first raised ring.)
+//! - Intermediate Layers: shifted upward by `+ (1 - ratio) * h` to straddle the
+//!   horizontal seam plane of adjacent even rings. Role tag
+//!   `"Perimeter::BrickStaggeredFull"`.
+//! - Terminal Top Layer (`!has_upper_neighbor`): an unraised half-height
+//!   (`ratio * h`) cap course flush with the part's top surface, continuous with the
+//!   odd column rising from below. Role tag `"Perimeter::BrickTopFlushHalf"`.
+//!   (The ring was previously raised a full layer above the part top and capped with a
+//!   floating bead above that.)
+//! - Topological Dependency Wiring: Layer 0 prints the base before the outer wall;
+//!   layers >= 1 print the outer wall before the raised odd ring.
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
@@ -66,12 +75,6 @@ impl BrickStackPerimeterPass {
             );
         }
 
-        let mut newly_spawned_caps: Vec<(
-            PerimeterLoopComponent,
-            ExtrusionBeadComponent,
-            EntityId,
-        )> = Vec::new();
-
         for (entity_id, meta) in target_entities {
             let Some(bead) = world.beads.get_mut(&entity_id) else {
                 continue;
@@ -82,60 +85,34 @@ impl BrickStackPerimeterPass {
             }
 
             if !meta.has_lower_neighbor {
+                // Layer 0 first course: a full (2 - ratio) * h bead extruded upward from
+                // the plate (1.5h at the default ratio 0.5), flush with the bottom of
+                // the first raised odd ring on layer 1 — matching
+                // `plan_interlocking_brick_layer`'s layer-0 rule (z = 1.5h, h = 1.5h).
                 for v in &mut bead.vertices {
                     let h_orig = v.height_mm;
-                    let h_new = h_orig * self.z_stagger_ratio;
-                    v.z -= h_orig - h_new;
-                    v.height_mm = h_new;
+                    let h_first_course = h_orig * (2.0 - self.z_stagger_ratio);
+                    v.z += h_first_course - h_orig;
+                    v.height_mm = h_first_course;
                 }
-                bead.role_tag = "Perimeter::BrickBaseHalf";
+                bead.role_tag = "Perimeter::BrickBaseFirstCourse";
+            } else if !meta.has_upper_neighbor {
+                // Terminal top layer: an unraised half-height cap course flush with the
+                // part's top surface, continuous with the odd column rising from below —
+                // matching `plan_interlocking_brick_layer`'s terminal rule
+                // (z = base_z, h = 0.5h). The bead shrinks downward from the unchanged
+                // nozzle plane, so the nozzle never dips below the printed surface.
+                for v in &mut bead.vertices {
+                    v.height_mm *= self.z_stagger_ratio;
+                }
+                bead.role_tag = "Perimeter::BrickTopFlushHalf";
             } else {
+                // Intermediate layer: raise the full-height ring by (1 - ratio) * h to
+                // straddle the seam plane of the adjacent even rings.
                 for v in &mut bead.vertices {
                     v.z += v.height_mm * (1.0 - self.z_stagger_ratio);
                 }
                 bead.role_tag = "Perimeter::BrickStaggeredFull";
-            }
-
-            if !meta.has_upper_neighbor {
-                let cap_height_ratio = 1.0 - self.z_stagger_ratio;
-                let cap_vertices: Vec<BeadVertex> = bead
-                    .vertices
-                    .iter()
-                    .map(|v| {
-                        let unshifted_base_z = if !meta.has_lower_neighbor {
-                            v.z
-                        } else {
-                            v.z - v.height_mm * (1.0 - self.z_stagger_ratio)
-                        };
-                        let base_h = if !meta.has_lower_neighbor {
-                            v.height_mm / self.z_stagger_ratio
-                        } else {
-                            v.height_mm
-                        };
-                        let cap_h = base_h * cap_height_ratio;
-                        BeadVertex {
-                            x: v.x,
-                            y: v.y,
-                            z: unshifted_base_z + base_h,
-                            width_mm: v.width_mm,
-                            height_mm: cap_h,
-                        }
-                    })
-                    .collect();
-
-                let cap_meta = PerimeterLoopComponent {
-                    island_id: meta.island_id,
-                    layer_index: meta.layer_index,
-                    concentric_ring_index: meta.concentric_ring_index,
-                    has_upper_neighbor: false,
-                    has_lower_neighbor: true,
-                };
-                let cap_bead = ExtrusionBeadComponent {
-                    vertices: cap_vertices,
-                    is_closed_loop: bead.is_closed_loop,
-                    role_tag: "Perimeter::BrickTopCapHalf",
-                };
-                newly_spawned_caps.push((cap_meta, cap_bead, entity_id));
             }
 
             let outer_key = (
@@ -145,22 +122,23 @@ impl BrickStackPerimeterPass {
             );
             if let Some(&outer_id) = ring_lookup.get(&outer_key) {
                 if !meta.has_lower_neighbor {
-                    // Layer 0: half-height base brick (0.5 * h) prints before full-height outer wall (1.0 * h)
+                    // Layer 0: tall first-course brick (0 .. (2-ratio)h) prints before
+                    // the full-height outer wall (0 .. h)
                     world.add_constraint(entity_id, outer_id);
                 } else {
-                    // Layers >= 1: full-height outer wall (L * h) prints before upward-staggered brick ((L + 0.5) * h)
+                    // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints before
+                    // the upward-staggered brick ((L+2-ratio-1)h .. (L+2-ratio)h)
                     world.add_constraint(outer_id, entity_id);
                 }
             }
         }
-
-        for (cap_meta, cap_bead, parent_id) in newly_spawned_caps {
-            let cap_id = world.spawn_perimeter(cap_meta, cap_bead);
-            world.add_constraint(parent_id, cap_id);
-        }
     }
 
     /// Single-loop processor matching System Architecture Specification Section 5.
+    ///
+    /// Returns `Some((meta, cap_bead))` only for the legacy top-cap contract, which is now
+    /// retired: the terminal top layer is handled inline as an unraised flush half course,
+    /// so this always returns `None` after mutating `bead` in place.
     pub fn process_layer(
         &self,
         meta: &PerimeterLoopComponent,
@@ -172,47 +150,24 @@ impl BrickStackPerimeterPass {
         if !meta.has_lower_neighbor {
             for v in &mut bead.vertices {
                 let h_orig = v.height_mm;
-                v.height_mm *= self.z_stagger_ratio;
-                v.z -= h_orig - v.height_mm;
+                let h_first_course = h_orig * (2.0 - self.z_stagger_ratio);
+                v.z += h_first_course - h_orig;
+                v.height_mm = h_first_course;
             }
-            bead.role_tag = "Perimeter::BrickBaseHalf";
+            bead.role_tag = "Perimeter::BrickBaseFirstCourse";
+            None
+        } else if !meta.has_upper_neighbor {
+            for v in &mut bead.vertices {
+                v.height_mm *= self.z_stagger_ratio;
+            }
+            bead.role_tag = "Perimeter::BrickTopFlushHalf";
             None
         } else {
             for v in &mut bead.vertices {
                 v.z += v.height_mm * (1.0 - self.z_stagger_ratio);
             }
             bead.role_tag = "Perimeter::BrickStaggeredFull";
-            if !meta.has_upper_neighbor {
-                let cap_vertices: Vec<BeadVertex> = bead
-                    .vertices
-                    .iter()
-                    .map(|v| {
-                        let cap_h = v.height_mm * self.z_stagger_ratio;
-                        BeadVertex {
-                            x: v.x,
-                            y: v.y,
-                            z: v.z + cap_h,
-                            width_mm: v.width_mm,
-                            height_mm: cap_h,
-                        }
-                    })
-                    .collect();
-                let cap_meta = PerimeterLoopComponent {
-                    island_id: meta.island_id,
-                    layer_index: meta.layer_index,
-                    concentric_ring_index: meta.concentric_ring_index,
-                    has_upper_neighbor: false,
-                    has_lower_neighbor: true,
-                };
-                let cap_bead = ExtrusionBeadComponent {
-                    vertices: cap_vertices,
-                    is_closed_loop: bead.is_closed_loop,
-                    role_tag: "Perimeter::BrickTopCapHalf",
-                };
-                Some((cap_meta, cap_bead))
-            } else {
-                None
-            }
+            None
         }
     }
 
@@ -295,23 +250,28 @@ mod tests {
     fn test_run_pass_base_half_and_top_cap() {
         let pass = BrickStackPerimeterPass::new(0.5);
         let mut world = SliceWorld::new();
-        // Odd ring, layer 0 (no lower neighbor) -> BrickBaseHalf + top cap spawn
+        // Odd ring, layer 0 (no lower neighbor) -> BrickBaseFirstCourse, no cap
         let e = world.spawn_perimeter(
             meta(1, 0, 1, false, false),
             bead(0.2, 0.2, "Perimeter::Inner"),
         );
         pass.run_pass(&mut world);
-        let b = world.beads.get(&e).unwrap();
-        assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
-        // A top cap should have been spawned
+        {
+            let b = world.beads.get(&e).unwrap();
+            assert_eq!(b.role_tag, "Perimeter::BrickBaseFirstCourse");
+            assert!((b.vertices[0].height_mm - 0.30).abs() < 1e-9);
+            assert!((b.vertices[0].z - 0.30).abs() < 1e-9);
+        }
+        // The floating top-cap bead is retired.
         let cap = world
             .beads
             .values()
             .find(|b| b.role_tag == "Perimeter::BrickTopCapHalf");
-        assert!(cap.is_some());
+        assert!(cap.is_none());
         // Already-brick bead should be skipped on a second run
         pass.run_pass(&mut world);
-        // count unchanged (still one cap)
+        let b = world.beads.get(&e).unwrap();
+        assert!((b.vertices[0].height_mm - 0.30).abs() < 1e-9);
     }
 
     #[test]
@@ -364,7 +324,10 @@ mod tests {
         );
         pass.run_pass(&mut world);
         assert_eq!(world.beads[&e1].role_tag, "Perimeter::Inner");
-        assert_eq!(world.beads[&e2].role_tag, "Perimeter::BrickStaggeredFull");
+        // Terminal top-layer odd ring: unraised half-height flush cap course
+        assert_eq!(world.beads[&e2].role_tag, "Perimeter::BrickTopFlushHalf");
+        assert!((world.beads[&e2].vertices[0].height_mm - 0.10).abs() < 1e-9);
+        assert!((world.beads[&e2].vertices[0].z - 0.60).abs() < 1e-9);
     }
 
     #[test]
@@ -398,8 +361,8 @@ mod tests {
         let mut b = bead(0.2, 0.2, "Perimeter::Inner");
         let m = meta(1, 0, 1, false, false); // no lower, no upper
         let cap = pass.process_layer(&m, &mut b);
-        assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
-        // process_layer only emits a cap in the has-lower-neighbor branch
+        assert_eq!(b.role_tag, "Perimeter::BrickBaseFirstCourse");
+        // process_layer never emits cap beads anymore
         assert!(cap.is_none());
     }
 
@@ -409,7 +372,7 @@ mod tests {
         let mut b = bead(0.2, 0.2, "Perimeter::Inner");
         let m = meta(1, 0, 1, false, true); // no lower, has upper
         let cap = pass.process_layer(&m, &mut b);
-        assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
+        assert_eq!(b.role_tag, "Perimeter::BrickBaseFirstCourse");
         assert!(cap.is_none());
     }
 
@@ -419,8 +382,12 @@ mod tests {
         let mut b = bead(0.4, 0.2, "Perimeter::Inner");
         let m = meta(1, 1, 1, true, false); // has lower, no upper
         let cap = pass.process_layer(&m, &mut b);
-        assert_eq!(b.role_tag, "Perimeter::BrickStaggeredFull");
-        assert!(cap.is_some());
+        // Terminal top layer: unraised half-height flush course instead of a raised
+        // ring with a floating cap bead above the part top.
+        assert_eq!(b.role_tag, "Perimeter::BrickTopFlushHalf");
+        assert!((b.vertices[0].height_mm - 0.10).abs() < 1e-9);
+        assert!((b.vertices[0].z - 0.40).abs() < 1e-9);
+        assert!(cap.is_none());
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub enum ThreeMfParseError {
     InvalidIndex,
     IndexOutOfBounds,
     Utf8Error,
+    /// A translated vertex fell outside the $0 \dots 220\text{ mm}$ build envelope.
+    CoordinateOutOfBounds,
 }
 
 /// Standalone `#![no_std]` ASCII float parser.
@@ -150,6 +152,11 @@ pub fn extract_attribute<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
 pub struct ThreeMfXmlStreamParser {
     pub vertices: Vec<[f32; 3]>,
     pub triangles_parsed: usize,
+    /// Translation offset applied to vertices before quantization (auto-centering).
+    pub translation_offset: [f32; 3],
+    /// Raw (pre-translation) observed vertex bounds for Pass-1 AABB scanning.
+    pub min_coords: [f32; 3],
+    pub max_coords: [f32; 3],
     tag_buffer: Vec<u8>,
     inside_tag: bool,
 }
@@ -159,8 +166,35 @@ impl ThreeMfXmlStreamParser {
         Self {
             vertices: Vec::new(),
             triangles_parsed: 0,
+            translation_offset: [0.0, 0.0, 0.0],
+            min_coords: [f32::INFINITY, f32::INFINITY, f32::INFINITY],
+            max_coords: [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
             tag_buffer: Vec::new(),
             inside_tag: false,
+        }
+    }
+
+    /// Sets the 3D translation offset applied to vertices before quantization.
+    #[inline(always)]
+    pub fn set_translation_offset(&mut self, offset: [f32; 3]) {
+        self.translation_offset = offset;
+    }
+
+    /// Computes the auto-centering bed translation offset `(x0, y0, z0)` from the raw
+    /// observed vertex bounds, mirroring `BinaryStlStreamParser::auto_centering_offset`.
+    #[inline(always)]
+    pub fn auto_centering_offset(&self) -> [f32; 3] {
+        if self.min_coords[0].is_finite() && self.max_coords[0].is_finite() {
+            let x0 = 110.0 - (self.min_coords[0] + self.max_coords[0]) / 2.0;
+            let y0 = 110.0 - (self.min_coords[1] + self.max_coords[1]) / 2.0;
+            let z0 = if self.min_coords[2] < 0.0 {
+                -self.min_coords[2]
+            } else {
+                0.0
+            };
+            [x0, y0, z0]
+        } else {
+            [0.0, 0.0, 0.0]
         }
     }
 
@@ -202,6 +236,27 @@ impl ThreeMfXmlStreamParser {
                         let z = extract_attribute(trimmed, "z")
                             .and_then(parse_f32_no_std)
                             .ok_or(ThreeMfParseError::InvalidCoordinate)?;
+                        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                            return Err(ThreeMfParseError::InvalidCoordinate);
+                        }
+                        if x < self.min_coords[0] {
+                            self.min_coords[0] = x;
+                        }
+                        if x > self.max_coords[0] {
+                            self.max_coords[0] = x;
+                        }
+                        if y < self.min_coords[1] {
+                            self.min_coords[1] = y;
+                        }
+                        if y > self.max_coords[1] {
+                            self.max_coords[1] = y;
+                        }
+                        if z < self.min_coords[2] {
+                            self.min_coords[2] = z;
+                        }
+                        if z > self.max_coords[2] {
+                            self.max_coords[2] = z;
+                        }
                         self.vertices.push([x, y, z]);
                     } else if trimmed.starts_with("<triangle ")
                         || trimmed.starts_with("<triangle\t")
@@ -227,7 +282,22 @@ impl ThreeMfXmlStreamParser {
                         let p0 = self.vertices[v1];
                         let p1 = self.vertices[v2];
                         let p2 = self.vertices[v3];
-                        let tri = QuantizedTriangleMicron::from_mm(p0, p1, p2, 0);
+
+                        // If a non-zero translation offset is set (auto-centering pass 2),
+                        // enforce the physical build envelope before quantization.
+                        if self.translation_offset != [0.0, 0.0, 0.0] {
+                            for p in [p0, p1, p2] {
+                                let tx = p[0] + self.translation_offset[0];
+                                let ty = p[1] + self.translation_offset[1];
+                                let tz = p[2] + self.translation_offset[2];
+                                if tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5 {
+                                    return Err(ThreeMfParseError::CoordinateOutOfBounds);
+                                }
+                            }
+                        }
+
+                        let tri =
+                            QuantizedTriangleMicron::from_mm_with_offset(p0, p1, p2, 0, self.translation_offset);
 
                         on_triangle(tri);
                         self.triangles_parsed += 1;

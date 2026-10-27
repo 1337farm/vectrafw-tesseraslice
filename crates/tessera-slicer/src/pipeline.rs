@@ -38,7 +38,8 @@ use crate::ironing::{IroningConfig, IroningPass};
 use crate::overhang_support::OverhangSupportPass;
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
 use crate::polygon_clipper::{
-    generate_multiwall_perimeters, min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
+    generate_multiwall_perimeters, generate_multiwall_perimeters_around_hole,
+    min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
 };
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
@@ -181,6 +182,27 @@ impl TesseraStreamingPipeline {
         let z_mm = (layer_index as f64 + 1.0) * h_mm;
         let mut spawned = 0usize;
 
+        // Classify nested interior holes by containment: a contour fully inside a
+        // strictly larger contour is a hole. (The topological stitcher normalizes all
+        // loops CCW, so winding alone cannot distinguish holes from outers here.)
+        let mut is_hole = alloc::vec![false; contours.len()];
+        for i in 0..contours.len() {
+            for j in 0..contours.len() {
+                if i == j || contours[j].signed_area_mm2 <= contours[i].signed_area_mm2 {
+                    continue;
+                }
+                if !contours[i].vertices.is_empty()
+                    && contours[i]
+                        .vertices
+                        .iter()
+                        .all(|v| point_in_polygon_vertices(v[0], v[1], &contours[j].vertices))
+                {
+                    is_hole[i] = true;
+                    break;
+                }
+            }
+        }
+
         for (island_idx, contour) in contours.iter().enumerate() {
             for ring in 0..self.profile.perimeter_count {
                 let width_mm = if ring == 0 {
@@ -188,7 +210,13 @@ impl TesseraStreamingPipeline {
                 } else {
                     self.profile.inner_wall_width_mm as f64
                 };
-                let inset = (ring as f64) * width_mm;
+                // Hole rings offset outward into the material (negative inset for the
+                // CCW hole loop); outer rings inset inward as before.
+                let inset = if is_hole[island_idx] {
+                    -(ring as f64) * width_mm
+                } else {
+                    (ring as f64) * width_mm
+                };
                 let active_poly = if ring == 0 {
                     Some(contour.clone())
                 } else {
@@ -442,23 +470,39 @@ impl TesseraStreamingPipeline {
                 })
             });
 
+            // Elephant-foot compensation: outer boundaries shrink inward on layer 0;
+            // hole boundaries move outward into the material (a hole's first-layer
+            // bulge narrows the void, so the printed wall must start wider).
             let eff_contour = if efc_shrink_mm > 1e-4 {
-                contour.offset_inward(efc_shrink_mm).unwrap_or_else(|| contour.clone())
+                let signed_shrink = if is_hole { -efc_shrink_mm } else { efc_shrink_mm };
+                contour
+                    .offset_inward(signed_shrink)
+                    .unwrap_or_else(|| contour.clone())
             } else {
                 contour.clone()
             };
 
-            let (mut perimeters, mut infill_boundary) = generate_multiwall_perimeters(
-                &eff_contour,
-                self.profile.perimeter_count as usize,
-                self.profile.outer_wall_width_mm as f64,
-            );
+            // Hole contours (post-stitcher CCW, interior = void) must offset OUTWARD
+            // into the surrounding material; insetting them would extrude floating
+            // walls in mid-air inside the void.
+            let gen_walls = |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+                if is_hole {
+                    generate_multiwall_perimeters_around_hole(
+                        base,
+                        self.profile.perimeter_count as usize,
+                        self.profile.outer_wall_width_mm as f64,
+                    )
+                } else {
+                    generate_multiwall_perimeters(
+                        base,
+                        self.profile.perimeter_count as usize,
+                        self.profile.outer_wall_width_mm as f64,
+                    )
+                }
+            };
+            let (mut perimeters, mut infill_boundary) = gen_walls(&eff_contour);
             if perimeters.is_empty() && efc_shrink_mm > 1e-4 {
-                let fallback = generate_multiwall_perimeters(
-                    contour,
-                    self.profile.perimeter_count as usize,
-                    self.profile.outer_wall_width_mm as f64,
-                );
+                let fallback = gen_walls(contour);
                 perimeters = fallback.0;
                 infill_boundary = fallback.1;
             }
@@ -1021,7 +1065,7 @@ impl TesseraStreamingPipeline {
                 let factor = (cfg.min_layer_time_overhang_s / layer_dur_s.max(0.001)).min(max_slowdown);
                 if factor > 1.001 {
                     for p in &mut packets {
-                        p.duration_ticks = ((p.duration_ticks as f32 * factor) as u32).max(1);
+                        p.duration_ticks = (((p.duration_ticks as f32 * factor) + 0.5) as u32).max(1);
                         p.crc32c = p.compute_crc32c();
                     }
                 }

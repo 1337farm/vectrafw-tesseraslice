@@ -192,22 +192,193 @@ mod tests {
         let pass = BrickStackPerimeterPass::new(0.50);
         pass.run_pass(&mut world);
 
+        // Even ring untouched
         assert_eq!(world.beads[&l0_outer].vertices[0].z, 0.20);
-        assert_eq!(world.beads[&l0_inner].role_tag, "Perimeter::BrickBaseHalf");
-        assert!((world.beads[&l0_inner].vertices[0].z - 0.10).abs() < 1e-6);
-        assert!((world.beads[&l0_inner].vertices[0].height_mm - 0.10).abs() < 1e-6);
 
+        // Layer 0 first course: (2 - 0.5) * h = 1.5 * 0.2 = 0.30 mm tall, extruded
+        // upward from the plate (z = 0.30, spans [0.0, 0.30]).
+        assert_eq!(world.beads[&l0_inner].role_tag, "Perimeter::BrickBaseFirstCourse");
+        assert!((world.beads[&l0_inner].vertices[0].z - 0.30).abs() < 1e-6);
+        assert!((world.beads[&l0_inner].vertices[0].height_mm - 0.30).abs() < 1e-6);
+
+        // Top layer: unraised half-height cap course flush with the part top
+        // (z stays 0.40, spans [0.30, 0.40]).
         assert_eq!(
             world.beads[&l1_inner].role_tag,
-            "Perimeter::BrickStaggeredFull"
+            "Perimeter::BrickTopFlushHalf"
         );
-        assert!((world.beads[&l1_inner].vertices[0].z - 0.50).abs() < 1e-6);
+        assert!((world.beads[&l1_inner].vertices[0].z - 0.40).abs() < 1e-6);
+        assert!((world.beads[&l1_inner].vertices[0].height_mm - 0.10).abs() < 1e-6);
 
+        // The retired floating cap bead must never spawn.
         let has_top_cap = world
             .beads
             .values()
             .any(|b| b.role_tag == "Perimeter::BrickTopCapHalf");
-        assert!(has_top_cap, "Top layer odd ring must spawn BrickTopCapHalf");
+        assert!(!has_top_cap, "Floating BrickTopCapHalf beads are retired");
+    }
+
+    #[test]
+    fn test_hole_perimeters_offset_into_material_not_void() {
+        use crate::polygon_clipper::generate_multiwall_perimeters_around_hole;
+
+        // CCW-normalized loops exactly as the topological stitcher emits them:
+        // a 40x40 mm outer boundary with a 10x10 mm internal hole (void).
+        // (Vertex order verified CCW: shoelace area > 0 for both loops.)
+        let outer = PolygonContour2D {
+            vertices: vec![[90.0, 90.0], [130.0, 90.0], [130.0, 130.0], [90.0, 130.0]],
+            signed_area_mm2: 1600.0,
+        };
+        let hole = PolygonContour2D {
+            vertices: vec![[105.0, 105.0], [115.0, 105.0], [115.0, 115.0], [105.0, 115.0]],
+            signed_area_mm2: 100.0,
+        };
+
+        // Sanity: the metadata must agree with the true winding.
+        assert!(PolygonContour2D::compute_signed_area(&outer.vertices) > 0.0);
+        assert!(PolygonContour2D::compute_signed_area(&hole.vertices) > 0.0);
+
+        // Negative inset on the CCW hole loop must expand outward into the material.
+        let expanded = hole.offset_inward(-0.45).expect("Outward hole offset must succeed");
+        assert!(
+            expanded.signed_area_mm2 > hole.signed_area_mm2,
+            "Hole expansion must grow the loop, not shrink into the void"
+        );
+
+        // Dedicated hole multiwall generator: walls expand outward ring by ring.
+        let (walls, _) = generate_multiwall_perimeters_around_hole(&hole, 2, 0.45);
+        assert_eq!(walls.len(), 2);
+        let bbox = |c: &PolygonContour2D| -> (f64, f64, f64, f64) {
+            let mut min_x = f64::MAX;
+            let mut max_x = f64::MIN;
+            let mut min_y = f64::MAX;
+            let mut max_y = f64::MIN;
+            for v in &c.vertices {
+                min_x = min_x.min(v[0]);
+                max_x = max_x.max(v[0]);
+                min_y = min_y.min(v[1]);
+                max_y = max_y.max(v[1]);
+            }
+            (min_x, max_x, min_y, max_y)
+        };
+        let (w0_min_x, w0_max_x, w0_min_y, w0_max_y) = bbox(&walls[0]);
+        assert!(
+            w0_min_x < 104.9 && w0_max_x > 115.1 && w0_min_y < 104.9 && w0_max_y > 115.1,
+            "First hole wall must hug the void from the material side, got [{},{}]x[{},{}]",
+            w0_min_x,
+            w0_max_x,
+            w0_min_y,
+            w0_max_y
+        );
+
+        // Streaming spawn path: hole rings must also offset outward, and outer rings
+        // must continue insetting inward.
+        let mut pipe = TesseraStreamingPipeline::new(
+            IntentVector::new(0.4, 0.8, 0.9, 0.2, 0.5),
+            220.0,
+        );
+        assert!(pipe.profile.perimeter_count >= 2, "Test intent must request multiple walls");
+        let spawned = pipe.spawn_contour_perimeters(&[outer, hole], 3, 10);
+        assert!(spawned >= 4, "Both outer and hole contours must spawn perimeter rings");
+
+        let hole_ring1 = pipe
+            .world
+            .perimeters
+            .iter()
+            .find(|(_, m)| m.island_id == 1 && m.concentric_ring_index == 1)
+            .and_then(|(id, _)| pipe.world.beads.get(id))
+            .expect("Hole island ring 1 must exist");
+        let (h_min_x, h_max_x, h_min_y, h_max_y) = bbox(&PolygonContour2D {
+            vertices: hole_ring1.vertices.iter().map(|v| [v.x, v.y]).collect(),
+            signed_area_mm2: 0.0,
+        });
+        assert!(
+            h_min_x <= 105.0 && h_max_x >= 115.0 && h_min_y <= 105.0 && h_max_y >= 115.0,
+            "Hole ring 1 must expand into material, got [{},{}]x[{},{}]",
+            h_min_x,
+            h_max_x,
+            h_min_y,
+            h_max_y
+        );
+
+        let outer_ring1 = pipe
+            .world
+            .perimeters
+            .iter()
+            .find(|(_, m)| m.island_id == 0 && m.concentric_ring_index == 1)
+            .and_then(|(id, _)| pipe.world.beads.get(id))
+            .expect("Outer island ring 1 must exist");
+        let (o_min_x, o_max_x, o_min_y, o_max_y) = bbox(&PolygonContour2D {
+            vertices: outer_ring1.vertices.iter().map(|v| [v.x, v.y]).collect(),
+            signed_area_mm2: 0.0,
+        });
+        assert!(
+            o_min_x > 90.0 && o_max_x < 130.0 && o_min_y > 90.0 && o_max_y < 130.0,
+            "Outer ring 1 must inset inward, got [{},{}]x[{},{}]",
+            o_min_x,
+            o_max_x,
+            o_min_y,
+            o_max_y
+        );
+    }
+
+    #[test]
+    fn test_short_bead_encoder_no_zero_velocity_stop_and_go() {
+        use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+        use crate::mesh_slicer::encode_bead_to_vectra_ir_splines;
+
+        // A straight 7 mm line tessellated into unequal chords (1, 3, 3 mm). The
+        // retired n<=4 fallback braked to 0 mm/s at both ends of every short bead.
+        let bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+                BeadVertex { x: 101.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+                BeadVertex { x: 104.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+                BeadVertex { x: 107.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+            ],
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+
+        let mut cum_e = 0.0f32;
+        let packets = encode_bead_to_vectra_ir_splines(&bead, 150.0, 215.0, 180, &mut cum_e);
+        assert_eq!(packets.len(), 3);
+        assert!(packets.iter().all(|p| p.verify()));
+
+        let speed_at = |i: usize, u: f32| -> f32 {
+            let pkt = &packets[i];
+            let d = pkt.eval_derivative1(u);
+            let t_sec = pkt.duration_ticks as f32 * 0.000_250;
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / t_sec.max(1e-6)
+        };
+
+        // Bead boundaries carry full tangent speed — no zero-velocity endpoints.
+        assert!(speed_at(0, 0.0) > 100.0, "Bead start must not brake to a standstill");
+        assert!(speed_at(2, 1.0) > 100.0, "Bead end must not brake to a standstill");
+
+        // Interior collinear junctions: matched velocities from both sides at full
+        // feedrate (tolerance covers whole-tick duration rounding).
+        let j1_left = speed_at(0, 1.0);
+        let j1_right = speed_at(1, 0.0);
+        assert!(
+            (j1_left - j1_right).abs() < 7.5,
+            "Junction 1 velocity must match from both sides ({} vs {} mm/s)",
+            j1_left,
+            j1_right
+        );
+        let j2_left = speed_at(1, 1.0);
+        let j2_right = speed_at(2, 0.0);
+        assert!(
+            (j2_left - j2_right).abs() < 7.5,
+            "Junction 2 velocity must match from both sides ({} vs {} mm/s)",
+            j2_left,
+            j2_right
+        );
+        assert!(j1_left > 100.0 && j2_left > 100.0, "Collinear junctions must run at speed");
+
+        // Endpoint exactness at every knot.
+        let p_end = packets[2].eval_position(1.0);
+        assert!((p_end[0] - 107.0).abs() < 1e-3 && (p_end[1] - 100.0).abs() < 1e-3);
     }
 
     #[test]
@@ -645,6 +816,55 @@ mod tests {
     }
 
     #[test]
+    fn test_monotonic_solid_skin_with_holes() {
+        let outer = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 400.0,
+        };
+        let hole = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0]],
+            signed_area_mm2: -100.0,
+        };
+        let beads = MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+            &outer, &[hole], 0.5, 0, 0.2, 0.45, "Skin::SolidTop",
+        );
+        assert!(!beads.is_empty());
+    }
+
+    #[test]
+    fn test_generate_top_surface_monotonic() {
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 400.0,
+        };
+        let beads = MultiPatternInfillGenerator::generate_top_surface_monotonic(
+            &square, 0.5, 0, 0.2, 0.45,
+        );
+        assert!(!beads.is_empty());
+    }
+
+    #[test]
+    fn test_generate_parallel_scanlines_degenerate() {
+        let small = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        let beads = MultiPatternInfillGenerator::generate_parallel_scanlines(
+            &small, 0.5, 0.2, 0.0, 0.5, 0.2, 0.45, "Infill::Sparse", false,
+        );
+        assert!(beads.is_empty());
+
+        let degenerate = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]],
+            signed_area_mm2: 0.0,
+        };
+        let beads2 = MultiPatternInfillGenerator::generate_parallel_scanlines(
+            &degenerate, 0.5, 0.2, 0.0, 0.5, 0.2, 0.45, "Infill::Sparse", false,
+        );
+        assert!(beads2.is_empty());
+    }
+
+    #[test]
     fn test_monotonic_top_skin_is_serpentine_no_return_sweeps() {
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [80.0, 50.0], [80.0, 80.0], [50.0, 80.0]],
@@ -781,7 +1001,7 @@ mod tests {
             M82
             M104 S215
             M140 S60
-            G1 X10 Y10 Z0.20 E0.0 F3000
+            G1 X10 Y10 Z0.20 E0.5 F3000
             G1 X50 Y10 Z0.20 E2.0 F3000
             G1 X50 Y50 Z0.20 E4.0 F3000
             M400
@@ -789,10 +1009,56 @@ mod tests {
         let mut compiler = GcodeStreamInterpreter::new();
         let (packets, actions) = compiler.compile_gcode_script_to_vectra_ir(script);
         assert!(!packets.is_empty());
+        assert_eq!(
+            packets.len(),
+            3,
+            "Three linear moves must compile to 3 junction-planned packets"
+        );
         assert!(actions.len() >= 8);
         for pkt in &packets {
             assert!(pkt.verify(), "All compiled legacy Gcode spline packets must be validly sealed");
         }
+
+        // Junction-aware planning: the legacy zero-velocity stop-and-go at every G1
+        // boundary is eliminated. Physical speed = |dP/du| / duration.
+        fn speed_at(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket, u: f32) -> f32 {
+            let d = pkt.eval_derivative1(u);
+            let t_sec = pkt.duration_ticks as f32 * 0.000_250;
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / t_sec.max(1e-6)
+        }
+
+        // Stream start follows G28: begin from rest.
+        assert!(speed_at(&packets[0], 0.0) < 1.0, "Stream must start from rest after G28");
+
+        // Gentle ~45-degree junction (move 1 -> move 2): C^1 continuous velocity, NOT a stop.
+        let v_end_0 = speed_at(&packets[0], 1.0);
+        let v_start_1 = speed_at(&packets[1], 0.0);
+        assert!(
+            v_end_0 > 10.0,
+            "Gentle junction must not brake to a standstill (got {} mm/s)",
+            v_end_0
+        );
+        assert!(
+            (v_end_0 - v_start_1).abs() < 0.5,
+            "Junction velocity must match from both sides ({} vs {} mm/s)",
+            v_end_0,
+            v_start_1
+        );
+
+        // Sharp 90-degree corner (move 2 -> move 3): planned as a true full stop.
+        assert!(speed_at(&packets[1], 1.0) < 1.0, "Sharp 90-deg corner must end at a full stop");
+        assert!(speed_at(&packets[2], 0.0) < 1.0, "Sharp 90-deg corner must start from rest");
+
+        // Stream end (M400): come to rest.
+        assert!(speed_at(&packets[2], 1.0) < 1.0, "Stream must end at rest after M400");
+
+        // Endpoint exactness at the G-code waypoints.
+        let p1 = packets[1].eval_position(0.0);
+        assert!((p1[0] - 10.0).abs() < 1e-3 && (p1[1] - 10.0).abs() < 1e-3 && (p1[2] - 0.20).abs() < 1e-3);
+        let p2 = packets[2].eval_position(0.0);
+        assert!((p2[0] - 50.0).abs() < 1e-3 && (p2[1] - 10.0).abs() < 1e-3);
+        let p3 = packets[2].eval_position(1.0);
+        assert!((p3[0] - 50.0).abs() < 1e-3 && (p3[1] - 50.0).abs() < 1e-3);
     }
 
     #[test]

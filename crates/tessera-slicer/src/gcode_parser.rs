@@ -8,6 +8,7 @@
 
 extern crate alloc;
 use alloc::vec::Vec;
+use crate::mesh_slicer::duration_ticks_from_sec;
 use vectra_core::math::sqrt_f32;
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
@@ -523,19 +524,43 @@ impl GcodeStreamInterpreter {
         }
     }
 
-    /// Compiles a legacy `.gcode` script into a stream of $C^4$-continuous `VectraIrQuinticSplinePacket`
-    /// frames alongside parsed `GcodeAction` events, allowing instant backward compatibility with
-    /// legacy toolpaths on Vectra OS Core 1.
+    /// Compiles a legacy `.gcode` script into a stream of $C^4$-continuous
+    /// `VectraIrQuinticSplinePacket` frames alongside parsed `GcodeAction` events,
+    /// allowing instant backward compatibility with legacy toolpaths on Vectra OS Core 1.
+    ///
+    /// Junction-Aware Quintic Hermite Planning — replaces the naive per-move smoothstep
+    /// compilation (`P(u) = p0 + dp(10u^3 - 15u^4 + 6u^5)`), which forced
+    /// $\dot{\mathbf{P}}(0) = \dot{\mathbf{P}}(1) = 0$ and braked the toolhead to a
+    /// complete standstill at every single `G1` boundary, producing hundreds-of-Hertz
+    /// stop-and-go shuttering at print speeds:
+    /// 1. Pass 1 resolves every `G1`/`G2`/`G3` into arc-length-parameterized waypoint
+    ///    chords, snapshotting modal hotend/fan state per move.
+    /// 2. Pass 2 plans junctions: gentle turns (<= ~60 deg) receive a shared bisector
+    ///    tangent with junction speed `min(v_prev, v_next)`, making the physical
+    ///    velocity exactly $C^1$-continuous across the seam. Sharp corners (> ~60 deg),
+    ///    extrusion <-> travel transitions, and stopping commands (`G4`, `M400`, `G28`,
+    ///    bed probes) are planned as true full stops.
     pub fn compile_gcode_script_to_vectra_ir(
         &mut self,
         gcode_text: &str,
     ) -> (Vec<VectraIrQuinticSplinePacket>, Vec<GcodeAction>) {
-        let mut packets = Vec::new();
-        let mut actions = Vec::new();
+        struct CompiledMove {
+            from: [f32; 3],
+            to: [f32; 3],
+            e_target: f32,
+            feedrate_mms: f32,
+            is_extruding: bool,
+            hotend_c: f32,
+            fan_pwm: u8,
+            stop_before: bool,
+        }
 
-        let mut prev_x = self.cur_x;
-        let mut prev_y = self.cur_y;
-        let mut prev_z = self.cur_z;
+        let mut actions = Vec::new();
+        let mut moves: Vec<CompiledMove> = Vec::new();
+        let mut prev = [self.cur_x, self.cur_y, self.cur_z];
+        // The machine is at rest when script playback begins.
+        let mut stop_before_next = true;
+        let mut any_move = false;
 
         for line in gcode_text.lines() {
             let action = self.parse_line(line);
@@ -548,89 +573,227 @@ impl GcodeStreamInterpreter {
                     feedrate_mms,
                     is_extruding,
                 } => {
-                    let dx = *x_mm - prev_x;
-                    let dy = *y_mm - prev_y;
-                    let dz = *z_mm - prev_z;
-                    let chord = sqrt_f32(dx * dx + dy * dy + dz * dz);
-
-                    if chord > 1e-4 {
-                        let dur_sec = (chord / feedrate_mms.max(5.0)).max(0.000_250);
-                        let duration_ticks = ((dur_sec / 0.000_250) as u32).max(1);
-
-                        // Nominal bead cross-sectional area: 0.45 * 0.20 = 0.09 mm^2
-                        let area = if *is_extruding { 0.09f32 } else { 0.0f32 };
-
-                        let mut pkt = VectraIrQuinticSplinePacket {
-                            poly_x: [prev_x, 0.0, 0.0, 10.0 * dx, -15.0 * dx, 6.0 * dx],
-                            poly_y: [prev_y, 0.0, 0.0, 10.0 * dy, -15.0 * dy, 6.0 * dy],
-                            poly_z: [prev_z, 0.0, 0.0, 10.0 * dz, -15.0 * dz, 6.0 * dz],
-                            area_poly: [area, 0.0, 0.0, 0.0],
-                            duration_ticks,
-                            target_extruder_mm: *e_mm,
-                            target_hotend_temp_c: self.cur_hotend_temp_c,
-                            part_fan_pwm: self.cur_fan_pwm,
-                            reserved_pad: 0,
-                            feedforward_flags: FeedforwardEventFlags::NONE,
-                            crc32c: 0,
-                        };
-                        pkt.seal();
-                        packets.push(pkt);
+                    let to = [*x_mm, *y_mm, *z_mm];
+                    let dx = to[0] - prev[0];
+                    let dy = to[1] - prev[1];
+                    let dz = to[2] - prev[2];
+                    if sqrt_f32(dx * dx + dy * dy + dz * dz) > 1e-4 {
+                        moves.push(CompiledMove {
+                            from: prev,
+                            to,
+                            e_target: *e_mm,
+                            feedrate_mms: *feedrate_mms,
+                            is_extruding: *is_extruding,
+                            hotend_c: self.cur_hotend_temp_c,
+                            fan_pwm: self.cur_fan_pwm,
+                            stop_before: stop_before_next || !any_move,
+                        });
+                        any_move = true;
+                        stop_before_next = false;
                     }
-                    prev_x = *x_mm;
-                    prev_y = *y_mm;
-                    prev_z = *z_mm;
+                    prev = to;
                 }
                 GcodeAction::ArcMove {
                     target_x_mm,
                     target_y_mm,
                     target_z_mm,
-                    center_offset_i: _,
-                    center_offset_j: _,
                     e_mm,
                     feedrate_mms,
-                    clockwise: _,
+                    ..
                 } => {
-                    // Linear chord subdivision for arc moves
+                    // Linear chord subdivision for arc moves (4 chords, matching the
+                    // legacy waypoint sampling density)
                     let segments = 4;
+                    let target = [*target_x_mm, *target_y_mm, *target_z_mm];
                     for step in 1..=segments {
                         let frac = (step as f32) / (segments as f32);
-                        let curr_x = prev_x + frac * (*target_x_mm - prev_x);
-                        let curr_y = prev_y + frac * (*target_y_mm - prev_y);
-                        let curr_z = prev_z + frac * (*target_z_mm - prev_z);
-
-                        let dx = curr_x - prev_x;
-                        let dy = curr_y - prev_y;
-                        let dz = curr_z - prev_z;
-                        let chord = sqrt_f32(dx * dx + dy * dy + dz * dz);
-
-                        if chord > 1e-4 {
-                            let dur_sec = (chord / feedrate_mms.max(5.0)).max(0.000_250);
-                            let duration_ticks = ((dur_sec / 0.000_250) as u32).max(1);
-
-                            let mut pkt = VectraIrQuinticSplinePacket {
-                                poly_x: [prev_x, 0.0, 0.0, 10.0 * dx, -15.0 * dx, 6.0 * dx],
-                                poly_y: [prev_y, 0.0, 0.0, 10.0 * dy, -15.0 * dy, 6.0 * dy],
-                                poly_z: [prev_z, 0.0, 0.0, 10.0 * dz, -15.0 * dz, 6.0 * dz],
-                                area_poly: [0.09, 0.0, 0.0, 0.0],
-                                duration_ticks,
-                                target_extruder_mm: *e_mm * frac,
-                                target_hotend_temp_c: self.cur_hotend_temp_c,
-                                part_fan_pwm: self.cur_fan_pwm,
-                                reserved_pad: 0,
-                                feedforward_flags: FeedforwardEventFlags::NONE,
-                                crc32c: 0,
-                            };
-                            pkt.seal();
-                            packets.push(pkt);
+                        let to = [
+                            prev[0] + frac * (target[0] - prev[0]),
+                            prev[1] + frac * (target[1] - prev[1]),
+                            prev[2] + frac * (target[2] - prev[2]),
+                        ];
+                        let dx = to[0] - prev[0];
+                        let dy = to[1] - prev[1];
+                        let dz = to[2] - prev[2];
+                        if sqrt_f32(dx * dx + dy * dy + dz * dz) > 1e-4 {
+                            moves.push(CompiledMove {
+                                from: prev,
+                                to,
+                                e_target: *e_mm * frac,
+                                feedrate_mms: *feedrate_mms,
+                                // Arcs carry the legacy 0.09 mm^2 flow assumption
+                                is_extruding: true,
+                                hotend_c: self.cur_hotend_temp_c,
+                                fan_pwm: self.cur_fan_pwm,
+                                stop_before: stop_before_next || !any_move,
+                            });
+                            any_move = true;
+                            stop_before_next = false;
                         }
-                        prev_x = curr_x;
-                        prev_y = curr_y;
-                        prev_z = curr_z;
+                        prev = to;
+                    }
+                }
+                GcodeAction::Dwell { .. }
+                | GcodeAction::HomeAxes { .. }
+                | GcodeAction::ProbeBedMesh
+                | GcodeAction::WaitMovesComplete
+                | GcodeAction::DisableSteppers
+                | GcodeAction::EmergencyStop => {
+                    stop_before_next = true;
+                    if matches!(&action, GcodeAction::HomeAxes { .. }) {
+                        // G28 resets the modal position; resynchronize the waypoint chain
+                        // so the next move does not fabricate a long travel segment.
+                        prev = [self.cur_x, self.cur_y, self.cur_z];
                     }
                 }
                 _ => {}
             }
             actions.push(action);
+        }
+
+        let mut packets = Vec::with_capacity(moves.len());
+        if moves.is_empty() {
+            return (packets, actions);
+        }
+
+        // Unit chord direction per move.
+        let mut dirs: Vec<[f32; 3]> = Vec::with_capacity(moves.len());
+        for m in &moves {
+            let d = [
+                m.to[0] - m.from[0],
+                m.to[1] - m.from[1],
+                m.to[2] - m.from[2],
+            ];
+            let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-9);
+            dirs.push([d[0] / l, d[1] / l, d[2] / l]);
+        }
+
+        // A junction turn steeper than ~60 deg (cos < 0.5) is planned as a full stop.
+        const CORNER_STOP_COS: f32 = 0.5;
+
+        let bisector = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+            let s = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+            let l = sqrt_f32(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+            if l > 1e-6 {
+                [s[0] / l, s[1] / l, s[2] / l]
+            } else {
+                b
+            }
+        };
+
+        for i in 0..moves.len() {
+            let m = &moves[i];
+            let dx = m.to[0] - m.from[0];
+            let dy = m.to[1] - m.from[1];
+            let dz = m.to[2] - m.from[2];
+            let span = sqrt_f32(dx * dx + dy * dy + dz * dz);
+            if span <= 1e-4 {
+                continue;
+            }
+
+            // Junction plan at the start of this move.
+            let (t_start, k_start): ([f32; 3], f32) = if m.stop_before {
+                (dirs[i], 0.0)
+            } else {
+                let prev_m = &moves[i - 1];
+                let cos_turn = dirs[i - 1][0] * dirs[i][0]
+                    + dirs[i - 1][1] * dirs[i][1]
+                    + dirs[i - 1][2] * dirs[i][2];
+                if prev_m.is_extruding != m.is_extruding || cos_turn < CORNER_STOP_COS {
+                    (dirs[i], 0.0)
+                } else {
+                    let t = bisector(dirs[i - 1], dirs[i]);
+                    let v_junction = prev_m.feedrate_mms.min(m.feedrate_mms);
+                    let k = (v_junction / m.feedrate_mms.max(1e-6)).clamp(0.0, 1.0);
+                    (t, k)
+                }
+            };
+
+            // Junction plan at the end of this move.
+            let (t_end, k_end): ([f32; 3], f32) = if i + 1 == moves.len() {
+                // Come to rest at the end of the stream.
+                (dirs[i], 0.0)
+            } else {
+                let next_m = &moves[i + 1];
+                let cos_turn = dirs[i][0] * dirs[i + 1][0]
+                    + dirs[i][1] * dirs[i + 1][1]
+                    + dirs[i][2] * dirs[i + 1][2];
+                if next_m.stop_before
+                    || next_m.is_extruding != m.is_extruding
+                    || cos_turn < CORNER_STOP_COS
+                {
+                    (dirs[i], 0.0)
+                } else {
+                    let t = bisector(dirs[i], dirs[i + 1]);
+                    let v_junction = m.feedrate_mms.min(next_m.feedrate_mms);
+                    let k = (v_junction / m.feedrate_mms.max(1e-6)).clamp(0.0, 1.0);
+                    (t, k)
+                }
+            };
+
+            // Arc-length parameterization: P'(0) = span * t_start * k_start and the
+            // packet duration is span / feedrate, so the physical endpoint velocity is
+            // t * feedrate * k — exactly the shared junction plan seen from both sides.
+            let vs = [
+                span * t_start[0] * k_start,
+                span * t_start[1] * k_start,
+                span * t_start[2] * k_start,
+            ];
+            let ve = [
+                span * t_end[0] * k_end,
+                span * t_end[1] * k_end,
+                span * t_end[2] * k_end,
+            ];
+
+            // Zero endpoint curvature (legacy G-code carries no curvature data); with
+            // matched junction tangents this is the standard C^1 quintic Hermite basis.
+            let poly_x = [
+                m.from[0],
+                vs[0],
+                0.0,
+                10.0 * dx - 6.0 * vs[0] - 4.0 * ve[0],
+                -15.0 * dx + 8.0 * vs[0] + 7.0 * ve[0],
+                6.0 * dx - 3.0 * (vs[0] + ve[0]),
+            ];
+            let poly_y = [
+                m.from[1],
+                vs[1],
+                0.0,
+                10.0 * dy - 6.0 * vs[1] - 4.0 * ve[1],
+                -15.0 * dy + 8.0 * vs[1] + 7.0 * ve[1],
+                6.0 * dy - 3.0 * (vs[1] + ve[1]),
+            ];
+            let poly_z = [
+                m.from[2],
+                vs[2],
+                0.0,
+                10.0 * dz - 6.0 * vs[2] - 4.0 * ve[2],
+                -15.0 * dz + 8.0 * vs[2] + 7.0 * ve[2],
+                6.0 * dz - 3.0 * (vs[2] + ve[2]),
+            ];
+
+            let duration_sec =
+                (span / m.feedrate_mms.max(5.0)).max(crate::mesh_slicer::CONTROL_TICK_SEC);
+            let duration_ticks = duration_ticks_from_sec(duration_sec);
+
+            // Nominal bead cross-sectional area: 0.45 * 0.20 = 0.09 mm^2
+            let area = if m.is_extruding { 0.09f32 } else { 0.0f32 };
+
+            let mut pkt = VectraIrQuinticSplinePacket {
+                poly_x,
+                poly_y,
+                poly_z,
+                area_poly: [area, 0.0, 0.0, 0.0],
+                duration_ticks,
+                target_extruder_mm: m.e_target,
+                target_hotend_temp_c: m.hotend_c,
+                part_fan_pwm: m.fan_pwm,
+                reserved_pad: 0,
+                feedforward_flags: FeedforwardEventFlags::NONE,
+                crc32c: 0,
+            };
+            pkt.seal();
+            packets.push(pkt);
         }
 
         (packets, actions)

@@ -199,7 +199,27 @@ pub fn detect_mesh_format(bytes: &[u8]) -> MeshFormat {
 }
 
 /// Ingests ASCII STL textual payload into packed `QuantizedTriangleMicron` records.
+///
+/// Low-level primitive: quantizes at the machine origin with **no** auto-centering —
+/// use `ingest_and_autocenter_mesh` for the centering entry point.
 pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicron>, &'static str> {
+    let raw = parse_ascii_stl_raw_triangles(bytes)?;
+    Ok(raw
+        .into_iter()
+        .map(|(verts, attr)| QuantizedTriangleMicron::from_mm(verts[0], verts[1], verts[2], attr))
+        .collect())
+}
+
+/// Parses ASCII STL textual payload into raw floating-point triangles without quantizing.
+///
+/// Raw vertices are preserved bit-exactly so the Pass-1 AABB scan and auto-centering
+/// translation run *before* the lossy $4\ \mu\text{m}$ fixed-point quantization.
+/// (`QuantizedTriangleMicron::from_mm` clamps out-of-envelope coordinates, which would
+/// irreversibly crush CAD-world models — e.g. an origin-centered $x \in [-50, 50]$ —
+/// before any centering could be applied.)
+fn parse_ascii_stl_raw_triangles(
+    bytes: &[u8],
+) -> Result<Vec<([[f32; 3]; 3], u16)>, &'static str> {
     let s = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 ASCII STL stream")?;
     let mut words = s.split_whitespace();
     let mut triangles = Vec::new();
@@ -207,15 +227,28 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
 
     while let Some(word) = words.next() {
         if word == "vertex" {
-            let x: f32 = words.next().ok_or("Malformed ASCII STL: missing vertex X")?.parse().map_err(|_| "Invalid float X")?;
-            let y: f32 = words.next().ok_or("Malformed ASCII STL: missing vertex Y")?.parse().map_err(|_| "Invalid float Y")?;
-            let z: f32 = words.next().ok_or("Malformed ASCII STL: missing vertex Z")?.parse().map_err(|_| "Invalid float Z")?;
+            let x: f32 = words
+                .next()
+                .ok_or("Malformed ASCII STL: missing vertex X")?
+                .parse()
+                .map_err(|_| "Invalid float X")?;
+            let y: f32 = words
+                .next()
+                .ok_or("Malformed ASCII STL: missing vertex Y")?
+                .parse()
+                .map_err(|_| "Invalid float Y")?;
+            let z: f32 = words
+                .next()
+                .ok_or("Malformed ASCII STL: missing vertex Z")?
+                .parse()
+                .map_err(|_| "Invalid float Z")?;
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                return Err("Non-finite ASCII STL vertex coordinate");
+            }
             current_vertices.push([x, y, z]);
             if current_vertices.len() == 3 {
-                triangles.push(QuantizedTriangleMicron::from_mm(
-                    current_vertices[0],
-                    current_vertices[1],
-                    current_vertices[2],
+                triangles.push((
+                    [current_vertices[0], current_vertices[1], current_vertices[2]],
                     0,
                 ));
                 current_vertices.clear();
@@ -229,34 +262,39 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
     Ok(triangles)
 }
 
-/// Applies auto-centering translation offsets to a slice of quantized triangles.
-fn apply_auto_centering_to_triangles(tris: &mut [QuantizedTriangleMicron]) -> [f32; 3] {
-    let mut vault = IngestVault::new();
-    for t in tris.iter() {
-        vault.pass1_tally_triangle(t);
-    }
-    let off = vault.compute_auto_centering_offset();
-    if off[0].abs() > 0.001 || off[1].abs() > 0.001 || off[2].abs() > 0.001 {
-        for tri in tris.iter_mut() {
-            let v0 = [
-                tri.v0[0] as f32 * 0.004 + off[0],
-                tri.v0[1] as f32 * 0.004 + off[1],
-                tri.v0[2] as f32 * 0.004 + off[2],
-            ];
-            let v1 = [
-                tri.v1[0] as f32 * 0.004 + off[0],
-                tri.v1[1] as f32 * 0.004 + off[1],
-                tri.v1[2] as f32 * 0.004 + off[2],
-            ];
-            let v2 = [
-                tri.v2[0] as f32 * 0.004 + off[0],
-                tri.v2[1] as f32 * 0.004 + off[1],
-                tri.v2[2] as f32 * 0.004 + off[2],
-            ];
-            *tri = QuantizedTriangleMicron::from_mm(v0, v1, v2, tri.flags);
+/// Quantizes raw floating-point triangles with the auto-centering offset derived from
+/// their true AABB, mirroring the two-pass binary STL ingestion: Pass 1 measures raw
+/// extents; Pass 2 translates the model centroid to bed center $(110, 110)$ — and lifts
+/// $Z_{\min}$ to the plate — *before* fixed-point quantization.
+fn center_and_quantize_raw_triangles(
+    raw: &[( [[f32; 3]; 3], u16 )],
+) -> (Vec<QuantizedTriangleMicron>, [f32; 3]) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for (verts, _) in raw {
+        for v in verts {
+            for i in 0..3 {
+                if v[i] < min[i] {
+                    min[i] = v[i];
+                }
+                if v[i] > max[i] {
+                    max[i] = v[i];
+                }
+            }
         }
     }
-    off
+    let mut vault = IngestVault::new();
+    vault.min_coords = min;
+    vault.max_coords = max;
+    let offset = vault.compute_auto_centering_offset();
+
+    let tris = raw
+        .iter()
+        .map(|(verts, attr)| {
+            QuantizedTriangleMicron::from_mm_with_offset(verts[0], verts[1], verts[2], *attr, offset)
+        })
+        .collect();
+    (tris, offset)
 }
 
 /// Ingests STL or 3MF bytes into quantized triangles with deterministic auto-centering.
@@ -266,21 +304,41 @@ pub fn ingest_and_autocenter_mesh(
     let format = detect_mesh_format(mesh_bytes);
     let (raw_triangles, offset) = match format {
         MeshFormat::AsciiStl => {
-            let mut tris = ingest_ascii_stl_bytes(mesh_bytes)?;
-            let off = apply_auto_centering_to_triangles(&mut tris);
-            (tris, off)
+            // Two-pass: raw-float AABB scan first, then centering + quantization.
+            let raw = parse_ascii_stl_raw_triangles(mesh_bytes)?;
+            center_and_quantize_raw_triangles(&raw)
         }
         MeshFormat::ThreeMf => {
-            let mut parser = ThreeMfXmlStreamParser::new();
-            let mut tris = Vec::new();
-            if mesh_bytes.starts_with(b"<?xml") || mesh_bytes.starts_with(b"<model") {
-                parser.feed_chunk(mesh_bytes, |t| tris.push(t)).map_err(|_| "Failed parsing 3MF XML")?;
-            } else if let Some(pos) = mesh_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode") {
-                parser.feed_chunk(&mesh_bytes[pos..], |t| tris.push(t)).map_err(|_| "Failed parsing 3MF payload")?;
+            let payload: &[u8] = if mesh_bytes.starts_with(b"<?xml")
+                || mesh_bytes.starts_with(b"<model")
+            {
+                mesh_bytes
+            } else if let Some(pos) =
+                mesh_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode")
+            {
+                &mesh_bytes[pos..]
             } else {
                 return Err("Could not locate 3D model XML in 3MF file");
+            };
+
+            // Pass 1: scan the raw (pre-translation) vertex AABB.
+            let mut parser_pass1 = ThreeMfXmlStreamParser::new();
+            parser_pass1
+                .feed_chunk(payload, |_| {})
+                .map_err(|_| "Failed parsing 3MF XML")?;
+            if parser_pass1.triangles_parsed == 0 {
+                return Err("No triangles found in 3MF model");
             }
-            let off = apply_auto_centering_to_triangles(&mut tris);
+            let off = parser_pass1.auto_centering_offset();
+
+            // Pass 2: re-parse with the centering translation applied *before*
+            // quantization (no coordinate crushing of CAD-world models).
+            let mut parser_pass2 = ThreeMfXmlStreamParser::new();
+            parser_pass2.set_translation_offset(off);
+            let mut tris = Vec::with_capacity(parser_pass1.triangles_parsed);
+            parser_pass2
+                .feed_chunk(payload, |t| tris.push(t))
+                .map_err(|_| "Failed parsing 3MF payload")?;
             (tris, off)
         }
         MeshFormat::BinaryStl => {
@@ -1888,6 +1946,61 @@ mod tests {
         // 3. 3MF XML detection
         let xml_3mf = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><model xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><mesh></mesh></resources></model>";
         assert_eq!(detect_mesh_format(xml_3mf), MeshFormat::ThreeMf);
+    }
+
+    #[test]
+    fn test_ascii_stl_auto_centering_negative_cad_coordinates() {
+        use super::*;
+
+        // Origin-centered CAD model: X, Y in [-10, 10] — previously crushed to the
+        // [0, 262.14] envelope by clamp-before-center quantization with no centering.
+        let ascii_stl = b"solid origin_wedge\nfacet normal 0.0 0.0 1.0\nouter loop\nvertex -10.0 -10.0 0.0\nvertex 10.0 -10.0 0.0\nvertex 0.0 10.0 5.0\nendloop\nendfacet\nendsolid origin_wedge\n";
+
+        let (tris, offset) = ingest_and_autocenter_mesh(ascii_stl)
+            .expect("ASCII STL ingestion with auto-centering must succeed");
+        assert_eq!(tris.len(), 1);
+
+        // Centroid must be placed at bed center (110, 110); Z grounded to the plate.
+        assert!((offset[0] - 110.0).abs() < 1e-3);
+        assert!((offset[1] - 110.0).abs() < 1e-3);
+        assert!((offset[2] - 0.0).abs() < 1e-3);
+
+        // Dequantized vertices must land in [100, 120] — negative coordinates must be
+        // preserved through centering, never clamped to zero.
+        for tri in &tris {
+            for v in [tri.v0, tri.v1, tri.v2] {
+                let x = v[0] as f32 * 0.004;
+                let y = v[1] as f32 * 0.004;
+                let z = v[2] as f32 * 0.004;
+                assert!(x >= 99.9 && x <= 120.1, "Centered X must be in [100, 120], got {}", x);
+                assert!(y >= 99.9 && y <= 120.1, "Centered Y must be in [100, 120], got {}", y);
+                assert!(z >= -0.01 && z <= 5.01, "Z must be grounded, got {}", z);
+            }
+        }
+    }
+
+    #[test]
+    fn test_threemf_auto_centering_two_pass() {
+        use super::*;
+
+        let xml = b"<?xml version=\"1.0\"?><model><mesh><vertices><vertex x=\"-5\" y=\"-5\" z=\"0\"/><vertex x=\"5\" y=\"-5\" z=\"0\"/><vertex x=\"0\" y=\"5\" z=\"10\"/></vertices><triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles></mesh></model>";
+
+        let (tris, offset) = ingest_and_autocenter_mesh(xml)
+            .expect("3MF ingestion with auto-centering must succeed");
+        assert_eq!(tris.len(), 1);
+
+        assert!((offset[0] - 110.0).abs() < 1e-3);
+        assert!((offset[1] - 110.0).abs() < 1e-3);
+        assert!((offset[2] - 0.0).abs() < 1e-3);
+
+        for tri in &tris {
+            for v in [tri.v0, tri.v1, tri.v2] {
+                let x = v[0] as f32 * 0.004;
+                let y = v[1] as f32 * 0.004;
+                assert!(x >= 104.9 && x <= 115.1, "Centered X must be in [105, 115], got {}", x);
+                assert!(y >= 104.9 && y <= 115.1, "Centered Y must be in [105, 115], got {}", y);
+            }
+        }
     }
 
     #[test]

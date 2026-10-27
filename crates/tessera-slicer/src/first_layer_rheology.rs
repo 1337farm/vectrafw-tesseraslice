@@ -48,6 +48,10 @@ impl FirstLayerRheologyPass {
 
     /// Applies hydrostatic de-squish relief on Layers 1–2 and appends a zero-lift tangential
     /// guillotine shear wipe vertex to closed perimeter loops.
+    ///
+    /// The wipe chord is clamped to 25% of the loop's own perimeter so that small features
+    /// (tiny holes, mouse-ear pads, short seam repairs) never receive a wipe vertex that
+    /// overshoots the feature boundary and drags the nozzle through unprinted space.
     pub fn run_pass(&self, world: &mut SliceWorld) {
         for (id, meta) in &world.perimeters {
             let Some(bead) = world.beads.get_mut(id) else {
@@ -61,14 +65,25 @@ impl FirstLayerRheologyPass {
             }
 
             if bead.is_closed_loop && bead.vertices.len() >= 2 {
+                // Total loop chord length (the closed loop duplicates its first vertex).
+                let mut loop_perimeter_mm = 0.0f64;
+                for w in 0..(bead.vertices.len() - 1) {
+                    let a = bead.vertices[w];
+                    let b = bead.vertices[w + 1];
+                    let dx = b.x - a.x;
+                    let dy = b.y - a.y;
+                    loop_perimeter_mm += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                }
+                let wipe_len_mm = self.guillotine_wipe_length_mm.min(0.25 * loop_perimeter_mm);
+
                 let first = bead.vertices[0];
                 let second = bead.vertices[1];
                 let dx = second.x - first.x;
                 let dy = second.y - first.y;
                 let norm = vectra_core::math::sqrt_f64(dx * dx + dy * dy).max(1e-6);
                 let wipe_vertex = BeadVertex {
-                    x: first.x + (dx / norm) * self.guillotine_wipe_length_mm,
-                    y: first.y + (dy / norm) * self.guillotine_wipe_length_mm,
+                    x: first.x + (dx / norm) * wipe_len_mm,
+                    y: first.y + (dy / norm) * wipe_len_mm,
                     z: first.z, // Zero-lift tangential shear wipe
                     width_mm: 0.0, // Zero extrusion during guillotine shear wipe
                     height_mm: first.height_mm,

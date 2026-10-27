@@ -317,6 +317,45 @@ pub fn generate_multiwall_perimeters(
     (perimeters, infill_boundary)
 }
 
+/// Generates `wall_count` concentric perimeter loops around an internal hole (void)
+/// contour, offsetting **outward into the surrounding material** by `+0.5 * w`,
+/// `+1.5 * w`, ... so the walls bond to the material instead of being inset into the
+/// empty void (which would extrude floating walls in mid-air).
+///
+/// Hole loops arrive CCW-normalized from the topological stitcher, so a positive miter
+/// offset moves away from the loop interior (= the void) and into the material. The
+/// `infill_boundary` return is the outermost expansion (unused for holes, which never
+/// receive infill, but kept for signature symmetry).
+pub fn generate_multiwall_perimeters_around_hole(
+    hole_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+    let mut perimeters = Vec::with_capacity(wall_count);
+
+    if wall_count == 0 || wall_width_mm <= 0.0 {
+        return (perimeters, None);
+    }
+
+    // Normalize the hole to CCW; its geometric interior is the void.
+    let mut base_contour = hole_contour.clone();
+    ensure_winding_orientation(&mut base_contour, true);
+
+    for k in 0..wall_count {
+        let offset = (k as f64 + 0.5) * wall_width_mm;
+        if let Some(poly) = offset_polygon_contour(&base_contour, offset, 2.5) {
+            perimeters.push(poly);
+        } else {
+            break;
+        }
+    }
+
+    let outermost_offset = (wall_count as f64) * wall_width_mm;
+    let outermost_boundary = offset_polygon_contour(&base_contour, outermost_offset, 2.5);
+
+    (perimeters, outermost_boundary)
+}
+
 /// Recursive Ramer-Douglas-Peucker simplification on an open polyline slice.
 fn rdp_open_segment(pts: &[[f64; 2]], epsilon_mm: f64, out: &mut Vec<[f64; 2]>) {
     if pts.len() <= 2 {

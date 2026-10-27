@@ -40,6 +40,24 @@ pub type ClosedContour = PolygonContour2D;
 /// Type alias for `ExtrusionBeadComponent` representing a variable-width deposition bead.
 pub type VariableWidthBead = crate::ecs_world::ExtrusionBeadComponent;
 
+/// Real-time control tick period of the 4 kHz Core 1 spline evaluator ($250\ \mu\text{s}$).
+pub const CONTROL_TICK_SEC: f32 = 0.000_250;
+
+/// Converts a segment duration in seconds into whole 4 kHz control ticks, rounding to the
+/// nearest tick ($\pm 125\ \mu\text{s}$ worst case) instead of truncating
+/// ($-250\ \mu\text{s}$ worst case), halving the peak per-segment velocity error on short
+/// chords (e.g. a 1.6-tick segment previously played 1 tick = 60% too fast).
+///
+/// Saturates at `u32::MAX` and never returns fewer than 1 tick.
+#[inline(always)]
+pub fn duration_ticks_from_sec(duration_sec: f32) -> u32 {
+    let ticks = duration_sec / CONTROL_TICK_SEC;
+    if !ticks.is_finite() {
+        return u32::MAX;
+    }
+    ((ticks + 0.5) as u32).max(1)
+}
+
 impl PolygonContour2D {
     /// Computes the signed 2D shoelace area ($\text{mm}^2$). Positive = CCW outer contour, Negative = CW hole.
     pub fn compute_signed_area(pts: &[[f64; 2]]) -> f64 {
@@ -60,6 +78,11 @@ impl PolygonContour2D {
     }
 
     /// Generates an inward miter-offset polygon contour shifted by `inset_mm`.
+    ///
+    /// Sign semantics: for a CCW loop, `inset_mm > 0` moves toward the loop interior and
+    /// `inset_mm < 0` moves outward. Since hole loops arrive CCW-normalized from the
+    /// stitcher (their interior being the void), callers offset hole walls into the
+    /// surrounding material with a negative inset.
     pub fn offset_inward(&self, inset_mm: f64) -> Option<Self> {
         let n = self.vertices.len();
         if n < 3 {
@@ -103,7 +126,11 @@ impl PolygonContour2D {
 
             let (ox, oy) = if b_len > 1e-4 {
                 let cos_half = (bx * n1x + by * n1y) / b_len;
-                let miter = (inset_mm / cos_half.max(0.35)).min(inset_mm * 2.5);
+                // Sign-aware miter clamp: caps the displacement magnitude at 2.5x the
+                // requested offset for both inward (positive inset on CCW outer loops)
+                // and outward (negative inset on CCW hole loops) directions.
+                let miter_limit = inset_mm.abs() * 2.5;
+                let miter = (inset_mm / cos_half.max(0.35)).clamp(-miter_limit, miter_limit);
                 ((bx / b_len) * miter, (by / b_len) * miter)
             } else {
                 (n1x * inset_mm, n1y * inset_mm)
@@ -786,7 +813,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         2
     };
 
-    if n > 4 {
+    if n >= 2 {
         let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
         let num_knots = knots.len();
         if num_knots >= 2 {
@@ -888,8 +915,8 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                     &crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default(),
                 );
 
-                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(5.0)).max(0.000_250);
-                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
+                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(5.0)).max(CONTROL_TICK_SEC);
+                let duration_ticks = duration_ticks_from_sec(duration_sec);
 
                 let seg_flags = if v1.width_mm == 0.0 {
                     flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
@@ -1232,7 +1259,22 @@ mod tests {
 
 /// Compiles an `ExtrusionBeadComponent` into a sequence of $C^4$-continuous Quintic B-Spline
 /// `VectraIrQuinticSplinePacket` frames for Core 1 execution.
-/// Upgraded to encode continuous tangent and curvature across interior knots on curved beads.
+///
+/// Junction-Aware Trajectory Planning:
+/// 1. Dense micro-chords are coalesced into curvature-adaptive knots; every knot receives a
+///    bisector unit tangent and a clamped curvature estimate (continuous across shared knots,
+///    including the closed-loop seam).
+/// 2. Each span is parameterized by arc length (`vs = span * tangent`) and timed at its
+///    VFA-notched feedrate, so physical junction velocity equals `tangent * feedrate`.
+/// 3. Junction speeds are planned as `min(v_prev, v_next)` — scaled into each endpoint
+///    tangent — giving exactly C^1-continuous physical velocity across every knot even
+///    when CoreXY VFA notch evasion changes speed between adjacent spans.
+/// 4. Sharp corners (knot tangent deviating > ~30° from either adjacent span chord) are
+///    planned as true full stops with zeroed curvature so the toolhead hits the corner
+///    vertex exactly, instead of overshooting along the bisector.
+/// 5. Short beads (2..=4 vertices) take the same planned path — the legacy zero-velocity
+///    smoothstep fallback that stopped the toolhead at both ends of every short bead
+///    (infill chords, brim mouse ears, seam wipes) has been removed.
 pub fn encode_bead_to_vectra_ir_splines(
     bead: &ExtrusionBeadComponent,
     feedrate_mm_s: f32,
@@ -1285,7 +1327,7 @@ pub fn encode_bead_to_vectra_ir_splines(
         2
     };
 
-    if n > 4 {
+    if n >= 2 {
         let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
         let num_knots = knots.len();
         if num_knots >= 2 {
@@ -1340,6 +1382,27 @@ pub fn encode_bead_to_vectra_ir_splines(
                 }
             }
 
+            // Pass A: per-span arc length, filament usage, and VFA-notched feedrates.
+            struct KnotSpan {
+                /// Vertex index of the span's start knot.
+                k0: usize,
+                /// Vertex index of the span's end knot.
+                k1: usize,
+                /// Knot ordinal of the span's start knot (index into knot arrays).
+                kn0: usize,
+                /// Knot ordinal of the span's end knot.
+                kn1: usize,
+                dx: f32,
+                dy: f32,
+                dz: f32,
+                span_arc_mm: f32,
+                span_filament_mm: f32,
+                area_0: f32,
+                area_1: f32,
+                eff_feedrate_mm_s: f32,
+            }
+
+            let mut spans: Vec<KnotSpan> = Vec::with_capacity(num_knots - 1);
             for j in 0..(num_knots - 1) {
                 let k0 = knots[j];
                 let k1 = knots[j + 1];
@@ -1369,8 +1432,6 @@ pub fn encode_bead_to_vectra_ir_splines(
                     continue;
                 }
 
-                *cumulative_extruder_mm += span_filament_mm;
-
                 let area_0 = (v0.width_mm * v0.height_mm) as f32;
                 let area_1 = (v1.width_mm * v1.height_mm) as f32;
                 let avg_area = 0.5 * (area_0 + area_1);
@@ -1382,8 +1443,148 @@ pub fn encode_bead_to_vectra_ir_splines(
                     &crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default(),
                 );
 
-                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(5.0)).max(0.000_250);
-                let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
+                spans.push(KnotSpan {
+                    k0,
+                    k1,
+                    kn0: j,
+                    kn1: j + 1,
+                    dx,
+                    dy,
+                    dz,
+                    span_arc_mm,
+                    span_filament_mm,
+                    area_0,
+                    area_1,
+                    eff_feedrate_mm_s,
+                });
+            }
+
+            if spans.is_empty() {
+                return packets;
+            }
+
+            // Pass B: C^1 junction velocity plan.
+            //
+            // With arc-length parameterization (vs = span * unit tangent) and
+            // duration = span / eff_feedrate, the physical junction velocity seen from
+            // one side is tangent * eff_feedrate. Scaling each endpoint tangent by
+            // k = v_junction / eff_feedrate — where v_junction is the slower of the two
+            // adjacent VFA-notched feedrates — makes the junction velocity direction and
+            // magnitude exactly continuous across the knot, even when CoreXY VFA notch
+            // evasion selects different speeds for the two spans.
+            //
+            // Sharp corners — where the knot tangent deviates more than ~30 deg
+            // (cos < 0.866) from either adjacent span chord, i.e. a junction turn of at
+            // least ~60 deg — are planned as true full stops with zeroed knot curvature,
+            // so the quintic passes exactly through the corner vertex instead of
+            // overshooting it along the bisector.
+            const KNOT_FULL_STOP_COS: f32 = 0.866;
+
+            let mut junction_speed = alloc::vec![0.0f32; num_knots];
+            let mut v_into = alloc::vec![0.0f32; num_knots];
+            let mut v_out_of = alloc::vec![0.0f32; num_knots];
+            for sp in &spans {
+                v_out_of[sp.kn0] = sp.eff_feedrate_mm_s;
+                v_into[sp.kn1] = sp.eff_feedrate_mm_s;
+            }
+
+            let chord_dir = |a: usize, b: usize| -> [f32; 3] {
+                let pa = bead.vertices[a];
+                let pb = bead.vertices[b];
+                let d = [(pb.x - pa.x) as f32, (pb.y - pa.y) as f32, (pb.z - pa.z) as f32];
+                let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                if l > 1e-6 {
+                    [d[0] / l, d[1] / l, d[2] / l]
+                } else {
+                    [0.0, 0.0, 0.0]
+                }
+            };
+
+            let mut span_dirs: Vec<[f32; 3]> = Vec::with_capacity(spans.len());
+            for sp in &spans {
+                span_dirs.push(chord_dir(sp.k0, sp.k1));
+            }
+
+            for j in 0..num_knots {
+                let mut speed = if v_into[j] > 0.0 && v_out_of[j] > 0.0 {
+                    v_into[j].min(v_out_of[j])
+                } else {
+                    v_into[j].max(v_out_of[j])
+                };
+                if speed <= 0.0 {
+                    speed = feedrate_mm_s;
+                }
+
+                if v_into[j] > 0.0 && v_out_of[j] > 0.0 {
+                    let t_j = knot_tangents[j];
+                    let mut d_in = [0.0f32; 3];
+                    let mut d_out = [0.0f32; 3];
+                    for (si, s) in spans.iter().enumerate() {
+                        if s.kn1 == j {
+                            d_in = span_dirs[si];
+                        }
+                        if s.kn0 == j {
+                            d_out = span_dirs[si];
+                        }
+                    }
+                    let c_in = d_in[0] * t_j[0] + d_in[1] * t_j[1] + d_in[2] * t_j[2];
+                    let c_out = d_out[0] * t_j[0] + d_out[1] * t_j[1] + d_out[2] * t_j[2];
+                    if c_in < KNOT_FULL_STOP_COS || c_out < KNOT_FULL_STOP_COS {
+                        speed = 0.0;
+                        knot_curvatures[j] = [0.0, 0.0, 0.0];
+                    }
+                }
+
+                junction_speed[j] = speed;
+            }
+
+            // Closed loops: the seam knot (knot 0 and knot num_knots - 1 are the same
+            // physical vertex) must share a single junction plan so the loop closes with
+            // continuous velocity across the seam.
+            if bead.is_closed_loop && num_knots >= 2 {
+                let last = num_knots - 1;
+                let v_into_seam = v_into[last];
+                let v_out_of_seam = v_out_of[0];
+                let mut seam_speed = if v_into_seam > 0.0 && v_out_of_seam > 0.0 {
+                    v_into_seam.min(v_out_of_seam)
+                } else {
+                    v_into_seam.max(v_out_of_seam)
+                };
+
+                let t_seam = knot_tangents[0];
+                let mut d_in = [0.0f32; 3];
+                let mut d_out = [0.0f32; 3];
+                let mut have_in = false;
+                let mut have_out = false;
+                for (si, s) in spans.iter().enumerate() {
+                    if s.kn1 == last {
+                        d_in = span_dirs[si];
+                        have_in = true;
+                    }
+                    if s.kn0 == 0 {
+                        d_out = span_dirs[si];
+                        have_out = true;
+                    }
+                }
+                if have_in && have_out {
+                    let c_in = d_in[0] * t_seam[0] + d_in[1] * t_seam[1] + d_in[2] * t_seam[2];
+                    let c_out = d_out[0] * t_seam[0] + d_out[1] * t_seam[1] + d_out[2] * t_seam[2];
+                    if c_in < KNOT_FULL_STOP_COS || c_out < KNOT_FULL_STOP_COS {
+                        seam_speed = 0.0;
+                        knot_curvatures[0] = [0.0, 0.0, 0.0];
+                        knot_curvatures[last] = [0.0, 0.0, 0.0];
+                    }
+                }
+                junction_speed[0] = seam_speed;
+                junction_speed[last] = seam_speed;
+            }
+
+            // Pass C: quintic Hermite compilation with matched junction velocities.
+            for sp in &spans {
+                let v0: BeadVertex = bead.vertices[sp.k0];
+                let v1: BeadVertex = bead.vertices[sp.k1];
+
+                *cumulative_extruder_mm += sp.span_filament_mm;
 
                 let seg_flags = if v1.width_mm == 0.0 {
                     flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
@@ -1391,54 +1592,76 @@ pub fn encode_bead_to_vectra_ir_splines(
                     flags
                 };
 
-                let t0 = knot_tangents[j];
-                let t1 = knot_tangents[j + 1];
-                let k0_curv = knot_curvatures[j];
-                let k1_curv = knot_curvatures[j + 1];
+                let inv_feed = 1.0 / sp.eff_feedrate_mm_s.max(1e-6);
+                let k_start = (junction_speed[sp.kn0] * inv_feed).clamp(0.0, 1.0);
+                let k_end = (junction_speed[sp.kn1] * inv_feed).clamp(0.0, 1.0);
 
-                let vs = [span_arc_mm * t0[0], span_arc_mm * t0[1], span_arc_mm * t0[2]];
-                let ve = [span_arc_mm * t1[0], span_arc_mm * t1[1], span_arc_mm * t1[2]];
+                let t0 = knot_tangents[sp.kn0];
+                let t1 = knot_tangents[sp.kn1];
+                let k0_curv = knot_curvatures[sp.kn0];
+                let k1_curv = knot_curvatures[sp.kn1];
+
+                let vs = [
+                    sp.span_arc_mm * t0[0] * k_start,
+                    sp.span_arc_mm * t0[1] * k_start,
+                    sp.span_arc_mm * t0[2] * k_start,
+                ];
+                let ve = [
+                    sp.span_arc_mm * t1[0] * k_end,
+                    sp.span_arc_mm * t1[1] * k_end,
+                    sp.span_arc_mm * t1[2] * k_end,
+                ];
                 let as_ = [
-                    (span_arc_mm * span_arc_mm * k0_curv[0]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
-                    (span_arc_mm * span_arc_mm * k0_curv[1]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
-                    (span_arc_mm * span_arc_mm * k0_curv[2]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (sp.span_arc_mm * sp.span_arc_mm * k0_curv[0])
+                        .clamp(-3.0 * sp.span_arc_mm, 3.0 * sp.span_arc_mm),
+                    (sp.span_arc_mm * sp.span_arc_mm * k0_curv[1])
+                        .clamp(-3.0 * sp.span_arc_mm, 3.0 * sp.span_arc_mm),
+                    (sp.span_arc_mm * sp.span_arc_mm * k0_curv[2])
+                        .clamp(-3.0 * sp.span_arc_mm, 3.0 * sp.span_arc_mm),
                 ];
                 let ae = [
-                    (span_arc_mm * span_arc_mm * k1_curv[0]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
-                    (span_arc_mm * span_arc_mm * k1_curv[1]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
-                    (span_arc_mm * span_arc_mm * k1_curv[2]).clamp(-3.0 * span_arc_mm, 3.0 * span_arc_mm),
+                    (sp.span_arc_mm * sp.span_arc_mm * k1_curv[0])
+                        .clamp(-3.0 * sp.span_arc_mm, 3.0 * sp.span_arc_mm),
+                    (sp.span_arc_mm * sp.span_arc_mm * k1_curv[1])
+                        .clamp(-3.0 * sp.span_arc_mm, 3.0 * sp.span_arc_mm),
+                    (sp.span_arc_mm * sp.span_arc_mm * k1_curv[2])
+                        .clamp(-3.0 * sp.span_arc_mm, 3.0 * sp.span_arc_mm),
                 ];
+
+                let duration_sec =
+                    (sp.span_arc_mm / sp.eff_feedrate_mm_s.max(5.0)).max(CONTROL_TICK_SEC);
+                let duration_ticks = duration_ticks_from_sec(duration_sec);
 
                 let poly_x = [
                     v0.x as f32,
                     vs[0],
                     0.5 * as_[0],
-                    10.0 * dx - 6.0 * vs[0] - 4.0 * ve[0] - 1.5 * as_[0] + 0.5 * ae[0],
-                    -15.0 * dx + 8.0 * vs[0] + 7.0 * ve[0] + 1.5 * as_[0] - ae[0],
-                    6.0 * dx - 3.0 * (vs[0] + ve[0]) - 0.5 * as_[0] + 0.5 * ae[0],
+                    10.0 * sp.dx - 6.0 * vs[0] - 4.0 * ve[0] - 1.5 * as_[0] + 0.5 * ae[0],
+                    -15.0 * sp.dx + 8.0 * vs[0] + 7.0 * ve[0] + 1.5 * as_[0] - ae[0],
+                    6.0 * sp.dx - 3.0 * (vs[0] + ve[0]) - 0.5 * as_[0] + 0.5 * ae[0],
                 ];
                 let poly_y = [
                     v0.y as f32,
                     vs[1],
                     0.5 * as_[1],
-                    10.0 * dy - 6.0 * vs[1] - 4.0 * ve[1] - 1.5 * as_[1] + 0.5 * ae[1],
-                    -15.0 * dy + 8.0 * vs[1] + 7.0 * ve[1] + 1.5 * as_[1] - ae[1],
-                    6.0 * dy - 3.0 * (vs[1] + ve[1]) - 0.5 * as_[1] + 0.5 * ae[1],
+                    10.0 * sp.dy - 6.0 * vs[1] - 4.0 * ve[1] - 1.5 * as_[1] + 0.5 * ae[1],
+                    -15.0 * sp.dy + 8.0 * vs[1] + 7.0 * ve[1] + 1.5 * as_[1] - ae[1],
+                    6.0 * sp.dy - 3.0 * (vs[1] + ve[1]) - 0.5 * as_[1] + 0.5 * ae[1],
                 ];
                 let poly_z = [
                     v0.z as f32,
                     vs[2],
                     0.5 * as_[2],
-                    10.0 * dz - 6.0 * vs[2] - 4.0 * ve[2] - 1.5 * as_[2] + 0.5 * ae[2],
-                    -15.0 * dz + 8.0 * vs[2] + 7.0 * ve[2] + 1.5 * as_[2] - ae[2],
-                    6.0 * dz - 3.0 * (vs[2] + ve[2]) - 0.5 * as_[2] + 0.5 * ae[2],
+                    10.0 * sp.dz - 6.0 * vs[2] - 4.0 * ve[2] - 1.5 * as_[2] + 0.5 * ae[2],
+                    -15.0 * sp.dz + 8.0 * vs[2] + 7.0 * ve[2] + 1.5 * as_[2] - ae[2],
+                    6.0 * sp.dz - 3.0 * (vs[2] + ve[2]) - 0.5 * as_[2] + 0.5 * ae[2],
                 ];
 
                 let mut pkt = VectraIrQuinticSplinePacket {
                     poly_x,
                     poly_y,
                     poly_z,
-                    area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
+                    area_poly: [sp.area_0, sp.area_1 - sp.area_0, 0.0, 0.0],
                     duration_ticks,
                     target_extruder_mm: *cumulative_extruder_mm,
                     target_hotend_temp_c: hotend_temp_c,
@@ -1454,101 +1677,9 @@ pub fn encode_bead_to_vectra_ir_splines(
         }
     }
 
-    let mut vels = alloc::vec![[0.0f32; 3]; n];
-    let mut accs = alloc::vec![[0.0f32; 3]; n];
-
-    if n >= 3 {
-        for i in 1..(n - 1) {
-            let p_prev = [bead.vertices[i - 1].x as f32, bead.vertices[i - 1].y as f32, bead.vertices[i - 1].z as f32];
-            let p_curr = [bead.vertices[i].x as f32, bead.vertices[i].y as f32, bead.vertices[i].z as f32];
-            let p_next = [bead.vertices[i + 1].x as f32, bead.vertices[i + 1].y as f32, bead.vertices[i + 1].z as f32];
-
-            vels[i] = [
-                0.5 * (p_next[0] - p_prev[0]),
-                0.5 * (p_next[1] - p_prev[1]),
-                0.5 * (p_next[2] - p_prev[2]),
-            ];
-            accs[i] = [
-                p_next[0] - 2.0 * p_curr[0] + p_prev[0],
-                p_next[1] - 2.0 * p_curr[1] + p_prev[1],
-                p_next[2] - 2.0 * p_curr[2] + p_prev[2],
-            ];
-        }
-    }
-
-    for i in 0..(n - 1) {
-        let v0: BeadVertex = bead.vertices[i];
-        let v1: BeadVertex = bead.vertices[i + 1];
-        let dx = (v1.x - v0.x) as f32;
-        let dy = (v1.y - v0.y) as f32;
-        let dz = (v1.z - v0.z) as f32;
-        let chord_mm = sqrt_f32(dx * dx + dy * dy + dz * dz);
-        if chord_mm < 1e-4 {
-            continue;
-        }
-
-        let duration_sec = (chord_mm / feedrate_mm_s.max(5.0)).max(0.000_250);
-        let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
-
-        let area_0 = (v0.width_mm * v0.height_mm) as f32;
-        let area_1 = (v1.width_mm * v1.height_mm) as f32;
-        let avg_area = 0.5 * (area_0 + area_1);
-        let d_filament_mm = (avg_area * chord_mm) / filament_area_mm2;
-        *cumulative_extruder_mm += d_filament_mm;
-
-        let seg_flags = if v1.width_mm == 0.0 {
-            flags.union(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
-        } else {
-            flags
-        };
-
-        let vs = vels[i];
-        let ve = vels[i + 1];
-        let as_ = accs[i];
-        let ae = accs[i + 1];
-
-        let poly_x = [
-            v0.x as f32,
-            vs[0],
-            0.5 * as_[0],
-            10.0 * dx - 6.0 * vs[0] - 4.0 * ve[0] - 1.5 * as_[0] + 0.5 * ae[0],
-            -15.0 * dx + 8.0 * vs[0] + 7.0 * ve[0] + 1.5 * as_[0] - ae[0],
-            6.0 * dx - 3.0 * (vs[0] + ve[0]) - 0.5 * as_[0] + 0.5 * ae[0],
-        ];
-        let poly_y = [
-            v0.y as f32,
-            vs[1],
-            0.5 * as_[1],
-            10.0 * dy - 6.0 * vs[1] - 4.0 * ve[1] - 1.5 * as_[1] + 0.5 * ae[1],
-            -15.0 * dy + 8.0 * vs[1] + 7.0 * ve[1] + 1.5 * as_[1] - ae[1],
-            6.0 * dy - 3.0 * (vs[1] + ve[1]) - 0.5 * as_[1] + 0.5 * ae[1],
-        ];
-        let poly_z = [
-            v0.z as f32,
-            vs[2],
-            0.5 * as_[2],
-            10.0 * dz - 6.0 * vs[2] - 4.0 * ve[2] - 1.5 * as_[2] + 0.5 * ae[2],
-            -15.0 * dz + 8.0 * vs[2] + 7.0 * ve[2] + 1.5 * as_[2] - ae[2],
-            6.0 * dz - 3.0 * (vs[2] + ve[2]) - 0.5 * as_[2] + 0.5 * ae[2],
-        ];
-
-        let mut pkt = VectraIrQuinticSplinePacket {
-            poly_x,
-            poly_y,
-            poly_z,
-            area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
-            duration_ticks,
-            target_extruder_mm: *cumulative_extruder_mm,
-            target_hotend_temp_c: hotend_temp_c,
-            part_fan_pwm,
-            reserved_pad: role_code,
-            feedforward_flags: seg_flags,
-            crc32c: 0,
-        };
-        pkt.seal();
-        packets.push(pkt);
-    }
-
+    // `coalesce_bead_knots_adaptive` always yields at least the two terminal knots for
+    // any n >= 2, so the planned knot path above compiles every reachable bead. A
+    // degenerate bead that somehow coalesces to fewer than two knots emits no packets.
     packets
 }
 

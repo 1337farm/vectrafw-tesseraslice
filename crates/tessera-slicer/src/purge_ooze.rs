@@ -225,8 +225,8 @@ impl PurgeAndAntiOozePass {
         let lift_dz = z_hop_mm.max(0.20);
         let lift_dx = 0.5f32; // Small 0.5mm wipe in X
         let lift_chord = sqrt_f32(lift_dx * lift_dx + lift_dz * lift_dz);
-        let lift_sec = (lift_chord / 40.0).max(0.000_250);
-        let lift_ticks = ((lift_sec / 0.000_250) as u32).max(1);
+        let lift_sec = (lift_chord / 40.0).max(crate::mesh_slicer::CONTROL_TICK_SEC);
+        let lift_ticks = crate::mesh_slicer::duration_ticks_from_sec(lift_sec);
 
         let mut pkt_lift = VectraIrQuinticSplinePacket {
             poly_x: [start_xyz[0], 0.0, 0.0, 10.0 * lift_dx, -15.0 * lift_dx, 6.0 * lift_dx],
@@ -252,8 +252,8 @@ impl PurgeAndAntiOozePass {
         let dy_trav = end_xyz[1] - trav_y0;
         let dz_trav = end_xyz[2] - start_xyz[2]; // Target Z relative to start
         let trav_chord = sqrt_f32(dx_trav * dx_trav + dy_trav * dy_trav + dz_trav * dz_trav);
-        let trav_sec = (trav_chord / 300.0).max(0.000_250); // 300 mm/s travel
-        let trav_ticks = ((trav_sec / 0.000_250) as u32).max(1);
+        let trav_sec = (trav_chord / 300.0).max(crate::mesh_slicer::CONTROL_TICK_SEC); // 300 mm/s travel
+        let trav_ticks = crate::mesh_slicer::duration_ticks_from_sec(trav_sec);
 
         let mut pkt_trav = VectraIrQuinticSplinePacket {
             poly_x: [trav_x0, 0.0, 0.0, 10.0 * dx_trav, -15.0 * dx_trav, 6.0 * dx_trav],
