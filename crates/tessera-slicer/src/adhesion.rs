@@ -791,6 +791,132 @@ mod tests {
     }
 
     #[test]
+    fn test_default() {
+        let c = AdhesionConfig::default();
+        assert_eq!(c, AdhesionConfig::new_default());
+    }
+
+    #[test]
+    fn test_run_pass_none() {
+        let square = make_test_square();
+        let mut cfg = AdhesionConfig::new_default();
+        cfg.kind = AdhesionKind::None;
+        let pass = AdhesionPass::new(cfg);
+        let mut world = SliceWorld::new();
+        let spawned = pass.run_pass(&mut world, &[square], 0.2, 0.2, 0.45);
+        assert_eq!(spawned, 0);
+        assert!(world.beads.is_empty());
+    }
+
+    #[test]
+    fn test_run_pass_brim() {
+        let square = make_test_square();
+        let mut cfg = AdhesionConfig::new_default();
+        cfg.kind = AdhesionKind::Brim;
+        cfg.brim_loops = 2;
+        let pass = AdhesionPass::new(cfg);
+        let mut world = SliceWorld::new();
+        let spawned = pass.run_pass(&mut world, &[square], 0.2, 0.2, 0.45);
+        assert!(spawned > 0);
+    }
+
+    #[test]
+    fn test_run_pass_raft() {
+        let square = make_test_square();
+        let mut cfg = AdhesionConfig::new_default();
+        cfg.kind = AdhesionKind::Raft;
+        cfg.raft_margin_mm = 5.0;
+        let pass = AdhesionPass::new(cfg);
+        let mut world = SliceWorld::new();
+        let spawned = pass.run_pass(&mut world, &[square], 0.2, 0.2, 0.45);
+        assert!(spawned > 0);
+    }
+
+    #[test]
+    fn test_run_pass_skirt() {
+        let square = make_test_square();
+        let mut cfg = AdhesionConfig::new_default();
+        cfg.kind = AdhesionKind::Skirt;
+        cfg.skirt_loops = 2;
+        cfg.skirt_distance_mm = 5.0;
+        let pass = AdhesionPass::new(cfg);
+        let mut world = SliceWorld::new();
+        let spawned = pass.run_pass(&mut world, &[square], 0.2, 0.2, 0.45);
+        assert!(spawned > 0);
+    }
+
+    #[test]
+    fn test_compute_thermal_length_empty() {
+        let l = AutoBrimSolver::compute_thermal_length_mm(&[]);
+        assert_eq!(l, 0.0);
+    }
+
+    #[test]
+    fn test_compute_thermal_length() {
+        let square = make_test_square();
+        let l = AutoBrimSolver::compute_thermal_length_mm(&[square]);
+        assert!(l > 0.0);
+    }
+
+    #[test]
+    fn test_compute_brim_loops_from_width() {
+        assert_eq!(AutoBrimSolver::compute_brim_loops_from_width(0.0, 0.5), 0);
+        assert_eq!(AutoBrimSolver::compute_brim_loops_from_width(5.0, 0.0), 0);
+        assert_eq!(AutoBrimSolver::compute_brim_loops_from_width(0.5, 0.5), 1);
+        assert_eq!(AutoBrimSolver::compute_brim_loops_from_width(5.0, 0.42), 12);
+    }
+
+    #[test]
+    fn test_compute_auto_brim_width_empty() {
+        let w = AutoBrimSolver::compute_auto_brim_width_mm(&[], 10.0, FilamentThermalMaterial::Pla);
+        assert_eq!(w, 0.0);
+    }
+
+    #[test]
+    fn test_compute_auto_brim_width() {
+        let square = make_test_square();
+        let w = AutoBrimSolver::compute_auto_brim_width_mm(&[square], 10.0, FilamentThermalMaterial::Pla);
+        // May be 0 or positive depending on truncation rule
+        assert!(w >= 0.0);
+    }
+
+    #[test]
+    fn test_filament_thermal_material() {
+        let pla = FilamentThermalMaterial::Pla;
+        assert!(pla.reference_thermal_length_mm() > 0.0);
+        assert!(pla.adhesion_coefficient() > 0.0);
+        let petg = FilamentThermalMaterial::Petg;
+        assert!(petg.reference_thermal_length_mm() > 0.0);
+        let abs = FilamentThermalMaterial::Abs;
+        assert!(abs.reference_thermal_length_mm() > 0.0);
+        let tpu = FilamentThermalMaterial::Tpu;
+        assert!(tpu.reference_thermal_length_mm() > 0.0);
+    }
+
+    #[test]
+    fn test_elephant_foot_compensator() {
+        let efc = ElephantFootCompensator::new_robust_default();
+        let shrink = efc.compute_layer_shrink_mm(0);
+        assert!(shrink >= 0.0);
+        let shrink2 = efc.compute_layer_shrink_mm(5);
+        assert!(shrink2 >= 0.0);
+    }
+
+    #[test]
+    fn test_calibrate_flow_ratio_yolo() {
+        let r = calibrate_flow_ratio_yolo(1.0, 10.0);
+        assert!(r > 0.0);
+    }
+
+    #[test]
+    fn test_dual_duct_convection() {
+        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(0, 100), 0);
+        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(1, 100), 100);
+        let f = DualDuctConvectionController::evaluate_dual_duct_symmetry_factor(0.0);
+        assert!(f > 0.9);
+    }
+
+    #[test]
     fn test_skirt_generation() {
         let square = make_test_square();
         let mut cfg = AdhesionConfig::new_default();
