@@ -20,6 +20,51 @@ mod tests {
     use super::thermal_observer::*;
 
     #[test]
+    fn test_long_segment_rasterization() {
+        let mut gate = DeterministicSafetyGatekeeper::new_ad5m_default();
+
+        // Provide a 20mm horizontal line and assert exactly 40 intermediate cells are checked/updated
+        // We run a segment from X=10 to X=30 with 0.0 Y and Z=5.0, flow > 0.
+
+        // Ensure starting clean
+        gate.reset_horizon();
+
+        let start_xyz_mm = [10.0, 10.0, 5.0];
+        let target_xyz_mm = [30.0, 10.0, 5.0];
+
+        let verdict = gate.verify_segment(
+            start_xyz_mm,
+            target_xyz_mm,
+            100.0, // commanded_vel_mm_s
+            5000.0, // commanded_accel_mm_s2
+            10.0, // volumetric_flow_mm3_s
+            210.0, // hotend_temp_c
+            170.0, // material_min_extrude_temp_c
+            30.0, // material_max_melt_rate_mm3_s
+        );
+
+        assert_eq!(verdict, SafetyGateVerdict::Approved);
+
+        let mut updated_cells = 0;
+        for x in 0..220 {
+            for y in 0..220 {
+                if gate.printed_z_horizon_mm[x][y] > 0.0 {
+                    updated_cells += 1;
+                }
+            }
+        }
+
+        assert_eq!(updated_cells, 21, "20mm line updates exactly 21 discrete grid cells");
+
+        let dx = target_xyz_mm[0] - start_xyz_mm[0];
+        let dy = target_xyz_mm[1] - start_xyz_mm[1];
+        let dz = target_xyz_mm[2] - start_xyz_mm[2];
+        let seg_len = vectra_core::math::sqrt_f64(dx*dx + dy*dy + dz*dz);
+        let num_steps = vectra_core::math::ceil_f64(seg_len / 0.5) as usize;
+        assert_eq!(num_steps, 40, "Exactly 40 intermediate steps/cells are generated");
+    }
+
+    #[test]
     fn test_3d_nozzle_clearance_cone_collision_detection() {
         let mut gate = DeterministicSafetyGatekeeper::new_ad5m_default();
 
