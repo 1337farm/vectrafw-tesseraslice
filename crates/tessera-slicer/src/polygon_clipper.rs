@@ -24,11 +24,16 @@ pub fn polygon_signed_area_mm2(contour: &PolygonContour2D) -> f64 {
         return 0.0;
     }
     let mut sum = 0.0f64;
-    for i in 0..n {
+    for i in 0..n - 1 {
         let p = pts[i];
-        let q = pts[(i + 1) % n];
+        let q = pts[i + 1];
         sum += p[0] * q[1] - q[0] * p[1];
     }
+    // Handle the closing edge explicitly
+    let p = pts[n - 1];
+    let q = pts[0];
+    sum += p[0] * q[1] - q[0] * p[1];
+
     0.5 * sum
 }
 
