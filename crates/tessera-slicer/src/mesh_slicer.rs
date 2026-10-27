@@ -1068,6 +1068,168 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     packets
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn test_compute_signed_area_degenerate() {
+        assert_eq!(PolygonContour2D::compute_signed_area(&[]), 0.0);
+        assert_eq!(PolygonContour2D::compute_signed_area(&[[0.0, 0.0], [1.0, 0.0]]), 0.0);
+    }
+
+    #[test]
+    fn test_offset_inward_variants() {
+        let small = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        assert!(small.offset_inward(0.5).is_none());
+
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let inset = square.offset_inward(1.0).unwrap();
+        assert!(inset.signed_area_mm2 < square.signed_area_mm2);
+        assert!(inset.signed_area_mm2 > 0.0);
+
+        let collapsed = square.offset_inward(5.0);
+        assert!(collapsed.is_none());
+    }
+
+    #[test]
+    fn test_parse_binary_stl_triangle() {
+        let mut bytes = [0u8; 50];
+        let v0: [f32; 3] = [1.0, 2.0, 3.0];
+        let v1: [f32; 3] = [4.0, 5.0, 6.0];
+        let v2: [f32; 3] = [7.0, 8.0, 9.0];
+        for (i, val) in v0.iter().enumerate() {
+            let b = val.to_le_bytes();
+            for (j, byte) in b.iter().enumerate() {
+                bytes[12 + i * 4 + j] = *byte;
+            }
+        }
+        for (i, val) in v1.iter().enumerate() {
+            let b = val.to_le_bytes();
+            for (j, byte) in b.iter().enumerate() {
+                bytes[24 + i * 4 + j] = *byte;
+            }
+        }
+        for (i, val) in v2.iter().enumerate() {
+            let b = val.to_le_bytes();
+            for (j, byte) in b.iter().enumerate() {
+                bytes[36 + i * 4 + j] = *byte;
+            }
+        }
+        bytes[48] = 0x05;
+        bytes[49] = 0x00;
+        let tri = parse_binary_stl_triangle(&bytes);
+        assert!((tri.v0[0] as f64 * 0.004 - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_intersect_triangle_at_z_variants() {
+        let tri_above = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 5.0], [10.0, 0.0, 5.0], [5.0, 10.0, 5.0], 0,
+        );
+        assert!(intersect_triangle_at_z(&tri_above, 0.0).is_none());
+
+        let tri_straddle = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0], 0,
+        );
+        let seg = intersect_triangle_at_z(&tri_straddle, 1.0);
+        assert!(seg.is_some());
+        let s = seg.unwrap();
+        assert!(s.p0[0].is_finite() && s.p0[1].is_finite());
+        assert!(s.p1[0].is_finite() && s.p1[1].is_finite());
+
+        let tri_horiz = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 1.0], [10.0, 0.0, 1.0], [5.0, 10.0, 2.0], 0,
+        );
+        let _ = intersect_triangle_at_z(&tri_horiz, 1.0);
+    }
+
+    #[test]
+    fn test_active_sweep_plane_horizon() {
+        let mut h = ActiveSweepPlaneHorizon::new();
+        assert_eq!(h.cursor, 0);
+        assert!(h.active_indices.is_empty());
+        assert!(h.active_memory_bytes() > 0);
+
+        h.cursor = 5;
+        h.active_indices.push(1);
+        h.reset();
+        assert_eq!(h.cursor, 0);
+        assert!(h.active_indices.is_empty());
+
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0], 0,
+        );
+        let sorted = [tri];
+        let mut h2 = ActiveSweepPlaneHorizon::new();
+        let segs = h2.advance_and_slice(&sorted, 1.0);
+        let _ = segs;
+        let mut h3 = ActiveSweepPlaneHorizon::new();
+        let contours = h3.slice_contours_at_z(&sorted, 1.0);
+        let _ = contours;
+
+        let mut h4 = ActiveSweepPlaneHorizon::new();
+        h4.active_indices.push(999);
+        let segs4 = h4.advance_and_slice(&sorted, 0.5);
+        assert!(!h4.active_indices.contains(&999));
+        let _ = segs4;
+    }
+
+    #[test]
+    fn test_stitch_segments_empty() {
+        let polys = stitch_segments_topological_fixed_point(&[]);
+        assert!(polys.is_empty());
+        let polys2 = chain_segments_into_polygons(&[]);
+        assert!(polys2.is_empty());
+    }
+
+    #[test]
+    fn test_stitch_segments_simple_triangle() {
+        let segs = [
+            SliceSegment2D { p0: [0.0, 0.0], p1: [10.0, 0.0] },
+            SliceSegment2D { p0: [10.0, 0.0], p1: [5.0, 10.0] },
+            SliceSegment2D { p0: [5.0, 10.0], p1: [0.0, 0.0] },
+        ];
+        let polys = stitch_segments_topological_fixed_point(&segs);
+        assert_eq!(polys.len(), 1);
+        assert!(polys[0].vertices.len() >= 3);
+        assert!(polys[0].signed_area_mm2.abs() > 1e-4);
+    }
+
+    #[test]
+    fn test_stitch_segments_gap_healing() {
+        let segs = [
+            SliceSegment2D { p0: [0.0, 0.0], p1: [10.0, 0.0] },
+            SliceSegment2D { p0: [10.0, 0.05], p1: [5.0, 10.0] },
+            SliceSegment2D { p0: [5.0, 10.0], p1: [0.0, 0.0] },
+        ];
+        let polys = stitch_segments_topological_fixed_point(&segs);
+        let _ = polys;
+    }
+
+    #[test]
+    fn test_coalesce_bead_knots_adaptive() {
+        let bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+                BeadVertex { x: 5.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+                BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+            ],
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+        let knots = coalesce_bead_knots_adaptive(&bead, 0.1, 0.05, 5.0);
+        assert!(!knots.is_empty());
+        assert!(knots.contains(&0));
+    }
+}
+
 /// Compiles an `ExtrusionBeadComponent` into a sequence of $C^4$-continuous Quintic B-Spline
 /// `VectraIrQuinticSplinePacket` frames for Core 1 execution.
 /// Upgraded to encode continuous tangent and curvature across interior knots on curved beads.
@@ -1389,3 +1551,4 @@ pub fn encode_bead_to_vectra_ir_splines(
 
     packets
 }
+

@@ -367,3 +367,113 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_extra {
+    use super::*;
+    use crate::ingest_vault::QuantizedTriangleMicron;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn make_tri(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> QuantizedTriangleMicron {
+        QuantizedTriangleMicron::from_mm(p0, p1, p2, 0)
+    }
+
+    #[test]
+    fn test_default_config() {
+        let c = AdaptiveLayerConfig::default();
+        assert_eq!(c, AdaptiveLayerConfig::new_default());
+    }
+
+    #[test]
+    fn test_evaluate_target_no_triangles() {
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let h = p.evaluate_target_layer_height_at_z(&[], 0.5);
+        assert_eq!(h, p.config.nominal_layer_height_mm);
+    }
+
+    #[test]
+    fn test_evaluate_target_with_triangle() {
+        let tri = make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]);
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let h = p.evaluate_target_layer_height_at_z(&[tri], 0.5);
+        assert!(h >= p.config.min_layer_height_mm && h <= p.config.max_layer_height_mm);
+    }
+
+    #[test]
+    fn test_evaluate_target_negative_nz() {
+        let tri = make_tri([0.0, 0.0, 0.0], [5.0, 10.0, 2.0], [10.0, 0.0, 0.0]);
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let h = p.evaluate_target_layer_height_at_z(&[tri], 0.5);
+        assert!(h >= p.config.min_layer_height_mm && h <= p.config.max_layer_height_mm);
+    }
+
+    #[test]
+    fn test_compute_adaptive_z_schedule_empty() {
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let tris: &[QuantizedTriangleMicron] = &[];
+        let sched = p.compute_adaptive_z_schedule(tris, 0.0, 0.0);
+        assert!(sched.is_empty());
+        let sched2 = p.compute_adaptive_z_schedule_indexed(tris, 0.0, 0.0);
+        assert!(sched2.is_empty());
+    }
+
+    #[test]
+    fn test_compute_adaptive_z_schedule_slow_path() {
+        let tri = make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]);
+        let tris = [tri];
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let sched = p.compute_adaptive_z_schedule(&tris, 0.0, 2.0);
+        assert!(!sched.is_empty());
+    }
+
+    #[test]
+    fn test_compute_adaptive_z_schedule_fast_path() {
+        let mut tris = Vec::new();
+        for _ in 0..70 {
+            tris.push(make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]));
+        }
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let sched = p.compute_adaptive_z_schedule(&tris, 0.0, 2.0);
+        assert!(!sched.is_empty());
+    }
+
+    #[test]
+    fn test_compute_adaptive_z_schedule_indexed_zmax_le_zmin() {
+        let tri = make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]);
+        let tris = [tri];
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let sched = p.compute_adaptive_z_schedule_indexed(&tris, 5.0, 3.0);
+        assert!(sched.is_empty());
+    }
+
+    #[test]
+    fn test_plan_adaptive_layers_empty_z() {
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let layers = p.plan_adaptive_layers(&[], 2.0, 0.0);
+        assert!(layers.is_empty());
+    }
+
+    #[test]
+    fn test_plan_adaptive_layers_slow_path() {
+        let tri = make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]);
+        let tris = [tri];
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let layers = p.plan_adaptive_layers(&tris, 0.0, 2.0);
+        assert!(!layers.is_empty());
+    }
+
+    #[test]
+    fn test_plan_adaptive_layers_fast_path() {
+        let mut tris = Vec::new();
+        for _ in 0..70 {
+            tris.push(make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]));
+        }
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        let layers = p.plan_adaptive_layers(&tris, 0.0, 2.0);
+        assert!(!layers.is_empty());
+        for l in &layers {
+            assert!(l.layer_height_mm <= p.config.max_layer_height_mm);
+        }
+    }
+}

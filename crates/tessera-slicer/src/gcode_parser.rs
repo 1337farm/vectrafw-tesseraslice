@@ -636,3 +636,226 @@ impl GcodeStreamInterpreter {
         (packets, actions)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn test_sanitize_and_find_param() {
+        assert_eq!(GcodeStreamInterpreter::sanitize_line("G1 X10 Y20 ; comment"), "G1 X10 Y20");
+        assert_eq!(GcodeStreamInterpreter::sanitize_line("G1 X10 (inline) Y20"), "G1 X10");
+        assert_eq!(GcodeStreamInterpreter::sanitize_line("  G1 X1  "), "G1 X1");
+        assert_eq!(GcodeStreamInterpreter::sanitize_line("   "), "");
+
+        assert_eq!(GcodeStreamInterpreter::find_param_f32("G1 X10 Y20.5 Z-3", 'X'), Some(10.0));
+        assert_eq!(GcodeStreamInterpreter::find_param_f32("G1 X10 Y20.5 Z-3", 'Y'), Some(20.5));
+        assert_eq!(GcodeStreamInterpreter::find_param_f32("G1 X10 Y20.5 Z-3", 'Z'), Some(-3.0));
+        assert_eq!(GcodeStreamInterpreter::find_param_f32("G1 X10", 'E'), None);
+        // Word-boundary: 'X' inside a macro name should not match
+        assert_eq!(GcodeStreamInterpreter::find_param_f32("MAX10", 'X'), None);
+
+        assert_eq!(GcodeStreamInterpreter::find_klipper_kv_f32("SET_VELOCITY_LIMIT ACCEL=5000", "ACCEL"), Some(5000.0));
+        assert_eq!(GcodeStreamInterpreter::find_klipper_kv_f32("PID_CALIBRATE TARGET=220", "TARGET"), Some(220.0));
+        assert_eq!(GcodeStreamInterpreter::find_klipper_kv_f32("G1 X10", "ACCEL"), None);
+    }
+
+    #[test]
+    fn test_klipper_macros() {
+        let mut interp = GcodeStreamInterpreter::new();
+        assert_eq!(interp.parse_line("SET_VELOCITY_LIMIT ACCEL=1000 ACCEL_TO_DECEL=500"), GcodeAction::SetAcceleration { print_accel_mms2: 1000.0, travel_accel_mms2: 500.0 });
+        assert_eq!(interp.parse_line("SET_PRESSURE_ADVANCE ADVANCE=0.035"), GcodeAction::SetPressureAdvance { k_pa: 0.035 });
+        assert_eq!(interp.parse_line("SET_INPUT_SHAPER SHAPER_FREQ_X=52.4 SHAPER_FREQ_Y=48.2"), GcodeAction::SetInputShaper { freq_x_hz: 52.4, freq_y_hz: 48.2 });
+        assert_eq!(interp.parse_line("SHAPER_CALIBRATE"), GcodeAction::RunResonanceSweep);
+        assert_eq!(interp.parse_line("BED_MESH_CALIBRATE"), GcodeAction::ProbeBedMesh);
+        assert_eq!(interp.parse_line("PID_CALIBRATE HEATER=heater_bed TARGET=60"), GcodeAction::RunPidAutotune { is_bed: true, target_c: 60.0 });
+        assert_eq!(interp.parse_line("PID_CALIBRATE TARGET=200"), GcodeAction::RunPidAutotune { is_bed: false, target_c: 200.0 });
+    }
+
+    #[test]
+    fn test_basic_commands() {
+        let mut interp = GcodeStreamInterpreter::new();
+        assert_eq!(interp.parse_line("G28"), GcodeAction::HomeAxes { x: true, y: true, z: true });
+        assert_eq!(interp.parse_line("G28 X0 Y0"), GcodeAction::HomeAxes { x: true, y: true, z: false });
+        assert_eq!(interp.parse_line("G29"), GcodeAction::ProbeBedMesh);
+        assert_eq!(interp.parse_line("G21"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M84"), GcodeAction::DisableSteppers);
+        assert_eq!(interp.parse_line("M112"), GcodeAction::EmergencyStop);
+        assert_eq!(interp.parse_line("M114"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M400"), GcodeAction::WaitMovesComplete);
+        assert_eq!(interp.parse_line("M420"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M205"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M600"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("G90"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("G91"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M82"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M83"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M105"), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("M107"), GcodeAction::SetFanSpeed { pwm: 0 });
+        assert_eq!(interp.parse_line("M106 S128"), GcodeAction::SetFanSpeed { pwm: 128 });
+        assert_eq!(interp.parse_line(""), GcodeAction::NoOp);
+        assert_eq!(interp.parse_line("; only a comment"), GcodeAction::NoOp);
+    }
+
+    #[test]
+    fn test_temperature_commands() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.parse_line("M104 S210");
+        assert_eq!(interp.cur_hotend_temp_c, 210.0);
+        interp.parse_line("M109 S220");
+        assert_eq!(interp.cur_hotend_temp_c, 220.0);
+        interp.parse_line("M140 S65");
+        assert_eq!(interp.cur_bed_temp_c, 65.0);
+        interp.parse_line("M190 S70");
+        assert_eq!(interp.cur_bed_temp_c, 70.0);
+        interp.parse_line("M190 R55");
+        assert_eq!(interp.cur_bed_temp_c, 55.0);
+    }
+
+    #[test]
+    fn test_g28_home_axis_reset() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.cur_x = 50.0; interp.cur_y = 60.0; interp.cur_z = 70.0;
+        interp.parse_line("G28");
+        assert_eq!(interp.cur_x, 0.0);
+        assert_eq!(interp.cur_y, 0.0);
+        assert_eq!(interp.cur_z, 0.0);
+        // Partial home (X with a numeric value triggers single-axis home)
+        interp.cur_x = 50.0; interp.cur_y = 60.0; interp.cur_z = 70.0;
+        interp.parse_line("G28 X0");
+        assert_eq!(interp.cur_x, 0.0);
+        assert_eq!(interp.cur_y, 60.0);
+        assert_eq!(interp.cur_z, 70.0);
+    }
+
+    #[test]
+    fn test_g92_set_position() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.parse_line("G92 X10 Y20 Z30 E5");
+        assert_eq!(interp.cur_x, 10.0);
+        assert_eq!(interp.cur_y, 20.0);
+        assert_eq!(interp.cur_z, 30.0);
+        assert_eq!(interp.cur_e, 5.0);
+    }
+
+    #[test]
+    fn test_g10_g11_retract() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.cur_e = 10.0;
+        let a = interp.parse_line("G10");
+        assert_eq!(a, GcodeAction::LinearMove { x_mm: 0.0, y_mm: 0.0, z_mm: 0.0, e_mm: 9.2, feedrate_mms: 35.0, is_extruding: false });
+        let b = interp.parse_line("G11");
+        assert_eq!(b, GcodeAction::LinearMove { x_mm: 0.0, y_mm: 0.0, z_mm: 0.0, e_mm: 10.0, feedrate_mms: 35.0, is_extruding: true });
+    }
+
+    #[test]
+    fn test_relative_xyz_and_e() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.parse_line("G91"); // relative XYZ
+        interp.parse_line("M83"); // relative E
+        interp.cur_x = 10.0; interp.cur_y = 10.0; interp.cur_z = 0.2; interp.cur_e = 5.0;
+        let a = interp.parse_line("G1 X5 Y5 Z0.1 E1 F3000");
+        // relative XYZ: x = 10+5, y=10+5, z=0.2+0.1 ; relative E: e = 5 + 1*flow
+        match a {
+            GcodeAction::LinearMove { x_mm, y_mm, z_mm, e_mm, feedrate_mms, is_extruding } => {
+                assert!((x_mm - 15.0).abs() < 1e-4);
+                assert!((y_mm - 15.0).abs() < 1e-4);
+                assert!((z_mm - 0.3).abs() < 1e-4);
+                assert!((e_mm - 6.0).abs() < 1e-4);
+                assert!((feedrate_mms - 50.0).abs() < 1e-4);
+                assert!(is_extruding);
+            }
+            _ => panic!("expected LinearMove"),
+        }
+        interp.parse_line("G90"); interp.parse_line("M82"); // restore
+    }
+
+    #[test]
+    fn test_abs_e_flow() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.cur_e = 2.0;
+        interp.flow_factor = 0.5;
+        let a = interp.parse_line("G1 E10");
+        // abs_e: delta = (10-2)*0.5 = 4, e = 2+4 = 6
+        assert_eq!(a, GcodeAction::LinearMove { x_mm: 0.0, y_mm: 0.0, z_mm: 0.0, e_mm: 6.0, feedrate_mms: 50.0, is_extruding: true });
+    }
+
+    #[test]
+    fn test_arc_move() {
+        let mut interp = GcodeStreamInterpreter::new();
+        let a = interp.parse_line("G2 X10 Y10 I2 J3 F1200");
+        match a {
+            GcodeAction::ArcMove { target_x_mm, target_y_mm, target_z_mm, center_offset_i, center_offset_j, feedrate_mms, clockwise, .. } => {
+                assert_eq!(target_x_mm, 10.0);
+                assert_eq!(target_y_mm, 10.0);
+                assert_eq!(target_z_mm, 0.0);
+                assert_eq!(center_offset_i, 2.0);
+                assert_eq!(center_offset_j, 3.0);
+                assert_eq!(feedrate_mms, 20.0);
+                assert!(clockwise);
+            }
+            _ => panic!("expected ArcMove"),
+        }
+        let b = interp.parse_line("G3 X5 Y5 I1 J1");
+        match b {
+            GcodeAction::ArcMove { clockwise, .. } => assert!(!clockwise),
+            _ => panic!("expected ArcMove"),
+        }
+    }
+
+    #[test]
+    fn test_dwell() {
+        let mut interp = GcodeStreamInterpreter::new();
+        assert_eq!(interp.parse_line("G4 P1500"), GcodeAction::Dwell { duration_ms: 1500 });
+        assert_eq!(interp.parse_line("G4 S2"), GcodeAction::Dwell { duration_ms: 2000 });
+        assert_eq!(interp.parse_line("G4"), GcodeAction::Dwell { duration_ms: 0 });
+    }
+
+    #[test]
+    fn test_accel_pressure_shaper_speed_flow() {
+        let mut interp = GcodeStreamInterpreter::new();
+        interp.parse_line("M204 P1000 T2000 S3000");
+        // covered via M204 path
+        interp.parse_line("M572 D0.03 K0.04");
+        interp.parse_line("M900 K0.05");
+        interp.parse_line("M220 S150");
+        assert_eq!(interp.speed_factor, 1.5);
+        interp.parse_line("M221 S80");
+        assert_eq!(interp.flow_factor, 0.8);
+        interp.parse_line("M303 E-1 S200");
+        interp.parse_line("M205");
+        interp.parse_line("M106 S0");
+        // M106 with S=0 -> pwm 0
+    }
+
+    #[test]
+    fn test_compile_gcode_script_linear_and_arc() {
+        let mut interp = GcodeStreamInterpreter::new();
+        let script = r#"
+            G28
+            G90
+            M82
+            M104 S215
+            M140 S60
+            G1 X10 Y10 Z0.20 E0.0 F3000
+            G1 X50 Y10 Z0.20 E2.0 F3000
+            G2 X60 Y20 Z0.20 I5 J5 E3.0 F1800
+            M400
+        "#;
+        let (packets, actions) = interp.compile_gcode_script_to_vectra_ir(script);
+        assert!(!packets.is_empty());
+        assert!(actions.len() >= 8);
+        for pkt in &packets {
+            assert!(pkt.verify());
+        }
+    }
+
+    #[test]
+    fn test_compile_gcode_empty_lines() {
+        let mut interp = GcodeStreamInterpreter::new();
+        let (packets, actions) = interp.compile_gcode_script_to_vectra_ir("");
+        assert!(packets.is_empty());
+        assert!(actions.is_empty());
+    }
+}

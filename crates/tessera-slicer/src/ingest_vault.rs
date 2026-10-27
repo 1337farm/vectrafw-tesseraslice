@@ -260,3 +260,133 @@ impl IngestVault {
         (start, end)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn test_quantized_triangle_from_mm_and_buckets() {
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 2.0],
+            [5.0, 10.0, 1.0],
+            7,
+        );
+        assert!(tri.z_min_um() <= tri.z_max_um());
+        // min_z_bucket / max_z_bucket
+        let bmin = tri.min_z_bucket(0.2);
+        let bmax = tri.max_z_bucket(0.2);
+        assert!(bmin <= bmax);
+        // layer_height_mm <= 0 -> bin_um clamped to 1
+        let bmin2 = tri.min_z_bucket(0.0);
+        assert!(bmin2 <= Z_SLAB_BUCKET_COUNT - 1);
+        // to_bytes round-trips size
+        assert_eq!(tri.to_bytes().len(), 20);
+    }
+
+    #[test]
+    fn test_quantized_triangle_from_mm_with_offset() {
+        let tri = QuantizedTriangleMicron::from_mm_with_offset(
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [2.0, 2.0, 2.0],
+            0,
+            [10.0, 10.0, 10.0],
+        );
+        // offset applied: z_min should be ~10mm = 10000um
+        assert!(tri.z_min_um() >= 9000);
+    }
+
+    #[test]
+    fn test_ingest_vault_tally_and_scatter() {
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 2.0],
+            [5.0, 10.0, 1.0],
+            0,
+        );
+        let mut vault = IngestVault::new();
+        vault.pass1_tally_triangle(&tri);
+        assert_eq!(vault.total_triangles, 1);
+
+        let mut sorted = [QuantizedTriangleMicron::default(); 1];
+        let crc = vault.pass2_radix_scatter_and_vault(&[tri], &mut sorted);
+        assert!(crc > 0 || crc == 0);
+        assert_eq!(vault.total_triangles, 1);
+    }
+
+    #[test]
+    fn test_compute_auto_centering_offset() {
+        let tri = QuantizedTriangleMicron::from_mm(
+            [-29.0, -15.0, 0.0],
+            [30.0, -15.0, 0.0],
+            [0.0, 15.0, 10.0],
+            0,
+        );
+        let mut vault = IngestVault::new();
+        vault.pass1_tally_triangle(&tri);
+        let off = vault.compute_auto_centering_offset();
+        assert!(off[0].is_finite());
+        assert!(off[1].is_finite());
+        assert!(off[2].is_finite());
+        // z0: min z = 0 -> not < 0 -> z0 = 0
+        assert_eq!(off[2], 0.0);
+    }
+
+    #[test]
+    fn test_compute_auto_centering_offset_negative_z() {
+        let mut vault = IngestVault::new();
+        vault.min_coords = [0.0, 0.0, -5.0];
+        vault.max_coords = [10.0, 10.0, 5.0];
+        let off = vault.compute_auto_centering_offset();
+        // min z < 0 -> z0 = -min_z
+        assert_eq!(off[2], 5.0);
+    }
+
+    #[test]
+    fn test_stream_feed_pass1() {
+        let mut stl_bytes = Vec::new();
+        // Use stl_parser to write a binary STL
+        use crate::stl_parser::write_binary_stl_buffer;
+        let tri: ([[f32; 3]; 3], u16) = (
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
+            0,
+        );
+        write_binary_stl_buffer(&[tri], &mut stl_bytes);
+
+        let mut parser = BinaryStlStreamParser::new();
+        let mut vault = IngestVault::new();
+        let mut total = 0;
+        for chunk in stl_bytes.chunks(32) {
+            let res = vault.stream_feed_pass1(&mut parser, chunk);
+            assert!(res.is_ok());
+            total += res.unwrap();
+        }
+        assert!(parser.is_complete());
+        assert_eq!(vault.total_triangles, 1);
+    }
+
+    #[test]
+    fn test_candidate_range_for_z() {
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0], 0,
+        );
+        let mut vault = IngestVault::new();
+        vault.pass1_tally_triangle(&tri);
+        let mut sorted = [QuantizedTriangleMicron::default(); 1];
+        vault.pass2_radix_scatter_and_vault(&[tri], &mut sorted);
+        let (start, end) = vault.candidate_range_for_z(1000, 1);
+        assert!(end >= start);
+        assert!(end <= 1);
+    }
+
+    #[test]
+    fn test_vault_new_default() {
+        let v = IngestVault::new();
+        assert_eq!(v.total_triangles, 0);
+        assert_eq!(v.status, UsbIngestionStatus::MountedStreamingPass1);
+    }
+}

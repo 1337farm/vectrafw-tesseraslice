@@ -141,3 +141,129 @@ impl ScarfJointSeamPass {
         modified
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use alloc::vec;
+
+    #[test]
+    fn test_run_pass_skips_non_outer_and_small() {
+        let pass = ScarfJointSeamPass::new_default();
+        let mut world = SliceWorld::new();
+        // Layer 0 outer -> skipped (layer_index >= 1 required)
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        // Non-closed-loop outer on layer 1 -> skipped
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        // Small perimeter (< 1.0 mm total) on layer 1 -> skipped
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 0.1, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 0.1, y: 0.1, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified = pass.run_pass(&mut world);
+        assert_eq!(modified, 0);
+    }
+
+    #[test]
+    fn test_run_pass_with_layer_guard() {
+        let pass = ScarfJointSeamPass::with_layer(4.0, 4, 3.5, 2);
+        let mut world = SliceWorld::new();
+        // Layer 1 outer -> skipped by layer guard
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified = pass.run_pass(&mut world);
+        assert_eq!(modified, 0);
+    }
+
+    #[test]
+    fn test_run_pass_applies_scarf() {
+        let pass = ScarfJointSeamPass::new_default();
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 0.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified = pass.run_pass(&mut world);
+        assert_eq!(modified, 1);
+    }
+}

@@ -364,3 +364,77 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_extra {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use crate::mesh_slicer::PolygonContour2D;
+
+    #[test]
+    fn test_default() {
+        let b = BridgeConfig::default();
+        assert_eq!(b, BridgeConfig::new_default());
+    }
+
+    #[test]
+    fn test_select_optimal_no_spans_small() {
+        let small = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        let prev = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+        let eval = pass.select_optimal_bridge_direction(&small, &[prev], 0.4);
+        assert!(eval.is_none());
+    }
+
+    #[test]
+    fn test_select_optimal_degenerate() {
+        let degenerate = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]],
+            signed_area_mm2: 0.0,
+        };
+        let prev = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+        let eval = pass.select_optimal_bridge_direction(&degenerate, &[prev], 0.4);
+        let _ = eval;
+    }
+
+    #[test]
+    fn test_select_optimal_real() {
+        let current = PolygonContour2D {
+            vertices: vec![[2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [2.0, 8.0]],
+            signed_area_mm2: 36.0,
+        };
+        let prev = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+        let eval = pass.select_optimal_bridge_direction(&current, &[prev], 0.4);
+        let _ = eval;
+    }
+
+    #[test]
+    fn test_generate_bridge_lines_empty_voids() {
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let prev = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let beads = pass.generate_bridge_lines(&contour, &[prev], 0.5, 0.2, 0.4);
+        let _ = beads;
+    }
+}

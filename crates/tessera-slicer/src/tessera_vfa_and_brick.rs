@@ -99,6 +99,58 @@ pub fn optimize_corexy_segment_speed(
     (cfg.notch_min_mms - 2.0) / active_factor
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default() {
+        let c = CoreXyNotchConfig::default();
+        assert_eq!(c, CoreXyNotchConfig::ad5m_default());
+    }
+
+    #[test]
+    fn test_zero_distance() {
+        let cfg = CoreXyNotchConfig::ad5m_default();
+        let v = optimize_corexy_segment_speed(0.0, 0.0, 100.0, 0.4, &cfg);
+        assert_eq!(v, 100.0);
+    }
+
+    #[test]
+    fn test_small_cross_section() {
+        let cfg = CoreXyNotchConfig::ad5m_default();
+        // cross_section <= 1e-5 -> max_vol_speed = requested_speed_mms
+        let v = optimize_corexy_segment_speed(10.0, 0.0, 50.0, 1e-6, &cfg);
+        assert!(v.is_finite());
+    }
+
+    #[test]
+    fn test_near_45_diagonal_safe() {
+        // A 45-degree move where one motor is nearly stationary -> active_factor < 0.15
+        let cfg = CoreXyNotchConfig::ad5m_default();
+        // dx=dy -> factor_a = (1+1)/sqrt2 ~1.41, factor_b = 0. So active_factor = factor_b = 0 < 0.15
+        // Actually factor_b = (ux-uy).abs() = 0. So active_factor could be 0.
+        let v = optimize_corexy_segment_speed(10.0, 10.0, 50.0, 0.4, &cfg);
+        assert!(v.is_finite());
+    }
+
+    #[test]
+    fn test_no_notch() {
+        let cfg = CoreXyNotchConfig::ad5m_default();
+        // A move where neither motor is in the notch band
+        let v = optimize_corexy_segment_speed(10.0, 0.0, 20.0, 0.4, &cfg);
+        assert!(v.is_finite());
+    }
+
+    #[test]
+    fn test_push_above_notch() {
+        let cfg = CoreXyNotchConfig::ad5m_default();
+        // Try to trigger the v_up branch
+        let v = optimize_corexy_segment_speed(10.0, 0.0, 60.0, 0.4, &cfg);
+        assert!(v.is_finite());
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BrickPassSpec {
     pub perimeter_index: u8,     // 0 = outer wall, 1 = first inner wall, 2 = second inner wall...
