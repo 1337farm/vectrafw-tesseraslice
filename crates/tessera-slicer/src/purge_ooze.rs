@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn test_default() {
-        let p = PurgeAndAntiOozePass::new_default();
+        let p = PurgeAndAntiOozePass::default();
         assert_eq!(p.taper_ratio, PurgeAndAntiOozePass::new_default().taper_ratio);
     }
 
