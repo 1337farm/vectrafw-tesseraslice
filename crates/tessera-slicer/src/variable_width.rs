@@ -548,21 +548,32 @@ mod tests {
     fn test_medial_axis_beads_split_push_and_clear() {
         let pass = VariableWidthWallPass::new_default();
 
-        // Subdivided L-shape: covers the split-with-push branch (len >= 2 then jump > 3 mm)
-        // and the clear branch.
+        // L-shape with a long bottom strip (many vertices) and a vertical strip far away.
+        // The jump from the bottom strip's medial points to the vertical strip's medial
+        // points exceeds 3.0 mm, triggering the split-with-push branch.
         let subdivided_l = PolygonContour2D {
             vertices: vec![
                 [0.0, 0.0],
-                [5.0, 0.0],
+                [2.0, 0.0],
+                [4.0, 0.0],
+                [6.0, 0.0],
+                [8.0, 0.0],
                 [10.0, 0.0],
                 [10.0, 1.0],
+                [9.0, 1.0],
                 [1.0, 1.0],
+                [1.0, 3.0],
+                [1.0, 5.0],
+                [1.0, 7.0],
+                [1.0, 9.0],
                 [1.0, 10.0],
                 [0.0, 10.0],
             ],
             signed_area_mm2: 0.0,
         };
         let beads = pass.generate_medial_axis_variable_beads(&subdivided_l, 0.2, 0.2);
+        // Should produce at least one bead (the bottom strip)
+        assert!(!beads.is_empty(), "expected at least one bead, got {}", beads.len());
         for b in &beads {
             assert_eq!(b.role_tag, "Perimeter::VariableWidth");
             assert!(!b.is_closed_loop);
