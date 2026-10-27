@@ -28,6 +28,8 @@ pub struct HardwareSafetyEnvelope {
     pub extruder_drive_radius_mm: f64,
     pub extruder_efficiency: f64,
     pub filament_diameter_mm: f64,
+    pub max_bed_downforce_grams: f64,
+    pub min_extruder_sg_result: u16,
 }
 
 impl HardwareSafetyEnvelope {
@@ -45,6 +47,8 @@ impl HardwareSafetyEnvelope {
             extruder_drive_radius_mm: 4.0,
             extruder_efficiency: 0.85,
             filament_diameter_mm: 1.75,
+            max_bed_downforce_grams: 950.0,
+            min_extruder_sg_result: 18,
         }
     }
 }
@@ -249,8 +253,8 @@ impl DeterministicSafetyGatekeeper {
             let gx = (cx as usize).min(219);
             let gy = (cy as usize).min(219);
 
-            for rdx in -2i32..=2 {
-                for rdy in -2i32..=2 {
+            for rdx in -1i32..=1 {
+                for rdy in -1i32..=1 {
                     let nx = (gx as i32 + rdx).clamp(0, 219) as usize;
                     let ny = (gy as i32 + rdy).clamp(0, 219) as usize;
                     let radial_dist = sqrt_f64((rdx * rdx + rdy * rdy) as f64);
@@ -270,6 +274,9 @@ impl DeterministicSafetyGatekeeper {
         }
 
         if volumetric_flow_mm3_s > 0.0 {
+            let mut prev_gx = usize::MAX;
+            let mut prev_gy = usize::MAX;
+
             for step in 0..=num_steps {
                 let u = step as f64 / num_steps as f64;
                 let cx = start_xyz_mm[0] + u * dx;
@@ -277,9 +284,20 @@ impl DeterministicSafetyGatekeeper {
                 let cz = start_xyz_mm[2] + u * dz;
                 let gx = (cx as usize).min(219);
                 let gy = (cy as usize).min(219);
+
+                // Update watertight neighborhood (fill corner cell on diagonal steps)
+                if prev_gx != usize::MAX && prev_gx != gx && prev_gy != gy {
+                    if (cz as f32) > self.printed_z_horizon_mm[gx][prev_gy] {
+                        self.printed_z_horizon_mm[gx][prev_gy] = cz as f32;
+                    }
+                }
+
                 if (cz as f32) > self.printed_z_horizon_mm[gx][gy] {
                     self.printed_z_horizon_mm[gx][gy] = cz as f32;
                 }
+
+                prev_gx = gx;
+                prev_gy = gy;
             }
         }
 
