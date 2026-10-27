@@ -7,8 +7,8 @@
 //! - `UART5` RX IRQ: Host Core 1 motion and emergency command frame decoding.
 
 use crate::protocol_executive::MainboardMcuExecutive;
-use crate::registers::{GpioRegisterBlock, Tim1RegisterBlock};
-use crate::step_dma::{GPIOA_STEP_CLEAR_MASK, GPIOC_STEP_CLEAR_MASK};
+use crate::registers::GpioRegisterBlock;
+
 use crate::watchdog_brownout::PvdBrownoutDetector;
 
 /// Mainboard Hardware ISR State Machine and Dispatcher.
@@ -39,32 +39,9 @@ impl MainboardIsrDispatcher {
         }
     }
 
-    /// Handles the `TIM1_CC1` capture/compare interrupt ($1.0\ \mu\text{s}$ pulse elapsed).
-    ///
-    /// Pulls `PA3` (Y-Step), `PC1` (X-Step), and `PC4` (Z-Step) low via atomic `PBSC` writes.
-    #[inline(always)]
-    pub fn on_tim1_cc1_irq(
-        &mut self,
-        gpioa: &GpioRegisterBlock,
-        gpioc: &GpioRegisterBlock,
-    ) {
-        gpioc.pbsc.write(GPIOC_STEP_CLEAR_MASK);
-        gpioa.pbsc.write(GPIOA_STEP_CLEAR_MASK);
-        self.step_clear_count += 1;
-    }
 
-    /// Handles `TIM1_CC1` with clearing the timer status register (`TIM1_STS` CC1IF bit).
-    #[inline(always)]
-    pub fn on_tim1_cc1_irq_with_status(
-        &mut self,
-        tim1: &Tim1RegisterBlock,
-        gpioa: &GpioRegisterBlock,
-        gpioc: &GpioRegisterBlock,
-    ) {
-        // Clear CC1IF (Bit 1) in TIM1_STS
-        tim1.sts.modify(|s| s & !(1 << 1));
-        self.on_tim1_cc1_irq(gpioa, gpioc);
-    }
+
+
 
     /// Handles the active-low `EXTI4` interrupt on `!PB4` from the under-bed strain gauge sub-MCU.
     ///
