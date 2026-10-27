@@ -249,7 +249,7 @@ impl OverhangSupportPass {
                 if d < min_dist_to_contour {
                     min_dist_to_contour = d;
                 }
-                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                if crate::infill_generator::point_in_polygon([cx, cy], poly) {
                     min_dist_to_contour = 0.0;
                     break;
                 }
@@ -377,7 +377,7 @@ impl OverhangSupportPass {
                 if d < min_dist_to_contour {
                     min_dist_to_contour = d;
                 }
-                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                if crate::infill_generator::point_in_polygon([cx, cy], poly) {
                     min_dist_to_contour = 0.0;
                     break;
                 }

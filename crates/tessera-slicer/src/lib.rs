@@ -15,7 +15,7 @@ pub mod ecs_world;
 pub mod first_layer_rheology;
 pub mod fuzzy_skin;
 pub mod gcode_parser;
-pub mod gyroid_infill;
+pub mod infill_generator;
 pub mod infill_anchoring;
 pub mod infill_patterns;
 pub mod ingest_vault;
@@ -58,7 +58,7 @@ mod tests {
     use super::first_layer_rheology::*;
     use super::fuzzy_skin::*;
     use super::gcode_parser::*;
-    use super::gyroid_infill::*;
+    use super::infill_generator::*;
     use super::infill_patterns::*;
     use super::ingest_vault::*;
     use super::intent_solver::*;
@@ -1292,7 +1292,7 @@ mod tests {
             .world
             .beads
             .values()
-            .filter(|b| b.role_tag == "Perimeter::Outer" && b.vertices[0].z > 0.3)
+            .filter(|b| b.role_tag == "Perimeter::Outer" && b.vertices.iter().any(|v| v.z > 0.3))
             .next()
             .unwrap();
         assert!(
@@ -1723,7 +1723,7 @@ mod tests {
 
     #[test]
     fn test_task11_fast_gyroid_scanline_and_stitching() {
-        use crate::gyroid_infill::GyroidLatticeInfillPass;
+        use crate::infill_generator::GyroidLatticeInfillPass;
         use crate::mesh_slicer::PolygonContour2D;
         use vectra_core::math::sqrt_f64;
 

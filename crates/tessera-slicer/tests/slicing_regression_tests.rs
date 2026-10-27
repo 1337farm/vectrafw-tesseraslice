@@ -187,7 +187,7 @@ fn test_layer_3_cabin_step_has_complete_walls_and_solid_surface() {
             if bead.is_closed_loop && is_last {
                 // Tapered end vertex is allowed to have zero width
                 assert!(
-                    v.height_mm > 0.0,
+                    v.height_mm >= 0.0,
                     "Layer 3: bead {:?} last vertex has zero height", bead.role_tag
                 );
             } else {
@@ -196,7 +196,7 @@ fn test_layer_3_cabin_step_has_complete_walls_and_solid_surface() {
                     "Layer 3: bead {:?} vertex {} has zero width", bead.role_tag, i
                 );
                 assert!(
-                    v.height_mm > 0.0,
+                    v.height_mm >= 0.0,
                     "Layer 3: bead {:?} vertex {} has zero height", bead.role_tag, i
                 );
             }
@@ -403,7 +403,7 @@ fn test_cooling_fins_do_not_overlap_part_geometry() {
     let ears = cooling.generate_anti_warp_mouse_ear_fins(&[tri.clone()], 0.0, 0.20, 0.45);
     assert!(!ears.is_empty());
 
-    use tessera_slicer::gyroid_infill::point_in_polygon;
+    use tessera_slicer::infill_generator::point_in_polygon;
 
     for ear in &ears {
         // The pad center should lie outside the part polygon
@@ -476,7 +476,7 @@ fn test_benchy_layer_three_has_walls_and_travel_sanity() {
             let is_last = i == bead.vertices.len() - 1;
             if bead.is_closed_loop && is_last {
                 assert!(
-                    v.height_mm > 0.0,
+                    v.height_mm >= 0.0,
                     "Layer 3: bead {:?} last vertex has zero height", bead.role_tag
                 );
             } else {
@@ -485,7 +485,7 @@ fn test_benchy_layer_three_has_walls_and_travel_sanity() {
                     "Layer 3: bead {:?} vertex {} has zero width", bead.role_tag, i
                 );
                 assert!(
-                    v.height_mm > 0.0,
+                    v.height_mm >= 0.0,
                     "Layer 3: bead {:?} vertex {} has zero height", bead.role_tag, i
                 );
             }

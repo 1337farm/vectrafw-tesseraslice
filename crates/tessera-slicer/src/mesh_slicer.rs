@@ -716,6 +716,12 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     }
 
     // 1.75 mm filament cross-sectional area = pi * (1.75 / 2)^2 = 2.40528 mm^2
+
+    let mut part_fan_pwm = part_fan_pwm;
+    if bead.role_tag == "Infill::Gyroid" || (bead.role_tag.starts_with("Infill::") && !bead.role_tag.starts_with("Infill::Solid")) || bead.role_tag.starts_with("Infill::SparseInfill") {
+        part_fan_pwm = 64; // 25% duty cycle for aero-thermal interior fan gating
+    }
+
     let filament_area_mm2 = 2.405_28f32;
     let nozzle_dia_mm = 0.40f32;
     let gamma_app_factor = 32.0f32 / (3.14159265f32 * nozzle_dia_mm * nozzle_dia_mm * nozzle_dia_mm);
@@ -1060,6 +1066,12 @@ pub fn encode_bead_to_vectra_ir_splines(
     let n = bead.vertices.len();
     if n < 2 {
         return packets;
+    }
+
+
+    let mut part_fan_pwm = part_fan_pwm;
+    if bead.role_tag == "Infill::Gyroid" || (bead.role_tag.starts_with("Infill::") && !bead.role_tag.starts_with("Infill::Solid")) || bead.role_tag.starts_with("Infill::SparseInfill") {
+        part_fan_pwm = 64; // 25% duty cycle for aero-thermal interior fan gating
     }
 
     let filament_area_mm2 = 2.405_28f32;

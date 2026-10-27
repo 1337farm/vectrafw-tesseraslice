@@ -79,62 +79,87 @@ impl ScarfJointSeamPass {
                     total_perimeter_len += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
                 }
 
-                if total_perimeter_len < 1.0 {
+                if total_perimeter_len <= 2.0 * self.scarf_length_mm {
                     continue;
                 }
 
-                let overlap_len = self.scarf_length_mm.min(total_perimeter_len * 0.40);
-                let nom_h = bead.vertices[0].height_mm;
-                let min_h = (nom_h * 0.05).max(0.02);
+                let scarf_len = self.scarf_length_mm;
+                let z0 = bead.vertices[0].z - bead.vertices[0].height_mm;
+                let h_layer = bead.vertices[0].height_mm;
+                let w = bead.vertices[0].width_mm;
 
-                // 1. Complementary Start Up-Ramp (0 -> 1.0 over overlap_len)
-                let v0 = bead.vertices[0];
-                let v1 = bead.vertices[1];
-                let seg01_len = vectra_core::math::sqrt_f64(
-                    (v1.x - v0.x) * (v1.x - v0.x) + (v1.y - v0.y) * (v1.y - v0.y),
-                );
-                let ramp_start_len = overlap_len.min(seg01_len);
+                // We will append the new vertices to the END of `bead.vertices`
+                // while reading from the original first `n` vertices.
+                // This reuses the exact same Vec allocation, executing in-place.
 
-                let mut start_ramp_verts = Vec::new();
-                for s in 0..=steps {
-                    let u = (s as f64) / (steps as f64);
-                    let frac = if seg01_len > 1e-6 { (u * ramp_start_len) / seg01_len } else { u };
-                    let height = min_h + (nom_h - min_h) * u;
-                    start_ramp_verts.push(BeadVertex {
-                        x: v0.x + frac * (v1.x - v0.x),
-                        y: v0.y + frac * (v1.y - v0.y),
-                        z: v0.z,
-                        width_mm: v0.width_mm,
-                        height_mm: height,
-                    });
-                }
-
-                // 2. Complementary End Down-Ramp (1.0 -> 0 over overlap_len along loop closure)
-                let v_prev = bead.vertices[n - 2];
-                let v_end = bead.vertices[n - 1];
-                bead.vertices.pop(); // Remove closure duplicate
-
-                // Assemble new vertex sequence: start ramp + middle body + end down-ramp
-                let mut new_vertices = start_ramp_verts;
-                if bead.vertices.len() > 1 {
-                    for v in &bead.vertices[1..] {
-                        new_vertices.push(*v);
+                let path_interp = |target_s: f64, orig_vertices: &[BeadVertex]| -> BeadVertex {
+                    if target_s <= 0.0 {
+                        return orig_vertices[0];
                     }
+                    if target_s >= total_perimeter_len {
+                        return orig_vertices[n - 1];
+                    }
+                    let mut s = 0.0;
+                    for i in 0..n - 1 {
+                        let dx = orig_vertices[i + 1].x - orig_vertices[i].x;
+                        let dy = orig_vertices[i + 1].y - orig_vertices[i].y;
+                        let len = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                        if s + len >= target_s {
+                            let t = (target_s - s) / len;
+                            let mut v = orig_vertices[i];
+                            v.x += t * dx;
+                            v.y += t * dy;
+                            return v;
+                        }
+                        s += len;
+                    }
+                    orig_vertices[n - 1]
+                };
+
+                // 1. Lead-In Wedge: 0 -> scarf_len
+                for s_step in 0..=steps {
+                    let s = (s_step as f64) * scarf_len / (steps as f64);
+                    let mut v = path_interp(s, &bead.vertices[0..n]);
+                    let alpha = s / scarf_len;
+                    let height = h_layer * alpha;
+                    v.z = z0 + height;
+                    v.height_mm = height;
+                    v.width_mm = w;
+                    bead.vertices.push(v);
                 }
 
-                for s in 1..=steps {
-                    let u = (s as f64) / (steps as f64);
-                    let height = nom_h - (nom_h - min_h) * u;
-                    new_vertices.push(BeadVertex {
-                        x: v_prev.x + u * (v_end.x - v_prev.x),
-                        y: v_prev.y + u * (v_end.y - v_prev.y),
-                        z: v_prev.z.max(v_end.z),
-                        width_mm: v_end.width_mm,
-                        height_mm: height.max(min_h),
-                    });
+                // 2. Full Body: L_scarf -> total_perimeter_len
+                let mut v_idx = 1;
+                let mut s_accum = 0.0;
+                while v_idx < n {
+                    let dx = bead.vertices[v_idx].x - bead.vertices[v_idx - 1].x;
+                    let dy = bead.vertices[v_idx].y - bead.vertices[v_idx - 1].y;
+                    s_accum += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+
+                    if s_accum > scarf_len {
+                        let mut v = bead.vertices[v_idx];
+                        v.z = z0 + h_layer;
+                        v.height_mm = h_layer;
+                        bead.vertices.push(v);
+                    }
+                    v_idx += 1;
                 }
 
-                bead.vertices = new_vertices;
+                // 3. Lead-Out Overlap Wedge
+                for s_step in 1..=steps {
+                    let s = (s_step as f64) * scarf_len / (steps as f64);
+                    let mut v = path_interp(s, &bead.vertices[0..n]);
+                    let beta = 1.0 - (s / scarf_len);
+                    let height = h_layer * beta;
+                    v.z = z0 + h_layer;
+                    v.height_mm = height;
+                    v.width_mm = w;
+                    bead.vertices.push(v);
+                }
+
+                // Now remove the original `n` vertices from the front
+                bead.vertices.drain(0..n);
+
                 modified += 1;
             }
         }

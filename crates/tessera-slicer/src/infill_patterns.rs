@@ -13,7 +13,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
-use crate::gyroid_infill::{point_in_polygon, GyroidLatticeInfillPass};
+use crate::infill_generator::{point_in_polygon, GyroidLatticeInfillPass};
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
 

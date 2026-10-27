@@ -1,4 +1,4 @@
-//! Triply Periodic Minimal Surface (TPMS) Gyroid Lattice Infill Engine (`gyroid_infill.rs`).
+//! Triply Periodic Minimal Surface (TPMS) Gyroid Lattice Infill Engine (`infill_generator.rs`).
 //!
 //! Generates continuous, self-supporting isotropic Gyroid infill toolpaths:
 //! $$f(x, y, z) = \sin(k x)\cos(k y) + \sin(k y)\cos(k z) + \sin(k z)\cos(k x) - t$$
@@ -36,13 +36,13 @@ impl GyroidLatticeInfillPass {
         Self {
             cell_size_mm,
             target_thickness_t,
-            sample_step_mm: 1.0,
+            sample_step_mm: 0.8, // Updated to 0.8mm as per instructions
         }
     }
 
     /// Default 15% density Gyroid infill configuration.
     pub const fn new_default() -> Self {
-        Self::new(10.0, 0.0)
+        Self::new(6.0, 0.0) // Cell wavelength 6.0mm for 15% infill
     }
 
     /// Evaluates the 3D TPMS scalar Gyroid potential field:
@@ -100,22 +100,25 @@ impl GyroidLatticeInfillPass {
         let step = if self.sample_step_mm > 0.1 {
             self.sample_step_mm
         } else {
-            1.0
+            0.8
         };
         let nx = (ceil_f64((max_x - min_x) / step) as usize + 1).clamp(2, 500);
         let ny = (ceil_f64((max_y - min_y) / step) as usize + 1).clamp(2, 500);
 
-        // Precompute field values on the 2D grid
-        let mut grid = Vec::with_capacity(nx * ny);
-        for j in 0..ny {
-            let y = min_y + (j as f64) * step;
-            for i in 0..nx {
-                let x = min_x + (i as f64) * step;
-                grid.push(self.evaluate_field(x, y, z_mm));
-            }
-        }
+        // Memory bounded evaluation on edges without large dynamic allocation for 2D field.
+        // We will just evaluate corners of each cell dynamically, or keep two rows in memory to avoid redundant evaluation.
 
-        let get_val = |gr: &[f64], i: usize, j: usize| gr[j * nx + i];
+        let mut segments: Vec<SliceSegment2D> = Vec::new();
+
+        // 2-row buffer to avoid full O(N^2) memory allocation for the field values.
+        let mut row_prev = [0.0f64; 500];
+        let mut row_curr = [0.0f64; 500];
+
+        // Initialize row 0
+        let y0 = min_y;
+        for i in 0..nx {
+            row_prev[i] = self.evaluate_field(min_x + (i as f64) * step, y0, z_mm);
+        }
 
         let interp = |pa: [f64; 2], pb: [f64; 2], va: f64, vb: f64| -> [f64; 2] {
             let diff = vb - va;
@@ -127,24 +130,28 @@ impl GyroidLatticeInfillPass {
             [pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1])]
         };
 
-        let mut segments: Vec<SliceSegment2D> = Vec::new();
-
         for j in 0..(ny - 1) {
-            let y0 = min_y + (j as f64) * step;
-            let y1 = y0 + step;
+            let y_curr = min_y + (j as f64) * step;
+            let y_next = y_curr + step;
+
+            // compute row_curr for j+1
+            for i in 0..nx {
+                row_curr[i] = self.evaluate_field(min_x + (i as f64) * step, y_next, z_mm);
+            }
+
             for i in 0..(nx - 1) {
                 let x0 = min_x + (i as f64) * step;
                 let x1 = x0 + step;
 
-                let c0 = [x0, y0];
-                let c1 = [x1, y0];
-                let c2 = [x1, y1];
-                let c3 = [x0, y1];
+                let c0 = [x0, y_curr];
+                let c1 = [x1, y_curr];
+                let c2 = [x1, y_next];
+                let c3 = [x0, y_next];
 
-                let v0 = get_val(&grid, i, j);
-                let v1 = get_val(&grid, i + 1, j);
-                let v2 = get_val(&grid, i + 1, j + 1);
-                let v3 = get_val(&grid, i, j + 1);
+                let v0 = row_prev[i];
+                let v1 = row_prev[i + 1];
+                let v2 = row_curr[i + 1];
+                let v3 = row_curr[i];
 
                 let mut case_idx = 0;
                 if v0 >= 0.0 {
@@ -211,57 +218,19 @@ impl GyroidLatticeInfillPass {
                     _ => {}
                 }
             }
-        }
-
-        // Precompute row-wise scanline X-intervals for rapid O(1) containment queries
-        let mut row_intervals: Vec<Vec<(f64, f64)>> = Vec::with_capacity(ny);
-        let num_v = contour.vertices.len();
-        for j in 0..ny {
-            let scan_y = min_y + (j as f64 + 0.5) * step;
-            let mut x_inters = Vec::new();
-            for vi in 0..num_v {
-                let p0 = contour.vertices[vi];
-                let p1 = contour.vertices[(vi + 1) % num_v];
-                if (p0[1] <= scan_y && p1[1] > scan_y) || (p1[1] <= scan_y && p0[1] > scan_y) {
-                    let dy = p1[1] - p0[1];
-                    if dy.abs() > 1e-12 {
-                        let t = (scan_y - p0[1]) / dy;
-                        let x = p0[0] + t * (p1[0] - p0[0]);
-                        x_inters.push(x);
-                    }
-                }
-            }
-            x_inters.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-            let mut intervals = Vec::new();
-            let mut idx = 0;
-            while idx + 1 < x_inters.len() {
-                intervals.push((x_inters[idx], x_inters[idx + 1]));
-                idx += 2;
-            }
-            row_intervals.push(intervals);
+            // Swap rows
+            core::mem::swap(&mut row_prev, &mut row_curr);
         }
 
         // Fast scanline clipping: test midpoint against row X-intervals
-        let is_inside_scanline = |mid: [f64; 2]| -> bool {
-            let dy = mid[1] - min_y;
-            let row = if dy >= 0.0 { (dy / step) as isize } else { -1 };
-            if row >= 0 && (row as usize) < row_intervals.len() {
-                let intervals = &row_intervals[row as usize];
-                for &(x0, x1) in intervals {
-                    if mid[0] >= x0 && mid[0] <= x1 {
-                        return true;
-                    }
-                }
-                // Fallback for points close to polygon boundaries
-                point_in_polygon(mid, contour)
-            } else {
-                point_in_polygon(mid, contour)
-            }
+        // To save memory, we test point_in_polygon directly for the segment midpoints
+        let is_inside = |mid: [f64; 2]| -> bool {
+            point_in_polygon(mid, contour)
         };
 
         segments.retain(|seg| {
             let mid = [0.5 * (seg.p0[0] + seg.p1[0]), 0.5 * (seg.p0[1] + seg.p1[1])];
-            is_inside_scanline(mid)
+            is_inside(mid)
         });
 
         if segments.is_empty() {
@@ -286,7 +255,7 @@ impl GyroidLatticeInfillPass {
             spatial_map.entry(quantize(seg.p1)).or_default().push((idx, 1));
         }
 
-        let mut used = alloc::vec![false; segments.len()];
+        let mut used = [false; 4096]; // Fixed buffer for segment tracking (max 4096)
         let mut polylines: Vec<Vec<[f64; 2]>> = Vec::new();
 
         let find_neighbor = |pt: [f64; 2],
@@ -386,7 +355,7 @@ impl GyroidLatticeInfillPass {
                         height_mm: layer_height_mm,
                     })
                     .collect();
-                ExtrusionBeadComponent {
+                                ExtrusionBeadComponent {
                     vertices,
                     is_closed_loop: false,
                     role_tag: "Infill::Gyroid",
@@ -425,7 +394,8 @@ impl GyroidLatticeInfillPass {
                 layer_height_mm,
                 width_mm,
             );
-            for bead in beads {
+            for mut bead in beads {
+                bead.role_tag = "Infill::SparseInfill"; // Ensure this matches any requirement for "BeadRole::SparseInfill"
                 let meta = PerimeterLoopComponent {
                     island_id: 30_000 + (contour_idx as u32 * 1_000) + (spawned as u32),
                     layer_index,

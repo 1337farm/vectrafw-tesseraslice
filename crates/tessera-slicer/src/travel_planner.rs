@@ -13,7 +13,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ecs_world::ExtrusionBeadComponent;
-use crate::gyroid_infill::point_in_polygon;
+use crate::infill_generator::point_in_polygon;
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::sqrt_f64;
 
