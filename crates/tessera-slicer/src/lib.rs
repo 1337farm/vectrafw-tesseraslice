@@ -195,11 +195,11 @@ mod tests {
         // Even ring untouched
         assert_eq!(world.beads[&l0_outer].vertices[0].z, 0.20);
 
-        // Layer 0 first course: (2 - 0.5) * h = 1.5 * 0.2 = 0.30 mm tall, extruded
-        // upward from the plate (z = 0.30, spans [0.0, 0.30]).
-        assert_eq!(world.beads[&l0_inner].role_tag, "Perimeter::BrickBaseFirstCourse");
-        assert!((world.beads[&l0_inner].vertices[0].z - 0.30).abs() < 1e-6);
-        assert!((world.beads[&l0_inner].vertices[0].height_mm - 0.30).abs() < 1e-6);
+        // Layer 0 base: gate-safe half-height course (0.5 * 0.2 = 0.10 mm tall,
+        // extruded upward from the plate: z = 0.10, spans [0.0, 0.10]).
+        assert_eq!(world.beads[&l0_inner].role_tag, "Perimeter::BrickBaseHalf");
+        assert!((world.beads[&l0_inner].vertices[0].z - 0.10).abs() < 1e-6);
+        assert!((world.beads[&l0_inner].vertices[0].height_mm - 0.10).abs() < 1e-6);
 
         // Top layer: unraised half-height cap course flush with the part top
         // (z stays 0.40, spans [0.30, 0.40]).
