@@ -1,0 +1,10 @@
+[package]
+name = "vectra-ui"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+
+[build-dependencies]
+rusttype = "0.9"

@@ -11,7 +11,7 @@ members = [
     "crates/vectra-safety",
     "crates/vectra-cli",
     "crates/vectra-emulator-wasm",
-    "tests",
+    "tests", "crates/vectra-ui", "xtask",
 ]
 
 [profile.release]
