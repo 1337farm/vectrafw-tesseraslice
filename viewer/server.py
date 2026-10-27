@@ -195,6 +195,7 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
+        proc = None
         try:
             cmd_args = [cli_bin, cmd_name, stl_file, vir_file, "fast prototype, structural", "--stream"]
             proc = subprocess.Popen(
@@ -226,6 +227,18 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            # Always reap/terminate the child slicer process so a client
+            # disconnect (broken pipe / connection reset) cannot leave it
+            # orphaned and consuming CPU/file descriptors.
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
             self.close_connection = True
 
     def do_GET(self):

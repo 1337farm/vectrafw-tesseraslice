@@ -2807,8 +2807,6 @@ function animate(now) {
     lastFpsTime = now;
   }
 }
-animate(performance.now());
-
 // --- Slicer & Physics Models ---
 let currentToolpathGroup = null;
 let cachedLayerMeshes = [];
@@ -2820,6 +2818,8 @@ let sharedSeamSphereGeom = null;
 let sharedSeamBoxGeom = null;
 let sharedSeamStartMat = null;
 let sharedSeamEndMat = null;
+
+animate(performance.now());
 
 function getSharedSeamResources(shape) {
   if (!sharedSeamSphereGeom) {
