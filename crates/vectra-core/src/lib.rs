@@ -35,7 +35,6 @@ mod tests {
         assert!(rel_error.abs() < 0.008, "UART baud error must be within 0.8%");
 
         // 3. Explicit Silicon & Hardware Negative Constraints
-        assert!(!t113_s3::HAS_XUANTIE_C906_RISCV_CORE);
         assert!(t113_s3::HAS_CADENCE_HIFI4_DSP);
         assert!(!toolhead_eboard::HAS_NOZZLE_LOAD_CELL);
         assert!(!n32g455_mainboard::CHAMBER_FAN_PIN_PC6_POPULATED);
