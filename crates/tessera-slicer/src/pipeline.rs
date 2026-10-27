@@ -32,6 +32,7 @@ use crate::adhesion::{
 use crate::bridging::{BridgeConfig, BridgingPass};
 use crate::cooling_fins::CoolingFinPass;
 use crate::fuzzy_skin::{FuzzySkinConfig, FuzzySkinPass};
+use crate::infill_anchoring::{anchor_infill_ends, ANCHOR_OVERLAP_FRACTION};
 use crate::infill_patterns::{InfillPatternKind, MultiPatternInfillGenerator};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::overhang_support::OverhangSupportPass;
@@ -673,7 +674,7 @@ impl TesseraStreamingPipeline {
 
                     let island_holes = &holes_for_contour[island_idx];
 
-                    let infill_beads = if is_bottom_layer {
+                    let mut infill_beads = if is_bottom_layer {
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
                             island_holes,
@@ -760,6 +761,13 @@ impl TesseraStreamingPipeline {
                         infill_density,
                     )
                 };
+
+                // Anchor the infill into the innermost wall: two beads that only
+                // touch at an edge share no volume, so they never fuse.
+                anchor_infill_ends(
+                    &mut infill_beads,
+                    (self.profile.inner_wall_width_mm as f64) * ANCHOR_OVERLAP_FRACTION,
+                );
 
                 for (b_idx, bead) in infill_beads.into_iter().enumerate() {
                     let meta = PerimeterLoopComponent {

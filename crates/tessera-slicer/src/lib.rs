@@ -16,6 +16,7 @@ pub mod first_layer_rheology;
 pub mod fuzzy_skin;
 pub mod gcode_parser;
 pub mod gyroid_infill;
+pub mod infill_anchoring;
 pub mod infill_patterns;
 pub mod ingest_vault;
 pub mod intent_solver;
