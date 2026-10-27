@@ -511,3 +511,182 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
     }
     min_d2
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use crate::mesh_slicer::PolygonContour2D;
+
+    #[test]
+    fn test_polygon_signed_area_degenerate() {
+        let c = PolygonContour2D { vertices: vec![], signed_area_mm2: 0.0 };
+        assert_eq!(polygon_signed_area_mm2(&c), 0.0);
+        let c2 = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        assert_eq!(polygon_signed_area_mm2(&c2), 0.0);
+    }
+
+    #[test]
+    fn test_ensure_winding_orientation() {
+        let mut c = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [0.0, 10.0], [10.0, 10.0], [10.0, 0.0]], // CW
+            signed_area_mm2: 0.0,
+        };
+        ensure_winding_orientation(&mut c, true); // force CCW
+        assert!(c.signed_area_mm2 >= 0.0);
+        // Already CCW
+        let mut c2 = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 0.0,
+        };
+        ensure_winding_orientation(&mut c2, true);
+        assert!(c2.signed_area_mm2 >= 0.0);
+        // Force CW
+        ensure_winding_orientation(&mut c2, false);
+        assert!(c2.signed_area_mm2 <= 0.0);
+    }
+
+    #[test]
+    fn test_offset_polygon_contour_variants() {
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+
+        // Too few vertices
+        let small = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        assert!(offset_polygon_contour(&small, -1.0, 2.0).is_none());
+
+        // Zero offset returns clone
+        let zero = offset_polygon_contour(&square, 0.0, 2.0).unwrap();
+        assert_eq!(zero.vertices, square.vertices);
+
+        // Inward offset
+        let inward = offset_polygon_contour(&square, -1.0, 2.0);
+        assert!(inward.is_some());
+
+        // Outward offset
+        let outward = offset_polygon_contour(&square, 1.0, 2.0);
+        assert!(outward.is_some());
+
+        // Degenerate area
+        let degenerate = PolygonContour2D { vertices: vec![[0.0,0.0],[10.0,0.0],[10.0,10.0],[0.0,10.0]], signed_area_mm2: 0.0 };
+        // area will be computed from vertices
+        let _ = offset_polygon_contour(&degenerate, -1.0, 2.0);
+
+        // Closed loop dedup (last == first)
+        let closed = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+            signed_area_mm2: 100.0,
+        };
+        let r = offset_polygon_contour(&closed, -1.0, 2.0);
+        assert!(r.is_some());
+
+        // Degenerate edge (zero-length) -> continue
+        let deg_edge = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let _ = offset_polygon_contour(&deg_edge, -1.0, 2.0);
+
+        // Sharp miter spike (cos_half <= 0.15) -> clamped
+        let sharp = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.1], [0.0, 10.0]],
+            signed_area_mm2: 0.0,
+        };
+        let _ = offset_polygon_contour(&sharp, -1.0, 2.0);
+
+        // Inward collapse (reversed_count >= significant_count / 2)
+        let small_sq = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+            signed_area_mm2: 4.0,
+        };
+        let r2 = offset_polygon_contour(&small_sq, -1.5, 2.0);
+        let _ = r2;
+
+        // Inward offset with edge inversion (skip_next)
+        let _ = offset_polygon_contour(&small_sq, -0.9, 2.0);
+    }
+
+    #[test]
+    fn test_generate_multiwall_perimeters() {
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        // wall_count = 0
+        let (p, b) = generate_multiwall_perimeters(&square, 0, 0.5);
+        assert!(p.is_empty());
+        assert!(b.is_none());
+        // wall_width <= 0
+        let (p2, b2) = generate_multiwall_perimeters(&square, 3, 0.0);
+        assert!(p2.is_empty());
+        assert!(b2.is_none());
+        // normal
+        let (p3, b3) = generate_multiwall_perimeters(&square, 2, 0.5);
+        assert!(!p3.is_empty());
+        assert!(b3.is_some());
+    }
+
+    #[test]
+    fn test_generate_multiwall_perimeters_around_hole() {
+        let hole = PolygonContour2D {
+            vertices: vec![[2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [2.0, 8.0]],
+            signed_area_mm2: 36.0,
+        };
+        let (p, b) = generate_multiwall_perimeters_around_hole(&hole, 0, 0.5);
+        assert!(p.is_empty());
+        assert!(b.is_none());
+        let (p2, _) = generate_multiwall_perimeters_around_hole(&hole, 2, 0.5);
+        assert!(!p2.is_empty());
+    }
+
+    #[test]
+    fn test_decimate_contour_douglas_peucker() {
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        // n <= 3 or epsilon <= 0 -> clone
+        let r1 = decimate_contour_douglas_peucker(&square, 0.0);
+        assert_eq!(r1.vertices, square.vertices);
+        let small = PolygonContour2D { vertices: vec![[0.0,0.0],[1.0,0.0],[0.0,1.0]], signed_area_mm2: 0.5 };
+        let r2 = decimate_contour_douglas_peucker(&small, 0.5);
+        assert_eq!(r2.vertices, small.vertices);
+        // normal decimation
+        let dense = PolygonContour2D {
+            vertices: vec![[0.0,0.0],[1.0,0.0],[2.0,0.0],[3.0,0.0],[3.0,3.0],[0.0,3.0]],
+            signed_area_mm2: 9.0,
+        };
+        let r3 = decimate_contour_douglas_peucker(&dense, 0.5);
+        assert!(r3.vertices.len() <= dense.vertices.len());
+    }
+
+    #[test]
+    fn test_point_in_polygon_vertices() {
+        let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!(point_in_polygon_vertices(5.0, 5.0, &square));
+        assert!(!point_in_polygon_vertices(15.0, 5.0, &square));
+        // n < 3
+        assert!(!point_in_polygon_vertices(0.5, 0.5, &[[0.0,0.0],[1.0,0.0]]));
+    }
+
+    #[test]
+    fn test_min_dist_sq_to_polygon_boundary() {
+        let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        // n < 2
+        assert_eq!(min_dist_sq_to_polygon_boundary(0.0, 0.0, &[]), f64::MAX);
+        assert_eq!(min_dist_sq_to_polygon_boundary(0.0, 0.0, &[[0.0, 0.0]]), f64::MAX);
+        // point on edge
+        let d = min_dist_sq_to_polygon_boundary(5.0, 0.0, &square);
+        assert!(d < 1e-9);
+        // point far away
+        let d2 = min_dist_sq_to_polygon_boundary(100.0, 100.0, &square);
+        assert!(d2 > 100.0);
+        // degenerate edge (zero-length segment)
+        let deg = vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let d3 = min_dist_sq_to_polygon_boundary(0.0, 0.0, &deg);
+        assert!(d3 >= 0.0);
+    }
+}
