@@ -4,6 +4,7 @@
 build-mainboard = "build --package vectra-mcu-main --target thumbv7em-none-eabihf -Zbuild-std=core,alloc --config target.thumbv7em-none-eabihf.rustflags=[\"-C\",\"link-arg=-Tcrates/vectra-mcu-main/link.x\"]"
 build-toolhead = "build --package vectra-mcu-tool --target thumbv7em-none-eabihf -Zbuild-std=core,alloc --config target.thumbv7em-none-eabihf.rustflags=[\"-C\",\"link-arg=-Tcrates/vectra-mcu-tool/link.x\"]"
 build-host = "build --package vectra-host"
+xtask = "run --package xtask --"
 
 [target.thumbv7em-none-eabihf]
 rustflags = [
