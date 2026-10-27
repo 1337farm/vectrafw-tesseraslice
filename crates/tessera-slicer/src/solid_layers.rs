@@ -357,6 +357,14 @@ mod tests {
     }
 
     #[test]
+    fn test_default() {
+        let c = SolidLayersConfig::default();
+        assert_eq!(c, SolidLayersConfig::new_default());
+        let p = SolidLayersPass::new(SolidLayersConfig::default());
+        assert_eq!(p.config.solid_layers_top, 4);
+    }
+
+    #[test]
     fn test_solid_skin_detection_stepped_pyramid() {
         // Layer 0 is 20x20 mm
         let layer0 = make_square(100.0, 100.0, 10.0);

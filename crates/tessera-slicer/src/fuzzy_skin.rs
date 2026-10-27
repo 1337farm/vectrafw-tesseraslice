@@ -228,4 +228,71 @@ mod tests {
             assert!(v.y >= 99.70 - 1e-4 && v.y <= 120.30 + 1e-4);
         }
     }
+
+    #[test]
+    fn test_default() {
+        let c = FuzzySkinConfig::default();
+        assert_eq!(c, FuzzySkinConfig::new_default());
+        let p = FuzzySkinPass::new(FuzzySkinConfig::default());
+        assert_eq!(p.config.thickness_mm, FuzzySkinConfig::new_default().thickness_mm);
+    }
+
+    #[test]
+    fn test_disabled_config() {
+        let mut bead = make_outer_bead(0.40);
+        let orig = bead.clone();
+        let cfg = FuzzySkinConfig::new_default(); // enabled = false by default
+        let pass = FuzzySkinPass::new(cfg);
+        let applied = pass.apply_fuzzy_skin_to_bead(&mut bead, 1);
+        assert!(!applied);
+        assert_eq!(bead, orig);
+    }
+
+    #[test]
+    fn test_seed_zero_x_branch() {
+        // seed = 0 with layer/seg/sub all 0 -> x == 0 -> uses fallback constant
+        let mut bead = make_outer_bead(0.40);
+        let mut cfg = FuzzySkinConfig::new_default();
+        cfg.enabled = true;
+        cfg.seed = 0;
+        let pass = FuzzySkinPass::new(cfg);
+        let applied = pass.apply_fuzzy_skin_to_bead(&mut bead, 1);
+        assert!(applied);
+    }
+
+    #[test]
+    fn test_non_closed_loop_and_zero_length_edge() {
+        // Non-closed loop bead (orig_len - 1 branch) with a zero-length edge (l < 1e-4)
+        let mut bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 }, // zero-length
+                BeadVertex { x: 120.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+            ],
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+        let mut cfg = FuzzySkinConfig::new_default();
+        cfg.enabled = true;
+        let pass = FuzzySkinPass::new(cfg);
+        let applied = pass.apply_fuzzy_skin_to_bead(&mut bead, 1);
+        assert!(applied);
+    }
+
+    #[test]
+    fn test_too_few_vertices() {
+        let mut bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex { x: 120.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+            ],
+            is_closed_loop: true,
+            role_tag: "Perimeter::Outer",
+        };
+        let mut cfg = FuzzySkinConfig::new_default();
+        cfg.enabled = true;
+        let pass = FuzzySkinPass::new(cfg);
+        let applied = pass.apply_fuzzy_skin_to_bead(&mut bead, 1);
+        assert!(!applied);
+    }
 }

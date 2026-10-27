@@ -158,3 +158,66 @@ impl CoolingFinPass {
         spawned_count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use crate::mesh_slicer::PolygonContour2D;
+
+    #[test]
+    fn test_default() {
+        let c = CoolingFinPass::default();
+        assert_eq!(c.mouse_ear_radius_mm, CoolingFinPass::ad5m_default().mouse_ear_radius_mm);
+    }
+
+    #[test]
+    fn test_degenerate_edge_skipped() {
+        // A contour with a zero-length edge (l1 < 1e-4) should skip that corner.
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [0.0, 0.0],
+                [0.0, 0.0], // degenerate edge
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+            ],
+            signed_area_mm2: 100.0,
+        };
+        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(&[contour], 0.0, 0.2, 0.45);
+        // Just ensure no panic; some corners may still produce ears
+        let _ = ears;
+    }
+
+    #[test]
+    fn test_straight_corner_fallback_direction() {
+        // A 180-degree turn (cross ~0) produces b_len ~0, exercising the fallback (n1[0], n1[1]).
+        // Use a contour with a collinear point.
+        let contour = PolygonContour2D {
+            vertices: vec![
+                [0.0, 0.0],
+                [5.0, 0.0],
+                [10.0, 0.0], // collinear -> cross ~0 at (5,0)? Actually at (5,0): e1=(5,0), e2=(5,0), cross=0
+                [10.0, 10.0],
+                [0.0, 10.0],
+            ],
+            signed_area_mm2: 100.0,
+        };
+        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(&[contour], 0.0, 0.2, 0.45);
+        let _ = ears;
+    }
+
+    #[test]
+    fn test_run_pass_upper_layer() {
+        let cooling = CoolingFinPass::ad5m_default();
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        let mut world = SliceWorld::new();
+        // Layer 1 -> no fins (covers the else branch)
+        let n = cooling.run_pass(&mut world, &[square], 1, 0.2, 0.2, 0.45);
+        assert_eq!(n, 0);
+    }
+}

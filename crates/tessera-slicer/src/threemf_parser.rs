@@ -268,3 +268,136 @@ impl Default for ThreeMfXmlStreamParser {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn test_parse_f32_no_std() {
+        assert_eq!(parse_f32_no_std(""), None);
+        assert_eq!(parse_f32_no_std("abc"), None);
+        assert_eq!(parse_f32_no_std("  "), None);
+        assert_eq!(parse_f32_no_std("-42.5"), Some(-42.5));
+        assert_eq!(parse_f32_no_std("+3.14"), Some(3.14));
+        assert_eq!(parse_f32_no_std("100"), Some(100.0));
+        assert_eq!(parse_f32_no_std("  1.5  "), Some(1.5));
+        // exponent
+        assert_eq!(parse_f32_no_std("1e3"), Some(1000.0));
+        assert_eq!(parse_f32_no_std("1E-2"), Some(0.01));
+        assert_eq!(parse_f32_no_std("2.5e+1"), Some(25.0));
+        // fraction only
+        assert_eq!(parse_f32_no_std(".5"), Some(0.5));
+        // negative exponent with overflow clamp
+        let v = parse_f32_no_std("1e40");
+        assert!(v.is_some());
+    }
+
+    #[test]
+    fn test_parse_usize_no_std() {
+        assert_eq!(parse_usize_no_std(""), None);
+        assert_eq!(parse_usize_no_std("abc"), None);
+        assert_eq!(parse_usize_no_std("123"), Some(123));
+        assert_eq!(parse_usize_no_std("  42  "), Some(42));
+        // overflow
+        assert!(parse_usize_no_std("999999999999999999999999").is_none());
+    }
+
+    #[test]
+    fn test_extract_attribute() {
+        let tag = r#"<vertex x="1.0" y='2.0' z = 3.0 />"#;
+        assert_eq!(extract_attribute(tag, "x"), Some("1.0"));
+        assert_eq!(extract_attribute(tag, "y"), Some("2.0"));
+        // z= 3.0 without quotes -> None (requires quote)
+        assert_eq!(extract_attribute(tag, "z"), None);
+        assert_eq!(extract_attribute(r#"<v x="a" y="b"/>"#, "missing"), None);
+    }
+
+    #[test]
+    fn test_feed_chunk_vertex_and_triangle() {
+        let xml = r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let mut tris = Vec::new();
+        let count = parser.feed_chunk(xml.as_bytes(), |t| tris.push(t)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(parser.vertices.len(), 3);
+        assert_eq!(parser.triangles_parsed, 1);
+        assert_eq!(tris.len(), 1);
+    }
+
+    #[test]
+    fn test_feed_chunk_index_out_of_bounds() {
+        let xml = r#"<mesh><vertices><vertex x="0" y="0" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let res = parser.feed_chunk(xml.as_bytes(), |_| {});
+        assert_eq!(res, Err(ThreeMfParseError::IndexOutOfBounds));
+    }
+
+    #[test]
+    fn test_feed_chunk_invalid_coordinate() {
+        let xml = r#"<mesh><vertices><vertex x="abc" y="0" z="0"/></vertices></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let res = parser.feed_chunk(xml.as_bytes(), |_| {});
+        assert_eq!(res, Err(ThreeMfParseError::InvalidCoordinate));
+    }
+
+    #[test]
+    fn test_feed_chunk_invalid_index() {
+        let xml = r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="a" v2="1" v3="2"/></triangles></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let res = parser.feed_chunk(xml.as_bytes(), |_| {});
+        assert_eq!(res, Err(ThreeMfParseError::InvalidIndex));
+    }
+
+    #[test]
+    fn test_feed_chunk_utf8_error() {
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let bad = b"<vertex x=\"\xff\" y=\"0\" z=\"0\"/>";
+        let res = parser.feed_chunk(bad, |_| {});
+        assert_eq!(res, Err(ThreeMfParseError::Utf8Error));
+    }
+
+    #[test]
+    fn test_feed_chunk_to_vault_and_parse_model_xml() {
+        let xml = r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let mut vault = IngestVault::new();
+        let count = parser.feed_chunk_to_vault(xml.as_bytes(), &mut vault).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(vault.total_triangles, 1);
+
+        let mut parser2 = ThreeMfXmlStreamParser::new();
+        let mut vault2 = IngestVault::new();
+        let count2 = parser2.parse_model_xml(xml, &mut vault2).unwrap();
+        assert_eq!(count2, 1);
+    }
+
+    #[test]
+    fn test_streaming_chunks_straddling_tags() {
+        let xml = r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let mut tris = Vec::new();
+        // Feed in small chunks
+        for chunk in xml.as_bytes().chunks(7) {
+            let _ = parser.feed_chunk(chunk, |t| tris.push(t)).unwrap();
+        }
+        assert_eq!(tris.len(), 1);
+        assert_eq!(parser.vertices.len(), 3);
+    }
+
+    #[test]
+    fn test_default() {
+        let p = ThreeMfXmlStreamParser::default();
+        assert!(p.vertices.is_empty());
+        assert_eq!(p.triangles_parsed, 0);
+    }
+
+    #[test]
+    fn test_mesh_prefix_tag() {
+        let xml = r#"<mesh><mesh:vertex x="0" y="0" z="0"/><mesh:vertex x="10" y="0" z="0"/><mesh:vertex x="0" y="10" z="0"/><mesh:triangle v1="0" v2="1" v3="2"/></mesh>"#;
+        let mut parser = ThreeMfXmlStreamParser::new();
+        let count = parser.feed_chunk(xml.as_bytes(), |_| {}).unwrap();
+        assert_eq!(count, 1);
+    }
+}

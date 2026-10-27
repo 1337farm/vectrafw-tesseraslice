@@ -78,3 +78,80 @@ impl FirstLayerRheologyPass {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use alloc::vec;
+
+    #[test]
+    fn test_thermal_profile_for_layer() {
+        let r = FirstLayerRheologyPass::new_default();
+        let (t0, f0) = r.thermal_profile_for_layer(215.0, 100, 0);
+        assert!((t0 - 227.0).abs() < 1e-6);
+        assert_eq!(f0, 0);
+        let (t1, f1) = r.thermal_profile_for_layer(215.0, 100, 1);
+        assert_eq!(t1, 215.0);
+        assert_eq!(f1, 50);
+        let (t2, f2) = r.thermal_profile_for_layer(215.0, 100, 5);
+        assert_eq!(t2, 215.0);
+        assert_eq!(f2, 100);
+        // clamp at 280
+        let (t3, _) = r.thermal_profile_for_layer(275.0, 100, 0);
+        assert_eq!(t3, 280.0);
+    }
+
+    #[test]
+    fn test_run_pass_missing_bead() {
+        let r = FirstLayerRheologyPass::new_default();
+        let mut world = SliceWorld::new();
+        let id = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        world.beads.remove(&id);
+        r.run_pass(&mut world);
+        // No panic
+    }
+
+    #[test]
+    fn test_run_pass_desquish_and_wipe() {
+        let r = FirstLayerRheologyPass::new_default();
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                ],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        r.run_pass(&mut world);
+        let bead = world.beads.values().next().unwrap();
+        // width should be multiplied by 0.94
+        assert!((bead.vertices[0].width_mm - 0.42 * 0.94).abs() < 1e-9);
+        // wipe vertex appended (width 0)
+        assert!(bead.vertices.len() >= 3);
+        assert_eq!(bead.vertices.last().unwrap().width_mm, 0.0);
+    }
+}

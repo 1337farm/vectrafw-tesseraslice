@@ -281,3 +281,129 @@ impl SliceWorld {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn test_arena_tracker_alloc_and_utilization() {
+        let mut t = StaticSlabArenaTracker::default();
+        assert!(t.record_alloc(100));
+        assert_eq!(t.used_bytes, 100);
+        assert!(t.utilization_percent() > 0.0);
+        // Exceed capacity -> false
+        let huge = t.capacity_bytes + 1;
+        assert!(!t.record_alloc(huge));
+        // reclaim
+        t.record_reclaim(50);
+        assert_eq!(t.used_bytes, 50);
+        // reclaim clamps at 0
+        t.record_reclaim(1000);
+        assert_eq!(t.used_bytes, 0);
+    }
+
+    #[test]
+    fn test_topological_sort_cycle_handling() {
+        let mut world = SliceWorld::new();
+        let e1 = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let e2 = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 1,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 11.0, y: 11.0, z: 0.4, width_mm: 0.45, height_mm: 0.2 }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
+        );
+        // Create a cycle: e1 -> e2 and e2 -> e1
+        world.add_constraint(e1, e2);
+        world.add_constraint(e2, e1);
+        let sorted = world.topological_sort_entities(&[e1, e2]);
+        // Cycle handling appends remaining sorted by Z
+        assert_eq!(sorted.len(), 2);
+    }
+
+    #[test]
+    fn test_advance_sliding_window_retains_constraints() {
+        let mut world = SliceWorld::new();
+        let e0 = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let e1 = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        world.add_constraint(e0, e1);
+        // Advance window to evict layer 0 only
+        let evicted = world.advance_sliding_window(1);
+        assert_eq!(evicted, 1);
+        // Constraint referencing evicted entity should be removed
+        assert!(world.order_constraints.is_empty());
+        // Layer 1 entity should still be present
+        assert!(world.beads.contains_key(&e1));
+    }
+
+    #[test]
+    fn test_slice_world_new_and_spawn() {
+        let mut world = SliceWorld::new();
+        assert_eq!(world.perimeters.len(), 0);
+        assert_eq!(world.beads.len(), 0);
+        let id = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: false,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        assert!(world.beads.contains_key(&id));
+        assert!(world.perimeters.contains_key(&id));
+    }
+}
+

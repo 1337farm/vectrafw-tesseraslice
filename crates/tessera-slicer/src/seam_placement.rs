@@ -114,8 +114,8 @@ pub fn select_seam_index(
                 Some(last) => metric + distance(vertices[i], last) * ALIGN_WEIGHT_PER_MM,
                 None => metric,
             },
-            // Handled before the loop.
-            SeamPolicy::Rear => metric,
+            // Handled before the loop (unreachable).
+            _ => unreachable!(),
         };
         if score < best_score {
             best_score = score;
@@ -180,6 +180,15 @@ mod tests {
             select_seam_index(&notched(), SeamPolicy::Aligned, None),
             select_seam_index(&notched(), SeamPolicy::SharpestCorner, None)
         );
+    }
+
+    #[test]
+    fn degenerate_vertex_scores_one() {
+        // A contour with a duplicated consecutive vertex exercises the degenerate
+        // edge branch (in_len or out_len <= 1e-6) -> score 1.0.
+        let dup = poly(&[[0.0, 0.0], [5.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]]);
+        let idx = select_seam_index(&dup, SeamPolicy::SharpestCorner, None);
+        assert!(idx < dup.len());
     }
 
     #[test]

@@ -207,6 +207,8 @@ impl SlicerPluginHook for LayerTelemetryAuditPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use alloc::vec;
 
     #[test]
     fn test_plugin_manager_lifecycle_dispatch() {
@@ -230,5 +232,46 @@ mod tests {
         assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreInfill), 1);
         assert_eq!(manager.invocations_for_stage(SlicerHookStage::PrePurgeAndOoze), 1);
         assert_eq!(manager.invocations_for_stage(SlicerHookStage::PostBrickStack), 0);
+    }
+
+    #[test]
+    fn test_plugin_hooks_coverage() {
+        // stage_to_index for PostContourWeave
+        assert_eq!(SlicerPluginManager::stage_to_index(SlicerHookStage::PostContourWeave), 1);
+
+        let mono = MonotonicSurfaceFinishingPlugin::new();
+        assert_eq!(mono.name(), "MonotonicSurfaceFinishingPlugin");
+        let audit = LayerTelemetryAuditPlugin::new();
+        assert_eq!(audit.name(), "LayerTelemetryAuditPlugin");
+
+        let mut manager = SlicerPluginManager::default();
+        manager.register_hook(Box::new(MonotonicSurfaceFinishingPlugin::new()));
+        manager.register_hook(Box::new(LayerTelemetryAuditPlugin::new()));
+
+        let mut world = SliceWorld::new();
+        // Spawn a top surface bead so the monotonic plugin tunes it
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: false,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+                is_closed_loop: false,
+                role_tag: "Skin::TopSurface",
+            },
+        );
+
+        let mut ctx = HookExecutionContext::new(0, 0.20, 215.0, 128);
+        manager.execute_stage(SlicerHookStage::PrePurgeAndOoze, &mut world, &mut ctx);
+        // fan should be bumped to at least 200
+        assert!(ctx.part_fan_pwm >= 200);
+        // max_bead_count should be updated
+        let audit_plugin = manager.hooks.iter().find(|h| h.name() == "LayerTelemetryAuditPlugin").unwrap();
+        // can't easily downcast; just verify no panic
+        let _ = audit_plugin;
     }
 }

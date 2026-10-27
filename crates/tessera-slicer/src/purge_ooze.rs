@@ -273,3 +273,134 @@ impl PurgeAndAntiOozePass {
         [pkt_lift, pkt_trav]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use alloc::vec;
+
+    #[test]
+    fn test_default() {
+        let p = PurgeAndAntiOozePass::new_default();
+        assert_eq!(p.taper_ratio, PurgeAndAntiOozePass::new_default().taper_ratio);
+    }
+
+    #[test]
+    fn test_apply_viscoelastic_coasting_and_wipe_empty_and_single() {
+        let pass = PurgeAndAntiOozePass::new_default();
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 }],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified = pass.apply_viscoelastic_coasting_and_wipe(&mut world);
+        assert_eq!(modified, 0);
+        let mut world2 = SliceWorld::new();
+        assert_eq!(pass.apply_viscoelastic_coasting_and_wipe(&mut world2), 0);
+    }
+
+    #[test]
+    fn test_apply_viscoelastic_coasting_and_wipe_two_vertices() {
+        let pass = PurgeAndAntiOozePass::new_default();
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified = pass.apply_viscoelastic_coasting_and_wipe(&mut world);
+        assert_eq!(modified, 1);
+    }
+
+    #[test]
+    fn test_apply_viscoelastic_coasting_and_wipe_for_layer_missing_bead_and_mismatch() {
+        let pass = PurgeAndAntiOozePass::new_default();
+        let mut world = SliceWorld::new();
+        let id = world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        world.beads.remove(&id);
+        let modified = pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut world, 1);
+        assert_eq!(modified, 0);
+
+        let mut world2 = SliceWorld::new();
+        world2.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 2,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified2 = pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut world2, 1);
+        assert_eq!(modified2, 0);
+    }
+
+    #[test]
+    fn test_apply_viscoelastic_coasting_and_wipe_for_layer_single_vertex() {
+        let pass = PurgeAndAntiOozePass::new_default();
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 }],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let modified = pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut world, 1);
+        assert_eq!(modified, 0);
+    }
+}

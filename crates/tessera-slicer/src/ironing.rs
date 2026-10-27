@@ -211,4 +211,49 @@ mod tests {
         assert!(IroningPass::is_top_layer(9, 10));
         assert!(IroningPass::is_top_layer(0, 1));
     }
+
+    #[test]
+    fn test_default() {
+        let c = IroningConfig::default();
+        assert_eq!(c, IroningConfig::new_default());
+        let p = IroningPass::new(IroningConfig::default());
+        assert_eq!(p.config.line_spacing_mm, 0.10);
+    }
+
+    #[test]
+    fn test_generate_ironing_passes_too_few_vertices() {
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        let pass = IroningPass::new(IroningConfig::new_default());
+        let beads = pass.generate_ironing_passes(&contour, 0.0, 0.2);
+        assert!(beads.is_empty());
+    }
+
+    #[test]
+    fn test_generate_ironing_passes_zero_spacing() {
+        let square = make_test_square();
+        let mut cfg = IroningConfig::new_default();
+        cfg.line_spacing_mm = 0.005;
+        let pass = IroningPass::new(cfg);
+        let beads = pass.generate_ironing_passes(&square, 0.0, 0.2);
+        assert!(beads.is_empty());
+    }
+
+    #[test]
+    fn test_generate_ironing_passes_degenerate_contour() {
+        let contour = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]],
+            signed_area_mm2: 0.0,
+        };
+        let pass = IroningPass::new(IroningConfig::new_default());
+        let beads = pass.generate_ironing_passes(&contour, 0.0, 0.2);
+        assert!(beads.is_empty());
+    }
+
+    #[test]
+    fn test_is_top_layer_zero_total() {
+        assert!(!IroningPass::is_top_layer(0, 0));
+    }
 }

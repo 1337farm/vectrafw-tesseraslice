@@ -234,3 +234,76 @@ pub fn solve_dynamic_fan_pwm(
     low_pwm
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_thermal_voxel_default_and_helpers() {
+        let v = ThermalVoxelState::default();
+        assert_eq!(v.temp_k, PLA_EXTRUSION_REF_TEMP_K);
+        assert_eq!(v.temp_under_k, PLA_BED_STANDARD_TEMP_K);
+        assert_eq!(v.crystallinity, 0.0);
+        assert_eq!(v.heal_integral, 0.0);
+
+        let v2 = ThermalVoxelState::new(400.0, 350.0);
+        assert_eq!(v2.temp_k, 400.0);
+        assert_eq!(v2.temp_under_k, 350.0);
+        assert!((v2.interface_contact_temp_k() - 375.0).abs() < 1e-6);
+
+        // degree_of_healing with heal_integral > 1 (dh capped at 1.0)
+        let mut v3 = ThermalVoxelState::new(400.0, 350.0);
+        v3.heal_integral = 100.0;
+        assert_eq!(v3.degree_of_healing(), 1.0);
+        // degree_of_healing with heal_integral < 1
+        let mut v4 = ThermalVoxelState::new(400.0, 350.0);
+        v4.heal_integral = 0.16;
+        let dh = v4.degree_of_healing();
+        assert!((dh - 0.16f32.powf(0.25)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_churchill_bernstein_basic() {
+        // Just ensure it runs and returns finite positive
+        let h = churchill_bernstein_h_conv(0.0, 0.0, 0.0, 0.0, 0.40e-3);
+        assert!(h.is_finite() && h > 0.0);
+        let h2 = churchill_bernstein_h_conv(1.0, 0.5, 150.0, 1.0, 0.40e-3);
+        assert!(h2.is_finite() && h2 > 0.0);
+    }
+
+    #[test]
+    fn test_step_thermal_voxel() {
+        let mut vox = ThermalVoxelState::new(483.15, 333.15);
+        let (t_next, dh) = step_thermal_voxel_semi_implicit(
+            &mut vox, 483.15, 483.15, 483.15, 483.15, 100.0, 0.01,
+        );
+        assert!(t_next.is_finite() && t_next > 0.0);
+        assert!(dh >= 0.0 && dh <= 1.0);
+        // Temperature should have decreased toward ambient
+        assert!(t_next < 483.15);
+    }
+
+    #[test]
+    fn test_solve_dynamic_fan_pwm_bisection_branch() {
+        // Force the bisection branch: 0% cooling achieves dh_min but 100% doesn't.
+        // Use a very high dh_min that 100% fan can't reach but 0% (slow cooling,
+        // longer healing time) can. Actually 0% fan cools less -> stays hotter -> heals more.
+        // So dh_zero >= dh_min while dh_max < dh_min is the bisection case.
+        let pwm = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.99, 0.5);
+        // Should be in [0, 1]
+        assert!(pwm >= 0.0 && pwm <= 1.0);
+        // Also test the early-return branches
+        let pwm2 = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.0, 0.5);
+        assert!(pwm2 >= 0.0 && pwm2 <= 1.0);
+        let pwm3 = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 1.0, 0.05);
+        assert!(pwm3 >= 0.0 && pwm3 <= 1.0);
+    }
+
+    #[test]
+    fn test_solve_dynamic_fan_pwm_short_segment() {
+        // segment_duration_s <= 0.05 -> uses 1.0
+        let pwm = solve_dynamic_fan_pwm(483.15, 333.15, 50.0, 0.5, 0.01);
+        assert!(pwm >= 0.0 && pwm <= 1.0);
+    }
+}
+

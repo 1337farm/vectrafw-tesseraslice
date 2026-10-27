@@ -418,3 +418,276 @@ impl VariableWidthWallPass {
         modulated_count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use crate::ecs_world::PerimeterLoopComponent;
+
+    fn meta(layer: u32, ring: u32) -> PerimeterLoopComponent {
+        PerimeterLoopComponent {
+            island_id: 1,
+            layer_index: layer,
+            concentric_ring_index: ring,
+            has_upper_neighbor: false,
+            has_lower_neighbor: false,
+        }
+    }
+
+    /// Thin rectangle `[0,0]..[10,1]` (thickness 1.0 mm, in the thin regime).
+    fn thin_rect() -> PolygonContour2D {
+        PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 1.0]],
+            signed_area_mm2: 10.0,
+        }
+    }
+
+    /// Thin rectangle with subdivided long edges, > 48 vertices to force the grid path.
+    fn thin_subdivided_rect(n_long: usize) -> PolygonContour2D {
+        let mut vertices = Vec::new();
+        for i in 0..=n_long {
+            let x = -10.0 + 20.0 * (i as f64) / (n_long as f64);
+            vertices.push([x, -0.4]);
+        }
+        for i in 0..=n_long {
+            let x = 10.0 - 20.0 * (i as f64) / (n_long as f64);
+            vertices.push([x, 0.4]);
+        }
+        PolygonContour2D {
+            vertices,
+            signed_area_mm2: 16.0,
+        }
+    }
+
+    #[test]
+    fn test_constructors_and_thin_region() {
+        let pass = VariableWidthWallPass::new(0.3, 0.6, 0.45);
+        assert_eq!(pass.min_width_mm, 0.3);
+        assert_eq!(pass.max_width_mm, 0.6);
+        assert_eq!(pass.nominal_width_mm, 0.45);
+        let d = VariableWidthWallPass::new_default();
+        assert_eq!(d, VariableWidthWallPass::new_default());
+        // Thin regime is [2*w_min, 2*w_max] = [0.5, 1.3]
+        assert!(d.is_thin_region(0.5));
+        assert!(d.is_thin_region(1.3));
+        assert!(d.is_thin_region(0.8));
+        assert!(!d.is_thin_region(0.499));
+        assert!(!d.is_thin_region(1.301));
+    }
+
+    #[test]
+    fn test_distance_point_to_segment_degenerate_and_normal() {
+        // Degenerate segment (a == b) takes the squared-distance branch.
+        let d = VariableWidthWallPass::distance_point_to_segment([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
+        assert!((d - 2.0f64.sqrt()).abs() < 1e-9);
+        // Normal projection onto the segment.
+        let d2 = VariableWidthWallPass::distance_point_to_segment([5.0, 3.0], [0.0, 0.0], [10.0, 0.0]);
+        assert!((d2 - 3.0).abs() < 1e-9);
+        // Projection clamped beyond an endpoint.
+        let d3 = VariableWidthWallPass::distance_point_to_segment([-4.0, 0.0], [0.0, 0.0], [10.0, 0.0]);
+        assert!((d3 - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_compute_local_thickness_variants() {
+        let pass = VariableWidthWallPass::new_default();
+
+        // Fewer than 3 vertices -> nominal * 2
+        let degenerate = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        assert_eq!(
+            pass.compute_local_thickness([0.0, 0.0], &degenerate, None),
+            pass.nominal_width_mm * 2.0
+        );
+
+        // Interior point of a thin rect: nearest opposing edge is 0.5 mm away.
+        let rect = thin_rect();
+        let d = pass.compute_local_thickness([5.0, 0.5], &rect, None);
+        assert!((d - 0.5).abs() < 1e-6, "d={d}");
+
+        // With ignore_vertex_idx set, adjacent edges are skipped but an opposing edge
+        // still yields a finite distance.
+        let d_ignored = pass.compute_local_thickness([5.0, 0.5], &rect, Some(0));
+        assert!(d_ignored < f64::MAX);
+
+        // A triangle with every edge skipped by the ignore set falls back to nominal * 2.
+        let tri = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [5.0, 5.0]],
+            signed_area_mm2: 25.0,
+        };
+        assert_eq!(
+            pass.compute_local_thickness([5.0, 1.0], &tri, Some(0)),
+            pass.nominal_width_mm * 2.0
+        );
+    }
+
+    #[test]
+    fn test_modulate_bead_widths_thin_and_non_thin() {
+        let pass = VariableWidthWallPass::new_default();
+        let rect = thin_rect();
+        let mut bead = ExtrusionBeadComponent {
+            vertices: vec![
+                // Mid-line point: thickness 0.5 -> thin -> target 0.25
+                BeadVertex { x: 5.0, y: 0.5, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                // Near-edge point: thickness 0.2 -> not thin -> unchanged
+                BeadVertex { x: 5.0, y: 0.2, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            ],
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+        pass.modulate_bead_widths(&mut bead, &rect);
+        assert!((bead.vertices[0].width_mm - 0.25).abs() < 1e-6, "w0={}", bead.vertices[0].width_mm);
+        assert!((bead.vertices[1].width_mm - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_medial_axis_beads_split_push_and_clear() {
+        let pass = VariableWidthWallPass::new_default();
+
+        // Subdivided L-shape: covers the split-with-push branch (len >= 2 then jump > 3 mm)
+        // and the clear branch.
+        let subdivided_l = PolygonContour2D {
+            vertices: vec![
+                [0.0, 0.0],
+                [5.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 10.0],
+                [0.0, 10.0],
+            ],
+            signed_area_mm2: 0.0,
+        };
+        let beads = pass.generate_medial_axis_variable_beads(&subdivided_l, 0.2, 0.2);
+        for b in &beads {
+            assert_eq!(b.role_tag, "Perimeter::VariableWidth");
+            assert!(!b.is_closed_loop);
+            assert!(b.vertices.len() >= 2);
+        }
+    }
+
+    #[test]
+    fn test_medial_axis_beads_grid_path_large_contour() {
+        let pass = VariableWidthWallPass::new_default();
+        let contour = thin_subdivided_rect(30);
+        assert!(contour.vertices.len() > 48);
+        let beads = pass.generate_medial_axis_variable_beads(&contour, 0.2, 0.2);
+        assert!(!beads.is_empty());
+        for b in &beads {
+            assert_eq!(b.role_tag, "Perimeter::VariableWidth");
+            for v in &b.vertices {
+                assert!(v.width_mm >= pass.min_width_mm && v.width_mm <= pass.max_width_mm);
+            }
+        }
+    }
+
+    #[test]
+    fn test_medial_axis_beads_too_few_vertices() {
+        let pass = VariableWidthWallPass::new_default();
+        let tri = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            signed_area_mm2: 0.5,
+        };
+        assert!(pass.generate_medial_axis_variable_beads(&tri, 0.2, 0.2).is_empty());
+        assert!(pass.generate_medial_axis_variable_bead(&tri, 0.2, 0.2).is_none());
+    }
+
+    #[test]
+    fn test_medial_axis_beads_duplicate_vertex_degenerate_edge() {
+        // Duplicate consecutive vertices create a zero-length edge, exercising the
+        // `else { 0.5 }` projection branch.
+        let pass = VariableWidthWallPass::new_default();
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 1.0]],
+            signed_area_mm2: 10.0,
+        };
+        let beads = pass.generate_medial_axis_variable_beads(&contour, 0.2, 0.2);
+        for b in &beads {
+            assert_eq!(b.role_tag, "Perimeter::VariableWidth");
+        }
+    }
+
+    #[test]
+    fn test_single_medial_axis_bead_grid_and_none() {
+        let pass = VariableWidthWallPass::new_default();
+
+        // Grid path (n > 48) produces a single bead.
+        let contour = thin_subdivided_rect(30);
+        let bead = pass.generate_medial_axis_variable_bead(&contour, 0.2, 0.2);
+        assert!(bead.is_some());
+        assert_eq!(bead.unwrap().role_tag, "Perimeter::VariableWidth");
+
+        // A large square has no thin regions -> None.
+        let big = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        assert!(pass.generate_medial_axis_variable_bead(&big, 0.2, 0.2).is_none());
+
+        // Non-grid path (n <= 48) on a thin rect produces a bead.
+        let thin = thin_rect();
+        let bead2 = pass.generate_medial_axis_variable_bead(&thin, 0.2, 0.2);
+        assert!(bead2.is_some());
+    }
+
+    #[test]
+    fn test_run_pass_clamps_anomalous_widths() {
+        let pass = VariableWidthWallPass::new_default();
+        let mut world = SliceWorld::new();
+
+        let narrow = world.spawn_perimeter(
+            meta(0, 0),
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+        let wide = world.spawn_perimeter(
+            meta(0, 1),
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.90, height_mm: 0.2 },
+                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.90, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Inner",
+            },
+        );
+        let non_perim = world.spawn_perimeter(
+            meta(0, 2),
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                ],
+                is_closed_loop: false,
+                role_tag: "Infill::Grid",
+            },
+        );
+        let single = world.spawn_perimeter(
+            meta(0, 3),
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 }],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Outer",
+            },
+        );
+
+        let count = pass.run_pass(&mut world);
+        assert_eq!(count, 2);
+        assert_eq!(world.beads[&narrow].vertices[0].width_mm, pass.min_width_mm);
+        assert_eq!(world.beads[&wide].vertices[0].width_mm, pass.max_width_mm);
+        // Non-perimeter role untouched
+        assert_eq!(world.beads[&non_perim].vertices[0].width_mm, 0.10);
+        // Single-vertex bead untouched
+        assert_eq!(world.beads[&single].vertices[0].width_mm, 0.10);
+    }
+}
