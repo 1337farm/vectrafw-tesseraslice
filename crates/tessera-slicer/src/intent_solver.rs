@@ -332,3 +332,63 @@ impl MultiObjectiveIntentSolver {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_overhang_wall_config_default() {
+        let c = OverhangWallConfig::default();
+        assert_eq!(c, OverhangWallConfig::new_default());
+    }
+
+    #[test]
+    fn test_solve_stage2_parameters_low_strength() {
+        let intent = IntentVector::new(0.5, 0.5, 0.3, 0.5, 0.5);
+        let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
+        assert!(!profile.enable_brick_stacking);
+        assert_eq!(profile.inner_wall_width_mm, 0.44);
+        assert_eq!(profile.max_part_fan_pwm, 255);
+    }
+
+    #[test]
+    fn test_solve_stage2_parameters_high_strength() {
+        let intent = IntentVector::new(0.5, 0.5, 0.9, 0.5, 0.5);
+        let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
+        assert!(profile.enable_brick_stacking);
+        assert!(profile.inner_wall_width_mm > 0.44);
+        assert!(profile.max_part_fan_pwm < 255);
+    }
+
+    #[test]
+    fn test_build_so3_rotation_matrix_180_flip() {
+        let rot = MultiObjectiveIntentSolver::build_so3_rotation_matrix_to_z([0.0, 0.0, -1.0]);
+        assert_eq!(rot, [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]);
+    }
+
+    #[test]
+    fn test_build_so3_rotation_matrix_normal() {
+        let rot = MultiObjectiveIntentSolver::build_so3_rotation_matrix_to_z([0.0, 0.0, 1.0]);
+        let aligned = MultiObjectiveIntentSolver::apply_so3_rotation(&rot, [0.0, 0.0, 1.0]);
+        assert!((aligned[0]).abs() < 1e-4);
+        assert!((aligned[1]).abs() < 1e-4);
+        assert!((aligned[2] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_apply_so3_rotation() {
+        let rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let p = MultiObjectiveIntentSolver::apply_so3_rotation(&rot, [1.0, 2.0, 3.0]);
+        assert_eq!(p, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn test_solve_stage1_orientation() {
+        let intent = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5);
+        let orient = MultiObjectiveIntentSolver::solve_stage1_orientation(
+            intent, [1.0, 0.0, 0.0], &[[0.0, 0.0, 1.0]],
+        );
+        assert!(orient.total_cost_j.is_finite());
+    }
+}

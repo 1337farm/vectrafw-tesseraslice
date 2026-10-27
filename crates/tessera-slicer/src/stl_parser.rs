@@ -232,6 +232,111 @@ impl Default for BinaryStlStreamParser {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use crate::ingest_vault::QuantizedTriangleMicron;
+
+    #[test]
+    fn test_default() {
+        let p = BinaryStlStreamParser::default();
+        assert_eq!(p.state, BinaryStlStreamParser::new().state);
+    }
+
+    #[test]
+    fn test_auto_centering_offset_finite() {
+        let mut p = BinaryStlStreamParser::new();
+        p.min_coords = [0.0, 0.0, -5.0];
+        p.max_coords = [10.0, 10.0, 5.0];
+        let off = p.auto_centering_offset();
+        assert_eq!(off[0], 110.0 - 5.0);
+        assert_eq!(off[1], 110.0 - 5.0);
+        assert_eq!(off[2], 5.0);
+    }
+
+    #[test]
+    fn test_auto_centering_offset_non_finite() {
+        let p = BinaryStlStreamParser::new();
+        let off = p.auto_centering_offset();
+        assert_eq!(off, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn test_feed_chunk_empty_file() {
+        // A file with 0 facets
+        let mut bytes = Vec::new();
+        // 80-byte header
+        bytes.extend_from_slice(&[0u8; 80]);
+        // 4-byte facet count = 0
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let mut parser = BinaryStlStreamParser::new();
+        let mut count = 0;
+        for chunk in bytes.chunks(32) {
+            count += parser.feed_chunk(chunk, |_| {}).unwrap();
+        }
+        assert!(parser.is_complete());
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_feed_chunk_non_finite_coordinate() {
+        // Build a minimal STL with a NaN vertex
+        let mut tri: ([[f32; 3]; 3], u16) = (
+            [[f32::NAN, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
+            0,
+        );
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&[tri], &mut stl_bytes);
+        let mut parser = BinaryStlStreamParser::new();
+        let mut result = Ok(0);
+        for chunk in stl_bytes.chunks(512) {
+            result = parser.feed_chunk(chunk, |_| {});
+            if result.is_err() { break; }
+        }
+        assert_eq!(result, Err(StlParseError::NonFiniteCoordinate));
+    }
+
+    #[test]
+    fn test_feed_chunk_coordinate_out_of_bounds() {
+        // Use a translation offset to trigger bounds check
+        let tri: ([[f32; 3]; 3], u16) = (
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
+            0,
+        );
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&[tri], &mut stl_bytes);
+        let mut parser = BinaryStlStreamParser::new();
+        parser.set_translation_offset([219.0, 0.0, 0.0]); // pushes x out of bounds
+        let mut result = Ok(0);
+        for chunk in stl_bytes.chunks(512) {
+            result = parser.feed_chunk(chunk, |_| {});
+            if result.is_err() { break; }
+        }
+        assert_eq!(result, Err(StlParseError::CoordinateOutOfBounds));
+    }
+
+    #[test]
+    fn test_feed_chunk_spillover() {
+        // Feed in 1-byte chunks to exercise spillover path
+        let tri: ([[f32; 3]; 3], u16) = (
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
+            0,
+        );
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&[tri], &mut stl_bytes);
+        let mut parser = BinaryStlStreamParser::new();
+        let mut total = 0;
+        for chunk in stl_bytes.chunks(1) {
+            let res = parser.feed_chunk(chunk, |_| {}).unwrap();
+            total += res;
+        }
+        assert!(parser.is_complete());
+        assert_eq!(total, 1);
+    }
+}
+
 /// Helper to serialize a slice of floating-point triangles into binary STL byte format.
 pub fn write_binary_stl_buffer(
     triangles_mm: &[([[f32; 3]; 3], u16)],

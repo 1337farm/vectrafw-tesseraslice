@@ -200,3 +200,101 @@ impl NeuroSymbolicSlmCompiler {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn test_parse_gbnf_json_not_object() {
+        let res = NeuroSymbolicSlmCompiler::parse_gbnf_json("not json");
+        assert!(res.is_err());
+        assert_eq!(res.unwrap_err(), "SLM JSON must be a top-level JSON object");
+    }
+
+    #[test]
+    fn test_parse_gbnf_json_missing_field() {
+        let res = NeuroSymbolicSlmCompiler::parse_gbnf_json(r#"{"speed": 0.5}"#);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_parse_gbnf_json_with_region_modifiers() {
+        let json = r#"{
+            "speed": 0.5,
+            "quality": 0.8,
+            "strength": 0.9,
+            "economy": 0.2,
+            "support_free": 0.4,
+            "region_modifiers": [
+                {"bbox": [0.0, 0.0, 0.0, 10.0, 10.0, 10.0], "force_brick_stacking": true, "perimeter_count_override": 5}
+            ]
+        }"#;
+        let res = NeuroSymbolicSlmCompiler::parse_gbnf_json(json).unwrap();
+        assert_eq!(res.region_modifiers.len(), 1);
+        assert!(res.region_modifiers[0].force_brick_stacking);
+        assert_eq!(res.region_modifiers[0].perimeter_count_override, 5);
+    }
+
+    #[test]
+    fn test_parse_gbnf_json_bbox_wrong_count() {
+        let json = r#"{
+            "speed": 0.5,
+            "quality": 0.8,
+            "strength": 0.9,
+            "economy": 0.2,
+            "region_modifiers": [
+                {"bbox": [0.0, 0.0, 0.0], "force_brick_stacking": false, "perimeter_count_override": 3}
+            ]
+        }"#;
+        let res = NeuroSymbolicSlmCompiler::parse_gbnf_json(json).unwrap();
+        // The modifier with wrong bbox count is skipped
+        assert!(res.region_modifiers.is_empty());
+    }
+
+    #[test]
+    fn test_compile_natural_language_prompt_keywords() {
+        let r1 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("strength structural bracket shear tough load");
+        assert!(r1.intent.strength > 0.5);
+        let r2 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("fast draft rapid speed");
+        assert!(r2.intent.speed > 0.5);
+        let r3 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("fine detail precision smooth quality");
+        assert!(r3.intent.quality > 0.5);
+        let r4 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("light economy minimal");
+        assert!(r4.intent.economy > 0.5);
+        let r5 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("supportless overhang");
+        assert!(r5.intent.support_free > 0.5);
+        let r6 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("random words here");
+        assert!(r6.intent.speed >= 0.0);
+    }
+
+    #[test]
+    fn test_eq_ignore_ascii_case() {
+        assert!(NeuroSymbolicSlmCompiler::eq_ignore_ascii_case("Hello", "hello"));
+        assert!(!NeuroSymbolicSlmCompiler::eq_ignore_ascii_case("Hello", "world"));
+    }
+
+    #[test]
+    fn test_parse_gbnf_json_region_modifier_no_bbox() {
+        let json = r#"{
+            "speed": 0.5,
+            "quality": 0.8,
+            "strength": 0.9,
+            "economy": 0.2,
+            "region_modifiers": [
+                {"force_brick_stacking": true, "perimeter_count_override": 3}
+            ]
+        }"#;
+        let res = NeuroSymbolicSlmCompiler::parse_gbnf_json(json).unwrap();
+        // Modifier without bbox is skipped
+        assert!(res.region_modifiers.is_empty());
+    }
+
+    #[test]
+    fn test_parse_gbnf_json_empty_region_modifiers() {
+        let json = r#"{"speed": 0.5, "quality": 0.5, "strength": 0.5, "economy": 0.5, "region_modifiers": []}"#;
+        let res = NeuroSymbolicSlmCompiler::parse_gbnf_json(json).unwrap();
+        assert!(res.region_modifiers.is_empty());
+    }
+}
