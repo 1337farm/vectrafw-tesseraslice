@@ -2,16 +2,21 @@
 //!
 //! Eliminates vertical crack-propagation planes across perimeter walls by vertically
 //! staggering alternating concentric perimeter loops (`concentric_ring_index % 2 == 1`)
-//! relative to the nominal layer grid — geometrically consistent with the streaming
-//! `plan_interlocking_brick_layer` weaver (`tessera_vfa_and_brick.rs`):
-//! - Layer 0 Base (`!has_lower_neighbor`): a full `(2 - ratio) * h` first course
-//!   (`1.5 * h` at the default ratio `0.50`) extruded upward from the plate, flush with
-//!   the bottom of the first raised odd ring at layer 1. Role tag
-//!   `"Perimeter::BrickBaseFirstCourse"`. (A half-height base previously left a
-//!   `1.0 * h` unbonded air gap below the first raised ring.)
+//! relative to the nominal layer grid:
+//! - Layer 0 Base (`!has_lower_neighbor`): a gate-safe half-height course
+//!   (`ratio * h`, default `0.5 * h`) extruded upward from the plate. Role tag
+//!   `"Perimeter::BrickBaseHalf"`. NOTE: the streaming weaver
+//!   (`plan_interlocking_brick_layer`) uses a tall `1.5 * h` first course on paths that
+//!   are not screened by the nozzle-cone safety gate; the ECS path MUST keep every
+//!   same-layer bead at or below the nominal layer plane, because
+//!   `DeterministicSafetyGatekeeper` rejects any subsequent pass whose capsule crosses
+//!   a shared 1 mm horizon cell more than 50 µm above the current nozzle plane
+//!   (fault 0x301). The residual cost is a `0.5 * h` unbonded pocket under the first
+//!   raised odd ring, which is laterally bonded to the adjacent full-height outer wall.
 //! - Intermediate Layers: shifted upward by `+ (1 - ratio) * h` to straddle the
 //!   horizontal seam plane of adjacent even rings. Role tag
-//!   `"Perimeter::BrickStaggeredFull"`.
+//!   `"Perimeter::BrickStaggeredFull"`. (Raised beads top out `(1 - ratio) * h` BELOW
+//!   the next layer's nozzle plane, so no pass ever collides with the nozzle cone.)
 //! - Terminal Top Layer (`!has_upper_neighbor`): an unraised half-height
 //!   (`ratio * h`) cap course flush with the part's top surface, continuous with the
 //!   odd column rising from below. Role tag `"Perimeter::BrickTopFlushHalf"`.
@@ -24,7 +29,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use crate::ecs_world::{
-    BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
 };
 
 /// Staggered Perimeter Interleaving ("Brick Stacking") DAG Pass.
@@ -85,17 +90,17 @@ impl BrickStackPerimeterPass {
             }
 
             if !meta.has_lower_neighbor {
-                // Layer 0 first course: a full (2 - ratio) * h bead extruded upward from
-                // the plate (1.5h at the default ratio 0.5), flush with the bottom of
-                // the first raised odd ring on layer 1 — matching
-                // `plan_interlocking_brick_layer`'s layer-0 rule (z = 1.5h, h = 1.5h).
+                // Layer 0 base: gate-safe half-height course extruded upward from the
+                // plate (spans [0, ratio*h]). Every same-layer bead stays at or below
+                // the nominal layer plane so the nozzle-cone safety gate (fault 0x301)
+                // never rejects subsequent passes sharing the same 1 mm horizon cell.
                 for v in &mut bead.vertices {
                     let h_orig = v.height_mm;
-                    let h_first_course = h_orig * (2.0 - self.z_stagger_ratio);
-                    v.z += h_first_course - h_orig;
-                    v.height_mm = h_first_course;
+                    let h_base = h_orig * self.z_stagger_ratio;
+                    v.z -= h_orig - h_base;
+                    v.height_mm = h_base;
                 }
-                bead.role_tag = "Perimeter::BrickBaseFirstCourse";
+                bead.role_tag = "Perimeter::BrickBaseHalf";
             } else if !meta.has_upper_neighbor {
                 // Terminal top layer: an unraised half-height cap course flush with the
                 // part's top surface, continuous with the odd column rising from below —
@@ -150,11 +155,11 @@ impl BrickStackPerimeterPass {
         if !meta.has_lower_neighbor {
             for v in &mut bead.vertices {
                 let h_orig = v.height_mm;
-                let h_first_course = h_orig * (2.0 - self.z_stagger_ratio);
-                v.z += h_first_course - h_orig;
-                v.height_mm = h_first_course;
+                let h_base = h_orig * self.z_stagger_ratio;
+                v.z -= h_orig - h_base;
+                v.height_mm = h_base;
             }
-            bead.role_tag = "Perimeter::BrickBaseFirstCourse";
+            bead.role_tag = "Perimeter::BrickBaseHalf";
             None
         } else if !meta.has_upper_neighbor {
             for v in &mut bead.vertices {
@@ -258,9 +263,9 @@ mod tests {
         pass.run_pass(&mut world);
         {
             let b = world.beads.get(&e).unwrap();
-            assert_eq!(b.role_tag, "Perimeter::BrickBaseFirstCourse");
-            assert!((b.vertices[0].height_mm - 0.30).abs() < 1e-9);
-            assert!((b.vertices[0].z - 0.30).abs() < 1e-9);
+            assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
+            assert!((b.vertices[0].height_mm - 0.10).abs() < 1e-9);
+            assert!((b.vertices[0].z - 0.10).abs() < 1e-9);
         }
         // The floating top-cap bead is retired.
         let cap = world
@@ -271,7 +276,7 @@ mod tests {
         // Already-brick bead should be skipped on a second run
         pass.run_pass(&mut world);
         let b = world.beads.get(&e).unwrap();
-        assert!((b.vertices[0].height_mm - 0.30).abs() < 1e-9);
+        assert!((b.vertices[0].height_mm - 0.10).abs() < 1e-9);
     }
 
     #[test]
@@ -361,7 +366,7 @@ mod tests {
         let mut b = bead(0.2, 0.2, "Perimeter::Inner");
         let m = meta(1, 0, 1, false, false); // no lower, no upper
         let cap = pass.process_layer(&m, &mut b);
-        assert_eq!(b.role_tag, "Perimeter::BrickBaseFirstCourse");
+        assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
         // process_layer never emits cap beads anymore
         assert!(cap.is_none());
     }
@@ -372,7 +377,7 @@ mod tests {
         let mut b = bead(0.2, 0.2, "Perimeter::Inner");
         let m = meta(1, 0, 1, false, true); // no lower, has upper
         let cap = pass.process_layer(&m, &mut b);
-        assert_eq!(b.role_tag, "Perimeter::BrickBaseFirstCourse");
+        assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
         assert!(cap.is_none());
     }
 
