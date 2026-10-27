@@ -73,6 +73,32 @@ impl BrickStackPerimeterPass {
         )> = Vec::new();
 
         for (entity_id, meta) in target_entities {
+            // Check draft angle from adjacent lower layer
+            let mut exceeds_draft_angle = false;
+            if meta.layer_index > 0 {
+                let lower_key = (meta.island_id, meta.layer_index - 1, meta.concentric_ring_index);
+                if let Some(&lower_id) = ring_lookup.get(&lower_key) {
+                    if let (Some(curr_bead), Some(lower_bead)) = (world.beads.get(&entity_id), world.beads.get(&lower_id)) {
+                        if !curr_bead.vertices.is_empty() && !lower_bead.vertices.is_empty() {
+                            let curr_v = &curr_bead.vertices[0];
+                            let lower_v = &lower_bead.vertices[0];
+                            let dx = curr_v.x - lower_v.x;
+                            let dy = curr_v.y - lower_v.y;
+                            let dz = curr_v.z - lower_v.z;
+                            let xy_dist = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                            // tan(angle) = xy_dist / dz. 15 degrees = 0.2679
+                            if dz > 1e-4 && (xy_dist / dz) > 0.2679 {
+                                exceeds_draft_angle = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if exceeds_draft_angle {
+                continue;
+            }
+
             let Some(bead) = world.beads.get_mut(&entity_id) else {
                 continue;
             };
@@ -166,7 +192,7 @@ impl BrickStackPerimeterPass {
         meta: &PerimeterLoopComponent,
         bead: &mut ExtrusionBeadComponent,
     ) -> Option<(PerimeterLoopComponent, ExtrusionBeadComponent)> {
-        if meta.concentric_ring_index % 2 == 0 {
+        if meta.concentric_ring_index % 2 == 0 || meta.concentric_ring_index < 1 {
             return None;
         }
         if !meta.has_lower_neighbor {

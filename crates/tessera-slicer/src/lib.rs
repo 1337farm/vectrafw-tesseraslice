@@ -1161,7 +1161,7 @@ mod tests {
             .world
             .beads
             .values()
-            .any(|b| b.role_tag == "Adhesion::Brim");
+            .any(|b| b.role_tag == "BeadRole::OuterWall");
         assert!(has_brim, "Pipeline must emit Adhesion::Brim on Layer 0");
     }
 

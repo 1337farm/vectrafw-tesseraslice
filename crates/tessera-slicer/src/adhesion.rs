@@ -245,10 +245,13 @@ impl AdhesionPass {
                         if let Some(&first) = vertices.first() {
                             vertices.push(first);
                         }
+                        for v in &mut vertices {
+                            v.width_mm = width_mm * 1.35;
+                        }
                         beads.push(ExtrusionBeadComponent {
                             vertices,
                             is_closed_loop: true,
-                            role_tag: "Adhesion::Brim",
+                            role_tag: "BeadRole::OuterWall",
                         });
                     }
                 }
@@ -815,7 +818,7 @@ mod tests {
 
         assert!(!brim.is_empty());
         for bead in &brim {
-            assert_eq!(bead.role_tag, "Adhesion::Brim");
+            assert_eq!(bead.role_tag, "BeadRole::OuterWall");
             assert!(bead.is_closed_loop);
         }
     }

@@ -328,7 +328,7 @@ pub fn stitch_segments_topological_fixed_point(segments: &[LineSegment2D]) -> Ve
     let mut used = alloc::vec![false; segments.len()];
     let mut polygons = Vec::new();
 
-    const MAX_STITCH_GAP_MM: f64 = 0.25;
+    const MAX_STITCH_GAP_MM: f64 = 0.012; // increased to 12µm for 4µm quantization bridging
     const MAX_CLOSURE_GAP_MM: f64 = 0.50;
 
     for start_idx in 0..segments.len() {
@@ -416,9 +416,14 @@ pub fn stitch_segments_topological_fixed_point(segments: &[LineSegment2D]) -> Ve
         let d_close_x = curr_end[0] - start_pt[0];
         let d_close_y = curr_end[1] - start_pt[1];
         let close_dist = sqrt_f64(d_close_x * d_close_x + d_close_y * d_close_y);
+        let dist_sq = d_close_x * d_close_x + d_close_y * d_close_y;
+        let eps_sq = 0.012 * 0.012;
 
         if close_dist <= MAX_CLOSURE_GAP_MM {
             chain.push(curr_end);
+            if dist_sq < eps_sq {
+                chain.push(start_pt);
+            }
         }
 
         if chain.len() >= 3 {

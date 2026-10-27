@@ -66,9 +66,24 @@ impl FirstLayerRheologyPass {
                 let dx = second.x - first.x;
                 let dy = second.y - first.y;
                 let norm = vectra_core::math::sqrt_f64(dx * dx + dy * dy).max(1e-6);
+
+                // Compute feature diameter bounding box
+                let mut min_x = first.x;
+                let mut max_x = first.x;
+                let mut min_y = first.y;
+                let mut max_y = first.y;
+                for v in &bead.vertices {
+                    if v.x < min_x { min_x = v.x; }
+                    if v.x > max_x { max_x = v.x; }
+                    if v.y < min_y { min_y = v.y; }
+                    if v.y > max_y { max_y = v.y; }
+                }
+                let feat_dia = (max_x - min_x).max(max_y - min_y);
+                let wipe_len = self.guillotine_wipe_length_mm.min(0.5 * feat_dia);
+
                 let wipe_vertex = BeadVertex {
-                    x: first.x + (dx / norm) * self.guillotine_wipe_length_mm,
-                    y: first.y + (dy / norm) * self.guillotine_wipe_length_mm,
+                    x: first.x + (dx / norm) * wipe_len,
+                    y: first.y + (dy / norm) * wipe_len,
                     z: first.z, // Zero-lift tangential shear wipe
                     width_mm: 0.0, // Zero extrusion during guillotine shear wipe
                     height_mm: first.height_mm,
