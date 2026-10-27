@@ -135,17 +135,28 @@ impl Ad5mVirtualTwin {
         // LIS2DW12 low-noise accelerometer floor (~90 ug/sqrt(Hz) * sqrt(3200) ~ 5.1 mg = 49.9 mm/s^2)
         let noise_floor_mms2 = (self.accelerometer_noise_density_ug_sqrt_hz * 1e-6 * 9806.65) * 3200.0f32.sqrt();
 
-        // 3. Extract commanded toolpath acceleration profiles from spline packets
-        let packets_to_simulate = if spline_packets.len() > 64 {
-            &spline_packets[..64]
+        // 3. Extract commanded toolpath acceleration profiles from spline packets.
+        // Sample up to 64 packets uniformly across the ENTIRE authentic toolpath
+        // rather than only the head of the stream: a job's first packets are the flat
+        // bottom skin, whose constant-velocity scanlines carry no acceleration
+        // transients, so nothing excites the structure there. Striding captures the
+        // curved perimeters and infill where structural ringing is actually excited.
+        let sample_stride = if spline_packets.len() > 64 {
+            (spline_packets.len() + 63) / 64
         } else {
-            spline_packets
+            1
         };
+        let mut packets_to_simulate: Vec<&VectraIrQuinticSplinePacket> = Vec::with_capacity(64);
+        let mut idx = 0usize;
+        while packets_to_simulate.len() < 64 && idx < spline_packets.len() {
+            packets_to_simulate.push(&spline_packets[idx]);
+            idx += sample_stride;
+        }
         let mut a_cmd_x = Vec::new();
         let mut a_cmd_y = Vec::new();
         let mut is_ringing_phase = Vec::new();
 
-        for pkt in packets_to_simulate {
+        for pkt in &packets_to_simulate {
             let dur_ticks = pkt.duration_ticks.clamp(1, 100);
             let dt_pkt = dur_ticks as f32 * 0.00025;
             let inv_dt_sq = 1.0 / (dt_pkt * dt_pkt);
