@@ -20,6 +20,9 @@ pub const GPIOA_STEP_CLEAR_MASK: u32 = 1 << (Y_STEP_PIN as u32 + 16); // Reset P
 pub const GPIOC_STEP_CLEAR_MASK: u32 =
     (1 << (X_STEP_PIN as u32 + 16)) | (1 << (Z_STEP_PIN as u32 + 16)); // Reset PC1 (X-Step), PC4 (Z-Step)
 
+pub static GPIOA_STEP_CLEAR_MASK_STATIC: u32 = GPIOA_STEP_CLEAR_MASK;
+pub static GPIOC_STEP_CLEAR_MASK_STATIC: u32 = GPIOC_STEP_CLEAR_MASK;
+
 /// Circular DMA buffer frame holding 32-bit `GPIOx_PBSC` masks across the 10 sub-ticks
 /// of a single $250\ \mu\text{s}$ kinodynamic frame, alongside signed step pulse tallies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,11 +396,13 @@ pub unsafe fn init_step_dma_engine() {
     // 3. Configure TIM1 for 40 kHz Sub-Tick DMA Engine (144 MHz / 3600 = 40 kHz, 25 us)
     write_volatile((TIM1_BASE + 0x28) as *mut u32, 0); // TIM1_PSC = 0
     write_volatile((TIM1_BASE + 0x2C) as *mut u32, TIM1_ARR_40KHZ); // TIM1_ARR = 3599
-    write_volatile((TIM1_BASE + 0x34) as *mut u32, TIM1_CCR1_1US_CLEAR); // TIM1_CCR1 = 144 (1.0 us)
+    write_volatile((TIM1_BASE + 0x34) as *mut u32, 3455); // TIM1_CCR1 = 3455 (SET event)
+    write_volatile((TIM1_BASE + 0x38) as *mut u32, 3455); // TIM1_CCR2 = 3455 (SET event)
+    write_volatile((TIM1_BASE + 0x40) as *mut u32, 3599); // TIM1_CCR4 = 3599 (CLEAR event)
 
     // Enable DMA requests on CC1 (Bit 9) and CC2 (Bit 10) in TIM1_DIER
     let tim1_dier = (TIM1_BASE + 0x0C) as *mut u32;
-    write_volatile(tim1_dier, read_volatile(tim1_dier) | (1 << 9) | (1 << 10));
+    write_volatile(tim1_dier, read_volatile(tim1_dier) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12));
 
     // 4. Configure DMA1 Channel 2 (TIM1_CH1 -> GPIOA->PBSC 0x4001_0810)
     write_volatile(
@@ -430,7 +435,38 @@ pub unsafe fn init_step_dma_engine() {
         (1 << 4) | (1 << 5) | (1 << 7) | (0b10 << 8) | (0b10 << 10) | (0b10 << 12) | 1,
     );
 
-    // 6. Start TIM1 Counter (CEN = Bit 0)
+    // 6. Configure DMA1 Channel 5 (TIM1_UP -> GPIOC->PBSC 0x4001_1010 CLEAR mask)
+    write_volatile(
+        (DMA1_BASE + 0x005C) as *mut u32,
+        (GPIOC_BASE + GPIO_PBSC_OFFSET) as u32,
+    );
+    write_volatile(
+        (DMA1_BASE + 0x0060) as *mut u32,
+        (&raw const GPIOC_STEP_CLEAR_MASK_STATIC) as *const u32 as usize as u32,
+    );
+    write_volatile((DMA1_BASE + 0x0058) as *mut u32, 1);
+    // CCR: DIR=1, CIRC=1, MINC=0, PSIZE=32-bit, MSIZE=32-bit, PL=High, EN=1
+    write_volatile(
+        (DMA1_BASE + 0x0054) as *mut u32,
+        (1 << 4) | (1 << 5) | (0b10 << 8) | (0b10 << 10) | (0b10 << 12) | 1,
+    );
+
+    // 7. Configure DMA1 Channel 4 (TIM1_CH4 -> GPIOA->PBSC 0x4001_0810 CLEAR mask)
+    write_volatile(
+        (DMA1_BASE + 0x0048) as *mut u32,
+        (GPIOA_BASE + GPIO_PBSC_OFFSET) as u32,
+    );
+    write_volatile(
+        (DMA1_BASE + 0x004C) as *mut u32,
+        (&raw const GPIOA_STEP_CLEAR_MASK_STATIC) as *const u32 as usize as u32,
+    );
+    write_volatile((DMA1_BASE + 0x0044) as *mut u32, 1);
+    write_volatile(
+        (DMA1_BASE + 0x0040) as *mut u32,
+        (1 << 4) | (1 << 5) | (0b10 << 8) | (0b10 << 10) | (0b10 << 12) | 1,
+    );
+
+    // 8. Start TIM1 Counter (CEN = Bit 0)
     let tim1_cr1 = (TIM1_BASE + 0x00) as *mut u32;
     write_volatile(tim1_cr1, read_volatile(tim1_cr1) | 1);
 }

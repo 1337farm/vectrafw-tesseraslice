@@ -284,3 +284,35 @@ impl PrintStartSequenceCoordinator {
         matches!(self.stage, PrintStartStage::ReadyToStream)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_split_mcu_homing_uart5_halt_within_250us() {
+        let mut coord = SplitMcuHomingCoordinator::new();
+        coord.begin_homing_sequence();
+        coord.on_z_endstop_latch(); // Move to CoarseSearch25MmS
+
+        // Assert the state is CoarseSearch25MmS
+        assert_eq!(coord.state, SplitMcuHomingState::CoarseSearch25MmS);
+
+        // Simulate receiving an interrupt frame from UART1 (Toolhead E-Board)
+        let irq_frame = SplitMcuHomingInterruptFrame::new(HomingSwitchId::XAxisPa15);
+        let halt_cmd = coord.on_uart1_rx_interrupt_frame(irq_frame.to_bytes());
+
+        // Assert that the coordinator returns the emergency halt frame for UART5 immediately
+        let expected_cmd = [
+            MAINBOARD_EMERGENCY_HALT_HEADER[0],
+            MAINBOARD_EMERGENCY_HALT_HEADER[1],
+            HomingSwitchId::XAxisPa15 as u8,
+            0xFF,
+        ];
+
+        assert_eq!(halt_cmd, Some(expected_cmd));
+
+        // Assert the state transitioned correctly
+        assert_eq!(coord.state, SplitMcuHomingState::Retracting5Mm);
+    }
+}

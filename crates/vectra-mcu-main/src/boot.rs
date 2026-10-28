@@ -71,7 +71,6 @@ pub fn compute_vector_table_image(
 
     table[VECTOR_PVD_IRQ_SLOT] = (APP_VECTOR_TABLE_BASE + 0x300) | 1;
     table[VECTOR_EXTI4_IRQ_SLOT] = (APP_VECTOR_TABLE_BASE + 0x310) | 1;
-    table[VECTOR_TIM1_CC1_IRQ_SLOT] = (APP_VECTOR_TABLE_BASE + 0x320) | 1;
     table[VECTOR_EXTI15_10_IRQ_SLOT] = (APP_VECTOR_TABLE_BASE + 0x330) | 1;
     table[VECTOR_UART5_IRQ_SLOT] = (APP_VECTOR_TABLE_BASE + 0x340) | 1;
 
@@ -184,9 +183,6 @@ mod bare_metal {
         table[VECTOR_EXTI4_IRQ_SLOT] = VectorEntry {
             handler: EXTI4_IRQHandler,
         };
-        table[VECTOR_TIM1_CC1_IRQ_SLOT] = VectorEntry {
-            handler: TIM1_CC1_IRQHandler,
-        };
         table[VECTOR_EXTI15_10_IRQ_SLOT] = VectorEntry {
             handler: EXTI15_10_IRQHandler,
         };
@@ -233,12 +229,6 @@ mod bare_metal {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn TIM1_CC1_IRQHandler() {
-        let tim1 = Tim1RegisterBlock::tim1();
-        let gpioa = GpioRegisterBlock::gpioa();
-        let gpioc = GpioRegisterBlock::gpioc();
-        MAINBOARD_DISPATCHER.on_tim1_cc1_irq_with_status(tim1, gpioa, gpioc);
-    }
 
     #[no_mangle]
     pub unsafe extern "C" fn EXTI4_IRQHandler() {
