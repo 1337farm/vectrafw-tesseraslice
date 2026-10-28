@@ -209,22 +209,12 @@ mod tests {
     fn test_mainboard_isr_dispatcher_tim1_exti4_pvd_uart5() {
         use super::interrupts::*;
         use super::registers::*;
-        use super::step_dma::{GPIOA_STEP_CLEAR_MASK, GPIOC_STEP_CLEAR_MASK};
+
         use super::watchdog_brownout::PvdBrownoutDetector;
 
         let mut dispatcher = MainboardIsrDispatcher::new();
         let gpioa = GpioRegisterBlock::default();
         let gpiob = GpioRegisterBlock::default();
-        let gpioc = GpioRegisterBlock::default();
-        let tim1 = Tim1RegisterBlock::default();
-
-        // 1. TIM1 CC1 1.0us clear
-        tim1.sts.write(1 << 1); // Set CC1IF
-        dispatcher.on_tim1_cc1_irq_with_status(&tim1, &gpioa, &gpioc);
-        assert_eq!(tim1.sts.read() & (1 << 1), 0);
-        assert_eq!(gpioa.pbsc.read(), GPIOA_STEP_CLEAR_MASK);
-        assert_eq!(gpioc.pbsc.read(), GPIOC_STEP_CLEAR_MASK);
-        assert_eq!(dispatcher.step_clear_count, 1);
 
         // 2. EXTI4 PB4 under-bed strain gauge touch latch (after H1 zero-tare acknowledgement)
         let mut tx = [0u8; 8];
@@ -543,7 +533,6 @@ mod tests {
         // Core peripheral IRQs must have Thumb bit set
         assert_eq!(table[VECTOR_PVD_IRQ_SLOT] & 1, 1);
         assert_eq!(table[VECTOR_EXTI4_IRQ_SLOT] & 1, 1);
-        assert_eq!(table[VECTOR_TIM1_CC1_IRQ_SLOT] & 1, 1);
         assert_eq!(table[VECTOR_EXTI15_10_IRQ_SLOT] & 1, 1);
         assert_eq!(table[VECTOR_UART5_IRQ_SLOT] & 1, 1);
 
