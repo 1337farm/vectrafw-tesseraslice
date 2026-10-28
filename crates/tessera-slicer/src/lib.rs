@@ -1558,7 +1558,7 @@ mod tests {
             .world
             .beads
             .values()
-            .filter(|b| b.role_tag == "Perimeter::Outer" && b.vertices[0].z > 0.3)
+            .filter(|b| b.role_tag == "Perimeter::Outer" && b.vertices.iter().any(|v| v.z > 0.3))
             .next()
             .unwrap();
         assert!(
