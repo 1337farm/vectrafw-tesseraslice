@@ -250,7 +250,7 @@ impl TesseraStreamingPipeline {
         }
         ScarfJointSeamPass::new_default().run_pass(&mut self.world);
         let rheo = FirstLayerRheologyPass::new_default();
-        rheo.run_pass(&mut self.world);
+        rheo.step_first_layer_rheology_pass(&mut self.world);
 
         let (layer_temp_c, base_fan_pwm) = rheo.thermal_profile_for_layer(
             self.base_nozzle_temp_c,
@@ -893,7 +893,7 @@ impl TesseraStreamingPipeline {
 
         // 8. Rheology and layer thermal ramping
         let rheo = FirstLayerRheologyPass::new_default();
-        rheo.run_pass(&mut self.world);
+        rheo.step_first_layer_rheology_pass(&mut self.world);
 
         let (layer_temp_c, base_fan_pwm) = rheo.thermal_profile_for_layer(
             self.base_nozzle_temp_c,

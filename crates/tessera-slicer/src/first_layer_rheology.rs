@@ -48,7 +48,7 @@ impl FirstLayerRheologyPass {
 
     /// Applies hydrostatic de-squish relief on Layers 1–2 and appends a zero-lift tangential
     /// guillotine shear wipe vertex to closed perimeter loops.
-    pub fn run_pass(&self, world: &mut SliceWorld) {
+    pub fn step_first_layer_rheology_pass(&self, world: &mut SliceWorld) {
         for (id, meta) in &world.perimeters {
             let Some(bead) = world.beads.get_mut(id) else {
                 continue;
@@ -57,6 +57,11 @@ impl FirstLayerRheologyPass {
             if meta.layer_index == 1 || meta.layer_index == 2 {
                 for v in &mut bead.vertices {
                     v.width_mm *= self.layer_1_2_desquish_ratio;
+                }
+                if meta.layer_index == 1 {
+                    for v in &mut bead.vertices { v.z += 0.035; }
+                } else if meta.layer_index == 2 {
+                    for v in &mut bead.vertices { v.z += 0.015; }
                 }
             }
 

@@ -39,7 +39,7 @@ use vectra_motion::proactive_controller::{
 use vectra_motion::spline_evaluator::NonCausalSplineWindowBuffer;
 use vectra_motion::vibration_control::ClosedLoopActiveVibrationDamper;
 use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
-use vectra_safety::thermal_observer::{LuenbergerThermalObserver, ThermalObserverStatus};
+use vectra_safety::thermal_observer::{LuenbergerThermalObserver, ThermalObserverStatus, LuenbergerHotendObserver, HotendSafetyStatus};
 
 /// Designs a 62-tap normalized symmetric Blackman-Harris FIR half-window kernel for `cutoff_hz`.
 fn design_fir_kernel(cutoff_hz: f32) -> [f32; HALF_WINDOW + 1] {
@@ -79,6 +79,7 @@ pub struct Core0HostExecutive {
     pub pipeline: TesseraStreamingPipeline,
     pub safety_gate: DeterministicSafetyGatekeeper,
     pub thermal_observer: LuenbergerThermalObserver,
+    pub hotend_observer: LuenbergerHotendObserver,
     pub dsp_rls: HiFi4DspRlsTracker,
     pub ui: EmbeddedTouchUi,
     pub usb_status: UsbIngestionStatus,
@@ -101,6 +102,7 @@ impl Core0HostExecutive {
             pipeline: TesseraStreamingPipeline::new(default_intent, 220.0),
             safety_gate: DeterministicSafetyGatekeeper::new_ad5m_default(),
             thermal_observer: LuenbergerThermalObserver::ad5m_50w_ceramic_default(),
+            hotend_observer: LuenbergerHotendObserver::new(25.0),
             dsp_rls: HiFi4DspRlsTracker::new_ad5m_default(),
             ui: EmbeddedTouchUi::new(),
             usb_status: UsbIngestionStatus::MountedStreamingPass1,
@@ -205,7 +207,14 @@ impl Core0HostExecutive {
     }
 
     /// Steps the Luenberger Thermal State Observer (`Gate 3`) at $10\text{ Hz}$.
-    pub fn step_thermal_safety_observer(&mut self, hotend_pwm: u8, dt_sec: f32) -> bool {
+    pub fn step_thermal_safety_observer(&mut self, hotend_pwm: u8, dt_sec: f32, future_800ms_vol_flow_mm3_s: f32, sg_result: u16) -> bool {
+        let status = self.hotend_observer.tick(self.hotend_actual_c, 25.0, hotend_pwm as f32 / 255.0, future_800ms_vol_flow_mm3_s, sg_result);
+        if status == HotendSafetyStatus::ThermistorDecoupled {
+            self.safety_fault_code = Some(0x203);
+            self.hotend_target_c = 0.0;
+            self.bed_target_c = 0.0;
+            return false;
+        }
         match self
             .thermal_observer
             .step_observer(hotend_pwm, self.hotend_actual_c, dt_sec)

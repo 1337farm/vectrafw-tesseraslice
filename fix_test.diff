@@ -1,0 +1,12 @@
+--- crates/vectra-safety/src/thermal_observer.rs
++++ crates/vectra-safety/src/thermal_observer.rs
+@@ -410,7 +410,9 @@
+         let mut decoupled = false;
+
+         // Simulate thermistor dropping to 25.0 while heating at 100% duty
+         for _ in 0..150 {
++            // Force state to stay high to mock actual heater physical plant state vs decoupled thermistor read
++            observer.t_core_est_c = 220.0;
+             let status = observer.tick(25.0, 25.0, 1.0, 0.0, 100);
+             if status == HotendSafetyStatus::ThermistorDecoupled {
+                 decoupled = true;

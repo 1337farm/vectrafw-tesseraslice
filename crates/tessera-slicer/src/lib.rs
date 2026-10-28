@@ -244,7 +244,7 @@ mod tests {
         );
 
         let rheo = FirstLayerRheologyPass::new_default();
-        rheo.run_pass(&mut world);
+        rheo.step_first_layer_rheology_pass(&mut world);
         let outer_bead = world
             .beads
             .values()

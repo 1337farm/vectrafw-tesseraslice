@@ -1,0 +1,11 @@
+--- crates/tessera-slicer/src/lib.rs
++++ crates/tessera-slicer/src/lib.rs
+@@ -244,7 +244,7 @@
+         // First Layer Rheology test
+         let rheo = FirstLayerRheologyPass::new_default();
+         assert_eq!(rheo.thermal_profile_for_layer(210.0, 255, 0), (222.0, 0));
+-        rheo.run_pass(&mut world);
++        rheo.step_first_layer_rheology_pass(&mut world);
+
+         // Test bridging
+         let br = BridgingFlowPass::new_default();

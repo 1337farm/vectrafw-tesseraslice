@@ -1,0 +1,18 @@
+--- crates/vectra-host/src/executive.rs
++++ crates/vectra-host/src/executive.rs
+@@ -209,7 +209,14 @@
+     }
+
+     /// Steps the Luenberger Thermal State Observer (`Gate 3`) at $10\text{ Hz}$.
+-    pub fn step_thermal_safety_observer(&mut self, hotend_pwm: u8, dt_sec: f32) -> bool {
++    pub fn step_thermal_safety_observer(&mut self, hotend_pwm: u8, dt_sec: f32, future_800ms_vol_flow_mm3_s: f32, sg_result: u16) -> bool {
++        let status = self.hotend_observer.tick(self.hotend_actual_c, 25.0, hotend_pwm as f32 / 255.0, future_800ms_vol_flow_mm3_s, sg_result);
++        if status == HotendSafetyStatus::ThermistorDecoupled {
++            self.safety_fault_code = Some(0x203);
++            self.hotend_target_c = 0.0;
++            self.bed_target_c = 0.0;
++            return false;
++        }
+         match self
+             .thermal_observer
+             .step_observer(hotend_pwm, self.hotend_actual_c, dt_sec)

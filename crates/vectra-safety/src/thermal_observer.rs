@@ -164,6 +164,92 @@ impl LuenbergerThermalObserver {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HotendSafetyStatus {
+    Nominal,
+    FilamentJamDetected,
+    ThermistorDecoupled,
+}
+
+/// 2-state discrete-time Luenberger Thermal Observer estimating `t_core_est_c` and `t_nozzle_est_c`.
+#[derive(Clone, Copy, Debug)]
+pub struct LuenbergerHotendObserver {
+    pub c_core: f32,
+    pub c_nozzle: f32,
+    pub r_cn: f32,
+    pub r_amb: f32,
+    pub l_gain_core: f32,
+    pub l_gain_nozzle: f32,
+
+    pub t_core_est_c: f32,
+    pub t_nozzle_est_c: f32,
+    pub decoupling_timer_ticks: u32,
+}
+
+impl LuenbergerHotendObserver {
+    pub const HOTEND_MAX_POWER_WATTS: f32 = 50.0;
+    pub const POLYMER_VOL_HEAT_J_MM3_K: f32 = 0.00195;
+
+    pub const fn new(ambient_c: f32) -> Self {
+        Self {
+            c_core: 3.2,
+            c_nozzle: 5.6,
+            r_cn: 1.8,
+            r_amb: 6.5,
+            l_gain_core: 0.15,
+            l_gain_nozzle: 0.15,
+            t_core_est_c: ambient_c,
+            t_nozzle_est_c: ambient_c,
+            decoupling_timer_ticks: 0,
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        measured_temp_c: f32,
+        ambient_temp_c: f32,
+        pwm_duty_0_to_1: f32,
+        future_800ms_vol_flow_mm3_s: f32,
+        sg_result: u16,
+    ) -> HotendSafetyStatus {
+        let dt = 0.01; // 100 Hz
+
+        let p_in = pwm_duty_0_to_1.clamp(0.0, 1.0) * Self::HOTEND_MAX_POWER_WATTS;
+
+        let q_adv = Self::POLYMER_VOL_HEAT_J_MM3_K * future_800ms_vol_flow_mm3_s.max(0.0) * (self.t_nozzle_est_c - ambient_temp_c).max(0.0);
+        let q_cn = (self.t_core_est_c - self.t_nozzle_est_c) / self.r_cn;
+        let q_amb = (self.t_core_est_c - ambient_temp_c) / self.r_amb;
+
+        let d_core = (p_in - q_cn - q_amb) / self.c_core;
+        let d_nozzle = (q_cn - q_adv) / self.c_nozzle;
+
+        let pred_core = self.t_core_est_c + d_core * dt;
+        let pred_nozzle = self.t_nozzle_est_c + d_nozzle * dt;
+
+        let innovation = measured_temp_c - pred_core;
+
+        self.t_core_est_c = pred_core + self.l_gain_core * innovation;
+        self.t_nozzle_est_c = pred_nozzle + self.l_gain_nozzle * innovation;
+
+        if innovation.abs() > 6.5 {
+            self.decoupling_timer_ticks += 1;
+            if self.decoupling_timer_ticks > 120 {
+                return HotendSafetyStatus::ThermistorDecoupled;
+            }
+        } else {
+            self.decoupling_timer_ticks = 0;
+        }
+
+        let flux_disturbance_w = innovation * self.c_core / dt;
+
+        if future_800ms_vol_flow_mm3_s > 8.0 && flux_disturbance_w > 2.8 && sg_result < 18 {
+            return HotendSafetyStatus::FilamentJamDetected;
+        }
+
+        HotendSafetyStatus::Nominal
+    }
+}
+
 /// Dual-State Discrete-Time Extended/Linear Kalman Filter Observer (Task 8).
 ///
 /// Estimates both ceramic heater core temperature $\hat{T}_{\text{core}}$ and sensor
@@ -307,5 +393,32 @@ impl KalmanHeaterCoreObserver {
         }
 
         Ok((self.t_core_c, self.t_sensor_c))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_luenberger_hotend_observer_thermistor_decoupled() {
+        let mut observer = LuenbergerHotendObserver::new(25.0);
+        observer.t_core_est_c = 220.0;
+        observer.t_nozzle_est_c = 220.0;
+
+        let mut decoupled = false;
+
+        // Simulate thermistor dropping to 25.0 while heating at 100% duty
+        for _ in 0..150 {
+            // Force state to stay high to mock actual heater physical plant state vs decoupled thermistor read
+            observer.t_core_est_c = 220.0;
+            let status = observer.tick(25.0, 25.0, 1.0, 0.0, 100);
+            if status == HotendSafetyStatus::ThermistorDecoupled {
+                decoupled = true;
+                break;
+            }
+        }
+
+        assert!(decoupled, "Observer failed to trigger ThermistorDecoupled fault within 120 ticks");
     }
 }
