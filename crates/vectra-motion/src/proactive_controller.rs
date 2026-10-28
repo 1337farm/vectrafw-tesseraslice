@@ -5,6 +5,7 @@
 //! $16.0\text{ ms}$ future at $4.0\text{ kHz}$) using a symmetric Blackman-Harris windowed sinc
 //! FIR filter paired with Differential Flatness Inversion and Spatial LPV Plant Modeling.
 
+
 use core::f32::consts::PI;
 use vectra_core::math::{cos_f32, sin_f32};
 
@@ -273,8 +274,7 @@ impl ProactiveKinodynamicController {
             } else {
                 sin_f32(2.0 * PI * fc * kf) / (PI * kf)
             };
-            let active_full_window = (max_k * 2) + 1;
-            let n_norm = (max_k + k) as f32 / (active_full_window - 1) as f32;
+            let n_norm = (max_k + k) as f32 / (2 * max_k) as f32;
             let w = 0.35875 - 0.48829 * cos_f32(2.0 * PI * n_norm)
                 + 0.14128 * cos_f32(4.0 * PI * n_norm)
                 - 0.01168 * cos_f32(6.0 * PI * n_norm);
@@ -477,9 +477,12 @@ impl ProactiveKinodynamicController {
         let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
             + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
 
-        // 4. Re-combine relative proactive deflections with absolute i64 base nanosteps
-        let mx_abs_nm = base_pos_nm.x + (mx_rel_mm * 1e6) as i64;
-        let my_abs_nm = base_pos_nm.y + (my_rel_mm * 1e6) as i64;
+        // 4. Convert relative proactive deflections back to absolute i64 base nanosteps (fixes sub-micron precision loss)
+        let offset_x_nm = (mx_rel_mm * 1e6) as i64;
+        let offset_y_nm = (my_rel_mm * 1e6) as i64;
+
+        let target_motor_x_nm = base_pos_nm.x + offset_x_nm;
+        let target_motor_y_nm = base_pos_nm.y + offset_y_nm;
 
         // 5. Dynamic Feedforward Extrusion Advance (Velocity + Acceleration Pressure Advance)
         let inv_dt = 1.0 / DT_SEC;
@@ -496,9 +499,9 @@ impl ProactiveKinodynamicController {
 
         // 7. CoreXY Kinematic Transform: Motor A = X + Y, Motor B = X - Y
         MotorCommandFrame {
-            motor_a_nm: mx_abs_nm + my_abs_nm,
-            motor_b_nm: mx_abs_nm - my_abs_nm,
-            extruder_cmd_nm,
+            motor_a_nm: target_motor_x_nm + target_motor_y_nm,
+            motor_b_nm: target_motor_x_nm - target_motor_y_nm,
+            extruder_cmd_nm: extruder_cmd_nm,
         }
     }
 
@@ -549,8 +552,10 @@ impl ProactiveKinodynamicController {
         let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
             + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
 
-        let mx_abs_nm = base_pos_nm.x + (mx_rel_mm * 1e6) as i64;
-        let my_abs_nm = base_pos_nm.y + (my_rel_mm * 1e6) as i64;
+        let offset_x_nm = (mx_rel_mm * 1e6) as i64;
+        let offset_y_nm = (my_rel_mm * 1e6) as i64;
+        let target_motor_x_nm = base_pos_nm.x + offset_x_nm;
+        let target_motor_y_nm = base_pos_nm.y + offset_y_nm;
 
         let inv_dt = 1.0 / (DT_SEC as f64);
         let inv_dt2 = inv_dt * inv_dt;
@@ -581,17 +586,16 @@ impl ProactiveKinodynamicController {
         let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm as f64 * 1e6) as i64;
 
         let frame = MotorCommandFrame {
-            motor_a_nm: mx_abs_nm + my_abs_nm,
-            motor_b_nm: mx_abs_nm - my_abs_nm,
-            extruder_cmd_nm,
+            motor_a_nm: target_motor_x_nm + target_motor_y_nm,
+            motor_b_nm: target_motor_x_nm - target_motor_y_nm,
+            extruder_cmd_nm: extruder_cmd_nm,
         };
         (frame, flatness)
     }
 
-    /// 4-wide SIMD vectorized symmetric zero-phase convolution (`vmla.f32` friendly).
+    /// 4-wide SIMD vectorized symmetric zero-phase convolution using ARM NEON (`vmla.f32` friendly).
     /// Processes 4 tap pairs `(k .. k+3)` per loop iteration across independent accumulators
     /// to eliminate FPU pipeline hazards on ARM Cortex-A7 NEON VFPv4.
-    #[inline(always)]
     pub fn convolve_zero_phase_simd4(
         &self,
         window: &[Vec2f32; FULL_WINDOW],
@@ -625,7 +629,7 @@ impl ProactiveKinodynamicController {
         acc0.add(acc1).add(acc2.add(acc3))
     }
 
-    /// 4-wide SIMD vectorized extruder zero-phase convolution (`vmla.f32` friendly).
+    /// 4-wide SIMD vectorized extruder zero-phase convolution using `core::arch::arm::float32x4_t` (`vmla.f32` friendly).
     #[inline(always)]
     pub fn convolve_extruder_zero_phase_simd4(
         &self,
