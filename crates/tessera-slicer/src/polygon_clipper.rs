@@ -233,7 +233,7 @@ pub fn offset_polygon_contour(
         let mut reversed_count = 0usize;
         let mut significant_count = 0usize;
         for i in 0..n {
-            let next_i = (i + 1) % n;
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
             let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
             let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
             let orig_len_sq = orig_dx * orig_dx + orig_dy * orig_dy;
@@ -261,7 +261,7 @@ pub fn offset_polygon_contour(
                 skip_next = false;
                 continue;
             }
-            let next_i = (i + 1) % n;
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
             let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
             let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
             let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
