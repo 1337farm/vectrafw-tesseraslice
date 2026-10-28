@@ -45,6 +45,22 @@ mod tests {
     use super::proactive_controller::*;
     use super::spline_evaluator::*;
 
+
+    #[test]
+    fn test_proactive_controller_kernel_dc_gain_is_unity() {
+        let modal_map = super::proactive_controller::SpatialModalMap::ad5m_default();
+        let controller = super::proactive_controller::ProactiveKinodynamicController::new(modal_map, 47.0, 0.05);
+
+        let kernel = controller.active_kernel();
+        let max_k = super::proactive_controller::HALF_WINDOW - 2;
+        let mut dc_gain = kernel[0];
+        for k in 1..=max_k {
+            dc_gain += 2.0 * kernel[k];
+        }
+
+        assert!((dc_gain - 1.0).abs() < 1e-5, "DC gain must be exactly 1.0000, got {}", dc_gain);
+    }
+
     #[test]
     fn test_blackman_harris_zero_phase_unity_dc_gain() {
         let modal = SpatialModalMap::ad5m_default();

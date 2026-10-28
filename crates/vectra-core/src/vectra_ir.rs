@@ -42,8 +42,11 @@ impl FeedforwardEventFlags {
 
 /// Binary $C^4$-continuous Quintic Polynomial Segment in `VectraIR`:
 /// $\mathbf{P}(u) = \mathbf{c}_0 + \mathbf{c}_1 u + \mathbf{c}_2 u^2 + \mathbf{c}_3 u^3 + \mathbf{c}_4 u^4 + \mathbf{c}_5 u^5, \quad u \in [0, 1]$
+pub type VectraIrSplineSegment = VectraIrQuinticSplinePacket;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
+
 pub struct VectraIrQuinticSplinePacket {
     /// Quintic polynomial coefficients $c_0 \dots c_5$ for X axis (mm).
     pub poly_x: [f32; 6],
@@ -98,6 +101,27 @@ impl VectraIrQuinticSplinePacket {
         ]
     }
 
+
+    /// Evaluates third parametric derivative $\frac{d^3\mathbf{P}}{du^3}(u)$ for $u \in [0, 1]$.
+    #[inline(always)]
+    pub fn eval_derivative3(&self, u: f32) -> [f32; 3] {
+        [
+            Self::horner6_d3(&self.poly_x, u),
+            Self::horner6_d3(&self.poly_y, u),
+            Self::horner6_d3(&self.poly_z, u),
+        ]
+    }
+
+    /// Evaluates fourth parametric derivative $\frac{d^4\mathbf{P}}{du^4}(u)$ for $u \in [0, 1]$.
+    #[inline(always)]
+    pub fn eval_derivative4(&self, u: f32) -> [f32; 3] {
+        [
+            Self::horner6_d4(&self.poly_x, u),
+            Self::horner6_d4(&self.poly_y, u),
+            Self::horner6_d4(&self.poly_z, u),
+        ]
+    }
+
     /// Evaluates cross-sectional bead area $A(u)$ ($\text{mm}^2$) at parameter $u \in [0, 1]$.
     #[inline(always)]
     pub fn eval_area(&self, u: f32) -> f32 {
@@ -118,6 +142,17 @@ impl VectraIrQuinticSplinePacket {
     #[inline(always)]
     fn horner6_d2(c: &[f32; 6], u: f32) -> f32 {
         ((20.0 * c[5] * u + 12.0 * c[4]) * u + 6.0 * c[3]) * u + 2.0 * c[2]
+    }
+
+
+    #[inline(always)]
+    fn horner6_d3(c: &[f32; 6], u: f32) -> f32 {
+        (60.0 * c[5] * u + 24.0 * c[4]) * u + 6.0 * c[3]
+    }
+
+    #[inline(always)]
+    fn horner6_d4(c: &[f32; 6], u: f32) -> f32 {
+        120.0 * c[5] * u + 24.0 * c[4]
     }
 
     /// Computes the Castagnoli CRC-32C digest over the spline payload bytes.
@@ -162,6 +197,63 @@ impl VectraIrQuinticSplinePacket {
     /// Verifies the packet's `crc32c` digest.
     pub fn verify(&self) -> bool {
         self.crc32c == self.compute_crc32c()
+    }
+
+    /// Computes Quintic polynomial coefficients satisfying boundary conditions
+    /// for C^4 continuous junction matching.
+    pub fn from_bead_chord_continuous(
+        p0: [f32; 3],
+        p1: [f32; 3],
+        v0: [f32; 3],
+        v1: [f32; 3],
+        a0: [f32; 3],
+        a1: [f32; 3],
+        duration_ticks: u32,
+        area_0: f32,
+        area_1: f32,
+        target_extruder_mm: f32,
+        target_hotend_temp_c: f32,
+        part_fan_pwm: u8,
+        reserved_pad: u8,
+        feedforward_flags: FeedforwardEventFlags,
+    ) -> Self {
+        let mut poly_x = [0.0; 6];
+        let mut poly_y = [0.0; 6];
+        let mut poly_z = [0.0; 6];
+
+        for i in 0..3 {
+            let p_diff = p1[i] - p0[i];
+            let c0 = p0[i];
+            let c1 = v0[i];
+            let c2 = 0.5 * a0[i];
+            let c3 = 10.0 * p_diff - 6.0 * v0[i] - 4.0 * v1[i] - 1.5 * a0[i] + 0.5 * a1[i];
+            let c4 = -15.0 * p_diff + 8.0 * v0[i] + 7.0 * v1[i] + 1.5 * a0[i] - a1[i];
+            let c5 = 6.0 * p_diff - 3.0 * (v0[i] + v1[i]) - 0.5 * a0[i] + 0.5 * a1[i];
+
+            if i == 0 {
+                poly_x = [c0, c1, c2, c3, c4, c5];
+            } else if i == 1 {
+                poly_y = [c0, c1, c2, c3, c4, c5];
+            } else {
+                poly_z = [c0, c1, c2, c3, c4, c5];
+            }
+        }
+
+        let mut pkt = Self {
+            poly_x,
+            poly_y,
+            poly_z,
+            area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
+            duration_ticks,
+            target_extruder_mm,
+            target_hotend_temp_c,
+            part_fan_pwm,
+            reserved_pad,
+            feedforward_flags,
+            crc32c: 0,
+        };
+        pkt.seal();
+        pkt
     }
 }
 
