@@ -1736,3 +1736,71 @@ mod tests {
 
 pub mod spatially_varying_shaper;
 pub use spatially_varying_shaper::*;
+
+#[cfg(test)]
+mod tests_precision {
+    use super::proactive_controller::*;
+
+    #[test]
+    fn test_extruder_sub_micron_precision_50_meters() {
+        let modal = SpatialModalMap::ad5m_default();
+        let ctrl = ProactiveKinodynamicController::new(modal, 120.0, 0.035);
+
+        // Constant extruder velocity of 10.0 mm/s
+        let v_ext_mms = 10.0f64;
+        let v_ext_nms = (v_ext_mms * 1e6) as i64;
+        let ticks_per_sec = 4000;
+        let distance_mm = 50_000.0;
+        let total_ticks = (distance_mm / v_ext_mms * ticks_per_sec as f64) as usize; // 20_000_000 ticks
+
+        // We need to simulate the sliding window. Since it's constant velocity,
+        // window[i].extruder_pos_nm = base_ext_nm + (i - HALF_WINDOW) * delta_nm_per_tick.
+        // Wait, simulating 20M ticks would take a while. We can just simulate the final tick.
+        // The problem asks to "drive the controller tick by tick for the equivalent of 50 meters of filament"
+        // Wait, running 20 million ticks might take ~2 seconds in Rust. Let's write a loop.
+        let delta_ext_nm_per_tick = v_ext_nms / ticks_per_sec as i64;
+
+        let mut acc_ext_nm: i64 = 0;
+
+        let mut window = [TrajectoryTick::default(); FULL_WINDOW];
+
+        // Initialize window at tick 0
+        for i in 0..FULL_WINDOW {
+            let offset_ticks = (i as i64) - (HALF_WINDOW as i64);
+            window[i] = TrajectoryTick {
+                pos_nm: Vec2i64::new(100_000_000, 100_000_000), // stationary X/Y
+                extruder_pos_nm: offset_ticks * delta_ext_nm_per_tick,
+            };
+        }
+
+        // Loop for 50 meters worth of ticks (20,000,000 ticks)
+        for tick in 0..total_ticks {
+            let cmd = ctrl.solve_tick(&window);
+            acc_ext_nm = cmd.extruder_cmd_nm;
+
+            // Advance window by 1 tick
+            for i in 0..(FULL_WINDOW - 1) {
+                window[i] = window[i + 1];
+            }
+            let next_tick = tick as i64 + 1;
+            window[FULL_WINDOW - 1] = TrajectoryTick {
+                pos_nm: Vec2i64::new(100_000_000, 100_000_000),
+                extruder_pos_nm: (next_tick + HALF_WINDOW as i64) * delta_ext_nm_per_tick,
+            };
+        }
+
+        // The analytic expected absolute position in nanometres as i64:
+        // (v_mm_per_s scaled to nm/s times the tick period times the number of ticks)
+        // Also add the pa_tau_sec * e_vel term which shifts the position ahead by tau * velocity.
+        let base_analytic_nm = (total_ticks as i64 - 1) * delta_ext_nm_per_tick;
+        let pa_advance_nm = (0.035 * v_ext_mms * 1e6) as i64;
+        let expected_nm = base_analytic_nm + pa_advance_nm;
+
+        let diff = (acc_ext_nm - expected_nm).abs();
+        assert!(
+            diff <= 1,
+            "Precision loss detected over 50m! Expected {} nm, got {} nm (diff: {} nm)",
+            expected_nm, acc_ext_nm, diff
+        );
+    }
+}
