@@ -1,3 +1,3 @@
-## 2024-05-19 - Modulo in tight geometry loops
-**Learning:** In the `tessera-slicer` computational geometry algorithms, there were unoptimized tight loops iterating through vertices using modulo arithmetic `(i + n - 1) % n` and `(i + 1) % n`. More importantly, because each loop evaluated both the previous edge and the next edge, every edge length and normal was being calculated twice via `sqrt_f64`.
-**Action:** Unroll polygon processing loops to carry over the `current` state (coordinates, normals, edge lengths) into the next iteration as the `previous` state. Iterate to `n-1` to avoid modulo arithmetic, and process the final closing edge outside the loop.
+## 2024-03-01 - Optimizing String Tag Sorting
+**Learning:** Using `String::starts_with` inside a hot loop is slower than using `as_bytes().starts_with()` on the byte slices, especially for static string roles.
+**Action:** Always prefer `as_bytes().starts_with(b"...")` over standard Unicode string matching (`.starts_with()`) when doing fast string prefix checks inside tight loops, to avoid Unicode checking overhead.
