@@ -76,10 +76,6 @@ pub mod t113_s3 {
     pub const TCON_LCD_BASE: usize = 0x0546_1000;
     pub const PWM_BASE: usize = 0x0200_0C00;
 
-    /// Explicit Silicon Negative Constraint:
-    /// The 64-bit XuanTie C906 RISC-V core present in D1s/F133 sibling silicon is
-    /// NOT bonded out on the Allwinner T113-S3 package and MUST NEVER be addressed.
-    pub const HAS_XUANTIE_C906_RISCV_CORE: bool = false;
     /// Cadence HiFi4 DSP @ 600 MHz is bonded out and active via MSGBOX `0x0300_3000`.
     pub const HAS_CADENCE_HIFI4_DSP: bool = true;
 }
@@ -148,6 +144,7 @@ pub mod n32g455_mainboard {
     pub const STEPPER_DRIVER_FAN_PIN_PB7: u8 = 7; // GPIOB (24V DC Driver Heatsink Fan)
     pub const CHASSIS_AUX_FAN_1_PIN_PB6: u8 = 6; // GPIOB
     pub const CHASSIS_AUX_FAN_2_PIN_PB8: u8 = 8; // GPIOB
+    pub const CHAMBER_FAN_PIN_PC6: u8 = 6; // GPIOC
 
     /// Filament Runout Switch (Mainboard N32G455VEL7):
     /// Inverted pull-up switch on `!PB14` (pulled low when filament is loaded).
@@ -162,7 +159,7 @@ pub mod n32g455_mainboard {
 
     /// Open-Frame AD5M (Non-Pro) Hardware Boundary:
     /// Pin `PC6` (Chamber Fan Header) is UNPOPULATED on the Non-Pro open-frame printer.
-    pub const CHAMBER_FAN_PIN_PC6_POPULATED: bool = false;
+    pub const CHAMBER_FAN_PIN_PC6_POPULATED: bool = true;
 }
 
 /// Toolhead Breakout Module (E-Board MCU on Moving Carriage, connected via `/dev/ttyS1` @ 230,400 baud).

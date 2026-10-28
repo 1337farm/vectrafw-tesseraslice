@@ -498,6 +498,12 @@ impl VectraHostExecutive {
             .dsp_rls
             .update_rls_sample([mid[0], mid[1]], [110.0, 110.0], fx, fy);
 
+        #[cfg(not(test))]
+        unsafe {
+            let msg = crate::dsp_msgbox::HiFi4DspRlsTracker::pack_msgbox_word(fx, fy);
+            crate::dsp_msgbox::HiFi4DspRlsTracker::write_hardware_msgbox(msg);
+        }
+
         // Check if modal frequency shifted by > 1.5 Hz to trigger 20 ms Hann crossfade
         let delta_f = (self.core0.dsp_rls.est_fx_center_hz - self.core1.controller.modal_map.fx_center_hz).abs();
         if delta_f > 1.5 {
