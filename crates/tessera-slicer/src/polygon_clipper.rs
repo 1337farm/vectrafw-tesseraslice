@@ -543,7 +543,7 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
 mod tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
+
     use crate::mesh_slicer::PolygonContour2D;
 
     #[test]

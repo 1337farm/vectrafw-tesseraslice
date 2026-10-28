@@ -34,7 +34,7 @@ pub struct GyroidLatticeInfillPass {
 mod tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
+
     use crate::mesh_slicer::PolygonContour2D;
 
     #[test]
