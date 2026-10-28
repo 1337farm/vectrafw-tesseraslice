@@ -100,18 +100,24 @@ impl VariableWidthWallPass {
 
         let mut min_dist = f64::MAX;
 
+        let (prev_idx, next_idx) = if let Some(idx) = ignore_vertex_idx {
+            (if idx == 0 { n - 1 } else { idx - 1 }, if idx + 1 == n { 0 } else { idx + 1 })
+        } else {
+            (usize::MAX, usize::MAX)
+        };
+
         for i in 0..n {
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
+
             // Ignore edges immediately adjacent to the query vertex
             if let Some(idx) = ignore_vertex_idx {
-                let prev_idx = (idx + n - 1) % n;
-                let next_idx = (idx + 1) % n;
-                if i == idx || i == prev_idx || (i + 1) % n == idx || i == next_idx {
+                if i == idx || i == prev_idx || next_i == idx || i == next_idx {
                     continue;
                 }
             }
 
             let a = contour.vertices[i];
-            let b = contour.vertices[(i + 1) % n];
+            let b = contour.vertices[next_i];
             let d = Self::distance_point_to_segment(pt, a, b);
             if d < min_dist {
                 min_dist = d;
@@ -186,15 +192,15 @@ impl VariableWidthWallPass {
             let mut best_dist = f64::MAX;
             let mut best_mid = curr;
 
-            let prev_j = (i + n - 1) % n;
-            let next_j = (i + 1) % n;
+            let prev_j = if i == 0 { n - 1 } else { i - 1 };
+            let next_j = if i + 1 == n { 0 } else { i + 1 };
 
             let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
                 if j == i || j == prev_j || j == next_j {
                     return;
                 }
                 let a = contour.vertices[j];
-                let b = contour.vertices[(j + 1) % n];
+                let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
                 let d = Self::distance_point_to_segment(curr, a, b);
 
                 if d < *b_dist {
@@ -321,15 +327,15 @@ impl VariableWidthWallPass {
             let mut best_dist = f64::MAX;
             let mut best_mid = curr;
 
-            let prev_j = (i + n - 1) % n;
-            let next_j = (i + 1) % n;
+            let prev_j = if i == 0 { n - 1 } else { i - 1 };
+            let next_j = if i + 1 == n { 0 } else { i + 1 };
 
             let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
                 if j == i || j == prev_j || j == next_j {
                     return;
                 }
                 let a = contour.vertices[j];
-                let b = contour.vertices[(j + 1) % n];
+                let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
                 let d = Self::distance_point_to_segment(curr, a, b);
 
                 if d < *b_dist {

@@ -144,31 +144,26 @@ impl AdhesionPass {
                 let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
                 let u2 = if l2 >= 1e-4 { [e2[0] / l2, e2[1] / l2] } else { [0.0, 0.0] };
 
-                if l1 < 1e-4 || l2 < 1e-4 {
-                    p_curr = p_next;
-                    l1 = l2;
-                    u1 = u2;
-                    continue;
-                }
+                if l1 >= 1e-4 && l2 >= 1e-4 {
+                    let cross = u1[0] * u2[1] - u1[1] * u2[0];
+                    let dot = u1[0] * u2[0] + u1[1] * u2[1];
 
-                let cross = u1[0] * u2[1] - u1[1] * u2[0];
-                let dot = u1[0] * u2[0] + u1[1] * u2[1];
+                    if cross > 0.05 && dot < 0.35 {
+                        let n1 = [u1[1], -u1[0]];
+                        let n2 = [u2[1], -u2[0]];
 
-                if cross > 0.05 && dot < 0.35 {
-                    let n1 = [u1[1], -u1[0]];
-                    let n2 = [u2[1], -u2[0]];
+                        let bx = n1[0] + n2[0];
+                        let by = n1[1] + n2[1];
+                        let b_len = sqrt_f64(bx * bx + by * by);
 
-                    let bx = n1[0] + n2[0];
-                    let by = n1[1] + n2[1];
-                    let b_len = sqrt_f64(bx * bx + by * by);
+                        let (dir_x, dir_y) = if b_len > 1e-4 {
+                            (bx / b_len, by / b_len)
+                        } else {
+                            (n1[0], n1[1])
+                        };
 
-                    let (dir_x, dir_y) = if b_len > 1e-4 {
-                        (bx / b_len, by / b_len)
-                    } else {
-                        (n1[0], n1[1])
-                    };
-
-                    centers.push([p_curr[0] + dir_x * neck_dist, p_curr[1] + dir_y * neck_dist]);
+                        centers.push([p_curr[0] + dir_x * neck_dist, p_curr[1] + dir_y * neck_dist]);
+                    }
                 }
 
                 p_curr = p_next;
