@@ -214,6 +214,15 @@ impl Smhc2EmmcController {
 
     /// Builds a contiguous scatter-gather IDMAC descriptor chain inside the Uncached DMA Arena
     /// for multi-block `CMD18`/`CMD25` transfers of 4096-byte pages.
+    pub fn init_emmc(&self) {
+        use vectra_core::mmio::VolatileRegister;
+        use vectra_core::hardware_map::t113_s3;
+        let clk = VolatileRegister::<u32>::new(t113_s3::SMHC2_CLK_REG as u32);
+        let bgr = VolatileRegister::<u32>::new(t113_s3::SMHC_BGR_REG as u32);
+        clk.write(0x8100_000B);
+        bgr.modify(|val| val | t113_s3::SMHC2_GATE_BIT | t113_s3::SMHC2_RST_BIT);
+    }
+
     pub fn build_idmac_chain(
         descs_out: &mut [SmhcDmaDesc],
         desc_array_phys_base: u32,

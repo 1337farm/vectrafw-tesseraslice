@@ -2,7 +2,6 @@
 //!
 //! Hardware Audit Invariant: The Allwinner T113-S3 bonds out a single Cadence HiFi4 DSP
 //! operating at $600\text{ MHz}$ mapped via hardware Message Box (`MSGBOX` at `0x0300_3000`).
-//! (The XuanTie C906 RISC-V core present in D1s/F133 silicon is NOT bonded out and is never used.)
 //!
 //! Processing $3.2\text{ kHz}$ `LIS2DW12TR` accelerometer telemetry streamed from the Toolhead E-Board,
 //! this module computes the real-time structural residual acceleration error vector:
