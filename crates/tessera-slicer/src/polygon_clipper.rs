@@ -310,12 +310,20 @@ pub fn generate_multiwall_perimeters(
     }
 
     // Ensure outer contour is counter-clockwise
-    let mut base_contour = outer_contour.clone();
-    ensure_winding_orientation(&mut base_contour, true);
+    let area = polygon_signed_area_mm2(outer_contour);
+    let mut reversed_contour;
+    let base_contour = if area >= 0.0 {
+        outer_contour
+    } else {
+        reversed_contour = outer_contour.clone();
+        reversed_contour.vertices.reverse();
+        reversed_contour.signed_area_mm2 = -area;
+        &reversed_contour
+    };
 
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
-        if let Some(poly) = offset_polygon_contour(&base_contour, offset, 2.5) {
+        if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             perimeters.push(poly);
         } else {
             break;
@@ -323,7 +331,7 @@ pub fn generate_multiwall_perimeters(
     }
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = offset_polygon_contour(&base_contour, infill_offset, 2.5);
+    let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5);
 
     (perimeters, infill_boundary)
 }
@@ -349,12 +357,20 @@ pub fn generate_multiwall_perimeters_around_hole(
     }
 
     // Normalize the hole to CCW; its geometric interior is the void.
-    let mut base_contour = hole_contour.clone();
-    ensure_winding_orientation(&mut base_contour, true);
+    let area = polygon_signed_area_mm2(hole_contour);
+    let mut reversed_contour;
+    let base_contour = if area >= 0.0 {
+        hole_contour
+    } else {
+        reversed_contour = hole_contour.clone();
+        reversed_contour.vertices.reverse();
+        reversed_contour.signed_area_mm2 = -area;
+        &reversed_contour
+    };
 
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm;
-        if let Some(poly) = offset_polygon_contour(&base_contour, offset, 2.5) {
+        if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             perimeters.push(poly);
         } else {
             break;
@@ -362,7 +378,7 @@ pub fn generate_multiwall_perimeters_around_hole(
     }
 
     let outermost_offset = (wall_count as f64) * wall_width_mm;
-    let outermost_boundary = offset_polygon_contour(&base_contour, outermost_offset, 2.5);
+    let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5);
 
     (perimeters, outermost_boundary)
 }
