@@ -1269,11 +1269,21 @@
 
         const flashSuccess = () => {
           if (btn) {
-            const origHtml = btn.innerHTML;
-            btn.innerHTML = '<span style="color:#50fa7b;">✅ Copied!</span>';
+            // Toggle only the label span: the button also contains an SVG icon,
+            // which replacing textContent/innerHTML would permanently destroy.
+            const label = btn.querySelector('span');
+            const origText = label ? label.textContent : '';
+            const origColor = label ? label.style.color : '';
+            if (label) {
+              label.textContent = '✅ Copied!';
+              label.style.color = '#50fa7b';
+            }
             btn.style.borderColor = '#50fa7b';
             setTimeout(() => {
-              btn.innerHTML = origHtml;
+              if (label) {
+                label.textContent = origText;
+                label.style.color = origColor;
+              }
               btn.style.borderColor = '#3d4b66';
             }, 1800);
           }
@@ -6133,10 +6143,10 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
 // Pure Raw Process and Stage Streaming for Optimize & Slice
 async function streamLiveSlicePipeline() {
   const btnReSlice = document.getElementById('btn-re-slice-stream');
-  const origBtnHtml = btnReSlice ? btnReSlice.innerHTML : '';
+  const origBtnHtml = btnReSlice ? btnReSlice.textContent : '';
   if (btnReSlice) {
     btnReSlice.disabled = true;
-    btnReSlice.innerHTML = '⚡ Live Slicing & Optimizing...';
+    btnReSlice.textContent = '⚡ Live Slicing & Optimizing...';
   }
 
   const streamSessionId = ++currentStreamSessionId;
@@ -6401,7 +6411,7 @@ async function streamLiveSlicePipeline() {
   } finally {
     if (btnReSlice) {
       btnReSlice.disabled = false;
-      btnReSlice.innerHTML = origBtnHtml;
+      btnReSlice.textContent = origBtnHtml;
     }
   }
 }
