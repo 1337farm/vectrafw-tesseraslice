@@ -517,9 +517,10 @@ where
             let mut other_beads = Vec::new();
 
             for bead in unoptimized_beads {
-                if bead.role_tag.starts_with("Perimeter::") {
+                let tag_bytes = bead.role_tag.as_bytes();
+                if tag_bytes.starts_with(b"Perimeter::") {
                     perim_beads.push(bead);
-                } else if bead.role_tag.starts_with("Infill::") || bead.role_tag.starts_with("Skin::") {
+                } else if tag_bytes.starts_with(b"Infill::") || tag_bytes.starts_with(b"Skin::") {
                     infill_skin_beads.push(bead);
                 } else {
                     other_beads.push(bead);
