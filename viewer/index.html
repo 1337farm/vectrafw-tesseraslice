@@ -29,6 +29,11 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     html, body {
       width: 100%;
       height: 100%;
@@ -1811,13 +1816,13 @@
 
       <!-- Playback Control Float -->
       <div id="playback-bar">
-        <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation">
+        <button class="playback-btn" id="btn-play-pause" title="Play/Pause Layer Simulation" aria-label="Play or pause layer simulation">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>
         </button>
-        <button class="playback-btn" id="btn-step-prev" title="Previous Layer">
+        <button class="playback-btn" id="btn-step-prev" title="Previous Layer" aria-label="Previous layer">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><polygon points="12,2 4,8 12,14"/><rect x="2" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
-        <button class="playback-btn" id="btn-step-next" title="Next Layer">
+        <button class="playback-btn" id="btn-step-next" title="Next Layer" aria-label="Next layer">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
         <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed">1x</button>
