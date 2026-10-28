@@ -273,7 +273,8 @@ impl ProactiveKinodynamicController {
             } else {
                 sin_f32(2.0 * PI * fc * kf) / (PI * kf)
             };
-            let n_norm = (HALF_WINDOW + k) as f32 / (FULL_WINDOW - 1) as f32;
+            let active_full_window = (max_k * 2) + 1;
+            let n_norm = (max_k + k) as f32 / (active_full_window - 1) as f32;
             let w = 0.35875 - 0.48829 * cos_f32(2.0 * PI * n_norm)
                 + 0.14128 * cos_f32(4.0 * PI * n_norm)
                 - 0.01168 * cos_f32(6.0 * PI * n_norm);
@@ -491,7 +492,7 @@ impl ProactiveKinodynamicController {
         let e_acc = (e_p1 - 2.0 * e_0 + e_m1) * inv_dt2;
 
         let ext_rel_cmd_mm = e_0 + self.pa_tau_sec * e_vel + self.pa_accel_gain * e_acc;
-        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm * 1e6) as i64;
+        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm as f64 * 1e6) as i64;
 
         // 7. CoreXY Kinematic Transform: Motor A = X + Y, Motor B = X - Y
         MotorCommandFrame {
@@ -577,7 +578,7 @@ impl ProactiveKinodynamicController {
         // Proactive flat-output extruder position law E(t) = V_dep(t)/A_fil + C_hyd * Delta P(t) / A_fil
         let delta_e_flat_mm = (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
         let ext_rel_cmd_mm = e_0 + delta_e_flat_mm;
-        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm * 1e6) as i64;
+        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm as f64 * 1e6) as i64;
 
         let frame = MotorCommandFrame {
             motor_a_nm: mx_abs_nm + my_abs_nm,
