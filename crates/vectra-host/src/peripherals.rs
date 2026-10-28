@@ -212,6 +212,22 @@ impl Smhc2EmmcController {
     pub const CMD18_READ_MULTIPLE_BLOCK: u8 = 18;
     pub const CMD25_WRITE_MULTIPLE_BLOCK: u8 = 25;
 
+    pub unsafe fn init() {
+        use core::ptr::{read_volatile, write_volatile};
+        let ccu_base = vectra_core::hardware_map::t113_s3::CCU_BASE as *mut u32;
+
+        // Use the explicit offsets as requested in the issue (0x0838 and 0x084C)
+        let smhc2_clk = ccu_base.byte_add(0x0838);
+        write_volatile(smhc2_clk, read_volatile(smhc2_clk) | (1 << 31)); // Enable clock
+
+        // Ungate the bus using bits 2 and 18
+        let smhc_bgr = ccu_base.byte_add(0x084C);
+        write_volatile(smhc_bgr, read_volatile(smhc_bgr) | (1 << 2) | (1 << 18));
+
+        // eMMC on SMHC2 at 0x04022000
+        let _smhc2_base = vectra_core::hardware_map::t113_s3::SMHC2_EMMC_BASE as *mut u32;
+    }
+
     /// Builds a contiguous scatter-gather IDMAC descriptor chain inside the Uncached DMA Arena
     /// for multi-block `CMD18`/`CMD25` transfers of 4096-byte pages.
     pub fn init_emmc(&self) {
