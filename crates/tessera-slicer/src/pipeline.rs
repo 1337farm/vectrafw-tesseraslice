@@ -443,7 +443,12 @@ impl TesseraStreamingPipeline {
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
 
         // Classify contours into exterior islands and nested interior holes for accurate hole subtraction
-        let mut holes_for_contour: Vec<Vec<PolygonContour2D>> = alloc::vec![Vec::new(); contours.len()];
+        let mut holes_for_contour: Vec<Vec<usize>> = alloc::vec![Vec::new(); contours.len()];
+        let mut is_hole_arr = alloc::vec![false; contours.len()];
+        for (i, contour) in contours.iter().enumerate() {
+            is_hole_arr[i] = contour.signed_area_mm2 < 0.0;
+        }
+
         for (i, c_outer) in contours.iter().enumerate() {
             if c_outer.signed_area_mm2 <= 0.0 {
                 continue;
@@ -453,7 +458,8 @@ impl TesseraStreamingPipeline {
                     // If c_inner's vertices indicate a hole/interior cutout inside c_outer
                     let is_inside = c_inner.vertices.iter().all(|v| point_in_polygon_vertices(v[0], v[1], &c_outer.vertices));
                     if is_inside {
-                        holes_for_contour[i].push(c_inner.clone());
+                        holes_for_contour[i].push(j);
+                        is_hole_arr[j] = true;
                     }
                 }
             }
@@ -461,14 +467,7 @@ impl TesseraStreamingPipeline {
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // If contour is an internal hole of another island, only generate perimeter boundary walls, not infill
-            let is_hole = contour.signed_area_mm2 < 0.0 || holes_for_contour.iter().enumerate().any(|(p_idx, hs)| {
-                p_idx != island_idx && hs.iter().any(|h| {
-                    h.vertices.len() == contour.vertices.len()
-                        && !h.vertices.is_empty()
-                        && (h.vertices[0][0] - contour.vertices[0][0]).abs() < 1e-4
-                        && (h.vertices[0][1] - contour.vertices[0][1]).abs() < 1e-4
-                })
-            });
+            let is_hole = is_hole_arr[island_idx];
 
             // Elephant-foot compensation: outer boundaries shrink inward on layer 0;
             // hole boundaries move outward into the material (a hole's first-layer
@@ -716,12 +715,12 @@ impl TesseraStreamingPipeline {
                     let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
                     let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
-                    let island_holes = &holes_for_contour[island_idx];
+                    let island_holes: Vec<PolygonContour2D> = holes_for_contour[island_idx].iter().map(|&idx| contours[idx].clone()).collect();
 
                     let mut infill_beads = if is_bottom_layer {
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
-                            island_holes,
+                            &island_holes,
                             z_mm,
                             layer_index,
                             h_mm,
@@ -737,7 +736,7 @@ impl TesseraStreamingPipeline {
                         };
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
-                            island_holes,
+                            &island_holes,
                             z_mm,
                             layer_index,
                             h_mm,
