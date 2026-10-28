@@ -218,7 +218,7 @@ impl BrickStackPerimeterPass {
 mod tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
+
     use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 
     fn meta(

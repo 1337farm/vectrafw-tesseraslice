@@ -204,7 +204,7 @@ impl NeuroSymbolicSlmCompiler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
+
 
     #[test]
     fn test_parse_gbnf_json_not_object() {

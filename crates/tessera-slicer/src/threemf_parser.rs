@@ -342,7 +342,7 @@ impl Default for ThreeMfXmlStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
+
 
     #[test]
     fn test_parse_f32_no_std() {

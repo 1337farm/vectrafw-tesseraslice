@@ -264,7 +264,7 @@ impl IngestVault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
+
     use alloc::vec::Vec;
 
     #[test]

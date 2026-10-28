@@ -235,9 +235,9 @@ impl Default for BinaryStlStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
+
     use alloc::vec::Vec;
-    use crate::ingest_vault::QuantizedTriangleMicron;
+
 
     #[test]
     fn test_default() {
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn test_feed_chunk_non_finite_coordinate() {
         // Build a minimal STL with a NaN vertex
-        let mut tri: ([[f32; 3]; 3], u16) = (
+        let tri: ([[f32; 3]; 3], u16) = (
             [[f32::NAN, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
             0,
         );

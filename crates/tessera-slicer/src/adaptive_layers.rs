@@ -372,7 +372,7 @@ mod tests {
 mod tests_extra {
     use super::*;
     use crate::ingest_vault::QuantizedTriangleMicron;
-    use alloc::vec;
+
     use alloc::vec::Vec;
 
     fn make_tri(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> QuantizedTriangleMicron {

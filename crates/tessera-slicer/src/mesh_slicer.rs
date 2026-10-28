@@ -1100,7 +1100,7 @@ mod tests {
     use super::*;
     use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
     use alloc::vec;
-    use alloc::vec::Vec;
+
 
     #[test]
     fn test_compute_signed_area_degenerate() {
