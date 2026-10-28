@@ -251,14 +251,15 @@ fn test_scarf_seam_continuous_ramps() {
 #[test]
 fn test_variable_width_medial_axis_integration() {
     let vw = VariableWidthWallPass::new_default();
+    // 1.3 mm slot: the two 0.45 mm walls leave a 0.4 mm strip for gap fill.
     let slot = PolygonContour2D {
         vertices: vec![
             [10.0, 10.0],
             [30.0, 10.0],
-            [30.0, 10.8],
-            [10.0, 10.8],
+            [30.0, 11.3],
+            [10.0, 11.3],
         ],
-        signed_area_mm2: 16.0,
+        signed_area_mm2: 26.0,
     };
 
     let bead = vw.generate_medial_axis_variable_bead(&slot, 0.40, 0.20);
@@ -268,5 +269,22 @@ fn test_variable_width_medial_axis_integration() {
     assert!(b.vertices.len() >= 2);
     for v in &b.vertices {
         assert!(v.width_mm >= 0.25 && v.width_mm <= 0.65);
+        assert!(
+            (v.width_mm - 0.4).abs() < 1e-6,
+            "gap fill must be the residual width, got {}",
+            v.width_mm
+        );
     }
+
+    // A 0.8 mm slot is already filled by its walls; adding a bead would double-extrude it.
+    let walled = PolygonContour2D {
+        vertices: vec![
+            [10.0, 10.0],
+            [30.0, 10.0],
+            [30.0, 10.8],
+            [10.0, 10.8],
+        ],
+        signed_area_mm2: 16.0,
+    };
+    assert!(vw.generate_medial_axis_variable_bead(&walled, 0.40, 0.20).is_none());
 }

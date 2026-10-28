@@ -769,15 +769,16 @@ mod tests {
         assert!(!vw_pass.is_thin_region(0.20));
         assert!(!vw_pass.is_thin_region(2.50));
 
-        // Thin slot: 20mm long, 0.8mm wide
+        // Thin slot: 20 mm long, 1.3 mm wide. The two 0.45 mm walls cover 0.9 mm of it,
+        // so what is left for gap fill is the 0.4 mm strip between them.
         let thin_contour = PolygonContour2D {
             vertices: vec![
                 [10.0, 10.0],
                 [30.0, 10.0],
-                [30.0, 10.8],
-                [10.0, 10.8],
+                [30.0, 11.3],
+                [10.0, 11.3],
             ],
-            signed_area_mm2: 16.0,
+            signed_area_mm2: 26.0,
         };
 
         let medial_bead = vw_pass.generate_medial_axis_variable_bead(&thin_contour, 0.20, 0.20);
@@ -786,7 +787,23 @@ mod tests {
         assert_eq!(bead.role_tag, "Perimeter::VariableWidth");
         for v in &bead.vertices {
             assert!(v.width_mm >= vw_pass.min_width_mm && v.width_mm <= vw_pass.max_width_mm);
+            assert!((v.width_mm - 0.4).abs() < 1e-6, "bead must match the residual gap, got {}", v.width_mm);
         }
+
+        // A 0.8 mm slot is fully owned by its walls: filling it would re-extrude their
+        // volume, so no medial bead may be emitted.
+        let walled_slot = PolygonContour2D {
+            vertices: vec![
+                [10.0, 10.0],
+                [30.0, 10.0],
+                [30.0, 10.8],
+                [10.0, 10.8],
+            ],
+            signed_area_mm2: 16.0,
+        };
+        assert!(vw_pass
+            .generate_medial_axis_variable_bead(&walled_slot, 0.20, 0.20)
+            .is_none());
 
         let mut world = SliceWorld::new();
         world.spawn_perimeter(
