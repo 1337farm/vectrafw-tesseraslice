@@ -223,6 +223,138 @@ impl<'a> LayerCoverage<'a> {
     }
 }
 
+/// Point-in-solid classification against the cross-layer stacks.
+///
+/// The coverage indexes are built once so a caller can ask about many points: the skin
+/// scanlines first, then the pattern infill that fills the remaining core. `kind_at` is the
+/// single source of truth for the region classification both paths use.
+pub struct SolidRegionClassifier<'a> {
+    above: Vec<LayerCoverage<'a>>,
+    below: Vec<LayerCoverage<'a>>,
+    solid_layers_top: usize,
+    solid_layers_bottom: usize,
+    is_bottom_zone: bool,
+}
+
+impl<'a> SolidRegionClassifier<'a> {
+    pub fn new(
+        layers_above: &'a [Vec<PolygonContour2D>],
+        layers_below: &'a [Vec<PolygonContour2D>],
+        solid_layers_top: usize,
+        solid_layers_bottom: usize,
+        layer_index: u32,
+    ) -> Self {
+        Self {
+            above: layers_above.iter().map(|l| LayerCoverage::new(l)).collect(),
+            below: layers_below.iter().map(|l| LayerCoverage::new(l)).collect(),
+            solid_layers_top,
+            solid_layers_bottom,
+            is_bottom_zone: layer_index < solid_layers_bottom as u32,
+        }
+    }
+
+    /// Classifies a point with the same lookahead rules the scanline pass uses.
+    pub fn kind_at(&self, pt: [f64; 2]) -> InfillRegionKind {
+        // 1. Direct exposed top surface check (immediately above, layer i+1)
+        let is_top_surface =
+            self.above.is_empty() || (!self.above[0].is_empty() && !self.above[0].contains(pt));
+
+        // 2. Multi-layer roof lookahead (layers i+1 .. i+N_top)
+        let needs_top = if is_top_surface {
+            true
+        } else {
+            (1..self.solid_layers_top).any(|k| {
+                k < self.above.len() && (self.above[k].is_empty() || !self.above[k].contains(pt))
+            })
+        };
+
+        // 3. Multi-layer floor lookbehind (layers i-1 .. i-N_bottom)
+        let needs_bottom = if self.is_bottom_zone {
+            true
+        } else {
+            (0..self.solid_layers_bottom).any(|k| {
+                k < self.below.len() && (self.below[k].is_empty() || !self.below[k].contains(pt))
+            })
+        };
+
+        if is_top_surface {
+            InfillRegionKind::TopSurface
+        } else if needs_top {
+            InfillRegionKind::SolidTop
+        } else if needs_bottom {
+            InfillRegionKind::SolidBottom
+        } else {
+            InfillRegionKind::SparseInternal
+        }
+    }
+
+    /// `true` where the point belongs to a roof, floor or top surface rather than the sparse core.
+    pub fn is_solid(&self, pt: [f64; 2]) -> bool {
+        self.kind_at(pt) != InfillRegionKind::SparseInternal
+    }
+}
+
+/// Removes the parts of `beads` that fall inside solid skin, splitting a bead where it
+/// crosses into solid area instead of bridging across it.
+///
+/// This keeps the pattern generator authoritative for the sparse core: the skin pass decides
+/// *where* solid fill is needed, and the configured pattern fills only what is left.
+pub fn mask_solid_regions(
+    beads: Vec<ExtrusionBeadComponent>,
+    classifier: &SolidRegionClassifier<'_>,
+) -> Vec<ExtrusionBeadComponent> {
+    let mut kept = Vec::with_capacity(beads.len());
+
+    for bead in beads {
+        if bead.vertices.len() < 2 {
+            continue;
+        }
+        let mut run: Vec<BeadVertex> = Vec::new();
+        let mut prev_pt: Option<[f64; 2]> = None;
+
+        for v in &bead.vertices {
+            let pt = [v.x, v.y];
+            let solid = classifier.is_solid(pt);
+            // A segment whose midpoint is solid must not bridge the skin, even when both of
+            // its endpoints happen to fall outside it.
+            let bridges = match prev_pt {
+                Some(p) if !solid => {
+                    classifier.is_solid([0.5 * (p[0] + pt[0]), 0.5 * (p[1] + pt[1])])
+                }
+                _ => false,
+            };
+
+            if solid || bridges {
+                if run.len() >= 2 {
+                    kept.push(ExtrusionBeadComponent {
+                        vertices: core::mem::take(&mut run),
+                        is_closed_loop: false,
+                        role_tag: bead.role_tag,
+                    });
+                } else {
+                    run.clear();
+                }
+                if !solid {
+                    run.push(*v);
+                }
+            } else {
+                run.push(*v);
+            }
+            prev_pt = Some(pt);
+        }
+
+        if run.len() >= 2 {
+            kept.push(ExtrusionBeadComponent {
+                vertices: run,
+                is_closed_loop: false,
+                role_tag: bead.role_tag,
+            });
+        }
+    }
+
+    kept
+}
+
 /// Cross-layer solid skin detection pass.
 pub struct SolidLayersPass {
     pub config: SolidLayersConfig,
@@ -233,6 +365,23 @@ impl SolidLayersPass {
         Self { config }
     }
 
+    /// Builds the region classifier for a layer, so the skin pass and the pattern mask share
+    /// one set of coverage indexes.
+    pub fn build_classifier<'a>(
+        &self,
+        layers_above: &'a [Vec<PolygonContour2D>],
+        layers_below: &'a [Vec<PolygonContour2D>],
+        layer_index: u32,
+    ) -> SolidRegionClassifier<'a> {
+        SolidRegionClassifier::new(
+            layers_above,
+            layers_below,
+            self.config.solid_layers_top,
+            self.config.solid_layers_bottom,
+            layer_index,
+        )
+    }
+
     /// Evaluates `contour_current` against multi-layer stacks of preceding and succeeding layer contours,
     /// generating solid monotonic skin for exposed roofs/floors, monotonic top surface finish, and sparse infill for the core.
     pub fn generate_classified_infill_multilayer(
@@ -240,6 +389,30 @@ impl SolidLayersPass {
         contour_current: &PolygonContour2D,
         layers_above: &[Vec<PolygonContour2D>],
         layers_below: &[Vec<PolygonContour2D>],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+        sparse_spacing_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let classifier = self.build_classifier(layers_above, layers_below, layer_index);
+        self.generate_classified_infill_multilayer_with(
+            &classifier,
+            contour_current,
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+            sparse_spacing_mm,
+        )
+    }
+
+    /// As [`Self::generate_classified_infill_multilayer`], reusing a classifier from
+    /// [`Self::build_classifier`] so the same regions can also mask pattern infill.
+    pub fn generate_classified_infill_multilayer_with(
+        &self,
+        classifier: &SolidRegionClassifier<'_>,
+        contour_current: &PolygonContour2D,
         z_mm: f64,
         layer_index: u32,
         layer_height_mm: f64,
@@ -288,12 +461,8 @@ impl SolidLayersPass {
         let mut line_counter = 0usize;
         let mut last_end_pt: Option<[f64; 2]> = None;
 
-        // Bounds are computed once per call: the sample loop below runs hundreds of
-        // thousands of containment tests against the same lookahead contours.
-        let above: Vec<LayerCoverage> = layers_above.iter().map(|l| LayerCoverage::new(l)).collect();
-        let below: Vec<LayerCoverage> = layers_below.iter().map(|l| LayerCoverage::new(l)).collect();
-        let is_bottom_zone = layer_index < self.config.solid_layers_bottom as u32;
-
+        // The classifier's coverage indexes are shared with the pattern mask, so they are
+        // built exactly once per layer.
         while c < max_c {
             let mut s_hits = Vec::new();
 
@@ -346,47 +515,7 @@ impl SolidLayersPass {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
                     let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
-                    // 1. Direct exposed top surface check (immediately above, layer i+1)
-                    let is_top_surface = above.is_empty()
-                        || (!above[0].is_empty() && !above[0].contains(pt));
-
-                    // 2. Multi-layer roof lookahead (layers i+1 .. i+N_top)
-                    let needs_top = if is_top_surface {
-                        true
-                    } else {
-                        let n_check = self.config.solid_layers_top;
-                        (1..n_check).any(|k| {
-                            if k < above.len() {
-                                above[k].is_empty() || !above[k].contains(pt)
-                            } else {
-                                false
-                            }
-                        })
-                    };
-
-                    // 3. Multi-layer floor lookbehind (layers i-1 .. i-N_bottom)
-                    let needs_bottom = if is_bottom_zone {
-                        true
-                    } else {
-                        let n_check = self.config.solid_layers_bottom;
-                        (0..n_check).any(|k| {
-                            if k < below.len() {
-                                below[k].is_empty() || !below[k].contains(pt)
-                            } else {
-                                false
-                            }
-                        })
-                    };
-
-                    let sample_kind = if is_top_surface {
-                        InfillRegionKind::TopSurface
-                    } else if needs_top {
-                        InfillRegionKind::SolidTop
-                    } else if needs_bottom {
-                        InfillRegionKind::SolidBottom
-                    } else {
-                        InfillRegionKind::SparseInternal
-                    };
+                    let sample_kind = classifier.kind_at(pt);
 
                     match current_kind {
                         None => {
@@ -548,6 +677,82 @@ mod tests {
                     index.contains(pt, &poly),
                     point_in_polygon(pt, &poly),
                     "bucketed ray cast disagreed at {pt:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_classifier_matches_emitted_skin_and_sparse_beads() {
+        let layer0 = make_square(100.0, 100.0, 10.0);
+        let layer1 = make_square(100.0, 100.0, 5.0);
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
+        let above = vec![vec![layer1]];
+        let below = vec![vec![layer0.clone()]];
+
+        let beads = pass.generate_classified_infill_multilayer(
+            &layer0, &above, &below, 0.40, 1, 0.20, 0.40, 2.00,
+        );
+        let classifier = pass.build_classifier(&above, &below, 1);
+        assert!(!beads.is_empty());
+
+        for bead in &beads {
+            let a = bead.vertices[0];
+            let b = bead.vertices[1];
+            let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
+            match bead.role_tag {
+                "Skin::SolidTop" | "Skin::TopSurface" | "Skin::SolidBottom" => assert!(
+                    classifier.is_solid(mid),
+                    "{} bead midpoint {mid:?} must classify solid",
+                    bead.role_tag
+                ),
+                "Infill::Sparse" => assert!(
+                    !classifier.is_solid(mid),
+                    "sparse bead midpoint {mid:?} must not classify solid"
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn test_mask_solid_regions_splits_crossing_bead() {
+        // Layer +1 covers two separate bands, so the gap between them is exposed roof.
+        let above = vec![vec![
+            make_square(90.0, 100.0, 4.0),
+            make_square(110.0, 100.0, 4.0),
+        ]];
+        let below = vec![vec![make_square(100.0, 100.0, 30.0)]];
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
+        let classifier = pass.build_classifier(&above, &below, 5);
+
+        // A path straight across both covered bands and the roofed gap between them.
+        let bead = ExtrusionBeadComponent {
+            vertices: (85..=115)
+                .step_by(2)
+                .map(|x| BeadVertex {
+                    x: x as f64,
+                    y: 100.0,
+                    z: 0.4,
+                    width_mm: 0.45,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: false,
+            role_tag: "Infill::Gyroid",
+        };
+
+        let kept = mask_solid_regions(vec![bead], &classifier);
+        assert_eq!(kept.len(), 2, "the exposed gap must split the bead, not be bridged");
+        for run in &kept {
+            assert!(run.vertices.len() >= 2);
+            assert_eq!(run.role_tag, "Infill::Gyroid");
+            for v in &run.vertices {
+                let covered = (86.0..=94.0).contains(&v.x) || (106.0..=114.0).contains(&v.x);
+                assert!(
+                    covered,
+                    "masked run must stay inside the covered bands, found x={}",
+                    v.x
                 );
             }
         }

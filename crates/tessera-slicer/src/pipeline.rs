@@ -44,7 +44,7 @@ use crate::polygon_clipper::{
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
 use crate::seam_placement::{select_seam_index, SeamPolicy};
-use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
+use crate::solid_layers::{mask_solid_regions, SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 
@@ -1489,10 +1489,10 @@ impl TesseraStreamingPipeline {
                     };
                     let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
                         / infill_density.clamp(0.05, 1.0);
-                    let classified = solid_pass.generate_classified_infill_multilayer(
+                    let classifier = solid_pass.build_classifier(above_stack, below_stack, layer_index);
+                    let classified = solid_pass.generate_classified_infill_multilayer_with(
+                        &classifier,
                         &infill_poly,
-                        above_stack,
-                        below_stack,
                         z_mm,
                         layer_index,
                         h_mm,
@@ -1503,7 +1503,24 @@ impl TesseraStreamingPipeline {
                     let has_floor = classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
 
                     if has_roof || has_floor {
-                        classified
+                        // The skin pass owns *where* solid fill is needed; the configured
+                        // pattern owns the sparse core. Its beads are masked against the
+                        // same regions instead of being replaced by the pass's own scanlines.
+                        let mut beads: Vec<crate::ecs_world::ExtrusionBeadComponent> = classified
+                            .into_iter()
+                            .filter(|b| !b.role_tag.starts_with("Infill::"))
+                            .collect();
+                        let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
+                            infill_pattern,
+                            &infill_poly,
+                            z_mm,
+                            layer_index,
+                            h_mm,
+                            self.profile.inner_wall_width_mm as f64,
+                            infill_density,
+                        );
+                        beads.extend(mask_solid_regions(pattern_beads, &classifier));
+                        beads
                     } else {
                         MultiPatternInfillGenerator::generate_sparse_infill(
                             infill_pattern,
