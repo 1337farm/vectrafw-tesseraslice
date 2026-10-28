@@ -2,21 +2,337 @@
 //!
 //! Validates:
 //! 1. Full streaming ingestion and slicing of `tests/fixtures/3d_benchy.stl` (~11 MB, 225,706 triangles)
-//!    within the 16 MB static swap arena carve-out.
-//! 2. Binary structure verification of Flashforge `.gx` container (magic 0x58473031, 80x60 RGB565 thumbnail,
-//!    valid offsets, layer comments).
-//! 3. Structure and integrity verification of indexed `.vir` container (VIRC header, VEND footer, CRC-32C,
-//!    per-layer lookup and seeking).
-//! 4. Authentic Ad5mVirtualTwin kinodynamic simulation on the 3D Benchy trajectory without fallback,
+//!    within the 16 MB static swap arena carve-out. The slice uses a support-free
+//!    intent because #3DBenchy is designed to print at 1:1 without supports.
+//! 2. Structure and integrity verification of the native indexed `.vir` container (VIRC header,
+//!    VEND footer, CRC-32C, per-layer lookup and seeking).
+//! 3. Authentic Ad5mVirtualTwin kinodynamic simulation on the 3D Benchy trajectory without fallback,
 //!    asserting > 20.0 dB resonant vibration attenuation under 4 kHz Skyhook active damping.
+//! 4. Layer-0 letter-void containment and 3D clearance volumes for the rear window,
+//!    both hawsepipes and the fishing-rod holder.
 
 use std::fs;
 use std::path::Path;
 
-use tessera_export::{GxHeader, VirReader};
+use tessera_export::VirReader;
+use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
+use tessera_slicer::mesh_slicer::{
+    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
+};
+use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 use vectra_cli::virtual_twin::Ad5mVirtualTwin;
-use vectra_cli::run_stl_to_vectra_ir_slice_job;
-use vectra_core::vectra_ir::VECTRA_IR_MAGIC;
+use vectra_cli::{
+    ingest_and_autocenter_mesh_from_path, run_stl_to_vectra_ir_slice_job_from_path, SliceJobReport,
+    SlmGbnfCompiler, TwoStageIntentSolver,
+};
+
+/// The out-of-core budget the slicing engine is documented to respect (16 MB).
+const SLICING_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+
+/// #3DBenchy's own print guidance: the model is designed to print without
+/// support material. The word `supportless` raises the compiled intent's
+/// `support_free` score above the slicer's 0.80 support-generation cutoff.
+const BENCHY_INTENT: &str = "supportless, fast prototype, structural";
+
+/// Returns the extruded path length per VIR role byte for `layer`, using the
+/// indexed layer table so the check is exactly 0-based like the slice output.
+fn layer_role_paths_mm(reader: &VirReader, layer: u32) -> ([f64; 11], f64) {
+    let entry = reader
+        .layer_entry(layer)
+        .unwrap_or_else(|| panic!("layer {} must exist in the indexed VIR", layer));
+    let mut by_role = [0.0f64; 11];
+    let mut total = 0.0f64;
+    let end = entry.first_packet_idx + entry.packet_count;
+    for idx in entry.first_packet_idx..end {
+        let pkt = reader
+            .packet_at(idx as usize)
+            .unwrap_or_else(|e| panic!("layer {} packet {} must decode: {:?}", layer, idx, e));
+        if pkt.area_poly[0] <= 1e-6 {
+            continue;
+        }
+        let p0 = pkt.eval_position(0.0);
+        let p1 = pkt.eval_position(1.0);
+        let dx = (p1[0] - p0[0]) as f64;
+        let dy = (p1[1] - p0[1]) as f64;
+        let dz = (p1[2] - p0[2]) as f64;
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        total += dist;
+        // The role byte is serialized in the packet's reserved_pad slot:
+        // 1 = outer wall, 2 = perimeter/brick, 3 = solid skin, 4 = sparse infill.
+        let role = pkt.reserved_pad as usize;
+        if role < by_role.len() {
+            by_role[role] += dist;
+        }
+    }
+    (by_role, total)
+}
+
+/// Roles that are not part of the model and therefore must not be used when
+/// auditing whether part material was extruded into an engraved void.
+fn is_non_part_role(role: &str) -> bool {
+    role.starts_with("Support::")
+        || role.starts_with("Adhesion::")
+        || role.starts_with("Purge::")
+        || role.starts_with("Raft::")
+        || role.starts_with("Aero::")
+        || role.starts_with("Fin::")
+}
+
+/// Audits layer 0 against an independently stitched cross-section of the raw
+/// mesh. The bottom of #3DBenchy carries shallow engraved lettering; the slicer
+/// must leave those letter voids empty and must not extrude outside the hull.
+///
+/// A midpoint is inside the part when it is enclosed by an odd number of
+/// contours (even-odd parity). Midpoints within 0.05 mm of a contour are
+/// skipped because parity is undefined on the boundary itself.
+fn audit_layer_zero_production_voids(
+    report: &SliceJobReport,
+    triangles: &[QuantizedTriangleMicron],
+) {
+    let layer = report
+        .layer_beads
+        .iter()
+        .find(|layer| layer.layer_index == 0)
+        .expect("the bounded bead sample must contain layer 0");
+
+    let mut horizon = ActiveSweepPlaneHorizon::new();
+    let segments = horizon.advance_and_slice(triangles, layer.z_mm);
+    let contours = stitch_segments_topological_fixed_point(&segments);
+    assert!(
+        contours.len() >= 9,
+        "layer 0 must contain the hull plus the engraved stern letter voids, got {} contours",
+        contours.len()
+    );
+
+    let largest = contours
+        .iter()
+        .max_by(|a, b| {
+            a.signed_area_mm2
+                .abs()
+                .partial_cmp(&b.signed_area_mm2.abs())
+                .unwrap()
+        })
+        .expect("layer 0 must have a hull contour");
+
+    let mut audited_midpoints = 0usize;
+    let mut in_void = Vec::new();
+    let mut outside_hull = Vec::new();
+    for bead in &layer.beads {
+        if is_non_part_role(bead.role_tag) {
+            continue;
+        }
+        let n = bead.vertices.len();
+        if n < 2 {
+            continue;
+        }
+        let segment_count = if bead.is_closed_loop { n } else { n - 1 };
+        for i in 0..segment_count {
+            let a = &bead.vertices[i];
+            let b = &bead.vertices[(i + 1) % n];
+            let mx = 0.5 * (a.x + b.x);
+            let my = 0.5 * (a.y + b.y);
+
+            let boundary_dist_sq = contours
+                .iter()
+                .map(|c| min_dist_sq_to_polygon_boundary(mx, my, &c.vertices))
+                .fold(f64::MAX, f64::min);
+            if boundary_dist_sq < 0.05 * 0.05 {
+                continue;
+            }
+            audited_midpoints += 1;
+
+            let depth = contours
+                .iter()
+                .filter(|c| point_in_polygon_vertices(mx, my, &c.vertices))
+                .count();
+            if depth % 2 == 0 {
+                in_void.push(format!(
+                    "{} midpoint ({:.2},{:.2}) depth={}",
+                    bead.role_tag, mx, my, depth
+                ));
+            }
+            if !point_in_polygon_vertices(mx, my, &largest.vertices) {
+                outside_hull.push(format!("{} midpoint ({:.2},{:.2})", bead.role_tag, mx, my));
+            }
+        }
+    }
+
+    assert!(
+        audited_midpoints > 100,
+        "layer 0 audit must examine the actual first-layer bead stream, got {audited_midpoints} midpoints"
+    );
+    assert!(
+        in_void.is_empty(),
+        "layer 0 extruded {} segment midpoints into engraved letter voids: {:?}",
+        in_void.len(),
+        &in_void[..in_void.len().min(10)]
+    );
+    assert!(
+        outside_hull.is_empty(),
+        "layer 0 extruded {} segment midpoints outside the hull contour: {:?}",
+        outside_hull.len(),
+        &outside_hull[..outside_hull.len().min(10)]
+    );
+}
+
+/// A spherical clearance volume expressed in print-bed millimetres.
+#[derive(Clone, Copy)]
+struct ClearanceSphere {
+    center: [f64; 3],
+    radius: f64,
+}
+
+/// A cylindrical clearance volume whose axis is parallel to X.
+#[derive(Clone, Copy)]
+struct ClearanceCylinderX {
+    center_y: f64,
+    center_z: f64,
+    radius: f64,
+    x_min: f64,
+    x_max: f64,
+}
+
+/// Checks that no part extrusion enters the void inside the rear window, either
+/// hawsepipe, or the slanted fishing-rod holder. The volumes are deliberately
+/// smaller than the nominal openings so that wall centre-lines, which live in
+/// the solid just outside the opening, are not flagged.
+fn audit_benchy_feature_clearances(report: &SliceJobReport, offset: [f32; 3]) {
+    let ox = offset[0] as f64;
+    let oy = offset[1] as f64;
+    let oz = offset[2] as f64;
+
+    // The official dimensions page specifies feature sizes, not their XYZ
+    // positions. These centres were measured from the authentic fixture's
+    // mesh and are expressed in its raw coordinates plus the slicer's
+    // auto-centering offset.
+
+    // Rear window: 9.00 mm inner diameter, 12.00 mm flange, 0.30 mm flange
+    // depth. The tunnel runs along X through the rear cabin wall. A 3 mm
+    // radius leaves 1.5 mm of clearance to the nominal 4.5 mm wall radius.
+    let rear_window = ClearanceCylinderX {
+        center_y: oy,
+        center_z: oz + 27.255,
+        radius: 3.0,
+        x_min: ox - 7.2,
+        x_max: ox - 2.6,
+    };
+
+    // Hawsepipe: 4.00 mm inner diameter with a 0.30 mm flange, one on each
+    // side of the bow. These centres are 1.3 mm behind the outer surface and
+    // sit inside the 2 mm-deep blind tunnel.
+    let hawse_starboard = ClearanceSphere {
+        center: [ox + 26.2, oy + 5.9, oz + 19.6],
+        radius: 0.7,
+    };
+    let hawse_port = ClearanceSphere {
+        center: [ox + 26.2, oy - 5.9, oz + 19.6],
+        radius: 0.7,
+    };
+
+    // Fishing-rod holder: a very small, slightly slanted blind hole at the
+    // stern. Its 2 mm opening shifts toward -X as z increases; this centre is
+    // inside the hole at z = 11.2 mm.
+    let rod_holder = ClearanceSphere {
+        center: [ox - 26.8, oy, oz + 11.2],
+        radius: 0.45,
+    };
+
+    let mut violations = Vec::new();
+    let mut rear_near = 0usize;
+    let mut hawse_near = 0usize;
+    let mut rod_near = 0usize;
+
+    for (packet_index, packet) in report.spline_packets.iter().enumerate() {
+        // Travel moves do not extrude, and supports/adhesion are not part of
+        // the model void. Bridges are kept because a bridge over the rear
+        // window is legitimate and must still stay out of the tunnel volume.
+        if packet.area_poly[0] <= 1e-6 || matches!(packet.reserved_pad, 6 | 8 | 9 | 10) {
+            continue;
+        }
+
+        // A packet is a short quintic span; 16 samples bound the error to well
+        // below the smallest clearance sphere.
+        for sample in 0..=16 {
+            let t = sample as f32 / 16.0;
+            let p = packet.eval_position(t);
+            let x = p[0] as f64;
+            let y = p[1] as f64;
+            let z = p[2] as f64;
+
+            if (y - rear_window.center_y).hypot(z - rear_window.center_z) <= 8.0
+                && x >= rear_window.x_min - 2.0
+                && x <= rear_window.x_max + 2.0
+            {
+                rear_near += 1;
+            }
+            if (x - (ox + 26.2))
+                .hypot(y - (oy + 7.1))
+                .hypot(z - (oz + 19.6))
+                <= 4.0
+                || (x - (ox + 26.2))
+                    .hypot(y - (oy - 7.1))
+                    .hypot(z - (oz + 19.6))
+                    <= 4.0
+            {
+                hawse_near += 1;
+            }
+            if (x - (ox - 26.8)).hypot(y - oy).hypot(z - (oz + 11.2)) <= 3.0 {
+                rod_near += 1;
+            }
+
+            let inside_rear = x >= rear_window.x_min
+                && x <= rear_window.x_max
+                && (y - rear_window.center_y).hypot(z - rear_window.center_z) <= rear_window.radius;
+            let inside_hawse_starboard = (x - hawse_starboard.center[0])
+                .hypot(y - hawse_starboard.center[1])
+                .hypot(z - hawse_starboard.center[2])
+                <= hawse_starboard.radius;
+            let inside_hawse_port = (x - hawse_port.center[0])
+                .hypot(y - hawse_port.center[1])
+                .hypot(z - hawse_port.center[2])
+                <= hawse_port.radius;
+            let inside_rod = (x - rod_holder.center[0])
+                .hypot(y - rod_holder.center[1])
+                .hypot(z - rod_holder.center[2])
+                <= rod_holder.radius;
+
+            let feature = if inside_rear {
+                Some("rear window")
+            } else if inside_hawse_starboard || inside_hawse_port {
+                Some("hawsepipe")
+            } else if inside_rod {
+                Some("fishing-rod holder")
+            } else {
+                None
+            };
+            if let Some(feature) = feature {
+                if violations.len() < 10 {
+                    violations.push(format!(
+                        "packet {packet_index} role {} entered {feature} void at ({x:.2},{y:.2},{z:.2})",
+                        packet.reserved_pad
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        rear_near > 0,
+        "no extruding packets were found around the rear window; the clearance check would be vacuous"
+    );
+    assert!(
+        hawse_near > 0,
+        "no extruding packets were found around either hawsepipe; the clearance check would be vacuous"
+    );
+    assert!(
+        rod_near > 0,
+        "no extruding packets were found around the fishing-rod holder; the clearance check would be vacuous"
+    );
+    assert!(
+        violations.is_empty(),
+        "part extrusion entered an enclosed feature void: {violations:?}"
+    );
+}
 
 fn find_benchy_stl_path() -> &'static str {
     if Path::new("tests/fixtures/3d_benchy.stl").exists() {
@@ -43,20 +359,80 @@ fn test_3d_benchy_end_to_end_pipeline() {
         benchy_path
     );
 
-    let stl_bytes = fs::read(benchy_path)
-        .unwrap_or_else(|e| panic!("Failed reading '{}': {}", benchy_path, e));
+    let stl_len = fs::metadata(benchy_path)
+        .unwrap_or_else(|e| panic!("Failed stat'ing '{}': {}", benchy_path, e))
+        .len();
     assert!(
-        stl_bytes.len() > 10_000_000 && stl_bytes.len() < 13_000_000,
+        stl_len > 10_000_000 && stl_len < 13_000_000,
         "Authentic 3D Benchy STL file should be ~11 MB, got {} bytes",
-        stl_bytes.len()
+        stl_len
     );
 
     // =========================================================================
     // 1. Streaming Ingestion & Slicing within 16 MB Swap Arena
     // =========================================================================
-    let intent = "fast prototype, structural";
-    let report = run_stl_to_vectra_ir_slice_job(&stl_bytes, intent)
+    // Slicing reads the mesh from disk in bounded chunks; the ~11 MB model is
+    // never staged in RAM as a single buffer.
+    let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(BENCHY_INTENT);
+    let (compiled_intent, profile) =
+        TwoStageIntentSolver::solve(&intent_json).expect("Benchy intent must compile");
+    assert!(
+        compiled_intent.support_free >= 0.80,
+        "Benchy must be sliced in support-free mode, got support_free={:.2}",
+        compiled_intent.support_free
+    );
+    assert!(
+        (profile.layer_height_mm - 0.228).abs() < 1e-4,
+        "Benchy profile must keep the intent-derived 0.228 mm layer height, got {:.4}",
+        profile.layer_height_mm
+    );
+
+    let report = run_stl_to_vectra_ir_slice_job_from_path(Path::new(benchy_path), BENCHY_INTENT)
         .expect("Full 3D Benchy streaming slice job must succeed");
+
+    // The support pass is bypassed above 0.80, so no VIR packet may be a
+    // support extrusion (role byte 6).
+    let support_packets = report
+        .spline_packets
+        .iter()
+        .filter(|packet| packet.reserved_pad == 6)
+        .count();
+    assert_eq!(
+        support_packets, 0,
+        "support-free Benchy must not emit Support:: packets, got {support_packets}"
+    );
+
+    let (mut audit_triangles, offset) =
+        ingest_and_autocenter_mesh_from_path(Path::new(benchy_path))
+            .expect("Benchy mesh must re-ingest for independent audits");
+    audit_triangles.sort_unstable_by_key(|triangle| triangle.z_min_um());
+    audit_layer_zero_production_voids(&report, &audit_triangles);
+    audit_benchy_feature_clearances(&report, offset);
+
+    // Memory budget: `retained_bytes()` is the engine's whole steady-state
+    // toolpath footprint (every packet once, plus the per-layer index and the
+    // bounded bead sample). Nothing is stored twice: the `.vir` container is
+    // serialized on demand from these buffers, not kept alongside them.
+    let retained = report.retained_bytes();
+    assert!(
+        retained <= SLICING_BUDGET_BYTES,
+        "Slicing must retain <= 16 MiB of toolpath buffers, got {:.2} MiB",
+        retained as f64 / (1024.0 * 1024.0)
+    );
+    assert_eq!(
+        report.vir_layers.len(),
+        report.layer_count as usize,
+        "every layer must appear exactly once in the VIR layer index"
+    );
+    assert_eq!(
+        report
+            .vir_layers
+            .iter()
+            .map(|s| s.packet_count)
+            .sum::<usize>(),
+        report.spline_packets.len(),
+        "the VIR layer index must cover every packet exactly once"
+    );
 
     assert_eq!(
         report.triangle_count, 225_706,
@@ -64,7 +440,7 @@ fn test_3d_benchy_end_to_end_pipeline() {
     );
     assert_eq!(
         report.layer_count, 211,
-        "3D Benchy at 0.20 mm nominal layer height must yield 211 layers"
+        "3D Benchy at the intent-derived 0.228 mm layer height must yield 211 layers"
     );
     assert!(
         report.spline_packets.len() > 40_000,
@@ -81,10 +457,11 @@ fn test_3d_benchy_end_to_end_pipeline() {
         );
     }
 
-    // Verify memory carve-out adherence: sliding window retains <= 17 layers of beads in memory (16 rolling window + final summary layer)
+    // `SliceJobReport::layer_beads` is a bounded sample (first 16 layers plus the
+    // final layer), not the full print and not a measurement of arena residency.
     assert!(
         report.layer_beads.len() <= 17,
-        "Sliding ECS window must retain <= 17 layers of beads to enforce the 16 MB swap arena ceiling, got {}",
+        "SliceJobReport::layer_beads is documented as a bounded sample (<= 17 layers), got {}",
         report.layer_beads.len()
     );
 
@@ -106,73 +483,15 @@ fn test_3d_benchy_end_to_end_pipeline() {
     );
 
     // =========================================================================
-    // 2. Binary Structure Verification of Flashforge .gx Container
+    // 2. Structure & Integrity Verification of Indexed .vir Container
     // =========================================================================
+    let indexed_vir = report.indexed_vir_container();
     assert!(
-        report.gx_bundle.starts_with(b"xgcode 1.0"),
-        "Flashforge .gx container must start with ASCII signature 'xgcode 1.0'"
-    );
-
-    // Locate binary table marker 0x58473031 ('10GX' in little-endian)
-    let marker_bytes = 0x58473031u32.to_le_bytes();
-    let marker_found = report
-        .gx_bundle
-        .windows(4)
-        .any(|window| window == marker_bytes);
-    assert!(
-        marker_found,
-        "Flashforge .gx container must contain binary table marker 0x58473031"
-    );
-
-    // Parse .gx container via GxHeader parser
-    let (parsed_header, parsed_gcode) = GxHeader::parse(&report.gx_bundle)
-        .expect("GxHeader::parse must successfully parse authentic Benchy .gx container");
-
-    assert_eq!(
-        parsed_header.total_layers, report.layer_count,
-        "Parsed .gx total_layers must match slice report"
-    );
-    assert_eq!(
-        parsed_header.thumbnail_rgb565.len(),
-        80 * 60 * 2,
-        "Parsed .gx thumbnail must be 80x60 RGB565 (9600 bytes)"
-    );
-    assert!(
-        parsed_header.bmp_offset > 0,
-        "bmp_offset must be non-zero"
-    );
-    assert!(
-        parsed_header.gcode_offset >= parsed_header.bmp_offset + 9600,
-        "gcode_offset ({}) must be >= bmp_offset + 9600 ({})",
-        parsed_header.gcode_offset,
-        parsed_header.bmp_offset + 9600
-    );
-    assert!(
-        !parsed_gcode.is_empty(),
-        "Parsed G-code payload must not be empty"
-    );
-    assert!(
-        parsed_gcode.contains(";LAYER:0"),
-        "G-code must contain initial layer comment ;LAYER:0"
-    );
-    assert!(
-        parsed_gcode.contains(";LAYER:210"),
-        "G-code must contain final layer comment ;LAYER:210"
-    );
-    assert!(
-        parsed_gcode.contains("M104 S") || parsed_gcode.contains("M109 S"),
-        "G-code must contain hotend temperature commands"
-    );
-
-    // =========================================================================
-    // 3. Structure & Integrity Verification of Indexed .vir Container
-    // =========================================================================
-    assert!(
-        report.indexed_vir_container.starts_with(b"VIRC"),
+        indexed_vir.starts_with(b"VIRC"),
         "Indexed .vir container must start with header magic 'VIRC'"
     );
 
-    let vir_reader = VirReader::open(&report.indexed_vir_container)
+    let vir_reader = VirReader::open(&indexed_vir)
         .expect("VirReader::open must successfully open authentic Benchy .vir container");
 
     assert_eq!(
@@ -200,14 +519,85 @@ fn test_3d_benchy_end_to_end_pipeline() {
     assert!(layer_100_entry.z_nm > layer_0_entry.z_nm);
     assert!(layer_100_entry.cumulative_time_us > layer_0_entry.cumulative_time_us);
 
-    // Check raw binary VIR stream magic
+    // Regression for the reported "layer 3 has no walls / only odd infill" defect.
+    // Layer indices are 0-based, so with solid_layers_bottom = 3 layers 0..=2 are
+    // the bottom skin and layer 3 is the first sparse layer.
+    let (layer_2_roles, _) = layer_role_paths_mm(&vir_reader, 2);
+    let (layer_3_roles, layer_3_path) = layer_role_paths_mm(&vir_reader, 3);
     assert!(
-        report.binary_vir_stream.starts_with(&VECTRA_IR_MAGIC),
-        "Binary VIR stream must start with VECTRA_IR_MAGIC"
+        layer_3_roles[1] > 50.0,
+        "Benchy layer 3 (0-based) must emit outer-wall packets (role 1), got {:.1} mm",
+        layer_3_roles[1]
+    );
+    assert!(
+        layer_3_roles[2] > 100.0,
+        "Benchy layer 3 (0-based) must emit perimeter-wall packets (role 2), got {:.1} mm",
+        layer_3_roles[2]
+    );
+    assert!(
+        layer_3_path > 600.0,
+        "Benchy layer 3 (0-based) must have a full toolpath, got {:.1} mm",
+        layer_3_path
+    );
+    assert!(
+        layer_2_roles[3] > 0.0,
+        "Benchy layer 2 (0-based) must be a solid bottom-skin layer (role 3)"
+    );
+    assert_eq!(
+        layer_3_roles[3], 0.0,
+        "Benchy layer 3 (0-based) must be sparse, not solid skin"
+    );
+
+    // Extrusion math: the firmware executes `target_extruder_mm`, so the deltas
+    // of that cumulative E word are the filament the Benchy actually deposits.
+    // They must be non-negative (a cumulative E axis never rewinds inside a
+    // print), accumulate across the whole job rather than resetting per layer,
+    // and agree with the independent volumetric estimator. The VIR encoder
+    // compensates for Barus die swell (dividing by B in [1.00, 1.35]) and
+    // integrates spline arc length rather than chords, so exact equality is not
+    // expected; a 5%/10% band catches order-of-magnitude or unit errors.
+    let mut vir_extruded_mm = 0.0f64;
+    let mut previous_e = vir_reader
+        .packet_at(0)
+        .expect("VIR must contain at least one packet")
+        .target_extruder_mm as f64;
+    let first_e = previous_e;
+    let mut rewinds = 0usize;
+    for idx in 1..vir_reader.packet_count() as usize {
+        let e = vir_reader
+            .packet_at(idx)
+            .unwrap_or_else(|e| panic!("packet {} must decode: {:?}", idx, e))
+            .target_extruder_mm as f64;
+        let delta = e - previous_e;
+        if delta < -1e-6 {
+            rewinds += 1;
+        } else if delta > 0.0 {
+            vir_extruded_mm += delta;
+        }
+        previous_e = e;
+    }
+    assert_eq!(
+        rewinds, 0,
+        "Cumulative target_extruder_mm must never rewind (E axis is monotonic in a print)"
+    );
+    assert!(
+        previous_e > first_e,
+        "Cumulative E must advance over the job ({} -> {})",
+        first_e,
+        previous_e
+    );
+    let estimate_mm = report.estimate.filament_length_mm;
+    let ratio = vir_extruded_mm / estimate_mm;
+    assert!(
+        (0.95..=1.10).contains(&ratio),
+        "VIR extrusion ({:.1} mm) must track the volumetric estimate ({:.1} mm), ratio {:.4}",
+        vir_extruded_mm,
+        estimate_mm,
+        ratio
     );
 
     // =========================================================================
-    // 4. Authentic Ad5mVirtualTwin Kinodynamic Physics Simulation (> 20.0 dB)
+    // 3. Authentic Ad5mVirtualTwin Kinodynamic Physics Simulation (> 20.0 dB)
     // =========================================================================
     let twin = Ad5mVirtualTwin::new();
 
@@ -227,12 +617,14 @@ fn test_3d_benchy_end_to_end_pipeline() {
         "Backpressure must remain within AD5M extruder motor torque envelope"
     );
     assert!(
-        packet_sim_result.peak_backpressure_bar > 5.0 && packet_sim_result.peak_backpressure_bar < 100.0,
+        packet_sim_result.peak_backpressure_bar > 5.0
+            && packet_sim_result.peak_backpressure_bar < 100.0,
         "Peak backpressure must be realistic, got {:.1} bar",
         packet_sim_result.peak_backpressure_bar
     );
     assert!(
-        packet_sim_result.peak_vibration_uncompensated_mg > packet_sim_result.peak_vibration_compensated_mg,
+        packet_sim_result.peak_vibration_uncompensated_mg
+            > packet_sim_result.peak_vibration_compensated_mg,
         "Compensated vibration peak ({:.1} mg) must be strictly less than uncompensated ({:.1} mg)",
         packet_sim_result.peak_vibration_compensated_mg,
         packet_sim_result.peak_vibration_uncompensated_mg

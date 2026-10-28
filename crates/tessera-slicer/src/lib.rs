@@ -14,7 +14,6 @@ pub mod cooling_fins;
 pub mod ecs_world;
 pub mod first_layer_rheology;
 pub mod fuzzy_skin;
-pub mod gcode_parser;
 pub mod gyroid_infill;
 pub mod infill_anchoring;
 pub mod infill_patterns;
@@ -57,7 +56,6 @@ mod tests {
     use super::ecs_world::*;
     use super::first_layer_rheology::*;
     use super::fuzzy_skin::*;
-    use super::gcode_parser::*;
     use super::gyroid_infill::*;
     use super::infill_patterns::*;
     use super::ingest_vault::*;
@@ -945,120 +943,6 @@ mod tests {
         );
         assert!(!gyroid.is_empty());
         assert_eq!(gyroid[0].role_tag, "Infill::Gyroid");
-    }
-
-    #[test]
-    fn test_gcode_stream_interpreter_and_vectra_ir_compiler() {
-        let mut interp = GcodeStreamInterpreter::new();
-
-        // Modal homing
-        let act = interp.parse_line("G28 ; Home all axes");
-        assert_eq!(act, GcodeAction::HomeAxes { x: true, y: true, z: true });
-
-        // Bed temp
-        let act = interp.parse_line("M190 S60");
-        assert_eq!(act, GcodeAction::SetBedTemp { temp_c: 60.0, wait: true });
-
-        // Hotend temp
-        let act = interp.parse_line("M109 S215");
-        assert_eq!(act, GcodeAction::SetHotendTemp { temp_c: 215.0, wait: true });
-
-        // Fan speed
-        let act = interp.parse_line("M106 S128");
-        assert_eq!(act, GcodeAction::SetFanSpeed { pwm: 128 });
-
-        // Linear moves
-        let act = interp.parse_line("G1 X100 Y100 Z0.2 E1.5 F3000");
-        match act {
-            GcodeAction::LinearMove { x_mm, y_mm, z_mm, e_mm, feedrate_mms, is_extruding } => {
-                assert_eq!(x_mm, 100.0);
-                assert_eq!(y_mm, 100.0);
-                assert_eq!(z_mm, 0.2);
-                assert_eq!(e_mm, 1.5);
-                assert!((feedrate_mms - 50.0).abs() < 1e-4);
-                assert!(is_extruding);
-            }
-            _ => panic!("Expected LinearMove"),
-        }
-
-        // Klipper macros
-        let act = interp.parse_line("SET_VELOCITY_LIMIT ACCEL=7000 ACCEL_TO_DECEL=3500");
-        assert_eq!(act, GcodeAction::SetAcceleration { print_accel_mms2: 7000.0, travel_accel_mms2: 3500.0 });
-
-        let act = interp.parse_line("SET_PRESSURE_ADVANCE ADVANCE=0.035");
-        assert_eq!(act, GcodeAction::SetPressureAdvance { k_pa: 0.035 });
-
-        let act = interp.parse_line("SET_INPUT_SHAPER SHAPER_FREQ_X=52.4 SHAPER_FREQ_Y=48.2");
-        assert_eq!(act, GcodeAction::SetInputShaper { freq_x_hz: 52.4, freq_y_hz: 48.2 });
-
-        let act = interp.parse_line("BED_MESH_CALIBRATE");
-        assert_eq!(act, GcodeAction::ProbeBedMesh);
-
-        // Compile multi-line Gcode text into VectraIR packets
-        let script = r#"
-            G28
-            G90
-            M82
-            M104 S215
-            M140 S60
-            G1 X10 Y10 Z0.20 E0.5 F3000
-            G1 X50 Y10 Z0.20 E2.0 F3000
-            G1 X50 Y50 Z0.20 E4.0 F3000
-            M400
-        "#;
-        let mut compiler = GcodeStreamInterpreter::new();
-        let (packets, actions) = compiler.compile_gcode_script_to_vectra_ir(script);
-        assert!(!packets.is_empty());
-        assert_eq!(
-            packets.len(),
-            3,
-            "Three linear moves must compile to 3 junction-planned packets"
-        );
-        assert!(actions.len() >= 8);
-        for pkt in &packets {
-            assert!(pkt.verify(), "All compiled legacy Gcode spline packets must be validly sealed");
-        }
-
-        // Junction-aware planning: the legacy zero-velocity stop-and-go at every G1
-        // boundary is eliminated. Physical speed = |dP/du| / duration.
-        fn speed_at(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket, u: f32) -> f32 {
-            let d = pkt.eval_derivative1(u);
-            let t_sec = pkt.duration_ticks as f32 * 0.000_250;
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / t_sec.max(1e-6)
-        }
-
-        // Stream start follows G28: begin from rest.
-        assert!(speed_at(&packets[0], 0.0) < 1.0, "Stream must start from rest after G28");
-
-        // Gentle ~45-degree junction (move 1 -> move 2): C^1 continuous velocity, NOT a stop.
-        let v_end_0 = speed_at(&packets[0], 1.0);
-        let v_start_1 = speed_at(&packets[1], 0.0);
-        assert!(
-            v_end_0 > 10.0,
-            "Gentle junction must not brake to a standstill (got {} mm/s)",
-            v_end_0
-        );
-        assert!(
-            (v_end_0 - v_start_1).abs() < 0.5,
-            "Junction velocity must match from both sides ({} vs {} mm/s)",
-            v_end_0,
-            v_start_1
-        );
-
-        // Sharp 90-degree corner (move 2 -> move 3): planned as a true full stop.
-        assert!(speed_at(&packets[1], 1.0) < 1.0, "Sharp 90-deg corner must end at a full stop");
-        assert!(speed_at(&packets[2], 0.0) < 1.0, "Sharp 90-deg corner must start from rest");
-
-        // Stream end (M400): come to rest.
-        assert!(speed_at(&packets[2], 1.0) < 1.0, "Stream must end at rest after M400");
-
-        // Endpoint exactness at the G-code waypoints.
-        let p1 = packets[1].eval_position(0.0);
-        assert!((p1[0] - 10.0).abs() < 1e-3 && (p1[1] - 10.0).abs() < 1e-3 && (p1[2] - 0.20).abs() < 1e-3);
-        let p2 = packets[2].eval_position(0.0);
-        assert!((p2[0] - 50.0).abs() < 1e-3 && (p2[1] - 10.0).abs() < 1e-3);
-        let p3 = packets[2].eval_position(1.0);
-        assert!((p3[0] - 50.0).abs() < 1e-3 && (p3[1] - 50.0).abs() < 1e-3);
     }
 
     #[test]

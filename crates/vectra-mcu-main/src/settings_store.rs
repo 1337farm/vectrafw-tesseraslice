@@ -1,8 +1,8 @@
-//! Wear-Leveled Flash Page Settings Journal for M500 / M501 / M502 Persistence.
+//! Wear-Leveled Flash Page Settings Journal for Persistent Printer Calibration.
 //!
 //! Provides a fault-tolerant, append-only Flash page journal across 2 physical Flash pages
 //! (`2 KB` each) for storing calibrated printer parameters:
-//! - Hotend & Heated Bed PID gains (`M301`, `M304`).
+//! - Hotend & Heated Bed PID gains.
 //! - Pressure Advance $K$ factor.
 //! - Input Shaper resonance frequency ($f_n$) and type (MZV / EI / ZV) per axis.
 //! - 5x5 Under-bed strain-gauge height mesh (`nm`) and global Z-offset (`mm`).
@@ -10,7 +10,7 @@
 //! Protocol Invariants:
 //! - Records are tagged with magic (`0x5650_5354` = `"VPST"`), generation counter, length, payload, and Castagnoli CRC-32C.
 //! - Append-only within the active page; wraps to the companion page with pre-erase upon exhaustion.
-//! - Boot-time recovery (M501) scans both pages and selects the newest uncorrupted generation.
+//! - Boot-time recovery scans both pages and selects the newest uncorrupted generation.
 //! - Abstracted via `FlashBackend` trait enabling complete RAM mock unit testing.
 
 use crate::flash_iap::FlashIapError;
@@ -270,7 +270,7 @@ impl<const N: usize> FlashBackend for MockFlashBackend<N> {
     }
 }
 
-/// Wear-Leveled Dual-Page Settings Journal (`M500`/`M501`/`M502`).
+/// Wear-Leveled Dual-Page Settings Journal.
 pub struct SettingsJournal<B: FlashBackend> {
     pub backend: B,
     pub page_0_addr: u32,
@@ -295,7 +295,7 @@ impl<B: FlashBackend> SettingsJournal<B> {
         }
     }
 
-    /// Initializes and recovers persisted settings from Flash at boot (M501).
+    /// Initializes and recovers persisted settings from Flash at boot.
     ///
     /// Scans both pages for records with valid magic and CRC32C, selecting the
     /// record with the highest generation counter. If no valid record exists,
@@ -368,7 +368,7 @@ impl<B: FlashBackend> SettingsJournal<B> {
         Ok(self.cached_settings)
     }
 
-    /// Persists settings to the wear-leveled journal (M500).
+    /// Persists settings to the wear-leveled journal.
     ///
     /// Appends to the active page, or erases and wraps to the alternate page if full.
     pub fn save_settings(&mut self, settings: &PrinterSettings) -> Result<u32, FlashIapError> {
@@ -421,7 +421,7 @@ impl<B: FlashBackend> SettingsJournal<B> {
         Ok(next_gen)
     }
 
-    /// Resets settings to factory defaults and writes a new generation (M502).
+    /// Resets settings to factory defaults and writes a new generation.
     pub fn reset_to_defaults(&mut self) -> Result<PrinterSettings, FlashIapError> {
         let defaults = PrinterSettings::default();
         self.save_settings(&defaults)?;

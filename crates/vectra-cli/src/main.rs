@@ -8,8 +8,9 @@ use vectra_cli::{
     create_synthetic_cortex_m4_binary, generate_synthetic_calibration_cube_stl,
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
     run_closed_loop_hil_simulation, run_full_featured_enterprise_pipeline_verification,
-    run_stl_to_vectra_ir_slice_job,
-    run_zero_config_auto_slice_job_streaming,
+    run_stl_to_vectra_ir_slice_job, run_stl_to_vectra_ir_slice_job_from_path,
+    run_stl_to_vectra_ir_slice_job_from_path_streaming,
+    run_zero_config_auto_slice_job_from_path_streaming,
     run_userspace_bridge_daemon, DaemonConfig,
 };
 use vectra_host::ota_update::OtaBundle;
@@ -99,14 +100,6 @@ fn main() {
                 prompt = positional[1];
             }
 
-            let mesh_bytes = match fs::read(input_path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("Error reading input mesh '{}': {}", input_path, e);
-                    process::exit(1);
-                }
-            };
-
             let callback = if is_streaming {
                 Some(|line: &str| {
                     use std::io::Write;
@@ -120,7 +113,11 @@ fn main() {
                 None
             };
 
-            match run_zero_config_auto_slice_job_streaming(&mesh_bytes, prompt, callback) {
+            match run_zero_config_auto_slice_job_from_path_streaming(
+                Path::new(input_path),
+                prompt,
+                callback,
+            ) {
                 Ok((report, telemetry)) => {
                     if let Some(parent) = Path::new(output_prefix).parent() {
                         if !parent.as_os_str().is_empty() {
@@ -134,7 +131,8 @@ fn main() {
                         format!("{}.vir", output_prefix)
                     };
 
-                    let _ = fs::write(&vir_path, &report.indexed_vir_container);
+                    let vir_bytes = report.indexed_vir_container();
+                    let _ = fs::write(&vir_path, &vir_bytes);
 
                     if is_streaming {
                         use std::io::Write;
@@ -169,7 +167,7 @@ fn main() {
                         println!("  Spline Packets:   {}", report.spline_packets.len());
                         println!("  Print Duration:   {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
                         println!("  Filament Used:    {:.2} m ({:.2} g)", report.estimate.filament_length_mm / 1000.0, report.estimate.filament_mass_g);
-                        println!("  Output Stream:    {} ({} bytes, native .vir)", vir_path, report.indexed_vir_container.len());
+                        println!("  Output Stream:    {} ({} bytes, native .vir)", vir_path, vir_bytes.len());
                         println!("==================================================");
                     }
                 }
@@ -205,30 +203,19 @@ fn main() {
 
             let is_streaming = args.iter().any(|a| a == "--stream");
 
-            if !is_streaming && (args.iter().any(|a| a == "--gcode" || a == "--gx")
+            if args.iter().any(|a| a == "--gcode" || a == "--gx")
                 || raw_output_path.ends_with(".gcode")
-                || raw_output_path.ends_with(".gx"))
+                || raw_output_path.ends_with(".gx")
             {
-                eprintln!("[NOTE] Legacy ASCII G-Code and Flashforge .gx containers have been retired in VectraFW.");
-                eprintln!("[NOTE] Emitting native .vir (Vectra Intermediate Representation quintic spline container).");
+                eprintln!("Legacy G-code and .gx output are retired; vectra-cli emits native .vir only.");
+                eprintln!("Usage: vectra-cli slice <input.stl> <output_file.vir> [intent] [--stream]");
+                process::exit(1);
             }
 
-            let output_path = if raw_output_path.ends_with(".gcode") {
-                raw_output_path.trim_end_matches(".gcode").to_string() + ".vir"
-            } else if raw_output_path.ends_with(".gx") {
-                raw_output_path.trim_end_matches(".gx").to_string() + ".vir"
-            } else if !raw_output_path.ends_with(".vir") {
-                format!("{}.vir", raw_output_path)
-            } else {
+            let output_path = if raw_output_path.ends_with(".vir") {
                 raw_output_path.to_string()
-            };
-
-            let stl_bytes = match fs::read(input_path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("Error reading STL file '{}': {}", input_path, e);
-                    process::exit(1);
-                }
+            } else {
+                format!("{}.vir", raw_output_path)
             };
 
             if !is_streaming {
@@ -247,9 +234,14 @@ fn main() {
                 None
             };
 
-            match vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, callback) {
+            match run_stl_to_vectra_ir_slice_job_from_path_streaming(
+                Path::new(input_path),
+                intent,
+                callback,
+            ) {
                 Ok(report) => {
-                    let data_to_write = report.indexed_vir_container.as_slice();
+                    let vir_bytes = report.indexed_vir_container();
+                    let data_to_write = vir_bytes.as_slice();
                     let format_name = "Indexed Quintic Spline Container (.vir)";
 
                     if let Err(e) = fs::write(&output_path, data_to_write) {
@@ -303,38 +295,38 @@ fn main() {
         "slice-benchy" => {
             let input_path = if args.len() > 2 { args[2].as_str() } else { "tests/fixtures/3d_benchy.stl" };
             let out_dir = if args.len() > 3 { args[3].as_str() } else { "." };
-            let stl_bytes = match fs::read(input_path) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("Error reading '{}': {}", input_path, e);
-                    process::exit(1);
-                }
-            };
-            // Working set: 20-byte quantized triangles (raw + radix-sorted vault) + 1,100-bin tables.
-            let tri_count = if stl_bytes.len() >= 84 {
-                u32::from_le_bytes([stl_bytes[80], stl_bytes[81], stl_bytes[82], stl_bytes[83]]) as usize
-            } else {
-                0
-            };
-            let working_set = tri_count * 20 * 2 + 1100 * 8 * 2;
             const BUDGET: usize = 16 * 1024 * 1024;
-            assert!(working_set <= BUDGET, "16 MB budget exceeded: {} bytes", working_set);
-            match run_stl_to_vectra_ir_slice_job(&stl_bytes, "balanced quality") {
+            match run_stl_to_vectra_ir_slice_job_from_path(
+                Path::new(input_path),
+                "balanced quality",
+            ) {
                 Ok(report) => {
+                    let retained = report.retained_bytes();
                     assert!(
-                        !report.indexed_vir_container.is_empty(),
+                        retained <= BUDGET,
+                        "retained toolpath buffers exceed the 16 MiB budget: {} bytes",
+                        retained
+                    );
+                    let vir_bytes = report.indexed_vir_container();
+                    assert!(
+                        !vir_bytes.is_empty(),
                         "indexed vir container must not be empty"
                     );
                     let _ = fs::create_dir_all(out_dir);
                     let vir_path = Path::new(out_dir).join("benchy.vir");
-                    if let Err(e) = fs::write(&vir_path, report.indexed_vir_container.as_slice()) {
+                    if let Err(e) = fs::write(&vir_path, vir_bytes.as_slice()) {
                         eprintln!("Error writing {}: {}", vir_path.display(), e);
                         process::exit(1);
                     }
-                    println!("  {} ({} bytes, {} spline packets)", vir_path.display(), report.indexed_vir_container.len(), report.spline_packets.len());
                     println!(
-                        "Benchy sliced: {} triangles, {} layers, working set {} B <= 16 MiB budget",
-                        report.triangle_count, report.layer_count, working_set
+                        "  {} ({} bytes, {} spline packets)",
+                        vir_path.display(),
+                        vir_bytes.len(),
+                        report.spline_packets.len()
+                    );
+                    println!(
+                        "Benchy sliced: {} triangles, {} layers, {} B retained <= 16 MiB budget",
+                        report.triangle_count, report.layer_count, retained
                     );
                 }
                 Err(err) => {
@@ -355,16 +347,11 @@ fn main() {
                 "balanced quality and speed"
             };
 
-            let stl_bytes = match fs::read(input_path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("Error reading STL file '{}': {}", input_path, e);
-                    process::exit(1);
-                }
-            };
-
             println!("Analyzing and estimating '{}'...", input_path);
-            match run_stl_to_vectra_ir_slice_job(&stl_bytes, intent) {
+            match vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(
+                Path::new(input_path),
+                intent,
+            ) {
                 Ok(report) => {
                     let total_sec = report.estimate.total_time_s;
                     let hours = (total_sec / 3600.0) as u32;
@@ -382,7 +369,6 @@ fn main() {
                     println!("  Filament Volume: {:.2} cm3", report.estimate.filament_volume_cm3);
                     println!("  Filament Mass:   {:.2} g", report.estimate.filament_mass_g);
                     println!("  Estimated Cost:  ${:.2}", report.estimate.filament_cost);
-                    println!("  G-Code Lines:    {}", report.gcode.lines().count());
                     println!("  Spline Packets:  {}", report.spline_packets.len());
                     println!("========================================================================");
                 }
@@ -565,7 +551,16 @@ fn main() {
                 format_shaper_algo(sel_x.best_algorithm),
                 format_shaper_algo(sel_y.best_algorithm)
             );
-            println!("  M500 Saved parameters to flash");
+            println!(
+                "  Native shaper config (session): X={} @ {:.1} Hz zeta={:.3}, Y={} @ {:.1} Hz zeta={:.3}",
+                format_shaper_algo(sel_x.best_algorithm),
+                fn_x,
+                zeta_x,
+                format_shaper_algo(sel_y.best_algorithm),
+                fn_y,
+                zeta_y
+            );
+            println!("  Host-side tuning only; no flash write performed.");
         }
         "daemon" | "bridge" => {
             if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -787,10 +782,11 @@ fn run_demo() {
     );
 
     // 6. Native Spline Container & Kinodynamic Estimation Showcase
+    let audit_vir = slice_report.indexed_vir_container();
     println!("[6/6] Native .vir Spline Container & Kinodynamic Estimation:");
     println!(
         "      - Native .vir Container:     {} bytes (VIRC quintic B-spline packets, zero-overhead)",
-        slice_report.indexed_vir_container.len()
+        audit_vir.len()
     );
     println!(
         "      - Print Time Estimation:     {:.2}s ({:.1} min) kinodynamic duration",
@@ -805,8 +801,8 @@ fn run_demo() {
     );
 
     // VirReader indexed seek test
-    let vir_reader = VirReader::open(&slice_report.indexed_vir_container)
-        .expect("Indexed VIR container must open cleanly");
+    let vir_reader =
+        VirReader::open(&audit_vir).expect("Indexed VIR container must open cleanly");
     let layer0_pkt_idx = vir_reader.seek_layer(0).unwrap_or(0);
     println!(
         "      - Indexed VIR Container:     {} layers, {} packets, Layer 0 first pkt index: {}, CRC valid: {}",

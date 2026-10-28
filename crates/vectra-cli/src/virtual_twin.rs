@@ -13,12 +13,11 @@
 //!   die-swell ratio, and advective enthalpy depletion during high-speed extrusion.
 
 use std::f32::consts::PI;
-use std::fs;
 use std::path::Path;
 
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 use vectra_motion::melt_pool_physics::{
-    NozzleGeometry, NonNewtonianMeltSolver, PolymerRheologyProfile,
+    NonNewtonianMeltSolver, NozzleGeometry, PolymerRheologyProfile,
 };
 use vectra_motion::vibration_control::ClosedLoopActiveVibrationDamper;
 
@@ -98,17 +97,11 @@ impl Ad5mVirtualTwin {
             panic!("Authentic STL file '{}' does not exist", stl_path);
         };
 
-        let stl_bytes = fs::read(&resolved_path).unwrap_or_else(|e| {
-            panic!(
-                "Failed reading authentic STL file at '{}' (resolved '{}'): {}",
-                stl_path,
-                resolved_path.display(),
-                e
-            )
-        });
-
-        let slice_report = crate::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
-            .unwrap_or_else(|e| panic!("Failed slicing authentic STL model '{}': {}", stl_path, e));
+        let slice_report = crate::run_stl_to_vectra_ir_slice_job_from_path(
+            &resolved_path,
+            "fast prototype, structural",
+        )
+        .unwrap_or_else(|e| panic!("Failed slicing authentic STL model '{}': {}", stl_path, e));
 
         self.run_simulation_on_packets(&slice_report.spline_packets)
     }
@@ -133,7 +126,8 @@ impl Ad5mVirtualTwin {
         let c_sky_y = 2.0 * 0.72 * omega_ny;
 
         // LIS2DW12 low-noise accelerometer floor (~90 ug/sqrt(Hz) * sqrt(3200) ~ 5.1 mg = 49.9 mm/s^2)
-        let noise_floor_mms2 = (self.accelerometer_noise_density_ug_sqrt_hz * 1e-6 * 9806.65) * 3200.0f32.sqrt();
+        let noise_floor_mms2 =
+            (self.accelerometer_noise_density_ug_sqrt_hz * 1e-6 * 9806.65) * 3200.0f32.sqrt();
 
         // 3. Extract commanded toolpath acceleration profiles from spline packets.
         // Sample up to 64 packets uniformly across the ENTIRE authentic toolpath
@@ -184,8 +178,20 @@ impl Ad5mVirtualTwin {
         if a_cmd_x.is_empty() {
             for t_idx in 0..4000 {
                 let t = t_idx as f32 * dt;
-                let ax = if t < 0.04 { 8000.0 } else if t < 0.08 { -8000.0 } else { 0.0 };
-                let ay = if t < 0.04 { 5000.0 } else if t < 0.08 { -5000.0 } else { 0.0 };
+                let ax = if t < 0.04 {
+                    8000.0
+                } else if t < 0.08 {
+                    -8000.0
+                } else {
+                    0.0
+                };
+                let ay = if t < 0.04 {
+                    5000.0
+                } else if t < 0.08 {
+                    -5000.0
+                } else {
+                    0.0
+                };
                 a_cmd_x.push(ax);
                 a_cmd_y.push(ay);
                 is_ringing_phase.push(t >= 0.10);
@@ -352,14 +358,16 @@ impl Ad5mVirtualTwin {
                 max_die_swell_ratio = melt_state.die_swell_ratio;
             }
 
-            let max_allowable_p = NonNewtonianMeltSolver::ad5m_max_allowable_backpressure_pa(toolhead_speed);
+            let max_allowable_p =
+                NonNewtonianMeltSolver::ad5m_max_allowable_backpressure_pa(toolhead_speed);
             if melt_state.total_backpressure_pa > max_allowable_p {
                 backpressure_within_motor_torque_limit = false;
             }
 
             let p_in = 20.0 + melt_state.advective_cooling_watts;
             let p_loss = (hotend_temp_c - 25.0) / self.hotend_thermal_resistance_k_w;
-            let d_temp_dt = (p_in - p_loss - melt_state.advective_cooling_watts) / self.hotend_thermal_capacitance_j_k;
+            let d_temp_dt = (p_in - p_loss - melt_state.advective_cooling_watts)
+                / self.hotend_thermal_capacitance_j_k;
             hotend_temp_c += d_temp_dt * dt;
         }
 
@@ -403,17 +411,39 @@ mod tests {
         let result = twin.run_simulation();
 
         // 1. Mechanical active vibration suppression
-        assert!(result.attenuation_db > 20.0, "Attenuation must exceed 20 dB, got {:.2} dB", result.attenuation_db);
+        assert!(
+            result.attenuation_db > 20.0,
+            "Attenuation must exceed 20 dB, got {:.2} dB",
+            result.attenuation_db
+        );
         assert!(result.resonance_suppressed);
 
         // 2. Non-Newtonian extrusion physics
-        assert!(result.peak_backpressure_bar > 5.0, "Peak backpressure must be realistic, got {:.1} bar", result.peak_backpressure_bar);
-        assert!(result.peak_backpressure_bar < 100.0, "Peak backpressure must stay under 100 bar for PLA");
-        assert!(result.backpressure_within_motor_torque_limit, "Backpressure must not exceed motor torque curve");
+        assert!(
+            result.peak_backpressure_bar > 5.0,
+            "Peak backpressure must be realistic, got {:.1} bar",
+            result.peak_backpressure_bar
+        );
+        assert!(
+            result.peak_backpressure_bar < 100.0,
+            "Peak backpressure must stay under 100 bar for PLA"
+        );
+        assert!(
+            result.backpressure_within_motor_torque_limit,
+            "Backpressure must not exceed motor torque curve"
+        );
 
         // 3. Thermal depletion & die swell
-        assert!(result.peak_advective_heat_loss_watts > 5.0, "Advective loss at 25 mm^3/s must be >5W, got {:.1}W", result.peak_advective_heat_loss_watts);
-        assert!(result.max_die_swell_ratio >= 1.05 && result.max_die_swell_ratio <= 1.40, "Die swell ratio must be in physical range [1.05, 1.40], got {:.3}", result.max_die_swell_ratio);
+        assert!(
+            result.peak_advective_heat_loss_watts > 5.0,
+            "Advective loss at 25 mm^3/s must be >5W, got {:.1}W",
+            result.peak_advective_heat_loss_watts
+        );
+        assert!(
+            result.max_die_swell_ratio >= 1.05 && result.max_die_swell_ratio <= 1.40,
+            "Die swell ratio must be in physical range [1.05, 1.40], got {:.3}",
+            result.max_die_swell_ratio
+        );
         assert!(result.final_hotend_temp_c > 200.0 && result.final_hotend_temp_c < 230.0);
     }
 
@@ -423,7 +453,11 @@ mod tests {
         let result = twin.run_simulation_on_stl("tests/fixtures/3d_benchy.stl");
 
         // 1. Mechanical active vibration suppression on authentic Benchy
-        assert!(result.attenuation_db > 20.0, "Benchy attenuation must exceed 20 dB, got {:.2} dB", result.attenuation_db);
+        assert!(
+            result.attenuation_db > 20.0,
+            "Benchy attenuation must exceed 20 dB, got {:.2} dB",
+            result.attenuation_db
+        );
         assert!(result.resonance_suppressed);
 
         // 2. Extrusion and torque limit validity
@@ -431,4 +465,3 @@ mod tests {
         assert!(result.peak_backpressure_bar > 5.0 && result.peak_backpressure_bar < 100.0);
     }
 }
-

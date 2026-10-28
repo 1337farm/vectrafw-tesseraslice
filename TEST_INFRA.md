@@ -52,7 +52,7 @@ The E2E test suite adheres to a strict 4-Tier opaque-box verification methodolog
 
 4. **Tier 4: Real-World Application Scenarios**:
    - Exercises realistic end-to-end workflows from user input to physical motor actuation and export artifacts.
-   - Slicing through out-of-core vault, 16-layer sliding window, Arachne walls, TPMS infills, and G-code/.gx/.vir export.
+   - Slicing through out-of-core vault, 16-layer sliding window, Arachne walls, TPMS infills, and native `.vir` export.
    - Closed-loop Virtual Twin simulation with CoreXY compliance and accelerometer noise asserting $>20\text{ dB}$ resonance reduction.
    - Automated sine-chirp resonance sweep (1 Hz – 133 Hz) and 62-tap Blackman-Harris FIR filter synthesis.
 
@@ -161,7 +161,7 @@ The test harness is designed to execute as an opaque-box validator across the de
 1. **Compilation Guarantee**:
    All test code compiles cleanly with zero warnings (`0 errors, 0 warnings`).
 2. **Milestone Progression**:
-   - Features implemented in the baseline (e.g. Slicer 16MB arena, Arachne walls, TPMS infills, G-code writer, .gx thumbnail, estimator, .vir container, Bresenham accumulator, Blackman-Harris FIR) pass on first run.
+   - Features implemented in the baseline (e.g. Slicer 16MB arena, Arachne walls, TPMS infills, print estimator, `.vir` container, Bresenham accumulator, Blackman-Harris FIR) pass on first run.
    - Features undergoing active milestone implementation (M1 Hardware Vectors & Homing, M2 Live Shaper Pipeline, M3 330W Governor & Host Firmware, M4 Virtual Twin CLI) will fail until the respective milestone worker merges verified changes.
 3. **Escalation Protocol**:
    Test writers modify test files only. Discovered implementation defects are documented in `handoff.md` and escalated to the orchestrator for assignment to implementation workers.

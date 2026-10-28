@@ -767,7 +767,8 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     // 1.75 mm filament cross-sectional area = pi * (1.75 / 2)^2 = 2.40528 mm^2
     let filament_area_mm2 = 2.405_28f32;
     let nozzle_dia_mm = 0.40f32;
-    let gamma_app_factor = 32.0f32 / (3.14159265f32 * nozzle_dia_mm * nozzle_dia_mm * nozzle_dia_mm);
+    let gamma_app_factor =
+        32.0f32 / (core::f32::consts::PI * nozzle_dia_mm * nozzle_dia_mm * nozzle_dia_mm);
 
     // Approximate PLA rheology at hotend_temp_c
     let t_k = (hotend_temp_c + 273.15).max(100.0);
@@ -1100,7 +1101,6 @@ mod tests {
     use super::*;
     use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
     use alloc::vec;
-
 
     #[test]
     fn test_compute_signed_area_degenerate() {

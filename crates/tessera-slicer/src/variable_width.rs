@@ -7,9 +7,11 @@
 //! - Allowed dynamic width range: $w \in [w_{\min}, w_{\max}] = [0.25\text{ mm}, 0.65\text{ mm}]$
 //! - Thin feature wall thickness: $T \in [2 w_{\min}, 2 w_{\max}] = [0.50\text{ mm}, 1.30\text{ mm}]$
 //!
-//! When opposing boundary walls approach each other within $[2 w_{\min}, 2 w_{\max}]$, this pass
-//! transitions multi-wall perimeters into a single smooth variable-width medial axis bead,
-//! preventing machine shaking and resonance on CoreXY kinematics.
+//! The perimeter walls already cover $w$ inward from each surface, so a thin feature is only
+//! under-filled when its thickness exceeds $2w$. This pass emits a single medial-axis bead
+//! sized to the **residual gap** $T - 2w \in [w_{\min}, w_{\max}]$, which fills that gap without
+//! re-extruding the volume the walls own — the over-extrusion and CoreXY shaking that a
+//! full-thickness bead would cause.
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
@@ -64,6 +66,22 @@ impl VariableWidthWallPass {
         let t_min = 2.0 * self.min_width_mm;
         let t_max = 2.0 * self.max_width_mm;
         thickness_mm >= t_min && thickness_mm <= t_max
+    }
+
+    /// Width of the gap the perimeter walls leave in a feature of thickness $T$.
+    ///
+    /// Each surface owns a wall of width $w_{\text{nom}}$ reaching inward, so the walls
+    /// together cover $2 w_{\text{nom}}$, and the remainder is gap-fill territory.
+    /// Returns `None` when there is nothing a single bead can usefully fill: the walls
+    /// already meet ($T \le 2 w_{\text{nom}}$) or the gap needs more than one bead.
+    #[inline]
+    pub fn residual_gap_width(&self, thickness_mm: f64) -> Option<f64> {
+        let gap = thickness_mm - 2.0 * self.nominal_width_mm;
+        if gap >= self.min_width_mm && gap <= self.max_width_mm {
+            Some(gap)
+        } else {
+            None
+        }
     }
 
     /// Computes the shortest distance from a 2D point $P$ to a line segment $AB$.
@@ -149,9 +167,11 @@ impl VariableWidthWallPass {
     }
 
     /// Generates continuous medial-axis variable-width beads along thin geometric regions
-    /// of `contour` where wall thickness $T \in [2 w_{\min}, 2 w_{\max}]$, avoiding
-    /// high-frequency zigzag gap fill. Splits disjoint thin segments when step distance > 3.0 mm.
-    /// When `n > 48`, uses a 2D spatial grid for $O(V)$ performance.
+    /// of `contour` where the walls leave a residual gap $T - 2 w_{\text{nom}} \in
+    /// [w_{\min}, w_{\max}]$, avoiding high-frequency zigzag gap fill. Each bead is sized to
+    /// that gap, so it adjoins the walls instead of re-extruding their volume. Splits disjoint
+    /// thin segments when step distance > 3.0 mm. When `n > 48`, uses a 2D spatial grid for
+    /// $O(V)$ performance.
     pub fn generate_medial_axis_variable_beads(
         &self,
         contour: &PolygonContour2D,
@@ -236,12 +256,12 @@ impl VariableWidthWallPass {
                 }
             }
 
-            if self.is_thin_region(best_dist) {
+            if let Some(gap_width) = self.residual_gap_width(best_dist) {
                 let new_v = BeadVertex {
                     x: best_mid[0],
                     y: best_mid[1],
                     z: z_mm,
-                    width_mm: best_dist.clamp(self.min_width_mm, self.max_width_mm),
+                    width_mm: gap_width,
                     height_mm: layer_height_mm,
                 };
                 if let Some(last) = current_vertices.last() {
@@ -286,8 +306,9 @@ impl VariableWidthWallPass {
     }
 
     /// Generates a single medial-axis variable-width bead along thin geometric regions
-    /// of `contour` where wall thickness $T \in [2 w_{\min}, 2 w_{\max}]$, avoiding
-    /// high-frequency zigzag gap fill.
+    /// of `contour` where the walls leave a residual gap $T - 2 w_{\text{nom}} \in
+    /// [w_{\min}, w_{\max}]$, avoiding high-frequency zigzag gap fill. The bead is sized to
+    /// the gap rather than the full feature thickness.
     pub fn generate_medial_axis_variable_bead(
         &self,
         contour: &PolygonContour2D,
@@ -371,12 +392,12 @@ impl VariableWidthWallPass {
                 }
             }
 
-            if self.is_thin_region(best_dist) {
+            if let Some(gap_width) = self.residual_gap_width(best_dist) {
                 medial_vertices.push(BeadVertex {
                     x: best_mid[0],
                     y: best_mid[1],
                     z: z_mm,
-                    width_mm: best_dist.clamp(self.min_width_mm, self.max_width_mm),
+                    width_mm: gap_width,
                     height_mm: layer_height_mm,
                 });
             }
@@ -450,20 +471,29 @@ mod tests {
         }
     }
 
+    /// 1.3 mm thick rectangle `[0,0]..[10,1.3]`: the walls leave a 0.4 mm gap, so this
+    /// is the thinnest strip that still justifies a single medial-axis bead.
+    fn gap_rect() -> PolygonContour2D {
+        PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 1.3], [0.0, 1.3]],
+            signed_area_mm2: 13.0,
+        }
+    }
+
     /// Thin rectangle with subdivided long edges, > 48 vertices to force the grid path.
     fn thin_subdivided_rect(n_long: usize) -> PolygonContour2D {
         let mut vertices = Vec::new();
         for i in 0..=n_long {
             let x = -10.0 + 20.0 * (i as f64) / (n_long as f64);
-            vertices.push([x, -0.4]);
+            vertices.push([x, -0.65]);
         }
         for i in 0..=n_long {
             let x = 10.0 - 20.0 * (i as f64) / (n_long as f64);
-            vertices.push([x, 0.4]);
+            vertices.push([x, 0.65]);
         }
         PolygonContour2D {
             vertices,
-            signed_area_mm2: 16.0,
+            signed_area_mm2: 26.0,
         }
     }
 
@@ -494,6 +524,32 @@ mod tests {
         // Projection clamped beyond an endpoint.
         let d3 = VariableWidthWallPass::distance_point_to_segment([-4.0, 0.0], [0.0, 0.0], [10.0, 0.0]);
         assert!((d3 - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_residual_gap_width_only_fills_uncovered_strip() {
+        let pass = VariableWidthWallPass::new_default();
+        // Two 0.45 mm walls own 0.9 mm of every feature.
+        assert_eq!(pass.residual_gap_width(0.8), None);
+        assert_eq!(pass.residual_gap_width(0.9), None);
+        assert_eq!(pass.residual_gap_width(1.0), None); // 0.1 mm gap is below the nozzle floor
+        let gap = pass.residual_gap_width(1.3).expect("1.3 mm leaves a 0.4 mm gap");
+        assert!((gap - 0.4).abs() < 1e-9, "gap={gap}");
+        assert_eq!(pass.residual_gap_width(1.6), None); // 0.7 mm gap needs more than one bead
+    }
+
+    #[test]
+    fn test_medial_axis_beads_skip_walled_thin_strip() {
+        // A 0.8 mm strip is fully covered by its two walls; adding a full-thickness
+        // medial bead there would re-extrude the walls' own volume.
+        let pass = VariableWidthWallPass::new_default();
+        let strip = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.8], [0.0, 0.8]],
+            signed_area_mm2: 8.0,
+        };
+        assert!(pass
+            .generate_medial_axis_variable_beads(&strip, 0.2, 0.2)
+            .is_empty());
     }
 
     #[test]
@@ -565,14 +621,14 @@ mod tests {
                 [6.0, 0.0],
                 [8.0, 0.0],
                 [10.0, 0.0],
-                [10.0, 1.0],
-                [9.0, 1.0],
-                [1.0, 1.0],
-                [1.0, 3.0],
-                [1.0, 5.0],
-                [1.0, 7.0],
-                [1.0, 9.0],
-                [1.0, 10.0],
+                [10.0, 1.3],
+                [9.0, 1.3],
+                [1.3, 1.3],
+                [1.3, 3.0],
+                [1.3, 5.0],
+                [1.3, 7.0],
+                [1.3, 9.0],
+                [1.3, 10.0],
                 [0.0, 10.0],
             ],
             signed_area_mm2: 0.0,
@@ -619,8 +675,8 @@ mod tests {
         // `else { 0.5 }` projection branch.
         let pass = VariableWidthWallPass::new_default();
         let contour = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 1.0]],
-            signed_area_mm2: 10.0,
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 1.3], [0.0, 1.3]],
+            signed_area_mm2: 13.0,
         };
         let beads = pass.generate_medial_axis_variable_beads(&contour, 0.2, 0.2);
         for b in &beads {
@@ -645,10 +701,14 @@ mod tests {
         };
         assert!(pass.generate_medial_axis_variable_bead(&big, 0.2, 0.2).is_none());
 
-        // Non-grid path (n <= 48) on a thin rect produces a bead.
-        let thin = thin_rect();
+        // Non-grid path (n <= 48) on a strip with a residual gap produces a bead.
+        let thin = gap_rect();
         let bead2 = pass.generate_medial_axis_variable_bead(&thin, 0.2, 0.2);
         assert!(bead2.is_some());
+
+        // A 1.0 mm strip is entirely covered by its two 0.45 mm walls: no gap, no bead.
+        let walled = thin_rect();
+        assert!(pass.generate_medial_axis_variable_bead(&walled, 0.2, 0.2).is_none());
     }
 
     #[test]

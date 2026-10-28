@@ -13,15 +13,14 @@ use tessera_slicer::ecs_world::StaticSlabArenaTracker;
 use vectra_core::hardware_map::t113_s3::TESSERA_ECS_ARENA_SIZE;
 use tessera_slicer::ingest_vault::{IngestVault, UsbIngestionStatus};
 use tessera_slicer::stl_parser::BinaryStlStreamParser;
-use tessera_export::gcode_writer::GcodeWriter;
-use tessera_export::gx_header::{GxHeader, GX_RGB565_THUMBNAIL_SIZE};
 use tessera_export::estimator::PrintEstimator;
+use tessera_export::vir_container::{VirReader, VirWriter, VIR_MAGIC};
 
 // =========================================================================
-// SCENARIO 1: End-to-End Slicing, Ingest Vault, and .gx Export Workflow
+// SCENARIO 1: End-to-End Slicing, Ingest Vault, and Native .vir Export Workflow
 // =========================================================================
 #[test]
-fn test_scenario_1_end_to_end_slicing_and_gx_export_workflow() {
+fn test_scenario_1_end_to_end_slicing_and_vir_export_workflow() {
     let fixture = calibration_cube_fixture_path();
     let stl_bytes = std::fs::read(&fixture).expect("Failed to read calibration_cube.stl");
 
@@ -45,22 +44,17 @@ fn test_scenario_1_end_to_end_slicing_and_gx_export_workflow() {
     assert!(alloc_res);
     assert!(tracker.used_bytes <= TESSERA_ECS_ARENA_SIZE);
 
-    // 3. G-code Generation
-    let mut gcode_str = String::new();
-    let mut writer = GcodeWriter::new();
-    writer.write_header_and_start_sequence(&mut gcode_str, 50);
-    gcode_str.push_str("; TYPE:Outer wall\n");
-    writer.write_end_sequence(&mut gcode_str);
-    assert!(!gcode_str.is_empty());
+    // 3. Native indexed .vir container
+    let mut vir_writer = VirWriter::new();
+    let packet = create_test_spline_packet(4, [0.0; 6], [0.0; 6], [0.0; 6]);
+    vir_writer.push_layer(200_000, 100_000, &[packet]);
+    let vir_bytes = vir_writer.finish();
+    assert_eq!(&vir_bytes[0..4], &VIR_MAGIC);
+    let vir_reader = VirReader::open(&vir_bytes).expect("Indexed .vir container must open");
+    assert_eq!(vir_reader.layer_count(), 1);
+    assert!(vir_reader.verify());
 
-    // 4. Flashforge .gx Container with 80x60 RGB565 thumbnail
-    let thumb = GxHeader::make_solid_test_thumbnail(50, 100, 150);
-    let mut gx = GxHeader::new(50, 1.75, 220, 60, 1800, 500.0);
-    gx.set_thumbnail(&thumb);
-    let gx_bundle = gx.build_gx(&gcode_str);
-    assert!(gx_bundle.len() > GX_RGB565_THUMBNAIL_SIZE);
-
-    // 5. Kinodynamic Print Estimation
+    // 4. Kinodynamic Print Estimation
     let est_time = PrintEstimator::calculate_analytic_isolated_move_time(50.0, 100.0, 3000.0);
     assert!(est_time > 0.0);
 }
@@ -179,8 +173,12 @@ fn test_scenario_5_automated_resonance_sweep_and_fir_synthesis() {
         "stdout must report FIR shaper synthesis"
     );
     assert!(
-        stdout.contains("M500 Saved parameters to flash"),
-        "stdout must report M500 flash parameter persistence"
+        stdout.contains("Native shaper config"),
+        "stdout must report the native shaper configuration"
+    );
+    assert!(
+        !stdout.contains("M500"),
+        "shaper-tune must not emit the legacy G-code M500 persistence command"
     );
 }
 

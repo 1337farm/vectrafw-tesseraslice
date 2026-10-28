@@ -1113,10 +1113,17 @@ fn test_feat20_04_cli_shaper_tune_synthesizes_62_tap_fir_filters() {
 }
 
 #[test]
-fn test_feat20_05_cli_shaper_tune_emits_m500_persistence_command() {
+fn test_feat20_05_cli_shaper_tune_emits_native_config_without_gcode() {
     let (success, stdout, stderr) = run_vectra_cli(&["shaper-tune"]);
     assert!(success, "shaper-tune failed: {}", stderr);
-    assert!(stdout.contains("M500 Saved parameters to flash"), "shaper-tune must emit M500 persistence");
+    assert!(
+        stdout.contains("Native shaper config"),
+        "shaper-tune must report the native shaper configuration"
+    );
+    assert!(
+        !stdout.contains("M500"),
+        "shaper-tune must not emit the legacy G-code M500 persistence command"
+    );
 }
 
 // =========================================================================

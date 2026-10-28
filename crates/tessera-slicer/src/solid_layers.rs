@@ -57,6 +57,172 @@ impl SolidLayersConfig {
     }
 }
 
+/// `floor` for `f64` (this crate is `no_std`, so `f64::floor` is unavailable).
+#[inline(always)]
+fn floor_to_i64(x: f64) -> i64 {
+    let i = x as i64;
+    if x < (i as f64) {
+        i - 1
+    } else {
+        i
+    }
+}
+
+/// Axis-aligned bounds of a planar contour, used to reject containment tests with four
+/// comparisons before paying for the full ray cast.
+#[derive(Clone, Copy, Debug)]
+struct PolyBbox {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl PolyBbox {
+    #[inline]
+    fn of(poly: &PolygonContour2D) -> Self {
+        let mut b = Self {
+            min_x: f64::MAX,
+            min_y: f64::MAX,
+            max_x: f64::MIN,
+            max_y: f64::MIN,
+        };
+        for v in &poly.vertices {
+            if v[0] < b.min_x {
+                b.min_x = v[0];
+            }
+            if v[0] > b.max_x {
+                b.max_x = v[0];
+            }
+            if v[1] < b.min_y {
+                b.min_y = v[1];
+            }
+            if v[1] > b.max_y {
+                b.max_y = v[1];
+            }
+        }
+        b
+    }
+
+    /// Necessary (not sufficient) condition for `point_in_polygon` to hold.
+    #[inline(always)]
+    fn may_contain(&self, pt: [f64; 2]) -> bool {
+        pt[0] >= self.min_x && pt[0] <= self.max_x && pt[1] >= self.min_y && pt[1] <= self.max_y
+    }
+}
+
+/// Horizontal ray-cast containment over a contour whose edges are bucketed by
+/// 1 mm `y` bands. Every edge the full scan would test but reject is absent from
+/// the bucket, so the surviving edges produce the same parity as a full ray cast.
+struct EdgeIndex {
+    /// `y` coordinate of bucket 0 (`floor` of the contour's minimum `y`).
+    origin_y: f64,
+    /// Vertex indices of the edges spanning each 1 mm band.
+    buckets: Vec<Vec<u32>>,
+}
+
+impl EdgeIndex {
+    fn of(poly: &PolygonContour2D) -> Self {
+        let n = poly.vertices.len();
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        for v in &poly.vertices {
+            if v[1] < min_y {
+                min_y = v[1];
+            }
+            if v[1] > max_y {
+                max_y = v[1];
+            }
+        }
+        if n < 3 {
+            return Self {
+                origin_y: 0.0,
+                buckets: Vec::new(),
+            };
+        }
+
+        let origin_y = floor_to_i64(min_y) as f64;
+        let band_count = (floor_to_i64(max_y - origin_y) as usize).saturating_add(1);
+        let mut buckets: Vec<Vec<u32>> = (0..band_count).map(|_| Vec::new()).collect();
+
+        for i in 0..n {
+            // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
+            let a = poly.vertices[(i + n - 1) % n][1];
+            let b = poly.vertices[i][1];
+            let lo = a.min(b);
+            let hi = a.max(b);
+            let first = floor_to_i64(lo - origin_y).max(0) as usize;
+            let last = (floor_to_i64(hi - origin_y).max(0) as usize).min(band_count - 1);
+            if first <= last {
+                for band in &mut buckets[first..=last] {
+                    band.push(i as u32);
+                }
+            }
+        }
+
+        Self { origin_y, buckets }
+    }
+
+    #[inline]
+    fn contains(&self, pt: [f64; 2], poly: &PolygonContour2D) -> bool {
+        let n = poly.vertices.len();
+        if n < 3 || self.buckets.is_empty() {
+            return false;
+        }
+        let band = floor_to_i64(pt[1] - self.origin_y).max(0) as usize;
+        let Some(edges) = self.buckets.get(band) else {
+            return false;
+        };
+
+        let (px, py) = (pt[0], pt[1]);
+        let mut inside = false;
+        for &edge in edges {
+            let i = edge as usize;
+            let j = (i + n - 1) % n;
+            let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
+            let (xj, yj) = (poly.vertices[j][0], poly.vertices[j][1]);
+            let intersect = ((yi > py) != (yj > py))
+                && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+            if intersect {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
+/// A lookahead layer's contours paired with their bounds, so a point can be checked
+/// for coverage without a ray cast against every contour on that layer.
+struct LayerCoverage<'a> {
+    polys: &'a [PolygonContour2D],
+    bounds: Vec<PolyBbox>,
+    edges: Vec<EdgeIndex>,
+}
+
+impl<'a> LayerCoverage<'a> {
+    fn new(polys: &'a [PolygonContour2D]) -> Self {
+        Self {
+            polys,
+            bounds: polys.iter().map(PolyBbox::of).collect(),
+            edges: polys.iter().map(EdgeIndex::of).collect(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.polys.is_empty()
+    }
+
+    #[inline]
+    fn contains(&self, pt: [f64; 2]) -> bool {
+        self.polys
+            .iter()
+            .zip(self.bounds.iter())
+            .zip(self.edges.iter())
+            .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly))
+    }
+}
+
 /// Cross-layer solid skin detection pass.
 pub struct SolidLayersPass {
     pub config: SolidLayersConfig,
@@ -87,9 +253,9 @@ impl SolidLayersPass {
 
         // Alternate raster angle between +45 deg and -45 deg per layer
         let angle_rad = if layer_index % 2 == 0 {
-            0.785_398_163_397_448_3
+            core::f64::consts::FRAC_PI_4
         } else {
-            -0.785_398_163_397_448_3
+            -core::f64::consts::FRAC_PI_4
         };
 
         let ux = cos_f32(angle_rad as f32) as f64;
@@ -121,6 +287,12 @@ impl SolidLayersPass {
 
         let mut line_counter = 0usize;
         let mut last_end_pt: Option<[f64; 2]> = None;
+
+        // Bounds are computed once per call: the sample loop below runs hundreds of
+        // thousands of containment tests against the same lookahead contours.
+        let above: Vec<LayerCoverage> = layers_above.iter().map(|l| LayerCoverage::new(l)).collect();
+        let below: Vec<LayerCoverage> = layers_below.iter().map(|l| LayerCoverage::new(l)).collect();
+        let is_bottom_zone = layer_index < self.config.solid_layers_bottom as u32;
 
         while c < max_c {
             let mut s_hits = Vec::new();
@@ -174,11 +346,9 @@ impl SolidLayersPass {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
                     let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
-                    let is_bottom_zone = layer_index < self.config.solid_layers_bottom as u32;
-
                     // 1. Direct exposed top surface check (immediately above, layer i+1)
-                    let is_top_surface = layers_above.is_empty()
-                        || (!layers_above[0].is_empty() && !layers_above[0].iter().any(|ca| point_in_polygon(pt, ca)));
+                    let is_top_surface = above.is_empty()
+                        || (!above[0].is_empty() && !above[0].contains(pt));
 
                     // 2. Multi-layer roof lookahead (layers i+1 .. i+N_top)
                     let needs_top = if is_top_surface {
@@ -186,9 +356,8 @@ impl SolidLayersPass {
                     } else {
                         let n_check = self.config.solid_layers_top;
                         (1..n_check).any(|k| {
-                            if k < layers_above.len() {
-                                layers_above[k].is_empty()
-                                    || !layers_above[k].iter().any(|ca| point_in_polygon(pt, ca))
+                            if k < above.len() {
+                                above[k].is_empty() || !above[k].contains(pt)
                             } else {
                                 false
                             }
@@ -201,9 +370,8 @@ impl SolidLayersPass {
                     } else {
                         let n_check = self.config.solid_layers_bottom;
                         (0..n_check).any(|k| {
-                            if k < layers_below.len() {
-                                layers_below[k].is_empty()
-                                    || !layers_below[k].iter().any(|cb| point_in_polygon(pt, cb))
+                            if k < below.len() {
+                                below[k].is_empty() || !below[k].contains(pt)
                             } else {
                                 false
                             }
@@ -353,6 +521,35 @@ mod tests {
                 [center_x - half_size, center_y + half_size],
             ],
             signed_area_mm2: (2.0 * half_size) * (2.0 * half_size),
+        }
+    }
+
+    #[test]
+    fn test_edge_index_matches_full_ray_cast() {
+        // L-shaped contour: long vertical span, a concave notch and edges that start
+        // and end outside the query bands.
+        let poly = PolygonContour2D {
+            vertices: vec![
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 4.0],
+                [4.0, 4.0],
+                [4.0, 10.0],
+                [0.0, 10.0],
+            ],
+            signed_area_mm2: 64.0,
+        };
+        let index = EdgeIndex::of(&poly);
+
+        for iy in 0..=110 {
+            for ix in 0..=110 {
+                let pt = [ix as f64 * 0.1 - 0.5, iy as f64 * 0.1 - 0.5];
+                assert_eq!(
+                    index.contains(pt, &poly),
+                    point_in_polygon(pt, &poly),
+                    "bucketed ray cast disagreed at {pt:?}"
+                );
+            }
         }
     }
 

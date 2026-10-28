@@ -205,7 +205,6 @@ impl NeuroSymbolicSlmCompiler {
 mod tests {
     use super::*;
 
-
     #[test]
     fn test_parse_gbnf_json_not_object() {
         let res = NeuroSymbolicSlmCompiler::parse_gbnf_json("not json");

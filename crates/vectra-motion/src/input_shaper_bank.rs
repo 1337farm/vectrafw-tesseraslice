@@ -100,7 +100,7 @@ pub fn compute_shaper_impulses(
         ShaperAlgorithm::ModifiedZV => {
             count = 3;
             // Spacing factor 1 / sqrt(2)
-            let inv_sqrt2 = 0.70710678;
+            let inv_sqrt2 = core::f32::consts::FRAC_1_SQRT_2;
             let dt_mzv = half_t_d * inv_sqrt2;
             let k_mzv = exp_f32(-zeta * PI * inv_sqrt2 / sqrt_damp);
             let a0 = 1.0;

@@ -767,11 +767,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     let mut rhs = alloc::vec![[0.0f64; 3]; m];
 
     // Row 0: Start Acceleration A_0 = (1/6) (Q_0 + 2 Q_1 - 6 Q_2 + 2 Q_3 + Q_4)
-    mat[0 * m + 0] = 1.0;
-    mat[0 * m + 1] = 2.0;
-    mat[0 * m + 2] = -6.0;
-    mat[0 * m + 3] = 2.0;
-    mat[0 * m + 4] = 1.0;
+    mat[0] = 1.0;
+    mat[1] = 2.0;
+    mat[2] = -6.0;
+    mat[3] = 2.0;
+    mat[4] = 1.0;
     rhs[0] = [6.0 * a0[0] as f64, 6.0 * a0[1] as f64, 6.0 * a0[2] as f64];
 
     // Row 1: Start Velocity V_0 = (1/24) (-Q_0 - 10 Q_1 + 10 Q_3 + Q_4)

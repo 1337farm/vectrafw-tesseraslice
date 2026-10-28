@@ -331,7 +331,7 @@ impl Tmc2209Driver {
             let rem_seg0 = if idx < 128 { 127 - idx } else { 0 } as i32;
             let rem_seg1 = if idx < 128 { 128 } else { 255 - idx } as i32;
 
-            let min_rem = rem_seg0 * 1 + rem_seg1 * 0;
+            let min_rem = rem_seg0;
             let max_rem = rem_seg0 * 2 + rem_seg1 * 1;
 
             let (d0, d1) = if is_seg0 { (1, 2) } else { (0, 1) };
@@ -526,7 +526,7 @@ pub fn analytical_ad5m_chopper_seed(
     let toff: u8 = 3; // 41.67 kHz upper bound (>30 kHz ultrasonic threshold)
 
     // Compute coil current ripple during slow decay and convert to hysteresis LSBs
-    let i_peak = i_rms * 1.41421356_f32;
+    let i_peak = i_rms * core::f32::consts::SQRT_2;
     let t_sd = (24.0 + 32.0 * (toff as f32)) / f_clk;
     let di_decay = (i_peak * r_ohm + 0.7) * t_sd / l_henry;
     let h_ratio = (di_decay / i_peak) * 64.0 * (v_supply / 24.0);

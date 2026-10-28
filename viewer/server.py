@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Custom HTTP Server with JSON API error logging & reporting endpoint for VectraFW 3D Viewer.
-Supports transparent gzip Content-Encoding for pre-compressed static assets (.gx.gz, .vir.gz, etc.)
+Supports transparent gzip Content-Encoding for pre-compressed static assets (.vir.gz, etc.)
 Endpoints:
 - POST /api/log-error: Receives client-side error telemetry JSON and logs to console/file.
 - GET  /api/errors: Returns recent errors as JSON.

@@ -171,8 +171,8 @@ pub fn home_x(start_mm: f32, v_mms: f32) -> (i32, i32) {
         rig.dec.feed(&f);
         pos += rig.dec.edges[0] - before;
     }
-    let t = trig_at.unwrap_or(i32::MIN);
-    (pos, -(pos.min(0)) + 0 * t)
+    // `trig_at` only decides when the emulated endstop IRQ stops the stream.
+    (pos, -(pos.min(0)))
 }
 
 /// Strain-gauge probe: descend at 5 mm/s from z0 until contact with warped bed surface.

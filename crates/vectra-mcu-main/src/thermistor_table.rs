@@ -51,7 +51,7 @@ pub fn fast_ln_f32(x: f32) -> f32 {
     let mut m = f32::from_bits(mant_bits);
 
     // Range reduction to [sqrt(0.5), sqrt(2.0)] = [~0.7071, ~1.4142]
-    if m > 1.41421356 {
+    if m > core::f32::consts::SQRT_2 {
         m *= 0.5;
         exp += 1;
     }
@@ -62,8 +62,7 @@ pub fn fast_ln_f32(x: f32) -> f32 {
     let poly = s * (2.0
         + s2 * (0.666666667
             + s2 * (0.400000000 + s2 * (0.285714286 + s2 * 0.222222222))));
-    const LN2: f32 = 0.69314718056;
-    poly + (exp as f32) * LN2
+    poly + (exp as f32) * core::f32::consts::LN_2
 }
 
 /// Alias for local self-contained `fast_ln_f32` avoiding cross-crate build risks.
