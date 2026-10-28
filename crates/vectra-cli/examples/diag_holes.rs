@@ -20,12 +20,46 @@ fn main() {
 
     let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
         .expect("slice");
-    let z = report
-        .layer_beads
-        .iter()
-        .find(|l| l.layer_index == want)
-        .map(|l| l.z_mm)
-        .unwrap_or((want as f64 + 1.0) * 0.228);
+    // The report keeps a bounded sample (first 16 layers plus the final one), so a layer
+    // outside it is interpolated between its nearest sampled neighbours. Assuming a fixed
+    // layer height here would silently drift with the profile and adaptive layer heights.
+    let z = match report.layer_beads.iter().find(|l| l.layer_index == want) {
+        Some(layer) => layer.z_mm,
+        None => {
+            let before = report
+                .layer_beads
+                .iter()
+                .filter(|l| l.layer_index < want)
+                .max_by_key(|l| l.layer_index);
+            let after = report
+                .layer_beads
+                .iter()
+                .filter(|l| l.layer_index > want)
+                .min_by_key(|l| l.layer_index);
+            let step = report
+                .layer_beads
+                .windows(2)
+                .find_map(|w| {
+                    let d = w[1].layer_index.checked_sub(w[0].layer_index)?;
+                    (d > 0).then(|| (w[1].z_mm - w[0].z_mm) / d as f64)
+                })
+                .unwrap_or(0.0);
+            match (before, after) {
+                (Some(a), Some(b)) => {
+                    let span = (b.layer_index - a.layer_index) as f64;
+                    a.z_mm + (b.z_mm - a.z_mm) * (want as f64 - a.layer_index as f64) / span
+                }
+                // Only one side of the sample brackets the layer: continue at the spacing
+                // between the sampled layers rather than freezing at the nearest one.
+                (Some(a), None) => a.z_mm + step * (want as f64 - a.layer_index as f64),
+                (None, Some(b)) => b.z_mm - step * (b.layer_index as f64 - want as f64),
+                (None, None) => {
+                    eprintln!("no sampled layers in the report; cannot infer z for layer {want}");
+                    return;
+                }
+            }
+        }
+    };
     println!("layer {want} z={z}");
 
     let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");

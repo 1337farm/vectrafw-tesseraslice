@@ -215,25 +215,34 @@ impl VariableWidthWallPass {
             let prev_j = if i == 0 { n - 1 } else { i - 1 };
             let next_j = if i + 1 == n { 0 } else { i + 1 };
 
+            // Only an edge the vertex faces counts as the opposite wall: its perpendicular
+            // foot must fall inside the segment. Collinear neighbours along the same surface
+            // project onto an endpoint, and measuring to them reports the edge spacing
+            // rather than the feature thickness.
             let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
                 if j == i || j == prev_j || j == next_j {
                     return;
                 }
                 let a = contour.vertices[j];
                 let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
-                let d = Self::distance_point_to_segment(curr, a, b);
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
+                let t = if l_sq > 1e-12 {
+                    let ap = [curr[0] - a[0], curr[1] - a[1]];
+                    (ap[0] * ab[0] + ap[1] * ab[1]) / l_sq
+                } else {
+                    0.5
+                };
+                if !(0.0..=1.0).contains(&t) {
+                    return;
+                }
+                let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
+                let dx = curr[0] - proj[0];
+                let dy = curr[1] - proj[1];
+                let d = sqrt_f64(dx * dx + dy * dy);
 
                 if d < *b_dist {
                     *b_dist = d;
-                    let ab = [b[0] - a[0], b[1] - a[1]];
-                    let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
-                    let t = if l_sq > 1e-12 {
-                        let ap = [curr[0] - a[0], curr[1] - a[1]];
-                        ((ap[0] * ab[0] + ap[1] * ab[1]) / l_sq).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
                     *b_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
                 }
             };
@@ -351,25 +360,34 @@ impl VariableWidthWallPass {
             let prev_j = if i == 0 { n - 1 } else { i - 1 };
             let next_j = if i + 1 == n { 0 } else { i + 1 };
 
+            // Only an edge the vertex faces counts as the opposite wall: its perpendicular
+            // foot must fall inside the segment. Collinear neighbours along the same surface
+            // project onto an endpoint, and measuring to them reports the edge spacing
+            // rather than the feature thickness.
             let check_edge = |j: usize, b_dist: &mut f64, b_mid: &mut [f64; 2]| {
                 if j == i || j == prev_j || j == next_j {
                     return;
                 }
                 let a = contour.vertices[j];
                 let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
-                let d = Self::distance_point_to_segment(curr, a, b);
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
+                let t = if l_sq > 1e-12 {
+                    let ap = [curr[0] - a[0], curr[1] - a[1]];
+                    (ap[0] * ab[0] + ap[1] * ab[1]) / l_sq
+                } else {
+                    0.5
+                };
+                if !(0.0..=1.0).contains(&t) {
+                    return;
+                }
+                let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
+                let dx = curr[0] - proj[0];
+                let dy = curr[1] - proj[1];
+                let d = sqrt_f64(dx * dx + dy * dy);
 
                 if d < *b_dist {
                     *b_dist = d;
-                    let ab = [b[0] - a[0], b[1] - a[1]];
-                    let l_sq = ab[0] * ab[0] + ab[1] * ab[1];
-                    let t = if l_sq > 1e-12 {
-                        let ap = [curr[0] - a[0], curr[1] - a[1]];
-                        ((ap[0] * ab[0] + ap[1] * ab[1]) / l_sq).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
                     *b_mid = [0.5 * (curr[0] + proj[0]), 0.5 * (curr[1] + proj[1])];
                 }
             };
@@ -414,8 +432,13 @@ impl VariableWidthWallPass {
         }
     }
 
-    /// Executes the Arachne variable-width wall pass over `SliceWorld`, modulating perimeter
-    /// widths in thin wall areas to guarantee smooth, non-vibrating motion.
+    /// Clamps every perimeter bead in `SliceWorld` to $[w_{\min}, w_{\max}]$, returning how
+    /// many beads changed.
+    ///
+    /// This is a safety net for widths produced elsewhere (overhang flow scaling, first-layer
+    /// swell); it does not modulate widths by local thickness. Per-contour modulation is
+    /// [`Self::modulate_bead_widths`], and medial-axis gap fill is
+    /// [`Self::generate_medial_axis_variable_beads`].
     pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
         let mut modulated_count = 0usize;
 
