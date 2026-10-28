@@ -9,9 +9,9 @@ use tessera_slicer::variable_width::VariableWidthWallPass;
 
 #[test]
 fn test_cad_centered_negative_coordinates_and_auto_centering() {
-    // Mimic 3D Benchy coordinates: X in [-29.18, 30.82], Y in [-15.50, 15.50], Z in [0.0, 48.0]
+    // Mimic 3D Benchy coordinates: X in [-29.18, 30.83], Y in [-15.50, 15.50], Z in [0.0, 48.0]
     let tri1: ([[f32; 3]; 3], u16) = (
-        [[-29.18, -15.50, 0.0], [30.82, -15.50, 0.0], [0.0, 15.50, 10.0]],
+        [[-29.18, -15.50, 0.0], [30.83, -15.50, 0.0], [0.0, 15.50, 10.0]],
         0,
     );
     let tri2: ([[f32; 3]; 3], u16) = (
@@ -34,11 +34,11 @@ fn test_cad_centered_negative_coordinates_and_auto_centering() {
     assert_eq!(vault.total_triangles, 2);
 
     // Verify auto-centering offset calculation:
-    // X extent: [-29.18, 30.82] -> midpoint = 0.82 -> offset = 110.0 - 0.82 = 109.18
+    // X extent: [-29.18, 30.83] -> midpoint = 0.825 -> offset = 110.0 - 0.825 = 109.175
     // Y extent: [-15.50, 15.50] -> midpoint = 0.0 -> offset = 110.0 - 0.0 = 110.0
     // Z extent: [0.0, 48.0] -> offset = 0.0
     let offset = vault.compute_auto_centering_offset();
-    assert!((offset[0] - 109.18).abs() < 0.01);
+    assert!((offset[0] - 109.175).abs() < 0.01);
     assert!((offset[1] - 110.0).abs() < 0.01);
     assert!((offset[2] - 0.0).abs() < 0.01);
 
