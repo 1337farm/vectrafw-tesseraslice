@@ -350,6 +350,28 @@ pub fn generate_multiwall_perimeters_around_hole(
     wall_count: usize,
     wall_width_mm: f64,
 ) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+    generate_multiwall_perimeters_around_hole_with_outset(
+        hole_contour,
+        wall_count,
+        wall_width_mm,
+        0.0,
+    )
+}
+
+/// Like [`generate_multiwall_perimeters_around_hole`], with an extra `outset_mm`
+/// applied to every ring straight from the original hole boundary.
+///
+/// First-layer elephant-foot compensation has to widen a hole by a few tenths of a
+/// millimetre. Offsetting the already-offset contour a second time folds a narrow letter
+/// stroke onto itself (miter artifacts up to hundreds of microns), which then trips the
+/// material checks in the pipeline and costs the void its only wall. Folding the whole
+/// compensation into the single offset from the original boundary avoids that composition.
+pub fn generate_multiwall_perimeters_around_hole_with_outset(
+    hole_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+    outset_mm: f64,
+) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
     let mut perimeters = Vec::with_capacity(wall_count);
 
     if wall_count == 0 || wall_width_mm <= 0.0 {
@@ -368,8 +390,9 @@ pub fn generate_multiwall_perimeters_around_hole(
         &reversed_contour
     };
 
+    let outset = outset_mm.max(0.0);
     for k in 0..wall_count {
-        let offset = (k as f64 + 0.5) * wall_width_mm;
+        let offset = (k as f64 + 0.5) * wall_width_mm + outset;
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             perimeters.push(poly);
         } else {
@@ -377,7 +400,7 @@ pub fn generate_multiwall_perimeters_around_hole(
         }
     }
 
-    let outermost_offset = (wall_count as f64) * wall_width_mm;
+    let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
     let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5);
 
     (perimeters, outermost_boundary)

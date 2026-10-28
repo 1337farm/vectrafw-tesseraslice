@@ -21,6 +21,14 @@ fn main() {
             let cc = tessera_slicer::mesh_slicer::PolygonContour2D { vertices: c.vertices.clone(), signed_area_mm2: area };
             let (w, i) = generate_multiwall_perimeters(&cc, 4, 0.42);
             println!("stored area {area}: multiwall -> walls={} infill={}", w.len(), i.is_some());
+            for (k, p) in w.iter().enumerate() {
+                let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                for v in &p.vertices {
+                    x0 = x0.min(v[0]); x1 = x1.max(v[0]);
+                    y0 = y0.min(v[1]); y1 = y1.max(v[1]);
+                }
+                println!("  wall {k}: n={} area={:.2} bbox=({x0:.2},{x1:.2},{y0:.2},{y1:.2})", p.vertices.len(), p.signed_area_mm2);
+            }
         }
         for k in 0..5 {
             let r = offset_polygon_contour(&c, -(k as f64 + 0.5) * 0.42, 2.5);

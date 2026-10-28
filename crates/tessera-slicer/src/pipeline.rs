@@ -38,7 +38,7 @@ use crate::ironing::{IroningConfig, IroningPass};
 use crate::overhang_support::OverhangSupportPass;
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
 use crate::polygon_clipper::{
-    generate_multiwall_perimeters, generate_multiwall_perimeters_around_hole,
+    generate_multiwall_perimeters, generate_multiwall_perimeters_around_hole_with_outset,
     min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
 };
 use crate::purge_ooze::PurgeAndAntiOozePass;
@@ -47,6 +47,604 @@ use crate::seam_placement::{select_seam_index, SeamPolicy};
 use crate::solid_layers::{SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
+
+/// Down-facing normal threshold (`cos 45°`) that classifies overhang triangles for
+/// the orientation search.
+///
+/// This is deliberately the rounded `0.7071` rather than `FRAC_1_SQRT_2`: the
+/// strict `<` comparison is calibrated so that faces sitting at exactly 45° still
+/// count as overhang.
+#[allow(clippy::approx_constant)]
+const OVERHANG_NORMAL_Z_THRESHOLD: f32 = -0.7071;
+
+/// Classifies contour nesting for a slice plane.
+///
+/// Depth alternates between solid islands (even) and voids (odd): the outer hull is
+/// depth 0, an engraved letter is depth 1, and a letter counter (the solid island
+/// inside the letter's void) is depth 2. `holes_for_contour[i]` contains only the
+/// immediate void children of contour `i`, so skin generation subtracts the right
+/// region without treating nested solid islands as more holes.
+fn classify_contour_nesting(
+    contours: &[PolygonContour2D],
+) -> (
+    Vec<usize>,
+    Vec<Option<usize>>,
+    Vec<Vec<PolygonContour2D>>,
+) {
+    let n = contours.len();
+    let mut parents: Vec<Option<usize>> = alloc::vec![None; n];
+
+    for i in 0..n {
+        if contours[i].vertices.is_empty() {
+            continue;
+        }
+        let area_i = contours[i].signed_area_mm2.abs();
+        let mut best_parent = None;
+        let mut best_area = f64::MAX;
+
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let area_j = contours[j].signed_area_mm2.abs();
+            if area_j <= area_i + 1e-9 {
+                continue;
+            }
+            if contours[i]
+                .vertices
+                .iter()
+                .all(|v| point_in_polygon_vertices(v[0], v[1], &contours[j].vertices))
+                && area_j < best_area
+            {
+                best_area = area_j;
+                best_parent = Some(j);
+            }
+        }
+        parents[i] = best_parent;
+    }
+
+    let mut depths = alloc::vec![0usize; n];
+    for i in 0..n {
+        let mut depth = 0usize;
+        let mut parent = parents[i];
+        while let Some(p) = parent {
+            depth += 1;
+            if depth > n {
+                break;
+            }
+            parent = parents[p];
+        }
+        depths[i] = depth;
+    }
+
+    let mut holes_for_contour: Vec<Vec<PolygonContour2D>> = alloc::vec![Vec::new(); n];
+    for i in 0..n {
+        if depths[i] % 2 == 1 {
+            if let Some(p) = parents[i] {
+                holes_for_contour[p].push(contours[i].clone());
+            }
+        }
+    }
+
+    (depths, parents, holes_for_contour)
+}
+
+/// Returns true when any vertex or edge midpoint of `poly` lies inside `other` by
+/// more than `clearance_mm`. Points closer than the clearance to the boundary are
+/// ignored, so ordinary wall centerlines and sub-micron miter folds at sharp corners
+/// do not trip the test.
+fn polyline_intrudes_into(
+    poly: &PolygonContour2D,
+    other: &PolygonContour2D,
+    clearance_mm: f64,
+) -> bool {
+    let n = poly.vertices.len();
+    if n < 2 || other.vertices.len() < 3 {
+        return false;
+    }
+    let limit_sq = clearance_mm * clearance_mm;
+    let clearly_inside = |p: [f64; 2]| -> bool {
+        point_in_polygon_vertices(p[0], p[1], &other.vertices)
+            && min_dist_sq_to_polygon_boundary(p[0], p[1], &other.vertices) > limit_sq
+    };
+    for i in 0..n {
+        let a = poly.vertices[i];
+        let b = poly.vertices[(i + 1) % n];
+        if clearly_inside(a) {
+            return true;
+        }
+        if clearly_inside([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true when any vertex or edge midpoint of `poly` lies outside
+/// `container` by more than `clearance_mm`.
+fn polyline_leaves_contour(
+    poly: &PolygonContour2D,
+    container: &PolygonContour2D,
+    clearance_mm: f64,
+) -> bool {
+    let n = poly.vertices.len();
+    if n < 2 || container.vertices.len() < 3 {
+        return false;
+    }
+    let limit_sq = clearance_mm * clearance_mm;
+    let clearly_outside = |p: [f64; 2]| -> bool {
+        !point_in_polygon_vertices(p[0], p[1], &container.vertices)
+            && min_dist_sq_to_polygon_boundary(p[0], p[1], &container.vertices) > limit_sq
+    };
+    for i in 0..n {
+        let a = poly.vertices[i];
+        let b = poly.vertices[(i + 1) % n];
+        if clearly_outside(a) {
+            return true;
+        }
+        if clearly_outside([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Boundary band treated as solid during layer clipping, so wall centerlines that sit
+/// within a nozzle half-width of a contour survive.
+const SOLID_BOUNDARY_EPS_MM: f64 = 0.02;
+
+/// Axis-aligned bounds used to reject containment tests without touching vertices.
+#[derive(Clone, Copy, Debug)]
+struct ContourBounds {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl ContourBounds {
+    fn of(contour: &PolygonContour2D) -> Self {
+        let mut b = Self {
+            min_x: f64::MAX,
+            min_y: f64::MAX,
+            max_x: f64::MIN,
+            max_y: f64::MIN,
+        };
+        for v in &contour.vertices {
+            if v[0] < b.min_x {
+                b.min_x = v[0];
+            }
+            if v[0] > b.max_x {
+                b.max_x = v[0];
+            }
+            if v[1] < b.min_y {
+                b.min_y = v[1];
+            }
+            if v[1] > b.max_y {
+                b.max_y = v[1];
+            }
+        }
+        b
+    }
+
+    fn contains(&self, p: [f64; 2], margin: f64) -> bool {
+        p[0] >= self.min_x - margin
+            && p[0] <= self.max_x + margin
+            && p[1] >= self.min_y - margin
+            && p[1] <= self.max_y + margin
+    }
+}
+
+/// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one for
+/// negative non-integers.
+fn floor_to_isize(x: f64) -> isize {
+    let trunc = x as isize;
+    if x < 0.0 && x != trunc as f64 {
+        trunc - 1
+    } else {
+        trunc
+    }
+}
+
+/// Vertical-bin edge index for fast even-odd point location.
+///
+/// A slice plane can carry thousands of contour vertices, but a horizontal ray
+/// only crosses the handful of edges whose Y span covers the query point. Bucketing
+/// edges by Y turns the inside test from O(total vertices) into O(edges in band),
+/// which matters because the clip pass samples every bead vertex.
+struct EdgeGrid {
+    edges: Vec<([f64; 2], [f64; 2])>,
+    bands: Vec<Vec<u32>>,
+    min_y: f64,
+    band_h: f64,
+}
+
+impl EdgeGrid {
+    fn build(contours: &[PolygonContour2D]) -> Self {
+        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for c in contours {
+            if c.vertices.len() < 3 {
+                continue;
+            }
+            for i in 0..c.vertices.len() {
+                let a = c.vertices[i];
+                let b = c.vertices[(i + 1) % c.vertices.len()];
+                if (a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12 {
+                    continue;
+                }
+                min_y = min_y.min(a[1]);
+                max_y = max_y.max(a[1]);
+                edges.push((a, b));
+            }
+        }
+        if edges.is_empty() {
+            return Self {
+                edges,
+                bands: Vec::new(),
+                min_y: 0.0,
+                band_h: 1.0,
+            };
+        }
+        // At least 1 mm, and never more than ~512 bands so tall models stay cheap.
+        let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+        let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
+        for (i, (a, b)) in edges.iter().enumerate() {
+            let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
+            for band in lo..=hi.min(band_count - 1) {
+                bands[band].push(i as u32);
+            }
+        }
+        Self {
+            edges,
+            bands,
+            min_y,
+            band_h,
+        }
+    }
+
+    /// Even-odd containment: cast a +X ray and count crossings in the point's band.
+    fn inside(&self, p: [f64; 2]) -> bool {
+        if self.bands.is_empty() {
+            return false;
+        }
+        let band = floor_to_isize((p[1] - self.min_y) / self.band_h);
+        if band < 0 {
+            return false;
+        }
+        let band = band as usize;
+        if band >= self.bands.len() {
+            return false;
+        }
+        let mut crossings = 0usize;
+        for &idx in &self.bands[band] {
+            let (a, b) = self.edges[idx as usize];
+            if (a[1] > p[1]) != (b[1] > p[1]) {
+                let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                if x > p[0] {
+                    crossings += 1;
+                }
+            }
+        }
+        crossings % 2 == 1
+    }
+}
+
+/// Precomputed point location for one slice plane's cross-section.
+///
+/// Built once per layer. The original implementation re-scanned every contour
+/// vertex for the boundary band on every sample point, which made this post-pass
+/// the dominant slicing cost. Bounds now reject most contours up front, and the
+/// boundary band is only evaluated for points the even-odd test already placed
+/// outside the solid.
+struct SolidRegion<'a> {
+    contours: &'a [PolygonContour2D],
+    bounds: Vec<ContourBounds>,
+    grid: EdgeGrid,
+    /// Contours whose boundary band must be honoured (the voids). `None` means the
+    /// nesting depth is unknown, so every contour is considered.
+    band: Option<Vec<usize>>,
+}
+
+impl<'a> SolidRegion<'a> {
+    #[cfg(test)]
+    fn new(contours: &'a [PolygonContour2D]) -> Self {
+        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+        Self {
+            contours,
+            bounds,
+            grid: EdgeGrid::build(contours),
+            band: None,
+        }
+    }
+
+    fn with_nesting(contours: &'a [PolygonContour2D], depths: &[usize]) -> Self {
+        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+        let band: Vec<usize> = depths
+            .iter()
+            .enumerate()
+            .filter(|(_, depth)| **depth % 2 == 1)
+            .map(|(i, _)| i)
+            .collect();
+        Self {
+            contours,
+            bounds,
+            grid: EdgeGrid::build(contours),
+            band: Some(band),
+        }
+    }
+
+    /// Even-odd cross-section test: odd containment depth is solid, even is void.
+    fn contains(&self, p: [f64; 2], honour_band: bool) -> bool {
+        if self.grid.inside(p) {
+            return true;
+        }
+        if !honour_band {
+            return false;
+        }
+        self.near_void_boundary(p)
+    }
+
+    /// True when `p` lies within the boundary band of a void contour.
+    fn near_void_boundary(&self, p: [f64; 2]) -> bool {
+        let eps_sq = SOLID_BOUNDARY_EPS_MM * SOLID_BOUNDARY_EPS_MM;
+        let mut check = |i: usize| -> bool {
+            let c = &self.contours[i];
+            let b = &self.bounds[i];
+            c.vertices.len() >= 3
+                && b.contains(p, SOLID_BOUNDARY_EPS_MM)
+                && min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) <= eps_sq
+        };
+        match &self.band {
+            Some(indices) => indices.iter().any(|&i| check(i)),
+            None => (0..self.contours.len()).any(&mut check),
+        }
+    }
+
+    /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge.
+    fn boundary_parameters(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
+        let grid = &self.grid;
+        if grid.bands.is_empty() {
+            return Vec::new();
+        }
+        let lo_y = a[1].min(b[1]);
+        let hi_y = a[1].max(b[1]);
+        let first = floor_to_isize((lo_y - grid.min_y) / grid.band_h).max(0);
+        let last_band = grid.bands.len() as isize - 1;
+        let last = floor_to_isize((hi_y - grid.min_y) / grid.band_h).min(last_band);
+        if first > last {
+            return Vec::new();
+        }
+        let mut ts = Vec::new();
+        for band in first..=last {
+            for &idx in &grid.bands[band as usize] {
+                let (p, q) = grid.edges[idx as usize];
+                if let Some(t) = segment_intersection_t(a, b, p, q) {
+                    ts.push(t);
+                }
+            }
+        }
+        ts
+    }
+}
+
+fn interpolate_vertex(a: &BeadVertex, b: &BeadVertex, t: f64) -> BeadVertex {
+    BeadVertex {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+        width_mm: a.width_mm + (b.width_mm - a.width_mm) * t,
+        height_mm: a.height_mm + (b.height_mm - a.height_mm) * t,
+    }
+}
+
+/// Parameter `t` where segment `a`–`b` crosses segment `p`–`q`, if it does.
+fn segment_intersection_t(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) -> Option<f64> {
+    let rx = b[0] - a[0];
+    let ry = b[1] - a[1];
+    let sx = q[0] - p[0];
+    let sy = q[1] - p[1];
+    let denom = rx * sy - ry * sx;
+    if denom.abs() < 1e-15 {
+        return None;
+    }
+    let qpx = p[0] - a[0];
+    let qpy = p[1] - a[1];
+    let t = (qpx * sy - qpy * sx) / denom;
+    let u = (qpx * ry - qpy * rx) / denom;
+    if t > 1e-12 && t < 1.0 - 1e-12 && u >= 0.0 && u <= 1.0 {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+/// Clips a segment by splitting it at contour crossings and keeping the solid
+/// intervals. This is exact (no fixed subdivision depth), so it neither walks a
+/// full 2^7 tree per segment nor misses features narrower than the sampling step.
+fn clip_segment_exact(
+    a: BeadVertex,
+    b: BeadVertex,
+    region: &SolidRegion<'_>,
+    out: &mut Vec<(BeadVertex, BeadVertex)>,
+) {
+    let mid = interpolate_vertex(&a, &b, 0.5);
+    if region.contains([a.x, a.y], false)
+        && region.contains([b.x, b.y], false)
+        && region.contains([mid.x, mid.y], false)
+    {
+        out.push((a, b));
+        return;
+    }
+
+    let mut ts = region.boundary_parameters([a.x, a.y], [b.x, b.y]);
+    ts.push(0.0);
+    ts.push(1.0);
+    ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+
+    let mut run_start: Option<f64> = None;
+    for window in ts.windows(2) {
+        let (t0, t1) = (window[0], window[1]);
+        if t1 - t0 < 1e-9 {
+            continue;
+        }
+        let sample = interpolate_vertex(&a, &b, 0.5 * (t0 + t1));
+        if region.contains([sample.x, sample.y], false) {
+            if run_start.is_none() {
+                run_start = Some(t0);
+            }
+        } else if let Some(start) = run_start.take() {
+            out.push((
+                interpolate_vertex(&a, &b, start),
+                interpolate_vertex(&a, &b, t0),
+            ));
+        }
+    }
+    if let Some(start) = run_start {
+        out.push((interpolate_vertex(&a, &b, start), b));
+    }
+}
+
+/// Clips one segment to the solid region.
+///
+/// Ordinary beads use the exact intersection-based split: the boundary crossings
+/// give the solid intervals directly, so a short segment costs a handful of probes
+/// instead of a full 2^7 subdivision tree. Void-boundary walls keep the sampled
+/// walk because their centreline may sit exactly on the contour, where the
+/// boundary band needs to resolve the ambiguity.
+fn clip_segment_to_solid(
+    a: BeadVertex,
+    b: BeadVertex,
+    region: &SolidRegion<'_>,
+    honour_band: bool,
+    depth: u8,
+    out: &mut Vec<(BeadVertex, BeadVertex)>,
+) {
+    if honour_band {
+        clip_segment_to_solid_sampled(a, b, region, honour_band, depth, out);
+    } else {
+        clip_segment_exact(a, b, region, out);
+    }
+}
+
+/// Recursively clips one segment to the solid region, returning zero or more
+/// solid sub-segments. Splitting at the midpoint recovers narrow solids/voids that
+/// a single midpoint test would miss.
+fn clip_segment_to_solid_sampled(
+    a: BeadVertex,
+    b: BeadVertex,
+    region: &SolidRegion<'_>,
+    honour_band: bool,
+    depth: u8,
+    out: &mut Vec<(BeadVertex, BeadVertex)>,
+) {
+    let mid = interpolate_vertex(&a, &b, 0.5);
+    let solid_a = region.contains([a.x, a.y], honour_band);
+    let solid_b = region.contains([b.x, b.y], honour_band);
+    let solid_m = region.contains([mid.x, mid.y], honour_band);
+
+    if solid_a && solid_b && solid_m {
+        out.push((a, b));
+        return;
+    }
+
+    let len_sq = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
+    if depth >= 7 || (solid_a && solid_b && len_sq < 1e-6) {
+        if solid_m {
+            out.push((a, b));
+        }
+        return;
+    }
+
+    clip_segment_to_solid_sampled(a, mid, region, honour_band, depth + 1, out);
+    clip_segment_to_solid_sampled(mid, b, region, honour_band, depth + 1, out);
+}
+
+fn clip_bead_with_region(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion<'_>,
+) -> Vec<ExtrusionBeadComponent> {
+    let n = bead.vertices.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let seg_count = if bead.is_closed_loop { n } else { n - 1 };
+    // Only void-boundary wall loops need the boundary band: they can sit exactly on
+    // a void contour (the single-ring fallback), where the even-odd test alone is
+    // ambiguous. Skin, infill and the offset wall rings are clearly inside material.
+    let honour_band = bead.role_tag.starts_with("Perimeter::Hole");
+    let mut changed = false;
+    let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
+    let mut current: Vec<BeadVertex> = Vec::new();
+
+    for i in 0..seg_count {
+        let a = bead.vertices[i];
+        let b = bead.vertices[(i + 1) % n];
+        if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+            continue;
+        }
+
+        let mut pieces = Vec::new();
+        clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces);
+        if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
+            changed = true;
+        }
+
+        for (p, q) in pieces {
+            if let Some(last) = current.last() {
+                let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
+                if gap_sq > 1e-8 {
+                    if current.len() >= 2 {
+                        polylines.push(core::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+            }
+            if current.is_empty() {
+                current.push(p);
+            }
+            let last = *current.last().unwrap();
+            if (last.x - q.x).abs() > 1e-9 || (last.y - q.y).abs() > 1e-9 {
+                current.push(q);
+            }
+        }
+    }
+
+    if !changed {
+        // Nothing crossed a boundary: return the original bead untouched so a
+        // closed wall loop stays closed and keeps its exact vertex count.
+        return alloc::vec![bead.clone()];
+    }
+
+    if current.len() >= 2 {
+        polylines.push(current);
+    }
+
+    polylines
+        .into_iter()
+        .filter(|v| v.len() >= 2)
+        .map(|vertices| ExtrusionBeadComponent {
+            vertices,
+            is_closed_loop: false,
+            role_tag: bead.role_tag,
+        })
+        .collect()
+}
+
+/// Clips a bead's polyline to the solid cross-section, returning one or more open
+/// polyline fragments. Boundary wall centerlines are preserved by the boundary band.
+#[cfg(test)]
+fn clip_bead_to_solid(
+    bead: &ExtrusionBeadComponent,
+    contours: &[PolygonContour2D],
+) -> Vec<ExtrusionBeadComponent> {
+    clip_bead_with_region(bead, &SolidRegion::new(contours))
+}
+
 use vectra_core::math::{atan2_f32, ceil_f64, round_f32, sqrt_f32, sqrt_f64};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 
@@ -66,9 +664,24 @@ pub struct AutoMeshTelemetry {
     pub centering_translation_mm: [f32; 3],
 }
 
+/// Coarse print-order rank for one bead.
+///
+/// `0` prints first (adhesion, supports, other), then every perimeter wall (`1`),
+/// and finally skin/infill (`2`). Walls therefore go down before the fill that
+/// anchors into them, including the walls that bound engraved text, which is what
+/// keeps the ends of the solid strokes stuck to their perimeter.
+pub fn print_order_rank(role_tag: &str) -> u8 {
+    if role_tag.starts_with("Perimeter::") {
+        1
+    } else if role_tag.starts_with("Infill::") || role_tag.starts_with("Skin::") {
+        2
+    } else {
+        0
+    }
+}
+
 /// Alias for `BrickStackPerimeterPass` representing the Brick-Stacking Topology Plugin.
 pub type BrickStackTopologyPlugin = BrickStackPerimeterPass;
-
 
 /// Alias for `ScarfJointSeamPass` representing the continuous scarf seam pass.
 pub type ScarfSeamPass = ScarfJointSeamPass;
@@ -182,26 +795,9 @@ impl TesseraStreamingPipeline {
         let z_mm = (layer_index as f64 + 1.0) * h_mm;
         let mut spawned = 0usize;
 
-        // Classify nested interior holes by containment: a contour fully inside a
-        // strictly larger contour is a hole. (The topological stitcher normalizes all
-        // loops CCW, so winding alone cannot distinguish holes from outers here.)
-        let mut is_hole = alloc::vec![false; contours.len()];
-        for i in 0..contours.len() {
-            for j in 0..contours.len() {
-                if i == j || contours[j].signed_area_mm2 <= contours[i].signed_area_mm2 {
-                    continue;
-                }
-                if !contours[i].vertices.is_empty()
-                    && contours[i]
-                        .vertices
-                        .iter()
-                        .all(|v| point_in_polygon_vertices(v[0], v[1], &contours[j].vertices))
-                {
-                    is_hole[i] = true;
-                    break;
-                }
-            }
-        }
+        // Classify by nesting depth, not "anything nested is a hole": a letter
+        // counter is a solid island nested inside a letter void.
+        let (depths, _, _) = classify_contour_nesting(contours);
 
         for (island_idx, contour) in contours.iter().enumerate() {
             for ring in 0..self.profile.perimeter_count {
@@ -212,7 +808,8 @@ impl TesseraStreamingPipeline {
                 };
                 // Hole rings offset outward into the material (negative inset for the
                 // CCW hole loop); outer rings inset inward as before.
-                let inset = if is_hole[island_idx] {
+                let is_hole = depths[island_idx] % 2 == 1;
+                let inset = if is_hole {
                     -(ring as f64) * width_mm
                 } else {
                     (ring as f64) * width_mm
@@ -250,7 +847,13 @@ impl TesseraStreamingPipeline {
                         ExtrusionBeadComponent {
                             vertices,
                             is_closed_loop: true,
-                            role_tag: if ring == 0 {
+                            role_tag: if is_hole {
+                                if ring == 0 {
+                                    "Perimeter::HoleOuter"
+                                } else {
+                                    "Perimeter::HoleInner"
+                                }
+                            } else if ring == 0 {
                                 "Perimeter::Outer"
                             } else {
                                 "Perimeter::Inner"
@@ -316,28 +919,40 @@ impl TesseraStreamingPipeline {
         let mut packets = Vec::new();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let mut layer_beads: Vec<ExtrusionBeadComponent> = Vec::new();
+            let mut groups: [Vec<ExtrusionBeadComponent>; 3] =
+                [Vec::new(), Vec::new(), Vec::new()];
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
-                    layer_beads.push(bead.clone());
+                    groups[print_order_rank(bead.role_tag) as usize].push(bead.clone());
                 }
             }
-            let report = planner.plan_layer_travel_from(&layer_beads, &[], self.last_layer_exit_xy);
-            for bead in &report.ordered_beads {
-                if let Some(last_v) = bead.vertices.last() {
-                    self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+            for group in groups {
+                if group.is_empty() {
+                    continue;
                 }
-                let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                    bead,
-                    feedrate_mm_s,
-                    layer_temp_c,
-                    layer_fan_pwm,
-                    &mut self.cumulative_extruder_mm,
-                );
-                packets.append(&mut seg_pkts);
+                let report = planner.plan_layer_travel_from(&group, &[], self.last_layer_exit_xy);
+                for bead in &report.ordered_beads {
+                    if let Some(last_v) = bead.vertices.last() {
+                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                    }
+                    let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                        bead,
+                        feedrate_mm_s,
+                        layer_temp_c,
+                        layer_fan_pwm,
+                        &mut self.cumulative_extruder_mm,
+                    );
+                    packets.append(&mut seg_pkts);
+                }
             }
         } else {
+            let mut groups: [Vec<EntityId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
             for id in layer_entities {
+                if let Some(bead) = self.world.beads.get(&id) {
+                    groups[print_order_rank(bead.role_tag) as usize].push(id);
+                }
+            }
+            for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -361,6 +976,71 @@ impl TesseraStreamingPipeline {
         }
 
         packets
+    }
+
+    /// Clips generated extrusion toolpaths to the solid cross-section after every pass.
+    /// This is the geometric safety net for narrow engravings and wall offsets that
+    /// fold into a void or cross an enclosing boundary: only solid material is printed.
+    fn clip_layer_beads_to_solid(
+        &mut self,
+        layer_index: u32,
+        contours: &[PolygonContour2D],
+        depths: &[usize],
+    ) {
+        if contours.is_empty() {
+            return;
+        }
+
+        let region = SolidRegion::with_nesting(contours, depths);
+
+        let ids: Vec<EntityId> = self
+            .world
+            .perimeters
+            .iter()
+            .filter(|(_, m)| m.layer_index == layer_index)
+            .map(|(id, _)| *id)
+            .collect();
+
+        for id in ids {
+            let Some(bead) = self.world.beads.get(&id).cloned() else {
+                continue;
+            };
+            let tag = bead.role_tag;
+            let clip = tag.starts_with("Perimeter::")
+                || tag.starts_with("Infill::")
+                || tag.starts_with("Skin::")
+                || tag.starts_with("Ironing::");
+            if !clip {
+                continue;
+            }
+
+            let pieces = clip_bead_with_region(&bead, &region);
+            if pieces.is_empty() {
+                let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                    + core::mem::size_of::<ExtrusionBeadComponent>()
+                    + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                self.world.arena_tracker.record_reclaim(footprint);
+                self.world.perimeters.remove(&id);
+                self.world.beads.remove(&id);
+                continue;
+            }
+
+            if pieces.len() == 1 && pieces[0].vertices == bead.vertices {
+                continue;
+            }
+
+            let meta = self.world.perimeters.get(&id).cloned();
+            if let Some(first) = pieces.first() {
+                if let Some(target) = self.world.beads.get_mut(&id) {
+                    *target = first.clone();
+                }
+            }
+            if let Some(meta) = meta {
+                for piece in pieces.into_iter().skip(1) {
+                    self.world.spawn_perimeter(meta.clone(), piece);
+                }
+            }
+        }
     }
 
     /// Executes a complete vertical layer slice by orchestrating:
@@ -442,54 +1122,39 @@ impl TesseraStreamingPipeline {
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
 
-        // Classify contours into exterior islands and nested interior holes for accurate hole subtraction
-        let mut holes_for_contour: Vec<Vec<usize>> = alloc::vec![Vec::new(); contours.len()];
-        let mut is_hole_arr = alloc::vec![false; contours.len()];
-        for (i, contour) in contours.iter().enumerate() {
-            is_hole_arr[i] = contour.signed_area_mm2 < 0.0;
-        }
-
-        for (i, c_outer) in contours.iter().enumerate() {
-            if c_outer.signed_area_mm2 <= 0.0 {
-                continue;
-            }
-            for (j, c_inner) in contours.iter().enumerate() {
-                if i != j {
-                    // If c_inner's vertices indicate a hole/interior cutout inside c_outer
-                    let is_inside = c_inner.vertices.iter().all(|v| point_in_polygon_vertices(v[0], v[1], &c_outer.vertices));
-                    if is_inside {
-                        holes_for_contour[i].push(j);
-                        is_hole_arr[j] = true;
-                    }
-                }
-            }
-        }
+        // Classify contours by nesting depth. Even depth is a solid island (including
+        // a letter counter inside an engraved letter); odd depth is a void. Only the
+        // immediate child voids belong to an island's skin subtraction set.
+        let (depths, parents, holes_for_contour) = classify_contour_nesting(contours);
 
         for (island_idx, contour) in contours.iter().enumerate() {
-            // If contour is an internal hole of another island, only generate perimeter boundary walls, not infill
-            let is_hole = is_hole_arr[island_idx];
+            // Void contours only receive boundary walls, never skin or infill.
+            let is_hole = contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1;
 
             // Elephant-foot compensation: outer boundaries shrink inward on layer 0;
             // hole boundaries move outward into the material (a hole's first-layer
-            // bulge narrows the void, so the printed wall must start wider).
-            let eff_contour = if efc_shrink_mm > 1e-4 {
-                let signed_shrink = if is_hole { -efc_shrink_mm } else { efc_shrink_mm };
+            // bulge narrows the void, so the printed wall must start wider). For a void
+            // the compensation is folded into the single wall offset from the original
+            // boundary, so a narrow letter stroke is never offset twice.
+            let eff_contour = if efc_shrink_mm > 1e-4 && !is_hole {
                 contour
-                    .offset_inward(signed_shrink)
+                    .offset_inward(efc_shrink_mm)
                     .unwrap_or_else(|| contour.clone())
             } else {
                 contour.clone()
             };
+            let hole_outset_mm = if is_hole { efc_shrink_mm.max(0.0) } else { 0.0 };
 
             // Hole contours (post-stitcher CCW, interior = void) must offset OUTWARD
             // into the surrounding material; insetting them would extrude floating
             // walls in mid-air inside the void.
             let gen_walls = |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
                 if is_hole {
-                    generate_multiwall_perimeters_around_hole(
+                    generate_multiwall_perimeters_around_hole_with_outset(
                         base,
                         self.profile.perimeter_count as usize,
                         self.profile.outer_wall_width_mm as f64,
+                        hole_outset_mm,
                     )
                 } else {
                     generate_multiwall_perimeters(
@@ -500,10 +1165,57 @@ impl TesseraStreamingPipeline {
                 }
             };
             let (mut perimeters, mut infill_boundary) = gen_walls(&eff_contour);
-            if perimeters.is_empty() && efc_shrink_mm > 1e-4 {
+            if perimeters.is_empty() && efc_shrink_mm > 1e-4 && !is_hole {
                 let fallback = gen_walls(contour);
                 perimeters = fallback.0;
                 infill_boundary = fallback.1;
+            }
+
+            // Screen void boundary walls against the material they would be printed on:
+            // an outward hole-wall offset can fold back into a narrow letter void, reach
+            // into a neighbouring void, or cross the enclosing island boundary. Rings only
+            // grow with `ring`, so the first bad ring ends the series. Validate against the
+            // boundary the ring was actually offset from (not the pre-compensation
+            // contour) and require a real intrusion depth: sub-50-micron miter folds at a
+            // sharp letter corner are harmless and must not cost the void its only wall.
+            if is_hole {
+                let mut kept = Vec::with_capacity(perimeters.len());
+                for poly in perimeters.drain(..) {
+                    if polyline_intrudes_into(&poly, &eff_contour, 0.05) {
+                        break;
+                    }
+                    if let Some(parent_idx) = parents[island_idx] {
+                        // A void wall hugging the island boundary would otherwise graze
+                        // outside the part, so require a small clearance from it.
+                        if polyline_leaves_contour(&poly, &contours[parent_idx], 0.05) {
+                            break;
+                        }
+                    }
+                    let reaches_other_void = contours.iter().enumerate().any(|(other_idx, other)| {
+                        other_idx != island_idx
+                            && depths[other_idx] % 2 == 1
+                            && polyline_intrudes_into(&poly, other, 0.02)
+                    });
+                    if reaches_other_void {
+                        break;
+                    }
+                    kept.push(poly);
+                }
+                perimeters = kept;
+                if perimeters.is_empty() {
+                    // Keep one wall on the void's own boundary so the engraving is bounded
+                    // by a perimeter instead of being cut through by solid skin.
+                    let thin = generate_multiwall_perimeters_around_hole_with_outset(
+                        contour,
+                        1,
+                        self.profile.outer_wall_width_mm as f64,
+                        0.0,
+                    )
+                    .0
+                    .into_iter()
+                    .next();
+                    perimeters.push(thin.unwrap_or_else(|| contour.clone()));
+                }
             }
 
             let effective_infill_poly = infill_boundary.or_else(|| {
@@ -521,7 +1233,10 @@ impl TesseraStreamingPipeline {
             });
 
             let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
-            let num_brick_specs = if self.profile.enable_brick_stacking && perimeters.len() > 1 {
+            let num_brick_specs = if !is_hole
+                && self.profile.enable_brick_stacking
+                && perimeters.len() > 1
+            {
                 crate::tessera_vfa_and_brick::plan_interlocking_brick_layer(
                     layer_index,
                     total_layers,
@@ -535,6 +1250,7 @@ impl TesseraStreamingPipeline {
             };
 
             for (ring, poly) in perimeters.into_iter().enumerate() {
+
                 let (z_perim, h_perim, flow_mult) = if num_brick_specs > 0 {
                     if let Some(spec) = brick_schedule[..num_brick_specs].iter().find(|s| s.perimeter_index as usize == ring) {
                         (spec.z_elevation_mm as f64, spec.layer_thickness_mm as f64, spec.flow_multiplier as f64)
@@ -580,7 +1296,13 @@ impl TesseraStreamingPipeline {
                 let mut bead = ExtrusionBeadComponent {
                     vertices,
                     is_closed_loop: true,
-                    role_tag: if ring == 0 {
+                    role_tag: if is_hole {
+                        if ring == 0 {
+                            "Perimeter::HoleOuter"
+                        } else {
+                            "Perimeter::HoleInner"
+                        }
+                    } else if ring == 0 {
                         "Perimeter::Outer"
                     } else {
                         "Perimeter::Inner"
@@ -715,7 +1437,7 @@ impl TesseraStreamingPipeline {
                     let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
                     let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
-                    let island_holes: Vec<PolygonContour2D> = holes_for_contour[island_idx].iter().map(|&idx| contours[idx].clone()).collect();
+                    let island_holes = &holes_for_contour[island_idx];
 
                     let mut infill_beads = if is_bottom_layer {
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
@@ -830,6 +1552,12 @@ impl TesseraStreamingPipeline {
         let vw_pass = VariableWidthWallPass::new_default();
         vw_pass.run_pass(&mut self.world);
         for (island_idx, contour) in contours.iter().enumerate() {
+            // Medial-axis fill is for thin *solid* regions. Running it on a void
+            // contour (engraved text, holes) extrudes material inside the void and
+            // can push toolpaths beyond the enclosing wall.
+            if contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1 {
+                continue;
+            }
             let medial_beads = vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm);
             for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
                 let meta = PerimeterLoopComponent {
@@ -933,7 +1661,6 @@ impl TesseraStreamingPipeline {
         scarf_pass.current_layer = Some(layer_index);
         scarf_pass.run_pass(&mut self.world);
 
-
         // 8. Rheology and layer thermal ramping
         let rheo = FirstLayerRheologyPass::new_default();
         rheo.run_pass(&mut self.world);
@@ -986,6 +1713,10 @@ impl TesseraStreamingPipeline {
             }
         }
 
+        // Clamp every extrusion path to the actual solid cross-section before DAG
+        // ordering and spline encoding.
+        self.clip_layer_beads_to_solid(layer_index, contours, &depths);
+
         // 10. DAG Topological Sort & Spline Encoding
         let raw_layer_entities: Vec<EntityId> = self
             .world
@@ -1037,7 +1768,18 @@ impl TesseraStreamingPipeline {
                 }
             }
         } else {
+            // Without travel planning, still lay every perimeter wall before the
+            // skin/infill that meets it. Solid infill anchors into an already
+            // printed boundary, and on engraved text the stroke walls are down
+            // before the surrounding solid base is filled.
+            let mut groups: [Vec<EntityId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
             for id in layer_entities {
+                if let Some(bead) = self.world.beads.get(&id) {
+                    groups[print_order_rank(bead.role_tag) as usize].push(id);
+                }
+            }
+
+            for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -1186,7 +1928,7 @@ impl TesseraStreamingPipeline {
             let pts = get_tri_pts(tri);
             let (n, area) = normal_and_area(&pts);
             total_surface_area += area;
-            if n[2] < -0.7071 {
+            if n[2] < OVERHANG_NORMAL_Z_THRESHOLD {
                 current_overhang_area += area;
             }
             if n[2].abs() < 0.1 && (pts[0][2] + pts[1][2] + pts[2][2]) / 3.0 > 2.0 {
@@ -1245,7 +1987,7 @@ impl TesseraStreamingPipeline {
                     nz = nz_new;
                 }
 
-                if nz < -0.7071 {
+                if nz < OVERHANG_NORMAL_Z_THRESHOLD {
                     cand_overhang_area += area;
                 }
             }
@@ -1756,5 +2498,156 @@ mod tests {
         let mut tris: Vec<QuantizedTriangleMicron> = Vec::new();
         let telemetry = pipe.analyze_and_auto_orient_mesh(&mut tris);
         assert_eq!(telemetry.dimensions_mm, [0.0, 0.0, 0.0]);
+    }
+
+    fn ccw_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PolygonContour2D {
+        let vertices = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        PolygonContour2D {
+            signed_area_mm2: PolygonContour2D::compute_signed_area(&vertices),
+            vertices,
+        }
+    }
+
+    #[test]
+    fn test_walls_print_before_skin_and_infill() {
+        let mut roles = [
+            "Skin::SolidBottom",
+            "Infill::Sparse",
+            "Perimeter::Outer",
+            "Adhesion::Brim",
+            "Perimeter::HoleOuter",
+        ];
+        roles.sort_by_key(|role| print_order_rank(role));
+        assert_eq!(
+            roles,
+            [
+                "Adhesion::Brim",
+                "Perimeter::Outer",
+                "Perimeter::HoleOuter",
+                "Skin::SolidBottom",
+                "Infill::Sparse",
+            ],
+            "every wall, including text/void walls, must precede solid skin and infill"
+        );
+    }
+
+    #[test]
+    fn test_contour_nesting_alternates_solid_islands_and_voids() {
+        let outer = ccw_rect(0.0, 0.0, 20.0, 20.0);
+        let letter_void = ccw_rect(5.0, 5.0, 15.0, 15.0);
+        let counter_island = ccw_rect(8.0, 8.0, 12.0, 12.0);
+        let contours = [outer, letter_void, counter_island];
+
+        let (depths, parents, holes) = classify_contour_nesting(&contours);
+        assert_eq!(depths, vec![0, 1, 2]);
+        assert_eq!(parents, vec![None, Some(0), Some(1)]);
+        assert_eq!(holes[0].len(), 1, "hull has one immediate letter void");
+        assert!(holes[1].is_empty(), "a letter counter is solid, not a hole");
+        assert!(holes[2].is_empty());
+    }
+
+    #[test]
+    fn test_layer_clip_removes_extrusion_from_engraved_void() {
+        let outer = ccw_rect(0.0, 0.0, 20.0, 20.0);
+        let hole = ccw_rect(8.0, 8.0, 12.0, 12.0);
+        let contours = [outer, hole];
+
+        let bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex { x: 5.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                BeadVertex { x: 15.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+            ],
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+
+        let pieces = clip_bead_to_solid(&bead, &contours);
+        assert!(!pieces.is_empty(), "solid flanks must survive clipping");
+        let total_len: f64 = pieces
+            .iter()
+            .map(|p| {
+                p.vertices
+                    .windows(2)
+                    .map(|w| {
+                        let dx = w[1].x - w[0].x;
+                        let dy = w[1].y - w[0].y;
+                        (dx * dx + dy * dy).sqrt()
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        assert!(total_len > 5.7 && total_len < 6.3, "kept {total_len} mm of 6 mm solid");
+    }
+
+    #[test]
+    fn test_execute_full_layer_does_not_fill_engraved_text_voids() {
+        let outer = ccw_rect(50.0, 50.0, 90.0, 70.0);
+        let letter_void = ccw_rect(60.0, 55.0, 70.0, 60.0);
+        let counter_island = ccw_rect(63.0, 57.0, 65.0, 59.0);
+        let contours = [outer, letter_void.clone(), counter_island.clone()];
+
+        let mut pipe = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        pipe.execute_full_layer_with_infill_and_supports(
+            &contours,
+            &[],
+            0,
+            5,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
+        );
+
+        let mut extrusions = 0usize;
+        let mut variable_width_in_void = 0usize;
+        for bead in pipe.world.beads.values() {
+            if bead.role_tag.starts_with("Adhesion::")
+                || bead.role_tag.starts_with("Support::")
+                || bead.role_tag.starts_with("Fin::")
+                || bead.role_tag.starts_with("Aero::")
+            {
+                continue;
+            }
+            extrusions += 1;
+            for w in bead.vertices.windows(2) {
+                let mx = 0.5 * (w[0].x + w[1].x);
+                let my = 0.5 * (w[0].y + w[1].y);
+                // Boundary centerlines are intentionally preserved; only interior void
+                // toolpaths are defects.
+                if min_dist_sq_to_polygon_boundary(mx, my, &letter_void.vertices) < 0.05 * 0.05
+                    || min_dist_sq_to_polygon_boundary(mx, my, &counter_island.vertices)
+                        < 0.05 * 0.05
+                {
+                    continue;
+                }
+                let in_letter = point_in_polygon_vertices(mx, my, &letter_void.vertices);
+                let in_counter = point_in_polygon_vertices(mx, my, &counter_island.vertices);
+                if in_letter && !in_counter {
+                    if bead.role_tag == "Perimeter::VariableWidth" {
+                        variable_width_in_void += 1;
+                    } else {
+                        panic!(
+                            "{} toolpath enters engraved letter void at ({:.2},{:.2})",
+                            bead.role_tag, mx, my
+                        );
+                    }
+                }
+            }
+        }
+
+        assert!(extrusions > 0, "layer must still contain printable toolpaths");
+        assert!(
+            pipe.world
+                .beads
+                .values()
+                .any(|b| b.role_tag == "Perimeter::HoleOuter"),
+            "the engraved void must be bounded by a hole perimeter"
+        );
+        assert_eq!(
+            variable_width_in_void, 0,
+            "Arachne fill must never be generated inside a void"
+        );
     }
 }

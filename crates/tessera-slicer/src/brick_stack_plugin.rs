@@ -85,7 +85,9 @@ impl BrickStackPerimeterPass {
                 continue;
             };
 
-            if bead.role_tag.starts_with("Perimeter::Brick") {
+            if bead.role_tag.starts_with("Perimeter::Brick")
+                || bead.role_tag.starts_with("Perimeter::Hole")
+            {
                 continue;
             }
 

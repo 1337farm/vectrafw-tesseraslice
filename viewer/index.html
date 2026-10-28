@@ -3167,57 +3167,6 @@ function getPressureColor(pressureMpa, maxMpa = 18.0) {
   return color;
 }
 
-// G-Code & .gx Ingestion
-function parseGxContainer(arrayBuffer) {
-  const bytes = new Uint8Array(arrayBuffer);
-  const textDecoder = new TextDecoder('utf-8');
-  
-  let gxSignatureOffset = -1;
-  for (let i = 0; i < Math.min(bytes.length - 4, 2048); i++) {
-    if (bytes[i] === 0x31 && bytes[i+1] === 0x30 && bytes[i+2] === 0x47 && bytes[i+3] === 0x58) {
-      gxSignatureOffset = i;
-      break;
-    }
-  }
-
-  let gcodeText = "";
-  let meta = null;
-
-  if (gxSignatureOffset !== -1) {
-    const dataView = new DataView(arrayBuffer);
-    const bmpOffset = dataView.getUint32(gxSignatureOffset + 4, true);
-    const gcodeOffset = dataView.getUint32(gxSignatureOffset + 8, true);
-
-    const headerAscii = textDecoder.decode(bytes.subarray(0, gxSignatureOffset));
-    meta = {
-      layers: (headerAscii.match(/;\s*total layer:\s*(\d+)/i) || [])[1] || '?',
-      filament_mm: (headerAscii.match(/;\s*filament used:\s*([\d\.]+)/i) || [])[1] || '?',
-      time_s: (headerAscii.match(/;\s*print time:\s*(\d+)/i) || [])[1] || '?',
-      nozzle_c: (headerAscii.match(/;\s*nozzle_temperature:\s*(\d+)/i) || [])[1] || '?',
-      bed_c: (headerAscii.match(/;\s*bed_temperature:\s*(\d+)/i) || [])[1] || '?',
-    };
-
-    renderRgb565Thumbnail(bytes.subarray(bmpOffset, bmpOffset + 9600), true);
-    gcodeText = safeDecodeUtf8(bytes.subarray(gcodeOffset));
-  } else {
-    gcodeText = safeDecodeUtf8(bytes);
-  }
-
-  return { meta, gcodeText };
-}
-
-function safeDecodeUtf8(bytes) {
-  const CHUNK_SIZE = 65536;
-  const decoder = new TextDecoder('utf-8');
-  if (bytes.length <= CHUNK_SIZE) return decoder.decode(bytes);
-  let str = '';
-  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
-    str += decoder.decode(slice, { stream: (i + CHUNK_SIZE < bytes.length) });
-  }
-  return str;
-}
-
 function renderRgb565Thumbnail(rgb565, isBmpBottomUp = false) {
   try {
     const canvas = document.getElementById('gx-thumb-canvas');
@@ -3251,127 +3200,6 @@ function renderRgb565Thumbnail(rgb565, isBmpBottomUp = false) {
   }
 }
 
-function parseGCode(gcodeText) {
-  parsedLayers = []; invalidateLayerMeshCache();
-  allMoves = [];
-
-  let x = 0, y = 0, z = 0, f = 6000;
-  let currentLayerIndex = 0;
-  let currentLayerZ = 0;
-  let currentRole = 'innerWall';
-  let currentLayerMoves = [];
-
-  let minX = Infinity, maxX = -Infinity;
-  let minY = Infinity, maxY = -Infinity;
-  let minZ = Infinity, maxZ = -Infinity;
-
-  const lines = gcodeText.split('\n');
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
-    if (line.length === 0) continue;
-
-    if (line.startsWith(';LAYER:') || line.startsWith('; layer ')) {
-      if (currentLayerMoves.length > 0) {
-        parsedLayers.push({ z: currentLayerZ, moves: currentLayerMoves });
-        currentLayerMoves = [];
-      }
-      currentLayerIndex++;
-    }
-
-    if (line.startsWith(';TYPE:')) {
-      const typeStr = line.substring(6).toLowerCase();
-      if (typeStr.includes('outer wall') || typeStr.includes('perimeter')) currentRole = 'outerWall';
-      else if (typeStr.includes('inner wall')) currentRole = 'innerWall';
-      else if (typeStr.includes('sparse infill') || typeStr.includes('infill')) currentRole = 'infill';
-      else if (typeStr.includes('solid infill') || typeStr.includes('skin')) currentRole = 'solidSkin';
-      else if (typeStr.includes('bridge')) currentRole = 'bridge';
-      else if (typeStr.includes('support')) currentRole = 'support';
-      else currentRole = 'innerWall';
-    }
-
-    const commentIdx = line.indexOf(';');
-    if (commentIdx !== -1) line = line.substring(0, commentIdx).trim();
-
-    if (!line.startsWith('G0') && !line.startsWith('G1')) continue;
-
-    const parts = line.split(/\s+/);
-    let nextX = x, nextY = y, nextZ = z, nextF = f;
-    let hasE = false, eVal = 0;
-
-    for (let j = 1; j < parts.length; j++) {
-      const p = parts[j];
-      if (!p) continue;
-      const code = p[0].toUpperCase();
-      const num = parseFloat(p.substring(1));
-      if (isNaN(num)) continue;
-
-      if (code === 'X') nextX = num;
-      else if (code === 'Y') nextY = num;
-      else if (code === 'Z') {
-        if (num !== z && currentLayerMoves.length > 0 && Math.abs(num - currentLayerZ) > 0.05) {
-          parsedLayers.push({ z: currentLayerZ, moves: currentLayerMoves });
-          currentLayerMoves = [];
-          currentLayerZ = num;
-        }
-        nextZ = num;
-        currentLayerZ = num;
-      }
-      else if (code === 'F') nextF = num;
-      else if (code === 'E') { hasE = true; eVal = num; }
-    }
-
-    if (nextX !== x || nextY !== y || nextZ !== z) {
-      const isExtrude = hasE && eVal > 0;
-      const move = {
-        x1: x, y1: y, z1: z,
-        x2: nextX, y2: nextY, z2: nextZ,
-        f: nextF,
-        isExtrude,
-        role: isExtrude ? currentRole : 'travel',
-        layerIndex: parsedLayers.length
-      };
-
-      currentLayerMoves.push(move);
-      allMoves.push(move);
-
-      if (isExtrude) {
-        minX = Math.min(minX, x, nextX);
-        maxX = Math.max(maxX, x, nextX);
-        minY = Math.min(minY, y, nextY);
-        maxY = Math.max(maxY, y, nextY);
-        minZ = Math.min(minZ, z, nextZ);
-        maxZ = Math.max(maxZ, z, nextZ);
-      }
-
-      x = nextX;
-      y = nextY;
-      z = nextZ;
-      f = nextF;
-    }
-  }
-
-  if (currentLayerMoves.length > 0) {
-    parsedLayers.push({ z: currentLayerZ, moves: currentLayerMoves });
-  }
-
-  globalBounds = {
-    dx: Math.max(0, maxX - minX),
-    dy: Math.max(0, maxY - minY),
-    dz: Math.max(0, maxZ - minZ),
-    cx: (minX + maxX) / 2 || 110,
-    cy: (minY + maxY) / 2 || 110,
-    cz: (minZ + maxZ) / 2 || 24
-  };
-
-  const nozzle = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
-  const bed = parseFloat(document.getElementById('input-bed-temp').value) || 60;
-  const amb = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
-  simulateThermalProfile(nozzle, bed, amb);
-
-  return { layersCount: parsedLayers.length, bounds: globalBounds };
-}
-
 // Native .vir Binary Stream & Container Deserializer (Task 9)
 function parseVirContainer(arrayBuffer) {
   const bytes = new Uint8Array(arrayBuffer);
@@ -3399,19 +3227,13 @@ function parseVirContainer(arrayBuffer) {
     bytes[4] === 0x52 && bytes[5] === 0x41 && bytes[6] === 0x49 && bytes[7] === 0x52
   );
 
-  // 2. "VCIR" raw stream (8-byte header + 108-byte packets)
-  const isVcir = (
-    bytes.length >= 8 &&
-    bytes[0] === 0x56 && bytes[1] === 0x43 && bytes[2] === 0x49 && bytes[3] === 0x52
-  );
-
-  // 3. "VIRC" container (24-byte or 32-byte header)
+  // 2. "VIRC" container (24-byte or 32-byte header)
   const isVirc = (
     bytes.length >= 16 &&
     bytes[0] === 0x56 && bytes[1] === 0x49 && bytes[2] === 0x52 && bytes[3] === 0x43
   );
 
-  // 4. "VIR\x01" 64-byte aligned header + 128-byte packets
+  // 3. "VIR\x01" 64-byte aligned header + 128-byte packets
   const isVir01 = (
     bytes.length >= 16 &&
     bytes[0] === 0x56 && bytes[1] === 0x49 && bytes[2] === 0x52 && bytes[3] === 0x01
@@ -3429,13 +3251,6 @@ function parseVirContainer(arrayBuffer) {
     for (let i = 0; i < packetCount && offset + 120 <= bytes.length; i++) {
       rawPackets.push(decodeSplinePacket120(dataView, offset));
       offset += 120;
-    }
-  } else if (isVcir) {
-    const packetCount = dataView.getUint32(4, true);
-    let offset = 8;
-    for (let i = 0; i < packetCount && offset + 108 <= bytes.length; i++) {
-      rawPackets.push(decodeVectraCoreQuinticPacket108(dataView, offset));
-      offset += 108;
     }
   } else if (isVirc) {
     const version = dataView.getUint16(4, true);
@@ -3814,47 +3629,6 @@ function decodeVirSegmentPacket128(view, offset) {
     nozzleTemp,
     partFanPwm,
     deGennesHealingQ8
-  };
-}
-
-function decodeVectraCoreQuinticPacket108(view, offset) {
-  const cx = new Float32Array(6);
-  const cy = new Float32Array(6);
-  const cz = new Float32Array(6);
-  for (let k = 0; k < 6; k++) {
-    cx[k] = view.getFloat32(offset + 0 + k * 4, true);
-    cy[k] = view.getFloat32(offset + 24 + k * 4, true);
-    cz[k] = view.getFloat32(offset + 48 + k * 4, true);
-  }
-
-  const area0 = view.getFloat32(offset + 72, true);
-  const durationTicks = view.getUint32(offset + 88, true);
-  const targetExtruderMm = view.getFloat32(offset + 92, true);
-  const targetHotendTemp = view.getFloat32(offset + 96, true);
-  const partFanPwm = view.getUint8(offset + 100);
-  const roleCode = view.getUint8(offset + 101);
-  const ffFlags = view.getUint16(offset + 102, true);
-
-  const durationS = durationTicks * 0.00025; // 4 kHz ticks -> seconds
-  const xEnd = ((((cx[5] + cx[4]) + cx[3]) + cx[2]) + cx[1]);
-  const yEnd = ((((cy[5] + cy[4]) + cy[3]) + cy[2]) + cy[1]);
-  const zEnd = ((((cz[5] + cz[4]) + cz[3]) + cz[2]) + cz[1]);
-  const chord = Math.hypot(xEnd, yEnd, zEnd);
-  const speed = (durationS > 0) ? (chord / durationS) : 50.0;
-
-  return {
-    cx, cy, cz,
-    startE: 0,
-    endE: (area0 > 1e-6) ? 1.0 : 0.0,
-    targetFeedrate: (speed > 0) ? speed : 50.0,
-    nominalWidth: 0.42,
-    nominalHeight: area0 > 0 ? Math.max(0.08, area0 / 0.42) : 0.20,
-    nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
-    partFanPwm,
-    roleCode,
-    ffFlags,
-    deGennesHealingQ8: null,
-    durationS
   };
 }
 
@@ -4809,32 +4583,17 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       const isVir = (
         fileName.toLowerCase().endsWith('.vir') ||
         (bytes.length >= 8 && bytes[0] === 0x56 && bytes[1] === 0x45 && bytes[2] === 0x43 && bytes[3] === 0x54 && bytes[4] === 0x52 && bytes[5] === 0x41 && bytes[6] === 0x49 && bytes[7] === 0x52) || // "VECTRAIR"
-        (bytes.length >= 4 && bytes[0] === 0x56 && bytes[1] === 0x43 && bytes[2] === 0x49 && bytes[3] === 0x52) || // "VCIR"
         (bytes.length >= 4 && bytes[0] === 0x56 && bytes[1] === 0x49 && bytes[2] === 0x52 && bytes[3] === 0x43) || // "VIRC"
         (bytes.length >= 4 && bytes[0] === 0x56 && bytes[1] === 0x49 && bytes[2] === 0x52 && bytes[3] === 0x01)    // "VIR\x01"
       );
 
-      let layersCount = 0;
-      let bounds = null;
-
-      if (isVir) {
-        const virRes = parseVirContainer(arrayBuffer);
-        layersCount = virRes.layersCount;
-        bounds = virRes.bounds;
-      } else {
-        const { meta, gcodeText } = parseGxContainer(arrayBuffer);
-
-        if (meta) {
-          document.getElementById('meta-layers').textContent = meta.layers;
-          document.getElementById('meta-time').textContent = (meta.time_s / 60).toFixed(1) + ' min';
-          document.getElementById('meta-filament').textContent = (meta.filament_mm / 1000).toFixed(2) + ' m';
-          document.getElementById('meta-temps').textContent = `${meta.nozzle_c}°C / ${meta.bed_c}°C`;
-        }
-
-        const gcodeRes = parseGCode(gcodeText);
-        layersCount = gcodeRes.layersCount;
-        bounds = gcodeRes.bounds;
+      if (!isVir) {
+        throw new Error('Unsupported print container: only native .vir files are supported');
       }
+
+      const virRes = parseVirContainer(arrayBuffer);
+      const layersCount = virRes.layersCount;
+      const bounds = virRes.bounds;
 
       document.getElementById('hud-file-name').textContent = fileName;
       const pill = document.getElementById('hud-file-name-pill');
@@ -5496,8 +5255,7 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
     );
 
     if (!isVir) {
-      loadAndDisplayFile(fileName, arrayBuffer);
-      return;
+      throw new Error('Unsupported print container: only native .vir files are supported');
     }
 
     const virRes = parseVirContainer(arrayBuffer);
@@ -5588,7 +5346,8 @@ function streamArrayBufferProgressive(fileName, arrayBuffer) {
     requestAnimationFrame(buildStep);
   } catch (err) {
     Telemetry.log('error', 'Progressive stream error: ' + err.message);
-    loadAndDisplayFile(fileName, arrayBuffer);
+    hideStreamProgressPill();
+    hideLoading();
   }
 }
 

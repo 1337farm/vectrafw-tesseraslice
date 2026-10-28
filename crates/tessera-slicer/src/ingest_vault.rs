@@ -367,6 +367,9 @@ mod tests {
         }
         assert!(parser.is_complete());
         assert_eq!(vault.total_triangles, 1);
+        // The per-chunk return value is the number of triangles parsed in that chunk; the
+        // 1-triangle buffer split across 32-byte chunks must add up to exactly one.
+        assert_eq!(total, 1);
     }
 
     #[test]

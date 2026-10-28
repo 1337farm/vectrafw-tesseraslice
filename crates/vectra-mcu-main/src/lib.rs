@@ -288,7 +288,7 @@ mod tests {
         let ln_e = fast_ln_f32(core::f32::consts::E);
         assert!((ln_e - 1.0).abs() < 1e-6);
         let ln_2 = fast_ln_f32(2.0);
-        assert!((ln_2 - 0.69314718).abs() < 1e-6);
+        assert!((ln_2 - core::f32::consts::LN_2).abs() < 1e-6);
 
         // 2. Validate calibrated 33-point lookup table
         let temp_25c = adc12_to_celsius_lut(3310.0);
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(journal.active_page_idx, 0);
         assert_eq!(journal.next_write_offset, 0);
 
-        // 2. Modify settings and save (M500)
+        // 2. Modify settings and save
         let mut custom_settings = PrinterSettings::default();
         custom_settings.hotend_kp = 18.5;
         custom_settings.hotend_ki = 1.15;
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(reboot_journal.active_page_idx, 1);
         assert_eq!(reboot_journal.next_write_offset, JOURNAL_RECORD_SIZE);
 
-        // 6. Test factory reset (M502)
+        // 6. Test factory reset
         let reset_settings = reboot_journal.reset_to_defaults().expect("reset failed");
         assert_eq!(reset_settings, PrinterSettings::default());
         assert_eq!(reboot_journal.current_generation, 14);

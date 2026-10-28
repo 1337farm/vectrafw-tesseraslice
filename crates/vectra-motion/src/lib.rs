@@ -1700,6 +1700,9 @@ mod tests {
 
         // 3. Full Table Verification Across 0.5 to 35.0 mm^3/s (RESEARCH_SPEC.md line 1250)
         // (Q, exp_dp_mpa, exp_tau_sec_ms, exp_tau_diff_ms, exp_swell, exp_f_drive)
+        // The final column is measured drive pressure in mm/s of extrudate, not π:
+        // the `3.14` entry is audit data and must keep its exact value.
+        #[allow(clippy::approx_constant)]
         let audit_table = [
             (0.5, 0.52, 186.15, 83.23, 1.1700, 1.25),
             (1.0, 0.70, 124.48, 49.79, 1.2367, 1.68),

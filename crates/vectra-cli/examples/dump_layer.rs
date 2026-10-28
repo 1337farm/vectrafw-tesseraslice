@@ -7,6 +7,18 @@ fn main() {
     let stl = fs::read(&a[1]).expect("read stl");
     let want: u32 = a[2].parse().unwrap();
     let intent = a.get(3).map(|s| s.as_str()).unwrap_or("fast prototype, structural");
+    let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(intent);
+    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("intent");
+    eprintln!(
+        "profile: layer_h={:.3} outer_w={:.2} inner_w={:.2} perimeters={} brick={} solid_top={} solid_bottom={}",
+        profile.layer_height_mm,
+        profile.outer_wall_width_mm,
+        profile.inner_wall_width_mm,
+        profile.perimeter_count,
+        profile.enable_brick_stacking,
+        profile.solid_layers_top,
+        profile.solid_layers_bottom
+    );
     let r = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl, intent, None::<fn(&str)>).expect("slice");
     eprintln!("layers={} layer_beads={}", r.layer_count, r.layer_beads.len());
     for lb in &r.layer_beads {

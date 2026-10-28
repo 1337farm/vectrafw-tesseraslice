@@ -13,10 +13,8 @@ use vectra_host::dsp_msgbox::{HiFi4DspRlsTracker, StftSpectralPeakAnalyzer};
 use vectra_host::peripherals::PsuPowerBudgetGovernor;
 use tessera_slicer::ingest_vault::IngestVault;
 use tessera_slicer::stl_parser::BinaryStlStreamParser;
-use tessera_export::gcode_writer::GcodeWriter;
-use tessera_export::gx_header::{GxHeader, GX_RGB565_THUMBNAIL_SIZE};
 use tessera_export::estimator::PrintEstimator;
-use tessera_export::vir_container::VirWriter;
+use tessera_export::vir_container::{VirWriter, VIR_MAGIC};
 
 // -------------------------------------------------------------------------
 // Cross-Feature 1: Feature 1 (EXTI15 IRQ) + Feature 4 (Z->X->Y Homing)
@@ -165,7 +163,8 @@ fn test_cross_feat18_feat19_feat20_virtual_twin_runs_both_damping_and_modal_tune
     assert!(s_shaper, "vectra-cli shaper-tune failed: {}", err_shaper);
     assert!(out_shaper.contains("Axis X identified modal peak:"));
     assert!(out_shaper.contains("Axis Y identified modal peak:"));
-    assert!(out_shaper.contains("M500 Saved parameters to flash"));
+    assert!(out_shaper.contains("Native shaper config"));
+    assert!(!out_shaper.contains("M500"));
 }
 
 // -------------------------------------------------------------------------
@@ -192,35 +191,25 @@ fn test_cross_feat21_feat22_calibration_cube_streams_through_16mb_slicer_arena()
 }
 
 // -------------------------------------------------------------------------
-// Cross-Feature 10: Feature 22 (Slicer) + Export Formats (G-code, .gx, .vir)
+// Cross-Feature 10: Feature 22 (Slicer) + Native .vir Export
 // -------------------------------------------------------------------------
 #[test]
-fn test_cross_feat22_export_slicer_outputs_gcode_gx_with_thumbnail_and_vir() {
-    // 1. G-code Writer
-    let mut gcode_str = String::new();
-    let mut writer = GcodeWriter::new();
-    writer.write_header_and_start_sequence(&mut gcode_str, 1);
-    gcode_str.push_str("; E2E Test Output\n");
-    writer.write_end_sequence(&mut gcode_str);
-    assert!(!gcode_str.is_empty());
-
-    // 2. Flashforge .gx Container with 80x60 RGB565 thumbnail
-    let mut gx = GxHeader::new(1, 1.75, 220, 60, 3600, 1500.0);
-    let thumb = GxHeader::make_solid_test_thumbnail(0, 0, 255);
-    gx.set_thumbnail(&thumb);
-    let gx_bytes = gx.build_gx(&gcode_str);
-    assert!(gx_bytes.len() > GX_RGB565_THUMBNAIL_SIZE);
-
-    // 3. Print Estimator
+fn test_cross_feat22_slicer_outputs_indexed_vir() {
+    // 1. Kinodynamic print estimator
     let move_time = PrintEstimator::calculate_analytic_isolated_move_time(100.0, 150.0, 5000.0);
     assert!(move_time > 0.0);
 
-    // 4. Indexed .vir container
+    // 2. Indexed .vir container with an authentic quintic spline packet
     let mut vir_w = VirWriter::new();
     let pkt = create_test_spline_packet(4, [0.0; 6], [0.0; 6], [0.0; 6]);
     vir_w.push_layer(200_000, 100_000, &[pkt]);
     let vir_buf = vir_w.finish();
-    assert_eq!(&vir_buf[0..4], &tessera_export::vir_container::VIR_MAGIC);
+    assert_eq!(&vir_buf[0..4], &VIR_MAGIC);
+
+    let reader = tessera_export::VirReader::open(&vir_buf)
+        .expect("Indexed .vir container must open");
+    assert_eq!(reader.layer_count(), 1);
+    assert!(reader.verify());
 }
 
 // -------------------------------------------------------------------------

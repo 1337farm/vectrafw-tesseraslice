@@ -235,9 +235,7 @@ impl Default for BinaryStlStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use alloc::vec::Vec;
-
 
     #[test]
     fn test_default() {

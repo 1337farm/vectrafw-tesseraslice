@@ -343,14 +343,13 @@ impl Default for ThreeMfXmlStreamParser {
 mod tests {
     use super::*;
 
-
     #[test]
     fn test_parse_f32_no_std() {
         assert_eq!(parse_f32_no_std(""), None);
         assert_eq!(parse_f32_no_std("abc"), None);
         assert_eq!(parse_f32_no_std("  "), None);
         assert_eq!(parse_f32_no_std("-42.5"), Some(-42.5));
-        assert_eq!(parse_f32_no_std("+3.14"), Some(3.14));
+        assert_eq!(parse_f32_no_std("+2.75"), Some(2.75));
         assert_eq!(parse_f32_no_std("100"), Some(100.0));
         assert_eq!(parse_f32_no_std("  1.5  "), Some(1.5));
         // exponent

@@ -6,7 +6,7 @@
 //! - Deterministic ARP request handling and reply generation.
 //! - ICMP Echo Request (`ping`) processing and Echo Reply generation with RFC 1071 16-bit checksum.
 //! - Flashforge Legacy TCP Port 8899 Control Protocol Server (used by OrcaSlicer and FlashPrint
-//!   for direct Wi-Fi/LAN discovery, streaming `.gcode`/`.vslab` uploads, and live machine telemetry).
+//!   for direct Wi-Fi/LAN discovery, streaming native `.vir` uploads, and live machine telemetry).
 
 extern crate alloc;
 use alloc::format;
@@ -426,7 +426,7 @@ impl FlashforgePort8899Server {
         self.print_total_layers = total_layers;
     }
 
-    /// Feeds streaming binary/gcode upload bytes during an active `~M28` upload session.
+    /// Feeds streaming native `.vir` upload bytes during an active `~M28` upload session.
     pub fn feed_upload_chunk(&mut self, chunk: &[u8]) -> FlashforgeAction {
         if !self.in_upload_session {
             return FlashforgeAction::None;
@@ -519,7 +519,7 @@ impl FlashforgePort8899Server {
             let filename = if parts.len() > 2 {
                 String::from(parts[2])
             } else {
-                String::from("0:/user/upload.gcode")
+                String::from("0:/user/upload.vir")
             };
 
             self.in_upload_session = true;
@@ -556,7 +556,7 @@ impl FlashforgePort8899Server {
             } else if !self.upload_filename.is_empty() {
                 self.upload_filename.clone()
             } else {
-                String::from("0:/user/print.gcode")
+                String::from("0:/user/print.vir")
             };
 
             self.is_printing = true;

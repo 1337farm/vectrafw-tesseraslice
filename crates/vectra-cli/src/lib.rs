@@ -38,7 +38,7 @@ use vectra_core::cobs_wire::{
 };
 use vectra_core::lifecycle::{FirmwarePluginHook, HCons, HNil, HookPhase};
 use vectra_core::math::{ceil_f64, crc32c, sin_f32, TAU};
-use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket, VECTRA_IR_MAGIC};
+use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
 use vectra_host::dsp_msgbox::HiFi4DspRlsTracker;
 use vectra_host::ui_screens::{
@@ -53,16 +53,15 @@ use vectra_mcu_main::step_compression::{
 };
 use vectra_mcu_tool::tool_executive::ToolheadMcuExecutive;
 use vectra_mcu_tool::toolhead_purge_ooze::{
-    plan_retraction_profile, PurgeSnapPhase, ToolheadPurgeOozeController,
-    DECOMPRESSION_RETRACT_MM,
+    plan_retraction_profile, PurgeSnapPhase, ToolheadPurgeOozeController, DECOMPRESSION_RETRACT_MM,
 };
 
-use vectra_motion::proactive_controller::{
-    BresenhamNanostepAccumulator, ProactiveKinodynamicController, SpatialModalMap,
-    TrajectoryTick, Vec2i64,
-};
 use vectra_motion::melt_pool_physics::{
-    NozzleGeometry, NonNewtonianMeltSolver, PolymerRheologyProfile,
+    NonNewtonianMeltSolver, NozzleGeometry, PolymerRheologyProfile,
+};
+use vectra_motion::proactive_controller::{
+    BresenhamNanostepAccumulator, ProactiveKinodynamicController, SpatialModalMap, TrajectoryTick,
+    Vec2i64,
 };
 use vectra_motion::spline_evaluator::NonCausalSplineWindowBuffer;
 use vectra_motion::vibration_control::{
@@ -108,18 +107,73 @@ impl TwoStageIntentSolver {
     }
 }
 
+/// Location of one layer's packets inside [`SliceJobReport::spline_packets`].
+///
+/// Packets are appended layer by layer, so a layer is the half-open range
+/// `first_packet .. first_packet + packet_count`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirLayerSpan {
+    pub z_nm: u64,
+    pub cumulative_time_us: u64,
+    pub first_packet: usize,
+    pub packet_count: usize,
+}
+
 /// Summary report returned upon completion of an STL-to-VectraIR slicing job.
+///
+/// The report holds the toolpath **once**: `spline_packets` plus the per-layer
+/// index in `vir_layers`. The `.vir` container bytes are serialized on demand by
+/// [`SliceJobReport::indexed_vir_container`] instead of being retained alongside
+/// the packets they encode.
 #[derive(Clone, Debug)]
 pub struct SliceJobReport {
     pub triangle_count: usize,
     pub layer_count: u32,
     pub spline_packets: Vec<VectraIrQuinticSplinePacket>,
-    pub binary_vir_stream: Vec<u8>,
+    pub vir_layers: Vec<VirLayerSpan>,
+    /// Bounded sample: the first 16 sliced layers, plus the final layer when it
+    /// produces toolpaths. Not the complete bead stream; the authoritative full
+    /// output is `spline_packets`.
     pub layer_beads: Vec<tessera_export::LayerBeads>,
-    pub indexed_vir_container: Vec<u8>,
-    pub gcode: String,
-    pub gx_bundle: Vec<u8>,
     pub estimate: tessera_export::PrintEstimate,
+}
+
+impl SliceJobReport {
+    /// Steady-state bytes retained by the report's owned toolpath buffers.
+    ///
+    /// This is the quantity the 16 MB out-of-core budget constrains, and the single
+    /// accounting path used by the `audit_memory_ceiling` probe, the `slice-benchy`
+    /// regression check and the Benchy end-to-end test.
+    pub fn retained_bytes(&self) -> usize {
+        let packet_bytes = self.spline_packets.len()
+            * core::mem::size_of::<VectraIrQuinticSplinePacket>();
+        let span_bytes = self.vir_layers.len() * core::mem::size_of::<VirLayerSpan>();
+        let bead_sample_bytes: usize = self
+            .layer_beads
+            .iter()
+            .map(|layer| {
+                layer
+                    .beads
+                    .iter()
+                    .map(|bead| bead.vertices.len() * core::mem::size_of::<BeadVertex>())
+                    .sum::<usize>()
+            })
+            .sum();
+        packet_bytes + span_bytes + bead_sample_bytes
+    }
+
+    /// Serializes the indexed `.vir` container from `vir_layers` + `spline_packets`.
+    pub fn indexed_vir_container(&self) -> Vec<u8> {
+        let mut writer = tessera_export::VirWriter::new();
+        for span in &self.vir_layers {
+            writer.push_layer(
+                span.z_nm,
+                span.cumulative_time_us,
+                &self.spline_packets[span.first_packet..span.first_packet + span.packet_count],
+            );
+        }
+        writer.finish()
+    }
 }
 
 /// Generates a valid binary STL buffer for a synthetic 3D calibration cube.
@@ -142,17 +196,23 @@ pub fn generate_synthetic_calibration_cube_stl(size_mm: f32) -> Vec<u8> {
 
     let faces = [
         // Bottom (Z=0)
-        (p0, p2, p1), (p0, p3, p2),
+        (p0, p2, p1),
+        (p0, p3, p2),
         // Top (Z=s)
-        (p4, p5, p6), (p4, p6, p7),
+        (p4, p5, p6),
+        (p4, p6, p7),
         // Front (Y=0)
-        (p0, p1, p5), (p0, p5, p4),
+        (p0, p1, p5),
+        (p0, p5, p4),
         // Back (Y=s)
-        (p2, p3, p7), (p2, p7, p6),
+        (p2, p3, p7),
+        (p2, p7, p6),
         // Left (X=0)
-        (p0, p4, p7), (p0, p7, p3),
+        (p0, p4, p7),
+        (p0, p7, p3),
         // Right (X=s)
-        (p1, p2, p6), (p1, p6, p5),
+        (p1, p2, p6),
+        (p1, p6, p5),
     ];
 
     for (v1, v2, v3) in faces {
@@ -181,18 +241,41 @@ pub enum MeshFormat {
     ThreeMf,
 }
 
+/// Bytes of a mesh file read up front for format sniffing. A binary STL is
+/// classified from these alone; only the whole-file text formats need more.
+pub const MESH_SNIFF_BYTES: usize = 1024;
+
+/// Chunk size for bounded-chunk streaming ingestion: large enough to amortize
+/// syscalls, small enough to stay negligible against the 16 MB slicing budget.
+pub const MESH_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
 /// Identifies mesh format from raw file byte stream without requiring file extension.
 pub fn detect_mesh_format(bytes: &[u8]) -> MeshFormat {
-    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"<?xml") || bytes.starts_with(b"<model") {
+    detect_mesh_format_of(bytes, bytes.len())
+}
+
+/// Identifies mesh format from a leading prefix plus the true payload length.
+///
+/// Binary STL is recognized by its self-describing facet count, which only needs
+/// the 84-byte header — so a file path can be classified without reading it all.
+fn detect_mesh_format_of(prefix: &[u8], total_len: usize) -> MeshFormat {
+    if prefix.starts_with(b"PK\x03\x04")
+        || prefix.starts_with(b"<?xml")
+        || prefix.starts_with(b"<model")
+    {
         return MeshFormat::ThreeMf;
     }
-    if bytes.len() >= 84 {
-        let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
-        if 84 + count * 50 == bytes.len() {
+    if total_len >= 84 && prefix.len() >= 84 {
+        let count = u32::from_le_bytes([prefix[80], prefix[81], prefix[82], prefix[83]]) as usize;
+        if 84 + count * 50 == total_len {
             return MeshFormat::BinaryStl;
         }
     }
-    if bytes.starts_with(b"solid") && bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"facet") {
+    if prefix.starts_with(b"solid")
+        && prefix[..prefix.len().min(MESH_SNIFF_BYTES)]
+            .windows(5)
+            .any(|w| w == b"facet")
+    {
         return MeshFormat::AsciiStl;
     }
     MeshFormat::BinaryStl
@@ -217,9 +300,7 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
 /// (`QuantizedTriangleMicron::from_mm` clamps out-of-envelope coordinates, which would
 /// irreversibly crush CAD-world models — e.g. an origin-centered $x \in [-50, 50]$ —
 /// before any centering could be applied.)
-fn parse_ascii_stl_raw_triangles(
-    bytes: &[u8],
-) -> Result<Vec<([[f32; 3]; 3], u16)>, &'static str> {
+fn parse_ascii_stl_raw_triangles(bytes: &[u8]) -> Result<Vec<([[f32; 3]; 3], u16)>, &'static str> {
     let s = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 ASCII STL stream")?;
     let mut words = s.split_whitespace();
     let mut triangles = Vec::new();
@@ -248,7 +329,11 @@ fn parse_ascii_stl_raw_triangles(
             current_vertices.push([x, y, z]);
             if current_vertices.len() == 3 {
                 triangles.push((
-                    [current_vertices[0], current_vertices[1], current_vertices[2]],
+                    [
+                        current_vertices[0],
+                        current_vertices[1],
+                        current_vertices[2],
+                    ],
                     0,
                 ));
                 current_vertices.clear();
@@ -267,7 +352,7 @@ fn parse_ascii_stl_raw_triangles(
 /// extents; Pass 2 translates the model centroid to bed center $(110, 110)$ — and lifts
 /// $Z_{\min}$ to the plate — *before* fixed-point quantization.
 fn center_and_quantize_raw_triangles(
-    raw: &[( [[f32; 3]; 3], u16 )],
+    raw: &[([[f32; 3]; 3], u16)],
 ) -> (Vec<QuantizedTriangleMicron>, [f32; 3]) {
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
@@ -291,7 +376,9 @@ fn center_and_quantize_raw_triangles(
     let tris = raw
         .iter()
         .map(|(verts, attr)| {
-            QuantizedTriangleMicron::from_mm_with_offset(verts[0], verts[1], verts[2], *attr, offset)
+            QuantizedTriangleMicron::from_mm_with_offset(
+                verts[0], verts[1], verts[2], *attr, offset,
+            )
         })
         .collect();
     (tris, offset)
@@ -302,6 +389,100 @@ pub fn ingest_and_autocenter_mesh(
     mesh_bytes: &[u8],
 ) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
     let format = detect_mesh_format(mesh_bytes);
+    ingest_mesh_bytes(mesh_bytes, format)
+}
+
+/// Ingests a mesh **file** without staging it in RAM.
+///
+/// Binary STL (the container of every multi-megabyte model here) is read twice in
+/// bounded chunks — pass 1 measures the raw AABB, pass 2 re-reads with the
+/// auto-centering offset applied — so a 10.8 MB Benchy never exists as one buffer.
+/// ASCII STL and 3MF are UTF-8/XML text formats whose parsers are whole-buffer by
+/// design, so those two fall back to a single bounded read.
+pub fn ingest_and_autocenter_mesh_from_path(
+    path: &std::path::Path,
+) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
+    let total_len = std::fs::metadata(path)
+        .map_err(|_| "Failed to stat mesh file")?
+        .len() as usize;
+    let mut file = std::fs::File::open(path).map_err(|_| "Failed to open mesh file")?;
+
+    let format = {
+        let mut prefix = vec![0u8; MESH_SNIFF_BYTES.min(total_len)];
+        read_exact_or_eof(&mut file, &mut prefix)?;
+        detect_mesh_format_of(&prefix, total_len)
+    };
+
+    if format == MeshFormat::BinaryStl {
+        return ingest_binary_stl_streamed(&mut file);
+    }
+    drop(file);
+
+    let mesh_bytes = std::fs::read(path).map_err(|_| "Failed to read mesh file")?;
+    ingest_mesh_bytes(&mesh_bytes, format)
+}
+
+/// Fills `buf` from `reader`, tolerating a file that ends before `buf` is full.
+fn read_exact_or_eof<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), &'static str> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return Err("Failed to read mesh header"),
+        }
+    }
+    Ok(())
+}
+
+/// Two-pass binary STL ingestion in bounded chunks; the reader is rewound between passes.
+fn ingest_binary_stl_streamed<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
+    let mut chunk = vec![0u8; MESH_STREAM_CHUNK_BYTES];
+
+    reader
+        .seek(std::io::SeekFrom::Start(0))
+        .map_err(|_| "Failed rewinding STL stream")?;
+    let mut parser_pass1 = BinaryStlStreamParser::new();
+    let mut vault = IngestVault::new();
+    loop {
+        let n = reader.read(&mut chunk).map_err(|_| "Failed reading STL stream")?;
+        if n == 0 {
+            break;
+        }
+        vault
+            .stream_feed_pass1(&mut parser_pass1, &chunk[..n])
+            .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
+    }
+    if vault.total_triangles == 0 {
+        return Err("No triangles found in input mesh");
+    }
+    let offset = vault.compute_auto_centering_offset();
+
+    reader
+        .seek(std::io::SeekFrom::Start(0))
+        .map_err(|_| "Failed rewinding STL stream")?;
+    let mut parser_pass2 = BinaryStlStreamParser::new();
+    parser_pass2.set_translation_offset(offset);
+    let mut triangles = Vec::with_capacity(vault.total_triangles as usize);
+    loop {
+        let n = reader.read(&mut chunk).map_err(|_| "Failed reading STL stream")?;
+        if n == 0 {
+            break;
+        }
+        parser_pass2
+            .feed_chunk(&chunk[..n], |t| triangles.push(t))
+            .map_err(|_| "Failed parsing STL triangles in pass 2")?;
+    }
+    Ok((triangles, offset))
+}
+
+/// Ingests already-materialized mesh bytes in the given container format.
+fn ingest_mesh_bytes(
+    mesh_bytes: &[u8],
+    format: MeshFormat,
+) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
     let (raw_triangles, offset) = match format {
         MeshFormat::AsciiStl => {
             // Two-pass: raw-float AABB scan first, then centering + quantization.
@@ -309,17 +490,17 @@ pub fn ingest_and_autocenter_mesh(
             center_and_quantize_raw_triangles(&raw)
         }
         MeshFormat::ThreeMf => {
-            let payload: &[u8] = if mesh_bytes.starts_with(b"<?xml")
-                || mesh_bytes.starts_with(b"<model")
-            {
-                mesh_bytes
-            } else if let Some(pos) =
-                mesh_bytes.windows(5).position(|w| w == b"<mesh" || w == b"<mode")
-            {
-                &mesh_bytes[pos..]
-            } else {
-                return Err("Could not locate 3D model XML in 3MF file");
-            };
+            let payload: &[u8] =
+                if mesh_bytes.starts_with(b"<?xml") || mesh_bytes.starts_with(b"<model") {
+                    mesh_bytes
+                } else if let Some(pos) = mesh_bytes
+                    .windows(5)
+                    .position(|w| w == b"<mesh" || w == b"<mode")
+                {
+                    &mesh_bytes[pos..]
+                } else {
+                    return Err("Could not locate 3D model XML in 3MF file");
+                };
 
             // Pass 1: scan the raw (pre-translation) vertex AABB.
             let mut parser_pass1 = ThreeMfXmlStreamParser::new();
@@ -342,26 +523,8 @@ pub fn ingest_and_autocenter_mesh(
             (tris, off)
         }
         MeshFormat::BinaryStl => {
-            let mut parser_pass1 = BinaryStlStreamParser::new();
-            let mut vault = IngestVault::new();
-            for chunk in mesh_bytes.chunks(256) {
-                vault
-                    .stream_feed_pass1(&mut parser_pass1, chunk)
-                    .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
-            }
-            let off = vault.compute_auto_centering_offset();
-
-            let mut parser_pass2 = BinaryStlStreamParser::new();
-            parser_pass2.set_translation_offset(off);
-            let mut tris = Vec::with_capacity(vault.total_triangles as usize);
-            for chunk in mesh_bytes.chunks(256) {
-                parser_pass2
-                    .feed_chunk(chunk, |t| {
-                        tris.push(t);
-                    })
-                    .map_err(|_| "Failed parsing STL triangles in pass 2")?;
-            }
-            (tris, off)
+            let mut cursor = std::io::Cursor::new(mesh_bytes);
+            ingest_binary_stl_streamed(&mut cursor)?
         }
     };
 
@@ -372,7 +535,14 @@ pub fn ingest_and_autocenter_mesh(
 }
 
 /// Radix scatter into sorted vault array and sort by Z-minimum micron.
-fn vault_and_sort_triangles(raw: &[QuantizedTriangleMicron]) -> Vec<QuantizedTriangleMicron> {
+///
+/// Returns the scattered, sorted triangles together with the vault that indexed
+/// them: the layer engine needs the same Z-slab offsets for
+/// `candidate_range_for_z`, and re-tallying every triangle just to rebuild them
+/// would be a second full pass over the mesh.
+fn vault_and_sort_triangles(
+    raw: &[QuantizedTriangleMicron],
+) -> (Vec<QuantizedTriangleMicron>, IngestVault) {
     let mut vault = IngestVault::new();
     for tri in raw {
         vault.pass1_tally_triangle(tri);
@@ -380,14 +550,33 @@ fn vault_and_sort_triangles(raw: &[QuantizedTriangleMicron]) -> Vec<QuantizedTri
     let mut triangles = vec![QuantizedTriangleMicron::default(); raw.len()];
     vault.pass2_radix_scatter_and_vault(raw, &mut triangles);
     triangles.sort_unstable_by_key(|t| t.z_min_um());
-    triangles
+    (triangles, vault)
 }
 
-/// Shared execution engine for out-of-core layer-by-layer slicing, G-code writer,
-/// quintic spline generation, VIR stream indexing, estimation, and GX bundle creation.
+/// Slices every layer plane into contours. Empty layers stay empty; no synthetic
+/// or previous-layer geometry is substituted.
+fn slice_layer_contours(
+    triangles: &[QuantizedTriangleMicron],
+    total_layers: u32,
+    z_min_mm: f64,
+    h_mm: f64,
+) -> Vec<Vec<PolygonContour2D>> {
+    let mut horizon = ActiveSweepPlaneHorizon::new();
+    let mut all_contours = Vec::with_capacity(total_layers as usize);
+    for l_idx in 0..total_layers {
+        let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
+        let segs = horizon.advance_and_slice(triangles, z_l);
+        all_contours.push(stitch_segments_topological_fixed_point(&segs));
+    }
+    all_contours
+}
+
+/// Shared execution engine for out-of-core layer-by-layer slicing, quintic spline
+/// generation, native VIR stream indexing, and estimation.
 fn execute_slicing_pipeline_layers<F>(
     mut pipeline: TesseraStreamingPipeline,
     triangles: &[QuantizedTriangleMicron],
+    vault: IngestVault,
     total_layers: u32,
     z_min_mm: f64,
     h_mm: f64,
@@ -396,41 +585,20 @@ fn execute_slicing_pipeline_layers<F>(
 where
     F: FnMut(&str),
 {
-    let mut vault = IngestVault::new();
-    for tri in triangles {
-        vault.pass1_tally_triangle(tri);
-    }
-
-    let mut horizon = ActiveSweepPlaneHorizon::new();
     let mut spline_packets = Vec::new();
-    let mut vir_writer = tessera_export::VirWriter::new();
+    let mut vir_layers = Vec::with_capacity(total_layers as usize);
     let mut cumulative_time_us = 0u64;
-
-    let mut gcode_writer = tessera_export::GcodeWriter::new();
-    gcode_writer.config.hotend_temp_c = pipeline.base_nozzle_temp_c as f64;
-    gcode_writer.config.bed_temp_c = 60.0;
-    let mut gcode = String::new();
-    gcode_writer.write_header_and_start_sequence(&mut gcode, total_layers);
 
     let estimator = tessera_export::PrintEstimator::new();
     let mut total_time_s = 0.0f64;
     let mut total_filament_mm = 0.0f64;
     let mut reported_layer_beads = Vec::new();
-    let mut last_valid_contours: Option<Vec<PolygonContour2D>> = None;
+    let mut printable_layers = 0u32;
 
-    let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers as usize);
-    for l_idx in 0..total_layers {
-        let z_l = z_min_mm + (l_idx as f64 + 1.0) * h_mm;
-        let segs = horizon.advance_and_slice(triangles, z_l);
-        let mut cnts = stitch_segments_topological_fixed_point(&segs);
-        if cnts.is_empty() {
-            if let Some(prev) = last_valid_contours.as_ref() {
-                cnts = prev.clone();
-            }
-        } else {
-            last_valid_contours = Some(cnts.clone());
-        }
-        all_contours.push(cnts);
+    let all_contours = slice_layer_contours(triangles, total_layers, z_min_mm, h_mm);
+
+    if all_contours.iter().all(|c| c.is_empty()) {
+        return Err("No printable layers: model is thinner than the configured layer height or slicing yielded no contours");
     }
 
     // Precompute overhang centroids to enable organic tree supports with collision avoidance
@@ -440,19 +608,26 @@ where
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
-        let contours = if (layer_idx as usize) < all_contours.len() && !all_contours[layer_idx as usize].is_empty() {
-            all_contours[layer_idx as usize].clone()
-        } else {
-            vec![PolygonContour2D {
-                vertices: vec![
-                    [100.0, 100.0],
-                    [120.0, 100.0],
-                    [120.0, 120.0],
-                    [100.0, 120.0],
-                ],
-                signed_area_mm2: 400.0,
-            }]
-        };
+        let contours = &all_contours[layer_idx as usize];
+
+        if contours.is_empty() {
+            // Keep layer indexing intact in the VIR structure, but emit no toolpaths
+            // for a plane that does not intersect the model.
+            vir_layers.push(VirLayerSpan {
+                z_nm: z_um as u64 * 1000,
+                cumulative_time_us,
+                first_packet: spline_packets.len(),
+                packet_count: 0,
+            });
+            if let Some(ref mut cb) = stage_callback {
+                let layer_event = format!(
+                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"moves\":[]}}\n",
+                    layer_idx, total_layers, z_layer, cumulative_time_us as f64 / 1_000_000.0
+                );
+                cb(&layer_event);
+            }
+            continue;
+        }
 
         let n_top = pipeline.profile.solid_layers_top as usize;
         let n_bottom = pipeline.profile.solid_layers_bottom as usize;
@@ -483,7 +658,7 @@ where
         let prev_layer_exit = pipeline.last_layer_exit_xy;
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
-            &contours,
+            contours,
             &triangles[b_start..b_end],
             layer_idx,
             total_layers,
@@ -491,6 +666,10 @@ where
             0.20,
             120.0,
         );
+
+        if !layer_packets.is_empty() {
+            printable_layers += 1;
+        }
 
         let raw_layer_ids: Vec<tessera_slicer::ecs_world::EntityId> = pipeline
             .world
@@ -512,7 +691,7 @@ where
             let planner = tessera_slicer::travel_planner::TravelPlanner::new(
                 tessera_slicer::travel_planner::TravelPlannerConfig::new_default(),
             );
-            let mut perim_beads = Vec::new(); 
+            let mut perim_beads = Vec::new();
             let mut infill_skin_beads = Vec::new();
             let mut other_beads = Vec::new();
 
@@ -531,7 +710,7 @@ where
             let mut current_exit = prev_layer_exit;
             for group in [other_beads, perim_beads, infill_skin_beads] {
                 if !group.is_empty() {
-                    let r = planner.plan_layer_travel_from(&group, &contours, current_exit);
+                    let r = planner.plan_layer_travel_from(&group, contours, current_exit);
                     if let Some(last_b) = r.ordered_beads.last() {
                         if let Some(last_v) = last_b.vertices.last() {
                             current_exit = Some([last_v.x, last_v.y]);
@@ -543,11 +722,15 @@ where
             pipeline.last_layer_exit_xy = current_exit;
             layer_beads_for_this_layer = ordered;
         } else {
-            layer_beads_for_this_layer = unoptimized_beads;
-        }
-
-        if triangles.len() <= 5_000 || layer_idx == 0 || layer_idx + 1 == total_layers {
-            gcode_writer.write_layer(&mut gcode, layer_idx, z_layer, &layer_beads_for_this_layer);
+            // Match the packet order used by the slicer: adhesion/other, then every
+            // perimeter wall, then infill/skin. Skin anchors into a wall that is
+            // already down, including the walls that bound engraved text.
+            let mut groups: [Vec<_>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            for bead in unoptimized_beads {
+                groups[tessera_slicer::pipeline::print_order_rank(bead.role_tag) as usize]
+                    .push(bead);
+            }
+            layer_beads_for_this_layer = groups.into_iter().flatten().collect();
         }
 
         let current_layer = tessera_export::LayerBeads {
@@ -568,7 +751,12 @@ where
             .map(|p| p.duration_ticks as u64 * 250)
             .sum();
         cumulative_time_us += layer_duration_us;
-        vir_writer.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets);
+        vir_layers.push(VirLayerSpan {
+            z_nm: z_um as u64 * 1000,
+            cumulative_time_us,
+            first_packet: spline_packets.len(),
+            packet_count: layer_packets.len(),
+        });
 
         if let Some(ref mut cb) = stage_callback {
             let mut moves_json = String::with_capacity(layer_packets.len() * 45 + 16);
@@ -602,7 +790,8 @@ where
                 }
 
                 let dur_s = pkt.duration_ticks as f32 * 0.00025;
-                let chord = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt();
+                let chord =
+                    ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt();
                 let spd = if dur_s > 0.0 { chord / dur_s } else { 50.0 };
                 let is_ext = if pkt.area_poly[0] > 1e-6 { 1 } else { 0 };
                 let role_code = if is_ext == 0 {
@@ -637,84 +826,18 @@ where
         spline_packets.extend(layer_packets);
     }
 
-    gcode_writer.write_end_sequence(&mut gcode);
-
-    let fil_area = estimator.filament_cross_section_mm2();
-    let volume_mm3 = total_filament_mm * fil_area;
-    let volume_cm3 = volume_mm3 / 1000.0;
-    let mass_g = volume_cm3 * estimator.config.filament_density_g_cm3;
-    let cost = (mass_g / 1000.0) * estimator.config.filament_cost_per_kg;
-
-    let estimate = tessera_export::PrintEstimate {
-        total_time_s,
-        filament_length_mm: total_filament_mm,
-        filament_volume_cm3: volume_cm3,
-        filament_mass_g: mass_g,
-        filament_cost: cost,
-        layer_count: total_layers,
-    };
-
-    let mut binary_vir_stream = Vec::new();
-    binary_vir_stream.extend_from_slice(&VECTRA_IR_MAGIC);
-    binary_vir_stream.extend_from_slice(&(spline_packets.len() as u32).to_le_bytes());
-
-    for pkt in &spline_packets {
-        for v in &pkt.poly_x {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in &pkt.poly_y {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in &pkt.poly_z {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in &pkt.area_poly {
-            binary_vir_stream.extend_from_slice(&v.to_le_bytes());
-        }
-        binary_vir_stream.extend_from_slice(&pkt.duration_ticks.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
-        binary_vir_stream.extend_from_slice(&pkt.reserved_pad.to_le_bytes());
+    if printable_layers == 0 {
+        return Err("No printable toolpaths: slicing produced contours but no extrusion packets");
     }
 
-    let indexed_vir_container = vir_writer.finish();
-
-    let mut gx_header = tessera_export::GxHeader::new(
-        total_layers,
-        1.75f32,
-        pipeline.base_nozzle_temp_c as u16,
-        60u16,
-        estimate.total_time_s as u32,
-        estimate.filament_length_mm as f32,
-    );
-
-    let mut thumbnail_points = Vec::with_capacity(triangles.len().min(4000));
-    let step = (triangles.len() / 3000).max(1);
-    for i in (0..triangles.len()).step_by(step) {
-        let tri = &triangles[i];
-        thumbnail_points.push([
-            tri.v0[0] as f32 * 0.004,
-            tri.v0[1] as f32 * 0.004,
-            tri.v0[2] as f32 * 0.004,
-        ]);
-        thumbnail_points.push([
-            tri.v1[0] as f32 * 0.004,
-            tri.v1[1] as f32 * 0.004,
-            tri.v1[2] as f32 * 0.004,
-        ]);
-    }
-    let thumbnail = tessera_export::GxHeader::render_isometric_thumbnail(&thumbnail_points);
-    gx_header.set_thumbnail(&thumbnail);
-    let gx_bundle = gx_header.build_gx(&gcode);
+    let estimate = estimator.estimate_from_totals(total_time_s, total_filament_mm, total_layers);
 
     Ok(SliceJobReport {
         triangle_count: triangles.len(),
         layer_count: total_layers,
         spline_packets,
-        binary_vir_stream,
+        vir_layers,
         layer_beads: reported_layer_beads,
-        indexed_vir_container,
-        gcode,
-        gx_bundle,
         estimate,
     })
 }
@@ -731,10 +854,56 @@ pub fn run_stl_to_vectra_ir_slice_job(
 pub fn run_stl_to_vectra_ir_slice_job_streaming<F>(
     stl_bytes: &[u8],
     natural_language_intent: &str,
+    stage_callback: Option<F>,
+) -> Result<SliceJobReport, &'static str>
+where
+    F: FnMut(&str),
+{
+    slice_job_from_ingest(
+        natural_language_intent,
+        || ingest_and_autocenter_mesh(stl_bytes),
+        stage_callback,
+    )
+}
+
+/// Executes an end-to-end slicing job on a mesh **file**, ingesting in bounded
+/// chunks instead of staging the whole model in RAM.
+pub fn run_stl_to_vectra_ir_slice_job_from_path(
+    path: &std::path::Path,
+    natural_language_intent: &str,
+) -> Result<SliceJobReport, &'static str> {
+    run_stl_to_vectra_ir_slice_job_from_path_streaming(
+        path,
+        natural_language_intent,
+        None::<fn(&str)>,
+    )
+}
+
+/// File-based slicing job with real-time stage & layer streaming callback.
+pub fn run_stl_to_vectra_ir_slice_job_from_path_streaming<F>(
+    path: &std::path::Path,
+    natural_language_intent: &str,
+    stage_callback: Option<F>,
+) -> Result<SliceJobReport, &'static str>
+where
+    F: FnMut(&str),
+{
+    slice_job_from_ingest(
+        natural_language_intent,
+        || ingest_and_autocenter_mesh_from_path(path),
+        stage_callback,
+    )
+}
+
+/// Shared slice-job engine: run `ingest`, then slice, estimate and index.
+fn slice_job_from_ingest<F, I>(
+    natural_language_intent: &str,
+    ingest: I,
     mut stage_callback: Option<F>,
 ) -> Result<SliceJobReport, &'static str>
 where
     F: FnMut(&str),
+    I: FnOnce() -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str>,
 {
     if let Some(ref mut cb) = stage_callback {
         cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-centering bed volume...\"}\n");
@@ -742,8 +911,8 @@ where
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
     let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
 
-    let (raw_triangles, _offset) = ingest_and_autocenter_mesh(stl_bytes)?;
-    let triangles = vault_and_sort_triangles(&raw_triangles);
+    let (raw_triangles, _offset) = ingest()?;
+    let (triangles, vault) = vault_and_sort_triangles(&raw_triangles);
 
     let z_min_um = triangles.iter().map(|t| t.z_min_um()).min().unwrap_or(0);
     let z_max_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);
@@ -763,13 +932,21 @@ where
     let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
     pipeline.profile = profile;
 
-    execute_slicing_pipeline_layers(pipeline, &triangles, total_layers, z_min_mm, h_mm, stage_callback)
+    execute_slicing_pipeline_layers(
+        pipeline,
+        &triangles,
+        vault,
+        total_layers,
+        z_min_mm,
+        h_mm,
+        stage_callback,
+    )
 }
 
 /// Zero-configuration automated slice job:
 /// Ingests any format (Binary STL, ASCII STL, 3MF), performs deep geometry analysis &
 /// SO(3) auto-orientation, auto-centers on bed, synthesizes adaptive profile settings,
-/// and streams out G-code, GX, and VIR containers with full telemetry.
+/// and streams out the native VIR container with full telemetry.
 pub fn run_zero_config_auto_slice_job(
     stl_bytes: &[u8],
     natural_language_intent: &str,
@@ -784,10 +961,43 @@ pub fn run_zero_config_auto_slice_job(
 pub fn run_zero_config_auto_slice_job_streaming<F>(
     stl_bytes: &[u8],
     natural_language_intent: &str,
+    stage_callback: Option<F>,
+) -> Result<(SliceJobReport, AutoMeshTelemetry), &'static str>
+where
+    F: FnMut(&str),
+{
+    zero_config_slice_job(
+        natural_language_intent,
+        || ingest_and_autocenter_mesh(stl_bytes),
+        stage_callback,
+    )
+}
+
+/// File-based zero-configuration slice job with real-time streaming callback.
+pub fn run_zero_config_auto_slice_job_from_path_streaming<F>(
+    path: &std::path::Path,
+    natural_language_intent: &str,
+    stage_callback: Option<F>,
+) -> Result<(SliceJobReport, AutoMeshTelemetry), &'static str>
+where
+    F: FnMut(&str),
+{
+    zero_config_slice_job(
+        natural_language_intent,
+        || ingest_and_autocenter_mesh_from_path(path),
+        stage_callback,
+    )
+}
+
+/// Shared zero-config engine: ingest, auto-orient, then slice.
+fn zero_config_slice_job<F, I>(
+    natural_language_intent: &str,
+    ingest: I,
     mut stage_callback: Option<F>,
 ) -> Result<(SliceJobReport, AutoMeshTelemetry), &'static str>
 where
     F: FnMut(&str),
+    I: FnOnce() -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str>,
 {
     if let Some(ref mut cb) = stage_callback {
         cb("{\"event\":\"stage\",\"stage\":\"ingest\",\"progress\":0.02,\"message\":\"Ingesting geometry & auto-detecting mesh format...\"}\n");
@@ -795,7 +1005,7 @@ where
     let intent_json = SlmGbnfCompiler::compile_natural_language_to_json(natural_language_intent);
     let (intent, profile) = TwoStageIntentSolver::solve(&intent_json)?;
 
-    let (mut raw_triangles, _offset) = ingest_and_autocenter_mesh(stl_bytes)?;
+    let (mut raw_triangles, _offset) = ingest()?;
 
     let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
     pipeline.profile = profile;
@@ -805,7 +1015,7 @@ where
     }
 
     let telemetry = pipeline.analyze_and_auto_orient_mesh(&mut raw_triangles);
-    let triangles = vault_and_sort_triangles(&raw_triangles);
+    let (triangles, vault) = vault_and_sort_triangles(&raw_triangles);
 
     if let Some(ref mut cb) = stage_callback {
         let msg = format!(
@@ -839,7 +1049,15 @@ where
         cb(&msg);
     }
 
-    let report = execute_slicing_pipeline_layers(pipeline, &triangles, total_layers, z_min_mm, h_mm, stage_callback)?;
+    let report = execute_slicing_pipeline_layers(
+        pipeline,
+        &triangles,
+        vault,
+        total_layers,
+        z_min_mm,
+        h_mm,
+        stage_callback,
+    )?;
     Ok((report, telemetry))
 }
 
@@ -859,7 +1077,9 @@ pub struct HilSimulationReport {
 
 /// Executes a complete closed-loop Hardware-in-the-Loop (HIL) simulation across
 /// Host Core 1, Mainboard Motion MCU, Toolhead E-Board MCU, and HiFi4 DSP.
-pub fn run_closed_loop_hil_simulation(packets: &[VectraIrQuinticSplinePacket]) -> HilSimulationReport {
+pub fn run_closed_loop_hil_simulation(
+    packets: &[VectraIrQuinticSplinePacket],
+) -> HilSimulationReport {
     let mut gatekeeper = DeterministicSafetyGatekeeper::new_ad5m_default();
     let mut thermal_obs = LuenbergerThermalObserver::ad5m_50w_ceramic_default();
     let modal_map = SpatialModalMap::ad5m_default();
@@ -936,13 +1156,8 @@ pub fn run_closed_loop_hil_simulation(packets: &[VectraIrQuinticSplinePacket]) -
             buffer.push_future_tick(tick_data);
 
             let cmd = controller.solve_tick(&buffer.window);
-            let (da, db, dz) = accumulator.step_delta_microsteps(
-                cmd.motor_a_nm,
-                cmd.motor_b_nm,
-                0,
-                12_500,
-                2_500,
-            );
+            let (da, db, dz) =
+                accumulator.step_delta_microsteps(cmd.motor_a_nm, cmd.motor_b_nm, 0, 12_500, 2_500);
             total_a_microsteps += da.unsigned_abs() as u64;
             total_b_microsteps += db.unsigned_abs() as u64;
             total_4khz_ticks += 1;
@@ -953,7 +1168,12 @@ pub fn run_closed_loop_hil_simulation(packets: &[VectraIrQuinticSplinePacket]) -
                 da as i8 as u8,
                 db as i8 as u8,
                 dz as i8 as u8,
-                vectra_core::math::crc8_tmc2209(&[0xB1u8, da as i8 as u8, db as i8 as u8, dz as i8 as u8]),
+                vectra_core::math::crc8_tmc2209(&[
+                    0xB1u8,
+                    da as i8 as u8,
+                    db as i8 as u8,
+                    dz as i8 as u8,
+                ]),
             ];
             let _ = mainboard_exec.process_uart5_frame(&uart_frame);
 
@@ -996,7 +1216,8 @@ pub fn run_closed_loop_hil_simulation(packets: &[VectraIrQuinticSplinePacket]) -
             // Plant thermal simulation with advective enthalpy transport
             let p_in = (pwm as f32 / 255.0) * 50.0;
             let p_loss = (current_hotend_temp_c - 25.0) / 4.0;
-            current_hotend_temp_c += ((p_in - p_loss - melt_state.advective_cooling_watts) / 15.0) * 0.00025;
+            current_hotend_temp_c +=
+                ((p_in - p_loss - melt_state.advective_cooling_watts) / 15.0) * 0.00025;
             let _ = thermal_obs.step_observer_with_advection(
                 pwm as f32,
                 pkt.part_fan_pwm,
@@ -1110,7 +1331,7 @@ impl CortexM4VectorHeader {
 
     pub fn default_n32g455() -> Self {
         Self {
-            initial_sp: 0x2001_0000, // Top of 64 KB SRAM
+            initial_sp: 0x2001_0000,                        // Top of 64 KB SRAM
             reset_handler: Self::N32G455_APP_OFFSET + 0x41, // Thumb entry
             nmi_handler: Self::N32G455_APP_OFFSET + 0x45,
             hardfault_handler: Self::N32G455_APP_OFFSET + 0x49,
@@ -1204,7 +1425,6 @@ pub fn create_synthetic_cortex_m4_binary(fill_byte: u8, len: usize) -> Vec<u8> {
     bin[4..8].copy_from_slice(&0x0800_A041u32.to_le_bytes()); // Reset Handler (Thumb mode, bit 0 set)
     bin
 }
-
 
 /// Comprehensive enterprise system verification and audit report across slicer plugins,
 /// aero-thermal fins, viscoelastic anti-ooze, multi-axis vibration control, melt pressure ODE,
@@ -1384,13 +1604,8 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
         world.spawn_perimeter(meta, bead);
     }
 
-    let prime_tower_bead = PurgeAndAntiOozePass::generate_prime_purge_tower_layer(
-        [150.0, 150.0],
-        15.0,
-        0.20,
-        0,
-        0.20,
-    );
+    let prime_tower_bead =
+        PurgeAndAntiOozePass::generate_prime_purge_tower_layer([150.0, 150.0], 15.0, 0.20, 0, 0.20);
     let meta_prime = PerimeterLoopComponent {
         island_id: 20_000,
         layer_index: 0,
@@ -1416,7 +1631,9 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
     let helical_zhop_spline_packets = 2usize;
     let helical_zhop_crc_valid = zhop_lift.verify()
         && zhop_trav.verify()
-        && zhop_lift.feedforward_flags.contains(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
+        && zhop_lift
+            .feedforward_flags
+            .contains(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE)
         && zhop_lift.target_extruder_mm < 0.0;
 
     // 4. Advanced Infills & Geometry: Schwarz Diamond, Adaptive Cubic, Interlocking Keyways & Tree Supports
@@ -1465,10 +1682,34 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
     // Spawn regular perimeters to exercise radial interlocking keyways
     let perimeter_bead_l0 = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 120.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 120.0, y: 120.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 100.0, y: 120.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+            BeadVertex {
+                x: 100.0,
+                y: 100.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 120.0,
+                y: 100.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 120.0,
+                y: 120.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 100.0,
+                y: 120.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: true,
         role_tag: "Perimeter::OuterWall",
@@ -1484,10 +1725,34 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
 
     let perimeter_bead_l1 = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 120.0, y: 100.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 120.0, y: 120.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 100.0, y: 120.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
+            BeadVertex {
+                x: 100.0,
+                y: 100.0,
+                z: 0.40,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 120.0,
+                y: 100.0,
+                z: 0.40,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 120.0,
+                y: 120.0,
+                z: 0.40,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 100.0,
+                y: 120.0,
+                z: 0.40,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: true,
         role_tag: "Perimeter::OuterWall",
@@ -1502,7 +1767,8 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
     world.spawn_perimeter(meta_p1, perimeter_bead_l1);
 
     let brick_pass = BrickStackPerimeterPass::new(0.50);
-    let radial_interlocking_keyways_modulated = brick_pass.apply_radial_interlocking_keyways(&mut world);
+    let radial_interlocking_keyways_modulated =
+        brick_pass.apply_radial_interlocking_keyways(&mut world);
 
     let overhang_tri = QuantizedTriangleMicron::from_mm(
         [100.0, 100.0, 10.0],
@@ -1536,8 +1802,12 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
         let x_vib = sin_f32(TAU * 165.0 * t);
         let y_notch = notch.filter_sample(x_vib);
         if tick > 250 {
-            if x_vib.abs() > peak_in { peak_in = x_vib.abs(); }
-            if y_notch.abs() > peak_out { peak_out = y_notch.abs(); }
+            if x_vib.abs() > peak_in {
+                peak_in = x_vib.abs();
+            }
+            if y_notch.abs() > peak_out {
+                peak_out = y_notch.abs();
+            }
         }
 
         let pos_mm = 100.0 + (tick as f32 * 0.05);
@@ -1596,7 +1866,11 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
     let sync_valid = sync_pkt.verify();
     let sync_bytes = sync_pkt.to_bytes();
     let sync_pkt_roundtrip = PllClockSyncPacket::from_bytes(&sync_bytes);
-    let pll_sync_packets_verified = if sync_valid && sync_pkt_roundtrip.is_some() { 1 } else { 0 };
+    let pll_sync_packets_verified = if sync_valid && sync_pkt_roundtrip.is_some() {
+        1
+    } else {
+        0
+    };
 
     let mut core_frame = CoreCompressedStepBatchFrame::new(1, 1000);
     for i in 0..COMPRESSED_BATCH_SUBTICKS {
@@ -1785,9 +2059,13 @@ pub fn run_userspace_bridge_daemon(
         if tick == 100 {
             coordinator.homing.on_z_endstop_latch();
         } else if tick == 200 {
-            coordinator.homing.on_uart1_rx_interrupt_frame([0xFF, 0xEE, 1, 0x42]);
+            coordinator
+                .homing
+                .on_uart1_rx_interrupt_frame([0xFF, 0xEE, 1, 0x42]);
         } else if tick == 300 {
-            coordinator.homing.on_uart1_rx_interrupt_frame([0xFF, 0xEE, 2, 0x55]);
+            coordinator
+                .homing
+                .on_uart1_rx_interrupt_frame([0xFF, 0xEE, 2, 0x55]);
             coordinator.on_homing_complete();
             stats.homing_completed = true;
         }
@@ -1810,30 +2088,183 @@ pub fn run_userspace_bridge_daemon(
 mod tests {
     use super::*;
 
+    /// Builds a binary STL from a triangle list. Normals are zero because the
+    /// slicer derives facet orientation from the vertices.
+    fn binary_stl_from_triangles(triangles: &[[[f32; 3]; 3]]) -> Vec<u8> {
+        let mut stl = Vec::with_capacity(84 + triangles.len() * 50);
+        stl.extend_from_slice(&[0u8; 80]);
+        stl.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+        for tri in triangles {
+            for _ in 0..3 {
+                stl.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+            for vertex in tri {
+                for coord in vertex {
+                    stl.extend_from_slice(&coord.to_le_bytes());
+                }
+            }
+            stl.extend_from_slice(&0u16.to_le_bytes());
+        }
+        stl
+    }
+
+    /// Returns the 12 triangles of an axis-aligned box.
+    fn box_triangles(min: [f32; 3], max: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+        let p = [
+            [min[0], min[1], min[2]],
+            [max[0], min[1], min[2]],
+            [max[0], max[1], min[2]],
+            [min[0], max[1], min[2]],
+            [min[0], min[1], max[2]],
+            [max[0], min[1], max[2]],
+            [max[0], max[1], max[2]],
+            [min[0], max[1], max[2]],
+        ];
+        let faces = [
+            (0usize, 2usize, 1usize),
+            (0, 3, 2),
+            (4, 5, 6),
+            (4, 6, 7),
+            (0, 1, 5),
+            (0, 5, 4),
+            (2, 3, 7),
+            (2, 7, 6),
+            (0, 4, 7),
+            (0, 7, 3),
+            (1, 2, 6),
+            (1, 6, 5),
+        ];
+        faces.iter().map(|&(a, b, c)| [p[a], p[b], p[c]]).collect()
+    }
+
+    #[test]
+    fn test_sub_layer_height_model_is_rejected_without_phantom_geometry() {
+        let stl_bytes = generate_synthetic_calibration_cube_stl(0.05);
+        let err = run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
+            .expect_err("a 0.05 mm tall model cannot produce a 0.2 mm printable layer");
+        assert!(
+            err.contains("No printable layers"),
+            "unexpected error for sub-layer-height model: {err}"
+        );
+    }
+
+    #[test]
+    fn test_empty_gap_layers_are_not_filled_with_previous_contours() {
+        let mut triangles = box_triangles([0.0, 0.0, 0.0], [10.0, 10.0, 1.0]);
+        triangles.extend(box_triangles([0.0, 0.0, 3.0], [10.0, 10.0, 4.0]));
+        let stl_bytes = binary_stl_from_triangles(&triangles);
+        let (raw, _) = ingest_and_autocenter_mesh(&stl_bytes).unwrap();
+        let (sorted, _vault) = vault_and_sort_triangles(&raw);
+
+        // z = 0.2 .. 4.0 in 0.2 mm planes. Box A occupies 0..1; box B 3..4.
+        let contours = slice_layer_contours(&sorted, 20, 0.0, 0.2);
+
+        assert!(!contours[0].is_empty(), "lower box must produce contours");
+        assert!(!contours[19].is_empty(), "upper box must produce contours");
+        for layer in 5..14 {
+            assert!(
+                contours[layer].is_empty(),
+                "layer {} (z={:.1}) lies in the air gap and must stay empty",
+                layer,
+                (layer as f64 + 1.0) * 0.2
+            );
+        }
+    }
+
+    #[test]
+    fn test_path_ingest_matches_byte_ingest() {
+        let dir = std::env::temp_dir().join(format!("vectra_ingest_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Binary STL takes the bounded-chunk streaming path from a file.
+        let binary_stl = generate_synthetic_calibration_cube_stl(12.0);
+        let binary_path = dir.join("cube.stl");
+        std::fs::write(&binary_path, &binary_stl).expect("write binary stl");
+        let (from_bytes, bytes_offset) =
+            ingest_and_autocenter_mesh(&binary_stl).expect("ingest bytes");
+        let (from_path, path_offset) =
+            ingest_and_autocenter_mesh_from_path(&binary_path).expect("ingest path");
+        assert_eq!(
+            from_bytes, from_path,
+            "streamed file ingest must match in-memory ingest triangle for triangle"
+        );
+        assert_eq!(bytes_offset, path_offset, "auto-centering must not depend on the source");
+
+        // ASCII STL is a text format; the file path still has to classify it and
+        // produce the same quantized output.
+        let ascii_stl = concat!(
+            "solid cube\n",
+            "facet normal 0 0 1\n",
+            "outer loop\n",
+            "vertex 0 0 0\n",
+            "vertex 5 0 0\n",
+            "vertex 0 5 0\n",
+            "endloop\n",
+            "endfacet\n",
+            "endsolid cube\n"
+        );
+        let ascii_path = dir.join("cube_ascii.stl");
+        std::fs::write(&ascii_path, ascii_stl.as_bytes()).expect("write ascii stl");
+        let (ascii_from_bytes, _) =
+            ingest_and_autocenter_mesh(ascii_stl.as_bytes()).expect("ingest ascii bytes");
+        let (ascii_from_path, _) =
+            ingest_and_autocenter_mesh_from_path(&ascii_path).expect("ingest ascii path");
+        assert_eq!(ascii_from_bytes, ascii_from_path);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn test_workflow_1_stl_to_vectra_ir_slice_job() {
         let stl_bytes = generate_synthetic_calibration_cube_stl(10.0);
         let intent = "Outdoor bracket, high shear strength needed";
-        let report = run_stl_to_vectra_ir_slice_job(&stl_bytes, intent)
-            .expect("Slicing job must succeed");
+        let report =
+            run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).expect("Slicing job must succeed");
 
         assert_eq!(report.triangle_count, 12);
         assert!(report.layer_count >= 1);
         assert!(!report.spline_packets.is_empty());
         assert!(report.spline_packets.iter().all(|p| p.verify()));
-        assert!(report.binary_vir_stream.starts_with(&VECTRA_IR_MAGIC));
         assert!(!report.layer_beads.is_empty());
-        assert!(!report.indexed_vir_container.is_empty());
-        assert!(report.gcode.contains(";LAYER:0"));
-        assert!(report.gx_bundle.starts_with(b"xgcode 1.0"));
+        let indexed = report.indexed_vir_container();
+        assert!(!indexed.is_empty());
         assert!(report.estimate.total_time_s > 0.0);
         assert!(report.estimate.filament_length_mm > 0.0);
 
         // Verify that VirReader can open the indexed container and seek layer
-        let vir_reader = tessera_export::VirReader::open(&report.indexed_vir_container)
+        let vir_reader = tessera_export::VirReader::open(&indexed)
             .expect("Indexed VIR container must open");
         assert_eq!(vir_reader.layer_count(), report.layer_count);
         assert!(vir_reader.verify());
+    }
+
+    #[test]
+    fn test_layer_beads_print_walls_before_solid_skin() {
+        let stl_bytes = generate_synthetic_calibration_cube_stl(10.0);
+        let report = run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
+            .expect("Slicing job must succeed");
+        let layer = report
+            .layer_beads
+            .iter()
+            .find(|l| l.layer_index == 1)
+            .expect("layer 1 must be part of the reported bead sample");
+
+        let mut seen_skin = false;
+        let mut seen_wall = false;
+        for bead in &layer.beads {
+            if bead.role_tag.starts_with("Skin::") || bead.role_tag.starts_with("Infill::") {
+                seen_skin = true;
+            } else if bead.role_tag.starts_with("Perimeter::") {
+                seen_wall = true;
+                assert!(
+                    !seen_skin,
+                    "perimeter {} printed after solid skin/infill",
+                    bead.role_tag
+                );
+            }
+        }
+        assert!(seen_wall, "layer 1 must contain perimeter walls");
+        assert!(seen_skin, "layer 1 must contain solid skin to anchor the walls");
     }
 
     #[test]
@@ -1887,46 +2318,129 @@ mod tests {
         assert_eq!(parsed.tool_mcu_crc32c, bundle.tool_mcu_crc32c);
     }
 
-
     #[test]
     fn test_enterprise_full_featured_vibration_purge_fins_plugins_and_pll_protocol() {
         let report = run_full_featured_enterprise_pipeline_verification();
 
-        assert!(report.all_subsystems_healthy, "Enterprise audit must pass all subsystems");
-        assert!(report.plugin_stages_invoked >= 30, "Must execute at least 30 plugin stages across multi-layer slice");
-        assert_eq!(report.registered_plugins_count, 1, "Must have 1 registered plugin hook");
-        assert_eq!(report.multi_layer_slices_verified, 3, "Must verify 3 layers");
+        assert!(
+            report.all_subsystems_healthy,
+            "Enterprise audit must pass all subsystems"
+        );
+        assert!(
+            report.plugin_stages_invoked >= 30,
+            "Must execute at least 30 plugin stages across multi-layer slice"
+        );
+        assert_eq!(
+            report.registered_plugins_count, 1,
+            "Must have 1 registered plugin hook"
+        );
+        assert_eq!(
+            report.multi_layer_slices_verified, 3,
+            "Must verify 3 layers"
+        );
 
-        assert!(report.mouse_ear_fins_layer0 > 0, "Layer 0 must generate anti-warp mouse-ear fins");
-        assert_eq!(report.aero_cooling_fins_upper, 0, "Open-air aero fins were removed; upper layers must emit none");
+        assert!(
+            report.mouse_ear_fins_layer0 > 0,
+            "Layer 0 must generate anti-warp mouse-ear fins"
+        );
+        assert_eq!(
+            report.aero_cooling_fins_upper, 0,
+            "Open-air aero fins were removed; upper layers must emit none"
+        );
 
-        assert_eq!(report.front_bed_purge_beads, 2, "Front-bed purge strip must generate 2 beads");
-        assert!(report.prime_tower_beads > 0, "Prime tower must generate beads");
-        assert!(report.coasting_beads_tapered > 0, "Viscoelastic coasting must taper bead widths");
-        assert_eq!(report.helical_zhop_spline_packets, 2, "Helical Z-hop must generate 2 spline packets");
-        assert!(report.helical_zhop_crc_valid, "Helical Z-hop spline packets must have valid CRC32C");
+        assert_eq!(
+            report.front_bed_purge_beads, 2,
+            "Front-bed purge strip must generate 2 beads"
+        );
+        assert!(
+            report.prime_tower_beads > 0,
+            "Prime tower must generate beads"
+        );
+        assert!(
+            report.coasting_beads_tapered > 0,
+            "Viscoelastic coasting must taper bead widths"
+        );
+        assert_eq!(
+            report.helical_zhop_spline_packets, 2,
+            "Helical Z-hop must generate 2 spline packets"
+        );
+        assert!(
+            report.helical_zhop_crc_valid,
+            "Helical Z-hop spline packets must have valid CRC32C"
+        );
 
-        assert!(report.schwarz_diamond_beads > 0, "Schwarz Diamond infill must generate beads");
-        assert!(report.adaptive_cubic_beads > 0, "Adaptive Cubic infill must generate beads");
-        assert!(report.radial_interlocking_keyways_modulated > 0, "Must modulate radial interlocking keyways");
-        assert!(report.organic_tree_support_branches > 0, "Must generate organic tree support branches");
+        assert!(
+            report.schwarz_diamond_beads > 0,
+            "Schwarz Diamond infill must generate beads"
+        );
+        assert!(
+            report.adaptive_cubic_beads > 0,
+            "Adaptive Cubic infill must generate beads"
+        );
+        assert!(
+            report.radial_interlocking_keyways_modulated > 0,
+            "Must modulate radial interlocking keyways"
+        );
+        assert!(
+            report.organic_tree_support_branches > 0,
+            "Must generate organic tree support branches"
+        );
 
-        assert!(report.notch_filter_attenuation_db >= 25.0, "Biquad notch filter must attenuate > 25 dB at resonance");
-        assert!(report.corexy_belt_skew_factor > 0.0, "CoreXY belt tension compensator skew factor must be positive");
-        assert!(report.vfa_harmonic_ticks_applied > 0, "VFA harmonic canceller must apply compensation ticks");
-        assert!(report.active_vibration_damping_ticks > 0, "Active vibration damper must execute damping ticks");
+        assert!(
+            report.notch_filter_attenuation_db >= 25.0,
+            "Biquad notch filter must attenuate > 25 dB at resonance"
+        );
+        assert!(
+            report.corexy_belt_skew_factor > 0.0,
+            "CoreXY belt tension compensator skew factor must be positive"
+        );
+        assert!(
+            report.vfa_harmonic_ticks_applied > 0,
+            "VFA harmonic canceller must apply compensation ticks"
+        );
+        assert!(
+            report.active_vibration_damping_ticks > 0,
+            "Active vibration damper must execute damping ticks"
+        );
 
-        assert!(report.peak_melt_chamber_pressure_mpa > 0.0, "Melt-chamber pressure must be positive during purge");
-        assert!(report.s_curve_retraction_duration_sec > 0.0, "Retraction duration must be positive");
-        assert!(report.s_curve_prime_duration_sec > 0.0, "Prime duration must be positive");
-        assert!(report.cold_snap_freeze_cycles > 0, "Cold-snap cycle must freeze filament neck");
+        assert!(
+            report.peak_melt_chamber_pressure_mpa > 0.0,
+            "Melt-chamber pressure must be positive during purge"
+        );
+        assert!(
+            report.s_curve_retraction_duration_sec > 0.0,
+            "Retraction duration must be positive"
+        );
+        assert!(
+            report.s_curve_prime_duration_sec > 0.0,
+            "Prime duration must be positive"
+        );
+        assert!(
+            report.cold_snap_freeze_cycles > 0,
+            "Cold-snap cycle must freeze filament neck"
+        );
 
         assert!(report.pll_locked, "Mainboard PLL must lock to host clock");
-        assert!(report.pll_final_phase_error_us.abs() <= 1.0, "PLL phase error must be <= 1.0 us");
-        assert!(report.pll_sync_packets_verified > 0, "Must verify PLL clock sync packets");
-        assert_eq!(report.wire_compression_frames_verified, 2, "Must verify both compressed step batch frames");
-        assert!(report.wire_compression_ratio >= 3.5, "Wire compression ratio must be >= 3.5x (target 4.0x)");
-        assert!(report.firmware_plugin_hooks_dispatched >= 14, "Firmware plugin hooks must be dispatched across HList");
+        assert!(
+            report.pll_final_phase_error_us.abs() <= 1.0,
+            "PLL phase error must be <= 1.0 us"
+        );
+        assert!(
+            report.pll_sync_packets_verified > 0,
+            "Must verify PLL clock sync packets"
+        );
+        assert_eq!(
+            report.wire_compression_frames_verified, 2,
+            "Must verify both compressed step batch frames"
+        );
+        assert!(
+            report.wire_compression_ratio >= 3.5,
+            "Wire compression ratio must be >= 3.5x (target 4.0x)"
+        );
+        assert!(
+            report.firmware_plugin_hooks_dispatched >= 14,
+            "Firmware plugin hooks must be dispatched across HList"
+        );
     }
 
     #[test]
@@ -1973,8 +2487,16 @@ mod tests {
                 let x = v[0] as f32 * 0.004;
                 let y = v[1] as f32 * 0.004;
                 let z = v[2] as f32 * 0.004;
-                assert!(x >= 99.9 && x <= 120.1, "Centered X must be in [100, 120], got {}", x);
-                assert!(y >= 99.9 && y <= 120.1, "Centered Y must be in [100, 120], got {}", y);
+                assert!(
+                    x >= 99.9 && x <= 120.1,
+                    "Centered X must be in [100, 120], got {}",
+                    x
+                );
+                assert!(
+                    y >= 99.9 && y <= 120.1,
+                    "Centered Y must be in [100, 120], got {}",
+                    y
+                );
                 assert!(z >= -0.01 && z <= 5.01, "Z must be grounded, got {}", z);
             }
         }
@@ -1998,8 +2520,16 @@ mod tests {
             for v in [tri.v0, tri.v1, tri.v2] {
                 let x = v[0] as f32 * 0.004;
                 let y = v[1] as f32 * 0.004;
-                assert!(x >= 104.9 && x <= 115.1, "Centered X must be in [105, 115], got {}", x);
-                assert!(y >= 104.9 && y <= 115.1, "Centered Y must be in [105, 115], got {}", y);
+                assert!(
+                    x >= 104.9 && x <= 115.1,
+                    "Centered X must be in [105, 115], got {}",
+                    x
+                );
+                assert!(
+                    y >= 104.9 && y <= 115.1,
+                    "Centered Y must be in [105, 115], got {}",
+                    y
+                );
             }
         }
     }
@@ -2016,9 +2546,7 @@ mod tests {
         assert_eq!(report.triangle_count, 12);
         assert!(report.layer_count > 0);
         assert!(!report.spline_packets.is_empty());
-        assert!(!report.gcode.is_empty());
-        assert!(!report.gx_bundle.is_empty());
-        assert!(!report.indexed_vir_container.is_empty());
+        assert!(!report.indexed_vir_container().is_empty());
 
         // Validate auto-centering on 15 mm cube centered around (110, 110)
         assert!((telemetry.min_bounds_mm[0] - 102.5).abs() < 1e-1);
@@ -2047,7 +2575,9 @@ mod tests {
         assert_eq!(stats.mainboard_frames_sent, 500);
         assert!(stats.toolhead_packets_received >= 120);
         assert!(stats.thermal_ticks_executed >= 12);
-        assert!(stats.homing_completed, "Multi-MCU coordinated homing should complete");
+        assert!(
+            stats.homing_completed,
+            "Multi-MCU coordinated homing should complete"
+        );
     }
 }
-

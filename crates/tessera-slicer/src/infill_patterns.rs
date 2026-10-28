@@ -187,15 +187,49 @@ impl MultiPatternInfillGenerator {
 
             let mut line_segs = Vec::new();
             for (s0, s1) in intervals {
-                let chord = s1 - s0;
+                let mut chord = s1 - s0;
                 if chord > 0.05 {
+                    let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
                     let mid_s = 0.5 * (s0 + s1);
                     let mid_x = c * nx + mid_s * ux;
                     let mid_y = c * ny + mid_s * uy;
 
                     let inside_any_hole = holes.iter().any(|h| point_in_polygon([mid_x, mid_y], h));
                     if !inside_any_hole {
-                        line_segs.push((s0, s1));
+                        // Hole chords are paired per scanline; a grazing crossing can pair
+                        // wrongly and leave a sliver whose endpoint dips into a void. Trim
+                        // each end back to the hole boundary so no bead prints inside the
+                        // engraving.
+                        let mut lo = s0;
+                        let mut hi = s1;
+                        if holes.iter().any(|h| point_in_polygon(pt_at(lo), h)) {
+                            let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            lo = outside_s;
+                        }
+                        if holes.iter().any(|h| point_in_polygon(pt_at(hi), h)) {
+                            let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            hi = outside_s;
+                        }
+                        chord = hi - lo;
+                        if chord > 0.05 {
+                            line_segs.push((lo, hi));
+                        }
                     }
                 }
             }
@@ -420,9 +454,9 @@ impl MultiPatternInfillGenerator {
         role_tag: &'static str,
     ) -> Vec<ExtrusionBeadComponent> {
         let angle_rad = if layer_index % 2 == 0 {
-            0.785_398_163_397_448_3
+            core::f64::consts::FRAC_PI_4
         } else {
-            -0.785_398_163_397_448_3
+            -core::f64::consts::FRAC_PI_4
         };
 
         Self::generate_parallel_scanlines_with_holes(
@@ -510,7 +544,7 @@ impl MultiPatternInfillGenerator {
                 // Crossed orthogonal lines at 45 deg and 135 deg
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    0.785_398_163_397_448_3,
+                    core::f64::consts::FRAC_PI_4,
                     spacing_mm,
                     0.0,
                     z_mm,
@@ -575,10 +609,10 @@ impl MultiPatternInfillGenerator {
             }
             InfillPatternKind::Cubic3D => {
                 // 3D tilted cube lattice with phase shifting along Z
-                let phase = (z_mm * 0.707_106_781) % spacing_mm;
+                let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    0.785_398_163_397_448_3,
+                    core::f64::consts::FRAC_PI_4,
                     spacing_mm,
                     phase,
                     z_mm,
@@ -688,10 +722,10 @@ impl MultiPatternInfillGenerator {
             }
             InfillPatternKind::AdaptiveCubic => {
                 // Adaptive Cubic: base cubic lattice supplemented by high-density boundary ribs
-                let phase = (z_mm * 0.707_106_781) % spacing_mm;
+                let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    0.785_398_163_397_448_3,
+                    core::f64::consts::FRAC_PI_4,
                     spacing_mm,
                     phase,
                     z_mm,
@@ -714,7 +748,7 @@ impl MultiPatternInfillGenerator {
                 // Denser perimeter reinforcement scanlines at half-spacing
                 let mut boundary_reinforce = Self::generate_parallel_scanlines(
                     contour,
-                    0.785_398_163_397_448_3,
+                    core::f64::consts::FRAC_PI_4,
                     spacing_mm * 0.5,
                     phase + 0.25 * spacing_mm,
                     z_mm,
@@ -883,7 +917,7 @@ impl MultiPatternInfillGenerator {
             let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
             let mut beads = Self::generate_parallel_scanlines(
                 contour,
-                0.785_398_163_397_448_3,
+                core::f64::consts::FRAC_PI_4,
                 spacing_mm,
                 phase_d,
                 z_mm,
@@ -965,7 +999,7 @@ impl MultiPatternInfillGenerator {
             let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
             let fallback = Self::generate_parallel_scanlines(
                 contour,
-                0.785_398_163_397_448_3,
+                core::f64::consts::FRAC_PI_4,
                 spacing_mm,
                 phase_d,
                 z_mm,
