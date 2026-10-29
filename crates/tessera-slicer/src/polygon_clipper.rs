@@ -544,9 +544,8 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
         return f64::MAX;
     }
     let mut min_d2 = f64::MAX;
-    for i in 0..n {
-        let p1 = pts[i];
-        let p2 = pts[(i + 1) % n];
+    let mut p1 = pts[n - 1];
+    for &p2 in pts {
         let dx = p2[0] - p1[0];
         let dy = p2[1] - p1[1];
         let len2 = dx * dx + dy * dy;
@@ -561,6 +560,7 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
         if d2 < min_d2 {
             min_d2 = d2;
         }
+        p1 = p2;
     }
     min_d2
 }
