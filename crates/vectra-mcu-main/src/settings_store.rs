@@ -238,7 +238,9 @@ impl<const N: usize> FlashBackend for MockFlashBackend<N> {
     }
 
     fn erase_page(&mut self, page_addr: u32) -> Result<(), FlashIapError> {
-        if page_addr < self.base_addr || (page_addr as usize + self.page_size) > (self.base_addr as usize + N) {
+        if page_addr < self.base_addr
+            || (page_addr as usize + self.page_size) > (self.base_addr as usize + N)
+        {
             return Err(FlashIapError::InvalidAddress(page_addr));
         }
         let offset = (page_addr - self.base_addr) as usize;
@@ -316,14 +318,24 @@ impl<B: FlashBackend> SettingsJournal<B> {
                 let mut record_buf = [0u8; JOURNAL_RECORD_SIZE];
                 self.backend.read_bytes(addr, &mut record_buf)?;
 
-                let magic = u32::from_le_bytes([record_buf[0], record_buf[1], record_buf[2], record_buf[3]]);
+                let magic = u32::from_le_bytes([
+                    record_buf[0],
+                    record_buf[1],
+                    record_buf[2],
+                    record_buf[3],
+                ]);
                 // 0xFFFFFFFF means unwritten erased flash
                 if magic == 0xFFFF_FFFF {
                     break;
                 }
 
                 if magic == SETTINGS_RECORD_MAGIC {
-                    let gen = u32::from_le_bytes([record_buf[4], record_buf[5], record_buf[6], record_buf[7]]);
+                    let gen = u32::from_le_bytes([
+                        record_buf[4],
+                        record_buf[5],
+                        record_buf[6],
+                        record_buf[7],
+                    ]);
                     let len = u16::from_le_bytes([record_buf[8], record_buf[9]]) as usize;
                     let stored_crc = u32::from_le_bytes([
                         record_buf[156],
@@ -338,7 +350,8 @@ impl<B: FlashBackend> SettingsJournal<B> {
                         if computed_crc == stored_crc {
                             if gen >= best_gen {
                                 best_gen = gen;
-                                if let Some(st) = PrinterSettings::from_bytes(&record_buf[12..156]) {
+                                if let Some(st) = PrinterSettings::from_bytes(&record_buf[12..156])
+                                {
                                     best_settings = Some(st);
                                     best_page = p_idx as u8;
                                     best_offset = offset + JOURNAL_RECORD_SIZE;

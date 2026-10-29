@@ -13,11 +13,11 @@
 //! - Binary PPM export (`P6 480 272 255`) for headless test verification and UI snapshot capture.
 
 extern crate alloc;
+use crate::peripherals::Gt911TouchPoint;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use crate::peripherals::Gt911TouchPoint;
 
 pub const LCD_WIDTH: usize = 480;
 pub const LCD_HEIGHT: usize = 272;
@@ -44,7 +44,11 @@ pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
 #[inline(always)]
 fn float_diff_abs(a: f32, b: f32) -> f32 {
     let diff = a - b;
-    if diff < 0.0 { -diff } else { diff }
+    if diff < 0.0 {
+        -diff
+    } else {
+        diff
+    }
 }
 
 /// 7 Top-Level Touchscreen Screens on the Flashforge Adventurer 5M.
@@ -147,9 +151,24 @@ impl FramebufferRgb565 {
     }
 
     /// Draws a progress bar within `(x, y, w, h)`.
-    pub fn draw_progress_bar(&mut self, x: u16, y: u16, w: u16, h: u16, ratio: f32, fg: u16, bg: u16) {
+    pub fn draw_progress_bar(
+        &mut self,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        ratio: f32,
+        fg: u16,
+        bg: u16,
+    ) {
         self.fill_rect(x, y, w, h, bg);
-        let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio };
+        let clamped = if ratio < 0.0 {
+            0.0
+        } else if ratio > 1.0 {
+            1.0
+        } else {
+            ratio
+        };
         let filled_w = ((w as f32) * clamped) as u16;
         if filled_w > 0 {
             self.fill_rect(x, y, filled_w, h, fg);
@@ -334,8 +353,8 @@ impl UiScreenRouter {
                 // Next button (120..200, 190..230)
                 if x >= 120 && x <= 200 && y >= 190 && y <= 230 {
                     if !self.file_list.is_empty() {
-                        self.selected_file_index = (self.selected_file_index + 1)
-                            .min(self.file_list.len() - 1);
+                        self.selected_file_index =
+                            (self.selected_file_index + 1).min(self.file_list.len() - 1);
                     }
                     return Some(UiScreenId::FileBrowser);
                 }
@@ -494,7 +513,15 @@ impl UiScreenRouter {
         fb.draw_u32_8x8(130, 54, state.hotend_target_c as u32, COLOR_TEXT_WHITE);
         fb.draw_text_8x8(160, 54, b"C", COLOR_TEXT_MUTED);
         let hotend_ratio = state.hotend_actual_c / 280.0;
-        fb.draw_progress_bar(26, 88, 196, 14, hotend_ratio, COLOR_WARN_AMBER, COLOR_PANEL_CARD_LIGHT);
+        fb.draw_progress_bar(
+            26,
+            88,
+            196,
+            14,
+            hotend_ratio,
+            COLOR_WARN_AMBER,
+            COLOR_PANEL_CARD_LIGHT,
+        );
 
         // Bed Card (248, 46, 216, 68)
         fb.fill_rect(248, 46, 216, 68, COLOR_PANEL_CARD);
@@ -504,7 +531,15 @@ impl UiScreenRouter {
         fb.draw_u32_8x8(340, 54, state.bed_target_c as u32, COLOR_TEXT_WHITE);
         fb.draw_text_8x8(370, 54, b"C", COLOR_TEXT_MUTED);
         let bed_ratio = state.bed_actual_c / 110.0;
-        fb.draw_progress_bar(258, 88, 196, 14, bed_ratio, COLOR_ACCENT_CYAN, COLOR_PANEL_CARD_LIGHT);
+        fb.draw_progress_bar(
+            258,
+            88,
+            196,
+            14,
+            bed_ratio,
+            COLOR_ACCENT_CYAN,
+            COLOR_PANEL_CARD_LIGHT,
+        );
 
         // Printing Progress Card (16, 122, 448, 54)
         fb.fill_rect(16, 122, 448, 54, COLOR_PANEL_CARD);
@@ -520,7 +555,15 @@ impl UiScreenRouter {
         } else {
             0.0
         };
-        fb.draw_progress_bar(26, 152, 428, 14, prog, COLOR_SAFE_GREEN, COLOR_PANEL_CARD_LIGHT);
+        fb.draw_progress_bar(
+            26,
+            152,
+            428,
+            14,
+            prog,
+            COLOR_SAFE_GREEN,
+            COLOR_PANEL_CARD_LIGHT,
+        );
 
         // Action Buttons
         fb.fill_rect(16, 186, 130, 42, COLOR_PANEL_CARD);
@@ -596,14 +639,63 @@ impl UiScreenRouter {
         let s10 = float_diff_abs(self.jog_step_mm, 1.0) < 0.05;
         let s100 = float_diff_abs(self.jog_step_mm, 10.0) < 0.05;
 
-        fb.fill_rect(20, 186, 70, 38, if s01 { COLOR_ACCENT_CYAN } else { COLOR_PANEL_CARD });
-        fb.draw_text_8x8(32, 202, b"0.1MM", if s01 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE });
+        fb.fill_rect(
+            20,
+            186,
+            70,
+            38,
+            if s01 {
+                COLOR_ACCENT_CYAN
+            } else {
+                COLOR_PANEL_CARD
+            },
+        );
+        fb.draw_text_8x8(
+            32,
+            202,
+            b"0.1MM",
+            if s01 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE },
+        );
 
-        fb.fill_rect(100, 186, 70, 38, if s10 { COLOR_ACCENT_CYAN } else { COLOR_PANEL_CARD });
-        fb.draw_text_8x8(112, 202, b"1.0MM", if s10 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE });
+        fb.fill_rect(
+            100,
+            186,
+            70,
+            38,
+            if s10 {
+                COLOR_ACCENT_CYAN
+            } else {
+                COLOR_PANEL_CARD
+            },
+        );
+        fb.draw_text_8x8(
+            112,
+            202,
+            b"1.0MM",
+            if s10 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE },
+        );
 
-        fb.fill_rect(180, 186, 80, 38, if s100 { COLOR_ACCENT_CYAN } else { COLOR_PANEL_CARD });
-        fb.draw_text_8x8(190, 202, b"10.0MM", if s100 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE });
+        fb.fill_rect(
+            180,
+            186,
+            80,
+            38,
+            if s100 {
+                COLOR_ACCENT_CYAN
+            } else {
+                COLOR_PANEL_CARD
+            },
+        );
+        fb.draw_text_8x8(
+            190,
+            202,
+            b"10.0MM",
+            if s100 {
+                COLOR_BG_DARK
+            } else {
+                COLOR_TEXT_WHITE
+            },
+        );
     }
 
     fn render_calibration(&self, fb: &mut FramebufferRgb565, state: &UiDashboardState) {
@@ -641,19 +733,43 @@ impl UiScreenRouter {
         fb.draw_text_8x8(20, 68, b"STRENGTH:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(100, 68, self.w_strength_pct as u32, COLOR_ACCENT_CYAN);
         let str_ratio = (self.w_strength_pct as f32) / 100.0;
-        fb.draw_progress_bar(130, 64, 300, 22, str_ratio, COLOR_ACCENT_CYAN, COLOR_PANEL_CARD);
+        fb.draw_progress_bar(
+            130,
+            64,
+            300,
+            22,
+            str_ratio,
+            COLOR_ACCENT_CYAN,
+            COLOR_PANEL_CARD,
+        );
 
         // 2. Speed Slider (Y = 100..126)
         fb.draw_text_8x8(20, 108, b"SPEED:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(100, 108, self.w_speed_pct as u32, COLOR_SAFE_GREEN);
         let spd_ratio = (self.w_speed_pct as f32) / 100.0;
-        fb.draw_progress_bar(130, 104, 300, 22, spd_ratio, COLOR_SAFE_GREEN, COLOR_PANEL_CARD);
+        fb.draw_progress_bar(
+            130,
+            104,
+            300,
+            22,
+            spd_ratio,
+            COLOR_SAFE_GREEN,
+            COLOR_PANEL_CARD,
+        );
 
         // 3. Accuracy Slider (Y = 140..166)
         fb.draw_text_8x8(20, 148, b"ACCURACY:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(100, 148, self.w_accuracy_pct as u32, COLOR_WARN_AMBER);
         let acc_ratio = (self.w_accuracy_pct as f32) / 100.0;
-        fb.draw_progress_bar(130, 144, 300, 22, acc_ratio, COLOR_WARN_AMBER, COLOR_PANEL_CARD);
+        fb.draw_progress_bar(
+            130,
+            144,
+            300,
+            22,
+            acc_ratio,
+            COLOR_WARN_AMBER,
+            COLOR_PANEL_CARD,
+        );
 
         // Action Button: JIT Slice & Print
         fb.fill_rect(140, 186, 200, 42, COLOR_SAFE_GREEN);
@@ -695,7 +811,12 @@ impl UiScreenRouter {
     fn render_emergency_fault(&self, fb: &mut FramebufferRgb565, state: &UiDashboardState) {
         // Red Emergency Banner (16, 46, 448, 126)
         fb.fill_rect(16, 46, 448, 126, COLOR_FAULT_RED);
-        fb.draw_text_8x8(32, 60, b"*** SAFETY KERNEL EMERGENCY SHUTDOWN ***", COLOR_TEXT_WHITE);
+        fb.draw_text_8x8(
+            32,
+            60,
+            b"*** SAFETY KERNEL EMERGENCY SHUTDOWN ***",
+            COLOR_TEXT_WHITE,
+        );
 
         fb.draw_text_8x8(32, 84, b"FAULT CODE:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(130, 84, state.fault_code as u32, COLOR_TEXT_WHITE);
@@ -703,7 +824,12 @@ impl UiScreenRouter {
         fb.draw_text_8x8(32, 108, b"MSG:", COLOR_TEXT_WHITE);
         fb.draw_text_8x8(70, 108, self.fault_banner.as_bytes(), COLOR_TEXT_WHITE);
 
-        fb.draw_text_8x8(32, 132, b"ALL POWER GATES & STEP-DMA FORCED OFF", COLOR_TEXT_WHITE);
+        fb.draw_text_8x8(
+            32,
+            132,
+            b"ALL POWER GATES & STEP-DMA FORCED OFF",
+            COLOR_TEXT_WHITE,
+        );
 
         // Reset Button
         fb.fill_rect(140, 186, 200, 42, COLOR_PANEL_CARD);

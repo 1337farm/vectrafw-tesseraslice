@@ -38,7 +38,10 @@ impl FirstLayerRheologyPass {
         layer_index: u32,
     ) -> (f32, u8) {
         if layer_index == 0 {
-            ((base_nozzle_temp_c + self.first_layer_temp_boost_c).min(280.0), 0)
+            (
+                (base_nozzle_temp_c + self.first_layer_temp_boost_c).min(280.0),
+                0,
+            )
         } else if layer_index == 1 {
             (base_nozzle_temp_c, base_fan_pwm / 2)
         } else {
@@ -84,7 +87,7 @@ impl FirstLayerRheologyPass {
                 let wipe_vertex = BeadVertex {
                     x: first.x + (dx / norm) * wipe_len_mm,
                     y: first.y + (dy / norm) * wipe_len_mm,
-                    z: first.z, // Zero-lift tangential shear wipe
+                    z: first.z,    // Zero-lift tangential shear wipe
                     width_mm: 0.0, // Zero extrusion during guillotine shear wipe
                     height_mm: first.height_mm,
                 };
@@ -97,7 +100,9 @@ impl FirstLayerRheologyPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use crate::ecs_world::{
+        BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    };
     use alloc::vec;
 
     #[test]
@@ -130,7 +135,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.4,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -154,8 +165,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",

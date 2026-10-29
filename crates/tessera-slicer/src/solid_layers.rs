@@ -181,8 +181,8 @@ impl EdgeIndex {
             let j = (i + n - 1) % n;
             let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
             let (xj, yj) = (poly.vertices[j][0], poly.vertices[j][1]);
-            let intersect = ((yi > py) != (yj > py))
-                && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+            let intersect =
+                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
             if intersect {
                 inside = !inside;
             }
@@ -531,9 +531,13 @@ impl SolidLayersPass {
 
                             if sub_chord >= 0.05 {
                                 let (tag, emit, is_unidirectional) = match k {
-                                    InfillRegionKind::TopSurface => ("Skin::TopSurface", true, true),
+                                    InfillRegionKind::TopSurface => {
+                                        ("Skin::TopSurface", true, true)
+                                    }
                                     InfillRegionKind::SolidTop => ("Skin::SolidTop", true, false),
-                                    InfillRegionKind::SolidBottom => ("Skin::SolidBottom", true, false),
+                                    InfillRegionKind::SolidBottom => {
+                                        ("Skin::SolidBottom", true, false)
+                                    }
                                     InfillRegionKind::SparseInternal => {
                                         // Decimate sparse infill scanlines to match sparse_spacing_mm
                                         let sparse_stride =
@@ -543,13 +547,18 @@ impl SolidLayersPass {
                                 };
 
                                 if emit {
-                                    let p_start = [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
+                                    let p_start =
+                                        [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
                                     let p_end = [c * nx + seg_end_s * ux, c * ny + seg_end_s * uy];
 
                                     let (p_from, p_to) = if !is_unidirectional {
                                         if let Some(prev) = last_end_pt {
-                                            let d_start_sq = (p_start[0] - prev[0]) * (p_start[0] - prev[0]) + (p_start[1] - prev[1]) * (p_start[1] - prev[1]);
-                                            let d_end_sq = (p_end[0] - prev[0]) * (p_end[0] - prev[0]) + (p_end[1] - prev[1]) * (p_end[1] - prev[1]);
+                                            let d_start_sq = (p_start[0] - prev[0])
+                                                * (p_start[0] - prev[0])
+                                                + (p_start[1] - prev[1]) * (p_start[1] - prev[1]);
+                                            let d_end_sq = (p_end[0] - prev[0])
+                                                * (p_end[0] - prev[0])
+                                                + (p_end[1] - prev[1]) * (p_end[1] - prev[1]);
                                             if d_end_sq < d_start_sq {
                                                 (p_end, p_start)
                                             } else {
@@ -743,7 +752,11 @@ mod tests {
         };
 
         let kept = mask_solid_regions(vec![bead], &classifier);
-        assert_eq!(kept.len(), 2, "the exposed gap must split the bead, not be bridged");
+        assert_eq!(
+            kept.len(),
+            2,
+            "the exposed gap must split the bead, not be bridged"
+        );
         for run in &kept {
             assert!(run.vertices.len() >= 2);
             assert_eq!(run.role_tag, "Infill::Gyroid");
@@ -770,8 +783,17 @@ mod tests {
     fn test_empty_contour() {
         let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
         let beads = pass.generate_classified_infill(
-            &PolygonContour2D { vertices: vec![], signed_area_mm2: 0.0 },
-            &[], &[], 0.2, 0, 0.2, 0.4, 2.0,
+            &PolygonContour2D {
+                vertices: vec![],
+                signed_area_mm2: 0.0,
+            },
+            &[],
+            &[],
+            0.2,
+            0,
+            0.2,
+            0.4,
+            2.0,
         );
         assert!(beads.is_empty());
     }
@@ -780,8 +802,17 @@ mod tests {
     fn test_degenerate_contour() {
         let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
         let beads = pass.generate_classified_infill(
-            &PolygonContour2D { vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]], signed_area_mm2: 0.0 },
-            &[], &[], 0.2, 0, 0.2, 0.4, 2.0,
+            &PolygonContour2D {
+                vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]],
+                signed_area_mm2: 0.0,
+            },
+            &[],
+            &[],
+            0.2,
+            0,
+            0.2,
+            0.4,
+            2.0,
         );
         assert!(beads.is_empty());
     }
@@ -811,7 +842,9 @@ mod tests {
         assert!(!beads_l0.is_empty());
         // Layer 0 with no layers below must have solid bottom or solid top
         let has_solid_bottom = beads_l0.iter().any(|b| b.role_tag == "Skin::SolidBottom");
-        let has_solid_top = beads_l0.iter().any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
+        let has_solid_top = beads_l0
+            .iter()
+            .any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
         assert!(has_solid_bottom || has_solid_top);
 
         // Evaluate Layer 0 with layer below present, layer 1 above:
@@ -835,8 +868,14 @@ mod tests {
             .iter()
             .any(|b| b.role_tag == "Infill::Sparse");
 
-        assert!(has_solid_top_roof, "Stepped ledge must require solid top skin");
-        assert!(has_sparse, "Central core covered by upper layer must receive sparse infill");
+        assert!(
+            has_solid_top_roof,
+            "Stepped ledge must require solid top skin"
+        );
+        assert!(
+            has_sparse,
+            "Central core covered by upper layer must receive sparse infill"
+        );
     }
 
     #[test]
@@ -876,7 +915,10 @@ mod tests {
             has_subsurface_solid_top,
             "Multi-layer lookahead must propagate solid skin down through solid_layers_top substrate"
         );
-        assert!(has_sparse, "Center core covered by layer 2 must receive sparse infill");
+        assert!(
+            has_sparse,
+            "Center core covered by layer 2 must receive sparse infill"
+        );
     }
 
     #[test]

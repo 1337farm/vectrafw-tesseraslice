@@ -124,13 +124,7 @@ impl BeltAndPoleVfaCompensator {
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
         ];
-        Self::new(
-            zero_harmonics,
-            zero_harmonics,
-            TAU * 55.0,
-            0.08,
-            0.035,
-        )
+        Self::new(zero_harmonics, zero_harmonics, TAU * 55.0, 0.08, 0.035)
     }
 
     /// Evaluates pre-distorted CoreXY motor coordinates and equivalent Cartesian coordinates.
@@ -253,7 +247,10 @@ impl SpatialLockInVfaCalibrator {
     /// Accumulates in-phase and quadrature integrals against $\cos(k_s u)$ and $\sin(k_s u)$
     /// across integer periods of $\lambda_k$, divides out $-\omega_k^2 H(j\omega_k)$, and
     /// returns the calibrated phasors for all 5 spatial harmonics.
-    pub fn calibrate_sweep_belt(&self, samples: &[(f32, f32, f32)]) -> [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS] {
+    pub fn calibrate_sweep_belt(
+        &self,
+        samples: &[(f32, f32, f32)],
+    ) -> [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS] {
         let mut out = [
             VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM),
             VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_HARMONIC2_MM),
@@ -375,7 +372,10 @@ impl SpatialLockInVfaCalibrator {
         &self,
         belt_a_samples: &[(f32, f32, f32)],
         belt_b_samples: &[(f32, f32, f32)],
-    ) -> ([VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS], [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS]) {
+    ) -> (
+        [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+        [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+    ) {
         (
             self.calibrate_sweep_belt(belt_a_samples),
             self.calibrate_sweep_belt(belt_b_samples),
@@ -427,16 +427,20 @@ pub fn fast_atan(x: f32) -> f32 {
         let inv = 1.0 / abs_x;
         (0.5 * PI) - (inv / (1.0 + 0.28086_f32 * inv * inv))
     };
-    if x < 0.0 { -res } else { res }
+    if x < 0.0 {
+        -res
+    } else {
+        res
+    }
 }
 
 /// Spatial harmonic descriptor for a single wavelength L_i
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SpatialHarmonic {
-    pub wavelength_mm: f32, // e.g., 2.0, 1.0, 0.8, 0.4, 0.2
-    pub amp_mm: f32,        // Calibrated displacement amplitude A_i (mm)
-    pub phase_0_rad: f32,   // Symmetric phase offset (rad)
-    pub phase_dir_rad: f32, // Directional asymmetry half-split offset (rad)
+    pub wavelength_mm: f32,    // e.g., 2.0, 1.0, 0.8, 0.4, 0.2
+    pub amp_mm: f32,           // Calibrated displacement amplitude A_i (mm)
+    pub phase_0_rad: f32,      // Symmetric phase offset (rad)
+    pub phase_dir_rad: f32,    // Directional asymmetry half-split offset (rad)
     pub is_motor_locked: bool, // true: locked to MSCNT (0.8, 0.4, 0.2mm); false: locked to belt home (2.0, 1.0mm)
 }
 
@@ -528,9 +532,9 @@ impl VfaAxisCompensator {
 /// 1-Bit Sigma-Delta MSLUT0..7 Encoder for SPI Drivers (TMC2130/2240/5160)
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct EncodedMslut {
-    pub mslut: [u32; 8],     // Registers 0x60..0x67
-    pub mslutsel: u32,       // Register 0x68 (W0..W3, X1..X3)
-    pub mslutstart: u32,     // Register 0x69 (START_SIN, START_SIN90)
+    pub mslut: [u32; 8], // Registers 0x60..0x67
+    pub mslutsel: u32,   // Register 0x68 (W0..W3, X1..X3)
+    pub mslutstart: u32, // Register 0x69 (START_SIN, START_SIN90)
     pub max_error_lsb: f32,
 }
 
@@ -683,9 +687,7 @@ impl CubicKinematicSplineFrame24 {
             + 0.5 * (self.a0_ums2 as f64) * t2
             + (1.0 / 6.0) * (self.j_ums3 as f64) * t3;
 
-        let v = (self.v0_ums as f64)
-            + (self.a0_ums2 as f64) * t
-            + 0.5 * (self.j_ums3 as f64) * t2;
+        let v = (self.v0_ums as f64) + (self.a0_ums2 as f64) * t + 0.5 * (self.j_ums3 as f64) * t2;
 
         let x_round = if x >= 0.0 { x + 0.5 } else { x - 0.5 } as i32;
         let v_round = if v >= 0.0 { v + 0.5 } else { v - 0.5 } as i32;
@@ -805,13 +807,8 @@ mod tests {
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
         ];
-        let compensator = BeltAndPoleVfaCompensator::new(
-            identified,
-            zero_harmonics,
-            omega_n,
-            zeta,
-            0.050,
-        );
+        let compensator =
+            BeltAndPoleVfaCompensator::new(identified, zero_harmonics, omega_n, zeta, 0.050);
 
         let sim_nozzle_disp = |ks: f32, c_k: f32, s_k: f32, u: f32| -> f32 {
             let omega = ks * vel;

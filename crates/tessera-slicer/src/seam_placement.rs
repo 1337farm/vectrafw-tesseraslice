@@ -61,7 +61,11 @@ fn corner_metrics(vertices: &[[f64; 2]]) -> impl Iterator<Item = f64> + '_ {
             }
 
             let cur = self.vertices[self.i];
-            let next = if self.i + 1 < self.n { self.vertices[self.i + 1] } else { self.vertices[0] };
+            let next = if self.i + 1 < self.n {
+                self.vertices[self.i + 1]
+            } else {
+                self.vertices[0]
+            };
 
             let out_x = next[0] - cur[0];
             let out_y = next[1] - cur[1];
@@ -178,7 +182,13 @@ mod tests {
 
     /// The vertex at `(5.5, 5)` is a deep notch: the sharpest turn in this loop.
     fn notched() -> Vec<[f64; 2]> {
-        poly(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [5.5, 5.0], [0.0, 10.0]])
+        poly(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [5.5, 5.0],
+            [0.0, 10.0],
+        ])
     }
 
     fn square() -> Vec<[f64; 2]> {

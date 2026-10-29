@@ -273,7 +273,12 @@ pub struct McuTelemetryEnvelope {
 }
 
 impl McuTelemetryEnvelope {
-    pub fn new(seq_num: u8, ack_num: u8, status_code: u8, payload_slice: &[u8]) -> Result<Self, ()> {
+    pub fn new(
+        seq_num: u8,
+        ack_num: u8,
+        status_code: u8,
+        payload_slice: &[u8],
+    ) -> Result<Self, ()> {
         if payload_slice.len() > MAX_ENVELOPE_PAYLOAD {
             return Err(());
         }
@@ -465,7 +470,13 @@ pub struct CompressedStepBatchFrame {
 
 #[inline(always)]
 fn pack_signed_nibble(v: i8) -> u8 {
-    let clamped = if v > 7 { 7 } else if v < -7 { -7 } else { v };
+    let clamped = if v > 7 {
+        7
+    } else if v < -7 {
+        -7
+    } else {
+        v
+    };
     (clamped as u8) & 0x0F
 }
 
@@ -620,5 +631,3 @@ impl AccelTelemetryBatch {
         self.crc32c == self.compute_crc32c()
     }
 }
-
-

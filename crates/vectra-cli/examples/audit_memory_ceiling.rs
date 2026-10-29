@@ -55,7 +55,12 @@ fn main() -> ExitCode {
     let current_rss = status_kb("VmRSS:") * 1024.0;
     let peak_rss = status_kb("VmHWM:") * 1024.0;
 
-    println!("model={} ({:.2} MB on disk) intent={}", model, mb(model_bytes as f64), intent);
+    println!(
+        "model={} ({:.2} MB on disk) intent={}",
+        model,
+        mb(model_bytes as f64),
+        intent
+    );
     println!(
         "triangles={} layers={} packets={}",
         report.triangle_count,

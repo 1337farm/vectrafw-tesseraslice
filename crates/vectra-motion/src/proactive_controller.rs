@@ -5,7 +5,6 @@
 //! $16.0\text{ ms}$ future at $4.0\text{ kHz}$) using a symmetric Blackman-Harris windowed sinc
 //! FIR filter paired with Differential Flatness Inversion and Spatial LPV Plant Modeling.
 
-
 use core::f32::consts::PI;
 use vectra_core::math::{cos_f32, sin_f32};
 
@@ -121,7 +120,11 @@ impl SpatialModalMap {
     /// natural resonant frequencies $(f_1(x,y), f_2(x,y))$, and principal eigenvector rotation $(\cos\theta, \sin\theta)$
     /// across the $220 \times 220\text{ mm}$ CoreXY gantry without lookup-table quantization (Pillar 3, Section 3.1).
     #[inline(always)]
-    pub fn eval_continuous_stiffness_and_modes(&self, x_mm: f32, y_mm: f32) -> CoreXySpatialModalTensor {
+    pub fn eval_continuous_stiffness_and_modes(
+        &self,
+        x_mm: f32,
+        y_mm: f32,
+    ) -> CoreXySpatialModalTensor {
         eval_corexy_spatial_modal_tensor(x_mm, y_mm)
     }
 }
@@ -472,10 +475,8 @@ impl ProactiveKinodynamicController {
         let q_stencil = [q_m2, q_m1, q_0, q_p1, q_p2];
         let (d2, d3, d4) = Self::eval_derivatives_dimensionless(&q_stencil, omega);
 
-        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x
-            + ((4.0 * zeta.x * zeta.x - 1.0)) * d4.x;
-        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
-            + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
+        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x + (4.0 * zeta.x * zeta.x - 1.0) * d4.x;
+        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y + (4.0 * zeta.y * zeta.y - 1.0) * d4.y;
 
         // 4. Convert relative proactive deflections back to absolute i64 base nanosteps (fixes sub-micron precision loss)
         let offset_x_nm = (mx_rel_mm * 1e6) as i64;
@@ -516,7 +517,10 @@ impl ProactiveKinodynamicController {
         rheology: &crate::melt_pool_physics::RheologyProfile,
         temp_k: f64,
         dtemp_dt_ks: f64,
-    ) -> (MotorCommandFrame, crate::melt_pool_physics::ExtruderFlatnessOutput) {
+    ) -> (
+        MotorCommandFrame,
+        crate::melt_pool_physics::ExtruderFlatnessOutput,
+    ) {
         use crate::melt_pool_physics::compute_proactive_extruder_flatness;
 
         let c = HALF_WINDOW;
@@ -547,10 +551,8 @@ impl ProactiveKinodynamicController {
         let q_stencil = [q_m2, q_m1, q_0, q_p1, q_p2];
         let (d2, d3, d4) = Self::eval_derivatives_dimensionless(&q_stencil, omega);
 
-        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x
-            + ((4.0 * zeta.x * zeta.x - 1.0)) * d4.x;
-        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
-            + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
+        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x + (4.0 * zeta.x * zeta.x - 1.0) * d4.x;
+        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y + (4.0 * zeta.y * zeta.y - 1.0) * d4.y;
 
         let offset_x_nm = (mx_rel_mm * 1e6) as i64;
         let offset_y_nm = (my_rel_mm * 1e6) as i64;
@@ -581,7 +583,8 @@ impl ProactiveKinodynamicController {
         );
 
         // Proactive flat-output extruder position law E(t) = V_dep(t)/A_fil + C_hyd * Delta P(t) / A_fil
-        let delta_e_flat_mm = (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
+        let delta_e_flat_mm =
+            (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
         let ext_rel_cmd_mm = e_0 + delta_e_flat_mm;
         let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm as f64 * 1e6) as i64;
 
@@ -645,12 +648,9 @@ impl ProactiveKinodynamicController {
         let mut k = 1usize;
         while k + 3 <= max_k {
             acc0 += (window[center - k] + window[center + k]) * self.sym_kernel[k];
-            acc1 +=
-                (window[center - (k + 1)] + window[center + (k + 1)]) * self.sym_kernel[k + 1];
-            acc2 +=
-                (window[center - (k + 2)] + window[center + (k + 2)]) * self.sym_kernel[k + 2];
-            acc3 +=
-                (window[center - (k + 3)] + window[center + (k + 3)]) * self.sym_kernel[k + 3];
+            acc1 += (window[center - (k + 1)] + window[center + (k + 1)]) * self.sym_kernel[k + 1];
+            acc2 += (window[center - (k + 2)] + window[center + (k + 2)]) * self.sym_kernel[k + 2];
+            acc3 += (window[center - (k + 3)] + window[center + (k + 3)]) * self.sym_kernel[k + 3];
             k += 4;
         }
         while k <= max_k {

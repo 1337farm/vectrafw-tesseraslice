@@ -45,7 +45,8 @@ impl CeramicThermalObserver {
         let q_loss_w = (self.t_core_est_c - 25.0) / r_amb;
 
         let vol_heat_cap = 0.00195;
-        let q_advection_w = vol_heat_cap * future_800ms_vol_flow_mm3_s.max(0.0) * (self.t_nozzle_est_c - 25.0);
+        let q_advection_w =
+            vol_heat_cap * future_800ms_vol_flow_mm3_s.max(0.0) * (self.t_nozzle_est_c - 25.0);
 
         let d_core = (applied_power_w - q_cn_w - q_loss_w) / c_core;
         let d_nozzle = (q_cn_w - q_advection_w) / c_nozzle;
@@ -111,7 +112,6 @@ mod tests {
         let sg_result = 50;
 
         // Simulate thermistor slipping out (measured temp drops to 25C, but PWM remains high)
-
 
         // 120 ticks = 1.2 seconds.
         for _ in 0..120 {

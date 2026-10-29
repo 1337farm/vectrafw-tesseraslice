@@ -39,10 +39,6 @@ impl MainboardIsrDispatcher {
         }
     }
 
-
-
-
-
     /// Handles the active-low `EXTI4` interrupt on `!PB4` from the under-bed strain gauge sub-MCU.
     ///
     /// Immediately latches the current Z height in nanometers upon bed contact.
@@ -71,11 +67,7 @@ impl MainboardIsrDispatcher {
     /// Handles the Power Voltage Detector (`PVD`) brownout interrupt.
     ///
     /// Disables steppers (`PA1`, `PA6`, `PB1` high) and de-asserts heated bed (`PB9` low).
-    pub fn on_pvd_brownout_irq(
-        &mut self,
-        gpioa: &GpioRegisterBlock,
-        gpiob: &GpioRegisterBlock,
-    ) {
+    pub fn on_pvd_brownout_irq(&mut self, gpioa: &GpioRegisterBlock, gpiob: &GpioRegisterBlock) {
         self.brownout_detector
             .execute_emergency_shutdown(gpioa, gpiob);
         self.executive.steppers_enabled = false;

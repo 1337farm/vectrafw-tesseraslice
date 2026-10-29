@@ -104,7 +104,11 @@ impl Unit {
     }
     /// Entry point this unit would have if flipped (`true`) or left as-is (`false`).
     fn entry_if(&self, flip: bool) -> [f64; 2] {
-        if flip { self.last_pt() } else { self.first_pt() }
+        if flip {
+            self.last_pt()
+        } else {
+            self.first_pt()
+        }
     }
     /// Reverses chain order and every bead's vertex order in place.
     fn flip(&mut self) {
@@ -173,13 +177,19 @@ impl TravelPlanner {
         while i < beads.len() {
             let mut j = i + 1;
             if Self::is_order_locked(beads[i].role_tag) {
-                while j < beads.len() && Self::shares_order_lock(beads[i].role_tag, beads[j].role_tag) {
+                while j < beads.len()
+                    && Self::shares_order_lock(beads[i].role_tag, beads[j].role_tag)
+                {
                     j += 1;
                 }
             }
             let chunk = &beads[i..j];
             let reversible = chunk.iter().all(Self::bead_reversible);
-            units.push(Unit { beads: chunk.to_vec(), reversible, flipped: false });
+            units.push(Unit {
+                beads: chunk.to_vec(),
+                reversible,
+                flipped: false,
+            });
             i = j;
         }
         units
@@ -294,7 +304,9 @@ impl TravelPlanner {
         let mid = [p0[0] * 0.50 + p1[0] * 0.50, p0[1] * 0.50 + p1[1] * 0.50];
         let quarter3 = [p0[0] * 0.25 + p1[0] * 0.75, p0[1] * 0.25 + p1[1] * 0.75];
 
-        let mid_inside = island_perimeters.iter().any(|poly| point_in_polygon(mid, poly));
+        let mid_inside = island_perimeters
+            .iter()
+            .any(|poly| point_in_polygon(mid, poly));
         let q1_inside = island_perimeters
             .iter()
             .any(|poly| point_in_polygon(quarter1, poly));

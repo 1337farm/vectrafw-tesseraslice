@@ -6,9 +6,9 @@
 //!    to eliminate thermal curling and stress concentration on textured PEI build plates.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use crate::mesh_slicer::PolygonContour2D;
+use alloc::vec::Vec;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f64};
 
 /// Pass generating anti-warp mouse-ear corner brims and convective cooling fins.
@@ -56,14 +56,26 @@ impl CoolingFinPass {
 
             let e1 = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]];
             let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
-            let mut u1 = if l1 >= 1e-4 { [e1[0] / l1, e1[1] / l1] } else { [0.0, 0.0] };
+            let mut u1 = if l1 >= 1e-4 {
+                [e1[0] / l1, e1[1] / l1]
+            } else {
+                [0.0, 0.0]
+            };
 
             for i in 0..n {
-                let p_next = if i + 1 < n { contour.vertices[i + 1] } else { contour.vertices[0] };
+                let p_next = if i + 1 < n {
+                    contour.vertices[i + 1]
+                } else {
+                    contour.vertices[0]
+                };
 
                 let e2 = [p_next[0] - p_curr[0], p_next[1] - p_curr[1]];
                 let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
-                let u2 = if l2 >= 1e-4 { [e2[0] / l2, e2[1] / l2] } else { [0.0, 0.0] };
+                let u2 = if l2 >= 1e-4 {
+                    [e2[0] / l2, e2[1] / l2]
+                } else {
+                    [0.0, 0.0]
+                };
 
                 if l1 < 1e-4 || l2 < 1e-4 {
                     p_curr = p_next;
@@ -176,7 +188,10 @@ mod tests {
     #[test]
     fn test_default() {
         let c = CoolingFinPass::default();
-        assert_eq!(c.mouse_ear_radius_mm, CoolingFinPass::ad5m_default().mouse_ear_radius_mm);
+        assert_eq!(
+            c.mouse_ear_radius_mm,
+            CoolingFinPass::ad5m_default().mouse_ear_radius_mm
+        );
     }
 
     #[test]
@@ -185,7 +200,12 @@ mod tests {
             vertices: vec![[0.0, 0.0], [1.0, 0.0]],
             signed_area_mm2: 0.0,
         };
-        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(&[contour], 0.0, 0.2, 0.45);
+        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(
+            &[contour],
+            0.0,
+            0.2,
+            0.45,
+        );
         assert!(ears.is_empty());
     }
 
@@ -202,7 +222,12 @@ mod tests {
             ],
             signed_area_mm2: 100.0,
         };
-        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(&[contour], 0.0, 0.2, 0.45);
+        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(
+            &[contour],
+            0.0,
+            0.2,
+            0.45,
+        );
         // Just ensure no panic; some corners may still produce ears
         let _ = ears;
     }
@@ -221,7 +246,12 @@ mod tests {
             ],
             signed_area_mm2: 100.0,
         };
-        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(&[contour], 0.0, 0.2, 0.45);
+        let ears = CoolingFinPass::ad5m_default().generate_anti_warp_mouse_ear_fins(
+            &[contour],
+            0.0,
+            0.2,
+            0.45,
+        );
         let _ = ears;
     }
 

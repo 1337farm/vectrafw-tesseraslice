@@ -7,7 +7,9 @@
 //!   enables hardware FPU in ARM CPACR, and invokes `app_main`.
 //! - Pure architecture-independent vector validation functions tied to `flash_iap::validate_app_vector_table`.
 
-use crate::flash_iap::{validate_app_vector_table, CortexM4VectorTableHeader, APP_VECTOR_TABLE_BASE, SRAM_END};
+use crate::flash_iap::{
+    validate_app_vector_table, CortexM4VectorTableHeader, APP_VECTOR_TABLE_BASE, SRAM_END,
+};
 
 /// Total entries in the N32G455 Mainboard Cortex-M4 vector table (16 system exceptions + 54 NVIC IRQs).
 pub const VECTOR_TABLE_SIZE: usize = 70;
@@ -25,19 +27,16 @@ pub const VECTOR_PENDSV_SLOT: usize = 14;
 pub const VECTOR_SYSTICK_SLOT: usize = 15;
 
 /// N32G455 NVIC IRQ Slots used by Mainboard Motion Firmware.
-pub const VECTOR_PVD_IRQ_SLOT: usize = 16 + 1;       // PVD Brownout IRQ (IRQ 1)
-pub const VECTOR_EXTI4_IRQ_SLOT: usize = 16 + 10;    // PB4 Strain Gauge Touch IRQ (IRQ 10)
+pub const VECTOR_PVD_IRQ_SLOT: usize = 16 + 1; // PVD Brownout IRQ (IRQ 1)
+pub const VECTOR_EXTI4_IRQ_SLOT: usize = 16 + 10; // PB4 Strain Gauge Touch IRQ (IRQ 10)
 pub const VECTOR_TIM1_CC1_IRQ_SLOT: usize = 16 + 27; // TIM1 CC1 Step Pulse Clear IRQ (IRQ 27)
 pub const VECTOR_EXTI15_10_IRQ_SLOT: usize = 16 + 40; // EXTI[15:10] IRQ: PB14 Runout, PB15 Z-Endstop (IRQ 40)
-pub const VECTOR_UART5_IRQ_SLOT: usize = 16 + 53;    // UART5 Host Protocol IRQ (IRQ 53)
+pub const VECTOR_UART5_IRQ_SLOT: usize = 16 + 53; // UART5 Host Protocol IRQ (IRQ 53)
 
 /// Pure, architecture-independent generation of the 70-word Cortex-M4 vector table binary image.
 ///
 /// Ensures all handler entry addresses are Thumb-aligned (bit 0 == 1) and reserved slots are zeroed.
-pub fn compute_vector_table_image(
-    initial_sp: u32,
-    reset_handler: u32,
-) -> [u32; VECTOR_TABLE_SIZE] {
+pub fn compute_vector_table_image(initial_sp: u32, reset_handler: u32) -> [u32; VECTOR_TABLE_SIZE] {
     let mut table = [0u32; VECTOR_TABLE_SIZE];
 
     // Default handler address located in application Flash
@@ -229,7 +228,6 @@ mod bare_metal {
     }
 
     #[no_mangle]
-
     #[no_mangle]
     pub unsafe extern "C" fn EXTI4_IRQHandler() {
         let exti = ExtiRegisterBlock::exti();

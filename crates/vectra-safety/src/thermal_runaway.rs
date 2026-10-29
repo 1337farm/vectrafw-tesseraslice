@@ -113,14 +113,9 @@ pub enum ThermalRunawayFault {
         elapsed_sec: f32,
     },
     /// Temperature exceeded absolute maximum hardware ceiling.
-    OverTemperatureCeiling {
-        actual_c: f32,
-        ceiling_c: f32,
-    },
+    OverTemperatureCeiling { actual_c: f32, ceiling_c: f32 },
     /// Thermistor reading disconnected, shorted, or NaN.
-    SensorDefect {
-        reason: &'static str,
-    },
+    SensorDefect { reason: &'static str },
 }
 
 /// Real-time Deterministic Thermal Runaway Watchdog.
@@ -246,8 +241,8 @@ impl ThermalRunawayWatchdog {
 
                         if self.high_duty_timer_sec >= self.config.heating_rate_window_sec {
                             let rise = actual_temp_c - self.temp_at_window_start;
-                            let required_rise =
-                                self.config.min_heating_rate_c_s * self.config.heating_rate_window_sec;
+                            let required_rise = self.config.min_heating_rate_c_s
+                                * self.config.heating_rate_window_sec;
 
                             if rise < required_rise {
                                 let fault = ThermalRunawayFault::HeatingRateTooLow {
@@ -373,7 +368,13 @@ impl SafetySelfTest {
         );
 
         let t1_passed = approved == SafetyGateVerdict::Approved
-            && matches!(out_of_bounds, SafetyGateVerdict::Rejected { fault_code: 0x101, .. });
+            && matches!(
+                out_of_bounds,
+                SafetyGateVerdict::Rejected {
+                    fault_code: 0x101,
+                    ..
+                }
+            );
 
         items[0] = SelfTestItem {
             name: "Gatekeeper: Kinematic Bed Limits (Fault 0x101)",
@@ -412,7 +413,10 @@ impl SafetySelfTest {
 
         let t2_passed = matches!(
             dive_verdict,
-            SafetyGateVerdict::Rejected { fault_code: 0x301, .. }
+            SafetyGateVerdict::Rejected {
+                fault_code: 0x301,
+                ..
+            }
         );
 
         items[1] = SelfTestItem {
@@ -437,7 +441,10 @@ impl SafetySelfTest {
         let mut nominal_ok = true;
         // 1. Step observer under nominal matching temperature
         for _ in 0..10 {
-            if observer.step_observer_with_fan(0.40, 0, 150.0, 0.10).is_err() {
+            if observer
+                .step_observer_with_fan(0.40, 0, 150.0, 0.10)
+                .is_err()
+            {
                 nominal_ok = false;
                 break;
             }

@@ -11,9 +11,9 @@
 //!    negative E retraction and zero-ooze shear wipe into sealed `VectraIrQuinticSplinePacket` frames.
 
 extern crate alloc;
+use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
 use alloc::vec;
 use alloc::vec::Vec;
-use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
 use vectra_core::math::sqrt_f32;
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
@@ -47,9 +47,7 @@ impl PurgeAndAntiOozePass {
     /// Generates the Flashforge AD5M front-edge high-flow purge strip at $Y = 2.0\text{ mm}$
     /// ($X: 10.0 \to 80.0\text{ mm}$ heavy prime at $0.80\text{ mm}$ width, $X: 80.0 \to 100.0\text{ mm}$
     /// shear wipe at $0.25\text{ mm}$ width) tagged `"Purge::FrontStrip"`.
-    pub fn generate_ad5m_front_bed_purge_line(
-        layer_height_mm: f64,
-    ) -> Vec<ExtrusionBeadComponent> {
+    pub fn generate_ad5m_front_bed_purge_line(layer_height_mm: f64) -> Vec<ExtrusionBeadComponent> {
         let z = layer_height_mm;
         vec![
             ExtrusionBeadComponent {
@@ -229,9 +227,23 @@ impl PurgeAndAntiOozePass {
         let lift_ticks = crate::mesh_slicer::duration_ticks_from_sec(lift_sec);
 
         let mut pkt_lift = VectraIrQuinticSplinePacket {
-            poly_x: [start_xyz[0], 0.0, 0.0, 10.0 * lift_dx, -15.0 * lift_dx, 6.0 * lift_dx],
+            poly_x: [
+                start_xyz[0],
+                0.0,
+                0.0,
+                10.0 * lift_dx,
+                -15.0 * lift_dx,
+                6.0 * lift_dx,
+            ],
             poly_y: [start_xyz[1], 0.0, 0.0, 0.0, 0.0, 0.0],
-            poly_z: [start_xyz[2], 0.0, 0.0, 10.0 * lift_dz, -15.0 * lift_dz, 6.0 * lift_dz],
+            poly_z: [
+                start_xyz[2],
+                0.0,
+                0.0,
+                10.0 * lift_dz,
+                -15.0 * lift_dz,
+                6.0 * lift_dz,
+            ],
             area_poly: [0.0, 0.0, 0.0, 0.0],
             duration_ticks: lift_ticks,
             target_extruder_mm: -0.60, // 0.6mm firmware anti-ooze retraction
@@ -256,9 +268,30 @@ impl PurgeAndAntiOozePass {
         let trav_ticks = crate::mesh_slicer::duration_ticks_from_sec(trav_sec);
 
         let mut pkt_trav = VectraIrQuinticSplinePacket {
-            poly_x: [trav_x0, 0.0, 0.0, 10.0 * dx_trav, -15.0 * dx_trav, 6.0 * dx_trav],
-            poly_y: [trav_y0, 0.0, 0.0, 10.0 * dy_trav, -15.0 * dy_trav, 6.0 * dy_trav],
-            poly_z: [elevated_z, 0.0, 0.0, 10.0 * dz_trav, -15.0 * dz_trav, 6.0 * dz_trav],
+            poly_x: [
+                trav_x0,
+                0.0,
+                0.0,
+                10.0 * dx_trav,
+                -15.0 * dx_trav,
+                6.0 * dx_trav,
+            ],
+            poly_y: [
+                trav_y0,
+                0.0,
+                0.0,
+                10.0 * dy_trav,
+                -15.0 * dy_trav,
+                6.0 * dy_trav,
+            ],
+            poly_z: [
+                elevated_z,
+                0.0,
+                0.0,
+                10.0 * dz_trav,
+                -15.0 * dz_trav,
+                6.0 * dz_trav,
+            ],
             area_poly: [0.0, 0.0, 0.0, 0.0],
             duration_ticks: trav_ticks,
             target_extruder_mm: 0.0, // Retraction maintained during travel
@@ -277,13 +310,18 @@ impl PurgeAndAntiOozePass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use crate::ecs_world::{
+        BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    };
     use alloc::vec;
 
     #[test]
     fn test_default() {
         let p = PurgeAndAntiOozePass::default();
-        assert_eq!(p.taper_ratio, PurgeAndAntiOozePass::new_default().taper_ratio);
+        assert_eq!(
+            p.taper_ratio,
+            PurgeAndAntiOozePass::new_default().taper_ratio
+        );
     }
 
     #[test]
@@ -299,7 +337,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.4,
+                    width_mm: 0.5,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -324,8 +368,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.5,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.5,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -349,8 +405,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.5,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.5,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -371,8 +439,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.5,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.5,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -395,7 +475,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.5, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.4,
+                    width_mm: 0.5,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },

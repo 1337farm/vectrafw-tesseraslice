@@ -23,10 +23,10 @@ pub const VECTOR_PENDSV_SLOT: usize = 14;
 pub const VECTOR_SYSTICK_SLOT: usize = 15;
 
 /// Toolhead NVIC IRQ Slots used by E-Board Firmware.
-pub const VECTOR_EXTI1_IRQ_SLOT: usize = 16 + 7;     // EXTI1 (eboard:PA1 LIS2DW12TR FIFO watermark) (IRQ 7)
+pub const VECTOR_EXTI1_IRQ_SLOT: usize = 16 + 7; // EXTI1 (eboard:PA1 LIS2DW12TR FIFO watermark) (IRQ 7)
 pub const VECTOR_SPI1_DMA_IRQ_SLOT: usize = 16 + 12; // DMA1 Channel 2 (SPI1 RX) (IRQ 12)
-pub const VECTOR_TIM2_IRQ_SLOT: usize = 16 + 28;     // TIM2 10 kHz Endstop IRQ (IRQ 28)
-pub const VECTOR_USART1_IRQ_SLOT: usize = 16 + 37;   // USART1 Link Watchdog IRQ (IRQ 37)
+pub const VECTOR_TIM2_IRQ_SLOT: usize = 16 + 28; // TIM2 10 kHz Endstop IRQ (IRQ 28)
+pub const VECTOR_USART1_IRQ_SLOT: usize = 16 + 37; // USART1 Link Watchdog IRQ (IRQ 37)
 
 /// Physical base address of Application Flash (`0x0800_A000`).
 pub const APP_VECTOR_TABLE_BASE: u32 = 0x0800_A000;
@@ -38,10 +38,7 @@ pub const SRAM_BASE: u32 = 0x2000_0000;
 pub const SRAM_END: u32 = 0x2002_4000;
 
 /// Pure, architecture-independent generation of the 70-word Cortex-M4 vector table binary image.
-pub fn compute_vector_table_image(
-    initial_sp: u32,
-    reset_handler: u32,
-) -> [u32; VECTOR_TABLE_SIZE] {
+pub fn compute_vector_table_image(initial_sp: u32, reset_handler: u32) -> [u32; VECTOR_TABLE_SIZE] {
     let mut table = [0u32; VECTOR_TABLE_SIZE];
     let default_handler_addr = (APP_VECTOR_TABLE_BASE + 0x200) | 1;
 
@@ -116,7 +113,9 @@ pub const fn default_reset_handler() -> u32 {
     APP_VECTOR_TABLE_BASE + 0x0101
 }
 
-pub use crate::adxl345_lockin::{AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator};
+pub use crate::adxl345_lockin::{
+    AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator,
+};
 pub use crate::lis2dw12::Lis2dw12PingPongDmaBuffer;
 use vectra_core::cobs_wire::{cobs_encode_slice, AccelTelemetryBatch};
 
@@ -202,7 +201,8 @@ mod bare_metal {
     /// Ping-Pong double buffer for continuous ADXL345 / LIS2DW12TR DMA streaming.
     pub static mut SPI1_DMA_PING_PONG: Lis2dw12PingPongDmaBuffer = Lis2dw12PingPongDmaBuffer::new();
     /// Streaming 5-Harmonic Synchronous IQ Spatial Lock-In Demodulator for ADXL345.
-    pub static mut ADXL345_LOCKIN_DEMODULATOR: SpatialLockInDemodulator = SpatialLockInDemodulator::new(3200);
+    pub static mut ADXL345_LOCKIN_DEMODULATOR: SpatialLockInDemodulator =
+        SpatialLockInDemodulator::new(3200);
 
     #[derive(Clone, Copy)]
     #[repr(C)]
@@ -336,8 +336,12 @@ mod bare_metal {
 
         // Notify dispatcher with the first 6-byte sample to maintain frame compatibility
         let sample = [
-            sample_burst[0], sample_burst[1], sample_burst[2],
-            sample_burst[3], sample_burst[4], sample_burst[5],
+            sample_burst[0],
+            sample_burst[1],
+            sample_burst[2],
+            sample_burst[3],
+            sample_burst[4],
+            sample_burst[5],
         ];
         let raw_x = i16::from_le_bytes([sample_burst[0], sample_burst[1]]);
         let raw_y = i16::from_le_bytes([sample_burst[2], sample_burst[3]]);

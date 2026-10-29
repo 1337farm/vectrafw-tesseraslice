@@ -285,7 +285,8 @@ impl<'a> VirReader<'a> {
         let mut layers = Vec::with_capacity(layer_count as usize);
         let mut table_offset = VIR_HEADER_SIZE;
         for _ in 0..layer_count {
-            let entry = Self::parse_layer_entry(&bytes[table_offset..table_offset + VIR_LAYER_ENTRY_SIZE]);
+            let entry =
+                Self::parse_layer_entry(&bytes[table_offset..table_offset + VIR_LAYER_ENTRY_SIZE]);
             layers.push(entry);
             table_offset += VIR_LAYER_ENTRY_SIZE;
         }
@@ -332,7 +333,8 @@ impl<'a> VirReader<'a> {
             return Err(VirError::Truncated);
         }
 
-        let pkt = Self::decode_packet_payload(&self.data[offset..offset + VIR_PACKET_PAYLOAD_SIZE])?;
+        let pkt =
+            Self::decode_packet_payload(&self.data[offset..offset + VIR_PACKET_PAYLOAD_SIZE])?;
         if !pkt.verify() {
             return Err(VirError::PacketCorrupted(idx));
         }
@@ -369,7 +371,9 @@ impl<'a> VirReader<'a> {
             first_packet_idx: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
             packet_count: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
             z_nm: u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]),
-            cumulative_time_us: u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]),
+            cumulative_time_us: u64::from_le_bytes([
+                b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31],
+            ]),
         }
     }
 
@@ -381,37 +385,77 @@ impl<'a> VirReader<'a> {
         let mut offset = 0;
         let mut poly_x = [0.0f32; 6];
         for v in &mut poly_x {
-            *v = f32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+            *v = f32::from_le_bytes([
+                buf[offset],
+                buf[offset + 1],
+                buf[offset + 2],
+                buf[offset + 3],
+            ]);
             offset += 4;
         }
         let mut poly_y = [0.0f32; 6];
         for v in &mut poly_y {
-            *v = f32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+            *v = f32::from_le_bytes([
+                buf[offset],
+                buf[offset + 1],
+                buf[offset + 2],
+                buf[offset + 3],
+            ]);
             offset += 4;
         }
         let mut poly_z = [0.0f32; 6];
         for v in &mut poly_z {
-            *v = f32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+            *v = f32::from_le_bytes([
+                buf[offset],
+                buf[offset + 1],
+                buf[offset + 2],
+                buf[offset + 3],
+            ]);
             offset += 4;
         }
         let mut area_poly = [0.0f32; 4];
         for v in &mut area_poly {
-            *v = f32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+            *v = f32::from_le_bytes([
+                buf[offset],
+                buf[offset + 1],
+                buf[offset + 2],
+                buf[offset + 3],
+            ]);
             offset += 4;
         }
 
-        let duration_ticks = u32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+        let duration_ticks = u32::from_le_bytes([
+            buf[offset],
+            buf[offset + 1],
+            buf[offset + 2],
+            buf[offset + 3],
+        ]);
         offset += 4;
-        let target_extruder_mm = f32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+        let target_extruder_mm = f32::from_le_bytes([
+            buf[offset],
+            buf[offset + 1],
+            buf[offset + 2],
+            buf[offset + 3],
+        ]);
         offset += 4;
-        let target_hotend_temp_c = f32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+        let target_hotend_temp_c = f32::from_le_bytes([
+            buf[offset],
+            buf[offset + 1],
+            buf[offset + 2],
+            buf[offset + 3],
+        ]);
         offset += 4;
         let part_fan_pwm = buf[offset];
         let reserved_pad = buf[offset + 1];
         offset += 2;
         let feedforward_raw = u16::from_le_bytes([buf[offset], buf[offset + 1]]);
         offset += 2;
-        let crc32c_val = u32::from_le_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]);
+        let crc32c_val = u32::from_le_bytes([
+            buf[offset],
+            buf[offset + 1],
+            buf[offset + 2],
+            buf[offset + 3],
+        ]);
         offset += 4;
 
         assert_eq!(offset, VIR_PACKET_PAYLOAD_SIZE);
@@ -546,14 +590,40 @@ impl<'a> VirStreamContainerReader<'a> {
             magic: [hdr_bytes[0], hdr_bytes[1], hdr_bytes[2], hdr_bytes[3]],
             version: u16::from_le_bytes([hdr_bytes[4], hdr_bytes[5]]),
             flags: u16::from_le_bytes([hdr_bytes[6], hdr_bytes[7]]),
-            layer_count: u32::from_le_bytes([hdr_bytes[8], hdr_bytes[9], hdr_bytes[10], hdr_bytes[11]]),
-            total_segment_count: u32::from_le_bytes([hdr_bytes[12], hdr_bytes[13], hdr_bytes[14], hdr_bytes[15]]),
-            layer_index_offset: u64::from_le_bytes([
-                hdr_bytes[16], hdr_bytes[17], hdr_bytes[18], hdr_bytes[19], hdr_bytes[20],
-                hdr_bytes[21], hdr_bytes[22], hdr_bytes[23],
+            layer_count: u32::from_le_bytes([
+                hdr_bytes[8],
+                hdr_bytes[9],
+                hdr_bytes[10],
+                hdr_bytes[11],
             ]),
-            bed_temp_target_c: f32::from_le_bytes([hdr_bytes[24], hdr_bytes[25], hdr_bytes[26], hdr_bytes[27]]),
-            nozzle_temp_target_c: f32::from_le_bytes([hdr_bytes[28], hdr_bytes[29], hdr_bytes[30], hdr_bytes[31]]),
+            total_segment_count: u32::from_le_bytes([
+                hdr_bytes[12],
+                hdr_bytes[13],
+                hdr_bytes[14],
+                hdr_bytes[15],
+            ]),
+            layer_index_offset: u64::from_le_bytes([
+                hdr_bytes[16],
+                hdr_bytes[17],
+                hdr_bytes[18],
+                hdr_bytes[19],
+                hdr_bytes[20],
+                hdr_bytes[21],
+                hdr_bytes[22],
+                hdr_bytes[23],
+            ]),
+            bed_temp_target_c: f32::from_le_bytes([
+                hdr_bytes[24],
+                hdr_bytes[25],
+                hdr_bytes[26],
+                hdr_bytes[27],
+            ]),
+            nozzle_temp_target_c: f32::from_le_bytes([
+                hdr_bytes[28],
+                hdr_bytes[29],
+                hdr_bytes[30],
+                hdr_bytes[31],
+            ]),
             build_volume_min: [
                 f32::from_le_bytes([hdr_bytes[32], hdr_bytes[33], hdr_bytes[34], hdr_bytes[35]]),
                 f32::from_le_bytes([hdr_bytes[36], hdr_bytes[37], hdr_bytes[38], hdr_bytes[39]]),
@@ -565,7 +635,12 @@ impl<'a> VirStreamContainerReader<'a> {
                 f32::from_le_bytes([hdr_bytes[52], hdr_bytes[53], hdr_bytes[54], hdr_bytes[55]]),
             ],
             reserved: [hdr_bytes[56], hdr_bytes[57], hdr_bytes[58], hdr_bytes[59]],
-            crc32c: u32::from_le_bytes([hdr_bytes[60], hdr_bytes[61], hdr_bytes[62], hdr_bytes[63]]),
+            crc32c: u32::from_le_bytes([
+                hdr_bytes[60],
+                hdr_bytes[61],
+                hdr_bytes[62],
+                hdr_bytes[63],
+            ]),
         };
         if !header.verify() {
             return Err(VirError::InvalidHeaderCrc);
@@ -617,7 +692,11 @@ impl<'a> VirStreamContainerReader<'a> {
     }
 
     /// Performs an O(1) seek directly to the segment packet within the container.
-    pub fn seek_segment(&self, layer: u32, segment_id: u32) -> Result<VirSegmentPacket128, VirError> {
+    pub fn seek_segment(
+        &self,
+        layer: u32,
+        segment_id: u32,
+    ) -> Result<VirSegmentPacket128, VirError> {
         let entry = self.layer_entry(layer).ok_or(VirError::InvalidLayerIndex)?;
         let offset = entry.seek_segment_offset(segment_id, 128) as usize;
         if self.data.len() < offset + 128 {
@@ -632,4 +711,3 @@ impl<'a> VirStreamContainerReader<'a> {
         Ok(pkt)
     }
 }
-

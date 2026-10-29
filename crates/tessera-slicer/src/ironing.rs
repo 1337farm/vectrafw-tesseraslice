@@ -32,9 +32,9 @@ impl Default for IroningConfig {
 impl IroningConfig {
     pub const fn new_default() -> Self {
         Self {
-            line_spacing_mm: 0.10, // 0.10 mm tight pass spacing
-            flow_ratio: 0.10,      // 10% low-flow extrusion
-            speed_mm_s: 20.0,      // 20 mm/s ironing feedrate
+            line_spacing_mm: 0.10,              // 0.10 mm tight pass spacing
+            flow_ratio: 0.10,                   // 10% low-flow extrusion
+            speed_mm_s: 20.0,                   // 20 mm/s ironing feedrate
             raster_angle_rad: PI as f64 * 0.25, // 45 degrees
         }
     }
@@ -137,7 +137,11 @@ impl IroningPass {
                 let p_start = [c * nx + s0 * ux, c * ny + s0 * uy];
                 let p_end = [c * nx + s1 * ux, c * ny + s1 * uy];
 
-                let (from, to) = if flip { (p_end, p_start) } else { (p_start, p_end) };
+                let (from, to) = if flip {
+                    (p_end, p_start)
+                } else {
+                    (p_start, p_end)
+                };
 
                 beads.push(ExtrusionBeadComponent {
                     vertices: vec![
@@ -194,12 +198,19 @@ mod tests {
         assert!(!beads.is_empty());
 
         // For a 10 mm span at 0.1 mm spacing, expecting ~100-140 diagonal passes
-        assert!(beads.len() >= 80, "Tight 0.1mm spacing must yield high pass count, got {}", beads.len());
+        assert!(
+            beads.len() >= 80,
+            "Tight 0.1mm spacing must yield high pass count, got {}",
+            beads.len()
+        );
 
         for bead in &beads {
             assert_eq!(bead.role_tag, "Ironing::Pass");
             assert_eq!(bead.vertices.len(), 2);
-            assert!((bead.vertices[0].height_mm - 0.02).abs() < 1e-4, "Height must reflect 10% flow ratio");
+            assert!(
+                (bead.vertices[0].height_mm - 0.02).abs() < 1e-4,
+                "Height must reflect 10% flow ratio"
+            );
             assert_eq!(bead.vertices[0].width_mm, 0.10);
         }
     }

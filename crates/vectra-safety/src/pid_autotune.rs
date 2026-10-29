@@ -137,7 +137,9 @@ impl PidAutotuner {
                 // Initial ramp to target
                 if current_temp_c >= upper_threshold {
                     self.is_heating = false;
-                    self.state = AutotuneState::RelayOscillating { cycles_completed: 0 };
+                    self.state = AutotuneState::RelayOscillating {
+                        cycles_completed: 0,
+                    };
                     self.cycle_start_time = self.elapsed_time_sec;
                     self.current_cycle_min = current_temp_c;
                     self.current_cycle_max = current_temp_c;

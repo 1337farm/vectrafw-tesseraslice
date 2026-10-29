@@ -128,8 +128,8 @@ impl StallGuardTuner {
         steps_per_mm: f32,
         margin_ratio: f32,
     ) -> Result<StallGuardTuneResult, &'static str> {
-        let stats = Self::compute_stats(free_motion_samples)
-            .ok_or("Empty StallGuard sample slice")?;
+        let stats =
+            Self::compute_stats(free_motion_samples).ok_or("Empty StallGuard sample slice")?;
 
         if stats.min_sg == 0 {
             return Err("Motor stalled during free motion baseline sweep");
@@ -158,8 +158,10 @@ impl StallGuardTuner {
         let recommended_tcoolthrs = ((tstep_nominal as f32 * 1.43) as u32).min(0x000F_FFFF);
 
         // Generate authenticated TMC2209 single-wire write datagrams
-        let sgthrs_datagram = Tmc2209WriteDatagram::new_write(REG_SGTHRS, recommended_sgthrs as u32);
-        let tcoolthrs_datagram = Tmc2209WriteDatagram::new_write(REG_TCOOLTHRS, recommended_tcoolthrs);
+        let sgthrs_datagram =
+            Tmc2209WriteDatagram::new_write(REG_SGTHRS, recommended_sgthrs as u32);
+        let tcoolthrs_datagram =
+            Tmc2209WriteDatagram::new_write(REG_TCOOLTHRS, recommended_tcoolthrs);
 
         Ok(StallGuardTuneResult {
             axis,
@@ -211,7 +213,11 @@ impl StallGuardTuner {
         HomingTraceEvaluation {
             stall_detected,
             stall_trigger_idx,
-            min_clearance_counts: if min_clearance == i32::MAX { 0 } else { min_clearance },
+            min_clearance_counts: if min_clearance == i32::MAX {
+                0
+            } else {
+                min_clearance
+            },
             false_trigger,
         }
     }

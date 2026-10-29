@@ -9,8 +9,8 @@
 //! to normalized Pareto weights $\mathbf{w} \in [0, 1]^5$ and bounded region overrides.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::intent_solver::{IntentVector, RegionModifier};
+use alloc::vec::Vec;
 
 /// Formal GGML BNF (`GBNF`) grammar locking local SLM generation strictly to valid
 /// `TesseraSlice` intent JSON structures (Specification Section 6 & White Paper Section 8).
@@ -149,7 +149,9 @@ impl NeuroSymbolicSlmCompiler {
     }
 
     fn extract_f32_field(json: &str, key: &str) -> Result<f32, &'static str> {
-        let pos = json.find(key).ok_or("Missing required numeric field in SLM JSON")?;
+        let pos = json
+            .find(key)
+            .ok_or("Missing required numeric field in SLM JSON")?;
         let after = &json[pos + key.len()..];
         let colon = after.find(':').ok_or("Missing colon after field key")?;
         let val_slice = after[colon + 1..].trim_start();
@@ -162,7 +164,9 @@ impl NeuroSymbolicSlmCompiler {
     }
 
     fn parse_region_modifier_object(obj: &str) -> Result<RegionModifier, &'static str> {
-        let bbox_pos = obj.find("\"bbox\"").ok_or("Missing bbox in region modifier")?;
+        let bbox_pos = obj
+            .find("\"bbox\"")
+            .ok_or("Missing bbox in region modifier")?;
         let after_bbox = &obj[bbox_pos..];
         let b_start = after_bbox.find('[').ok_or("Missing '[' for bbox")?;
         let b_end = after_bbox.find(']').ok_or("Missing ']' for bbox")?;
@@ -254,11 +258,16 @@ mod tests {
 
     #[test]
     fn test_compile_natural_language_prompt_keywords() {
-        let r1 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("strength structural bracket shear tough load");
+        let r1 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt(
+            "strength structural bracket shear tough load",
+        );
         assert!(r1.intent.strength > 0.5);
-        let r2 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("fast draft rapid speed");
+        let r2 =
+            NeuroSymbolicSlmCompiler::compile_natural_language_prompt("fast draft rapid speed");
         assert!(r2.intent.speed > 0.5);
-        let r3 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("fine detail precision smooth quality");
+        let r3 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt(
+            "fine detail precision smooth quality",
+        );
         assert!(r3.intent.quality > 0.5);
         let r4 = NeuroSymbolicSlmCompiler::compile_natural_language_prompt("light economy minimal");
         assert!(r4.intent.economy > 0.5);
@@ -270,8 +279,12 @@ mod tests {
 
     #[test]
     fn test_eq_ignore_ascii_case() {
-        assert!(NeuroSymbolicSlmCompiler::eq_ignore_ascii_case("Hello", "hello"));
-        assert!(!NeuroSymbolicSlmCompiler::eq_ignore_ascii_case("Hello", "world"));
+        assert!(NeuroSymbolicSlmCompiler::eq_ignore_ascii_case(
+            "Hello", "hello"
+        ));
+        assert!(!NeuroSymbolicSlmCompiler::eq_ignore_ascii_case(
+            "Hello", "world"
+        ));
     }
 
     #[test]

@@ -8,9 +8,9 @@
 //! (`#[repr(C, align(64))]`) matching the ARM Cortex-A7 L1 data cache line size, paired
 //! with Release/Acquire atomic ordering and hardware `dmb sy` memory barriers.
 
+use crate::boot::memory_barrier_dmb;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use crate::boot::memory_barrier_dmb;
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
 /// Issues an ARMv7-A `dmb sy` memory barrier.
@@ -204,7 +204,9 @@ impl<const N: usize> VectraIrRingBuffer<N> {
         }
 
         dmb_sy();
-        self.head.0.store(head.wrapping_add(to_push), Ordering::Release);
+        self.head
+            .0
+            .store(head.wrapping_add(to_push), Ordering::Release);
         to_push
     }
 
@@ -231,7 +233,9 @@ impl<const N: usize> VectraIrRingBuffer<N> {
         }
 
         dmb_sy();
-        self.tail.0.store(tail.wrapping_add(to_pop), Ordering::Release);
+        self.tail
+            .0
+            .store(tail.wrapping_add(to_pop), Ordering::Release);
         to_pop
     }
 

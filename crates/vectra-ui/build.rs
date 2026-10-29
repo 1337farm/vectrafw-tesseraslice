@@ -37,10 +37,10 @@ fn main() {
 
     for ch_code in 0x20..=0x7E {
         let ch = ch_code as u8 as char;
-        let glyph = font
-            .glyph(ch)
-            .scaled(scale)
-            .positioned(rusttype::Point { x: 0.0, y: BASELINE_Y });
+        let glyph = font.glyph(ch).scaled(scale).positioned(rusttype::Point {
+            x: 0.0,
+            y: BASELINE_Y,
+        });
 
         let mut bitmap = vec![0u8; (CELL_W * CELL_H) as usize];
 

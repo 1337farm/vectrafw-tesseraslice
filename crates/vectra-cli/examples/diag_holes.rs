@@ -18,8 +18,9 @@ fn main() {
     let stl_bytes = fs::read(&args[1]).expect("read STL");
     let want: u32 = args[2].parse().unwrap();
 
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
-        .expect("slice");
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
+            .expect("slice");
     // The report keeps a bounded sample (first 16 layers plus the final one), so a layer
     // outside it is interpolated between its nearest sampled neighbours. Assuming a fixed
     // layer height here would silently drift with the profile and adaptive layer heights.
@@ -194,7 +195,10 @@ fn main() {
             }
             true
         });
-        println!("  pipeline survivors after EFC+filters: {}", perimeters.len());
+        println!(
+            "  pipeline survivors after EFC+filters: {}",
+            perimeters.len()
+        );
 
         let (rings, _) = generate_multiwall_perimeters_around_hole(c, 5, 0.4);
         println!(
@@ -217,7 +221,11 @@ fn main() {
                 }
             }
             let leaves_parent = parents[i]
-                .map(|p| ring.vertices.iter().any(|v| !point_in_polygon_vertices(v[0], v[1], &contours[p].vertices)))
+                .map(|p| {
+                    ring.vertices
+                        .iter()
+                        .any(|v| !point_in_polygon_vertices(v[0], v[1], &contours[p].vertices))
+                })
                 .unwrap_or(false);
             println!(
                 "    ring {k}: n={} area={:.2} self_intrudes={bad_self} overlaps_voids={overlaps:?} leaves_parent={leaves_parent}",

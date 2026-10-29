@@ -68,10 +68,7 @@ fn straight_bead_filament_matches_deposited_volume() {
 fn tapered_span_is_charged_the_mean_cross_section() {
     let length_mm = 10.0;
     let (w0, w1, h) = (0.25, 0.65, 0.20);
-    let bead = open_bead(vec![
-        vertex(0.0, 0.0, w0, h),
-        vertex(length_mm, 0.0, w1, h),
-    ]);
+    let bead = open_bead(vec![vertex(0.0, 0.0, w0, h), vertex(length_mm, 0.0, w1, h)]);
     let expected = length_mm * h * (w0 + w1) * 0.5 / filament_area_mm2();
     let actual = estimate(vec![bead]);
     assert!(

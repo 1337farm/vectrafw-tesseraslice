@@ -204,10 +204,7 @@ impl ToolheadSkyhookKalmanFilter {
         const MG_TO_MMS2: f32 = 9.80665;
         let meas_x = (frame.accel_x_mg as f32) * MG_TO_MMS2;
         let meas_y = (frame.accel_y_mg as f32) * MG_TO_MMS2;
-        let raw_res = [
-            meas_x - cmd_accel_xy_mms2[0],
-            meas_y - cmd_accel_xy_mms2[1],
-        ];
+        let raw_res = [meas_x - cmd_accel_xy_mms2[0], meas_y - cmd_accel_xy_mms2[1]];
 
         // 1. Scalar Kalman filter state update per axis
         for axis in 0..2 {
@@ -235,4 +232,3 @@ impl Default for ToolheadSkyhookKalmanFilter {
         Self::new()
     }
 }
-

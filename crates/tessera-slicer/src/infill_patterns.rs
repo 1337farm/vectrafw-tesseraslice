@@ -10,11 +10,11 @@
 //! - `Gyroid`: Continuous Triply Periodic Minimal Surface delegated to `GyroidLatticeInfillPass`.
 
 extern crate alloc;
-use alloc::vec;
-use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::{point_in_polygon, GyroidLatticeInfillPass};
 use crate::mesh_slicer::PolygonContour2D;
+use alloc::vec;
+use alloc::vec::Vec;
 use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
 
 /// Supported infill pattern architectures.
@@ -147,13 +147,17 @@ impl MultiPatternInfillGenerator {
                                 let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
                                 let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
                                 let hs = hix * ux + hiy * uy;
-                                if !hole_s_hits.iter().any(|&prev: &f64| (prev - hs).abs() < 1e-4) {
+                                if !hole_s_hits
+                                    .iter()
+                                    .any(|&prev: &f64| (prev - hs).abs() < 1e-4)
+                                {
                                     hole_s_hits.push(hs);
                                 }
                             }
                         }
                     }
-                    hole_s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
                     let mut next_intervals = Vec::new();
                     for &(int_s0, int_s1) in &intervals {
@@ -312,7 +316,7 @@ impl MultiPatternInfillGenerator {
                         if !visited[nxt] {
                             let ov = (all_segments[curr].s1.min(all_segments[nxt].s1)
                                 - all_segments[curr].s0.max(all_segments[nxt].s0))
-                                .max(0.0);
+                            .max(0.0);
                             candidates.push((ov, nxt));
                         }
                     }
@@ -331,7 +335,9 @@ impl MultiPatternInfillGenerator {
                     }
 
                     // Sort candidates by overlap descending (best continuation first)
-                    candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal));
+                    candidates.sort_by(|a, b| {
+                        b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal)
+                    });
 
                     let best_next = candidates[0].1;
                     // Push alternative branches to backtrack stack
@@ -361,14 +367,20 @@ impl MultiPatternInfillGenerator {
 
             let reverse = match (unidirectional, last_end) {
                 (false, Some(le)) => {
-                    let sq = |a: [f64; 2]| (a[0] - le[0]) * (a[0] - le[0]) + (a[1] - le[1]) * (a[1] - le[1]);
+                    let sq = |a: [f64; 2]| {
+                        (a[0] - le[0]) * (a[0] - le[0]) + (a[1] - le[1]) * (a[1] - le[1])
+                    };
                     let ds = sq(p_start);
                     let de = sq(p_end);
                     de < ds
                 }
                 _ => false,
             };
-            let (v_from, v_to) = if reverse { (p_end, p_start) } else { (p_start, p_end) };
+            let (v_from, v_to) = if reverse {
+                (p_end, p_start)
+            } else {
+                (p_start, p_end)
+            };
             last_end = Some(v_to);
 
             beads.push(ExtrusionBeadComponent {
@@ -531,15 +543,13 @@ impl MultiPatternInfillGenerator {
                 let gyroid = GyroidLatticeInfillPass::new(cell_size, 0.0);
                 gyroid.generate_infill_beads_for_contour(contour, z_mm, layer_height_mm, width_mm)
             }
-            InfillPatternKind::MonotonicSolid => {
-                Self::generate_monotonic_solid_skin(
-                    contour,
-                    z_mm,
-                    layer_index,
-                    layer_height_mm,
-                    width_mm,
-                )
-            }
+            InfillPatternKind::MonotonicSolid => Self::generate_monotonic_solid_skin(
+                contour,
+                z_mm,
+                layer_index,
+                layer_height_mm,
+                width_mm,
+            ),
             InfillPatternKind::Grid => {
                 // Crossed orthogonal lines at 45 deg and 135 deg
                 let mut beads = Self::generate_parallel_scanlines(
@@ -711,15 +721,13 @@ impl MultiPatternInfillGenerator {
 
                 beads
             }
-            InfillPatternKind::SchwarzDiamond => {
-                Self::generate_schwarz_diamond_infill(
-                    contour,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    spacing_mm,
-                )
-            }
+            InfillPatternKind::SchwarzDiamond => Self::generate_schwarz_diamond_infill(
+                contour,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                spacing_mm,
+            ),
             InfillPatternKind::AdaptiveCubic => {
                 // Adaptive Cubic: base cubic lattice supplemented by high-density boundary ribs
                 let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
@@ -802,10 +810,18 @@ impl MultiPatternInfillGenerator {
         let mut min_y = f64::MAX;
         let mut max_y = f64::MIN;
         for p in &contour.vertices {
-            if p[0] < min_x { min_x = p[0]; }
-            if p[0] > max_x { max_x = p[0]; }
-            if p[1] < min_y { min_y = p[1]; }
-            if p[1] > max_y { max_y = p[1]; }
+            if p[0] < min_x {
+                min_x = p[0];
+            }
+            if p[0] > max_x {
+                max_x = p[0];
+            }
+            if p[1] < min_y {
+                min_y = p[1];
+            }
+            if p[1] > max_y {
+                max_y = p[1];
+            }
         }
 
         if max_x <= min_x || max_y <= min_y {
@@ -861,10 +877,18 @@ impl MultiPatternInfillGenerator {
                 let v3 = get_val(&grid, i, j + 1);
 
                 let mut case_idx = 0;
-                if v0 >= 0.0 { case_idx |= 1; }
-                if v1 >= 0.0 { case_idx |= 2; }
-                if v2 >= 0.0 { case_idx |= 4; }
-                if v3 >= 0.0 { case_idx |= 8; }
+                if v0 >= 0.0 {
+                    case_idx |= 1;
+                }
+                if v1 >= 0.0 {
+                    case_idx |= 2;
+                }
+                if v2 >= 0.0 {
+                    case_idx |= 4;
+                }
+                if v3 >= 0.0 {
+                    case_idx |= 8;
+                }
 
                 if case_idx == 0 || case_idx == 15 {
                     continue;
@@ -953,7 +977,9 @@ impl MultiPatternInfillGenerator {
         let mut beads = Vec::new();
 
         for i in 0..segments.len() {
-            if used[i] { continue; }
+            if used[i] {
+                continue;
+            }
             used[i] = true;
             let mut poly = vec![segments[i].p0, segments[i].p1];
 
@@ -962,7 +988,9 @@ impl MultiPatternInfillGenerator {
                 extended = false;
                 let last = *poly.last().unwrap();
                 for j in 0..segments.len() {
-                    if used[j] { continue; }
+                    if used[j] {
+                        continue;
+                    }
                     if dist_sq(last, segments[j].p0) <= tol_sq {
                         used[j] = true;
                         poly.push(segments[j].p1);

@@ -14,9 +14,7 @@ extern crate alloc;
 use alloc::string::String;
 use vectra_safety::filament_fault::{FilamentAction, FilamentVerdict};
 use vectra_safety::filament_monitor::FilamentStatus;
-use vectra_safety::plr_journal::{
-    PlrSnapshotRecord, PowerLossRecoveryJournal, RecoveryPlan,
-};
+use vectra_safety::plr_journal::{PlrSnapshotRecord, PowerLossRecoveryJournal, RecoveryPlan};
 
 /// Discrete states in the host print job lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,28 +31,17 @@ pub enum JobState {
 /// Events driving transitions in the print job state machine.
 #[derive(Clone, Debug, PartialEq)]
 pub enum JobEvent {
-    Start {
-        filename: String,
-        total_layers: u32,
-    },
+    Start { filename: String, total_layers: u32 },
     HeatingComplete,
-    Pause {
-        reason: &'static str,
-    },
+    Pause { reason: &'static str },
     Resume,
-    CompleteLayer {
-        layer_index: u32,
-    },
+    CompleteLayer { layer_index: u32 },
     JobFinished,
     Cancel,
     CleanupDone,
-    Fault {
-        code: u16,
-    },
+    Fault { code: u16 },
     PowerLoss,
-    BeginRecovery {
-        snapshot: PlrSnapshotRecord,
-    },
+    BeginRecovery { snapshot: PlrSnapshotRecord },
     RecoveryComplete,
 }
 
@@ -103,7 +90,7 @@ impl JobManager {
             total_layers: 0,
             pause_reason: None,
             fault_code: None,
-            snapshot_layer_interval: 1, // Default snapshot every layer
+            snapshot_layer_interval: 1,   // Default snapshot every layer
             snapshot_time_interval_s: 30, // or every 30 seconds
             last_snapshot_layer: 0,
             last_snapshot_time_s: 0,
@@ -132,7 +119,13 @@ impl JobManager {
         };
         match (current, event) {
             // Idle -> Start -> Heating
-            (JobState::Idle, JobEvent::Start { filename, total_layers }) => {
+            (
+                JobState::Idle,
+                JobEvent::Start {
+                    filename,
+                    total_layers,
+                },
+            ) => {
                 self.filename = filename;
                 self.current_layer = 0;
                 self.total_layers = total_layers;
@@ -361,8 +354,14 @@ impl JobManager {
             return None;
         }
 
-        let layer_due = layer_index >= self.last_snapshot_layer.saturating_add(self.snapshot_layer_interval);
-        let time_due = time_s >= self.last_snapshot_time_s.saturating_add(self.snapshot_time_interval_s);
+        let layer_due = layer_index
+            >= self
+                .last_snapshot_layer
+                .saturating_add(self.snapshot_layer_interval);
+        let time_due = time_s
+            >= self
+                .last_snapshot_time_s
+                .saturating_add(self.snapshot_time_interval_s);
 
         if !layer_due && !time_due && self.snapshot_sequence > 0 {
             return None;
@@ -397,7 +396,10 @@ impl JobManager {
 
     /// Generates a power-loss recovery plan from the last recorded snapshot.
     pub fn build_recovery_plan_from_latest(&self) -> Result<RecoveryPlan, JobStateError> {
-        let snap = self.latest_snapshot.as_ref().ok_or(JobStateError::NoActiveJob)?;
+        let snap = self
+            .latest_snapshot
+            .as_ref()
+            .ok_or(JobStateError::NoActiveJob)?;
         Ok(PowerLossRecoveryJournal::build_recovery_plan(snap))
     }
 }
