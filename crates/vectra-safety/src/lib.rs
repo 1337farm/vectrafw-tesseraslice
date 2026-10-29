@@ -35,12 +35,12 @@ mod tests {
         let verdict = gate.verify_segment(
             start_xyz_mm,
             target_xyz_mm,
-            100.0, // commanded_vel_mm_s
+            100.0,  // commanded_vel_mm_s
             5000.0, // commanded_accel_mm_s2
-            10.0, // volumetric_flow_mm3_s
-            210.0, // hotend_temp_c
-            170.0, // material_min_extrude_temp_c
-            30.0, // material_max_melt_rate_mm3_s
+            10.0,   // volumetric_flow_mm3_s
+            210.0,  // hotend_temp_c
+            170.0,  // material_min_extrude_temp_c
+            30.0,   // material_max_melt_rate_mm3_s
         );
 
         assert_eq!(verdict, SafetyGateVerdict::Approved);
@@ -54,14 +54,20 @@ mod tests {
             }
         }
 
-        assert_eq!(updated_cells, 21, "20mm line updates exactly 21 discrete grid cells");
+        assert_eq!(
+            updated_cells, 21,
+            "20mm line updates exactly 21 discrete grid cells"
+        );
 
         let dx = target_xyz_mm[0] - start_xyz_mm[0];
         let dy = target_xyz_mm[1] - start_xyz_mm[1];
         let dz = target_xyz_mm[2] - start_xyz_mm[2];
-        let seg_len = vectra_core::math::sqrt_f64(dx*dx + dy*dy + dz*dz);
+        let seg_len = vectra_core::math::sqrt_f64(dx * dx + dy * dy + dz * dz);
         let num_steps = vectra_core::math::ceil_f64(seg_len / 0.5) as usize;
-        assert_eq!(num_steps, 40, "Exactly 40 intermediate steps/cells are generated");
+        assert_eq!(
+            num_steps, 40,
+            "Exactly 40 intermediate steps/cells are generated"
+        );
     }
 
     #[test]
@@ -230,7 +236,10 @@ mod tests {
                 break;
             }
         }
-        assert!(tripped, "Decoupled thermistor with fan active must still trip shutdown");
+        assert!(
+            tripped,
+            "Decoupled thermistor with fan active must still trip shutdown"
+        );
     }
 
     #[test]
@@ -295,10 +304,17 @@ mod tests {
             }
         }
 
-        assert!(converged, "PID autotuner must converge within simulation window");
+        assert!(
+            converged,
+            "PID autotuner must converge within simulation window"
+        );
         let results = tuner.results().expect("Results must be available");
         assert!(results.ku > 0.0, "Ku must be positive, got {}", results.ku);
-        assert!(results.tu_sec > 0.5, "Tu must be positive, got {}", results.tu_sec);
+        assert!(
+            results.tu_sec > 0.5,
+            "Tu must be positive, got {}",
+            results.tu_sec
+        );
 
         // Classic ZN
         assert!(results.classic_zn.kp > 0.0);
@@ -323,11 +339,11 @@ mod tests {
             magic: PLR_MAGIC,
             sequence: 12345,
             active_spline_id: 42,
-            u_norm_q32: 0x8000_0000, // u = 0.5
-            x_nm: 110_000_000,       // 110.0 mm
-            y_nm: 120_500_000,       // 120.5 mm
-            z_nm: 1_200_000,         // 1.2 mm
-            e_nm: 50_000_000,        // 50.0 mm
+            u_norm_q32: 0x8000_0000,    // u = 0.5
+            x_nm: 110_000_000,          // 110.0 mm
+            y_nm: 120_500_000,          // 120.5 mm
+            z_nm: 1_200_000,            // 1.2 mm
+            e_nm: 50_000_000,           // 50.0 mm
             hotend_target_deci_c: 2150, // 215.0 C
             bed_target_deci_c: 600,     // 60.0 C
             fan_pwm: 180,
@@ -371,9 +387,15 @@ mod tests {
             }
             _ => panic!("Step 1 must be HeatNozzle"),
         }
-        assert_eq!(plan.steps[2], RecoveryOperation::LiftZRelativeMm { delta_z_mm: 2.0 });
+        assert_eq!(
+            plan.steps[2],
+            RecoveryOperation::LiftZRelativeMm { delta_z_mm: 2.0 }
+        );
         assert_eq!(plan.steps[3], RecoveryOperation::HomeXYOnly);
-        assert_eq!(plan.steps[4], RecoveryOperation::PrimeExtruderRelativeMm { delta_e_mm: 3.0 });
+        assert_eq!(
+            plan.steps[4],
+            RecoveryOperation::PrimeExtruderRelativeMm { delta_e_mm: 3.0 }
+        );
         match plan.steps[5] {
             RecoveryOperation::MoveToXYAbsoluteMm { x_mm, y_mm } => {
                 assert!((x_mm - 110.0).abs() < 1e-4);
@@ -388,7 +410,10 @@ mod tests {
             _ => panic!("Step 6 must be LowerZAbsoluteMm"),
         }
         match plan.steps[7] {
-            RecoveryOperation::ResumeSpline { spline_id, u_norm_q32 } => {
+            RecoveryOperation::ResumeSpline {
+                spline_id,
+                u_norm_q32,
+            } => {
                 assert_eq!(spline_id, 42);
                 assert_eq!(u_norm_q32, 0x8000_0000);
             }
@@ -425,8 +450,12 @@ mod tests {
         let mut pkt = VirSegmentPacket128::default();
         pkt.segment_id = 42;
         pkt.seal();
-        assert!(PowerLossRecoveryJournal::verify_restored_spline_packet(&pkt, 42));
-        assert!(!PowerLossRecoveryJournal::verify_restored_spline_packet(&pkt, 43));
+        assert!(PowerLossRecoveryJournal::verify_restored_spline_packet(
+            &pkt, 42
+        ));
+        assert!(!PowerLossRecoveryJournal::verify_restored_spline_packet(
+            &pkt, 43
+        ));
     }
 
     #[test]
@@ -476,7 +505,10 @@ mod tests {
                 break;
             }
         }
-        assert!(clog_tripped, "Must detect nozzle clog / stall under high flow and low SG");
+        assert!(
+            clog_tripped,
+            "Must detect nozzle clog / stall under high flow and low SG"
+        );
     }
 
     #[test]
@@ -523,7 +555,10 @@ mod tests {
                 break;
             }
         }
-        assert!(max_err_tripped, "Max error latch must trip after 10s of excessive deviation");
+        assert!(
+            max_err_tripped,
+            "Max error latch must trip after 10s of excessive deviation"
+        );
         assert!(wd.is_faulted());
 
         // 3. Hotend heating rate trip (heater disconnected / open-circuit)
@@ -538,25 +573,35 @@ mod tests {
                 break;
             }
         }
-        assert!(heat_rate_tripped, "Watchdog must trip on heating rate when duty > 90% without rise");
+        assert!(
+            heat_rate_tripped,
+            "Watchdog must trip on heating rate when duty > 90% without rise"
+        );
 
         // 4. Bed watchdog testing (different thermal time constant)
         let mut bed_wd = ThermalRunawayWatchdog::new(ThermalRunawayConfig::bed_default());
-        let _ = bed_wd.update(60.0, 25.0, 1.0, 0.10).expect("bed heating up");
+        let _ = bed_wd
+            .update(60.0, 25.0, 1.0, 0.10)
+            .expect("bed heating up");
         assert_eq!(bed_wd.state, ThermalWatchdogState::HeatingUp);
 
         // Bed heats slowly at 0.20 °C/s (exceeds min rate 0.10 °C/s) -> does not trip
         let mut bed_temp = 25.0f32;
         for _ in 0..150 {
             bed_temp += 0.20 * 0.10;
-            let _ = bed_wd.update(60.0, bed_temp, 0.95, 0.10).expect("bed heating ok");
+            let _ = bed_wd
+                .update(60.0, bed_temp, 0.95, 0.10)
+                .expect("bed heating ok");
         }
         assert_eq!(bed_wd.state, ThermalWatchdogState::HeatingUp);
 
         // Ceiling trip
         let mut ceiling_wd = ThermalRunawayWatchdog::new(ThermalRunawayConfig::hotend_default());
         let ceil_res = ceiling_wd.update(210.0, 285.0, 0.0, 0.10);
-        assert!(matches!(ceil_res, Err(ThermalRunawayFault::OverTemperatureCeiling { .. })));
+        assert!(matches!(
+            ceil_res,
+            Err(ThermalRunawayFault::OverTemperatureCeiling { .. })
+        ));
     }
 
     #[test]
@@ -572,7 +617,11 @@ mod tests {
         assert_eq!(report.total_count, TOTAL_SELF_TEST_ITEMS);
 
         for item in &report.items {
-            assert!(item.passed, "Diagnostic check '{}' failed: {}", item.name, item.detail);
+            assert!(
+                item.passed,
+                "Diagnostic check '{}' failed: {}",
+                item.name, item.detail
+            );
             assert!(item.fault_code > 0);
         }
     }
@@ -592,7 +641,10 @@ mod tests {
         // Severe cold extrusion / blockage: 40 MPa exceeds motor torque limit at 600 mm/s (~11.1 MPa)
         let v_clamped = gate.validate_backpressure_torque(4.0e7, 600.0);
         match v_clamped {
-            SafetyGateVerdict::Clamped { speed_scale_factor, reason } => {
+            SafetyGateVerdict::Clamped {
+                speed_scale_factor,
+                reason,
+            } => {
                 assert!(speed_scale_factor < 0.50);
                 assert!(reason.contains("Capillary backpressure exceeded"));
             }
@@ -618,7 +670,10 @@ mod tests {
                 break;
             }
         }
-        assert!(!tripped, "Observer with advective awareness must not trigger false runaway");
+        assert!(
+            !tripped,
+            "Observer with advective awareness must not trigger false runaway"
+        );
     }
 
     #[test]
@@ -634,10 +689,19 @@ mod tests {
         let hotend_duty = 1.0; // 50W
         let requested_bed_duty = 1.0; // 250W
         let accel_mm_s2 = 20_000.0; // max accel
-        let (capped_duty, total_power) = governor.govern_bed_pwm_for_psu_headroom(requested_bed_duty, hotend_duty, accel_mm_s2);
+        let (capped_duty, total_power) =
+            governor.govern_bed_pwm_for_psu_headroom(requested_bed_duty, hotend_duty, accel_mm_s2);
 
-        assert!(total_power <= 330.01, "Total power must not exceed 330W ceiling: got {}", total_power);
-        assert!(capped_duty < 1.0, "Bed PWM should be throttled under peak load: got {}", capped_duty);
+        assert!(
+            total_power <= 330.01,
+            "Total power must not exceed 330W ceiling: got {}",
+            total_power
+        );
+        assert!(
+            capped_duty < 1.0,
+            "Bed PWM should be throttled under peak load: got {}",
+            capped_duty
+        );
 
         // Encode opcode 0xB4 frame
         let frame = governor.encode_uart5_throttle_frame(capped_duty);
@@ -659,9 +723,15 @@ mod tests {
         for _ in 0..40 {
             t_sim += 0.35; // Sensor warming up
             let res = kalman.step_kalman(153.0, 0.0, t_sim, dt, 50.0);
-            assert!(res.is_ok(), "Nominal tracking must not trigger safety faults");
+            assert!(
+                res.is_ok(),
+                "Nominal tracking must not trigger safety faults"
+            );
             let (t_core, t_sensor) = res.unwrap();
-            assert!(t_core >= t_sensor, "Core must be hotter than or equal to sensor");
+            assert!(
+                t_core >= t_sensor,
+                "Core must be hotter than or equal to sensor"
+            );
         }
         assert!(kalman.t_core_c > 35.0);
     }
@@ -685,7 +755,10 @@ mod tests {
             }
         }
 
-        assert!(detected_fault.is_some(), "Must detect decoupling fault within 500 ms");
+        assert!(
+            detected_fault.is_some(),
+            "Must detect decoupling fault within 500 ms"
+        );
         let (fault, trip_time) = detected_fault.unwrap();
         assert_eq!(fault.fault_code, 0x204);
         assert!(

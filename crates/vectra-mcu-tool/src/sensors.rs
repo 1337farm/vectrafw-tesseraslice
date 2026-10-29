@@ -65,9 +65,8 @@ pub fn fast_ln_f32(x: f32) -> f32 {
 
     let s = (m - 1.0) / (m + 1.0);
     let s2 = s * s;
-    let poly = s * (2.0
-        + s2 * (0.666666667
-            + s2 * (0.400000000 + s2 * (0.285714286 + s2 * 0.222222222))));
+    let poly =
+        s * (2.0 + s2 * (0.666666667 + s2 * (0.400000000 + s2 * (0.285714286 + s2 * 0.222222222))));
     poly + (exp as f32) * core::f32::consts::LN_2
 }
 
@@ -232,10 +231,7 @@ impl ToolheadSensorSuite {
     ///
     /// Updates the 16-sample boxcar filter, performs 4-sample fault debouncing,
     /// and converts valid counts to degrees Celsius ($^\circ\text{C}$).
-    pub fn push_hotend_adc_sample(
-        &mut self,
-        raw_12bit: u16,
-    ) -> Result<f32, HotendThermistorFault> {
+    pub fn push_hotend_adc_sample(&mut self, raw_12bit: u16) -> Result<f32, HotendThermistorFault> {
         // 1. Open/short fault debouncer
         if raw_12bit >= HOTEND_OPEN_CIRCUIT_ADC {
             self.open_circuit_debounce = self.open_circuit_debounce.saturating_add(1);
@@ -296,7 +292,8 @@ impl ToolheadSensorSuite {
         rpm: u16,
         current_ma: u16,
     ) -> Result<(), FanFault> {
-        self.part_blower_pb5.update_health(commanded_pwm, rpm, current_ma)
+        self.part_blower_pb5
+            .update_health(commanded_pwm, rpm, current_ma)
     }
 
     /// Returns true if all toolhead sensors and fans are operating normally.

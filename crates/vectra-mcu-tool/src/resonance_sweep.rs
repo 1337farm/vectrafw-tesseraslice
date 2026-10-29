@@ -19,7 +19,8 @@ pub const CHIRP_END_FREQ_HZ: f32 = 133.0;
 /// Rate of frequency increase in Hertz per second ($1.0\text{ Hz/s}$).
 pub const CHIRP_RATE_HZ_PER_SEC: f32 = 1.0;
 /// Total sweep duration in seconds ($132.0\text{ s}$).
-pub const CHIRP_DURATION_SEC: f32 = (CHIRP_END_FREQ_HZ - CHIRP_START_FREQ_HZ) / CHIRP_RATE_HZ_PER_SEC;
+pub const CHIRP_DURATION_SEC: f32 =
+    (CHIRP_END_FREQ_HZ - CHIRP_START_FREQ_HZ) / CHIRP_RATE_HZ_PER_SEC;
 
 /// Default peak excitation acceleration amplitude ($1500.0\text{ mm/s}^2$).
 pub const DEFAULT_EXCITATION_ACCEL_MMS2: f32 = 1500.0;

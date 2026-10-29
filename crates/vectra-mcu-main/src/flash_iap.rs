@@ -47,21 +47,21 @@ pub const FLASH_KEY2: u32 = 0xCDEF_89AB;
 
 /// Flash Control Register bit definitions.
 pub mod flash_ctrl_bits {
-    pub const PG: u32 = 1 << 0;     // Programming
-    pub const PER: u32 = 1 << 1;    // Page Erase
-    pub const MER: u32 = 1 << 2;    // Mass Erase
-    pub const OPTPG: u32 = 1 << 4;  // Option Byte Programming
-    pub const OPTER: u32 = 1 << 5;  // Option Byte Erase
-    pub const STRT: u32 = 1 << 6;   // Start Erase
-    pub const LOCK: u32 = 1 << 7;   // Flash Lock
+    pub const PG: u32 = 1 << 0; // Programming
+    pub const PER: u32 = 1 << 1; // Page Erase
+    pub const MER: u32 = 1 << 2; // Mass Erase
+    pub const OPTPG: u32 = 1 << 4; // Option Byte Programming
+    pub const OPTER: u32 = 1 << 5; // Option Byte Erase
+    pub const STRT: u32 = 1 << 6; // Start Erase
+    pub const LOCK: u32 = 1 << 7; // Flash Lock
 }
 
 /// Flash Status Register bit definitions.
 pub mod flash_sts_bits {
-    pub const BUSY: u32 = 1 << 0;     // Operation in progress
-    pub const PGERR: u32 = 1 << 2;    // Programming error
+    pub const BUSY: u32 = 1 << 0; // Operation in progress
+    pub const PGERR: u32 = 1 << 2; // Programming error
     pub const WRPRTERR: u32 = 1 << 4; // Write protection error
-    pub const EOP: u32 = 1 << 5;      // End of operation
+    pub const EOP: u32 = 1 << 5; // End of operation
 }
 
 /// Nations Tech N32G455 Flash Controller MMIO Register Block (`0x4002_2000`).

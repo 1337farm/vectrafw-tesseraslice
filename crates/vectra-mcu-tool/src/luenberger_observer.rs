@@ -43,9 +43,8 @@ impl HotendLuenbergerObserver {
         dt_sec: f32,
     ) -> f32 {
         // 1. Heat advected out by cold filament entering the melt zone (PLA: rho*Cp ~ 0.0021 J/(mm^3 * K))
-        let q_advection_w = 0.0021_f32
-            * volumetric_flow_mm3s.max(0.0)
-            * (self.t_melt_c - t_ambient_c);
+        let q_advection_w =
+            0.0021_f32 * volumetric_flow_mm3s.max(0.0) * (self.t_melt_c - t_ambient_c);
 
         // 2. Heat transferred from heater block to melt core
         let q_bm_w = (self.t_block_c - self.t_melt_c) / self.r_bm_k_per_w;
@@ -96,13 +95,8 @@ mod tests {
         // At steady state 215 C, 20.0 mm^3/s high-speed extrusion:
         // Advection heat loss = 0.0021 * 20 * (215 - 25) = 0.042 * 190 = 7.98 W
         let p_flow = obs_high_flow.update(
-            215.0,
-            215.0,
-            8.64,
-            20.0,  // 20 mm^3/s
-            0.0,
-            25.0,
-            0.010,
+            215.0, 215.0, 8.64, 20.0, // 20 mm^3/s
+            0.0, 25.0, 0.010,
         );
 
         // High volumetric flow must trigger additional feedforward heating power

@@ -43,7 +43,8 @@ impl ToolheadIsrDispatcher {
         y_pin_active: bool,
     ) -> Option<SplitMcuHomingInterruptFrame> {
         self.tim2_irq_count += 1;
-        self.executive.tick_10khz_endstops(x_pin_active, y_pin_active)
+        self.executive
+            .tick_10khz_endstops(x_pin_active, y_pin_active)
     }
 
     /// Handles the `EXTI1` interrupt on `eboard:PA1` from the LIS2DW12TR FIFO watermark threshold.
@@ -70,7 +71,8 @@ impl ToolheadIsrDispatcher {
         gpioa: &ToolGpioRegisterBlock,
         gpiob: &ToolGpioRegisterBlock,
     ) {
-        self.watchdog.cut_hotend_power_gate_pb7_and_pa8(gpioa, gpiob);
+        self.watchdog
+            .cut_hotend_power_gate_pb7_and_pa8(gpioa, gpiob);
         self.executive.extruder_hotend.emergency_disable_heater();
         self.usart1_timeout_count += 1;
     }

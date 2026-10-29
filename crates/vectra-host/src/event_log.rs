@@ -219,11 +219,7 @@ impl<const CAP: usize> EventLog<CAP> {
             return results;
         }
 
-        let start = if self.count < CAP {
-            0
-        } else {
-            self.head
-        };
+        let start = if self.count < CAP { 0 } else { self.head };
 
         for i in 0..self.count {
             let idx = (start + i) % CAP;
@@ -249,11 +245,7 @@ impl<const CAP: usize> EventLog<CAP> {
             return 0;
         }
 
-        let start = if self.count < CAP {
-            0
-        } else {
-            self.head
-        };
+        let start = if self.count < CAP { 0 } else { self.head };
 
         let mut offset = 0;
         for i in 0..self.count {

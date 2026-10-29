@@ -242,12 +242,15 @@ impl KalmanHeaterCoreObserver {
         let r_eff = self.r_th_k_per_w / (1.0 + self.k_fan_convection * fan_ratio);
 
         // Advective polymer melting power
-        let q_adv = (feedrate_mm_s.max(0.0) * 0.08 * 0.0018 * (self.t_core_c - self.ambient_temp_c)).max(0.0);
+        let q_adv =
+            (feedrate_mm_s.max(0.0) * 0.08 * 0.0018 * (self.t_core_c - self.ambient_temp_c))
+                .max(0.0);
 
         let a00 = -1.0 / (self.c_core_j_per_k * self.r_cs_k_per_w);
         let a01 = 1.0 / (self.c_core_j_per_k * self.r_cs_k_per_w);
         let a10 = 1.0 / (self.c_sensor_j_per_k * self.r_cs_k_per_w);
-        let a11 = -1.0 / (self.c_sensor_j_per_k * self.r_cs_k_per_w) - 1.0 / (self.c_sensor_j_per_k * r_eff);
+        let a11 = -1.0 / (self.c_sensor_j_per_k * self.r_cs_k_per_w)
+            - 1.0 / (self.c_sensor_j_per_k * r_eff);
 
         let f00 = 1.0 + a00 * dt;
         let f01 = a01 * dt;
@@ -288,7 +291,9 @@ impl KalmanHeaterCoreObserver {
         self.last_innovation = innovation;
 
         let core_sensor_spread = self.t_core_c - self.t_sensor_c;
-        let is_divergent = (duty_ratio > 0.40 && t_meas <= self.ambient_temp_c + 0.5 && self.t_core_c > t_meas + 1.0)
+        let is_divergent = (duty_ratio > 0.40
+            && t_meas <= self.ambient_temp_c + 0.5
+            && self.t_core_c > t_meas + 1.0)
             || (duty_ratio > 0.25 && innovation < -2.0)
             || (duty_ratio > 0.40 && core_sensor_spread > 45.0);
 

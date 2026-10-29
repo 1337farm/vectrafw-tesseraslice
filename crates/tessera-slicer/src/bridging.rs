@@ -70,17 +70,13 @@ impl BridgingPass {
         previous_contours: &[PolygonContour2D],
         width_mm: f64,
     ) -> Option<BridgeDirectionEvaluation> {
-        let candidate_angles = [
-            0.0,
-            PI as f64 * 0.25,
-            PI as f64 * 0.50,
-            PI as f64 * 0.75,
-        ];
+        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
 
         let mut best_eval: Option<BridgeDirectionEvaluation> = None;
 
         for &angle in &candidate_angles {
-            let spans = self.collect_bridge_spans(current_contour, previous_contours, angle, width_mm);
+            let spans =
+                self.collect_bridge_spans(current_contour, previous_contours, angle, width_mm);
             if spans.is_empty() {
                 continue;
             }

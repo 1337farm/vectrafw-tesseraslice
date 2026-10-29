@@ -6,8 +6,8 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
 use crate::spline_evaluator::QuinticSplineState;
+use alloc::vec::Vec;
 use vectra_core::math::{
     abs_f32, abs_f64, acos_f32, ceil_f32, cos_f32, hypot_f32, round_f32, sin_f32, sqrt_f32, TAU,
 };
@@ -311,8 +311,16 @@ impl LookaheadMotionPlanner {
         let (v_cruise, l_acc, l_cruise, l_dec) = if l_acc_req + l_dec_req > dist {
             // Triangular profile
             let v_peak = sqrt_f32(((2.0 * a * dist + v0 * v0 + v1 * v1) * 0.5).max(0.0));
-            let la = if v_peak > v0 { (v_peak * v_peak - v0 * v0) / (2.0 * a) } else { 0.0 };
-            let ld = if v_peak > v1 { (v_peak * v_peak - v1 * v1) / (2.0 * a) } else { 0.0 };
+            let la = if v_peak > v0 {
+                (v_peak * v_peak - v0 * v0) / (2.0 * a)
+            } else {
+                0.0
+            };
+            let ld = if v_peak > v1 {
+                (v_peak * v_peak - v1 * v1) / (2.0 * a)
+            } else {
+                0.0
+            };
             let lc = (dist - la - ld).max(0.0);
             (v_peak, la, lc, ld)
         } else {
@@ -353,16 +361,8 @@ impl LookaheadMotionPlanner {
             p0_start[2] + l_acc * u_dir[2],
         ];
         let e0_end = start_e_mm + block.delta_e * (l_acc / dist);
-        let pkt_acc = Self::create_quintic_phase(
-            p0_start,
-            p0_end,
-            v0,
-            v_cruise,
-            l_acc,
-            n_acc,
-            e0_end,
-            block,
-        );
+        let pkt_acc =
+            Self::create_quintic_phase(p0_start, p0_end, v0, v_cruise, l_acc, n_acc, e0_end, block);
         *next_id += 1;
 
         // Phase 1: Cruise
@@ -374,14 +374,7 @@ impl LookaheadMotionPlanner {
         ];
         let e1_end = e0_end + block.delta_e * (l_cruise / dist);
         let pkt_cruise = Self::create_quintic_phase(
-            p1_start,
-            p1_end,
-            v_cruise,
-            v_cruise,
-            l_cruise,
-            n_cruise,
-            e1_end,
-            block,
+            p1_start, p1_end, v_cruise, v_cruise, l_cruise, n_cruise, e1_end, block,
         );
         *next_id += 1;
 
@@ -389,16 +382,8 @@ impl LookaheadMotionPlanner {
         let p2_start = p1_end;
         let p2_end = block.end_pos;
         let e2_end = start_e_mm + block.delta_e;
-        let pkt_dec = Self::create_quintic_phase(
-            p2_start,
-            p2_end,
-            v_cruise,
-            v1,
-            l_dec,
-            n_dec,
-            e2_end,
-            block,
-        );
+        let pkt_dec =
+            Self::create_quintic_phase(p2_start, p2_end, v_cruise, v1, l_dec, n_dec, e2_end, block);
         *next_id += 1;
 
         [pkt_acc, pkt_cruise, pkt_dec]
@@ -719,12 +704,54 @@ impl From<QuinticSplineSegment> for QuinticSplineState {
 /// Uniform degree-5 B-Spline Basis Transfer Matrix $\mathbf{M}_5$ divided by $120$ ($5!$):
 /// Converts 6 local control points $\mathbf{Q}_{k-2..k+3}$ into monomial coefficients $\mathbf{c}_{k, 0..5} = \mathbf{M}_5 \mathbf{Q}_{k-2..k+3}$.
 pub const M5_BSPLINE_BASIS_DIV120: [[f32; 6]; 6] = [
-    [1.0 / 120.0, 26.0 / 120.0, 66.0 / 120.0, 26.0 / 120.0, 1.0 / 120.0, 0.0],
-    [-5.0 / 120.0, -50.0 / 120.0, 0.0, 50.0 / 120.0, 5.0 / 120.0, 0.0],
-    [10.0 / 120.0, 20.0 / 120.0, -60.0 / 120.0, 20.0 / 120.0, 10.0 / 120.0, 0.0],
-    [-10.0 / 120.0, 20.0 / 120.0, 0.0, -20.0 / 120.0, 10.0 / 120.0, 0.0],
-    [5.0 / 120.0, -20.0 / 120.0, 30.0 / 120.0, -20.0 / 120.0, 5.0 / 120.0, 0.0],
-    [-1.0 / 120.0, 5.0 / 120.0, -10.0 / 120.0, 10.0 / 120.0, -5.0 / 120.0, 1.0 / 120.0],
+    [
+        1.0 / 120.0,
+        26.0 / 120.0,
+        66.0 / 120.0,
+        26.0 / 120.0,
+        1.0 / 120.0,
+        0.0,
+    ],
+    [
+        -5.0 / 120.0,
+        -50.0 / 120.0,
+        0.0,
+        50.0 / 120.0,
+        5.0 / 120.0,
+        0.0,
+    ],
+    [
+        10.0 / 120.0,
+        20.0 / 120.0,
+        -60.0 / 120.0,
+        20.0 / 120.0,
+        10.0 / 120.0,
+        0.0,
+    ],
+    [
+        -10.0 / 120.0,
+        20.0 / 120.0,
+        0.0,
+        -20.0 / 120.0,
+        10.0 / 120.0,
+        0.0,
+    ],
+    [
+        5.0 / 120.0,
+        -20.0 / 120.0,
+        30.0 / 120.0,
+        -20.0 / 120.0,
+        5.0 / 120.0,
+        0.0,
+    ],
+    [
+        -1.0 / 120.0,
+        5.0 / 120.0,
+        -10.0 / 120.0,
+        10.0 / 120.0,
+        -5.0 / 120.0,
+        1.0 / 120.0,
+    ],
 ];
 
 /// Integer numerators of $\mathbf{M}_5$ ($120 \times \mathbf{M}_5$).
@@ -780,7 +807,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     mat[1 * m + 2] = 0.0;
     mat[1 * m + 3] = 10.0;
     mat[1 * m + 4] = 1.0;
-    rhs[1] = [24.0 * v0[0] as f64, 24.0 * v0[1] as f64, 24.0 * v0[2] as f64];
+    rhs[1] = [
+        24.0 * v0[0] as f64,
+        24.0 * v0[1] as f64,
+        24.0 * v0[2] as f64,
+    ];
 
     // Rows 2 ..= N+2: Waypoint Knot Interpolation W_k
     for k in 0..=n_segs {
@@ -804,7 +835,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     mat[r_vn * m + (n_segs + 2)] = 0.0;
     mat[r_vn * m + (n_segs + 3)] = 10.0;
     mat[r_vn * m + (n_segs + 4)] = 1.0;
-    rhs[r_vn] = [24.0 * vn[0] as f64, 24.0 * vn[1] as f64, 24.0 * vn[2] as f64];
+    rhs[r_vn] = [
+        24.0 * vn[0] as f64,
+        24.0 * vn[1] as f64,
+        24.0 * vn[2] as f64,
+    ];
 
     // Row N+4: End Acceleration A_N = (1/6) (Q_N + 2 Q_{N+1} - 6 Q_{N+2} + 2 Q_{N+3} + Q_{N+4})
     let r_an = n_segs + 4;
@@ -915,11 +950,6 @@ pub fn solve_pentadiagonal_c4_bspline_segments(
     waypoints: &[[f32; 3]],
 ) -> Vec<QuinticSplineSegment> {
     solve_pentadiagonal_c4_bspline_segments_with_bc(
-        waypoints,
-        [0.0; 3],
-        [0.0; 3],
-        [0.0; 3],
-        [0.0; 3],
+        waypoints, [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3],
     )
 }
-

@@ -13,9 +13,16 @@ use crate::registers::T113WatchdogBlock;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WatchdogFault {
     NotArmed,
-    Core0Hung { elapsed_ms: u32 },
-    Core1Hung { elapsed_ms: u32 },
-    BothCoresHung { elapsed_c0_ms: u32, elapsed_c1_ms: u32 },
+    Core0Hung {
+        elapsed_ms: u32,
+    },
+    Core1Hung {
+        elapsed_ms: u32,
+    },
+    BothCoresHung {
+        elapsed_c0_ms: u32,
+        elapsed_c1_ms: u32,
+    },
 }
 
 /// Dual-Core AMP Watchdog Supervisor for the Allwinner T113-S3.
@@ -32,7 +39,8 @@ impl T113HardwareWatchdog {
     /// Watchdog control restart key: `0x0A57`.
     pub const KEY_RESTART: u32 = T113WatchdogBlock::CTRL_RESTART; // (0x0A57 << 1) | 0x01
     /// 500 ms hardware interval (`0x00 << 4`) and enable bit (`1 << 0`).
-    pub const MODE_500MS_ENABLE: u32 = T113WatchdogBlock::MODE_TIMEOUT_500MS | T113WatchdogBlock::MODE_ENABLE;
+    pub const MODE_500MS_ENABLE: u32 =
+        T113WatchdogBlock::MODE_TIMEOUT_500MS | T113WatchdogBlock::MODE_ENABLE;
     /// Watchdog interrupt enable bit (`1 << 0`).
     pub const IRQ_ENABLE: u32 = T113WatchdogBlock::IRQ_ENABLE;
 
@@ -105,11 +113,15 @@ impl T113HardwareWatchdog {
         }
         if c0_hung {
             self.fault_count += 1;
-            return Err(WatchdogFault::Core0Hung { elapsed_ms: elapsed_c0 });
+            return Err(WatchdogFault::Core0Hung {
+                elapsed_ms: elapsed_c0,
+            });
         }
         if c1_hung {
             self.fault_count += 1;
-            return Err(WatchdogFault::Core1Hung { elapsed_ms: elapsed_c1 });
+            return Err(WatchdogFault::Core1Hung {
+                elapsed_ms: elapsed_c1,
+            });
         }
 
         // Both cores alive and healthy: refresh hardware watchdog

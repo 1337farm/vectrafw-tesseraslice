@@ -126,7 +126,8 @@ impl Fat32BootRecord {
 
         // FAT32 Extended BPB fields
         let sectors_per_fat_16 = u16::from_le_bytes([sector[22], sector[23]]);
-        let sectors_per_fat_32 = u32::from_le_bytes([sector[36], sector[37], sector[38], sector[39]]);
+        let sectors_per_fat_32 =
+            u32::from_le_bytes([sector[36], sector[37], sector[38], sector[39]]);
         let actual_fat_size = if sectors_per_fat_16 == 0 {
             sectors_per_fat_32
         } else {
@@ -280,7 +281,11 @@ impl Fat32DirEntry {
         let mut filename = String::with_capacity(12);
         for &b in &name_bytes[..name_end] {
             // First byte 0x05 replaces 0xE5 in Kanji systems
-            let ch = if filename.is_empty() && b == 0x05 { 0xE5 } else { b };
+            let ch = if filename.is_empty() && b == 0x05 {
+                0xE5
+            } else {
+                b
+            };
             filename.push(ch as char);
         }
 
@@ -316,7 +321,11 @@ impl Fat32DirEntry {
 
     /// Computes the LBA sector address for an arbitrary cluster given FAT32 layout parameters.
     #[inline(always)]
-    pub fn compute_cluster_lba(first_data_sector: u32, sectors_per_cluster: u8, cluster: u32) -> u32 {
+    pub fn compute_cluster_lba(
+        first_data_sector: u32,
+        sectors_per_cluster: u8,
+        cluster: u32,
+    ) -> u32 {
         if cluster < 2 {
             first_data_sector
         } else {

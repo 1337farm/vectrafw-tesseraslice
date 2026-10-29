@@ -141,16 +141,14 @@ pub fn step_thermal_voxel_semi_implicit(
     let t_amb4 = t_amb * t_amb * t_amb * t_amb;
 
     let diff_s = alpha_s * (t_prev_s - 2.0 * tn + t_next_s) * inv_ds2;
-    let num = tn + dt_sec * (
-        diff_s
-            + beta_adj * (t_adj_left + t_adj_right)
-            + beta_int * vox.temp_under_k
-            + beta_conv * t_amb
-            + beta_rad * (3.0 * tn4 + t_amb4)
-    );
-    let den = 1.0 + dt_sec * (
-        2.0 * beta_adj + beta_int + beta_conv + 4.0 * beta_rad * tn3
-    );
+    let num = tn
+        + dt_sec
+            * (diff_s
+                + beta_adj * (t_adj_left + t_adj_right)
+                + beta_int * vox.temp_under_k
+                + beta_conv * t_amb
+                + beta_rad * (3.0 * tn4 + t_amb4));
+    let den = 1.0 + dt_sec * (2.0 * beta_adj + beta_int + beta_conv + 4.0 * beta_rad * tn3);
 
     let t_next = num / den;
     vox.temp_k = t_next;
@@ -158,12 +156,17 @@ pub fn step_thermal_voxel_semi_implicit(
     // Update De Gennes Reptation Interlayer Bond Healing D_h(t)
     let t_int = 0.5 * (t_next + vox.temp_under_k);
     if t_int > PLA_GLASS_TRANSITION_TEMP_K {
-        let tau_rep = 0.085f32 * exp_f32(7817.7f32 * (1.0 / t_int - 1.0 / PLA_EXTRUSION_REF_TEMP_K));
+        let tau_rep =
+            0.085f32 * exp_f32(7817.7f32 * (1.0 / t_int - 1.0 / PLA_EXTRUSION_REF_TEMP_K));
         let tau_min = if tau_rep > 1e-5 { tau_rep } else { 1e-5 };
         vox.heal_integral += dt_sec / tau_min;
     }
     let bond_healing_dh = pow_f32(vox.heal_integral, 0.25);
-    let bond_healing_dh = if bond_healing_dh > 1.0 { 1.0 } else { bond_healing_dh };
+    let bond_healing_dh = if bond_healing_dh > 1.0 {
+        1.0
+    } else {
+        bond_healing_dh
+    };
     (t_next, bond_healing_dh)
 }
 
@@ -189,18 +192,16 @@ pub fn solve_dynamic_fan_pwm(
         let dt = 0.01f32;
         let mut t_elapsed = 0.0f32;
         let mut dh = 0.0f32;
-        let max_time = if segment_duration_s > 0.05 { segment_duration_s } else { 1.0 };
-        while t_elapsed < max_time && 0.5 * (vox.temp_k + vox.temp_under_k) > PLA_GLASS_TRANSITION_TEMP_K {
+        let max_time = if segment_duration_s > 0.05 {
+            segment_duration_s
+        } else {
+            1.0
+        };
+        while t_elapsed < max_time
+            && 0.5 * (vox.temp_k + vox.temp_under_k) > PLA_GLASS_TRANSITION_TEMP_K
+        {
             let tk = vox.temp_k;
-            let (_, step_dh) = step_thermal_voxel_semi_implicit(
-                &mut vox,
-                tk,
-                tk,
-                tk,
-                tk,
-                h,
-                dt,
-            );
+            let (_, step_dh) = step_thermal_voxel_semi_implicit(&mut vox, tk, tk, tk, tk, h, dt);
             dh = step_dh;
             t_elapsed += dt;
         }
@@ -274,9 +275,8 @@ mod tests {
     #[test]
     fn test_step_thermal_voxel() {
         let mut vox = ThermalVoxelState::new(483.15, 333.15);
-        let (t_next, dh) = step_thermal_voxel_semi_implicit(
-            &mut vox, 483.15, 483.15, 483.15, 483.15, 100.0, 0.01,
-        );
+        let (t_next, dh) =
+            step_thermal_voxel_semi_implicit(&mut vox, 483.15, 483.15, 483.15, 483.15, 100.0, 0.01);
         assert!(t_next.is_finite() && t_next > 0.0);
         assert!(dh >= 0.0 && dh <= 1.0);
         // Temperature should have decreased toward ambient
@@ -306,4 +306,3 @@ mod tests {
         assert!(pwm >= 0.0 && pwm <= 1.0);
     }
 }
-

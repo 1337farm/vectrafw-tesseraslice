@@ -168,7 +168,8 @@ impl EmbeddedTouchUi {
                     let sy = 52 + (axis as u16) * 30;
                     let track = UiRect::new(Self::SLIDER_X_START, sy, Self::SLIDER_WIDTH, 22);
                     if track.contains(x, y) {
-                        let norm = ((x - Self::SLIDER_X_START) as f32 / (Self::SLIDER_WIDTH as f32))
+                        let norm = ((x - Self::SLIDER_X_START) as f32
+                            / (Self::SLIDER_WIDTH as f32))
                             .clamp(0.0, 1.0);
                         return Some(UiCommand::UpdateIntentAxis {
                             axis_index: axis,
@@ -293,7 +294,13 @@ impl EmbeddedTouchUi {
             _ => COLOR_WARN_AMBER,
         };
         Self::fill_rect(fb, UiRect::new(16, 136, 448, 32), usb_badge_color);
-        Self::draw_text_8x8(fb, 28, 148, b"VSLAB EMMC VAULT READY - USB SAFE", COLOR_BG_DARK);
+        Self::draw_text_8x8(
+            fb,
+            28,
+            148,
+            b"VSLAB EMMC VAULT READY - USB SAFE",
+            COLOR_BG_DARK,
+        );
 
         // Layer Progress Bar (16 MB Sliding Window Arena)
         let layer_ratio = if t.total_layers > 0 {
@@ -382,7 +389,13 @@ impl EmbeddedTouchUi {
             COLOR_SAFE_GREEN
         };
         Self::fill_rect(fb, UiRect::new(16, 160, 448, 56), safety_color);
-        Self::draw_text_8x8(fb, 28, 184, b"SAFETY KERNEL & 3D CONE GATEKEEPER OK", COLOR_BG_DARK);
+        Self::draw_text_8x8(
+            fb,
+            28,
+            184,
+            b"SAFETY KERNEL & 3D CONE GATEKEEPER OK",
+            COLOR_BG_DARK,
+        );
     }
 
     #[inline(always)]
@@ -403,11 +416,7 @@ impl EmbeddedTouchUi {
         Self::fill_rect(fb, rect, COLOR_PANEL_CARD);
         let fill_w = ((rect.w as f32) * ratio.clamp(0.0, 1.0)) as u16;
         if fill_w > 0 {
-            Self::fill_rect(
-                fb,
-                UiRect::new(rect.x, rect.y, fill_w, rect.h),
-                fg_color,
-            );
+            Self::fill_rect(fb, UiRect::new(rect.x, rect.y, fill_w, rect.h), fg_color);
         }
     }
 
@@ -506,4 +515,3 @@ impl EmbeddedTouchUi {
         }
     }
 }
-

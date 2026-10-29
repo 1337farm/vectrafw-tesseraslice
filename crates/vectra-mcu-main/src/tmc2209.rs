@@ -188,7 +188,10 @@ impl Tmc2209InitSequence {
             channel,
             gconf_dgram: Tmc2209WriteDatagram::new_write(REG_GCONF, GCONF_DEFAULT),
             ihold_irun_dgram: Tmc2209WriteDatagram::new_write(REG_IHOLD_IRUN, ihold_irun_val),
-            chopconf_dgram: Tmc2209WriteDatagram::new_write(REG_CHOPCONF, CHOPCONF_16MSTEP_INTERP256),
+            chopconf_dgram: Tmc2209WriteDatagram::new_write(
+                REG_CHOPCONF,
+                CHOPCONF_16MSTEP_INTERP256,
+            ),
             ifcnt_verify_req: Tmc2209ReadRequestDatagram::new_read_request(REG_IFCNT),
         }
     }
@@ -313,13 +316,7 @@ impl Tmc2209Driver {
         let x2: u32 = 255;
         let x3: u32 = 255;
 
-        let mslutsel = w0
-            | (w1 << 2)
-            | (w2 << 4)
-            | (w3 << 6)
-            | (x1 << 8)
-            | (x2 << 16)
-            | (x3 << 24);
+        let mslutsel = w0 | (w1 << 2) | (w2 << 4) | (w3 << 6) | (x1 << 8) | (x2 << 16) | (x3 << 24);
 
         let mslutstart: u32 = 0x00F70000; // START_SIN = 0, START_SIN90 = 247
 
@@ -460,14 +457,14 @@ pub fn read_mscnt_phase<U: SingleWireUart>(uart: &mut U, slave_addr: u8) -> Resu
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ChopConfParams {
-    pub toff: u8,   // 1..15 (typically 1..8 for SpreadCycle)
-    pub hstrt: u8,  // 0..7 (Hysteresis start = hstrt + 1)
-    pub hend: u8,   // 0..15 (Hysteresis end = hend - 3)
-    pub tbl: u8,    // 0..3 (16, 24, 36, 54 clocks)
+    pub toff: u8,     // 1..15 (typically 1..8 for SpreadCycle)
+    pub hstrt: u8,    // 0..7 (Hysteresis start = hstrt + 1)
+    pub hend: u8,     // 0..15 (Hysteresis end = hend - 3)
+    pub tbl: u8,      // 0..3 (16, 24, 36, 54 clocks)
     pub vsense: bool, // false: V_FS = 0.325V, true: V_FS = 0.180V
-    pub mres: u8,   // 0: 256, 1: 128, 2: 64, 3: 32, 4: 16, 5: 8, 6: 4, 7: 2, 8: 1
+    pub mres: u8,     // 0: 256, 1: 128, 2: 64, 3: 32, 4: 16, 5: 8, 6: 4, 7: 2, 8: 1
     pub intpol: bool, // false recommended for VFA phase-stepping precision
-    pub dedge: bool, // Double-edge step pulses
+    pub dedge: bool,  // Double-edge step pulses
 }
 
 impl ChopConfParams {
@@ -629,7 +626,10 @@ mod tests {
         let table = Tmc2209Driver::synthesize_mslut_harmonic_cancellation(0.06, 0.35, 0.02, -0.25);
 
         // Verify quarter-wave monotonicity
-        assert!(table.is_monotonic(), "Reconstructed microstep table must be monotonic non-decreasing");
+        assert!(
+            table.is_monotonic(),
+            "Reconstructed microstep table must be monotonic non-decreasing"
+        );
 
         let currents = table.reconstruct_quarter_wave();
         assert_eq!(currents[0], 0, "Quarter wave start must be 0");
@@ -651,8 +651,14 @@ mod tests {
         assert_eq!(dgrams.len(), 10);
 
         for (idx, dgram_bytes) in dgrams.iter().enumerate() {
-            let dgram = Tmc2209WriteDatagram { bytes: *dgram_bytes };
-            assert!(dgram.verify(), "Datagram {} failed CRC8 or format check", idx);
+            let dgram = Tmc2209WriteDatagram {
+                bytes: *dgram_bytes,
+            };
+            assert!(
+                dgram.verify(),
+                "Datagram {} failed CRC8 or format check",
+                idx
+            );
             assert_eq!(dgram.bytes[0], 0x05, "Datagram sync byte mismatch");
             assert_eq!(dgram.bytes[1], 0x00, "Slave address mismatch");
 
@@ -663,14 +669,21 @@ mod tests {
             } else {
                 0x69
             };
-            assert_eq!(dgram.bytes[2], target_reg | 0x80, "Register address mismatch");
+            assert_eq!(
+                dgram.bytes[2],
+                target_reg | 0x80,
+                "Register address mismatch"
+            );
         }
     }
 
     #[test]
     fn test_analytical_ad5m_chopper_seed_frequency() {
         let seed = analytical_ad5m_chopper_seed(24.0, 0.9, 0.003, 3.5);
-        assert!(seed.is_valid(), "Analytical seed must be a valid ChopConfParams");
+        assert!(
+            seed.is_valid(),
+            "Analytical seed must be a valid ChopConfParams"
+        );
         assert_eq!(seed.toff, 3);
         assert_eq!(seed.tbl, 1);
         let freq = seed.max_chopper_freq_hz(12_000_000);
@@ -752,7 +765,10 @@ mod tests {
             let dtoff = (cfg.toff as f32) - 3.0;
             let dhstrt = (cfg.hstrt as f32) - 4.0;
             let dhend = (cfg.hend as f32) - 2.0;
-            10.0 + dtbl * dtbl * 5.0 + dtoff * dtoff * 3.0 + dhstrt * dhstrt * 2.0 + dhend * dhend * 1.5
+            10.0 + dtbl * dtbl * 5.0
+                + dtoff * dtoff * 3.0
+                + dhstrt * dhstrt * 2.0
+                + dhend * dhend * 1.5
         };
 
         let (best_cfg, best_score) = coordinate_descent_chopper_tune(seed, 25_000, eval_score);

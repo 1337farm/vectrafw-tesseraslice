@@ -255,7 +255,8 @@ pub fn synthesize_62tap_fir_from_shaper(
                     sin_f32(pi_d) / pi_d
                 };
                 let norm_d = dist / kernel_radius_taps;
-                let blackman = 0.42 + 0.50 * cos_f32(PI * norm_d) + 0.08 * cos_f32(2.0 * PI * norm_d);
+                let blackman =
+                    0.42 + 0.50 * cos_f32(PI * norm_d) + 0.08 * cos_f32(2.0 * PI * norm_d);
                 fir[tap] += imp.amplitude * sinc * blackman;
             }
         }

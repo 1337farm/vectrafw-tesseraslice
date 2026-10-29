@@ -6,21 +6,21 @@ use vectra_core::math::{crc32c, crc8_tmc2209};
 use vectra_mcu_main::boot::compute_vector_table_image as mainboard_vector_table;
 const MAIN_APP_BASE: u32 = 0x0800_A000;
 const TOOL_APP_BASE: u32 = 0x0800_A000;
-use vectra_mcu_main::interrupts::MainboardIsrDispatcher;
-use vectra_mcu_main::protocol_executive::MainboardMcuExecutive;
-use vectra_mcu_main::bed_leveling::{BedProbingState, UnderBedStrainLevelingController};
-use vectra_mcu_tool::boot::compute_vector_table_image as toolhead_vector_table;
-use vectra_host::homing_coordinator::{SplitMcuHomingCoordinator, SplitMcuHomingState};
-use vectra_host::dsp_msgbox::{HiFi4DspRlsTracker, StftSpectralPeakAnalyzer};
-use vectra_host::peripherals::PsuPowerBudgetGovernor;
+use tessera_slicer::brick_stack_plugin::BrickStackPerimeterPass;
 use tessera_slicer::ecs_world::StaticSlabArenaTracker;
-use vectra_core::hardware_map::t113_s3::{TESSERA_ECS_ARENA_BASE, TESSERA_ECS_ARENA_SIZE};
+use tessera_slicer::infill_patterns::InfillPatternKind;
 use tessera_slicer::ingest_vault::{IngestVault, UsbIngestionStatus, Z_SLAB_BUCKET_COUNT};
+use tessera_slicer::scarf_seam::ScarfJointSeamPass;
 use tessera_slicer::stl_parser::BinaryStlStreamParser;
 use tessera_slicer::variable_width::VariableWidthWallPass;
-use tessera_slicer::infill_patterns::InfillPatternKind;
-use tessera_slicer::brick_stack_plugin::BrickStackPerimeterPass;
-use tessera_slicer::scarf_seam::ScarfJointSeamPass;
+use vectra_core::hardware_map::t113_s3::{TESSERA_ECS_ARENA_BASE, TESSERA_ECS_ARENA_SIZE};
+use vectra_host::dsp_msgbox::{HiFi4DspRlsTracker, StftSpectralPeakAnalyzer};
+use vectra_host::homing_coordinator::{SplitMcuHomingCoordinator, SplitMcuHomingState};
+use vectra_host::peripherals::PsuPowerBudgetGovernor;
+use vectra_mcu_main::bed_leveling::{BedProbingState, UnderBedStrainLevelingController};
+use vectra_mcu_main::interrupts::MainboardIsrDispatcher;
+use vectra_mcu_main::protocol_executive::MainboardMcuExecutive;
+use vectra_mcu_tool::boot::compute_vector_table_image as toolhead_vector_table;
 
 // =========================================================================
 // FEATURE 1: Mainboard & Toolhead Vector IRQs
@@ -37,11 +37,7 @@ fn test_feat01_01_mainboard_vector_table_exti15_10_slot_mapped() {
         "Vector table size must accommodate slot 16+40"
     );
     let entry = table[exti15_10_slot];
-    assert_eq!(
-        entry & 1,
-        1,
-        "EXTI15_10 handler must have Thumb bit 1 set"
-    );
+    assert_eq!(entry & 1, 1, "EXTI15_10 handler must have Thumb bit 1 set");
     assert_ne!(
         entry, default_handler,
         "EXTI15_10 IRQ slot (16+40) must be mapped to a dedicated handler, not default_handler"
@@ -109,7 +105,13 @@ fn test_feat02_01_opcode_b2_dispatches_tare_and_probing() {
     let mut exec = MainboardMcuExecutive::new();
     let frame_header = [0xB2u8, 2u8, 3u8, 0u8];
     let crc = crc8_tmc2209(&frame_header);
-    let frame = [frame_header[0], frame_header[1], frame_header[2], frame_header[3], crc];
+    let frame = [
+        frame_header[0],
+        frame_header[1],
+        frame_header[2],
+        frame_header[3],
+        crc,
+    ];
 
     let result = exec.process_uart5_frame(&frame);
     assert!(
@@ -118,7 +120,10 @@ fn test_feat02_01_opcode_b2_dispatches_tare_and_probing() {
         result
     );
     assert!(
-        matches!(exec.bed_leveling.state, BedProbingState::AwaitingH1TareAck { .. }),
+        matches!(
+            exec.bed_leveling.state,
+            BedProbingState::AwaitingH1TareAck { .. }
+        ),
         "Opcode 0xB2 must transition bed_leveling to AwaitingH1TareAck"
     );
 }
@@ -140,7 +145,13 @@ fn test_feat02_03_opcode_b2_emits_h1_tare_sequence() {
     let mut exec = MainboardMcuExecutive::new();
     let frame_header = [0xB2u8, 0u8, 0u8, 0u8];
     let crc = crc8_tmc2209(&frame_header);
-    let frame = [frame_header[0], frame_header[1], frame_header[2], frame_header[3], crc];
+    let frame = [
+        frame_header[0],
+        frame_header[1],
+        frame_header[2],
+        frame_header[3],
+        crc,
+    ];
 
     let _ = exec.process_uart5_frame(&frame);
     assert_eq!(
@@ -162,7 +173,13 @@ fn test_feat02_05_opcode_b2_rejects_corrupted_crc() {
     let mut exec = MainboardMcuExecutive::new();
     let frame_header = [0xB2u8, 4u8, 4u8, 0u8];
     let real_crc = crc8_tmc2209(&frame_header);
-    let corrupted_frame = [frame_header[0], frame_header[1], frame_header[2], frame_header[3], real_crc ^ 0x01];
+    let corrupted_frame = [
+        frame_header[0],
+        frame_header[1],
+        frame_header[2],
+        frame_header[3],
+        real_crc ^ 0x01,
+    ];
     let result = exec.process_uart5_frame(&corrupted_frame);
     assert_eq!(result, Err("UART5 frame CRC8 mismatch"));
 }
@@ -177,8 +194,16 @@ fn test_feat03_01_instant_overload_above_650g_trips_fault() {
     let mut tx = [0u8; 8];
     let _ = ctrl.start_h7_active_print_monitoring(&mut tx);
     let result = ctrl.on_h7_telemetry_sample(651);
-    assert!(result.is_err(), "Instantaneous force > 650g must trigger fault");
-    assert!(matches!(ctrl.state, BedProbingState::FaultOverload { measured_grams: 651 }));
+    assert!(
+        result.is_err(),
+        "Instantaneous force > 650g must trigger fault"
+    );
+    assert!(matches!(
+        ctrl.state,
+        BedProbingState::FaultOverload {
+            measured_grams: 651
+        }
+    ));
 }
 
 #[test]
@@ -210,11 +235,17 @@ fn test_feat03_03_brief_force_spike_below_250ms_does_not_trip() {
     // 10 samples (100 ms) at 350g followed by return to 100g
     for _ in 0..10 {
         let res = ctrl.on_h7_telemetry_sample(350);
-        assert!(res.is_ok(), "Brief force spike < 250 ms must not trip fault");
+        assert!(
+            res.is_ok(),
+            "Brief force spike < 250 ms must not trip fault"
+        );
     }
     let res = ctrl.on_h7_telemetry_sample(100);
     assert!(res.is_ok(), "Normal sample must reset sustained timer");
-    assert!(matches!(ctrl.state, BedProbingState::MonitoringActivePrintH7 { .. }));
+    assert!(matches!(
+        ctrl.state,
+        BedProbingState::MonitoringActivePrintH7 { .. }
+    ));
 }
 
 #[test]
@@ -226,7 +257,10 @@ fn test_feat03_04_normal_print_drag_below_300g_remains_active() {
     for _ in 0..100 {
         assert!(ctrl.on_h7_telemetry_sample(180).is_ok());
     }
-    assert!(matches!(ctrl.state, BedProbingState::MonitoringActivePrintH7 { .. }));
+    assert!(matches!(
+        ctrl.state,
+        BedProbingState::MonitoringActivePrintH7 { .. }
+    ));
 }
 
 #[test]
@@ -337,7 +371,10 @@ fn test_feat05_02_bed_mesh_16_point_grid_support() {
     let mesh_file = workspace_root().join("crates/vectra-motion/src/bed_mesh.rs");
     if mesh_file.exists() {
         let content = std::fs::read_to_string(&mesh_file).unwrap();
-        assert!(content.contains("16") || content.contains("4"), "Must support 4x4 (16-point) bed mesh");
+        assert!(
+            content.contains("16") || content.contains("4"),
+            "Must support 4x4 (16-point) bed mesh"
+        );
     } else {
         panic!("crates/vectra-motion/src/bed_mesh.rs does not exist");
     }
@@ -348,7 +385,10 @@ fn test_feat05_03_bed_mesh_25_point_grid_support() {
     let mesh_file = workspace_root().join("crates/vectra-motion/src/bed_mesh.rs");
     if mesh_file.exists() {
         let content = std::fs::read_to_string(&mesh_file).unwrap();
-        assert!(content.contains("25") || content.contains("5"), "Must support 5x5 (25-point) bed mesh");
+        assert!(
+            content.contains("25") || content.contains("5"),
+            "Must support 5x5 (25-point) bed mesh"
+        );
     } else {
         panic!("crates/vectra-motion/src/bed_mesh.rs does not exist");
     }
@@ -360,7 +400,9 @@ fn test_feat05_04_bed_mesh_bicubic_hermite_spline_interpolation() {
     if mesh_file.exists() {
         let content = std::fs::read_to_string(&mesh_file).unwrap();
         assert!(
-            content.contains("Hermite") || content.contains("hermite") || content.contains("interpolate"),
+            content.contains("Hermite")
+                || content.contains("hermite")
+                || content.contains("interpolate"),
             "Must implement bicubic Hermite spline surface interpolation"
         );
     } else {
@@ -400,8 +442,12 @@ fn test_feat06_01_accel_telemetry_batch_layout_and_fields() {
 fn test_feat06_02_accel_telemetry_batch_cobs_encoding_zero_byte_free() {
     let input = [0x00, 0x12, 0x00, 0x34, 0x56, 0x00, 0x78];
     let mut out = [0u8; 32];
-    let len = vectra_core::cobs_wire::cobs_encode_slice(&input, &mut out).expect("cobs encode failed");
-    assert!(!out[..len].contains(&0x00), "COBS encoded stream must contain zero 0x00 bytes");
+    let len =
+        vectra_core::cobs_wire::cobs_encode_slice(&input, &mut out).expect("cobs encode failed");
+    assert!(
+        !out[..len].contains(&0x00),
+        "COBS encoded stream must contain zero 0x00 bytes"
+    );
 }
 
 #[test]
@@ -411,7 +457,8 @@ fn test_feat06_03_accel_telemetry_batch_cobs_decode_roundtrip() {
     let enc_len = vectra_core::cobs_wire::cobs_encode_slice(&input, &mut encoded).unwrap();
 
     let mut decoded = [0u8; 32];
-    let dec_len = vectra_core::cobs_wire::cobs_decode_slice(&encoded[..enc_len], &mut decoded).unwrap();
+    let dec_len =
+        vectra_core::cobs_wire::cobs_decode_slice(&encoded[..enc_len], &mut decoded).unwrap();
     assert_eq!(&decoded[..dec_len], &input);
 }
 
@@ -429,7 +476,10 @@ fn test_feat06_05_accel_telemetry_batch_corrupted_crc_rejected() {
     let payload = [0xA5u8; 96];
     let crc = crc32c(&payload);
     let corrupted_crc = crc ^ 0x0000_0001;
-    assert_ne!(crc, corrupted_crc, "Single bit error must be detected by CRC-32C");
+    assert_ne!(
+        crc, corrupted_crc,
+        "Single bit error must be detected by CRC-32C"
+    );
 }
 
 // =========================================================================
@@ -459,7 +509,9 @@ fn test_feat07_03_lis2dw12_double_buffer_ping_pong_size() {
     let tool_file = workspace_root().join("crates/vectra-mcu-tool/src/lis2dw12.rs");
     let content = std::fs::read_to_string(tool_file).unwrap();
     assert!(
-        content.contains("ping_pong") || content.contains("double_buffer") || content.contains("96"),
+        content.contains("ping_pong")
+            || content.contains("double_buffer")
+            || content.contains("96"),
         "Must implement double-buffered DMA ping-pong buffers (2 * 96 bytes)"
     );
 }
@@ -487,7 +539,10 @@ fn test_feat07_05_lis2dw12_uart1_baud_rate_support() {
 fn test_feat08_01_eval_derivative2_constant_velocity_yields_zero_accel() {
     let poly_x = [0.0, 10.0, 0.0, 0.0, 0.0, 0.0]; // P(u) = 10 * u (constant velocity)
     let d2 = analytical_spline_derivative2(&poly_x, 0.5);
-    assert_eq!(d2, 0.0, "Second derivative of linear motion must be exactly 0.0");
+    assert_eq!(
+        d2, 0.0,
+        "Second derivative of linear motion must be exactly 0.0"
+    );
 }
 
 #[test]
@@ -554,7 +609,10 @@ fn test_feat09_02_residual_error_isolates_resonant_vibration() {
     let resonant_vibration = 150.0f32; // 0.15 m/s^2 oscillation
     let a_meas = rigid_body_accel + resonant_vibration;
     let e_a = a_meas - rigid_body_accel;
-    assert_eq!(e_a, resonant_vibration, "Residual error must isolate structural resonance");
+    assert_eq!(
+        e_a, resonant_vibration,
+        "Residual error must isolate structural resonance"
+    );
 }
 
 #[test]
@@ -572,7 +630,9 @@ fn test_feat09_04_residual_error_fed_to_skyhook_damper() {
     let exec_file = workspace_root().join("crates/vectra-host/src/executive.rs");
     let content = std::fs::read_to_string(exec_file).unwrap();
     assert!(
-        content.contains("residual") || content.contains("e_a") || content.contains("vibration_hook"),
+        content.contains("residual")
+            || content.contains("e_a")
+            || content.contains("vibration_hook"),
         "Host executive must compute residual error e_a"
     );
 }
@@ -581,7 +641,10 @@ fn test_feat09_04_residual_error_fed_to_skyhook_damper() {
 fn test_feat09_05_residual_error_forwarded_to_dsp_msgbox() {
     let mut tracker = HiFi4DspRlsTracker::new_ad5m_default();
     let (fx, fy) = tracker.update_rls_sample([100.0, 100.0], [90.0, 95.0], 62.5, 47.0);
-    assert!(fx > 0.0 && fy > 0.0, "RLS tracker must return updated modal frequencies");
+    assert!(
+        fx > 0.0 && fy > 0.0,
+        "RLS tracker must return updated modal frequencies"
+    );
 }
 
 // =========================================================================
@@ -650,7 +713,10 @@ fn test_feat11_02_dsp_carveout_size_is_512kb() {
     let size: usize = 512 * 1024;
     assert_eq!(size, 0x0008_0000);
     let end = 0x47F8_0000usize + size;
-    assert_eq!(end, 0x4800_0000usize, "Carve-out must span exactly 0x47F8_0000 to 0x4800_0000");
+    assert_eq!(
+        end, 0x4800_0000usize,
+        "Carve-out must span exactly 0x47F8_0000 to 0x4800_0000"
+    );
 }
 
 #[test]
@@ -691,7 +757,10 @@ fn test_feat12_01_rls_frequency_shift_threshold_exceeds_1_5hz() {
     let prev_f = 62.5f32;
     let new_f = 64.2f32; // Delta = 1.7 Hz > 1.5 Hz
     let delta = (new_f - prev_f).abs();
-    assert!(delta > 1.5, "Modal frequency shift > 1.5 Hz must trigger crossfade");
+    assert!(
+        delta > 1.5,
+        "Modal frequency shift > 1.5 Hz must trigger crossfade"
+    );
 }
 
 #[test]
@@ -699,7 +768,10 @@ fn test_feat12_02_rls_frequency_shift_below_1_5hz_does_not_trigger() {
     let prev_f = 62.5f32;
     let new_f = 63.2f32; // Delta = 0.7 Hz <= 1.5 Hz
     let delta = (new_f - prev_f).abs();
-    assert!(delta <= 1.5, "Modal frequency shift <= 1.5 Hz must NOT trigger crossfade");
+    assert!(
+        delta <= 1.5,
+        "Modal frequency shift <= 1.5 Hz must NOT trigger crossfade"
+    );
 }
 
 #[test]
@@ -708,27 +780,46 @@ fn test_feat12_03_hann_window_crossfade_duration_is_20ms() {
     let ticks = 80usize;
     let dt = 0.000250f32;
     let duration = (ticks as f32) * dt;
-    assert!((duration - 0.020).abs() < 1e-6, "Crossfade duration must be exactly 20 ms (80 control ticks)");
+    assert!(
+        (duration - 0.020).abs() < 1e-6,
+        "Crossfade duration must be exactly 20 ms (80 control ticks)"
+    );
 }
 
 #[test]
 fn test_feat12_04_hann_window_endpoints_continuity() {
-    use vectra_motion::proactive_controller::{ProactiveKinodynamicController, CROSSFADE_TICKS_20MS};
+    use vectra_motion::proactive_controller::{
+        ProactiveKinodynamicController, CROSSFADE_TICKS_20MS,
+    };
 
     let w_start = ProactiveKinodynamicController::hann_crossfade_weight(0, CROSSFADE_TICKS_20MS);
-    let w_end = ProactiveKinodynamicController::hann_crossfade_weight(CROSSFADE_TICKS_20MS, CROSSFADE_TICKS_20MS);
+    let w_end = ProactiveKinodynamicController::hann_crossfade_weight(
+        CROSSFADE_TICKS_20MS,
+        CROSSFADE_TICKS_20MS,
+    );
     assert_eq!(w_start, 0.0, "At m=0, crossfade weight must be exactly 0.0");
     assert_eq!(w_end, 1.0, "At m=80, crossfade weight must be exactly 1.0");
 }
 
 #[test]
 fn test_feat12_05_hann_window_boundary_derivatives_zero_jerk() {
-    use vectra_motion::proactive_controller::{ProactiveKinodynamicController, CROSSFADE_TICKS_20MS};
+    use vectra_motion::proactive_controller::{
+        ProactiveKinodynamicController, CROSSFADE_TICKS_20MS,
+    };
 
     let dw_0 = ProactiveKinodynamicController::hann_crossfade_derivative(0, CROSSFADE_TICKS_20MS);
-    let dw_80 = ProactiveKinodynamicController::hann_crossfade_derivative(CROSSFADE_TICKS_20MS, CROSSFADE_TICKS_20MS);
-    assert_eq!(dw_0, 0.0, "Derivative at m=0 must be exactly 0.0 (zero jerk launch)");
-    assert_eq!(dw_80, 0.0, "Derivative at m=80 must be exactly 0.0 (smooth landing)");
+    let dw_80 = ProactiveKinodynamicController::hann_crossfade_derivative(
+        CROSSFADE_TICKS_20MS,
+        CROSSFADE_TICKS_20MS,
+    );
+    assert_eq!(
+        dw_0, 0.0,
+        "Derivative at m=0 must be exactly 0.0 (zero jerk launch)"
+    );
+    assert_eq!(
+        dw_80, 0.0,
+        "Derivative at m=80 must be exactly 0.0 (smooth landing)"
+    );
 }
 
 // =========================================================================
@@ -741,7 +832,10 @@ fn test_feat13_01_skyhook_damper_attenuates_resonance_by_20db() {
     let a_undamped = 2.50f32;
     let a_damped = 0.20f32; // factor of 12.5 reduction
     let attenuation_db = 20.0 * (a_undamped / a_damped).log10();
-    assert!(attenuation_db > 20.0, "Skyhook damping must achieve > 20 dB attenuation");
+    assert!(
+        attenuation_db > 20.0,
+        "Skyhook damping must achieve > 20 dB attenuation"
+    );
 }
 
 #[test]
@@ -771,7 +865,10 @@ fn test_feat13_04_step_synchronizer_phase_error_within_1us() {
         pll.update_pll(host_t as u64);
     }
     assert!(pll.is_locked());
-    assert!(pll.phase_error_us().abs() <= 1.0, "Phase error must be bounded within 1.0 us");
+    assert!(
+        pll.phase_error_us().abs() <= 1.0,
+        "Phase error must be bounded within 1.0 us"
+    );
 }
 
 #[test]
@@ -827,7 +924,10 @@ fn test_feat14_04_psu_governor_idle_allocates_full_bed_power() {
     let gov = PsuPowerBudgetGovernor::ad5m_350w_default();
     let (capped_bed, _) = gov.govern_bed_pwm_for_psu_headroom(1.0, 0.0, 0.0);
     // Non-bed power = 18W + 12W = 30W. Available = 330 - 30 = 300W > 250W bed max => 100% allowed
-    assert_eq!(capped_bed, 1.0, "When motors and hotend are idle, full 100% bed duty must be allowed");
+    assert_eq!(
+        capped_bed, 1.0,
+        "When motors and hotend are idle, full 100% bed duty must be allowed"
+    );
 }
 
 #[test]
@@ -837,7 +937,11 @@ fn test_feat14_05_psu_governor_never_exceeds_330w_under_any_demand() {
         for hotend in [0.0, 0.5, 1.0] {
             for accel in [0.0, 5000.0, 15000.0, 25000.0] {
                 let (_, total) = gov.govern_bed_pwm_for_psu_headroom(bed, hotend, accel);
-                assert!(total <= 330.01, "Total power {} exceeded 330W ceiling", total);
+                assert!(
+                    total <= 330.01,
+                    "Total power {} exceeded 330W ceiling",
+                    total
+                );
             }
         }
     }
@@ -852,7 +956,9 @@ fn test_feat15_01_uart5_dynamic_bed_pwm_opcode_support() {
     let main_proto = workspace_root().join("crates/vectra-mcu-main/src/protocol_executive.rs");
     let content = std::fs::read_to_string(main_proto).unwrap();
     assert!(
-        content.contains("0xB4") || content.contains("bed_pwm_max_duty") || content.contains("0xB3"),
+        content.contains("0xB4")
+            || content.contains("bed_pwm_max_duty")
+            || content.contains("0xB3"),
         "Mainboard protocol executive must support dynamic bed PWM throttling over UART5"
     );
 }
@@ -885,7 +991,11 @@ fn test_feat15_05_uart5_fast_modulation_under_250us_tick() {
     let baud = 230_400u32;
     let bytes = 5u32; // 5-byte UART5 frame
     let time_us = (bytes * 10 * 1_000_000) / baud;
-    assert!(time_us < 250, "Frame wire transmission time {} us must be < 250 us control tick", time_us);
+    assert!(
+        time_us < 250,
+        "Frame wire transmission time {} us must be < 250 us control tick",
+        time_us
+    );
 }
 
 // =========================================================================
@@ -904,7 +1014,10 @@ fn test_feat16_01_firmware_host_crate_presence() {
 #[test]
 fn test_feat16_02_host_armv7a_none_eabihf_target_configured() {
     let linker = workspace_root().join("crates/vectra-host/linker.ld");
-    assert!(linker.exists(), "crates/vectra-host/linker.ld must exist for ARMv7-A memory layout");
+    assert!(
+        linker.exists(),
+        "crates/vectra-host/linker.ld must exist for ARMv7-A memory layout"
+    );
 }
 
 #[test]
@@ -985,8 +1098,14 @@ fn test_feat18_01_virtual_twin_mass_spring_damper_constants() {
     let k_y = 30_500.0f32; // N/m belt stiffness
     let fn_x = (k_x / m).sqrt() / (2.0 * std::f32::consts::PI);
     let fn_y = (k_y / m).sqrt() / (2.0 * std::f32::consts::PI);
-    assert!((fn_x - 62.5).abs() < 0.5, "X modal frequency must be ~62.5 Hz");
-    assert!((fn_y - 47.0).abs() < 0.5, "Y modal frequency must be ~47.0 Hz");
+    assert!(
+        (fn_x - 62.5).abs() < 0.5,
+        "X modal frequency must be ~62.5 Hz"
+    );
+    assert!(
+        (fn_y - 47.0).abs() < 0.5,
+        "Y modal frequency must be ~47.0 Hz"
+    );
 }
 
 #[test]
@@ -1025,7 +1144,9 @@ fn test_feat18_05_virtual_twin_thermal_plant_convective_cooling() {
     let twin_file = workspace_root().join("crates/vectra-cli/src/virtual_twin.rs");
     if twin_file.exists() {
         let content = std::fs::read_to_string(&twin_file).unwrap();
-        assert!(content.contains("thermal") || content.contains("cooling") || content.contains("fan"));
+        assert!(
+            content.contains("thermal") || content.contains("cooling") || content.contains("fan")
+        );
     } else {
         panic!("crates/vectra-cli/src/virtual_twin.rs does not exist");
     }
@@ -1038,31 +1159,56 @@ fn test_feat18_05_virtual_twin_thermal_plant_convective_cooling() {
 #[test]
 fn test_feat19_01_cli_test_twin_command_registered() {
     let (success, stdout, stderr) = run_vectra_cli(&["test-twin", "--help"]);
-    assert!(success, "vectra-cli test-twin --help must succeed, got stderr: {}", stderr);
-    assert!(stdout.contains("Usage: vectra-cli test-twin"), "Output must show usage information");
-    assert!(!stderr.contains("Unknown command: 'test-twin'"), "stderr must not report unknown command");
+    assert!(
+        success,
+        "vectra-cli test-twin --help must succeed, got stderr: {}",
+        stderr
+    );
+    assert!(
+        stdout.contains("Usage: vectra-cli test-twin"),
+        "Output must show usage information"
+    );
+    assert!(
+        !stderr.contains("Unknown command: 'test-twin'"),
+        "stderr must not report unknown command"
+    );
 }
 
 #[test]
 fn test_feat19_02_cli_test_twin_accepts_stl_path() {
     let fixture = calibration_cube_fixture_path();
-    let (success, stdout, stderr) = run_vectra_cli(&["test-twin", "--stl", fixture.to_str().unwrap()]);
-    assert!(success, "test-twin with valid STL path must exit with code 0, got stderr: {}", stderr);
+    let (success, stdout, stderr) =
+        run_vectra_cli(&["test-twin", "--stl", fixture.to_str().unwrap()]);
+    assert!(
+        success,
+        "test-twin with valid STL path must exit with code 0, got stderr: {}",
+        stderr
+    );
     assert!(stdout.contains("AD5M Virtual Twin Simulation Running on"));
 }
 
 #[test]
 fn test_feat19_03_cli_test_twin_asserts_greater_than_20db_attenuation() {
     let (success, stdout, stderr) = run_vectra_cli(&["test-twin"]);
-    assert!(success, "test-twin must execute with code 0, stderr: {}", stderr);
-    assert!(stdout.contains("Residual attenuation:"), "test-twin output must report attenuation");
+    assert!(
+        success,
+        "test-twin must execute with code 0, stderr: {}",
+        stderr
+    );
+    assert!(
+        stdout.contains("Residual attenuation:"),
+        "test-twin output must report attenuation"
+    );
     assert!(stdout.contains("Status: SUCCESS"), "Status must be SUCCESS");
 }
 
 #[test]
 fn test_feat19_04_cli_test_twin_zero_exit_code_on_success() {
     let (success, _, _) = run_vectra_cli(&["test-twin"]);
-    assert!(success, "test-twin must exit with code 0 on successful validation");
+    assert!(
+        success,
+        "test-twin must exit with code 0 on successful validation"
+    );
 }
 
 #[test]
@@ -1079,9 +1225,16 @@ fn test_feat19_05_cli_test_twin_fails_if_damping_disabled() {
 #[test]
 fn test_feat20_01_cli_shaper_tune_command_registered() {
     let (success, stdout, stderr) = run_vectra_cli(&["shaper-tune", "--help"]);
-    assert!(success, "vectra-cli shaper-tune --help must succeed, got stderr: {}", stderr);
+    assert!(
+        success,
+        "vectra-cli shaper-tune --help must succeed, got stderr: {}",
+        stderr
+    );
     assert!(stdout.contains("Usage: vectra-cli shaper-tune"));
-    assert!(!stderr.contains("Unknown command: 'shaper-tune'"), "stderr must not report unknown command");
+    assert!(
+        !stderr.contains("Unknown command: 'shaper-tune'"),
+        "stderr must not report unknown command"
+    );
 }
 
 #[test]
@@ -1098,8 +1251,14 @@ fn test_feat20_02_cli_shaper_tune_sweep_range_1_to_133hz() {
 fn test_feat20_03_cli_shaper_tune_modal_frequency_accuracy_within_half_hz() {
     let (success, stdout, stderr) = run_vectra_cli(&["shaper-tune"]);
     assert!(success, "shaper-tune failed: {}", stderr);
-    assert!(stdout.contains("62.") || stdout.contains("63.0"), "X modal peak must be ~62.5 Hz");
-    assert!(stdout.contains("46.") || stdout.contains("47."), "Y modal peak must be ~47.0 Hz");
+    assert!(
+        stdout.contains("62.") || stdout.contains("63.0"),
+        "X modal peak must be ~62.5 Hz"
+    );
+    assert!(
+        stdout.contains("46.") || stdout.contains("47."),
+        "Y modal peak must be ~47.0 Hz"
+    );
 }
 
 #[test]
@@ -1109,7 +1268,11 @@ fn test_feat20_04_cli_shaper_tune_synthesizes_62_tap_fir_filters() {
         62.5,
         0.05,
     );
-    assert_eq!(kernel.len(), 62, "Synthesized shaper FIR must have exactly 62 taps");
+    assert_eq!(
+        kernel.len(),
+        62,
+        "Synthesized shaper FIR must have exactly 62 taps"
+    );
 }
 
 #[test]
@@ -1133,7 +1296,10 @@ fn test_feat20_05_cli_shaper_tune_emits_native_config_without_gcode() {
 #[test]
 fn test_feat21_01_calibration_cube_fixture_exists() {
     let fixture = calibration_cube_fixture_path();
-    assert!(fixture.exists(), "tests/fixtures/calibration_cube.stl must exist");
+    assert!(
+        fixture.exists(),
+        "tests/fixtures/calibration_cube.stl must exist"
+    );
 }
 
 #[test]
@@ -1179,9 +1345,15 @@ fn test_feat21_05_calibration_cube_bounding_box_is_10mm() {
                 let x_mm = (v[0] as f32) / 250.0;
                 let y_mm = (v[1] as f32) / 250.0;
                 let z_mm = (v[2] as f32) / 250.0;
-                if x_mm > max_x { max_x = x_mm; }
-                if y_mm > max_y { max_y = y_mm; }
-                if z_mm > max_z { max_z = z_mm; }
+                if x_mm > max_x {
+                    max_x = x_mm;
+                }
+                if y_mm > max_y {
+                    max_y = y_mm;
+                }
+                if z_mm > max_z {
+                    max_z = z_mm;
+                }
             }
         });
         assert!(tri_count.is_ok());
@@ -1226,7 +1398,10 @@ fn test_feat22_03_slicer_pass2_radix_scatter_and_zero_usb_vault() {
     let vault = IngestVault::new();
     assert_eq!(vault.z_bucket_counts.len(), Z_SLAB_BUCKET_COUNT);
     assert_eq!(Z_SLAB_BUCKET_COUNT, 1100);
-    assert!(matches!(vault.status, UsbIngestionStatus::MountedStreamingPass1));
+    assert!(matches!(
+        vault.status,
+        UsbIngestionStatus::MountedStreamingPass1
+    ));
 }
 
 #[test]
@@ -1266,26 +1441,40 @@ fn test_feat22_05_slicer_advanced_passes_arachne_tpms_scarf_keyway() {
 #[test]
 fn test_feat23_01_e2e_test_suite_harness_present() {
     let harness = workspace_root().join("tests/Cargo.toml");
-    assert!(harness.exists(), "E2E test harness manifest must exist at tests/Cargo.toml");
+    assert!(
+        harness.exists(),
+        "E2E test harness manifest must exist at tests/Cargo.toml"
+    );
 }
 
 #[test]
 fn test_feat23_02_e2e_test_suite_covers_all_4_tiers() {
     let infra = workspace_root().join("TEST_INFRA.md");
     let content = std::fs::read_to_string(infra).unwrap();
-    assert!(content.contains("Tier 1") && content.contains("Tier 2") && content.contains("Tier 3") && content.contains("Tier 4"));
+    assert!(
+        content.contains("Tier 1")
+            && content.contains("Tier 2")
+            && content.contains("Tier 3")
+            && content.contains("Tier 4")
+    );
 }
 
 #[test]
 fn test_feat23_03_e2e_test_suite_invokes_opaque_box_interfaces() {
     let test_runner = workspace_root().join("tests/e2e_requirements_test.rs");
-    assert!(test_runner.exists(), "Main test runner must exist at tests/e2e_requirements_test.rs");
+    assert!(
+        test_runner.exists(),
+        "Main test runner must exist at tests/e2e_requirements_test.rs"
+    );
 }
 
 #[test]
 fn test_feat23_04_e2e_test_suite_derives_expected_outputs_from_authoritative_source() {
     let original_req = workspace_root().join(".agents/teamwork/ORIGINAL_REQUEST.md");
-    assert!(original_req.exists(), "Authoritative user request must exist");
+    assert!(
+        original_req.exists(),
+        "Authoritative user request must exist"
+    );
 }
 
 #[test]
@@ -1295,7 +1484,10 @@ fn test_feat23_05_e2e_test_suite_verifies_independent_execution() {
     let gate2 = vectra_safety::gatekeeper::DeterministicSafetyGatekeeper::new_ad5m_default();
     gate1.printed_z_horizon_mm[5][5] = 12.5;
     assert_eq!(gate1.printed_z_horizon_mm[5][5], 12.5);
-    assert_eq!(gate2.printed_z_horizon_mm[5][5], 0.0, "Independent instances must not leak state");
+    assert_eq!(
+        gate2.printed_z_horizon_mm[5][5], 0.0,
+        "Independent instances must not leak state"
+    );
 }
 
 // =========================================================================
@@ -1308,7 +1500,11 @@ fn test_feat24_01_malformed_corrupted_cobs_frames_handled() {
     let mut out = [0u8; 16];
     let res = vectra_core::cobs_wire::cobs_decode_slice(&malformed, &mut out);
     // Malformed framing must return Err(()) without panic
-    assert_eq!(res, Err(()), "Malformed frame with no delimiter must return Err(())");
+    assert_eq!(
+        res,
+        Err(()),
+        "Malformed frame with no delimiter must return Err(())"
+    );
 }
 
 #[test]
@@ -1324,20 +1520,29 @@ fn test_feat24_02_extreme_acceleration_feedrate_clamped() {
         60.0,
         30.0,
     );
-    assert!(matches!(verdict, vectra_safety::gatekeeper::SafetyGateVerdict::Clamped { .. }));
+    assert!(matches!(
+        verdict,
+        vectra_safety::gatekeeper::SafetyGateVerdict::Clamped { .. }
+    ));
 }
 
 #[test]
 fn test_feat24_03_stepper_current_limits_strictly_enforced() {
     // TMC2209 current calculation: I_rms <= 1.2A
     let current_ma = 1200u16;
-    assert!(current_ma <= 1500, "Stepper current must not exceed driver limit");
+    assert!(
+        current_ma <= 1500,
+        "Stepper current must not exceed driver limit"
+    );
 }
 
 #[test]
 fn test_feat24_04_thermal_runaway_watchdog_hotend_and_bed() {
     let mut therm = vectra_mcu_main::thermal_fans::MainboardThermalFanController::new();
-    assert!(therm.set_bed_target_temp(150.0).is_err(), "Target temp above 110C must be rejected");
+    assert!(
+        therm.set_bed_target_temp(150.0).is_err(),
+        "Target temp above 110C must be rejected"
+    );
 }
 
 #[test]

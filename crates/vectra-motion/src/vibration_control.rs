@@ -131,10 +131,7 @@ impl CoreXyBeltTensionCompensator {
 
     /// Returns the $2 \times 2$ Cartesian cross-axis gantry skew matrix $\mathbf{K}_{\text{skew}}$.
     pub fn skew_matrix(&self) -> [[f32; 2]; 2] {
-        [
-            [1.0, -self.skew_factor],
-            [-self.skew_factor, 1.0],
-        ]
+        [[1.0, -self.skew_factor], [-self.skew_factor, 1.0]]
     }
 
     /// Returns the normalized tension asymmetry ratio $\frac{\tau_A - \tau_B}{\tau_A + \tau_B}$.

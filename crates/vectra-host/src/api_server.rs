@@ -150,7 +150,8 @@ impl VectraApiServer {
 
         if trimmed.starts_with("POST /api/v1/intent") {
             if let Some(body_idx) = trimmed.find('{') {
-                if let Ok(compiled) = NeuroSymbolicSlmCompiler::parse_gbnf_json(&trimmed[body_idx..])
+                if let Ok(compiled) =
+                    NeuroSymbolicSlmCompiler::parse_gbnf_json(&trimmed[body_idx..])
                 {
                     let _ = write!(
                         resp,
@@ -171,10 +172,7 @@ impl VectraApiServer {
         }
 
         if trimmed.starts_with("POST /api/v1/slm_prompt") {
-            let body = trimmed
-                .split("\r\n\r\n")
-                .nth(1)
-                .unwrap_or(trimmed);
+            let body = trimmed.split("\r\n\r\n").nth(1).unwrap_or(trimmed);
             let compiled = NeuroSymbolicSlmCompiler::compile_natural_language_prompt(body);
             let _ = write!(
                 resp,

@@ -54,10 +54,10 @@ impl FilamentHealthMonitor {
     /// Default profile tuned for Flashforge Adventurer 5M (AD5M Non-Pro) toolhead.
     pub fn ad5m_default() -> Self {
         Self::new(
-            10,   // 10 ticks (25 ms @ 400 Hz) runout debounce
-            64,   // StallGuard result < 64 indicates extruder stall
-            15,   // 15 consecutive ticks of high motor load
-            1.0,  // Only evaluate stall when commanded flow >= 1.0 mm^3/s
+            10,  // 10 ticks (25 ms @ 400 Hz) runout debounce
+            64,  // StallGuard result < 64 indicates extruder stall
+            15,  // 15 consecutive ticks of high motor load
+            1.0, // Only evaluate stall when commanded flow >= 1.0 mm^3/s
         )
     }
 

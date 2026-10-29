@@ -146,7 +146,10 @@ mod tests {
         // 3. Header magic corruption
         let mut corrupted_magic = vir_data.clone();
         corrupted_magic[0] = b'X';
-        assert_eq!(VirReader::open(&corrupted_magic), Err(VirError::InvalidMagic));
+        assert_eq!(
+            VirReader::open(&corrupted_magic),
+            Err(VirError::InvalidMagic)
+        );
 
         // 4. Header CRC corruption
         let mut corrupted_header_crc = vir_data.clone();
@@ -177,7 +180,10 @@ mod tests {
         let reader_corrupt =
             VirReader::open(&corrupted_packet).expect("Container opens with valid footer");
         assert!(!reader_corrupt.verify());
-        assert_eq!(reader_corrupt.packet_at(0), Err(VirError::PacketCorrupted(0)));
+        assert_eq!(
+            reader_corrupt.packet_at(0),
+            Err(VirError::PacketCorrupted(0))
+        );
     }
 
     #[test]
@@ -310,7 +316,9 @@ mod tests {
 
             for seg in 0..10 {
                 let seg_id = layer * 10 + seg;
-                let pkt = reader.seek_segment(layer, seg_id).expect("Seek must succeed");
+                let pkt = reader
+                    .seek_segment(layer, seg_id)
+                    .expect("Seek must succeed");
                 assert_eq!(pkt.segment_id, seg_id);
                 assert!((pkt.x_c[0] - ((layer as f32) * 10.0 + (seg as f32))).abs() < 1e-4);
                 assert!(pkt.verify());

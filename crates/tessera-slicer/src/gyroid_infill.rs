@@ -7,10 +7,10 @@
 //! continuous extrusion beads tagged `"Infill::Gyroid"` with `is_closed_loop: false`.
 
 extern crate alloc;
-use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use crate::mesh_slicer::{PolygonContour2D, SliceSegment2D};
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
 
 /// Ray-casting point-in-polygon containment test for closed planar contours.
@@ -345,14 +345,19 @@ impl GyroidLatticeInfillPass {
             dx * dx + dy * dy
         };
 
-        let quantize = |p: [f64; 2]| -> (i64, i64) {
-            ((p[0] * 100.0) as i64, (p[1] * 100.0) as i64)
-        };
+        let quantize =
+            |p: [f64; 2]| -> (i64, i64) { ((p[0] * 100.0) as i64, (p[1] * 100.0) as i64) };
 
         let mut spatial_map: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
         for (idx, seg) in segments.iter().enumerate() {
-            spatial_map.entry(quantize(seg.p0)).or_default().push((idx, 0));
-            spatial_map.entry(quantize(seg.p1)).or_default().push((idx, 1));
+            spatial_map
+                .entry(quantize(seg.p0))
+                .or_default()
+                .push((idx, 0));
+            spatial_map
+                .entry(quantize(seg.p1))
+                .or_default()
+                .push((idx, 1));
         }
 
         let mut used = alloc::vec![false; segments.len()];
@@ -488,12 +493,8 @@ impl GyroidLatticeInfillPass {
     ) -> usize {
         let mut spawned = 0usize;
         for (contour_idx, contour) in contours.iter().enumerate() {
-            let beads = self.generate_infill_beads_for_contour(
-                contour,
-                z_mm,
-                layer_height_mm,
-                width_mm,
-            );
+            let beads =
+                self.generate_infill_beads_for_contour(contour, z_mm, layer_height_mm, width_mm);
             for bead in beads {
                 let meta = PerimeterLoopComponent {
                     island_id: 30_000 + (contour_idx as u32 * 1_000) + (spawned as u32),

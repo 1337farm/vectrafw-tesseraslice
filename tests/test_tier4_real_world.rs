@@ -2,19 +2,17 @@
 //! Covers full print workflows, slicing through export, HIL simulation, and calibration.
 
 use crate::common::*;
-use vectra_core::vectra_ir::*;
-use vectra_mcu_main::interrupts::MainboardIsrDispatcher;
-use vectra_mcu_main::bed_leveling::UnderBedStrainLevelingController;
-use vectra_host::homing_coordinator::{
-    SplitMcuHomingCoordinator, MAINBOARD_EMERGENCY_HALT_HEADER,
-};
-use vectra_host::peripherals::PsuPowerBudgetGovernor;
-use tessera_slicer::ecs_world::StaticSlabArenaTracker;
-use vectra_core::hardware_map::t113_s3::TESSERA_ECS_ARENA_SIZE;
-use tessera_slicer::ingest_vault::{IngestVault, UsbIngestionStatus};
-use tessera_slicer::stl_parser::BinaryStlStreamParser;
 use tessera_export::estimator::PrintEstimator;
 use tessera_export::vir_container::{VirReader, VirWriter, VIR_MAGIC};
+use tessera_slicer::ecs_world::StaticSlabArenaTracker;
+use tessera_slicer::ingest_vault::{IngestVault, UsbIngestionStatus};
+use tessera_slicer::stl_parser::BinaryStlStreamParser;
+use vectra_core::hardware_map::t113_s3::TESSERA_ECS_ARENA_SIZE;
+use vectra_core::vectra_ir::*;
+use vectra_host::homing_coordinator::{SplitMcuHomingCoordinator, MAINBOARD_EMERGENCY_HALT_HEADER};
+use vectra_host::peripherals::PsuPowerBudgetGovernor;
+use vectra_mcu_main::bed_leveling::UnderBedStrainLevelingController;
+use vectra_mcu_main::interrupts::MainboardIsrDispatcher;
 
 // =========================================================================
 // SCENARIO 1: End-to-End Slicing, Ingest Vault, and Native .vir Export Workflow
@@ -196,13 +194,20 @@ fn test_scenario_6_dynamic_psu_load_governing_under_concurrent_heating_and_accel
 
     // t=1s: rapid acceleration 20,000 mm/s^2 while both heaters on
     let (duty_1, power_1) = gov.govern_bed_pwm_for_psu_headroom(1.0, 1.0, 20_000.0);
-    assert!(power_1 <= 330.01, "Power during 20,000 mm/s^2 accel exceeded 330W: {} W", power_1);
+    assert!(
+        power_1 <= 330.01,
+        "Power during 20,000 mm/s^2 accel exceeded 330W: {} W",
+        power_1
+    );
     assert!(duty_1 < duty_0, "Bed duty must drop during acceleration");
 
     // t=2s: steady travel 300 mm/s (accel = 0)
     let (duty_2, power_2) = gov.govern_bed_pwm_for_psu_headroom(1.0, 1.0, 0.0);
     assert!(power_2 <= 330.01);
-    assert_eq!(duty_2, duty_0, "Bed duty must recover once acceleration ends");
+    assert_eq!(
+        duty_2, duty_0,
+        "Bed duty must recover once acceleration ends"
+    );
 }
 
 // =========================================================================
@@ -224,12 +229,16 @@ fn test_scenario_7_out_of_core_zero_usb_dependency_vaulting() {
     }
 
     // Pass 1 finished, simulated eMMC vault write with CRC32C
-    let mut vault_out = vec![tessera_slicer::ingest_vault::QuantizedTriangleMicron::default(); triangles.len()];
+    let mut vault_out =
+        vec![tessera_slicer::ingest_vault::QuantizedTriangleMicron::default(); triangles.len()];
     let crc = vault.pass2_radix_scatter_and_vault(&triangles, &mut vault_out);
     assert_ne!(crc, 0);
 
     // Once vaulted to eMMC, USB status transitions to SafeToRemoveUnmounted
-    assert!(matches!(vault.status, UsbIngestionStatus::SafeToRemoveUnmounted { .. }));
+    assert!(matches!(
+        vault.status,
+        UsbIngestionStatus::SafeToRemoveUnmounted { .. }
+    ));
 }
 
 // =========================================================================
@@ -241,7 +250,10 @@ fn test_scenario_8_multi_mcu_emergency_freeze_and_recovery_plan() {
     let mut tx = [0u8; 8];
 
     // Start 100 Hz force monitoring
-    let _ = isr.executive.bed_leveling.start_h7_active_print_monitoring(&mut tx);
+    let _ = isr
+        .executive
+        .bed_leveling
+        .start_h7_active_print_monitoring(&mut tx);
 
     // Instant snag spike > 650g
     let fault = isr.executive.bed_leveling.on_h7_telemetry_sample(800);

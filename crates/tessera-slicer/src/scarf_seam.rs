@@ -6,8 +6,8 @@
 //! across the overlapping start/end wedge.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, EntityId, SliceWorld};
+use alloc::vec::Vec;
 
 /// Scarf-Joint Seam Pass operating over `SliceWorld` outer perimeters.
 pub struct ScarfJointSeamPass {
@@ -98,7 +98,11 @@ impl ScarfJointSeamPass {
                 let mut start_ramp_verts = Vec::new();
                 for s in 0..=steps {
                     let u = (s as f64) / (steps as f64);
-                    let frac = if seg01_len > 1e-6 { (u * ramp_start_len) / seg01_len } else { u };
+                    let frac = if seg01_len > 1e-6 {
+                        (u * ramp_start_len) / seg01_len
+                    } else {
+                        u
+                    };
                     let height = min_h + (nom_h - min_h) * u;
                     start_ramp_verts.push(BeadVertex {
                         x: v0.x + frac * (v1.x - v0.x),
@@ -145,7 +149,9 @@ impl ScarfJointSeamPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use crate::ecs_world::{
+        BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    };
     use alloc::vec;
 
     #[test]
@@ -163,9 +169,27 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.2,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
@@ -182,8 +206,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -200,9 +236,27 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 0.1, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 0.1, y: 0.1, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 0.1,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 0.1,
+                        y: 0.1,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
@@ -227,9 +281,27 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
@@ -253,11 +325,41 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 0.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 10.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.42,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",

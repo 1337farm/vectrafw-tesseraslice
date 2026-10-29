@@ -7,9 +7,9 @@
 //! 4. `SlicerPluginManager`: Maintains registered hooks and dispatches events across `SliceWorld`.
 
 extern crate alloc;
+use crate::ecs_world::SliceWorld;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use crate::ecs_world::SliceWorld;
 
 /// Lifecycle stages during layer slicing and compilation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +142,9 @@ pub struct MonotonicSurfaceFinishingPlugin {
 
 impl MonotonicSurfaceFinishingPlugin {
     pub const fn new() -> Self {
-        Self { top_surfaces_tuned: 0 }
+        Self {
+            top_surfaces_tuned: 0,
+        }
     }
 }
 
@@ -207,7 +209,9 @@ impl SlicerPluginHook for LayerTelemetryAuditPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+    use crate::ecs_world::{
+        BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    };
     use alloc::vec;
 
     #[test]
@@ -228,16 +232,28 @@ mod tests {
         manager.execute_stage(SlicerHookStage::PreInfill, &mut world, &mut ctx);
         manager.execute_stage(SlicerHookStage::PrePurgeAndOoze, &mut world, &mut ctx);
 
-        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreMultiWall), 1);
+        assert_eq!(
+            manager.invocations_for_stage(SlicerHookStage::PreMultiWall),
+            1
+        );
         assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreInfill), 1);
-        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PrePurgeAndOoze), 1);
-        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PostBrickStack), 0);
+        assert_eq!(
+            manager.invocations_for_stage(SlicerHookStage::PrePurgeAndOoze),
+            1
+        );
+        assert_eq!(
+            manager.invocations_for_stage(SlicerHookStage::PostBrickStack),
+            0
+        );
     }
 
     #[test]
     fn test_plugin_hooks_coverage() {
         // stage_to_index for PostContourWeave
-        assert_eq!(SlicerPluginManager::stage_to_index(SlicerHookStage::PostContourWeave), 1);
+        assert_eq!(
+            SlicerPluginManager::stage_to_index(SlicerHookStage::PostContourWeave),
+            1
+        );
 
         let mono = MonotonicSurfaceFinishingPlugin::new();
         assert_eq!(mono.name(), "MonotonicSurfaceFinishingPlugin");
@@ -259,7 +275,13 @@ mod tests {
                 has_lower_neighbor: false,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: false,
                 role_tag: "Skin::TopSurface",
             },
@@ -270,7 +292,11 @@ mod tests {
         // fan should be bumped to at least 200
         assert!(ctx.part_fan_pwm >= 200);
         // max_bead_count should be updated
-        let audit_plugin = manager.hooks.iter().find(|h| h.name() == "LayerTelemetryAuditPlugin").unwrap();
+        let audit_plugin = manager
+            .hooks
+            .iter()
+            .find(|h| h.name() == "LayerTelemetryAuditPlugin")
+            .unwrap();
         // can't easily downcast; just verify no panic
         let _ = audit_plugin;
     }

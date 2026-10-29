@@ -118,7 +118,10 @@ mod tests {
         anchor_infill_ends(&mut beads, 0.2);
         let first = &beads[0].vertices[0];
         let last = &beads[0].vertices[2];
-        assert!(first.x < 0.0 && first.y < 0.0, "start extends back along 45 deg");
+        assert!(
+            first.x < 0.0 && first.y < 0.0,
+            "start extends back along 45 deg"
+        );
         assert!((last.x - 10.2).abs() < 1e-9 && (last.y - 5.0).abs() < 1e-9);
     }
 
@@ -140,7 +143,12 @@ mod tests {
         let mut beads = vec![bead("Infill::Grid", &[(0.0, 0.0), (0.1, 0.0)], false)];
         anchor_infill_ends(&mut beads, 0.2);
         let (x0, x1) = (beads[0].vertices[0].x, beads[0].vertices[1].x);
-        assert!(x1 > x0, "the line must keep its direction, got {} -> {}", x0, x1);
+        assert!(
+            x1 > x0,
+            "the line must keep its direction, got {} -> {}",
+            x0,
+            x1
+        );
         assert!((x1 - x0 - 0.2).abs() < 1e-9);
     }
 

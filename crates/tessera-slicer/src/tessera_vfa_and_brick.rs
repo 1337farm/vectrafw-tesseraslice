@@ -6,10 +6,10 @@
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct CoreXyNotchConfig {
-    pub notch_min_mms: f32,        // 38.0 mm/s (lower bound of CoreXY VFA resonance band)
-    pub notch_peak_mms: f32,       // 55.0 mm/s (principal resonance peak on AD5M)
-    pub notch_max_mms: f32,        // 98.0 mm/s (upper bound of CoreXY VFA resonance band)
-    pub max_volumetric_mm3s: f32,  // e.g., 15.0 to 24.0 mm^3/s depending on filament
+    pub notch_min_mms: f32, // 38.0 mm/s (lower bound of CoreXY VFA resonance band)
+    pub notch_peak_mms: f32, // 55.0 mm/s (principal resonance peak on AD5M)
+    pub notch_max_mms: f32, // 98.0 mm/s (upper bound of CoreXY VFA resonance band)
+    pub max_volumetric_mm3s: f32, // e.g., 15.0 to 24.0 mm^3/s depending on filament
 }
 
 impl CoreXyNotchConfig {
@@ -153,10 +153,10 @@ mod tests {
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BrickPassSpec {
-    pub perimeter_index: u8,     // 0 = outer wall, 1 = first inner wall, 2 = second inner wall...
-    pub z_elevation_mm: f32,     // Exact Z height for this perimeter loop
+    pub perimeter_index: u8, // 0 = outer wall, 1 = first inner wall, 2 = second inner wall...
+    pub z_elevation_mm: f32, // Exact Z height for this perimeter loop
     pub layer_thickness_mm: f32, // Effective bead height (0.5h, 1.0h, or 1.5h)
-    pub flow_multiplier: f32,    // Extrusion cross-section multiplier including slant void fill
+    pub flow_multiplier: f32, // Extrusion cross-section multiplier including slant void fill
 }
 
 impl Default for BrickPassSpec {

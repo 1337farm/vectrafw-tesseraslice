@@ -10,31 +10,30 @@
 //!    and emits sealed `VectraIrQuinticSplinePacket` frames while evicting completed layers.
 
 extern crate alloc;
-use alloc::vec::Vec;
-use crate::brick_stack_plugin::BrickStackPerimeterPass;
-use crate::ecs_world::{
-    BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
-    SLIDING_WINDOW_LAYERS,
-};
-use crate::first_layer_rheology::FirstLayerRheologyPass;
-use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
-use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
-use crate::aero_thermal::{solve_dynamic_fan_pwm, PLA_BED_STANDARD_TEMP_K};
-use crate::mesh_slicer::{
-    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
-    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
-};
 use crate::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner};
 use crate::adhesion::{
     AdhesionConfig, AdhesionKind, AdhesionPass, AutoBrimSolver, DualDuctConvectionController,
     FilamentThermalMaterial,
 };
+use crate::aero_thermal::{solve_dynamic_fan_pwm, PLA_BED_STANDARD_TEMP_K};
+use crate::brick_stack_plugin::BrickStackPerimeterPass;
 use crate::bridging::{BridgeConfig, BridgingPass};
 use crate::cooling_fins::CoolingFinPass;
+use crate::ecs_world::{
+    BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    SLIDING_WINDOW_LAYERS,
+};
+use crate::first_layer_rheology::FirstLayerRheologyPass;
 use crate::fuzzy_skin::{FuzzySkinConfig, FuzzySkinPass};
 use crate::infill_anchoring::{anchor_infill_ends, ANCHOR_OVERLAP_FRACTION};
 use crate::infill_patterns::{InfillPatternKind, MultiPatternInfillGenerator};
+use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
+use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
 use crate::ironing::{IroningConfig, IroningPass};
+use crate::mesh_slicer::{
+    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
+    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
+};
 use crate::overhang_support::OverhangSupportPass;
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
 use crate::polygon_clipper::{
@@ -47,6 +46,7 @@ use crate::seam_placement::{select_seam_index, SeamPolicy};
 use crate::solid_layers::{mask_solid_regions, SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
+use alloc::vec::Vec;
 
 /// Down-facing normal threshold (`cos 45°`) that classifies overhang triangles for
 /// the orientation search.
@@ -66,11 +66,7 @@ const OVERHANG_NORMAL_Z_THRESHOLD: f32 = -0.7071;
 /// region without treating nested solid islands as more holes.
 fn classify_contour_nesting(
     contours: &[PolygonContour2D],
-) -> (
-    Vec<usize>,
-    Vec<Option<usize>>,
-    Vec<Vec<PolygonContour2D>>,
-) {
+) -> (Vec<usize>, Vec<Option<usize>>, Vec<Vec<PolygonContour2D>>) {
     let n = contours.len();
     let mut parents: Vec<Option<usize>> = alloc::vec![None; n];
 
@@ -727,7 +723,10 @@ impl TesseraStreamingPipeline {
     }
 
     /// Registers a custom lifecycle plugin hook into the slicing pipeline.
-    pub fn register_plugin(&mut self, hook: alloc::boxed::Box<dyn crate::plugin_hooks::SlicerPluginHook>) {
+    pub fn register_plugin(
+        &mut self,
+        hook: alloc::boxed::Box<dyn crate::plugin_hooks::SlicerPluginHook>,
+    ) {
         self.plugin_manager.register_hook(hook);
     }
 
@@ -919,8 +918,7 @@ impl TesseraStreamingPipeline {
         let mut packets = Vec::new();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let mut groups: [Vec<ExtrusionBeadComponent>; 3] =
-                [Vec::new(), Vec::new(), Vec::new()];
+            let mut groups: [Vec<ExtrusionBeadComponent>; 3] = [Vec::new(), Vec::new(), Vec::new()];
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
                     groups[print_order_rank(bead.role_tag) as usize].push(bead.clone());
@@ -1148,22 +1146,23 @@ impl TesseraStreamingPipeline {
             // Hole contours (post-stitcher CCW, interior = void) must offset OUTWARD
             // into the surrounding material; insetting them would extrude floating
             // walls in mid-air inside the void.
-            let gen_walls = |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
-                if is_hole {
-                    generate_multiwall_perimeters_around_hole_with_outset(
-                        base,
-                        self.profile.perimeter_count as usize,
-                        self.profile.outer_wall_width_mm as f64,
-                        hole_outset_mm,
-                    )
-                } else {
-                    generate_multiwall_perimeters(
-                        base,
-                        self.profile.perimeter_count as usize,
-                        self.profile.outer_wall_width_mm as f64,
-                    )
-                }
-            };
+            let gen_walls =
+                |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+                    if is_hole {
+                        generate_multiwall_perimeters_around_hole_with_outset(
+                            base,
+                            self.profile.perimeter_count as usize,
+                            self.profile.outer_wall_width_mm as f64,
+                            hole_outset_mm,
+                        )
+                    } else {
+                        generate_multiwall_perimeters(
+                            base,
+                            self.profile.perimeter_count as usize,
+                            self.profile.outer_wall_width_mm as f64,
+                        )
+                    }
+                };
             let (mut perimeters, mut infill_boundary) = gen_walls(&eff_contour);
             if perimeters.is_empty() && efc_shrink_mm > 1e-4 && !is_hole {
                 let fallback = gen_walls(contour);
@@ -1191,11 +1190,12 @@ impl TesseraStreamingPipeline {
                             break;
                         }
                     }
-                    let reaches_other_void = contours.iter().enumerate().any(|(other_idx, other)| {
-                        other_idx != island_idx
-                            && depths[other_idx] % 2 == 1
-                            && polyline_intrudes_into(&poly, other, 0.02)
-                    });
+                    let reaches_other_void =
+                        contours.iter().enumerate().any(|(other_idx, other)| {
+                            other_idx != island_idx
+                                && depths[other_idx] % 2 == 1
+                                && polyline_intrudes_into(&poly, other, 0.02)
+                        });
                     if reaches_other_void {
                         break;
                     }
@@ -1233,27 +1233,31 @@ impl TesseraStreamingPipeline {
             });
 
             let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
-            let num_brick_specs = if !is_hole
-                && self.profile.enable_brick_stacking
-                && perimeters.len() > 1
-            {
-                crate::tessera_vfa_and_brick::plan_interlocking_brick_layer(
-                    layer_index,
-                    total_layers,
-                    h_mm as f32,
-                    0.0,
-                    perimeters.len(),
-                    &mut brick_schedule,
-                )
-            } else {
-                0
-            };
+            let num_brick_specs =
+                if !is_hole && self.profile.enable_brick_stacking && perimeters.len() > 1 {
+                    crate::tessera_vfa_and_brick::plan_interlocking_brick_layer(
+                        layer_index,
+                        total_layers,
+                        h_mm as f32,
+                        0.0,
+                        perimeters.len(),
+                        &mut brick_schedule,
+                    )
+                } else {
+                    0
+                };
 
             for (ring, poly) in perimeters.into_iter().enumerate() {
-
                 let (z_perim, h_perim, flow_mult) = if num_brick_specs > 0 {
-                    if let Some(spec) = brick_schedule[..num_brick_specs].iter().find(|s| s.perimeter_index as usize == ring) {
-                        (spec.z_elevation_mm as f64, spec.layer_thickness_mm as f64, spec.flow_multiplier as f64)
+                    if let Some(spec) = brick_schedule[..num_brick_specs]
+                        .iter()
+                        .find(|s| s.perimeter_index as usize == ring)
+                    {
+                        (
+                            spec.z_elevation_mm as f64,
+                            spec.layer_thickness_mm as f64,
+                            spec.flow_multiplier as f64,
+                        )
                     } else {
                         (z_mm, h_mm, 1.0)
                     }
@@ -1270,8 +1274,7 @@ impl TesseraStreamingPipeline {
                 let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
                 // The seam is a policy choice, not a property of the contour:
                 // `seam_policy` decides which vertex the loop starts at.
-                let seam_idx =
-                    select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
+                let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
                 if seam_idx > 0 {
                     vertices_2d.rotate_left(seam_idx);
                 }
@@ -1327,9 +1330,14 @@ impl TesseraStreamingPipeline {
                             let p1 = poly.vertices[(i + 1) % n_pts];
                             let mx = 0.5 * (p0[0] + p1[0]);
                             let my = 0.5 * (p0[1] + p1[1]);
-                            let seg_len = sqrt_f64((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1])) as f32;
+                            let seg_len = sqrt_f64(
+                                (p1[0] - p0[0]) * (p1[0] - p0[0])
+                                    + (p1[1] - p0[1]) * (p1[1] - p0[1]),
+                            ) as f32;
 
-                            let inside_prev = prev.iter().any(|c| point_in_polygon_vertices(mx, my, &c.vertices));
+                            let inside_prev = prev
+                                .iter()
+                                .any(|c| point_in_polygon_vertices(mx, my, &c.vertices));
                             if inside_prev {
                                 consecutive_len = 0.0;
                                 continue;
@@ -1366,7 +1374,8 @@ impl TesseraStreamingPipeline {
                             }
 
                             // Overhang angle relative to horizontal
-                            let theta_deg = atan2_f32(h_mm as f32, cantilever_d as f32) * (180.0 / core::f32::consts::PI);
+                            let theta_deg = atan2_f32(h_mm as f32, cantilever_d as f32)
+                                * (180.0 / core::f32::consts::PI);
                             if theta_deg <= threshold_angle {
                                 let tier = if theta_deg > 45.0 {
                                     1 // mild
@@ -1428,13 +1437,17 @@ impl TesseraStreamingPipeline {
             }
 
             // PreInfill plugin hook
-            self.plugin_manager
-                .execute_stage(SlicerHookStage::PreInfill, &mut self.world, &mut ctx);
+            self.plugin_manager.execute_stage(
+                SlicerHookStage::PreInfill,
+                &mut self.world,
+                &mut ctx,
+            );
 
             // Infill generation (only for non-hole islands)
             if !is_hole {
                 if let Some(infill_poly) = effective_infill_poly {
-                    let is_top_layer = (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
+                    let is_top_layer =
+                        (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
                     let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
                     let island_holes = &holes_for_contour[island_idx];
@@ -1466,61 +1479,77 @@ impl TesseraStreamingPipeline {
                             role,
                         )
                     } else if self.profile.enable_solid_skin_detection {
-                    let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
-                        self.profile.solid_layers_top as usize,
-                        self.profile.solid_layers_bottom as usize,
-                    ));
-                    let default_above = [contours.to_vec()];
-                    let above_stack = if !self.next_contours_stack.is_empty() {
-                        self.next_contours_stack.as_slice()
-                    } else {
-                        match self.next_contours {
-                            Some(ref nc) => core::slice::from_ref(nc),
-                            None => &default_above,
-                        }
-                    };
-                    let below_stack = if !self.previous_contours_stack.is_empty() {
-                        self.previous_contours_stack.as_slice()
-                    } else {
-                        match self.previous_contours {
-                            Some(ref pc) => core::slice::from_ref(pc),
-                            None => &[],
-                        }
-                    };
-                    let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
-                        / infill_density.clamp(0.05, 1.0);
-                    let classifier = solid_pass.build_classifier(above_stack, below_stack, layer_index);
-                    let classified = solid_pass.generate_classified_infill_multilayer_with(
-                        &classifier,
-                        &infill_poly,
-                        z_mm,
-                        layer_index,
-                        h_mm,
-                        self.profile.inner_wall_width_mm as f64,
-                        sparse_spacing,
-                    );
-                    let has_roof = classified.iter().any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
-                    let has_floor = classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
-
-                    if has_roof || has_floor {
-                        // The skin pass owns *where* solid fill is needed; the configured
-                        // pattern owns the sparse core. Its beads are masked against the
-                        // same regions instead of being replaced by the pass's own scanlines.
-                        let mut beads: Vec<crate::ecs_world::ExtrusionBeadComponent> = classified
-                            .into_iter()
-                            .filter(|b| !b.role_tag.starts_with("Infill::"))
-                            .collect();
-                        let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
-                            infill_pattern,
+                        let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
+                            self.profile.solid_layers_top as usize,
+                            self.profile.solid_layers_bottom as usize,
+                        ));
+                        let default_above = [contours.to_vec()];
+                        let above_stack = if !self.next_contours_stack.is_empty() {
+                            self.next_contours_stack.as_slice()
+                        } else {
+                            match self.next_contours {
+                                Some(ref nc) => core::slice::from_ref(nc),
+                                None => &default_above,
+                            }
+                        };
+                        let below_stack = if !self.previous_contours_stack.is_empty() {
+                            self.previous_contours_stack.as_slice()
+                        } else {
+                            match self.previous_contours {
+                                Some(ref pc) => core::slice::from_ref(pc),
+                                None => &[],
+                            }
+                        };
+                        let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
+                            / infill_density.clamp(0.05, 1.0);
+                        let classifier =
+                            solid_pass.build_classifier(above_stack, below_stack, layer_index);
+                        let classified = solid_pass.generate_classified_infill_multilayer_with(
+                            &classifier,
                             &infill_poly,
                             z_mm,
                             layer_index,
                             h_mm,
                             self.profile.inner_wall_width_mm as f64,
-                            infill_density,
+                            sparse_spacing,
                         );
-                        beads.extend(mask_solid_regions(pattern_beads, &classifier));
-                        beads
+                        let has_roof = classified.iter().any(|b| {
+                            b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface"
+                        });
+                        let has_floor =
+                            classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
+
+                        if has_roof || has_floor {
+                            // The skin pass owns *where* solid fill is needed; the configured
+                            // pattern owns the sparse core. Its beads are masked against the
+                            // same regions instead of being replaced by the pass's own scanlines.
+                            let mut beads: Vec<crate::ecs_world::ExtrusionBeadComponent> =
+                                classified
+                                    .into_iter()
+                                    .filter(|b| !b.role_tag.starts_with("Infill::"))
+                                    .collect();
+                            let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
+                                infill_pattern,
+                                &infill_poly,
+                                z_mm,
+                                layer_index,
+                                h_mm,
+                                self.profile.inner_wall_width_mm as f64,
+                                infill_density,
+                            );
+                            beads.extend(mask_solid_regions(pattern_beads, &classifier));
+                            beads
+                        } else {
+                            MultiPatternInfillGenerator::generate_sparse_infill(
+                                infill_pattern,
+                                &infill_poly,
+                                z_mm,
+                                layer_index,
+                                h_mm,
+                                self.profile.inner_wall_width_mm as f64,
+                                infill_density,
+                            )
+                        }
                     } else {
                         MultiPatternInfillGenerator::generate_sparse_infill(
                             infill_pattern,
@@ -1531,39 +1560,28 @@ impl TesseraStreamingPipeline {
                             self.profile.inner_wall_width_mm as f64,
                             infill_density,
                         )
-                    }
-                } else {
-                    MultiPatternInfillGenerator::generate_sparse_infill(
-                        infill_pattern,
-                        &infill_poly,
-                        z_mm,
-                        layer_index,
-                        h_mm,
-                        self.profile.inner_wall_width_mm as f64,
-                        infill_density,
-                    )
-                };
-
-                // Anchor the infill into the innermost wall: two beads that only
-                // touch at an edge share no volume, so they never fuse.
-                anchor_infill_ends(
-                    &mut infill_beads,
-                    (self.profile.inner_wall_width_mm as f64) * ANCHOR_OVERLAP_FRACTION,
-                );
-
-                for (b_idx, bead) in infill_beads.into_iter().enumerate() {
-                    let meta = PerimeterLoopComponent {
-                        island_id: 50_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
-                        layer_index,
-                        concentric_ring_index: 254,
-                        has_upper_neighbor: (layer_index + 1) < total_layers,
-                        has_lower_neighbor: layer_index > 0,
                     };
-                    self.world.spawn_perimeter(meta, bead);
+
+                    // Anchor the infill into the innermost wall: two beads that only
+                    // touch at an edge share no volume, so they never fuse.
+                    anchor_infill_ends(
+                        &mut infill_beads,
+                        (self.profile.inner_wall_width_mm as f64) * ANCHOR_OVERLAP_FRACTION,
+                    );
+
+                    for (b_idx, bead) in infill_beads.into_iter().enumerate() {
+                        let meta = PerimeterLoopComponent {
+                            island_id: 50_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
+                            layer_index,
+                            concentric_ring_index: 254,
+                            has_upper_neighbor: (layer_index + 1) < total_layers,
+                            has_lower_neighbor: layer_index > 0,
+                        };
+                        self.world.spawn_perimeter(meta, bead);
+                    }
                 }
             }
         }
-    }
 
         // 2. Variable-width wall pass
         let vw_pass = VariableWidthWallPass::new_default();
@@ -1618,8 +1636,11 @@ impl TesseraStreamingPipeline {
                 );
             }
         }
-        self.plugin_manager
-            .execute_stage(SlicerHookStage::PostSupportTree, &mut self.world, &mut ctx);
+        self.plugin_manager.execute_stage(
+            SlicerHookStage::PostSupportTree,
+            &mut self.world,
+            &mut ctx,
+        );
 
         // 3b. Unsupported void bridging
         if self.profile.enable_bridging && layer_index > 0 {
@@ -1651,16 +1672,23 @@ impl TesseraStreamingPipeline {
 
         // 4. Brick-stacking staggered perimeters & interlocking keyways
         if self.profile.enable_brick_stacking {
-            let brick_pass = BrickStackTopologyPlugin::with_layer(self.profile.brick_stagger_ratio, layer_index);
+            let brick_pass =
+                BrickStackTopologyPlugin::with_layer(self.profile.brick_stagger_ratio, layer_index);
             brick_pass.run_pass(&mut self.world);
             brick_pass.apply_radial_interlocking_keyways(&mut self.world);
         }
-        self.plugin_manager
-            .execute_stage(SlicerHookStage::PostBrickStack, &mut self.world, &mut ctx);
+        self.plugin_manager.execute_stage(
+            SlicerHookStage::PostBrickStack,
+            &mut self.world,
+            &mut ctx,
+        );
 
         // 5. Anti-warp mouse-ear pads & convective cooling fins
-        self.plugin_manager
-            .execute_stage(SlicerHookStage::PreCoolingFins, &mut self.world, &mut ctx);
+        self.plugin_manager.execute_stage(
+            SlicerHookStage::PreCoolingFins,
+            &mut self.world,
+            &mut ctx,
+        );
         let cooling_fins = CoolingFinPass::ad5m_default();
         cooling_fins.run_pass(
             &mut self.world,
@@ -1707,8 +1735,11 @@ impl TesseraStreamingPipeline {
         ctx.part_fan_pwm = layer_fan_pwm;
 
         // 9. Viscoelastic coasting and anti-ooze taper
-        self.plugin_manager
-            .execute_stage(SlicerHookStage::PrePurgeAndOoze, &mut self.world, &mut ctx);
+        self.plugin_manager.execute_stage(
+            SlicerHookStage::PrePurgeAndOoze,
+            &mut self.world,
+            &mut ctx,
+        );
         let purge_pass = PurgeAndAntiOozePass::new_default();
         purge_pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut self.world, layer_index);
 
@@ -1755,7 +1786,9 @@ impl TesseraStreamingPipeline {
                 if let Some(bead) = self.world.beads.get(id) {
                     if bead.role_tag.starts_with("Perimeter::") {
                         perim_beads.push(bead.clone());
-                    } else if bead.role_tag.starts_with("Infill::") || bead.role_tag.starts_with("Skin::") {
+                    } else if bead.role_tag.starts_with("Infill::")
+                        || bead.role_tag.starts_with("Skin::")
+                    {
                         infill_skin_beads.push(bead.clone());
                     } else {
                         other_beads.push(bead.clone());
@@ -1767,7 +1800,8 @@ impl TesseraStreamingPipeline {
             let ordered_groups = [other_beads, perim_beads, infill_skin_beads];
             for group in ordered_groups {
                 if !group.is_empty() {
-                    let report = planner.plan_layer_travel_from(&group, contours, self.last_layer_exit_xy);
+                    let report =
+                        planner.plan_layer_travel_from(&group, contours, self.last_layer_exit_xy);
                     for bead in &report.ordered_beads {
                         if let Some(last_v) = bead.vertices.last() {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -1817,13 +1851,18 @@ impl TesseraStreamingPipeline {
         // Enforce Minimum Layer Time with Overhang for proper cooling
         if layer_has_qualifying_overhang && !packets.is_empty() {
             let cfg = &self.profile.overhang_wall_config;
-            let layer_dur_s: f32 = packets.iter().map(|p| p.duration_ticks as f32 * 0.000_250).sum();
+            let layer_dur_s: f32 = packets
+                .iter()
+                .map(|p| p.duration_ticks as f32 * 0.000_250)
+                .sum();
             if layer_dur_s < cfg.min_layer_time_overhang_s {
                 let max_slowdown = feedrate_mm_s / cfg.min_print_speed_mm_s.max(1.0);
-                let factor = (cfg.min_layer_time_overhang_s / layer_dur_s.max(0.001)).min(max_slowdown);
+                let factor =
+                    (cfg.min_layer_time_overhang_s / layer_dur_s.max(0.001)).min(max_slowdown);
                 if factor > 1.001 {
                     for p in &mut packets {
-                        p.duration_ticks = (((p.duration_ticks as f32 * factor) + 0.5) as u32).max(1);
+                        p.duration_ticks =
+                            (((p.duration_ticks as f32 * factor) + 0.5) as u32).max(1);
                         p.crc32c = p.compute_crc32c();
                     }
                 }
@@ -1833,8 +1872,11 @@ impl TesseraStreamingPipeline {
         self.previous_contours = Some(contours.to_vec());
 
         // PostVectraIrCompile plugin hook
-        self.plugin_manager
-            .execute_stage(SlicerHookStage::PostVectraIrCompile, &mut self.world, &mut ctx);
+        self.plugin_manager.execute_stage(
+            SlicerHookStage::PostVectraIrCompile,
+            &mut self.world,
+            &mut ctx,
+        );
 
         // 11. Maintain 16-layer sliding window
         if layer_index >= SLIDING_WINDOW_LAYERS {
@@ -1914,8 +1956,16 @@ impl TesseraStreamingPipeline {
 
         #[inline(always)]
         fn normal_and_area(pts: &[[f32; 3]; 3]) -> ([f32; 3], f32) {
-            let e1 = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]];
-            let e2 = [pts[2][0] - pts[0][0], pts[2][1] - pts[0][1], pts[2][2] - pts[0][2]];
+            let e1 = [
+                pts[1][0] - pts[0][0],
+                pts[1][1] - pts[0][1],
+                pts[1][2] - pts[0][2],
+            ];
+            let e2 = [
+                pts[2][0] - pts[0][0],
+                pts[2][1] - pts[0][1],
+                pts[2][2] - pts[0][2],
+            ];
             let cx = e1[1] * e2[2] - e1[2] * e2[1];
             let cy = e1[2] * e2[0] - e1[0] * e2[2];
             let cz = e1[0] * e2[1] - e1[1] * e2[0];
@@ -1959,12 +2009,24 @@ impl TesseraStreamingPipeline {
             total_volume += v_tet;
 
             for p in &pts {
-                if p[0] < min_x_curr { min_x_curr = p[0]; }
-                if p[0] > max_x_curr { max_x_curr = p[0]; }
-                if p[1] < min_y_curr { min_y_curr = p[1]; }
-                if p[1] > max_y_curr { max_y_curr = p[1]; }
-                if p[2] < min_z_curr { min_z_curr = p[2]; }
-                if p[2] > max_z_curr { max_z_curr = p[2]; }
+                if p[0] < min_x_curr {
+                    min_x_curr = p[0];
+                }
+                if p[0] > max_x_curr {
+                    max_x_curr = p[0];
+                }
+                if p[1] < min_y_curr {
+                    min_y_curr = p[1];
+                }
+                if p[1] > max_y_curr {
+                    max_y_curr = p[1];
+                }
+                if p[2] < min_z_curr {
+                    min_z_curr = p[2];
+                }
+                if p[2] > max_z_curr {
+                    max_z_curr = p[2];
+                }
             }
         }
 
@@ -2056,12 +2118,24 @@ impl TesseraStreamingPipeline {
             let pts = get_tri_pts(tri);
             for p in &pts {
                 let p_rot = rotate_point(*p, rx, ry);
-                if p_rot[0] < min_x { min_x = p_rot[0]; }
-                if p_rot[0] > max_x { max_x = p_rot[0]; }
-                if p_rot[1] < min_y { min_y = p_rot[1]; }
-                if p_rot[1] > max_y { max_y = p_rot[1]; }
-                if p_rot[2] < min_z { min_z = p_rot[2]; }
-                if p_rot[2] > max_z { max_z = p_rot[2]; }
+                if p_rot[0] < min_x {
+                    min_x = p_rot[0];
+                }
+                if p_rot[0] > max_x {
+                    max_x = p_rot[0];
+                }
+                if p_rot[1] < min_y {
+                    min_y = p_rot[1];
+                }
+                if p_rot[1] > max_y {
+                    max_y = p_rot[1];
+                }
+                if p_rot[2] < min_z {
+                    min_z = p_rot[2];
+                }
+                if p_rot[2] > max_z {
+                    max_z = p_rot[2];
+                }
             }
         }
 
@@ -2082,11 +2156,17 @@ impl TesseraStreamingPipeline {
                 ];
             }
             let (n, area) = normal_and_area(&transformed_pts);
-            let z_avg = (transformed_pts[0][2] + transformed_pts[1][2] + transformed_pts[2][2]) / 3.0;
+            let z_avg =
+                (transformed_pts[0][2] + transformed_pts[1][2] + transformed_pts[2][2]) / 3.0;
             if z_avg < 0.25 && n[2] < -0.6 {
                 bed_contact_area += area;
             }
-            *tri = QuantizedTriangleMicron::from_mm(transformed_pts[0], transformed_pts[1], transformed_pts[2], tri.flags);
+            *tri = QuantizedTriangleMicron::from_mm(
+                transformed_pts[0],
+                transformed_pts[1],
+                transformed_pts[2],
+                tri.flags,
+            );
         }
 
         let dim = [max_x - min_x, max_y - min_y, max_z - min_z];
@@ -2173,12 +2253,21 @@ mod tests {
 
     #[test]
     fn test_register_plugin_and_count() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         assert_eq!(pipe.plugin_count(), 0);
         struct DummyHook;
         impl SlicerPluginHook for DummyHook {
-            fn name(&self) -> &'static str { "Dummy" }
-            fn on_stage(&mut self, _stage: SlicerHookStage, _world: &mut SliceWorld, _ctx: &mut HookExecutionContext) {}
+            fn name(&self) -> &'static str {
+                "Dummy"
+            }
+            fn on_stage(
+                &mut self,
+                _stage: SlicerHookStage,
+                _world: &mut SliceWorld,
+                _ctx: &mut HookExecutionContext,
+            ) {
+            }
         }
         pipe.register_plugin(Box::new(DummyHook));
         assert_eq!(pipe.plugin_count(), 1);
@@ -2188,7 +2277,13 @@ mod tests {
     fn test_speed_for_bead_overhang() {
         let pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let mut bead = ExtrusionBeadComponent {
-            vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+            vertices: vec![BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.4,
+                height_mm: 0.2,
+            }],
             is_closed_loop: false,
             role_tag: "Perimeter::Overhang::Severe",
         };
@@ -2207,9 +2302,13 @@ mod tests {
 
     #[test]
     fn test_precompute_overhang_centroids() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let tri = QuantizedTriangleMicron::from_mm(
-            [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0], 0,
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [5.0, 10.0, 2.0],
+            0,
         );
         pipe.precompute_overhang_centroids(&[tri]);
         assert!(pipe.overhang_centroids.is_some());
@@ -2217,9 +2316,13 @@ mod tests {
 
     #[test]
     fn test_slice_vslab_layer() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let tri = QuantizedTriangleMicron::from_mm(
-            [0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0], 0,
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 2.0],
+            [5.0, 10.0, 1.0],
+            0,
         );
         let sorted = [tri];
         let spawned = pipe.slice_vslab_layer(&sorted, 0, 5);
@@ -2229,7 +2332,8 @@ mod tests {
 
     #[test]
     fn test_execute_passes_and_compile_layer_basic() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
@@ -2237,12 +2341,15 @@ mod tests {
         pipe.spawn_contour_perimeters(&[square], 0, 5);
         let pkts = pipe.execute_passes_and_compile_layer(0, 200.0);
         assert!(!pkts.is_empty());
-        for p in &pkts { assert!(p.verify()); }
+        for p in &pkts {
+            assert!(p.verify());
+        }
     }
 
     #[test]
     fn test_execute_passes_and_compile_layer_travel_opt() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_travel_opt = true;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
@@ -2255,7 +2362,8 @@ mod tests {
 
     #[test]
     fn test_execute_passes_and_compile_layer_sliding_window() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
@@ -2270,22 +2378,35 @@ mod tests {
 
     #[test]
     fn test_execute_full_layer_adaptive_layers() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_adaptive_layers = true;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
-        let tri = QuantizedTriangleMicron::from_mm([50.0, 50.0, 0.0], [100.0, 50.0, 0.0], [75.0, 75.0, 2.0], 0);
+        let tri = QuantizedTriangleMicron::from_mm(
+            [50.0, 50.0, 0.0],
+            [100.0, 50.0, 0.0],
+            [75.0, 75.0, 2.0],
+            0,
+        );
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[tri], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[tri],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_auto_brim() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.adhesion_kind = AdhesionKind::Brim;
         pipe.profile.brim_loops = 0;
         let square = PolygonContour2D {
@@ -2293,14 +2414,21 @@ mod tests {
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_with_holes() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let outer = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
@@ -2310,25 +2438,44 @@ mod tests {
             signed_area_mm2: -900.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[outer, hole], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[outer, hole],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_with_previous_contours_overhang() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         // Layer 0 first
         let _pkts0 = pipe.execute_full_layer_with_infill_and_supports(
-            &[square.clone()], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square.clone()],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         // Layer 1 with same contour (no overhang)
         let pkts1 = pipe.execute_full_layer_with_infill_and_supports(
-            &[square.clone()], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square.clone()],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts1.is_empty());
         // Layer 2 with smaller contour (overhang scenario)
@@ -2337,16 +2484,26 @@ mod tests {
             signed_area_mm2: 1600.0,
         };
         let pkts2 = pipe.execute_full_layer_with_infill_and_supports(
-            &[smaller], &[], 2, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[smaller],
+            &[],
+            2,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts2.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_with_overhang_centroids() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
         pipe.precompute_overhang_centroids(&[QuantizedTriangleMicron::from_mm(
-            [50.0, 50.0, 2.0], [55.0, 60.0, 2.0], [60.0, 50.0, 2.0], 0,
+            [50.0, 50.0, 2.0],
+            [55.0, 60.0, 2.0],
+            [60.0, 50.0, 2.0],
+            0,
         )]);
         assert!(pipe.overhang_centroids.is_some());
         let square = PolygonContour2D {
@@ -2354,14 +2511,21 @@ mod tests {
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_with_previous_contours_stack() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.8, 0.9, 0.3, 0.4), 215.0);
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
@@ -2370,139 +2534,213 @@ mod tests {
         pipe.previous_contours_stack = vec![vec![square.clone()]];
         pipe.next_contours_stack = vec![vec![square.clone()]];
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_enable_ironing() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_ironing = true;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 9, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            9,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_enable_bridging() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_bridging = true;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_enable_fuzzy_skin() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_fuzzy_skin = true;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_enable_brick_stacking() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_brick_stacking = true;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_no_travel_opt() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_travel_opt = false;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_solid_skin_detection_disabled() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.enable_solid_skin_detection = false;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_overhang_support_disabled() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.95, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.95, 0.5), 215.0);
         // support_free = 0.95 >= 0.80 -> no supports
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 1, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            1,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_bottom_layer() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.profile.adhesion_kind = AdhesionKind::Brim;
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 0, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            0,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_execute_full_layer_top_layer() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let square = PolygonContour2D {
             vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
         let pkts = pipe.execute_full_layer_with_infill_and_supports(
-            &[square], &[], 9, 10, InfillPatternKind::Grid, 0.20, 200.0,
+            &[square],
+            &[],
+            9,
+            10,
+            InfillPatternKind::Grid,
+            0.20,
+            200.0,
         );
         assert!(!pkts.is_empty());
     }
 
     #[test]
     fn test_vault_raw_triangles() {
-        let tri = QuantizedTriangleMicron::from_mm([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0], 0);
+        let tri = QuantizedTriangleMicron::from_mm(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [5.0, 10.0, 2.0],
+            0,
+        );
         let raw = [tri];
         let mut sorted = [QuantizedTriangleMicron::default(); 1];
         let vault = TesseraStreamingPipeline::vault_raw_triangles(&raw, &mut sorted);
@@ -2511,7 +2749,8 @@ mod tests {
 
     #[test]
     fn test_analyze_and_auto_orient_mesh_empty() {
-        let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let mut tris: Vec<QuantizedTriangleMicron> = Vec::new();
         let telemetry = pipe.analyze_and_auto_orient_mesh(&mut tris);
         assert_eq!(telemetry.dimensions_mm, [0.0, 0.0, 0.0]);
@@ -2571,8 +2810,20 @@ mod tests {
 
         let bead = ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 5.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
-                BeadVertex { x: 15.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                BeadVertex {
+                    x: 5.0,
+                    y: 10.0,
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 15.0,
+                    y: 10.0,
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                },
             ],
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
@@ -2593,7 +2844,10 @@ mod tests {
                     .sum::<f64>()
             })
             .sum();
-        assert!(total_len > 5.7 && total_len < 6.3, "kept {total_len} mm of 6 mm solid");
+        assert!(
+            total_len > 5.7 && total_len < 6.3,
+            "kept {total_len} mm of 6 mm solid"
+        );
     }
 
     #[test]
@@ -2603,10 +2857,8 @@ mod tests {
         let counter_island = ccw_rect(63.0, 57.0, 65.0, 59.0);
         let contours = [outer, letter_void.clone(), counter_island.clone()];
 
-        let mut pipe = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipe.execute_full_layer_with_infill_and_supports(
             &contours,
             &[],
@@ -2654,7 +2906,10 @@ mod tests {
             }
         }
 
-        assert!(extrusions > 0, "layer must still contain printable toolpaths");
+        assert!(
+            extrusions > 0,
+            "layer must still contain printable toolpaths"
+        );
         assert!(
             pipe.world
                 .beads

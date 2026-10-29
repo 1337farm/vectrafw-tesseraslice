@@ -13,9 +13,7 @@ use std::fs;
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
 };
-use tessera_slicer::polygon_clipper::{
-    min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
-};
+use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -40,9 +38,12 @@ fn main() {
     let segments = horizon.advance_and_slice(&triangles, layer.z_mm);
     let contours = stitch_segments_topological_fixed_point(&segments);
 
-    let largest = contours
-        .iter()
-        .max_by(|a, b| a.signed_area_mm2.abs().partial_cmp(&b.signed_area_mm2.abs()).unwrap());
+    let largest = contours.iter().max_by(|a, b| {
+        a.signed_area_mm2
+            .abs()
+            .partial_cmp(&b.signed_area_mm2.abs())
+            .unwrap()
+    });
 
     for (i, c) in contours.iter().enumerate() {
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
@@ -103,11 +104,7 @@ fn main() {
         if n < 2 {
             continue;
         }
-        let seg_count = if bead.is_closed_loop {
-            n
-        } else {
-            n - 1
-        };
+        let seg_count = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..seg_count {
             let a = &bead.vertices[i];
             let b = &bead.vertices[(i + 1) % n];
@@ -145,7 +142,12 @@ fn main() {
         }
     }
 
-    println!("layer {} z={:.3} contours={}", want, layer.z_mm, contours.len());
+    println!(
+        "layer {} z={:.3} contours={}",
+        want,
+        layer.z_mm,
+        contours.len()
+    );
     if let Some(hull) = largest {
         println!(
             "largest contour: n={} area={:.2}",
@@ -154,7 +156,10 @@ fn main() {
         );
     }
     println!("extrusion midpoints in expected void: {:?}", in_void);
-    println!("extrusion midpoints outside largest contour: {:?}", outside_hull);
+    println!(
+        "extrusion midpoints outside largest contour: {:?}",
+        outside_hull
+    );
     for e in examples {
         println!("  {e}");
     }

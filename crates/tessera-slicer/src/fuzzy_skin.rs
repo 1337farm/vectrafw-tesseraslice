@@ -115,7 +115,8 @@ impl FuzzySkinPass {
             let nx = -dy / l;
             let ny = dx / l;
 
-            let sub_divisions = ((l / self.config.point_distance_mm).round_ties_even_or_floor() as usize).max(1);
+            let sub_divisions =
+                ((l / self.config.point_distance_mm).round_ties_even_or_floor() as usize).max(1);
             let ds = 1.0 / (sub_divisions as f64);
 
             for k in 0..sub_divisions {
@@ -165,11 +166,41 @@ mod tests {
     fn make_outer_bead(layer_z: f64) -> ExtrusionBeadComponent {
         ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: layer_z, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 120.0, y: 100.0, z: layer_z, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 120.0, y: 120.0, z: layer_z, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 100.0, y: 120.0, z: layer_z, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 100.0, y: 100.0, z: layer_z, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: layer_z,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 120.0,
+                    y: 100.0,
+                    z: layer_z,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 120.0,
+                    y: 120.0,
+                    z: layer_z,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 100.0,
+                    y: 120.0,
+                    z: layer_z,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: layer_z,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
@@ -220,7 +251,10 @@ mod tests {
 
         assert!(applied1);
         assert!(applied2);
-        assert_eq!(bead1, bead2, "Seeded PRNG must yield bitwise deterministic jitter");
+        assert_eq!(
+            bead1, bead2,
+            "Seeded PRNG must yield bitwise deterministic jitter"
+        );
 
         // Verify bounds
         for v in &bead1.vertices {
@@ -234,7 +268,10 @@ mod tests {
         let c = FuzzySkinConfig::default();
         assert_eq!(c, FuzzySkinConfig::new_default());
         let p = FuzzySkinPass::new(FuzzySkinConfig::default());
-        assert_eq!(p.config.thickness_mm, FuzzySkinConfig::new_default().thickness_mm);
+        assert_eq!(
+            p.config.thickness_mm,
+            FuzzySkinConfig::new_default().thickness_mm
+        );
     }
 
     #[test]
@@ -265,9 +302,27 @@ mod tests {
         // Non-closed loop bead (orig_len - 1 branch) with a zero-length edge (l < 1e-4)
         let mut bead = ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 }, // zero-length
-                BeadVertex { x: 120.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                }, // zero-length
+                BeadVertex {
+                    x: 120.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
@@ -283,8 +338,20 @@ mod tests {
     fn test_too_few_vertices() {
         let mut bead = ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 120.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 120.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",

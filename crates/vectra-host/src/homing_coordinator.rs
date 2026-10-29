@@ -109,7 +109,10 @@ impl SplitMcuHomingCoordinator {
         match self.state {
             SplitMcuHomingState::CoarseSearch25MmS | SplitMcuHomingState::XCoarseSearch25MmS => {
                 // Step 2: X Coarse Search - expects X switch trip
-                if matches!(switch_id, HomingSwitchId::XAxisPa15 | HomingSwitchId::BothXY) {
+                if matches!(
+                    switch_id,
+                    HomingSwitchId::XAxisPa15 | HomingSwitchId::BothXY
+                ) {
                     self.state = SplitMcuHomingState::Retracting5Mm;
                 }
             }
@@ -145,7 +148,10 @@ impl SplitMcuHomingCoordinator {
             }
             SplitMcuHomingState::YCoarseSearch25MmS => {
                 // Step 3: Y Coarse Search - expects Y switch trip
-                if matches!(switch_id, HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY) {
+                if matches!(
+                    switch_id,
+                    HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY
+                ) {
                     self.state = SplitMcuHomingState::YRetracting5Mm;
                 }
             }
@@ -153,7 +159,10 @@ impl SplitMcuHomingCoordinator {
                 self.state = SplitMcuHomingState::YFineLatch2_5MmS;
             }
             SplitMcuHomingState::YFineLatch2_5MmS => {
-                if matches!(switch_id, HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY) {
+                if matches!(
+                    switch_id,
+                    HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY
+                ) {
                     self.y_homed = true;
                     if self.x_homed {
                         self.state = SplitMcuHomingState::HomedAtOrigin110Mm {
@@ -181,8 +190,13 @@ pub enum PrintStartStage {
     Idle,
     HomingAxes,
     BedStrainTare,
-    BedMeshProbing { point_idx: usize },
-    ThermalPreheat { target_hotend_c: f32, target_bed_c: f32 },
+    BedMeshProbing {
+        point_idx: usize,
+    },
+    ThermalPreheat {
+        target_hotend_c: f32,
+        target_bed_c: f32,
+    },
     HelicalPurgePrime,
     ReadyToStream,
 }
@@ -246,7 +260,9 @@ impl PrintStartSequenceCoordinator {
                 };
                 true // 5x5 grid complete
             } else {
-                self.stage = PrintStartStage::BedMeshProbing { point_idx: next_idx };
+                self.stage = PrintStartStage::BedMeshProbing {
+                    point_idx: next_idx,
+                };
                 false
             }
         } else {
@@ -256,7 +272,11 @@ impl PrintStartSequenceCoordinator {
 
     /// Updates temperatures and advances to purge prime once thermal targets settle within 0.5C
     pub fn update_thermal_settling(&mut self, measured_hotend_c: f32, measured_bed_c: f32) -> bool {
-        if let PrintStartStage::ThermalPreheat { target_hotend_c, target_bed_c } = self.stage {
+        if let PrintStartStage::ThermalPreheat {
+            target_hotend_c,
+            target_bed_c,
+        } = self.stage
+        {
             let hotend_diff = (measured_hotend_c - target_hotend_c).abs();
             let bed_diff = (measured_bed_c - target_bed_c).abs();
             if hotend_diff <= 0.5 {

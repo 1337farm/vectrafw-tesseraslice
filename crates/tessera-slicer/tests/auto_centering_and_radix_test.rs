@@ -1,17 +1,23 @@
-use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
-use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
-use tessera_slicer::stl_parser::{write_binary_stl_buffer, BinaryStlStreamParser};
-use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::brick_stack_plugin::BrickStackPerimeterPass;
-use tessera_slicer::scarf_seam::ScarfJointSeamPass;
+use tessera_slicer::ecs_world::{
+    BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+};
 use tessera_slicer::infill_patterns::MultiPatternInfillGenerator;
+use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
+use tessera_slicer::mesh_slicer::PolygonContour2D;
+use tessera_slicer::scarf_seam::ScarfJointSeamPass;
+use tessera_slicer::stl_parser::{write_binary_stl_buffer, BinaryStlStreamParser};
 use tessera_slicer::variable_width::VariableWidthWallPass;
 
 #[test]
 fn test_cad_centered_negative_coordinates_and_auto_centering() {
     // Mimic 3D Benchy coordinates: X in [-29.18, 30.83], Y in [-15.50, 15.50], Z in [0.0, 48.0]
     let tri1: ([[f32; 3]; 3], u16) = (
-        [[-29.18, -15.50, 0.0], [30.83, -15.50, 0.0], [0.0, 15.50, 10.0]],
+        [
+            [-29.18, -15.50, 0.0],
+            [30.83, -15.50, 0.0],
+            [0.0, 15.50, 10.0],
+        ],
         0,
     );
     let tri2: ([[f32; 3]; 3], u16) = (
@@ -27,7 +33,10 @@ fn test_cad_centered_negative_coordinates_and_auto_centering() {
     let mut vault = IngestVault::new();
     for chunk in stl_bytes.chunks(64) {
         let res = vault.stream_feed_pass1(&mut parser1, chunk);
-        assert!(res.is_ok(), "Pass 1 parser must accept CAD-centered coordinates");
+        assert!(
+            res.is_ok(),
+            "Pass 1 parser must accept CAD-centered coordinates"
+        );
     }
 
     assert!(parser1.is_complete());
@@ -58,8 +67,16 @@ fn test_cad_centered_negative_coordinates_and_auto_centering() {
         // Quantized 4 um: 1 mm = 250 units
         let x0 = tri.v0[0] as f32 / 250.0;
         let y0 = tri.v0[1] as f32 / 250.0;
-        assert!(x0 >= 79.0 && x0 <= 141.0, "X coordinate {} must be within bed center region", x0);
-        assert!(y0 >= 93.0 && y0 <= 127.0, "Y coordinate {} must be within bed center region", y0);
+        assert!(
+            x0 >= 79.0 && x0 <= 141.0,
+            "X coordinate {} must be within bed center region",
+            x0
+        );
+        assert!(
+            y0 >= 93.0 && y0 <= 127.0,
+            "Y coordinate {} must be within bed center region",
+            y0
+        );
     }
 
     // Pass 2 Radix Scatter into sorted array
@@ -88,8 +105,20 @@ fn test_sliding_window_scoping_guards() {
         },
         ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 50.0, y: 50.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-                BeadVertex { x: 60.0, y: 50.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+                BeadVertex {
+                    x: 50.0,
+                    y: 50.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 60.0,
+                    y: 50.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
@@ -106,8 +135,20 @@ fn test_sliding_window_scoping_guards() {
         },
         ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 50.0, y: 50.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
-                BeadVertex { x: 60.0, y: 50.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
+                BeadVertex {
+                    x: 50.0,
+                    y: 50.0,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 60.0,
+                    y: 50.0,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Inner",
@@ -121,7 +162,10 @@ fn test_sliding_window_scoping_guards() {
 
     // Verify: Layer 0 bead was NOT touched
     let b_l0 = world.beads.get(&e_l0).unwrap();
-    assert_eq!(b_l0.role_tag, "Perimeter::Inner", "Layer 0 bead must not be mutated");
+    assert_eq!(
+        b_l0.role_tag, "Perimeter::Inner",
+        "Layer 0 bead must not be mutated"
+    );
     assert_eq!(b_l0.vertices[0].z, 0.20);
     assert_eq!(b_l0.vertices[0].width_mm, 0.45);
 
@@ -141,8 +185,20 @@ fn test_sliding_window_scoping_guards() {
         },
         ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 110.0, y: 100.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 110.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
@@ -159,8 +215,20 @@ fn test_sliding_window_scoping_guards() {
         },
         ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 110.0, y: 100.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 110.0,
+                    y: 100.0,
+                    z: 0.40,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
@@ -173,7 +241,8 @@ fn test_schwarz_diamond_analytical_surface_equation() {
     // Verify analytical TPMS Schwarz Diamond equation:
     // f(x,y,z) = cos(X)cos(Y)cos(Z) - sin(X)sin(Y)sin(Z)
     // At (0, 0, 0): cos(0)^3 - sin(0)^3 = 1 - 0 = 1
-    let val_origin = MultiPatternInfillGenerator::evaluate_schwarz_diamond(0.0, 0.0, 0.0, 10.0, 0.0);
+    let val_origin =
+        MultiPatternInfillGenerator::evaluate_schwarz_diamond(0.0, 0.0, 0.0, 10.0, 0.0);
     assert!((val_origin - 1.0).abs() < 1e-4);
 
     // At (2.5, 2.5, 2.5) with lambda=10.0: k*x = 2pi * 2.5/10 = pi/2
@@ -183,23 +252,17 @@ fn test_schwarz_diamond_analytical_surface_equation() {
 
     // Generate infill beads inside contour
     let contour = PolygonContour2D {
-        vertices: vec![
-            [10.0, 10.0],
-            [30.0, 10.0],
-            [30.0, 30.0],
-            [10.0, 30.0],
-        ],
+        vertices: vec![[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]],
         signed_area_mm2: 400.0,
     };
 
     let beads = MultiPatternInfillGenerator::generate_schwarz_diamond_infill(
-        &contour,
-        1.0,
-        0.20,
-        0.45,
-        5.0,
+        &contour, 1.0, 0.20, 0.45, 5.0,
     );
-    assert!(!beads.is_empty(), "Schwarz Diamond must produce extrusion beads");
+    assert!(
+        !beads.is_empty(),
+        "Schwarz Diamond must produce extrusion beads"
+    );
     for bead in &beads {
         assert_eq!(bead.role_tag, "Infill::SchwarzDiamond");
     }
@@ -220,11 +283,41 @@ fn test_scarf_seam_continuous_ramps() {
         },
         ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 110.0, y: 100.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 110.0, y: 110.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 100.0, y: 110.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
-                BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.42, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 110.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 110.0,
+                    y: 110.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 100.0,
+                    y: 110.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.42,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: true,
             role_tag: "Perimeter::Outer",
@@ -253,12 +346,7 @@ fn test_variable_width_medial_axis_integration() {
     let vw = VariableWidthWallPass::new_default();
     // 1.3 mm slot: the two 0.45 mm walls leave a 0.4 mm strip for gap fill.
     let slot = PolygonContour2D {
-        vertices: vec![
-            [10.0, 10.0],
-            [30.0, 10.0],
-            [30.0, 11.3],
-            [10.0, 11.3],
-        ],
+        vertices: vec![[10.0, 10.0], [30.0, 10.0], [30.0, 11.3], [10.0, 11.3]],
         signed_area_mm2: 26.0,
     };
 
@@ -278,13 +366,10 @@ fn test_variable_width_medial_axis_integration() {
 
     // A 0.8 mm slot is already filled by its walls; adding a bead would double-extrude it.
     let walled = PolygonContour2D {
-        vertices: vec![
-            [10.0, 10.0],
-            [30.0, 10.0],
-            [30.0, 10.8],
-            [10.0, 10.8],
-        ],
+        vertices: vec![[10.0, 10.0], [30.0, 10.0], [30.0, 10.8], [10.0, 10.8]],
         signed_area_mm2: 16.0,
     };
-    assert!(vw.generate_medial_axis_variable_bead(&walled, 0.40, 0.20).is_none());
+    assert!(vw
+        .generate_medial_axis_variable_bead(&walled, 0.40, 0.20)
+        .is_none());
 }

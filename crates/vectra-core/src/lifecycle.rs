@@ -156,4 +156,3 @@ impl<Head: FirmwarePluginHook, Tail: FirmwarePluginHook> FirmwarePluginHook for 
         self.1.on_hook(phase, context_val)
     }
 }
-

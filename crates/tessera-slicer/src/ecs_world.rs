@@ -182,7 +182,9 @@ impl SliceWorld {
                 if let Some(deg) = in_degree.get_mut(&edge.successor) {
                     *deg += 1;
                 }
-                adj.entry(edge.predecessor).or_default().push(edge.successor);
+                adj.entry(edge.predecessor)
+                    .or_default()
+                    .push(edge.successor);
             }
         }
 
@@ -315,7 +317,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 10.0,
+                    y: 10.0,
+                    z: 0.4,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -329,7 +337,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 11.0, y: 11.0, z: 0.4, width_mm: 0.45, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 11.0,
+                    y: 11.0,
+                    z: 0.4,
+                    width_mm: 0.45,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -354,7 +368,13 @@ mod tests {
                 has_lower_neighbor: false,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 10.0,
+                    y: 10.0,
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -368,7 +388,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.42, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 10.0,
+                    y: 10.0,
+                    z: 0.4,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
             },
@@ -397,7 +423,13 @@ mod tests {
                 has_lower_neighbor: false,
             },
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -406,4 +438,3 @@ mod tests {
         assert!(world.perimeters.contains_key(&id));
     }
 }
-

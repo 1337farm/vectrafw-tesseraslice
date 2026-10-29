@@ -231,8 +231,8 @@ impl Smhc2EmmcController {
     /// Builds a contiguous scatter-gather IDMAC descriptor chain inside the Uncached DMA Arena
     /// for multi-block `CMD18`/`CMD25` transfers of 4096-byte pages.
     pub fn init_emmc(&self) {
-        use vectra_core::mmio::VolatileRegister;
         use vectra_core::hardware_map::t113_s3;
+        use vectra_core::mmio::VolatileRegister;
         let clk = VolatileRegister::<u32>::new(t113_s3::SMHC2_CLK_REG as u32);
         let bgr = VolatileRegister::<u32>::new(t113_s3::SMHC_BGR_REG as u32);
         clk.write(0x8100_000B);
@@ -256,13 +256,8 @@ impl Smhc2EmmcController {
             } else {
                 desc_array_phys_base + ((count + 1) * core::mem::size_of::<SmhcDmaDesc>()) as u32
             };
-            descs_out[count] = SmhcDmaDesc::new_transfer(
-                payload_phys_addr,
-                chunk,
-                next_phys,
-                is_first,
-                is_last,
-            );
+            descs_out[count] =
+                SmhcDmaDesc::new_transfer(payload_phys_addr, chunk, next_phys, is_first, is_last);
             payload_phys_addr += chunk;
             total_bytes -= chunk;
             count += 1;
@@ -334,11 +329,21 @@ impl SdioWifiController {
     /// for hardware-accelerated AES-CCMP frame encryption.
     pub fn advance_wpa2_handshake(&mut self) -> Wpa2FourWayHandshakeState {
         self.state = match self.state {
-            Wpa2FourWayHandshakeState::Disconnected => Wpa2FourWayHandshakeState::SdioEnumeratedCmd5,
-            Wpa2FourWayHandshakeState::SdioEnumeratedCmd5 => Wpa2FourWayHandshakeState::AuthAssocComplete,
-            Wpa2FourWayHandshakeState::AuthAssocComplete => Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce,
-            Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce => Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic,
-            Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic => Wpa2FourWayHandshakeState::EapolMsg3ReceivedGtkInstalled,
+            Wpa2FourWayHandshakeState::Disconnected => {
+                Wpa2FourWayHandshakeState::SdioEnumeratedCmd5
+            }
+            Wpa2FourWayHandshakeState::SdioEnumeratedCmd5 => {
+                Wpa2FourWayHandshakeState::AuthAssocComplete
+            }
+            Wpa2FourWayHandshakeState::AuthAssocComplete => {
+                Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce
+            }
+            Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce => {
+                Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic
+            }
+            Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic => {
+                Wpa2FourWayHandshakeState::EapolMsg3ReceivedGtkInstalled
+            }
             Wpa2FourWayHandshakeState::EapolMsg3ReceivedGtkInstalled
             | Wpa2FourWayHandshakeState::ConnectedAesCcmpActive => {
                 self.ptk_installed = true;
@@ -692,5 +697,3 @@ impl Default for EhciOperationalRegisters {
         }
     }
 }
-
-

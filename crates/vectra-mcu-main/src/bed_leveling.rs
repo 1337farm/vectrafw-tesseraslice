@@ -33,7 +33,10 @@ pub const H7_TELEMETRY_PERIOD_MS: u32 = 10;
 pub enum BedProbingState {
     Idle,
     /// Dispatched `H1` command to Sub-MCU U7; waiting for tare stabilization before descending Z.
-    AwaitingH1TareAck { grid_x: usize, grid_y: usize },
+    AwaitingH1TareAck {
+        grid_x: usize,
+        grid_y: usize,
+    },
     /// Descending Z lead screw until `!PB4` active-low interrupt fires at $200\text{ g} - 216\text{ g}$.
     DescendingForContact {
         grid_x: usize,
@@ -47,9 +50,13 @@ pub enum BedProbingState {
         latched_z_nm: i64,
     },
     /// Active printing with `H7` $100\text{ Hz}$ real-time weight monitoring enabled.
-    MonitoringActivePrintH7 { latest_weight_grams: i16 },
+    MonitoringActivePrintH7 {
+        latest_weight_grams: i16,
+    },
     /// Fault state if force exceeds safe threshold without trigger or mid-print nozzle snag occurs.
-    FaultOverload { measured_grams: u16 },
+    FaultOverload {
+        measured_grams: u16,
+    },
 }
 
 /// Under-Bed Strain Gauge Leveling, `H7` Snag Monitor & Bilinear Mesh Compensation Engine.
@@ -119,16 +126,22 @@ impl UnderBedStrainLevelingController {
             self.state = BedProbingState::FaultOverload {
                 measured_grams: abs_weight,
             };
-            return Err("H7 Under-Bed Strain Telemetry: Nozzle snag or mechanical binding detected");
+            return Err(
+                "H7 Under-Bed Strain Telemetry: Nozzle snag or mechanical binding detected",
+            );
         }
 
         if abs_weight > ACTIVE_PRINT_SNAG_SUSTAINED_THRESHOLD_GRAMS as u16 {
             self.sustained_snag_samples += 1;
-            if self.sustained_snag_samples * H7_TELEMETRY_PERIOD_MS > ACTIVE_PRINT_SNAG_SUSTAINED_WINDOW_MS {
+            if self.sustained_snag_samples * H7_TELEMETRY_PERIOD_MS
+                > ACTIVE_PRINT_SNAG_SUSTAINED_WINDOW_MS
+            {
                 self.state = BedProbingState::FaultOverload {
                     measured_grams: abs_weight,
                 };
-                return Err("H7 Under-Bed Strain Telemetry: Sustained nozzle snag detected (>250ms)");
+                return Err(
+                    "H7 Under-Bed Strain Telemetry: Sustained nozzle snag detected (>250ms)",
+                );
             }
         } else {
             self.sustained_snag_samples = 0;

@@ -228,7 +228,12 @@ mod tests {
             signed_area_mm2: 1600.0,
         };
         let hole = PolygonContour2D {
-            vertices: vec![[105.0, 105.0], [115.0, 105.0], [115.0, 115.0], [105.0, 115.0]],
+            vertices: vec![
+                [105.0, 105.0],
+                [115.0, 105.0],
+                [115.0, 115.0],
+                [105.0, 115.0],
+            ],
             signed_area_mm2: 100.0,
         };
 
@@ -237,7 +242,9 @@ mod tests {
         assert!(PolygonContour2D::compute_signed_area(&hole.vertices) > 0.0);
 
         // Negative inset on the CCW hole loop must expand outward into the material.
-        let expanded = hole.offset_inward(-0.45).expect("Outward hole offset must succeed");
+        let expanded = hole
+            .offset_inward(-0.45)
+            .expect("Outward hole offset must succeed");
         assert!(
             expanded.signed_area_mm2 > hole.signed_area_mm2,
             "Hole expansion must grow the loop, not shrink into the void"
@@ -271,13 +278,17 @@ mod tests {
 
         // Streaming spawn path: hole rings must also offset outward, and outer rings
         // must continue insetting inward.
-        let mut pipe = TesseraStreamingPipeline::new(
-            IntentVector::new(0.4, 0.8, 0.9, 0.2, 0.5),
-            220.0,
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.4, 0.8, 0.9, 0.2, 0.5), 220.0);
+        assert!(
+            pipe.profile.perimeter_count >= 2,
+            "Test intent must request multiple walls"
         );
-        assert!(pipe.profile.perimeter_count >= 2, "Test intent must request multiple walls");
         let spawned = pipe.spawn_contour_perimeters(&[outer, hole], 3, 10);
-        assert!(spawned >= 4, "Both outer and hole contours must spawn perimeter rings");
+        assert!(
+            spawned >= 4,
+            "Both outer and hole contours must spawn perimeter rings"
+        );
 
         let hole_ring1 = pipe
             .world
@@ -329,10 +340,34 @@ mod tests {
         // retired n<=4 fallback braked to 0 mm/s at both ends of every short bead.
         let bead = ExtrusionBeadComponent {
             vertices: vec![
-                BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-                BeadVertex { x: 101.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-                BeadVertex { x: 104.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-                BeadVertex { x: 107.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+                BeadVertex {
+                    x: 100.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 101.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 104.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
+                BeadVertex {
+                    x: 107.0,
+                    y: 100.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                },
             ],
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
@@ -351,8 +386,14 @@ mod tests {
         };
 
         // Bead boundaries carry full tangent speed — no zero-velocity endpoints.
-        assert!(speed_at(0, 0.0) > 100.0, "Bead start must not brake to a standstill");
-        assert!(speed_at(2, 1.0) > 100.0, "Bead end must not brake to a standstill");
+        assert!(
+            speed_at(0, 0.0) > 100.0,
+            "Bead start must not brake to a standstill"
+        );
+        assert!(
+            speed_at(2, 1.0) > 100.0,
+            "Bead end must not brake to a standstill"
+        );
 
         // Interior collinear junctions: matched velocities from both sides at full
         // feedrate (tolerance covers whole-tick duration rounding).
@@ -372,7 +413,10 @@ mod tests {
             j2_left,
             j2_right
         );
-        assert!(j1_left > 100.0 && j2_left > 100.0, "Collinear junctions must run at speed");
+        assert!(
+            j1_left > 100.0 && j2_left > 100.0,
+            "Collinear junctions must run at speed"
+        );
 
         // Endpoint exactness at every knot.
         let p_end = packets[2].eval_position(1.0);
@@ -479,10 +523,8 @@ mod tests {
         let inset = square.offset_inward(0.50).expect("Inset must succeed");
         assert!(inset.signed_area_mm2 < square.signed_area_mm2);
 
-        let mut pipe = TesseraStreamingPipeline::new(
-            IntentVector::new(0.4, 0.8, 0.9, 0.2, 0.5),
-            220.0,
-        );
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.4, 0.8, 0.9, 0.2, 0.5), 220.0);
         let spawned = pipe.spawn_contour_perimeters(&[square], 0, 10);
         assert!(spawned >= 3);
 
@@ -511,9 +553,27 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
-                    BeadVertex { x: 20.0, y: 10.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.40, width_mm: 0.42, height_mm: 0.20 },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.40,
+                        width_mm: 0.42,
+                        height_mm: 0.20,
+                    },
+                    BeadVertex {
+                        x: 20.0,
+                        y: 10.0,
+                        z: 0.40,
+                        width_mm: 0.42,
+                        height_mm: 0.20,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.40,
+                        width_mm: 0.42,
+                        height_mm: 0.20,
+                    },
                 ],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Outer",
@@ -528,9 +588,13 @@ mod tests {
                 has_lower_neighbor: true,
             },
             ExtrusionBeadComponent {
-                vertices: vec![
-                    BeadVertex { x: 11.0, y: 11.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 },
-                ],
+                vertices: vec![BeadVertex {
+                    x: 11.0,
+                    y: 11.0,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20,
+                }],
                 is_closed_loop: true,
                 role_tag: "Perimeter::Inner",
             },
@@ -547,18 +611,12 @@ mod tests {
 
     #[test]
     fn test_binary_stl_stream_parser_fragmented_chunks() {
-        let tri1: ([[f32; 3]; 3], u16) = (
-            [[10.0, 10.0, 0.2], [20.0, 10.0, 0.2], [15.0, 20.0, 0.4]],
-            0,
-        );
-        let tri2: ([[f32; 3]; 3], u16) = (
-            [[20.0, 20.0, 1.0], [30.0, 20.0, 1.0], [25.0, 30.0, 1.2]],
-            1,
-        );
-        let tri3: ([[f32; 3]; 3], u16) = (
-            [[50.0, 50.0, 2.0], [60.0, 50.0, 2.0], [55.0, 60.0, 2.5]],
-            2,
-        );
+        let tri1: ([[f32; 3]; 3], u16) =
+            ([[10.0, 10.0, 0.2], [20.0, 10.0, 0.2], [15.0, 20.0, 0.4]], 0);
+        let tri2: ([[f32; 3]; 3], u16) =
+            ([[20.0, 20.0, 1.0], [30.0, 20.0, 1.0], [25.0, 30.0, 1.2]], 1);
+        let tri3: ([[f32; 3]; 3], u16) =
+            ([[50.0, 50.0, 2.0], [60.0, 50.0, 2.0], [55.0, 60.0, 2.5]], 2);
 
         let input_tris = [tri1, tri2, tri3];
         let mut stl_buf = Vec::new();
@@ -597,22 +655,23 @@ mod tests {
         assert!(f_val.is_finite());
 
         let square = PolygonContour2D {
-            vertices: vec![
-                [50.0, 50.0],
-                [70.0, 50.0],
-                [70.0, 70.0],
-                [50.0, 70.0],
-            ],
+            vertices: vec![[50.0, 50.0], [70.0, 50.0], [70.0, 70.0], [50.0, 70.0]],
             signed_area_mm2: 400.0,
         };
 
         let beads = gyroid.generate_infill_beads_for_contour(&square, 2.0, 0.20, 0.42);
-        assert!(!beads.is_empty(), "Gyroid infill must generate toolpath beads inside contour");
+        assert!(
+            !beads.is_empty(),
+            "Gyroid infill must generate toolpath beads inside contour"
+        );
         for bead in &beads {
             assert_eq!(bead.role_tag, "Infill::Gyroid");
             assert!(!bead.is_closed_loop);
             for v in &bead.vertices {
-                assert!(point_in_polygon([v.x, v.y], &square) || (v.x >= 49.0 && v.x <= 71.0 && v.y >= 49.0 && v.y <= 71.0));
+                assert!(
+                    point_in_polygon([v.x, v.y], &square)
+                        || (v.x >= 49.0 && v.x <= 71.0 && v.y >= 49.0 && v.y <= 71.0)
+                );
                 assert!((v.z - 2.0).abs() < 1e-6);
             }
         }
@@ -701,7 +760,10 @@ mod tests {
         let mut world_b = SliceWorld::new();
         let intent_low = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.30);
         let spawned_b = support.run_pass(&mut world_b, &triangles, intent_low, 0.20);
-        assert!(spawned_b > 0, "Must spawn support pillar loops on layers beneath overhang");
+        assert!(
+            spawned_b > 0,
+            "Must spawn support pillar loops on layers beneath overhang"
+        );
 
         for bead in world_b.beads.values() {
             assert_eq!(bead.role_tag, "Support::OverhangPillar");
@@ -731,7 +793,8 @@ mod tests {
         assert!((inset.signed_area_mm2 - 64.0).abs() < 1e-4);
 
         // Test outward offset
-        let outset = offset_polygon_contour(&square, 1.0, 2.0).expect("Outward offset must succeed");
+        let outset =
+            offset_polygon_contour(&square, 1.0, 2.0).expect("Outward offset must succeed");
         assert!(outset.signed_area_mm2 > square.signed_area_mm2);
         assert!((outset.signed_area_mm2 - 144.0).abs() < 1e-4);
 
@@ -772,12 +835,7 @@ mod tests {
         // Thin slot: 20 mm long, 1.3 mm wide. The two 0.45 mm walls cover 0.9 mm of it,
         // so what is left for gap fill is the 0.4 mm strip between them.
         let thin_contour = PolygonContour2D {
-            vertices: vec![
-                [10.0, 10.0],
-                [30.0, 10.0],
-                [30.0, 11.3],
-                [10.0, 11.3],
-            ],
+            vertices: vec![[10.0, 10.0], [30.0, 10.0], [30.0, 11.3], [10.0, 11.3]],
             signed_area_mm2: 26.0,
         };
 
@@ -787,18 +845,17 @@ mod tests {
         assert_eq!(bead.role_tag, "Perimeter::VariableWidth");
         for v in &bead.vertices {
             assert!(v.width_mm >= vw_pass.min_width_mm && v.width_mm <= vw_pass.max_width_mm);
-            assert!((v.width_mm - 0.4).abs() < 1e-6, "bead must match the residual gap, got {}", v.width_mm);
+            assert!(
+                (v.width_mm - 0.4).abs() < 1e-6,
+                "bead must match the residual gap, got {}",
+                v.width_mm
+            );
         }
 
         // A 0.8 mm slot is fully owned by its walls: filling it would re-extrude their
         // volume, so no medial bead may be emitted.
         let walled_slot = PolygonContour2D {
-            vertices: vec![
-                [10.0, 10.0],
-                [30.0, 10.0],
-                [30.0, 10.8],
-                [10.0, 10.8],
-            ],
+            vertices: vec![[10.0, 10.0], [30.0, 10.0], [30.0, 10.8], [10.0, 10.8]],
             signed_area_mm2: 16.0,
         };
         assert!(vw_pass
@@ -816,8 +873,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.90, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.10,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.90,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -841,7 +910,13 @@ mod tests {
             signed_area_mm2: -100.0,
         };
         let beads = MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
-            &outer, &[hole], 0.5, 0, 0.2, 0.45, "Skin::SolidTop",
+            &outer,
+            &[hole],
+            0.5,
+            0,
+            0.2,
+            0.45,
+            "Skin::SolidTop",
         );
         assert!(!beads.is_empty());
     }
@@ -852,9 +927,8 @@ mod tests {
             vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
             signed_area_mm2: 400.0,
         };
-        let beads = MultiPatternInfillGenerator::generate_top_surface_monotonic(
-            &square, 0.5, 0, 0.2, 0.45,
-        );
+        let beads =
+            MultiPatternInfillGenerator::generate_top_surface_monotonic(&square, 0.5, 0, 0.2, 0.45);
         assert!(!beads.is_empty());
     }
 
@@ -865,7 +939,15 @@ mod tests {
             signed_area_mm2: 0.0,
         };
         let beads = MultiPatternInfillGenerator::generate_parallel_scanlines(
-            &small, 0.5, 0.2, 0.0, 0.5, 0.2, 0.45, "Infill::Sparse", false,
+            &small,
+            0.5,
+            0.2,
+            0.0,
+            0.5,
+            0.2,
+            0.45,
+            "Infill::Sparse",
+            false,
         );
         assert!(beads.is_empty());
 
@@ -874,7 +956,15 @@ mod tests {
             signed_area_mm2: 0.0,
         };
         let beads2 = MultiPatternInfillGenerator::generate_parallel_scanlines(
-            &degenerate, 0.5, 0.2, 0.0, 0.5, 0.2, 0.45, "Infill::Sparse", false,
+            &degenerate,
+            0.5,
+            0.2,
+            0.0,
+            0.5,
+            0.2,
+            0.45,
+            "Infill::Sparse",
+            false,
         );
         assert!(beads2.is_empty());
     }
@@ -905,12 +995,7 @@ mod tests {
     #[test]
     fn test_multipattern_infill_generator_all_patterns() {
         let square = PolygonContour2D {
-            vertices: vec![
-                [50.0, 50.0],
-                [80.0, 50.0],
-                [80.0, 80.0],
-                [50.0, 80.0],
-            ],
+            vertices: vec![[50.0, 50.0], [80.0, 50.0], [80.0, 80.0], [50.0, 80.0]],
             signed_area_mm2: 900.0,
         };
 
@@ -928,35 +1013,65 @@ mod tests {
 
         // Grid
         let grid = MultiPatternInfillGenerator::generate_sparse_infill(
-            InfillPatternKind::Grid, &square, 0.60, 2, 0.20, 0.45, 0.15,
+            InfillPatternKind::Grid,
+            &square,
+            0.60,
+            2,
+            0.20,
+            0.45,
+            0.15,
         );
         assert!(!grid.is_empty());
         assert_eq!(grid[0].role_tag, "Infill::Grid");
 
         // Triangles
         let tri = MultiPatternInfillGenerator::generate_sparse_infill(
-            InfillPatternKind::Triangles, &square, 0.60, 2, 0.20, 0.45, 0.15,
+            InfillPatternKind::Triangles,
+            &square,
+            0.60,
+            2,
+            0.20,
+            0.45,
+            0.15,
         );
         assert!(!tri.is_empty());
         assert_eq!(tri[0].role_tag, "Infill::Triangles");
 
         // Cubic3D
         let cubic = MultiPatternInfillGenerator::generate_sparse_infill(
-            InfillPatternKind::Cubic3D, &square, 0.60, 2, 0.20, 0.45, 0.15,
+            InfillPatternKind::Cubic3D,
+            &square,
+            0.60,
+            2,
+            0.20,
+            0.45,
+            0.15,
         );
         assert!(!cubic.is_empty());
         assert_eq!(cubic[0].role_tag, "Infill::Cubic3D");
 
         // Lightning
         let lightning = MultiPatternInfillGenerator::generate_sparse_infill(
-            InfillPatternKind::Lightning, &square, 0.60, 2, 0.20, 0.45, 0.15,
+            InfillPatternKind::Lightning,
+            &square,
+            0.60,
+            2,
+            0.20,
+            0.45,
+            0.15,
         );
         assert!(!lightning.is_empty());
         assert_eq!(lightning[0].role_tag, "Infill::Lightning");
 
         // Gyroid delegation
         let gyroid = MultiPatternInfillGenerator::generate_sparse_infill(
-            InfillPatternKind::Gyroid, &square, 0.60, 2, 0.20, 0.45, 0.15,
+            InfillPatternKind::Gyroid,
+            &square,
+            0.60,
+            2,
+            0.20,
+            0.45,
+            0.15,
         );
         assert!(!gyroid.is_empty());
         assert_eq!(gyroid[0].role_tag, "Infill::Gyroid");
@@ -965,12 +1080,7 @@ mod tests {
     #[test]
     fn test_pipeline_execute_full_layer_with_infill_and_supports() {
         let square = PolygonContour2D {
-            vertices: vec![
-                [50.0, 50.0],
-                [100.0, 50.0],
-                [100.0, 100.0],
-                [50.0, 100.0],
-            ],
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
             signed_area_mm2: 2500.0,
         };
 
@@ -1050,9 +1160,15 @@ mod tests {
         manager.execute_stage(SlicerHookStage::PreInfill, &mut world, &mut ctx);
         manager.execute_stage(SlicerHookStage::PostVectraIrCompile, &mut world, &mut ctx);
 
-        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreMultiWall), 1);
+        assert_eq!(
+            manager.invocations_for_stage(SlicerHookStage::PreMultiWall),
+            1
+        );
         assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreInfill), 1);
-        assert_eq!(manager.invocations_for_stage(SlicerHookStage::PostVectraIrCompile), 1);
+        assert_eq!(
+            manager.invocations_for_stage(SlicerHookStage::PostVectraIrCompile),
+            1
+        );
         assert_eq!(manager.invocations_for_stage(SlicerHookStage::PreIngest), 0);
     }
 
@@ -1061,18 +1177,17 @@ mod tests {
         let cooling = CoolingFinPass::ad5m_default();
 
         let square = PolygonContour2D {
-            vertices: vec![
-                [10.0, 10.0],
-                [50.0, 10.0],
-                [50.0, 50.0],
-                [10.0, 50.0],
-            ],
+            vertices: vec![[10.0, 10.0], [50.0, 10.0], [50.0, 50.0], [10.0, 50.0]],
             signed_area_mm2: 1600.0,
         };
 
         // Layer 0: Anti-warp mouse-ear pads at 4 convex corners
         let ears = cooling.generate_anti_warp_mouse_ear_fins(&[square.clone()], 0.20, 0.20, 0.45);
-        assert_eq!(ears.len(), 4, "Square must spawn exactly 4 mouse-ear corner brims");
+        assert_eq!(
+            ears.len(),
+            4,
+            "Square must spawn exactly 4 mouse-ear corner brims"
+        );
         for ear in &ears {
             assert_eq!(ear.role_tag, "Fin::AntiWarpMouseEar");
             assert!(ear.is_closed_loop);
@@ -1100,7 +1215,13 @@ mod tests {
         assert_eq!(purge_beads[1].vertices[1].width_mm, 0.25);
 
         // Prime tower loop
-        let tower = PurgeAndAntiOozePass::generate_prime_purge_tower_layer([100.0, 100.0], 15.0, 0.40, 1, 0.20);
+        let tower = PurgeAndAntiOozePass::generate_prime_purge_tower_layer(
+            [100.0, 100.0],
+            15.0,
+            0.40,
+            1,
+            0.20,
+        );
         assert_eq!(tower.role_tag, "Purge::PrimeTower");
         assert!(tower.is_closed_loop);
 
@@ -1116,9 +1237,27 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.50, height_mm: 0.2 },
-                    BeadVertex { x: 10.0, y: 0.0, z: 0.4, width_mm: 0.50, height_mm: 0.2 },
-                    BeadVertex { x: 20.0, y: 0.0, z: 0.4, width_mm: 0.50, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.50,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.50,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 20.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.50,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -1129,7 +1268,10 @@ mod tests {
         let modified = pass.apply_viscoelastic_coasting_and_wipe(&mut world);
         assert_eq!(modified, 1);
         let bead = world.beads.values().next().unwrap();
-        assert!(bead.vertices[2].width_mm < 0.50, "Trailing vertex width must be tapered");
+        assert!(
+            bead.vertices[2].width_mm < 0.50,
+            "Trailing vertex width must be tapered"
+        );
 
         // Helical Z-hop anti-ooze spline moves
         let [pkt1, pkt2] = PurgeAndAntiOozePass::generate_helical_zhop_anti_ooze_move(
@@ -1184,12 +1326,7 @@ mod tests {
     #[test]
     fn test_schwarz_diamond_and_adaptive_cubic_infill() {
         let square = PolygonContour2D {
-            vertices: vec![
-                [50.0, 50.0],
-                [90.0, 50.0],
-                [90.0, 90.0],
-                [50.0, 90.0],
-            ],
+            vertices: vec![[50.0, 50.0], [90.0, 50.0], [90.0, 90.0], [50.0, 90.0]],
             signed_area_mm2: 1600.0,
         };
 
@@ -1234,8 +1371,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-                    BeadVertex { x: 20.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.2,
+                        width_mm: 0.45,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 20.0,
+                        y: 10.0,
+                        z: 0.2,
+                        width_mm: 0.45,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -1252,8 +1401,20 @@ mod tests {
             },
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 10.0, y: 10.0, z: 0.4, width_mm: 0.45, height_mm: 0.2 },
-                    BeadVertex { x: 20.0, y: 10.0, z: 0.4, width_mm: 0.45, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 10.0,
+                        y: 10.0,
+                        z: 0.4,
+                        width_mm: 0.45,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 20.0,
+                        y: 10.0,
+                        z: 0.4,
+                        width_mm: 0.45,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -1264,11 +1425,19 @@ mod tests {
         let modulated = pass.apply_radial_interlocking_keyways(&mut world);
         assert_eq!(modulated, 2);
 
-        let even_bead = world.beads.values().find(|b| b.vertices[0].z == 0.2).unwrap();
+        let even_bead = world
+            .beads
+            .values()
+            .find(|b| b.vertices[0].z == 0.2)
+            .unwrap();
         assert!((even_bead.vertices[0].width_mm - 0.49).abs() < 1e-4);
         assert!((even_bead.vertices[1].width_mm - 0.41).abs() < 1e-4);
 
-        let odd_bead = world.beads.values().find(|b| b.vertices[0].z == 0.4).unwrap();
+        let odd_bead = world
+            .beads
+            .values()
+            .find(|b| b.vertices[0].z == 0.4)
+            .unwrap();
         assert!((odd_bead.vertices[0].width_mm - 0.41).abs() < 1e-4);
         assert!((odd_bead.vertices[1].width_mm - 0.49).abs() < 1e-4);
     }
@@ -1276,20 +1445,13 @@ mod tests {
     #[test]
     fn test_pipeline_adhesion_skirt_and_brim_modes() {
         let contour = PolygonContour2D {
-            vertices: vec![
-                [50.0, 50.0],
-                [80.0, 50.0],
-                [80.0, 80.0],
-                [50.0, 80.0],
-            ],
+            vertices: vec![[50.0, 50.0], [80.0, 50.0], [80.0, 80.0], [50.0, 80.0]],
             signed_area_mm2: 900.0,
         };
 
         // 1. Skirt
-        let mut pipeline_skirt = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipeline_skirt =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipeline_skirt.profile.adhesion_kind = AdhesionKind::Skirt;
         pipeline_skirt.profile.skirt_loops = 2;
         let _ = pipeline_skirt.execute_full_layer_with_infill_and_supports(
@@ -1309,10 +1471,8 @@ mod tests {
         assert!(has_skirt, "Pipeline must emit Adhesion::Skirt on Layer 0");
 
         // 2. Brim
-        let mut pipeline_brim = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipeline_brim =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipeline_brim.profile.adhesion_kind = AdhesionKind::Brim;
         pipeline_brim.profile.brim_loops = 3;
         let _ = pipeline_brim.execute_full_layer_with_infill_and_supports(
@@ -1335,19 +1495,12 @@ mod tests {
     #[test]
     fn test_pipeline_solid_skin_detection_cross_layer() {
         let contour = PolygonContour2D {
-            vertices: vec![
-                [40.0, 40.0],
-                [70.0, 40.0],
-                [70.0, 70.0],
-                [40.0, 70.0],
-            ],
+            vertices: vec![[40.0, 40.0], [70.0, 40.0], [70.0, 70.0], [40.0, 70.0]],
             signed_area_mm2: 900.0,
         };
 
-        let mut pipeline = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipeline =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let solid_cfg = SolidLayersConfig::new_default();
         pipeline.profile.enable_solid_skin_detection = true;
         pipeline.profile.solid_layers_top = solid_cfg.solid_layers_top as u8;
@@ -1385,7 +1538,10 @@ mod tests {
             .beads
             .values()
             .any(|b| b.role_tag == "Infill::Gyroid");
-        assert!(has_sparse_gyroid, "Intermediate Layer 5 must emit Infill::Gyroid");
+        assert!(
+            has_sparse_gyroid,
+            "Intermediate Layer 5 must emit Infill::Gyroid"
+        );
 
         // Layer 9: Terminal top layer should have SolidTop skin
         let _ = pipeline.execute_full_layer_with_infill_and_supports(
@@ -1402,25 +1558,21 @@ mod tests {
             .beads
             .values()
             .any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
-        assert!(has_top_skin, "Terminal top Layer 9 must emit Skin::SolidTop or Skin::TopSurface");
+        assert!(
+            has_top_skin,
+            "Terminal top Layer 9 must emit Skin::SolidTop or Skin::TopSurface"
+        );
     }
 
     #[test]
     fn test_pipeline_fuzzy_skin_outer_perimeter() {
         let contour = PolygonContour2D {
-            vertices: vec![
-                [30.0, 30.0],
-                [60.0, 30.0],
-                [60.0, 60.0],
-                [30.0, 60.0],
-            ],
+            vertices: vec![[30.0, 30.0], [60.0, 30.0], [60.0, 60.0], [30.0, 60.0]],
             signed_area_mm2: 900.0,
         };
 
-        let mut pipeline = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipeline =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let f_cfg = FuzzySkinConfig::new_default();
         pipeline.profile.enable_fuzzy_skin = true;
         pipeline.profile.fuzzy_skin_thickness_mm = f_cfg.thickness_mm as f32;
@@ -1471,19 +1623,12 @@ mod tests {
     #[test]
     fn test_pipeline_bridging_and_ironing_integration() {
         let contour = PolygonContour2D {
-            vertices: vec![
-                [10.0, 10.0],
-                [50.0, 10.0],
-                [50.0, 30.0],
-                [10.0, 30.0],
-            ],
+            vertices: vec![[10.0, 10.0], [50.0, 10.0], [50.0, 30.0], [10.0, 30.0]],
             signed_area_mm2: 800.0,
         };
 
-        let mut pipeline = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipeline =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let _ = BridgeConfig::new_default();
         let _ = IroningConfig::new_default();
         pipeline.profile.enable_bridging = true;
@@ -1511,19 +1656,12 @@ mod tests {
     #[test]
     fn test_pipeline_travel_optimization_and_adaptive_layers() {
         let contour = PolygonContour2D {
-            vertices: vec![
-                [0.0, 0.0],
-                [30.0, 0.0],
-                [30.0, 30.0],
-                [0.0, 30.0],
-            ],
+            vertices: vec![[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]],
             signed_area_mm2: 900.0,
         };
 
-        let mut pipeline = TesseraStreamingPipeline::new(
-            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-            215.0,
-        );
+        let mut pipeline =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let _ = TravelPlannerConfig::new_default();
         let _ = AdaptiveLayerConfig::new_default();
         pipeline.profile.enable_travel_opt = true;
@@ -1537,7 +1675,10 @@ mod tests {
             0.20,
             60.0,
         );
-        assert!(!packets.is_empty(), "Travel-optimized pipeline must emit sealed spline packets");
+        assert!(
+            !packets.is_empty(),
+            "Travel-optimized pipeline must emit sealed spline packets"
+        );
 
         // Test adaptive layer planner integration
         let t_vert = QuantizedTriangleMicron::from_mm(
@@ -1550,7 +1691,11 @@ mod tests {
         assert!(!allocations.is_empty());
         for w in allocations.windows(2) {
             let step = (w[1].layer_height_mm - w[0].layer_height_mm).abs();
-            assert!(step <= 0.0401, "Smoothing step constraint violated: {}", step);
+            assert!(
+                step <= 0.0401,
+                "Smoothing step constraint violated: {}",
+                step
+            );
         }
     }
 
@@ -1562,24 +1707,51 @@ mod tests {
 
         // 1. Verify Churchill-Bernstein natural/motion convection at 0% PWM
         let h_0 = churchill_bernstein_h_conv(0.0, 0.0, 0.0, 0.0, d_char);
-        assert!((h_0 - 63.8).abs() < 0.15, "0% PWM at 0 mm/s should be ~63.8 W/(m^2.K), got {}", h_0);
+        assert!(
+            (h_0 - 63.8).abs() < 0.15,
+            "0% PWM at 0 mm/s should be ~63.8 W/(m^2.K), got {}",
+            h_0
+        );
 
         let h_150 = churchill_bernstein_h_conv(0.0, 0.0, 150.0, 0.0, d_char);
-        assert!((h_150 - 84.3).abs() < 0.15, "0% PWM at 150 mm/s should be ~84.3 W/(m^2.K), got {}", h_150);
+        assert!(
+            (h_150 - 84.3).abs() < 0.15,
+            "0% PWM at 150 mm/s should be ~84.3 W/(m^2.K), got {}",
+            h_150
+        );
 
         let h_350 = churchill_bernstein_h_conv(0.0, 0.0, 350.0, 0.0, d_char);
-        assert!((h_350 - 116.9).abs() < 0.15, "0% PWM at 350 mm/s should be ~116.9 W/(m^2.K), got {}", h_350);
+        assert!(
+            (h_350 - 116.9).abs() < 0.15,
+            "0% PWM at 350 mm/s should be ~116.9 W/(m^2.K), got {}",
+            h_350
+        );
 
         // Forced fan cooling bounds across 0..100 mm/s tool speeds
         for &v in &[0.0f32, 50.0, 100.0] {
             let h_25 = churchill_bernstein_h_conv(0.25, 0.0, v, 0.0, d_char);
-            assert!(h_25 >= 327.4 && h_25 <= 328.3, "25% PWM should be 327.5..328.2 W/(m^2.K), got {} at v={}", h_25, v);
+            assert!(
+                h_25 >= 327.4 && h_25 <= 328.3,
+                "25% PWM should be 327.5..328.2 W/(m^2.K), got {} at v={}",
+                h_25,
+                v
+            );
 
             let h_50 = churchill_bernstein_h_conv(0.50, 0.0, v, 0.0, d_char);
-            assert!(h_50 >= 454.7 && h_50 <= 455.2, "50% PWM should be 454.8..455.1 W/(m^2.K), got {} at v={}", h_50, v);
+            assert!(
+                h_50 >= 454.7 && h_50 <= 455.2,
+                "50% PWM should be 454.8..455.1 W/(m^2.K), got {} at v={}",
+                h_50,
+                v
+            );
 
             let h_100 = churchill_bernstein_h_conv(1.00, 0.0, v, 0.0, d_char);
-            assert!(h_100 >= 636.1 && h_100 <= 636.4, "100% PWM should be 636.2..636.3 W/(m^2.K), got {} at v={}", h_100, v);
+            assert!(
+                h_100 >= 636.1 && h_100 <= 636.4,
+                "100% PWM should be 636.2..636.3 W/(m^2.K), got {} at v={}",
+                h_100,
+                v
+            );
         }
 
         // 2. Unconditional positivity of Strang-Marchuk semi-implicit operator split
@@ -1595,22 +1767,26 @@ mod tests {
                 650.0,
                 dt,
             );
-            assert!(t_next > 0.0, "Voxel temperature must remain strictly positive under dt={}", dt);
-            assert!(t_next >= AMBIENT_CHAMBER_TEMP_K - 1e-4, "Temperature should not cool below ambient");
+            assert!(
+                t_next > 0.0,
+                "Voxel temperature must remain strictly positive under dt={}",
+                dt
+            );
+            assert!(
+                t_next >= AMBIENT_CHAMBER_TEMP_K - 1e-4,
+                "Temperature should not cool below ambient"
+            );
             assert!(dh >= 0.0 && dh <= 1.0, "Dh must remain in [0, 1]");
 
             // Even with cold 0 K boundaries and huge dt, positivity is unconditionally preserved
             let mut cold_vox = ThermalVoxelState::new(483.15, 0.0);
-            let (t_cold, _) = step_thermal_voxel_semi_implicit(
-                &mut cold_vox,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                650.0,
-                dt,
+            let (t_cold, _) =
+                step_thermal_voxel_semi_implicit(&mut cold_vox, 0.0, 0.0, 0.0, 0.0, 650.0, dt);
+            assert!(
+                t_cold > 0.0,
+                "Voxel temperature must remain positive even with 0K boundaries under dt={}",
+                dt
             );
-            assert!(t_cold > 0.0, "Voxel temperature must remain positive even with 0K boundaries under dt={}", dt);
         }
 
         // 3. De Gennes reptation interlayer bond healing progression
@@ -1621,16 +1797,13 @@ mod tests {
 
         for _ in 0..200 {
             let tk = vox.temp_k;
-            let (t_curr, dh) = step_thermal_voxel_semi_implicit(
-                &mut vox,
-                tk,
-                tk,
-                tk,
-                tk,
-                h,
-                0.01,
+            let (t_curr, dh) = step_thermal_voxel_semi_implicit(&mut vox, tk, tk, tk, tk, h, 0.01);
+            assert!(
+                dh >= prev_dh,
+                "Dh must be monotonically non-decreasing: {} < {}",
+                dh,
+                prev_dh
             );
-            assert!(dh >= prev_dh, "Dh must be monotonically non-decreasing: {} < {}", dh, prev_dh);
             prev_dh = dh;
 
             let t_int = 0.5 * (t_curr + vox.temp_under_k);
@@ -1639,18 +1812,32 @@ mod tests {
                 // Once below Tg, heal integral must not grow further
                 let snap_integral = vox.heal_integral;
                 let tk_sub = vox.temp_k;
-                let _ = step_thermal_voxel_semi_implicit(&mut vox, tk_sub, tk_sub, tk_sub, tk_sub, h, 0.05);
-                assert_eq!(vox.heal_integral, snap_integral, "Reptation healing must freeze below Tg");
+                let _ = step_thermal_voxel_semi_implicit(
+                    &mut vox, tk_sub, tk_sub, tk_sub, tk_sub, h, 0.05,
+                );
+                assert_eq!(
+                    vox.heal_integral, snap_integral,
+                    "Reptation healing must freeze below Tg"
+                );
                 break;
             }
         }
-        assert!(reached_cooling, "Bead should cool below Tg within evaluation window");
-        assert!(prev_dh > 0.0, "Interlayer bond healing must accumulate while above Tg");
+        assert!(
+            reached_cooling,
+            "Bead should cool below Tg within evaluation window"
+        );
+        assert!(
+            prev_dh > 0.0,
+            "Interlayer bond healing must accumulate while above Tg"
+        );
 
         // 4. Dynamic fan PWM solver
         let pwm_low_dh = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.30, 2.0);
         let pwm_high_dh = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.90, 2.0);
-        assert!(pwm_low_dh >= pwm_high_dh, "Stricter bond healing Dh requirement must demand equal or lower fan PWM");
+        assert!(
+            pwm_low_dh >= pwm_high_dh,
+            "Stricter bond healing Dh requirement must demand equal or lower fan PWM"
+        );
         assert!(pwm_low_dh >= 0.0 && pwm_low_dh <= 1.0);
         assert!(pwm_high_dh >= 0.0 && pwm_high_dh <= 1.0);
     }
@@ -1681,7 +1868,10 @@ mod tests {
         // Advance to Z = 0.55 mm (intersects triangles around layer 5)
         let segs1 = horizon.advance_and_slice(&triangles, 0.55);
         assert!(!segs1.is_empty(), "Should slice active triangles");
-        assert!(horizon.active_memory_bytes() < 16 * 1024 * 1024, "Working memory must be << 16MB budget");
+        assert!(
+            horizon.active_memory_bytes() < 16 * 1024 * 1024,
+            "Working memory must be << 16MB budget"
+        );
 
         // Advance to Z = 5.05 mm (evicts triangles below Z=5.0)
         let segs2 = horizon.advance_and_slice(&triangles, 5.05);
@@ -1699,29 +1889,66 @@ mod tests {
         // 1. Closed rectangle with a 0.15 mm micro-gap between end of seg3 and start of seg0
         // (0,0) -> (10,0) -> (10,10) -> (0,10) -> (0, 0.15)
         let segs = vec![
-            LineSegment2D { p0: [0.0, 0.0], p1: [10.0, 0.0] },
-            LineSegment2D { p0: [10.0, 0.0], p1: [10.0, 10.0] },
-            LineSegment2D { p0: [10.0, 10.0], p1: [0.0, 10.0] },
-            LineSegment2D { p0: [0.0, 10.0], p1: [0.0, 0.15] }, // 0.15 mm gap to [0,0]
+            LineSegment2D {
+                p0: [0.0, 0.0],
+                p1: [10.0, 0.0],
+            },
+            LineSegment2D {
+                p0: [10.0, 0.0],
+                p1: [10.0, 10.0],
+            },
+            LineSegment2D {
+                p0: [10.0, 10.0],
+                p1: [0.0, 10.0],
+            },
+            LineSegment2D {
+                p0: [0.0, 10.0],
+                p1: [0.0, 0.15],
+            }, // 0.15 mm gap to [0,0]
         ];
 
         let contours = stitch_segments_topological_fixed_point(&segs);
-        assert_eq!(contours.len(), 1, "Micro-gap <= 0.25 mm must be healed into single closed loop");
-        assert!(contours[0].signed_area_mm2 > 95.0, "Area of 10x10 square must be preserved");
+        assert_eq!(
+            contours.len(),
+            1,
+            "Micro-gap <= 0.25 mm must be healed into single closed loop"
+        );
+        assert!(
+            contours[0].signed_area_mm2 > 95.0,
+            "Area of 10x10 square must be preserved"
+        );
 
         // 2. Collinear degenerate spike (zero area) should be discarded
         let degenerate_spike = vec![
-            LineSegment2D { p0: [50.0, 50.0], p1: [60.0, 50.0] },
-            LineSegment2D { p0: [60.0, 50.0], p1: [50.0, 50.0] },
+            LineSegment2D {
+                p0: [50.0, 50.0],
+                p1: [60.0, 50.0],
+            },
+            LineSegment2D {
+                p0: [60.0, 50.0],
+                p1: [50.0, 50.0],
+            },
         ];
         let rejected = stitch_segments_topological_fixed_point(&degenerate_spike);
-        assert!(rejected.is_empty(), "Zero-area degenerate spikes must be rejected");
+        assert!(
+            rejected.is_empty(),
+            "Zero-area degenerate spikes must be rejected"
+        );
 
         // 3. Open segments across distant islands (> 0.50 mm) must not force loop closure
         let distant_islands = vec![
-            LineSegment2D { p0: [0.0, 0.0], p1: [5.0, 0.0] },
-            LineSegment2D { p0: [5.0, 0.0], p1: [5.0, 5.0] },
-            LineSegment2D { p0: [5.0, 5.0], p1: [20.0, 20.0] }, // ends at [20,20], distance to [0,0] is 28 mm > 0.50 mm
+            LineSegment2D {
+                p0: [0.0, 0.0],
+                p1: [5.0, 0.0],
+            },
+            LineSegment2D {
+                p0: [5.0, 0.0],
+                p1: [5.0, 5.0],
+            },
+            LineSegment2D {
+                p0: [5.0, 5.0],
+                p1: [20.0, 20.0],
+            }, // ends at [20,20], distance to [0,0] is 28 mm > 0.50 mm
         ];
         let open_res = stitch_segments_topological_fixed_point(&distant_islands);
         // Because gap is 28 mm, it is NOT closed into [0,0]
@@ -1734,10 +1961,34 @@ mod tests {
         use crate::mesh_slicer::encode_bead_to_c4_multiphysics_splines;
 
         let vertices = vec![
-            BeadVertex { x: 100.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 110.0, y: 100.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 120.0, y: 105.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
-            BeadVertex { x: 130.0, y: 115.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 },
+            BeadVertex {
+                x: 100.0,
+                y: 100.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 110.0,
+                y: 100.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 120.0,
+                y: 105.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 130.0,
+                y: 115.0,
+                z: 0.20,
+                width_mm: 0.45,
+                height_mm: 0.20,
+            },
         ];
         let bead = ExtrusionBeadComponent {
             vertices,
@@ -1746,7 +1997,8 @@ mod tests {
         };
 
         let mut cumulative_e = 0.0f32;
-        let packets = encode_bead_to_c4_multiphysics_splines(&bead, 150.0, 215.0, 180, &mut cumulative_e);
+        let packets =
+            encode_bead_to_c4_multiphysics_splines(&bead, 150.0, 215.0, 180, &mut cumulative_e);
 
         assert_eq!(packets.len(), 3, "3 segments between 4 vertices");
         assert!(cumulative_e > 0.0, "Cumulative extrusion must advance");
@@ -1754,12 +2006,21 @@ mod tests {
         // Verify C^4 quintic polynomial coefficients and continuity
         for pkt in &packets {
             // Check CRC seal
-            assert_eq!(pkt.crc32c, pkt.compute_crc32c(), "Packet must have valid CRC32C seal");
+            assert_eq!(
+                pkt.crc32c,
+                pkt.compute_crc32c(),
+                "Packet must have valid CRC32C seal"
+            );
             // Check target hotend and fan
             assert_eq!(pkt.target_hotend_temp_c, 215.0);
             assert_eq!(pkt.part_fan_pwm, 180);
             // End point of quintic P(1) = sum(poly)
-            let p1_x = pkt.poly_x[0] + pkt.poly_x[1] + pkt.poly_x[2] + pkt.poly_x[3] + pkt.poly_x[4] + pkt.poly_x[5];
+            let p1_x = pkt.poly_x[0]
+                + pkt.poly_x[1]
+                + pkt.poly_x[2]
+                + pkt.poly_x[3]
+                + pkt.poly_x[4]
+                + pkt.poly_x[5];
             assert!(p1_x > 90.0, "Quintic evaluation must be in valid workspace");
         }
     }
@@ -1772,13 +2033,34 @@ mod tests {
 
         // Create an uncentered cube placed at [0, 0, 10]
         let mut triangles = vec![
-            QuantizedTriangleMicron::from_mm([0.0, 0.0, 10.0], [20.0, 0.0, 10.0], [20.0, 20.0, 10.0], 0),
-            QuantizedTriangleMicron::from_mm([0.0, 0.0, 10.0], [20.0, 20.0, 10.0], [0.0, 20.0, 10.0], 0),
-            QuantizedTriangleMicron::from_mm([0.0, 0.0, 30.0], [20.0, 20.0, 30.0], [20.0, 0.0, 30.0], 0),
-            QuantizedTriangleMicron::from_mm([0.0, 0.0, 30.0], [0.0, 20.0, 30.0], [20.0, 20.0, 30.0], 0),
+            QuantizedTriangleMicron::from_mm(
+                [0.0, 0.0, 10.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 20.0, 10.0],
+                0,
+            ),
+            QuantizedTriangleMicron::from_mm(
+                [0.0, 0.0, 10.0],
+                [20.0, 20.0, 10.0],
+                [0.0, 20.0, 10.0],
+                0,
+            ),
+            QuantizedTriangleMicron::from_mm(
+                [0.0, 0.0, 30.0],
+                [20.0, 20.0, 30.0],
+                [20.0, 0.0, 30.0],
+                0,
+            ),
+            QuantizedTriangleMicron::from_mm(
+                [0.0, 0.0, 30.0],
+                [0.0, 20.0, 30.0],
+                [20.0, 20.0, 30.0],
+                0,
+            ),
         ];
 
-        let mut pipeline = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut pipeline =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         let telemetry = pipeline.analyze_and_auto_orient_mesh(&mut triangles);
 
         // Centered around (110, 110) with Z grounded to 0
@@ -1793,7 +2075,10 @@ mod tests {
     #[test]
     fn test_task11_adaptive_spline_coalescing_compression_and_accuracy() {
         use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
-        use crate::mesh_slicer::{coalesce_bead_knots_adaptive, encode_bead_to_c4_multiphysics_splines, encode_bead_to_vectra_ir_splines};
+        use crate::mesh_slicer::{
+            coalesce_bead_knots_adaptive, encode_bead_to_c4_multiphysics_splines,
+            encode_bead_to_vectra_ir_splines,
+        };
         use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
 
         // 1. Synthesize a circular bead with 120 dense micro-chords
@@ -1825,7 +2110,11 @@ mod tests {
         let knots = coalesce_bead_knots_adaptive(&dense_bead, 0.004, 0.015, 3.0);
         assert_eq!(knots.first(), Some(&0));
         assert_eq!(knots.last(), Some(&(num_pts - 1)));
-        assert!(knots.len() < num_pts / 3, "Dense bead with 120 points should compress substantially, got {} knots", knots.len());
+        assert!(
+            knots.len() < num_pts / 3,
+            "Dense bead with 120 points should compress substantially, got {} knots",
+            knots.len()
+        );
 
         // Verify strictly monotonic knots
         for i in 0..(knots.len() - 1) {
@@ -1834,7 +2123,8 @@ mod tests {
 
         // Test C^4 multiphysics spline encoding with coalesced knots
         let mut cum_e1 = 0.0f32;
-        let pkts_c4 = encode_bead_to_c4_multiphysics_splines(&dense_bead, 100.0, 215.0, 180, &mut cum_e1);
+        let pkts_c4 =
+            encode_bead_to_c4_multiphysics_splines(&dense_bead, 100.0, 215.0, 180, &mut cum_e1);
         assert_eq!(pkts_c4.len(), knots.len() - 1);
         assert!(cum_e1 > 0.0);
 
@@ -1843,8 +2133,16 @@ mod tests {
 
             let k0 = knots[j];
             let k1 = knots[j + 1];
-            let p0_exp = [dense_bead.vertices[k0].x as f32, dense_bead.vertices[k0].y as f32, dense_bead.vertices[k0].z as f32];
-            let p1_exp = [dense_bead.vertices[k1].x as f32, dense_bead.vertices[k1].y as f32, dense_bead.vertices[k1].z as f32];
+            let p0_exp = [
+                dense_bead.vertices[k0].x as f32,
+                dense_bead.vertices[k0].y as f32,
+                dense_bead.vertices[k0].z as f32,
+            ];
+            let p1_exp = [
+                dense_bead.vertices[k1].x as f32,
+                dense_bead.vertices[k1].y as f32,
+                dense_bead.vertices[k1].z as f32,
+            ];
 
             let p0_eval = pkt.eval_position(0.0);
             let p1_eval = pkt.eval_position(1.0);
@@ -1857,8 +2155,16 @@ mod tests {
 
             // Midpoint radius check: must stay within 0.1 mm of nominal circle
             let mid_eval = pkt.eval_position(0.5);
-            let r_eval = sqrt_f32((mid_eval[0] - center[0]) * (mid_eval[0] - center[0]) + (mid_eval[1] - center[1]) * (mid_eval[1] - center[1]));
-            assert!((r_eval - radius).abs() < 0.10, "Midpoint radius {} deviates too far from circle radius {}", r_eval, radius);
+            let r_eval = sqrt_f32(
+                (mid_eval[0] - center[0]) * (mid_eval[0] - center[0])
+                    + (mid_eval[1] - center[1]) * (mid_eval[1] - center[1]),
+            );
+            assert!(
+                (r_eval - radius).abs() < 0.10,
+                "Midpoint radius {} deviates too far from circle radius {}",
+                r_eval,
+                radius
+            );
         }
 
         // Test VectraIR spline encoding
@@ -1869,12 +2175,48 @@ mod tests {
 
         // Test sharp 90-degree corner retention
         let sharp_vertices = vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-            BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-            BeadVertex { x: 0.0, y: 10.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-            BeadVertex { x: 0.0, y: -5.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.45,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.45,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 10.0,
+                z: 0.2,
+                width_mm: 0.45,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: 0.0,
+                y: 10.0,
+                z: 0.2,
+                width_mm: 0.45,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.45,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: 0.0,
+                y: -5.0,
+                z: 0.2,
+                width_mm: 0.45,
+                height_mm: 0.2,
+            },
         ];
         let sharp_bead = ExtrusionBeadComponent {
             vertices: sharp_vertices,
@@ -1908,7 +2250,10 @@ mod tests {
 
         let gyroid = GyroidLatticeInfillPass::new(10.0, 0.0);
         let beads = gyroid.generate_gyroid_infill_for_contour(&contour, 1.0, 0.20, 0.42);
-        assert!(!beads.is_empty(), "Fast scanline gyroid infill must generate beads");
+        assert!(
+            !beads.is_empty(),
+            "Fast scanline gyroid infill must generate beads"
+        );
 
         for bead in &beads {
             assert_eq!(bead.role_tag, "Infill::Gyroid");
@@ -1917,8 +2262,16 @@ mod tests {
 
             // Bounding box validation
             for v in &bead.vertices {
-                assert!(v.x >= 19.0 && v.x <= 61.0, "Vertex X out of bounds: {}", v.x);
-                assert!(v.y >= 19.0 && v.y <= 61.0, "Vertex Y out of bounds: {}", v.y);
+                assert!(
+                    v.x >= 19.0 && v.x <= 61.0,
+                    "Vertex X out of bounds: {}",
+                    v.x
+                );
+                assert!(
+                    v.y >= 19.0 && v.y <= 61.0,
+                    "Vertex Y out of bounds: {}",
+                    v.y
+                );
             }
 
             // Consecutive stitching continuity
@@ -1926,7 +2279,11 @@ mod tests {
                 let dx = bead.vertices[w + 1].x - bead.vertices[w].x;
                 let dy = bead.vertices[w + 1].y - bead.vertices[w].y;
                 let d = sqrt_f64(dx * dx + dy * dy);
-                assert!(d <= 2.5, "Consecutive stitched vertices too far apart: {}", d);
+                assert!(
+                    d <= 2.5,
+                    "Consecutive stitched vertices too far apart: {}",
+                    d
+                );
             }
         }
     }
@@ -1956,11 +2313,19 @@ mod tests {
         let schedule_indexed = planner.compute_adaptive_z_schedule_indexed(&triangles, 0.0, 20.0);
         let schedule_general = planner.compute_adaptive_z_schedule(&triangles, 0.0, 20.0);
 
-        assert_eq!(schedule_indexed.len(), schedule_general.len(), "Indexed and general schedule should match for > 64 triangles");
+        assert_eq!(
+            schedule_indexed.len(),
+            schedule_general.len(),
+            "Indexed and general schedule should match for > 64 triangles"
+        );
         assert!(schedule_indexed.len() >= 60);
 
         for (z, h) in &schedule_indexed {
-            assert!(*h >= 0.08 - 1e-4 && *h <= 0.28 + 1e-4, "Layer height {} out of bounds", h);
+            assert!(
+                *h >= 0.08 - 1e-4 && *h <= 0.28 + 1e-4,
+                "Layer height {} out of bounds",
+                h
+            );
             assert!(*z > 0.0 && *z <= 21.0);
         }
 
@@ -1984,7 +2349,11 @@ mod tests {
             vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
             signed_area_mm2: 100.0,
         };
-        let branches = support_pass.generate_organic_tree_support_branches_from_seeds(&centroids, 2.5, &[dummy_contour]);
+        let branches = support_pass.generate_organic_tree_support_branches_from_seeds(
+            &centroids,
+            2.5,
+            &[dummy_contour],
+        );
         assert_eq!(branches.len(), 1);
         let branch = &branches[0];
         assert_eq!(branch.role_tag, "Support::OrganicTree");
@@ -2033,12 +2402,7 @@ mod tests {
 
         // Layer 1: 30x30 mm overhang cantilever (5 mm overhang on each edge, >> 0.5 * 0.42 mm width)
         let layer1_contour = PolygonContour2D {
-            vertices: vec![
-                [95.0, 95.0],
-                [125.0, 95.0],
-                [125.0, 125.0],
-                [95.0, 125.0],
-            ],
+            vertices: vec![[95.0, 95.0], [125.0, 95.0], [125.0, 125.0], [95.0, 125.0]],
             signed_area_mm2: 900.0,
         };
         let pkts1 = pipeline.execute_full_layer_with_infill_and_supports(
@@ -2054,9 +2418,13 @@ mod tests {
 
         // 1. Verify that layer 1 contains overhang beads with feedforward cooling fan pre-boost flag
         let has_overhang_pkt = pkts1.iter().any(|p| {
-            p.feedforward_flags.contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN)
+            p.feedforward_flags
+                .contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN)
         });
-        assert!(has_overhang_pkt, "Overhang layer must emit packets with PRE_BOOST_PART_COOLING_FAN flag");
+        assert!(
+            has_overhang_pkt,
+            "Overhang layer must emit packets with PRE_BOOST_PART_COOLING_FAN flag"
+        );
 
         // 2. Verify that speed_for_bead calculates correct tiered slowdowns
         let dummy_bead = crate::ecs_world::ExtrusionBeadComponent {
@@ -2074,7 +2442,10 @@ mod tests {
         assert_eq!(pipeline.speed_for_bead(&dummy_bead_med, 60.0), 30.0); // 60 * 0.50 = 30.0 mm/s
 
         // 3. Verify that min_layer_time_overhang_s (12.0s) enforced sufficient duration on layer 1
-        let layer1_dur_s: f32 = pkts1.iter().map(|p| p.duration_ticks as f32 * 0.000_250).sum();
+        let layer1_dur_s: f32 = pkts1
+            .iter()
+            .map(|p| p.duration_ticks as f32 * 0.000_250)
+            .sum();
         assert!(
             layer1_dur_s >= 5.0,
             "Overhang layer execution time should be significantly lengthened for cooling, got {} s",
@@ -2083,7 +2454,10 @@ mod tests {
 
         // 4. Verify all packets on overhang layer have valid CRC32-C checksums
         for pkt in &pkts1 {
-            assert!(pkt.verify(), "Packet must pass Castagnoli CRC32-C verification");
+            assert!(
+                pkt.verify(),
+                "Packet must pass Castagnoli CRC32-C verification"
+            );
         }
     }
 
@@ -2110,8 +2484,16 @@ mod tests {
         // At nominal 160 mm/s, Motor A is ~212.6 mm/s and Motor B is ~77.4 mm/s (inside [38, 98] resonance band)
         let unrepelled_va = 160.0 * factor_a_25;
         let unrepelled_vb = 160.0 * factor_b_25;
-        assert!((unrepelled_va - 212.6).abs() < 1.0, "Motor A expected ~212.6 mm/s, got {}", unrepelled_va);
-        assert!((unrepelled_vb - 77.4).abs() < 1.0, "Motor B expected ~77.4 mm/s, got {}", unrepelled_vb);
+        assert!(
+            (unrepelled_va - 212.6).abs() < 1.0,
+            "Motor A expected ~212.6 mm/s, got {}",
+            unrepelled_va
+        );
+        assert!(
+            (unrepelled_vb - 77.4).abs() < 1.0,
+            "Motor B expected ~77.4 mm/s, got {}",
+            unrepelled_vb
+        );
         assert!(unrepelled_vb >= cfg.notch_min_mms && unrepelled_vb <= cfg.notch_max_mms);
 
         // Standard wall cross-section: 0.45 mm x 0.20 mm = 0.09 mm^2 -> max_vol_speed = 18.0 / 0.09 = 200 mm/s
@@ -2122,15 +2504,31 @@ mod tests {
         // Therefore, repulsion drops tool speed below notch_min: (38 - 2) / 0.4837 = ~74.4 mm/s.
         let new_va = eff_speed * factor_a_25;
         let new_vb = eff_speed * factor_b_25;
-        assert!(new_vb < cfg.notch_min_mms, "Motor B speed {} must be repelled below notch minimum {}", new_vb, cfg.notch_min_mms);
-        assert!(!(new_va >= cfg.notch_min_mms && new_va <= cfg.notch_max_mms), "Motor A must not enter resonance band");
-        assert!(eff_speed * cross_section_mm2 <= cfg.max_volumetric_mm3s, "Volumetric flow rate must not exceed ceiling");
+        assert!(
+            new_vb < cfg.notch_min_mms,
+            "Motor B speed {} must be repelled below notch minimum {}",
+            new_vb,
+            cfg.notch_min_mms
+        );
+        assert!(
+            !(new_va >= cfg.notch_min_mms && new_va <= cfg.notch_max_mms),
+            "Motor A must not enter resonance band"
+        );
+        assert!(
+            eff_speed * cross_section_mm2 <= cfg.max_volumetric_mm3s,
+            "Volumetric flow rate must not exceed ceiling"
+        );
 
         // 2. High-flow hotend / thin bead test: allow upward repulsion above notch_max
         let thin_cross_section_mm2 = 0.05f32; // max_vol_speed = 18.0 / 0.05 = 360 mm/s
-        let eff_speed_high = optimize_corexy_segment_speed(dx_25, dy_25, 160.0, thin_cross_section_mm2, &cfg);
+        let eff_speed_high =
+            optimize_corexy_segment_speed(dx_25, dy_25, 160.0, thin_cross_section_mm2, &cfg);
         let high_vb = eff_speed_high * factor_b_25;
-        assert!(high_vb > cfg.notch_max_mms, "With volumetric headroom, Motor B should be repelled above notch_max, got {}", high_vb);
+        assert!(
+            high_vb > cfg.notch_max_mms,
+            "With volumetric headroom, Motor B should be repelled above notch_max, got {}",
+            high_vb
+        );
         assert!(eff_speed_high * thin_cross_section_mm2 <= cfg.max_volumetric_mm3s);
 
         // 3. Evaluate 65-degree move at 160 mm/s (symmetric condition: Motor A and B roles in x-y flip)
@@ -2139,9 +2537,14 @@ mod tests {
         let dy_65 = sin_f32(angle_65_rad);
         let dist_65 = sqrt_f32(dx_65 * dx_65 + dy_65 * dy_65);
         let factor_b_65 = ((dx_65 - dy_65) / dist_65).abs();
-        let eff_speed_65 = optimize_corexy_segment_speed(dx_65, dy_65, 160.0, cross_section_mm2, &cfg);
+        let eff_speed_65 =
+            optimize_corexy_segment_speed(dx_65, dy_65, 160.0, cross_section_mm2, &cfg);
         let vb_65 = eff_speed_65 * factor_b_65;
-        assert!(vb_65 < cfg.notch_min_mms || vb_65 > cfg.notch_max_mms, "Motor B at 65 deg must be outside resonance band, got {}", vb_65);
+        assert!(
+            vb_65 < cfg.notch_min_mms || vb_65 > cfg.notch_max_mms,
+            "Motor B at 65 deg must be outside resonance band, got {}",
+            vb_65
+        );
     }
 
     #[test]
@@ -2154,7 +2557,8 @@ mod tests {
         let expected_flow_boost = 1.05_f32 + 0.06_f32 * slant_rad.abs().min(1.0);
 
         // 1. Layer 0 (first layer): starter pass with odd perimeters at 1.5h
-        let count_0 = plan_interlocking_brick_layer(0, total_layers, h_mm, slant_rad, 4, &mut schedule);
+        let count_0 =
+            plan_interlocking_brick_layer(0, total_layers, h_mm, slant_rad, 4, &mut schedule);
         assert_eq!(count_0, 4);
 
         // Even perimeters first: p=0 and p=2 at base_z = 0.20, flow = 1.0x
@@ -2183,7 +2587,8 @@ mod tests {
         assert!(schedule[0].z_elevation_mm <= schedule[2].z_elevation_mm);
 
         // 2. Intermediate layer (layer 5): even at z_k = 1.20 mm, odd at z_k + 0.5h = 1.30 mm
-        let count_5 = plan_interlocking_brick_layer(5, total_layers, h_mm, slant_rad, 4, &mut schedule);
+        let count_5 =
+            plan_interlocking_brick_layer(5, total_layers, h_mm, slant_rad, 4, &mut schedule);
         assert_eq!(count_5, 4);
         let base_z_5 = (5 + 1) as f32 * h_mm; // 1.20 mm
 
@@ -2200,7 +2605,8 @@ mod tests {
         assert!((schedule[2].flow_multiplier - expected_flow_boost).abs() < 1e-5);
 
         // 3. Top layer (layer 19 of 20): final leveling cap with odd perimeters at 0.5h thickness
-        let count_top = plan_interlocking_brick_layer(19, total_layers, h_mm, slant_rad, 4, &mut schedule);
+        let count_top =
+            plan_interlocking_brick_layer(19, total_layers, h_mm, slant_rad, 4, &mut schedule);
         assert_eq!(count_top, 4);
         let base_z_top = 20.0f32 * h_mm; // 4.00 mm
 
@@ -2215,15 +2621,13 @@ mod tests {
     }
 }
 
-
-
 #[cfg(test)]
 mod seam_wiring_tests {
-    use alloc::vec;
     use super::intent_solver::IntentVector;
     use super::mesh_slicer::PolygonContour2D;
     use super::pipeline::TesseraStreamingPipeline;
     use super::seam_placement::SeamPolicy;
+    use alloc::vec;
 
     fn square() -> PolygonContour2D {
         PolygonContour2D {

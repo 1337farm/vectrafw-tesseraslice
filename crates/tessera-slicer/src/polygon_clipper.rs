@@ -8,8 +8,8 @@
 //! 5. `decimate_contour_douglas_peucker`: Ramer-Douglas-Peucker polygon simplification.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::mesh_slicer::PolygonContour2D;
+use alloc::vec::Vec;
 use vectra_core::math::sqrt_f64;
 
 /// Computes the signed 2D area ($\text{mm}^2$) of `contour` using the Shoelace formula in `f64`.
@@ -118,7 +118,11 @@ pub fn offset_polygon_contour(
     };
 
     for i in 0..n {
-        let next = if i + 1 < n { contour.vertices[i + 1] } else { contour.vertices[0] };
+        let next = if i + 1 < n {
+            contour.vertices[i + 1]
+        } else {
+            contour.vertices[0]
+        };
 
         let e2 = [next[0] - curr[0], next[1] - curr[1]];
         let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
@@ -523,8 +527,8 @@ pub fn point_in_polygon_vertices(px: f64, py: f64, pts: &[[f64; 2]]) -> bool {
     for i in 0..n {
         let (xi, yi) = (pts[i][0], pts[i][1]);
         let (xj, yj) = (pts[j][0], pts[j][1]);
-        let intersect = ((yi > py) != (yj > py))
-            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+        let intersect =
+            ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
         if intersect {
             inside = !inside;
         }
@@ -571,9 +575,15 @@ mod tests {
 
     #[test]
     fn test_polygon_signed_area_degenerate() {
-        let c = PolygonContour2D { vertices: vec![], signed_area_mm2: 0.0 };
+        let c = PolygonContour2D {
+            vertices: vec![],
+            signed_area_mm2: 0.0,
+        };
         assert_eq!(polygon_signed_area_mm2(&c), 0.0);
-        let c2 = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        let c2 = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
         assert_eq!(polygon_signed_area_mm2(&c2), 0.0);
     }
 
@@ -605,7 +615,10 @@ mod tests {
         };
 
         // Too few vertices
-        let small = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        let small = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
         assert!(offset_polygon_contour(&small, -1.0, 2.0).is_none());
 
         // Zero offset returns clone
@@ -621,13 +634,22 @@ mod tests {
         assert!(outward.is_some());
 
         // Degenerate area
-        let degenerate = PolygonContour2D { vertices: vec![[0.0,0.0],[10.0,0.0],[10.0,10.0],[0.0,10.0]], signed_area_mm2: 0.0 };
+        let degenerate = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 0.0,
+        };
         // area will be computed from vertices
         let _ = offset_polygon_contour(&degenerate, -1.0, 2.0);
 
         // Closed loop dedup (last == first)
         let closed = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+            vertices: vec![
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+            ],
             signed_area_mm2: 100.0,
         };
         let r = offset_polygon_contour(&closed, -1.0, 2.0);
@@ -635,7 +657,13 @@ mod tests {
 
         // Degenerate edge (zero-length) -> continue
         let deg_edge = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            vertices: vec![
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+            ],
             signed_area_mm2: 100.0,
         };
         let _ = offset_polygon_contour(&deg_edge, -1.0, 2.0);
@@ -701,12 +729,22 @@ mod tests {
         // n <= 3 or epsilon <= 0 -> clone
         let r1 = decimate_contour_douglas_peucker(&square, 0.0);
         assert_eq!(r1.vertices, square.vertices);
-        let small = PolygonContour2D { vertices: vec![[0.0,0.0],[1.0,0.0],[0.0,1.0]], signed_area_mm2: 0.5 };
+        let small = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            signed_area_mm2: 0.5,
+        };
         let r2 = decimate_contour_douglas_peucker(&small, 0.5);
         assert_eq!(r2.vertices, small.vertices);
         // normal decimation
         let dense = PolygonContour2D {
-            vertices: vec![[0.0,0.0],[1.0,0.0],[2.0,0.0],[3.0,0.0],[3.0,3.0],[0.0,3.0]],
+            vertices: vec![
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [2.0, 0.0],
+                [3.0, 0.0],
+                [3.0, 3.0],
+                [0.0, 3.0],
+            ],
             signed_area_mm2: 9.0,
         };
         let r3 = decimate_contour_douglas_peucker(&dense, 0.5);
@@ -719,7 +757,11 @@ mod tests {
         assert!(point_in_polygon_vertices(5.0, 5.0, &square));
         assert!(!point_in_polygon_vertices(15.0, 5.0, &square));
         // n < 3
-        assert!(!point_in_polygon_vertices(0.5, 0.5, &[[0.0,0.0],[1.0,0.0]]));
+        assert!(!point_in_polygon_vertices(
+            0.5,
+            0.5,
+            &[[0.0, 0.0], [1.0, 0.0]]
+        ));
     }
 
     #[test]
@@ -727,7 +769,10 @@ mod tests {
         let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         // n < 2
         assert_eq!(min_dist_sq_to_polygon_boundary(0.0, 0.0, &[]), f64::MAX);
-        assert_eq!(min_dist_sq_to_polygon_boundary(0.0, 0.0, &[[0.0, 0.0]]), f64::MAX);
+        assert_eq!(
+            min_dist_sq_to_polygon_boundary(0.0, 0.0, &[[0.0, 0.0]]),
+            f64::MAX
+        );
         // point on edge
         let d = min_dist_sq_to_polygon_boundary(5.0, 0.0, &square);
         assert!(d < 1e-9);
@@ -735,7 +780,13 @@ mod tests {
         let d2 = min_dist_sq_to_polygon_boundary(100.0, 100.0, &square);
         assert!(d2 > 100.0);
         // degenerate edge (zero-length segment)
-        let deg = vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let deg = vec![
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ];
         let d3 = min_dist_sq_to_polygon_boundary(0.0, 0.0, &deg);
         assert!(d3 >= 0.0);
     }

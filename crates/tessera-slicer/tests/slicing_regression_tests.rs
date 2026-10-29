@@ -16,9 +16,9 @@
 
 use tessera_slicer::cooling_fins::CoolingFinPass;
 use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
+use tessera_slicer::infill_patterns::InfillPatternKind;
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
 use tessera_slicer::intent_solver::IntentVector;
-use tessera_slicer::infill_patterns::InfillPatternKind;
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::pipeline::TesseraStreamingPipeline;
 use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
@@ -31,23 +31,13 @@ fn benchy_like_contours(layer_index: u32) -> Vec<PolygonContour2D> {
     if layer_index <= 2 {
         // Wide base layer
         vec![PolygonContour2D {
-            vertices: vec![
-                [50.0, 50.0],
-                [90.0, 50.0],
-                [90.0, 90.0],
-                [50.0, 90.0],
-            ],
+            vertices: vec![[50.0, 50.0], [90.0, 50.0], [90.0, 90.0], [50.0, 90.0]],
             signed_area_mm2: 1600.0,
         }]
     } else {
         // Narrower cabin layer (benchy layer 3 equivalent)
         vec![PolygonContour2D {
-            vertices: vec![
-                [60.0, 60.0],
-                [80.0, 60.0],
-                [80.0, 80.0],
-                [60.0, 80.0],
-            ],
+            vertices: vec![[60.0, 60.0], [80.0, 60.0], [80.0, 80.0], [60.0, 80.0]],
             signed_area_mm2: 400.0,
         }]
     }
@@ -169,7 +159,10 @@ fn test_layer_3_cabin_step_has_complete_walls_and_solid_surface() {
         .values()
         .filter(|b| b.role_tag == "Perimeter::Outer")
         .collect();
-    assert!(!outer_walls.is_empty(), "Layer 3 cabin must have an outer wall");
+    assert!(
+        !outer_walls.is_empty(),
+        "Layer 3 cabin must have an outer wall"
+    );
     let wall = &outer_walls[0];
     assert!(wall.is_closed_loop);
 
@@ -181,23 +174,30 @@ fn test_layer_3_cabin_step_has_complete_walls_and_solid_surface() {
         for (i, v) in bead.vertices.iter().enumerate() {
             assert!(
                 v.x.is_finite() && v.y.is_finite() && v.z.is_finite(),
-                "Layer 3: bead {:?} vertex {} has non-finite coordinates", bead.role_tag, i
+                "Layer 3: bead {:?} vertex {} has non-finite coordinates",
+                bead.role_tag,
+                i
             );
             let is_last = i == bead.vertices.len() - 1;
             if bead.is_closed_loop && is_last {
                 // Tapered end vertex is allowed to have zero width
                 assert!(
                     v.height_mm > 0.0,
-                    "Layer 3: bead {:?} last vertex has zero height", bead.role_tag
+                    "Layer 3: bead {:?} last vertex has zero height",
+                    bead.role_tag
                 );
             } else {
                 assert!(
                     v.width_mm > 0.0,
-                    "Layer 3: bead {:?} vertex {} has zero width", bead.role_tag, i
+                    "Layer 3: bead {:?} vertex {} has zero width",
+                    bead.role_tag,
+                    i
                 );
                 assert!(
                     v.height_mm > 0.0,
-                    "Layer 3: bead {:?} vertex {} has zero height", bead.role_tag, i
+                    "Layer 3: bead {:?} vertex {} has zero height",
+                    bead.role_tag,
+                    i
                 );
             }
         }
@@ -248,16 +248,40 @@ fn test_no_odd_travel_moves_between_islands() {
     // Two separate islands: bead A at (10,10)-(15,10), bead B at (80,80)-(85,80)
     let bead_a = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 10.0, y: 10.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 15.0, y: 10.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 10.0,
+                y: 10.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 15.0,
+                y: 10.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Infill::Sparse",
     };
     let bead_b = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 80.0, y: 80.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 85.0, y: 80.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 80.0,
+                y: 80.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 85.0,
+                y: 80.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Infill::Sparse",
@@ -289,7 +313,8 @@ fn test_no_odd_travel_moves_between_islands() {
             if dist > 1.5 {
                 assert!(
                     mv.is_retract,
-                    "Travel move of {:.2} mm must have retraction", dist
+                    "Travel move of {:.2} mm must have retraction",
+                    dist
                 );
             }
         }
@@ -305,24 +330,60 @@ fn test_travel_moves_stay_within_island_when_combing() {
     // Three beads all inside one island, laid out in a scattered order
     let b1 = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 10.0, y: 10.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 20.0, y: 10.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 10.0,
+                y: 10.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 20.0,
+                y: 10.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Skin::SolidTop",
     };
     let b2 = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 21.0, y: 10.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 31.0, y: 10.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 21.0,
+                y: 10.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 31.0,
+                y: 10.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Skin::SolidTop",
     };
     let b3 = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 10.0, y: 20.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 20.0, y: 20.0, z: 0.60, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 10.0,
+                y: 20.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 20.0,
+                y: 20.0,
+                z: 0.60,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Skin::SolidTop",
@@ -351,12 +412,7 @@ fn test_cooling_fins_mouse_ears_only_on_layer_0() {
     let cooling = CoolingFinPass::ad5m_default();
 
     let square = PolygonContour2D {
-        vertices: vec![
-            [10.0, 10.0],
-            [50.0, 10.0],
-            [50.0, 50.0],
-            [10.0, 50.0],
-        ],
+        vertices: vec![[10.0, 10.0], [50.0, 10.0], [50.0, 50.0], [10.0, 50.0]],
         signed_area_mm2: 1600.0,
     };
 
@@ -378,10 +434,16 @@ fn test_cooling_fins_mouse_ears_only_on_layer_0() {
     // happens in run_pass. Verify run_pass instead.
     let mut world = SliceWorld::new();
     let spawned_l0 = cooling.run_pass(&mut world, &[square.clone()], 0, 0.20, 0.20, 0.45);
-    assert_eq!(spawned_l0, 4, "run_pass on layer 0 must spawn 4 mouse-ear fins");
+    assert_eq!(
+        spawned_l0, 4,
+        "run_pass on layer 0 must spawn 4 mouse-ear fins"
+    );
 
     let spawned_l1 = cooling.run_pass(&mut world, &[square], 1, 0.40, 0.20, 0.45);
-    assert_eq!(spawned_l1, 0, "run_pass on layer 1 must spawn zero cooling fins");
+    assert_eq!(
+        spawned_l1, 0,
+        "run_pass on layer 1 must spawn zero cooling fins"
+    );
 }
 
 #[test]
@@ -392,11 +454,7 @@ fn test_cooling_fins_do_not_overlap_part_geometry() {
 
     // A triangle with one sharp convex corner — mouse ear should be outside
     let tri = PolygonContour2D {
-        vertices: vec![
-            [0.0, 0.0],
-            [30.0, 0.0],
-            [15.0, 20.0],
-        ],
+        vertices: vec![[0.0, 0.0], [30.0, 0.0], [15.0, 20.0]],
         signed_area_mm2: 300.0,
     };
 
@@ -411,13 +469,17 @@ fn test_cooling_fins_do_not_overlap_part_geometry() {
         let cy = ear.vertices.iter().map(|v| v.y).sum::<f64>() / ear.vertices.len() as f64;
         assert!(
             !point_in_polygon([cx, cy], &tri),
-            "Mouse-ear pad center ({:.2}, {:.2}) must not lie inside part contour", cx, cy
+            "Mouse-ear pad center ({:.2}, {:.2}) must not lie inside part contour",
+            cx,
+            cy
         );
         // All pad vertices must be outside the part (no collision)
         for v in &ear.vertices {
             assert!(
                 !point_in_polygon([v.x, v.y], &tri),
-                "Mouse-ear vertex ({:.2}, {:.2}) must not collide with part geometry", v.x, v.y
+                "Mouse-ear vertex ({:.2}, {:.2}) must not collide with part geometry",
+                v.x,
+                v.y
             );
         }
     }
@@ -466,27 +528,35 @@ fn test_benchy_layer_three_has_walls_and_travel_sanity() {
     for bead in world.beads.values() {
         assert!(
             bead.vertices.len() >= 2,
-            "Layer 3: bead {:?} has fewer than 2 vertices", bead.role_tag
+            "Layer 3: bead {:?} has fewer than 2 vertices",
+            bead.role_tag
         );
         for (i, v) in bead.vertices.iter().enumerate() {
             assert!(
                 v.x.is_finite() && v.y.is_finite() && v.z.is_finite(),
-                "Layer 3: bead {:?} vertex {} has non-finite coordinates", bead.role_tag, i
+                "Layer 3: bead {:?} vertex {} has non-finite coordinates",
+                bead.role_tag,
+                i
             );
             let is_last = i == bead.vertices.len() - 1;
             if bead.is_closed_loop && is_last {
                 assert!(
                     v.height_mm > 0.0,
-                    "Layer 3: bead {:?} last vertex has zero height", bead.role_tag
+                    "Layer 3: bead {:?} last vertex has zero height",
+                    bead.role_tag
                 );
             } else {
                 assert!(
                     v.width_mm > 0.0,
-                    "Layer 3: bead {:?} vertex {} has zero width", bead.role_tag, i
+                    "Layer 3: bead {:?} vertex {} has zero width",
+                    bead.role_tag,
+                    i
                 );
                 assert!(
                     v.height_mm > 0.0,
-                    "Layer 3: bead {:?} vertex {} has zero height", bead.role_tag, i
+                    "Layer 3: bead {:?} vertex {} has zero height",
+                    bead.role_tag,
+                    i
                 );
             }
         }

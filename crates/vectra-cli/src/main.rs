@@ -9,9 +9,8 @@ use vectra_cli::{
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
     run_closed_loop_hil_simulation, run_full_featured_enterprise_pipeline_verification,
     run_stl_to_vectra_ir_slice_job, run_stl_to_vectra_ir_slice_job_from_path,
-    run_stl_to_vectra_ir_slice_job_from_path_streaming,
-    run_zero_config_auto_slice_job_from_path_streaming,
-    run_userspace_bridge_daemon, DaemonConfig,
+    run_stl_to_vectra_ir_slice_job_from_path_streaming, run_userspace_bridge_daemon,
+    run_zero_config_auto_slice_job_from_path_streaming, DaemonConfig,
 };
 use vectra_host::ota_update::OtaBundle;
 use vectra_host::ui_screens::UiScreenId;
@@ -38,7 +37,8 @@ fn simulate_resonance_chirp_response(
 
     for i in 0..total_steps {
         let t = i as f32 * dt;
-        let phase = 2.0 * std::f32::consts::PI * (analyzer.start_freq_hz * t + 0.5 * chirp_rate * t * t);
+        let phase =
+            2.0 * std::f32::consts::PI * (analyzer.start_freq_hz * t + 0.5 * chirp_rate * t * t);
         let a_chirp = analyzer.amplitude_mms2 * phase.sin();
 
         // 2nd-order mass-spring-damper plant ODE under chirp excitation:
@@ -79,7 +79,9 @@ fn main() {
         "demo" => run_demo(),
         "optimize" | "auto-slice" => {
             if args.len() < 3 {
-                eprintln!("Usage: vectra-cli optimize <input_mesh> [output_prefix] [prompt] [--stream]");
+                eprintln!(
+                    "Usage: vectra-cli optimize <input_mesh> [output_prefix] [prompt] [--stream]"
+                );
                 process::exit(1);
             }
             let input_path = &args[2];
@@ -109,7 +111,10 @@ fn main() {
                     let _ = handle.flush();
                 })
             } else {
-                println!("Automated zero-config slicing & optimization of '{}' with prompt '{}'...", input_path, prompt);
+                println!(
+                    "Automated zero-config slicing & optimization of '{}' with prompt '{}'...",
+                    input_path, prompt
+                );
                 None
             };
 
@@ -151,23 +156,60 @@ fn main() {
                     } else {
                         println!("==================================================");
                         println!("TesseraSlice Automated Mesh Telemetry:");
-                        println!("  Dimensions:       {:.2} x {:.2} x {:.2} mm", telemetry.dimensions_mm[0], telemetry.dimensions_mm[1], telemetry.dimensions_mm[2]);
+                        println!(
+                            "  Dimensions:       {:.2} x {:.2} x {:.2} mm",
+                            telemetry.dimensions_mm[0],
+                            telemetry.dimensions_mm[1],
+                            telemetry.dimensions_mm[2]
+                        );
                         println!("  Surface Area:     {:.1} mm^2", telemetry.surface_area_mm2);
-                        println!("  Volume:           {:.1} mm^3 ({:.2} cm^3)", telemetry.volume_mm3, telemetry.volume_mm3 / 1000.0);
-                        println!("  Overhang Ratio:   {:.1}%", telemetry.overhang_area_ratio * 100.0);
-                        println!("  Bed Contact Area: {:.1} mm^2", telemetry.bed_contact_area_mm2);
+                        println!(
+                            "  Volume:           {:.1} mm^3 ({:.2} cm^3)",
+                            telemetry.volume_mm3,
+                            telemetry.volume_mm3 / 1000.0
+                        );
+                        println!(
+                            "  Overhang Ratio:   {:.1}%",
+                            telemetry.overhang_area_ratio * 100.0
+                        );
+                        println!(
+                            "  Bed Contact Area: {:.1} mm^2",
+                            telemetry.bed_contact_area_mm2
+                        );
                         println!("  Slenderness:      {:.2}", telemetry.slenderness_ratio);
                         println!("  Bridges Detected: {}", telemetry.bridge_candidate_count);
-                        println!("  Rotation Applied: [{:.0}, {:.0}, {:.0}] deg", telemetry.rotation_applied_euler_deg[0], telemetry.rotation_applied_euler_deg[1], telemetry.rotation_applied_euler_deg[2]);
-                        println!("  Auto-Centering:   [{:.2}, {:.2}, {:.2}] mm", telemetry.centering_translation_mm[0], telemetry.centering_translation_mm[1], telemetry.centering_translation_mm[2]);
+                        println!(
+                            "  Rotation Applied: [{:.0}, {:.0}, {:.0}] deg",
+                            telemetry.rotation_applied_euler_deg[0],
+                            telemetry.rotation_applied_euler_deg[1],
+                            telemetry.rotation_applied_euler_deg[2]
+                        );
+                        println!(
+                            "  Auto-Centering:   [{:.2}, {:.2}, {:.2}] mm",
+                            telemetry.centering_translation_mm[0],
+                            telemetry.centering_translation_mm[1],
+                            telemetry.centering_translation_mm[2]
+                        );
                         println!("--------------------------------------------------");
                         println!("Slicing Output:");
                         println!("  Triangles:        {}", report.triangle_count);
                         println!("  Layers:           {}", report.layer_count);
                         println!("  Spline Packets:   {}", report.spline_packets.len());
-                        println!("  Print Duration:   {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
-                        println!("  Filament Used:    {:.2} m ({:.2} g)", report.estimate.filament_length_mm / 1000.0, report.estimate.filament_mass_g);
-                        println!("  Output Stream:    {} ({} bytes, native .vir)", vir_path, vir_bytes.len());
+                        println!(
+                            "  Print Duration:   {:.1} s ({:.1} min)",
+                            report.estimate.total_time_s,
+                            report.estimate.total_time_s / 60.0
+                        );
+                        println!(
+                            "  Filament Used:    {:.2} m ({:.2} g)",
+                            report.estimate.filament_length_mm / 1000.0,
+                            report.estimate.filament_mass_g
+                        );
+                        println!(
+                            "  Output Stream:    {} ({} bytes, native .vir)",
+                            vir_path,
+                            vir_bytes.len()
+                        );
                         println!("==================================================");
                     }
                 }
@@ -188,7 +230,9 @@ fn main() {
         }
         "slice" => {
             if args.len() < 4 {
-                eprintln!("Usage: vectra-cli slice <input.stl> <output_file.vir> [intent] [--stream]");
+                eprintln!(
+                    "Usage: vectra-cli slice <input.stl> <output_file.vir> [intent] [--stream]"
+                );
                 process::exit(1);
             }
             let input_path = &args[2];
@@ -207,8 +251,12 @@ fn main() {
                 || raw_output_path.ends_with(".gcode")
                 || raw_output_path.ends_with(".gx")
             {
-                eprintln!("Legacy G-code and .gx output are retired; vectra-cli emits native .vir only.");
-                eprintln!("Usage: vectra-cli slice <input.stl> <output_file.vir> [intent] [--stream]");
+                eprintln!(
+                    "Legacy G-code and .gx output are retired; vectra-cli emits native .vir only."
+                );
+                eprintln!(
+                    "Usage: vectra-cli slice <input.stl> <output_file.vir> [intent] [--stream]"
+                );
                 process::exit(1);
             }
 
@@ -269,11 +317,25 @@ fn main() {
                         println!("  Layers:          {}", report.layer_count);
                         println!("  Spline Packets:  {}", report.spline_packets.len());
                         println!("  Format:          {}", format_name);
-                        println!("  Output Stream:   {} bytes written to {}", data_to_write.len(), output_path);
+                        println!(
+                            "  Output Stream:   {} bytes written to {}",
+                            data_to_write.len(),
+                            output_path
+                        );
                         println!("Kinodynamic Print Estimate:");
-                        println!("  Total Time:      {:.1} s ({:.1} min)", report.estimate.total_time_s, report.estimate.total_time_s / 60.0);
-                        println!("  Filament Length: {:.2} m", report.estimate.filament_length_mm / 1000.0);
-                        println!("  Filament Mass:   {:.2} g", report.estimate.filament_mass_g);
+                        println!(
+                            "  Total Time:      {:.1} s ({:.1} min)",
+                            report.estimate.total_time_s,
+                            report.estimate.total_time_s / 60.0
+                        );
+                        println!(
+                            "  Filament Length: {:.2} m",
+                            report.estimate.filament_length_mm / 1000.0
+                        );
+                        println!(
+                            "  Filament Mass:   {:.2} g",
+                            report.estimate.filament_mass_g
+                        );
                         println!("  Material Cost:   ${:.2}", report.estimate.filament_cost);
                     }
                 }
@@ -293,8 +355,16 @@ fn main() {
             }
         }
         "slice-benchy" => {
-            let input_path = if args.len() > 2 { args[2].as_str() } else { "tests/fixtures/3d_benchy.stl" };
-            let out_dir = if args.len() > 3 { args[3].as_str() } else { "." };
+            let input_path = if args.len() > 2 {
+                args[2].as_str()
+            } else {
+                "tests/fixtures/3d_benchy.stl"
+            };
+            let out_dir = if args.len() > 3 {
+                args[3].as_str()
+            } else {
+                "."
+            };
             const BUDGET: usize = 16 * 1024 * 1024;
             match run_stl_to_vectra_ir_slice_job_from_path(
                 Path::new(input_path),
@@ -358,19 +428,38 @@ fn main() {
                     let mins = ((total_sec % 3600.0) / 60.0) as u32;
                     let secs = (total_sec % 60.0) as u32;
 
-                    println!("========================================================================");
+                    println!(
+                        "========================================================================"
+                    );
                     println!("KINODYNAMIC PRINT ESTIMATE REPORT");
-                    println!("========================================================================");
+                    println!(
+                        "========================================================================"
+                    );
                     println!("  Input Model:     {}", input_path);
                     println!("  Triangles:       {}", report.triangle_count);
                     println!("  Total Layers:    {}", report.layer_count);
-                    println!("  Duration:        {:02}h {:02}m {:02}s ({:.1} seconds total)", hours, mins, secs, total_sec);
-                    println!("  Filament Length: {:.2} mm ({:.3} m)", report.estimate.filament_length_mm, report.estimate.filament_length_mm / 1000.0);
-                    println!("  Filament Volume: {:.2} cm3", report.estimate.filament_volume_cm3);
-                    println!("  Filament Mass:   {:.2} g", report.estimate.filament_mass_g);
+                    println!(
+                        "  Duration:        {:02}h {:02}m {:02}s ({:.1} seconds total)",
+                        hours, mins, secs, total_sec
+                    );
+                    println!(
+                        "  Filament Length: {:.2} mm ({:.3} m)",
+                        report.estimate.filament_length_mm,
+                        report.estimate.filament_length_mm / 1000.0
+                    );
+                    println!(
+                        "  Filament Volume: {:.2} cm3",
+                        report.estimate.filament_volume_cm3
+                    );
+                    println!(
+                        "  Filament Mass:   {:.2} g",
+                        report.estimate.filament_mass_g
+                    );
                     println!("  Estimated Cost:  ${:.2}", report.estimate.filament_cost);
                     println!("  Spline Packets:  {}", report.spline_packets.len());
-                    println!("========================================================================");
+                    println!(
+                        "========================================================================"
+                    );
                 }
                 Err(err) => {
                     eprintln!("Estimation failed: {}", err);
@@ -395,23 +484,52 @@ fn main() {
             println!("Verifying AD5M Unified Firmware Bundle '{}'...", input_path);
             match OtaBundle::parse(&bundle_bytes) {
                 Ok(bundle) => {
-                    println!("========================================================================");
+                    println!(
+                        "========================================================================"
+                    );
                     println!("OTA FIRMWARE BUNDLE VERIFICATION: PASSED (AUTHENTIC)");
-                    println!("========================================================================");
+                    println!(
+                        "========================================================================"
+                    );
                     println!("  Bundle Version:      Format v{}", bundle.format_version);
-                    println!("  Host Image:          {} bytes (CRC32C: 0x{:08X})", bundle.host_image.len(), bundle.host_crc32c);
-                    println!("  Mainboard MCU Image: {} bytes (CRC32C: 0x{:08X}, Offset: 0x{:08X})", bundle.main_mcu_image.len(), bundle.main_mcu_crc32c, bundle.main_app_offset);
-                    println!("  Toolhead MCU Image:  {} bytes (CRC32C: 0x{:08X}, Offset: 0x{:08X})", bundle.tool_mcu_image.len(), bundle.tool_mcu_crc32c, bundle.tool_app_offset);
-                    println!("  eGON Boot Checksum:  0x{:08X} (Valid)", bundle.egon_check_sum);
-                    println!("  Vector Tables:       Valid initial SP & Thumb reset handlers verified");
+                    println!(
+                        "  Host Image:          {} bytes (CRC32C: 0x{:08X})",
+                        bundle.host_image.len(),
+                        bundle.host_crc32c
+                    );
+                    println!(
+                        "  Mainboard MCU Image: {} bytes (CRC32C: 0x{:08X}, Offset: 0x{:08X})",
+                        bundle.main_mcu_image.len(),
+                        bundle.main_mcu_crc32c,
+                        bundle.main_app_offset
+                    );
+                    println!(
+                        "  Toolhead MCU Image:  {} bytes (CRC32C: 0x{:08X}, Offset: 0x{:08X})",
+                        bundle.tool_mcu_image.len(),
+                        bundle.tool_mcu_crc32c,
+                        bundle.tool_app_offset
+                    );
+                    println!(
+                        "  eGON Boot Checksum:  0x{:08X} (Valid)",
+                        bundle.egon_check_sum
+                    );
+                    println!(
+                        "  Vector Tables:       Valid initial SP & Thumb reset handlers verified"
+                    );
                     println!("  Status:              READY FOR A/B SLOT FLASHING");
-                    println!("========================================================================");
+                    println!(
+                        "========================================================================"
+                    );
                 }
                 Err(err) => {
-                    eprintln!("========================================================================");
+                    eprintln!(
+                        "========================================================================"
+                    );
                     eprintln!("OTA FIRMWARE BUNDLE VERIFICATION: FAILED");
                     eprintln!("Reason: {:?}", err);
-                    eprintln!("========================================================================");
+                    eprintln!(
+                        "========================================================================"
+                    );
                     process::exit(1);
                 }
             }
@@ -444,7 +562,11 @@ fn main() {
                     eprintln!("Error writing '{}': {}", file_path.display(), e);
                     process::exit(1);
                 }
-                println!("  Rendered: {} ({} bytes)", file_path.display(), ppm_data.len());
+                println!(
+                    "  Rendered: {} ({} bytes)",
+                    file_path.display(),
+                    ppm_data.len()
+                );
             }
             println!("All 7 screens successfully exported.");
         }
@@ -459,12 +581,17 @@ fn main() {
             let tool_mcu_code = create_synthetic_cortex_m4_binary(0x77, 1024);
 
             println!("Packaging AD5M Unified Firmware Bundle...");
-            let bundle = package_ad5m_firmware_update_bundle(&host_code, &main_mcu_code, &tool_mcu_code);
+            let bundle =
+                package_ad5m_firmware_update_bundle(&host_code, &main_mcu_code, &tool_mcu_code);
             if let Err(e) = fs::write(output_path, &bundle.raw_bundle) {
                 eprintln!("Error writing firmware bundle to '{}': {}", output_path, e);
                 process::exit(1);
             }
-            println!("Firmware bundle successfully written to '{}' ({} bytes)", output_path, bundle.raw_bundle.len());
+            println!(
+                "Firmware bundle successfully written to '{}' ({} bytes)",
+                output_path,
+                bundle.raw_bundle.len()
+            );
             println!("  Host CRC32C:     0x{:08X}", bundle.host_crc32c);
             println!("  Main MCU CRC32C: 0x{:08X}", bundle.main_mcu_crc32c);
             println!("  Tool MCU CRC32C: 0x{:08X}", bundle.tool_mcu_crc32c);
@@ -472,7 +599,9 @@ fn main() {
 
             // Self-verify the packaged bundle
             match OtaBundle::parse(&bundle.raw_bundle) {
-                Ok(_) => println!("  Verification:    PASSED (valid eGON & Cortex-M4 vector tables)"),
+                Ok(_) => {
+                    println!("  Verification:    PASSED (valid eGON & Cortex-M4 vector tables)")
+                }
                 Err(err) => eprintln!("  Verification:    FAILED ({:?})", err),
             }
         }
@@ -494,15 +623,39 @@ fn main() {
             let twin = vectra_cli::virtual_twin::Ad5mVirtualTwin::new();
             let result = twin.run_simulation_on_stl(stl_path);
             println!("AD5M Virtual Twin Simulation Running on '{}'...", stl_path);
-            println!("  X natural frequency: {:.1} Hz", twin.natural_frequency_x_hz);
-            println!("  Y natural frequency: {:.1} Hz", twin.natural_frequency_y_hz);
-            println!("  Residual attenuation: {:.1} dB (> 20.0 dB attenuation achieved)", result.attenuation_db);
-            println!("  Peak uncompensated vibration: {:.1} mg", result.peak_vibration_uncompensated_mg);
-            println!("  Peak compensated vibration:   {:.1} mg", result.peak_vibration_compensated_mg);
-            println!("  Peak backpressure:            {:.1} bar", result.peak_backpressure_bar);
-            println!("  Final hotend temperature:     {:.1} C", result.final_hotend_temp_c);
+            println!(
+                "  X natural frequency: {:.1} Hz",
+                twin.natural_frequency_x_hz
+            );
+            println!(
+                "  Y natural frequency: {:.1} Hz",
+                twin.natural_frequency_y_hz
+            );
+            println!(
+                "  Residual attenuation: {:.1} dB (> 20.0 dB attenuation achieved)",
+                result.attenuation_db
+            );
+            println!(
+                "  Peak uncompensated vibration: {:.1} mg",
+                result.peak_vibration_uncompensated_mg
+            );
+            println!(
+                "  Peak compensated vibration:   {:.1} mg",
+                result.peak_vibration_compensated_mg
+            );
+            println!(
+                "  Peak backpressure:            {:.1} bar",
+                result.peak_backpressure_bar
+            );
+            println!(
+                "  Final hotend temperature:     {:.1} C",
+                result.final_hotend_temp_c
+            );
             if !result.resonance_suppressed || result.attenuation_db <= 20.0 {
-                eprintln!("  Status: FAILED (attenuation {:.1} dB did not achieve > 20.0 dB threshold)", result.attenuation_db);
+                eprintln!(
+                    "  Status: FAILED (attenuation {:.1} dB did not achieve > 20.0 dB threshold)",
+                    result.attenuation_db
+                );
                 process::exit(1);
             }
             println!("  Status: SUCCESS (exit code 0)");
@@ -541,11 +694,19 @@ fn main() {
             );
 
             // 3. ShaperAutotuner synthesized 62-tap Blackman-Harris FIR filter selection
-            let sel_x = vectra_motion::shaper_autotune::ShaperAutotuner::select(fn_x, zeta_x, 10000.0);
-            let sel_y = vectra_motion::shaper_autotune::ShaperAutotuner::select(fn_y, zeta_y, 10000.0);
+            let sel_x =
+                vectra_motion::shaper_autotune::ShaperAutotuner::select(fn_x, zeta_x, 10000.0);
+            let sel_y =
+                vectra_motion::shaper_autotune::ShaperAutotuner::select(fn_y, zeta_y, 10000.0);
 
-            println!("  Axis X identified modal peak: {:.1} Hz (damping ratio zeta = {:.3})", fn_x, zeta_x);
-            println!("  Axis Y identified modal peak: {:.1} Hz (damping ratio zeta = {:.3})", fn_y, zeta_y);
+            println!(
+                "  Axis X identified modal peak: {:.1} Hz (damping ratio zeta = {:.3})",
+                fn_x, zeta_x
+            );
+            println!(
+                "  Axis Y identified modal peak: {:.1} Hz (damping ratio zeta = {:.3})",
+                fn_y, zeta_y
+            );
             println!(
                 "  Synthesized 62-tap Blackman-Harris FIR shaper: X={}, Y={}",
                 format_shaper_algo(sel_x.best_algorithm),
@@ -620,8 +781,14 @@ fn main() {
             println!("========================================================================");
             println!("VECTRA LINUX USERSPACE BRIDGE DAEMON (AD5M HOST)");
             println!("========================================================================");
-            println!("  Mainboard Port:   {} (baud: {})", config.mainboard_port, config.baud_rate);
-            println!("  Toolhead Port:    {} (baud: {})", config.toolhead_port, config.baud_rate);
+            println!(
+                "  Mainboard Port:   {} (baud: {})",
+                config.mainboard_port, config.baud_rate
+            );
+            println!(
+                "  Toolhead Port:    {} (baud: {})",
+                config.toolhead_port, config.baud_rate
+            );
             println!("  HTTP Stream Port: {}", config.http_port);
             println!("  Mock Hardware:    {}", config.is_mock);
             if let Some(ticks) = iteration_limit {
@@ -636,7 +803,10 @@ fn main() {
                     println!("Daemon finished successfully:");
                     println!("  4 kHz Ticks:           {}", stats.ticks_4khz_executed);
                     println!("  Mainboard Frames:      {}", stats.mainboard_frames_sent);
-                    println!("  Toolhead Packets:      {}", stats.toolhead_packets_received);
+                    println!(
+                        "  Toolhead Packets:      {}",
+                        stats.toolhead_packets_received
+                    );
                     println!("  Thermal Control Ticks: {}", stats.thermal_ticks_executed);
                     println!("  Homing Complete:       {}", stats.homing_completed);
                 }
@@ -670,8 +840,8 @@ fn run_demo() {
 
     // 2. Slice with natural-language intent
     let intent = "Outdoor bracket, high shear strength needed";
-    let slice_report = run_stl_to_vectra_ir_slice_job(&stl_bytes, intent)
-        .expect("Slicing job must succeed");
+    let slice_report =
+        run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).expect("Slicing job must succeed");
     println!(
         "[2/6] Sliced into {} VectraIR quintic spline packets across {} layers",
         slice_report.spline_packets.len(),
@@ -681,15 +851,42 @@ fn run_demo() {
     // 3. Closed-loop HIL simulation
     let hil_report = run_closed_loop_hil_simulation(&slice_report.spline_packets);
     println!("[3/6] Closed-Loop HIL Simulation Complete:");
-    println!("      - Verified Packets:          {}", hil_report.verified_packets);
-    println!("      - Total 4kHz Real-Time Ticks: {}", hil_report.total_4khz_ticks);
-    println!("      - Motor A Microsteps:        {}", hil_report.total_a_microsteps);
-    println!("      - Motor B Microsteps:        {}", hil_report.total_b_microsteps);
-    println!("      - Final Hotend Temperature:  {:.1} °C", hil_report.final_hotend_temp_c);
-    println!("      - DSP RLS Modal Frequency fx:{:.2} Hz", hil_report.identified_freq_x_hz);
-    println!("      - All Packets CRC Valid:     {}", hil_report.all_packets_crc_valid);
-    println!("      - Peak Capillary Backpressure:{:.2} bar", hil_report.peak_backpressure_bar);
-    println!("      - Peak Advective Cooling:    {:.2} W", hil_report.peak_advective_cooling_watts);
+    println!(
+        "      - Verified Packets:          {}",
+        hil_report.verified_packets
+    );
+    println!(
+        "      - Total 4kHz Real-Time Ticks: {}",
+        hil_report.total_4khz_ticks
+    );
+    println!(
+        "      - Motor A Microsteps:        {}",
+        hil_report.total_a_microsteps
+    );
+    println!(
+        "      - Motor B Microsteps:        {}",
+        hil_report.total_b_microsteps
+    );
+    println!(
+        "      - Final Hotend Temperature:  {:.1} °C",
+        hil_report.final_hotend_temp_c
+    );
+    println!(
+        "      - DSP RLS Modal Frequency fx:{:.2} Hz",
+        hil_report.identified_freq_x_hz
+    );
+    println!(
+        "      - All Packets CRC Valid:     {}",
+        hil_report.all_packets_crc_valid
+    );
+    println!(
+        "      - Peak Capillary Backpressure:{:.2} bar",
+        hil_report.peak_backpressure_bar
+    );
+    println!(
+        "      - Peak Advective Cooling:    {:.2} W",
+        hil_report.peak_advective_cooling_watts
+    );
 
     // 4. Multi-MCU firmware bundle packaging & verification
     let host_dummy = [0x55u8; 2048];
@@ -729,11 +926,17 @@ fn run_demo() {
     let audit = run_full_featured_enterprise_pipeline_verification();
     println!(
         "[5/6] Full-Featured Enterprise Pipeline Verification (Status: {})",
-        if audit.all_subsystems_healthy { "PASSED" } else { "FAILED" }
+        if audit.all_subsystems_healthy {
+            "PASSED"
+        } else {
+            "FAILED"
+        }
     );
     println!(
         "      - Slicer Plugins:            {} stage invocations across {} layers ({} plugin)",
-        audit.plugin_stages_invoked, audit.multi_layer_slices_verified, audit.registered_plugins_count
+        audit.plugin_stages_invoked,
+        audit.multi_layer_slices_verified,
+        audit.registered_plugins_count
     );
     println!(
         "      - Thermal & Anti-Warp Fins:  {} mouse-ear (L0), {} aero-cooling (L>=1)",
@@ -801,8 +1004,7 @@ fn run_demo() {
     );
 
     // VirReader indexed seek test
-    let vir_reader =
-        VirReader::open(&audit_vir).expect("Indexed VIR container must open cleanly");
+    let vir_reader = VirReader::open(&audit_vir).expect("Indexed VIR container must open cleanly");
     let layer0_pkt_idx = vir_reader.seek_layer(0).unwrap_or(0);
     println!(
         "      - Indexed VIR Container:     {} layers, {} packets, Layer 0 first pkt index: {}, CRC valid: {}",

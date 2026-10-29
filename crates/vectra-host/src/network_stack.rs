@@ -83,21 +83,13 @@ impl EthernetIpv4Engine {
     /// Processes an incoming Ethernet frame (`min 14 bytes`).
     ///
     /// Generates ARP replies and ICMP Echo Replies directly into `reply_out`.
-    pub fn process_frame(
-        &self,
-        frame: &[u8],
-        reply_out: &mut Vec<u8>,
-    ) -> FrameProcessingResult {
+    pub fn process_frame(&self, frame: &[u8], reply_out: &mut Vec<u8>) -> FrameProcessingResult {
         if frame.len() < 14 {
             return FrameProcessingResult::Malformed;
         }
 
-        let dst_mac = [
-            frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
-        ];
-        let src_mac = [
-            frame[6], frame[7], frame[8], frame[9], frame[10], frame[11],
-        ];
+        let dst_mac = [frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]];
+        let src_mac = [frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]];
         let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
 
         let is_broadcast = dst_mac == [0xFF; 6];
@@ -329,10 +321,21 @@ impl EthernetIpv4Engine {
 pub enum FlashforgeAction {
     None,
     ControlAcquired,
-    UploadStarted { filename: String, size: usize },
-    UploadDataReceived { bytes_written: usize, total_received: usize },
-    UploadFinished { filename: String, size: usize },
-    StartPrint { filename: String },
+    UploadStarted {
+        filename: String,
+        size: usize,
+    },
+    UploadDataReceived {
+        bytes_written: usize,
+        total_received: usize,
+    },
+    UploadFinished {
+        filename: String,
+        size: usize,
+    },
+    StartPrint {
+        filename: String,
+    },
     CancelPrint,
 }
 
@@ -531,10 +534,7 @@ impl FlashforgePort8899Server {
                 "CMD M28 Received.\r\nWriting to file: {}\r\nok\r\n",
                 filename
             );
-            return (
-                FlashforgeAction::UploadStarted { filename, size },
-                resp,
-            );
+            return (FlashforgeAction::UploadStarted { filename, size }, resp);
         }
 
         // 7. ~M29: End File Upload

@@ -16,7 +16,6 @@
 //!     `UART5` (Mainboard) and `UART1` (Toolhead) real-time actuation frames.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::api_server::{FixedResponseBuffer, VectraApiServer};
 use crate::dsp_msgbox::HiFi4DspRlsTracker;
 use crate::event_log::EventLog;
@@ -26,6 +25,7 @@ use crate::ipc::{SharedTrajectoryQueue, TrajectorySegment, VectraIrRingBuffer, R
 use crate::job_manager::JobManager;
 use crate::peripherals::{Gt911TouchPoint, PsuPowerBudgetGovernor};
 use crate::ui_engine::{EmbeddedTouchUi, UiCommand, UiTelemetrySnapshot};
+use alloc::vec::Vec;
 use tessera_slicer::ingest_vault::{QuantizedTriangleMicron, UsbIngestionStatus};
 use tessera_slicer::intent_solver::{IntentVector, MultiObjectiveIntentSolver};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
@@ -57,7 +57,8 @@ fn design_fir_kernel(cutoff_hz: f32) -> [f32; HALF_WINDOW + 1] {
                 / (core::f32::consts::PI * kf)
         };
         let n_norm = (HALF_WINDOW + k) as f32 / (FULL_WINDOW - 1) as f32;
-        let w = 0.35875 - 0.48829 * vectra_core::math::cos_f32(2.0 * core::f32::consts::PI * n_norm)
+        let w = 0.35875
+            - 0.48829 * vectra_core::math::cos_f32(2.0 * core::f32::consts::PI * n_norm)
             + 0.14128 * vectra_core::math::cos_f32(4.0 * core::f32::consts::PI * n_norm)
             - 0.01168 * vectra_core::math::cos_f32(6.0 * core::f32::consts::PI * n_norm);
         let val = sinc * w;
@@ -420,7 +421,9 @@ impl Core1RealTimeExecutive {
         let cmd_delta_b_mm = (cmd.motor_b_nm - self.prev_motor_cmd.motor_b_nm) as f32 / 1_000_000.0;
         let cmd_ax = (cmd_delta_a_mm + cmd_delta_b_mm) / (2.0 * dt * dt);
         let cmd_ay = (cmd_delta_a_mm - cmd_delta_b_mm) / (2.0 * dt * dt);
-        let delta_v = self.damper.update_damping(self.latest_measured_accel, [cmd_ax, cmd_ay], dt);
+        let delta_v = self
+            .damper
+            .update_damping(self.latest_measured_accel, [cmd_ax, cmd_ay], dt);
 
         // Corrective displacement from damping: Delta_pos = Delta_v * dt (in nanometers)
         let dx_corr_nm = (delta_v[0] * dt * 1_000_000.0) as i64;
@@ -505,7 +508,9 @@ impl VectraHostExecutive {
         }
 
         // Check if modal frequency shifted by > 1.5 Hz to trigger 20 ms Hann crossfade
-        let delta_f = (self.core0.dsp_rls.est_fx_center_hz - self.core1.controller.modal_map.fx_center_hz).abs();
+        let delta_f = (self.core0.dsp_rls.est_fx_center_hz
+            - self.core1.controller.modal_map.fx_center_hz)
+            .abs();
         if delta_f > 1.5 {
             self.core1.controller.modal_map.fx_center_hz = self.core0.dsp_rls.est_fx_center_hz;
             let target_kernel = design_fir_kernel(self.core0.dsp_rls.est_fx_center_hz);
@@ -517,7 +522,10 @@ impl VectraHostExecutive {
     #[inline(always)]
     pub fn on_purge_hook(&mut self, pkt: &VectraIrQuinticSplinePacket) {
         self.hook_invocation_count = self.hook_invocation_count.wrapping_add(1);
-        if pkt.feedforward_flags.contains(vectra_core::vectra_ir::FeedforwardEventFlags::PRE_HEAT_VOLUMETRIC_SPIKE) {
+        if pkt
+            .feedforward_flags
+            .contains(vectra_core::vectra_ir::FeedforwardEventFlags::PRE_HEAT_VOLUMETRIC_SPIKE)
+        {
             let new_t = self.core0.hotend_target_c + 5.0;
             self.core0.hotend_target_c = if new_t > 280.0 { 280.0 } else { new_t };
         }
@@ -552,7 +560,11 @@ impl VectraHostExecutive {
             let p0 = pkt.eval_position(0.0);
             let p1 = pkt.eval_position(1.0);
             let duration_sec = (pkt.duration_ticks as f32) * 0.00025;
-            let feedrate = if duration_sec > 0.0 { 1.0 / duration_sec } else { 100.0 };
+            let feedrate = if duration_sec > 0.0 {
+                1.0 / duration_sec
+            } else {
+                100.0
+            };
             let flow = pkt.eval_area(0.5) * feedrate;
 
             match self.core0.safety_gate.verify_and_rasterize_segment(

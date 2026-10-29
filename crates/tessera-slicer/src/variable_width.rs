@@ -14,10 +14,10 @@
 //! full-thickness bead would cause.
 
 extern crate alloc;
-use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, SliceWorld};
 use crate::mesh_slicer::PolygonContour2D;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use vectra_core::math::sqrt_f64;
 
 #[inline(always)]
@@ -119,7 +119,10 @@ impl VariableWidthWallPass {
         let mut min_dist = f64::MAX;
 
         let (prev_idx, next_idx) = if let Some(idx) = ignore_vertex_idx {
-            (if idx == 0 { n - 1 } else { idx - 1 }, if idx + 1 == n { 0 } else { idx + 1 })
+            (
+                if idx == 0 { n - 1 } else { idx - 1 },
+                if idx + 1 == n { 0 } else { idx + 1 },
+            )
         } else {
             (usize::MAX, usize::MAX)
         };
@@ -442,7 +445,8 @@ impl VariableWidthWallPass {
     pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
         let mut modulated_count = 0usize;
 
-        let perimeter_ids: Vec<crate::ecs_world::EntityId> = world.perimeters.keys().copied().collect();
+        let perimeter_ids: Vec<crate::ecs_world::EntityId> =
+            world.perimeters.keys().copied().collect();
 
         for id in perimeter_ids {
             if let Some(bead) = world.beads.get_mut(&id) {
@@ -472,9 +476,9 @@ impl VariableWidthWallPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ecs_world::PerimeterLoopComponent;
     use alloc::vec;
     use alloc::vec::Vec;
-    use crate::ecs_world::PerimeterLoopComponent;
 
     fn meta(layer: u32, ring: u32) -> PerimeterLoopComponent {
         PerimeterLoopComponent {
@@ -539,13 +543,16 @@ mod tests {
     #[test]
     fn test_distance_point_to_segment_degenerate_and_normal() {
         // Degenerate segment (a == b) takes the squared-distance branch.
-        let d = VariableWidthWallPass::distance_point_to_segment([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
+        let d =
+            VariableWidthWallPass::distance_point_to_segment([1.0, 1.0], [0.0, 0.0], [0.0, 0.0]);
         assert!((d - 2.0f64.sqrt()).abs() < 1e-9);
         // Normal projection onto the segment.
-        let d2 = VariableWidthWallPass::distance_point_to_segment([5.0, 3.0], [0.0, 0.0], [10.0, 0.0]);
+        let d2 =
+            VariableWidthWallPass::distance_point_to_segment([5.0, 3.0], [0.0, 0.0], [10.0, 0.0]);
         assert!((d2 - 3.0).abs() < 1e-9);
         // Projection clamped beyond an endpoint.
-        let d3 = VariableWidthWallPass::distance_point_to_segment([-4.0, 0.0], [0.0, 0.0], [10.0, 0.0]);
+        let d3 =
+            VariableWidthWallPass::distance_point_to_segment([-4.0, 0.0], [0.0, 0.0], [10.0, 0.0]);
         assert!((d3 - 4.0).abs() < 1e-9);
     }
 
@@ -556,7 +563,9 @@ mod tests {
         assert_eq!(pass.residual_gap_width(0.8), None);
         assert_eq!(pass.residual_gap_width(0.9), None);
         assert_eq!(pass.residual_gap_width(1.0), None); // 0.1 mm gap is below the nozzle floor
-        let gap = pass.residual_gap_width(1.3).expect("1.3 mm leaves a 0.4 mm gap");
+        let gap = pass
+            .residual_gap_width(1.3)
+            .expect("1.3 mm leaves a 0.4 mm gap");
         assert!((gap - 0.4).abs() < 1e-9, "gap={gap}");
         assert_eq!(pass.residual_gap_width(1.6), None); // 0.7 mm gap needs more than one bead
     }
@@ -617,15 +626,31 @@ mod tests {
         let mut bead = ExtrusionBeadComponent {
             vertices: vec![
                 // Mid-line point: thickness 0.5 -> thin -> target 0.25
-                BeadVertex { x: 5.0, y: 0.5, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                BeadVertex {
+                    x: 5.0,
+                    y: 0.5,
+                    z: 0.2,
+                    width_mm: 0.45,
+                    height_mm: 0.2,
+                },
                 // Near-edge point: thickness 0.2 -> not thin -> unchanged
-                BeadVertex { x: 5.0, y: 0.2, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                BeadVertex {
+                    x: 5.0,
+                    y: 0.2,
+                    z: 0.2,
+                    width_mm: 0.45,
+                    height_mm: 0.2,
+                },
             ],
             is_closed_loop: false,
             role_tag: "Perimeter::Outer",
         };
         pass.modulate_bead_widths(&mut bead, &rect);
-        assert!((bead.vertices[0].width_mm - 0.25).abs() < 1e-6, "w0={}", bead.vertices[0].width_mm);
+        assert!(
+            (bead.vertices[0].width_mm - 0.25).abs() < 1e-6,
+            "w0={}",
+            bead.vertices[0].width_mm
+        );
         assert!((bead.vertices[1].width_mm - 0.45).abs() < 1e-6);
     }
 
@@ -658,7 +683,11 @@ mod tests {
         };
         let beads = pass.generate_medial_axis_variable_beads(&subdivided_l, 0.2, 0.2);
         // Should produce at least one bead (the bottom strip)
-        assert!(!beads.is_empty(), "expected at least one bead, got {}", beads.len());
+        assert!(
+            !beads.is_empty(),
+            "expected at least one bead, got {}",
+            beads.len()
+        );
         for b in &beads {
             assert_eq!(b.role_tag, "Perimeter::VariableWidth");
             assert!(!b.is_closed_loop);
@@ -688,8 +717,12 @@ mod tests {
             vertices: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
             signed_area_mm2: 0.5,
         };
-        assert!(pass.generate_medial_axis_variable_beads(&tri, 0.2, 0.2).is_empty());
-        assert!(pass.generate_medial_axis_variable_bead(&tri, 0.2, 0.2).is_none());
+        assert!(pass
+            .generate_medial_axis_variable_beads(&tri, 0.2, 0.2)
+            .is_empty());
+        assert!(pass
+            .generate_medial_axis_variable_bead(&tri, 0.2, 0.2)
+            .is_none());
     }
 
     #[test]
@@ -698,7 +731,13 @@ mod tests {
         // `else { 0.5 }` projection branch.
         let pass = VariableWidthWallPass::new_default();
         let contour = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 1.3], [0.0, 1.3]],
+            vertices: vec![
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 1.3],
+                [0.0, 1.3],
+            ],
             signed_area_mm2: 13.0,
         };
         let beads = pass.generate_medial_axis_variable_beads(&contour, 0.2, 0.2);
@@ -722,7 +761,9 @@ mod tests {
             vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
             signed_area_mm2: 100.0,
         };
-        assert!(pass.generate_medial_axis_variable_bead(&big, 0.2, 0.2).is_none());
+        assert!(pass
+            .generate_medial_axis_variable_bead(&big, 0.2, 0.2)
+            .is_none());
 
         // Non-grid path (n <= 48) on a strip with a residual gap produces a bead.
         let thin = gap_rect();
@@ -731,7 +772,9 @@ mod tests {
 
         // A 1.0 mm strip is entirely covered by its two 0.45 mm walls: no gap, no bead.
         let walled = thin_rect();
-        assert!(pass.generate_medial_axis_variable_bead(&walled, 0.2, 0.2).is_none());
+        assert!(pass
+            .generate_medial_axis_variable_bead(&walled, 0.2, 0.2)
+            .is_none());
     }
 
     #[test]
@@ -743,8 +786,20 @@ mod tests {
             meta(0, 0),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.10,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.10,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -754,8 +809,20 @@ mod tests {
             meta(0, 1),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.90, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.90, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.90,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.90,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Inner",
@@ -765,8 +832,20 @@ mod tests {
             meta(0, 2),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.10,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.10,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Infill::Grid",
@@ -775,7 +854,13 @@ mod tests {
         let single = world.spawn_perimeter(
             meta(0, 3),
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.10, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width_mm: 0.10,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },

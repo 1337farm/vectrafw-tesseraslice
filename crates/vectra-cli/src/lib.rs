@@ -145,8 +145,8 @@ impl SliceJobReport {
     /// accounting path used by the `audit_memory_ceiling` probe, the `slice-benchy`
     /// regression check and the Benchy end-to-end test.
     pub fn retained_bytes(&self) -> usize {
-        let packet_bytes = self.spline_packets.len()
-            * core::mem::size_of::<VectraIrQuinticSplinePacket>();
+        let packet_bytes =
+            self.spline_packets.len() * core::mem::size_of::<VectraIrQuinticSplinePacket>();
         let span_bytes = self.vir_layers.len() * core::mem::size_of::<VirLayerSpan>();
         let bead_sample_bytes: usize = self
             .layer_beads
@@ -447,7 +447,9 @@ fn ingest_binary_stl_streamed<R: std::io::Read + std::io::Seek>(
     let mut parser_pass1 = BinaryStlStreamParser::new();
     let mut vault = IngestVault::new();
     loop {
-        let n = reader.read(&mut chunk).map_err(|_| "Failed reading STL stream")?;
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|_| "Failed reading STL stream")?;
         if n == 0 {
             break;
         }
@@ -467,7 +469,9 @@ fn ingest_binary_stl_streamed<R: std::io::Read + std::io::Seek>(
     parser_pass2.set_translation_offset(offset);
     let mut triangles = Vec::with_capacity(vault.total_triangles as usize);
     loop {
-        let n = reader.read(&mut chunk).map_err(|_| "Failed reading STL stream")?;
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|_| "Failed reading STL stream")?;
         if n == 0 {
             break;
         }
@@ -2188,7 +2192,10 @@ mod tests {
             from_bytes, from_path,
             "streamed file ingest must match in-memory ingest triangle for triangle"
         );
-        assert_eq!(bytes_offset, path_offset, "auto-centering must not depend on the source");
+        assert_eq!(
+            bytes_offset, path_offset,
+            "auto-centering must not depend on the source"
+        );
 
         // ASCII STL is a text format; the file path still has to classify it and
         // produce the same quantized output.
@@ -2232,8 +2239,8 @@ mod tests {
         assert!(report.estimate.filament_length_mm > 0.0);
 
         // Verify that VirReader can open the indexed container and seek layer
-        let vir_reader = tessera_export::VirReader::open(&indexed)
-            .expect("Indexed VIR container must open");
+        let vir_reader =
+            tessera_export::VirReader::open(&indexed).expect("Indexed VIR container must open");
         assert_eq!(vir_reader.layer_count(), report.layer_count);
         assert!(vir_reader.verify());
     }
@@ -2264,7 +2271,10 @@ mod tests {
             }
         }
         assert!(seen_wall, "layer 1 must contain perimeter walls");
-        assert!(seen_skin, "layer 1 must contain solid skin to anchor the walls");
+        assert!(
+            seen_skin,
+            "layer 1 must contain solid skin to anchor the walls"
+        );
     }
 
     #[test]

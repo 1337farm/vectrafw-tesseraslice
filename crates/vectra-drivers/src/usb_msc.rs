@@ -1,5 +1,3 @@
-
-
 /// Represents the USB EHCI Port.
 pub struct EhciPort;
 

@@ -135,14 +135,26 @@ impl AdhesionPass {
 
             let e1 = [p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]];
             let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
-            let mut u1 = if l1 >= 1e-4 { [e1[0] / l1, e1[1] / l1] } else { [0.0, 0.0] };
+            let mut u1 = if l1 >= 1e-4 {
+                [e1[0] / l1, e1[1] / l1]
+            } else {
+                [0.0, 0.0]
+            };
 
             for i in 0..n {
-                let p_next = if i + 1 < n { contour.vertices[i + 1] } else { contour.vertices[0] };
+                let p_next = if i + 1 < n {
+                    contour.vertices[i + 1]
+                } else {
+                    contour.vertices[0]
+                };
 
                 let e2 = [p_next[0] - p_curr[0], p_next[1] - p_curr[1]];
                 let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
-                let u2 = if l2 >= 1e-4 { [e2[0] / l2, e2[1] / l2] } else { [0.0, 0.0] };
+                let u2 = if l2 >= 1e-4 {
+                    [e2[0] / l2, e2[1] / l2]
+                } else {
+                    [0.0, 0.0]
+                };
 
                 if l1 >= 1e-4 && l2 >= 1e-4 {
                     let cross = u1[0] * u2[1] - u1[1] * u2[0];
@@ -162,7 +174,8 @@ impl AdhesionPass {
                             (n1[0], n1[1])
                         };
 
-                        centers.push([p_curr[0] + dir_x * neck_dist, p_curr[1] + dir_y * neck_dist]);
+                        centers
+                            .push([p_curr[0] + dir_x * neck_dist, p_curr[1] + dir_y * neck_dist]);
                     }
                 }
 
@@ -210,7 +223,8 @@ impl AdhesionPass {
 
                         // Cull vertices that accidentally overlap the model interior
                         let inside_part = contours.iter().any(|c| {
-                            c.signed_area_mm2 > 0.0 && point_in_polygon_vertices(pt[0], pt[1], &c.vertices)
+                            c.signed_area_mm2 > 0.0
+                                && point_in_polygon_vertices(pt[0], pt[1], &c.vertices)
                         });
                         if inside_part {
                             continue;
@@ -508,10 +522,18 @@ impl AutoBrimSolver {
         for c in contours {
             for p in &c.vertices {
                 any = true;
-                if p[0] < min_x { min_x = p[0]; }
-                if p[0] > max_x { max_x = p[0]; }
-                if p[1] < min_y { min_y = p[1]; }
-                if p[1] > max_y { max_y = p[1]; }
+                if p[0] < min_x {
+                    min_x = p[0];
+                }
+                if p[0] > max_x {
+                    max_x = p[0];
+                }
+                if p[1] < min_y {
+                    min_y = p[1];
+                }
+                if p[1] > max_y {
+                    max_y = p[1];
+                }
             }
         }
         if !any {
@@ -674,8 +696,8 @@ impl ElephantFootCompensator {
 
         if do_outer {
             for loop_idx in 0..brim_loops {
-                let offset = self.brim_object_gap_mm
-                    + (loop_idx as f64 + 0.5) * initial_line_width_mm;
+                let offset =
+                    self.brim_object_gap_mm + (loop_idx as f64 + 0.5) * initial_line_width_mm;
                 if let Some(poly) = offset_polygon_contour(ref_contour, offset, 2.0) {
                     let mut vertices: Vec<BeadVertex> = poly
                         .vertices
@@ -702,8 +724,8 @@ impl ElephantFootCompensator {
 
         if do_inner {
             for loop_idx in 0..brim_loops {
-                let inset = self.brim_object_gap_mm
-                    + (loop_idx as f64 + 0.5) * initial_line_width_mm;
+                let inset =
+                    self.brim_object_gap_mm + (loop_idx as f64 + 0.5) * initial_line_width_mm;
                 if let Some(poly) = ref_contour.offset_inward(inset) {
                     let mut vertices: Vec<BeadVertex> = poly
                         .vertices
@@ -870,7 +892,11 @@ mod tests {
     #[test]
     fn test_compute_auto_brim_width() {
         let square = make_test_square();
-        let w = AutoBrimSolver::compute_auto_brim_width_mm(&[square], 10.0, FilamentThermalMaterial::Pla);
+        let w = AutoBrimSolver::compute_auto_brim_width_mm(
+            &[square],
+            10.0,
+            FilamentThermalMaterial::Pla,
+        );
         // May be 0 or positive depending on truncation rule
         assert!(w >= 0.0);
     }
@@ -905,8 +931,14 @@ mod tests {
 
     #[test]
     fn test_dual_duct_convection() {
-        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(0, 100), 0);
-        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(1, 100), 100);
+        assert_eq!(
+            DualDuctConvectionController::compute_eboard_pb5_pwm(0, 100),
+            0
+        );
+        assert_eq!(
+            DualDuctConvectionController::compute_eboard_pb5_pwm(1, 100),
+            100
+        );
         let f = DualDuctConvectionController::evaluate_dual_duct_symmetry_factor(0.0);
         assert!(f > 0.9);
     }
@@ -976,10 +1008,22 @@ mod tests {
     #[test]
     fn test_air_md_auto_brim_thermal_lengths_and_truncation() {
         // Verify reference thermal lengths & adhesion coefficients from air.md Section 2.3
-        assert_eq!(FilamentThermalMaterial::Pc.reference_thermal_length_mm(), 40.0);
-        assert_eq!(FilamentThermalMaterial::Abs.reference_thermal_length_mm(), 100.0);
-        assert_eq!(FilamentThermalMaterial::PaCf.reference_thermal_length_mm(), 100.0);
-        assert_eq!(FilamentThermalMaterial::Tpu.reference_thermal_length_mm(), 1000.0);
+        assert_eq!(
+            FilamentThermalMaterial::Pc.reference_thermal_length_mm(),
+            40.0
+        );
+        assert_eq!(
+            FilamentThermalMaterial::Abs.reference_thermal_length_mm(),
+            100.0
+        );
+        assert_eq!(
+            FilamentThermalMaterial::PaCf.reference_thermal_length_mm(),
+            100.0
+        );
+        assert_eq!(
+            FilamentThermalMaterial::Tpu.reference_thermal_length_mm(),
+            1000.0
+        );
 
         assert_eq!(FilamentThermalMaterial::Pla.adhesion_coefficient(), 1.0);
         assert_eq!(FilamentThermalMaterial::Petg.adhesion_coefficient(), 2.0);
@@ -1037,11 +1081,17 @@ mod tests {
         // 2 outer loops + 2 inner loops = 4 brim beads
         assert_eq!(beads_coupled.len(), 4);
         assert_eq!(
-            beads_coupled.iter().filter(|b| b.role_tag == "Adhesion::BrimOuter").count(),
+            beads_coupled
+                .iter()
+                .filter(|b| b.role_tag == "Adhesion::BrimOuter")
+                .count(),
             2
         );
         assert_eq!(
-            beads_coupled.iter().filter(|b| b.role_tag == "Adhesion::BrimInner").count(),
+            beads_coupled
+                .iter()
+                .filter(|b| b.role_tag == "Adhesion::BrimInner")
+                .count(),
             2
         );
     }
@@ -1049,9 +1099,15 @@ mod tests {
     #[test]
     fn test_air_md_dual_duct_convection_decoupling_and_yolo_flow() {
         // Layer 0 (first layer & brim) strictly enforces M107 (PWM = 0) on eboard:PB5
-        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(0, 255), 0);
+        assert_eq!(
+            DualDuctConvectionController::compute_eboard_pb5_pwm(0, 255),
+            0
+        );
         // Upper layers pass through M106 P0 S<pwm>
-        assert_eq!(DualDuctConvectionController::compute_eboard_pb5_pwm(1, 255), 255);
+        assert_eq!(
+            DualDuctConvectionController::compute_eboard_pb5_pwm(1, 255),
+            255
+        );
         assert!(DualDuctConvectionController::evaluate_dual_duct_symmetry_factor(1.23) >= 0.95);
 
         // YOLO Archimedean Chords flow ratio calibration: 0.98 * (100 - 5) / 100 = 0.931

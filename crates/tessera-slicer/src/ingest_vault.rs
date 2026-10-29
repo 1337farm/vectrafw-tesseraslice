@@ -9,8 +9,8 @@
 //!   computing a Castagnoli CRC-32C integrity digest, committing the `.vslab` archive to
 //!   onboard eMMC 5.0 (`SMHC2`), and marking the USB volume `SafeToRemoveUnmounted`.
 
-use vectra_core::math::crc32c;
 pub use crate::stl_parser::BinaryStlStreamParser;
+use vectra_core::math::crc32c;
 
 /// Number of $0.20\text{ mm}$ Z-slab buckets spanning the $220.0\text{ mm}$ vertical build envelope.
 pub const Z_SLAB_BUCKET_COUNT: usize = 1100;
@@ -62,9 +62,21 @@ impl QuantizedTriangleMicron {
     ) -> Self {
         let q = |v: f32, off: f32| ((v + off).clamp(0.0, 262.14) * 250.0) as u16; // 1 mm / 0.004 mm = 250
         Self {
-            v0: [q(p0[0], offset[0]), q(p0[1], offset[1]), q(p0[2], offset[2])],
-            v1: [q(p1[0], offset[0]), q(p1[1], offset[1]), q(p1[2], offset[2])],
-            v2: [q(p2[0], offset[0]), q(p2[1], offset[1]), q(p2[2], offset[2])],
+            v0: [
+                q(p0[0], offset[0]),
+                q(p0[1], offset[1]),
+                q(p0[2], offset[2]),
+            ],
+            v1: [
+                q(p1[0], offset[0]),
+                q(p1[1], offset[1]),
+                q(p1[2], offset[2]),
+            ],
+            v2: [
+                q(p2[0], offset[0]),
+                q(p2[1], offset[1]),
+                q(p2[2], offset[2]),
+            ],
             flags,
         }
     }
@@ -193,7 +205,11 @@ impl IngestVault {
         if self.min_coords[0].is_finite() && self.max_coords[0].is_finite() {
             let x0 = 110.0 - (self.min_coords[0] + self.max_coords[0]) / 2.0;
             let y0 = 110.0 - (self.min_coords[1] + self.max_coords[1]) / 2.0;
-            let z0 = if self.min_coords[2] < 0.0 { -self.min_coords[2] } else { 0.0 };
+            let z0 = if self.min_coords[2] < 0.0 {
+                -self.min_coords[2]
+            } else {
+                0.0
+            };
             self.auto_centering_offset = [x0, y0, z0];
         }
         self.auto_centering_offset
@@ -351,10 +367,7 @@ mod tests {
         let mut stl_bytes = Vec::new();
         // Use stl_parser to write a binary STL
         use crate::stl_parser::write_binary_stl_buffer;
-        let tri: ([[f32; 3]; 3], u16) = (
-            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
-            0,
-        );
+        let tri: ([[f32; 3]; 3], u16) = ([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]], 0);
         write_binary_stl_buffer(&[tri], &mut stl_bytes);
 
         let mut parser = BinaryStlStreamParser::new();
@@ -375,7 +388,10 @@ mod tests {
     #[test]
     fn test_candidate_range_for_z() {
         let tri = QuantizedTriangleMicron::from_mm(
-            [0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0], 0,
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 2.0],
+            [5.0, 10.0, 1.0],
+            0,
         );
         let mut vault = IngestVault::new();
         vault.pass1_tally_triangle(&tri);

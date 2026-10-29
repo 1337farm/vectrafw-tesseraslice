@@ -294,8 +294,8 @@ impl PrintEstimator {
             let s2 = &segments[i + 1];
 
             if s1.length_mm > 1e-6 && s2.length_mm > 1e-6 {
-                let dot = (s1.dx * s2.dx + s1.dy * s2.dy + s1.dz * s2.dz)
-                    / (s1.length_mm * s2.length_mm);
+                let dot =
+                    (s1.dx * s2.dx + s1.dy * s2.dy + s1.dz * s2.dz) / (s1.length_mm * s2.length_mm);
                 let cos_theta = if dot > 1.0 {
                     1.0
                 } else if dot < -1.0 {
