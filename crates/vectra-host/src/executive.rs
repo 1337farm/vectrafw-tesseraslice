@@ -101,6 +101,14 @@ impl Default for Core0HostExecutive {
     }
 }
 
+/// Layer index, total and feedrate for one slice-and-enqueue request.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerJobSpec {
+    pub layer_index: u32,
+    pub total_layers: u32,
+    pub feedrate_mm_s: f32,
+}
+
 impl Core0HostExecutive {
     pub fn new() -> Self {
         let default_intent = IntentVector::new(0.50, 0.75, 0.80, 0.30, 0.50);
@@ -236,11 +244,14 @@ impl Core0HostExecutive {
         raw_triangles: &[QuantizedTriangleMicron],
         sorted_vslab_buf: &mut [QuantizedTriangleMicron],
         contours: &[PolygonContour2D],
-        layer_index: u32,
-        total_layers: u32,
-        feedrate_mm_s: f32,
+        layer: LayerJobSpec,
         spsc_queue: &mut SharedTrajectoryQueue,
     ) -> Result<usize, u16> {
+        let LayerJobSpec {
+            layer_index,
+            total_layers,
+            feedrate_mm_s,
+        } = layer;
         if let Some(code) = self.safety_fault_code {
             return Err(code);
         }

@@ -273,9 +273,11 @@ mod tests {
                 &raw_tris,
                 &mut sorted_vslab,
                 &contours,
-                0,
-                10,
-                180.0,
+                LayerJobSpec {
+                    layer_index: 0,
+                    total_layers: 10,
+                    feedrate_mm_s: 180.0,
+                },
                 &mut spsc,
             )
             .expect("Layer slice & safety gate verification must succeed");
@@ -1263,17 +1265,14 @@ mod tests {
         assert_eq!(jm.state, JobState::Printing);
 
         // Layer completion snapshot
-        let snap = jm.maybe_create_plr_snapshot(
-            1,
-            10,
-            110_000_000,
-            110_000_000,
-            200_000,
-            12_500_000,
-            215.0,
-            60.0,
-            50,
-        );
+        let snap = jm.maybe_create_plr_snapshot(PlrTick {
+            layer_index: 1,
+            time_s: 10,
+            pos_nm: [110_000_000, 110_000_000, 200_000, 12_500_000],
+            hotend_target_c: 215.0,
+            bed_target_c: 60.0,
+            fan_pwm: 50,
+        });
         assert!(snap.is_some());
         assert_eq!(jm.current_layer, 0); // layer updated via CompleteLayer or state
         jm.process_event(JobEvent::CompleteLayer { layer_index: 1 })

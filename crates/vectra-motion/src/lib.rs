@@ -256,7 +256,7 @@ mod tests {
             poly_y: [0.0; 6],
             poly_z: [0.0; 6],
             area_poly: [0.1, 0.0, 0.0, 0.0],
-            duration_ticks: 2, // Integer approximation
+            duration_ticks: 2,
             target_extruder_mm: 1.0,
             target_hotend_temp_c: 215.0,
             part_fan_pwm: 0,
@@ -271,7 +271,7 @@ mod tests {
             poly_y: [0.0; 6],
             poly_z: [0.0; 6],
             area_poly: [0.1, 0.0, 0.0, 0.0],
-            duration_ticks: 4, // Integer approximation
+            duration_ticks: 4,
             target_extruder_mm: 2.5,
             target_hotend_temp_c: 215.0,
             part_fan_pwm: 0,
@@ -351,16 +351,16 @@ mod tests {
         assert!((p_end[0] - 50.0).abs() < 1e-4);
 
         // 6. Helical arc decomposition within 0.01mm tolerance
-        let arc_blocks = subdivide_helical_arc_g2_g3(
-            [10.0, 0.0, 0.0],
-            [0.0, 10.0, 1.0],
-            [-10.0, 0.0], // Center at (0, 0), radius 10mm
-            false,        // G3 (CCW)
-            150.0,
-            8000.0,
-            2.0,
-            0.01,
-        );
+        let arc_blocks = subdivide_helical_arc_g2_g3(ArcSpec {
+            start_pos: [10.0, 0.0, 0.0],
+            end_pos: [0.0, 10.0, 1.0],
+            offset_ij: [-10.0, 0.0],
+            clockwise: false,
+            nominal_feedrate_mms: 150.0,
+            max_accel_mms2: 8000.0,
+            delta_e: 2.0,
+            chordal_tolerance_mm: 0.01,
+        });
         assert!(
             arc_blocks.len() >= 4,
             "Must produce multiple chordal segments"
@@ -1366,14 +1366,7 @@ mod tests {
             s_rem_mm: 50.0,
         };
 
-        let kin = KinodynamicTickInput::new(
-            300.0,     // v = 300 mm/s
-            15_000.0,  // a = 15,000 mm/s^2
-            500_000.0, // j = 500,000 mm/s^3
-            0.0,       // snap = 0
-            0.0,       // crackle = 0
-            0.00025,   // dt = 250 us
-        );
+        let kin = KinodynamicTickInput::new(300.0, 15_000.0, 500_000.0, 0.0, 0.0, 0.00025);
 
         let target_ds = kin.target_delta_s();
         // target_ds = 300*0.00025 + 0.5*15000*(0.00025)^2 + (1/6)*500000*(0.00025)^3 = 0.075470052083 mm
@@ -1649,14 +1642,14 @@ mod tests {
         // Exact audited points from RESEARCH_SPEC.md Section 3.1 (line 1704)
         // (x_mm, y_mm, fx_hz, fy_hz, theta_deg, Kxx_n_mm, Kxy_n_mm)
         let audit_table = [
-            (110.0f32, 110.0f32, 53.29, 34.68, 0.00, 47.77, 0.00), // Bed Center
-            (0.0, 110.0, 57.37, 36.53, 0.00, 55.36, 0.00),         // Left Center
-            (110.0, 0.0, 54.59, 34.95, 4.75, 49.65, 5.71),         // Front Center
-            (55.0, 165.0, 55.47, 35.67, -3.01, 51.57, -3.79),      // Inner Quadrant
-            (220.0, 0.0, 51.85, 32.88, 2.28, 45.13, 2.65),         // Front Right
-            (220.0, 220.0, 51.85, 32.88, -2.28, 45.13, -2.65),     // Rear Right
-            (0.0, 0.0, 60.05, 36.62, 7.21, 59.22, 11.44),          // Front Left
-            (0.0, 220.0, 60.05, 36.62, -7.21, 59.22, -11.44),      // Rear Left
+            (110.0f32, 110.0f32, 53.29, 34.68, 0.00, 47.77, 0.00),
+            (0.0, 110.0, 57.37, 36.53, 0.00, 55.36, 0.00),
+            (110.0, 0.0, 54.59, 34.95, 4.75, 49.65, 5.71),
+            (55.0, 165.0, 55.47, 35.67, -3.01, 51.57, -3.79),
+            (220.0, 0.0, 51.85, 32.88, 2.28, 45.13, 2.65),
+            (220.0, 220.0, 51.85, 32.88, -2.28, 45.13, -2.65),
+            (0.0, 0.0, 60.05, 36.62, 7.21, 59.22, 11.44),
+            (0.0, 220.0, 60.05, 36.62, -7.21, 59.22, -11.44),
         ];
 
         let rad_to_deg = 180.0 / core::f32::consts::PI;
@@ -1894,7 +1887,7 @@ mod tests_precision {
         for (i, slot) in window.iter_mut().enumerate() {
             let offset_ticks = (i as i64) - (HALF_WINDOW as i64);
             *slot = TrajectoryTick {
-                pos_nm: Vec2i64::new(100_000_000, 100_000_000), // stationary X/Y
+                pos_nm: Vec2i64::new(100_000_000, 100_000_000),
                 extruder_pos_nm: offset_ticks * delta_ext_nm_per_tick,
             };
         }

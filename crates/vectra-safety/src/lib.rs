@@ -421,24 +421,24 @@ mod tests {
         }
 
         // Test O(1) PLR seek calculation using VirLayerIndexEntry64
-        use vectra_core::vectra_ir::{VirLayerIndexEntry64, VirSegmentPacket128};
+        use vectra_core::vectra_ir::{LayerIndexSpec, VirLayerIndexEntry64, VirSegmentPacket128};
 
         assert_eq!(core::mem::size_of::<VirSegmentPacket128>(), 128);
         assert_eq!(core::mem::align_of::<VirSegmentPacket128>(), 64);
         assert_eq!(core::mem::size_of::<VirLayerIndexEntry64>(), 64);
         assert_eq!(core::mem::align_of::<VirLayerIndexEntry64>(), 64);
 
-        let mut layer_idx = VirLayerIndexEntry64::new(
-            6,
-            40,
-            25,
-            104_8576,
-            1.20,
-            1.40,
-            150.0,
-            35.0,
-            [0.0, 0.0, 220.0, 220.0],
-        );
+        let mut layer_idx = VirLayerIndexEntry64::new(LayerIndexSpec {
+            layer_index: 6,
+            first_segment_id: 40,
+            segment_count: 25,
+            byte_offset: 104_8576,
+            z_min_mm: 1.20,
+            z_max_mm: 1.40,
+            cum_extrusion_mm3: 150.0,
+            cum_time_sec: 35.0,
+            bbox_xy_mm: [0.0, 0.0, 220.0, 220.0],
+        });
         layer_idx.seal();
         assert!(layer_idx.verify());
 

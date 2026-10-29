@@ -368,8 +368,18 @@ impl LookaheadMotionPlanner {
             p0_start[2] + l_acc * u_dir[2],
         ];
         let e0_end = start_e_mm + block.delta_e * (l_acc / dist);
-        let pkt_acc =
-            Self::create_quintic_phase(p0_start, p0_end, v0, v_cruise, l_acc, n_acc, e0_end, block);
+        let pkt_acc = Self::create_quintic_phase(
+            QuinticPhaseSpec {
+                p_start: p0_start,
+                p_end: p0_end,
+                v_start: v0,
+                v_end: v_cruise,
+                l_phase: l_acc,
+                ticks: n_acc,
+                target_e: e0_end,
+            },
+            block,
+        );
         *next_id += 1;
 
         // Phase 1: Cruise
@@ -381,7 +391,16 @@ impl LookaheadMotionPlanner {
         ];
         let e1_end = e0_end + block.delta_e * (l_cruise / dist);
         let pkt_cruise = Self::create_quintic_phase(
-            p1_start, p1_end, v_cruise, v_cruise, l_cruise, n_cruise, e1_end, block,
+            QuinticPhaseSpec {
+                p_start: p1_start,
+                p_end: p1_end,
+                v_start: v_cruise,
+                v_end: v_cruise,
+                l_phase: l_cruise,
+                ticks: n_cruise,
+                target_e: e1_end,
+            },
+            block,
         );
         *next_id += 1;
 
@@ -389,8 +408,18 @@ impl LookaheadMotionPlanner {
         let p2_start = p1_end;
         let p2_end = block.end_pos;
         let e2_end = start_e_mm + block.delta_e;
-        let pkt_dec =
-            Self::create_quintic_phase(p2_start, p2_end, v_cruise, v1, l_dec, n_dec, e2_end, block);
+        let pkt_dec = Self::create_quintic_phase(
+            QuinticPhaseSpec {
+                p_start: p2_start,
+                p_end: p2_end,
+                v_start: v_cruise,
+                v_end: v1,
+                l_phase: l_dec,
+                ticks: n_dec,
+                target_e: e2_end,
+            },
+            block,
+        );
         *next_id += 1;
 
         [pkt_acc, pkt_cruise, pkt_dec]
@@ -398,15 +427,18 @@ impl LookaheadMotionPlanner {
 
     #[inline]
     fn create_quintic_phase(
-        p_start: [f32; 3],
-        p_end: [f32; 3],
-        v_start: f32,
-        v_end: f32,
-        l_phase: f32,
-        ticks: u32,
-        target_e: f32,
+        phase: QuinticPhaseSpec,
         block: &PlannerBlock,
     ) -> VectraIrQuinticSplinePacket {
+        let QuinticPhaseSpec {
+            p_start,
+            p_end,
+            v_start,
+            v_end,
+            l_phase,
+            ticks,
+            target_e,
+        } = phase;
         let t_sec = ticks as f32 * 0.00025;
         let (c1_norm, c3_norm, c4_norm, c5_norm) = if l_phase > 1e-6 {
             let v0_prime = v_start * t_sec / l_phase;
@@ -468,18 +500,44 @@ impl LookaheadMotionPlanner {
     }
 }
 
+/// Geometry of one constant-velocity phase (accel, cruise or decel) of a block.
+#[derive(Clone, Copy, Debug)]
+pub struct QuinticPhaseSpec {
+    pub p_start: [f32; 3],
+    pub p_end: [f32; 3],
+    pub v_start: f32,
+    pub v_end: f32,
+    pub l_phase: f32,
+    pub ticks: u32,
+    pub target_e: f32,
+}
+
+/// Configuration of one G2/G3 helical arc to subdivide into linear blocks.
+#[derive(Clone, Copy, Debug)]
+pub struct ArcSpec {
+    pub start_pos: [f32; 3],
+    pub end_pos: [f32; 3],
+    pub offset_ij: [f32; 2],
+    pub clockwise: bool,
+    pub nominal_feedrate_mms: f32,
+    pub max_accel_mms2: f32,
+    pub delta_e: f32,
+    pub chordal_tolerance_mm: f32,
+}
+
 /// Decomposes a clockwise (`G2`) or counter-clockwise (`G3`) XY circular or helical arc
 /// into linear `PlannerBlock` segments within chordal tolerance $\delta \le 0.01\text{ mm}$.
-pub fn subdivide_helical_arc_g2_g3(
-    start_pos: [f32; 3],
-    end_pos: [f32; 3],
-    offset_ij: [f32; 2],
-    clockwise: bool,
-    nominal_feedrate_mms: f32,
-    max_accel_mms2: f32,
-    delta_e: f32,
-    chordal_tolerance_mm: f32,
-) -> Vec<PlannerBlock> {
+pub fn subdivide_helical_arc_g2_g3(arc: ArcSpec) -> Vec<PlannerBlock> {
+    let ArcSpec {
+        start_pos,
+        end_pos,
+        offset_ij,
+        clockwise,
+        nominal_feedrate_mms,
+        max_accel_mms2,
+        delta_e,
+        chordal_tolerance_mm,
+    } = arc;
     let r = hypot_f32(offset_ij[0], offset_ij[1]);
     if r < 1e-4 {
         // Degenerate arc: fallback to single linear block

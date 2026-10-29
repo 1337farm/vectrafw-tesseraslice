@@ -7,6 +7,7 @@
 pub mod fault_sim;
 pub mod hil_ext;
 pub mod hil_hw;
+use vectra_mcu_tool::luenberger_observer::ThermalInputs;
 use vectra_mcu_tool::{HotendLuenbergerObserver, SpatialLockInDemodulator};
 use vectra_motion::{fast_cos, fast_sin, SpatialHarmonic, VfaAxisCompensator};
 
@@ -75,7 +76,6 @@ pub struct Emulator {
     pub comp: VfaAxisCompensator,
     rng: Lcg,
     pub accel_noise_mms2: f32,
-    // thermal plant (true values differ from observer defaults)
     pub t_block: f32,
     pub t_melt: f32,
     pub obs: HotendLuenbergerObserver,
@@ -106,7 +106,7 @@ impl Emulator {
                 l_over_r_sec: 0.0,
             },
             rng: Lcg(seed | 1),
-            accel_noise_mms2: 20.0, // ~2 mg RMS-ish emulator assumption
+            accel_noise_mms2: 20.0,
             t_block: 25.0,
             t_melt: 25.0,
             obs: HotendLuenbergerObserver::new_ad5m_default(25.0),
@@ -191,15 +191,15 @@ impl Emulator {
         self.t_block += (self.power_w - q_bm - q_loss) / cb * dt;
         self.t_melt += (q_bm - q_adv) / cm * dt;
         self.thermistor_c = self.t_block + 0.15 * self.rng.next_unit();
-        self.power_w = self.obs.update(
-            self.thermistor_c,
-            self.target_c,
-            self.power_w,
-            self.flow_mm3s,
-            self.fan_duty,
-            amb,
-            dt,
-        );
+        self.power_w = self.obs.update(ThermalInputs {
+            measured_thermistor_c: self.thermistor_c,
+            target_melt_c: self.target_c,
+            applied_power_w: self.power_w,
+            volumetric_flow_mm3s: self.flow_mm3s,
+            fan_duty_0_to_1: self.fan_duty,
+            t_ambient_c: amb,
+            dt_sec: dt,
+        });
     }
 }
 

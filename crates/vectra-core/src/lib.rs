@@ -529,17 +529,17 @@ mod tests {
         assert_eq!(recovered64, pkt64);
 
         // 4. VirLayerIndexEntry64 O(1) Seek & CRC32-C
-        let mut layer_entry = VirLayerIndexEntry64::new(
-            5,
-            500,
-            80,
-            64_000,
-            1.00,
-            1.20,
-            450.5,
-            120.0,
-            [10.0, 10.0, 210.0, 210.0],
-        );
+        let mut layer_entry = VirLayerIndexEntry64::new(LayerIndexSpec {
+            layer_index: 5,
+            first_segment_id: 500,
+            segment_count: 80,
+            byte_offset: 64_000,
+            z_min_mm: 1.00,
+            z_max_mm: 1.20,
+            cum_extrusion_mm3: 450.5,
+            cum_time_sec: 120.0,
+            bbox_xy_mm: [10.0, 10.0, 210.0, 210.0],
+        });
         layer_entry.seal();
         assert!(
             layer_entry.verify(),

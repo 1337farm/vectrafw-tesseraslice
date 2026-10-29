@@ -3,8 +3,11 @@
 //! Plant constants (filament area, SG model, load levels, sensor-to-gear distance) are emulator
 //! assumptions; every scenario is registered in `FaultKind::ALL` with an expected verdict and a
 //! detection-latency bound, and `tests` fails if a kind is added without an expectation.
+use vectra_mcu_tool::luenberger_observer::ThermalInputs;
 use vectra_mcu_tool::HotendLuenbergerObserver;
-use vectra_safety::filament_fault::{FilamentAction, FilamentFaultDetector, FilamentVerdict};
+use vectra_safety::filament_fault::{
+    FilamentAction, FilamentFaultDetector, FilamentTickInputs, FilamentVerdict,
+};
 
 pub const FILAMENT_AREA_MM2: f32 = 2.405; // 1.75 mm filament
 pub const AMB: f32 = 25.0;
@@ -12,17 +15,11 @@ pub const AMB: f32 = 25.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FaultKind {
     None = 0,
-    /// Spool-side break/empty: switch opens, filament ends after `SENSOR_TO_GEAR_MM` of feed.
     RunoutSensorFarFromGear = 1,
-    /// Break between switch and gear: switch still reads present (stub upstream), feed stops.
     BreakAfterSensor = 2,
-    /// Gear has chewed the filament: no feed, spiky motor load, switch present.
     GearGrinding = 3,
-    /// Nozzle fully blocked: no flow, motor stalled/high load.
     FullJam = 4,
-    /// 40 % flow with high load.
     PartialClog = 5,
-    /// 90 % flow with elevated load (pressure warning only).
     MildRestriction = 6,
 }
 
@@ -96,7 +93,6 @@ pub struct Outcome {
     pub false_alarm: bool,
     pub detect_s: Option<f32>,
     pub verdict: FilamentVerdict,
-    /// Filament mm still pushed into the gear after the verdict (grinding exposure).
     pub feed_after_verdict_mm: f32,
     pub peak_block_c: f32,
 }
@@ -153,9 +149,15 @@ impl HotendRig {
         self.t_block += (self.power_w - q_bm - q_loss) / cb * dt;
         self.t_melt += (q_bm - q_adv) / cm * dt;
         let meas = self.t_block + 0.15 * self.rng.n();
-        let p_cmd = self
-            .obs
-            .update(meas, target, self.power_w, q_cmd, fan, AMB, dt);
+        let p_cmd = self.obs.update(ThermalInputs {
+            measured_thermistor_c: meas,
+            target_melt_c: target,
+            applied_power_w: self.power_w,
+            volumetric_flow_mm3s: q_cmd,
+            fan_duty_0_to_1: fan,
+            t_ambient_c: AMB,
+            dt_sec: dt,
+        });
         self.power_w = vectra_core::math::floor_f32(p_cmd / 50.0 * 255.0 + 0.5).clamp(0.0, 255.0)
             / 255.0
             * 50.0; // 8-bit PWM
@@ -169,8 +171,16 @@ impl HotendRig {
         let mut t = 0.0f32;
         while t < 150.0 {
             let meas = self.thermal(dt, target, 0.0, 0.0, 0.3);
-            self.det
-                .update(dt, true, None, 0.0, self.power_w, meas, AMB, 0.3);
+            self.det.update(FilamentTickInputs {
+                dt,
+                switch_present: true,
+                sg_result: None,
+                cmd_flow_mm3s: 0.0,
+                applied_power_w: self.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: 0.3,
+            });
             t += dt;
         }
         // healthy printing lead-in (learns SG baseline, must not alarm)
@@ -242,16 +252,16 @@ impl HotendRig {
             } else {
                 None
             }; // 50 Hz UART read
-            let v = self.det.update(
+            let v = self.det.update(FilamentTickInputs {
                 dt,
-                switch,
-                if stop_feed { None } else { sg },
-                q_cmd,
-                self.power_w,
-                meas,
-                AMB,
-                fan,
-            );
+                switch_present: switch,
+                sg_result: if stop_feed { None } else { sg },
+                cmd_flow_mm3s: q_cmd,
+                applied_power_w: self.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: fan,
+            });
             out.peak_block_c = out.peak_block_c.max(self.t_block);
             if v != FilamentVerdict::Ok {
                 if !faulted {
@@ -294,7 +304,7 @@ pub struct InteractiveFaultSim {
     pub time_s: f32,
     pub fed_after_onset_mm: f32,
     pub stop_feed: bool,
-    pub recovery_state: u32, // 0=PrintingNormal, 1=FaultDetected, 2=ExtruderHalted, 3=ZHopParked, 4=StandbyTemp, 5=ReloadedRecovered
+    pub recovery_state: u32,
     pub target_temp_c: f32,
     pub z_pos_mm: f32,
     pub x_pos_mm: f32,
@@ -322,8 +332,16 @@ impl InteractiveFaultSim {
         let mut t = 0.0f32;
         while t < 120.0 {
             let meas = rig.thermal(dt, target, 0.0, 0.0, 0.3);
-            rig.det
-                .update(dt, true, None, 0.0, rig.power_w, meas, AMB, 0.3);
+            rig.det.update(FilamentTickInputs {
+                dt,
+                switch_present: true,
+                sg_result: None,
+                cmd_flow_mm3s: 0.0,
+                applied_power_w: rig.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: 0.3,
+            });
             t += dt;
         }
 
@@ -341,7 +359,16 @@ impl InteractiveFaultSim {
             } else {
                 None
             };
-            rig.det.update(dt, true, sg, q, rig.power_w, meas, AMB, fan);
+            rig.det.update(FilamentTickInputs {
+                dt,
+                switch_present: true,
+                sg_result: sg,
+                cmd_flow_mm3s: q,
+                applied_power_w: rig.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: fan,
+            });
             tp += dt;
         }
 
@@ -473,16 +500,16 @@ impl InteractiveFaultSim {
             None
         };
 
-        let v = self.rig.det.update(
-            dt_sec,
-            switch,
-            if self.stop_feed { None } else { sg },
-            q_cmd,
-            self.rig.power_w,
-            meas,
-            AMB,
-            fan,
-        );
+        let v = self.rig.det.update(FilamentTickInputs {
+            dt: dt_sec,
+            switch_present: switch,
+            sg_result: if self.stop_feed { None } else { sg },
+            cmd_flow_mm3s: q_cmd,
+            applied_power_w: self.rig.power_w,
+            t_block_c: meas,
+            t_amb_c: AMB,
+            fan_duty_0_1: fan,
+        });
 
         if !self.stop_feed {
             self.verdict = v;

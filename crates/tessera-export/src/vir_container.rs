@@ -29,6 +29,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use vectra_core::math::crc32c;
+pub use vectra_core::vectra_ir::LayerIndexSpec;
 pub use vectra_core::vectra_ir::{
     FeedforwardEventFlags, VectraIrQuinticSplinePacket, VirCompactPacket64, VirFileHeader64,
     VirLayerIndexEntry64, VirSegmentPacket128, VIR_FLAG_LAYER_START, VIR_FLAG_PLR_SYNC,
@@ -518,7 +519,7 @@ impl VirStreamContainerWriter {
         // Byte offset to first packet of this layer: 64-byte Header + (packets * 128B)
         let byte_offset = 64 + (self.packets.len() as u64) * 128;
 
-        let mut entry = VirLayerIndexEntry64::new(
+        let mut entry = VirLayerIndexEntry64::new(LayerIndexSpec {
             layer_index,
             first_segment_id,
             segment_count,
@@ -528,7 +529,7 @@ impl VirStreamContainerWriter {
             cum_extrusion_mm3,
             cum_time_sec,
             bbox_xy_mm,
-        );
+        });
         entry.seal();
         self.layer_entries.push(entry);
 

@@ -7,12 +7,24 @@
 pub struct HotendLuenbergerObserver {
     pub t_block_c: f32,
     pub t_melt_c: f32,
-    pub c_block_j_per_k: f32, // Thermal capacitance of heater block (~6.8 J/K)
-    pub c_melt_j_per_k: f32,  // Thermal capacitance of melt zone (~1.4 J/K)
-    pub r_bm_k_per_w: f32,    // Conduction resistance block-to-melt (~1.8 K/W)
-    pub r_amb_k_per_w: f32,   // Convection loss resistance (~22.0 K/W)
-    pub l1_gain: f32,         // Observer Luenberger gain for T_block (0.35)
-    pub l2_gain: f32,         // Observer gain for T_melt (0.18)
+    pub c_block_j_per_k: f32,
+    pub c_melt_j_per_k: f32,
+    pub r_bm_k_per_w: f32,
+    pub r_amb_k_per_w: f32,
+    pub l1_gain: f32,
+    pub l2_gain: f32,
+}
+
+/// One observer tick: measured/commanded state and the ambient/flow conditions it sees.
+#[derive(Clone, Copy, Debug)]
+pub struct ThermalInputs {
+    pub measured_thermistor_c: f32,
+    pub target_melt_c: f32,
+    pub applied_power_w: f32,
+    pub volumetric_flow_mm3s: f32,
+    pub fan_duty_0_to_1: f32,
+    pub t_ambient_c: f32,
+    pub dt_sec: f32,
 }
 
 impl HotendLuenbergerObserver {
@@ -32,16 +44,16 @@ impl HotendLuenbergerObserver {
 
     /// Updates state estimate at dt_sec (e.g., 0.010s = 100 Hz) and returns feed-forward heater power (0.0..50.0 W)
     #[inline]
-    pub fn update(
-        &mut self,
-        measured_thermistor_c: f32,
-        target_melt_c: f32,
-        applied_power_w: f32,
-        volumetric_flow_mm3s: f32,
-        fan_duty_0_to_1: f32,
-        t_ambient_c: f32,
-        dt_sec: f32,
-    ) -> f32 {
+    pub fn update(&mut self, inputs: ThermalInputs) -> f32 {
+        let ThermalInputs {
+            measured_thermistor_c,
+            target_melt_c,
+            applied_power_w,
+            volumetric_flow_mm3s,
+            fan_duty_0_to_1,
+            t_ambient_c,
+            dt_sec,
+        } = inputs;
         // 1. Heat advected out by cold filament entering the melt zone (PLA: rho*Cp ~ 0.0021 J/(mm^3 * K))
         let q_advection_w =
             0.0021_f32 * volumetric_flow_mm3s.max(0.0) * (self.t_melt_c - t_ambient_c);
@@ -82,22 +94,28 @@ mod tests {
         let mut obs_high_flow = HotendLuenbergerObserver::new_ad5m_default(215.0);
 
         // At steady state 215 C, zero flow:
-        let p_zero = obs_zero_flow.update(
-            215.0, // measured thermistor
-            215.0, // target melt
-            8.64,  // applied power ~ loss power (215 - 25) / 22 = 8.64 W
-            0.0,   // 0 mm^3/s
-            0.0,   // fan off
-            25.0,  // ambient 25 C
-            0.010, // 10 ms tick
-        );
+        let p_zero = obs_zero_flow.update(ThermalInputs {
+            measured_thermistor_c: 215.0,
+            target_melt_c: 215.0,
+            applied_power_w: 8.64,
+            volumetric_flow_mm3s: 0.0,
+            fan_duty_0_to_1: 0.0,
+            t_ambient_c: 25.0,
+            dt_sec: 0.010,
+        });
 
         // At steady state 215 C, 20.0 mm^3/s high-speed extrusion:
         // Advection heat loss = 0.0021 * 20 * (215 - 25) = 0.042 * 190 = 7.98 W
-        let p_flow = obs_high_flow.update(
-            215.0, 215.0, 8.64, 20.0, // 20 mm^3/s
-            0.0, 25.0, 0.010,
-        );
+        let p_flow = obs_high_flow.update(ThermalInputs {
+        measured_thermistor_c: 215.0,
+        target_melt_c: 215.0,
+        applied_power_w: 8.64,
+        volumetric_flow_mm3s: 20.0,
+        fan_duty_0_to_1: // 20 mm^3/s
+            0.0,
+        t_ambient_c: 25.0,
+        dt_sec: 0.010,
+    });
 
         // High volumetric flow must trigger additional feedforward heating power
         assert!(
@@ -120,15 +138,21 @@ mod tests {
     fn test_luenberger_observer_innovation_correction() {
         let mut obs = HotendLuenbergerObserver::new_ad5m_default(200.0);
         // Suppose internal state was 200 C, but thermistor reports 205 C
-        let _ = obs.update(
-            205.0, // measured thermistor
-            215.0, // target
-            20.0,  // power
-            0.0,   // flow
-            0.0,   // fan
-            25.0,  // ambient
+        let _ = obs.update(ThermalInputs {
+        measured_thermistor_c: 205.0,
+        target_melt_c: // measured thermistor
+            215.0,
+        applied_power_w: // target
+            20.0,
+        volumetric_flow_mm3s: // power
+            0.0,
+        fan_duty_0_to_1: // flow
+            0.0,
+        t_ambient_c: // fan
+            25.0,
+        dt_sec: // ambient
             0.010,
-        );
+    });
         // Corrector should have updated t_block_c towards 205 C
         assert!(obs.t_block_c > 200.0);
         assert!(obs.t_melt_c > 200.0);

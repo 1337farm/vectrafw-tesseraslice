@@ -84,6 +84,19 @@ pub struct FilamentFaultDetector {
     pub verdict: FilamentVerdict,
 }
 
+/// One detector tick: command context and measured thermal/switch state.
+#[derive(Clone, Copy, Debug)]
+pub struct FilamentTickInputs {
+    pub dt: f32,
+    pub switch_present: bool,
+    pub sg_result: Option<u16>,
+    pub cmd_flow_mm3s: f32,
+    pub applied_power_w: f32,
+    pub t_block_c: f32,
+    pub t_amb_c: f32,
+    pub fan_duty_0_1: f32,
+}
+
 impl FilamentFaultDetector {
     pub const fn ad5m_default() -> Self {
         Self {
@@ -135,17 +148,17 @@ impl FilamentFaultDetector {
     }
 
     /// One tick. `sg_result`: latest TMC2209 SG_RESULT if a new UART read arrived this tick.
-    pub fn update(
-        &mut self,
-        dt: f32,
-        switch_present: bool,
-        sg_result: Option<u16>,
-        cmd_flow_mm3s: f32,
-        applied_power_w: f32,
-        t_block_c: f32,
-        t_amb_c: f32,
-        fan_duty_0_1: f32,
-    ) -> FilamentVerdict {
+    pub fn update(&mut self, inputs: FilamentTickInputs) -> FilamentVerdict {
+        let FilamentTickInputs {
+            dt,
+            switch_present,
+            sg_result,
+            cmd_flow_mm3s,
+            applied_power_w,
+            t_block_c,
+            t_amb_c,
+            fan_duty_0_1,
+        } = inputs;
         if !self.primed {
             self.t_lp1 = t_block_c;
             self.t_lp2 = t_block_c;

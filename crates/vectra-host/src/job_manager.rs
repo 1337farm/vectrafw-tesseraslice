@@ -75,6 +75,17 @@ pub struct JobManager {
     pub active_recovery_plan: Option<RecoveryPlan>,
 }
 
+/// One power-loss-recovery snapshot opportunity: layer/time, stepper positions and targets.
+#[derive(Clone, Copy, Debug)]
+pub struct PlrTick {
+    pub layer_index: u32,
+    pub time_s: u32,
+    pub pos_nm: [i64; 4],
+    pub hotend_target_c: f32,
+    pub bed_target_c: f32,
+    pub fan_pwm: u8,
+}
+
 impl Default for JobManager {
     fn default() -> Self {
         Self::new()
@@ -338,18 +349,15 @@ impl JobManager {
     }
 
     /// Periodically creates and persists a PLR snapshot every N layers or T seconds while printing.
-    pub fn maybe_create_plr_snapshot(
-        &mut self,
-        layer_index: u32,
-        time_s: u32,
-        x_nm: i64,
-        y_nm: i64,
-        z_nm: i64,
-        e_nm: i64,
-        hotend_target_c: f32,
-        bed_target_c: f32,
-        fan_pwm: u8,
-    ) -> Option<PlrSnapshotRecord> {
+    pub fn maybe_create_plr_snapshot(&mut self, tick: PlrTick) -> Option<PlrSnapshotRecord> {
+        let PlrTick {
+            layer_index,
+            time_s,
+            pos_nm: [x_nm, y_nm, z_nm, e_nm],
+            hotend_target_c,
+            bed_target_c,
+            fan_pwm,
+        } = tick;
         if self.state != JobState::Printing && self.state != JobState::Heating {
             return None;
         }
