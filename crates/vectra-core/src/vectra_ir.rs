@@ -198,22 +198,23 @@ impl VectraIrQuinticSplinePacket {
 
     /// Computes Quintic polynomial coefficients satisfying boundary conditions
     /// for C^4 continuous junction matching.
-    pub fn from_bead_chord_continuous(
-        p0: [f32; 3],
-        p1: [f32; 3],
-        v0: [f32; 3],
-        v1: [f32; 3],
-        a0: [f32; 3],
-        a1: [f32; 3],
-        duration_ticks: u32,
-        area_0: f32,
-        area_1: f32,
-        target_extruder_mm: f32,
-        target_hotend_temp_c: f32,
-        part_fan_pwm: u8,
-        reserved_pad: u8,
-        feedforward_flags: FeedforwardEventFlags,
-    ) -> Self {
+    pub fn from_bead_chord_continuous(spec: BeadChordSpec) -> Self {
+        let BeadChordSpec {
+            p0,
+            p1,
+            v0,
+            v1,
+            a0,
+            a1,
+            duration_ticks,
+            area_0,
+            area_1,
+            target_extruder_mm,
+            target_hotend_temp_c,
+            part_fan_pwm,
+            reserved_pad,
+            feedforward_flags,
+        } = spec;
         let mut poly_x = [0.0; 6];
         let mut poly_y = [0.0; 6];
         let mut poly_z = [0.0; 6];
@@ -438,6 +439,25 @@ impl Default for VirSegmentPacket128 {
             crc32c: 0,
         }
     }
+}
+
+/// Boundary conditions and bead metadata for a C^4-continuous quintic segment.
+#[derive(Clone, Copy, Debug)]
+pub struct BeadChordSpec {
+    pub p0: [f32; 3],
+    pub p1: [f32; 3],
+    pub v0: [f32; 3],
+    pub v1: [f32; 3],
+    pub a0: [f32; 3],
+    pub a1: [f32; 3],
+    pub duration_ticks: u32,
+    pub area_0: f32,
+    pub area_1: f32,
+    pub target_extruder_mm: f32,
+    pub target_hotend_temp_c: f32,
+    pub part_fan_pwm: u8,
+    pub reserved_pad: u8,
+    pub feedforward_flags: FeedforwardEventFlags,
 }
 
 impl VirSegmentPacket128 {
@@ -746,19 +766,34 @@ impl Default for VirLayerIndexEntry64 {
     }
 }
 
+/// Fields describing one layer in the `.vir` layer index.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerIndexSpec {
+    pub layer_index: u32,
+    pub first_segment_id: u32,
+    pub segment_count: u32,
+    pub byte_offset: u64,
+    pub z_min_mm: f32,
+    pub z_max_mm: f32,
+    pub cum_extrusion_mm3: f64,
+    pub cum_time_sec: f64,
+    pub bbox_xy_mm: [f32; 4],
+}
+
 impl VirLayerIndexEntry64 {
     /// Creates a new layer index entry.
-    pub const fn new(
-        layer_index: u32,
-        first_segment_id: u32,
-        segment_count: u32,
-        byte_offset: u64,
-        z_min_mm: f32,
-        z_max_mm: f32,
-        cum_extrusion_mm3: f64,
-        cum_time_sec: f64,
-        bbox_xy_mm: [f32; 4],
-    ) -> Self {
+    pub const fn new(spec: LayerIndexSpec) -> Self {
+        let LayerIndexSpec {
+            layer_index,
+            first_segment_id,
+            segment_count,
+            byte_offset,
+            z_min_mm,
+            z_max_mm,
+            cum_extrusion_mm3,
+            cum_time_sec,
+            bbox_xy_mm,
+        } = spec;
         Self {
             data: VirLayerIndexEntry64Data {
                 layer_index,

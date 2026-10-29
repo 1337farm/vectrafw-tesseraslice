@@ -16,7 +16,7 @@
 use tessera_slicer::ingest_vault::{QuantizedTriangleMicron, UsbIngestionStatus};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use vectra_host::api_server::FixedResponseBuffer;
-use vectra_host::executive::{Core0HostExecutive, Core1RealTimeExecutive};
+use vectra_host::executive::{Core0HostExecutive, Core1RealTimeExecutive, LayerJobSpec};
 use vectra_host::homing_coordinator::SplitMcuHomingState;
 use vectra_host::ipc::SharedTrajectoryQueue;
 use vectra_host::peripherals::Gt911TouchPoint;
@@ -125,9 +125,11 @@ fn test_full_multi_mcu_api_ui_slicer_and_kinodynamic_control_stack() {
             &raw_triangles,
             &mut sorted_vslab,
             &contours,
-            0,
-            12,
-            200.0,
+            LayerJobSpec {
+                layer_index: 0,
+                total_layers: 12,
+                feedrate_mm_s: 200.0,
+            },
             &mut spsc_queue,
         )
         .expect("Slicing and SafetyKernel verification must succeed");
