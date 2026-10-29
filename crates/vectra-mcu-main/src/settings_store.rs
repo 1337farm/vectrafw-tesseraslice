@@ -140,9 +140,9 @@ impl PrinterSettings {
 
         let mut bed_mesh_5x5_z_nm = [[0i32; 5]; 5];
         let mut idx = 44;
-        for row in 0..5 {
-            for col in 0..5 {
-                bed_mesh_5x5_z_nm[row][col] = i32::from_le_bytes([
+        for row in bed_mesh_5x5_z_nm.iter_mut() {
+            for cell in row.iter_mut() {
+                *cell = i32::from_le_bytes([
                     bytes[idx],
                     bytes[idx + 1],
                     bytes[idx + 2],
@@ -264,8 +264,8 @@ impl<const N: usize> FlashBackend for MockFlashBackend<N> {
         let offset = (addr - self.base_addr) as usize;
         let wb = word.to_le_bytes();
         // Emulate NOR flash bit clearing: new_bits = old_bits & write_bits
-        for i in 0..4 {
-            self.memory[offset + i] &= wb[i];
+        for (byte, &write_bit) in self.memory[offset..offset + 4].iter_mut().zip(wb.iter()) {
+            *byte &= write_bit;
         }
         self.word_write_counts += 1;
         Ok(())
@@ -347,15 +347,12 @@ impl<B: FlashBackend> SettingsJournal<B> {
                     if len == SETTINGS_PAYLOAD_SIZE {
                         // Verify CRC32C over the first 156 bytes
                         let computed_crc = crc32c(&record_buf[0..156]);
-                        if computed_crc == stored_crc {
-                            if gen >= best_gen {
-                                best_gen = gen;
-                                if let Some(st) = PrinterSettings::from_bytes(&record_buf[12..156])
-                                {
-                                    best_settings = Some(st);
-                                    best_page = p_idx as u8;
-                                    best_offset = offset + JOURNAL_RECORD_SIZE;
-                                }
+                        if computed_crc == stored_crc && gen >= best_gen {
+                            best_gen = gen;
+                            if let Some(st) = PrinterSettings::from_bytes(&record_buf[12..156]) {
+                                best_settings = Some(st);
+                                best_page = p_idx as u8;
+                                best_offset = offset + JOURNAL_RECORD_SIZE;
                             }
                         }
                     }

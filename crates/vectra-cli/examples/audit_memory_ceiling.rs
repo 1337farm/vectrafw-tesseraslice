@@ -27,7 +27,7 @@ fn status_kb(field: &str) -> f64 {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix(field) {
-            if let Some(kb) = rest.trim().split_whitespace().next() {
+            if let Some(kb) = rest.split_whitespace().next() {
                 return kb.parse().unwrap_or(0.0);
             }
         }

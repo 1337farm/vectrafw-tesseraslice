@@ -237,7 +237,7 @@ impl HotendRig {
             }
             let meas = self.thermal(dt, target, q_cmd, q_act, fan);
             sg_tick += 1;
-            let sg = if sg_tick % 2 == 0 {
+            let sg = if sg_tick.is_multiple_of(2) {
                 Some((320.0 - 40.0 * load + 8.0 * self.rng.n()).clamp(0.0, 1023.0) as u16)
             } else {
                 None
@@ -336,7 +336,7 @@ impl InteractiveFaultSim {
             let load = 0.15 * q;
             let meas = rig.thermal(dt, target, q, q, fan);
             sg_tick += 1;
-            let sg = if sg_tick % 2 == 0 {
+            let sg = if sg_tick.is_multiple_of(2) {
                 Some((320.0 - 40.0 * load + 8.0 * rig.rng.n()).clamp(0.0, 1023.0) as u16)
             } else {
                 None
@@ -465,7 +465,7 @@ impl InteractiveFaultSim {
             .thermal(dt_sec, self.target_temp_c, q_cmd, q_act, fan);
 
         self.sg_tick += 1;
-        let sg = if self.sg_tick % 2 == 0 {
+        let sg = if self.sg_tick.is_multiple_of(2) {
             let raw_sg = (320.0 - 40.0 * load + 8.0 * self.rig.rng.n()).clamp(0.0, 1023.0) as u16;
             self.latest_sg = raw_sg;
             Some(raw_sg)

@@ -429,8 +429,7 @@ fn rdp_open_segment(pts: &[[f64; 2]], epsilon_mm: f64, out: &mut Vec<[f64; 2]>) 
     let mut max_dist = 0.0f64;
     let mut max_idx = 0usize;
 
-    for i in 1..(pts.len() - 1) {
-        let p = pts[i];
+    for (i, &p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
         let dist = if len > 1e-9 {
             // Perpendicular point-line distance: |cross product| / len
             let cross = ((p_end[0] - p_start[0]) * (p_start[1] - p[1])

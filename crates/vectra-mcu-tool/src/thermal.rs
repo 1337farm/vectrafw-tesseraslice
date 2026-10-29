@@ -125,7 +125,7 @@ mod tests {
 
         // Ensure heater was disabled
         assert_eq!(ctrl.target_hotend_temp_c, 0.0);
-        assert_eq!(ctrl.hotend_power_gate_pb7_enabled, false);
+        assert!(!ctrl.hotend_power_gate_pb7_enabled);
         assert_eq!(ctrl.hotend_pwm_pa8, 0);
     }
 }

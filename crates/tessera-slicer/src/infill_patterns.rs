@@ -30,6 +30,23 @@ pub enum InfillPatternKind {
     AdaptiveCubic,
 }
 
+/// Per-scanline sample bundle: line offset `c`, source edge index, and the
+/// `(s_start, s_end)` chord intervals clipped from that line.
+type ScanlineSamples = (f64, usize, Vec<(f64, f64)>);
+
+/// Scanline sweep parameters: angle, spacing, phase, layer geometry and bead role.
+#[derive(Clone, Copy, Debug)]
+pub struct ScanlineSpec {
+    pub angle_rad: f64,
+    pub spacing_mm: f64,
+    pub phase_mm: f64,
+    pub z_mm: f64,
+    pub layer_height_mm: f64,
+    pub width_mm: f64,
+    pub role_tag: &'static str,
+    pub unidirectional: bool,
+}
+
 /// Multi-Pattern Infill Generator.
 pub struct MultiPatternInfillGenerator;
 
@@ -39,15 +56,18 @@ impl MultiPatternInfillGenerator {
     pub fn generate_parallel_scanlines_with_holes(
         contour: &PolygonContour2D,
         holes: &[PolygonContour2D],
-        angle_rad: f64,
-        spacing_mm: f64,
-        phase_mm: f64,
-        z_mm: f64,
-        layer_height_mm: f64,
-        width_mm: f64,
-        role_tag: &'static str,
-        unidirectional: bool,
+        spec: ScanlineSpec,
     ) -> Vec<ExtrusionBeadComponent> {
+        let ScanlineSpec {
+            angle_rad,
+            spacing_mm,
+            phase_mm,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            role_tag,
+            unidirectional,
+        } = spec;
         let n_verts = contour.vertices.len();
         if n_verts < 3 || spacing_mm <= 0.05 {
             return Vec::new();
@@ -80,7 +100,7 @@ impl MultiPatternInfillGenerator {
         let phase_offset = phase_mm % spacing_mm;
         let start_c = min_c + 0.5 * spacing_mm + phase_offset;
 
-        let mut scanlines_data: Vec<(f64, usize, Vec<(f64, f64)>)> = Vec::new();
+        let mut scanlines_data: Vec<ScanlineSamples> = Vec::new();
         let mut line_idx = 0usize;
         let mut c = start_c;
 
@@ -114,7 +134,7 @@ impl MultiPatternInfillGenerator {
 
             // Form base intervals from outer boundary
             let mut intervals = Vec::new();
-            for pair in s_hits.chunks_exact(2) {
+            for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
                 if s1 - s0 > 0.05 {
@@ -163,7 +183,7 @@ impl MultiPatternInfillGenerator {
                     for &(int_s0, int_s1) in &intervals {
                         // Subtract hole chords from [int_s0, int_s1]
                         let mut current_sub = alloc::vec![(int_s0, int_s1)];
-                        for h_pair in hole_s_hits.chunks_exact(2) {
+                        for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
                             let mut split = Vec::new();
@@ -412,27 +432,9 @@ impl MultiPatternInfillGenerator {
     /// the polygon boundaries, and yields `ExtrusionBeadComponent` toolpaths.
     pub fn generate_parallel_scanlines(
         contour: &PolygonContour2D,
-        angle_rad: f64,
-        spacing_mm: f64,
-        phase_mm: f64,
-        z_mm: f64,
-        layer_height_mm: f64,
-        width_mm: f64,
-        role_tag: &'static str,
-        unidirectional: bool,
+        spec: ScanlineSpec,
     ) -> Vec<ExtrusionBeadComponent> {
-        Self::generate_parallel_scanlines_with_holes(
-            contour,
-            &[],
-            angle_rad,
-            spacing_mm,
-            phase_mm,
-            z_mm,
-            layer_height_mm,
-            width_mm,
-            role_tag,
-            unidirectional,
-        )
+        Self::generate_parallel_scanlines_with_holes(contour, &[], spec)
     }
 
     /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
@@ -465,7 +467,7 @@ impl MultiPatternInfillGenerator {
         width_mm: f64,
         role_tag: &'static str,
     ) -> Vec<ExtrusionBeadComponent> {
-        let angle_rad = if layer_index % 2 == 0 {
+        let angle_rad = if layer_index.is_multiple_of(2) {
             core::f64::consts::FRAC_PI_4
         } else {
             -core::f64::consts::FRAC_PI_4
@@ -474,14 +476,16 @@ impl MultiPatternInfillGenerator {
         Self::generate_parallel_scanlines_with_holes(
             contour,
             holes,
-            angle_rad,
-            width_mm,
-            0.0,
-            z_mm,
-            layer_height_mm,
-            width_mm,
-            role_tag,
-            false,
+            ScanlineSpec {
+                angle_rad,
+                spacing_mm: width_mm,
+                phase_mm: 0.0,
+                z_mm,
+                layer_height_mm,
+                width_mm,
+                role_tag,
+                unidirectional: false,
+            },
         )
     }
 
@@ -554,25 +558,29 @@ impl MultiPatternInfillGenerator {
                 // Crossed orthogonal lines at 45 deg and 135 deg
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    core::f64::consts::FRAC_PI_4,
-                    spacing_mm,
-                    0.0,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Grid",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: core::f64::consts::FRAC_PI_4,
+                        spacing_mm,
+                        phase_mm: 0.0,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Grid",
+                        unidirectional: false,
+                    },
                 );
                 let mut orthogonal = Self::generate_parallel_scanlines(
                     contour,
-                    2.356_194_490_192_345,
-                    spacing_mm,
-                    0.0,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Grid",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: 2.356_194_490_192_345,
+                        spacing_mm,
+                        phase_mm: 0.0,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Grid",
+                        unidirectional: false,
+                    },
                 );
                 beads.append(&mut orthogonal);
                 beads
@@ -582,36 +590,42 @@ impl MultiPatternInfillGenerator {
                 let s_tri = spacing_mm * 1.5;
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    0.0,
-                    s_tri,
-                    0.0,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Triangles",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: 0.0,
+                        spacing_mm: s_tri,
+                        phase_mm: 0.0,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Triangles",
+                        unidirectional: false,
+                    },
                 );
                 let mut b60 = Self::generate_parallel_scanlines(
                     contour,
-                    1.047_197_551_196_597_6,
-                    s_tri,
-                    0.0,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Triangles",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: 1.047_197_551_196_597_6,
+                        spacing_mm: s_tri,
+                        phase_mm: 0.0,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Triangles",
+                        unidirectional: false,
+                    },
                 );
                 let mut b120 = Self::generate_parallel_scanlines(
                     contour,
-                    2.094_395_102_393_195_3,
-                    s_tri,
-                    0.0,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Triangles",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: 2.094_395_102_393_195_3,
+                        spacing_mm: s_tri,
+                        phase_mm: 0.0,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Triangles",
+                        unidirectional: false,
+                    },
                 );
                 beads.append(&mut b60);
                 beads.append(&mut b120);
@@ -622,25 +636,29 @@ impl MultiPatternInfillGenerator {
                 let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    core::f64::consts::FRAC_PI_4,
-                    spacing_mm,
-                    phase,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Cubic3D",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: core::f64::consts::FRAC_PI_4,
+                        spacing_mm,
+                        phase_mm: phase,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Cubic3D",
+                        unidirectional: false,
+                    },
                 );
                 let mut orthogonal = Self::generate_parallel_scanlines(
                     contour,
-                    2.356_194_490_192_345,
-                    spacing_mm,
-                    phase + 0.5 * spacing_mm,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::Cubic3D",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: 2.356_194_490_192_345,
+                        spacing_mm,
+                        phase_mm: phase + 0.5 * spacing_mm,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::Cubic3D",
+                        unidirectional: false,
+                    },
                 );
                 beads.append(&mut orthogonal);
                 beads
@@ -733,37 +751,43 @@ impl MultiPatternInfillGenerator {
                 let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
                 let mut beads = Self::generate_parallel_scanlines(
                     contour,
-                    core::f64::consts::FRAC_PI_4,
-                    spacing_mm,
-                    phase,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::AdaptiveCubic",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: core::f64::consts::FRAC_PI_4,
+                        spacing_mm,
+                        phase_mm: phase,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::AdaptiveCubic",
+                        unidirectional: false,
+                    },
                 );
                 let mut orthogonal = Self::generate_parallel_scanlines(
                     contour,
-                    2.356_194_490_192_345,
-                    spacing_mm,
-                    phase + 0.5 * spacing_mm,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::AdaptiveCubic",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: 2.356_194_490_192_345,
+                        spacing_mm,
+                        phase_mm: phase + 0.5 * spacing_mm,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::AdaptiveCubic",
+                        unidirectional: false,
+                    },
                 );
                 // Denser perimeter reinforcement scanlines at half-spacing
                 let mut boundary_reinforce = Self::generate_parallel_scanlines(
                     contour,
-                    core::f64::consts::FRAC_PI_4,
-                    spacing_mm * 0.5,
-                    phase + 0.25 * spacing_mm,
-                    z_mm,
-                    layer_height_mm,
-                    width_mm,
-                    "Infill::AdaptiveCubic",
-                    false,
+                    ScanlineSpec {
+                        angle_rad: core::f64::consts::FRAC_PI_4,
+                        spacing_mm: spacing_mm * 0.5,
+                        phase_mm: phase + 0.25 * spacing_mm,
+                        z_mm,
+                        layer_height_mm,
+                        width_mm,
+                        role_tag: "Infill::AdaptiveCubic",
+                        unidirectional: false,
+                    },
                 );
                 beads.append(&mut orthogonal);
                 beads.append(&mut boundary_reinforce);
@@ -941,25 +965,29 @@ impl MultiPatternInfillGenerator {
             let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
             let mut beads = Self::generate_parallel_scanlines(
                 contour,
-                core::f64::consts::FRAC_PI_4,
-                spacing_mm,
-                phase_d,
-                z_mm,
-                layer_height_mm,
-                width_mm,
-                "Infill::SchwarzDiamond",
-                false,
+                ScanlineSpec {
+                    angle_rad: core::f64::consts::FRAC_PI_4,
+                    spacing_mm,
+                    phase_mm: phase_d,
+                    z_mm,
+                    layer_height_mm,
+                    width_mm,
+                    role_tag: "Infill::SchwarzDiamond",
+                    unidirectional: false,
+                },
             );
             let mut orthogonal = Self::generate_parallel_scanlines(
                 contour,
-                2.356_194_490_192_345,
-                spacing_mm,
-                spacing_mm - phase_d,
-                z_mm,
-                layer_height_mm,
-                width_mm,
-                "Infill::SchwarzDiamond",
-                false,
+                ScanlineSpec {
+                    angle_rad: 2.356_194_490_192_345,
+                    spacing_mm,
+                    phase_mm: spacing_mm - phase_d,
+                    z_mm,
+                    layer_height_mm,
+                    width_mm,
+                    role_tag: "Infill::SchwarzDiamond",
+                    unidirectional: false,
+                },
             );
             beads.append(&mut orthogonal);
             return beads;
@@ -1027,14 +1055,16 @@ impl MultiPatternInfillGenerator {
             let phase_d = (z_mm * 0.866_025_4) % spacing_mm;
             let fallback = Self::generate_parallel_scanlines(
                 contour,
-                core::f64::consts::FRAC_PI_4,
-                spacing_mm,
-                phase_d,
-                z_mm,
-                layer_height_mm,
-                width_mm,
-                "Infill::SchwarzDiamond",
-                false,
+                ScanlineSpec {
+                    angle_rad: core::f64::consts::FRAC_PI_4,
+                    spacing_mm,
+                    phase_mm: phase_d,
+                    z_mm,
+                    layer_height_mm,
+                    width_mm,
+                    role_tag: "Infill::SchwarzDiamond",
+                    unidirectional: false,
+                },
             );
             return fallback;
         }

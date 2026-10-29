@@ -7,7 +7,8 @@ use vectra_core::hardware_map::n32g455_mainboard::{
 };
 use vectra_mcu_main::step_dma::{DmaSubtickFrame, PersistentStepDdsState};
 use vectra_mcu_main::tmc2209::{
-    read_mscnt_phase, tmc2209_crc8, SingleWireUart, REG_CHOPCONF, REG_IFCNT, REG_MSCNT,
+    read_mscnt_phase, tmc2209_crc8, SingleWireUart, Tmc2209Error, REG_CHOPCONF, REG_IFCNT,
+    REG_MSCNT,
 };
 use vectra_motion::BedMeshGrid;
 
@@ -51,8 +52,14 @@ impl VirtualTmc2209 {
     }
 }
 
+impl Default for VirtualTmc2209 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SingleWireUart for VirtualTmc2209 {
-    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()> {
+    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), Tmc2209Error> {
         self.rx_len = 0;
         self.rx_pos = 0;
         let n = buf.len();
@@ -91,9 +98,9 @@ impl SingleWireUart for VirtualTmc2209 {
         }
         Ok(())
     }
-    fn read_exact(&mut self, buf: &mut [u8], _t: u32) -> Result<(), ()> {
+    fn read_exact(&mut self, buf: &mut [u8], _t: u32) -> Result<(), Tmc2209Error> {
         if self.rx_pos + buf.len() > self.rx_len {
-            return Err(());
+            return Err(Tmc2209Error::Timeout);
         }
         buf.copy_from_slice(&self.rx[self.rx_pos..self.rx_pos + buf.len()]);
         self.rx_pos += buf.len();
@@ -196,8 +203,14 @@ impl StepRig {
         self.dec.edges[0] - start
     }
     /// Read MSCNT through the *real* firmware UART path.
-    pub fn read_mscnt(&mut self) -> Result<u16, ()> {
+    pub fn read_mscnt(&mut self) -> Result<u16, Tmc2209Error> {
         read_mscnt_phase(&mut self.tmc_x, 0)
+    }
+}
+
+impl Default for StepRig {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -221,6 +234,12 @@ impl BedPlant {
         self.power_w = (12.0 * e + self.integ).clamp(0.0, 110.0);
         let (c, r) = (420.0f32, 0.5f32);
         self.temp_c += (self.power_w - (self.temp_c - 25.0) / r) / c * dt;
+    }
+}
+
+impl Default for BedPlant {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -270,9 +289,9 @@ pub fn probe_z(x: f32, y: f32) -> f32 {
 }
 pub fn probe_mesh_5x5() -> BedMeshGrid<5> {
     let mut z = [[0.0f32; 5]; 5];
-    for j in 0..5 {
-        for i in 0..5 {
-            z[i][j] = probe_z(i as f32 * 55.0, j as f32 * 55.0);
+    for (i, row) in z.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = probe_z(i as f32 * 55.0, j as f32 * 55.0);
         }
     }
     BedMeshGrid::<5>::new(0.0, 0.0, 220.0, 220.0, z)

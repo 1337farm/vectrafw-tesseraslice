@@ -64,13 +64,13 @@ mod tests {
         populate_l1_page_table(&mut l1_table);
 
         assert_eq!(l1_table[0x002] & 0xFFFFF, ATTR_DEVICE);
-        for mb in 0x400..0x47E {
-            assert_eq!(l1_table[mb] & 0xFFFFF, ATTR_NORMAL_WBWA);
-            assert_eq!(l1_table[mb] >> 20, mb as u32);
+        for (mb, &entry) in l1_table.iter().enumerate().take(0x47E).skip(0x400) {
+            assert_eq!(entry & 0xFFFFF, ATTR_NORMAL_WBWA);
+            assert_eq!(entry >> 20, mb as u32);
         }
-        for mb in 0x47E..0x480 {
-            assert_eq!(l1_table[mb] & 0xFFFFF, ATTR_DEVICE);
-            assert_eq!(l1_table[mb] >> 20, mb as u32);
+        for (mb, &entry) in l1_table.iter().enumerate().take(0x480).skip(0x47E) {
+            assert_eq!(entry & 0xFFFFF, ATTR_DEVICE);
+            assert_eq!(entry >> 20, mb as u32);
         }
     }
 
@@ -729,7 +729,13 @@ mod tests {
         assert!(resp2.contains("Tool Count: 1"));
 
         // 3. M105 Live Temperatures
-        server.update_telemetry(215.0, 215.0, 60.0, 60.0, 110.0, 110.0, 0.20);
+        server.update_telemetry(TelemetryUpdate {
+            hotend_act: 215.0,
+            hotend_tgt: 215.0,
+            bed_act: 60.0,
+            bed_tgt: 60.0,
+            pos: [110.0, 110.0, 0.20],
+        });
         let (act3, resp3) = server.handle_command("~M105\r\n");
         assert_eq!(act3, FlashforgeAction::None);
         assert!(resp3.contains("T0:215.0/215.0 B:60.0/60.0"));
@@ -1292,9 +1298,9 @@ mod tests {
         jm.process_event(JobEvent::PowerLoss).unwrap();
         assert_eq!(jm.state, JobState::Idle);
 
-        let last_snap = jm.latest_snapshot.clone().expect("Snapshot exists");
+        let last_snap = jm.latest_snapshot.expect("Snapshot exists");
         jm.process_event(JobEvent::BeginRecovery {
-            snapshot: last_snap.clone(),
+            snapshot: last_snap,
         })
         .unwrap();
         assert_eq!(jm.state, JobState::Recovering);

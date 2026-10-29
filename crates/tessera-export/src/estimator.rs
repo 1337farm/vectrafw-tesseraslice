@@ -90,6 +90,12 @@ pub struct PrintEstimator {
     pub config: PrintEstimatorConfig,
 }
 
+impl Default for PrintEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PrintEstimator {
     /// Constructs a `PrintEstimator` with standard Flashforge AD5M PLA defaults.
     pub fn new() -> Self {
@@ -296,13 +302,7 @@ impl PrintEstimator {
             if s1.length_mm > 1e-6 && s2.length_mm > 1e-6 {
                 let dot =
                     (s1.dx * s2.dx + s1.dy * s2.dy + s1.dz * s2.dz) / (s1.length_mm * s2.length_mm);
-                let cos_theta = if dot > 1.0 {
-                    1.0
-                } else if dot < -1.0 {
-                    -1.0
-                } else {
-                    dot
-                };
+                let cos_theta = dot.clamp(-1.0, 1.0);
 
                 // Half-angle corner factor: 1.0 for straight line, 0.707 for 90 deg, 0.0 for full reversal
                 let corner_factor = sqrt_f64((1.0 + cos_theta) * 0.5);

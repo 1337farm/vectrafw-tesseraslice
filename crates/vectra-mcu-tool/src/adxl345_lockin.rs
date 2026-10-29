@@ -120,8 +120,8 @@ impl AccelEllipsoidCal {
         let cy = (raw_xyz[1] as f32) * MG_PER_LSB - self.offset_mg[1];
         let cz = (raw_xyz[2] as f32) * MG_PER_LSB - self.offset_mg[2];
         let mut out = [0.0_f32; 3];
-        for r in 0..3 {
-            out[r] = (self.scale_matrix[r][0] * cx
+        for (r, value) in out.iter_mut().enumerate() {
+            *value = (self.scale_matrix[r][0] * cx
                 + self.scale_matrix[r][1] * cy
                 + self.scale_matrix[r][2] * cz)
                 * MMS2_PER_MG;
@@ -186,7 +186,7 @@ impl SpatialLockInDemodulator {
             0.0_f32
         };
         let mut results = [(0.0_f32, 0.0_f32); 5];
-        for idx in 0..5 {
+        for (idx, result) in results.iter_mut().enumerate() {
             let i_val = self.i_accum[idx] * norm;
             let q_val = self.q_accum[idx] * norm;
             let mag_sq = i_val * i_val + q_val * q_val;
@@ -216,7 +216,7 @@ impl SpatialLockInDemodulator {
             } else {
                 0.0
             };
-            results[idx] = (disp_amp_mm, phase);
+            *result = (disp_amp_mm, phase);
         }
         results
     }

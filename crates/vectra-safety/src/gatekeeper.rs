@@ -175,10 +175,12 @@ impl DeterministicSafetyGatekeeper {
                 let gy = (y as usize).min(219);
 
                 // Update watertight neighborhood (fill corner cell on diagonal steps)
-                if prev_gx != usize::MAX && prev_gx != gx && prev_gy != gy {
-                    if z > self.printed_z_horizon_mm[gx][prev_gy] {
-                        self.printed_z_horizon_mm[gx][prev_gy] = z;
-                    }
+                if prev_gx != usize::MAX
+                    && prev_gx != gx
+                    && prev_gy != gy
+                    && z > self.printed_z_horizon_mm[gx][prev_gy]
+                {
+                    self.printed_z_horizon_mm[gx][prev_gy] = z;
                 }
 
                 if z > self.printed_z_horizon_mm[gx][gy] {
@@ -288,10 +290,12 @@ impl DeterministicSafetyGatekeeper {
                 let gy = (cy as usize).min(219);
 
                 // Update watertight neighborhood (fill corner cell on diagonal steps)
-                if prev_gx != usize::MAX && prev_gx != gx && prev_gy != gy {
-                    if (cz as f32) > self.printed_z_horizon_mm[gx][prev_gy] {
-                        self.printed_z_horizon_mm[gx][prev_gy] = cz as f32;
-                    }
+                if prev_gx != usize::MAX
+                    && prev_gx != gx
+                    && prev_gy != gy
+                    && (cz as f32) > self.printed_z_horizon_mm[gx][prev_gy]
+                {
+                    self.printed_z_horizon_mm[gx][prev_gy] = cz as f32;
                 }
 
                 if (cz as f32) > self.printed_z_horizon_mm[gx][gy] {
@@ -417,9 +421,8 @@ impl DeterministicSafetyGatekeeper {
             35.0,
         );
 
-        match base_verdict {
-            SafetyGateVerdict::Rejected { .. } => return base_verdict,
-            _ => {}
+        if let SafetyGateVerdict::Rejected { .. } = base_verdict {
+            return base_verdict;
         }
 
         let backpressure_pa = NonNewtonianMeltSolver::backpressure_pa(

@@ -91,6 +91,11 @@ pub const FLASH_REG_BASE: usize = 0x4002_2000;
 
 impl FlashRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn flash_regs<'a>() -> &'a Self {
         &*(FLASH_REG_BASE as *const Self)
     }
@@ -173,7 +178,7 @@ pub fn validate_app_vector_table(header: &CortexM4VectorTableHeader) -> bool {
 
     // 3. Reset handler code address must be within application Flash space
     let target_addr = header.reset_handler & !0x01;
-    if target_addr < APP_VECTOR_TABLE_BASE || target_addr >= FLASH_END {
+    if !(APP_VECTOR_TABLE_BASE..FLASH_END).contains(&target_addr) {
         return false;
     }
 
@@ -278,10 +283,10 @@ impl N32G455FlashIapController {
         if !self.is_unlocked {
             return Err(FlashIapError::FlashLocked);
         }
-        if page_addr < FLASH_BASE || page_addr >= FLASH_END {
+        if !(FLASH_BASE..FLASH_END).contains(&page_addr) {
             return Err(FlashIapError::InvalidAddress(page_addr));
         }
-        if (page_addr % FLASH_PAGE_SIZE) != 0 {
+        if !page_addr.is_multiple_of(FLASH_PAGE_SIZE) {
             return Err(FlashIapError::UnalignedAddress(page_addr));
         }
         // Protect the 40 KB Flashforge bootloader!
@@ -341,7 +346,7 @@ impl N32G455FlashIapController {
         if !self.is_unlocked {
             return Err(FlashIapError::FlashLocked);
         }
-        if addr < FLASH_BASE || addr > (FLASH_END - 4) {
+        if !(FLASH_BASE..=(FLASH_END - 4)).contains(&addr) {
             return Err(FlashIapError::InvalidAddress(addr));
         }
         if (addr & 0x03) != 0 {

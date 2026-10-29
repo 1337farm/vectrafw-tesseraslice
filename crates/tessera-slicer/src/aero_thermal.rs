@@ -278,7 +278,7 @@ mod tests {
         let (t_next, dh) =
             step_thermal_voxel_semi_implicit(&mut vox, 483.15, 483.15, 483.15, 483.15, 100.0, 0.01);
         assert!(t_next.is_finite() && t_next > 0.0);
-        assert!(dh >= 0.0 && dh <= 1.0);
+        assert!((0.0..=1.0).contains(&dh));
         // Temperature should have decreased toward ambient
         assert!(t_next < 483.15);
     }
@@ -291,18 +291,18 @@ mod tests {
         // So dh_zero >= dh_min while dh_max < dh_min is the bisection case.
         let pwm = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.99, 0.5);
         // Should be in [0, 1]
-        assert!(pwm >= 0.0 && pwm <= 1.0);
+        assert!((0.0..=1.0).contains(&pwm));
         // Also test the early-return branches
         let pwm2 = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 0.0, 0.5);
-        assert!(pwm2 >= 0.0 && pwm2 <= 1.0);
+        assert!((0.0..=1.0).contains(&pwm2));
         let pwm3 = solve_dynamic_fan_pwm(483.15, 333.15, 100.0, 1.0, 0.05);
-        assert!(pwm3 >= 0.0 && pwm3 <= 1.0);
+        assert!((0.0..=1.0).contains(&pwm3));
     }
 
     #[test]
     fn test_solve_dynamic_fan_pwm_short_segment() {
         // segment_duration_s <= 0.05 -> uses 1.0
         let pwm = solve_dynamic_fan_pwm(483.15, 333.15, 50.0, 0.5, 0.01);
-        assert!(pwm >= 0.0 && pwm <= 1.0);
+        assert!((0.0..=1.0).contains(&pwm));
     }
 }

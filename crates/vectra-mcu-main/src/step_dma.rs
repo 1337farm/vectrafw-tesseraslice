@@ -77,10 +77,10 @@ impl PersistentStepDdsState {
         &mut self,
         steps_per_frame_q16: [i32; 4],
     ) -> DmaSubtickFrame {
-        for a in 0..4 {
-            if steps_per_frame_q16[a] > 0 {
+        for (a, &steps) in steps_per_frame_q16.iter().enumerate() {
+            if steps > 0 {
                 self.dir_mask |= 1 << a;
-            } else if steps_per_frame_q16[a] < 0 {
+            } else if steps < 0 {
                 self.dir_mask &= !(1 << a);
             }
         }
@@ -448,7 +448,7 @@ pub unsafe fn init_step_dma_engine() {
     );
     write_volatile(
         (DMA1_BASE + 0x0060) as *mut u32,
-        (&raw const GPIOC_STEP_CLEAR_MASK_STATIC) as *const u32 as usize as u32,
+        (&raw const GPIOC_STEP_CLEAR_MASK_STATIC) as usize as u32,
     );
     write_volatile((DMA1_BASE + 0x0058) as *mut u32, 1);
     // CCR: DIR=1, CIRC=1, MINC=0, PSIZE=32-bit, MSIZE=32-bit, PL=High, EN=1
@@ -464,7 +464,7 @@ pub unsafe fn init_step_dma_engine() {
     );
     write_volatile(
         (DMA1_BASE + 0x004C) as *mut u32,
-        (&raw const GPIOA_STEP_CLEAR_MASK_STATIC) as *const u32 as usize as u32,
+        (&raw const GPIOA_STEP_CLEAR_MASK_STATIC) as usize as u32,
     );
     write_volatile((DMA1_BASE + 0x0044) as *mut u32, 1);
     write_volatile(
@@ -473,7 +473,7 @@ pub unsafe fn init_step_dma_engine() {
     );
 
     // 8. Start TIM1 Counter (CEN = Bit 0)
-    let tim1_cr1 = (TIM1_BASE + 0x00) as *mut u32;
+    let tim1_cr1 = TIM1_BASE as *mut u32;
     write_volatile(tim1_cr1, read_volatile(tim1_cr1) | 1);
 }
 

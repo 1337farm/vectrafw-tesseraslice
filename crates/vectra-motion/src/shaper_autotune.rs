@@ -240,14 +240,14 @@ pub fn fir_62_to_symmetric_kernel(fir: &[f32; FIR_TAP_COUNT]) -> [f32; HALF_WIND
 
     let max_k = HALF_WINDOW - 2; // 62
     let mut sum = sym[0];
-    for k in 1..=max_k {
-        sum += 2.0 * sym[k];
+    for &weight in &sym[1..=max_k] {
+        sum += 2.0 * weight;
     }
 
     if abs_f32(sum) > 1e-6 {
         let inv = 1.0 / sum;
-        for k in 0..=max_k {
-            sym[k] *= inv;
+        for weight in sym.iter_mut().take(max_k + 1) {
+            *weight *= inv;
         }
     }
 

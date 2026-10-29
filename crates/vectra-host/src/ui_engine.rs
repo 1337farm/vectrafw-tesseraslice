@@ -94,6 +94,12 @@ pub struct EmbeddedTouchUi {
     pub frame_counter: u32,
 }
 
+impl Default for EmbeddedTouchUi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EmbeddedTouchUi {
     // Top Navigation Bar Button Bounds (480 px wide, 36 px high)
     pub const BTN_TAB_DASHBOARD: UiRect = UiRect::new(0, 0, 105, 36);

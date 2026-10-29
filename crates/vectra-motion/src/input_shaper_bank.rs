@@ -244,7 +244,7 @@ pub fn synthesize_62tap_fir_from_shaper(
         let dt_from_center = imp.time_sec - t_centroid;
         let tau = CENTER_TAP as f32 + dt_from_center * CONTROL_FREQ_HZ * span_scale;
 
-        for tap in 0..FIR_TAP_COUNT {
+        for (tap, weight) in fir.iter_mut().enumerate() {
             let dist = tap as f32 - tau;
             let abs_d = abs_f32(dist);
             if abs_d <= kernel_radius_taps {
@@ -257,7 +257,7 @@ pub fn synthesize_62tap_fir_from_shaper(
                 let norm_d = dist / kernel_radius_taps;
                 let blackman =
                     0.42 + 0.50 * cos_f32(PI * norm_d) + 0.08 * cos_f32(2.0 * PI * norm_d);
-                fir[tap] += imp.amplitude * sinc * blackman;
+                *weight += imp.amplitude * sinc * blackman;
             }
         }
     }
@@ -270,8 +270,8 @@ pub fn synthesize_62tap_fir_from_shaper(
 
     if abs_f32(total_sum) > 1e-7 {
         let inv_sum = 1.0 / total_sum;
-        for tap in 0..FIR_TAP_COUNT {
-            fir[tap] *= inv_sum;
+        for weight in fir.iter_mut() {
+            *weight *= inv_sum;
         }
     } else {
         fir[CENTER_TAP] = 1.0;

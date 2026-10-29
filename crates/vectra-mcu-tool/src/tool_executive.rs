@@ -65,3 +65,9 @@ impl ToolheadMcuExecutive {
             .compute_extruder_step_delta(target_extruder_nm)
     }
 }
+
+impl Default for ToolheadMcuExecutive {
+    fn default() -> Self {
+        Self::new()
+    }
+}

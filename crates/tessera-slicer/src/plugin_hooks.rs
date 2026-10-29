@@ -161,7 +161,7 @@ impl SlicerPluginHook for MonotonicSurfaceFinishingPlugin {
     ) {
         if stage == SlicerHookStage::PrePurgeAndOoze {
             // Find all top surface beads and optimize their width/height ratios
-            for (_id, bead) in &mut world.beads {
+            for bead in world.beads.values_mut() {
                 if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
                     self.top_surfaces_tuned += 1;
                     // Slightly increase cooling fan to lock in monotonic sheen

@@ -53,8 +53,8 @@ mod tests {
         let kernel = controller.active_kernel();
         let max_k = super::proactive_controller::HALF_WINDOW - 2;
         let mut dc_gain = kernel[0];
-        for k in 1..=max_k {
-            dc_gain += 2.0 * kernel[k];
+        for &tap in &kernel[1..=max_k] {
+            dc_gain += 2.0 * tap;
         }
 
         assert!(
@@ -115,11 +115,11 @@ mod tests {
         // with a = 10,000 mm/s^2 (10 m/s^2), y(t) = 110 mm
         let mut window = [TrajectoryTick::default(); FULL_WINDOW];
         let accel_mm_s2 = 10_000.0f32;
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
             let x_mm = 110.0 + 0.5 * accel_mm_s2 * dt * dt;
             let e_mm = 10.0 + 50.0 * dt; // 50 mm/s constant extrusion velocity
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new((x_mm * 1e6) as i64, 110_000_000),
                 extruder_pos_nm: (e_mm * 1e6) as i64,
             };
@@ -605,10 +605,10 @@ mod tests {
         let v_x = 100.0f32; // 100 mm/s
         let nominal_step_nm = (v_x * DT_SEC * 1e6) as i64; // 25,000 nm per tick
 
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
             let x_pos = base_x + v_x * dt;
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new((x_pos * 1e6) as i64, 100_000_000),
                 extruder_pos_nm: 0,
             };
@@ -627,10 +627,10 @@ mod tests {
         // Step through crossfade over 80 ticks
         for tick in 1..=80 {
             // Advance trajectory window
-            for i in 0..FULL_WINDOW {
-                let dt = (i as i32 - HALF_WINDOW as i32 + tick as i32) as f32 * DT_SEC;
+            for (i, slot) in window.iter_mut().enumerate() {
+                let dt = (i as i32 - HALF_WINDOW as i32 + tick) as f32 * DT_SEC;
                 let x_pos = base_x + v_x * dt;
-                window[i] = TrajectoryTick {
+                *slot = TrajectoryTick {
                     pos_nm: Vec2i64::new((x_pos * 1e6) as i64, 100_000_000),
                     extruder_pos_nm: 0,
                 };
@@ -768,12 +768,11 @@ mod tests {
         let dx = (max_x - min_x) / 3.0;
         let dy = (max_y - min_y) / 3.0;
 
-        for i in 0..4 {
-            for j in 0..4 {
+        for (i, row) in raw_z.iter().enumerate() {
+            for (j, &expected) in row.iter().enumerate() {
                 let x = min_x + i as f32 * dx;
                 let y = min_y + j as f32 * dy;
                 let evaluated = grid.interpolate_mesh(x, y);
-                let expected = raw_z[i][j];
                 assert!(
                     (evaluated - expected).abs() < 1e-6,
                     "Exact 4x4 evaluation failed at grid node ({}, {}): expected {}, got {}",
@@ -801,12 +800,11 @@ mod tests {
         let dx = 220.0 / 4.0;
         let dy = 220.0 / 4.0;
 
-        for i in 0..5 {
-            for j in 0..5 {
+        for (i, row) in raw_z.iter().enumerate() {
+            for (j, &expected) in row.iter().enumerate() {
                 let x = i as f32 * dx;
                 let y = j as f32 * dy;
                 let evaluated = grid.interpolate_mesh(x, y);
-                let expected = raw_z[i][j];
                 assert!(
                     (evaluated - expected).abs() < 1e-6,
                     "Exact 5x5 evaluation failed at grid node ({}, {}): expected {}, got {}",
@@ -1218,9 +1216,9 @@ mod tests {
             let h = synthesize_161tap_centered_zvd_fir(f_test, 0.045);
             let mut sum = 0.0f32;
             let mut first_moment = 0.0f32;
-            for k in 0..SPATIAL_FIR_TAPS {
-                sum += h[k];
-                first_moment += (k as f32) * h[k];
+            for (k, &tap) in h.iter().enumerate() {
+                sum += tap;
+                first_moment += (k as f32) * tap;
             }
             assert!(
                 (sum - 1.0).abs() < 1e-5,
@@ -1331,10 +1329,10 @@ mod tests {
         let modal = SpatialModalMap::ad5m_default();
         let ctrl = ProactiveKinodynamicController::new(modal, 120.0, 0.035);
         let mut window = [TrajectoryTick::default(); FULL_WINDOW];
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
             let e_mm = 5.0 + 3.5 * dt + 50.0 * dt * dt; // Accelerating extrusion
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new(110_000_000, 110_000_000),
                 extruder_pos_nm: (e_mm * 1e6) as i64,
             };
@@ -1893,9 +1891,9 @@ mod tests_precision {
         let mut window = [TrajectoryTick::default(); FULL_WINDOW];
 
         // Initialize window at tick 0
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let offset_ticks = (i as i64) - (HALF_WINDOW as i64);
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new(100_000_000, 100_000_000), // stationary X/Y
                 extruder_pos_nm: offset_ticks * delta_ext_nm_per_tick,
             };

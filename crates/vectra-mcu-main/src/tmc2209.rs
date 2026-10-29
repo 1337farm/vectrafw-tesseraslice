@@ -287,20 +287,14 @@ impl Tmc2209Driver {
         h5_phase_rad: f32,
     ) -> Tmc2209MslutTable {
         let mut target_i = [0i32; 257];
-        for idx in 0..=256 {
+        for (idx, slot) in target_i.iter_mut().enumerate() {
             let theta = (core::f32::consts::FRAC_PI_2) * (idx as f32 / 256.0);
             let s1 = sin_f32(theta);
             let s3 = sin_f32(3.0 * theta + h3_phase_rad);
             let s5 = sin_f32(5.0 * theta + h5_phase_rad);
             let val = s1 + h3_rel_amp * s3 + h5_rel_amp * s5;
-            let clamped = if val < 0.0 {
-                0.0
-            } else if val > 1.0 {
-                1.0
-            } else {
-                val
-            };
-            target_i[idx] = round_f32(247.0 * clamped) as i32;
+            let clamped = val.clamp(0.0, 1.0);
+            *slot = round_f32(247.0 * clamped) as i32;
         }
         target_i[0] = 0;
         target_i[256] = 247;
@@ -329,7 +323,7 @@ impl Tmc2209Driver {
             let rem_seg1 = if idx < 128 { 128 } else { 255 - idx } as i32;
 
             let min_rem = rem_seg0;
-            let max_rem = rem_seg0 * 2 + rem_seg1 * 1;
+            let max_rem = rem_seg0 * 2 + rem_seg1;
 
             let (d0, d1) = if is_seg0 { (1, 2) } else { (0, 1) };
             let targ = target_i[idx + 1];
@@ -395,10 +389,25 @@ impl Tmc2209Driver {
     }
 }
 
+/// Failure modes for a TMC2209 single-wire UART transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tmc2209Error {
+    /// The transport rejected or could not transmit the datagram.
+    WriteFailed,
+    /// The reply did not arrive within the requested timeout.
+    Timeout,
+    /// The reply was shorter than the echoed request plus the 8-byte response.
+    ShortReply,
+    /// The reply sync nibble, broadcast address or register echo was wrong.
+    InvalidReply,
+    /// The reply CRC-8 did not match the datagram contents.
+    ChecksumMismatch,
+}
+
 /// Abstract single-wire UART trait for mainboard (PC2, PA4, PC5) and eboard (PB10)
 pub trait SingleWireUart {
-    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()>;
-    fn read_exact(&mut self, buf: &mut [u8], timeout_us: u32) -> Result<(), ()>;
+    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), Tmc2209Error>;
+    fn read_exact(&mut self, buf: &mut [u8], timeout_us: u32) -> Result<(), Tmc2209Error>;
 }
 
 /// Computes the Trinamic UART CRC-8 (polynomial x^8 + x^2 + x^1 + 1 = 0x07, LSB-first shift)
@@ -428,7 +437,7 @@ pub fn read_register<U: SingleWireUart>(
     uart: &mut U,
     slave_addr: u8,
     reg_addr: u8,
-) -> Result<u32, ()> {
+) -> Result<u32, Tmc2209Error> {
     let mut req = [0x05, slave_addr & 0x03, reg_addr & 0x7F, 0x00];
     req[3] = tmc2209_crc8(&req[0..3]);
     uart.write_bytes(&req)?;
@@ -437,10 +446,10 @@ pub fn read_register<U: SingleWireUart>(
     uart.read_exact(&mut rx_buf, 2000)?;
     let reply = &rx_buf[4..12];
     if reply[0] != 0x05 || reply[1] != 0xFF || reply[2] != (reg_addr & 0x7F) {
-        return Err(());
+        return Err(Tmc2209Error::InvalidReply);
     }
     if tmc2209_crc8(&reply[0..7]) != reply[7] {
-        return Err(());
+        return Err(Tmc2209Error::ChecksumMismatch);
     }
     let val = ((reply[3] as u32) << 24)
         | ((reply[4] as u32) << 16)
@@ -450,7 +459,10 @@ pub fn read_register<U: SingleWireUart>(
 }
 
 /// Reads the exact 10-bit electrical microstep phase (0..1023) from MSCNT (0x6A)
-pub fn read_mscnt_phase<U: SingleWireUart>(uart: &mut U, slave_addr: u8) -> Result<u16, ()> {
+pub fn read_mscnt_phase<U: SingleWireUart>(
+    uart: &mut U,
+    slave_addr: u8,
+) -> Result<u16, Tmc2209Error> {
     let raw = read_register(uart, slave_addr, REG_MSCNT)?;
     Ok((raw & 0x03FF) as u16)
 }
@@ -705,18 +717,18 @@ mod tests {
     }
 
     impl SingleWireUart for MockSingleWireUart {
-        fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()> {
+        fn write_bytes(&mut self, buf: &[u8]) -> Result<(), Tmc2209Error> {
             if buf.len() == 4 {
                 self.last_tx.copy_from_slice(buf);
                 Ok(())
             } else {
-                Err(())
+                Err(Tmc2209Error::WriteFailed)
             }
         }
 
-        fn read_exact(&mut self, buf: &mut [u8], _timeout_us: u32) -> Result<(), ()> {
+        fn read_exact(&mut self, buf: &mut [u8], _timeout_us: u32) -> Result<(), Tmc2209Error> {
             if buf.len() != 12 {
-                return Err(());
+                return Err(Tmc2209Error::ShortReply);
             }
             // Echo back the 4-byte request
             buf[0..4].copy_from_slice(&self.last_tx);

@@ -20,7 +20,7 @@ use tessera_slicer::infill_patterns::InfillPatternKind;
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
 use tessera_slicer::intent_solver::IntentVector;
 use tessera_slicer::mesh_slicer::PolygonContour2D;
-use tessera_slicer::pipeline::TesseraStreamingPipeline;
+use tessera_slicer::pipeline::{LayerInfillSpec, TesseraStreamingPipeline};
 use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
 
 /// A flat-topped "benchy-like" step geometry:
@@ -67,9 +67,11 @@ fn slice_layer_beads(layer_index: u32, total_layers: u32) -> SliceWorld {
         &[overhang_tri],
         layer_index,
         total_layers,
-        InfillPatternKind::Grid,
-        0.20,
-        200.0,
+        LayerInfillSpec {
+            pattern: InfillPatternKind::Grid,
+            density: 0.20,
+            feedrate_mm_s: 200.0,
+        },
     );
     pipeline.world
 }
@@ -93,9 +95,11 @@ fn slice_benchy_layers(total_layers: u32) -> Vec<usize> {
             &[overhang_tri],
             layer_index,
             total_layers,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(
             !pkts.is_empty(),
@@ -417,7 +421,8 @@ fn test_cooling_fins_mouse_ears_only_on_layer_0() {
     };
 
     // Layer 0: exactly 4 mouse-ear pads at the 4 convex corners
-    let ears_l0 = cooling.generate_anti_warp_mouse_ear_fins(&[square.clone()], 0.20, 0.20, 0.45);
+    let ears_l0 =
+        cooling.generate_anti_warp_mouse_ear_fins(std::slice::from_ref(&square), 0.20, 0.20, 0.45);
     assert_eq!(
         ears_l0.len(),
         4,
@@ -433,7 +438,14 @@ fn test_cooling_fins_mouse_ears_only_on_layer_0() {
     // (it just generates fins for any contour with sharp corners); layer gating
     // happens in run_pass. Verify run_pass instead.
     let mut world = SliceWorld::new();
-    let spawned_l0 = cooling.run_pass(&mut world, &[square.clone()], 0, 0.20, 0.20, 0.45);
+    let spawned_l0 = cooling.run_pass(
+        &mut world,
+        std::slice::from_ref(&square),
+        0,
+        0.20,
+        0.20,
+        0.45,
+    );
     assert_eq!(
         spawned_l0, 4,
         "run_pass on layer 0 must spawn 4 mouse-ear fins"
@@ -458,7 +470,8 @@ fn test_cooling_fins_do_not_overlap_part_geometry() {
         signed_area_mm2: 300.0,
     };
 
-    let ears = cooling.generate_anti_warp_mouse_ear_fins(&[tri.clone()], 0.0, 0.20, 0.45);
+    let ears =
+        cooling.generate_anti_warp_mouse_ear_fins(std::slice::from_ref(&tri), 0.0, 0.20, 0.45);
     assert!(!ears.is_empty());
 
     use tessera_slicer::gyroid_infill::point_in_polygon;

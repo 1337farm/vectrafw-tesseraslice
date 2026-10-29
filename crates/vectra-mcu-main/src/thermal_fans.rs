@@ -107,3 +107,9 @@ impl MainboardThermalFanController {
         self.bed_pwm_duty_pb9
     }
 }
+
+impl Default for MainboardThermalFanController {
+    fn default() -> Self {
+        Self::new()
+    }
+}

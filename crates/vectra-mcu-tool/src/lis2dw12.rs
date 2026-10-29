@@ -207,21 +207,32 @@ impl ToolheadSkyhookKalmanFilter {
         let raw_res = [meas_x - cmd_accel_xy_mms2[0], meas_y - cmd_accel_xy_mms2[1]];
 
         // 1. Scalar Kalman filter state update per axis
-        for axis in 0..2 {
-            let p_pred = self.err_cov[axis] + self.q_noise;
+        for ((est, cov), &residual) in self
+            .est_accel_mms2
+            .iter_mut()
+            .zip(self.err_cov.iter_mut())
+            .zip(raw_res.iter())
+        {
+            let p_pred = *cov + self.q_noise;
             let k = p_pred / (p_pred + self.r_noise);
-            self.est_accel_mms2[axis] += k * (raw_res[axis] - self.est_accel_mms2[axis]);
-            self.err_cov[axis] = (1.0 - k) * p_pred;
+            *est += k * (residual - *est);
+            *cov = (1.0 - k) * p_pred;
         }
 
         // 2. 4 kHz Tustin Biquad Band-Pass Velocity Observer (f_hp = 12 Hz)
         let (b0, a1, a2) = (1.2332e-4f32, -1.97334f32, 0.97369f32);
         let mut v_vib = [0.0f32; 2];
-        for axis in 0..2 {
-            let w0 = self.est_accel_mms2[axis] - a1 * self.obs_w1[axis] - a2 * self.obs_w2[axis];
-            v_vib[axis] = b0 * (w0 - self.obs_w2[axis]);
-            self.obs_w2[axis] = self.obs_w1[axis];
-            self.obs_w1[axis] = w0;
+        for (((est, w1), w2), vib) in self
+            .est_accel_mms2
+            .iter()
+            .zip(self.obs_w1.iter_mut())
+            .zip(self.obs_w2.iter_mut())
+            .zip(v_vib.iter_mut())
+        {
+            let w0 = *est - a1 * *w1 - a2 * *w2;
+            *vib = b0 * (w0 - *w2);
+            *w2 = *w1;
+            *w1 = w0;
         }
         v_vib
     }

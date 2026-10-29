@@ -289,8 +289,8 @@ impl EdgeGrid {
         for (i, (a, b)) in edges.iter().enumerate() {
             let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
-            for band in lo..=hi.min(band_count - 1) {
-                bands[band].push(i as u32);
+            for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
+                band.push(i as u32);
             }
         }
         Self {
@@ -450,7 +450,7 @@ fn segment_intersection_t(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) ->
     let qpy = p[1] - a[1];
     let t = (qpx * sy - qpy * sx) / denom;
     let u = (qpx * ry - qpy * rx) / denom;
-    if t > 1e-12 && t < 1.0 - 1e-12 && u >= 0.0 && u <= 1.0 {
+    if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
         Some(t)
     } else {
         None
@@ -699,6 +699,14 @@ pub struct TesseraStreamingPipeline {
     pub last_seam_xy: Option<[f64; 2]>,
     /// Where each closed perimeter loop starts and ends.
     pub seam_policy: SeamPolicy,
+}
+
+/// Infill and feedrate request for one layer of the streaming pipeline.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerInfillSpec {
+    pub pattern: InfillPatternKind,
+    pub density: f64,
+    pub feedrate_mm_s: f32,
 }
 
 impl TesseraStreamingPipeline {
@@ -1057,10 +1065,13 @@ impl TesseraStreamingPipeline {
         triangles: &[QuantizedTriangleMicron],
         layer_index: u32,
         total_layers: u32,
-        infill_pattern: InfillPatternKind,
-        infill_density: f64,
-        feedrate_mm_s: f32,
+        spec: LayerInfillSpec,
     ) -> Vec<VectraIrQuinticSplinePacket> {
+        let LayerInfillSpec {
+            pattern: infill_pattern,
+            density: infill_density,
+            feedrate_mm_s,
+        } = spec;
         let h_mm = if self.profile.enable_adaptive_layers && !triangles.is_empty() {
             let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
             let z_nominal = (layer_index as f64) * (self.profile.layer_height_mm as f64);
@@ -1455,7 +1466,7 @@ impl TesseraStreamingPipeline {
                     let mut infill_beads = if is_bottom_layer {
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
-                            &island_holes,
+                            island_holes,
                             z_mm,
                             layer_index,
                             h_mm,
@@ -1471,7 +1482,7 @@ impl TesseraStreamingPipeline {
                         };
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
-                            &island_holes,
+                            island_holes,
                             z_mm,
                             layer_index,
                             h_mm,
@@ -1500,8 +1511,6 @@ impl TesseraStreamingPipeline {
                                 None => &[],
                             }
                         };
-                        let sparse_spacing = (self.profile.inner_wall_width_mm as f64)
-                            / infill_density.clamp(0.05, 1.0);
                         let classifier =
                             solid_pass.build_classifier(above_stack, below_stack, layer_index);
                         let classified = solid_pass.generate_classified_infill_multilayer_with(
@@ -1511,7 +1520,6 @@ impl TesseraStreamingPipeline {
                             layer_index,
                             h_mm,
                             self.profile.inner_wall_width_mm as f64,
-                            sparse_spacing,
                         );
                         let has_roof = classified.iter().any(|b| {
                             b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface"
@@ -1520,14 +1528,10 @@ impl TesseraStreamingPipeline {
                             classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
 
                         if has_roof || has_floor {
-                            // The skin pass owns *where* solid fill is needed; the configured
-                            // pattern owns the sparse core. Its beads are masked against the
-                            // same regions instead of being replaced by the pass's own scanlines.
-                            let mut beads: Vec<crate::ecs_world::ExtrusionBeadComponent> =
-                                classified
-                                    .into_iter()
-                                    .filter(|b| !b.role_tag.starts_with("Infill::"))
-                                    .collect();
+                            // The skin pass owns *where* solid fill is needed and emits only
+                            // those beads; the configured pattern owns the whole sparse core,
+                            // masked against the same regions.
+                            let mut beads = classified;
                             let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
                                 infill_pattern,
                                 &infill_poly,
@@ -2229,9 +2233,11 @@ impl TesseraStreamingPipeline {
                     triangles,
                     layer_idx,
                     total_layers,
-                    InfillPatternKind::Gyroid,
-                    0.20,
-                    120.0,
+                    LayerInfillSpec {
+                        pattern: InfillPatternKind::Gyroid,
+                        density: 0.20,
+                        feedrate_mm_s: 120.0,
+                    },
                 );
                 all_packets.extend(layer_pkts);
             }
@@ -2370,7 +2376,7 @@ mod tests {
         };
         // Execute layers 0..20 to trigger sliding window (SLIDING_WINDOW_LAYERS=16)
         for i in 0..20 {
-            pipe.spawn_contour_perimeters(&[square.clone()], i, 20);
+            pipe.spawn_contour_perimeters(core::slice::from_ref(&square), i, 20);
             let _pkts = pipe.execute_passes_and_compile_layer(i, 200.0);
         }
         // No panic
@@ -2396,9 +2402,11 @@ mod tests {
             &[tri],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2418,9 +2426,11 @@ mod tests {
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2442,9 +2452,11 @@ mod tests {
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2459,23 +2471,27 @@ mod tests {
         };
         // Layer 0 first
         let _pkts0 = pipe.execute_full_layer_with_infill_and_supports(
-            &[square.clone()],
+            core::slice::from_ref(&square),
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         // Layer 1 with same contour (no overhang)
         let pkts1 = pipe.execute_full_layer_with_infill_and_supports(
-            &[square.clone()],
+            core::slice::from_ref(&square),
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts1.is_empty());
         // Layer 2 with smaller contour (overhang scenario)
@@ -2488,9 +2504,11 @@ mod tests {
             &[],
             2,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts2.is_empty());
     }
@@ -2515,9 +2533,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2538,9 +2558,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2559,9 +2581,11 @@ mod tests {
             &[],
             9,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2580,9 +2604,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2601,9 +2627,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2622,9 +2650,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2643,9 +2673,11 @@ mod tests {
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2664,9 +2696,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2685,9 +2719,11 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2706,9 +2742,11 @@ mod tests {
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2726,9 +2764,11 @@ mod tests {
             &[],
             9,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts.is_empty());
     }
@@ -2864,9 +2904,11 @@ mod tests {
             &[],
             0,
             5,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
 
         let mut extrusions = 0usize;

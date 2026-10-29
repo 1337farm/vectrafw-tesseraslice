@@ -149,7 +149,7 @@ impl BrickStackPerimeterPass {
         meta: &PerimeterLoopComponent,
         bead: &mut ExtrusionBeadComponent,
     ) -> Option<(PerimeterLoopComponent, ExtrusionBeadComponent)> {
-        if meta.concentric_ring_index % 2 == 0 {
+        if meta.concentric_ring_index.is_multiple_of(2) {
             return None;
         }
         if !meta.has_lower_neighbor {

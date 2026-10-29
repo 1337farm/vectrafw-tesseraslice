@@ -130,6 +130,12 @@ impl BedLoop {
     }
 }
 
+impl Default for BedLoop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ---------- hotend runaway guard ----------
 /// Stuck-high thermistor while the heater is at full duty: model keeps heating, reading doesn't.
 /// Returns seconds until the safety observer faults (None if never within `max_s`).
@@ -176,7 +182,7 @@ pub fn home_axis_realtime(axis: usize, start_mm: f32, v_mms: f32, latency_us: u3
             dec.feed_subtick(f.gpioa[t], f.gpioc[t]);
             pos += dec.edges[axis] - before;
             sub_us += 25;
-            if sub_us % 100 == 0 {
+            if sub_us.is_multiple_of(100) {
                 let low = pos <= 0;
                 if low && switch_pos == i32::MIN {
                     switch_pos = pos;

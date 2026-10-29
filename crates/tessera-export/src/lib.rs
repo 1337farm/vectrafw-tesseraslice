@@ -60,10 +60,12 @@ mod tests {
             "Analytic move time must exactly equal d/v + v/a = 2.05s"
         );
 
-        let mut config = PrintEstimatorConfig::default();
-        config.accel_limit_mms2 = a;
-        config.max_feedrate_mms = v;
-        config.default_print_mms = v;
+        let config = PrintEstimatorConfig {
+            accel_limit_mms2: a,
+            max_feedrate_mms: v,
+            default_print_mms: v,
+            ..Default::default()
+        };
         let estimator = PrintEstimator::with_config(config);
 
         let bead = ExtrusionBeadComponent {
@@ -201,9 +203,11 @@ mod tests {
         assert!(abs_f64(t_tri - expected_tri) < 1e-6);
 
         // Test with different material density (PETG: 1.27 g/cm3)
-        let mut config = PrintEstimatorConfig::default();
-        config.filament_density_g_cm3 = 1.27;
-        config.filament_cost_per_kg = 25.0;
+        let config = PrintEstimatorConfig {
+            filament_density_g_cm3: 1.27,
+            filament_cost_per_kg: 25.0,
+            ..Default::default()
+        };
         let estimator = PrintEstimator::with_config(config);
 
         let bead = ExtrusionBeadComponent {
@@ -280,8 +284,10 @@ mod tests {
         for layer in 0..5 {
             let mut pkts = Vec::new();
             for seg in 0..10 {
-                let mut p = VirSegmentPacket128::default();
-                p.segment_id = global_seg_id;
+                let mut p = VirSegmentPacket128 {
+                    segment_id: global_seg_id,
+                    ..Default::default()
+                };
                 p.x_c[0] = (layer as f32) * 10.0 + (seg as f32);
                 p.y_c[0] = 50.0;
                 p.z_c[0] = (layer as f32 + 1.0) * 0.20;

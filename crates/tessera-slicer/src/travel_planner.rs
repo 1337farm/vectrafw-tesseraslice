@@ -222,12 +222,12 @@ impl TravelPlanner {
             for (idx, slot) in pool.iter().enumerate() {
                 let Some(u) = slot else { continue };
                 let d_fwd = Self::dist_2d(cursor, u.entry_if(false));
-                if best.map_or(true, |(_, _, bd)| d_fwd < bd) {
+                if best.is_none_or(|(_, _, bd)| d_fwd < bd) {
                     best = Some((idx, false, d_fwd));
                 }
                 if u.reversible {
                     let d_rev = Self::dist_2d(cursor, u.entry_if(true));
-                    if best.map_or(true, |(_, _, bd)| d_rev < bd) {
+                    if best.is_none_or(|(_, _, bd)| d_rev < bd) {
                         best = Some((idx, true, d_rev));
                     }
                 }

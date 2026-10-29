@@ -164,9 +164,7 @@ impl UnderBedStrainLevelingController {
             return false;
         }
         if let BedProbingState::DescendingForContact { grid_x, grid_y, .. } = self.state {
-            if measured_grams >= PROBE_TRIGGER_MIN_GRAMS
-                && measured_grams <= PROBE_TRIGGER_MAX_GRAMS
-            {
+            if (PROBE_TRIGGER_MIN_GRAMS..=PROBE_TRIGGER_MAX_GRAMS).contains(&measured_grams) {
                 self.mesh_z_offsets_nm[grid_x.min(MESH_GRID_DIM - 1)]
                     [grid_y.min(MESH_GRID_DIM - 1)] = latched_z_nm;
                 self.state = BedProbingState::ContactLatched {
@@ -221,5 +219,11 @@ impl UnderBedStrainLevelingController {
         let z0 = z00 + tx * (z10 - z00);
         let z1 = z01 + tx * (z11 - z01);
         (z0 + ty * (z1 - z0)) as i64
+    }
+}
+
+impl Default for UnderBedStrainLevelingController {
+    fn default() -> Self {
+        Self::new()
     }
 }

@@ -7,9 +7,10 @@
 //! Implementation & Approximations:
 //! Uses scanline-based interval decomposition across the active infill contour. Chords are sampled
 //! at sub-millimeter intervals $ds \le w / 2$, and classified against above/below polygon sets.
-//! Contiguous solid segments are emitted as monotonic solid skin (`Skin::SolidTop` / `Skin::SolidBottom`),
-//! while internal core segments are emitted as sparse infill (`Infill::Sparse`), preventing structural
-//! pillowing and maximizing material economy without requiring complex non-manifold CSG booleans.
+//! Contiguous solid segments are emitted as monotonic solid skin (`Skin::SolidTop` / `Skin::SolidBottom`).
+//! Internal core segments are classified as `SparseInternal` but emit nothing here: the configured
+//! infill pattern generator owns sparse fill and only needs the classifier to know where not to go.
+//! This avoids structural pillowing without requiring complex non-manifold CSG booleans.
 
 extern crate alloc;
 use alloc::vec;
@@ -360,6 +361,15 @@ pub struct SolidLayersPass {
     pub config: SolidLayersConfig,
 }
 
+/// Layer position and bead geometry for a classified-infill evaluation.
+#[derive(Clone, Copy, Debug)]
+pub struct ClassifiedInfillSpec {
+    pub z_mm: f64,
+    pub layer_index: u32,
+    pub layer_height_mm: f64,
+    pub width_mm: f64,
+}
+
 impl SolidLayersPass {
     pub const fn new(config: SolidLayersConfig) -> Self {
         Self { config }
@@ -383,18 +393,21 @@ impl SolidLayersPass {
     }
 
     /// Evaluates `contour_current` against multi-layer stacks of preceding and succeeding layer contours,
-    /// generating solid monotonic skin for exposed roofs/floors, monotonic top surface finish, and sparse infill for the core.
+    /// generating solid monotonic skin for exposed roofs/floors and monotonic top surface finish.
+    /// The sparse core is classified but not filled — the pattern generator owns it.
     pub fn generate_classified_infill_multilayer(
         &self,
         contour_current: &PolygonContour2D,
         layers_above: &[Vec<PolygonContour2D>],
         layers_below: &[Vec<PolygonContour2D>],
-        z_mm: f64,
-        layer_index: u32,
-        layer_height_mm: f64,
-        width_mm: f64,
-        sparse_spacing_mm: f64,
+        spec: ClassifiedInfillSpec,
     ) -> Vec<ExtrusionBeadComponent> {
+        let ClassifiedInfillSpec {
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+        } = spec;
         let classifier = self.build_classifier(layers_above, layers_below, layer_index);
         self.generate_classified_infill_multilayer_with(
             &classifier,
@@ -403,7 +416,6 @@ impl SolidLayersPass {
             layer_index,
             layer_height_mm,
             width_mm,
-            sparse_spacing_mm,
         )
     }
 
@@ -417,7 +429,6 @@ impl SolidLayersPass {
         layer_index: u32,
         layer_height_mm: f64,
         width_mm: f64,
-        sparse_spacing_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
         let n_verts = contour_current.vertices.len();
         if n_verts < 3 || width_mm <= 0.05 {
@@ -425,7 +436,7 @@ impl SolidLayersPass {
         }
 
         // Alternate raster angle between +45 deg and -45 deg per layer
-        let angle_rad = if layer_index % 2 == 0 {
+        let angle_rad = if layer_index.is_multiple_of(2) {
             core::f64::consts::FRAC_PI_4
         } else {
             -core::f64::consts::FRAC_PI_4
@@ -489,7 +500,7 @@ impl SolidLayersPass {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-            for pair in s_hits.chunks_exact(2) {
+            for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
                 let chord_len = s1 - s0;
@@ -530,23 +541,21 @@ impl SolidLayersPass {
                             let sub_chord = seg_end_s - seg_start_s;
 
                             if sub_chord >= 0.05 {
-                                let (tag, emit, is_unidirectional) = match k {
+                                // Only solid regions produce beads here. The sparse core is
+                                // classified but left empty: the configured pattern generator
+                                // is the sole owner of sparse infill.
+                                let skin = match k {
                                     InfillRegionKind::TopSurface => {
-                                        ("Skin::TopSurface", true, true)
+                                        Some(("Skin::TopSurface", true))
                                     }
-                                    InfillRegionKind::SolidTop => ("Skin::SolidTop", true, false),
+                                    InfillRegionKind::SolidTop => Some(("Skin::SolidTop", false)),
                                     InfillRegionKind::SolidBottom => {
-                                        ("Skin::SolidBottom", true, false)
+                                        Some(("Skin::SolidBottom", false))
                                     }
-                                    InfillRegionKind::SparseInternal => {
-                                        // Decimate sparse infill scanlines to match sparse_spacing_mm
-                                        let sparse_stride =
-                                            (sparse_spacing_mm / spacing).max(1.0) as usize;
-                                        ("Infill::Sparse", line_counter % sparse_stride == 0, false)
-                                    }
+                                    InfillRegionKind::SparseInternal => None,
                                 };
 
-                                if emit {
+                                if let Some((tag, is_unidirectional)) = skin {
                                     let p_start =
                                         [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
                                     let p_end = [c * nx + seg_end_s * ux, c * ny + seg_end_s * uy];
@@ -617,12 +626,14 @@ impl SolidLayersPass {
         contour_current: &PolygonContour2D,
         contours_above: &[PolygonContour2D],
         contours_below: &[PolygonContour2D],
-        z_mm: f64,
-        layer_index: u32,
-        layer_height_mm: f64,
-        width_mm: f64,
-        sparse_spacing_mm: f64,
+        spec: ClassifiedInfillSpec,
     ) -> Vec<ExtrusionBeadComponent> {
+        let ClassifiedInfillSpec {
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+        } = spec;
         let above_stack = if contours_above.is_empty() {
             alloc::vec![]
         } else {
@@ -637,11 +648,12 @@ impl SolidLayersPass {
             contour_current,
             &above_stack,
             &below_stack,
-            z_mm,
-            layer_index,
-            layer_height_mm,
-            width_mm,
-            sparse_spacing_mm,
+            ClassifiedInfillSpec {
+                z_mm,
+                layer_index,
+                layer_height_mm,
+                width_mm,
+            },
         )
     }
 }
@@ -692,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn test_classifier_matches_emitted_skin_and_sparse_beads() {
+    fn test_classifier_matches_emitted_skin_beads() {
         let layer0 = make_square(100.0, 100.0, 10.0);
         let layer1 = make_square(100.0, 100.0, 5.0);
         let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
@@ -700,7 +712,15 @@ mod tests {
         let below = vec![vec![layer0.clone()]];
 
         let beads = pass.generate_classified_infill_multilayer(
-            &layer0, &above, &below, 0.40, 1, 0.20, 0.40, 2.00,
+            &layer0,
+            &above,
+            &below,
+            ClassifiedInfillSpec {
+                z_mm: 0.40,
+                layer_index: 1,
+                layer_height_mm: 0.20,
+                width_mm: 0.40,
+            },
         );
         let classifier = pass.build_classifier(&above, &below, 1);
         assert!(!beads.is_empty());
@@ -715,11 +735,7 @@ mod tests {
                     "{} bead midpoint {mid:?} must classify solid",
                     bead.role_tag
                 ),
-                "Infill::Sparse" => assert!(
-                    !classifier.is_solid(mid),
-                    "sparse bead midpoint {mid:?} must not classify solid"
-                ),
-                _ => {}
+                other => panic!("the skin pass must emit only skin beads, got {other}"),
             }
         }
     }
@@ -789,11 +805,12 @@ mod tests {
             },
             &[],
             &[],
-            0.2,
-            0,
-            0.2,
-            0.4,
-            2.0,
+            ClassifiedInfillSpec {
+                z_mm: 0.2,
+                layer_index: 0,
+                layer_height_mm: 0.2,
+                width_mm: 0.4,
+            },
         );
         assert!(beads.is_empty());
     }
@@ -808,11 +825,12 @@ mod tests {
             },
             &[],
             &[],
-            0.2,
-            0,
-            0.2,
-            0.4,
-            2.0,
+            ClassifiedInfillSpec {
+                z_mm: 0.2,
+                layer_index: 0,
+                layer_height_mm: 0.2,
+                width_mm: 0.4,
+            },
         );
         assert!(beads.is_empty());
     }
@@ -830,13 +848,14 @@ mod tests {
         // The entire base has nothing below -> SolidBottom everywhere
         let beads_l0 = pass.generate_classified_infill(
             &layer0,
-            &[layer1.clone()],
+            core::slice::from_ref(&layer1),
             &[],
-            0.20,
-            0,
-            0.20,
-            0.40,
-            2.00,
+            ClassifiedInfillSpec {
+                z_mm: 0.20,
+                layer_index: 0,
+                layer_height_mm: 0.20,
+                width_mm: 0.40,
+            },
         );
 
         assert!(!beads_l0.is_empty());
@@ -852,29 +871,39 @@ mod tests {
         // Region inside central 10x10 is covered from above -> SparseInternal
         let beads_l0_with_base = pass.generate_classified_infill(
             &layer0,
-            &[layer1],
-            &[layer0.clone()], // Fully supported below
+            core::slice::from_ref(&layer1),
+            core::slice::from_ref(&layer0),
+            ClassifiedInfillSpec {
+        z_mm: // Fully supported below
             0.40,
-            1,
-            0.20,
-            0.40,
-            2.00,
+        layer_index: 1,
+        layer_height_mm: 0.20,
+        width_mm: 0.40,
+    },
         );
 
         let has_solid_top_roof = beads_l0_with_base
             .iter()
             .any(|b| b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface");
-        let has_sparse = beads_l0_with_base
-            .iter()
-            .any(|b| b.role_tag == "Infill::Sparse");
 
         assert!(
             has_solid_top_roof,
             "Stepped ledge must require solid top skin"
         );
+
+        // The covered core is classified sparse, and the pass contributes no beads to it.
+        let above = [vec![layer1]];
+        let below = [vec![layer0.clone()]];
+        let classifier = pass.build_classifier(&above, &below, 1);
+        assert_eq!(
+            classifier.kind_at([100.0, 100.0]),
+            InfillRegionKind::SparseInternal
+        );
         assert!(
-            has_sparse,
-            "Central core covered by upper layer must receive sparse infill"
+            beads_l0_with_base
+                .iter()
+                .all(|b| !b.role_tag.starts_with("Infill::")),
+            "the sparse core is left to the pattern generator"
         );
     }
 
@@ -901,47 +930,54 @@ mod tests {
             &layer0,
             &layers_above,
             &layers_below,
-            0.20,
-            1,
-            0.20,
-            0.40,
-            2.00,
+            ClassifiedInfillSpec {
+                z_mm: 0.20,
+                layer_index: 1,
+                layer_height_mm: 0.20,
+                width_mm: 0.40,
+            },
         );
 
         let has_subsurface_solid_top = beads.iter().any(|b| b.role_tag == "Skin::SolidTop");
-        let has_sparse = beads.iter().any(|b| b.role_tag == "Infill::Sparse");
 
         assert!(
             has_subsurface_solid_top,
             "Multi-layer lookahead must propagate solid skin down through solid_layers_top substrate"
         );
         assert!(
-            has_sparse,
-            "Center core covered by layer 2 must receive sparse infill"
+            beads.iter().all(|b| !b.role_tag.starts_with("Infill::")),
+            "the skin pass must not emit infill beads"
+        );
+
+        let classifier = pass.build_classifier(&layers_above, &layers_below, 1);
+        assert_eq!(
+            classifier.kind_at([100.0, 100.0]),
+            InfillRegionKind::SparseInternal,
+            "the center core covered by layer 2 is sparse"
         );
     }
 
     #[test]
-    fn test_pure_vertical_prism_interior_is_sparse() {
+    fn test_pure_vertical_prism_emits_no_skin() {
         // When all above and below layers match current layer, no roofs or floors exist
         let square = make_square(100.0, 100.0, 10.0);
         let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
 
         let beads = pass.generate_classified_infill(
             &square,
-            &[square.clone()],
-            &[square.clone()],
-            0.60,
-            2,
-            0.20,
-            0.40,
-            2.00,
+            core::slice::from_ref(&square),
+            core::slice::from_ref(&square),
+            ClassifiedInfillSpec {
+                z_mm: 0.60,
+                layer_index: 2,
+                layer_height_mm: 0.20,
+                width_mm: 0.40,
+            },
         );
 
-        assert!(!beads.is_empty());
-        // All beads in a fully supported/covered vertical prism core should be sparse infill
-        for bead in &beads {
-            assert_eq!(bead.role_tag, "Infill::Sparse");
-        }
+        assert!(
+            beads.is_empty(),
+            "a fully covered prism needs no skin; the pattern generator fills its core"
+        );
     }
 }

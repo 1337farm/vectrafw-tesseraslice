@@ -8,6 +8,7 @@
 
 extern crate alloc;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// Standard FAT/MBR sector size in bytes.
@@ -92,11 +93,11 @@ impl Fat32BootRecord {
             sector_count: 0,
         }; 4];
 
-        for i in 0..4 {
+        for (i, partition) in partitions.iter_mut().enumerate() {
             let offset = MBR_PARTITION_TABLE_OFFSET + i * 16;
             let mut raw = [0u8; 16];
             raw.copy_from_slice(&sector[offset..offset + 16]);
-            partitions[i] = MbrPartitionEntry::parse_raw(&raw);
+            *partition = MbrPartitionEntry::parse_raw(&raw);
         }
 
         Ok(partitions)
@@ -354,8 +355,7 @@ impl VslabDiskRing {
     /// Initializes a circular `.vslab` swap arena at `base_lba` with `ring_capacity_blocks` storage units.
     pub fn new(base_lba: u32, ring_capacity_blocks: u32) -> Self {
         let cap = ring_capacity_blocks.max(16) as usize;
-        let mut generation_counters = Vec::with_capacity(cap);
-        generation_counters.resize(cap, 0);
+        let generation_counters = vec![0u32; cap];
 
         Self {
             base_lba,

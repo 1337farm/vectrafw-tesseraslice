@@ -169,7 +169,7 @@ pub fn atan2_f32(y: f32, x: f32) -> f32 {
     let poly = t
         * (0.99997726
             + t2 * (-0.33262347
-                + t2 * (0.19354346 + t2 * (-0.11643287 + t2 * (0.05265332 - 0.01172120 * t2)))));
+                + t2 * (0.19354346 + t2 * (-0.11643287 + t2 * (0.05265332 - 0.011_721_2 * t2)))));
 
     let mut angle = if invert { PI * 0.5 - poly } else { poly };
 
@@ -231,13 +231,7 @@ pub fn hypot_f32(x: f32, y: f32) -> f32 {
 /// Inverse sine approximation for `f32` via `atan2_f32(x, sqrt_f32(max(0.0, 1.0 - x * x)))`.
 #[inline]
 pub fn asin_f32(x: f32) -> f32 {
-    let x_clamped = if x > 1.0 {
-        1.0
-    } else if x < -1.0 {
-        -1.0
-    } else {
-        x
-    };
+    let x_clamped = x.clamp(-1.0, 1.0);
     let rad = 1.0 - x_clamped * x_clamped;
     let safe_rad = if rad > 0.0 { rad } else { 0.0 };
     atan2_f32(x_clamped, sqrt_f32(safe_rad))
@@ -246,13 +240,7 @@ pub fn asin_f32(x: f32) -> f32 {
 /// Inverse cosine approximation for `f32` via `atan2_f32(sqrt_f32(max(0.0, 1.0 - x * x)), x)`.
 #[inline]
 pub fn acos_f32(x: f32) -> f32 {
-    let x_clamped = if x > 1.0 {
-        1.0
-    } else if x < -1.0 {
-        -1.0
-    } else {
-        x
-    };
+    let x_clamped = x.clamp(-1.0, 1.0);
     let rad = 1.0 - x_clamped * x_clamped;
     let safe_rad = if rad > 0.0 { rad } else { 0.0 };
     atan2_f32(sqrt_f32(safe_rad), x_clamped)

@@ -21,7 +21,7 @@
 use vectra_core::math::{abs_f32, exp_f32, pow_f32, PI};
 
 /// Universal gas constant $R \approx 8.314462618\text{ J}/(\text{mol}\cdot\text{K})$.
-pub const UNIVERSAL_GAS_CONSTANT_R: f32 = 8.314462618;
+pub const UNIVERSAL_GAS_CONSTANT_R: f32 = 8.314_463;
 
 /// Supported polymer families with audited rheology and thermal constants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

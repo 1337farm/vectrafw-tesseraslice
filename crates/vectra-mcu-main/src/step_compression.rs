@@ -230,7 +230,7 @@ pub fn unpack_nibble_step_batch(
         if dx > 0 {
             mask_c |= 1 << 0; // Set PC0 high (X Forward Dir)
         } else if dx < 0 {
-            mask_c |= 1 << (0 + 16); // Reset PC0 low (X Reverse Dir)
+            mask_c |= 1 << 16; // Reset PC0 low (X Reverse Dir)
         }
 
         gpioa_out[t] = mask_a;

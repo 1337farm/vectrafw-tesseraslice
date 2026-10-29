@@ -17,9 +17,10 @@
 use vectra_core::math::sqrt_f64;
 
 /// Which vertex of a closed loop becomes the seam.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SeamPolicy {
     /// Sharpest corner, biased toward the previous layer's seam. The default.
+    #[default]
     SharpestCornerAligned,
     /// The vertex with the sharpest convex turn, wherever the last seam was.
     SharpestCorner,
@@ -28,12 +29,6 @@ pub enum SeamPolicy {
     Aligned,
     /// The highest `+Y` vertex, ties broken toward `+X`.
     Rear,
-}
-
-impl Default for SeamPolicy {
-    fn default() -> Self {
-        SeamPolicy::SharpestCornerAligned
-    }
 }
 
 /// Normalized dot product of the incoming and outgoing edges at every vertex.

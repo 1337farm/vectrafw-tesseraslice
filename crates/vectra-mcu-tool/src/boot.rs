@@ -42,8 +42,8 @@ pub fn compute_vector_table_image(initial_sp: u32, reset_handler: u32) -> [u32; 
     let mut table = [0u32; VECTOR_TABLE_SIZE];
     let default_handler_addr = (APP_VECTOR_TABLE_BASE + 0x200) | 1;
 
-    for i in 1..VECTOR_TABLE_SIZE {
-        table[i] = default_handler_addr;
+    for slot in table.iter_mut().skip(1) {
+        *slot = default_handler_addr;
     }
 
     table[VECTOR_INITIAL_SP_SLOT] = initial_sp;
@@ -83,7 +83,7 @@ pub fn validate_against_flash_iap(image: &[u32]) -> bool {
     let reset_handler = image[VECTOR_RESET_SLOT];
 
     // Initial SP must be within SRAM (144 KB) and 4-byte aligned
-    if initial_sp < SRAM_BASE || initial_sp > SRAM_END || (initial_sp & 0x03) != 0 {
+    if !(SRAM_BASE..=SRAM_END).contains(&initial_sp) || (initial_sp & 0x03) != 0 {
         return false;
     }
 
@@ -94,7 +94,7 @@ pub fn validate_against_flash_iap(image: &[u32]) -> bool {
 
     // Reset handler code address must be within application Flash space
     let target_addr = reset_handler & !0x01;
-    if target_addr < APP_VECTOR_TABLE_BASE || target_addr >= FLASH_END {
+    if !(APP_VECTOR_TABLE_BASE..FLASH_END).contains(&target_addr) {
         return false;
     }
 
@@ -117,7 +117,7 @@ pub use crate::adxl345_lockin::{
     AccelEllipsoidCal, Adxl345EboardSpiConfig, SpatialLockInDemodulator,
 };
 pub use crate::lis2dw12::Lis2dw12PingPongDmaBuffer;
-use vectra_core::cobs_wire::{cobs_encode_slice, AccelTelemetryBatch};
+use vectra_core::cobs_wire::{cobs_encode_slice, AccelTelemetryBatch, WireError};
 
 /// Size of a 16-sample raw 3-axis accelerometer DMA burst buffer (16 * 6 bytes = 96 bytes).
 pub const SPI1_DMA_BURST_SIZE: usize = 96;
@@ -129,12 +129,12 @@ pub fn pack_spi1_dma_batch(
     dma_bytes: &[u8; SPI1_DMA_BURST_SIZE],
 ) -> AccelTelemetryBatch {
     let mut samples = [[0i16; 3]; 16];
-    for i in 0..16 {
+    for (i, sample) in samples.iter_mut().enumerate() {
         let offset = i * 6;
         let x = i16::from_le_bytes([dma_bytes[offset], dma_bytes[offset + 1]]);
         let y = i16::from_le_bytes([dma_bytes[offset + 2], dma_bytes[offset + 3]]);
         let z = i16::from_le_bytes([dma_bytes[offset + 4], dma_bytes[offset + 5]]);
-        samples[i] = [x, y, z];
+        *sample = [x, y, z];
     }
     let mut batch = AccelTelemetryBatch::new(seq_num, start_timestamp_us, samples);
     batch.seal();
@@ -162,14 +162,14 @@ pub fn pack_batch_bytes(batch: &AccelTelemetryBatch) -> [u8; AccelTelemetryBatch
 pub fn emit_cobs_telemetry_batch(
     batch: &AccelTelemetryBatch,
     out_buf: &mut [u8],
-) -> Result<usize, ()> {
+) -> Result<usize, WireError> {
     let raw = pack_batch_bytes(batch);
     let encoded_len = cobs_encode_slice(&raw, out_buf)?;
     if encoded_len < out_buf.len() {
         out_buf[encoded_len] = 0x00; // COBS frame delimiter
         Ok(encoded_len + 1)
     } else {
-        Err(())
+        Err(WireError::BufferTooSmall)
     }
 }
 

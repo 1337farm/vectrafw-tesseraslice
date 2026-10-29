@@ -23,6 +23,12 @@ pub struct FixedResponseBuffer<const N: usize> {
     pub len: usize,
 }
 
+impl<const N: usize> Default for FixedResponseBuffer<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const N: usize> FixedResponseBuffer<N> {
     pub const fn new() -> Self {
         Self {

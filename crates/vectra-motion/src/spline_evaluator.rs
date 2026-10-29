@@ -466,15 +466,13 @@ pub struct KinodynamicCeilingResult {
     pub bead_area_mm2: f64,
 }
 
+/// Position and the first five parametric derivatives, each as `[x, y, z]`.
+pub type QuinticJet = ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3]);
+
 /// Deterministic Horner jet evaluating position $\mathbf{P}(u)$ and all 5 parametric derivatives
 /// $\mathbf{d}_1 \dots \mathbf{d}_5$ in 45 multiply-accumulates (VMLA) without heap allocation.
 #[inline(always)]
-pub fn horner_quintic_jet_3d(
-    u: f64,
-    xc: &[f32; 6],
-    yc: &[f32; 6],
-    zc: &[f32; 6],
-) -> ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3]) {
+pub fn horner_quintic_jet_3d(u: f64, xc: &[f32; 6], yc: &[f32; 6], zc: &[f32; 6]) -> QuinticJet {
     let mut p0 = [xc[5] as f64, yc[5] as f64, zc[5] as f64];
     let mut p1 = [0.0f64; 3];
     let mut p2 = [0.0f64; 3];

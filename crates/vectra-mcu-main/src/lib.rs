@@ -511,7 +511,7 @@ mod tests {
 
         // Subtick 0: x = -8 (PB15 high, PC0 low dir), y = 0 (PA3 low), z = -2 (PC4 high, PA7 low dir)
         assert_ne!(gpiob[0] & (1 << 15), 0); // PB15 set (X step)
-        assert_ne!(gpioc[0] & (1 << (0 + 16)), 0); // PC0 reset (X rev dir)
+        assert_ne!(gpioc[0] & (1 << 16), 0); // PC0 reset (X rev dir)
         assert_ne!(gpioa[0] & (1 << (3 + 16)), 0); // PA3 reset (Y idle)
         assert_ne!(gpioc[0] & (1 << 4), 0); // PC4 set (Z step)
         assert_ne!(gpioa[0] & (1 << (7 + 16)), 0); // PA7 reset (Z rev dir)
@@ -621,13 +621,19 @@ mod tests {
         assert_eq!(journal.next_write_offset, 0);
 
         // 2. Modify settings and save
-        let mut custom_settings = PrinterSettings::default();
-        custom_settings.hotend_kp = 18.5;
-        custom_settings.hotend_ki = 1.15;
-        custom_settings.hotend_kd = 26.0;
-        custom_settings.pressure_advance_k = 0.038;
-        custom_settings.z_offset_mm = -0.125;
-        custom_settings.bed_mesh_5x5_z_nm[2][2] = 45_000;
+        let mut custom_settings = PrinterSettings {
+            hotend_kp: 18.5,
+            hotend_ki: 1.15,
+            hotend_kd: 26.0,
+            pressure_advance_k: 0.038,
+            z_offset_mm: -0.125,
+            bed_mesh_5x5_z_nm: {
+                let mut mesh = [[0i32; 5]; 5];
+                mesh[2][2] = 45_000;
+                mesh
+            },
+            ..Default::default()
+        };
 
         let gen1 = journal
             .save_settings(&custom_settings)

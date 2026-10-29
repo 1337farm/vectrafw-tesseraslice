@@ -79,13 +79,7 @@ impl ResonanceSweepAnalyzer {
     /// Phase integral: $\phi(t) = 2\pi (f_0 \cdot t + \frac{1}{2} k \cdot t^2)$.
     /// Acceleration: $a(t) = A \cdot \sin(\phi(t))$.
     pub fn sample_chirp_excitation_accel_mms2(&self, elapsed_sec: f32) -> (f32, f32) {
-        let t = if elapsed_sec <= 0.0 {
-            0.0
-        } else if elapsed_sec >= CHIRP_DURATION_SEC {
-            CHIRP_DURATION_SEC
-        } else {
-            elapsed_sec
-        };
+        let t = elapsed_sec.clamp(0.0, CHIRP_DURATION_SEC);
 
         let current_freq = self.start_freq_hz + self.chirp_rate_hz_s * t;
         // Phase phi(t) = 2*PI*(f0*t + 0.5*k*t^2)
@@ -163,10 +157,10 @@ impl ResonanceSweepAnalyzer {
         let mut max_power = -1.0f32;
         let mut peak_idx = 0usize;
 
-        for i in 0..num_bins {
+        for (i, power) in powers.iter_mut().enumerate().take(num_bins) {
             let freq = (start_f + i as i32) as f32;
             let p = Self::evaluate_goertzel_power(samples_mg, sample_rate_hz, freq);
-            powers[i] = p;
+            *power = p;
             if p > max_power {
                 max_power = p;
                 peak_idx = i;
