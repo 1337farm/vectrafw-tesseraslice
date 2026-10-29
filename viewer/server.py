@@ -13,12 +13,16 @@ import sys
 import json
 import html
 import logging
+import time
 from datetime import datetime, timezone
 from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 PORT = 8080
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(DIRECTORY, "viewer_errors.log")
+
+# Rate limiting
+IP_REQUEST_TIMES = {}
 
 # Rotate log file if > 5 MB
 if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 5 * 1024 * 1024:
@@ -94,6 +98,9 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net")
         super().end_headers()
 
     def do_OPTIONS(self):
@@ -156,6 +163,14 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         elif self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
             self.handle_slice_stream()
         elif self.path == "/api/slice":
+            client_ip = self.client_address[0]
+            current_time = time.time()
+            last_time = IP_REQUEST_TIMES.get(client_ip, 0)
+            if current_time - last_time < 5.0:
+                self.send_error(429, "Too Many Requests")
+                return
+            IP_REQUEST_TIMES[client_ip] = current_time
+
             import subprocess
             logger.info("Executing live slice job: vectra-cli slice 3d_benchy.stl benchy.vir...")
             root_dir = os.path.dirname(DIRECTORY)
@@ -193,6 +208,14 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
 
     def handle_slice_stream(self):
         """Streams real-time raw slicing & optimization stages and individual layer toolpaths via Server-Sent Events (SSE)."""
+        client_ip = self.client_address[0]
+        current_time = time.time()
+        last_time = IP_REQUEST_TIMES.get(client_ip, 0)
+        if current_time - last_time < 5.0:
+            self.send_error(429, "Too Many Requests")
+            return
+        IP_REQUEST_TIMES[client_ip] = current_time
+
         import subprocess
         is_optimize = "/api/optimize-stream" in self.path or "optimize" in self.path
         cmd_name = "optimize" if is_optimize else "slice"
