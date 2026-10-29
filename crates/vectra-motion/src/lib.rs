@@ -412,6 +412,48 @@ mod tests {
     }
 
     #[test]
+    fn test_closed_loop_active_vibration_damper_saturation_burst() {
+        use super::vibration_control::*;
+        let mut damper = ClosedLoopActiveVibrationDamper::ad5m_default();
+        let max_v = damper.max_correction_mm_s;
+        let dt = 0.00025; // 4 kHz
+
+        let a_cmd = [0.0, 0.0];
+        let a_meas_burst = [500_000.0, -500_000.0]; // Huge saturating burst
+
+        for _ in 0..100 {
+            let correction = damper.update_damping(a_meas_burst, a_cmd, dt);
+            assert!(
+                correction[0].abs() <= max_v,
+                "X damping correction {} exceeded max {} mm/s",
+                correction[0],
+                max_v
+            );
+            assert!(
+                correction[1].abs() <= max_v,
+                "Y damping correction {} exceeded max {} mm/s",
+                correction[1],
+                max_v
+            );
+        }
+
+        // At this point, the leaky integrator is saturated and correction must be strictly clamped
+        let final_correction = damper.update_damping(a_meas_burst, a_cmd, dt);
+        assert!(
+            (final_correction[0].abs() - max_v).abs() < 1e-6,
+            "Damper failed to strictly clamp X to max_v. Expected {}, got {}",
+            max_v,
+            final_correction[0].abs()
+        );
+        assert!(
+            (final_correction[1].abs() - max_v).abs() < 1e-6,
+            "Damper failed to strictly clamp Y to max_v. Expected {}, got {}",
+            max_v,
+            final_correction[1].abs()
+        );
+    }
+
+    #[test]
     fn test_vibration_control_notch_skew_vfa_and_skyhook() {
         use super::vibration_control::*;
         use vectra_core::math::{abs_f32, sin_f32, TAU};
