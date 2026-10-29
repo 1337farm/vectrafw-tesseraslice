@@ -199,13 +199,11 @@ impl StallGuardTuner {
                 min_clearance = clearance;
             }
 
-            if sg <= trigger_level {
-                if !stall_detected {
-                    stall_detected = true;
-                    stall_trigger_idx = Some(idx);
-                    if idx < expected_impact_start_idx {
-                        false_trigger = true;
-                    }
+            if sg <= trigger_level && !stall_detected {
+                stall_detected = true;
+                stall_trigger_idx = Some(idx);
+                if idx < expected_impact_start_idx {
+                    false_trigger = true;
                 }
             }
         }

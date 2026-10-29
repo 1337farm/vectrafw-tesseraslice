@@ -96,7 +96,7 @@ pub fn parse_usize_no_std(s: &str) -> Option<usize> {
     }
     let mut val = 0usize;
     for &b in bytes {
-        if b < b'0' || b > b'9' {
+        if !b.is_ascii_digit() {
             return None;
         }
         val = val.checked_mul(10)?.checked_add((b - b'0') as usize)?;

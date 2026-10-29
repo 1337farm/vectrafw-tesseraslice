@@ -212,6 +212,10 @@ impl Smhc2EmmcController {
     pub const CMD18_READ_MULTIPLE_BLOCK: u8 = 18;
     pub const CMD25_WRITE_MULTIPLE_BLOCK: u8 = 25;
 
+    /// # Safety
+    ///
+    /// Must be called once during single-threaded boot, before any other core or interrupt
+    /// handler touches these registers, and never concurrently with peripheral initialisation.
     pub unsafe fn init() {
         use core::ptr::{read_volatile, write_volatile};
         let ccu_base = vectra_core::hardware_map::t113_s3::CCU_BASE as *mut u32;
@@ -283,6 +287,12 @@ pub struct SdioWifiController {
     pub state: Wpa2FourWayHandshakeState,
     pub ptk_installed: bool,
     pub tx_pn_counter: u64,
+}
+
+impl Default for SdioWifiController {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SdioWifiController {
@@ -489,11 +499,20 @@ pub const PORTD_BASE: usize = 0x0200_0090;
 
 impl PortDRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn portd<'a>() -> &'a Self {
         Self::from_base(PORTD_BASE)
     }
@@ -544,11 +563,20 @@ impl TconLcdRegisterBlock {
     pub const TCON_LCD_BASE_ADDR: usize = TCON_LCD_BASE;
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn tcon_lcd<'a>() -> &'a Self {
         Self::from_base(TCON_LCD_BASE)
     }
@@ -586,11 +614,20 @@ impl De2RegisterBlock {
     pub const DE2_BASE_ADDR: usize = DE2_BASE;
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn de2<'a>() -> &'a Self {
         Self::from_base(DE2_BASE)
     }
@@ -672,11 +709,20 @@ pub const EHCI_OPERATIONAL_BASE: usize = 0x0410_1010;
 
 impl EhciOperationalRegisters {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn ehci<'a>() -> &'a Self {
         Self::from_base(EHCI_OPERATIONAL_BASE)
     }

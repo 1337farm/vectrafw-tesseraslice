@@ -59,7 +59,7 @@ fn main() {
         }
 
         // Pack 2 4-bit alpha values per byte.
-        for chunk in bitmap.chunks_exact(2) {
+        for chunk in bitmap.as_chunks::<2>().0 {
             let p0 = chunk[0] & 0x0F;
             let p1 = chunk[1] & 0x0F;
             let packed = (p0 << 4) | p1;

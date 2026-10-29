@@ -23,7 +23,7 @@ use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use tessera_slicer::overhang_support::OverhangSupportPass;
-use tessera_slicer::pipeline::{AutoMeshTelemetry, TesseraStreamingPipeline};
+use tessera_slicer::pipeline::{AutoMeshTelemetry, LayerInfillSpec, TesseraStreamingPipeline};
 use tessera_slicer::plugin_hooks::{
     HookExecutionContext, SlicerHookStage, SlicerPluginHook, SlicerPluginManager,
 };
@@ -293,6 +293,9 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
         .collect())
 }
 
+/// One STL facet: its three vertex positions and the source attribute word.
+type RawTriangle = ([[f32; 3]; 3], u16);
+
 /// Parses ASCII STL textual payload into raw floating-point triangles without quantizing.
 ///
 /// Raw vertices are preserved bit-exactly so the Pass-1 AABB scan and auto-centering
@@ -300,7 +303,7 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
 /// (`QuantizedTriangleMicron::from_mm` clamps out-of-envelope coordinates, which would
 /// irreversibly crush CAD-world models — e.g. an origin-centered $x \in [-50, 50]$ —
 /// before any centering could be applied.)
-fn parse_ascii_stl_raw_triangles(bytes: &[u8]) -> Result<Vec<([[f32; 3]; 3], u16)>, &'static str> {
+fn parse_ascii_stl_raw_triangles(bytes: &[u8]) -> Result<Vec<RawTriangle>, &'static str> {
     let s = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 ASCII STL stream")?;
     let mut words = s.split_whitespace();
     let mut triangles = Vec::new();
@@ -666,9 +669,11 @@ where
             &triangles[b_start..b_end],
             layer_idx,
             total_layers,
-            InfillPatternKind::Gyroid,
-            0.20,
-            120.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Gyroid,
+                density: 0.20,
+                feedrate_mm_s: 120.0,
+            },
         );
 
         if !layer_packets.is_empty() {
@@ -684,14 +689,13 @@ where
             .collect();
         let sorted_layer_ids = pipeline.world.topological_sort_entities(&raw_layer_ids);
 
-        let layer_beads_for_this_layer;
         let mut unoptimized_beads = Vec::new();
         for id in sorted_layer_ids {
             if let Some(bead) = pipeline.world.beads.get(&id) {
                 unoptimized_beads.push(bead.clone());
             }
         }
-        if pipeline.profile.enable_travel_opt {
+        let layer_beads_for_this_layer = if pipeline.profile.enable_travel_opt {
             let planner = tessera_slicer::travel_planner::TravelPlanner::new(
                 tessera_slicer::travel_planner::TravelPlannerConfig::new_default(),
             );
@@ -724,7 +728,7 @@ where
                 }
             }
             pipeline.last_layer_exit_xy = current_exit;
-            layer_beads_for_this_layer = ordered;
+            ordered
         } else {
             // Match the packet order used by the slicer: adhesion/other, then every
             // perimeter wall, then infill/skin. Skin anchors into a wall that is
@@ -734,8 +738,8 @@ where
                 groups[tessera_slicer::pipeline::print_order_rank(bead.role_tag) as usize]
                     .push(bead);
             }
-            layer_beads_for_this_layer = groups.into_iter().flatten().collect();
-        }
+            groups.into_iter().flatten().collect()
+        };
 
         let current_layer = tessera_export::LayerBeads {
             layer_index: layer_idx,
@@ -1169,15 +1173,10 @@ pub fn run_closed_loop_hil_simulation(
             // Mainboard UART delta-step frame dispatch
             let uart_frame = [
                 0xB1u8,
-                da as i8 as u8,
-                db as i8 as u8,
-                dz as i8 as u8,
-                vectra_core::math::crc8_tmc2209(&[
-                    0xB1u8,
-                    da as i8 as u8,
-                    db as i8 as u8,
-                    dz as i8 as u8,
-                ]),
+                da as u8,
+                db as u8,
+                dz as u8,
+                vectra_core::math::crc8_tmc2209(&[0xB1u8, da as u8, db as u8, dz as u8]),
             ];
             let _ = mainboard_exec.process_uart5_frame(&uart_frame);
 
@@ -1580,8 +1579,22 @@ pub fn run_full_featured_enterprise_pipeline_verification() -> EnterpriseSystemA
         signed_area_mm2: 400.0,
     };
     let cooling_pass = CoolingFinPass::ad5m_default();
-    let _l0_fins = cooling_pass.run_pass(&mut world, &[test_contour.clone()], 0, 0.20, 0.20, 0.45);
-    let _l1_fins = cooling_pass.run_pass(&mut world, &[test_contour.clone()], 1, 0.40, 0.20, 0.45);
+    let _l0_fins = cooling_pass.run_pass(
+        &mut world,
+        std::slice::from_ref(&test_contour),
+        0,
+        0.20,
+        0.20,
+        0.45,
+    );
+    let _l1_fins = cooling_pass.run_pass(
+        &mut world,
+        std::slice::from_ref(&test_contour),
+        1,
+        0.40,
+        0.20,
+        0.45,
+    );
 
     let mouse_ear_fins_layer0 = world
         .beads
@@ -2053,7 +2066,7 @@ pub fn run_userspace_bridge_daemon(
         stats.mainboard_frames_sent += 1;
 
         // Process Toolhead UART1 packet
-        if tick % 4 == 0 {
+        if tick.is_multiple_of(4) {
             stats.toolhead_packets_received += 1;
             // Feed synthetic accelerometer sample during homing / print
             core1.update_measured_accel([0.0, 0.0]);
@@ -2075,7 +2088,7 @@ pub fn run_userspace_bridge_daemon(
         }
 
         // 100 Hz Thermal and Safety housekeeping (every 40 ticks = 10 ms)
-        if tick % 40 == 0 {
+        if tick.is_multiple_of(40) {
             stats.thermal_ticks_executed += 1;
             let _ = coordinator.update_thermal_settling(215.0, 60.0);
         }
@@ -2165,9 +2178,9 @@ mod tests {
 
         assert!(!contours[0].is_empty(), "lower box must produce contours");
         assert!(!contours[19].is_empty(), "upper box must produce contours");
-        for layer in 5..14 {
+        for (layer, contour) in contours.iter().enumerate().take(14).skip(5) {
             assert!(
-                contours[layer].is_empty(),
+                contour.is_empty(),
                 "layer {} (z={:.1}) lies in the air gap and must stay empty",
                 layer,
                 (layer as f64 + 1.0) * 0.2
@@ -2498,16 +2511,16 @@ mod tests {
                 let y = v[1] as f32 * 0.004;
                 let z = v[2] as f32 * 0.004;
                 assert!(
-                    x >= 99.9 && x <= 120.1,
+                    (99.9..=120.1).contains(&x),
                     "Centered X must be in [100, 120], got {}",
                     x
                 );
                 assert!(
-                    y >= 99.9 && y <= 120.1,
+                    (99.9..=120.1).contains(&y),
                     "Centered Y must be in [100, 120], got {}",
                     y
                 );
-                assert!(z >= -0.01 && z <= 5.01, "Z must be grounded, got {}", z);
+                assert!((-0.01..=5.01).contains(&z), "Z must be grounded, got {}", z);
             }
         }
     }
@@ -2531,12 +2544,12 @@ mod tests {
                 let x = v[0] as f32 * 0.004;
                 let y = v[1] as f32 * 0.004;
                 assert!(
-                    x >= 104.9 && x <= 115.1,
+                    (104.9..=115.1).contains(&x),
                     "Centered X must be in [105, 115], got {}",
                     x
                 );
                 assert!(
-                    y >= 104.9 && y <= 115.1,
+                    (104.9..=115.1).contains(&y),
                     "Centered Y must be in [105, 115], got {}",
                     y
                 );

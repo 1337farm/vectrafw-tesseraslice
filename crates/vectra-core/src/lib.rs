@@ -39,9 +39,9 @@ mod tests {
         );
 
         // 3. Explicit Silicon & Hardware Negative Constraints
-        assert!(t113_s3::HAS_CADENCE_HIFI4_DSP);
-        assert!(!toolhead_eboard::HAS_NOZZLE_LOAD_CELL);
-        assert!(n32g455_mainboard::CHAMBER_FAN_PIN_PC6_POPULATED);
+        const { assert!(t113_s3::HAS_CADENCE_HIFI4_DSP) };
+        const { assert!(!toolhead_eboard::HAS_NOZZLE_LOAD_CELL) };
+        const { assert!(n32g455_mainboard::CHAMBER_FAN_PIN_PC6_POPULATED) };
 
         // 4. Audited Y/Z Stepper and TIM1 40 kHz DMA constants
         assert_eq!(n32g455_mainboard::Y_STEP_PIN, 3); // PA3
@@ -110,9 +110,9 @@ mod tests {
     #[test]
     fn test_hlist_lifecycle_extension_monomorphization() {
         type ComposedPipeline = (Dummy4kHzExt, (DummySliceExt, ()));
-        assert!(ComposedPipeline::HAS_4KHZ_TICK);
-        assert!(ComposedPipeline::HAS_SLICE_PASS);
-        assert!(!ComposedPipeline::HAS_10KHZ_POLL);
+        const { assert!(ComposedPipeline::HAS_4KHZ_TICK) };
+        const { assert!(ComposedPipeline::HAS_SLICE_PASS) };
+        const { assert!(!ComposedPipeline::HAS_10KHZ_POLL) };
 
         let mut pipeline: ComposedPipeline = (Dummy4kHzExt(0), (DummySliceExt(0), ()));
         pipeline.on_4khz_tick();
@@ -277,12 +277,14 @@ mod tests {
         let spline_cmd = McuCommandEnvelope::new_cubic_spline_frame_24(
             12,
             11,
-            50_000,
-            100_000,
-            50_000,
-            2_000_000,
-            10_000_000,
-            0x1234_5678,
+            CubicSplineFrame24 {
+                dt_us: 50_000,
+                x0_um: 100_000,
+                v0_ums: 50_000,
+                a0_ums2: 2_000_000,
+                j_ums3: 10_000_000,
+                flags_crc: 0x1234_5678,
+            },
         )
         .expect("spline 24 cmd failed");
         assert_eq!(spline_cmd.cmd_type, CMD_CUBIC_SPLINE_FRAME_24);
@@ -480,12 +482,14 @@ mod tests {
         assert_eq!(core::mem::align_of::<VirFileHeader64>(), 64);
 
         // 2. VirSegmentPacket128 CRC32-C Sealing, Corruption Detection & Eval
-        let mut pkt128 = VirSegmentPacket128::default();
-        pkt128.segment_id = 42;
-        pkt128.flags = VIR_FLAG_LAYER_START | VIR_FLAG_PLR_SYNC;
-        pkt128.x_c = [10.0, 50.0, 0.0, 0.0, 0.0, 0.0];
-        pkt128.y_c = [20.0, 30.0, 0.0, 0.0, 0.0, 0.0];
-        pkt128.z_c = [0.20, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut pkt128 = VirSegmentPacket128 {
+            segment_id: 42,
+            flags: VIR_FLAG_LAYER_START | VIR_FLAG_PLR_SYNC,
+            x_c: [10.0, 50.0, 0.0, 0.0, 0.0, 0.0],
+            y_c: [20.0, 30.0, 0.0, 0.0, 0.0, 0.0],
+            z_c: [0.20, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
         pkt128.seal();
         assert!(pkt128.verify(), "Sealed 128B packet must verify CRC-32C");
 
@@ -510,9 +514,11 @@ mod tests {
         );
 
         // 3. VirCompactPacket64 CRC32-C Sealing & Roundtrip
-        let mut pkt64 = VirCompactPacket64::default();
-        pkt64.segment_id = 100;
-        pkt64.xyz_start_mm = [15.0, 25.0, 0.40];
+        let mut pkt64 = VirCompactPacket64 {
+            segment_id: 100,
+            xyz_start_mm: [15.0, 25.0, 0.40],
+            ..Default::default()
+        };
         pkt64.seal();
         assert!(pkt64.verify(), "Sealed 64B packet must verify CRC-32C");
 
@@ -559,10 +565,12 @@ mod tests {
         assert!(recovered_entry.verify());
 
         // 5. VirFileHeader64
-        let mut hdr = VirFileHeader64::default();
-        hdr.layer_count = 100;
-        hdr.total_segment_count = 10_000;
-        hdr.layer_index_offset = 128_000;
+        let mut hdr = VirFileHeader64 {
+            layer_count: 100,
+            total_segment_count: 10_000,
+            layer_index_offset: 128_000,
+            ..Default::default()
+        };
         hdr.seal();
         assert!(hdr.verify());
         let hdr_bytes = hdr.to_bytes();

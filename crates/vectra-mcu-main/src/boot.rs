@@ -43,8 +43,8 @@ pub fn compute_vector_table_image(initial_sp: u32, reset_handler: u32) -> [u32; 
     let default_handler_addr = (APP_VECTOR_TABLE_BASE + 0x200) | 1;
 
     // Fill all exception and IRQ slots with default handler
-    for i in 1..VECTOR_TABLE_SIZE {
-        table[i] = default_handler_addr;
+    for slot in table.iter_mut().skip(1) {
+        *slot = default_handler_addr;
     }
 
     // Set Initial SP and Reset Handler

@@ -13,6 +13,13 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
+/// Failure mode when a ring-buffer producer finds no free slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpscPushError {
+    /// The queue is full; the producer must retry after the consumer drains a slot.
+    Full,
+}
+
 /// Issues an ARMv7-A `dmb sy` memory barrier.
 #[inline(always)]
 pub fn dmb_sy() {
@@ -59,6 +66,12 @@ pub struct SharedTrajectoryQueue {
     tail: CacheAlignedAtomicUsize, // Written by Core 1 (Consumer)
 }
 
+impl Default for SharedTrajectoryQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SharedTrajectoryQueue {
     pub const fn new() -> Self {
         Self {
@@ -89,11 +102,11 @@ impl SharedTrajectoryQueue {
 
     /// Pushes a `TrajectorySegment` from Core 0 into the SPSC ring buffer.
     #[inline(always)]
-    pub fn push(&mut self, segment: TrajectorySegment) -> Result<(), ()> {
+    pub fn push(&mut self, segment: TrajectorySegment) -> Result<(), SpscPushError> {
         let head = self.head.0.load(Ordering::Relaxed);
         let tail = self.tail.0.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= RING_CAPACITY {
-            return Err(());
+            return Err(SpscPushError::Full);
         }
         self.buffer[head % RING_CAPACITY] = segment;
         memory_barrier_dmb();
@@ -198,9 +211,9 @@ impl<const N: usize> VectraIrRingBuffer<N> {
         }
 
         let buf = unsafe { &mut *self.buffer.get() };
-        for i in 0..to_push {
+        for (i, &packet) in packets.iter().take(to_push).enumerate() {
             let slot = head.wrapping_add(i) % N;
-            buf[slot] = packets[i];
+            buf[slot] = packet;
         }
 
         dmb_sy();
@@ -227,9 +240,9 @@ impl<const N: usize> VectraIrRingBuffer<N> {
         }
 
         let buf = unsafe { &*self.buffer.get() };
-        for i in 0..to_pop {
+        for (i, out) in out_buf.iter_mut().take(to_pop).enumerate() {
             let slot = tail.wrapping_add(i) % N;
-            out_buf[i] = buf[slot];
+            *out = buf[slot];
         }
 
         dmb_sy();
@@ -240,11 +253,11 @@ impl<const N: usize> VectraIrRingBuffer<N> {
     }
 
     /// Pushes a single packet into the ring buffer.
-    pub fn push(&self, packet: VectraIrQuinticSplinePacket) -> Result<(), ()> {
+    pub fn push(&self, packet: VectraIrQuinticSplinePacket) -> Result<(), SpscPushError> {
         if self.push_batch_slice(&[packet]) == 1 {
             Ok(())
         } else {
-            Err(())
+            Err(SpscPushError::Full)
         }
     }
 

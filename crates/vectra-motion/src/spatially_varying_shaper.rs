@@ -258,12 +258,12 @@ mod tests {
     fn test_corexy_spatial_modes_bed_corners_and_center() {
         let (f1_c, f2_c, c_th_c, s_th_c) = eval_corexy_spatial_modes(110.0, 110.0);
         assert!(
-            f1_c >= 25.0 && f1_c <= 95.0,
+            (25.0..=95.0).contains(&f1_c),
             "Center f1 out of bounds: {}",
             f1_c
         );
         assert!(
-            f2_c >= 20.0 && f2_c <= 90.0,
+            (20.0..=90.0).contains(&f2_c),
             "Center f2 out of bounds: {}",
             f2_c
         );

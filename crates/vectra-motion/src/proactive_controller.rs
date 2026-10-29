@@ -41,20 +41,28 @@ pub struct Vec2f32 {
     pub y: f32,
 }
 
+impl core::ops::Add for Vec2f32 {
+    type Output = Self;
+
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl core::ops::Sub for Vec2f32 {
+    type Output = Self;
+
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
 impl Vec2f32 {
     #[inline(always)]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
-    }
-
-    #[inline(always)]
-    pub fn add(self, rhs: Self) -> Self {
-        Self::new(self.x + rhs.x, self.y + rhs.y)
-    }
-
-    #[inline(always)]
-    pub fn sub(self, rhs: Self) -> Self {
-        Self::new(self.x - rhs.x, self.y - rhs.y)
     }
 
     #[inline(always)]
@@ -270,7 +278,7 @@ impl ProactiveKinodynamicController {
         let mut weight_sum = 0.0f32;
         let max_k = HALF_WINDOW - 2;
 
-        for k in 0..=max_k {
+        for (k, slot) in sym_kernel.iter_mut().enumerate().take(max_k + 1) {
             let kf = k as f32;
             let sinc = if k == 0 {
                 2.0 * fc
@@ -282,12 +290,12 @@ impl ProactiveKinodynamicController {
                 + 0.14128 * cos_f32(4.0 * PI * n_norm)
                 - 0.01168 * cos_f32(6.0 * PI * n_norm);
             let val = sinc * w;
-            sym_kernel[k] = val;
+            *slot = val;
             weight_sum += if k == 0 { val } else { 2.0 * val };
         }
 
-        for k in 0..=max_k {
-            sym_kernel[k] /= weight_sum;
+        for slot in sym_kernel.iter_mut().take(max_k + 1) {
+            *slot /= weight_sum;
         }
 
         Self {
@@ -502,7 +510,7 @@ impl ProactiveKinodynamicController {
         MotorCommandFrame {
             motor_a_nm: target_motor_x_nm + target_motor_y_nm,
             motor_b_nm: target_motor_x_nm - target_motor_y_nm,
-            extruder_cmd_nm: extruder_cmd_nm,
+            extruder_cmd_nm,
         }
     }
 
@@ -586,12 +594,12 @@ impl ProactiveKinodynamicController {
         let delta_e_flat_mm =
             (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
         let ext_rel_cmd_mm = e_0 + delta_e_flat_mm;
-        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm as f64 * 1e6) as i64;
+        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm * 1e6) as i64;
 
         let frame = MotorCommandFrame {
             motor_a_nm: target_motor_x_nm + target_motor_y_nm,
             motor_b_nm: target_motor_x_nm - target_motor_y_nm,
-            extruder_cmd_nm: extruder_cmd_nm,
+            extruder_cmd_nm,
         };
         (frame, flatness)
     }
@@ -612,24 +620,24 @@ impl ProactiveKinodynamicController {
         let max_k = HALF_WINDOW - 2; // 62 taps: 15 groups of 4 (1..=60) + 2 remainder taps (61, 62)
         let mut k = 1usize;
         while k + 3 <= max_k {
-            let s0 = window[center - k].add(window[center + k]);
-            let s1 = window[center - (k + 1)].add(window[center + (k + 1)]);
-            let s2 = window[center - (k + 2)].add(window[center + (k + 2)]);
-            let s3 = window[center - (k + 3)].add(window[center + (k + 3)]);
+            let s0 = window[center - k] + window[center + k];
+            let s1 = window[center - (k + 1)] + window[center + (k + 1)];
+            let s2 = window[center - (k + 2)] + window[center + (k + 2)];
+            let s3 = window[center - (k + 3)] + window[center + (k + 3)];
 
-            acc0 = acc0.add(s0.scale(self.sym_kernel[k]));
-            acc1 = acc1.add(s1.scale(self.sym_kernel[k + 1]));
-            acc2 = acc2.add(s2.scale(self.sym_kernel[k + 2]));
-            acc3 = acc3.add(s3.scale(self.sym_kernel[k + 3]));
+            acc0 = acc0 + s0.scale(self.sym_kernel[k]);
+            acc1 = acc1 + s1.scale(self.sym_kernel[k + 1]);
+            acc2 = acc2 + s2.scale(self.sym_kernel[k + 2]);
+            acc3 = acc3 + s3.scale(self.sym_kernel[k + 3]);
             k += 4;
         }
         while k <= max_k {
-            let s = window[center - k].add(window[center + k]);
-            acc0 = acc0.add(s.scale(self.sym_kernel[k]));
+            let s = window[center - k] + window[center + k];
+            acc0 = acc0 + s.scale(self.sym_kernel[k]);
             k += 1;
         }
 
-        acc0.add(acc1).add(acc2.add(acc3))
+        acc0 + acc1 + (acc2 + acc3)
     }
 
     /// 4-wide SIMD vectorized extruder zero-phase convolution using `core::arch::arm::float32x4_t` (`vmla.f32` friendly).

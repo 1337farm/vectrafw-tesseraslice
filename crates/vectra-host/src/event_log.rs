@@ -91,12 +91,12 @@ impl EventRecord {
             arg,
             crc32c: 0,
         };
-        let bytes = rec.to_bytes_without_crc();
+        let bytes = rec.bytes_without_crc();
         rec.crc32c = crc32c(&bytes[..28]);
         rec
     }
 
-    fn to_bytes_without_crc(&self) -> [u8; EVENT_RECORD_SIZE] {
+    fn bytes_without_crc(&self) -> [u8; EVENT_RECORD_SIZE] {
         let mut buf = [0u8; EVENT_RECORD_SIZE];
         buf[0..2].copy_from_slice(&EVENT_RECORD_MAGIC.to_le_bytes());
         buf[2..4].copy_from_slice(&self.code.to_le_bytes());
@@ -112,7 +112,7 @@ impl EventRecord {
 
     /// Serializes the record into exactly 32 bytes including its CRC-32C digest.
     pub fn to_bytes(&self) -> [u8; EVENT_RECORD_SIZE] {
-        let mut buf = self.to_bytes_without_crc();
+        let mut buf = self.bytes_without_crc();
         let computed = crc32c(&buf[..28]);
         buf[28..32].copy_from_slice(&computed.to_le_bytes());
         buf
@@ -261,7 +261,7 @@ impl<const CAP: usize> EventLog<CAP> {
     /// Deserializes records from eMMC storage into this log.
     pub fn deserialize_from_emmc(&mut self, data: &[u8]) -> usize {
         let mut count = 0;
-        for chunk in data.chunks_exact(EVENT_RECORD_SIZE) {
+        for chunk in data.as_chunks::<EVENT_RECORD_SIZE>().0 {
             let mut arr = [0u8; EVENT_RECORD_SIZE];
             arr.copy_from_slice(chunk);
             if let Ok(rec) = EventRecord::from_bytes(&arr) {

@@ -447,8 +447,10 @@ mod tests {
         let seek_offset = PowerLossRecoveryJournal::compute_o1_plr_seek_offset(&layer_idx, 42);
         assert_eq!(seek_offset, 104_8576 + 2 * 128);
 
-        let mut pkt = VirSegmentPacket128::default();
-        pkt.segment_id = 42;
+        let mut pkt = VirSegmentPacket128 {
+            segment_id: 42,
+            ..Default::default()
+        };
         pkt.seal();
         assert!(PowerLossRecoveryJournal::verify_restored_spline_packet(
             &pkt, 42
@@ -665,7 +667,10 @@ mod tests {
         // plant temperature drop without false thermistor runaway trip
         let mut tripped = false;
         for _ in 0..20 {
-            if let Err(_) = obs.step_observer_with_advection(255.0, 0, 12.0, 210.0, 0.05) {
+            if obs
+                .step_observer_with_advection(255.0, 0, 12.0, 210.0, 0.05)
+                .is_err()
+            {
                 tripped = true;
                 break;
             }

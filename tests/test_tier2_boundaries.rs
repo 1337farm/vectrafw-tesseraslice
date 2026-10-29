@@ -546,7 +546,7 @@ fn test_feat11_boundary_05_dsp_msgbox_fifo_empty_status_0x50() {
 fn test_feat12_boundary_01_rls_delta_fn_exactly_1_5hz() {
     let delta = 1.5000f32;
     // Exactly 1.5 Hz must NOT trigger (threshold is > 1.5 Hz)
-    assert!(!(delta > 1.5));
+    assert!(delta <= 1.5);
 }
 
 #[test]
@@ -904,9 +904,9 @@ fn test_feat20_boundary_02_cli_shaper_tune_upper_bound_133hz() {
 fn test_feat20_boundary_03_cli_shaper_tune_peak_error_bound_half_hz() {
     let sample_rate = 3200.0f32;
     let mut tone = [0i16; 640];
-    for i in 0..640 {
+    for (i, sample) in tone.iter_mut().enumerate() {
         let t = i as f32 / sample_rate;
-        tone[i] = (2000.0 * (2.0 * std::f32::consts::PI * 60.0 * t).sin()) as i16;
+        *sample = (2000.0 * (2.0 * std::f32::consts::PI * 60.0 * t).sin()) as i16;
     }
     let (identified_f, _) =
         vectra_mcu_tool::resonance_sweep::ResonanceSweepAnalyzer::identify_modal_peak_and_damping(
@@ -1151,8 +1151,8 @@ fn test_feat23_boundary_04_test_assertions_informative_failure_messages() {
     let err = vectra_core::cobs_wire::cobs_decode_slice(&[0xFF], &mut [0u8; 4]);
     assert_eq!(
         err,
-        Err(()),
-        "COBS decoder error on corrupted slice must return Err"
+        Err(vectra_core::cobs_wire::WireError::TruncatedFrame),
+        "COBS decoder must reject a code byte that overruns the input"
     );
 }
 

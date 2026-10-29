@@ -13,6 +13,13 @@ use vectra_core::math::{
 };
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
+/// Failure mode when a block cannot be admitted to the lookahead queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannerError {
+    /// The lookahead ring buffer is full; the caller must pop a block first.
+    QueueFull,
+}
+
 /// Maximum block capacity for the fixed-size lookahead ring buffer.
 pub const LOOKAHEAD_CAPACITY: usize = 64;
 
@@ -162,9 +169,9 @@ impl LookaheadMotionPlanner {
 
     /// Pushes a new `PlannerBlock` into the lookahead queue, computes junction speed
     /// against the preceding block, and recalculates trapezoidal profiles.
-    pub fn push_block(&mut self, mut block: PlannerBlock) -> Result<(), ()> {
+    pub fn push_block(&mut self, mut block: PlannerBlock) -> Result<(), PlannerError> {
         if self.is_full() {
-            return Err(());
+            return Err(PlannerError::QueueFull);
         }
 
         if self.count > 0 {
@@ -802,11 +809,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     rhs[0] = [6.0 * a0[0] as f64, 6.0 * a0[1] as f64, 6.0 * a0[2] as f64];
 
     // Row 1: Start Velocity V_0 = (1/24) (-Q_0 - 10 Q_1 + 10 Q_3 + Q_4)
-    mat[1 * m + 0] = -1.0;
-    mat[1 * m + 1] = -10.0;
-    mat[1 * m + 2] = 0.0;
-    mat[1 * m + 3] = 10.0;
-    mat[1 * m + 4] = 1.0;
+    mat[m] = -1.0;
+    mat[m + 1] = -10.0;
+    mat[m + 2] = 0.0;
+    mat[m + 3] = 10.0;
+    mat[m + 4] = 1.0;
     rhs[1] = [
         24.0 * v0[0] as f64,
         24.0 * v0[1] as f64,
@@ -865,13 +872,9 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
 
         if max_r != i {
             for c in 0..m {
-                let tmp = mat[i * m + c];
-                mat[i * m + c] = mat[max_r * m + c];
-                mat[max_r * m + c] = tmp;
+                mat.swap(i * m + c, max_r * m + c);
             }
-            let tmp_rhs = rhs[i];
-            rhs[i] = rhs[max_r];
-            rhs[max_r] = tmp_rhs;
+            rhs.swap(i, max_r);
         }
 
         let pivot = mat[i * m + i];
@@ -884,8 +887,8 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         for c in i..c_end {
             mat[i * m + c] *= inv_pivot;
         }
-        for ax in 0..3 {
-            rhs[i][ax] *= inv_pivot;
+        for value in rhs[i].iter_mut() {
+            *value *= inv_pivot;
         }
 
         for r in (i + 1)..r_max_scan {
@@ -895,9 +898,9 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
                     let sub = factor * mat[i * m + c];
                     mat[r * m + c] -= sub;
                 }
-                for ax in 0..3 {
-                    let sub = factor * rhs[i][ax];
-                    rhs[r][ax] -= sub;
+                let pivot_row = rhs[i];
+                for (target, &source) in rhs[r].iter_mut().zip(pivot_row.iter()) {
+                    *target -= factor * source;
                 }
             }
         }
@@ -910,8 +913,9 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         let c_end = (i + 7).min(m);
         for c in (i + 1)..c_end {
             let factor = mat[i * m + c];
-            for ax in 0..3 {
-                q[i][ax] -= factor * q[c][ax];
+            let tail_row = q[c];
+            for (target, &source) in q[i].iter_mut().zip(tail_row.iter()) {
+                *target -= factor * source;
             }
         }
     }

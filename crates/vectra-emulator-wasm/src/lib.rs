@@ -58,8 +58,13 @@ impl BeltPlant {
     }
     pub fn error_mm(&self, u: f32) -> f32 {
         let mut e = 0.0;
-        for i in 0..5 {
-            e += self.amp_mm[i] * fast_sin(TAU / WAVELENGTHS_MM[i] * u - self.phase_rad[i]);
+        for ((amp, wavelength), &phase) in self
+            .amp_mm
+            .iter()
+            .zip(WAVELENGTHS_MM.iter())
+            .zip(self.phase_rad.iter())
+        {
+            e += amp * fast_sin(TAU / wavelength * u - phase);
         }
         e
     }
@@ -121,12 +126,15 @@ impl Emulator {
         for s in 0..n {
             let u = v * dt * s as f32;
             let mut a = 0.0;
-            for i in 0..5 {
-                let w = TAU / WAVELENGTHS_MM[i] * v;
-                a -= self.plant.amp_mm[i]
-                    * w
-                    * w
-                    * fast_sin(TAU / WAVELENGTHS_MM[i] * u - self.plant.phase_rad[i]);
+            for ((amp, wavelength), &phase) in self
+                .plant
+                .amp_mm
+                .iter()
+                .zip(WAVELENGTHS_MM.iter())
+                .zip(self.plant.phase_rad.iter())
+            {
+                let w = TAU / wavelength * v;
+                a -= amp * w * w * fast_sin(TAU / wavelength * u - phase);
             }
             a += self.accel_noise_mms2 * self.rng.next_unit();
             lock.push_sample(u, a, 1.0e9);
@@ -633,7 +641,7 @@ mod tests {
             std::println!("axis {axis} overshoot {over} id {id}");
             assert_eq!(id as usize, axis + 1);
             // 50 mm/s * 80 = 4000 steps/s; <= 100us poll + 1.25 ms latency + 25 us tick => ~6 steps
-            assert!(over >= 0 && over <= 8, "{over}");
+            assert!((0..=8).contains(&over), "{over}");
         }
     }
     #[test]
@@ -680,13 +688,13 @@ mod tests {
     fn vfa_cancels_ripple() {
         let mut e = Emulator::new(7);
         let amps = e.calibrate(60.0, 3200);
-        for i in 0..5 {
+        for (i, (&amp, &expected)) in amps.iter().zip(e.plant.amp_mm.iter()).enumerate() {
             assert!(
-                (amps[i] - e.plant.amp_mm[i]).abs() < 0.0015,
+                (amp - expected).abs() < 0.0015,
                 "h{} {} vs {}",
                 i,
-                amps[i],
-                e.plant.amp_mm[i]
+                amp,
+                expected
             );
         }
         let (b, lo, hi) = e.residual_rms_mm(60.0, 40.0, false);

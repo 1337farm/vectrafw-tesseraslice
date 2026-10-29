@@ -4,7 +4,8 @@
 //! 1. Grammar-locked JSON output from a local 3B-parameter Small Language Model
 //!    (e.g., Qwen-2.5-3B constrained by `TESSERA_INTENT_GBNF_GRAMMAR`), or
 //! 2. Natural-language engineering prompts (via deterministic keyword/semantic scoring)
-//! into a validated `IntentVector` and spatial `RegionModifier` list.
+//!    into a validated `IntentVector` and spatial `RegionModifier` list.
+//!
 //! Prevents raw motion/thermal parameter hallucination by restricting output strictly
 //! to normalized Pareto weights $\mathbf{w} \in [0, 1]^5$ and bounded region overrides.
 

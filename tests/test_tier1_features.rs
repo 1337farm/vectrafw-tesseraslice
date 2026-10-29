@@ -332,10 +332,7 @@ fn test_feat04_04_homing_transitions_to_y_coarse_after_x_latched() {
 #[test]
 fn test_feat04_05_homing_zero_sensorless_stallguard_strictly_mechanical() {
     // Assert negative constraint: AD5M does not use StallGuard sensorless homing
-    assert!(
-        !vectra_core::hardware_map::toolhead_eboard::HAS_NOZZLE_LOAD_CELL,
-        "Zero load cells on hotend"
-    );
+    const { assert!(!vectra_core::hardware_map::toolhead_eboard::HAS_NOZZLE_LOAD_CELL) };
     assert_eq!(
         vectra_core::hardware_map::n32g455_mainboard::Z_ENDSTOP_PIN_PB15,
         15,
@@ -667,7 +664,7 @@ fn test_feat10_02_goertzel_detects_22hz_frame_resonance() {
     let mut rls = HiFi4DspRlsTracker::new_ad5m_default();
     // 22 Hz excitation
     let (fx, _) = analyzer.extract_peaks_and_update_rls(&mut rls, [22.0, 0.0], [0.0, 0.0]);
-    assert!(fx >= 20.0 && fx <= 120.0);
+    assert!((20.0..=120.0).contains(&fx));
 }
 
 #[test]
@@ -675,7 +672,7 @@ fn test_feat10_03_goertzel_detects_47hz_y_axis_resonance() {
     let analyzer = StftSpectralPeakAnalyzer::new_3200hz();
     let mut rls = HiFi4DspRlsTracker::new_ad5m_default();
     let (_, fy) = analyzer.extract_peaks_and_update_rls(&mut rls, [0.0, 47.0], [0.0, 0.0]);
-    assert!(fy >= 20.0 && fy <= 120.0);
+    assert!((20.0..=120.0).contains(&fy));
 }
 
 #[test]
@@ -683,7 +680,7 @@ fn test_feat10_04_goertzel_detects_62_5hz_x_axis_resonance() {
     let analyzer = StftSpectralPeakAnalyzer::new_3200hz();
     let mut rls = HiFi4DspRlsTracker::new_ad5m_default();
     let (fx, _) = analyzer.extract_peaks_and_update_rls(&mut rls, [62.5, 0.0], [0.0, 0.0]);
-    assert!(fx >= 20.0 && fx <= 120.0);
+    assert!((20.0..=120.0).contains(&fx));
 }
 
 #[test]
@@ -691,7 +688,7 @@ fn test_feat10_05_goertzel_detects_115hz_torsional_mode() {
     let analyzer = StftSpectralPeakAnalyzer::new_3200hz();
     let mut rls = HiFi4DspRlsTracker::new_ad5m_default();
     let (fx, _) = analyzer.extract_peaks_and_update_rls(&mut rls, [115.0, 0.0], [0.0, 0.0]);
-    assert!(fx >= 20.0 && fx <= 120.0);
+    assert!((20.0..=120.0).contains(&fx));
 }
 
 // =========================================================================
@@ -976,7 +973,7 @@ fn test_feat15_02_uart5_duty_cycle_transmitted_to_pb9_tim4_ch4() {
 fn test_feat15_03_uart5_duty_cycle_clamping_enforced() {
     let duty_u8: u8 = 200;
     let duty_norm = (duty_u8 as f32) / 255.0;
-    assert!(duty_norm <= 1.0 && duty_norm >= 0.0);
+    assert!((0.0..=1.0).contains(&duty_norm));
 }
 
 #[test]
@@ -1499,11 +1496,11 @@ fn test_feat24_01_malformed_corrupted_cobs_frames_handled() {
     let malformed = [0xFFu8, 0xFF, 0xFF, 0xFF]; // Illegal framing with no zero delimiter
     let mut out = [0u8; 16];
     let res = vectra_core::cobs_wire::cobs_decode_slice(&malformed, &mut out);
-    // Malformed framing must return Err(()) without panic
+    // Malformed framing must be rejected without panicking
     assert_eq!(
         res,
-        Err(()),
-        "Malformed frame with no delimiter must return Err(())"
+        Err(vectra_core::cobs_wire::WireError::TruncatedFrame),
+        "Malformed frame with no delimiter must be rejected"
     );
 }
 

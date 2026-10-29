@@ -29,26 +29,49 @@ pub const GPIOD_BASE: usize = 0x4001_1400;
 
 impl GpioRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, and this must be the only live reference to those registers.
     pub unsafe fn from_base_mut<'a>(base: usize) -> &'a mut Self {
         &mut *(base as *mut Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn gpioa<'a>() -> &'a Self {
         Self::from_base(GPIOA_BASE)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn gpiob<'a>() -> &'a Self {
         Self::from_base(GPIOB_BASE)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn gpioc<'a>() -> &'a Self {
         Self::from_base(GPIOC_BASE)
     }
@@ -116,6 +139,11 @@ pub const TIM1_BASE: usize = 0x4001_2C00;
 
 impl Tim1RegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn tim1<'a>() -> &'a Self {
         &*(TIM1_BASE as *const Self)
     }
@@ -165,6 +193,11 @@ pub const IWDG_BASE: usize = 0x4000_3000;
 
 impl IwdgRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn iwdg<'a>() -> &'a Self {
         &*(IWDG_BASE as *const Self)
     }
@@ -194,6 +227,11 @@ pub const PWR_BASE: usize = 0x4000_7000;
 
 impl PwrRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn pwr<'a>() -> &'a Self {
         &*(PWR_BASE as *const Self)
     }
@@ -254,11 +292,20 @@ pub const DMA1_BASE: usize = 0x4002_0000;
 
 impl Dma1RegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn dma1<'a>() -> &'a Self {
         Self::from_base(DMA1_BASE)
     }
@@ -345,11 +392,20 @@ pub const ADC1_BASE: usize = 0x4001_2400;
 
 impl Adc1RegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn adc1<'a>() -> &'a Self {
         Self::from_base(ADC1_BASE)
     }
@@ -409,11 +465,20 @@ pub const EXTI_BASE: usize = 0x4001_0400;
 
 impl ExtiRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn exti<'a>() -> &'a Self {
         Self::from_base(EXTI_BASE)
     }
@@ -456,11 +521,20 @@ pub const UART5_BASE: usize = 0x4000_5000;
 
 impl UartRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn uart5<'a>() -> &'a Self {
         Self::from_base(UART5_BASE)
     }
@@ -519,11 +593,20 @@ pub const RCC_BASE: usize = 0x4002_1000;
 
 impl RccRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn rcc<'a>() -> &'a Self {
         Self::from_base(RCC_BASE)
     }
@@ -564,11 +647,20 @@ pub const AFIO_BASE: usize = 0x4001_0000;
 
 impl AfioRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn afio<'a>() -> &'a Self {
         Self::from_base(AFIO_BASE)
     }
@@ -590,6 +682,11 @@ impl Default for AfioRegisterBlock {
 
 /// Configures N32G455 clock tree from 8 MHz internal HSI to **144 MHz HSE PLL**
 /// and sets all stepper, heater, endstop, and serial pin directions.
+/// # Safety
+///
+/// Reprograms the PLL and clock tree and remaps GPIO pins. Must be called exactly once at
+/// boot before any peripheral is initialised, and never while other code depends on the
+/// current clock configuration.
 pub unsafe fn init_144mhz_clock_tree_and_gpio_pinmux(
     rcc: &RccRegisterBlock,
     gpioa: &GpioRegisterBlock,

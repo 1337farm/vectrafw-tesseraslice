@@ -63,6 +63,12 @@ pub struct SplitMcuHomingCoordinator {
     pub y_homed: bool,
 }
 
+impl Default for SplitMcuHomingCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SplitMcuHomingCoordinator {
     pub const fn new() -> Self {
         Self {
@@ -209,6 +215,12 @@ pub struct PrintStartSequenceCoordinator {
     pub bed_mesh_5x5_nm: [[i32; 5]; 5],
     pub hotend_temp_settled: bool,
     pub bed_temp_settled: bool,
+}
+
+impl Default for PrintStartSequenceCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PrintStartSequenceCoordinator {

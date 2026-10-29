@@ -136,7 +136,7 @@ impl Ad5mVirtualTwin {
         // transients, so nothing excites the structure there. Striding captures the
         // curved perimeters and infill where structural ringing is actually excited.
         let sample_stride = if spline_packets.len() > 64 {
-            (spline_packets.len() + 63) / 64
+            spline_packets.len().div_ceil(64)
         } else {
             1
         };

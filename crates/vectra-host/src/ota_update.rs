@@ -194,7 +194,7 @@ impl<'a> OtaBundle<'a> {
         let reset_handler = u32::from_le_bytes([image[4], image[5], image[6], image[7]]);
 
         // N32G455 SRAM range: 0x2000_0000 ..= 0x2002_4000 (144 KB SRAM)
-        if initial_sp < 0x2000_0000 || initial_sp > 0x2002_4000 {
+        if !(0x2000_0000..=0x2002_4000).contains(&initial_sp) {
             return Err(OtaError::InvalidVectorTable(name));
         }
 
@@ -205,7 +205,7 @@ impl<'a> OtaBundle<'a> {
 
         // Reset handler must reside in flash memory space (0x0800_0000..0x0810_0000)
         let handler_addr = reset_handler & !1;
-        if handler_addr < N32G455_APP_OFFSET || handler_addr >= 0x0810_0000 {
+        if !(N32G455_APP_OFFSET..0x0810_0000).contains(&handler_addr) {
             return Err(OtaError::InvalidVectorTable(name));
         }
 

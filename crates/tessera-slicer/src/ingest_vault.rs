@@ -226,10 +226,14 @@ impl IngestVault {
         self.status = UsbIngestionStatus::MountedScatteringPass2;
         let mut prefixes = [0u32; Z_SLAB_BUCKET_COUNT];
         let mut acc = 0u32;
-        for i in 0..Z_SLAB_BUCKET_COUNT {
-            prefixes[i] = acc;
-            self.bucket_offsets[i] = acc;
-            acc += self.z_bucket_counts[i];
+        for ((prefix, offset), &count) in prefixes
+            .iter_mut()
+            .zip(self.bucket_offsets.iter_mut())
+            .zip(self.z_bucket_counts.iter())
+        {
+            *prefix = acc;
+            *offset = acc;
+            acc += count;
         }
         self.bucket_offsets[Z_SLAB_BUCKET_COUNT] = acc;
 
@@ -277,6 +281,12 @@ impl IngestVault {
     }
 }
 
+impl Default for IngestVault {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +308,7 @@ mod tests {
         assert!(bmin <= bmax);
         // layer_height_mm <= 0 -> bin_um clamped to 1
         let bmin2 = tri.min_z_bucket(0.0);
-        assert!(bmin2 <= Z_SLAB_BUCKET_COUNT - 1);
+        assert!(bmin2 < Z_SLAB_BUCKET_COUNT);
         // to_bytes round-trips size
         assert_eq!(tri.to_bytes().len(), 20);
     }
@@ -329,8 +339,7 @@ mod tests {
         assert_eq!(vault.total_triangles, 1);
 
         let mut sorted = [QuantizedTriangleMicron::default(); 1];
-        let crc = vault.pass2_radix_scatter_and_vault(&[tri], &mut sorted);
-        assert!(crc > 0 || crc == 0);
+        let _crc = vault.pass2_radix_scatter_and_vault(&[tri], &mut sorted);
         assert_eq!(vault.total_triangles, 1);
     }
 

@@ -31,13 +31,13 @@ pub fn populate_l1_page_table(table: &mut [u32; 4096]) {
     }
 
     // 2. Map 126 MB DDR3 (0x4000_0000 .. 0x47E0_0000, MB indices 0x400..0x47E) as Cached Normal WBWA
-    for mb in 0x400..0x47E {
-        table[mb] = ((mb as u32) << 20) | ATTR_NORMAL_WBWA;
+    for (mb, entry) in table.iter_mut().enumerate().take(0x47E).skip(0x400) {
+        *entry = ((mb as u32) << 20) | ATTR_NORMAL_WBWA;
     }
 
     // 3. Carve-out top 2 MB DDR3 (0x47E0_0000 .. 0x4800_0000, MB indices 0x47E..0x480) as Uncached Device Memory
-    for mb in 0x47E..0x480 {
-        table[mb] = ((mb as u32) << 20) | ATTR_DEVICE;
+    for (mb, entry) in table.iter_mut().enumerate().take(0x480).skip(0x47E) {
+        *entry = ((mb as u32) << 20) | ATTR_DEVICE;
     }
 }
 

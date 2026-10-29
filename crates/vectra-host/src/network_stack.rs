@@ -371,6 +371,22 @@ pub struct FlashforgePort8899Server {
     pub pos_z: f32,
 }
 
+impl Default for FlashforgePort8899Server {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Live telemetry values pushed into the port-8899 status frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TelemetryUpdate {
+    pub hotend_act: f32,
+    pub hotend_tgt: f32,
+    pub bed_act: f32,
+    pub bed_tgt: f32,
+    pub pos: [f32; 3],
+}
+
 impl FlashforgePort8899Server {
     pub fn new() -> Self {
         Self {
@@ -396,16 +412,14 @@ impl FlashforgePort8899Server {
     }
 
     /// Updates live telemetry values.
-    pub fn update_telemetry(
-        &mut self,
-        hotend_act: f32,
-        hotend_tgt: f32,
-        bed_act: f32,
-        bed_tgt: f32,
-        x: f32,
-        y: f32,
-        z: f32,
-    ) {
+    pub fn update_telemetry(&mut self, update: TelemetryUpdate) {
+        let TelemetryUpdate {
+            hotend_act,
+            hotend_tgt,
+            bed_act,
+            bed_tgt,
+            pos: [x, y, z],
+        } = update;
         self.hotend_temp_actual = hotend_act;
         self.hotend_temp_target = hotend_tgt;
         self.bed_temp_actual = bed_act;

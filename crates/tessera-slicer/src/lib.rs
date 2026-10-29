@@ -940,14 +940,16 @@ mod tests {
         };
         let beads = MultiPatternInfillGenerator::generate_parallel_scanlines(
             &small,
-            0.5,
-            0.2,
-            0.0,
-            0.5,
-            0.2,
-            0.45,
-            "Infill::Sparse",
-            false,
+            ScanlineSpec {
+                angle_rad: 0.5,
+                spacing_mm: 0.2,
+                phase_mm: 0.0,
+                z_mm: 0.5,
+                layer_height_mm: 0.2,
+                width_mm: 0.45,
+                role_tag: "Infill::Sparse",
+                unidirectional: false,
+            },
         );
         assert!(beads.is_empty());
 
@@ -957,14 +959,16 @@ mod tests {
         };
         let beads2 = MultiPatternInfillGenerator::generate_parallel_scanlines(
             &degenerate,
-            0.5,
-            0.2,
-            0.0,
-            0.5,
-            0.2,
-            0.45,
-            "Infill::Sparse",
-            false,
+            ScanlineSpec {
+                angle_rad: 0.5,
+                spacing_mm: 0.2,
+                phase_mm: 0.0,
+                z_mm: 0.5,
+                layer_height_mm: 0.2,
+                width_mm: 0.45,
+                role_tag: "Infill::Sparse",
+                unidirectional: false,
+            },
         );
         assert!(beads2.is_empty());
     }
@@ -1098,13 +1102,15 @@ mod tests {
 
         // Execute Layer 0 (solid skin)
         let pkts_l0 = pipeline.execute_full_layer_with_infill_and_supports(
-            &[square.clone()],
+            core::slice::from_ref(&square),
             &[tri_overhang],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts_l0.is_empty());
         assert!(pkts_l0.iter().all(|p| p.verify()));
@@ -1115,9 +1121,11 @@ mod tests {
             &[tri_overhang],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            200.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
         );
         assert!(!pkts_l1.is_empty());
         assert!(pkts_l1.iter().all(|p| p.verify()));
@@ -1182,7 +1190,12 @@ mod tests {
         };
 
         // Layer 0: Anti-warp mouse-ear pads at 4 convex corners
-        let ears = cooling.generate_anti_warp_mouse_ear_fins(&[square.clone()], 0.20, 0.20, 0.45);
+        let ears = cooling.generate_anti_warp_mouse_ear_fins(
+            core::slice::from_ref(&square),
+            0.20,
+            0.20,
+            0.45,
+        );
         assert_eq!(
             ears.len(),
             4,
@@ -1196,7 +1209,14 @@ mod tests {
 
         // Test run_pass integration
         let mut world = SliceWorld::new();
-        let spawned_l0 = cooling.run_pass(&mut world, &[square.clone()], 0, 0.20, 0.20, 0.45);
+        let spawned_l0 = cooling.run_pass(
+            &mut world,
+            core::slice::from_ref(&square),
+            0,
+            0.20,
+            0.20,
+            0.45,
+        );
         assert_eq!(spawned_l0, 4);
 
         // Upper layers must not spawn any free-floating fins
@@ -1455,13 +1475,15 @@ mod tests {
         pipeline_skirt.profile.adhesion_kind = AdhesionKind::Skirt;
         pipeline_skirt.profile.skirt_loops = 2;
         let _ = pipeline_skirt.execute_full_layer_with_infill_and_supports(
-            &[contour.clone()],
+            core::slice::from_ref(&contour),
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let has_skirt = pipeline_skirt
             .world
@@ -1480,9 +1502,11 @@ mod tests {
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let has_brim = pipeline_brim
             .world
@@ -1508,13 +1532,15 @@ mod tests {
 
         // Layer 0: Terminal bottom layer should have SolidBottom skin
         let _ = pipeline.execute_full_layer_with_infill_and_supports(
-            &[contour.clone()],
+            core::slice::from_ref(&contour),
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let has_bottom_skin = pipeline
             .world
@@ -1525,13 +1551,15 @@ mod tests {
 
         // Layer 5: Intermediate layer should emit sparse infill (e.g. Infill::Gyroid)
         let _ = pipeline.execute_full_layer_with_infill_and_supports(
-            &[contour.clone()],
+            core::slice::from_ref(&contour),
             &[],
             5,
             10,
-            InfillPatternKind::Gyroid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Gyroid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let has_sparse_gyroid = pipeline
             .world
@@ -1549,9 +1577,11 @@ mod tests {
             &[],
             9,
             10,
-            InfillPatternKind::Gyroid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Gyroid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let has_top_skin = pipeline
             .world
@@ -1580,13 +1610,15 @@ mod tests {
 
         // Layer 0: invariant check -> outer wall must NOT be jittered
         let _ = pipeline.execute_full_layer_with_infill_and_supports(
-            &[contour.clone()],
+            core::slice::from_ref(&contour),
             &[],
             0,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let layer0_outer = pipeline
             .world
@@ -1603,16 +1635,17 @@ mod tests {
             &[],
             1,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         let layer1_outer = pipeline
             .world
             .beads
             .values()
-            .filter(|b| b.role_tag == "Perimeter::Outer" && b.vertices.iter().any(|v| v.z > 0.3))
-            .next()
+            .find(|b| b.role_tag == "Perimeter::Outer" && b.vertices.iter().any(|v| v.z > 0.3))
             .unwrap();
         assert!(
             layer1_outer.vertices.len() > 10,
@@ -1640,9 +1673,11 @@ mod tests {
             &[],
             9,
             10,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
 
         let has_ironing = pipeline
@@ -1671,9 +1706,11 @@ mod tests {
             &[],
             1,
             5,
-            InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         assert!(
             !packets.is_empty(),
@@ -1731,7 +1768,7 @@ mod tests {
         for &v in &[0.0f32, 50.0, 100.0] {
             let h_25 = churchill_bernstein_h_conv(0.25, 0.0, v, 0.0, d_char);
             assert!(
-                h_25 >= 327.4 && h_25 <= 328.3,
+                (327.4..=328.3).contains(&h_25),
                 "25% PWM should be 327.5..328.2 W/(m^2.K), got {} at v={}",
                 h_25,
                 v
@@ -1739,7 +1776,7 @@ mod tests {
 
             let h_50 = churchill_bernstein_h_conv(0.50, 0.0, v, 0.0, d_char);
             assert!(
-                h_50 >= 454.7 && h_50 <= 455.2,
+                (454.7..=455.2).contains(&h_50),
                 "50% PWM should be 454.8..455.1 W/(m^2.K), got {} at v={}",
                 h_50,
                 v
@@ -1747,7 +1784,7 @@ mod tests {
 
             let h_100 = churchill_bernstein_h_conv(1.00, 0.0, v, 0.0, d_char);
             assert!(
-                h_100 >= 636.1 && h_100 <= 636.4,
+                (636.1..=636.4).contains(&h_100),
                 "100% PWM should be 636.2..636.3 W/(m^2.K), got {} at v={}",
                 h_100,
                 v
@@ -1776,7 +1813,7 @@ mod tests {
                 t_next >= AMBIENT_CHAMBER_TEMP_K - 1e-4,
                 "Temperature should not cool below ambient"
             );
-            assert!(dh >= 0.0 && dh <= 1.0, "Dh must remain in [0, 1]");
+            assert!((0.0..=1.0).contains(&dh), "Dh must remain in [0, 1]");
 
             // Even with cold 0 K boundaries and huge dt, positivity is unconditionally preserved
             let mut cold_vox = ThermalVoxelState::new(483.15, 0.0);
@@ -1838,8 +1875,8 @@ mod tests {
             pwm_low_dh >= pwm_high_dh,
             "Stricter bond healing Dh requirement must demand equal or lower fan PWM"
         );
-        assert!(pwm_low_dh >= 0.0 && pwm_low_dh <= 1.0);
-        assert!(pwm_high_dh >= 0.0 && pwm_high_dh <= 1.0);
+        assert!((0.0..=1.0).contains(&pwm_low_dh));
+        assert!((0.0..=1.0).contains(&pwm_high_dh));
     }
 
     #[test]
@@ -2365,7 +2402,7 @@ mod tests {
     fn test_overhanging_wall_speeds_and_cooling_physics() {
         use crate::intent_solver::{IntentVector, OverhangWallConfig};
         use crate::mesh_slicer::PolygonContour2D;
-        use crate::pipeline::TesseraStreamingPipeline;
+        use crate::pipeline::{LayerInfillSpec, TesseraStreamingPipeline};
         use vectra_core::vectra_ir::FeedforwardEventFlags;
 
         let intent = IntentVector::new(0.5, 0.9, 0.5, 0.5, 0.5);
@@ -2394,9 +2431,11 @@ mod tests {
             &[],
             0,
             2,
-            crate::infill_patterns::InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: crate::infill_patterns::InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         assert!(!pkts0.is_empty());
 
@@ -2410,9 +2449,11 @@ mod tests {
             &[],
             1,
             2,
-            crate::infill_patterns::InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: crate::infill_patterns::InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         assert!(!pkts1.is_empty());
 
@@ -2647,6 +2688,7 @@ mod seam_wiring_tests {
     }
 
     fn slice_layer_zero(policy: SeamPolicy) -> [f64; 2] {
+        use crate::pipeline::LayerInfillSpec;
         let mut pipeline =
             TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
         pipeline.seam_policy = policy;
@@ -2655,9 +2697,11 @@ mod seam_wiring_tests {
             &[],
             0,
             10,
-            super::infill_patterns::InfillPatternKind::Grid,
-            0.20,
-            60.0,
+            LayerInfillSpec {
+                pattern: super::infill_patterns::InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 60.0,
+            },
         );
         first_outer_vertex(&pipeline)
     }

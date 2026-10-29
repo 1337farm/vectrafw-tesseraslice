@@ -121,7 +121,7 @@ impl IroningPass {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-            for pair in s_hits.chunks_exact(2) {
+            for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
                 if (s1 - s0) <= 0.05 {

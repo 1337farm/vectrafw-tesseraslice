@@ -633,6 +633,17 @@ pub struct ElephantFootCompensator {
     pub brim_flow_ratio: f64,
 }
 
+/// Brim generation request: layer index, loop count, bead geometry and topology mode.
+#[derive(Clone, Copy, Debug)]
+pub struct BrimRequest {
+    pub layer_idx: u32,
+    pub brim_loops: usize,
+    pub z_mm: f64,
+    pub layer_height_mm: f64,
+    pub initial_line_width_mm: f64,
+    pub mode: BrimTopologyMode,
+}
+
 impl ElephantFootCompensator {
     pub const fn new_robust_default() -> Self {
         Self {
@@ -659,13 +670,16 @@ impl ElephantFootCompensator {
     pub fn apply_efc_and_generate_brim(
         &self,
         contour: &PolygonContour2D,
-        layer_idx: u32,
-        brim_loops: usize,
-        z_mm: f64,
-        layer_height_mm: f64,
-        initial_line_width_mm: f64,
-        mode: BrimTopologyMode,
+        request: BrimRequest,
     ) -> (Option<PolygonContour2D>, Vec<ExtrusionBeadComponent>) {
+        let BrimRequest {
+            layer_idx,
+            brim_loops,
+            z_mm,
+            layer_height_mm,
+            initial_line_width_mm,
+            mode,
+        } = request;
         let shrink_mm = self.compute_layer_shrink_mm(layer_idx);
         let efc_contour = if shrink_mm > 1e-5 {
             contour.offset_inward(shrink_mm)
@@ -1039,7 +1053,7 @@ mod tests {
         // Flat low-warp PLA enclosure -> Auto Brim truncates (< 5.0 mm and < 1.5 * L_thermal) to 0.0 mm
         let square = make_test_square(); // 20x20 mm base, area = 400 mm^2, diagonal = 28.28 mm
         let w_pla_flat = AutoBrimSolver::compute_auto_brim_width_mm(
-            &[square.clone()],
+            core::slice::from_ref(&square),
             10.0,
             FilamentThermalMaterial::Pla,
         );
@@ -1051,7 +1065,7 @@ mod tests {
             140.0,
             FilamentThermalMaterial::Pc,
         );
-        assert!(w_pc_tall >= 5.0 && w_pc_tall <= 18.0);
+        assert!((5.0..=18.0).contains(&w_pc_tall));
     }
 
     #[test]
@@ -1070,12 +1084,14 @@ mod tests {
         // Generate OuterAndInner brim with brim_use_efc_outline = true
         let (efc_poly, beads_coupled) = efc.apply_efc_and_generate_brim(
             &square,
-            0,
-            2,
-            0.20,
-            0.20,
-            0.42,
-            BrimTopologyMode::OuterAndInner,
+            BrimRequest {
+                layer_idx: 0,
+                brim_loops: 2,
+                z_mm: 0.20,
+                layer_height_mm: 0.20,
+                initial_line_width_mm: 0.42,
+                mode: BrimTopologyMode::OuterAndInner,
+            },
         );
         assert!(efc_poly.is_some());
         // 2 outer loops + 2 inner loops = 4 brim beads

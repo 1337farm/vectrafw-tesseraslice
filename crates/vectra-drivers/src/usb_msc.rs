@@ -17,9 +17,16 @@ impl EhciPort {
     }
 }
 
+/// Failure modes when persisting a `.vslab` archive to the eMMC vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VslabWriteError {
+    /// The SMHC2 controller did not acknowledge the transfer.
+    StorageFault,
+}
+
 impl Smhc2Vault {
     /// Writes the sorted `.vslab` archive directly to the SMHC2 eMMC vault.
-    pub fn write_vslab(&self, _data: &[u8]) -> Result<(), ()> {
+    pub fn write_vslab(&self, _data: &[u8]) -> Result<(), VslabWriteError> {
         // Mock implementation for writing .vslab
         Ok(())
     }

@@ -765,13 +765,11 @@ fn main() {
                     "--mock" => {
                         config.is_mock = true;
                     }
-                    "--ticks" => {
-                        if i + 1 < args.len() {
-                            if let Ok(t) = args[i + 1].parse::<u64>() {
-                                iteration_limit = Some(t);
-                            }
-                            i += 1;
+                    "--ticks" if i + 1 < args.len() => {
+                        if let Ok(t) = args[i + 1].parse::<u64>() {
+                            iteration_limit = Some(t);
                         }
+                        i += 1;
                     }
                     _ => {}
                 }

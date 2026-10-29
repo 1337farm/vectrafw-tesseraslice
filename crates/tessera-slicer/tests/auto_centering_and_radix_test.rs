@@ -68,12 +68,12 @@ fn test_cad_centered_negative_coordinates_and_auto_centering() {
         let x0 = tri.v0[0] as f32 / 250.0;
         let y0 = tri.v0[1] as f32 / 250.0;
         assert!(
-            x0 >= 79.0 && x0 <= 141.0,
+            (79.0..=141.0).contains(&x0),
             "X coordinate {} must be within bed center region",
             x0
         );
         assert!(
-            y0 >= 93.0 && y0 <= 127.0,
+            (93.0..=127.0).contains(&y0),
             "Y coordinate {} must be within bed center region",
             y0
         );

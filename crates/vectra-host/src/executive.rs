@@ -10,10 +10,11 @@
 //!   - Pushes verified `TrajectorySegment`s into the lockless 64-byte aligned `SharedTrajectoryQueue`.
 //! - **Core 1 (`Core1RealTimeExecutive`)**:
 //!   - Executes the hard real-time $4\text{ kHz}$ ($250\ \mu\text{s}$) trajectory loop.
-//!   - Pops `TrajectorySegment`s from `SharedTrajectoryQueue`, evaluates `NonCausalSplineWindowBuffer`
-//!     + `ProactiveKinodynamicController` (62-tap Blackman-Harris zero-phase FIR + LPV modal map +
-//!     Differential Flatness inversion), coordinates `SplitMcuHomingCoordinator`, and encodes
-//!     `UART5` (Mainboard) and `UART1` (Toolhead) real-time actuation frames.
+//!   - Pops `TrajectorySegment`s from `SharedTrajectoryQueue`, evaluates
+//!     `NonCausalSplineWindowBuffer` + `ProactiveKinodynamicController` (62-tap
+//!     Blackman-Harris zero-phase FIR + LPV modal map + Differential Flatness
+//!     inversion), coordinates `SplitMcuHomingCoordinator`, and encodes `UART5`
+//!     (Mainboard) and `UART1` (Toolhead) real-time actuation frames.
 
 extern crate alloc;
 use crate::api_server::{FixedResponseBuffer, VectraApiServer};
@@ -48,7 +49,7 @@ fn design_fir_kernel(cutoff_hz: f32) -> [f32; HALF_WINDOW + 1] {
     let mut weight_sum = 0.0f32;
     let max_k = HALF_WINDOW - 2;
 
-    for k in 0..=max_k {
+    for (k, slot) in sym_kernel.iter_mut().enumerate().take(max_k + 1) {
         let kf = k as f32;
         let sinc = if k == 0 {
             2.0 * fc
@@ -62,13 +63,13 @@ fn design_fir_kernel(cutoff_hz: f32) -> [f32; HALF_WINDOW + 1] {
             + 0.14128 * vectra_core::math::cos_f32(4.0 * core::f32::consts::PI * n_norm)
             - 0.01168 * vectra_core::math::cos_f32(6.0 * core::f32::consts::PI * n_norm);
         let val = sinc * w;
-        sym_kernel[k] = val;
+        *slot = val;
         weight_sum += if k == 0 { val } else { 2.0 * val };
     }
 
     if weight_sum > 0.0 {
-        for k in 0..=max_k {
-            sym_kernel[k] /= weight_sum;
+        for slot in sym_kernel.iter_mut().take(max_k + 1) {
+            *slot /= weight_sum;
         }
     }
     sym_kernel
@@ -92,6 +93,12 @@ pub struct Core0HostExecutive {
     pub total_layers: u32,
     pub bed_mesh_nm: [[i64; 5]; 5],
     pub safety_fault_code: Option<u16>,
+}
+
+impl Default for Core0HostExecutive {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Core0HostExecutive {
@@ -301,6 +308,12 @@ pub struct Core1RealTimeExecutive {
     pub hotend_duty: f32,
     pub bed_pwm_duty_limit: u8,
     pub latest_measured_accel: [f32; 2],
+}
+
+impl Default for Core1RealTimeExecutive {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Core1RealTimeExecutive {

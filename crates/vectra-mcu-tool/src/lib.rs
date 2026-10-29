@@ -238,10 +238,10 @@ mod tests {
         // 2. Goertzel spectral power discrimination
         let sample_rate = 3200.0f32;
         let mut sine_50hz = [0i16; 320]; // 100 ms of 50 Hz tone
-        for i in 0..320 {
+        for (i, sample) in sine_50hz.iter_mut().enumerate() {
             let t = i as f32 / sample_rate;
             let val = 1000.0 * sin_f32(2.0 * core::f32::consts::PI * 50.0 * t);
-            sine_50hz[i] = val as i16;
+            *sample = val as i16;
         }
 
         let p_50hz = ResonanceSweepAnalyzer::evaluate_goertzel_power(&sine_50hz, sample_rate, 50.0);
@@ -254,12 +254,12 @@ mod tests {
         // 3. Modal peak and damping ratio extraction
         // Synthetic resonance response at 45 Hz with half-power width ~ 7.4 Hz (zeta ~ 0.08)
         let mut resonant_samples = [0i16; 640]; // 200 ms
-        for i in 0..640 {
+        for (i, sample) in resonant_samples.iter_mut().enumerate() {
             let t = i as f32 / sample_rate;
             // Damped harmonic oscillation response
             let decay = 1.0 / (1.0 + 20.0 * t + 200.0 * t * t);
             let val = 2000.0 * decay * sin_f32(2.0 * core::f32::consts::PI * 45.0 * t);
-            resonant_samples[i] = val as i16;
+            *sample = val as i16;
         }
 
         let (fn_peak, zeta) = ResonanceSweepAnalyzer::identify_modal_peak_and_damping(

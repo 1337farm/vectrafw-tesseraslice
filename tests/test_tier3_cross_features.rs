@@ -125,7 +125,7 @@ fn test_cross_feat09_feat10_feat12_residual_error_triggers_stft_and_hann_crossfa
 
     // Analyze window with shifted resonance
     let (fx, _fy) = analyzer.extract_peaks_and_update_rls(&mut rls, [64.5, 47.0], [0.0, 0.0]);
-    assert!(fx >= 20.0 && fx <= 120.0);
+    assert!((20.0..=120.0).contains(&fx));
 
     // Delta fn from nominal 62.5 Hz is 2.0 Hz > 1.5 Hz => triggers Hann crossfade
     let delta_fn = (fx - 62.5f32).abs();

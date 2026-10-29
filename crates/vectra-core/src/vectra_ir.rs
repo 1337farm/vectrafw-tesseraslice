@@ -46,7 +46,6 @@ pub type VectraIrSplineSegment = VectraIrQuinticSplinePacket;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
-
 pub struct VectraIrQuinticSplinePacket {
     /// Quintic polynomial coefficients $c_0 \dots c_5$ for X axis (mm).
     pub poly_x: [f32; 6],

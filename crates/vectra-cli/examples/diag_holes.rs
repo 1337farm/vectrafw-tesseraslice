@@ -141,7 +141,7 @@ fn main() {
     }
 
     for (i, c) in contours.iter().enumerate() {
-        if depths[i] % 2 == 0 {
+        if depths[i].is_multiple_of(2) {
             continue;
         }
         // Replicate the pipeline: elephant-foot shift, then the intrusion filters.

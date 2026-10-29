@@ -353,7 +353,7 @@ impl SpatialLockInVfaCalibrator {
                 0.0
             };
             let r2 = r * r;
-            let two_zeta_r = (2.0 * self.zeta as f64) * r * (sgn_vel as f64);
+            let two_zeta_r = (2.0 * self.zeta as f64) * r * sgn_vel;
 
             // Invert the structural transfer function -omega^2 * H(j*omega):
             // (c_k - j*s_k) = (-(A_c - j*A_s) / omega^2) * H^{-1}(j*omega)
@@ -552,29 +552,23 @@ pub fn encode_custom_mslut(target_quarter_wave: &[f32; 256]) -> EncodedMslut {
     }
     diffs[255] = 0.0;
     let mut smooth_d = [0.0_f32; 256];
-    for i in 0..256 {
+    for (i, slope) in smooth_d.iter_mut().enumerate() {
         let mut sum = 0.0_f32;
         for k in -6_isize..6_isize {
             let idx = (i as isize + k).clamp(0, 255) as usize;
             sum += diffs[idx];
         }
-        smooth_d[i] = sum * (1.0 / 12.0);
+        *slope = sum * (1.0 / 12.0);
     }
 
     // 2. Partition quarter-wave into 4 slope segments [0..X1, X1..X2, X2..X3, X3..256]
     let mut x1: usize = 128;
-    for i in 24..190 {
-        if smooth_d[i] < 1.02 {
-            x1 = i;
-            break;
-        }
+    if let Some(pos) = smooth_d[24..190].iter().position(|&d| d < 1.02) {
+        x1 = 24 + pos;
     }
     let mut x2: usize = (x1 + (255 - x1) / 2).clamp(x1 + 16, 240);
-    for i in (x1 + 16)..240 {
-        if smooth_d[i] < 0.02 {
-            x2 = i;
-            break;
-        }
+    if let Some(pos) = smooth_d[(x1 + 16)..240].iter().position(|&d| d < 0.02) {
+        x2 = x1 + 16 + pos;
     }
     let x3: usize = ((x2 + 255) / 2).clamp(x2 + 8, 254);
     let bounds = [0, x1, x2, x3, 256];
@@ -585,8 +579,8 @@ pub fn encode_custom_mslut(target_quarter_wave: &[f32; 256]) -> EncodedMslut {
         let start = bounds[s];
         let end = bounds[s + 1];
         let mut sum_s = 0.0_f32;
-        for i in start..end {
-            sum_s += diffs[i];
+        for &d in &diffs[start..end] {
+            sum_s += d;
         }
         let mean_s = sum_s / ((end - start).max(1) as f32);
         let w_opt = ((floor_f32(mean_s) as i32) + 1).clamp(0, 3) as u8;
@@ -944,14 +938,14 @@ mod tests {
         // Synthesize deformed quarter wave with 3rd and 5th harmonic distortion:
         // I(idx) = 247 * [sin(theta) + 0.06*sin(3*theta + 0.35) + 0.02*sin(5*theta - 0.25)]
         let mut target_quarter_wave = [0.0_f32; 256];
-        for i in 0..256 {
+        for (i, sample) in target_quarter_wave.iter_mut().enumerate() {
             let theta = (core::f32::consts::FRAC_PI_2) * (i as f32 / 256.0);
             let s1 = sin_f32(theta);
             let s3 = sin_f32(3.0 * theta + 0.35);
             let s5 = sin_f32(5.0 * theta - 0.25);
             let val = s1 + 0.06 * s3 + 0.02 * s5;
             let clamped = val.clamp(0.0, 1.0);
-            target_quarter_wave[i] = 247.0 * clamped;
+            *sample = 247.0 * clamped;
         }
 
         let encoded = encode_custom_mslut(&target_quarter_wave);
