@@ -1788,11 +1788,10 @@ impl TesseraStreamingPipeline {
 
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
-                    if bead.role_tag.starts_with("Perimeter::") {
+                    let bytes = bead.role_tag.as_bytes();
+                    if bytes.starts_with(b"Perimeter::") {
                         perim_beads.push(bead.clone());
-                    } else if bead.role_tag.starts_with("Infill::")
-                        || bead.role_tag.starts_with("Skin::")
-                    {
+                    } else if bytes.starts_with(b"Infill::") || bytes.starts_with(b"Skin::") {
                         infill_skin_beads.push(bead.clone());
                     } else {
                         other_beads.push(bead.clone());
