@@ -42,6 +42,8 @@ impl FeedforwardEventFlags {
 
 /// Binary $C^4$-continuous Quintic Polynomial Segment in `VectraIR`:
 /// $\mathbf{P}(u) = \mathbf{c}_0 + \mathbf{c}_1 u + \mathbf{c}_2 u^2 + \mathbf{c}_3 u^3 + \mathbf{c}_4 u^4 + \mathbf{c}_5 u^5, \quad u \in [0, 1]$
+pub type VectraIrSplineSegment = VectraIrQuinticSplinePacket;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct VectraIrQuinticSplinePacket {
@@ -98,6 +100,26 @@ impl VectraIrQuinticSplinePacket {
         ]
     }
 
+    /// Evaluates third parametric derivative $\frac{d^3\mathbf{P}}{du^3}(u)$ for $u \in [0, 1]$.
+    #[inline(always)]
+    pub fn eval_derivative3(&self, u: f32) -> [f32; 3] {
+        [
+            Self::horner6_d3(&self.poly_x, u),
+            Self::horner6_d3(&self.poly_y, u),
+            Self::horner6_d3(&self.poly_z, u),
+        ]
+    }
+
+    /// Evaluates fourth parametric derivative $\frac{d^4\mathbf{P}}{du^4}(u)$ for $u \in [0, 1]$.
+    #[inline(always)]
+    pub fn eval_derivative4(&self, u: f32) -> [f32; 3] {
+        [
+            Self::horner6_d4(&self.poly_x, u),
+            Self::horner6_d4(&self.poly_y, u),
+            Self::horner6_d4(&self.poly_z, u),
+        ]
+    }
+
     /// Evaluates cross-sectional bead area $A(u)$ ($\text{mm}^2$) at parameter $u \in [0, 1]$.
     #[inline(always)]
     pub fn eval_area(&self, u: f32) -> f32 {
@@ -118,6 +140,16 @@ impl VectraIrQuinticSplinePacket {
     #[inline(always)]
     fn horner6_d2(c: &[f32; 6], u: f32) -> f32 {
         ((20.0 * c[5] * u + 12.0 * c[4]) * u + 6.0 * c[3]) * u + 2.0 * c[2]
+    }
+
+    #[inline(always)]
+    fn horner6_d3(c: &[f32; 6], u: f32) -> f32 {
+        (60.0 * c[5] * u + 24.0 * c[4]) * u + 6.0 * c[3]
+    }
+
+    #[inline(always)]
+    fn horner6_d4(c: &[f32; 6], u: f32) -> f32 {
+        120.0 * c[5] * u + 24.0 * c[4]
     }
 
     /// Computes the Castagnoli CRC-32C digest over the spline payload bytes.
@@ -162,6 +194,64 @@ impl VectraIrQuinticSplinePacket {
     /// Verifies the packet's `crc32c` digest.
     pub fn verify(&self) -> bool {
         self.crc32c == self.compute_crc32c()
+    }
+
+    /// Computes Quintic polynomial coefficients satisfying boundary conditions
+    /// for C^4 continuous junction matching.
+    pub fn from_bead_chord_continuous(spec: BeadChordSpec) -> Self {
+        let BeadChordSpec {
+            p0,
+            p1,
+            v0,
+            v1,
+            a0,
+            a1,
+            duration_ticks,
+            area_0,
+            area_1,
+            target_extruder_mm,
+            target_hotend_temp_c,
+            part_fan_pwm,
+            reserved_pad,
+            feedforward_flags,
+        } = spec;
+        let mut poly_x = [0.0; 6];
+        let mut poly_y = [0.0; 6];
+        let mut poly_z = [0.0; 6];
+
+        for i in 0..3 {
+            let p_diff = p1[i] - p0[i];
+            let c0 = p0[i];
+            let c1 = v0[i];
+            let c2 = 0.5 * a0[i];
+            let c3 = 10.0 * p_diff - 6.0 * v0[i] - 4.0 * v1[i] - 1.5 * a0[i] + 0.5 * a1[i];
+            let c4 = -15.0 * p_diff + 8.0 * v0[i] + 7.0 * v1[i] + 1.5 * a0[i] - a1[i];
+            let c5 = 6.0 * p_diff - 3.0 * (v0[i] + v1[i]) - 0.5 * a0[i] + 0.5 * a1[i];
+
+            if i == 0 {
+                poly_x = [c0, c1, c2, c3, c4, c5];
+            } else if i == 1 {
+                poly_y = [c0, c1, c2, c3, c4, c5];
+            } else {
+                poly_z = [c0, c1, c2, c3, c4, c5];
+            }
+        }
+
+        let mut pkt = Self {
+            poly_x,
+            poly_y,
+            poly_z,
+            area_poly: [area_0, area_1 - area_0, 0.0, 0.0],
+            duration_ticks,
+            target_extruder_mm,
+            target_hotend_temp_c,
+            part_fan_pwm,
+            reserved_pad,
+            feedforward_flags,
+            crc32c: 0,
+        };
+        pkt.seal();
+        pkt
     }
 }
 
@@ -302,26 +392,26 @@ pub const VIR_FLAG_PLR_SYNC: u16 = 1 << 3;
 #[repr(C, align(64))]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct VirSegmentPacket128 {
-    pub magic_tag: u8,            // [0..1] 0x56 ('V')
-    pub packet_type: u8,          // [1..2] 0x01 = Full 3D Quintic Segment (128B)
-    pub flags: u16,               // [2..4] Bitfield: SYNC_EXT | SKYHOOK | LAYER_START | PLR_SYNC
-    pub segment_id: u32,          // [4..8] Monotonic global segment index
-    pub knot_span_h: f32,         // [8..12] Parametric chord/time span h_k
-    pub v_start_q10_6: u16,       // [12..14] Entry speed [mm/s] in Q10.6 (0..1024 mm/s)
-    pub v_cruise_q10_6: u16,      // [14..16] Cruise speed ceiling [mm/s] in Q10.6
-    pub v_end_q10_6: u16,         // [16..18] Exit speed [mm/s] in Q10.6
-    pub accel_scale_q8_8: u16,    // [18..20] Segment acceleration scale factor in Q8.8
-    pub x_c: [f32; 6],            // [20..44] Quintic coefficients c_{x,0}..c_{x,5} [mm] (24B)
-    pub y_c: [f32; 6],            // [44..68] Quintic coefficients c_{y,0}..c_{y,5} [mm] (24B)
-    pub z_c: [f32; 6],            // [68..92] Quintic coefficients c_{z,0}..c_{z,5} [mm] (24B)
-    pub area_c: [f32; 6],         // [92..116] Bead area polynomial A(u) = sum a_i u^i [mm^2] (24B)
-    pub temp_nozzle_deci_c: u16,  // [116..118] Commanded nozzle temp in 0.1 C (e.g. 2100 = 210.0 C)
-    pub temp_bed_deci_c: u16,     // [118..120] Commanded bed temp in 0.1 C (e.g. 600 = 60.0 C)
-    pub fan_part_pwm: u8,         // [120..121] Part cooling fan PWM (0..255, eboard:PB5)
-    pub fan_aux_pwm: u8,          // [121..122] Auxiliary chamber fan PWM (0..255, PC6)
-    pub rheology_profile_id: u8,  // [122..123] Active rheology table index
-    pub skyhook_gain_q0_8: u8,    // [123..124] Active Skyhook damping gain in Q0.8
-    pub crc32c: u32,              // [124..128] Castagnoli CRC-32C over bytes [0..124]
+    pub magic_tag: u8,           // [0..1] 0x56 ('V')
+    pub packet_type: u8,         // [1..2] 0x01 = Full 3D Quintic Segment (128B)
+    pub flags: u16,              // [2..4] Bitfield: SYNC_EXT | SKYHOOK | LAYER_START | PLR_SYNC
+    pub segment_id: u32,         // [4..8] Monotonic global segment index
+    pub knot_span_h: f32,        // [8..12] Parametric chord/time span h_k
+    pub v_start_q10_6: u16,      // [12..14] Entry speed [mm/s] in Q10.6 (0..1024 mm/s)
+    pub v_cruise_q10_6: u16,     // [14..16] Cruise speed ceiling [mm/s] in Q10.6
+    pub v_end_q10_6: u16,        // [16..18] Exit speed [mm/s] in Q10.6
+    pub accel_scale_q8_8: u16,   // [18..20] Segment acceleration scale factor in Q8.8
+    pub x_c: [f32; 6],           // [20..44] Quintic coefficients c_{x,0}..c_{x,5} [mm] (24B)
+    pub y_c: [f32; 6],           // [44..68] Quintic coefficients c_{y,0}..c_{y,5} [mm] (24B)
+    pub z_c: [f32; 6],           // [68..92] Quintic coefficients c_{z,0}..c_{z,5} [mm] (24B)
+    pub area_c: [f32; 6],        // [92..116] Bead area polynomial A(u) = sum a_i u^i [mm^2] (24B)
+    pub temp_nozzle_deci_c: u16, // [116..118] Commanded nozzle temp in 0.1 C (e.g. 2100 = 210.0 C)
+    pub temp_bed_deci_c: u16,    // [118..120] Commanded bed temp in 0.1 C (e.g. 600 = 60.0 C)
+    pub fan_part_pwm: u8,        // [120..121] Part cooling fan PWM (0..255, eboard:PB5)
+    pub fan_aux_pwm: u8,         // [121..122] Auxiliary chamber fan PWM (0..255, PC6)
+    pub rheology_profile_id: u8, // [122..123] Active rheology table index
+    pub skyhook_gain_q0_8: u8,   // [123..124] Active Skyhook damping gain in Q0.8
+    pub crc32c: u32,             // [124..128] Castagnoli CRC-32C over bytes [0..124]
 }
 
 impl Default for VirSegmentPacket128 {
@@ -349,6 +439,25 @@ impl Default for VirSegmentPacket128 {
             crc32c: 0,
         }
     }
+}
+
+/// Boundary conditions and bead metadata for a C^4-continuous quintic segment.
+#[derive(Clone, Copy, Debug)]
+pub struct BeadChordSpec {
+    pub p0: [f32; 3],
+    pub p1: [f32; 3],
+    pub v0: [f32; 3],
+    pub v1: [f32; 3],
+    pub a0: [f32; 3],
+    pub a1: [f32; 3],
+    pub duration_ticks: u32,
+    pub area_0: f32,
+    pub area_1: f32,
+    pub target_extruder_mm: f32,
+    pub target_hotend_temp_c: f32,
+    pub part_fan_pwm: u8,
+    pub reserved_pad: u8,
+    pub feedforward_flags: FeedforwardEventFlags,
 }
 
 impl VirSegmentPacket128 {
@@ -390,10 +499,30 @@ impl VirSegmentPacket128 {
         let mut area_c = [0.0f32; 6];
 
         for i in 0..6 {
-            x_c[i] = f32::from_le_bytes([bytes[20 + i * 4], bytes[21 + i * 4], bytes[22 + i * 4], bytes[23 + i * 4]]);
-            y_c[i] = f32::from_le_bytes([bytes[44 + i * 4], bytes[45 + i * 4], bytes[46 + i * 4], bytes[47 + i * 4]]);
-            z_c[i] = f32::from_le_bytes([bytes[68 + i * 4], bytes[69 + i * 4], bytes[70 + i * 4], bytes[71 + i * 4]]);
-            area_c[i] = f32::from_le_bytes([bytes[92 + i * 4], bytes[93 + i * 4], bytes[94 + i * 4], bytes[95 + i * 4]]);
+            x_c[i] = f32::from_le_bytes([
+                bytes[20 + i * 4],
+                bytes[21 + i * 4],
+                bytes[22 + i * 4],
+                bytes[23 + i * 4],
+            ]);
+            y_c[i] = f32::from_le_bytes([
+                bytes[44 + i * 4],
+                bytes[45 + i * 4],
+                bytes[46 + i * 4],
+                bytes[47 + i * 4],
+            ]);
+            z_c[i] = f32::from_le_bytes([
+                bytes[68 + i * 4],
+                bytes[69 + i * 4],
+                bytes[70 + i * 4],
+                bytes[71 + i * 4],
+            ]);
+            area_c[i] = f32::from_le_bytes([
+                bytes[92 + i * 4],
+                bytes[93 + i * 4],
+                bytes[94 + i * 4],
+                bytes[95 + i * 4],
+            ]);
         }
 
         Self {
@@ -451,22 +580,22 @@ impl VirSegmentPacket128 {
 #[repr(C, align(64))]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct VirCompactPacket64 {
-    pub magic_tag: u8,             // [0..1] 0x56 ('V')
-    pub packet_type: u8,           // [1..2] 0x02 = Compact Planar Quintic Segment (64B)
-    pub flags: u16,                // [2..4] Bitfield flags
-    pub segment_id: u32,           // [4..8] Monotonic global segment index
-    pub xyz_start_mm: [f32; 3],    // [8..20] Exact IEEE-754 c_{x,0}, c_{y,0}, c_{z,0} [mm]
-    pub scale_xy_f16: u16,         // [20..22] IEEE-754 fp16 scale for dx_c1..5, dy_c1..5
-    pub scale_area_f16: u16,       // [22..24] IEEE-754 fp16 scale for area_c0..3
-    pub dx_c1_5_q14: [i16; 5],     // [24..34] Normalized Q1.14 quintic deltas c_{x,1}..c_{x,5}
-    pub dy_c1_5_q14: [i16; 5],     // [34..44] Normalized Q1.14 quintic deltas c_{y,1}..c_{y,5}
-    pub area_c0_3_q12: [u16; 4],   // [44..52] Cubic cross-sectional area A(u) in Q4.12 [mm^2]
-    pub v_start_q10_6: u16,        // [52..54] Entry speed [mm/s] in Q10.6
-    pub v_cruise_q10_6: u16,       // [54..56] Cruise speed [mm/s] in Q10.6
-    pub v_end_q10_6: u16,          // [56..58] Exit speed [mm/s] in Q10.6
-    pub temp_nozzle_offset_c: u8,  // [58..59] Nozzle temp offset above 120 C [1 C steps]
-    pub fan_part_pwm: u8,          // [59..60] Part cooling fan PWM (0..255)
-    pub crc32c: u32,               // [60..64] Castagnoli CRC-32C over bytes [0..60]
+    pub magic_tag: u8,            // [0..1] 0x56 ('V')
+    pub packet_type: u8,          // [1..2] 0x02 = Compact Planar Quintic Segment (64B)
+    pub flags: u16,               // [2..4] Bitfield flags
+    pub segment_id: u32,          // [4..8] Monotonic global segment index
+    pub xyz_start_mm: [f32; 3],   // [8..20] Exact IEEE-754 c_{x,0}, c_{y,0}, c_{z,0} [mm]
+    pub scale_xy_f16: u16,        // [20..22] IEEE-754 fp16 scale for dx_c1..5, dy_c1..5
+    pub scale_area_f16: u16,      // [22..24] IEEE-754 fp16 scale for area_c0..3
+    pub dx_c1_5_q14: [i16; 5],    // [24..34] Normalized Q1.14 quintic deltas c_{x,1}..c_{x,5}
+    pub dy_c1_5_q14: [i16; 5],    // [34..44] Normalized Q1.14 quintic deltas c_{y,1}..c_{y,5}
+    pub area_c0_3_q12: [u16; 4],  // [44..52] Cubic cross-sectional area A(u) in Q4.12 [mm^2]
+    pub v_start_q10_6: u16,       // [52..54] Entry speed [mm/s] in Q10.6
+    pub v_cruise_q10_6: u16,      // [54..56] Cruise speed [mm/s] in Q10.6
+    pub v_end_q10_6: u16,         // [56..58] Exit speed [mm/s] in Q10.6
+    pub temp_nozzle_offset_c: u8, // [58..59] Nozzle temp offset above 120 C [1 C steps]
+    pub fan_part_pwm: u8,         // [59..60] Part cooling fan PWM (0..255)
+    pub crc32c: u32,              // [60..64] Castagnoli CRC-32C over bytes [0..60]
 }
 
 impl Default for VirCompactPacket64 {
@@ -584,16 +713,16 @@ impl VirCompactPacket64 {
 #[repr(C, packed(4))]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct VirLayerIndexEntry64Data {
-    pub layer_index: u32,        // [0..4] 0-based layer number L
-    pub first_segment_id: u32,   // [4..8] First segment_id on layer L
-    pub segment_count: u32,      // [8..12] Number of packets in layer L
-    pub byte_offset: u64,        // [12..20] Exact 64-bit file offset to first packet of layer L
-    pub z_min_mm: f32,           // [20..24] Minimum Z coordinate on layer L [mm]
-    pub z_max_mm: f32,           // [24..28] Maximum Z coordinate on layer L [mm]
-    pub cum_extrusion_mm3: f64,  // [28..36] Exact cumulative extruded volume at layer start [mm^3]
-    pub cum_time_sec: f64,       // [36..44] Exact cumulative print time at layer start [s]
-    pub bbox_xy_mm: [f32; 4],    // [44..60] Layer bounding box [xmin, ymin, xmax, ymax]
-    pub crc32c: u32,             // [60..64] Castagnoli CRC-32C over bytes [0..60]
+    pub layer_index: u32,       // [0..4] 0-based layer number L
+    pub first_segment_id: u32,  // [4..8] First segment_id on layer L
+    pub segment_count: u32,     // [8..12] Number of packets in layer L
+    pub byte_offset: u64,       // [12..20] Exact 64-bit file offset to first packet of layer L
+    pub z_min_mm: f32,          // [20..24] Minimum Z coordinate on layer L [mm]
+    pub z_max_mm: f32,          // [24..28] Maximum Z coordinate on layer L [mm]
+    pub cum_extrusion_mm3: f64, // [28..36] Exact cumulative extruded volume at layer start [mm^3]
+    pub cum_time_sec: f64,      // [36..44] Exact cumulative print time at layer start [s]
+    pub bbox_xy_mm: [f32; 4],   // [44..60] Layer bounding box [xmin, ymin, xmax, ymax]
+    pub crc32c: u32,            // [60..64] Castagnoli CRC-32C over bytes [0..60]
 }
 
 /// 64-byte cache-aligned O(1) indexed layer directory entry for Power-Loss Recovery (PLR) seeks.
@@ -637,19 +766,34 @@ impl Default for VirLayerIndexEntry64 {
     }
 }
 
+/// Fields describing one layer in the `.vir` layer index.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerIndexSpec {
+    pub layer_index: u32,
+    pub first_segment_id: u32,
+    pub segment_count: u32,
+    pub byte_offset: u64,
+    pub z_min_mm: f32,
+    pub z_max_mm: f32,
+    pub cum_extrusion_mm3: f64,
+    pub cum_time_sec: f64,
+    pub bbox_xy_mm: [f32; 4],
+}
+
 impl VirLayerIndexEntry64 {
     /// Creates a new layer index entry.
-    pub const fn new(
-        layer_index: u32,
-        first_segment_id: u32,
-        segment_count: u32,
-        byte_offset: u64,
-        z_min_mm: f32,
-        z_max_mm: f32,
-        cum_extrusion_mm3: f64,
-        cum_time_sec: f64,
-        bbox_xy_mm: [f32; 4],
-    ) -> Self {
+    pub const fn new(spec: LayerIndexSpec) -> Self {
+        let LayerIndexSpec {
+            layer_index,
+            first_segment_id,
+            segment_count,
+            byte_offset,
+            z_min_mm,
+            z_max_mm,
+            cum_extrusion_mm3,
+            cum_time_sec,
+            bbox_xy_mm,
+        } = spec;
         Self {
             data: VirLayerIndexEntry64Data {
                 layer_index,
@@ -740,7 +884,8 @@ impl VirLayerIndexEntry64 {
     /// `byte_offset + (segment_id - first_segment_id) * packet_stride`
     #[inline(always)]
     pub fn seek_segment_offset(&self, segment_id: u32, packet_stride: u64) -> u64 {
-        self.data.byte_offset + ((segment_id.saturating_sub(self.data.first_segment_id)) as u64) * packet_stride
+        self.data.byte_offset
+            + ((segment_id.saturating_sub(self.data.first_segment_id)) as u64) * packet_stride
     }
 
     #[inline(always)]
@@ -798,18 +943,18 @@ impl VirLayerIndexEntry64 {
 #[repr(C, align(64))]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct VirFileHeader64 {
-    pub magic: [u8; 4],            // [0..4] "VIR\x01"
-    pub version: u16,              // [4..6] Format version (1)
-    pub flags: u16,                // [6..8] Header flags
-    pub layer_count: u32,          // [8..12] Total layer count
-    pub total_segment_count: u32,  // [12..16] Monotonic total segment count
-    pub layer_index_offset: u64,   // [16..24] 64-bit file offset to layer index table
-    pub bed_temp_target_c: f32,    // [24..28] Target bed temperature (C)
-    pub nozzle_temp_target_c: f32, // [28..32] Target nozzle temperature (C)
-    pub build_volume_min: [f32; 3],// [32..44] Min bed coordinates [0.0, 0.0, 0.0]
-    pub build_volume_max: [f32; 3],// [44..56] Max bed coordinates [220.0, 220.0, 220.0]
-    pub reserved: [u8; 4],         // [56..60] Alignment padding
-    pub crc32c: u32,               // [60..64] Castagnoli CRC-32C over bytes [0..60]
+    pub magic: [u8; 4],             // [0..4] "VIR\x01"
+    pub version: u16,               // [4..6] Format version (1)
+    pub flags: u16,                 // [6..8] Header flags
+    pub layer_count: u32,           // [8..12] Total layer count
+    pub total_segment_count: u32,   // [12..16] Monotonic total segment count
+    pub layer_index_offset: u64,    // [16..24] 64-bit file offset to layer index table
+    pub bed_temp_target_c: f32,     // [24..28] Target bed temperature (C)
+    pub nozzle_temp_target_c: f32,  // [28..32] Target nozzle temperature (C)
+    pub build_volume_min: [f32; 3], // [32..44] Min bed coordinates [0.0, 0.0, 0.0]
+    pub build_volume_max: [f32; 3], // [44..56] Max bed coordinates [220.0, 220.0, 220.0]
+    pub reserved: [u8; 4],          // [56..60] Alignment padding
+    pub crc32c: u32,                // [60..64] Castagnoli CRC-32C over bytes [0..60]
 }
 
 impl Default for VirFileHeader64 {
@@ -864,4 +1009,3 @@ impl VirFileHeader64 {
         self.crc32c == self.compute_crc32c()
     }
 }
-

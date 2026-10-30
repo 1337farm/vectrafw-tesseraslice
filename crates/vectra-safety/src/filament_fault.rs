@@ -41,7 +41,9 @@ impl FilamentVerdict {
             FilamentVerdict::Ok => FilamentAction::None,
             FilamentVerdict::HighPressure => FilamentAction::ReduceFlow,
             FilamentVerdict::Runout => FilamentAction::PauseForReload,
-            FilamentVerdict::Starved | FilamentVerdict::Jam => FilamentAction::StopExtruderPauseStandby,
+            FilamentVerdict::Starved | FilamentVerdict::Jam => {
+                FilamentAction::StopExtruderPauseStandby
+            }
         }
     }
 
@@ -80,6 +82,19 @@ pub struct FilamentFaultDetector {
     pub runout_s: f32,
     pub primed: bool,
     pub verdict: FilamentVerdict,
+}
+
+/// One detector tick: command context and measured thermal/switch state.
+#[derive(Clone, Copy, Debug)]
+pub struct FilamentTickInputs {
+    pub dt: f32,
+    pub switch_present: bool,
+    pub sg_result: Option<u16>,
+    pub cmd_flow_mm3s: f32,
+    pub applied_power_w: f32,
+    pub t_block_c: f32,
+    pub t_amb_c: f32,
+    pub fan_duty_0_1: f32,
 }
 
 impl FilamentFaultDetector {
@@ -133,17 +148,17 @@ impl FilamentFaultDetector {
     }
 
     /// One tick. `sg_result`: latest TMC2209 SG_RESULT if a new UART read arrived this tick.
-    pub fn update(
-        &mut self,
-        dt: f32,
-        switch_present: bool,
-        sg_result: Option<u16>,
-        cmd_flow_mm3s: f32,
-        applied_power_w: f32,
-        t_block_c: f32,
-        t_amb_c: f32,
-        fan_duty_0_1: f32,
-    ) -> FilamentVerdict {
+    pub fn update(&mut self, inputs: FilamentTickInputs) -> FilamentVerdict {
+        let FilamentTickInputs {
+            dt,
+            switch_present,
+            sg_result,
+            cmd_flow_mm3s,
+            applied_power_w,
+            t_block_c,
+            t_amb_c,
+            fan_duty_0_1,
+        } = inputs;
         if !self.primed {
             self.t_lp1 = t_block_c;
             self.t_lp2 = t_block_c;
@@ -189,25 +204,43 @@ impl FilamentFaultDetector {
         if let Some(sg) = sg_result {
             let sg = sg as f32;
             if cmd_flow_mm3s >= 1.0 {
-                if self.sg_lp == 0.0 { self.sg_lp = sg; }
+                if self.sg_lp == 0.0 {
+                    self.sg_lp = sg;
+                }
                 self.sg_lp += 0.1 * (sg - self.sg_lp);
                 // adapt baseline only while no fault evidence (never learn a jam as normal)
                 if self.starve_s < 0.05 && self.sg_low_s < 0.05 {
-                    if self.sg_base == 0.0 { self.sg_base = self.sg_lp; }
+                    if self.sg_base == 0.0 {
+                        self.sg_base = self.sg_lp;
+                    }
                     self.sg_base += 0.002 * (self.sg_lp - self.sg_base);
                 }
             }
         }
-        let sg_low = self.sg_base > 0.0 && cmd_flow_mm3s >= 1.0 && self.sg_lp < self.sg_low_frac * self.sg_base;
-        if sg_low { self.sg_low_s += dt; } else { self.sg_low_s = (self.sg_low_s - 2.0 * dt).max(0.0); }
+        let sg_low = self.sg_base > 0.0
+            && cmd_flow_mm3s >= 1.0
+            && self.sg_lp < self.sg_low_frac * self.sg_base;
+        if sg_low {
+            self.sg_low_s += dt;
+        } else {
+            self.sg_low_s = (self.sg_low_s - 2.0 * dt).max(0.0);
+        }
 
         // --- runout switch ---
-        if !switch_present { self.runout_s += dt; } else { self.runout_s = 0.0; }
+        if !switch_present {
+            self.runout_s += dt;
+        } else {
+            self.runout_s = 0.0;
+        }
 
         self.verdict = if self.runout_s >= self.runout_debounce_s {
             FilamentVerdict::Runout
         } else if self.starve_s >= self.trip_s {
-            if self.sg_low_s > 0.3 { FilamentVerdict::Jam } else { FilamentVerdict::Starved }
+            if self.sg_low_s > 0.3 {
+                FilamentVerdict::Jam
+            } else {
+                FilamentVerdict::Starved
+            }
         } else if self.sg_low_s >= 1.0 {
             FilamentVerdict::HighPressure
         } else {

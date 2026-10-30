@@ -6,7 +6,7 @@
 //! - Deterministic ARP request handling and reply generation.
 //! - ICMP Echo Request (`ping`) processing and Echo Reply generation with RFC 1071 16-bit checksum.
 //! - Flashforge Legacy TCP Port 8899 Control Protocol Server (used by OrcaSlicer and FlashPrint
-//!   for direct Wi-Fi/LAN discovery, streaming `.gcode`/`.vslab` uploads, and live machine telemetry).
+//!   for direct Wi-Fi/LAN discovery, streaming native `.vir` uploads, and live machine telemetry).
 
 extern crate alloc;
 use alloc::format;
@@ -83,21 +83,13 @@ impl EthernetIpv4Engine {
     /// Processes an incoming Ethernet frame (`min 14 bytes`).
     ///
     /// Generates ARP replies and ICMP Echo Replies directly into `reply_out`.
-    pub fn process_frame(
-        &self,
-        frame: &[u8],
-        reply_out: &mut Vec<u8>,
-    ) -> FrameProcessingResult {
+    pub fn process_frame(&self, frame: &[u8], reply_out: &mut Vec<u8>) -> FrameProcessingResult {
         if frame.len() < 14 {
             return FrameProcessingResult::Malformed;
         }
 
-        let dst_mac = [
-            frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
-        ];
-        let src_mac = [
-            frame[6], frame[7], frame[8], frame[9], frame[10], frame[11],
-        ];
+        let dst_mac = [frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]];
+        let src_mac = [frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]];
         let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
 
         let is_broadcast = dst_mac == [0xFF; 6];
@@ -329,10 +321,21 @@ impl EthernetIpv4Engine {
 pub enum FlashforgeAction {
     None,
     ControlAcquired,
-    UploadStarted { filename: String, size: usize },
-    UploadDataReceived { bytes_written: usize, total_received: usize },
-    UploadFinished { filename: String, size: usize },
-    StartPrint { filename: String },
+    UploadStarted {
+        filename: String,
+        size: usize,
+    },
+    UploadDataReceived {
+        bytes_written: usize,
+        total_received: usize,
+    },
+    UploadFinished {
+        filename: String,
+        size: usize,
+    },
+    StartPrint {
+        filename: String,
+    },
     CancelPrint,
 }
 
@@ -368,6 +371,22 @@ pub struct FlashforgePort8899Server {
     pub pos_z: f32,
 }
 
+impl Default for FlashforgePort8899Server {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Live telemetry values pushed into the port-8899 status frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TelemetryUpdate {
+    pub hotend_act: f32,
+    pub hotend_tgt: f32,
+    pub bed_act: f32,
+    pub bed_tgt: f32,
+    pub pos: [f32; 3],
+}
+
 impl FlashforgePort8899Server {
     pub fn new() -> Self {
         Self {
@@ -393,16 +412,14 @@ impl FlashforgePort8899Server {
     }
 
     /// Updates live telemetry values.
-    pub fn update_telemetry(
-        &mut self,
-        hotend_act: f32,
-        hotend_tgt: f32,
-        bed_act: f32,
-        bed_tgt: f32,
-        x: f32,
-        y: f32,
-        z: f32,
-    ) {
+    pub fn update_telemetry(&mut self, update: TelemetryUpdate) {
+        let TelemetryUpdate {
+            hotend_act,
+            hotend_tgt,
+            bed_act,
+            bed_tgt,
+            pos: [x, y, z],
+        } = update;
         self.hotend_temp_actual = hotend_act;
         self.hotend_temp_target = hotend_tgt;
         self.bed_temp_actual = bed_act;
@@ -426,7 +443,7 @@ impl FlashforgePort8899Server {
         self.print_total_layers = total_layers;
     }
 
-    /// Feeds streaming binary/gcode upload bytes during an active `~M28` upload session.
+    /// Feeds streaming native `.vir` upload bytes during an active `~M28` upload session.
     pub fn feed_upload_chunk(&mut self, chunk: &[u8]) -> FlashforgeAction {
         if !self.in_upload_session {
             return FlashforgeAction::None;
@@ -519,7 +536,7 @@ impl FlashforgePort8899Server {
             let filename = if parts.len() > 2 {
                 String::from(parts[2])
             } else {
-                String::from("0:/user/upload.gcode")
+                String::from("0:/user/upload.vir")
             };
 
             self.in_upload_session = true;
@@ -531,10 +548,7 @@ impl FlashforgePort8899Server {
                 "CMD M28 Received.\r\nWriting to file: {}\r\nok\r\n",
                 filename
             );
-            return (
-                FlashforgeAction::UploadStarted { filename, size },
-                resp,
-            );
+            return (FlashforgeAction::UploadStarted { filename, size }, resp);
         }
 
         // 7. ~M29: End File Upload
@@ -556,7 +570,7 @@ impl FlashforgePort8899Server {
             } else if !self.upload_filename.is_empty() {
                 self.upload_filename.clone()
             } else {
-                String::from("0:/user/print.gcode")
+                String::from("0:/user/print.vir")
             };
 
             self.is_printing = true;

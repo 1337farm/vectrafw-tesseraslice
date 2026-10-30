@@ -363,7 +363,17 @@ class VectraArchitectureVisualizer {
   }
 
   updateTelemetry(data) {
-    Object.assign(this.telemetry, data);
+    // Coerce every telemetry value to a number (booleans stay booleans). The
+    // inspector renders telemetry through an HTML template, so a string arriving
+    // from an external frame must never reach it verbatim.
+    for (const [key, value] of Object.entries(data)) {
+      if (typeof value === 'boolean') {
+        this.telemetry[key] = value;
+      } else {
+        const n = Number(value);
+        if (Number.isFinite(n)) this.telemetry[key] = n;
+      }
+    }
 
     // Update node statuses dynamically based on live simulation
     const v = this.telemetry.verdict;
@@ -421,7 +431,8 @@ class VectraArchitectureVisualizer {
     if (this.inspector) {
       const valEl = this.inspector.querySelector('#inspect-live-telemetry');
       if (valEl) {
-        valEl.innerHTML = this.getLiveTelemetryHtml(this.selectedNodeId);
+        valEl.innerHTML = '';
+        valEl.insertAdjacentHTML('beforeend', this.getLiveTelemetryHtml(this.selectedNodeId));
       }
     }
   }
@@ -656,50 +667,111 @@ class VectraArchitectureVisualizer {
     const node = this.nodes[this.selectedNodeId];
     if (!node) return;
 
-    this.inspector.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; border-bottom:1px solid #232c3d; padding-bottom:8px;">
-        <div>
-          <div style="font-size:0.7rem; color:${node.color}; font-weight:700; letter-spacing:0.5px;">${node.category}</div>
-          <div style="font-size:1.05rem; font-weight:700; color:#f8fafc;">${node.title}</div>
-          <div style="font-size:0.75rem; color:#94a3b8; font-family:monospace;">${node.subtitle}</div>
-        </div>
-        <span class="badge ${node.badgeClass}">${node.status}</span>
-      </div>
+    this.inspector.innerHTML = '';
 
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        <!-- Live Real-Time Telemetry Card -->
-        <div style="background:#0a0d14; border:1px solid #1e2638; border-radius:6px; padding:10px;">
-          <div style="font-size:0.7rem; font-weight:700; color:#38bdf8; text-transform:uppercase; margin-bottom:6px;">⚡ Real-Time Hardware Telemetry</div>
-          <div id="inspect-live-telemetry">
-            ${this.getLiveTelemetryHtml(this.selectedNodeId)}
-          </div>
-        </div>
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.style = "display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; border-bottom:1px solid #232c3d; padding-bottom:8px;";
 
-        <!-- Silicon & Hardware Pinouts -->
-        <div style="background:#0a0d14; border:1px solid #1e2638; border-radius:6px; padding:10px;">
-          <div style="font-size:0.7rem; font-weight:700; color:#a78bfa; text-transform:uppercase; margin-bottom:6px;">🔌 Hardware Pinout & Registers</div>
-          <div style="font-size:0.72rem; color:#cbd5e1; font-family:monospace; line-height:1.5;">
-            <div><strong style="color:#94a3b8;">Silicon:</strong> ${node.specs.silicon}</div>
-            <div><strong style="color:#94a3b8;">Clocks:</strong> ${node.specs.clock}</div>
-            <div><strong style="color:#94a3b8;">Memory:</strong> ${node.specs.memory}</div>
-            <div style="margin-top:4px;"><strong style="color:#94a3b8;">Registers/Pins:</strong> <span style="color:#38bdf8;">${node.specs.registers}</span></div>
-          </div>
-        </div>
+    const hLeft = document.createElement('div');
 
-        <!-- Governing Multiphysics Equation -->
-        <div style="background:#0a0d14; border:1px solid #1e2638; border-radius:6px; padding:10px;">
-          <div style="font-size:0.7rem; font-weight:700; color:#fb923c; text-transform:uppercase; margin-bottom:6px;">📐 Multiphysics Equation</div>
-          <div style="font-family:'Cambria Math', 'Times New Roman', serif; font-size:0.85rem; color:#f8fafc; background:rgba(0,0,0,0.4); padding:6px 10px; border-radius:4px; border-left:3px solid #fb923c; overflow-x:auto;">
-            ${node.specs.formula}
-          </div>
-        </div>
+    const cat = document.createElement('div');
+    cat.style = `font-size:0.7rem; color:${node.color}; font-weight:700; letter-spacing:0.5px;`;
+    cat.textContent = node.category;
+    hLeft.appendChild(cat);
 
-        <!-- Architecture Description -->
-        <div style="font-size:0.74rem; color:#94a3b8; line-height:1.5; background:rgba(255,255,255,0.02); padding:8px; border-radius:4px;">
-          ${node.specs.description}
-        </div>
-      </div>
-    `;
+    const title = document.createElement('div');
+    title.style = "font-size:1.05rem; font-weight:700; color:#f8fafc;";
+    title.textContent = node.title;
+    hLeft.appendChild(title);
+
+    const sub = document.createElement('div');
+    sub.style = "font-size:0.75rem; color:#94a3b8; font-family:monospace;";
+    sub.textContent = node.subtitle;
+    hLeft.appendChild(sub);
+
+    header.appendChild(hLeft);
+
+    const badge = document.createElement('span');
+    badge.className = `badge ${node.badgeClass}`;
+    badge.textContent = node.status;
+    header.appendChild(badge);
+
+    wrapper.appendChild(header);
+
+    const contentDiv = document.createElement('div');
+    contentDiv.style = "display:flex; flex-direction:column; gap:12px;";
+
+    // Live Real-Time Telemetry Card
+    const telemCard = document.createElement('div');
+    telemCard.style = "background:#0a0d14; border:1px solid #1e2638; border-radius:6px; padding:10px;";
+    const telemH = document.createElement('div');
+    telemH.style = "font-size:0.7rem; font-weight:700; color:#38bdf8; text-transform:uppercase; margin-bottom:6px;";
+    telemH.textContent = '⚡ Real-Time Hardware Telemetry';
+    telemCard.appendChild(telemH);
+    const telemDiv = document.createElement('div');
+    telemDiv.id = 'inspect-live-telemetry';
+    telemDiv.insertAdjacentHTML('beforeend', this.getLiveTelemetryHtml(this.selectedNodeId));
+    telemCard.appendChild(telemDiv);
+    contentDiv.appendChild(telemCard);
+
+    // Silicon & Hardware Pinouts
+    const hwCard = document.createElement('div');
+    hwCard.style = "background:#0a0d14; border:1px solid #1e2638; border-radius:6px; padding:10px;";
+    const hwH = document.createElement('div');
+    hwH.style = "font-size:0.7rem; font-weight:700; color:#a78bfa; text-transform:uppercase; margin-bottom:6px;";
+    hwH.textContent = '🔌 Hardware Pinout & Registers';
+    hwCard.appendChild(hwH);
+    const hwLines = document.createElement('div');
+    hwLines.style = "font-size:0.72rem; color:#cbd5e1; font-family:monospace; line-height:1.5;";
+
+    const createLine = (lbl, txt, color) => {
+      const d = document.createElement('div');
+      const st = document.createElement('strong');
+      st.style = "color:#94a3b8;";
+      st.textContent = lbl;
+      d.appendChild(st);
+      d.appendChild(document.createTextNode(' '));
+      const val = document.createElement('span');
+      if (color) val.style.color = color;
+      val.textContent = txt;
+      d.appendChild(val);
+      return d;
+    };
+
+    if (node.specs.silicon !== undefined) hwLines.appendChild(createLine('Silicon:', node.specs.silicon));
+    if (node.specs.clock !== undefined) hwLines.appendChild(createLine('Clocks:', node.specs.clock));
+    if (node.specs.memory !== undefined) hwLines.appendChild(createLine('Memory:', node.specs.memory));
+    if (node.specs.registers !== undefined) hwLines.appendChild(createLine('Registers/Pins:', node.specs.registers, '#38bdf8'));
+
+    hwCard.appendChild(hwLines);
+    contentDiv.appendChild(hwCard);
+
+    // Governing Multiphysics Equation
+    if (node.specs.formula !== undefined) {
+      const formulaCard = document.createElement('div');
+      formulaCard.style = "background:#0a0d14; border:1px solid #1e2638; border-radius:6px; padding:10px;";
+      const formulaH = document.createElement('div');
+      formulaH.style = "font-size:0.7rem; font-weight:700; color:#fb923c; text-transform:uppercase; margin-bottom:6px;";
+      formulaH.textContent = '📐 Multiphysics Equation';
+      formulaCard.appendChild(formulaH);
+      const formulaBody = document.createElement('div');
+      formulaBody.style = "font-family:'Cambria Math', 'Times New Roman', serif; font-size:0.85rem; color:#f8fafc; background:rgba(0,0,0,0.4); padding:6px 10px; border-radius:4px; border-left:3px solid #fb923c; overflow-x:auto;";
+      formulaBody.textContent = node.specs.formula;
+      formulaCard.appendChild(formulaBody);
+      contentDiv.appendChild(formulaCard);
+    }
+
+    // Architecture Description
+    if (node.specs.description !== undefined) {
+      const desc = document.createElement('div');
+      desc.style = "font-size:0.74rem; color:#94a3b8; line-height:1.5; background:rgba(255,255,255,0.02); padding:8px; border-radius:4px;";
+      desc.textContent = node.specs.description;
+      contentDiv.appendChild(desc);
+    }
+
+    wrapper.appendChild(contentDiv);
+    this.inspector.appendChild(wrapper);
   }
 }
 

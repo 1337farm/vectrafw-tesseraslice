@@ -670,7 +670,17 @@ function getTelem() {
 
 function updateTable(rows) {
   const tbody = document.getElementById('tbl-body');
-  tbody.innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+  tbody.innerHTML = '';
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    const td1 = document.createElement('td');
+    const td2 = document.createElement('td');
+    td1.textContent = r[0];
+    td2.textContent = r[1];
+    tr.appendChild(td1);
+    tr.appendChild(td2);
+    tbody.appendChild(tr);
+  }
 }
 
 // Load and instantiate WebAssembly

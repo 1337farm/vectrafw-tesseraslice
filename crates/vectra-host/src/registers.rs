@@ -43,11 +43,20 @@ pub const GICD_BASE: usize = 0x0302_1000;
 
 impl GicDistributorBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn gicd<'a>() -> &'a Self {
         Self::from_base(GICD_BASE)
     }
@@ -78,11 +87,20 @@ pub const GICC_EOIR_ADDR: usize = 0x0302_2010;
 
 impl GicCpuInterfaceBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn gicc<'a>() -> &'a Self {
         Self::from_base(GICC_BASE)
     }
@@ -125,16 +143,30 @@ pub struct T113UartRegisterBlock {
 
 impl T113UartRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn uart1<'a>() -> &'a Self {
         Self::from_base(UART1_BASE)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn uart5<'a>() -> &'a Self {
         Self::from_base(UART5_BASE)
     }
@@ -185,11 +217,20 @@ impl T113WatchdogBlock {
     pub const IRQ_ENABLE: u32 = 1 << 0;
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn watchdog<'a>() -> &'a Self {
         Self::from_base(T113_WATCHDOG_BASE)
     }

@@ -3,13 +3,19 @@
 //! homing with UART5 interrupt latency, under-bed strain-gauge probing (!PB4) and H7 snag monitor.
 //! Constants marked "assumption" are emulator choices, not values from vfa.md/air.md.
 use crate::hil_ext::{PbscDecoder, STEPS_PER_MM};
-use vectra_core::hardware_map::{n32g455_mainboard::{PROBE_TRIGGER_MAX_GRAMS, PROBE_TRIGGER_MIN_GRAMS}};
+use vectra_core::hardware_map::n32g455_mainboard::{
+    PROBE_TRIGGER_MAX_GRAMS, PROBE_TRIGGER_MIN_GRAMS,
+};
 use vectra_core::vectra_ir::HomingSwitchId;
 use vectra_mcu_main::bed_leveling::{BedProbingState, UnderBedStrainLevelingController};
 use vectra_mcu_main::step_dma::{flush_dma_buffers_for_homing_halt, PersistentStepDdsState};
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
-use vectra_mcu_main::thermistor_table::{adc12_to_celsius_lut, adc12_to_celsius_steinhart_hart, NtcThermistorConverter, ThermistorFault};
-use vectra_mcu_main::tmc2209::{analytical_ad5m_chopper_seed, coordinate_descent_chopper_tune, ChopConfParams};
+use vectra_mcu_main::thermistor_table::{
+    adc12_to_celsius_lut, adc12_to_celsius_steinhart_hart, NtcThermistorConverter, ThermistorFault,
+};
+use vectra_mcu_main::tmc2209::{
+    analytical_ad5m_chopper_seed, coordinate_descent_chopper_tune, ChopConfParams,
+};
 use vectra_mcu_tool::endstops::ToolheadEndstopSampler;
 use vectra_safety::thermal_observer::LuenbergerThermalObserver;
 
@@ -20,7 +26,12 @@ pub fn run_axes(v_xyz_mms: [f32; 3], v_e_steps_s: f32, n_frames: u32) -> ([i32; 
     let mut dds = PersistentStepDdsState::new();
     let mut dec = PbscDecoder::default();
     let q = |v: f32| (v * 250.0e-6 * 65536.0) as i32;
-    let sv = [q(v_xyz_mms[0] * STEPS_PER_MM), q(v_xyz_mms[1] * STEPS_PER_MM), q(v_xyz_mms[2] * STEPS_PER_MM), q(v_e_steps_s)];
+    let sv = [
+        q(v_xyz_mms[0] * STEPS_PER_MM),
+        q(v_xyz_mms[1] * STEPS_PER_MM),
+        q(v_xyz_mms[2] * STEPS_PER_MM),
+        q(v_e_steps_s),
+    ];
     let mut e = 0;
     for _ in 0..n_frames {
         let f = dds.encode_frame_from_q16_velocity(sv);
@@ -45,7 +56,12 @@ pub fn chopper_vibration_score(c: ChopConfParams) -> f32 {
 pub fn tune_chopper() -> (f32, f32, u32, ChopConfParams) {
     let seed = analytical_ad5m_chopper_seed(24.0, 0.9, 0.003, 3.5);
     let (best, score) = coordinate_descent_chopper_tune(seed, 30_000, chopper_vibration_score);
-    (chopper_vibration_score(seed), score, best.max_chopper_freq_hz(12_000_000), best)
+    (
+        chopper_vibration_score(seed),
+        score,
+        best.max_chopper_freq_hz(12_000_000),
+        best,
+    )
 }
 
 // ---------- bed loop ----------
@@ -62,7 +78,11 @@ pub fn temp_to_adc(t_c: f32) -> u16 {
     for _ in 0..24 {
         let mid = 0.5 * (lo + hi);
         let t = adc12_to_celsius_lut(mid);
-        if (t > t_c) == falling { lo = mid } else { hi = mid }
+        if (t > t_c) == falling {
+            lo = mid
+        } else {
+            hi = mid
+        }
     }
     (0.5 * (lo + hi)) as u16
 }
@@ -76,19 +96,43 @@ pub struct BedLoop {
 }
 impl BedLoop {
     pub fn new() -> Self {
-        Self { ctl: MainboardThermalFanController::new(), adc: NtcThermistorConverter::new(), temp_c: 25.0, duty: 0, fault: None, open_circuit: false }
+        Self {
+            ctl: MainboardThermalFanController::new(),
+            adc: NtcThermistorConverter::new(),
+            temp_c: 25.0,
+            duty: 0,
+            fault: None,
+            open_circuit: false,
+        }
     }
     /// 10 Hz firmware tick; plant integrated at 10 Hz (110 W max, C=420 J/K, R=0.5 K/W: assumptions).
     pub fn tick(&mut self, target_c: f32) {
-        let raw = if self.open_circuit { 4095 } else { temp_to_adc(self.temp_c) };
+        let raw = if self.open_circuit {
+            4095
+        } else {
+            temp_to_adc(self.temp_c)
+        };
         let mut measured = self.adc.last_valid_temp_c;
         for _ in 0..16 {
-            match self.adc.push_raw_adc_sample(raw) { Ok(t) => measured = t, Err(e) => self.fault = Some(e) }
+            match self.adc.push_raw_adc_sample(raw) {
+                Ok(t) => measured = t,
+                Err(e) => self.fault = Some(e),
+            }
         }
         let _ = self.ctl.set_bed_target_temp(target_c);
-        self.duty = if self.fault.is_some() { 0 } else { self.ctl.update_10hz(measured, true, 0.1) };
+        self.duty = if self.fault.is_some() {
+            0
+        } else {
+            self.ctl.update_10hz(measured, true, 0.1)
+        };
         let p = 110.0 * self.duty as f32 / 255.0;
         self.temp_c += (p - (self.temp_c - 25.0) / 0.5) / 420.0 * 0.1;
+    }
+}
+
+impl Default for BedLoop {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -100,7 +144,9 @@ pub fn hotend_stuck_sensor_trip_time(max_s: f32) -> Option<f32> {
     let dt = 0.01;
     let mut t = 0.0;
     while t < max_s {
-        if o.step_observer_with_fan(255.0, 0, 25.0, dt).is_err() { return Some(t); }
+        if o.step_observer_with_fan(255.0, 0, 25.0, dt).is_err() {
+            return Some(t);
+        }
         t += dt;
     }
     None
@@ -127,15 +173,25 @@ pub fn home_axis_realtime(axis: usize, start_mm: f32, v_mms: f32, latency_us: u3
     'outer: for _ in 0..400_000 {
         let f = dds.encode_frame_from_q16_velocity(v);
         for t in 0..f.gpioa.len() {
-            if let Some(h) = halt_at { if sub_us >= h { break 'outer; } }
+            if let Some(h) = halt_at {
+                if sub_us >= h {
+                    break 'outer;
+                }
+            }
             let before = dec.edges[axis];
             dec.feed_subtick(f.gpioa[t], f.gpioc[t]);
             pos += dec.edges[axis] - before;
             sub_us += 25;
-            if sub_us % 100 == 0 {
+            if sub_us.is_multiple_of(100) {
                 let low = pos <= 0;
-                if low && switch_pos == i32::MIN { switch_pos = pos; }
-                let (x, y) = if axis == 0 { (low, false) } else { (false, low) };
+                if low && switch_pos == i32::MIN {
+                    switch_pos = pos;
+                }
+                let (x, y) = if axis == 0 {
+                    (low, false)
+                } else {
+                    (false, low)
+                };
                 if let Some(fr) = sampler.poll_10khz(x, y) {
                     id = fr.switch_id;
                     trigger_us = Some(sub_us);
@@ -145,46 +201,72 @@ pub fn home_axis_realtime(axis: usize, start_mm: f32, v_mms: f32, latency_us: u3
         }
     }
     // Halt flushes the queued DMA frame
-    let mut a = [0u32; 10]; let mut c = [0u32; 10];
+    let mut a = [0u32; 10];
+    let mut c = [0u32; 10];
     flush_dma_buffers_for_homing_halt(&mut a, &mut c);
     let _ = trigger_us;
-    let expect_id = if axis == 0 { HomingSwitchId::XAxisPa15 as u8 } else { HomingSwitchId::YAxisPb11 as u8 };
+    let expect_id = if axis == 0 {
+        HomingSwitchId::XAxisPa15 as u8
+    } else {
+        HomingSwitchId::YAxisPb11 as u8
+    };
     debug_assert!(id == expect_id || id == 0);
     (-pos, id)
 }
 
 // ---------- strain-gauge probing through the real controller ----------
 pub const GRAMS_PER_NM: f32 = 208.0 / 20_000.0; // assumption: 208 g at 20 µm deflection
-pub struct ProbeResult { pub mesh_err_um: f32, pub nodes_latched: u32, pub tare_cmds: u32 }
-pub fn probe_with_controller(surface: fn(f32, f32) -> f32) -> (UnderBedStrainLevelingController, ProbeResult) {
+pub struct ProbeResult {
+    pub mesh_err_um: f32,
+    pub nodes_latched: u32,
+    pub tare_cmds: u32,
+}
+pub fn probe_with_controller(
+    surface: fn(f32, f32) -> f32,
+) -> (UnderBedStrainLevelingController, ProbeResult) {
     let mut c = UnderBedStrainLevelingController::new();
     let mut buf = [0u8; 8];
     let mut latched = 0;
     let pen_nm = (208.0 / GRAMS_PER_NM) as i64;
-    for gx in 0..5 { for gy in 0..5 {
-        c.begin_probe_point(gx, gy, &mut buf);
-        let surf_nm = (surface(gx as f32 * 55.0, gy as f32 * 55.0) * 1.0e6) as i64;
-        c.on_h1_tare_acknowledged(5_000_000);
-        let mut z = 5_000_000i64;
-        loop {
-            z -= 1250; // 5 mm/s per 250 µs frame
-            let pen = surf_nm - z;
-            if pen > 0 && (pen as f32 * GRAMS_PER_NM) >= 208.0 {
-                // comparator fires on the sub-frame crossing: latch at exact contact z
-                let z_latched = surf_nm - pen_nm;
-                if c.on_pb4_active_low_interrupt(z_latched, 208) { latched += 1; }
-                break;
+    for gx in 0..5 {
+        for gy in 0..5 {
+            c.begin_probe_point(gx, gy, &mut buf);
+            let surf_nm = (surface(gx as f32 * 55.0, gy as f32 * 55.0) * 1.0e6) as i64;
+            c.on_h1_tare_acknowledged(5_000_000);
+            let mut z = 5_000_000i64;
+            loop {
+                z -= 1250; // 5 mm/s per 250 µs frame
+                let pen = surf_nm - z;
+                if pen > 0 && (pen as f32 * GRAMS_PER_NM) >= 208.0 {
+                    // comparator fires on the sub-frame crossing: latch at exact contact z
+                    let z_latched = surf_nm - pen_nm;
+                    if c.on_pb4_active_low_interrupt(z_latched, 208) {
+                        latched += 1;
+                    }
+                    break;
+                }
+                if z < -2_000_000 {
+                    break;
+                }
             }
-            if z < -2_000_000 { break; }
         }
-    } }
+    }
     let mut worst = 0.0f32;
-    for j in 0..9 { for i in 0..9 {
-        let (x, y) = (i as f32 * 27.5, j as f32 * 27.5);
-        let est = (c.sample_bilinear_z_compensation_nm(x, y) + pen_nm) as f32 / 1.0e6;
-        worst = worst.max((est - surface(x, y)).abs());
-    } }
-    (c, ProbeResult { mesh_err_um: worst * 1000.0, nodes_latched: latched, tare_cmds: 25 })
+    for j in 0..9 {
+        for i in 0..9 {
+            let (x, y) = (i as f32 * 27.5, j as f32 * 27.5);
+            let est = (c.sample_bilinear_z_compensation_nm(x, y) + pen_nm) as f32 / 1.0e6;
+            worst = worst.max((est - surface(x, y)).abs());
+        }
+    }
+    (
+        c,
+        ProbeResult {
+            mesh_err_um: worst * 1000.0,
+            nodes_latched: latched,
+            tare_cmds: 25,
+        },
+    )
 }
 
 /// H7 snag monitor: returns (benign_ok, spike_trips, sustained_trips_after_ms, uart5_status_byte)
@@ -197,10 +279,17 @@ pub fn snag_monitor_check() -> (bool, bool, u32, u8) {
     let mut c2 = UnderBedStrainLevelingController::new();
     c2.start_h7_active_print_monitoring(&mut buf);
     let mut ms = 0;
-    for i in 1..200 { if c2.on_h7_telemetry_sample(400).is_err() { ms = i * 10; break; } }
+    for i in 1..200 {
+        if c2.on_h7_telemetry_sample(400).is_err() {
+            ms = i * 10;
+            break;
+        }
+    }
     let mut fr = [0u8; 5];
     c.serialize_uart5_telemetry_frame(&mut fr);
     (benign, spike, ms, fr[3])
 }
 #[allow(dead_code)]
-fn _u(_: BedProbingState) -> (u16, u16) { (PROBE_TRIGGER_MIN_GRAMS, PROBE_TRIGGER_MAX_GRAMS) }
+fn _u(_: BedProbingState) -> (u16, u16) {
+    (PROBE_TRIGGER_MIN_GRAMS, PROBE_TRIGGER_MAX_GRAMS)
+}

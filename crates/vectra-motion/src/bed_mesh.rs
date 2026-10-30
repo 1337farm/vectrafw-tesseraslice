@@ -306,9 +306,7 @@ impl<const N: usize> BedMeshGrid<N> {
     /// and remains 0.0 for all $z \ge Z_{\text{fade}}$.
     #[inline(always)]
     pub fn fade_factor(&self, z: f32) -> f32 {
-        if self.z_fade_mm <= 0.0 {
-            1.0
-        } else if z <= 0.0 {
+        if self.z_fade_mm <= 0.0 || z <= 0.0 {
             1.0
         } else if z >= self.z_fade_mm {
             0.0

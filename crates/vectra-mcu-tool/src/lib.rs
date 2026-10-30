@@ -9,9 +9,9 @@ pub mod interrupts;
 pub mod lis2dw12;
 pub mod luenberger_observer;
 pub mod registers;
-pub mod thermal;
 pub mod resonance_sweep;
 pub mod sensors;
+pub mod thermal;
 pub mod tool_executive;
 pub mod toolhead_purge_ooze;
 pub mod watchdog_brownout;
@@ -77,7 +77,10 @@ mod tests {
 
         let spi_init = Lis2dw12Spi1InitSequence::new_3200hz_continuous();
         assert_eq!(Lis2dw12Spi1InitSequence::who_am_i_spi_query(), [0x8F, 0x00]);
-        assert_eq!(spi_init.tx_frames[4], [LIS2DW12_CTRL1_REG, LIS2DW12_CTRL1_ODR_3200HZ]);
+        assert_eq!(
+            spi_init.tx_frames[4],
+            [LIS2DW12_CTRL1_REG, LIS2DW12_CTRL1_ODR_3200HZ]
+        );
     }
 
     #[test]
@@ -120,8 +123,14 @@ mod tests {
         // Emergency heater kill directly
         wdog.cut_hotend_power_gate_pb7_and_pa8(&gpioa, &gpiob);
         assert!(wdog.hotend_killed);
-        assert_eq!(gpioa.pbsc.read(), ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK);
-        assert_eq!(gpiob.pbsc.read(), ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK);
+        assert_eq!(
+            gpioa.pbsc.read(),
+            ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK
+        );
+        assert_eq!(
+            gpiob.pbsc.read(),
+            ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK
+        );
 
         // Link watchdog tick timeout
         let mut link_wdog = ToolheadWatchdog::new();
@@ -156,13 +165,33 @@ mod tests {
         assert_eq!(dispatcher.spi1_rx_count, 1);
 
         // 3. USART1 Watchdog Timeout IRQ
-        dispatcher.executive.extruder_hotend.set_hotend_target_temp(220.0).ok();
-        assert!(dispatcher.executive.extruder_hotend.hotend_power_gate_pb7_enabled);
+        dispatcher
+            .executive
+            .extruder_hotend
+            .set_hotend_target_temp(220.0)
+            .ok();
+        assert!(
+            dispatcher
+                .executive
+                .extruder_hotend
+                .hotend_power_gate_pb7_enabled
+        );
         dispatcher.on_usart1_watchdog_timeout_irq(&gpioa, &gpiob);
         assert_eq!(dispatcher.usart1_timeout_count, 1);
-        assert!(!dispatcher.executive.extruder_hotend.hotend_power_gate_pb7_enabled);
-        assert_eq!(gpioa.pbsc.read(), ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK);
-        assert_eq!(gpiob.pbsc.read(), ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK);
+        assert!(
+            !dispatcher
+                .executive
+                .extruder_hotend
+                .hotend_power_gate_pb7_enabled
+        );
+        assert_eq!(
+            gpioa.pbsc.read(),
+            ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK
+        );
+        assert_eq!(
+            gpiob.pbsc.read(),
+            ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK
+        );
 
         // 4. EXTI1 PA1 FIFO Watermark IRQ
         assert!(dispatcher.on_exti1_pa1_fifo_watermark_irq());
@@ -194,21 +223,25 @@ mod tests {
         assert_eq!(f_overflow, 133.0);
 
         // 2D planar projection along X and Y axes
-        let (ax, ay) = analyzer.with_axis(SweepAxis::X).sample_chirp_2d_accel_mms2(5.0);
+        let (ax, ay) = analyzer
+            .with_axis(SweepAxis::X)
+            .sample_chirp_2d_accel_mms2(5.0);
         assert_ne!(ax, 0.0);
         assert_eq!(ay, 0.0);
 
-        let (ax_y, ay_y) = analyzer.with_axis(SweepAxis::Y).sample_chirp_2d_accel_mms2(5.0);
+        let (ax_y, ay_y) = analyzer
+            .with_axis(SweepAxis::Y)
+            .sample_chirp_2d_accel_mms2(5.0);
         assert_eq!(ax_y, 0.0);
         assert_ne!(ay_y, 0.0);
 
         // 2. Goertzel spectral power discrimination
         let sample_rate = 3200.0f32;
         let mut sine_50hz = [0i16; 320]; // 100 ms of 50 Hz tone
-        for i in 0..320 {
+        for (i, sample) in sine_50hz.iter_mut().enumerate() {
             let t = i as f32 / sample_rate;
             let val = 1000.0 * sin_f32(2.0 * core::f32::consts::PI * 50.0 * t);
-            sine_50hz[i] = val as i16;
+            *sample = val as i16;
         }
 
         let p_50hz = ResonanceSweepAnalyzer::evaluate_goertzel_power(&sine_50hz, sample_rate, 50.0);
@@ -221,12 +254,12 @@ mod tests {
         // 3. Modal peak and damping ratio extraction
         // Synthetic resonance response at 45 Hz with half-power width ~ 7.4 Hz (zeta ~ 0.08)
         let mut resonant_samples = [0i16; 640]; // 200 ms
-        for i in 0..640 {
+        for (i, sample) in resonant_samples.iter_mut().enumerate() {
             let t = i as f32 / sample_rate;
             // Damped harmonic oscillation response
             let decay = 1.0 / (1.0 + 20.0 * t + 200.0 * t * t);
             let val = 2000.0 * decay * sin_f32(2.0 * core::f32::consts::PI * 45.0 * t);
-            resonant_samples[i] = val as i16;
+            *sample = val as i16;
         }
 
         let (fn_peak, zeta) = ResonanceSweepAnalyzer::identify_modal_peak_and_damping(
@@ -235,7 +268,11 @@ mod tests {
             20.0,
             80.0,
         );
-        assert!((fn_peak - 45.0).abs() <= 0.5, "Identified modal peak must be within 0.5 Hz of 45.0 Hz, got {}", fn_peak);
+        assert!(
+            (fn_peak - 45.0).abs() <= 0.5,
+            "Identified modal peak must be within 0.5 Hz of 45.0 Hz, got {}",
+            fn_peak
+        );
         assert!(zeta > 0.02 && zeta < 0.30);
     }
 
@@ -323,7 +360,10 @@ mod tests {
         // Tau relaxation time temperature dependence
         let tau_200 = MeltChamberStateEstimator::compute_tau_viscoelastic(200.0);
         let tau_280 = MeltChamberStateEstimator::compute_tau_viscoelastic(280.0);
-        assert!(tau_280 < tau_200, "Relaxation time must decrease as temperature rises");
+        assert!(
+            tau_280 < tau_200,
+            "Relaxation time must decrease as temperature rises"
+        );
 
         // Extrude at 5 mm/s for 100 ms at 240C -> compressed volume builds up
         let v_after_extrusion = est.update_ode(5.0, 240.0, 0.1);
@@ -360,10 +400,7 @@ mod tests {
 
         // Start 15.0 mm^3 purge sequence
         ctrl.start_purge_and_snap(15.0);
-        assert!(matches!(
-            ctrl.phase,
-            PurgeSnapPhase::ExtrudingPurge { .. }
-        ));
+        assert!(matches!(ctrl.phase, PurgeSnapPhase::ExtrudingPurge { .. }));
 
         // Advance through extrusion phase (15 mm^3 at 10 mm^3/s = 1.5s)
         for _ in 0..15 {
@@ -412,7 +449,10 @@ mod tests {
 
         assert_eq!(table.len(), VECTOR_TABLE_SIZE);
         assert_eq!(table[VECTOR_INITIAL_SP_SLOT], 0x2002_4000);
-        assert_eq!(table[VECTOR_RESET_SLOT], (APP_VECTOR_TABLE_BASE + 0x0100) | 1);
+        assert_eq!(
+            table[VECTOR_RESET_SLOT],
+            (APP_VECTOR_TABLE_BASE + 0x0100) | 1
+        );
 
         // Reserved Cortex-M4 slots must be 0
         assert_eq!(table[7], 0);
@@ -475,16 +515,25 @@ mod tests {
 
         // COBS serialize for UART1 transmission
         let mut cobs_out = [0u8; 120];
-        let written = emit_cobs_telemetry_batch(&batch, &mut cobs_out).expect("COBS encoding must succeed");
+        let written =
+            emit_cobs_telemetry_batch(&batch, &mut cobs_out).expect("COBS encoding must succeed");
         assert!(written > AccelTelemetryBatch::FRAME_SIZE);
-        assert_eq!(cobs_out[written - 1], 0x00, "Trailing byte must be 0x00 delimiter");
+        assert_eq!(
+            cobs_out[written - 1],
+            0x00,
+            "Trailing byte must be 0x00 delimiter"
+        );
 
         // Verify that COBS encoded stream contains no embedded zeroes before delimiter
-        assert!(!cobs_out[..written - 1].contains(&0x00), "COBS payload must contain zero null bytes");
+        assert!(
+            !cobs_out[..written - 1].contains(&0x00),
+            "COBS payload must contain zero null bytes"
+        );
 
         // Decode COBS and verify exact match
         let mut decoded_buf = [0u8; AccelTelemetryBatch::FRAME_SIZE];
-        let dec_len = cobs_decode_slice(&cobs_out[..written - 1], &mut decoded_buf).expect("Decode must succeed");
+        let dec_len = cobs_decode_slice(&cobs_out[..written - 1], &mut decoded_buf)
+            .expect("Decode must succeed");
         assert_eq!(dec_len, AccelTelemetryBatch::FRAME_SIZE);
         let raw_batch_bytes = pack_batch_bytes(&batch);
         assert_eq!(&decoded_buf[..], &raw_batch_bytes[..]);

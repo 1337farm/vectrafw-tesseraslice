@@ -3,8 +3,11 @@
 //! Plant constants (filament area, SG model, load levels, sensor-to-gear distance) are emulator
 //! assumptions; every scenario is registered in `FaultKind::ALL` with an expected verdict and a
 //! detection-latency bound, and `tests` fails if a kind is added without an expectation.
+use vectra_mcu_tool::luenberger_observer::ThermalInputs;
 use vectra_mcu_tool::HotendLuenbergerObserver;
-use vectra_safety::filament_fault::{FilamentAction, FilamentFaultDetector, FilamentVerdict};
+use vectra_safety::filament_fault::{
+    FilamentAction, FilamentFaultDetector, FilamentTickInputs, FilamentVerdict,
+};
 
 pub const FILAMENT_AREA_MM2: f32 = 2.405; // 1.75 mm filament
 pub const AMB: f32 = 25.0;
@@ -12,17 +15,11 @@ pub const AMB: f32 = 25.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FaultKind {
     None = 0,
-    /// Spool-side break/empty: switch opens, filament ends after `SENSOR_TO_GEAR_MM` of feed.
     RunoutSensorFarFromGear = 1,
-    /// Break between switch and gear: switch still reads present (stub upstream), feed stops.
     BreakAfterSensor = 2,
-    /// Gear has chewed the filament: no feed, spiky motor load, switch present.
     GearGrinding = 3,
-    /// Nozzle fully blocked: no flow, motor stalled/high load.
     FullJam = 4,
-    /// 40 % flow with high load.
     PartialClog = 5,
-    /// 90 % flow with elevated load (pressure warning only).
     MildRestriction = 6,
 }
 
@@ -96,7 +93,6 @@ pub struct Outcome {
     pub false_alarm: bool,
     pub detect_s: Option<f32>,
     pub verdict: FilamentVerdict,
-    /// Filament mm still pushed into the gear after the verdict (grinding exposure).
     pub feed_after_verdict_mm: f32,
     pub peak_block_c: f32,
 }
@@ -113,11 +109,23 @@ pub struct HotendRig {
 pub fn flow_profile(t: f32) -> f32 {
     // normal printing: 8 mm^3/s with 3 s travel pauses every 20 s, a 12 mm^3/s burst and a 3 mm^3/s slow section
     let ph = t % 20.0;
-    if ph > 17.0 { 0.0 } else if (t % 60.0) > 40.0 && (t % 60.0) < 48.0 { 12.0 } else if (t % 60.0) > 50.0 && (t % 60.0) < 56.0 { 3.0 } else { 8.0 }
+    if ph > 17.0 {
+        0.0
+    } else if (t % 60.0) > 40.0 && (t % 60.0) < 48.0 {
+        12.0
+    } else if (t % 60.0) > 50.0 && (t % 60.0) < 56.0 {
+        3.0
+    } else {
+        8.0
+    }
 }
 
 pub fn fan_profile(t: f32) -> f32 {
-    if (t % 50.0) > 25.0 { 1.0 } else { 0.3 }
+    if (t % 50.0) > 25.0 {
+        1.0
+    } else {
+        0.3
+    }
 }
 
 impl HotendRig {
@@ -141,8 +149,18 @@ impl HotendRig {
         self.t_block += (self.power_w - q_bm - q_loss) / cb * dt;
         self.t_melt += (q_bm - q_adv) / cm * dt;
         let meas = self.t_block + 0.15 * self.rng.n();
-        let p_cmd = self.obs.update(meas, target, self.power_w, q_cmd, fan, AMB, dt);
-        self.power_w = vectra_core::math::floor_f32(p_cmd / 50.0 * 255.0 + 0.5).clamp(0.0, 255.0) / 255.0 * 50.0; // 8-bit PWM
+        let p_cmd = self.obs.update(ThermalInputs {
+            measured_thermistor_c: meas,
+            target_melt_c: target,
+            applied_power_w: self.power_w,
+            volumetric_flow_mm3s: q_cmd,
+            fan_duty_0_to_1: fan,
+            t_ambient_c: AMB,
+            dt_sec: dt,
+        });
+        self.power_w = vectra_core::math::floor_f32(p_cmd / 50.0 * 255.0 + 0.5).clamp(0.0, 255.0)
+            / 255.0
+            * 50.0; // 8-bit PWM
         meas
     }
 
@@ -153,12 +171,28 @@ impl HotendRig {
         let mut t = 0.0f32;
         while t < 150.0 {
             let meas = self.thermal(dt, target, 0.0, 0.0, 0.3);
-            self.det.update(dt, true, None, 0.0, self.power_w, meas, AMB, 0.3);
+            self.det.update(FilamentTickInputs {
+                dt,
+                switch_present: true,
+                sg_result: None,
+                cmd_flow_mm3s: 0.0,
+                applied_power_w: self.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: 0.3,
+            });
             t += dt;
         }
         // healthy printing lead-in (learns SG baseline, must not alarm)
         let t_onset = 45.0f32; // seconds after print start
-        let mut out = Outcome { kind, false_alarm: false, detect_s: None, verdict: FilamentVerdict::Ok, feed_after_verdict_mm: 0.0, peak_block_c: 0.0 };
+        let mut out = Outcome {
+            kind,
+            false_alarm: false,
+            detect_s: None,
+            verdict: FilamentVerdict::Ok,
+            feed_after_verdict_mm: 0.0,
+            peak_block_c: 0.0,
+        };
         let (exp_v, _) = kind.expected();
         let mut tp = 0.0f32;
         let mut fed_after_onset_mm = 0.0f32;
@@ -177,29 +211,77 @@ impl HotendRig {
                     FaultKind::None => {}
                     FaultKind::RunoutSensorFarFromGear => {
                         switch = false;
-                        if fed_after_onset_mm >= SENSOR_TO_GEAR_MM { eff = 0.0; load = 0.3; }
+                        if fed_after_onset_mm >= SENSOR_TO_GEAR_MM {
+                            eff = 0.0;
+                            load = 0.3;
+                        }
                     }
-                    FaultKind::BreakAfterSensor => { eff = 0.0; load = 0.3; }
-                    FaultKind::GearGrinding => { eff = 0.0; load = 3.0 + 3.0 * self.rng.n(); }
-                    FaultKind::FullJam => { eff = 0.0; load = 10.0; }
-                    FaultKind::PartialClog => { eff = 0.4; load = 7.0; }
-                    FaultKind::MildRestriction => { eff = 0.9; load = 5.5; }
+                    FaultKind::BreakAfterSensor => {
+                        eff = 0.0;
+                        load = 0.3;
+                    }
+                    FaultKind::GearGrinding => {
+                        eff = 0.0;
+                        load = 3.0 + 3.0 * self.rng.n();
+                    }
+                    FaultKind::FullJam => {
+                        eff = 0.0;
+                        load = 10.0;
+                    }
+                    FaultKind::PartialClog => {
+                        eff = 0.4;
+                        load = 7.0;
+                    }
+                    FaultKind::MildRestriction => {
+                        eff = 0.9;
+                        load = 5.5;
+                    }
                 }
             }
             let q_act = q_cmd * eff;
-            if faulted { fed_after_onset_mm += q_cmd / FILAMENT_AREA_MM2 * dt; }
-            if stop_feed { load = 0.0; }
+            if faulted {
+                fed_after_onset_mm += q_cmd / FILAMENT_AREA_MM2 * dt;
+            }
+            if stop_feed {
+                load = 0.0;
+            }
             let meas = self.thermal(dt, target, q_cmd, q_act, fan);
             sg_tick += 1;
-            let sg = if sg_tick % 2 == 0 { Some((320.0 - 40.0 * load + 8.0 * self.rng.n()).clamp(0.0, 1023.0) as u16) } else { None }; // 50 Hz UART read
-            let v = self.det.update(dt, switch, if stop_feed { None } else { sg }, q_cmd, self.power_w, meas, AMB, fan);
+            let sg = if sg_tick.is_multiple_of(2) {
+                Some((320.0 - 40.0 * load + 8.0 * self.rng.n()).clamp(0.0, 1023.0) as u16)
+            } else {
+                None
+            }; // 50 Hz UART read
+            let v = self.det.update(FilamentTickInputs {
+                dt,
+                switch_present: switch,
+                sg_result: if stop_feed { None } else { sg },
+                cmd_flow_mm3s: q_cmd,
+                applied_power_w: self.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: fan,
+            });
             out.peak_block_c = out.peak_block_c.max(self.t_block);
             if v != FilamentVerdict::Ok {
-                if !faulted { out.false_alarm = true; }
-                if out.detect_s.is_none() && faulted && v == exp_v { out.detect_s = Some(tp - t_onset); out.verdict = v; }
-                if out.detect_s.is_none() && faulted { out.verdict = v; }
+                if !faulted {
+                    out.false_alarm = true;
+                }
+                if out.detect_s.is_none() && faulted && v == exp_v {
+                    out.detect_s = Some(tp - t_onset);
+                    out.verdict = v;
+                }
+                if out.detect_s.is_none() && faulted {
+                    out.verdict = v;
+                }
                 // act: firmware stops the extruder for Starved/Jam/Runout-pause
-                if faulted && matches!(v, FilamentVerdict::Starved | FilamentVerdict::Jam | FilamentVerdict::Runout) && !stop_feed {
+                if faulted
+                    && matches!(
+                        v,
+                        FilamentVerdict::Starved | FilamentVerdict::Jam | FilamentVerdict::Runout
+                    )
+                    && !stop_feed
+                {
                     stop_feed = true;
                     out.feed_after_verdict_mm = 0.0;
                 }
@@ -207,7 +289,9 @@ impl HotendRig {
             if stop_feed && faulted { /* feed stopped: nothing further reaches the gear */ }
             tp += dt;
         }
-        if kind == FaultKind::None { out.verdict = FilamentVerdict::Ok; }
+        if kind == FaultKind::None {
+            out.verdict = FilamentVerdict::Ok;
+        }
         out
     }
 }
@@ -220,7 +304,7 @@ pub struct InteractiveFaultSim {
     pub time_s: f32,
     pub fed_after_onset_mm: f32,
     pub stop_feed: bool,
-    pub recovery_state: u32, // 0=PrintingNormal, 1=FaultDetected, 2=ExtruderHalted, 3=ZHopParked, 4=StandbyTemp, 5=ReloadedRecovered
+    pub recovery_state: u32,
     pub target_temp_c: f32,
     pub z_pos_mm: f32,
     pub x_pos_mm: f32,
@@ -248,7 +332,16 @@ impl InteractiveFaultSim {
         let mut t = 0.0f32;
         while t < 120.0 {
             let meas = rig.thermal(dt, target, 0.0, 0.0, 0.3);
-            rig.det.update(dt, true, None, 0.0, rig.power_w, meas, AMB, 0.3);
+            rig.det.update(FilamentTickInputs {
+                dt,
+                switch_present: true,
+                sg_result: None,
+                cmd_flow_mm3s: 0.0,
+                applied_power_w: rig.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: 0.3,
+            });
             t += dt;
         }
 
@@ -261,12 +354,21 @@ impl InteractiveFaultSim {
             let load = 0.15 * q;
             let meas = rig.thermal(dt, target, q, q, fan);
             sg_tick += 1;
-            let sg = if sg_tick % 2 == 0 {
+            let sg = if sg_tick.is_multiple_of(2) {
                 Some((320.0 - 40.0 * load + 8.0 * rig.rng.n()).clamp(0.0, 1023.0) as u16)
             } else {
                 None
             };
-            rig.det.update(dt, true, sg, q, rig.power_w, meas, AMB, fan);
+            rig.det.update(FilamentTickInputs {
+                dt,
+                switch_present: true,
+                sg_result: sg,
+                cmd_flow_mm3s: q,
+                applied_power_w: rig.power_w,
+                t_block_c: meas,
+                t_amb_c: AMB,
+                fan_duty_0_1: fan,
+            });
             tp += dt;
         }
 
@@ -350,8 +452,8 @@ impl InteractiveFaultSim {
                 }
                 FaultKind::BreakAfterSensor => {
                     switch = true; // Inverted switch remains depressed by upstream PTFE filament stub!
-                    eff = 0.0;     // No filament reaches nozzle
-                    load = 0.3;    // Drive gears spin freely in air
+                    eff = 0.0; // No filament reaches nozzle
+                    load = 0.3; // Drive gears spin freely in air
                 }
                 FaultKind::GearGrinding => {
                     switch = true;
@@ -385,10 +487,12 @@ impl InteractiveFaultSim {
             load = 0.0;
         }
 
-        let meas = self.rig.thermal(dt_sec, self.target_temp_c, q_cmd, q_act, fan);
+        let meas = self
+            .rig
+            .thermal(dt_sec, self.target_temp_c, q_cmd, q_act, fan);
 
         self.sg_tick += 1;
-        let sg = if self.sg_tick % 2 == 0 {
+        let sg = if self.sg_tick.is_multiple_of(2) {
             let raw_sg = (320.0 - 40.0 * load + 8.0 * self.rig.rng.n()).clamp(0.0, 1023.0) as u16;
             self.latest_sg = raw_sg;
             Some(raw_sg)
@@ -396,16 +500,16 @@ impl InteractiveFaultSim {
             None
         };
 
-        let v = self.rig.det.update(
-            dt_sec,
-            switch,
-            if self.stop_feed { None } else { sg },
-            q_cmd,
-            self.rig.power_w,
-            meas,
-            AMB,
-            fan,
-        );
+        let v = self.rig.det.update(FilamentTickInputs {
+            dt: dt_sec,
+            switch_present: switch,
+            sg_result: if self.stop_feed { None } else { sg },
+            cmd_flow_mm3s: q_cmd,
+            applied_power_w: self.rig.power_w,
+            t_block_c: meas,
+            t_amb_c: AMB,
+            fan_duty_0_1: fan,
+        });
 
         if !self.stop_feed {
             self.verdict = v;
@@ -466,8 +570,8 @@ impl InteractiveFaultSim {
             out[52] = self.latest_q_cmd;
             out[53] = self.latest_q_act;
             out[54] = self.rig.det.frac_ema * 100.0; // Advection Deficit (%)
-            out[55] = self.latest_sg as f32;        // TMC2209 SG_RESULT
-            out[56] = self.rig.det.sg_base;         // Learned healthy baseline
+            out[55] = self.latest_sg as f32; // TMC2209 SG_RESULT
+            out[56] = self.rig.det.sg_base; // Learned healthy baseline
             out[57] = if self.latest_switch { 1.0 } else { 0.0 };
             out[58] = self.verdict as u8 as f32;
             out[59] = self.verdict.action() as u8 as f32;

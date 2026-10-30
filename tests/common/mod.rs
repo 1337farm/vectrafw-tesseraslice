@@ -55,11 +55,7 @@ pub fn analytical_spline_derivative2(poly: &[f32; 6], u: f32) -> f32 {
 
 /// Evaluates full reference trajectory acceleration in physical mm/s^2:
 /// q_ddot_ref(t) = (1 / (T_ticks * 0.00025)^2) * (d2P/du2(u))
-pub fn analytical_trajectory_acceleration(
-    duration_ticks: u32,
-    poly: &[f32; 6],
-    u: f32,
-) -> f32 {
+pub fn analytical_trajectory_acceleration(duration_ticks: u32, poly: &[f32; 6], u: f32) -> f32 {
     let t_sec = (duration_ticks as f32) * 0.000250;
     let inv_t2 = 1.0 / (t_sec * t_sec);
     analytical_spline_derivative2(poly, u) * inv_t2
@@ -68,7 +64,10 @@ pub fn analytical_trajectory_acceleration(
 /// Evaluates exact 20 ms (80 control ticks at 4 kHz) Hann window raised-cosine crossfade factor
 /// by invoking the production ProactiveKinodynamicController implementation.
 pub fn analytical_hann_crossfade_weight(m: usize, total_ticks: usize) -> f32 {
-    vectra_motion::proactive_controller::ProactiveKinodynamicController::hann_crossfade_weight(m, total_ticks)
+    vectra_motion::proactive_controller::ProactiveKinodynamicController::hann_crossfade_weight(
+        m,
+        total_ticks,
+    )
 }
 
 /// Executes a CLI command using `cargo run -p vectra-cli -- <args>` from workspace root.
@@ -110,7 +109,11 @@ pub fn run_vectra_cli(args: &[&str]) -> (bool, String, String) {
                 .join("\n");
             (success, stdout, clean_stderr)
         }
-        Err(e) => (false, String::new(), format!("Failed to spawn CLI: {:?}", e)),
+        Err(e) => (
+            false,
+            String::new(),
+            format!("Failed to spawn CLI: {:?}", e),
+        ),
     }
 }
 
@@ -129,6 +132,10 @@ pub fn run_bash_command(cmd: &str) -> (bool, String, String) {
             let stderr = String::from_utf8_lossy(&out.stderr).to_string();
             (success, stdout, stderr)
         }
-        Err(e) => (false, String::new(), format!("Failed to spawn bash: {:?}", e)),
+        Err(e) => (
+            false,
+            String::new(),
+            format!("Failed to spawn bash: {:?}", e),
+        ),
     }
 }

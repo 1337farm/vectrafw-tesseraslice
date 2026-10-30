@@ -6,12 +6,19 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
 use crate::spline_evaluator::QuinticSplineState;
+use alloc::vec::Vec;
 use vectra_core::math::{
     abs_f32, abs_f64, acos_f32, ceil_f32, cos_f32, hypot_f32, round_f32, sin_f32, sqrt_f32, TAU,
 };
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
+
+/// Failure mode when a block cannot be admitted to the lookahead queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannerError {
+    /// The lookahead ring buffer is full; the caller must pop a block first.
+    QueueFull,
+}
 
 /// Maximum block capacity for the fixed-size lookahead ring buffer.
 pub const LOOKAHEAD_CAPACITY: usize = 64;
@@ -162,9 +169,9 @@ impl LookaheadMotionPlanner {
 
     /// Pushes a new `PlannerBlock` into the lookahead queue, computes junction speed
     /// against the preceding block, and recalculates trapezoidal profiles.
-    pub fn push_block(&mut self, mut block: PlannerBlock) -> Result<(), ()> {
+    pub fn push_block(&mut self, mut block: PlannerBlock) -> Result<(), PlannerError> {
         if self.is_full() {
-            return Err(());
+            return Err(PlannerError::QueueFull);
         }
 
         if self.count > 0 {
@@ -311,8 +318,16 @@ impl LookaheadMotionPlanner {
         let (v_cruise, l_acc, l_cruise, l_dec) = if l_acc_req + l_dec_req > dist {
             // Triangular profile
             let v_peak = sqrt_f32(((2.0 * a * dist + v0 * v0 + v1 * v1) * 0.5).max(0.0));
-            let la = if v_peak > v0 { (v_peak * v_peak - v0 * v0) / (2.0 * a) } else { 0.0 };
-            let ld = if v_peak > v1 { (v_peak * v_peak - v1 * v1) / (2.0 * a) } else { 0.0 };
+            let la = if v_peak > v0 {
+                (v_peak * v_peak - v0 * v0) / (2.0 * a)
+            } else {
+                0.0
+            };
+            let ld = if v_peak > v1 {
+                (v_peak * v_peak - v1 * v1) / (2.0 * a)
+            } else {
+                0.0
+            };
             let lc = (dist - la - ld).max(0.0);
             (v_peak, la, lc, ld)
         } else {
@@ -354,13 +369,15 @@ impl LookaheadMotionPlanner {
         ];
         let e0_end = start_e_mm + block.delta_e * (l_acc / dist);
         let pkt_acc = Self::create_quintic_phase(
-            p0_start,
-            p0_end,
-            v0,
-            v_cruise,
-            l_acc,
-            n_acc,
-            e0_end,
+            QuinticPhaseSpec {
+                p_start: p0_start,
+                p_end: p0_end,
+                v_start: v0,
+                v_end: v_cruise,
+                l_phase: l_acc,
+                ticks: n_acc,
+                target_e: e0_end,
+            },
             block,
         );
         *next_id += 1;
@@ -374,13 +391,15 @@ impl LookaheadMotionPlanner {
         ];
         let e1_end = e0_end + block.delta_e * (l_cruise / dist);
         let pkt_cruise = Self::create_quintic_phase(
-            p1_start,
-            p1_end,
-            v_cruise,
-            v_cruise,
-            l_cruise,
-            n_cruise,
-            e1_end,
+            QuinticPhaseSpec {
+                p_start: p1_start,
+                p_end: p1_end,
+                v_start: v_cruise,
+                v_end: v_cruise,
+                l_phase: l_cruise,
+                ticks: n_cruise,
+                target_e: e1_end,
+            },
             block,
         );
         *next_id += 1;
@@ -390,13 +409,15 @@ impl LookaheadMotionPlanner {
         let p2_end = block.end_pos;
         let e2_end = start_e_mm + block.delta_e;
         let pkt_dec = Self::create_quintic_phase(
-            p2_start,
-            p2_end,
-            v_cruise,
-            v1,
-            l_dec,
-            n_dec,
-            e2_end,
+            QuinticPhaseSpec {
+                p_start: p2_start,
+                p_end: p2_end,
+                v_start: v_cruise,
+                v_end: v1,
+                l_phase: l_dec,
+                ticks: n_dec,
+                target_e: e2_end,
+            },
             block,
         );
         *next_id += 1;
@@ -406,15 +427,18 @@ impl LookaheadMotionPlanner {
 
     #[inline]
     fn create_quintic_phase(
-        p_start: [f32; 3],
-        p_end: [f32; 3],
-        v_start: f32,
-        v_end: f32,
-        l_phase: f32,
-        ticks: u32,
-        target_e: f32,
+        phase: QuinticPhaseSpec,
         block: &PlannerBlock,
     ) -> VectraIrQuinticSplinePacket {
+        let QuinticPhaseSpec {
+            p_start,
+            p_end,
+            v_start,
+            v_end,
+            l_phase,
+            ticks,
+            target_e,
+        } = phase;
         let t_sec = ticks as f32 * 0.00025;
         let (c1_norm, c3_norm, c4_norm, c5_norm) = if l_phase > 1e-6 {
             let v0_prime = v_start * t_sec / l_phase;
@@ -476,18 +500,44 @@ impl LookaheadMotionPlanner {
     }
 }
 
+/// Geometry of one constant-velocity phase (accel, cruise or decel) of a block.
+#[derive(Clone, Copy, Debug)]
+pub struct QuinticPhaseSpec {
+    pub p_start: [f32; 3],
+    pub p_end: [f32; 3],
+    pub v_start: f32,
+    pub v_end: f32,
+    pub l_phase: f32,
+    pub ticks: u32,
+    pub target_e: f32,
+}
+
+/// Configuration of one G2/G3 helical arc to subdivide into linear blocks.
+#[derive(Clone, Copy, Debug)]
+pub struct ArcSpec {
+    pub start_pos: [f32; 3],
+    pub end_pos: [f32; 3],
+    pub offset_ij: [f32; 2],
+    pub clockwise: bool,
+    pub nominal_feedrate_mms: f32,
+    pub max_accel_mms2: f32,
+    pub delta_e: f32,
+    pub chordal_tolerance_mm: f32,
+}
+
 /// Decomposes a clockwise (`G2`) or counter-clockwise (`G3`) XY circular or helical arc
 /// into linear `PlannerBlock` segments within chordal tolerance $\delta \le 0.01\text{ mm}$.
-pub fn subdivide_helical_arc_g2_g3(
-    start_pos: [f32; 3],
-    end_pos: [f32; 3],
-    offset_ij: [f32; 2],
-    clockwise: bool,
-    nominal_feedrate_mms: f32,
-    max_accel_mms2: f32,
-    delta_e: f32,
-    chordal_tolerance_mm: f32,
-) -> Vec<PlannerBlock> {
+pub fn subdivide_helical_arc_g2_g3(arc: ArcSpec) -> Vec<PlannerBlock> {
+    let ArcSpec {
+        start_pos,
+        end_pos,
+        offset_ij,
+        clockwise,
+        nominal_feedrate_mms,
+        max_accel_mms2,
+        delta_e,
+        chordal_tolerance_mm,
+    } = arc;
     let r = hypot_f32(offset_ij[0], offset_ij[1]);
     if r < 1e-4 {
         // Degenerate arc: fallback to single linear block
@@ -719,12 +769,54 @@ impl From<QuinticSplineSegment> for QuinticSplineState {
 /// Uniform degree-5 B-Spline Basis Transfer Matrix $\mathbf{M}_5$ divided by $120$ ($5!$):
 /// Converts 6 local control points $\mathbf{Q}_{k-2..k+3}$ into monomial coefficients $\mathbf{c}_{k, 0..5} = \mathbf{M}_5 \mathbf{Q}_{k-2..k+3}$.
 pub const M5_BSPLINE_BASIS_DIV120: [[f32; 6]; 6] = [
-    [1.0 / 120.0, 26.0 / 120.0, 66.0 / 120.0, 26.0 / 120.0, 1.0 / 120.0, 0.0],
-    [-5.0 / 120.0, -50.0 / 120.0, 0.0, 50.0 / 120.0, 5.0 / 120.0, 0.0],
-    [10.0 / 120.0, 20.0 / 120.0, -60.0 / 120.0, 20.0 / 120.0, 10.0 / 120.0, 0.0],
-    [-10.0 / 120.0, 20.0 / 120.0, 0.0, -20.0 / 120.0, 10.0 / 120.0, 0.0],
-    [5.0 / 120.0, -20.0 / 120.0, 30.0 / 120.0, -20.0 / 120.0, 5.0 / 120.0, 0.0],
-    [-1.0 / 120.0, 5.0 / 120.0, -10.0 / 120.0, 10.0 / 120.0, -5.0 / 120.0, 1.0 / 120.0],
+    [
+        1.0 / 120.0,
+        26.0 / 120.0,
+        66.0 / 120.0,
+        26.0 / 120.0,
+        1.0 / 120.0,
+        0.0,
+    ],
+    [
+        -5.0 / 120.0,
+        -50.0 / 120.0,
+        0.0,
+        50.0 / 120.0,
+        5.0 / 120.0,
+        0.0,
+    ],
+    [
+        10.0 / 120.0,
+        20.0 / 120.0,
+        -60.0 / 120.0,
+        20.0 / 120.0,
+        10.0 / 120.0,
+        0.0,
+    ],
+    [
+        -10.0 / 120.0,
+        20.0 / 120.0,
+        0.0,
+        -20.0 / 120.0,
+        10.0 / 120.0,
+        0.0,
+    ],
+    [
+        5.0 / 120.0,
+        -20.0 / 120.0,
+        30.0 / 120.0,
+        -20.0 / 120.0,
+        5.0 / 120.0,
+        0.0,
+    ],
+    [
+        -1.0 / 120.0,
+        5.0 / 120.0,
+        -10.0 / 120.0,
+        10.0 / 120.0,
+        -5.0 / 120.0,
+        1.0 / 120.0,
+    ],
 ];
 
 /// Integer numerators of $\mathbf{M}_5$ ($120 \times \mathbf{M}_5$).
@@ -767,20 +859,24 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     let mut rhs = alloc::vec![[0.0f64; 3]; m];
 
     // Row 0: Start Acceleration A_0 = (1/6) (Q_0 + 2 Q_1 - 6 Q_2 + 2 Q_3 + Q_4)
-    mat[0 * m + 0] = 1.0;
-    mat[0 * m + 1] = 2.0;
-    mat[0 * m + 2] = -6.0;
-    mat[0 * m + 3] = 2.0;
-    mat[0 * m + 4] = 1.0;
+    mat[0] = 1.0;
+    mat[1] = 2.0;
+    mat[2] = -6.0;
+    mat[3] = 2.0;
+    mat[4] = 1.0;
     rhs[0] = [6.0 * a0[0] as f64, 6.0 * a0[1] as f64, 6.0 * a0[2] as f64];
 
     // Row 1: Start Velocity V_0 = (1/24) (-Q_0 - 10 Q_1 + 10 Q_3 + Q_4)
-    mat[1 * m + 0] = -1.0;
-    mat[1 * m + 1] = -10.0;
-    mat[1 * m + 2] = 0.0;
-    mat[1 * m + 3] = 10.0;
-    mat[1 * m + 4] = 1.0;
-    rhs[1] = [24.0 * v0[0] as f64, 24.0 * v0[1] as f64, 24.0 * v0[2] as f64];
+    mat[m] = -1.0;
+    mat[m + 1] = -10.0;
+    mat[m + 2] = 0.0;
+    mat[m + 3] = 10.0;
+    mat[m + 4] = 1.0;
+    rhs[1] = [
+        24.0 * v0[0] as f64,
+        24.0 * v0[1] as f64,
+        24.0 * v0[2] as f64,
+    ];
 
     // Rows 2 ..= N+2: Waypoint Knot Interpolation W_k
     for k in 0..=n_segs {
@@ -804,7 +900,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     mat[r_vn * m + (n_segs + 2)] = 0.0;
     mat[r_vn * m + (n_segs + 3)] = 10.0;
     mat[r_vn * m + (n_segs + 4)] = 1.0;
-    rhs[r_vn] = [24.0 * vn[0] as f64, 24.0 * vn[1] as f64, 24.0 * vn[2] as f64];
+    rhs[r_vn] = [
+        24.0 * vn[0] as f64,
+        24.0 * vn[1] as f64,
+        24.0 * vn[2] as f64,
+    ];
 
     // Row N+4: End Acceleration A_N = (1/6) (Q_N + 2 Q_{N+1} - 6 Q_{N+2} + 2 Q_{N+3} + Q_{N+4})
     let r_an = n_segs + 4;
@@ -830,13 +930,9 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
 
         if max_r != i {
             for c in 0..m {
-                let tmp = mat[i * m + c];
-                mat[i * m + c] = mat[max_r * m + c];
-                mat[max_r * m + c] = tmp;
+                mat.swap(i * m + c, max_r * m + c);
             }
-            let tmp_rhs = rhs[i];
-            rhs[i] = rhs[max_r];
-            rhs[max_r] = tmp_rhs;
+            rhs.swap(i, max_r);
         }
 
         let pivot = mat[i * m + i];
@@ -849,8 +945,8 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         for c in i..c_end {
             mat[i * m + c] *= inv_pivot;
         }
-        for ax in 0..3 {
-            rhs[i][ax] *= inv_pivot;
+        for value in rhs[i].iter_mut() {
+            *value *= inv_pivot;
         }
 
         for r in (i + 1)..r_max_scan {
@@ -860,9 +956,9 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
                     let sub = factor * mat[i * m + c];
                     mat[r * m + c] -= sub;
                 }
-                for ax in 0..3 {
-                    let sub = factor * rhs[i][ax];
-                    rhs[r][ax] -= sub;
+                let pivot_row = rhs[i];
+                for (target, &source) in rhs[r].iter_mut().zip(pivot_row.iter()) {
+                    *target -= factor * source;
                 }
             }
         }
@@ -875,8 +971,9 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         let c_end = (i + 7).min(m);
         for c in (i + 1)..c_end {
             let factor = mat[i * m + c];
-            for ax in 0..3 {
-                q[i][ax] -= factor * q[c][ax];
+            let tail_row = q[c];
+            for (target, &source) in q[i].iter_mut().zip(tail_row.iter()) {
+                *target -= factor * source;
             }
         }
     }
@@ -915,11 +1012,6 @@ pub fn solve_pentadiagonal_c4_bspline_segments(
     waypoints: &[[f32; 3]],
 ) -> Vec<QuinticSplineSegment> {
     solve_pentadiagonal_c4_bspline_segments_with_bc(
-        waypoints,
-        [0.0; 3],
-        [0.0; 3],
-        [0.0; 3],
-        [0.0; 3],
+        waypoints, [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3],
     )
 }
-

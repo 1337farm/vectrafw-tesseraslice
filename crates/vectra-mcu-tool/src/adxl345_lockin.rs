@@ -34,7 +34,11 @@ pub fn fast_atan(x: f32) -> f32 {
         let inv = 1.0 / abs_x;
         (0.5 * PI) - (inv / (1.0 + 0.28086_f32 * inv * inv))
     };
-    if x < 0.0 { -res } else { res }
+    if x < 0.0 {
+        -res
+    } else {
+        res
+    }
 }
 
 /// ADXL345 Register Map (Analog Devices Datasheet)
@@ -103,11 +107,7 @@ impl AccelEllipsoidCal {
     pub const fn identity() -> Self {
         Self {
             offset_mg: [0.0; 3],
-            scale_matrix: [
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
+            scale_matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         }
     }
 
@@ -120,8 +120,8 @@ impl AccelEllipsoidCal {
         let cy = (raw_xyz[1] as f32) * MG_PER_LSB - self.offset_mg[1];
         let cz = (raw_xyz[2] as f32) * MG_PER_LSB - self.offset_mg[2];
         let mut out = [0.0_f32; 3];
-        for r in 0..3 {
-            out[r] = (self.scale_matrix[r][0] * cx
+        for (r, value) in out.iter_mut().enumerate() {
+            *value = (self.scale_matrix[r][0] * cx
                 + self.scale_matrix[r][1] * cy
                 + self.scale_matrix[r][2] * cz)
                 * MMS2_PER_MG;
@@ -186,15 +186,11 @@ impl SpatialLockInDemodulator {
             0.0_f32
         };
         let mut results = [(0.0_f32, 0.0_f32); 5];
-        for idx in 0..5 {
+        for (idx, result) in results.iter_mut().enumerate() {
             let i_val = self.i_accum[idx] * norm;
             let q_val = self.q_accum[idx] * norm;
             let mag_sq = i_val * i_val + q_val * q_val;
-            let accel_amp = if mag_sq > 1e-8 {
-                sqrt_f32(mag_sq)
-            } else {
-                0.0
-            };
+            let accel_amp = if mag_sq > 1e-8 { sqrt_f32(mag_sq) } else { 0.0 };
             let k = TAU / self.wavelengths_mm[idx];
             let omega = k * abs_f32(v_cal_mms);
             let disp_amp_mm = if omega > 1e-6 {
@@ -220,7 +216,7 @@ impl SpatialLockInDemodulator {
             } else {
                 0.0
             };
-            results[idx] = (disp_amp_mm, phase);
+            *result = (disp_amp_mm, phase);
         }
         results
     }

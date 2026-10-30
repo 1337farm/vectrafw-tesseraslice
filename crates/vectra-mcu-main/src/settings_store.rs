@@ -1,8 +1,8 @@
-//! Wear-Leveled Flash Page Settings Journal for M500 / M501 / M502 Persistence.
+//! Wear-Leveled Flash Page Settings Journal for Persistent Printer Calibration.
 //!
 //! Provides a fault-tolerant, append-only Flash page journal across 2 physical Flash pages
 //! (`2 KB` each) for storing calibrated printer parameters:
-//! - Hotend & Heated Bed PID gains (`M301`, `M304`).
+//! - Hotend & Heated Bed PID gains.
 //! - Pressure Advance $K$ factor.
 //! - Input Shaper resonance frequency ($f_n$) and type (MZV / EI / ZV) per axis.
 //! - 5x5 Under-bed strain-gauge height mesh (`nm`) and global Z-offset (`mm`).
@@ -10,7 +10,7 @@
 //! Protocol Invariants:
 //! - Records are tagged with magic (`0x5650_5354` = `"VPST"`), generation counter, length, payload, and Castagnoli CRC-32C.
 //! - Append-only within the active page; wraps to the companion page with pre-erase upon exhaustion.
-//! - Boot-time recovery (M501) scans both pages and selects the newest uncorrupted generation.
+//! - Boot-time recovery scans both pages and selects the newest uncorrupted generation.
 //! - Abstracted via `FlashBackend` trait enabling complete RAM mock unit testing.
 
 use crate::flash_iap::FlashIapError;
@@ -140,9 +140,9 @@ impl PrinterSettings {
 
         let mut bed_mesh_5x5_z_nm = [[0i32; 5]; 5];
         let mut idx = 44;
-        for row in 0..5 {
-            for col in 0..5 {
-                bed_mesh_5x5_z_nm[row][col] = i32::from_le_bytes([
+        for row in bed_mesh_5x5_z_nm.iter_mut() {
+            for cell in row.iter_mut() {
+                *cell = i32::from_le_bytes([
                     bytes[idx],
                     bytes[idx + 1],
                     bytes[idx + 2],
@@ -238,7 +238,9 @@ impl<const N: usize> FlashBackend for MockFlashBackend<N> {
     }
 
     fn erase_page(&mut self, page_addr: u32) -> Result<(), FlashIapError> {
-        if page_addr < self.base_addr || (page_addr as usize + self.page_size) > (self.base_addr as usize + N) {
+        if page_addr < self.base_addr
+            || (page_addr as usize + self.page_size) > (self.base_addr as usize + N)
+        {
             return Err(FlashIapError::InvalidAddress(page_addr));
         }
         let offset = (page_addr - self.base_addr) as usize;
@@ -262,15 +264,15 @@ impl<const N: usize> FlashBackend for MockFlashBackend<N> {
         let offset = (addr - self.base_addr) as usize;
         let wb = word.to_le_bytes();
         // Emulate NOR flash bit clearing: new_bits = old_bits & write_bits
-        for i in 0..4 {
-            self.memory[offset + i] &= wb[i];
+        for (byte, &write_bit) in self.memory[offset..offset + 4].iter_mut().zip(wb.iter()) {
+            *byte &= write_bit;
         }
         self.word_write_counts += 1;
         Ok(())
     }
 }
 
-/// Wear-Leveled Dual-Page Settings Journal (`M500`/`M501`/`M502`).
+/// Wear-Leveled Dual-Page Settings Journal.
 pub struct SettingsJournal<B: FlashBackend> {
     pub backend: B,
     pub page_0_addr: u32,
@@ -295,7 +297,7 @@ impl<B: FlashBackend> SettingsJournal<B> {
         }
     }
 
-    /// Initializes and recovers persisted settings from Flash at boot (M501).
+    /// Initializes and recovers persisted settings from Flash at boot.
     ///
     /// Scans both pages for records with valid magic and CRC32C, selecting the
     /// record with the highest generation counter. If no valid record exists,
@@ -316,14 +318,24 @@ impl<B: FlashBackend> SettingsJournal<B> {
                 let mut record_buf = [0u8; JOURNAL_RECORD_SIZE];
                 self.backend.read_bytes(addr, &mut record_buf)?;
 
-                let magic = u32::from_le_bytes([record_buf[0], record_buf[1], record_buf[2], record_buf[3]]);
+                let magic = u32::from_le_bytes([
+                    record_buf[0],
+                    record_buf[1],
+                    record_buf[2],
+                    record_buf[3],
+                ]);
                 // 0xFFFFFFFF means unwritten erased flash
                 if magic == 0xFFFF_FFFF {
                     break;
                 }
 
                 if magic == SETTINGS_RECORD_MAGIC {
-                    let gen = u32::from_le_bytes([record_buf[4], record_buf[5], record_buf[6], record_buf[7]]);
+                    let gen = u32::from_le_bytes([
+                        record_buf[4],
+                        record_buf[5],
+                        record_buf[6],
+                        record_buf[7],
+                    ]);
                     let len = u16::from_le_bytes([record_buf[8], record_buf[9]]) as usize;
                     let stored_crc = u32::from_le_bytes([
                         record_buf[156],
@@ -335,14 +347,12 @@ impl<B: FlashBackend> SettingsJournal<B> {
                     if len == SETTINGS_PAYLOAD_SIZE {
                         // Verify CRC32C over the first 156 bytes
                         let computed_crc = crc32c(&record_buf[0..156]);
-                        if computed_crc == stored_crc {
-                            if gen >= best_gen {
-                                best_gen = gen;
-                                if let Some(st) = PrinterSettings::from_bytes(&record_buf[12..156]) {
-                                    best_settings = Some(st);
-                                    best_page = p_idx as u8;
-                                    best_offset = offset + JOURNAL_RECORD_SIZE;
-                                }
+                        if computed_crc == stored_crc && gen >= best_gen {
+                            best_gen = gen;
+                            if let Some(st) = PrinterSettings::from_bytes(&record_buf[12..156]) {
+                                best_settings = Some(st);
+                                best_page = p_idx as u8;
+                                best_offset = offset + JOURNAL_RECORD_SIZE;
                             }
                         }
                     }
@@ -368,7 +378,7 @@ impl<B: FlashBackend> SettingsJournal<B> {
         Ok(self.cached_settings)
     }
 
-    /// Persists settings to the wear-leveled journal (M500).
+    /// Persists settings to the wear-leveled journal.
     ///
     /// Appends to the active page, or erases and wraps to the alternate page if full.
     pub fn save_settings(&mut self, settings: &PrinterSettings) -> Result<u32, FlashIapError> {
@@ -421,7 +431,7 @@ impl<B: FlashBackend> SettingsJournal<B> {
         Ok(next_gen)
     }
 
-    /// Resets settings to factory defaults and writes a new generation (M502).
+    /// Resets settings to factory defaults and writes a new generation.
     pub fn reset_to_defaults(&mut self) -> Result<PrinterSettings, FlashIapError> {
         let defaults = PrinterSettings::default();
         self.save_settings(&defaults)?;

@@ -10,7 +10,7 @@
 
 extern crate alloc;
 use core::f32::consts::PI;
-use vectra_core::math::{sqrt_f32, exp_f32, floor_f32};
+use vectra_core::math::{exp_f32, floor_f32, sqrt_f32};
 
 /// Number of discrete history taps in the 40.0 ms window at 4 kHz (250 µs tick).
 pub const FIR_TAPS: usize = 161;
@@ -155,7 +155,9 @@ pub fn compute_centered_zvd_sparse_taps(
     let mut kernels = [(0usize, [0.0f32; 4]); 3];
     for i in 0..3 {
         let tau = t_imp[i] / ts;
-        let k0 = (floor_f32(tau) as usize).saturating_sub(1).min(FIR_TAPS - 4);
+        let k0 = (floor_f32(tau) as usize)
+            .saturating_sub(1)
+            .min(FIR_TAPS - 4);
         let mu = tau - ((k0 + 1) as f32);
         let w0 = -mu * (mu - 1.0) * (mu - 2.0) * (1.0 / 6.0);
         let w1 = 0.5 * (mu + 1.0) * (mu - 1.0) * (mu - 2.0);
@@ -255,8 +257,16 @@ mod tests {
     #[test]
     fn test_corexy_spatial_modes_bed_corners_and_center() {
         let (f1_c, f2_c, c_th_c, s_th_c) = eval_corexy_spatial_modes(110.0, 110.0);
-        assert!(f1_c >= 25.0 && f1_c <= 95.0, "Center f1 out of bounds: {}", f1_c);
-        assert!(f2_c >= 20.0 && f2_c <= 90.0, "Center f2 out of bounds: {}", f2_c);
+        assert!(
+            (25.0..=95.0).contains(&f1_c),
+            "Center f1 out of bounds: {}",
+            f1_c
+        );
+        assert!(
+            (20.0..=90.0).contains(&f2_c),
+            "Center f2 out of bounds: {}",
+            f2_c
+        );
         let norm = c_th_c * c_th_c + s_th_c * s_th_c;
         assert!((norm - 1.0).abs() < 1e-4);
 

@@ -70,17 +70,13 @@ impl BridgingPass {
         previous_contours: &[PolygonContour2D],
         width_mm: f64,
     ) -> Option<BridgeDirectionEvaluation> {
-        let candidate_angles = [
-            0.0,
-            PI as f64 * 0.25,
-            PI as f64 * 0.50,
-            PI as f64 * 0.75,
-        ];
+        let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
 
         let mut best_eval: Option<BridgeDirectionEvaluation> = None;
 
         for &angle in &candidate_angles {
-            let spans = self.collect_bridge_spans(current_contour, previous_contours, angle, width_mm);
+            let spans =
+                self.collect_bridge_spans(current_contour, previous_contours, angle, width_mm);
             if spans.is_empty() {
                 continue;
             }
@@ -178,7 +174,7 @@ impl BridgingPass {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-            for pair in s_hits.chunks_exact(2) {
+            for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
                 let chord_len = s1 - s0;
@@ -369,7 +365,7 @@ mod tests {
 mod tests_extra {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
+
     use crate::mesh_slicer::PolygonContour2D;
 
     #[test]

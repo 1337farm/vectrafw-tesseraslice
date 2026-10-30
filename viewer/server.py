@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Custom HTTP Server with JSON API error logging & reporting endpoint for VectraFW 3D Viewer.
-Supports transparent gzip Content-Encoding for pre-compressed static assets (.gx.gz, .vir.gz, etc.)
+Supports transparent gzip Content-Encoding for pre-compressed static assets (.vir.gz, etc.)
 Endpoints:
 - POST /api/log-error: Receives client-side error telemetry JSON and logs to console/file.
 - GET  /api/errors: Returns recent errors as JSON.
@@ -11,6 +11,7 @@ Endpoints:
 import os
 import sys
 import json
+import html
 import logging
 from datetime import datetime, timezone
 from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -38,7 +39,7 @@ logging.basicConfig(
 logger = logging.getLogger("ViewerServer")
 
 recent_errors = []
-MAX_RECENT_ERRORS = 100
+MAX_RECENT_ERRORS = 50
 
 class ErrorReportingHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -102,6 +103,9 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/api/log-error":
             content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > 65536:
+                self.send_error(413, "Request entity too large")
+                return
             post_data = self.rfile.read(content_length)
             
             try:
@@ -112,6 +116,17 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
             client_ip = self.client_address[0]
             timestamp = datetime.now(timezone.utc).isoformat()
             
+            def truncate_strings(obj, max_len=2048):
+                if isinstance(obj, str):
+                    escaped = html.escape(obj)
+                    return escaped[:max_len] + "..." if len(escaped) > max_len else escaped
+                elif isinstance(obj, dict):
+                    return {k: truncate_strings(v, max_len) for k, v in obj.items()}
+                elif isinstance(obj, list):
+                    return [truncate_strings(i, max_len) for i in obj]
+                return obj
+            error_payload = truncate_strings(error_payload)
+
             record = {
                 "timestamp": timestamp,
                 "client_ip": client_ip,

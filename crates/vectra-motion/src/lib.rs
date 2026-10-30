@@ -17,13 +17,12 @@ pub mod vfa_compensator;
 pub mod vibration_control;
 
 pub use bed_mesh::{BedMeshGrid, BedMeshGrid4x4, BedMeshGrid5x5};
-pub use vfa_compensator::*;
 pub use lookahead_planner::{
     compute_junction_speed, solve_pentadiagonal_c4_bspline_segments,
     solve_pentadiagonal_c4_bspline_segments_with_bc, subdivide_helical_arc_g2_g3,
-    LookaheadMotionPlanner, PlannerBlock, QuinticSplineSegment,
-    DEFAULT_CHORDAL_TOLERANCE_MM, DEFAULT_JUNCTION_DEVIATION_MM, LOOKAHEAD_CAPACITY,
-    M5_BSPLINE_BASIS_DIV120, M5_BSPLINE_BASIS_INT,
+    LookaheadMotionPlanner, PlannerBlock, QuinticSplineSegment, DEFAULT_CHORDAL_TOLERANCE_MM,
+    DEFAULT_JUNCTION_DEVIATION_MM, LOOKAHEAD_CAPACITY, M5_BSPLINE_BASIS_DIV120,
+    M5_BSPLINE_BASIS_INT,
 };
 pub use melt_pool_physics::{
     compute_proactive_extruder_flatness, eval_pressure_and_swell, shift_factor_at,
@@ -34,16 +33,36 @@ pub use spline_evaluator::{
     cbrt_f64, eval_gl3_arc_length, eval_kinodynamic_velocity_ceiling,
     eval_quintic_curvature_and_speed, eval_quintic_curvature_and_speed_raw,
     eval_spline_tick_with_cubic_flow, eval_taylor_arc_length_step, horner_quintic_jet_3d,
-    step_quintic_arc_length_tick, step_quintic_arc_length_tick_gl3_newton,
-    CartesianTickOutput, CrossPacketSplineEvaluator, KinodynamicCeilingResult, KinodynamicLimits,
-    KinodynamicTickInput, NonCausalSplineWindowBuffer, QuinticSplineState, EPS_REG_CURVATURE,
-    GL3_NODES, GL3_WEIGHTS,
+    step_quintic_arc_length_tick, step_quintic_arc_length_tick_gl3_newton, CartesianTickOutput,
+    CrossPacketSplineEvaluator, KinodynamicCeilingResult, KinodynamicLimits, KinodynamicTickInput,
+    NonCausalSplineWindowBuffer, QuinticSplineState, EPS_REG_CURVATURE, GL3_NODES, GL3_WEIGHTS,
 };
+pub use vfa_compensator::*;
 
 #[cfg(test)]
 mod tests {
     use super::proactive_controller::*;
     use super::spline_evaluator::*;
+
+    #[test]
+    fn test_proactive_controller_kernel_dc_gain_is_unity() {
+        let modal_map = super::proactive_controller::SpatialModalMap::ad5m_default();
+        let controller =
+            super::proactive_controller::ProactiveKinodynamicController::new(modal_map, 47.0, 0.05);
+
+        let kernel = controller.active_kernel();
+        let max_k = super::proactive_controller::HALF_WINDOW - 2;
+        let mut dc_gain = kernel[0];
+        for &tap in &kernel[1..=max_k] {
+            dc_gain += 2.0 * tap;
+        }
+
+        assert!(
+            (dc_gain - 1.0).abs() < 1e-5,
+            "DC gain must be exactly 1.0000, got {}",
+            dc_gain
+        );
+    }
 
     #[test]
     fn test_blackman_harris_zero_phase_unity_dc_gain() {
@@ -96,11 +115,11 @@ mod tests {
         // with a = 10,000 mm/s^2 (10 m/s^2), y(t) = 110 mm
         let mut window = [TrajectoryTick::default(); FULL_WINDOW];
         let accel_mm_s2 = 10_000.0f32;
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
             let x_mm = 110.0 + 0.5 * accel_mm_s2 * dt * dt;
             let e_mm = 10.0 + 50.0 * dt; // 50 mm/s constant extrusion velocity
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new((x_mm * 1e6) as i64, 110_000_000),
                 extruder_pos_nm: (e_mm * 1e6) as i64,
             };
@@ -145,7 +164,7 @@ mod tests {
     fn test_bresenham_nanostep_accumulator_zero_drift_10k_steps() {
         let mut acc = BresenhamNanostepAccumulator::new();
         let nm_per_xy = 12_500i64; // 80 steps/mm (12.5 um/step)
-        let nm_per_z = 2_500i64;   // 400 steps/mm (2.5 um/step)
+        let nm_per_z = 2_500i64; // 400 steps/mm (2.5 um/step)
 
         let mut total_steps_a = 0i64;
         let mut total_steps_b = 0i64;
@@ -161,13 +180,8 @@ mod tests {
             let target_b = i * inc_b;
             let target_z = i * inc_z;
 
-            let (sa, sb, sz) = acc.step_delta_microsteps(
-                target_a,
-                target_b,
-                target_z,
-                nm_per_xy,
-                nm_per_z,
-            );
+            let (sa, sb, sz) =
+                acc.step_delta_microsteps(target_a, target_b, target_z, nm_per_xy, nm_per_z);
 
             total_steps_a += sa as i64;
             total_steps_b += sb as i64;
@@ -242,7 +256,7 @@ mod tests {
             poly_y: [0.0; 6],
             poly_z: [0.0; 6],
             area_poly: [0.1, 0.0, 0.0, 0.0],
-            duration_ticks: 2, // Integer approximation
+            duration_ticks: 2,
             target_extruder_mm: 1.0,
             target_hotend_temp_c: 215.0,
             part_fan_pwm: 0,
@@ -257,7 +271,7 @@ mod tests {
             poly_y: [0.0; 6],
             poly_z: [0.0; 6],
             area_poly: [0.1, 0.0, 0.0, 0.0],
-            duration_ticks: 4, // Integer approximation
+            duration_ticks: 4,
             target_extruder_mm: 2.5,
             target_hotend_temp_c: 215.0,
             part_fan_pwm: 0,
@@ -267,10 +281,7 @@ mod tests {
         };
 
         let mut evaluator = CrossPacketSplineEvaluator::new();
-        let packets = [
-            (pkt1, 0.0f32, Some(2.4f32)),
-            (pkt2, 1.0f32, Some(3.6f32)),
-        ];
+        let packets = [(pkt1, 0.0f32, Some(2.4f32)), (pkt2, 1.0f32, Some(3.6f32))];
 
         let mut ticks = [TrajectoryTick::default(); 7];
         let count = evaluator.evaluate_sequence(&packets, &mut ticks);
@@ -306,7 +317,11 @@ mod tests {
         // 3. 90-degree corner: speed limited by virtual fillet
         let b_corner = PlannerBlock::new([50.0, 0.0, 0.0], [50.0, 50.0, 0.0], 1.0, 200.0, 10_000.0);
         let v_junc_90 = compute_junction_speed(&b1, &b_corner, 0.02);
-        assert!(v_junc_90 > 10.0 && v_junc_90 < 100.0, "Junction speed should be clamped: got {}", v_junc_90);
+        assert!(
+            v_junc_90 > 10.0 && v_junc_90 < 100.0,
+            "Junction speed should be clamped: got {}",
+            v_junc_90
+        );
 
         // 4. Multi-block lookahead queue & trapezoid recalculation
         let mut planner = LookaheadMotionPlanner::new(0.02);
@@ -317,7 +332,7 @@ mod tests {
         let block0 = planner.blocks[0].as_ref().unwrap();
         let block1 = planner.blocks[1].as_ref().unwrap();
         assert_eq!(block0.entry_speed_mms, 0.0); // Starts from rest
-        assert_eq!(block1.exit_speed_mms, 0.0);  // Ends at rest
+        assert_eq!(block1.exit_speed_mms, 0.0); // Ends at rest
         assert!(block0.exit_speed_mms <= v_junc_90 + 1e-4);
         assert_eq!(block0.exit_speed_mms, block1.entry_speed_mms);
 
@@ -336,17 +351,20 @@ mod tests {
         assert!((p_end[0] - 50.0).abs() < 1e-4);
 
         // 6. Helical arc decomposition within 0.01mm tolerance
-        let arc_blocks = subdivide_helical_arc_g2_g3(
-            [10.0, 0.0, 0.0],
-            [0.0, 10.0, 1.0],
-            [-10.0, 0.0], // Center at (0, 0), radius 10mm
-            false,        // G3 (CCW)
-            150.0,
-            8000.0,
-            2.0,
-            0.01,
+        let arc_blocks = subdivide_helical_arc_g2_g3(ArcSpec {
+            start_pos: [10.0, 0.0, 0.0],
+            end_pos: [0.0, 10.0, 1.0],
+            offset_ij: [-10.0, 0.0],
+            clockwise: false,
+            nominal_feedrate_mms: 150.0,
+            max_accel_mms2: 8000.0,
+            delta_e: 2.0,
+            chordal_tolerance_mm: 0.01,
+        });
+        assert!(
+            arc_blocks.len() >= 4,
+            "Must produce multiple chordal segments"
         );
-        assert!(arc_blocks.len() >= 4, "Must produce multiple chordal segments");
         let first_seg = &arc_blocks[0];
         let last_seg = &arc_blocks[arc_blocks.len() - 1];
         assert!((first_seg.start_pos[0] - 10.0).abs() < 1e-4);
@@ -486,7 +504,8 @@ mod tests {
         assert!(abs_f32(cy2 - 99.8) < 1e-4);
 
         // Frequency-based constructor: omega_A = 110 Hz, omega_B = 100 Hz
-        let freq_comp = CoreXyBeltTensionCompensator::from_resonant_frequencies(110.0, 100.0, 0.008);
+        let freq_comp =
+            CoreXyBeltTensionCompensator::from_resonant_frequencies(110.0, 100.0, 0.008);
         assert!(freq_comp.asymmetry_ratio() > 0.0);
         assert!(freq_comp.skew_factor > 0.0);
 
@@ -513,8 +532,14 @@ mod tests {
 
         // When measured acceleration exceeds commanded acceleration, opposing velocity is produced
         let dv1 = damper.update_damping([500.0, -500.0], [0.0, 0.0], 0.00025);
-        assert!(dv1[0] < 0.0, "Positive acceleration error must produce negative damping velocity");
-        assert!(dv1[1] > 0.0, "Negative acceleration error must produce positive damping velocity");
+        assert!(
+            dv1[0] < 0.0,
+            "Positive acceleration error must produce negative damping velocity"
+        );
+        assert!(
+            dv1[1] > 0.0,
+            "Negative acceleration error must produce positive damping velocity"
+        );
 
         // Extreme acceleration error: output must clamp at max_correction_mm_s (12.0 mm/s)
         let mut dv_clamped = [0.0f32; 2];
@@ -556,11 +581,19 @@ mod tests {
         // 2. Analytical residual vibration formula validation
         let zv_impulses = compute_shaper_impulses(ShaperAlgorithm::ZeroVibration, 50.0, 0.05);
         let v_at_fn = compute_residual_vibration(&zv_impulses, 50.0, 0.05);
-        assert!(v_at_fn < 1e-4, "ZV residual vibration at exact design frequency must be ~0, got {}", v_at_fn);
+        assert!(
+            v_at_fn < 1e-4,
+            "ZV residual vibration at exact design frequency must be ~0, got {}",
+            v_at_fn
+        );
 
         // Detuned frequency: residual vibration must rise
         let v_detuned = compute_residual_vibration(&zv_impulses, 65.0, 0.05);
-        assert!(v_detuned > 0.10, "ZV residual vibration at 65 Hz must rise significantly, got {}", v_detuned);
+        assert!(
+            v_detuned > 0.10,
+            "ZV residual vibration at 65 Hz must rise significantly, got {}",
+            v_detuned
+        );
 
         // 3. Glitch-free FIR tap hot-swap crossfade test on active controller
         let modal = SpatialModalMap::ad5m_default();
@@ -572,10 +605,10 @@ mod tests {
         let v_x = 100.0f32; // 100 mm/s
         let nominal_step_nm = (v_x * DT_SEC * 1e6) as i64; // 25,000 nm per tick
 
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
             let x_pos = base_x + v_x * dt;
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new((x_pos * 1e6) as i64, 100_000_000),
                 extruder_pos_nm: 0,
             };
@@ -594,10 +627,10 @@ mod tests {
         // Step through crossfade over 80 ticks
         for tick in 1..=80 {
             // Advance trajectory window
-            for i in 0..FULL_WINDOW {
-                let dt = (i as i32 - HALF_WINDOW as i32 + tick as i32) as f32 * DT_SEC;
+            for (i, slot) in window.iter_mut().enumerate() {
+                let dt = (i as i32 - HALF_WINDOW as i32 + tick) as f32 * DT_SEC;
                 let x_pos = base_x + v_x * dt;
-                window[i] = TrajectoryTick {
+                *slot = TrajectoryTick {
                     pos_nm: Vec2i64::new((x_pos * 1e6) as i64, 100_000_000),
                     extruder_pos_nm: 0,
                 };
@@ -692,7 +725,10 @@ mod tests {
         // 3. Outlier rejection (caliper slip reading 0.82 mm among 0.40 mm samples)
         let samples_with_slip = [0.401, 0.399, 0.402, 0.398, 0.400, 0.820];
         let report_outlier = estimate_extrusion_multiplier(1.00, 0.40, &samples_with_slip);
-        assert_eq!(report_outlier.outlier_count, 1, "Must reject the 0.820 mm caliper slip reading");
+        assert_eq!(
+            report_outlier.outlier_count, 1,
+            "Must reject the 0.820 mm caliper slip reading"
+        );
         assert_eq!(report_outlier.inlier_count, 5);
         assert!(abs_f32(report_outlier.effective_thickness_mm - 0.400) < 0.005);
         assert!(abs_f32(report_outlier.recommended_multiplier - 1.00) < 0.005);
@@ -700,11 +736,17 @@ mod tests {
         // 4. Clamping bounds [0.85, 1.10]
         let extreme_over = [0.65, 0.64, 0.66];
         let report_clamped_low = estimate_extrusion_multiplier(1.00, 0.40, &extreme_over);
-        assert_eq!(report_clamped_low.recommended_multiplier, MIN_EXTRUSION_MULTIPLIER);
+        assert_eq!(
+            report_clamped_low.recommended_multiplier,
+            MIN_EXTRUSION_MULTIPLIER
+        );
 
         let extreme_under = [0.25, 0.26, 0.25];
         let report_clamped_high = estimate_extrusion_multiplier(1.00, 0.40, &extreme_under);
-        assert_eq!(report_clamped_high.recommended_multiplier, MAX_EXTRUSION_MULTIPLIER);
+        assert_eq!(
+            report_clamped_high.recommended_multiplier,
+            MAX_EXTRUSION_MULTIPLIER
+        );
     }
 
     #[test]
@@ -726,16 +768,18 @@ mod tests {
         let dx = (max_x - min_x) / 3.0;
         let dy = (max_y - min_y) / 3.0;
 
-        for i in 0..4 {
-            for j in 0..4 {
+        for (i, row) in raw_z.iter().enumerate() {
+            for (j, &expected) in row.iter().enumerate() {
                 let x = min_x + i as f32 * dx;
                 let y = min_y + j as f32 * dy;
                 let evaluated = grid.interpolate_mesh(x, y);
-                let expected = raw_z[i][j];
                 assert!(
                     (evaluated - expected).abs() < 1e-6,
                     "Exact 4x4 evaluation failed at grid node ({}, {}): expected {}, got {}",
-                    i, j, expected, evaluated
+                    i,
+                    j,
+                    expected,
+                    evaluated
                 );
             }
         }
@@ -756,16 +800,18 @@ mod tests {
         let dx = 220.0 / 4.0;
         let dy = 220.0 / 4.0;
 
-        for i in 0..5 {
-            for j in 0..5 {
+        for (i, row) in raw_z.iter().enumerate() {
+            for (j, &expected) in row.iter().enumerate() {
                 let x = i as f32 * dx;
                 let y = j as f32 * dy;
                 let evaluated = grid.interpolate_mesh(x, y);
-                let expected = raw_z[i][j];
                 assert!(
                     (evaluated - expected).abs() < 1e-6,
                     "Exact 5x5 evaluation failed at grid node ({}, {}): expected {}, got {}",
-                    i, j, expected, evaluated
+                    i,
+                    j,
+                    expected,
+                    evaluated
                 );
             }
         }
@@ -918,7 +964,10 @@ mod tests {
 
         // 1. Exact endpoint m=0 must be 0.0
         let w_0 = ProactiveKinodynamicController::hann_crossfade_weight(0, total);
-        assert_eq!(w_0, 0.0, "At m=0, Hann crossfade weight must be exactly 0.0");
+        assert_eq!(
+            w_0, 0.0,
+            "At m=0, Hann crossfade weight must be exactly 0.0"
+        );
 
         // 2. Exact midpoint m=40 must be 0.5
         let w_mid = ProactiveKinodynamicController::hann_crossfade_weight(40, total);
@@ -930,7 +979,10 @@ mod tests {
 
         // 3. Exact endpoint m=80 must be 1.0
         let w_80 = ProactiveKinodynamicController::hann_crossfade_weight(80, total);
-        assert_eq!(w_80, 1.0, "At m=80, Hann crossfade weight must be exactly 1.0");
+        assert_eq!(
+            w_80, 1.0,
+            "At m=80, Hann crossfade weight must be exactly 1.0"
+        );
 
         // 4. Beyond boundary clamping
         let w_beyond = ProactiveKinodynamicController::hann_crossfade_weight(85, total);
@@ -943,7 +995,10 @@ mod tests {
             assert!(
                 curr >= prev,
                 "Hann crossfade must be monotonically non-decreasing: w[{}] = {} < w[{}] = {}",
-                m, curr, m - 1, prev
+                m,
+                curr,
+                m - 1,
+                prev
             );
             assert!(curr <= 1.0, "Weight must never exceed 1.0");
             prev = curr;
@@ -994,14 +1049,20 @@ mod tests {
 
     #[test]
     fn test_hann_crossfade_preserves_unity_dc_gain_every_tick() {
-        use super::proactive_controller::{ProactiveKinodynamicController, SpatialModalMap, CROSSFADE_TICKS_20MS, HALF_WINDOW};
+        use super::proactive_controller::{
+            ProactiveKinodynamicController, SpatialModalMap, CROSSFADE_TICKS_20MS, HALF_WINDOW,
+        };
 
         let modal = SpatialModalMap::ad5m_default();
         let mut ctrl = ProactiveKinodynamicController::new(modal, 62.5, 0.035);
 
         // Baseline kernel DC gain must be ~1.0
         let g0 = ctrl.kernel_dc_gain();
-        assert!((g0 - 1.0).abs() < 1e-5, "Initial kernel DC gain must be 1.0, got {}", g0);
+        assert!(
+            (g0 - 1.0).abs() < 1e-5,
+            "Initial kernel DC gain must be 1.0, got {}",
+            g0
+        );
 
         // Target kernel at 47.0 Hz (AD5M Y-axis modal peak)
         let target_ctrl = ProactiveKinodynamicController::new(modal, 47.0, 0.035);
@@ -1039,7 +1100,9 @@ mod tests {
 
     #[test]
     fn test_hann_crossfade_rapid_repeated_triggers_stability() {
-        use super::proactive_controller::{ProactiveKinodynamicController, SpatialModalMap, HALF_WINDOW};
+        use super::proactive_controller::{
+            ProactiveKinodynamicController, SpatialModalMap, HALF_WINDOW,
+        };
 
         let modal = SpatialModalMap::ad5m_default();
         let mut ctrl = ProactiveKinodynamicController::new(modal, 60.0, 0.035);
@@ -1153,9 +1216,9 @@ mod tests {
             let h = synthesize_161tap_centered_zvd_fir(f_test, 0.045);
             let mut sum = 0.0f32;
             let mut first_moment = 0.0f32;
-            for k in 0..SPATIAL_FIR_TAPS {
-                sum += h[k];
-                first_moment += (k as f32) * h[k];
+            for (k, &tap) in h.iter().enumerate() {
+                sum += tap;
+                first_moment += (k as f32) * tap;
             }
             assert!(
                 (sum - 1.0).abs() < 1e-5,
@@ -1266,10 +1329,10 @@ mod tests {
         let modal = SpatialModalMap::ad5m_default();
         let ctrl = ProactiveKinodynamicController::new(modal, 120.0, 0.035);
         let mut window = [TrajectoryTick::default(); FULL_WINDOW];
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let dt = (i as i32 - HALF_WINDOW as i32) as f32 * DT_SEC;
             let e_mm = 5.0 + 3.5 * dt + 50.0 * dt * dt; // Accelerating extrusion
-            window[i] = TrajectoryTick {
+            *slot = TrajectoryTick {
                 pos_nm: Vec2i64::new(110_000_000, 110_000_000),
                 extruder_pos_nm: (e_mm * 1e6) as i64,
             };
@@ -1303,14 +1366,7 @@ mod tests {
             s_rem_mm: 50.0,
         };
 
-        let kin = KinodynamicTickInput::new(
-            300.0,     // v = 300 mm/s
-            15_000.0,  // a = 15,000 mm/s^2
-            500_000.0, // j = 500,000 mm/s^3
-            0.0,       // snap = 0
-            0.0,       // crackle = 0
-            0.00025,   // dt = 250 us
-        );
+        let kin = KinodynamicTickInput::new(300.0, 15_000.0, 500_000.0, 0.0, 0.0, 0.00025);
 
         let target_ds = kin.target_delta_s();
         // target_ds = 300*0.00025 + 0.5*15000*(0.00025)^2 + (1/6)*500000*(0.00025)^3 = 0.075470052083 mm
@@ -1343,11 +1399,31 @@ mod tests {
         assert!(err_4 > err_5, "Order 5 error must be lower than Order 4");
 
         // 2. Verify error magnitude bounds (RESEARCH_SPEC.md lines 582-620)
-        assert!(err_1 < 1e-2, "1st-order relative error must be < 1e-2, got {}", err_1);
-        assert!(err_2 < 1e-4, "2nd-order relative error must be < 1e-4, got {}", err_2);
-        assert!(err_3 < 1e-7, "3rd-order relative error must be < 1e-7, got {}", err_3);
-        assert!(err_4 < 1e-9, "4th-order relative error must be < 1e-9, got {}", err_4);
-        assert!(err_5 < 1e-12, "5th-order relative error must be < 1e-12, got {}", err_5);
+        assert!(
+            err_1 < 1e-2,
+            "1st-order relative error must be < 1e-2, got {}",
+            err_1
+        );
+        assert!(
+            err_2 < 1e-4,
+            "2nd-order relative error must be < 1e-4, got {}",
+            err_2
+        );
+        assert!(
+            err_3 < 1e-7,
+            "3rd-order relative error must be < 1e-7, got {}",
+            err_3
+        );
+        assert!(
+            err_4 < 1e-9,
+            "4th-order relative error must be < 1e-9, got {}",
+            err_4
+        );
+        assert!(
+            err_5 < 1e-12,
+            "5th-order relative error must be < 1e-12, got {}",
+            err_5
+        );
 
         // 3. Verify 1-step 3-point Gauss-Legendre Newton-Raphson refinement reaches machine precision
         let out_gl3 = step_quintic_arc_length_tick_gl3_newton(&mut state, &kin);
@@ -1363,8 +1439,8 @@ mod tests {
     #[test]
     fn test_pillar1_closed_form_curvature_and_kinodynamic_velocity_ceiling() {
         use super::spline_evaluator::{
-            eval_kinodynamic_velocity_ceiling, eval_quintic_curvature_and_speed,
-            KinodynamicLimits, QuinticSplineState,
+            eval_kinodynamic_velocity_ceiling, eval_quintic_curvature_and_speed, KinodynamicLimits,
+            QuinticSplineState,
         };
 
         // 1. Analytical Curvature on known circle of radius R = 25.0 mm in XY plane
@@ -1566,14 +1642,14 @@ mod tests {
         // Exact audited points from RESEARCH_SPEC.md Section 3.1 (line 1704)
         // (x_mm, y_mm, fx_hz, fy_hz, theta_deg, Kxx_n_mm, Kxy_n_mm)
         let audit_table = [
-            (110.0f32, 110.0f32, 53.29, 34.68, 0.00, 47.77, 0.00), // Bed Center
-            (0.0, 110.0, 57.37, 36.53, 0.00, 55.36, 0.00),         // Left Center
-            (110.0, 0.0, 54.59, 34.95, 4.75, 49.65, 5.71),         // Front Center
-            (55.0, 165.0, 55.47, 35.67, -3.01, 51.57, -3.79),      // Inner Quadrant
-            (220.0, 0.0, 51.85, 32.88, 2.28, 45.13, 2.65),         // Front Right
-            (220.0, 220.0, 51.85, 32.88, -2.28, 45.13, -2.65),     // Rear Right
-            (0.0, 0.0, 60.05, 36.62, 7.21, 59.22, 11.44),          // Front Left
-            (0.0, 220.0, 60.05, 36.62, -7.21, 59.22, -11.44),      // Rear Left
+            (110.0f32, 110.0f32, 53.29, 34.68, 0.00, 47.77, 0.00),
+            (0.0, 110.0, 57.37, 36.53, 0.00, 55.36, 0.00),
+            (110.0, 0.0, 54.59, 34.95, 4.75, 49.65, 5.71),
+            (55.0, 165.0, 55.47, 35.67, -3.01, 51.57, -3.79),
+            (220.0, 0.0, 51.85, 32.88, 2.28, 45.13, 2.65),
+            (220.0, 220.0, 51.85, 32.88, -2.28, 45.13, -2.65),
+            (0.0, 0.0, 60.05, 36.62, 7.21, 59.22, 11.44),
+            (0.0, 220.0, 60.05, 36.62, -7.21, 59.22, -11.44),
         ];
 
         let rad_to_deg = 180.0 / core::f32::consts::PI;
@@ -1587,27 +1663,42 @@ mod tests {
             assert!(
                 (tensor.f_mode1_hz - exp_fx).abs() < 0.05,
                 "Point ({}, {}): Mode 1 fx expected {}, got {}",
-                x, y, exp_fx, tensor.f_mode1_hz
+                x,
+                y,
+                exp_fx,
+                tensor.f_mode1_hz
             );
             assert!(
                 (tensor.f_mode2_hz - exp_fy).abs() < 0.05,
                 "Point ({}, {}): Mode 2 fy expected {}, got {}",
-                x, y, exp_fy, tensor.f_mode2_hz
+                x,
+                y,
+                exp_fy,
+                tensor.f_mode2_hz
             );
             assert!(
                 (theta_deg - exp_th).abs() < 0.05,
                 "Point ({}, {}): Modal tilt theta expected {} deg, got {} deg",
-                x, y, exp_th, theta_deg
+                x,
+                y,
+                exp_th,
+                theta_deg
             );
             assert!(
                 (kxx_n_mm - exp_kxx).abs() < 0.05,
                 "Point ({}, {}): Kxx expected {} N/mm, got {} N/mm",
-                x, y, exp_kxx, kxx_n_mm
+                x,
+                y,
+                exp_kxx,
+                kxx_n_mm
             );
             assert!(
                 (kxy_n_mm - exp_kxy).abs() < 0.05,
                 "Point ({}, {}): Kxy expected {} N/mm, got {} N/mm",
-                x, y, exp_kxy, kxy_n_mm
+                x,
+                y,
+                exp_kxy,
+                kxy_n_mm
             );
         }
 
@@ -1617,8 +1708,14 @@ mod tests {
         assert!((fl.f_mode1_hz - rl.f_mode1_hz).abs() < 1e-5);
         assert!((fl.f_mode2_hz - rl.f_mode2_hz).abs() < 1e-5);
         assert!((fl.k_xx_n_m - rl.k_xx_n_m).abs() < 1e-5);
-        assert!((fl.k_xy_n_m + rl.k_xy_n_m).abs() < 1e-5, "Kxy must be antisymmetric across Y=110");
-        assert!((fl.sin_theta + rl.sin_theta).abs() < 1e-5, "Tilt must be antisymmetric across Y=110");
+        assert!(
+            (fl.k_xy_n_m + rl.k_xy_n_m).abs() < 1e-5,
+            "Kxy must be antisymmetric across Y=110"
+        );
+        assert!(
+            (fl.sin_theta + rl.sin_theta).abs() < 1e-5,
+            "Tilt must be antisymmetric across Y=110"
+        );
 
         let fr = eval_corexy_spatial_modal_tensor(220.0, 0.0);
         let rr = eval_corexy_spatial_modal_tensor(220.0, 220.0);
@@ -1634,12 +1731,14 @@ mod tests {
             assert!(
                 t.k_xy_n_m.abs() < 0.01,
                 "Kxy must be 0 along centerline Y=110, got {} at x={}",
-                t.k_xy_n_m, x
+                t.k_xy_n_m,
+                x
             );
             assert!(
                 t.sin_theta.abs() < 1e-4,
                 "Modal tilt must be 0 along centerline Y=110, got {} at x={}",
-                t.sin_theta, x
+                t.sin_theta,
+                x
             );
         }
     }
@@ -1647,8 +1746,7 @@ mod tests {
     #[test]
     fn test_pillar2_wlf_arrhenius_regimes_and_full_table_verification() {
         use super::melt_pool_physics::{
-            compute_proactive_extruder_flatness, shift_factor_at,
-            RheologyProfile,
+            compute_proactive_extruder_flatness, shift_factor_at, RheologyProfile,
         };
 
         let prof = RheologyProfile::ad5m_pla_default();
@@ -1657,15 +1755,24 @@ mod tests {
         // 1. Verify WLF vs Arrhenius Temperature Regimes
         // WLF regime: T <= Tg + 100 K = 333.15 + 100 = 433.15 K (160 C)
         let (a_wlf, da_wlf) = shift_factor_at(&prof, 373.15); // 100 C
-        assert!(a_wlf > 1.0, "Viscosity shift factor must increase below reference temp");
+        assert!(
+            a_wlf > 1.0,
+            "Viscosity shift factor must increase below reference temp"
+        );
         assert!(da_wlf < 0.0, "da_T/dT must be negative");
 
         // Arrhenius regime: T > Tg + 100 K
         let (a_ref, _) = shift_factor_at(&prof, t_ref_k);
-        assert!((a_ref - 1.0).abs() < 1e-6, "Shift factor at reference temp must be 1.0");
+        assert!(
+            (a_ref - 1.0).abs() < 1e-6,
+            "Shift factor at reference temp must be 1.0"
+        );
 
         let (a_hot, da_hot) = shift_factor_at(&prof, 513.15); // 240 C
-        assert!(a_hot < 1.0, "Viscosity shift factor must decrease above reference temp");
+        assert!(
+            a_hot < 1.0,
+            "Viscosity shift factor must decrease above reference temp"
+        );
         assert!(da_hot < 0.0);
 
         // 2. Zero-Flow and Micro-Flow Numerical Stability
@@ -1684,6 +1791,9 @@ mod tests {
 
         // 3. Full Table Verification Across 0.5 to 35.0 mm^3/s (RESEARCH_SPEC.md line 1250)
         // (Q, exp_dp_mpa, exp_tau_sec_ms, exp_tau_diff_ms, exp_swell, exp_f_drive)
+        // The final column is measured drive pressure in mm/s of extrudate, not π:
+        // the `3.14` entry is audit data and must keep its exact value.
+        #[allow(clippy::approx_constant)]
         let audit_table = [
             (0.5, 0.52, 186.15, 83.23, 1.1700, 1.25),
             (1.0, 0.70, 124.48, 49.79, 1.2367, 1.68),
@@ -1707,32 +1817,41 @@ mod tests {
             assert!(
                 (dp_mpa - exp_dp).abs() < 0.06,
                 "At Q={} mm^3/s: Delta P expected {} MPa, got {} MPa",
-                q, exp_dp, dp_mpa
+                q,
+                exp_dp,
+                dp_mpa
             );
             assert!(
                 (tau_sec_ms - exp_tau_sec).abs() < 1.0,
                 "At Q={} mm^3/s: tau_secant expected {} ms, got {} ms",
-                q, exp_tau_sec, tau_sec_ms
+                q,
+                exp_tau_sec,
+                tau_sec_ms
             );
             assert!(
                 (tau_diff_ms - exp_tau_diff).abs() < 0.8,
                 "At Q={} mm^3/s: tau_diff expected {} ms, got {} ms",
-                q, exp_tau_diff, tau_diff_ms
+                q,
+                exp_tau_diff,
+                tau_diff_ms
             );
             assert!(
                 (out.die_swell_ratio - exp_swell).abs() < 0.03,
                 "At Q={} mm^3/s: Die swell ratio expected {}, got {}",
-                q, exp_swell, out.die_swell_ratio
+                q,
+                exp_swell,
+                out.die_swell_ratio
             );
             assert!(
                 (out.f_drive_n - exp_fdrive).abs() < 0.15,
                 "At Q={} mm^3/s: Filament drive force expected {} N, got {} N",
-                q, exp_fdrive, out.f_drive_n
+                q,
+                exp_fdrive,
+                out.f_drive_n
             );
         }
     }
 }
-
 
 pub mod spatially_varying_shaper;
 pub use spatially_varying_shaper::*;
@@ -1765,10 +1884,10 @@ mod tests_precision {
         let mut window = [TrajectoryTick::default(); FULL_WINDOW];
 
         // Initialize window at tick 0
-        for i in 0..FULL_WINDOW {
+        for (i, slot) in window.iter_mut().enumerate() {
             let offset_ticks = (i as i64) - (HALF_WINDOW as i64);
-            window[i] = TrajectoryTick {
-                pos_nm: Vec2i64::new(100_000_000, 100_000_000), // stationary X/Y
+            *slot = TrajectoryTick {
+                pos_nm: Vec2i64::new(100_000_000, 100_000_000),
                 extruder_pos_nm: offset_ticks * delta_ext_nm_per_tick,
             };
         }
@@ -1800,7 +1919,9 @@ mod tests_precision {
         assert!(
             diff <= 1,
             "Precision loss detected over 50m! Expected {} nm, got {} nm (diff: {} nm)",
-            expected_nm, acc_ext_nm, diff
+            expected_nm,
+            acc_ext_nm,
+            diff
         );
     }
 }

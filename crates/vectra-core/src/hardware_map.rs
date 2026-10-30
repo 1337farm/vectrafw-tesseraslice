@@ -41,7 +41,7 @@ pub mod t113_s3 {
     pub const CCU_BASE: usize = 0x0200_1000;
     /// APB2 Clock Register (`0x0200_1524`): Re-parented to `PLL_PERIPH0(1X)` (600 MHz), N=1, M=4 => 150 MHz.
     pub const APB2_CLK_REG: usize = 0x0200_1524;
-    pub const APB2_CLK_PLL_PERIPH0_150MHZ: u32 = (0x01 << 24) | (0x00 << 8) | 0x03;
+    pub const APB2_CLK_PLL_PERIPH0_150MHZ: u32 = (0x01 << 24) | 0x03;
     pub const APB2_CORRECTED_FREQ_HZ: u32 = 150_000_000;
     pub const UART_TARGET_BAUD: u32 = 230_400;
     /// Corrected 16550 UART Divisor Latch (`round(150_000_000 / (16 * 230_400)) = 41`, -0.756% error).

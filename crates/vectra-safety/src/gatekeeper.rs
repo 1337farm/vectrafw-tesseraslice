@@ -8,7 +8,9 @@
 
 use vectra_core::math::{abs_f64, ceil_f32, ceil_f64, sqrt_f32, sqrt_f64};
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
-use vectra_motion::melt_pool_physics::{NozzleGeometry, NonNewtonianMeltSolver, PolymerRheologyProfile};
+use vectra_motion::melt_pool_physics::{
+    NonNewtonianMeltSolver, NozzleGeometry, PolymerRheologyProfile,
+};
 
 /// Minimum safe extrusion melt temperature ($170.0^\circ\text{C}$).
 pub const MIN_EXTRUSION_TEMP_C: f32 = 170.0;
@@ -173,10 +175,12 @@ impl DeterministicSafetyGatekeeper {
                 let gy = (y as usize).min(219);
 
                 // Update watertight neighborhood (fill corner cell on diagonal steps)
-                if prev_gx != usize::MAX && prev_gx != gx && prev_gy != gy {
-                    if z > self.printed_z_horizon_mm[gx][prev_gy] {
-                        self.printed_z_horizon_mm[gx][prev_gy] = z;
-                    }
+                if prev_gx != usize::MAX
+                    && prev_gx != gx
+                    && prev_gy != gy
+                    && z > self.printed_z_horizon_mm[gx][prev_gy]
+                {
+                    self.printed_z_horizon_mm[gx][prev_gy] = z;
                 }
 
                 if z > self.printed_z_horizon_mm[gx][gy] {
@@ -286,10 +290,12 @@ impl DeterministicSafetyGatekeeper {
                 let gy = (cy as usize).min(219);
 
                 // Update watertight neighborhood (fill corner cell on diagonal steps)
-                if prev_gx != usize::MAX && prev_gx != gx && prev_gy != gy {
-                    if (cz as f32) > self.printed_z_horizon_mm[gx][prev_gy] {
-                        self.printed_z_horizon_mm[gx][prev_gy] = cz as f32;
-                    }
+                if prev_gx != usize::MAX
+                    && prev_gx != gx
+                    && prev_gy != gy
+                    && (cz as f32) > self.printed_z_horizon_mm[gx][prev_gy]
+                {
+                    self.printed_z_horizon_mm[gx][prev_gy] = cz as f32;
                 }
 
                 if (cz as f32) > self.printed_z_horizon_mm[gx][gy] {
@@ -305,7 +311,8 @@ impl DeterministicSafetyGatekeeper {
         let mut scale = 1.0_f64;
         let mut clamp_reason = "";
 
-        if volumetric_flow_mm3_s > material_max_melt_rate_mm3_s && material_max_melt_rate_mm3_s > 0.0
+        if volumetric_flow_mm3_s > material_max_melt_rate_mm3_s
+            && material_max_melt_rate_mm3_s > 0.0
         {
             scale = scale.min(material_max_melt_rate_mm3_s / volumetric_flow_mm3_s);
             clamp_reason = "Volumetric flow exceeded hotend melt capacity; feedrate scaled";
@@ -363,7 +370,8 @@ impl DeterministicSafetyGatekeeper {
         let torque_scale = (1.0 - 0.70 * (v / v_max).min(1.0)).max(0.30);
         let torque = self.envelope.extruder_rated_torque_nm * torque_scale;
         let r_m = self.envelope.extruder_drive_radius_mm * 1e-3;
-        let force = (torque * self.envelope.extruder_gear_ratio * self.envelope.extruder_efficiency) / r_m;
+        let force =
+            (torque * self.envelope.extruder_gear_ratio * self.envelope.extruder_efficiency) / r_m;
         let r_fil_m = (self.envelope.filament_diameter_mm * 0.5) * 1e-3;
         let a_fil_m2 = core::f64::consts::PI * r_fil_m * r_fil_m;
         force / a_fil_m2
@@ -413,9 +421,8 @@ impl DeterministicSafetyGatekeeper {
             35.0,
         );
 
-        match base_verdict {
-            SafetyGateVerdict::Rejected { .. } => return base_verdict,
-            _ => {}
+        if let SafetyGateVerdict::Rejected { .. } = base_verdict {
+            return base_verdict;
         }
 
         let backpressure_pa = NonNewtonianMeltSolver::backpressure_pa(
@@ -427,9 +434,15 @@ impl DeterministicSafetyGatekeeper {
 
         let torque_verdict = self.validate_backpressure_torque(backpressure_pa, commanded_vel_mm_s);
         match torque_verdict {
-            SafetyGateVerdict::Clamped { speed_scale_factor, reason } => {
+            SafetyGateVerdict::Clamped {
+                speed_scale_factor,
+                reason,
+            } => {
                 let current_scale = match base_verdict {
-                    SafetyGateVerdict::Clamped { speed_scale_factor: s, .. } => s,
+                    SafetyGateVerdict::Clamped {
+                        speed_scale_factor: s,
+                        ..
+                    } => s,
                     _ => 1.0,
                 };
                 SafetyGateVerdict::Clamped {

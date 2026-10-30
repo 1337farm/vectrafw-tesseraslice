@@ -7,12 +7,14 @@
 //! column loops tagged `"Support::OverhangPillar"` in `SliceWorld` on layers beneath the overhang.
 
 extern crate alloc;
-use alloc::vec;
-use alloc::vec::Vec;
-use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld, VariableWidthBead};
+use crate::ecs_world::{
+    BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld, VariableWidthBead,
+};
 use crate::ingest_vault::{QuantizedTriangleMicron, StlTriangle};
 use crate::intent_solver::IntentVector;
 use crate::mesh_slicer::ClosedContour;
+use alloc::vec;
+use alloc::vec::Vec;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
 
 /// Default critical overhang downward normal threshold: $\cos(180^\circ - 132^\circ) \approx -0.6691$
@@ -224,18 +226,9 @@ impl OverhangSupportPass {
                 continue;
             }
 
-            let p0 = [
-                tri.v0[0] as f64 * 0.004,
-                tri.v0[1] as f64 * 0.004,
-            ];
-            let p1 = [
-                tri.v1[0] as f64 * 0.004,
-                tri.v1[1] as f64 * 0.004,
-            ];
-            let p2 = [
-                tri.v2[0] as f64 * 0.004,
-                tri.v2[1] as f64 * 0.004,
-            ];
+            let p0 = [tri.v0[0] as f64 * 0.004, tri.v0[1] as f64 * 0.004];
+            let p1 = [tri.v1[0] as f64 * 0.004, tri.v1[1] as f64 * 0.004];
+            let p2 = [tri.v2[0] as f64 * 0.004, tri.v2[1] as f64 * 0.004];
 
             let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
             let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
@@ -244,7 +237,8 @@ impl OverhangSupportPass {
             const XY_CLEARANCE_MM: f64 = 0.60;
             let mut min_dist_to_contour = f64::MAX;
             for poly in layer_contours {
-                let d_sq = crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
+                let d_sq =
+                    crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
                 let d = sqrt_f32(d_sq as f32) as f64;
                 if d < min_dist_to_contour {
                     min_dist_to_contour = d;
@@ -277,7 +271,11 @@ impl OverhangSupportPass {
 
             // Breakaway Z-interface: if within 1 layer height of the overhang, decrease width for easy detachment
             let is_interface = (z_min_mm - z_mm) <= (layer_height_mm * 1.5);
-            let bead_width = if is_interface { 0.35 } else { self.pillar_bead_width_mm };
+            let bead_width = if is_interface {
+                0.35
+            } else {
+                self.pillar_bead_width_mm
+            };
 
             // Generate 8-segment regular polygon branch loop
             let segments = 8usize;
@@ -321,15 +319,32 @@ impl OverhangSupportPass {
 
     /// Extracts spatially deduplicated 3D centroids $[cx, cy, cz_{\min}]$ of downward-facing overhang
     /// regions in $O(N_{\text{tri}})$ using a $6.0\text{ mm}$ XY grid.
-    pub fn extract_overhang_centroids(&self, triangles: &[StlTriangle], z_min: f32) -> Vec<[f32; 3]> {
-        let mut grid: alloc::collections::BTreeMap<(i32, i32), [f32; 3]> = alloc::collections::BTreeMap::new();
+    pub fn extract_overhang_centroids(
+        &self,
+        triangles: &[StlTriangle],
+        z_min: f32,
+    ) -> Vec<[f32; 3]> {
+        let mut grid: alloc::collections::BTreeMap<(i32, i32), [f32; 3]> =
+            alloc::collections::BTreeMap::new();
         for tri in triangles {
             if !self.is_quantized_triangle_overhang(tri) {
                 continue;
             }
-            let p0 = [tri.v0[0] as f32 * 0.004, tri.v0[1] as f32 * 0.004, tri.v0[2] as f32 * 0.004];
-            let p1 = [tri.v1[0] as f32 * 0.004, tri.v1[1] as f32 * 0.004, tri.v1[2] as f32 * 0.004];
-            let p2 = [tri.v2[0] as f32 * 0.004, tri.v2[1] as f32 * 0.004, tri.v2[2] as f32 * 0.004];
+            let p0 = [
+                tri.v0[0] as f32 * 0.004,
+                tri.v0[1] as f32 * 0.004,
+                tri.v0[2] as f32 * 0.004,
+            ];
+            let p1 = [
+                tri.v1[0] as f32 * 0.004,
+                tri.v1[1] as f32 * 0.004,
+                tri.v1[2] as f32 * 0.004,
+            ];
+            let p2 = [
+                tri.v2[0] as f32 * 0.004,
+                tri.v2[1] as f32 * 0.004,
+                tri.v2[2] as f32 * 0.004,
+            ];
             let z_min_tri = p0[2].min(p1[2]).min(p2[2]);
             if z_min_tri <= z_min + 0.8 {
                 continue;
@@ -372,7 +387,8 @@ impl OverhangSupportPass {
             const XY_CLEARANCE_MM: f64 = 0.60;
             let mut min_dist_to_contour = f64::MAX;
             for poly in layer_contours {
-                let d_sq = crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
+                let d_sq =
+                    crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
                 let d = sqrt_f32(d_sq as f32) as f64;
                 if d < min_dist_to_contour {
                     min_dist_to_contour = d;
@@ -405,7 +421,11 @@ impl OverhangSupportPass {
 
             // Breakaway Z-interface: if within 2 layer heights of the overhang, decrease width for easy detachment
             let is_interface = ((z_contact - current_z) as f64) <= (layer_height_mm * 2.0);
-            let bead_width = if is_interface { 0.30 } else { self.pillar_bead_width_mm };
+            let bead_width = if is_interface {
+                0.30
+            } else {
+                self.pillar_bead_width_mm
+            };
 
             let mut vertices = Vec::with_capacity(segments + 1);
             for k in 0..segments {

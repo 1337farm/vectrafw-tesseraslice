@@ -73,11 +73,14 @@ impl PersistentStepDdsState {
 
     /// Accumulates exact Q16.16 fractional steps per sub-tick without ever resetting
     /// phase at the $250\ \mu\text{s}$ frame boundary, generating micro-stutter-free step pulses.
-    pub fn encode_frame_from_q16_velocity(&mut self, steps_per_frame_q16: [i32; 4]) -> DmaSubtickFrame {
-        for a in 0..4 {
-            if steps_per_frame_q16[a] > 0 {
+    pub fn encode_frame_from_q16_velocity(
+        &mut self,
+        steps_per_frame_q16: [i32; 4],
+    ) -> DmaSubtickFrame {
+        for (a, &steps) in steps_per_frame_q16.iter().enumerate() {
+            if steps > 0 {
                 self.dir_mask |= 1 << a;
-            } else if steps_per_frame_q16[a] < 0 {
+            } else if steps < 0 {
                 self.dir_mask &= !(1 << a);
             }
         }
@@ -402,7 +405,10 @@ pub unsafe fn init_step_dma_engine() {
 
     // Enable DMA requests on CC1 (Bit 9) and CC2 (Bit 10) in TIM1_DIER
     let tim1_dier = (TIM1_BASE + 0x0C) as *mut u32;
-    write_volatile(tim1_dier, read_volatile(tim1_dier) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12));
+    write_volatile(
+        tim1_dier,
+        read_volatile(tim1_dier) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12),
+    );
 
     // 4. Configure DMA1 Channel 2 (TIM1_CH1 -> GPIOA->PBSC 0x4001_0810)
     write_volatile(
@@ -442,7 +448,7 @@ pub unsafe fn init_step_dma_engine() {
     );
     write_volatile(
         (DMA1_BASE + 0x0060) as *mut u32,
-        (&raw const GPIOC_STEP_CLEAR_MASK_STATIC) as *const u32 as usize as u32,
+        (&raw const GPIOC_STEP_CLEAR_MASK_STATIC) as usize as u32,
     );
     write_volatile((DMA1_BASE + 0x0058) as *mut u32, 1);
     // CCR: DIR=1, CIRC=1, MINC=0, PSIZE=32-bit, MSIZE=32-bit, PL=High, EN=1
@@ -458,7 +464,7 @@ pub unsafe fn init_step_dma_engine() {
     );
     write_volatile(
         (DMA1_BASE + 0x004C) as *mut u32,
-        (&raw const GPIOA_STEP_CLEAR_MASK_STATIC) as *const u32 as usize as u32,
+        (&raw const GPIOA_STEP_CLEAR_MASK_STATIC) as usize as u32,
     );
     write_volatile((DMA1_BASE + 0x0044) as *mut u32, 1);
     write_volatile(
@@ -467,7 +473,7 @@ pub unsafe fn init_step_dma_engine() {
     );
 
     // 8. Start TIM1 Counter (CEN = Bit 0)
-    let tim1_cr1 = (TIM1_BASE + 0x00) as *mut u32;
+    let tim1_cr1 = TIM1_BASE as *mut u32;
     write_volatile(tim1_cr1, read_volatile(tim1_cr1) | 1);
 }
 
@@ -528,7 +534,10 @@ mod tests {
         }
 
         // Expected steps: 100 * 2.35 = 235 steps
-        assert_eq!(step_count, 235, "Total steps emitted must exactly equal 235");
+        assert_eq!(
+            step_count, 235,
+            "Total steps emitted must exactly equal 235"
+        );
 
         // Verify inter-step intervals across all 1000 subticks:
         // Nominal interval is 10 subticks / 2.35 steps = 4.255 subticks.

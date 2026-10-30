@@ -63,7 +63,9 @@ fn parse_klipper_cfg(content: &str) -> BTreeMap<String, BTreeMap<String, String>
 
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             current_section = trimmed[1..trimmed.len() - 1].trim().to_string();
-            sections.entry(current_section.clone()).or_insert_with(BTreeMap::new);
+            sections
+                .entry(current_section.clone())
+                .or_insert_with(BTreeMap::new);
             continue;
         }
 
@@ -132,11 +134,16 @@ fn test_klipper_parity_stepper_x_pins_and_tmc2209() {
         toolhead_eboard::X_ENDSTOP_PIN_PA15_ACTIVE_LOW
     );
 
-    let tmc = cfg.get("tmc2209 stepper_x").expect("Missing [tmc2209 stepper_x]");
+    let tmc = cfg
+        .get("tmc2209 stepper_x")
+        .expect("Missing [tmc2209 stepper_x]");
     let uart = ParsedPin::parse(tmc.get("uart_pin").unwrap());
     assert_eq!(uart.port, 'C');
     assert_eq!(uart.pin_index, n32g455_mainboard::X_UART_PIN);
-    assert_eq!(tmc.get("run_current").unwrap().parse::<f32>().unwrap(), 0.90);
+    assert_eq!(
+        tmc.get("run_current").unwrap().parse::<f32>().unwrap(),
+        0.90
+    );
     assert_eq!(
         tmc.get("sense_resistor").unwrap().parse::<f32>().unwrap(),
         tmc2209_profiles::R_SENSE_OHM
@@ -172,11 +179,16 @@ fn test_klipper_parity_stepper_y_pins_and_tmc2209() {
         toolhead_eboard::Y_ENDSTOP_PIN_PB11_ACTIVE_LOW
     );
 
-    let tmc = cfg.get("tmc2209 stepper_y").expect("Missing [tmc2209 stepper_y]");
+    let tmc = cfg
+        .get("tmc2209 stepper_y")
+        .expect("Missing [tmc2209 stepper_y]");
     let uart = ParsedPin::parse(tmc.get("uart_pin").unwrap());
     assert_eq!(uart.port, 'A');
     assert_eq!(uart.pin_index, n32g455_mainboard::Y_UART_PIN);
-    assert_eq!(tmc.get("run_current").unwrap().parse::<f32>().unwrap(), 0.90);
+    assert_eq!(
+        tmc.get("run_current").unwrap().parse::<f32>().unwrap(),
+        0.90
+    );
     assert_eq!(
         tmc.get("sense_resistor").unwrap().parse::<f32>().unwrap(),
         tmc2209_profiles::R_SENSE_OHM
@@ -208,11 +220,16 @@ fn test_klipper_parity_stepper_z_pins_and_tmc2209() {
     assert_eq!(endstop.port, 'B');
     assert_eq!(endstop.pin_index, n32g455_mainboard::Z_ENDSTOP_PIN_PB15);
 
-    let tmc = cfg.get("tmc2209 stepper_z").expect("Missing [tmc2209 stepper_z]");
+    let tmc = cfg
+        .get("tmc2209 stepper_z")
+        .expect("Missing [tmc2209 stepper_z]");
     let uart = ParsedPin::parse(tmc.get("uart_pin").unwrap());
     assert_eq!(uart.port, 'C');
     assert_eq!(uart.pin_index, n32g455_mainboard::Z_UART_PIN);
-    assert_eq!(tmc.get("run_current").unwrap().parse::<f32>().unwrap(), 0.60);
+    assert_eq!(
+        tmc.get("run_current").unwrap().parse::<f32>().unwrap(),
+        0.60
+    );
     assert_eq!(
         tmc.get("sense_resistor").unwrap().parse::<f32>().unwrap(),
         tmc2209_profiles::R_SENSE_OHM
@@ -249,7 +266,10 @@ fn test_klipper_parity_extruder_pins_and_tmc2209() {
     let sensor = ParsedPin::parse(ext.get("sensor_pin").unwrap());
     assert!(sensor.is_toolhead);
     assert_eq!(sensor.port, 'A');
-    assert_eq!(sensor.pin_index, toolhead_eboard::HOTEND_THERMISTOR_ADC_PIN_PA0);
+    assert_eq!(
+        sensor.pin_index,
+        toolhead_eboard::HOTEND_THERMISTOR_ADC_PIN_PA0
+    );
 
     // Hotend power gate
     let gate = cfg
@@ -258,15 +278,23 @@ fn test_klipper_parity_extruder_pins_and_tmc2209() {
     let gate_pin = ParsedPin::parse(gate.get("pin").unwrap());
     assert!(gate_pin.is_toolhead);
     assert_eq!(gate_pin.port, 'B');
-    assert_eq!(gate_pin.pin_index, toolhead_eboard::HOTEND_POWER_GATE_PIN_PB7);
+    assert_eq!(
+        gate_pin.pin_index,
+        toolhead_eboard::HOTEND_POWER_GATE_PIN_PB7
+    );
 
     // TMC2209 Extruder
-    let tmc = cfg.get("tmc2209 extruder").expect("Missing [tmc2209 extruder]");
+    let tmc = cfg
+        .get("tmc2209 extruder")
+        .expect("Missing [tmc2209 extruder]");
     let uart = ParsedPin::parse(tmc.get("uart_pin").unwrap());
     assert!(uart.is_toolhead);
     assert_eq!(uart.port, 'B');
     assert_eq!(uart.pin_index, toolhead_eboard::E_UART_PIN_PB10);
-    assert_eq!(tmc.get("run_current").unwrap().parse::<f32>().unwrap(), 0.80);
+    assert_eq!(
+        tmc.get("run_current").unwrap().parse::<f32>().unwrap(),
+        0.80
+    );
     assert_eq!(
         tmc.get("sense_resistor").unwrap().parse::<f32>().unwrap(),
         tmc2209_profiles::R_SENSE_OHM
@@ -286,8 +314,14 @@ fn test_klipper_parity_heated_bed_and_under_bed_probe() {
     let sensor = ParsedPin::parse(bed.get("sensor_pin").unwrap());
     assert!(!sensor.is_toolhead);
     assert_eq!(sensor.port, 'C');
-    assert_eq!(sensor.pin_index, n32g455_mainboard::BED_THERMISTOR_ADC_PIN_PC3);
-    assert_eq!(bed.get("pullup_resistor").unwrap().parse::<u32>().unwrap(), 4700);
+    assert_eq!(
+        sensor.pin_index,
+        n32g455_mainboard::BED_THERMISTOR_ADC_PIN_PC3
+    );
+    assert_eq!(
+        bed.get("pullup_resistor").unwrap().parse::<u32>().unwrap(),
+        4700
+    );
 
     let probe = cfg.get("probe").expect("Missing [probe]");
     let probe_pin = ParsedPin::parse(probe.get("pin").unwrap());
@@ -305,13 +339,19 @@ fn test_klipper_parity_cooling_fans_led_and_runout_sensor() {
     let cfg = parse_klipper_cfg(KLIPPER_BASE_CFG);
 
     // Heatbreak fan on toolhead carriage
-    let hotend_fan = cfg.get("heater_fan hotend_fan").expect("Missing [heater_fan hotend_fan]");
+    let hotend_fan = cfg
+        .get("heater_fan hotend_fan")
+        .expect("Missing [heater_fan hotend_fan]");
     let hf_pin = ParsedPin::parse(hotend_fan.get("pin").unwrap());
     assert!(hf_pin.is_toolhead);
     assert_eq!(hf_pin.port, 'B');
     assert_eq!(hf_pin.pin_index, toolhead_eboard::HEATBREAK_FAN_PIN_PB4);
     assert_eq!(
-        hotend_fan.get("heater_temp").unwrap().parse::<f32>().unwrap(),
+        hotend_fan
+            .get("heater_temp")
+            .unwrap()
+            .parse::<f32>()
+            .unwrap(),
         toolhead_eboard::HEATBREAK_FAN_AUTO_TEMP_C
     );
 
@@ -320,7 +360,10 @@ fn test_klipper_parity_cooling_fans_led_and_runout_sensor() {
     let pf_pin = ParsedPin::parse(part_fan.get("pin").unwrap());
     assert!(pf_pin.is_toolhead);
     assert_eq!(pf_pin.port, 'B');
-    assert_eq!(pf_pin.pin_index, toolhead_eboard::PART_COOLING_BLOWER_PIN_PB5);
+    assert_eq!(
+        pf_pin.pin_index,
+        toolhead_eboard::PART_COOLING_BLOWER_PIN_PB5
+    );
 
     // Stepper driver heatsink fan on mainboard
     let driver_fan = cfg
@@ -335,15 +378,25 @@ fn test_klipper_parity_cooling_fans_led_and_runout_sensor() {
     );
 
     // Chassis aux fans
-    let int_fan = cfg.get("fan_generic internal_fan").expect("Missing internal_fan");
+    let int_fan = cfg
+        .get("fan_generic internal_fan")
+        .expect("Missing internal_fan");
     let int_pin = ParsedPin::parse(int_fan.get("pin").unwrap());
     assert_eq!(int_pin.port, 'B');
-    assert_eq!(int_pin.pin_index, n32g455_mainboard::CHASSIS_AUX_FAN_1_PIN_PB6);
+    assert_eq!(
+        int_pin.pin_index,
+        n32g455_mainboard::CHASSIS_AUX_FAN_1_PIN_PB6
+    );
 
-    let ext_fan = cfg.get("fan_generic external_fan").expect("Missing external_fan");
+    let ext_fan = cfg
+        .get("fan_generic external_fan")
+        .expect("Missing external_fan");
     let ext_pin = ParsedPin::parse(ext_fan.get("pin").unwrap());
     assert_eq!(ext_pin.port, 'B');
-    assert_eq!(ext_pin.pin_index, n32g455_mainboard::CHASSIS_AUX_FAN_2_PIN_PB8);
+    assert_eq!(
+        ext_pin.pin_index,
+        n32g455_mainboard::CHASSIS_AUX_FAN_2_PIN_PB8
+    );
 
     // Filament runout sensor
     let runout = cfg
@@ -365,16 +418,23 @@ fn test_klipper_parity_cooling_fans_led_and_runout_sensor() {
     assert_eq!(led_pin.pin_index, n32g455_mainboard::CHAMBER_LED_PIN_PA8);
 
     // Soft power management pins
-    let pwr_btn = cfg.get("gcode_button btn_power").expect("Missing btn_power");
+    let pwr_btn = cfg
+        .get("gcode_button btn_power")
+        .expect("Missing btn_power");
     let btn_pin = ParsedPin::parse(pwr_btn.get("pin").unwrap());
     assert!(btn_pin.is_inverted);
     assert_eq!(btn_pin.port, 'C');
     assert_eq!(btn_pin.pin_index, n32g455_mainboard::POWER_BUTTON_PIN_PC15);
 
-    let pwr_off = cfg.get("output_pin _power_off").expect("Missing _power_off");
+    let pwr_off = cfg
+        .get("output_pin _power_off")
+        .expect("Missing _power_off");
     let off_pin = ParsedPin::parse(pwr_off.get("pin").unwrap());
     assert_eq!(off_pin.port, 'C');
-    assert_eq!(off_pin.pin_index, n32g455_mainboard::POWER_OFF_CONTROL_PIN_PC14);
+    assert_eq!(
+        off_pin.pin_index,
+        n32g455_mainboard::POWER_OFF_CONTROL_PIN_PC14
+    );
 }
 
 #[test]

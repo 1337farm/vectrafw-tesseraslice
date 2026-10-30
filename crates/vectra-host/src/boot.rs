@@ -6,7 +6,7 @@
 //! hardware Core 1 cold-boot handshake via `C1_SOFT_ENTRY` (`0x0700_05C8`) and `CPUX_CFG` (`0x0901_0000`).
 
 use core::ptr::{read_volatile, write_volatile};
-use vectra_core::hardware_map::t113_s3::{CPUX_CFG_RST_CTRL_REG, C1_SOFT_ENTRY_REG};
+use vectra_core::hardware_map::t113_s3::{C1_SOFT_ENTRY_REG, CPUX_CFG_RST_CTRL_REG};
 
 /// Auxiliary Control Register (`ACTLR`) Bit 6: Enables Snoop Control Unit (SCU)
 /// L1/L2 hardware cache coherency across Cortex-A7 Core 0 and Core 1.

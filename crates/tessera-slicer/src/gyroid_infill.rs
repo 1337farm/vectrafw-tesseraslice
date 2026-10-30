@@ -7,10 +7,10 @@
 //! continuous extrusion beads tagged `"Infill::Gyroid"` with `is_closed_loop: false`.
 
 extern crate alloc;
-use alloc::collections::BTreeMap;
-use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use crate::mesh_slicer::{PolygonContour2D, SliceSegment2D};
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use vectra_core::math::{ceil_f64, cos_f32, sin_f32};
 
 /// Ray-casting point-in-polygon containment test for closed planar contours.
@@ -28,75 +28,6 @@ pub struct GyroidLatticeInfillPass {
     pub target_thickness_t: f64,
     /// Spatial discretization step size in millimeters for 2D Marching Squares sampling.
     pub sample_step_mm: f64,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::vec;
-    use alloc::vec::Vec;
-    use crate::mesh_slicer::PolygonContour2D;
-
-    #[test]
-    fn test_default() {
-        let g = GyroidLatticeInfillPass::new_default();
-        assert_eq!(g.cell_size_mm, 10.0);
-        assert_eq!(g.target_thickness_t, 0.0);
-    }
-
-    #[test]
-    fn test_evaluate_field() {
-        let g = GyroidLatticeInfillPass::new(10.0, 0.0);
-        let v = g.evaluate_field(0.0, 0.0, 0.0);
-        assert!(v.is_finite());
-    }
-
-    #[test]
-    fn test_generate_infill_too_few_vertices() {
-        let g = GyroidLatticeInfillPass::new_default();
-        let contour = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
-            signed_area_mm2: 0.0,
-        };
-        let beads = g.generate_infill_beads_for_contour(&contour, 0.0, 0.2, 0.4);
-        assert!(beads.is_empty());
-    }
-
-    #[test]
-    fn test_generate_infill_degenerate_contour() {
-        let g = GyroidLatticeInfillPass::new_default();
-        let contour = PolygonContour2D {
-            vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]],
-            signed_area_mm2: 0.0,
-        };
-        let beads = g.generate_infill_beads_for_contour(&contour, 0.0, 0.2, 0.4);
-        assert!(beads.is_empty());
-    }
-
-    #[test]
-    fn test_generate_infill_normal() {
-        let g = GyroidLatticeInfillPass::new(10.0, 0.0);
-        let contour = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
-            signed_area_mm2: 400.0,
-        };
-        let beads = g.generate_infill_beads_for_contour(&contour, 0.0, 0.2, 0.4);
-        // May or may not produce beads; just no panic
-        let _ = beads;
-    }
-
-    #[test]
-    fn test_run_pass() {
-        let g = GyroidLatticeInfillPass::new_default();
-        let mut world = SliceWorld::new();
-        let contour = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
-            signed_area_mm2: 400.0,
-        };
-        let count = g.run_pass(&mut world, &[contour], 0, 0.0, 0.2, 0.4);
-        // count may be 0 or more
-        let _ = count;
-    }
 }
 
 impl GyroidLatticeInfillPass {
@@ -345,14 +276,19 @@ impl GyroidLatticeInfillPass {
             dx * dx + dy * dy
         };
 
-        let quantize = |p: [f64; 2]| -> (i64, i64) {
-            ((p[0] * 100.0) as i64, (p[1] * 100.0) as i64)
-        };
+        let quantize =
+            |p: [f64; 2]| -> (i64, i64) { ((p[0] * 100.0) as i64, (p[1] * 100.0) as i64) };
 
         let mut spatial_map: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
         for (idx, seg) in segments.iter().enumerate() {
-            spatial_map.entry(quantize(seg.p0)).or_default().push((idx, 0));
-            spatial_map.entry(quantize(seg.p1)).or_default().push((idx, 1));
+            spatial_map
+                .entry(quantize(seg.p0))
+                .or_default()
+                .push((idx, 0));
+            spatial_map
+                .entry(quantize(seg.p1))
+                .or_default()
+                .push((idx, 1));
         }
 
         let mut used = alloc::vec![false; segments.len()];
@@ -396,41 +332,36 @@ impl GyroidLatticeInfillPass {
             forward.push(segments[i].p1);
 
             // Grow forward
-            loop {
-                let tail = *forward.last().unwrap();
-                if let Some((next_idx, which_end)) =
-                    find_neighbor(tail, &used, &segments, &spatial_map, tol_sq)
-                {
-                    used[next_idx] = true;
-                    let next_pt = if which_end == 0 {
-                        segments[next_idx].p1
-                    } else {
-                        segments[next_idx].p0
-                    };
-                    forward.push(next_pt);
+            while let Some((next_idx, which_end)) = find_neighbor(
+                *forward.last().unwrap(),
+                &used,
+                &segments,
+                &spatial_map,
+                tol_sq,
+            ) {
+                used[next_idx] = true;
+                let next_pt = if which_end == 0 {
+                    segments[next_idx].p1
                 } else {
-                    break;
-                }
+                    segments[next_idx].p0
+                };
+                forward.push(next_pt);
             }
 
             // Grow backward
             let mut backward = Vec::new();
             let mut head = forward[0];
-            loop {
-                if let Some((next_idx, which_end)) =
-                    find_neighbor(head, &used, &segments, &spatial_map, tol_sq)
-                {
-                    used[next_idx] = true;
-                    let prev_pt = if which_end == 0 {
-                        segments[next_idx].p1
-                    } else {
-                        segments[next_idx].p0
-                    };
-                    backward.push(prev_pt);
-                    head = prev_pt;
+            while let Some((next_idx, which_end)) =
+                find_neighbor(head, &used, &segments, &spatial_map, tol_sq)
+            {
+                used[next_idx] = true;
+                let prev_pt = if which_end == 0 {
+                    segments[next_idx].p1
                 } else {
-                    break;
-                }
+                    segments[next_idx].p0
+                };
+                backward.push(prev_pt);
+                head = prev_pt;
             }
 
             backward.reverse();
@@ -488,12 +419,8 @@ impl GyroidLatticeInfillPass {
     ) -> usize {
         let mut spawned = 0usize;
         for (contour_idx, contour) in contours.iter().enumerate() {
-            let beads = self.generate_infill_beads_for_contour(
-                contour,
-                z_mm,
-                layer_height_mm,
-                width_mm,
-            );
+            let beads =
+                self.generate_infill_beads_for_contour(contour, z_mm, layer_height_mm, width_mm);
             for bead in beads {
                 let meta = PerimeterLoopComponent {
                     island_id: 30_000 + (contour_idx as u32 * 1_000) + (spawned as u32),
@@ -507,5 +434,74 @@ impl GyroidLatticeInfillPass {
             }
         }
         spawned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    use crate::mesh_slicer::PolygonContour2D;
+
+    #[test]
+    fn test_default() {
+        let g = GyroidLatticeInfillPass::new_default();
+        assert_eq!(g.cell_size_mm, 10.0);
+        assert_eq!(g.target_thickness_t, 0.0);
+    }
+
+    #[test]
+    fn test_evaluate_field() {
+        let g = GyroidLatticeInfillPass::new(10.0, 0.0);
+        let v = g.evaluate_field(0.0, 0.0, 0.0);
+        assert!(v.is_finite());
+    }
+
+    #[test]
+    fn test_generate_infill_too_few_vertices() {
+        let g = GyroidLatticeInfillPass::new_default();
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        let beads = g.generate_infill_beads_for_contour(&contour, 0.0, 0.2, 0.4);
+        assert!(beads.is_empty());
+    }
+
+    #[test]
+    fn test_generate_infill_degenerate_contour() {
+        let g = GyroidLatticeInfillPass::new_default();
+        let contour = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [5.0, 5.0], [5.0, 5.0]],
+            signed_area_mm2: 0.0,
+        };
+        let beads = g.generate_infill_beads_for_contour(&contour, 0.0, 0.2, 0.4);
+        assert!(beads.is_empty());
+    }
+
+    #[test]
+    fn test_generate_infill_normal() {
+        let g = GyroidLatticeInfillPass::new(10.0, 0.0);
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 400.0,
+        };
+        let beads = g.generate_infill_beads_for_contour(&contour, 0.0, 0.2, 0.4);
+        // May or may not produce beads; just no panic
+        let _ = beads;
+    }
+
+    #[test]
+    fn test_run_pass() {
+        let g = GyroidLatticeInfillPass::new_default();
+        let mut world = SliceWorld::new();
+        let contour = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 400.0,
+        };
+        let count = g.run_pass(&mut world, &[contour], 0, 0.0, 0.2, 0.4);
+        // count may be 0 or more
+        let _ = count;
     }
 }

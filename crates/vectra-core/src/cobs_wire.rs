@@ -12,14 +12,53 @@ pub const MAX_ENVELOPE_PAYLOAD: usize = 128;
 /// Minimum serialized raw wire envelope size (5-byte header + 0-byte payload + 4-byte CRC32C).
 pub const MIN_RAW_ENVELOPE_LEN: usize = 9;
 
+/// Failure modes for COBS framing and wire-envelope (de)serialisation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireError {
+    /// The destination slice could not hold the encoded, decoded or serialised bytes.
+    BufferTooSmall,
+    /// A COBS code byte was zero, which cannot occur inside an encoded frame.
+    InvalidCobsCode,
+    /// A COBS code promised more bytes than the input slice contains.
+    TruncatedFrame,
+    /// A payload exceeded [`MAX_ENVELOPE_PAYLOAD`] bytes.
+    PayloadTooLong,
+    /// The input was shorter than [`MIN_RAW_ENVELOPE_LEN`].
+    FrameTooShort,
+    /// The header CRC-8-ATM did not match the header bytes.
+    HeaderChecksumMismatch,
+    /// The payload CRC-32C did not match the trailer.
+    PayloadChecksumMismatch,
+    /// The envelope's command/status type did not match the requested decoding.
+    WrongFrameType,
+}
+
+impl core::fmt::Display for WireError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let msg = match self {
+            Self::BufferTooSmall => "destination buffer is too small",
+            Self::InvalidCobsCode => "COBS code byte was zero",
+            Self::TruncatedFrame => "frame ended before the COBS code promised",
+            Self::PayloadTooLong => "payload exceeds MAX_ENVELOPE_PAYLOAD",
+            Self::FrameTooShort => "frame is shorter than MIN_RAW_ENVELOPE_LEN",
+            Self::HeaderChecksumMismatch => "header CRC-8 mismatch",
+            Self::PayloadChecksumMismatch => "payload CRC-32C mismatch",
+            Self::WrongFrameType => "envelope type does not match the requested decode",
+        };
+        f.write_str(msg)
+    }
+}
+
+impl core::error::Error for WireError {}
+
 /// Encodes an arbitrary byte slice `input` into `output` using zero-allocation Consistent
 /// Overhead Byte Stuffing (COBS).
 ///
 /// Returns the number of bytes written to `output`. Output contains NO zero (`0x00`) bytes,
 /// allowing unambiguous delimiter-based stream framing.
-pub fn cobs_encode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
+pub fn cobs_encode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, WireError> {
     if output.is_empty() {
-        return Err(());
+        return Err(WireError::BufferTooSmall);
     }
 
     let mut read_idx = 0;
@@ -32,13 +71,13 @@ pub fn cobs_encode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
             output[code_idx] = code;
             code_idx = write_idx;
             if write_idx >= output.len() {
-                return Err(());
+                return Err(WireError::BufferTooSmall);
             }
             write_idx += 1;
             code = 1;
         } else {
             if write_idx >= output.len() {
-                return Err(());
+                return Err(WireError::BufferTooSmall);
             }
             output[write_idx] = input[read_idx];
             write_idx += 1;
@@ -47,7 +86,7 @@ pub fn cobs_encode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
                 output[code_idx] = code;
                 code_idx = write_idx;
                 if write_idx >= output.len() {
-                    return Err(());
+                    return Err(WireError::BufferTooSmall);
                 }
                 write_idx += 1;
                 code = 1;
@@ -62,9 +101,9 @@ pub fn cobs_encode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
 
 /// Decodes a COBS-encoded byte slice `input` into `output`.
 ///
-/// Returns the number of bytes written to `output`, or `Err(())` if input contains invalid
+/// Returns the number of bytes written to `output`, or [`WireError`] if input contains invalid
 /// framing or exceeds output buffer capacity.
-pub fn cobs_decode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
+pub fn cobs_decode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, WireError> {
     if input.is_empty() {
         return Ok(0);
     }
@@ -75,15 +114,15 @@ pub fn cobs_decode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
     while read_idx < input.len() {
         let code = input[read_idx];
         if code == 0 {
-            return Err(());
+            return Err(WireError::InvalidCobsCode);
         }
         read_idx += 1;
         let len = (code - 1) as usize;
         if read_idx + len > input.len() {
-            return Err(());
+            return Err(WireError::TruncatedFrame);
         }
         if write_idx + len > output.len() {
-            return Err(());
+            return Err(WireError::BufferTooSmall);
         }
         output[write_idx..write_idx + len].copy_from_slice(&input[read_idx..read_idx + len]);
         write_idx += len;
@@ -91,7 +130,7 @@ pub fn cobs_decode_slice(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
 
         if code < 0xFF && read_idx < input.len() {
             if write_idx >= output.len() {
-                return Err(());
+                return Err(WireError::BufferTooSmall);
             }
             output[write_idx] = 0;
             write_idx += 1;
@@ -130,10 +169,26 @@ pub struct McuCommandEnvelope {
     pub crc32c_payload: u32,
 }
 
+/// Payload fields of a `CubicKinematicSplineFrame24` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CubicSplineFrame24 {
+    pub dt_us: u32,
+    pub x0_um: i32,
+    pub v0_ums: i32,
+    pub a0_ums2: i32,
+    pub j_ums3: i32,
+    pub flags_crc: u32,
+}
+
 impl McuCommandEnvelope {
-    pub fn new(seq_num: u8, ack_num: u8, cmd_type: u8, payload_slice: &[u8]) -> Result<Self, ()> {
+    pub fn new(
+        seq_num: u8,
+        ack_num: u8,
+        cmd_type: u8,
+        payload_slice: &[u8],
+    ) -> Result<Self, WireError> {
         if payload_slice.len() > MAX_ENVELOPE_PAYLOAD {
-            return Err(());
+            return Err(WireError::PayloadTooLong);
         }
         let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
         payload[..payload_slice.len()].copy_from_slice(payload_slice);
@@ -158,44 +213,68 @@ impl McuCommandEnvelope {
     pub fn new_cubic_spline_frame_24(
         seq_num: u8,
         ack_num: u8,
-        dt_us: u32,
-        x0_um: i32,
-        v0_ums: i32,
-        a0_ums2: i32,
-        j_ums3: i32,
-        flags_crc: u32,
-    ) -> Result<Self, ()> {
+        frame: CubicSplineFrame24,
+    ) -> Result<Self, WireError> {
         let mut payload = [0u8; 24];
-        payload[0..4].copy_from_slice(&dt_us.to_le_bytes());
-        payload[4..8].copy_from_slice(&x0_um.to_le_bytes());
-        payload[8..12].copy_from_slice(&v0_ums.to_le_bytes());
-        payload[12..16].copy_from_slice(&a0_ums2.to_le_bytes());
-        payload[16..20].copy_from_slice(&j_ums3.to_le_bytes());
-        payload[20..24].copy_from_slice(&flags_crc.to_le_bytes());
+        payload[0..4].copy_from_slice(&frame.dt_us.to_le_bytes());
+        payload[4..8].copy_from_slice(&frame.x0_um.to_le_bytes());
+        payload[8..12].copy_from_slice(&frame.v0_ums.to_le_bytes());
+        payload[12..16].copy_from_slice(&frame.a0_ums2.to_le_bytes());
+        payload[16..20].copy_from_slice(&frame.j_ums3.to_le_bytes());
+        payload[20..24].copy_from_slice(&frame.flags_crc.to_le_bytes());
         Self::new(seq_num, ack_num, CMD_CUBIC_SPLINE_FRAME_24, &payload)
     }
 
     /// Decodes a 24-byte `CubicKinematicSplineFrame24` payload into `(dt_us, x0_um, v0_ums, a0_ums2, j_ums3, flags_crc)`.
-    pub fn decode_cubic_spline_frame_24(&self) -> Result<(u32, i32, i32, i32, i32, u32), ()> {
+    pub fn decode_cubic_spline_frame_24(
+        &self,
+    ) -> Result<(u32, i32, i32, i32, i32, u32), WireError> {
         if self.cmd_type != CMD_CUBIC_SPLINE_FRAME_24 || self.payload_len < 24 {
-            return Err(());
+            return Err(WireError::WrongFrameType);
         }
-        let dt_us = u32::from_le_bytes(self.payload[0..4].try_into().map_err(|_| ())?);
-        let x0_um = i32::from_le_bytes(self.payload[4..8].try_into().map_err(|_| ())?);
-        let v0_ums = i32::from_le_bytes(self.payload[8..12].try_into().map_err(|_| ())?);
-        let a0_ums2 = i32::from_le_bytes(self.payload[12..16].try_into().map_err(|_| ())?);
-        let j_ums3 = i32::from_le_bytes(self.payload[16..20].try_into().map_err(|_| ())?);
-        let flags_crc = u32::from_le_bytes(self.payload[20..24].try_into().map_err(|_| ())?);
+        let dt_us = u32::from_le_bytes(
+            self.payload[0..4]
+                .try_into()
+                .map_err(|_| WireError::TruncatedFrame)?,
+        );
+        let x0_um = i32::from_le_bytes(
+            self.payload[4..8]
+                .try_into()
+                .map_err(|_| WireError::TruncatedFrame)?,
+        );
+        let v0_ums = i32::from_le_bytes(
+            self.payload[8..12]
+                .try_into()
+                .map_err(|_| WireError::TruncatedFrame)?,
+        );
+        let a0_ums2 = i32::from_le_bytes(
+            self.payload[12..16]
+                .try_into()
+                .map_err(|_| WireError::TruncatedFrame)?,
+        );
+        let j_ums3 = i32::from_le_bytes(
+            self.payload[16..20]
+                .try_into()
+                .map_err(|_| WireError::TruncatedFrame)?,
+        );
+        let flags_crc = u32::from_le_bytes(
+            self.payload[20..24]
+                .try_into()
+                .map_err(|_| WireError::TruncatedFrame)?,
+        );
         Ok((dt_us, x0_um, v0_ums, a0_ums2, j_ums3, flags_crc))
     }
 
     /// Serializes envelope into raw binary format:
     /// `[seq_num, ack_num, cmd_type, payload_len, crc8_header, payload..., crc32c(4 bytes LE)]`.
-    pub fn serialize(&self, out: &mut [u8]) -> Result<usize, ()> {
+    pub fn serialize(&self, out: &mut [u8]) -> Result<usize, WireError> {
         let plen = self.payload_len as usize;
         let total_len = MIN_RAW_ENVELOPE_LEN + plen;
-        if out.len() < total_len || plen > MAX_ENVELOPE_PAYLOAD {
-            return Err(());
+        if plen > MAX_ENVELOPE_PAYLOAD {
+            return Err(WireError::PayloadTooLong);
+        }
+        if out.len() < total_len {
+            return Err(WireError::BufferTooSmall);
         }
 
         out[0] = self.seq_num;
@@ -212,9 +291,9 @@ impl McuCommandEnvelope {
     }
 
     /// Deserializes and validates raw binary envelope bytes.
-    pub fn deserialize(input: &[u8]) -> Result<Self, ()> {
+    pub fn deserialize(input: &[u8]) -> Result<Self, WireError> {
         if input.len() < MIN_RAW_ENVELOPE_LEN {
-            return Err(());
+            return Err(WireError::FrameTooShort);
         }
 
         let seq_num = input[0];
@@ -223,13 +302,16 @@ impl McuCommandEnvelope {
         let payload_len = input[3];
         let plen = payload_len as usize;
 
-        if plen > MAX_ENVELOPE_PAYLOAD || input.len() < MIN_RAW_ENVELOPE_LEN + plen {
-            return Err(());
+        if plen > MAX_ENVELOPE_PAYLOAD {
+            return Err(WireError::PayloadTooLong);
+        }
+        if input.len() < MIN_RAW_ENVELOPE_LEN + plen {
+            return Err(WireError::TruncatedFrame);
         }
 
         let crc8_header = input[4];
         if crc8_tmc2209(&input[..4]) != crc8_header {
-            return Err(());
+            return Err(WireError::HeaderChecksumMismatch);
         }
 
         let payload_slice = &input[5..5 + plen];
@@ -241,7 +323,7 @@ impl McuCommandEnvelope {
         ]);
         let computed_crc32 = crc32c(payload_slice);
         if computed_crc32 != expected_crc32 {
-            return Err(());
+            return Err(WireError::PayloadChecksumMismatch);
         }
 
         let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
@@ -273,9 +355,14 @@ pub struct McuTelemetryEnvelope {
 }
 
 impl McuTelemetryEnvelope {
-    pub fn new(seq_num: u8, ack_num: u8, status_code: u8, payload_slice: &[u8]) -> Result<Self, ()> {
+    pub fn new(
+        seq_num: u8,
+        ack_num: u8,
+        status_code: u8,
+        payload_slice: &[u8],
+    ) -> Result<Self, WireError> {
         if payload_slice.len() > MAX_ENVELOPE_PAYLOAD {
-            return Err(());
+            return Err(WireError::PayloadTooLong);
         }
         let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
         payload[..payload_slice.len()].copy_from_slice(payload_slice);
@@ -298,11 +385,14 @@ impl McuTelemetryEnvelope {
 
     /// Serializes envelope into raw binary format:
     /// `[seq_num, ack_num, status_code, payload_len, crc8_header, payload..., crc32c(4 bytes LE)]`.
-    pub fn serialize(&self, out: &mut [u8]) -> Result<usize, ()> {
+    pub fn serialize(&self, out: &mut [u8]) -> Result<usize, WireError> {
         let plen = self.payload_len as usize;
         let total_len = MIN_RAW_ENVELOPE_LEN + plen;
-        if out.len() < total_len || plen > MAX_ENVELOPE_PAYLOAD {
-            return Err(());
+        if plen > MAX_ENVELOPE_PAYLOAD {
+            return Err(WireError::PayloadTooLong);
+        }
+        if out.len() < total_len {
+            return Err(WireError::BufferTooSmall);
         }
 
         out[0] = self.seq_num;
@@ -319,9 +409,9 @@ impl McuTelemetryEnvelope {
     }
 
     /// Deserializes and validates raw binary envelope bytes.
-    pub fn deserialize(input: &[u8]) -> Result<Self, ()> {
+    pub fn deserialize(input: &[u8]) -> Result<Self, WireError> {
         if input.len() < MIN_RAW_ENVELOPE_LEN {
-            return Err(());
+            return Err(WireError::FrameTooShort);
         }
 
         let seq_num = input[0];
@@ -330,13 +420,16 @@ impl McuTelemetryEnvelope {
         let payload_len = input[3];
         let plen = payload_len as usize;
 
-        if plen > MAX_ENVELOPE_PAYLOAD || input.len() < MIN_RAW_ENVELOPE_LEN + plen {
-            return Err(());
+        if plen > MAX_ENVELOPE_PAYLOAD {
+            return Err(WireError::PayloadTooLong);
+        }
+        if input.len() < MIN_RAW_ENVELOPE_LEN + plen {
+            return Err(WireError::TruncatedFrame);
         }
 
         let crc8_header = input[4];
         if crc8_tmc2209(&input[..4]) != crc8_header {
-            return Err(());
+            return Err(WireError::HeaderChecksumMismatch);
         }
 
         let payload_slice = &input[5..5 + plen];
@@ -348,7 +441,7 @@ impl McuTelemetryEnvelope {
         ]);
         let computed_crc32 = crc32c(payload_slice);
         if computed_crc32 != expected_crc32 {
-            return Err(());
+            return Err(WireError::PayloadChecksumMismatch);
         }
 
         let mut payload = [0u8; MAX_ENVELOPE_PAYLOAD];
@@ -465,7 +558,7 @@ pub struct CompressedStepBatchFrame {
 
 #[inline(always)]
 fn pack_signed_nibble(v: i8) -> u8 {
-    let clamped = if v > 7 { 7 } else if v < -7 { -7 } else { v };
+    let clamped = v.clamp(-7, 7);
     (clamped as u8) & 0x0F
 }
 
@@ -620,5 +713,3 @@ impl AccelTelemetryBatch {
         self.crc32c == self.compute_crc32c()
     }
 }
-
-

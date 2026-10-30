@@ -16,7 +16,7 @@
 use tessera_slicer::ingest_vault::{QuantizedTriangleMicron, UsbIngestionStatus};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use vectra_host::api_server::FixedResponseBuffer;
-use vectra_host::executive::{Core0HostExecutive, Core1RealTimeExecutive};
+use vectra_host::executive::{Core0HostExecutive, Core1RealTimeExecutive, LayerJobSpec};
 use vectra_host::homing_coordinator::SplitMcuHomingState;
 use vectra_host::ipc::SharedTrajectoryQueue;
 use vectra_host::peripherals::Gt911TouchPoint;
@@ -125,9 +125,11 @@ fn test_full_multi_mcu_api_ui_slicer_and_kinodynamic_control_stack() {
             &raw_triangles,
             &mut sorted_vslab,
             &contours,
-            0,
-            12,
-            200.0,
+            LayerJobSpec {
+                layer_index: 0,
+                total_layers: 12,
+                feedrate_mm_s: 200.0,
+            },
             &mut spsc_queue,
         )
         .expect("Slicing and SafetyKernel verification must succeed");
@@ -149,7 +151,10 @@ fn test_full_multi_mcu_api_ui_slicer_and_kinodynamic_control_stack() {
         61.8,
         46.5,
     );
-    core1.controller.modal_map.apply_dsp_rls_update(fx_hz, fy_hz);
+    core1
+        .controller
+        .modal_map
+        .apply_dsp_rls_update(fx_hz, fy_hz);
 
     // 7. Step Core 1 at 4 kHz (250 us) and dispatch UART5 delta-step frames to Mainboard MCU
     for _ in 0..10 {
@@ -197,7 +202,10 @@ fn test_full_multi_mcu_api_ui_slicer_and_kinodynamic_control_stack() {
 
     let mut stl_bytes = Vec::new();
     write_binary_stl_buffer(
-        &[([[90.0, 90.0, 0.0], [130.0, 90.0, 0.0], [110.0, 130.0, 0.4]], 0)],
+        &[(
+            [[90.0, 90.0, 0.0], [130.0, 90.0, 0.0], [110.0, 130.0, 0.4]],
+            0,
+        )],
         &mut stl_bytes,
     );
     let mut stl_parser = BinaryStlStreamParser::new();
@@ -253,4 +261,3 @@ fn test_full_multi_mcu_api_ui_slicer_and_kinodynamic_control_stack() {
     wdog.heartbeat_core1(200);
     assert!(wdog.check_and_kick(&wdog_reg, 250).is_ok());
 }
-

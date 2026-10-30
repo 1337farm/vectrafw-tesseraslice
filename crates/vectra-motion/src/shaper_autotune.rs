@@ -150,11 +150,8 @@ impl ShaperAutotuner {
         }
 
         let best_candidate = candidate_reports[best_idx];
-        let fir_kernel_62 = synthesize_62tap_fir_from_shaper(
-            best_candidate.algorithm,
-            fn_safe,
-            zeta_safe,
-        );
+        let fir_kernel_62 =
+            synthesize_62tap_fir_from_shaper(best_candidate.algorithm, fn_safe, zeta_safe);
         let sym_kernel = fir_62_to_symmetric_kernel(&fir_kernel_62);
 
         ShaperSelection {
@@ -206,11 +203,7 @@ pub fn compute_residual_vibration(
 
 /// Evaluates mode-weighted residual vibration across the resonance half-power bandwidth
 /// $[f_n(1 - 1.5\zeta), f_n(1 + 1.5\zeta)]$ using a 7-point Gaussian-like quadrature.
-pub fn evaluate_mode_residual_vibration(
-    impulses: &ShaperImpulseSet,
-    fn_hz: f32,
-    zeta: f32,
-) -> f32 {
+pub fn evaluate_mode_residual_vibration(impulses: &ShaperImpulseSet, fn_hz: f32, zeta: f32) -> f32 {
     let offsets: [f32; 7] = [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5];
     let weights: [f32; 7] = [0.08, 0.14, 0.20, 0.24, 0.20, 0.14, 0.08];
 
@@ -247,14 +240,14 @@ pub fn fir_62_to_symmetric_kernel(fir: &[f32; FIR_TAP_COUNT]) -> [f32; HALF_WIND
 
     let max_k = HALF_WINDOW - 2; // 62
     let mut sum = sym[0];
-    for k in 1..=max_k {
-        sum += 2.0 * sym[k];
+    for &weight in &sym[1..=max_k] {
+        sum += 2.0 * weight;
     }
 
     if abs_f32(sum) > 1e-6 {
         let inv = 1.0 / sum;
-        for k in 0..=max_k {
-            sym[k] *= inv;
+        for weight in sym.iter_mut().take(max_k + 1) {
+            *weight *= inv;
         }
     }
 

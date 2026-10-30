@@ -101,7 +101,8 @@ impl PvdBrownoutDetector {
 
     /// Configures the Power Voltage Detector for a $2.9\text{V}$ threshold and enables it.
     pub fn init(&mut self, pwr: &PwrRegisterBlock) {
-        pwr.ctrl.modify(|v| (v & !0xE0) | Self::PWR_CTRL_PVDE | Self::PWR_CTRL_PLS_2_9V);
+        pwr.ctrl
+            .modify(|v| (v & !0xE0) | Self::PWR_CTRL_PVDE | Self::PWR_CTRL_PLS_2_9V);
         self.initialized = true;
     }
 

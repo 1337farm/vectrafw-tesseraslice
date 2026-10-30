@@ -44,7 +44,7 @@ impl AdaptiveLayerConfig {
         Self {
             nozzle_diameter_mm: 0.40,
             min_layer_height_mm: 0.08,
-            max_layer_height_mm: 0.28, // <= 0.75 * 0.40 = 0.30
+            max_layer_height_mm: 0.28,  // <= 0.75 * 0.40 = 0.30
             max_adjacent_step_mm: 0.04, // Adjacent step <= 0.04 mm
             nominal_layer_height_mm: 0.20,
         }
@@ -119,7 +119,8 @@ impl AdaptiveLayerPlanner {
 
                 // Smooth quadratic interpolation between max (at nz=0) and min (at nz=1)
                 let slope_h = self.config.max_layer_height_mm
-                    - (self.config.max_layer_height_mm - self.config.min_layer_height_mm) * (nz * nz);
+                    - (self.config.max_layer_height_mm - self.config.min_layer_height_mm)
+                        * (nz * nz);
 
                 if slope_h < min_h {
                     min_h = slope_h;
@@ -164,8 +165,10 @@ impl AdaptiveLayerPlanner {
             let nz = Self::compute_triangle_nz(tri);
             let slope_h = (max_h - (max_h - min_h) * (nz * nz)).clamp(min_h, max_h);
 
-            let b_start = (((z_tri_min - 0.2 - z_min).max(0.0) / bin_size_mm) as usize).min(num_bins - 1);
-            let b_end = ((((z_tri_max + 0.2 - z_min).max(0.0) / bin_size_mm) as usize) + 1).min(num_bins - 1);
+            let b_start =
+                (((z_tri_min - 0.2 - z_min).max(0.0) / bin_size_mm) as usize).min(num_bins - 1);
+            let b_end = ((((z_tri_max + 0.2 - z_min).max(0.0) / bin_size_mm) as usize) + 1)
+                .min(num_bins - 1);
 
             for b in b_start..=b_end {
                 bin_has_tri[b] = true;
@@ -220,12 +223,10 @@ impl AdaptiveLayerPlanner {
 
             while current_z < z_max as f64 {
                 let target_h = self.evaluate_target_layer_height_at_z(triangles, current_z);
-                let smoothed_h = target_h
-                    .clamp(prev_h - step, prev_h + step)
-                    .clamp(
-                        self.config.min_layer_height_mm,
-                        self.config.max_layer_height_mm,
-                    );
+                let smoothed_h = target_h.clamp(prev_h - step, prev_h + step).clamp(
+                    self.config.min_layer_height_mm,
+                    self.config.max_layer_height_mm,
+                );
                 current_z += smoothed_h;
                 schedule.push((current_z as f32, smoothed_h as f32));
                 prev_h = smoothed_h;
@@ -248,7 +249,11 @@ impl AdaptiveLayerPlanner {
         }
 
         if triangles.len() > 64 {
-            let sched = self.compute_adaptive_z_schedule_indexed(triangles, z_min_mm as f32, z_max_mm as f32);
+            let sched = self.compute_adaptive_z_schedule_indexed(
+                triangles,
+                z_min_mm as f32,
+                z_max_mm as f32,
+            );
             sched
                 .into_iter()
                 .enumerate()
@@ -266,12 +271,10 @@ impl AdaptiveLayerPlanner {
 
             while current_z < z_max_mm {
                 let target_h = self.evaluate_target_layer_height_at_z(triangles, current_z);
-                let smoothed_h = target_h
-                    .clamp(prev_h - step, prev_h + step)
-                    .clamp(
-                        self.config.min_layer_height_mm,
-                        self.config.max_layer_height_mm,
-                    );
+                let smoothed_h = target_h.clamp(prev_h - step, prev_h + step).clamp(
+                    self.config.min_layer_height_mm,
+                    self.config.max_layer_height_mm,
+                );
 
                 current_z += smoothed_h;
                 layers.push(LayerAllocation {
@@ -334,7 +337,11 @@ mod tests {
         let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
 
         let h = planner.evaluate_target_layer_height_at_z(&tris, 0.25);
-        assert!(h < 0.25, "Sloped surface must recommend thinner layers, got {}", h);
+        assert!(
+            h < 0.25,
+            "Sloped surface must recommend thinner layers, got {}",
+            h
+        );
         assert!(h >= 0.08);
     }
 
@@ -372,7 +379,7 @@ mod tests {
 mod tests_extra {
     use super::*;
     use crate::ingest_vault::QuantizedTriangleMicron;
-    use alloc::vec;
+
     use alloc::vec::Vec;
 
     fn make_tri(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> QuantizedTriangleMicron {
@@ -431,7 +438,11 @@ mod tests_extra {
     fn test_compute_adaptive_z_schedule_fast_path() {
         let mut tris = Vec::new();
         for _ in 0..70 {
-            tris.push(make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]));
+            tris.push(make_tri(
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 2.0],
+                [5.0, 10.0, 1.0],
+            ));
         }
         let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
         let sched = p.compute_adaptive_z_schedule(&tris, 0.0, 2.0);
@@ -467,7 +478,11 @@ mod tests_extra {
     fn test_plan_adaptive_layers_fast_path() {
         let mut tris = Vec::new();
         for _ in 0..70 {
-            tris.push(make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]));
+            tris.push(make_tri(
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 2.0],
+                [5.0, 10.0, 1.0],
+            ));
         }
         let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
         let layers = p.plan_adaptive_layers(&tris, 0.0, 2.0);
