@@ -1380,7 +1380,7 @@
         <div class="card collapsible" id="card-gx-meta" style="display:none;">
           <div class="card-title collapsible-header" id="card-gx-meta-header" style="display:flex; justify-content:space-between; align-items:center;" title="Click to collapse / expand hardware preview & stats">
             <span>Hardware RGB565 Buffer Preview & Stats</span>
-            <button class="btn-collapse-toggle" id="btn-gx-meta-toggle" title="Toggle section">▾</button>
+            <button class="btn-collapse-toggle" id="btn-gx-meta-toggle" title="Toggle section" aria-label="Toggle hardware preview section">▾</button>
           </div>
           <div class="collapsible-content" id="card-gx-meta-content">
             <div style="display:flex; gap:12px; align-items:center; margin-bottom:10px;">
@@ -1745,7 +1745,7 @@
       <div id="viewport-topbar">
         <!-- Target & Current Job Badge with Dropdown Details -->
         <div id="hud-overlay" class="collapsed">
-          <div id="hud-header" title="Click to expand / collapse target and job details">
+          <div id="hud-header" title="Click to expand / collapse target and job details" role="button" tabindex="0" aria-expanded="false" aria-controls="hud-details">
             <span style="font-size:0.82rem;">🎯</span>
             <span class="hud-target-name">AD5M</span>
             <span class="hud-sep">·</span>
@@ -1867,7 +1867,7 @@
         </div>
         <div style="display:flex; align-items:center; gap:12px;">
           <a href="hil.html" style="color:#50fa7b; font-size:0.75rem; text-decoration:none; font-weight:600; border:1px solid #50fa7b; padding:4px 8px; border-radius:4px;">🔬 Open Full HIL & Fault Studio ↗</a>
-          <button id="btn-close-arch" style="background:#222b40; color:#fff; border:none; border-radius:4px; width:28px; height:28px; font-size:1rem; cursor:pointer; display:flex; align-items:center; justify-content:center;">✕</button>
+          <button id="btn-close-arch" style="background:#222b40; color:#fff; border:none; border-radius:4px; width:28px; height:28px; font-size:1rem; cursor:pointer; display:flex; align-items:center; justify-content:center;" aria-label="Close Architecture Modal">✕</button>
         </div>
       </div>
 
@@ -5185,10 +5185,20 @@ window.addEventListener('keydown', (e) => {
 // Collapsible HUD Overlay (Target, Current Job, Speed, Nozzle, Overhangs)
 const hudHeader = document.getElementById('hud-header');
 if (hudHeader) {
-  hudHeader.addEventListener('click', (e) => {
+  const toggleHud = (e) => {
     e.stopPropagation();
     const hud = document.getElementById('hud-overlay');
-    if (hud) hud.classList.toggle('collapsed');
+    if (hud) {
+      const isCollapsed = hud.classList.toggle('collapsed');
+      hudHeader.setAttribute('aria-expanded', !isCollapsed);
+    }
+  };
+  hudHeader.addEventListener('click', toggleHud);
+  hudHeader.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggleHud(e);
+    }
   });
 }
 
@@ -5196,6 +5206,7 @@ document.addEventListener('click', (e) => {
   const hud = document.getElementById('hud-overlay');
   if (hud && !hud.contains(e.target) && !hud.classList.contains('collapsed')) {
     hud.classList.add('collapsed');
+    if (hudHeader) hudHeader.setAttribute('aria-expanded', 'false');
   }
 });
 
