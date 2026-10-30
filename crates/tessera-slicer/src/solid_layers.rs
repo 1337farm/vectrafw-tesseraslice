@@ -146,17 +146,21 @@ impl EdgeIndex {
         let band_count = (floor_to_i64(max_y - origin_y) as usize).saturating_add(1);
         let mut buckets: Vec<Vec<u32>> = (0..band_count).map(|_| Vec::new()).collect();
 
-        for i in 0..n {
-            // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
-            let a = poly.vertices[(i + n - 1) % n][1];
-            let b = poly.vertices[i][1];
-            let lo = a.min(b);
-            let hi = a.max(b);
-            let first = floor_to_i64(lo - origin_y).max(0) as usize;
-            let last = (floor_to_i64(hi - origin_y).max(0) as usize).min(band_count - 1);
-            if first <= last {
-                for band in &mut buckets[first..=last] {
-                    band.push(i as u32);
+        if n > 0 {
+            let mut prev = poly.vertices[n - 1][1];
+            for i in 0..n {
+                // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
+                let a = prev;
+                let b = poly.vertices[i][1];
+                prev = b;
+                let lo = a.min(b);
+                let hi = a.max(b);
+                let first = floor_to_i64(lo - origin_y).max(0) as usize;
+                let last = (floor_to_i64(hi - origin_y).max(0) as usize).min(band_count - 1);
+                if first <= last {
+                    for band in &mut buckets[first..=last] {
+                        band.push(i as u32);
+                    }
                 }
             }
         }
@@ -179,7 +183,7 @@ impl EdgeIndex {
         let mut inside = false;
         for &edge in edges {
             let i = edge as usize;
-            let j = (i + n - 1) % n;
+            let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
             let (xj, yj) = (poly.vertices[j][0], poly.vertices[j][1]);
             let intersect =
