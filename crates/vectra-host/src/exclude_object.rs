@@ -179,8 +179,8 @@ impl ExcludeObjects {
         }
 
         // Standard Marlin M486
-        if cmd.starts_with("M486") {
-            let rest = cmd[4..].trim();
+        if let Some(stripped) = cmd.strip_prefix("M486") {
+            let rest = stripped.trim();
             if rest.is_empty() {
                 // Status query
                 let total = self.objects.len();

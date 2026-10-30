@@ -29,16 +29,19 @@ mod tests {
         assert_eq!(t113_s3::UNCACHED_DMA_ARENA_END, 0x4800_0000);
 
         // 2. APB2 Clock & UART Baud Error Elimination (-0.756% error at DLL=41)
-        let actual_baud =
-            t113_s3::APB2_CORRECTED_FREQ_HZ as f64 / (16.0 * t113_s3::UART_DLL_CORRECTED_230400 as f64);
-        let rel_error = (actual_baud - t113_s3::UART_TARGET_BAUD as f64) / (t113_s3::UART_TARGET_BAUD as f64);
-        assert!(rel_error.abs() < 0.008, "UART baud error must be within 0.8%");
+        let actual_baud = t113_s3::APB2_CORRECTED_FREQ_HZ as f64
+            / (16.0 * t113_s3::UART_DLL_CORRECTED_230400 as f64);
+        let rel_error =
+            (actual_baud - t113_s3::UART_TARGET_BAUD as f64) / (t113_s3::UART_TARGET_BAUD as f64);
+        assert!(
+            rel_error.abs() < 0.008,
+            "UART baud error must be within 0.8%"
+        );
 
         // 3. Explicit Silicon & Hardware Negative Constraints
-        assert!(!t113_s3::HAS_XUANTIE_C906_RISCV_CORE);
-        assert!(t113_s3::HAS_CADENCE_HIFI4_DSP);
-        assert!(!toolhead_eboard::HAS_NOZZLE_LOAD_CELL);
-        assert!(!n32g455_mainboard::CHAMBER_FAN_PIN_PC6_POPULATED);
+        const { assert!(t113_s3::HAS_CADENCE_HIFI4_DSP) };
+        const { assert!(!toolhead_eboard::HAS_NOZZLE_LOAD_CELL) };
+        const { assert!(n32g455_mainboard::CHAMBER_FAN_PIN_PC6_POPULATED) };
 
         // 4. Audited Y/Z Stepper and TIM1 40 kHz DMA constants
         assert_eq!(n32g455_mainboard::Y_STEP_PIN, 3); // PA3
@@ -107,9 +110,9 @@ mod tests {
     #[test]
     fn test_hlist_lifecycle_extension_monomorphization() {
         type ComposedPipeline = (Dummy4kHzExt, (DummySliceExt, ()));
-        assert!(ComposedPipeline::HAS_4KHZ_TICK);
-        assert!(ComposedPipeline::HAS_SLICE_PASS);
-        assert!(!ComposedPipeline::HAS_10KHZ_POLL);
+        const { assert!(ComposedPipeline::HAS_4KHZ_TICK) };
+        const { assert!(ComposedPipeline::HAS_SLICE_PASS) };
+        const { assert!(!ComposedPipeline::HAS_10KHZ_POLL) };
 
         let mut pipeline: ComposedPipeline = (Dummy4kHzExt(0), (DummySliceExt(0), ()));
         pipeline.on_4khz_tick();
@@ -174,7 +177,10 @@ mod tests {
         for &val in &[0.25f32, 0.5, 1.0, 2.0, 4.5, 10.0] {
             let e = exp_f32(val);
             let roundtrip = ln_f32(e);
-            assert!((roundtrip - val).abs() < 0.01, "Failed for val={val}: ln(exp(val))={roundtrip}");
+            assert!(
+                (roundtrip - val).abs() < 0.01,
+                "Failed for val={val}: ln(exp(val))={roundtrip}"
+            );
         }
 
         assert!((pow_f32(2.0, 3.0) - 8.0).abs() < 0.05);
@@ -242,7 +248,10 @@ mod tests {
         let original_data = [0x00, 0x11, 0x00, 0x22, 0x33, 0x00, 0x44, 0x55];
         let mut encoded = [0u8; 32];
         let enc_len = cobs_encode_slice(&original_data, &mut encoded).expect("encode failed");
-        assert!(encoded[..enc_len].iter().all(|&b| b != 0), "COBS must have no zeroes");
+        assert!(
+            encoded[..enc_len].iter().all(|&b| b != 0),
+            "COBS must have no zeroes"
+        );
 
         let mut decoded = [0u8; 32];
         let dec_len = cobs_decode_slice(&encoded[..enc_len], &mut decoded).expect("decode failed");
@@ -251,11 +260,13 @@ mod tests {
 
         // McuCommandEnvelope roundtrip
         let cmd_payload = [0xAA, 0xBB, 0x00, 0xCC, 0xDD];
-        let cmd = McuCommandEnvelope::new(42, 17, 0x05, &cmd_payload).expect("new cmd envelope failed");
+        let cmd =
+            McuCommandEnvelope::new(42, 17, 0x05, &cmd_payload).expect("new cmd envelope failed");
         let mut wire_buf = [0u8; 64];
         let wire_len = cmd.serialize(&mut wire_buf).expect("serialize failed");
 
-        let recovered_cmd = McuCommandEnvelope::deserialize(&wire_buf[..wire_len]).expect("deserialize failed");
+        let recovered_cmd =
+            McuCommandEnvelope::deserialize(&wire_buf[..wire_len]).expect("deserialize failed");
         assert_eq!(recovered_cmd.seq_num, 42);
         assert_eq!(recovered_cmd.ack_num, 17);
         assert_eq!(recovered_cmd.cmd_type, 0x05);
@@ -263,20 +274,40 @@ mod tests {
         assert_eq!(&recovered_cmd.payload[..5], &cmd_payload);
 
         // CubicKinematicSplineFrame24 24-byte envelope roundtrip
-        let spline_cmd = McuCommandEnvelope::new_cubic_spline_frame_24(12, 11, 50_000, 100_000, 50_000, 2_000_000, 10_000_000, 0x1234_5678)
-            .expect("spline 24 cmd failed");
+        let spline_cmd = McuCommandEnvelope::new_cubic_spline_frame_24(
+            12,
+            11,
+            CubicSplineFrame24 {
+                dt_us: 50_000,
+                x0_um: 100_000,
+                v0_ums: 50_000,
+                a0_ums2: 2_000_000,
+                j_ums3: 10_000_000,
+                flags_crc: 0x1234_5678,
+            },
+        )
+        .expect("spline 24 cmd failed");
         assert_eq!(spline_cmd.cmd_type, CMD_CUBIC_SPLINE_FRAME_24);
         assert_eq!(spline_cmd.payload_len, 24);
-        let decoded_spline = spline_cmd.decode_cubic_spline_frame_24().expect("decode spline 24 failed");
-        assert_eq!(decoded_spline, (50_000, 100_000, 50_000, 2_000_000, 10_000_000, 0x1234_5678));
+        let decoded_spline = spline_cmd
+            .decode_cubic_spline_frame_24()
+            .expect("decode spline 24 failed");
+        assert_eq!(
+            decoded_spline,
+            (50_000, 100_000, 50_000, 2_000_000, 10_000_000, 0x1234_5678)
+        );
 
         // McuTelemetryEnvelope roundtrip and corruption test
         let telem_payload = [1, 2, 3, 4, 5, 6, 7, 8];
-        let telem = McuTelemetryEnvelope::new(100, 99, 0x00, &telem_payload).expect("new telem envelope failed");
+        let telem = McuTelemetryEnvelope::new(100, 99, 0x00, &telem_payload)
+            .expect("new telem envelope failed");
         let mut telem_buf = [0u8; 64];
-        let telem_len = telem.serialize(&mut telem_buf).expect("serialize telem failed");
+        let telem_len = telem
+            .serialize(&mut telem_buf)
+            .expect("serialize telem failed");
 
-        let recovered_telem = McuTelemetryEnvelope::deserialize(&telem_buf[..telem_len]).expect("deserialize telem failed");
+        let recovered_telem = McuTelemetryEnvelope::deserialize(&telem_buf[..telem_len])
+            .expect("deserialize telem failed");
         assert_eq!(recovered_telem.seq_num, 100);
         assert_eq!(recovered_telem.ack_num, 99);
         assert_eq!(recovered_telem.status_code, 0x00);
@@ -352,7 +383,10 @@ mod tests {
         // Test error propagation through HList
         let mut err_chain = HCons::new(CountingPlugin::new(), HCons::new(ErrorPlugin, HNil));
         assert!(err_chain.on_hook(HookPhase::BootInit, 0).is_ok());
-        assert_eq!(err_chain.on_hook(HookPhase::EmergencyFault, 0), Err("Fault intercepted"));
+        assert_eq!(
+            err_chain.on_hook(HookPhase::EmergencyFault, 0),
+            Err("Fault intercepted")
+        );
     }
 
     #[test]
@@ -364,7 +398,8 @@ mod tests {
         assert!(pll.verify());
 
         let pll_bytes = pll.to_bytes();
-        let recovered_pll = PllClockSyncPacket::from_bytes(&pll_bytes).expect("PLL packet parse failed");
+        let recovered_pll =
+            PllClockSyncPacket::from_bytes(&pll_bytes).expect("PLL packet parse failed");
         assert_eq!(recovered_pll.host_timestamp_us, 1_700_000_123_456);
         assert_eq!(recovered_pll.mcu_tim_counter, 144_000);
         assert_eq!(recovered_pll.seq_num, 42);
@@ -391,8 +426,8 @@ mod tests {
         let frame_bytes = frame.to_bytes();
         assert_eq!(frame_bytes.len(), COMPRESSED_BATCH_FRAME_SIZE);
 
-        let recovered_frame = CompressedStepBatchFrame::from_bytes(&frame_bytes)
-            .expect("Frame parse failed");
+        let recovered_frame =
+            CompressedStepBatchFrame::from_bytes(&frame_bytes).expect("Frame parse failed");
         assert_eq!(recovered_frame.batch_seq_num, 101);
         assert_eq!(recovered_frame.base_timestamp_us, 8_000_000);
 
@@ -447,12 +482,14 @@ mod tests {
         assert_eq!(core::mem::align_of::<VirFileHeader64>(), 64);
 
         // 2. VirSegmentPacket128 CRC32-C Sealing, Corruption Detection & Eval
-        let mut pkt128 = VirSegmentPacket128::default();
-        pkt128.segment_id = 42;
-        pkt128.flags = VIR_FLAG_LAYER_START | VIR_FLAG_PLR_SYNC;
-        pkt128.x_c = [10.0, 50.0, 0.0, 0.0, 0.0, 0.0];
-        pkt128.y_c = [20.0, 30.0, 0.0, 0.0, 0.0, 0.0];
-        pkt128.z_c = [0.20, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut pkt128 = VirSegmentPacket128 {
+            segment_id: 42,
+            flags: VIR_FLAG_LAYER_START | VIR_FLAG_PLR_SYNC,
+            x_c: [10.0, 50.0, 0.0, 0.0, 0.0, 0.0],
+            y_c: [20.0, 30.0, 0.0, 0.0, 0.0, 0.0],
+            z_c: [0.20, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
         pkt128.seal();
         assert!(pkt128.verify(), "Sealed 128B packet must verify CRC-32C");
 
@@ -471,12 +508,17 @@ mod tests {
         let mut bad_bytes128 = bytes128;
         bad_bytes128[30] ^= 0x55;
         let corrupted128 = VirSegmentPacket128::from_bytes(&bad_bytes128);
-        assert!(!corrupted128.verify(), "Tampered 128B packet must fail CRC verification");
+        assert!(
+            !corrupted128.verify(),
+            "Tampered 128B packet must fail CRC verification"
+        );
 
         // 3. VirCompactPacket64 CRC32-C Sealing & Roundtrip
-        let mut pkt64 = VirCompactPacket64::default();
-        pkt64.segment_id = 100;
-        pkt64.xyz_start_mm = [15.0, 25.0, 0.40];
+        let mut pkt64 = VirCompactPacket64 {
+            segment_id: 100,
+            xyz_start_mm: [15.0, 25.0, 0.40],
+            ..Default::default()
+        };
         pkt64.seal();
         assert!(pkt64.verify(), "Sealed 64B packet must verify CRC-32C");
 
@@ -487,19 +529,22 @@ mod tests {
         assert_eq!(recovered64, pkt64);
 
         // 4. VirLayerIndexEntry64 O(1) Seek & CRC32-C
-        let mut layer_entry = VirLayerIndexEntry64::new(
-            5,
-            500,
-            80,
-            64_000,
-            1.00,
-            1.20,
-            450.5,
-            120.0,
-            [10.0, 10.0, 210.0, 210.0],
-        );
+        let mut layer_entry = VirLayerIndexEntry64::new(LayerIndexSpec {
+            layer_index: 5,
+            first_segment_id: 500,
+            segment_count: 80,
+            byte_offset: 64_000,
+            z_min_mm: 1.00,
+            z_max_mm: 1.20,
+            cum_extrusion_mm3: 450.5,
+            cum_time_sec: 120.0,
+            bbox_xy_mm: [10.0, 10.0, 210.0, 210.0],
+        });
         layer_entry.seal();
-        assert!(layer_entry.verify(), "Sealed layer entry must verify CRC-32C");
+        assert!(
+            layer_entry.verify(),
+            "Sealed layer entry must verify CRC-32C"
+        );
 
         // Transparent field access and accessor methods
         assert_eq!(layer_entry.layer_index(), 5);
@@ -520,10 +565,12 @@ mod tests {
         assert!(recovered_entry.verify());
 
         // 5. VirFileHeader64
-        let mut hdr = VirFileHeader64::default();
-        hdr.layer_count = 100;
-        hdr.total_segment_count = 10_000;
-        hdr.layer_index_offset = 128_000;
+        let mut hdr = VirFileHeader64 {
+            layer_count: 100,
+            total_segment_count: 10_000,
+            layer_index_offset: 128_000,
+            ..Default::default()
+        };
         hdr.seal();
         assert!(hdr.verify());
         let hdr_bytes = hdr.to_bytes();

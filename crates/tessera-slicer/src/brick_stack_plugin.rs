@@ -26,11 +26,9 @@
 //!   layers >= 1 print the outer wall before the raised odd ring.
 
 extern crate alloc;
+use crate::ecs_world::{EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use crate::ecs_world::{
-    EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
-};
 
 /// Staggered Perimeter Interleaving ("Brick Stacking") DAG Pass.
 pub struct BrickStackPerimeterPass {
@@ -85,7 +83,9 @@ impl BrickStackPerimeterPass {
                 continue;
             };
 
-            if bead.role_tag.starts_with("Perimeter::Brick") {
+            if bead.role_tag.starts_with("Perimeter::Brick")
+                || bead.role_tag.starts_with("Perimeter::Hole")
+            {
                 continue;
             }
 
@@ -149,7 +149,7 @@ impl BrickStackPerimeterPass {
         meta: &PerimeterLoopComponent,
         bead: &mut ExtrusionBeadComponent,
     ) -> Option<(PerimeterLoopComponent, ExtrusionBeadComponent)> {
-        if meta.concentric_ring_index % 2 == 0 {
+        if meta.concentric_ring_index.is_multiple_of(2) {
             return None;
         }
         if !meta.has_lower_neighbor {
@@ -200,9 +200,17 @@ impl BrickStackPerimeterPass {
                 let layer_is_even = meta.layer_index % 2 == 0;
                 for (v_idx, v) in bead.vertices.iter_mut().enumerate() {
                     let delta = if layer_is_even {
-                        if v_idx % 2 == 0 { 0.04 } else { -0.04 }
+                        if v_idx % 2 == 0 {
+                            0.04
+                        } else {
+                            -0.04
+                        }
                     } else {
-                        if v_idx % 2 == 0 { -0.04 } else { 0.04 }
+                        if v_idx % 2 == 0 {
+                            -0.04
+                        } else {
+                            0.04
+                        }
                     };
                     v.width_mm = (v.width_mm + delta).clamp(0.25, 0.75);
                 }
@@ -218,8 +226,10 @@ impl BrickStackPerimeterPass {
 mod tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
-    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+
+    use crate::ecs_world::{
+        BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+    };
 
     fn meta(
         island: u32,
@@ -291,7 +301,10 @@ mod tests {
         pass.run_pass(&mut world);
         let b = world.beads.get(&e).unwrap();
         assert_eq!(b.role_tag, "Perimeter::BrickStaggeredFull");
-        assert!(!world.beads.values().any(|b| b.role_tag == "Perimeter::BrickTopCapHalf"));
+        assert!(!world
+            .beads
+            .values()
+            .any(|b| b.role_tag == "Perimeter::BrickTopCapHalf"));
     }
 
     #[test]
@@ -414,8 +427,20 @@ mod tests {
             meta(1, 0, 0, false, false),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -426,8 +451,20 @@ mod tests {
             meta(1, 1, 0, true, true),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.4, width_mm: 0.4, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.4, width_mm: 0.4, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.4,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -438,8 +475,20 @@ mod tests {
             meta(1, 0, 128, false, false),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
@@ -450,8 +499,20 @@ mod tests {
             meta(1, 0, 0, false, false),
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Infill::Grid",
@@ -461,7 +522,13 @@ mod tests {
         let e_single = world.spawn_perimeter(
             meta(1, 0, 0, false, false),
             ExtrusionBeadComponent {
-                vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 }],
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                }],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",
             },
@@ -492,8 +559,20 @@ mod tests {
             meta(1, 0, 0, false, false), // layer 0, not current layer 2
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
-                    BeadVertex { x: 1.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Perimeter::Outer",

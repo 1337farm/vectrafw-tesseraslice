@@ -325,7 +325,9 @@ impl FixedVec2Q32_32 {
 
     #[inline(always)]
     pub const fn dot(self, other: Self) -> FixedQ32_32 {
-        self.x.mul_fixed(other.x).saturating_add(self.y.mul_fixed(other.y))
+        self.x
+            .mul_fixed(other.x)
+            .saturating_add(self.y.mul_fixed(other.y))
     }
 
     #[inline(always)]

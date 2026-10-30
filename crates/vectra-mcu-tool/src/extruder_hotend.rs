@@ -112,3 +112,9 @@ impl ToolheadExtruderHotendController {
         pwm
     }
 }
+
+impl Default for ToolheadExtruderHotendController {
+    fn default() -> Self {
+        Self::new()
+    }
+}

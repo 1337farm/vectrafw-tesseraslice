@@ -124,13 +124,7 @@ impl BeltAndPoleVfaCompensator {
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
         ];
-        Self::new(
-            zero_harmonics,
-            zero_harmonics,
-            TAU * 55.0,
-            0.08,
-            0.035,
-        )
+        Self::new(zero_harmonics, zero_harmonics, TAU * 55.0, 0.08, 0.035)
     }
 
     /// Evaluates pre-distorted CoreXY motor coordinates and equivalent Cartesian coordinates.
@@ -253,7 +247,10 @@ impl SpatialLockInVfaCalibrator {
     /// Accumulates in-phase and quadrature integrals against $\cos(k_s u)$ and $\sin(k_s u)$
     /// across integer periods of $\lambda_k$, divides out $-\omega_k^2 H(j\omega_k)$, and
     /// returns the calibrated phasors for all 5 spatial harmonics.
-    pub fn calibrate_sweep_belt(&self, samples: &[(f32, f32, f32)]) -> [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS] {
+    pub fn calibrate_sweep_belt(
+        &self,
+        samples: &[(f32, f32, f32)],
+    ) -> [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS] {
         let mut out = [
             VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_FUNDAMENTAL_MM),
             VfaSpatialHarmonicPhasor::zero(LAMBDA_BELT_TOOTH_HARMONIC2_MM),
@@ -356,7 +353,7 @@ impl SpatialLockInVfaCalibrator {
                 0.0
             };
             let r2 = r * r;
-            let two_zeta_r = (2.0 * self.zeta as f64) * r * (sgn_vel as f64);
+            let two_zeta_r = (2.0 * self.zeta as f64) * r * sgn_vel;
 
             // Invert the structural transfer function -omega^2 * H(j*omega):
             // (c_k - j*s_k) = (-(A_c - j*A_s) / omega^2) * H^{-1}(j*omega)
@@ -375,7 +372,10 @@ impl SpatialLockInVfaCalibrator {
         &self,
         belt_a_samples: &[(f32, f32, f32)],
         belt_b_samples: &[(f32, f32, f32)],
-    ) -> ([VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS], [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS]) {
+    ) -> (
+        [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+        [VfaSpatialHarmonicPhasor; NUM_VFA_HARMONICS],
+    ) {
         (
             self.calibrate_sweep_belt(belt_a_samples),
             self.calibrate_sweep_belt(belt_b_samples),
@@ -427,16 +427,20 @@ pub fn fast_atan(x: f32) -> f32 {
         let inv = 1.0 / abs_x;
         (0.5 * PI) - (inv / (1.0 + 0.28086_f32 * inv * inv))
     };
-    if x < 0.0 { -res } else { res }
+    if x < 0.0 {
+        -res
+    } else {
+        res
+    }
 }
 
 /// Spatial harmonic descriptor for a single wavelength L_i
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SpatialHarmonic {
-    pub wavelength_mm: f32, // e.g., 2.0, 1.0, 0.8, 0.4, 0.2
-    pub amp_mm: f32,        // Calibrated displacement amplitude A_i (mm)
-    pub phase_0_rad: f32,   // Symmetric phase offset (rad)
-    pub phase_dir_rad: f32, // Directional asymmetry half-split offset (rad)
+    pub wavelength_mm: f32,    // e.g., 2.0, 1.0, 0.8, 0.4, 0.2
+    pub amp_mm: f32,           // Calibrated displacement amplitude A_i (mm)
+    pub phase_0_rad: f32,      // Symmetric phase offset (rad)
+    pub phase_dir_rad: f32,    // Directional asymmetry half-split offset (rad)
     pub is_motor_locked: bool, // true: locked to MSCNT (0.8, 0.4, 0.2mm); false: locked to belt home (2.0, 1.0mm)
 }
 
@@ -528,9 +532,9 @@ impl VfaAxisCompensator {
 /// 1-Bit Sigma-Delta MSLUT0..7 Encoder for SPI Drivers (TMC2130/2240/5160)
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct EncodedMslut {
-    pub mslut: [u32; 8],     // Registers 0x60..0x67
-    pub mslutsel: u32,       // Register 0x68 (W0..W3, X1..X3)
-    pub mslutstart: u32,     // Register 0x69 (START_SIN, START_SIN90)
+    pub mslut: [u32; 8], // Registers 0x60..0x67
+    pub mslutsel: u32,   // Register 0x68 (W0..W3, X1..X3)
+    pub mslutstart: u32, // Register 0x69 (START_SIN, START_SIN90)
     pub max_error_lsb: f32,
 }
 
@@ -548,29 +552,23 @@ pub fn encode_custom_mslut(target_quarter_wave: &[f32; 256]) -> EncodedMslut {
     }
     diffs[255] = 0.0;
     let mut smooth_d = [0.0_f32; 256];
-    for i in 0..256 {
+    for (i, slope) in smooth_d.iter_mut().enumerate() {
         let mut sum = 0.0_f32;
         for k in -6_isize..6_isize {
             let idx = (i as isize + k).clamp(0, 255) as usize;
             sum += diffs[idx];
         }
-        smooth_d[i] = sum * (1.0 / 12.0);
+        *slope = sum * (1.0 / 12.0);
     }
 
     // 2. Partition quarter-wave into 4 slope segments [0..X1, X1..X2, X2..X3, X3..256]
     let mut x1: usize = 128;
-    for i in 24..190 {
-        if smooth_d[i] < 1.02 {
-            x1 = i;
-            break;
-        }
+    if let Some(pos) = smooth_d[24..190].iter().position(|&d| d < 1.02) {
+        x1 = 24 + pos;
     }
     let mut x2: usize = (x1 + (255 - x1) / 2).clamp(x1 + 16, 240);
-    for i in (x1 + 16)..240 {
-        if smooth_d[i] < 0.02 {
-            x2 = i;
-            break;
-        }
+    if let Some(pos) = smooth_d[(x1 + 16)..240].iter().position(|&d| d < 0.02) {
+        x2 = x1 + 16 + pos;
     }
     let x3: usize = ((x2 + 255) / 2).clamp(x2 + 8, 254);
     let bounds = [0, x1, x2, x3, 256];
@@ -581,8 +579,8 @@ pub fn encode_custom_mslut(target_quarter_wave: &[f32; 256]) -> EncodedMslut {
         let start = bounds[s];
         let end = bounds[s + 1];
         let mut sum_s = 0.0_f32;
-        for i in start..end {
-            sum_s += diffs[i];
+        for &d in &diffs[start..end] {
+            sum_s += d;
         }
         let mean_s = sum_s / ((end - start).max(1) as f32);
         let w_opt = ((floor_f32(mean_s) as i32) + 1).clamp(0, 3) as u8;
@@ -683,9 +681,7 @@ impl CubicKinematicSplineFrame24 {
             + 0.5 * (self.a0_ums2 as f64) * t2
             + (1.0 / 6.0) * (self.j_ums3 as f64) * t3;
 
-        let v = (self.v0_ums as f64)
-            + (self.a0_ums2 as f64) * t
-            + 0.5 * (self.j_ums3 as f64) * t2;
+        let v = (self.v0_ums as f64) + (self.a0_ums2 as f64) * t + 0.5 * (self.j_ums3 as f64) * t2;
 
         let x_round = if x >= 0.0 { x + 0.5 } else { x - 0.5 } as i32;
         let v_round = if v >= 0.0 { v + 0.5 } else { v - 0.5 } as i32;
@@ -805,13 +801,8 @@ mod tests {
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_ELEC_HARM2_MM),
             VfaSpatialHarmonicPhasor::zero(LAMBDA_MOTOR_POLE_COGGING_MM),
         ];
-        let compensator = BeltAndPoleVfaCompensator::new(
-            identified,
-            zero_harmonics,
-            omega_n,
-            zeta,
-            0.050,
-        );
+        let compensator =
+            BeltAndPoleVfaCompensator::new(identified, zero_harmonics, omega_n, zeta, 0.050);
 
         let sim_nozzle_disp = |ks: f32, c_k: f32, s_k: f32, u: f32| -> f32 {
             let omega = ks * vel;
@@ -947,14 +938,14 @@ mod tests {
         // Synthesize deformed quarter wave with 3rd and 5th harmonic distortion:
         // I(idx) = 247 * [sin(theta) + 0.06*sin(3*theta + 0.35) + 0.02*sin(5*theta - 0.25)]
         let mut target_quarter_wave = [0.0_f32; 256];
-        for i in 0..256 {
+        for (i, sample) in target_quarter_wave.iter_mut().enumerate() {
             let theta = (core::f32::consts::FRAC_PI_2) * (i as f32 / 256.0);
             let s1 = sin_f32(theta);
             let s3 = sin_f32(3.0 * theta + 0.35);
             let s5 = sin_f32(5.0 * theta - 0.25);
             let val = s1 + 0.06 * s3 + 0.02 * s5;
             let clamped = val.clamp(0.0, 1.0);
-            target_quarter_wave[i] = 247.0 * clamped;
+            *sample = 247.0 * clamped;
         }
 
         let encoded = encode_custom_mslut(&target_quarter_wave);

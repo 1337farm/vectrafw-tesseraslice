@@ -101,8 +101,15 @@ impl MainboardThermalFanController {
         let kp = 18.5;
         let ki = 1.2;
         let kd = 35.0;
-        let out = (kp * err + ki * self.integral_error + kd * deriv).clamp(0.0, self.max_bed_pwm_duty as f32);
+        let out = (kp * err + ki * self.integral_error + kd * deriv)
+            .clamp(0.0, self.max_bed_pwm_duty as f32);
         self.bed_pwm_duty_pb9 = out as u8;
         self.bed_pwm_duty_pb9
+    }
+}
+
+impl Default for MainboardThermalFanController {
+    fn default() -> Self {
+        Self::new()
     }
 }

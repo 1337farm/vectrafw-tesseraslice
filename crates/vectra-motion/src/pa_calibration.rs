@@ -191,8 +191,7 @@ pub fn fit_pressure_advance(measurements: &[(f32, f32)]) -> f32 {
     let r1 = sum_k1_y;
     let r2 = sum_y;
 
-    let det_m = m00 * (m11 * m22 - m12 * m21)
-        - m01 * (m10 * m22 - m12 * m20)
+    let det_m = m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20)
         + m02 * (m10 * m21 - m11 * m20);
 
     if abs_f64(det_m) < 1e-15 {
@@ -201,13 +200,11 @@ pub fn fit_pressure_advance(measurements: &[(f32, f32)]) -> f32 {
 
     let inv_det = 1.0 / det_m;
 
-    let det_a = r0 * (m11 * m22 - m12 * m21)
-        - m01 * (r1 * m22 - m12 * r2)
-        + m02 * (r1 * m21 - m11 * r2);
+    let det_a =
+        r0 * (m11 * m22 - m12 * m21) - m01 * (r1 * m22 - m12 * r2) + m02 * (r1 * m21 - m11 * r2);
 
-    let det_b = m00 * (r1 * m22 - m12 * r2)
-        - r0 * (m10 * m22 - m12 * m20)
-        + m02 * (m10 * r2 - r1 * m20);
+    let det_b =
+        m00 * (r1 * m22 - m12 * r2) - r0 * (m10 * m22 - m12 * m20) + m02 * (m10 * r2 - r1 * m20);
 
     let a = det_a * inv_det;
     let b = det_b * inv_det;

@@ -2,8 +2,7 @@
 //!
 //! Evaluates total print duration with trapezoidal acceleration/deceleration profiling
 //! and junction approximation, alongside volumetric filament consumption (length, mass, cost).
-//! Accepts either sliced bead component streams (`ExtrusionBeadComponent` / `LayerBeads`)
-//! or parsed G-code action streams (`GcodeAction`).
+//! Accepts sliced bead component streams (`ExtrusionBeadComponent` / `LayerBeads`).
 //!
 //! Pure `#![no_std]` compliant, using `vectra_core::math::*` for all kinematic floating-point calculations.
 
@@ -11,10 +10,15 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 use tessera_slicer::ecs_world::ExtrusionBeadComponent;
-use tessera_slicer::gcode_parser::GcodeAction;
 use vectra_core::math::{sqrt_f64, PI};
 
-use crate::gcode_writer::LayerBeads;
+/// Per-layer container of extrusion beads.
+#[derive(Clone, Debug)]
+pub struct LayerBeads {
+    pub layer_index: u32,
+    pub z_mm: f64,
+    pub beads: Vec<ExtrusionBeadComponent>,
+}
 
 /// Physical and kinematic parameters for print time and material estimation.
 #[derive(Clone, Debug)]
@@ -84,6 +88,12 @@ struct MoveSegment {
 /// Kinodynamic estimator computing accurate trapezoidal move durations and material usage.
 pub struct PrintEstimator {
     pub config: PrintEstimatorConfig,
+}
+
+impl Default for PrintEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PrintEstimator {
@@ -174,7 +184,13 @@ impl PrintEstimator {
                         continue;
                     }
 
-                    let vol_mm3 = v.width_mm * v.height_mm * seg_dist;
+                    // Span volume uses the mean cross-section of both endpoints, which is
+                    // exact for a span whose bead area varies linearly. Using only the
+                    // destination vertex biases tapered (variable-width) walls, and the
+                    // VIR spline encoder already averages the two endpoint areas.
+                    let span_area_mm2 =
+                        0.5 * (prev_v.width_mm * prev_v.height_mm + v.width_mm * v.height_mm);
+                    let vol_mm3 = span_area_mm2 * seg_dist;
                     let e_len = vol_mm3 / fil_area;
 
                     segments.push(MoveSegment {
@@ -220,6 +236,30 @@ impl PrintEstimator {
         self.solve_kinematics(&segments, layers.len() as u32, 0.0)
     }
 
+    /// Builds a [`PrintEstimate`] from already-accumulated totals.
+    ///
+    /// This is the single place the filament-length -> volume -> mass -> cost chain
+    /// lives, so the kinematics solver and the out-of-core slicing pipeline cannot
+    /// drift apart in their material accounting.
+    pub fn estimate_from_totals(
+        &self,
+        total_time_s: f64,
+        filament_length_mm: f64,
+        layer_count: u32,
+    ) -> PrintEstimate {
+        let volume_cm3 = filament_length_mm * self.filament_cross_section_mm2() / 1000.0;
+        let mass_g = volume_cm3 * self.config.filament_density_g_cm3;
+        let cost = (mass_g / 1000.0) * self.config.filament_cost_per_kg;
+        PrintEstimate {
+            total_time_s,
+            filament_length_mm,
+            filament_volume_cm3: volume_cm3,
+            filament_mass_g: mass_g,
+            filament_cost: cost,
+            layer_count,
+        }
+    }
+
     /// Estimates print time and material usage from a slice of flat `ExtrusionBeadComponent`s.
     pub fn estimate_bead_components(&self, beads: &[ExtrusionBeadComponent]) -> PrintEstimate {
         let layer = LayerBeads {
@@ -228,68 +268,6 @@ impl PrintEstimator {
             beads: beads.to_vec(),
         };
         self.estimate_beads(&[layer])
-    }
-
-    /// Estimates print time and material usage from an emitted `GcodeAction` stream.
-    pub fn estimate_gcode_actions(&self, actions: &[GcodeAction]) -> PrintEstimate {
-        let mut segments = Vec::new();
-        let mut cur_x = 0.0f32;
-        let mut cur_y = 0.0f32;
-        let mut cur_z = 0.0f32;
-        let mut cur_e = 0.0f32;
-        let mut dwell_time_s = 0.0f64;
-        let mut max_z = 0.0f32;
-
-        for act in actions {
-            match act {
-                GcodeAction::LinearMove {
-                    x_mm,
-                    y_mm,
-                    z_mm,
-                    e_mm,
-                    feedrate_mms,
-                    is_extruding,
-                } => {
-                    let dx = (*x_mm - cur_x) as f64;
-                    let dy = (*y_mm - cur_y) as f64;
-                    let dz = (*z_mm - cur_z) as f64;
-                    let dist = sqrt_f64(dx * dx + dy * dy + dz * dz);
-
-                    let extruded_e = if *is_extruding && *e_mm > cur_e {
-                        (*e_mm - cur_e) as f64
-                    } else {
-                        0.0
-                    };
-
-                    if dist > 1e-6 {
-                        segments.push(MoveSegment {
-                            dx,
-                            dy,
-                            dz,
-                            length_mm: dist,
-                            feedrate_mms: *feedrate_mms as f64,
-                            is_extruding: *is_extruding,
-                            extruded_filament_mm: extruded_e,
-                        });
-                    }
-
-                    cur_x = *x_mm;
-                    cur_y = *y_mm;
-                    cur_z = *z_mm;
-                    cur_e = *e_mm;
-                    if cur_z > max_z {
-                        max_z = cur_z;
-                    }
-                }
-                GcodeAction::Dwell { duration_ms } => {
-                    dwell_time_s += *duration_ms as f64 / 1000.0;
-                }
-                _ => {}
-            }
-        }
-
-        let estimated_layers = ((max_z / 0.20) as u32).max(1);
-        self.solve_kinematics(&segments, estimated_layers, dwell_time_s)
     }
 
     /// Internal solver computing junction velocities, trapezoid acceleration ramps, and material summaries.
@@ -322,15 +300,9 @@ impl PrintEstimator {
             let s2 = &segments[i + 1];
 
             if s1.length_mm > 1e-6 && s2.length_mm > 1e-6 {
-                let dot = (s1.dx * s2.dx + s1.dy * s2.dy + s1.dz * s2.dz)
-                    / (s1.length_mm * s2.length_mm);
-                let cos_theta = if dot > 1.0 {
-                    1.0
-                } else if dot < -1.0 {
-                    -1.0
-                } else {
-                    dot
-                };
+                let dot =
+                    (s1.dx * s2.dx + s1.dy * s2.dy + s1.dz * s2.dz) / (s1.length_mm * s2.length_mm);
+                let cos_theta = dot.clamp(-1.0, 1.0);
 
                 // Half-angle corner factor: 1.0 for straight line, 0.707 for 90 deg, 0.0 for full reversal
                 let corner_factor = sqrt_f64((1.0 + cos_theta) * 0.5);
@@ -381,19 +353,6 @@ impl PrintEstimator {
         }
 
         // 3. Volumetric and financial conversions
-        let fil_area = self.filament_cross_section_mm2();
-        let volume_mm3 = total_e_mm * fil_area;
-        let volume_cm3 = volume_mm3 / 1000.0;
-        let mass_g = volume_cm3 * self.config.filament_density_g_cm3;
-        let cost = (mass_g / 1000.0) * self.config.filament_cost_per_kg;
-
-        PrintEstimate {
-            total_time_s: total_time,
-            filament_length_mm: total_e_mm,
-            filament_volume_cm3: volume_cm3,
-            filament_mass_g: mass_g,
-            filament_cost: cost,
-            layer_count,
-        }
+        self.estimate_from_totals(total_time, total_e_mm, layer_count)
     }
 }

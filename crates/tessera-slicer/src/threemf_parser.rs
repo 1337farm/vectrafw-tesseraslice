@@ -7,8 +7,8 @@
 //! - Handles XML chunks straddling tag boundaries seamlessly via a streaming tag buffer.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
+use alloc::vec::Vec;
 
 /// Errors emitted during 3MF XML parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ pub fn parse_usize_no_std(s: &str) -> Option<usize> {
     }
     let mut val = 0usize;
     for &b in bytes {
-        if b < b'0' || b > b'9' {
+        if !b.is_ascii_digit() {
             return None;
         }
         val = val.checked_mul(10)?.checked_add((b - b'0') as usize)?;
@@ -113,10 +113,7 @@ pub fn extract_attribute<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
         if &bytes[i..i + key_bytes.len()] == key_bytes {
             let mut j = i + key_bytes.len();
             while j < bytes.len()
-                && (bytes[j] == b' '
-                    || bytes[j] == b'\t'
-                    || bytes[j] == b'\r'
-                    || bytes[j] == b'\n')
+                && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\r' || bytes[j] == b'\n')
             {
                 j += 1;
             }
@@ -290,14 +287,25 @@ impl ThreeMfXmlStreamParser {
                                 let tx = p[0] + self.translation_offset[0];
                                 let ty = p[1] + self.translation_offset[1];
                                 let tz = p[2] + self.translation_offset[2];
-                                if tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5 {
+                                if tx < -0.5
+                                    || tx > 220.5
+                                    || ty < -0.5
+                                    || ty > 220.5
+                                    || tz < -0.5
+                                    || tz > 220.5
+                                {
                                     return Err(ThreeMfParseError::CoordinateOutOfBounds);
                                 }
                             }
                         }
 
-                        let tri =
-                            QuantizedTriangleMicron::from_mm_with_offset(p0, p1, p2, 0, self.translation_offset);
+                        let tri = QuantizedTriangleMicron::from_mm_with_offset(
+                            p0,
+                            p1,
+                            p2,
+                            0,
+                            self.translation_offset,
+                        );
 
                         on_triangle(tri);
                         self.triangles_parsed += 1;
@@ -342,7 +350,6 @@ impl Default for ThreeMfXmlStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
 
     #[test]
     fn test_parse_f32_no_std() {
@@ -350,7 +357,7 @@ mod tests {
         assert_eq!(parse_f32_no_std("abc"), None);
         assert_eq!(parse_f32_no_std("  "), None);
         assert_eq!(parse_f32_no_std("-42.5"), Some(-42.5));
-        assert_eq!(parse_f32_no_std("+3.14"), Some(3.14));
+        assert_eq!(parse_f32_no_std("+2.75"), Some(2.75));
         assert_eq!(parse_f32_no_std("100"), Some(100.0));
         assert_eq!(parse_f32_no_std("  1.5  "), Some(1.5));
         // exponent
@@ -433,7 +440,9 @@ mod tests {
         let xml = r#"<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh>"#;
         let mut parser = ThreeMfXmlStreamParser::new();
         let mut vault = IngestVault::new();
-        let count = parser.feed_chunk_to_vault(xml.as_bytes(), &mut vault).unwrap();
+        let count = parser
+            .feed_chunk_to_vault(xml.as_bytes(), &mut vault)
+            .unwrap();
         assert_eq!(count, 1);
         assert_eq!(vault.total_triangles, 1);
 

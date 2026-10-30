@@ -33,6 +33,7 @@ mod tests {
     use super::event_log::*;
     use super::exclude_object::*;
     use super::executive::*;
+    use super::filesystem::*;
     use super::homing_coordinator::*;
     use super::ipc::*;
     use super::job_manager::*;
@@ -40,11 +41,10 @@ mod tests {
     use super::network_stack::*;
     use super::ota_update::*;
     use super::peripherals::*;
-    use super::filesystem::*;
+    use super::ui_engine::*;
     use super::ui_screens::{
         export_rgb565_to_ppm, FramebufferRgb565, UiDashboardState, UiScreenId, UiScreenRouter,
     };
-    use super::ui_engine::*;
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -64,13 +64,13 @@ mod tests {
         populate_l1_page_table(&mut l1_table);
 
         assert_eq!(l1_table[0x002] & 0xFFFFF, ATTR_DEVICE);
-        for mb in 0x400..0x47E {
-            assert_eq!(l1_table[mb] & 0xFFFFF, ATTR_NORMAL_WBWA);
-            assert_eq!(l1_table[mb] >> 20, mb as u32);
+        for (mb, &entry) in l1_table.iter().enumerate().take(0x47E).skip(0x400) {
+            assert_eq!(entry & 0xFFFFF, ATTR_NORMAL_WBWA);
+            assert_eq!(entry >> 20, mb as u32);
         }
-        for mb in 0x47E..0x480 {
-            assert_eq!(l1_table[mb] & 0xFFFFF, ATTR_DEVICE);
-            assert_eq!(l1_table[mb] >> 20, mb as u32);
+        for (mb, &entry) in l1_table.iter().enumerate().take(0x480).skip(0x47E) {
+            assert_eq!(entry & 0xFFFFF, ATTR_DEVICE);
+            assert_eq!(entry >> 20, mb as u32);
         }
     }
 
@@ -230,13 +230,21 @@ mod tests {
         assert!(resp.as_str().contains("T0:25.0/220.0"));
 
         // 2. REST v1 status endpoint
-        core0.on_network_request("GET /api/v1/status HTTP/1.1\r\n\r\n", &mut resp, &mut core1.homing);
+        core0.on_network_request(
+            "GET /api/v1/status HTTP/1.1\r\n\r\n",
+            &mut resp,
+            &mut core1.homing,
+        );
         assert!(resp.as_str().contains("\"firmware\":\"VectraFW\""));
         assert!(resp.as_str().contains("\"slicer\":\"TesseraSlice\""));
 
         // 3. REST v1 Split-MCU Homing trigger
         let cmd = core0
-            .on_network_request("POST /api/v1/homing HTTP/1.1\r\n\r\n", &mut resp, &mut core1.homing)
+            .on_network_request(
+                "POST /api/v1/homing HTTP/1.1\r\n\r\n",
+                &mut resp,
+                &mut core1.homing,
+            )
             .unwrap();
         assert_eq!(cmd, UiCommand::TriggerSplitMcuHomingXY);
         assert_eq!(core1.homing.state, SplitMcuHomingState::ZCoarseSearch25MmS);
@@ -265,9 +273,11 @@ mod tests {
                 &raw_tris,
                 &mut sorted_vslab,
                 &contours,
-                0,
-                10,
-                180.0,
+                LayerJobSpec {
+                    layer_index: 0,
+                    total_layers: 10,
+                    feedrate_mm_s: 180.0,
+                },
                 &mut spsc,
             )
             .expect("Layer slice & safety gate verification must succeed");
@@ -298,12 +308,16 @@ mod tests {
         for _ in 0..6 {
             wifi.advance_wpa2_handshake();
         }
-        assert_eq!(wifi.state, Wpa2FourWayHandshakeState::ConnectedAesCcmpActive);
+        assert_eq!(
+            wifi.state,
+            Wpa2FourWayHandshakeState::ConnectedAesCcmpActive
+        );
         assert!(wifi.ptk_installed);
 
         // SMHC2 eMMC IDMAC chain
         let mut descs = [SmhcDmaDesc::default(); 4];
-        let n_descs = Smhc2EmmcController::build_idmac_chain(&mut descs, 0x47F0_0000, 0x4300_0000, 12_288);
+        let n_descs =
+            Smhc2EmmcController::build_idmac_chain(&mut descs, 0x47F0_0000, 0x4300_0000, 12_288);
         assert_eq!(n_descs, 3);
 
         // 350W PSU Power Budget Governor
@@ -371,9 +385,18 @@ mod tests {
         assert_eq!(dispatcher.spurious_irq_count, 1);
 
         // Priority validation
-        assert!(get_deterministic_priority(IRQ_UART1_TOOLHEAD) < get_deterministic_priority(IRQ_UART5_MAINBOARD));
-        assert!(get_deterministic_priority(IRQ_UART5_MAINBOARD) < get_deterministic_priority(IRQ_MSGBOX_HIFI4_DSP));
-        assert!(get_deterministic_priority(IRQ_MSGBOX_HIFI4_DSP) < get_deterministic_priority(IRQ_TCON_LCD_VBLANK));
+        assert!(
+            get_deterministic_priority(IRQ_UART1_TOOLHEAD)
+                < get_deterministic_priority(IRQ_UART5_MAINBOARD)
+        );
+        assert!(
+            get_deterministic_priority(IRQ_UART5_MAINBOARD)
+                < get_deterministic_priority(IRQ_MSGBOX_HIFI4_DSP)
+        );
+        assert!(
+            get_deterministic_priority(IRQ_MSGBOX_HIFI4_DSP)
+                < get_deterministic_priority(IRQ_TCON_LCD_VBLANK)
+        );
     }
 
     #[test]
@@ -384,13 +407,19 @@ mod tests {
         let mut wdog = T113HardwareWatchdog::new();
         let wdog_regs = T113WatchdogBlock::default();
 
-        assert_eq!(wdog.check_and_kick(&wdog_regs, 100), Err(WatchdogFault::NotArmed));
+        assert_eq!(
+            wdog.check_and_kick(&wdog_regs, 100),
+            Err(WatchdogFault::NotArmed)
+        );
 
         // Arm watchdog at t = 1000 ms
         wdog.init(&wdog_regs, 1000);
         assert!(wdog.armed);
         assert_eq!(wdog_regs.irq_en.read(), T113HardwareWatchdog::IRQ_ENABLE);
-        assert_eq!(wdog_regs.mode.read(), T113HardwareWatchdog::MODE_500MS_ENABLE);
+        assert_eq!(
+            wdog_regs.mode.read(),
+            T113HardwareWatchdog::MODE_500MS_ENABLE
+        );
         assert_eq!(wdog_regs.ctrl.read(), T113HardwareWatchdog::KEY_RESTART);
 
         // Clear ctrl reg on test mock to test refresh
@@ -407,14 +436,28 @@ mod tests {
         wdog_regs.ctrl.write(0);
         wdog.heartbeat_core0(1680);
         let res_c1_hung = wdog.check_and_kick(&wdog_regs, 1700);
-        assert_eq!(res_c1_hung, Err(WatchdogFault::Core1Hung { elapsed_ms: 500 }));
-        assert_eq!(wdog_regs.ctrl.read(), 0, "Hardware watchdog must not be kicked when Core 1 hangs");
+        assert_eq!(
+            res_c1_hung,
+            Err(WatchdogFault::Core1Hung { elapsed_ms: 500 })
+        );
+        assert_eq!(
+            wdog_regs.ctrl.read(),
+            0,
+            "Hardware watchdog must not be kicked when Core 1 hangs"
+        );
 
         // Core 0 hangs (last heartbeat at 1680 ms, current time 2200 ms -> 520 ms elapsed)
         wdog.heartbeat_core1(2150);
         let res_c0_hung = wdog.check_and_kick(&wdog_regs, 2200);
-        assert_eq!(res_c0_hung, Err(WatchdogFault::Core0Hung { elapsed_ms: 520 }));
-        assert_eq!(wdog_regs.ctrl.read(), 0, "Hardware watchdog must not be kicked when Core 0 hangs");
+        assert_eq!(
+            res_c0_hung,
+            Err(WatchdogFault::Core0Hung { elapsed_ms: 520 })
+        );
+        assert_eq!(
+            wdog_regs.ctrl.read(),
+            0,
+            "Hardware watchdog must not be kicked when Core 0 hangs"
+        );
 
         // Both cores recovered
         wdog.heartbeat_core0(2210);
@@ -450,11 +493,19 @@ mod tests {
 
         // 3. USB BOT 13-Byte Command Status Wrapper (CSW)
         assert_eq!(size_of::<UsbBotCommandStatusWrapper>(), 13);
-        let csw_pass = UsbBotCommandStatusWrapper::new(0x1234_5678, 0, UsbBotCommandStatusWrapper::STATUS_COMMAND_PASSED);
+        let csw_pass = UsbBotCommandStatusWrapper::new(
+            0x1234_5678,
+            0,
+            UsbBotCommandStatusWrapper::STATUS_COMMAND_PASSED,
+        );
         assert!(csw_pass.is_success(0x1234_5678));
         assert!(!csw_pass.is_success(0x9999_9999));
 
-        let csw_fail = UsbBotCommandStatusWrapper::new(0x1234_5678, 512, UsbBotCommandStatusWrapper::STATUS_COMMAND_FAILED);
+        let csw_fail = UsbBotCommandStatusWrapper::new(
+            0x1234_5678,
+            512,
+            UsbBotCommandStatusWrapper::STATUS_COMMAND_FAILED,
+        );
         assert!(!csw_fail.is_success(0x1234_5678));
 
         // 4. EHCI Operational Registers
@@ -528,12 +579,18 @@ mod tests {
         // Deleted entry filtering
         let mut del_raw = dir_raw;
         del_raw[0] = 0xE5;
-        assert_eq!(Fat32DirEntry::parse(&del_raw), Err(StorageError::DeletedEntry));
+        assert_eq!(
+            Fat32DirEntry::parse(&del_raw),
+            Err(StorageError::DeletedEntry)
+        );
 
         // Volume label filtering
         let mut vol_raw = dir_raw;
         vol_raw[11] = Fat32DirEntry::ATTR_VOLUME_ID;
-        assert_eq!(Fat32DirEntry::parse(&vol_raw), Err(StorageError::VolumeLabelOrLfn));
+        assert_eq!(
+            Fat32DirEntry::parse(&vol_raw),
+            Err(StorageError::VolumeLabelOrLfn)
+        );
 
         // 4. VslabDiskRing Circular Wear-Leveling Swap Arena
         let mut ring = VslabDiskRing::new(0x0010_0000, 32);
@@ -657,7 +714,10 @@ mod tests {
         // 1. M601 S1 Handshake
         let (act1, resp1) = server.handle_command("~M601 S1\r\n");
         assert_eq!(act1, FlashforgeAction::ControlAcquired);
-        assert_eq!(resp1, "CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n");
+        assert_eq!(
+            resp1,
+            "CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n"
+        );
         assert!(server.control_locked);
 
         // 2. M115 Machine Info
@@ -671,7 +731,13 @@ mod tests {
         assert!(resp2.contains("Tool Count: 1"));
 
         // 3. M105 Live Temperatures
-        server.update_telemetry(215.0, 215.0, 60.0, 60.0, 110.0, 110.0, 0.20);
+        server.update_telemetry(TelemetryUpdate {
+            hotend_act: 215.0,
+            hotend_tgt: 215.0,
+            bed_act: 60.0,
+            bed_tgt: 60.0,
+            pos: [110.0, 110.0, 0.20],
+        });
         let (act3, resp3) = server.handle_command("~M105\r\n");
         assert_eq!(act3, FlashforgeAction::None);
         assert!(resp3.contains("T0:215.0/215.0 B:60.0/60.0"));
@@ -695,19 +761,42 @@ mod tests {
         assert!(server.in_upload_session);
 
         let feed1 = server.feed_upload_chunk(&[0xAA; 1024]);
-        assert_eq!(feed1, FlashforgeAction::UploadDataReceived { bytes_written: 1024, total_received: 1024 });
+        assert_eq!(
+            feed1,
+            FlashforgeAction::UploadDataReceived {
+                bytes_written: 1024,
+                total_received: 1024
+            }
+        );
 
         let feed2 = server.feed_upload_chunk(&[0xBB; 1024]);
-        assert_eq!(feed2, FlashforgeAction::UploadDataReceived { bytes_written: 1024, total_received: 2048 });
+        assert_eq!(
+            feed2,
+            FlashforgeAction::UploadDataReceived {
+                bytes_written: 1024,
+                total_received: 2048
+            }
+        );
 
         let (act7, resp7) = server.handle_command("~M29\r\n");
-        assert_eq!(act7, FlashforgeAction::UploadFinished { filename: String::from("0:/user/benchy.gcode"), size: 2048 });
+        assert_eq!(
+            act7,
+            FlashforgeAction::UploadFinished {
+                filename: String::from("0:/user/benchy.gcode"),
+                size: 2048
+            }
+        );
         assert_eq!(resp7, "CMD M29 Received.\r\nDone saving file.\r\nok\r\n");
         assert!(!server.in_upload_session);
 
         // 7. M23 Start Print
         let (act8, resp8) = server.handle_command("~M23 0:/user/benchy.gcode\r\n");
-        assert_eq!(act8, FlashforgeAction::StartPrint { filename: String::from("0:/user/benchy.gcode") });
+        assert_eq!(
+            act8,
+            FlashforgeAction::StartPrint {
+                filename: String::from("0:/user/benchy.gcode")
+            }
+        );
         assert!(resp8.contains("File opened: 0:/user/benchy.gcode"));
         assert!(server.is_printing);
 
@@ -723,31 +812,60 @@ mod tests {
         let mut router = UiScreenRouter::new();
         assert_eq!(router.active_screen, UiScreenId::Dashboard);
 
-        let make_pt = |x: u16, y: u16| Gt911TouchPoint { track_id: 0, x, y, touch_size: 10 };
+        let make_pt = |x: u16, y: u16| Gt911TouchPoint {
+            track_id: 0,
+            x,
+            y,
+            touch_size: 10,
+        };
 
-        assert_eq!(router.handle_touch_point(&make_pt(40, 250)), Some(UiScreenId::Dashboard));
-        assert_eq!(router.handle_touch_point(&make_pt(120, 250)), Some(UiScreenId::FileBrowser));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(40, 250)),
+            Some(UiScreenId::Dashboard)
+        );
+        assert_eq!(
+            router.handle_touch_point(&make_pt(120, 250)),
+            Some(UiScreenId::FileBrowser)
+        );
         assert_eq!(router.active_screen, UiScreenId::FileBrowser);
 
-        assert_eq!(router.handle_touch_point(&make_pt(200, 250)), Some(UiScreenId::MotionJog));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(200, 250)),
+            Some(UiScreenId::MotionJog)
+        );
         assert_eq!(router.active_screen, UiScreenId::MotionJog);
 
-        assert_eq!(router.handle_touch_point(&make_pt(280, 250)), Some(UiScreenId::Calibration));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(280, 250)),
+            Some(UiScreenId::Calibration)
+        );
         assert_eq!(router.active_screen, UiScreenId::Calibration);
 
-        assert_eq!(router.handle_touch_point(&make_pt(360, 250)), Some(UiScreenId::SlicerIntent));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(360, 250)),
+            Some(UiScreenId::SlicerIntent)
+        );
         assert_eq!(router.active_screen, UiScreenId::SlicerIntent);
 
-        assert_eq!(router.handle_touch_point(&make_pt(440, 250)), Some(UiScreenId::NetworkSettings));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(440, 250)),
+            Some(UiScreenId::NetworkSettings)
+        );
         assert_eq!(router.active_screen, UiScreenId::NetworkSettings);
 
         // Top right E-STOP hit
-        assert_eq!(router.handle_touch_point(&make_pt(440, 10)), Some(UiScreenId::EmergencyFault));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(440, 10)),
+            Some(UiScreenId::EmergencyFault)
+        );
         assert_eq!(router.active_screen, UiScreenId::EmergencyFault);
         assert!(router.fault_banner.contains("EMERGENCY STOP"));
 
         // Clear fault on Emergency screen
-        assert_eq!(router.handle_touch_point(&make_pt(240, 200)), Some(UiScreenId::Dashboard));
+        assert_eq!(
+            router.handle_touch_point(&make_pt(240, 200)),
+            Some(UiScreenId::Dashboard)
+        );
         assert_eq!(router.active_screen, UiScreenId::Dashboard);
 
         // Jog step size changes
@@ -882,7 +1000,10 @@ mod tests {
         oob_pkt[0].target_hotend_temp_c = 210.0;
         let err_oob = exec.execute_batch_with_vibration_and_purge_hooks(&oob_pkt);
         assert!(err_oob.is_err());
-        assert_eq!(err_oob.unwrap_err(), "Toolpath vertex exceeds physical 220x220x220mm build volume");
+        assert_eq!(
+            err_oob.unwrap_err(),
+            "Toolpath vertex exceeds physical 220x220x220mm build volume"
+        );
 
         // 3. Reject over-temperature hotend packet
         let mut overtemp_pkt = [ZERO_VECTRA_IR_PACKET; 1];
@@ -1047,10 +1168,30 @@ mod tests {
         assert!(log.is_empty());
         assert_eq!(log.capacity(), 8);
 
-        log.push(EventRecord::new(100, EVENT_CODE_SYSTEM_BOOT, EventSeverity::Info, 0));
-        log.push(EventRecord::new(200, EVENT_CODE_WATCHDOG_TIMEOUT, EventSeverity::Critical, 0xDEAD));
-        log.push(EventRecord::new(300, EVENT_CODE_THERMAL_FAULT, EventSeverity::Error, 285));
-        log.push(EventRecord::new(400, EVENT_CODE_FILAMENT_FAULT, EventSeverity::Warning, 1));
+        log.push(EventRecord::new(
+            100,
+            EVENT_CODE_SYSTEM_BOOT,
+            EventSeverity::Info,
+            0,
+        ));
+        log.push(EventRecord::new(
+            200,
+            EVENT_CODE_WATCHDOG_TIMEOUT,
+            EventSeverity::Critical,
+            0xDEAD,
+        ));
+        log.push(EventRecord::new(
+            300,
+            EVENT_CODE_THERMAL_FAULT,
+            EventSeverity::Error,
+            285,
+        ));
+        log.push(EventRecord::new(
+            400,
+            EVENT_CODE_FILAMENT_FAULT,
+            EventSeverity::Warning,
+            1,
+        ));
 
         assert_eq!(log.len(), 4);
         assert_eq!(log.total_logged(), 4);
@@ -1063,7 +1204,12 @@ mod tests {
 
         // Ring buffer wrapping: push 10 more records
         for i in 0..10 {
-            log.push(EventRecord::new(1000 + i, 0x100 + i as u16, EventSeverity::Debug, i));
+            log.push(EventRecord::new(
+                1000 + i,
+                0x100 + i as u16,
+                EventSeverity::Debug,
+                i,
+            ));
         }
         assert_eq!(log.len(), 8); // Capacity is 8
         assert_eq!(log.total_logged(), 14);
@@ -1087,7 +1233,8 @@ mod tests {
         hook_log.record_filament_fault(4_000_000, 1);
         assert_eq!(hook_log.len(), 4);
         assert_eq!(hook_log.query_by_severity(EventSeverity::Critical).len(), 3); // watchdog, brownout, thermal
-        assert_eq!(hook_log.query_by_severity(EventSeverity::Warning).len(), 4); // all 4 are >= Warning
+        assert_eq!(hook_log.query_by_severity(EventSeverity::Warning).len(), 4);
+        // all 4 are >= Warning
     }
 
     #[test]
@@ -1108,7 +1255,8 @@ mod tests {
         jm.process_event(JobEvent::Start {
             filename: String::from("ad5m_benchy.gcode"),
             total_layers: 250,
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(jm.state, JobState::Heating);
         assert_eq!(jm.filename, "ad5m_benchy.gcode");
         assert_eq!(jm.total_layers, 250);
@@ -1117,15 +1265,26 @@ mod tests {
         assert_eq!(jm.state, JobState::Printing);
 
         // Layer completion snapshot
-        let snap = jm.maybe_create_plr_snapshot(1, 10, 110_000_000, 110_000_000, 200_000, 12_500_000, 215.0, 60.0, 50);
+        let snap = jm.maybe_create_plr_snapshot(PlrTick {
+            layer_index: 1,
+            time_s: 10,
+            pos_nm: [110_000_000, 110_000_000, 200_000, 12_500_000],
+            hotend_target_c: 215.0,
+            bed_target_c: 60.0,
+            fan_pwm: 50,
+        });
         assert!(snap.is_some());
         assert_eq!(jm.current_layer, 0); // layer updated via CompleteLayer or state
-        jm.process_event(JobEvent::CompleteLayer { layer_index: 1 }).unwrap();
+        jm.process_event(JobEvent::CompleteLayer { layer_index: 1 })
+            .unwrap();
         assert_eq!(jm.current_layer, 1);
         assert_eq!(jm.latest_snapshot.as_ref().unwrap().layer_index, 1);
 
         // Pause
-        jm.process_event(JobEvent::Pause { reason: "User inspection" }).unwrap();
+        jm.process_event(JobEvent::Pause {
+            reason: "User inspection",
+        })
+        .unwrap();
         assert_eq!(jm.state, JobState::Paused);
         assert_eq!(jm.pause_reason, Some("User inspection"));
 
@@ -1138,8 +1297,11 @@ mod tests {
         jm.process_event(JobEvent::PowerLoss).unwrap();
         assert_eq!(jm.state, JobState::Idle);
 
-        let last_snap = jm.latest_snapshot.clone().expect("Snapshot exists");
-        jm.process_event(JobEvent::BeginRecovery { snapshot: last_snap.clone() }).unwrap();
+        let last_snap = jm.latest_snapshot.expect("Snapshot exists");
+        jm.process_event(JobEvent::BeginRecovery {
+            snapshot: last_snap,
+        })
+        .unwrap();
         assert_eq!(jm.state, JobState::Recovering);
 
         let plan = jm.build_recovery_plan_from_latest().unwrap();
@@ -1158,7 +1320,8 @@ mod tests {
         jm.process_event(JobEvent::Start {
             filename: String::from("cancel_me.gcode"),
             total_layers: 10,
-        }).unwrap();
+        })
+        .unwrap();
         jm.process_event(JobEvent::HeatingComplete).unwrap();
         assert_eq!(jm.state, JobState::Printing);
 
@@ -1171,36 +1334,57 @@ mod tests {
         jm.process_event(JobEvent::Start {
             filename: String::from("runout.gcode"),
             total_layers: 20,
-        }).unwrap();
+        })
+        .unwrap();
         jm.process_event(JobEvent::HeatingComplete).unwrap();
         assert_eq!(jm.state, JobState::Printing);
 
-        let handled = jm.handle_filament_status(FilamentStatus::RunoutDetected).unwrap();
+        let handled = jm
+            .handle_filament_status(FilamentStatus::RunoutDetected)
+            .unwrap();
         assert!(handled);
         assert_eq!(jm.state, JobState::Paused);
-        assert_eq!(jm.pause_reason, Some("M600: Filament Runout Detected - Parked"));
+        assert_eq!(
+            jm.pause_reason,
+            Some("M600: Filament Runout Detected - Parked")
+        );
 
         // 4. Sensor-fusion filament verdict hook: Starvation / Break inside PTFE tube
         jm.process_event(JobEvent::Resume).unwrap();
         assert_eq!(jm.state, JobState::Printing);
-        let action = jm.handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::Starved).unwrap();
-        assert_eq!(action, vectra_safety::filament_fault::FilamentAction::StopExtruderPauseStandby);
+        let action = jm
+            .handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::Starved)
+            .unwrap();
+        assert_eq!(
+            action,
+            vectra_safety::filament_fault::FilamentAction::StopExtruderPauseStandby
+        );
         assert_eq!(jm.state, JobState::Paused);
         assert!(jm.pause_reason.unwrap().contains("PTFE"));
 
         // 5. Sensor-fusion filament verdict hook: Nozzle Jam
         jm.process_event(JobEvent::Resume).unwrap();
         assert_eq!(jm.state, JobState::Printing);
-        let action = jm.handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::Jam).unwrap();
-        assert_eq!(action, vectra_safety::filament_fault::FilamentAction::StopExtruderPauseStandby);
+        let action = jm
+            .handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::Jam)
+            .unwrap();
+        assert_eq!(
+            action,
+            vectra_safety::filament_fault::FilamentAction::StopExtruderPauseStandby
+        );
         assert_eq!(jm.state, JobState::Paused);
         assert!(jm.pause_reason.unwrap().contains("Jam"));
 
         // 6. Sensor-fusion filament verdict hook: High viscous backpressure throttle
         jm.process_event(JobEvent::Resume).unwrap();
         assert_eq!(jm.state, JobState::Printing);
-        let action = jm.handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::HighPressure).unwrap();
-        assert_eq!(action, vectra_safety::filament_fault::FilamentAction::ReduceFlow);
+        let action = jm
+            .handle_filament_verdict(vectra_safety::filament_fault::FilamentVerdict::HighPressure)
+            .unwrap();
+        assert_eq!(
+            action,
+            vectra_safety::filament_fault::FilamentAction::ReduceFlow
+        );
         assert_eq!(jm.state, JobState::Printing); // continues printing, does not pause!
     }
 
@@ -1272,4 +1456,3 @@ mod tests {
         assert!(resp.as_str().contains("{\"result\":\"ok\"}"));
     }
 }
-

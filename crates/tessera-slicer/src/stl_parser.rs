@@ -9,8 +9,8 @@
 //! - Enforces physical coordinate validation ($0.0 \dots 220.0\text{ mm}$ build envelope).
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::ingest_vault::QuantizedTriangleMicron;
+use alloc::vec::Vec;
 
 /// Current lifecycle state of the streaming binary STL parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +76,11 @@ impl BinaryStlStreamParser {
         if self.min_coords[0].is_finite() && self.max_coords[0].is_finite() {
             let x0 = 110.0 - (self.min_coords[0] + self.max_coords[0]) / 2.0;
             let y0 = 110.0 - (self.min_coords[1] + self.max_coords[1]) / 2.0;
-            let z0 = if self.min_coords[2] < 0.0 { -self.min_coords[2] } else { 0.0 };
+            let z0 = if self.min_coords[2] < 0.0 {
+                -self.min_coords[2]
+            } else {
+                0.0
+            };
             [x0, y0, z0]
         } else {
             [0.0, 0.0, 0.0]
@@ -196,22 +200,34 @@ impl BinaryStlStreamParser {
                     return Err(StlParseError::NonFiniteCoordinate);
                 }
             }
-            if x < self.min_coords[0] { self.min_coords[0] = x; }
-            if x > self.max_coords[0] { self.max_coords[0] = x; }
-            if y < self.min_coords[1] { self.min_coords[1] = y; }
-            if y > self.max_coords[1] { self.max_coords[1] = y; }
-            if z < self.min_coords[2] { self.min_coords[2] = z; }
-            if z > self.max_coords[2] { self.max_coords[2] = z; }
+            if x < self.min_coords[0] {
+                self.min_coords[0] = x;
+            }
+            if x > self.max_coords[0] {
+                self.max_coords[0] = x;
+            }
+            if y < self.min_coords[1] {
+                self.min_coords[1] = y;
+            }
+            if y > self.max_coords[1] {
+                self.max_coords[1] = y;
+            }
+            if z < self.min_coords[2] {
+                self.min_coords[2] = z;
+            }
+            if z > self.max_coords[2] {
+                self.max_coords[2] = z;
+            }
 
             let tx = x + self.translation_offset[0];
             let ty = y + self.translation_offset[1];
             let tz = z + self.translation_offset[2];
 
             // If a non-zero translation offset is set, enforce build envelope bounds
-            if self.translation_offset != [0.0, 0.0, 0.0] {
-                if tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5 {
-                    return Err(StlParseError::CoordinateOutOfBounds);
-                }
+            if self.translation_offset != [0.0, 0.0, 0.0]
+                && (tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5)
+            {
+                return Err(StlParseError::CoordinateOutOfBounds);
             }
 
             Ok([tx, ty, tz])
@@ -232,12 +248,39 @@ impl Default for BinaryStlStreamParser {
     }
 }
 
+/// Helper to serialize a slice of floating-point triangles into binary STL byte format.
+pub fn write_binary_stl_buffer(triangles_mm: &[([[f32; 3]; 3], u16)], out_buf: &mut Vec<u8>) {
+    // 80-byte header
+    let header = [0u8; 80];
+    out_buf.extend_from_slice(&header);
+
+    // 4-byte little-endian facet count
+    let count = triangles_mm.len() as u32;
+    out_buf.extend_from_slice(&count.to_le_bytes());
+
+    // 50-byte facet records
+    for &(verts, attr) in triangles_mm {
+        // 12-byte normal vector (0.0, 0.0, 0.0)
+        out_buf.extend_from_slice(&0.0f32.to_le_bytes());
+        out_buf.extend_from_slice(&0.0f32.to_le_bytes());
+        out_buf.extend_from_slice(&0.0f32.to_le_bytes());
+
+        // 3x 12-byte vertices
+        for v in &verts {
+            out_buf.extend_from_slice(&v[0].to_le_bytes());
+            out_buf.extend_from_slice(&v[1].to_le_bytes());
+            out_buf.extend_from_slice(&v[2].to_le_bytes());
+        }
+
+        // 2-byte attribute byte count
+        out_buf.extend_from_slice(&attr.to_le_bytes());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
     use alloc::vec::Vec;
-    use crate::ingest_vault::QuantizedTriangleMicron;
 
     #[test]
     fn test_default() {
@@ -283,7 +326,7 @@ mod tests {
     #[test]
     fn test_feed_chunk_non_finite_coordinate() {
         // Build a minimal STL with a NaN vertex
-        let mut tri: ([[f32; 3]; 3], u16) = (
+        let tri: ([[f32; 3]; 3], u16) = (
             [[f32::NAN, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
             0,
         );
@@ -293,7 +336,9 @@ mod tests {
         let mut result = Ok(0);
         for chunk in stl_bytes.chunks(512) {
             result = parser.feed_chunk(chunk, |_| {});
-            if result.is_err() { break; }
+            if result.is_err() {
+                break;
+            }
         }
         assert_eq!(result, Err(StlParseError::NonFiniteCoordinate));
     }
@@ -301,10 +346,7 @@ mod tests {
     #[test]
     fn test_feed_chunk_coordinate_out_of_bounds() {
         // Use a translation offset to trigger bounds check
-        let tri: ([[f32; 3]; 3], u16) = (
-            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
-            0,
-        );
+        let tri: ([[f32; 3]; 3], u16) = ([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]], 0);
         let mut stl_bytes = Vec::new();
         write_binary_stl_buffer(&[tri], &mut stl_bytes);
         let mut parser = BinaryStlStreamParser::new();
@@ -312,7 +354,9 @@ mod tests {
         let mut result = Ok(0);
         for chunk in stl_bytes.chunks(512) {
             result = parser.feed_chunk(chunk, |_| {});
-            if result.is_err() { break; }
+            if result.is_err() {
+                break;
+            }
         }
         assert_eq!(result, Err(StlParseError::CoordinateOutOfBounds));
     }
@@ -320,10 +364,7 @@ mod tests {
     #[test]
     fn test_feed_chunk_spillover() {
         // Feed in 1-byte chunks to exercise spillover path
-        let tri: ([[f32; 3]; 3], u16) = (
-            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]],
-            0,
-        );
+        let tri: ([[f32; 3]; 3], u16) = ([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]], 0);
         let mut stl_bytes = Vec::new();
         write_binary_stl_buffer(&[tri], &mut stl_bytes);
         let mut parser = BinaryStlStreamParser::new();
@@ -334,37 +375,5 @@ mod tests {
         }
         assert!(parser.is_complete());
         assert_eq!(total, 1);
-    }
-}
-
-/// Helper to serialize a slice of floating-point triangles into binary STL byte format.
-pub fn write_binary_stl_buffer(
-    triangles_mm: &[([[f32; 3]; 3], u16)],
-    out_buf: &mut Vec<u8>,
-) {
-    // 80-byte header
-    let header = [0u8; 80];
-    out_buf.extend_from_slice(&header);
-
-    // 4-byte little-endian facet count
-    let count = triangles_mm.len() as u32;
-    out_buf.extend_from_slice(&count.to_le_bytes());
-
-    // 50-byte facet records
-    for &(verts, attr) in triangles_mm {
-        // 12-byte normal vector (0.0, 0.0, 0.0)
-        out_buf.extend_from_slice(&0.0f32.to_le_bytes());
-        out_buf.extend_from_slice(&0.0f32.to_le_bytes());
-        out_buf.extend_from_slice(&0.0f32.to_le_bytes());
-
-        // 3x 12-byte vertices
-        for v in &verts {
-            out_buf.extend_from_slice(&v[0].to_le_bytes());
-            out_buf.extend_from_slice(&v[1].to_le_bytes());
-            out_buf.extend_from_slice(&v[2].to_le_bytes());
-        }
-
-        // 2-byte attribute byte count
-        out_buf.extend_from_slice(&attr.to_le_bytes());
     }
 }

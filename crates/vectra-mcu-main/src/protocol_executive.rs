@@ -166,3 +166,9 @@ impl MainboardMcuExecutive {
         self.bed_leveling.serialize_uart5_telemetry_frame(out_frame);
     }
 }
+
+impl Default for MainboardMcuExecutive {
+    fn default() -> Self {
+        Self::new()
+    }
+}

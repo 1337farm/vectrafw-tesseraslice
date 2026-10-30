@@ -8,8 +8,8 @@
 //! 5. `decimate_contour_douglas_peucker`: Ramer-Douglas-Peucker polygon simplification.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use crate::mesh_slicer::PolygonContour2D;
+use alloc::vec::Vec;
 use vectra_core::math::sqrt_f64;
 
 /// Computes the signed 2D area ($\text{mm}^2$) of `contour` using the Shoelace formula in `f64`.
@@ -106,21 +106,35 @@ pub fn offset_polygon_contour(
 
     let mut out_pts = Vec::with_capacity(n);
 
-    let mut curr = contour.vertices[0];
     let prev = contour.vertices[n - 1];
+    let mut curr = contour.vertices[0];
 
     let e1 = [curr[0] - prev[0], curr[1] - prev[1]];
     let mut l1 = sqrt_f64(e1[0] * e1[0] + e1[1] * e1[1]);
-    let mut n1 = if l1 >= 1e-9 { [sign * e1[1] / l1, -sign * e1[0] / l1] } else { [0.0, 0.0] };
+    let mut n1 = if l1 >= 1e-9 {
+        [sign * e1[1] / l1, -sign * e1[0] / l1]
+    } else {
+        [0.0, 0.0]
+    };
 
     for i in 0..n {
-        let next = if i + 1 < n { contour.vertices[i + 1] } else { contour.vertices[0] };
+        let next = if i + 1 < n {
+            contour.vertices[i + 1]
+        } else {
+            contour.vertices[0]
+        };
 
         let e2 = [next[0] - curr[0], next[1] - curr[1]];
         let l2 = sqrt_f64(e2[0] * e2[0] + e2[1] * e2[1]);
-        let n2 = if l2 >= 1e-9 { [sign * e2[1] / l2, -sign * e2[0] / l2] } else { [0.0, 0.0] };
+
+        let n2 = if l2 >= 1e-9 {
+            [sign * e2[1] / l2, -sign * e2[0] / l2]
+        } else {
+            [0.0, 0.0]
+        };
 
         if l1 < 1e-9 || l2 < 1e-9 {
+            // Carry over state for next iteration
             curr = next;
             l1 = l2;
             n1 = n2;
@@ -164,6 +178,7 @@ pub fn offset_polygon_contour(
 
         out_pts.push([curr[0] + ox, curr[1] + oy]);
 
+        // Carry over state for next iteration
         curr = next;
         l1 = l2;
         n1 = n2;
@@ -222,7 +237,7 @@ pub fn offset_polygon_contour(
         let mut reversed_count = 0usize;
         let mut significant_count = 0usize;
         for i in 0..n {
-            let next_i = (i + 1) % n;
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
             let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
             let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
             let orig_len_sq = orig_dx * orig_dx + orig_dy * orig_dy;
@@ -250,7 +265,7 @@ pub fn offset_polygon_contour(
                 skip_next = false;
                 continue;
             }
-            let next_i = (i + 1) % n;
+            let next_i = if i + 1 == n { 0 } else { i + 1 };
             let orig_dx = contour.vertices[next_i][0] - contour.vertices[i][0];
             let orig_dy = contour.vertices[next_i][1] - contour.vertices[i][1];
             let new_dx = candidate.vertices[next_i][0] - candidate.vertices[i][0];
@@ -299,12 +314,20 @@ pub fn generate_multiwall_perimeters(
     }
 
     // Ensure outer contour is counter-clockwise
-    let mut base_contour = outer_contour.clone();
-    ensure_winding_orientation(&mut base_contour, true);
+    let area = polygon_signed_area_mm2(outer_contour);
+    let mut reversed_contour;
+    let base_contour = if area >= 0.0 {
+        outer_contour
+    } else {
+        reversed_contour = outer_contour.clone();
+        reversed_contour.vertices.reverse();
+        reversed_contour.signed_area_mm2 = -area;
+        &reversed_contour
+    };
 
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
-        if let Some(poly) = offset_polygon_contour(&base_contour, offset, 2.5) {
+        if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             perimeters.push(poly);
         } else {
             break;
@@ -312,7 +335,7 @@ pub fn generate_multiwall_perimeters(
     }
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = offset_polygon_contour(&base_contour, infill_offset, 2.5);
+    let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5);
 
     (perimeters, infill_boundary)
 }
@@ -331,6 +354,28 @@ pub fn generate_multiwall_perimeters_around_hole(
     wall_count: usize,
     wall_width_mm: f64,
 ) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
+    generate_multiwall_perimeters_around_hole_with_outset(
+        hole_contour,
+        wall_count,
+        wall_width_mm,
+        0.0,
+    )
+}
+
+/// Like [`generate_multiwall_perimeters_around_hole`], with an extra `outset_mm`
+/// applied to every ring straight from the original hole boundary.
+///
+/// First-layer elephant-foot compensation has to widen a hole by a few tenths of a
+/// millimetre. Offsetting the already-offset contour a second time folds a narrow letter
+/// stroke onto itself (miter artifacts up to hundreds of microns), which then trips the
+/// material checks in the pipeline and costs the void its only wall. Folding the whole
+/// compensation into the single offset from the original boundary avoids that composition.
+pub fn generate_multiwall_perimeters_around_hole_with_outset(
+    hole_contour: &PolygonContour2D,
+    wall_count: usize,
+    wall_width_mm: f64,
+    outset_mm: f64,
+) -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
     let mut perimeters = Vec::with_capacity(wall_count);
 
     if wall_count == 0 || wall_width_mm <= 0.0 {
@@ -338,20 +383,29 @@ pub fn generate_multiwall_perimeters_around_hole(
     }
 
     // Normalize the hole to CCW; its geometric interior is the void.
-    let mut base_contour = hole_contour.clone();
-    ensure_winding_orientation(&mut base_contour, true);
+    let area = polygon_signed_area_mm2(hole_contour);
+    let mut reversed_contour;
+    let base_contour = if area >= 0.0 {
+        hole_contour
+    } else {
+        reversed_contour = hole_contour.clone();
+        reversed_contour.vertices.reverse();
+        reversed_contour.signed_area_mm2 = -area;
+        &reversed_contour
+    };
 
+    let outset = outset_mm.max(0.0);
     for k in 0..wall_count {
-        let offset = (k as f64 + 0.5) * wall_width_mm;
-        if let Some(poly) = offset_polygon_contour(&base_contour, offset, 2.5) {
+        let offset = (k as f64 + 0.5) * wall_width_mm + outset;
+        if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             perimeters.push(poly);
         } else {
             break;
         }
     }
 
-    let outermost_offset = (wall_count as f64) * wall_width_mm;
-    let outermost_boundary = offset_polygon_contour(&base_contour, outermost_offset, 2.5);
+    let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
+    let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5);
 
     (perimeters, outermost_boundary)
 }
@@ -375,8 +429,7 @@ fn rdp_open_segment(pts: &[[f64; 2]], epsilon_mm: f64, out: &mut Vec<[f64; 2]>) 
     let mut max_dist = 0.0f64;
     let mut max_idx = 0usize;
 
-    for i in 1..(pts.len() - 1) {
-        let p = pts[i];
+    for (i, &p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
         let dist = if len > 1e-9 {
             // Perpendicular point-line distance: |cross product| / len
             let cross = ((p_end[0] - p_start[0]) * (p_start[1] - p[1])
@@ -473,8 +526,8 @@ pub fn point_in_polygon_vertices(px: f64, py: f64, pts: &[[f64; 2]]) -> bool {
     for i in 0..n {
         let (xi, yi) = (pts[i][0], pts[i][1]);
         let (xj, yj) = (pts[j][0], pts[j][1]);
-        let intersect = ((yi > py) != (yj > py))
-            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+        let intersect =
+            ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
         if intersect {
             inside = !inside;
         }
@@ -516,14 +569,20 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
 mod tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
+
     use crate::mesh_slicer::PolygonContour2D;
 
     #[test]
     fn test_polygon_signed_area_degenerate() {
-        let c = PolygonContour2D { vertices: vec![], signed_area_mm2: 0.0 };
+        let c = PolygonContour2D {
+            vertices: vec![],
+            signed_area_mm2: 0.0,
+        };
         assert_eq!(polygon_signed_area_mm2(&c), 0.0);
-        let c2 = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        let c2 = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
         assert_eq!(polygon_signed_area_mm2(&c2), 0.0);
     }
 
@@ -555,7 +614,10 @@ mod tests {
         };
 
         // Too few vertices
-        let small = PolygonContour2D { vertices: vec![[0.0, 0.0], [1.0, 0.0]], signed_area_mm2: 0.0 };
+        let small = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
         assert!(offset_polygon_contour(&small, -1.0, 2.0).is_none());
 
         // Zero offset returns clone
@@ -571,13 +633,22 @@ mod tests {
         assert!(outward.is_some());
 
         // Degenerate area
-        let degenerate = PolygonContour2D { vertices: vec![[0.0,0.0],[10.0,0.0],[10.0,10.0],[0.0,10.0]], signed_area_mm2: 0.0 };
+        let degenerate = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 0.0,
+        };
         // area will be computed from vertices
         let _ = offset_polygon_contour(&degenerate, -1.0, 2.0);
 
         // Closed loop dedup (last == first)
         let closed = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+            vertices: vec![
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+            ],
             signed_area_mm2: 100.0,
         };
         let r = offset_polygon_contour(&closed, -1.0, 2.0);
@@ -585,7 +656,13 @@ mod tests {
 
         // Degenerate edge (zero-length) -> continue
         let deg_edge = PolygonContour2D {
-            vertices: vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            vertices: vec![
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+            ],
             signed_area_mm2: 100.0,
         };
         let _ = offset_polygon_contour(&deg_edge, -1.0, 2.0);
@@ -651,12 +728,22 @@ mod tests {
         // n <= 3 or epsilon <= 0 -> clone
         let r1 = decimate_contour_douglas_peucker(&square, 0.0);
         assert_eq!(r1.vertices, square.vertices);
-        let small = PolygonContour2D { vertices: vec![[0.0,0.0],[1.0,0.0],[0.0,1.0]], signed_area_mm2: 0.5 };
+        let small = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            signed_area_mm2: 0.5,
+        };
         let r2 = decimate_contour_douglas_peucker(&small, 0.5);
         assert_eq!(r2.vertices, small.vertices);
         // normal decimation
         let dense = PolygonContour2D {
-            vertices: vec![[0.0,0.0],[1.0,0.0],[2.0,0.0],[3.0,0.0],[3.0,3.0],[0.0,3.0]],
+            vertices: vec![
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [2.0, 0.0],
+                [3.0, 0.0],
+                [3.0, 3.0],
+                [0.0, 3.0],
+            ],
             signed_area_mm2: 9.0,
         };
         let r3 = decimate_contour_douglas_peucker(&dense, 0.5);
@@ -669,7 +756,11 @@ mod tests {
         assert!(point_in_polygon_vertices(5.0, 5.0, &square));
         assert!(!point_in_polygon_vertices(15.0, 5.0, &square));
         // n < 3
-        assert!(!point_in_polygon_vertices(0.5, 0.5, &[[0.0,0.0],[1.0,0.0]]));
+        assert!(!point_in_polygon_vertices(
+            0.5,
+            0.5,
+            &[[0.0, 0.0], [1.0, 0.0]]
+        ));
     }
 
     #[test]
@@ -677,7 +768,10 @@ mod tests {
         let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         // n < 2
         assert_eq!(min_dist_sq_to_polygon_boundary(0.0, 0.0, &[]), f64::MAX);
-        assert_eq!(min_dist_sq_to_polygon_boundary(0.0, 0.0, &[[0.0, 0.0]]), f64::MAX);
+        assert_eq!(
+            min_dist_sq_to_polygon_boundary(0.0, 0.0, &[[0.0, 0.0]]),
+            f64::MAX
+        );
         // point on edge
         let d = min_dist_sq_to_polygon_boundary(5.0, 0.0, &square);
         assert!(d < 1e-9);
@@ -685,7 +779,13 @@ mod tests {
         let d2 = min_dist_sq_to_polygon_boundary(100.0, 100.0, &square);
         assert!(d2 > 100.0);
         // degenerate edge (zero-length segment)
-        let deg = vec![[0.0, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let deg = vec![
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ];
         let d3 = min_dist_sq_to_polygon_boundary(0.0, 0.0, &deg);
         assert!(d3 >= 0.0);
     }

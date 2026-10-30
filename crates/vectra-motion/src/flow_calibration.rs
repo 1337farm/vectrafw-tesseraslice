@@ -78,10 +78,7 @@ pub fn estimate_extrusion_multiplier(
     };
 
     // 2. Compute Median Absolute Deviation (MAD) for robust outlier detection
-    let mut deviations: Vec<f32> = valid_samples
-        .iter()
-        .map(|&w| abs_f32(w - median))
-        .collect();
+    let mut deviations: Vec<f32> = valid_samples.iter().map(|&w| abs_f32(w - median)).collect();
     deviations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
     let mad = if n % 2 == 1 {

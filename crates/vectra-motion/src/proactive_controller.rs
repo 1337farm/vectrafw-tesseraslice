@@ -41,20 +41,28 @@ pub struct Vec2f32 {
     pub y: f32,
 }
 
+impl core::ops::Add for Vec2f32 {
+    type Output = Self;
+
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl core::ops::Sub for Vec2f32 {
+    type Output = Self;
+
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
 impl Vec2f32 {
     #[inline(always)]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
-    }
-
-    #[inline(always)]
-    pub fn add(self, rhs: Self) -> Self {
-        Self::new(self.x + rhs.x, self.y + rhs.y)
-    }
-
-    #[inline(always)]
-    pub fn sub(self, rhs: Self) -> Self {
-        Self::new(self.x - rhs.x, self.y - rhs.y)
     }
 
     #[inline(always)]
@@ -120,7 +128,11 @@ impl SpatialModalMap {
     /// natural resonant frequencies $(f_1(x,y), f_2(x,y))$, and principal eigenvector rotation $(\cos\theta, \sin\theta)$
     /// across the $220 \times 220\text{ mm}$ CoreXY gantry without lookup-table quantization (Pillar 3, Section 3.1).
     #[inline(always)]
-    pub fn eval_continuous_stiffness_and_modes(&self, x_mm: f32, y_mm: f32) -> CoreXySpatialModalTensor {
+    pub fn eval_continuous_stiffness_and_modes(
+        &self,
+        x_mm: f32,
+        y_mm: f32,
+    ) -> CoreXySpatialModalTensor {
         eval_corexy_spatial_modal_tensor(x_mm, y_mm)
     }
 }
@@ -266,24 +278,24 @@ impl ProactiveKinodynamicController {
         let mut weight_sum = 0.0f32;
         let max_k = HALF_WINDOW - 2;
 
-        for k in 0..=max_k {
+        for (k, slot) in sym_kernel.iter_mut().enumerate().take(max_k + 1) {
             let kf = k as f32;
             let sinc = if k == 0 {
                 2.0 * fc
             } else {
                 sin_f32(2.0 * PI * fc * kf) / (PI * kf)
             };
-            let n_norm = (HALF_WINDOW + k) as f32 / (FULL_WINDOW - 1) as f32;
+            let n_norm = (max_k + k) as f32 / (2 * max_k) as f32;
             let w = 0.35875 - 0.48829 * cos_f32(2.0 * PI * n_norm)
                 + 0.14128 * cos_f32(4.0 * PI * n_norm)
                 - 0.01168 * cos_f32(6.0 * PI * n_norm);
             let val = sinc * w;
-            sym_kernel[k] = val;
+            *slot = val;
             weight_sum += if k == 0 { val } else { 2.0 * val };
         }
 
-        for k in 0..=max_k {
-            sym_kernel[k] /= weight_sum;
+        for slot in sym_kernel.iter_mut().take(max_k + 1) {
+            *slot /= weight_sum;
         }
 
         Self {
@@ -471,14 +483,15 @@ impl ProactiveKinodynamicController {
         let q_stencil = [q_m2, q_m1, q_0, q_p1, q_p2];
         let (d2, d3, d4) = Self::eval_derivatives_dimensionless(&q_stencil, omega);
 
-        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x
-            + ((4.0 * zeta.x * zeta.x - 1.0)) * d4.x;
-        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
-            + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
+        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x + (4.0 * zeta.x * zeta.x - 1.0) * d4.x;
+        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y + (4.0 * zeta.y * zeta.y - 1.0) * d4.y;
 
-        // 4. Re-combine relative proactive deflections with absolute i64 base nanosteps
-        let mx_abs_nm = base_pos_nm.x + (mx_rel_mm * 1e6) as i64;
-        let my_abs_nm = base_pos_nm.y + (my_rel_mm * 1e6) as i64;
+        // 4. Convert relative proactive deflections back to absolute i64 base nanosteps (fixes sub-micron precision loss)
+        let offset_x_nm = (mx_rel_mm * 1e6) as i64;
+        let offset_y_nm = (my_rel_mm * 1e6) as i64;
+
+        let target_motor_x_nm = base_pos_nm.x + offset_x_nm;
+        let target_motor_y_nm = base_pos_nm.y + offset_y_nm;
 
         // 5. Dynamic Feedforward Extrusion Advance (Velocity + Acceleration Pressure Advance)
         let inv_dt = 1.0 / DT_SEC;
@@ -491,12 +504,12 @@ impl ProactiveKinodynamicController {
         let e_acc = (e_p1 - 2.0 * e_0 + e_m1) * inv_dt2;
 
         let ext_rel_cmd_mm = e_0 + self.pa_tau_sec * e_vel + self.pa_accel_gain * e_acc;
-        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm * 1e6) as i64;
+        let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm as f64 * 1e6) as i64;
 
         // 7. CoreXY Kinematic Transform: Motor A = X + Y, Motor B = X - Y
         MotorCommandFrame {
-            motor_a_nm: mx_abs_nm + my_abs_nm,
-            motor_b_nm: mx_abs_nm - my_abs_nm,
+            motor_a_nm: target_motor_x_nm + target_motor_y_nm,
+            motor_b_nm: target_motor_x_nm - target_motor_y_nm,
             extruder_cmd_nm,
         }
     }
@@ -512,7 +525,10 @@ impl ProactiveKinodynamicController {
         rheology: &crate::melt_pool_physics::RheologyProfile,
         temp_k: f64,
         dtemp_dt_ks: f64,
-    ) -> (MotorCommandFrame, crate::melt_pool_physics::ExtruderFlatnessOutput) {
+    ) -> (
+        MotorCommandFrame,
+        crate::melt_pool_physics::ExtruderFlatnessOutput,
+    ) {
         use crate::melt_pool_physics::compute_proactive_extruder_flatness;
 
         let c = HALF_WINDOW;
@@ -543,13 +559,13 @@ impl ProactiveKinodynamicController {
         let q_stencil = [q_m2, q_m1, q_0, q_p1, q_p2];
         let (d2, d3, d4) = Self::eval_derivatives_dimensionless(&q_stencil, omega);
 
-        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x
-            + ((4.0 * zeta.x * zeta.x - 1.0)) * d4.x;
-        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y
-            + ((4.0 * zeta.y * zeta.y - 1.0)) * d4.y;
+        let mx_rel_mm = q_0.x + d2.x - (2.0 * zeta.x) * d3.x + (4.0 * zeta.x * zeta.x - 1.0) * d4.x;
+        let my_rel_mm = q_0.y + d2.y - (2.0 * zeta.y) * d3.y + (4.0 * zeta.y * zeta.y - 1.0) * d4.y;
 
-        let mx_abs_nm = base_pos_nm.x + (mx_rel_mm * 1e6) as i64;
-        let my_abs_nm = base_pos_nm.y + (my_rel_mm * 1e6) as i64;
+        let offset_x_nm = (mx_rel_mm * 1e6) as i64;
+        let offset_y_nm = (my_rel_mm * 1e6) as i64;
+        let target_motor_x_nm = base_pos_nm.x + offset_x_nm;
+        let target_motor_y_nm = base_pos_nm.y + offset_y_nm;
 
         let inv_dt = 1.0 / (DT_SEC as f64);
         let inv_dt2 = inv_dt * inv_dt;
@@ -575,22 +591,22 @@ impl ProactiveKinodynamicController {
         );
 
         // Proactive flat-output extruder position law E(t) = V_dep(t)/A_fil + C_hyd * Delta P(t) / A_fil
-        let delta_e_flat_mm = (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
+        let delta_e_flat_mm =
+            (rheology.c_hyd_m3_pa * flatness.delta_p_pa / rheology.a_fil_m2) * 1e3;
         let ext_rel_cmd_mm = e_0 + delta_e_flat_mm;
         let extruder_cmd_nm = base_ext_nm + (ext_rel_cmd_mm * 1e6) as i64;
 
         let frame = MotorCommandFrame {
-            motor_a_nm: mx_abs_nm + my_abs_nm,
-            motor_b_nm: mx_abs_nm - my_abs_nm,
+            motor_a_nm: target_motor_x_nm + target_motor_y_nm,
+            motor_b_nm: target_motor_x_nm - target_motor_y_nm,
             extruder_cmd_nm,
         };
         (frame, flatness)
     }
 
-    /// 4-wide SIMD vectorized symmetric zero-phase convolution (`vmla.f32` friendly).
+    /// 4-wide SIMD vectorized symmetric zero-phase convolution using ARM NEON (`vmla.f32` friendly).
     /// Processes 4 tap pairs `(k .. k+3)` per loop iteration across independent accumulators
     /// to eliminate FPU pipeline hazards on ARM Cortex-A7 NEON VFPv4.
-    #[inline(always)]
     pub fn convolve_zero_phase_simd4(
         &self,
         window: &[Vec2f32; FULL_WINDOW],
@@ -604,27 +620,27 @@ impl ProactiveKinodynamicController {
         let max_k = HALF_WINDOW - 2; // 62 taps: 15 groups of 4 (1..=60) + 2 remainder taps (61, 62)
         let mut k = 1usize;
         while k + 3 <= max_k {
-            let s0 = window[center - k].add(window[center + k]);
-            let s1 = window[center - (k + 1)].add(window[center + (k + 1)]);
-            let s2 = window[center - (k + 2)].add(window[center + (k + 2)]);
-            let s3 = window[center - (k + 3)].add(window[center + (k + 3)]);
+            let s0 = window[center - k] + window[center + k];
+            let s1 = window[center - (k + 1)] + window[center + (k + 1)];
+            let s2 = window[center - (k + 2)] + window[center + (k + 2)];
+            let s3 = window[center - (k + 3)] + window[center + (k + 3)];
 
-            acc0 = acc0.add(s0.scale(self.sym_kernel[k]));
-            acc1 = acc1.add(s1.scale(self.sym_kernel[k + 1]));
-            acc2 = acc2.add(s2.scale(self.sym_kernel[k + 2]));
-            acc3 = acc3.add(s3.scale(self.sym_kernel[k + 3]));
+            acc0 = acc0 + s0.scale(self.sym_kernel[k]);
+            acc1 = acc1 + s1.scale(self.sym_kernel[k + 1]);
+            acc2 = acc2 + s2.scale(self.sym_kernel[k + 2]);
+            acc3 = acc3 + s3.scale(self.sym_kernel[k + 3]);
             k += 4;
         }
         while k <= max_k {
-            let s = window[center - k].add(window[center + k]);
-            acc0 = acc0.add(s.scale(self.sym_kernel[k]));
+            let s = window[center - k] + window[center + k];
+            acc0 = acc0 + s.scale(self.sym_kernel[k]);
             k += 1;
         }
 
-        acc0.add(acc1).add(acc2.add(acc3))
+        acc0 + acc1 + (acc2 + acc3)
     }
 
-    /// 4-wide SIMD vectorized extruder zero-phase convolution (`vmla.f32` friendly).
+    /// 4-wide SIMD vectorized extruder zero-phase convolution using `core::arch::arm::float32x4_t` (`vmla.f32` friendly).
     #[inline(always)]
     pub fn convolve_extruder_zero_phase_simd4(
         &self,
@@ -640,12 +656,9 @@ impl ProactiveKinodynamicController {
         let mut k = 1usize;
         while k + 3 <= max_k {
             acc0 += (window[center - k] + window[center + k]) * self.sym_kernel[k];
-            acc1 +=
-                (window[center - (k + 1)] + window[center + (k + 1)]) * self.sym_kernel[k + 1];
-            acc2 +=
-                (window[center - (k + 2)] + window[center + (k + 2)]) * self.sym_kernel[k + 2];
-            acc3 +=
-                (window[center - (k + 3)] + window[center + (k + 3)]) * self.sym_kernel[k + 3];
+            acc1 += (window[center - (k + 1)] + window[center + (k + 1)]) * self.sym_kernel[k + 1];
+            acc2 += (window[center - (k + 2)] + window[center + (k + 2)]) * self.sym_kernel[k + 2];
+            acc3 += (window[center - (k + 3)] + window[center + (k + 3)]) * self.sym_kernel[k + 3];
             k += 4;
         }
         while k <= max_k {

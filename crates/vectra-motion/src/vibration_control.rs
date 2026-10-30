@@ -131,10 +131,7 @@ impl CoreXyBeltTensionCompensator {
 
     /// Returns the $2 \times 2$ Cartesian cross-axis gantry skew matrix $\mathbf{K}_{\text{skew}}$.
     pub fn skew_matrix(&self) -> [[f32; 2]; 2] {
-        [
-            [1.0, -self.skew_factor],
-            [-self.skew_factor, 1.0],
-        ]
+        [[1.0, -self.skew_factor], [-self.skew_factor, 1.0]]
     }
 
     /// Returns the normalized tension asymmetry ratio $\frac{\tau_A - \tau_B}{\tau_A + \tau_B}$.
@@ -372,12 +369,16 @@ impl SpatialModalShaperState {
     pub fn fuse_kalman_accel_residual(&mut self, raw_residual_xy: [f32; 2]) -> [f32; 2] {
         let q_proc = 0.05f32;
         let r_meas = 0.25f32;
-        for axis in 0..2 {
-            let p_pred = self.kalman_cov_xy[axis] + q_proc;
+        for ((est, cov), &residual) in self
+            .kalman_accel_xy
+            .iter_mut()
+            .zip(self.kalman_cov_xy.iter_mut())
+            .zip(raw_residual_xy.iter())
+        {
+            let p_pred = *cov + q_proc;
             let k_gain = p_pred / (p_pred + r_meas);
-            self.kalman_accel_xy[axis] +=
-                k_gain * (raw_residual_xy[axis] - self.kalman_accel_xy[axis]);
-            self.kalman_cov_xy[axis] = (1.0 - k_gain) * p_pred;
+            *est += k_gain * (residual - *est);
+            *cov = (1.0 - k_gain) * p_pred;
         }
         self.kalman_accel_xy
     }

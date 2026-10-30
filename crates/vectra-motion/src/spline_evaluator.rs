@@ -160,7 +160,11 @@ impl CrossPacketSplineEvaluator {
         let carry = self.rem_tick_fraction_u;
         self.current_packet = Some(pkt);
         self.current_start_e_mm = start_e_mm;
-        self.current_duration_ticks = if duration_ticks > 1e-5 { duration_ticks } else { 1.0 };
+        self.current_duration_ticks = if duration_ticks > 1e-5 {
+            duration_ticks
+        } else {
+            1.0
+        };
         self.progress_ticks = carry;
         self.rem_tick_fraction_u = 0.0;
     }
@@ -290,18 +294,10 @@ impl Default for CrossPacketSplineEvaluator {
 // ============================================================================
 
 /// 3-Point Gauss-Legendre Quadrature Nodes $\xi \in \{-\sqrt{3/5}, 0, +\sqrt{3/5}\}$.
-pub const GL3_NODES: [f64; 3] = [
-    -0.7745966692414834,
-    0.0,
-    0.7745966692414834,
-];
+pub const GL3_NODES: [f64; 3] = [-0.7745966692414834, 0.0, 0.7745966692414834];
 
 /// 3-Point Gauss-Legendre Quadrature Weights $w \in \{5/9, 8/9, 5/9\}$.
-pub const GL3_WEIGHTS: [f64; 3] = [
-    5.0 / 9.0,
-    8.0 / 9.0,
-    5.0 / 9.0,
-];
+pub const GL3_WEIGHTS: [f64; 3] = [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0];
 
 /// Regularization epsilon to prevent division-by-zero at stationary points.
 pub const EPS_REG_CURVATURE: f64 = 1e-18;
@@ -470,15 +466,13 @@ pub struct KinodynamicCeilingResult {
     pub bead_area_mm2: f64,
 }
 
+/// Position and the first five parametric derivatives, each as `[x, y, z]`.
+pub type QuinticJet = ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3]);
+
 /// Deterministic Horner jet evaluating position $\mathbf{P}(u)$ and all 5 parametric derivatives
 /// $\mathbf{d}_1 \dots \mathbf{d}_5$ in 45 multiply-accumulates (VMLA) without heap allocation.
 #[inline(always)]
-pub fn horner_quintic_jet_3d(
-    u: f64,
-    xc: &[f32; 6],
-    yc: &[f32; 6],
-    zc: &[f32; 6],
-) -> ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3]) {
+pub fn horner_quintic_jet_3d(u: f64, xc: &[f32; 6], yc: &[f32; 6], zc: &[f32; 6]) -> QuinticJet {
     let mut p0 = [xc[5] as f64, yc[5] as f64, zc[5] as f64];
     let mut p1 = [0.0f64; 3];
     let mut p2 = [0.0f64; 3];
@@ -557,8 +551,7 @@ pub fn step_quintic_arc_length_tick(
     kin: &KinodynamicTickInput,
 ) -> CartesianTickOutput {
     let u = state.u_curr;
-    let (_, d1, d2, d3, d4, d5) =
-        horner_quintic_jet_3d(u, &state.x_c, &state.y_c, &state.z_c);
+    let (_, d1, d2, d3, d4, d5) = horner_quintic_jet_3d(u, &state.x_c, &state.y_c, &state.z_c);
 
     // Squared parametric speed G(u) = <d1, d1> and its 4 parametric derivatives
     let g0 = dot3(&d1, &d1).max(1e-24);
@@ -580,8 +573,7 @@ pub fn step_quintic_arc_length_tick(
     let s1 = 0.5 * g1 * inv_sig;
     let s2 = (2.0 * g2 * g0 - g1 * g1) * 0.25 * inv_sig3;
     let s3 = (4.0 * g3 * g0 * g0 - 6.0 * g1 * g2 * g0 + 3.0 * g1 * g1 * g1) * 0.125 * inv_sig5;
-    let s4 = (8.0 * g4 * g0 * g0 * g0
-        - 4.0 * g0 * g0 * (4.0 * g1 * g3 + 3.0 * g2 * g2)
+    let s4 = (8.0 * g4 * g0 * g0 * g0 - 4.0 * g0 * g0 * (4.0 * g1 * g3 + 3.0 * g2 * g2)
         + 36.0 * g1 * g1 * g2 * g0
         - 15.0 * g1 * g1 * g1 * g1)
         * 0.0625
@@ -619,20 +611,17 @@ pub fn step_quintic_arc_length_tick(
         - 10.0 * j * sig4 * (sig0 * s2 - 3.0 * s1 * s1) * v2
         - 15.0 * a * a * sig4 * (sig0 * s2 - 3.0 * s1 * s1) * v
         - 10.0 * a * sig2 * (sig2 * s3 - 10.0 * sig0 * s1 * s2 + 15.0 * s1 * s1 * s1) * v3
-        - (sig2 * sig0 * s4
-            - 15.0 * sig2 * s1 * s3
-            - 10.0 * sig2 * s2 * s2
+        - (sig2 * sig0 * s4 - 15.0 * sig2 * s1 * s3 - 10.0 * sig2 * s2 * s2
             + 105.0 * sig0 * s1 * s1 * s2
             - 105.0 * s1 * s1 * s1 * s1)
             * v5)
         * inv_sig9;
 
     let dt = kin.dt_sec;
-    let u_next = (u
-        + dt * (u1
+    let u_next = (u + dt
+        * (u1
             + dt * (0.5 * u2
-                + dt * ((1.0 / 6.0) * u3
-                    + dt * ((1.0 / 24.0) * u4 + dt * (1.0 / 120.0) * u5)))))
+                + dt * ((1.0 / 6.0) * u3 + dt * ((1.0 / 24.0) * u4 + dt * (1.0 / 120.0) * u5)))))
         .clamp(0.0, 1.0);
     state.u_curr = u_next;
 
@@ -675,8 +664,7 @@ pub fn eval_taylor_arc_length_step(
     order: usize,
 ) -> f64 {
     let u = state.u_curr;
-    let (_, d1, d2, d3, d4, d5) =
-        horner_quintic_jet_3d(u, &state.x_c, &state.y_c, &state.z_c);
+    let (_, d1, d2, d3, d4, d5) = horner_quintic_jet_3d(u, &state.x_c, &state.y_c, &state.z_c);
 
     let g0 = dot3(&d1, &d1).max(1e-24);
     let g1 = 2.0 * dot3(&d1, &d2);
@@ -695,8 +683,7 @@ pub fn eval_taylor_arc_length_step(
     let s1 = 0.5 * g1 * inv_sig;
     let s2 = (2.0 * g2 * g0 - g1 * g1) * 0.25 * inv_sig3;
     let s3 = (4.0 * g3 * g0 * g0 - 6.0 * g1 * g2 * g0 + 3.0 * g1 * g1 * g1) * 0.125 * inv_sig5;
-    let s4 = (8.0 * g4 * g0 * g0 * g0
-        - 4.0 * g0 * g0 * (4.0 * g1 * g3 + 3.0 * g2 * g2)
+    let s4 = (8.0 * g4 * g0 * g0 * g0 - 4.0 * g0 * g0 * (4.0 * g1 * g3 + 3.0 * g2 * g2)
         + 36.0 * g1 * g1 * g2 * g0
         - 15.0 * g1 * g1 * g1 * g1)
         * 0.0625
@@ -733,9 +720,7 @@ pub fn eval_taylor_arc_length_step(
         - 10.0 * j * sig4 * (sig0 * s2 - 3.0 * s1 * s1) * v2
         - 15.0 * a * a * sig4 * (sig0 * s2 - 3.0 * s1 * s1) * v
         - 10.0 * a * sig2 * (sig2 * s3 - 10.0 * sig0 * s1 * s2 + 15.0 * s1 * s1 * s1) * v3
-        - (sig2 * sig0 * s4
-            - 15.0 * sig2 * s1 * s3
-            - 10.0 * sig2 * s2 * s2
+        - (sig2 * sig0 * s4 - 15.0 * sig2 * s1 * s3 - 10.0 * sig2 * s2 * s2
             + 105.0 * sig0 * s1 * s1 * s2
             - 105.0 * s1 * s1 * s1 * s1)
             * v5)
@@ -759,13 +744,7 @@ pub fn eval_taylor_arc_length_step(
 }
 
 /// Evaluates physical arc length on sub-interval $[u_a, u_b]$ using 3-Point Gauss-Legendre quadrature.
-pub fn eval_gl3_arc_length(
-    xc: &[f32; 6],
-    yc: &[f32; 6],
-    zc: &[f32; 6],
-    u_a: f64,
-    u_b: f64,
-) -> f64 {
+pub fn eval_gl3_arc_length(xc: &[f32; 6], yc: &[f32; 6], zc: &[f32; 6], u_a: f64, u_b: f64) -> f64 {
     let delta_u = u_b - u_a;
     if abs_f64(delta_u) <= 1e-18 {
         return 0.0;
@@ -824,7 +803,11 @@ pub fn step_quintic_arc_length_tick_gl3_newton(
 
         CartesianTickOutput {
             pos_xyz: pos_corr,
-            vel_xyz: [d1_corr[0] * u1_corr, d1_corr[1] * u1_corr, d1_corr[2] * u1_corr],
+            vel_xyz: [
+                d1_corr[0] * u1_corr,
+                d1_corr[1] * u1_corr,
+                d1_corr[2] * u1_corr,
+            ],
             acc_xyz: [
                 d2_corr[0] * u1_corr * u1_corr,
                 d2_corr[1] * u1_corr * u1_corr,
@@ -843,10 +826,7 @@ pub fn step_quintic_arc_length_tick_gl3_newton(
 /// Evaluates analytical closed-form scalar curvature $\kappa(u) = \frac{\|\mathbf{P}'(u) \times \mathbf{P}''(u)\|_2}{\|\mathbf{P}'(u)\|_2^3 + \epsilon_{\text{reg}}}$
 /// and differential arc-length speed $\sigma(u) = \|\mathbf{P}'(u)\|_2$.
 #[inline(always)]
-pub fn eval_quintic_curvature_and_speed(
-    state: &QuinticSplineState,
-    u: f64,
-) -> (f64, f64) {
+pub fn eval_quintic_curvature_and_speed(state: &QuinticSplineState, u: f64) -> (f64, f64) {
     eval_quintic_curvature_and_speed_raw(&state.x_c, &state.y_c, &state.z_c, u)
 }
 
@@ -961,4 +941,3 @@ pub fn eval_kinodynamic_velocity_ceiling(
         bead_area_mm2: area,
     }
 }
-

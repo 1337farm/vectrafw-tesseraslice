@@ -8,8 +8,8 @@
 //!   extrusion width, and cooling caps (when $w_{\text{strength}} \ge 0.45$, automatically enables
 //!   `BrickStackPerimeterPass`, sets `perimeter_count >= 3`, widens inner beads, and caps fan speed).
 
-use core::f32::consts::PI;
 use crate::adhesion::AdhesionKind;
+use core::f32::consts::PI;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
 
 /// 5-Axis Normalized User Intent Vector $\mathbf{w} \in [0, 1]^5$.
@@ -248,7 +248,8 @@ impl MultiObjectiveIntentSolver {
         let fir_cutoff_hz = (110.0 + 50.0 * w.speed - 25.0 * w.quality).clamp(80.0, 180.0);
 
         let overhang_wall_config = OverhangWallConfig {
-            overhanging_wall_angle_deg: (55.0 + 20.0 * w.speed - 15.0 * w.quality).clamp(30.0, 75.0),
+            overhanging_wall_angle_deg: (55.0 + 20.0 * w.speed - 15.0 * w.quality)
+                .clamp(30.0, 75.0),
             overhanging_wall_speeds: [
                 (0.75 - 0.10 * w.quality + 0.10 * w.speed).clamp(0.40, 0.90),
                 (0.50 - 0.10 * w.quality + 0.10 * w.speed).clamp(0.25, 0.70),
@@ -332,7 +333,6 @@ impl MultiObjectiveIntentSolver {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,7 +387,9 @@ mod tests {
     fn test_solve_stage1_orientation() {
         let intent = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5);
         let orient = MultiObjectiveIntentSolver::solve_stage1_orientation(
-            intent, [1.0, 0.0, 0.0], &[[0.0, 0.0, 1.0]],
+            intent,
+            [1.0, 0.0, 0.0],
+            &[[0.0, 0.0, 1.0]],
         );
         assert!(orient.total_cost_j.is_finite());
     }

@@ -2,9 +2,14 @@
 //! homing endstops and strain-gauge Z probing. Firmware code under test: `encode_write_datagram`,
 //! `read_mscnt_phase`, `PersistentStepDdsState`, `VfaAxisCompensator::sync_from_mscnt`, `BedMeshGrid`.
 //! Plant constants (bed C/R, warp shape, trigger force) are emulator assumptions, not vfa.md values.
-use vectra_core::hardware_map::n32g455_mainboard::{X_DIR_PIN, X_STEP_PIN, Y_DIR_PIN, Y_STEP_PIN, Z_DIR_PIN, Z_STEP_PIN};
+use vectra_core::hardware_map::n32g455_mainboard::{
+    X_DIR_PIN, X_STEP_PIN, Y_DIR_PIN, Y_STEP_PIN, Z_DIR_PIN, Z_STEP_PIN,
+};
 use vectra_mcu_main::step_dma::{DmaSubtickFrame, PersistentStepDdsState};
-use vectra_mcu_main::tmc2209::{read_mscnt_phase, tmc2209_crc8, SingleWireUart, REG_CHOPCONF, REG_IFCNT, REG_MSCNT};
+use vectra_mcu_main::tmc2209::{
+    read_mscnt_phase, tmc2209_crc8, SingleWireUart, Tmc2209Error, REG_CHOPCONF, REG_IFCNT,
+    REG_MSCNT,
+};
 use vectra_motion::BedMeshGrid;
 
 pub const STEPS_PER_MM: f32 = 80.0; // emulator assumption (0.0125 mm/step @ 16 microsteps)
@@ -23,7 +28,15 @@ pub struct VirtualTmc2209 {
 
 impl VirtualTmc2209 {
     pub const fn new() -> Self {
-        Self { mscnt: 0, chopconf: 0x1000_0053, ifcnt: 0, rx: [0; 16], rx_len: 0, rx_pos: 0, crc_errors: 0 }
+        Self {
+            mscnt: 0,
+            chopconf: 0x1000_0053,
+            ifcnt: 0,
+            rx: [0; 16],
+            rx_len: 0,
+            rx_pos: 0,
+            crc_errors: 0,
+        }
     }
     pub fn apply_steps(&mut self, signed_steps: i32) {
         let d = signed_steps.wrapping_mul(MSCNT_PER_STEP as i32);
@@ -39,31 +52,56 @@ impl VirtualTmc2209 {
     }
 }
 
+impl Default for VirtualTmc2209 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SingleWireUart for VirtualTmc2209 {
-    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()> {
+    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), Tmc2209Error> {
         self.rx_len = 0;
         self.rx_pos = 0;
         let n = buf.len();
         if n == 4 && buf[0] == 0x05 {
-            if tmc2209_crc8(&buf[0..3]) != buf[3] { self.crc_errors += 1; return Ok(()); }
+            if tmc2209_crc8(&buf[0..3]) != buf[3] {
+                self.crc_errors += 1;
+                return Ok(());
+            }
             self.rx[..4].copy_from_slice(buf); // single-wire echo
             let v = self.reg_read(buf[2] & 0x7F);
-            let mut f = [0x05, 0xFF, buf[2] & 0x7F, (v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8, 0];
+            let mut f = [
+                0x05,
+                0xFF,
+                buf[2] & 0x7F,
+                (v >> 24) as u8,
+                (v >> 16) as u8,
+                (v >> 8) as u8,
+                v as u8,
+                0,
+            ];
             f[7] = tmc2209_crc8(&f[0..7]);
             self.rx[4..12].copy_from_slice(&f);
             self.rx_len = 12;
         } else if n == 8 && buf[0] == 0x05 && buf[2] & 0x80 != 0 {
-            if tmc2209_crc8(&buf[0..7]) != buf[7] { self.crc_errors += 1; return Ok(()); }
+            if tmc2209_crc8(&buf[0..7]) != buf[7] {
+                self.crc_errors += 1;
+                return Ok(());
+            }
             let v = u32::from_be_bytes([buf[3], buf[4], buf[5], buf[6]]);
-            if buf[2] & 0x7F == REG_CHOPCONF { self.chopconf = v; }
+            if buf[2] & 0x7F == REG_CHOPCONF {
+                self.chopconf = v;
+            }
             self.ifcnt = self.ifcnt.wrapping_add(1);
             self.rx[..8].copy_from_slice(buf);
             self.rx_len = 8;
         }
         Ok(())
     }
-    fn read_exact(&mut self, buf: &mut [u8], _t: u32) -> Result<(), ()> {
-        if self.rx_pos + buf.len() > self.rx_len { return Err(()); }
+    fn read_exact(&mut self, buf: &mut [u8], _t: u32) -> Result<(), Tmc2209Error> {
+        if self.rx_pos + buf.len() > self.rx_len {
+            return Err(Tmc2209Error::Timeout);
+        }
         buf.copy_from_slice(&self.rx[self.rx_pos..self.rx_pos + buf.len()]);
         self.rx_pos += buf.len();
         Ok(())
@@ -80,24 +118,41 @@ pub struct PbscDecoder {
 
 impl PbscDecoder {
     fn apply(level: &mut bool, mask: u32, pin: u8) {
-        if mask & (1 << pin) != 0 { *level = true; }
-        if mask & (1 << (pin as u32 + 16)) != 0 { *level = false; }
+        if mask & (1 << pin) != 0 {
+            *level = true;
+        }
+        if mask & (1 << (pin as u32 + 16)) != 0 {
+            *level = false;
+        }
     }
     pub fn feed(&mut self, f: &DmaSubtickFrame) {
-        for t in 0..f.gpioa.len() { self.feed_subtick(f.gpioa[t], f.gpioc[t]); }
+        for t in 0..f.gpioa.len() {
+            self.feed_subtick(f.gpioa[t], f.gpioc[t]);
+        }
     }
     /// One 25 µs sub-tick of PBSC writes (GPIOA word, GPIOC word).
     pub fn feed_subtick(&mut self, a: u32, c: u32) {
         {
             // DIR first (set before STEP edge in the same word is fine: both PBSC writes are atomic)
-            let mut d = self.dir_high[0]; Self::apply(&mut d, c, X_DIR_PIN); self.dir_high[0] = d;
-            let mut d = self.dir_high[1]; Self::apply(&mut d, a, Y_DIR_PIN); self.dir_high[1] = d;
-            let mut d = self.dir_high[2]; Self::apply(&mut d, a, Z_DIR_PIN); self.dir_high[2] = d;
-            for (ax, (m, pin)) in [(c, X_STEP_PIN), (a, Y_STEP_PIN), (c, Z_STEP_PIN)].into_iter().enumerate() {
+            let mut d = self.dir_high[0];
+            Self::apply(&mut d, c, X_DIR_PIN);
+            self.dir_high[0] = d;
+            let mut d = self.dir_high[1];
+            Self::apply(&mut d, a, Y_DIR_PIN);
+            self.dir_high[1] = d;
+            let mut d = self.dir_high[2];
+            Self::apply(&mut d, a, Z_DIR_PIN);
+            self.dir_high[2] = d;
+            for (ax, (m, pin)) in [(c, X_STEP_PIN), (a, Y_STEP_PIN), (c, Z_STEP_PIN)]
+                .into_iter()
+                .enumerate()
+            {
                 let prev = self.step_hi[ax];
                 let mut lvl = prev;
                 Self::apply(&mut lvl, m, pin);
-                if lvl && !prev { self.edges[ax] += if self.dir_high[ax] { 1 } else { -1 }; }
+                if lvl && !prev {
+                    self.edges[ax] += if self.dir_high[ax] { 1 } else { -1 };
+                }
                 self.step_hi[ax] = lvl;
             }
         }
@@ -118,7 +173,16 @@ pub struct StepRig {
 
 impl StepRig {
     pub fn new() -> Self {
-        Self { dds: PersistentStepDdsState::new(), dec: PbscDecoder::default(), tmc_x: VirtualTmc2209::new(), frames: 0, frame_counts: [0; 3], min_frame_steps: i32::MAX, max_frame_steps: 0, claimed_steps_x: 0 }
+        Self {
+            dds: PersistentStepDdsState::new(),
+            dec: PbscDecoder::default(),
+            tmc_x: VirtualTmc2209::new(),
+            frames: 0,
+            frame_counts: [0; 3],
+            min_frame_steps: i32::MAX,
+            max_frame_steps: 0,
+            claimed_steps_x: 0,
+        }
     }
     /// Runs `n_frames` 250 µs frames at X velocity `v_mms` (signed). Returns pin-decoded X steps.
     pub fn run_x(&mut self, v_mms: f32, n_frames: u32) -> i32 {
@@ -139,19 +203,43 @@ impl StepRig {
         self.dec.edges[0] - start
     }
     /// Read MSCNT through the *real* firmware UART path.
-    pub fn read_mscnt(&mut self) -> Result<u16, ()> { read_mscnt_phase(&mut self.tmc_x, 0) }
+    pub fn read_mscnt(&mut self) -> Result<u16, Tmc2209Error> {
+        read_mscnt_phase(&mut self.tmc_x, 0)
+    }
+}
+
+impl Default for StepRig {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// 110 W bed (PB9 PWM) with PI controller; C and R are emulator assumptions.
-pub struct BedPlant { pub temp_c: f32, pub integ: f32, pub power_w: f32 }
+pub struct BedPlant {
+    pub temp_c: f32,
+    pub integ: f32,
+    pub power_w: f32,
+}
 impl BedPlant {
-    pub const fn new() -> Self { Self { temp_c: 25.0, integ: 0.0, power_w: 0.0 } }
+    pub const fn new() -> Self {
+        Self {
+            temp_c: 25.0,
+            integ: 0.0,
+            power_w: 0.0,
+        }
+    }
     pub fn step(&mut self, target_c: f32, dt: f32) {
         let e = target_c - self.temp_c;
         self.integ = (self.integ + e * dt * 0.05).clamp(0.0, 110.0);
         self.power_w = (12.0 * e + self.integ).clamp(0.0, 110.0);
         let (c, r) = (420.0f32, 0.5f32);
         self.temp_c += (self.power_w - (self.temp_c - 25.0) / r) / c * dt;
+    }
+}
+
+impl Default for BedPlant {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -164,15 +252,19 @@ pub fn home_x(start_mm: f32, v_mms: f32) -> (i32, i32) {
     let q16 = (-v_mms.abs() * STEPS_PER_MM * 250.0e-6 * 65536.0) as i32;
     let mut trig_at = None;
     for _ in 0..200_000 {
-        if pos <= 0 && trig_at.is_none() { trig_at = Some(pos); }
-        if trig_at.is_some() { break; } // endstop IRQ -> flush DMA, no further frames
+        if pos <= 0 && trig_at.is_none() {
+            trig_at = Some(pos);
+        }
+        if trig_at.is_some() {
+            break;
+        } // endstop IRQ -> flush DMA, no further frames
         let f = rig.dds.encode_frame_from_q16_velocity([q16, 0, 0, 0]);
         let before = rig.dec.edges[0];
         rig.dec.feed(&f);
         pos += rig.dec.edges[0] - before;
     }
-    let t = trig_at.unwrap_or(i32::MIN);
-    (pos, -(pos.min(0)) + 0 * t)
+    // `trig_at` only decides when the emulated endstop IRQ stops the stream.
+    (pos, -(pos.min(0)))
 }
 
 /// Strain-gauge probe: descend at 5 mm/s from z0 until contact with warped bed surface.
@@ -189,12 +281,18 @@ pub fn probe_z(x: f32, y: f32) -> f32 {
     while z > surf {
         z -= step;
         // load cell trigger: contact force ~ k * penetration > threshold (0.2 um) => triggers on first contact
-        if z - surf < 0.0002 { break; }
+        if z - surf < 0.0002 {
+            break;
+        }
     }
     z
 }
 pub fn probe_mesh_5x5() -> BedMeshGrid<5> {
     let mut z = [[0.0f32; 5]; 5];
-    for j in 0..5 { for i in 0..5 { z[i][j] = probe_z(i as f32 * 55.0, j as f32 * 55.0); } }
+    for (i, row) in z.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = probe_z(i as f32 * 55.0, j as f32 * 55.0);
+        }
+    }
     BedMeshGrid::<5>::new(0.0, 0.0, 220.0, 220.0, z)
 }

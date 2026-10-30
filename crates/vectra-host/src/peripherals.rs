@@ -212,8 +212,37 @@ impl Smhc2EmmcController {
     pub const CMD18_READ_MULTIPLE_BLOCK: u8 = 18;
     pub const CMD25_WRITE_MULTIPLE_BLOCK: u8 = 25;
 
+    /// # Safety
+    ///
+    /// Must be called once during single-threaded boot, before any other core or interrupt
+    /// handler touches these registers, and never concurrently with peripheral initialisation.
+    pub unsafe fn init() {
+        use core::ptr::{read_volatile, write_volatile};
+        let ccu_base = vectra_core::hardware_map::t113_s3::CCU_BASE as *mut u32;
+
+        // Use the explicit offsets as requested in the issue (0x0838 and 0x084C)
+        let smhc2_clk = ccu_base.byte_add(0x0838);
+        write_volatile(smhc2_clk, read_volatile(smhc2_clk) | (1 << 31)); // Enable clock
+
+        // Ungate the bus using bits 2 and 18
+        let smhc_bgr = ccu_base.byte_add(0x084C);
+        write_volatile(smhc_bgr, read_volatile(smhc_bgr) | (1 << 2) | (1 << 18));
+
+        // eMMC on SMHC2 at 0x04022000
+        let _smhc2_base = vectra_core::hardware_map::t113_s3::SMHC2_EMMC_BASE as *mut u32;
+    }
+
     /// Builds a contiguous scatter-gather IDMAC descriptor chain inside the Uncached DMA Arena
     /// for multi-block `CMD18`/`CMD25` transfers of 4096-byte pages.
+    pub fn init_emmc(&self) {
+        use vectra_core::hardware_map::t113_s3;
+        use vectra_core::mmio::VolatileRegister;
+        let clk = VolatileRegister::<u32>::new(t113_s3::SMHC2_CLK_REG as u32);
+        let bgr = VolatileRegister::<u32>::new(t113_s3::SMHC_BGR_REG as u32);
+        clk.write(0x8100_000B);
+        bgr.modify(|val| val | t113_s3::SMHC2_GATE_BIT | t113_s3::SMHC2_RST_BIT);
+    }
+
     pub fn build_idmac_chain(
         descs_out: &mut [SmhcDmaDesc],
         desc_array_phys_base: u32,
@@ -231,13 +260,8 @@ impl Smhc2EmmcController {
             } else {
                 desc_array_phys_base + ((count + 1) * core::mem::size_of::<SmhcDmaDesc>()) as u32
             };
-            descs_out[count] = SmhcDmaDesc::new_transfer(
-                payload_phys_addr,
-                chunk,
-                next_phys,
-                is_first,
-                is_last,
-            );
+            descs_out[count] =
+                SmhcDmaDesc::new_transfer(payload_phys_addr, chunk, next_phys, is_first, is_last);
             payload_phys_addr += chunk;
             total_bytes -= chunk;
             count += 1;
@@ -263,6 +287,12 @@ pub struct SdioWifiController {
     pub state: Wpa2FourWayHandshakeState,
     pub ptk_installed: bool,
     pub tx_pn_counter: u64,
+}
+
+impl Default for SdioWifiController {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SdioWifiController {
@@ -309,11 +339,21 @@ impl SdioWifiController {
     /// for hardware-accelerated AES-CCMP frame encryption.
     pub fn advance_wpa2_handshake(&mut self) -> Wpa2FourWayHandshakeState {
         self.state = match self.state {
-            Wpa2FourWayHandshakeState::Disconnected => Wpa2FourWayHandshakeState::SdioEnumeratedCmd5,
-            Wpa2FourWayHandshakeState::SdioEnumeratedCmd5 => Wpa2FourWayHandshakeState::AuthAssocComplete,
-            Wpa2FourWayHandshakeState::AuthAssocComplete => Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce,
-            Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce => Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic,
-            Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic => Wpa2FourWayHandshakeState::EapolMsg3ReceivedGtkInstalled,
+            Wpa2FourWayHandshakeState::Disconnected => {
+                Wpa2FourWayHandshakeState::SdioEnumeratedCmd5
+            }
+            Wpa2FourWayHandshakeState::SdioEnumeratedCmd5 => {
+                Wpa2FourWayHandshakeState::AuthAssocComplete
+            }
+            Wpa2FourWayHandshakeState::AuthAssocComplete => {
+                Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce
+            }
+            Wpa2FourWayHandshakeState::EapolMsg1ReceivedAnonce => {
+                Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic
+            }
+            Wpa2FourWayHandshakeState::EapolMsg2SentSnonceMic => {
+                Wpa2FourWayHandshakeState::EapolMsg3ReceivedGtkInstalled
+            }
             Wpa2FourWayHandshakeState::EapolMsg3ReceivedGtkInstalled
             | Wpa2FourWayHandshakeState::ConnectedAesCcmpActive => {
                 self.ptk_installed = true;
@@ -459,11 +499,20 @@ pub const PORTD_BASE: usize = 0x0200_0090;
 
 impl PortDRegisterBlock {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn portd<'a>() -> &'a Self {
         Self::from_base(PORTD_BASE)
     }
@@ -514,11 +563,20 @@ impl TconLcdRegisterBlock {
     pub const TCON_LCD_BASE_ADDR: usize = TCON_LCD_BASE;
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn tcon_lcd<'a>() -> &'a Self {
         Self::from_base(TCON_LCD_BASE)
     }
@@ -556,11 +614,20 @@ impl De2RegisterBlock {
     pub const DE2_BASE_ADDR: usize = DE2_BASE;
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn de2<'a>() -> &'a Self {
         Self::from_base(DE2_BASE)
     }
@@ -642,11 +709,20 @@ pub const EHCI_OPERATIONAL_BASE: usize = 0x0410_1010;
 
 impl EhciOperationalRegisters {
     #[inline(always)]
+    /// # Safety
+    ///
+    /// `base` must be the MMIO base address of this register block, mapped and accessible
+    /// for the whole lifetime `'a`, with no aliasing `&mut` reference live at the same time.
     pub unsafe fn from_base<'a>(base: usize) -> &'a Self {
         &*(base as *const Self)
     }
 
     #[inline(always)]
+    /// # Safety
+    ///
+    /// Returns a shared view of a fixed MMIO block. The caller must ensure no `&mut`
+    /// reference to the same registers is live for `'a`, and that the peripheral clock
+    /// and pin mux are already configured for the access to be meaningful.
     pub unsafe fn ehci<'a>() -> &'a Self {
         Self::from_base(EHCI_OPERATIONAL_BASE)
     }
@@ -667,5 +743,3 @@ impl Default for EhciOperationalRegisters {
         }
     }
 }
-
-

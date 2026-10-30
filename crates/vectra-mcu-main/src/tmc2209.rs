@@ -188,7 +188,10 @@ impl Tmc2209InitSequence {
             channel,
             gconf_dgram: Tmc2209WriteDatagram::new_write(REG_GCONF, GCONF_DEFAULT),
             ihold_irun_dgram: Tmc2209WriteDatagram::new_write(REG_IHOLD_IRUN, ihold_irun_val),
-            chopconf_dgram: Tmc2209WriteDatagram::new_write(REG_CHOPCONF, CHOPCONF_16MSTEP_INTERP256),
+            chopconf_dgram: Tmc2209WriteDatagram::new_write(
+                REG_CHOPCONF,
+                CHOPCONF_16MSTEP_INTERP256,
+            ),
             ifcnt_verify_req: Tmc2209ReadRequestDatagram::new_read_request(REG_IFCNT),
         }
     }
@@ -284,20 +287,14 @@ impl Tmc2209Driver {
         h5_phase_rad: f32,
     ) -> Tmc2209MslutTable {
         let mut target_i = [0i32; 257];
-        for idx in 0..=256 {
+        for (idx, slot) in target_i.iter_mut().enumerate() {
             let theta = (core::f32::consts::FRAC_PI_2) * (idx as f32 / 256.0);
             let s1 = sin_f32(theta);
             let s3 = sin_f32(3.0 * theta + h3_phase_rad);
             let s5 = sin_f32(5.0 * theta + h5_phase_rad);
             let val = s1 + h3_rel_amp * s3 + h5_rel_amp * s5;
-            let clamped = if val < 0.0 {
-                0.0
-            } else if val > 1.0 {
-                1.0
-            } else {
-                val
-            };
-            target_i[idx] = round_f32(247.0 * clamped) as i32;
+            let clamped = val.clamp(0.0, 1.0);
+            *slot = round_f32(247.0 * clamped) as i32;
         }
         target_i[0] = 0;
         target_i[256] = 247;
@@ -313,13 +310,7 @@ impl Tmc2209Driver {
         let x2: u32 = 255;
         let x3: u32 = 255;
 
-        let mslutsel = w0
-            | (w1 << 2)
-            | (w2 << 4)
-            | (w3 << 6)
-            | (x1 << 8)
-            | (x2 << 16)
-            | (x3 << 24);
+        let mslutsel = w0 | (w1 << 2) | (w2 << 4) | (w3 << 6) | (x1 << 8) | (x2 << 16) | (x3 << 24);
 
         let mslutstart: u32 = 0x00F70000; // START_SIN = 0, START_SIN90 = 247
 
@@ -331,8 +322,8 @@ impl Tmc2209Driver {
             let rem_seg0 = if idx < 128 { 127 - idx } else { 0 } as i32;
             let rem_seg1 = if idx < 128 { 128 } else { 255 - idx } as i32;
 
-            let min_rem = rem_seg0 * 1 + rem_seg1 * 0;
-            let max_rem = rem_seg0 * 2 + rem_seg1 * 1;
+            let min_rem = rem_seg0;
+            let max_rem = rem_seg0 * 2 + rem_seg1;
 
             let (d0, d1) = if is_seg0 { (1, 2) } else { (0, 1) };
             let targ = target_i[idx + 1];
@@ -398,10 +389,25 @@ impl Tmc2209Driver {
     }
 }
 
+/// Failure modes for a TMC2209 single-wire UART transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tmc2209Error {
+    /// The transport rejected or could not transmit the datagram.
+    WriteFailed,
+    /// The reply did not arrive within the requested timeout.
+    Timeout,
+    /// The reply was shorter than the echoed request plus the 8-byte response.
+    ShortReply,
+    /// The reply sync nibble, broadcast address or register echo was wrong.
+    InvalidReply,
+    /// The reply CRC-8 did not match the datagram contents.
+    ChecksumMismatch,
+}
+
 /// Abstract single-wire UART trait for mainboard (PC2, PA4, PC5) and eboard (PB10)
 pub trait SingleWireUart {
-    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()>;
-    fn read_exact(&mut self, buf: &mut [u8], timeout_us: u32) -> Result<(), ()>;
+    fn write_bytes(&mut self, buf: &[u8]) -> Result<(), Tmc2209Error>;
+    fn read_exact(&mut self, buf: &mut [u8], timeout_us: u32) -> Result<(), Tmc2209Error>;
 }
 
 /// Computes the Trinamic UART CRC-8 (polynomial x^8 + x^2 + x^1 + 1 = 0x07, LSB-first shift)
@@ -431,7 +437,7 @@ pub fn read_register<U: SingleWireUart>(
     uart: &mut U,
     slave_addr: u8,
     reg_addr: u8,
-) -> Result<u32, ()> {
+) -> Result<u32, Tmc2209Error> {
     let mut req = [0x05, slave_addr & 0x03, reg_addr & 0x7F, 0x00];
     req[3] = tmc2209_crc8(&req[0..3]);
     uart.write_bytes(&req)?;
@@ -440,10 +446,10 @@ pub fn read_register<U: SingleWireUart>(
     uart.read_exact(&mut rx_buf, 2000)?;
     let reply = &rx_buf[4..12];
     if reply[0] != 0x05 || reply[1] != 0xFF || reply[2] != (reg_addr & 0x7F) {
-        return Err(());
+        return Err(Tmc2209Error::InvalidReply);
     }
     if tmc2209_crc8(&reply[0..7]) != reply[7] {
-        return Err(());
+        return Err(Tmc2209Error::ChecksumMismatch);
     }
     let val = ((reply[3] as u32) << 24)
         | ((reply[4] as u32) << 16)
@@ -453,21 +459,24 @@ pub fn read_register<U: SingleWireUart>(
 }
 
 /// Reads the exact 10-bit electrical microstep phase (0..1023) from MSCNT (0x6A)
-pub fn read_mscnt_phase<U: SingleWireUart>(uart: &mut U, slave_addr: u8) -> Result<u16, ()> {
+pub fn read_mscnt_phase<U: SingleWireUart>(
+    uart: &mut U,
+    slave_addr: u8,
+) -> Result<u16, Tmc2209Error> {
     let raw = read_register(uart, slave_addr, REG_MSCNT)?;
     Ok((raw & 0x03FF) as u16)
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ChopConfParams {
-    pub toff: u8,   // 1..15 (typically 1..8 for SpreadCycle)
-    pub hstrt: u8,  // 0..7 (Hysteresis start = hstrt + 1)
-    pub hend: u8,   // 0..15 (Hysteresis end = hend - 3)
-    pub tbl: u8,    // 0..3 (16, 24, 36, 54 clocks)
+    pub toff: u8,     // 1..15 (typically 1..8 for SpreadCycle)
+    pub hstrt: u8,    // 0..7 (Hysteresis start = hstrt + 1)
+    pub hend: u8,     // 0..15 (Hysteresis end = hend - 3)
+    pub tbl: u8,      // 0..3 (16, 24, 36, 54 clocks)
     pub vsense: bool, // false: V_FS = 0.325V, true: V_FS = 0.180V
-    pub mres: u8,   // 0: 256, 1: 128, 2: 64, 3: 32, 4: 16, 5: 8, 6: 4, 7: 2, 8: 1
+    pub mres: u8,     // 0: 256, 1: 128, 2: 64, 3: 32, 4: 16, 5: 8, 6: 4, 7: 2, 8: 1
     pub intpol: bool, // false recommended for VFA phase-stepping precision
-    pub dedge: bool, // Double-edge step pulses
+    pub dedge: bool,  // Double-edge step pulses
 }
 
 impl ChopConfParams {
@@ -526,7 +535,7 @@ pub fn analytical_ad5m_chopper_seed(
     let toff: u8 = 3; // 41.67 kHz upper bound (>30 kHz ultrasonic threshold)
 
     // Compute coil current ripple during slow decay and convert to hysteresis LSBs
-    let i_peak = i_rms * 1.41421356_f32;
+    let i_peak = i_rms * core::f32::consts::SQRT_2;
     let t_sd = (24.0 + 32.0 * (toff as f32)) / f_clk;
     let di_decay = (i_peak * r_ohm + 0.7) * t_sd / l_henry;
     let h_ratio = (di_decay / i_peak) * 64.0 * (v_supply / 24.0);
@@ -629,7 +638,10 @@ mod tests {
         let table = Tmc2209Driver::synthesize_mslut_harmonic_cancellation(0.06, 0.35, 0.02, -0.25);
 
         // Verify quarter-wave monotonicity
-        assert!(table.is_monotonic(), "Reconstructed microstep table must be monotonic non-decreasing");
+        assert!(
+            table.is_monotonic(),
+            "Reconstructed microstep table must be monotonic non-decreasing"
+        );
 
         let currents = table.reconstruct_quarter_wave();
         assert_eq!(currents[0], 0, "Quarter wave start must be 0");
@@ -651,8 +663,14 @@ mod tests {
         assert_eq!(dgrams.len(), 10);
 
         for (idx, dgram_bytes) in dgrams.iter().enumerate() {
-            let dgram = Tmc2209WriteDatagram { bytes: *dgram_bytes };
-            assert!(dgram.verify(), "Datagram {} failed CRC8 or format check", idx);
+            let dgram = Tmc2209WriteDatagram {
+                bytes: *dgram_bytes,
+            };
+            assert!(
+                dgram.verify(),
+                "Datagram {} failed CRC8 or format check",
+                idx
+            );
             assert_eq!(dgram.bytes[0], 0x05, "Datagram sync byte mismatch");
             assert_eq!(dgram.bytes[1], 0x00, "Slave address mismatch");
 
@@ -663,14 +681,21 @@ mod tests {
             } else {
                 0x69
             };
-            assert_eq!(dgram.bytes[2], target_reg | 0x80, "Register address mismatch");
+            assert_eq!(
+                dgram.bytes[2],
+                target_reg | 0x80,
+                "Register address mismatch"
+            );
         }
     }
 
     #[test]
     fn test_analytical_ad5m_chopper_seed_frequency() {
         let seed = analytical_ad5m_chopper_seed(24.0, 0.9, 0.003, 3.5);
-        assert!(seed.is_valid(), "Analytical seed must be a valid ChopConfParams");
+        assert!(
+            seed.is_valid(),
+            "Analytical seed must be a valid ChopConfParams"
+        );
         assert_eq!(seed.toff, 3);
         assert_eq!(seed.tbl, 1);
         let freq = seed.max_chopper_freq_hz(12_000_000);
@@ -692,18 +717,18 @@ mod tests {
     }
 
     impl SingleWireUart for MockSingleWireUart {
-        fn write_bytes(&mut self, buf: &[u8]) -> Result<(), ()> {
+        fn write_bytes(&mut self, buf: &[u8]) -> Result<(), Tmc2209Error> {
             if buf.len() == 4 {
                 self.last_tx.copy_from_slice(buf);
                 Ok(())
             } else {
-                Err(())
+                Err(Tmc2209Error::WriteFailed)
             }
         }
 
-        fn read_exact(&mut self, buf: &mut [u8], _timeout_us: u32) -> Result<(), ()> {
+        fn read_exact(&mut self, buf: &mut [u8], _timeout_us: u32) -> Result<(), Tmc2209Error> {
             if buf.len() != 12 {
-                return Err(());
+                return Err(Tmc2209Error::ShortReply);
             }
             // Echo back the 4-byte request
             buf[0..4].copy_from_slice(&self.last_tx);
@@ -752,7 +777,10 @@ mod tests {
             let dtoff = (cfg.toff as f32) - 3.0;
             let dhstrt = (cfg.hstrt as f32) - 4.0;
             let dhend = (cfg.hend as f32) - 2.0;
-            10.0 + dtbl * dtbl * 5.0 + dtoff * dtoff * 3.0 + dhstrt * dhstrt * 2.0 + dhend * dhend * 1.5
+            10.0 + dtbl * dtbl * 5.0
+                + dtoff * dtoff * 3.0
+                + dhstrt * dhstrt * 2.0
+                + dhend * dhend * 1.5
         };
 
         let (best_cfg, best_score) = coordinate_descent_chopper_tune(seed, 25_000, eval_score);

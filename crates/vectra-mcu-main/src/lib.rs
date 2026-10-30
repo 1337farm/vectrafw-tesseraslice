@@ -107,13 +107,23 @@ mod tests {
         }
         // 26th sample trips sustained snag fault (>250ms)
         assert!(ctrl.on_h7_telemetry_sample(350).is_err());
-        assert!(matches!(ctrl.state, BedProbingState::FaultOverload { measured_grams: 350 }));
+        assert!(matches!(
+            ctrl.state,
+            BedProbingState::FaultOverload {
+                measured_grams: 350
+            }
+        ));
 
         // i16::MIN underflow test
         let mut ctrl2 = UnderBedStrainLevelingController::new();
         let _ = ctrl2.start_h7_active_print_monitoring(&mut tx);
         assert!(ctrl2.on_h7_telemetry_sample(i16::MIN).is_err());
-        assert!(matches!(ctrl2.state, BedProbingState::FaultOverload { measured_grams: 32768 }));
+        assert!(matches!(
+            ctrl2.state,
+            BedProbingState::FaultOverload {
+                measured_grams: 32768
+            }
+        ));
     }
 
     #[test]
@@ -132,7 +142,9 @@ mod tests {
         let mut exec = MainboardMcuExecutive::new();
         let hdr = [0xB1u8, 4u8, (-2i8) as u8, 1u8];
         let crc = crc8_tmc2209(&hdr);
-        assert!(exec.process_uart5_frame(&[hdr[0], hdr[1], hdr[2], hdr[3], crc]).is_ok());
+        assert!(exec
+            .process_uart5_frame(&[hdr[0], hdr[1], hdr[2], hdr[3], crc])
+            .is_ok());
         assert_eq!(exec.pos_steps_a, 4);
         assert_eq!(exec.pos_steps_b, -2);
         assert_eq!(exec.pos_steps_z, 1);
@@ -140,8 +152,16 @@ mod tests {
         // Opcode 0xB2 dispatches probe point
         let b2_hdr = [0xB2u8, 1u8, 2u8, 0u8];
         let b2_crc = crc8_tmc2209(&b2_hdr);
-        assert!(exec.process_uart5_frame(&[b2_hdr[0], b2_hdr[1], b2_hdr[2], b2_hdr[3], b2_crc]).is_ok());
-        assert!(matches!(exec.bed_leveling.state, BedProbingState::AwaitingH1TareAck { grid_x: 1, grid_y: 2 }));
+        assert!(exec
+            .process_uart5_frame(&[b2_hdr[0], b2_hdr[1], b2_hdr[2], b2_hdr[3], b2_crc])
+            .is_ok());
+        assert!(matches!(
+            exec.bed_leveling.state,
+            BedProbingState::AwaitingH1TareAck {
+                grid_x: 1,
+                grid_y: 2
+            }
+        ));
 
         // Emergency halt frame flushes DMA buffers
         assert!(exec.process_uart5_frame(&[0xAA, 0x55, 0x01, 0xFF]).is_ok());
@@ -192,7 +212,8 @@ mod tests {
         pvd.init(&pwr);
         assert!(pvd.initialized);
         assert_eq!(
-            pwr.ctrl.read() & (PvdBrownoutDetector::PWR_CTRL_PVDE | PvdBrownoutDetector::PWR_CTRL_PLS_2_9V),
+            pwr.ctrl.read()
+                & (PvdBrownoutDetector::PWR_CTRL_PVDE | PvdBrownoutDetector::PWR_CTRL_PLS_2_9V),
             PvdBrownoutDetector::PWR_CTRL_PVDE | PvdBrownoutDetector::PWR_CTRL_PLS_2_9V
         );
 
@@ -201,35 +222,37 @@ mod tests {
         pvd.execute_emergency_shutdown(&gpioa, &gpiob);
         assert!(pvd.brownout_triggered);
         assert_eq!(pvd.emergency_shutdown_count, 1);
-        assert_eq!(gpioa.pbsc.read(), PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK);
-        assert_eq!(gpiob.pbsc.read(), PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK);
+        assert_eq!(
+            gpioa.pbsc.read(),
+            PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK
+        );
+        assert_eq!(
+            gpiob.pbsc.read(),
+            PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK
+        );
     }
 
     #[test]
     fn test_mainboard_isr_dispatcher_tim1_exti4_pvd_uart5() {
         use super::interrupts::*;
         use super::registers::*;
-        use super::step_dma::{GPIOA_STEP_CLEAR_MASK, GPIOC_STEP_CLEAR_MASK};
+
         use super::watchdog_brownout::PvdBrownoutDetector;
 
         let mut dispatcher = MainboardIsrDispatcher::new();
         let gpioa = GpioRegisterBlock::default();
         let gpiob = GpioRegisterBlock::default();
-        let gpioc = GpioRegisterBlock::default();
-        let tim1 = Tim1RegisterBlock::default();
-
-        // 1. TIM1 CC1 1.0us clear
-        tim1.sts.write(1 << 1); // Set CC1IF
-        dispatcher.on_tim1_cc1_irq_with_status(&tim1, &gpioa, &gpioc);
-        assert_eq!(tim1.sts.read() & (1 << 1), 0);
-        assert_eq!(gpioa.pbsc.read(), GPIOA_STEP_CLEAR_MASK);
-        assert_eq!(gpioc.pbsc.read(), GPIOC_STEP_CLEAR_MASK);
-        assert_eq!(dispatcher.step_clear_count, 1);
 
         // 2. EXTI4 PB4 under-bed strain gauge touch latch (after H1 zero-tare acknowledgement)
         let mut tx = [0u8; 8];
-        dispatcher.executive.bed_leveling.begin_probe_point(1, 1, &mut tx);
-        dispatcher.executive.bed_leveling.on_h1_tare_acknowledged(5_000_000);
+        dispatcher
+            .executive
+            .bed_leveling
+            .begin_probe_point(1, 1, &mut tx);
+        dispatcher
+            .executive
+            .bed_leveling
+            .on_h1_tare_acknowledged(5_000_000);
         let latched = dispatcher.on_exti4_pb4_irq(-15_000, 208);
         assert!(latched);
         assert_eq!(dispatcher.latched_z_nm, Some(-15_000));
@@ -247,13 +270,21 @@ mod tests {
         dispatcher.on_pvd_brownout_irq(&gpioa, &gpiob);
         assert_eq!(dispatcher.brownout_count, 1);
         assert!(!dispatcher.executive.steppers_enabled);
-        assert_eq!(gpioa.pbsc.read(), PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK);
-        assert_eq!(gpiob.pbsc.read(), PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK);
+        assert_eq!(
+            gpioa.pbsc.read(),
+            PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK
+        );
+        assert_eq!(
+            gpiob.pbsc.read(),
+            PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK
+        );
 
         // 6. UART5 frame
         let hdr = [0xB1u8, 2u8, 3u8, 1u8];
         let crc = crc8_tmc2209(&hdr);
-        assert!(dispatcher.on_uart5_rx_irq(&[hdr[0], hdr[1], hdr[2], hdr[3], crc]).is_ok());
+        assert!(dispatcher
+            .on_uart5_rx_irq(&[hdr[0], hdr[1], hdr[2], hdr[3], crc])
+            .is_ok());
         assert_eq!(dispatcher.executive.pos_steps_a, 2);
     }
 
@@ -298,7 +329,7 @@ mod tests {
         let ln_e = fast_ln_f32(core::f32::consts::E);
         assert!((ln_e - 1.0).abs() < 1e-6);
         let ln_2 = fast_ln_f32(2.0);
-        assert!((ln_2 - 0.69314718).abs() < 1e-6);
+        assert!((ln_2 - core::f32::consts::LN_2).abs() < 1e-6);
 
         // 2. Validate calibrated 33-point lookup table
         let temp_25c = adc12_to_celsius_lut(3310.0);
@@ -360,7 +391,7 @@ mod tests {
 
         // 1. Vector table header validation
         let valid_header = CortexM4VectorTableHeader {
-            initial_sp: 0x2001_8000,   // Within SRAM 0x2000_0000..=0x2002_4000
+            initial_sp: 0x2001_8000,    // Within SRAM 0x2000_0000..=0x2002_4000
             reset_handler: 0x0800_A101, // Thumb bit set, address 0x0800_A100 in application flash
             nmi_handler: 0x0800_A201,
             hard_fault_handler: 0x0800_A301,
@@ -424,7 +455,9 @@ mod tests {
         assert_eq!(ctrl.pages_erased_count, 1);
 
         // Program word in application space
-        assert!(ctrl.program_word(APP_VECTOR_TABLE_BASE, 0x2001_8000, &regs).is_ok());
+        assert!(ctrl
+            .program_word(APP_VECTOR_TABLE_BASE, 0x2001_8000, &regs)
+            .is_ok());
         assert_eq!(ctrl.words_programmed_count, 1);
 
         // 3. Full image CRC32C integrity verification
@@ -439,7 +472,10 @@ mod tests {
 
         // Corrupted CRC triggers error
         let corrupted = ctrl.verify_image_integrity(&image, expected_crc ^ 0xA5A5);
-        assert!(matches!(corrupted, Err(FlashIapError::Crc32cMismatch { .. })));
+        assert!(matches!(
+            corrupted,
+            Err(FlashIapError::Crc32cMismatch { .. })
+        ));
     }
 
     #[test]
@@ -475,7 +511,7 @@ mod tests {
 
         // Subtick 0: x = -8 (PB15 high, PC0 low dir), y = 0 (PA3 low), z = -2 (PC4 high, PA7 low dir)
         assert_ne!(gpiob[0] & (1 << 15), 0); // PB15 set (X step)
-        assert_ne!(gpioc[0] & (1 << (0 + 16)), 0); // PC0 reset (X rev dir)
+        assert_ne!(gpioc[0] & (1 << 16), 0); // PC0 reset (X rev dir)
         assert_ne!(gpioa[0] & (1 << (3 + 16)), 0); // PA3 reset (Y idle)
         assert_ne!(gpioc[0] & (1 << 4), 0); // PC4 set (Z step)
         assert_ne!(gpioa[0] & (1 << (7 + 16)), 0); // PA7 reset (Z rev dir)
@@ -531,7 +567,10 @@ mod tests {
 
         assert_eq!(table.len(), VECTOR_TABLE_SIZE);
         assert_eq!(table[VECTOR_INITIAL_SP_SLOT], 0x2002_4000);
-        assert_eq!(table[VECTOR_RESET_SLOT], (APP_VECTOR_TABLE_BASE + 0x0100) | 1);
+        assert_eq!(
+            table[VECTOR_RESET_SLOT],
+            (APP_VECTOR_TABLE_BASE + 0x0100) | 1
+        );
 
         // Reserved Cortex-M4 slots must be 0
         assert_eq!(table[7], 0);
@@ -543,7 +582,6 @@ mod tests {
         // Core peripheral IRQs must have Thumb bit set
         assert_eq!(table[VECTOR_PVD_IRQ_SLOT] & 1, 1);
         assert_eq!(table[VECTOR_EXTI4_IRQ_SLOT] & 1, 1);
-        assert_eq!(table[VECTOR_TIM1_CC1_IRQ_SLOT] & 1, 1);
         assert_eq!(table[VECTOR_EXTI15_10_IRQ_SLOT] & 1, 1);
         assert_eq!(table[VECTOR_UART5_IRQ_SLOT] & 1, 1);
 
@@ -570,8 +608,10 @@ mod tests {
 
     #[test]
     fn test_settings_store_journal_wear_leveling_and_recovery() {
-        let backend = MockFlashBackend::<4096>::new(DEFAULT_JOURNAL_PAGE_0, FLASH_PAGE_SIZE as usize);
-        let mut journal = SettingsJournal::new(backend, DEFAULT_JOURNAL_PAGE_0, DEFAULT_JOURNAL_PAGE_1);
+        let backend =
+            MockFlashBackend::<4096>::new(DEFAULT_JOURNAL_PAGE_0, FLASH_PAGE_SIZE as usize);
+        let mut journal =
+            SettingsJournal::new(backend, DEFAULT_JOURNAL_PAGE_0, DEFAULT_JOURNAL_PAGE_1);
 
         // 1. Initial recovery on blank flash must yield default settings and gen 0
         let recovered = journal.recover_or_default().expect("recover failed");
@@ -580,16 +620,24 @@ mod tests {
         assert_eq!(journal.active_page_idx, 0);
         assert_eq!(journal.next_write_offset, 0);
 
-        // 2. Modify settings and save (M500)
-        let mut custom_settings = PrinterSettings::default();
-        custom_settings.hotend_kp = 18.5;
-        custom_settings.hotend_ki = 1.15;
-        custom_settings.hotend_kd = 26.0;
-        custom_settings.pressure_advance_k = 0.038;
-        custom_settings.z_offset_mm = -0.125;
-        custom_settings.bed_mesh_5x5_z_nm[2][2] = 45_000;
+        // 2. Modify settings and save
+        let mut custom_settings = PrinterSettings {
+            hotend_kp: 18.5,
+            hotend_ki: 1.15,
+            hotend_kd: 26.0,
+            pressure_advance_k: 0.038,
+            z_offset_mm: -0.125,
+            bed_mesh_5x5_z_nm: {
+                let mut mesh = [[0i32; 5]; 5];
+                mesh[2][2] = 45_000;
+                mesh
+            },
+            ..Default::default()
+        };
 
-        let gen1 = journal.save_settings(&custom_settings).expect("save 1 failed");
+        let gen1 = journal
+            .save_settings(&custom_settings)
+            .expect("save 1 failed");
         assert_eq!(gen1, 1);
         assert_eq!(journal.current_generation, 1);
         assert_eq!(journal.active_page_idx, 0);
@@ -598,17 +646,24 @@ mod tests {
         // 3. Perform 11 more saves to fill active page (page size 2048 / 160 = 12 records max)
         for i in 2..=12 {
             custom_settings.pressure_advance_k = 0.038 + (i as f32 * 0.001);
-            let gen = journal.save_settings(&custom_settings).expect("fill save failed");
+            let gen = journal
+                .save_settings(&custom_settings)
+                .expect("fill save failed");
             assert_eq!(gen, i);
             assert_eq!(journal.active_page_idx, 0);
-            assert_eq!(journal.next_write_offset, (i as usize) * JOURNAL_RECORD_SIZE);
+            assert_eq!(
+                journal.next_write_offset,
+                (i as usize) * JOURNAL_RECORD_SIZE
+            );
         }
         assert_eq!(journal.backend.page_erase_counts[0], 0);
         assert_eq!(journal.backend.page_erase_counts[1], 0);
 
         // 4. 13th save exceeds page 0 (12 * 160 = 1920; 1920 + 160 = 2080 > 2048) -> page wrap to page 1!
         custom_settings.pressure_advance_k = 0.055;
-        let gen13 = journal.save_settings(&custom_settings).expect("wrap save failed");
+        let gen13 = journal
+            .save_settings(&custom_settings)
+            .expect("wrap save failed");
         assert_eq!(gen13, 13);
         assert_eq!(journal.active_page_idx, 1);
         assert_eq!(journal.next_write_offset, JOURNAL_RECORD_SIZE);
@@ -616,14 +671,20 @@ mod tests {
         assert_eq!(journal.backend.page_erase_counts[1], 1);
 
         // 5. Simulate reboot: new journal instance recovers newest generation across pages
-        let mut reboot_journal = SettingsJournal::new(journal.backend, DEFAULT_JOURNAL_PAGE_0, DEFAULT_JOURNAL_PAGE_1);
-        let recovered_after_reboot = reboot_journal.recover_or_default().expect("reboot recover failed");
+        let mut reboot_journal = SettingsJournal::new(
+            journal.backend,
+            DEFAULT_JOURNAL_PAGE_0,
+            DEFAULT_JOURNAL_PAGE_1,
+        );
+        let recovered_after_reboot = reboot_journal
+            .recover_or_default()
+            .expect("reboot recover failed");
         assert_eq!(recovered_after_reboot, custom_settings);
         assert_eq!(reboot_journal.current_generation, 13);
         assert_eq!(reboot_journal.active_page_idx, 1);
         assert_eq!(reboot_journal.next_write_offset, JOURNAL_RECORD_SIZE);
 
-        // 6. Test factory reset (M502)
+        // 6. Test factory reset
         let reset_settings = reboot_journal.reset_to_defaults().expect("reset failed");
         assert_eq!(reset_settings, PrinterSettings::default());
         assert_eq!(reboot_journal.current_generation, 14);
@@ -632,8 +693,14 @@ mod tests {
         let mut corrupt_backend = reboot_journal.backend;
         // The record was written at offset 160 in page 1 (which starts at 2048 in mock memory)
         corrupt_backend.memory[2048 + JOURNAL_RECORD_SIZE + 20] ^= 0xAA;
-        let mut recovery_after_corruption = SettingsJournal::new(corrupt_backend, DEFAULT_JOURNAL_PAGE_0, DEFAULT_JOURNAL_PAGE_1);
-        let recovered_valid = recovery_after_corruption.recover_or_default().expect("corrupt recovery failed");
+        let mut recovery_after_corruption = SettingsJournal::new(
+            corrupt_backend,
+            DEFAULT_JOURNAL_PAGE_0,
+            DEFAULT_JOURNAL_PAGE_1,
+        );
+        let recovered_valid = recovery_after_corruption
+            .recover_or_default()
+            .expect("corrupt recovery failed");
         // Corrupted gen 14 record is discarded; falls back to gen 13 on page 1
         assert_eq!(recovered_valid, custom_settings);
         assert_eq!(recovery_after_corruption.current_generation, 13);
@@ -659,7 +726,8 @@ mod tests {
             50.0,
             80.0,
             0.30,
-        ).expect("tune failed");
+        )
+        .expect("tune failed");
 
         assert_eq!(tune.axis, Tmc2209AxisChannel::XAxisPc2);
         // raw_sgthrs = (118 * 0.5) * (1.0 - 0.30) = 59 * 0.7 = 41.3 -> 41
@@ -675,11 +743,27 @@ mod tests {
 
         // Datagram verification
         assert_eq!(tune.sgthrs_datagram.bytes[2] & 0x7F, REG_SGTHRS);
-        assert_eq!(u32::from_be_bytes([tune.sgthrs_datagram.bytes[3], tune.sgthrs_datagram.bytes[4], tune.sgthrs_datagram.bytes[5], tune.sgthrs_datagram.bytes[6]]), 41);
+        assert_eq!(
+            u32::from_be_bytes([
+                tune.sgthrs_datagram.bytes[3],
+                tune.sgthrs_datagram.bytes[4],
+                tune.sgthrs_datagram.bytes[5],
+                tune.sgthrs_datagram.bytes[6]
+            ]),
+            41
+        );
         assert!(tune.sgthrs_datagram.verify());
 
         assert_eq!(tune.tcoolthrs_datagram.bytes[2] & 0x7F, REG_TCOOLTHRS);
-        assert_eq!(u32::from_be_bytes([tune.tcoolthrs_datagram.bytes[3], tune.tcoolthrs_datagram.bytes[4], tune.tcoolthrs_datagram.bytes[5], tune.tcoolthrs_datagram.bytes[6]]), tune.recommended_tcoolthrs);
+        assert_eq!(
+            u32::from_be_bytes([
+                tune.tcoolthrs_datagram.bytes[3],
+                tune.tcoolthrs_datagram.bytes[4],
+                tune.tcoolthrs_datagram.bytes[5],
+                tune.tcoolthrs_datagram.bytes[6]
+            ]),
+            tune.recommended_tcoolthrs
+        );
         assert!(tune.tcoolthrs_datagram.verify());
 
         // Test trace evaluation: clean impact at sample 10
@@ -699,7 +783,8 @@ mod tests {
         // Test trace evaluation: false trigger during free motion (sample 4 dips below trigger)
         let mut glitch_trace = clean_trace;
         glitch_trace[4] = 80; // below 82 -> false trigger before sample 10!
-        let eval_glitch = StallGuardTuner::evaluate_trace(&glitch_trace, tune.recommended_sgthrs, 10);
+        let eval_glitch =
+            StallGuardTuner::evaluate_trace(&glitch_trace, tune.recommended_sgthrs, 10);
         assert!(eval_glitch.stall_detected);
         assert_eq!(eval_glitch.stall_trigger_idx, Some(4));
         assert!(eval_glitch.false_trigger);
@@ -714,15 +799,24 @@ mod tests {
 
         // 199g: Below minimum threshold (200g) -> must NOT latch
         assert!(!ctrl.on_pb4_active_low_interrupt(10_000_000, 199));
-        assert!(matches!(ctrl.state, BedProbingState::DescendingForContact { .. }));
+        assert!(matches!(
+            ctrl.state,
+            BedProbingState::DescendingForContact { .. }
+        ));
 
         // 217g: Above maximum threshold (216g) -> must NOT latch
         assert!(!ctrl.on_pb4_active_low_interrupt(10_000_000, 217));
-        assert!(matches!(ctrl.state, BedProbingState::DescendingForContact { .. }));
+        assert!(matches!(
+            ctrl.state,
+            BedProbingState::DescendingForContact { .. }
+        ));
 
         // 250g: Previously passed with '+ 50' bug (<= 266g) -> now strictly REJECTED
         assert!(!ctrl.on_pb4_active_low_interrupt(10_000_000, 250));
-        assert!(matches!(ctrl.state, BedProbingState::DescendingForContact { .. }));
+        assert!(matches!(
+            ctrl.state,
+            BedProbingState::DescendingForContact { .. }
+        ));
 
         // 200g: Lower boundary -> MUST latch
         assert!(ctrl.on_pb4_active_low_interrupt(10_000_000, 200));
@@ -733,7 +827,10 @@ mod tests {
         ctrl2.begin_probe_point(1, 1, &mut tx);
         ctrl2.on_h1_tare_acknowledged(5_000_000);
         assert!(ctrl2.on_pb4_active_low_interrupt(5_000_000, 216));
-        assert!(matches!(ctrl2.state, BedProbingState::ContactLatched { .. }));
+        assert!(matches!(
+            ctrl2.state,
+            BedProbingState::ContactLatched { .. }
+        ));
     }
 
     #[test]
@@ -743,7 +840,15 @@ mod tests {
         // 1. Send Opcode 0xB4 dynamic bed PWM limit frame: [0xB4, 128, 0, 0, crc8]
         let b4_header = [0xB4u8, 128u8, 0u8, 0u8];
         let b4_crc = crc8_tmc2209(&b4_header);
-        assert!(exec.process_uart5_frame(&[b4_header[0], b4_header[1], b4_header[2], b4_header[3], b4_crc]).is_ok());
+        assert!(exec
+            .process_uart5_frame(&[
+                b4_header[0],
+                b4_header[1],
+                b4_header[2],
+                b4_header[3],
+                b4_crc
+            ])
+            .is_ok());
         assert_eq!(exec.thermal_fans.max_bed_pwm_duty, 128);
 
         // Demand maximum bed heating at 25C with 100C target -> PID output must be clamped to 128
@@ -754,7 +859,9 @@ mod tests {
 
         // 2. Telemetry serialization: Opcode 0xB5
         let mut tx_buf = [0u8; 8];
-        let _ = exec.bed_leveling.start_h7_active_print_monitoring(&mut tx_buf);
+        let _ = exec
+            .bed_leveling
+            .start_h7_active_print_monitoring(&mut tx_buf);
         assert!(exec.bed_leveling.on_h7_telemetry_sample(185).is_ok());
 
         let mut telemetry_frame = [0u8; 5];

@@ -21,7 +21,7 @@
 use vectra_core::math::{abs_f32, exp_f32, pow_f32, PI};
 
 /// Universal gas constant $R \approx 8.314462618\text{ J}/(\text{mol}\cdot\text{K})$.
-pub const UNIVERSAL_GAS_CONSTANT_R: f32 = 8.314462618;
+pub const UNIVERSAL_GAS_CONSTANT_R: f32 = 8.314_463;
 
 /// Supported polymer families with audited rheology and thermal constants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,11 +213,7 @@ impl NonNewtonianMeltSolver {
 
     /// Evaluates apparent shear viscosity $\eta(\dot{\gamma}, T)$ via Cross / Carreau-Yasuda model:
     /// $$\eta(\dot{\gamma}, T) = \eta_\infty + \frac{\eta_0(T) - \eta_\infty}{\left[1 + (\lambda \dot{\gamma})^a\right]^{\frac{1 - n}{a}}}$$
-    pub fn viscosity(
-        profile: &PolymerRheologyProfile,
-        shear_rate_s_1: f32,
-        temp_c: f32,
-    ) -> f32 {
+    pub fn viscosity(profile: &PolymerRheologyProfile, shear_rate_s_1: f32, temp_c: f32) -> f32 {
         let eta_0 = Self::zero_shear_viscosity(profile, temp_c);
         let gamma_dot = abs_f32(shear_rate_s_1);
         if gamma_dot <= 1e-6 {
@@ -263,7 +259,8 @@ impl NonNewtonianMeltSolver {
         nozzle_radius_mm: f32,
         temp_c: f32,
     ) -> f32 {
-        let gamma_w = Self::true_wall_shear_rate(volumetric_flow_mm3_s, nozzle_radius_mm, profile.n_index);
+        let gamma_w =
+            Self::true_wall_shear_rate(volumetric_flow_mm3_s, nozzle_radius_mm, profile.n_index);
         let eta = Self::viscosity(profile, gamma_w, temp_c);
         eta * gamma_w
     }
@@ -276,7 +273,8 @@ impl NonNewtonianMeltSolver {
         profile: &PolymerRheologyProfile,
         nozzle: &NozzleGeometry,
     ) -> f32 {
-        let tau_w = Self::wall_shear_stress(profile, volumetric_flow_mm3_s, nozzle.radius_mm(), temp_c);
+        let tau_w =
+            Self::wall_shear_stress(profile, volumetric_flow_mm3_s, nozzle.radius_mm(), temp_c);
         let geometric_ratio = nozzle.capillary_length_mm / nozzle.radius_mm().max(0.01);
         let total_factor = 2.0 * (geometric_ratio + nozzle.bagley_correction_e);
         tau_w * total_factor
@@ -285,11 +283,7 @@ impl NonNewtonianMeltSolver {
     /// Computes elastic die-swell expansion ratio $\beta(\tau_w)$:
     /// $$\beta(\tau_w) = \left[1 + \frac{1}{2}\left(\frac{\lambda \tau_w}{\eta_0(T)}\right)^2\right]^{1/6}$$
     /// Bounded in $[1.00, 1.40]$ to prevent physical singularity.
-    pub fn die_swell_ratio(
-        tau_w_pa: f32,
-        eta_0_pa_s: f32,
-        lambda_sec: f32,
-    ) -> f32 {
+    pub fn die_swell_ratio(tau_w_pa: f32, eta_0_pa_s: f32, lambda_sec: f32) -> f32 {
         let recoverable_shear = (lambda_sec * abs_f32(tau_w_pa)) / eta_0_pa_s.max(1e-3);
         let base = 1.0 + 0.5 * recoverable_shear * recoverable_shear;
         let beta = pow_f32(base, 1.0 / 6.0);
@@ -334,7 +328,8 @@ impl NonNewtonianMeltSolver {
 
         let eta_0 = Self::zero_shear_viscosity(profile, temp_c);
         let beta = Self::die_swell_ratio(tau_w, eta_0, profile.lambda_sec);
-        let q_dot = Self::advective_heat_loss_watts(volumetric_flow_mm3_s, temp_c, ambient_temp_c, profile);
+        let q_dot =
+            Self::advective_heat_loss_watts(volumetric_flow_mm3_s, temp_c, ambient_temp_c, profile);
 
         ExtrusionMeltState {
             volumetric_flow_mm3_s,
@@ -496,8 +491,7 @@ pub fn exp_f64_fast(x: f64) -> f64 {
             + r * (0.5
                 + r * ((1.0 / 6.0)
                     + r * ((1.0 / 24.0)
-                        + r * ((1.0 / 120.0)
-                            + r * ((1.0 / 720.0) + r * (1.0 / 5040.0)))))));
+                        + r * ((1.0 / 120.0) + r * ((1.0 / 720.0) + r * (1.0 / 5040.0)))))));
     if k < -1022 {
         0.0
     } else if k > 1023 {
@@ -570,11 +564,7 @@ pub fn shift_factor_at(prof: &RheologyProfile, temp_k: f64) -> (f64, f64) {
 /// using the exact analytical Weissenberg-Rabinowitsch wall shear rate correction and Bagley end-correction
 /// (Pillar 2, Section 2.1 & 2.3).
 #[inline(always)]
-pub fn eval_pressure_and_swell(
-    prof: &RheologyProfile,
-    q_m3s: f64,
-    temp_k: f64,
-) -> (f64, f64, f64) {
+pub fn eval_pressure_and_swell(prof: &RheologyProfile, q_m3s: f64, temp_k: f64) -> (f64, f64, f64) {
     if q_m3s <= 1e-15 {
         return (0.0, 1.13, 0.0);
     }
@@ -734,11 +724,17 @@ mod tests {
 
         // Lower temperature (180C) must have strictly higher viscosity
         let eta_cold = NonNewtonianMeltSolver::zero_shear_viscosity(&pla, 180.0);
-        assert!(eta_cold > eta_ref * 1.5, "Cold polymer must be significantly more viscous");
+        assert!(
+            eta_cold > eta_ref * 1.5,
+            "Cold polymer must be significantly more viscous"
+        );
 
         // Higher temperature (240C) must have strictly lower viscosity
         let eta_hot = NonNewtonianMeltSolver::zero_shear_viscosity(&pla, 240.0);
-        assert!(eta_hot < eta_ref * 0.7, "Hot polymer must be significantly less viscous");
+        assert!(
+            eta_hot < eta_ref * 0.7,
+            "Hot polymer must be significantly less viscous"
+        );
     }
 
     #[test]
@@ -750,7 +746,10 @@ mod tests {
 
         assert!((eta_0 - pla.eta_0_ref).abs() < 1.0);
         assert!(eta_low < eta_0);
-        assert!(eta_high < eta_low * 0.2, "High shear rate (10k s^-1) must show strong pseudoplastic shear thinning");
+        assert!(
+            eta_high < eta_low * 0.2,
+            "High shear rate (10k s^-1) must show strong pseudoplastic shear thinning"
+        );
         assert!(eta_high >= pla.eta_inf);
     }
 
@@ -782,7 +781,12 @@ mod tests {
         // p_tot = 14 * tau_w
         assert!((state.capillary_pressure_pa - 10.0 * state.wall_shear_stress_pa).abs() < 1e-1);
         assert!((state.entrance_pressure_pa - 4.0 * state.wall_shear_stress_pa).abs() < 1e-1);
-        assert!((state.total_backpressure_pa - (state.capillary_pressure_pa + state.entrance_pressure_pa)).abs() < 1e-1);
+        assert!(
+            (state.total_backpressure_pa
+                - (state.capillary_pressure_pa + state.entrance_pressure_pa))
+                .abs()
+                < 1e-1
+        );
         assert!(state.total_backpressure_bar > 5.0 && state.total_backpressure_bar < 100.0);
     }
 
@@ -795,8 +799,12 @@ mod tests {
         assert!(state.die_swell_ratio >= 1.0);
         assert!(state.die_swell_ratio <= 1.40);
 
-        let (comp_w, comp_h) = NonNewtonianMeltSolver::compensate_bead_dimensions(0.42, 0.20, state.die_swell_ratio);
-        assert!(comp_w < 0.42, "Compensated width must be reduced so post-swell width equals target");
+        let (comp_w, comp_h) =
+            NonNewtonianMeltSolver::compensate_bead_dimensions(0.42, 0.20, state.die_swell_ratio);
+        assert!(
+            comp_w < 0.42,
+            "Compensated width must be reduced so post-swell width equals target"
+        );
         assert_eq!(comp_h, 0.20);
         assert!((comp_w * state.die_swell_ratio - 0.42).abs() < 1e-4);
     }
@@ -809,7 +817,11 @@ mod tests {
         // Sensible: 1240 * 1800 * 20e-9 * 190 = 8.48 W
         // Latent: 1240 * 20e-9 * 38000 = 0.94 W
         // Total ~ 9.42 W
-        assert!(q_dot > 8.0 && q_dot < 11.0, "Advective heat loss for 20 mm^3/s PLA should be ~9.4W, got {}", q_dot);
+        assert!(
+            q_dot > 8.0 && q_dot < 11.0,
+            "Advective heat loss for 20 mm^3/s PLA should be ~9.4W, got {}",
+            q_dot
+        );
     }
 
     #[test]

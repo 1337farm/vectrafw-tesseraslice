@@ -63,6 +63,12 @@ pub struct SplitMcuHomingCoordinator {
     pub y_homed: bool,
 }
 
+impl Default for SplitMcuHomingCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SplitMcuHomingCoordinator {
     pub const fn new() -> Self {
         Self {
@@ -109,7 +115,10 @@ impl SplitMcuHomingCoordinator {
         match self.state {
             SplitMcuHomingState::CoarseSearch25MmS | SplitMcuHomingState::XCoarseSearch25MmS => {
                 // Step 2: X Coarse Search - expects X switch trip
-                if matches!(switch_id, HomingSwitchId::XAxisPa15 | HomingSwitchId::BothXY) {
+                if matches!(
+                    switch_id,
+                    HomingSwitchId::XAxisPa15 | HomingSwitchId::BothXY
+                ) {
                     self.state = SplitMcuHomingState::Retracting5Mm;
                 }
             }
@@ -145,7 +154,10 @@ impl SplitMcuHomingCoordinator {
             }
             SplitMcuHomingState::YCoarseSearch25MmS => {
                 // Step 3: Y Coarse Search - expects Y switch trip
-                if matches!(switch_id, HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY) {
+                if matches!(
+                    switch_id,
+                    HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY
+                ) {
                     self.state = SplitMcuHomingState::YRetracting5Mm;
                 }
             }
@@ -153,7 +165,10 @@ impl SplitMcuHomingCoordinator {
                 self.state = SplitMcuHomingState::YFineLatch2_5MmS;
             }
             SplitMcuHomingState::YFineLatch2_5MmS => {
-                if matches!(switch_id, HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY) {
+                if matches!(
+                    switch_id,
+                    HomingSwitchId::YAxisPb11 | HomingSwitchId::BothXY
+                ) {
                     self.y_homed = true;
                     if self.x_homed {
                         self.state = SplitMcuHomingState::HomedAtOrigin110Mm {
@@ -181,8 +196,13 @@ pub enum PrintStartStage {
     Idle,
     HomingAxes,
     BedStrainTare,
-    BedMeshProbing { point_idx: usize },
-    ThermalPreheat { target_hotend_c: f32, target_bed_c: f32 },
+    BedMeshProbing {
+        point_idx: usize,
+    },
+    ThermalPreheat {
+        target_hotend_c: f32,
+        target_bed_c: f32,
+    },
     HelicalPurgePrime,
     ReadyToStream,
 }
@@ -195,6 +215,12 @@ pub struct PrintStartSequenceCoordinator {
     pub bed_mesh_5x5_nm: [[i32; 5]; 5],
     pub hotend_temp_settled: bool,
     pub bed_temp_settled: bool,
+}
+
+impl Default for PrintStartSequenceCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PrintStartSequenceCoordinator {
@@ -246,7 +272,9 @@ impl PrintStartSequenceCoordinator {
                 };
                 true // 5x5 grid complete
             } else {
-                self.stage = PrintStartStage::BedMeshProbing { point_idx: next_idx };
+                self.stage = PrintStartStage::BedMeshProbing {
+                    point_idx: next_idx,
+                };
                 false
             }
         } else {
@@ -256,7 +284,11 @@ impl PrintStartSequenceCoordinator {
 
     /// Updates temperatures and advances to purge prime once thermal targets settle within 0.5C
     pub fn update_thermal_settling(&mut self, measured_hotend_c: f32, measured_bed_c: f32) -> bool {
-        if let PrintStartStage::ThermalPreheat { target_hotend_c, target_bed_c } = self.stage {
+        if let PrintStartStage::ThermalPreheat {
+            target_hotend_c,
+            target_bed_c,
+        } = self.stage
+        {
             let hotend_diff = (measured_hotend_c - target_hotend_c).abs();
             let bed_diff = (measured_bed_c - target_bed_c).abs();
             if hotend_diff <= 0.5 {
@@ -282,5 +314,37 @@ impl PrintStartSequenceCoordinator {
 
     pub const fn is_ready_to_stream(&self) -> bool {
         matches!(self.stage, PrintStartStage::ReadyToStream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_split_mcu_homing_uart5_halt_within_250us() {
+        let mut coord = SplitMcuHomingCoordinator::new();
+        coord.begin_homing_sequence();
+        coord.on_z_endstop_latch(); // Move to CoarseSearch25MmS
+
+        // Assert the state is CoarseSearch25MmS
+        assert_eq!(coord.state, SplitMcuHomingState::CoarseSearch25MmS);
+
+        // Simulate receiving an interrupt frame from UART1 (Toolhead E-Board)
+        let irq_frame = SplitMcuHomingInterruptFrame::new(HomingSwitchId::XAxisPa15);
+        let halt_cmd = coord.on_uart1_rx_interrupt_frame(irq_frame.to_bytes());
+
+        // Assert that the coordinator returns the emergency halt frame for UART5 immediately
+        let expected_cmd = [
+            MAINBOARD_EMERGENCY_HALT_HEADER[0],
+            MAINBOARD_EMERGENCY_HALT_HEADER[1],
+            HomingSwitchId::XAxisPa15 as u8,
+            0xFF,
+        ];
+
+        assert_eq!(halt_cmd, Some(expected_cmd));
+
+        // Assert the state transitioned correctly
+        assert_eq!(coord.state, SplitMcuHomingState::Retracting5Mm);
     }
 }

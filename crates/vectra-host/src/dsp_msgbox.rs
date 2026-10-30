@@ -2,7 +2,6 @@
 //!
 //! Hardware Audit Invariant: The Allwinner T113-S3 bonds out a single Cadence HiFi4 DSP
 //! operating at $600\text{ MHz}$ mapped via hardware Message Box (`MSGBOX` at `0x0300_3000`).
-//! (The XuanTie C906 RISC-V core present in D1s/F133 silicon is NOT bonded out and is never used.)
 //!
 //! Processing $3.2\text{ kHz}$ `LIS2DW12TR` accelerometer telemetry streamed from the Toolhead E-Board,
 //! this module computes the real-time structural residual acceleration error vector:
@@ -152,7 +151,12 @@ impl StftSpectralPeakAnalyzer {
     }
 
     /// Evaluates the Goertzel spectral power at `target_freq_hz` across a 256-sample buffer.
-    pub fn goertzel_power(samples: &[f32; 256], start_idx: usize, sample_rate_hz: f32, target_freq_hz: f32) -> f32 {
+    pub fn goertzel_power(
+        samples: &[f32; 256],
+        start_idx: usize,
+        sample_rate_hz: f32,
+        target_freq_hz: f32,
+    ) -> f32 {
         let omega = 2.0 * PI * target_freq_hz / sample_rate_hz;
         let coeff = 2.0 * cos_f32(omega);
         let mut s_prev = 0.0f32;
@@ -183,12 +187,14 @@ impl StftSpectralPeakAnalyzer {
 
         for f_int in 20..=120 {
             let freq = f_int as f32;
-            let px = Self::goertzel_power(&self.window_ex, self.write_idx, self.sample_rate_hz, freq);
+            let px =
+                Self::goertzel_power(&self.window_ex, self.write_idx, self.sample_rate_hz, freq);
             if px > best_px {
                 best_px = px;
                 best_fx_hz = freq;
             }
-            let py = Self::goertzel_power(&self.window_ey, self.write_idx, self.sample_rate_hz, freq);
+            let py =
+                Self::goertzel_power(&self.window_ey, self.write_idx, self.sample_rate_hz, freq);
             if py > best_py {
                 best_py = py;
                 best_fy_hz = freq;
@@ -198,4 +204,3 @@ impl StftSpectralPeakAnalyzer {
         rls_tracker.update_rls_sample(latest_a_meas, latest_q_ddot_ref, best_fx_hz, best_fy_hz)
     }
 }
-

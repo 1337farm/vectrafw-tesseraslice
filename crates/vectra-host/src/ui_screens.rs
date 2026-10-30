@@ -13,11 +13,11 @@
 //! - Binary PPM export (`P6 480 272 255`) for headless test verification and UI snapshot capture.
 
 extern crate alloc;
+use crate::peripherals::Gt911TouchPoint;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use crate::peripherals::Gt911TouchPoint;
 
 pub const LCD_WIDTH: usize = 480;
 pub const LCD_HEIGHT: usize = 272;
@@ -44,7 +44,11 @@ pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
 #[inline(always)]
 fn float_diff_abs(a: f32, b: f32) -> f32 {
     let diff = a - b;
-    if diff < 0.0 { -diff } else { diff }
+    if diff < 0.0 {
+        -diff
+    } else {
+        diff
+    }
 }
 
 /// 7 Top-Level Touchscreen Screens on the Flashforge Adventurer 5M.
@@ -112,6 +116,24 @@ pub struct FramebufferRgb565 {
     pub pixels: Vec<u16>,
 }
 
+impl Default for FramebufferRgb565 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Progress-bar geometry and colours.
+#[derive(Clone, Copy, Debug)]
+pub struct ProgressBarSpec {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub ratio: f32,
+    pub fg: u16,
+    pub bg: u16,
+}
+
 impl FramebufferRgb565 {
     pub fn new() -> Self {
         Self {
@@ -147,9 +169,18 @@ impl FramebufferRgb565 {
     }
 
     /// Draws a progress bar within `(x, y, w, h)`.
-    pub fn draw_progress_bar(&mut self, x: u16, y: u16, w: u16, h: u16, ratio: f32, fg: u16, bg: u16) {
+    pub fn draw_progress_bar(&mut self, bar: ProgressBarSpec) {
+        let ProgressBarSpec {
+            x,
+            y,
+            w,
+            h,
+            ratio,
+            fg,
+            bg,
+        } = bar;
         self.fill_rect(x, y, w, h, bg);
-        let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio };
+        let clamped = ratio.clamp(0.0, 1.0);
         let filled_w = ((w as f32) * clamped) as u16;
         if filled_w > 0 {
             self.fill_rect(x, y, filled_w, h, fg);
@@ -251,6 +282,12 @@ pub struct UiScreenRouter {
     pub file_list: Vec<String>,
 }
 
+impl Default for UiScreenRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UiScreenRouter {
     /// Initializes the router on the `Dashboard` screen with factory defaults.
     pub fn new() -> Self {
@@ -308,18 +345,18 @@ impl UiScreenRouter {
         match self.active_screen {
             UiScreenId::Dashboard => {
                 // Preheat PLA button (16, 185, 130, 42)
-                if x >= 16 && x <= 146 && y >= 185 && y <= 227 {
+                if (16..=146).contains(&x) && (185..=227).contains(&y) {
                     return Some(UiScreenId::Dashboard);
                 }
                 // Quick Slice button (330, 185, 130, 42)
-                if x >= 330 && x <= 460 && y >= 185 && y <= 227 {
+                if (330..=460).contains(&x) && (185..=227).contains(&y) {
                     self.active_screen = UiScreenId::SlicerIntent;
                     return Some(UiScreenId::SlicerIntent);
                 }
             }
             UiScreenId::FileBrowser => {
                 // File list selection rows (Y = 44..176)
-                if y >= 44 && y <= 176 && !self.file_list.is_empty() {
+                if (44..=176).contains(&y) && !self.file_list.is_empty() {
                     let row = ((y - 44) / 32) as usize;
                     if row < self.file_list.len() {
                         self.selected_file_index = row;
@@ -327,88 +364,88 @@ impl UiScreenRouter {
                     }
                 }
                 // Prev button (20..100, 190..230)
-                if x >= 20 && x <= 100 && y >= 190 && y <= 230 {
+                if (20..=100).contains(&x) && (190..=230).contains(&y) {
                     self.selected_file_index = self.selected_file_index.saturating_sub(1);
                     return Some(UiScreenId::FileBrowser);
                 }
                 // Next button (120..200, 190..230)
-                if x >= 120 && x <= 200 && y >= 190 && y <= 230 {
+                if (120..=200).contains(&x) && (190..=230).contains(&y) {
                     if !self.file_list.is_empty() {
-                        self.selected_file_index = (self.selected_file_index + 1)
-                            .min(self.file_list.len() - 1);
+                        self.selected_file_index =
+                            (self.selected_file_index + 1).min(self.file_list.len() - 1);
                     }
                     return Some(UiScreenId::FileBrowser);
                 }
                 // Slice & Print selected file (240..460, 190..230)
-                if x >= 240 && x <= 460 && y >= 190 && y <= 230 {
+                if (240..=460).contains(&x) && (190..=230).contains(&y) {
                     self.active_screen = UiScreenId::SlicerIntent;
                     return Some(UiScreenId::SlicerIntent);
                 }
             }
             UiScreenId::MotionJog => {
                 // Step size buttons: 0.1mm (20..90), 1.0mm (100..170), 10.0mm (180..260) at Y=190..230
-                if y >= 190 && y <= 230 {
-                    if x >= 20 && x <= 90 {
+                if (190..=230).contains(&y) {
+                    if (20..=90).contains(&x) {
                         self.jog_step_mm = 0.1;
                         return Some(UiScreenId::MotionJog);
-                    } else if x >= 100 && x <= 170 {
+                    } else if (100..=170).contains(&x) {
                         self.jog_step_mm = 1.0;
                         return Some(UiScreenId::MotionJog);
-                    } else if x >= 180 && x <= 260 {
+                    } else if (180..=260).contains(&x) {
                         self.jog_step_mm = 10.0;
                         return Some(UiScreenId::MotionJog);
                     }
                 }
                 // Home All button (330..450, 190..230)
-                if x >= 330 && x <= 450 && y >= 190 && y <= 230 {
+                if (330..=450).contains(&x) && (190..=230).contains(&y) {
                     return Some(UiScreenId::MotionJog);
                 }
             }
             UiScreenId::Calibration => {
                 // Probe Bed 5x5 (260..450, 60..100)
-                if x >= 260 && x <= 450 && y >= 60 && y <= 100 {
+                if (260..=450).contains(&x) && (60..=100).contains(&y) {
                     return Some(UiScreenId::Calibration);
                 }
                 // Tare Strain U7 (260..450, 115..155)
-                if x >= 260 && x <= 450 && y >= 115 && y <= 155 {
+                if (260..=450).contains(&x) && (115..=155).contains(&y) {
                     return Some(UiScreenId::Calibration);
                 }
             }
             UiScreenId::SlicerIntent => {
                 // Sliders across X=130..430
-                if x >= 130 && x <= 430 {
+                if (130..=430).contains(&x) {
                     let pct = (((x - 130) as u32 * 100) / 300).min(100) as u8;
                     // Strength Slider (Y = 60..86)
-                    if y >= 60 && y <= 86 {
+                    if (60..=86).contains(&y) {
                         self.w_strength_pct = pct;
                         return Some(UiScreenId::SlicerIntent);
                     }
                     // Speed Slider (Y = 100..126)
-                    if y >= 100 && y <= 126 {
+                    if (100..=126).contains(&y) {
                         self.w_speed_pct = pct;
                         return Some(UiScreenId::SlicerIntent);
                     }
                     // Accuracy Slider (Y = 140..166)
-                    if y >= 140 && y <= 166 {
+                    if (140..=166).contains(&y) {
                         self.w_accuracy_pct = pct;
                         return Some(UiScreenId::SlicerIntent);
                     }
                 }
                 // JIT Slice & Print button (140..340, 190..230)
-                if x >= 140 && x <= 340 && y >= 190 && y <= 230 {
+                if (140..=340).contains(&x) && (190..=230).contains(&y) {
                     self.active_screen = UiScreenId::Dashboard;
                     return Some(UiScreenId::Dashboard);
                 }
             }
             UiScreenId::NetworkSettings => {
                 // Reconnect / Toggle Wi-Fi (20..220, 190..230)
-                if x >= 20 && x <= 220 && y >= 190 && y <= 230 {
+                if (20..=220).contains(&x) && (190..=230).contains(&y) {
                     return Some(UiScreenId::NetworkSettings);
                 }
             }
             UiScreenId::EmergencyFault => {
                 // Reset / Clear Fault button (140..340, 185..230)
-                if x >= 140 && x <= 340 && y >= 185 && y <= 230 {
+                if (140..=340).contains(&x) && (185..=230).contains(&y) {
                     self.active_screen = UiScreenId::Dashboard;
                     self.fault_banner = String::from("NO ACTIVE FAULTS");
                     return Some(UiScreenId::Dashboard);
@@ -494,7 +531,15 @@ impl UiScreenRouter {
         fb.draw_u32_8x8(130, 54, state.hotend_target_c as u32, COLOR_TEXT_WHITE);
         fb.draw_text_8x8(160, 54, b"C", COLOR_TEXT_MUTED);
         let hotend_ratio = state.hotend_actual_c / 280.0;
-        fb.draw_progress_bar(26, 88, 196, 14, hotend_ratio, COLOR_WARN_AMBER, COLOR_PANEL_CARD_LIGHT);
+        fb.draw_progress_bar(ProgressBarSpec {
+            x: 26,
+            y: 88,
+            w: 196,
+            h: 14,
+            ratio: hotend_ratio,
+            fg: COLOR_WARN_AMBER,
+            bg: COLOR_PANEL_CARD_LIGHT,
+        });
 
         // Bed Card (248, 46, 216, 68)
         fb.fill_rect(248, 46, 216, 68, COLOR_PANEL_CARD);
@@ -504,7 +549,15 @@ impl UiScreenRouter {
         fb.draw_u32_8x8(340, 54, state.bed_target_c as u32, COLOR_TEXT_WHITE);
         fb.draw_text_8x8(370, 54, b"C", COLOR_TEXT_MUTED);
         let bed_ratio = state.bed_actual_c / 110.0;
-        fb.draw_progress_bar(258, 88, 196, 14, bed_ratio, COLOR_ACCENT_CYAN, COLOR_PANEL_CARD_LIGHT);
+        fb.draw_progress_bar(ProgressBarSpec {
+            x: 258,
+            y: 88,
+            w: 196,
+            h: 14,
+            ratio: bed_ratio,
+            fg: COLOR_ACCENT_CYAN,
+            bg: COLOR_PANEL_CARD_LIGHT,
+        });
 
         // Printing Progress Card (16, 122, 448, 54)
         fb.fill_rect(16, 122, 448, 54, COLOR_PANEL_CARD);
@@ -520,7 +573,15 @@ impl UiScreenRouter {
         } else {
             0.0
         };
-        fb.draw_progress_bar(26, 152, 428, 14, prog, COLOR_SAFE_GREEN, COLOR_PANEL_CARD_LIGHT);
+        fb.draw_progress_bar(ProgressBarSpec {
+            x: 26,
+            y: 152,
+            w: 428,
+            h: 14,
+            ratio: prog,
+            fg: COLOR_SAFE_GREEN,
+            bg: COLOR_PANEL_CARD_LIGHT,
+        });
 
         // Action Buttons
         fb.fill_rect(16, 186, 130, 42, COLOR_PANEL_CARD);
@@ -596,14 +657,63 @@ impl UiScreenRouter {
         let s10 = float_diff_abs(self.jog_step_mm, 1.0) < 0.05;
         let s100 = float_diff_abs(self.jog_step_mm, 10.0) < 0.05;
 
-        fb.fill_rect(20, 186, 70, 38, if s01 { COLOR_ACCENT_CYAN } else { COLOR_PANEL_CARD });
-        fb.draw_text_8x8(32, 202, b"0.1MM", if s01 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE });
+        fb.fill_rect(
+            20,
+            186,
+            70,
+            38,
+            if s01 {
+                COLOR_ACCENT_CYAN
+            } else {
+                COLOR_PANEL_CARD
+            },
+        );
+        fb.draw_text_8x8(
+            32,
+            202,
+            b"0.1MM",
+            if s01 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE },
+        );
 
-        fb.fill_rect(100, 186, 70, 38, if s10 { COLOR_ACCENT_CYAN } else { COLOR_PANEL_CARD });
-        fb.draw_text_8x8(112, 202, b"1.0MM", if s10 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE });
+        fb.fill_rect(
+            100,
+            186,
+            70,
+            38,
+            if s10 {
+                COLOR_ACCENT_CYAN
+            } else {
+                COLOR_PANEL_CARD
+            },
+        );
+        fb.draw_text_8x8(
+            112,
+            202,
+            b"1.0MM",
+            if s10 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE },
+        );
 
-        fb.fill_rect(180, 186, 80, 38, if s100 { COLOR_ACCENT_CYAN } else { COLOR_PANEL_CARD });
-        fb.draw_text_8x8(190, 202, b"10.0MM", if s100 { COLOR_BG_DARK } else { COLOR_TEXT_WHITE });
+        fb.fill_rect(
+            180,
+            186,
+            80,
+            38,
+            if s100 {
+                COLOR_ACCENT_CYAN
+            } else {
+                COLOR_PANEL_CARD
+            },
+        );
+        fb.draw_text_8x8(
+            190,
+            202,
+            b"10.0MM",
+            if s100 {
+                COLOR_BG_DARK
+            } else {
+                COLOR_TEXT_WHITE
+            },
+        );
     }
 
     fn render_calibration(&self, fb: &mut FramebufferRgb565, state: &UiDashboardState) {
@@ -641,19 +751,43 @@ impl UiScreenRouter {
         fb.draw_text_8x8(20, 68, b"STRENGTH:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(100, 68, self.w_strength_pct as u32, COLOR_ACCENT_CYAN);
         let str_ratio = (self.w_strength_pct as f32) / 100.0;
-        fb.draw_progress_bar(130, 64, 300, 22, str_ratio, COLOR_ACCENT_CYAN, COLOR_PANEL_CARD);
+        fb.draw_progress_bar(ProgressBarSpec {
+            x: 130,
+            y: 64,
+            w: 300,
+            h: 22,
+            ratio: str_ratio,
+            fg: COLOR_ACCENT_CYAN,
+            bg: COLOR_PANEL_CARD,
+        });
 
         // 2. Speed Slider (Y = 100..126)
         fb.draw_text_8x8(20, 108, b"SPEED:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(100, 108, self.w_speed_pct as u32, COLOR_SAFE_GREEN);
         let spd_ratio = (self.w_speed_pct as f32) / 100.0;
-        fb.draw_progress_bar(130, 104, 300, 22, spd_ratio, COLOR_SAFE_GREEN, COLOR_PANEL_CARD);
+        fb.draw_progress_bar(ProgressBarSpec {
+            x: 130,
+            y: 104,
+            w: 300,
+            h: 22,
+            ratio: spd_ratio,
+            fg: COLOR_SAFE_GREEN,
+            bg: COLOR_PANEL_CARD,
+        });
 
         // 3. Accuracy Slider (Y = 140..166)
         fb.draw_text_8x8(20, 148, b"ACCURACY:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(100, 148, self.w_accuracy_pct as u32, COLOR_WARN_AMBER);
         let acc_ratio = (self.w_accuracy_pct as f32) / 100.0;
-        fb.draw_progress_bar(130, 144, 300, 22, acc_ratio, COLOR_WARN_AMBER, COLOR_PANEL_CARD);
+        fb.draw_progress_bar(ProgressBarSpec {
+            x: 130,
+            y: 144,
+            w: 300,
+            h: 22,
+            ratio: acc_ratio,
+            fg: COLOR_WARN_AMBER,
+            bg: COLOR_PANEL_CARD,
+        });
 
         // Action Button: JIT Slice & Print
         fb.fill_rect(140, 186, 200, 42, COLOR_SAFE_GREEN);
@@ -695,7 +829,12 @@ impl UiScreenRouter {
     fn render_emergency_fault(&self, fb: &mut FramebufferRgb565, state: &UiDashboardState) {
         // Red Emergency Banner (16, 46, 448, 126)
         fb.fill_rect(16, 46, 448, 126, COLOR_FAULT_RED);
-        fb.draw_text_8x8(32, 60, b"*** SAFETY KERNEL EMERGENCY SHUTDOWN ***", COLOR_TEXT_WHITE);
+        fb.draw_text_8x8(
+            32,
+            60,
+            b"*** SAFETY KERNEL EMERGENCY SHUTDOWN ***",
+            COLOR_TEXT_WHITE,
+        );
 
         fb.draw_text_8x8(32, 84, b"FAULT CODE:", COLOR_TEXT_WHITE);
         fb.draw_u32_8x8(130, 84, state.fault_code as u32, COLOR_TEXT_WHITE);
@@ -703,7 +842,12 @@ impl UiScreenRouter {
         fb.draw_text_8x8(32, 108, b"MSG:", COLOR_TEXT_WHITE);
         fb.draw_text_8x8(70, 108, self.fault_banner.as_bytes(), COLOR_TEXT_WHITE);
 
-        fb.draw_text_8x8(32, 132, b"ALL POWER GATES & STEP-DMA FORCED OFF", COLOR_TEXT_WHITE);
+        fb.draw_text_8x8(
+            32,
+            132,
+            b"ALL POWER GATES & STEP-DMA FORCED OFF",
+            COLOR_TEXT_WHITE,
+        );
 
         // Reset Button
         fb.fill_rect(140, 186, 200, 42, COLOR_PANEL_CARD);

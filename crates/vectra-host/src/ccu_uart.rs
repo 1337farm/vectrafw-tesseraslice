@@ -8,8 +8,8 @@
 //!   Toolhead E-Board) and `/dev/ttyS5` (`0x0250_1400`, Mainboard Motion MCU), achieving
 //!   $228,658.53\text{ baud}$ ($-0.756\%$ error, well inside the $\pm 2.5\%$ receiver margin).
 
-use core::ptr::write_volatile;
 use crate::boot::memory_barrier_dsb;
+use core::ptr::write_volatile;
 use vectra_core::hardware_map::t113_s3::*;
 
 /// 16550 UART Register Offsets (Allwinner T113-S3 `UART1` / `UART5`).
