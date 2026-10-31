@@ -1446,7 +1446,8 @@ fn test_feat23_01_e2e_test_suite_harness_present() {
 
 #[test]
 fn test_feat23_02_e2e_test_suite_covers_all_4_tiers() {
-    let infra = workspace_root().join("TEST_INFRA.md");
+    // TEST_INFRA.md is located at docs/testing/TEST_INFRA.md per the test infrastructure spec
+    let infra = workspace_root().join("docs/testing/TEST_INFRA.md");
     let content = std::fs::read_to_string(infra).unwrap();
     assert!(
         content.contains("Tier 1")

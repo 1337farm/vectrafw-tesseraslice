@@ -12,7 +12,10 @@ import os
 import sys
 import json
 import html
+import gzip
+import shutil
 import logging
+import threading
 from datetime import datetime, timezone
 from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
 
@@ -41,6 +44,43 @@ logger = logging.getLogger("ViewerServer")
 recent_errors = []
 MAX_RECENT_ERRORS = 50
 
+# Guarded, freshness-checked gzip transcode cache. A stale .gz next to a
+# regenerated .vir used to be served silently, which made the browser render an
+# entirely different slice than the file on disk.
+_gzip_lock = threading.Lock()
+GZIP_MIN_BYTES = 4096
+GZIP_LEVEL = 6
+
+
+def ensure_gzip(path):
+    """Return a .gz path newer than `path`, building it atomically if needed."""
+    gz_path = path + ".gz"
+    try:
+        src = os.stat(path)
+        if os.path.isfile(gz_path):
+            dst = os.stat(gz_path)
+            if dst.st_size > 0 and dst.st_mtime >= src.st_mtime:
+                return gz_path
+
+        with _gzip_lock:
+            src = os.stat(path)
+            if os.path.isfile(gz_path):
+                dst = os.stat(gz_path)
+                if dst.st_size > 0 and dst.st_mtime >= src.st_mtime:
+                    return gz_path
+
+            tmp = "%s.tmp%d" % (gz_path, os.getpid())
+            with open(path, "rb") as src_f, gzip.open(tmp, "wb", compresslevel=GZIP_LEVEL) as dst_f:
+                shutil.copyfileobj(src_f, dst_f, 1 << 20)
+            if os.path.getsize(path) != src.st_size:
+                os.unlink(tmp)
+                return None
+            os.replace(tmp, gz_path)
+        return gz_path
+    except OSError as exc:
+        logger.warning("gzip transcode failed for %s: %s", path, exc)
+        return None
+
 class ErrorReportingHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -58,32 +98,45 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         return super().translate_path(clean_path)
 
     def send_head(self):
-        """Common code for GET and HEAD commands, with transparent .gz fallback."""
+        """Common code for GET and HEAD commands, with transparent gzip."""
         path = self.translate_path(self.path)
         accept_encoding = self.headers.get("Accept-Encoding", "")
 
-        # Check if client supports gzip and a pre-compressed .gz file exists
-        if "gzip" in accept_encoding and os.path.isfile(path + ".gz") and not path.endswith(".gz"):
-            gz_path = path + ".gz"
-            try:
-                f = open(gz_path, "rb")
-            except OSError:
-                self.send_error(404, "File not found")
-                return None
-
-            try:
-                fs = os.fstat(f.fileno())
-                content_type = self.guess_type(path)
-                self.send_response(200)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Encoding", "gzip")
-                self.send_header("Content-Length", str(fs[6]))
-                self.send_header("Last-Modified", self.date_time_string(fs.st_mtime))
-                self.end_headers()
-                return f
-            except Exception:
-                f.close()
-                raise
+        # Serve (and if needed rebuild) a gzip copy for large static assets.
+        # Revalidation via ETag keeps reloads free while never serving stale data.
+        if ("gzip" in accept_encoding
+                and not path.endswith(".gz")
+                and os.path.isfile(path)
+                and os.path.getsize(path) >= GZIP_MIN_BYTES):
+            gz_path = ensure_gzip(path)
+            if gz_path:
+                try:
+                    f = open(gz_path, "rb")
+                except OSError:
+                    f = None
+                if f:
+                    try:
+                        fs = os.fstat(f.fileno())
+                        etag = '"%x-%x"' % (int(fs.st_mtime), fs.st_size)
+                        if self.headers.get("If-None-Match") == etag:
+                            self.send_response(304)
+                            self.send_header("ETag", etag)
+                            self.send_header("Vary", "Accept-Encoding")
+                            f.close()
+                            self.end_headers()
+                            return None
+                        self.send_response(200)
+                        self.send_header("Content-Type", self.guess_type(path))
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Content-Length", str(fs[6]))
+                        self.send_header("Last-Modified", self.date_time_string(fs.st_mtime))
+                        self.send_header("ETag", etag)
+                        self.send_header("Vary", "Accept-Encoding")
+                        self.end_headers()
+                        return f
+                    except Exception:
+                        f.close()
+                        raise
 
         return super().send_head()
 
@@ -92,7 +145,8 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range")
-        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        # Store, but always revalidate: full .vir reloads become 304s.
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
 

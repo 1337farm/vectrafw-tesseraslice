@@ -34,22 +34,22 @@ impl WorkQueue {
             error_message: None,
         };
 
-        sqlx::query!(
+        sqlx::query(
             r#"
             INSERT INTO work_items (id, title, description, priority, category, metadata, status, created_at, updated_at, error_message)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            "#,
-            item.id.to_string(),
-            item.title,
-            item.description,
-            item.priority as i32,
-            item.category as i32,
-            serde_json::to_string(&item.metadata)?,
-            item.status as i32,
-            item.created_at.to_rfc3339(),
-            item.updated_at.to_rfc3339(),
-            item.error_message
+            "#
         )
+        .bind(item.id.to_string())
+        .bind(item.title.clone())
+        .bind(item.description.clone())
+        .bind(item.priority as i32)
+        .bind(item.category as i32)
+        .bind(serde_json::to_string(&item.metadata)?)
+        .bind(item.status as i32)
+        .bind(item.created_at.to_rfc3339())
+        .bind(item.updated_at.to_rfc3339())
+        .bind(item.error_message.clone())
         .execute(&self.pool)
         .await?;
 
@@ -57,8 +57,8 @@ impl WorkQueue {
     }
 
     /// Get all pending work items
-    pub async fn get_pending(&self) -> Result<Vec<sqlx::sqlite::SqliteRow>> {
-        let rows = sqlx::query(
+    pub async fn get_pending(&self) -> Result<Vec<WorkItem>> {
+        let rows = sqlx::query_as(
             "SELECT * FROM work_items WHERE status = ? ORDER BY priority DESC, created_at ASC"
         )
         .bind(WorkStatus::Pending as i32)
@@ -70,8 +70,7 @@ impl WorkQueue {
 
     /// Get all work items for status display
     pub async fn get_all(&self) -> Result<Vec<WorkItem>> {
-        let rows = sqlx::query_as!(
-            WorkItem,
+        let rows = sqlx::query_as(
             "SELECT * FROM work_items ORDER BY created_at DESC"
         )
         .fetch_all(&self.pool)
@@ -83,12 +82,12 @@ impl WorkQueue {
     /// Mark item as processing
     pub async fn mark_processing(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query!(
-            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?",
-            WorkStatus::Processing as i32,
-            now.to_rfc3339(),
-            id.to_string()
+        sqlx::query(
+            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
         )
+        .bind(WorkStatus::Processing as i32)
+        .bind(now.to_rfc3339())
+        .bind(id.to_string())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -97,12 +96,12 @@ impl WorkQueue {
     /// Mark item as completed
     pub async fn mark_completed(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query!(
-            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?",
-            WorkStatus::Completed as i32,
-            now.to_rfc3339(),
-            id.to_string()
+        sqlx::query(
+            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
         )
+        .bind(WorkStatus::Completed as i32)
+        .bind(now.to_rfc3339())
+        .bind(id.to_string())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -111,13 +110,13 @@ impl WorkQueue {
     /// Mark item as failed
     pub async fn mark_failed(&self, id: &Uuid, error: &str) -> Result<()> {
         let now = Utc::now();
-        sqlx::query!(
-            "UPDATE work_items SET status = ?, updated_at = ?, error_message = ? WHERE id = ?",
-            WorkStatus::Failed as i32,
-            now.to_rfc3339(),
-            error,
-            id.to_string()
+        sqlx::query(
+            "UPDATE work_items SET status = ?, updated_at = ?, error_message = ? WHERE id = ?"
         )
+        .bind(WorkStatus::Failed as i32)
+        .bind(now.to_rfc3339())
+        .bind(error)
+        .bind(id.to_string())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -125,7 +124,7 @@ impl WorkQueue {
 
     /// Get queue statistics
     pub async fn get_stats(&self) -> Result<QueueStats> {
-        let row = sqlx::query!(
+        let row = sqlx::query(
             "SELECT 
                 COUNT(CASE WHEN status = 0 THEN 1 END) as pending,
                 COUNT(CASE WHEN status = 1 THEN 1 END) as processing,
@@ -137,10 +136,10 @@ impl WorkQueue {
         .await?;
 
         Ok(QueueStats {
-            pending: row.pending.unwrap_or(0) as usize,
-            processing: row.processing.unwrap_or(0) as usize,
-            completed_today: row.completed_today.unwrap_or(0) as u64,
-            failed_today: row.failed_today.unwrap_or(0) as u64,
+            pending: row.try_get::<i64, _>("pending").unwrap_or(0) as usize,
+            processing: row.try_get::<i64, _>("processing").unwrap_or(0) as usize,
+            completed_today: row.try_get::<i64, _>("completed_today").unwrap_or(0) as u64,
+            failed_today: row.try_get::<i64, _>("failed_today").unwrap_or(0) as u64,
         })
     }
 }

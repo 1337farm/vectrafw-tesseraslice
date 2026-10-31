@@ -60,7 +60,7 @@ class BufferAttribute {
 }
 
 class BufferGeometry {
-  constructor() { this.attributes = {}; this.drawRange = { start: 0, count: Infinity }; }
+  constructor() { this.attributes = {}; this.drawRange = { start: 0, count: Infinity }; this.userData = {}; }
   setAttribute(name, attr) { this.attributes[name] = attr; return this; }
   getAttribute(name) { return this.attributes[name]; }
   setDrawRange(start, count) { this.drawRange = { start, count }; return this; }
@@ -75,7 +75,15 @@ class BufferGeometry {
   scale() { return this; }
   center() { return this; }
   clone() { return this; }
-  setIndex() { return this; }
+  setIndex(i) { this.index = i; return this; }
+}
+
+class InstancedBufferGeometry extends BufferGeometry {
+  constructor() { super(); this.instanceCount = 0; }
+}
+
+class InstancedBufferAttribute extends BufferAttribute {
+  constructor(array, itemSize, normalized) { super(array, itemSize, normalized); this.meshPerAttribute = 1; }
 }
 
 class Object3D {
@@ -161,6 +169,8 @@ const THREE = {
   BufferAttribute,
   Float32BufferAttribute: BufferAttribute,
   BufferGeometry,
+  InstancedBufferGeometry,
+  InstancedBufferAttribute,
   Group,
   Scene,
   Mesh,
@@ -399,8 +409,10 @@ function loadViewerContext(htmlPath) {
   if (scripts.length < 2) throw new Error('expected the inline scripts, got ' + scripts.length);
 
   const context = vm.createContext(sandbox);
-  // spline_tess.js is a plain UMD script; load it the same way the page does.
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'spline_tess.js'), 'utf8'), context, { filename: 'spline_tess.js' });
+  // Local UMD modules load in the same order as the page's <script src> tags.
+  for (const mod of ['bead_physics.js', 'bead_material.js', 'spline_tess.js']) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, mod), 'utf8'), context, { filename: mod });
+  }
   for (let i = 0; i < scripts.length; i++) {
     vm.runInContext(scripts[i], context, { filename: `index.html<script ${i}>` });
   }
@@ -461,8 +473,11 @@ function main() {
         out.trvVerts += entry.totalTravelVerts;
         if (entry.extrusionMesh) {
           const g = entry.extrusionMesh.geometry;
-          out.extBytes += g.attributes.position.array.byteLength + g.attributes.color.array.byteLength +
-            (g.attributes.normal ? g.attributes.normal.array.byteLength : 0);
+          for (const name of Object.keys(g.attributes)) {
+            out.extBytes += g.attributes[name].array.byteLength;
+          }
+          out.instances = (out.instances || 0) + (g.instanceCount || 0);
+          out.triangles = (out.triangles || 0) + (g.instanceCount || 0) * 12;
         }
         if (entry.travelMesh) {
           const g = entry.travelMesh.geometry;
@@ -489,10 +504,11 @@ function main() {
   console.log(`benchy.vir: ${layerCount} layers, ${out.moves} render moves ` +
     `(${(out.moves / layerCount).toFixed(1)}/layer)`);
   console.log(`\n--- GPU payload (all ${layerCount} layers, volumetric mode) ---`);
-  console.log(`  extrusion vertices : ${out.extVerts.toLocaleString()}`);
-  console.log(`  travel vertices    : ${out.trvVerts.toLocaleString()}`);
-  console.log(`  extrusion buffers  : ${(out.extBytes / 1048576).toFixed(1)} MB ` +
-    `(${(out.extBytes / Math.max(1, out.extVerts)).toFixed(1)} B/vertex)`);
+  console.log(`  bead instances      : ${out.extVerts.toLocaleString()}`);
+  console.log(`  bead triangles      : ${(out.triangles || 0).toLocaleString()} (12/instance)`);
+  console.log(`  travel vertices     : ${out.trvVerts.toLocaleString()}`);
+  console.log(`  extrusion buffers   : ${(out.extBytes / 1048576).toFixed(1)} MB ` +
+    `(${(out.extBytes / Math.max(1, out.extVerts)).toFixed(1)} B/instance)`);
   console.log(`  travel buffers     : ${(out.trvBytes / 1048576).toFixed(1)} MB`);
   console.log(`  draw-call objects  : ${out.meshes} (${out.instanced} instanced seam meshes, ` +
     `${out.seamInstances} markers)`);
@@ -505,8 +521,8 @@ function main() {
   const failures = [];
   if (out.extVerts === 0) failures.push('no extrusion vertices produced');
   if (out.trvVerts === 0) failures.push('no travel vertices produced');
-  const bytesPerVertex = out.extBytes / Math.max(1, out.extVerts);
-  if (bytesPerVertex > 20) failures.push(`extrusion vertex is ${bytesPerVertex.toFixed(1)} B, expected <= 20 (8-bit normals/colors)`);
+  const bytesPerInstance = out.extBytes / Math.max(1, out.extVerts);
+  if (bytesPerInstance > 110) failures.push(`bead instance is ${bytesPerInstance.toFixed(1)} B, expected <= 110`);
   whenTrue(out.instanced <= layerCount * 2, 'seam meshes are batched per layer', failures);
   if (out.meshes > layerCount * 4 + 8) failures.push(`${out.meshes} draw objects for ${layerCount} layers is too many`);
 

@@ -1,6 +1,6 @@
 //! LLM Agent for task decomposition
 
-use super::models::{WorkItem, DecomposedClaim, DecompositionRequest, DecompositionResponse, DecompositionResponse, ClaimSummary};
+use super::models::{WorkItem, DecomposedClaim, DecompositionRequest, DecompositionResponse, ClaimSummary};
 use anyhow::Result;
 use reqwest::Client;
 use serde_json::json;
@@ -150,7 +150,7 @@ Your task: Decompose work items into ATOMIC, VERIFIABLE claims for a CLAIMS_LEDG
 }
 
 Output ONLY valid JSON. No markdown, no extra text.
-"#
+"#.to_string()
     }
 
     fn build_decomposition_prompt(&self, request: &crate::models::DecompositionRequest) -> String {

@@ -1355,6 +1355,8 @@
   <!-- Three.js & OrbitControls via CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js" crossorigin="anonymous"></script>
+  <script src="bead_physics.js"></script>
+  <script src="bead_material.js"></script>
   <script src="spline_tess.js"></script>
   <script src="arch_visualizer.js"></script>
 </head>
@@ -1702,10 +1704,44 @@
               <span>Dynamic Squish & Droop</span>
             </label>
             <label class="toggle-chip">
+              <input type="checkbox" id="chk-print-physics" checked>
+              <div class="color-dot" style="background:#ff79c6;"></div>
+              <span>Print Physics (Flow/Ooze)</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-wave-stabilizer" checked>
+              <div class="color-dot" style="background:#8be9fd;"></div>
+              <span>Shaper Ringing</span>
+            </label>
+            <label class="toggle-chip">
               <input type="checkbox" id="chk-nozzle-indicator" checked>
               <div class="color-dot" style="background:#ff5555;"></div>
               <span>Nozzle Toolhead</span>
             </label>
+          </div>
+        </div>
+
+        <!-- Machine Profile driving bead physics -->
+        <div class="card">
+          <div class="card-title">Machine Profile · Bead Physics</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;">
+            <span style="color:var(--text-muted);">Nozzle / Filament</span>
+            <span id="stat-machine-nozzle" style="color:#8be9fd;font-weight:600;">0.40 / 1.75 mm</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:2px;">
+            <span style="color:var(--text-muted);">Max flow / Accel</span>
+            <span id="stat-machine-flow" style="color:#50fa7b;font-weight:600;">15 mm³/s / 20000 mm/s²</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:2px;">
+            <span style="color:var(--text-muted);">Pressure Advance</span>
+            <span id="stat-machine-pa" style="color:#f1fa8c;font-weight:600;">0.035 s</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:2px;">
+            <span style="color:var(--text-muted);">Input Shaper (X/Y)</span>
+            <span id="stat-machine-shaper" style="color:#ff79c6;font-weight:600;">MZV 45 / 42 Hz</span>
+          </div>
+          <div style="margin-top:4px;font-size:10px;color:#a6adc8;line-height:1.35;background:rgba(255,255,255,0.03);padding:5px;border-radius:4px;">
+            Bead width/height follow volumetric flow, melt-pressure lag, retraction and the configured input shaper. Under-extrusion thins the bead; pressure blobs, seam bumps, corner scrub and travel ooze are simulated.
           </div>
         </div>
 
@@ -2211,31 +2247,26 @@ function createNozzleIndicator(nozzleSize = '0.4') {
 }
 createNozzleIndicator();
 
-// Dedicated dynamic meshes for progressively extruding the active segment up to the nozzle orifice
-let activeExtrusionMesh = null;
+// Dedicated dynamic meshes for the progressive nozzle segment. The volumetric
+// tip reuses the static per-layer instance (only its end point is rewritten),
+// so there is no separate bead mesh to allocate or draw.
 let activeLineMesh = null;
 let activeTravelMesh = null;
 
+// One shared PBR material for every bead layer and for the live tip.
+let sharedBeadMaterial = null;
+function getBeadMaterial() {
+  if (!sharedBeadMaterial) {
+    sharedBeadMaterial = BeadMaterial.createMaterial(THREE);
+    // Never disposed by invalidateLayerMeshCache(): one program for all layers.
+    sharedBeadMaterial.userData = { isShared: true };
+  }
+  return sharedBeadMaterial;
+}
+
 function initActiveSegmentMeshes() {
-  if (activeExtrusionMesh && scene) scene.remove(activeExtrusionMesh);
   if (activeLineMesh && scene) scene.remove(activeLineMesh);
   if (activeTravelMesh && scene) scene.remove(activeTravelMesh);
-
-  // Volumetric active bead mesh (18 vertices = 6 triangles)
-  const volGeom = new THREE.BufferGeometry();
-  volGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  volGeom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(18 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  volGeom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(18 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  const volMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.35,
-    metalness: 0.15,
-    side: THREE.DoubleSide
-  });
-  activeExtrusionMesh = new THREE.Mesh(volGeom, volMat);
-  activeExtrusionMesh.visible = false;
-  activeExtrusionMesh.frustumCulled = false;
-  scene.add(activeExtrusionMesh);
 
   // Wireframe line active mesh (2 vertices)
   const lineGeom = new THREE.BufferGeometry();
@@ -2348,7 +2379,7 @@ const ROLE_NAMES = {
 function updateNozzlePosition(layerIdx, intraRatio) {
   if (layerIdx >= parsedLayers.length || !parsedLayers[layerIdx]) {
     if (nozzleAssembly) nozzleAssembly.position.set(110, 110, 0.2);
-    if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+    clearActiveBeadOverride();
     if (activeLineMesh) activeLineMesh.visible = false;
     if (activeTravelMesh) activeTravelMesh.visible = false;
     return;
@@ -2357,7 +2388,7 @@ function updateNozzlePosition(layerIdx, intraRatio) {
   const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) {
     if (nozzleAssembly) nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
-    if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+    clearActiveBeadOverride();
     if (activeLineMesh) activeLineMesh.visible = false;
     if (activeTravelMesh) activeTravelMesh.visible = false;
     return;
@@ -2407,140 +2438,65 @@ function updateNozzlePosition(layerIdx, intraRatio) {
   const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
   const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
-  // Synchronize active layer's drawRange:
-  // Render completed moves up to (moveIdx - 1) in the static mesh buffer.
-  // The current active move (moveIdx) is progressively rendered up to (curX, curY, curZ) via activeSegmentMesh.
+  // Synchronize the active layer's progressive range. In volumetric mode the
+  // in-flight bead instance is extended to the nozzle position and then
+  // restored, so no second mesh and no per-frame vertex buffer upload exist.
+  clearActiveBeadOverride();
   if (top) {
     if (intraRatio >= 0.999) {
-      if (top.extrusionMesh) top.extrusionMesh.geometry.setDrawRange(0, top.totalExtrusionVerts);
+      setExtrusionProgress(top.extrusionMesh, top.totalExtrusionVerts);
       if (top.travelMesh) top.travelMesh.geometry.setDrawRange(0, top.totalTravelVerts);
-      if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
       if (activeLineMesh) activeLineMesh.visible = false;
       if (activeTravelMesh) activeTravelMesh.visible = false;
     } else {
       const vStart = (moveIdx > 0 && top.moveExtOffsets ? top.moveExtOffsets[moveIdx - 1] : 0);
       const tStart = (moveIdx > 0 && top.moveTrvOffsets ? top.moveTrvOffsets[moveIdx - 1] : 0);
-      if (top.extrusionMesh) top.extrusionMesh.geometry.setDrawRange(0, Math.min(top.totalExtrusionVerts, vStart));
-      if (top.travelMesh) top.travelMesh.geometry.setDrawRange(0, Math.min(top.totalTravelVerts, tStart));
-
-      // Progressively render the active segment between move start and nozzle middle hole
       const isVisible = isMoveVisible(m, vis);
-      if (isVisible && frac > 0.001) {
-        let staggerX = 0, staggerY = 0;
-        const dx = m.x2 - m.x1;
-        const dy = m.y2 - m.y1;
-        const len = Math.hypot(dx, dy);
-        if (len > 0.0001) {
-          const nx = -dy / len;
-          const ny = dx / len;
-          if (m.ffFlags && (m.ffFlags & 0x08)) {
-            const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
-            staggerX = stagger * nx;
-            staggerY = stagger * ny;
-          }
+      const isExtrusionMove = !!(m.isExtrude && m.role !== 'travel');
+
+      let staggerX = 0, staggerY = 0;
+      const dx = m.x2 - m.x1;
+      const dy = m.y2 - m.y1;
+      const len = Math.hypot(dx, dy);
+      if (len > 0.0001) {
+        const nx = -dy / len;
+        const ny = dx / len;
+        if (m.ffFlags && (m.ffFlags & 0x08)) {
+          const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
+          staggerX = stagger * nx;
+          staggerY = stagger * ny;
         }
+      }
 
-        const p1x = m.x1 + staggerX, p1y = m.y1 + staggerY, p1z = m.z1;
-        const p2x = curX + staggerX, p2y = curY + staggerY, p2z = curZ;
-        const sLen = Math.hypot(p2x - p1x, p2y - p1y);
+      const p2x = curX + staggerX;
+      const p2y = curY + staggerY;
+      const p2z = curZ;
 
-        if (m.isExtrude && m.role !== 'travel') {
+      if (top.beadGeometry) {
+        if (top.travelMesh) {
+          top.travelMesh.geometry.setDrawRange(0, Math.min(top.totalTravelVerts, tStart));
+        }
+        if (activeLineMesh) activeLineMesh.visible = false;
+
+        const inst = (isVisible && isExtrusionMove && frac > 0.001 && top.instOf)
+          ? top.instOf[moveIdx]
+          : -1;
+
+        if (inst >= 0) {
+          setExtrusionProgress(top.extrusionMesh, inst + 1);
+          const arr = top.beadGeometry.attributes.iP1.array;
+          activeBeadOverride = {
+            geom: top.beadGeometry,
+            inst: inst,
+            x2: arr[inst * 3],
+            y2: arr[inst * 3 + 1],
+            z2: arr[inst * 3 + 2]
+          };
+          BeadMaterial.setInstanceEndpoint(top.beadGeometry, inst, p2x, p2y, p2z);
           if (activeTravelMesh) activeTravelMesh.visible = false;
-
-          const c = getMoveColor(m, layerIdx, ambTemp, nozzleTemp, _moveColorScratch);
-
-          if (isVol && sLen > 0.0001) {
-            const { wEff, hEff } = getMoveDimensions(m, isSquishDroop);
-            const snx = -(p2y - p1y) / sLen;
-            const sny = (p2x - p1x) / sLen;
-            const w2 = wEff * 0.5;
-            const h2 = hEff * 0.5;
-            const wBot2 = w2 * 0.82;
-
-            const v1x = p1x + w2 * snx, v1y = p1y + w2 * sny, v1z = p1z;
-            const v2x = p1x - w2 * snx, v2y = p1y - w2 * sny, v2z = p1z;
-            const v3x = p2x + w2 * snx, v3y = p2y + w2 * sny, v3z = p2z;
-            const v4x = p2x - w2 * snx, v4y = p2y - w2 * sny, v4z = p2z;
-
-            const v5x = p1x + wBot2 * snx, v5y = p1y + wBot2 * sny, v5z = p1z - hEff;
-            const v6x = p1x - wBot2 * snx, v6y = p1y - wBot2 * sny, v6z = p1z - hEff;
-            const v7x = p2x + wBot2 * snx, v7y = p2y + wBot2 * sny, v7z = p2z - hEff;
-            const v8x = p2x - wBot2 * snx, v8y = p2y - wBot2 * sny, v8z = p2z - hEff;
-
-            const invL = 1.0 / Math.hypot(snx, sny, 0.25);
-            const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
-            const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
-
-            if (activeExtrusionMesh) {
-              const posAttr = activeExtrusionMesh.geometry.attributes.position;
-              const nrmAttr = activeExtrusionMesh.geometry.attributes.normal;
-              const colAttr = activeExtrusionMesh.geometry.attributes.color;
-              const pArr = posAttr.array;
-              const nArr = nrmAttr.array;
-              const cArr = colAttr.array;
-
-              // Top face (Tri 1 & 2)
-              pArr[0] = v1x; pArr[1] = v1y; pArr[2] = v1z;
-              pArr[3] = v2x; pArr[4] = v2y; pArr[5] = v2z;
-              pArr[6] = v3x; pArr[7] = v3y; pArr[8] = v3z;
-              pArr[9] = v2x; pArr[10] = v2y; pArr[11] = v2z;
-              pArr[12] = v4x; pArr[13] = v4y; pArr[14] = v4z;
-              pArr[15] = v3x; pArr[16] = v3y; pArr[17] = v3z;
-              for (let i = 0; i < 6; i++) {
-                nArr[i * 3] = 0; nArr[i * 3 + 1] = 0; nArr[i * 3 + 2] = 1;
-                cArr[i * 3] = c.r; cArr[i * 3 + 1] = c.g; cArr[i * 3 + 2] = c.b;
-              }
-
-              // Left side wall (Tri 3 & 4)
-              pArr[18] = v1x; pArr[19] = v1y; pArr[20] = v1z;
-              pArr[21] = v3x; pArr[22] = v3y; pArr[23] = v3z;
-              pArr[24] = v5x; pArr[25] = v5y; pArr[26] = v5z;
-              pArr[27] = v3x; pArr[28] = v3y; pArr[29] = v3z;
-              pArr[30] = v7x; pArr[31] = v7y; pArr[32] = v7z;
-              pArr[33] = v5x; pArr[34] = v5y; pArr[35] = v5z;
-              for (let i = 6; i < 12; i++) {
-                nArr[i * 3] = lnx; nArr[i * 3 + 1] = lny; nArr[i * 3 + 2] = lnz;
-                cArr[i * 3] = c.r * 0.82; cArr[i * 3 + 1] = c.g * 0.82; cArr[i * 3 + 2] = c.b * 0.82;
-              }
-
-              // Right side wall (Tri 5 & 6)
-              pArr[36] = v2x; pArr[37] = v2y; pArr[38] = v2z;
-              pArr[39] = v6x; pArr[40] = v6y; pArr[41] = v6z;
-              pArr[42] = v4x; pArr[43] = v4y; pArr[44] = v4z;
-              pArr[45] = v4x; pArr[46] = v4y; pArr[47] = v4z;
-              pArr[48] = v6x; pArr[49] = v6y; pArr[50] = v6z;
-              pArr[51] = v8x; pArr[52] = v8y; pArr[53] = v8z;
-              for (let i = 12; i < 18; i++) {
-                nArr[i * 3] = rnx; nArr[i * 3 + 1] = rny; nArr[i * 3 + 2] = rnz;
-                cArr[i * 3] = c.r * 0.82; cArr[i * 3 + 1] = c.g * 0.82; cArr[i * 3 + 2] = c.b * 0.82;
-              }
-
-              posAttr.needsUpdate = true;
-              nrmAttr.needsUpdate = true;
-              colAttr.needsUpdate = true;
-              activeExtrusionMesh.visible = true;
-            }
-            if (activeLineMesh) activeLineMesh.visible = false;
-          } else {
-            // Non-volumetric line segment
-            if (activeLineMesh) {
-              const pArr = activeLineMesh.geometry.attributes.position.array;
-              const cArr = activeLineMesh.geometry.attributes.color.array;
-              pArr[0] = p1x; pArr[1] = p1y; pArr[2] = p1z;
-              pArr[3] = p2x; pArr[4] = p2y; pArr[5] = p2z;
-              cArr[0] = c.r; cArr[1] = c.g; cArr[2] = c.b;
-              cArr[3] = c.r; cArr[4] = c.g; cArr[5] = c.b;
-              activeLineMesh.geometry.attributes.position.needsUpdate = true;
-              activeLineMesh.geometry.attributes.color.needsUpdate = true;
-              activeLineMesh.visible = true;
-            }
-            if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
-          }
         } else {
-          // Travel move
-          if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
-          if (activeLineMesh) activeLineMesh.visible = false;
-          if (activeTravelMesh && vis.travel) {
+          setExtrusionProgress(top.extrusionMesh, vStart);
+          if (!isExtrusionMove && isVisible && vis.travel && frac > 0.001 && activeTravelMesh) {
             const pArr = activeTravelMesh.geometry.attributes.position.array;
             const cArr = activeTravelMesh.geometry.attributes.color.array;
             pArr[0] = m.x1; pArr[1] = m.y1; pArr[2] = m.z1;
@@ -2555,13 +2511,46 @@ function updateNozzlePosition(layerIdx, intraRatio) {
           }
         }
       } else {
-        if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
-        if (activeLineMesh) activeLineMesh.visible = false;
-        if (activeTravelMesh) activeTravelMesh.visible = false;
+        // Wireframe (non-volumetric) mode keeps the legacy line/travel tips.
+        setExtrusionProgress(top.extrusionMesh, vStart);
+        if (top.travelMesh) {
+          top.travelMesh.geometry.setDrawRange(0, Math.min(top.totalTravelVerts, tStart));
+        }
+
+        if (isVisible && frac > 0.001) {
+          const c = getMoveColor(m, layerIdx, ambTemp, nozzleTemp, _moveColorScratch);
+          if (isExtrusionMove && len > 0.0001) {
+            if (activeLineMesh) {
+              const pArr = activeLineMesh.geometry.attributes.position.array;
+              const cArr = activeLineMesh.geometry.attributes.color.array;
+              pArr[0] = m.x1 + staggerX; pArr[1] = m.y1 + staggerY; pArr[2] = m.z1;
+              pArr[3] = p2x; pArr[4] = p2y; pArr[5] = p2z;
+              cArr[0] = c.r; cArr[1] = c.g; cArr[2] = c.b;
+              cArr[3] = c.r; cArr[4] = c.g; cArr[5] = c.b;
+              activeLineMesh.geometry.attributes.position.needsUpdate = true;
+              activeLineMesh.geometry.attributes.color.needsUpdate = true;
+              activeLineMesh.visible = true;
+            }
+            if (activeTravelMesh) activeTravelMesh.visible = false;
+          } else if (vis.travel && activeTravelMesh) {
+            const pArr = activeTravelMesh.geometry.attributes.position.array;
+            const cArr = activeTravelMesh.geometry.attributes.color.array;
+            pArr[0] = m.x1; pArr[1] = m.y1; pArr[2] = m.z1;
+            pArr[3] = curX; pArr[4] = curY; pArr[5] = curZ;
+            cArr[0] = 0.32; cArr[1] = 0.42; cArr[2] = 0.52;
+            cArr[3] = 0.32; cArr[4] = 0.42; cArr[5] = 0.52;
+            activeTravelMesh.geometry.attributes.position.needsUpdate = true;
+            activeTravelMesh.geometry.attributes.color.needsUpdate = true;
+            activeTravelMesh.visible = true;
+            if (activeLineMesh) activeLineMesh.visible = false;
+          }
+        } else {
+          if (activeLineMesh) activeLineMesh.visible = false;
+          if (activeTravelMesh) activeTravelMesh.visible = false;
+        }
       }
     }
   }
-
   // Active feature & line type display
   const roleKey = (!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall');
   const roleName = ROLE_NAMES[roleKey] || 'Extrusion';
@@ -2727,7 +2716,7 @@ const Playback = {
         // Solidify the finished layer completely before advancing
         if (cachedLayerMeshes[curLayer]) {
           const finished = cachedLayerMeshes[curLayer];
-          if (finished.extrusionMesh) finished.extrusionMesh.geometry.setDrawRange(0, finished.totalExtrusionVerts);
+          setExtrusionProgress(finished.extrusionMesh, finished.totalExtrusionVerts);
           if (finished.travelMesh) finished.travelMesh.geometry.setDrawRange(0, finished.totalTravelVerts);
           setSeamProgress(finished, Infinity);
         }
@@ -2902,7 +2891,7 @@ function invalidateLayerMeshCache() {
   currentToolpathGroup = new THREE.Group();
   if (scene) scene.add(currentToolpathGroup);
   cachedLayerMeshes = [];
-  if (activeExtrusionMesh) activeExtrusionMesh.visible = false;
+  clearActiveBeadOverride();
   if (activeLineMesh) activeLineMesh.visible = false;
   if (activeTravelMesh) activeTravelMesh.visible = false;
 }
@@ -4025,10 +4014,11 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = n
   const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
   const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
   const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : false;
+  const isPhysics = document.getElementById('chk-print-physics') ? document.getElementById('chk-print-physics').checked : true;
 
   const vis = getFeatureVisibility();
   const ovAngle = document.getElementById('sel-overhang-angle') ? document.getElementById('sel-overhang-angle').value : '60';
-  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.brim}:${vis.skirt}:${vis.aero}:${vis.travel}:${vis.seamStart}:${vis.seamEnd}:${vis.seamShape}`;
+  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isPhysics}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.brim}:${vis.skirt}:${vis.aero}:${vis.travel}:${vis.seamStart}:${vis.seamEnd}:${vis.seamShape}`;
   if (visHash !== cachedVisHash) {
     invalidateLayerMeshCache();
     cachedVisHash = visHash;
@@ -4059,7 +4049,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = n
     if (entry) {
       entry.group.visible = true;
       if (l < curMax) {
-        if (entry.extrusionMesh) entry.extrusionMesh.geometry.setDrawRange(0, entry.totalExtrusionVerts);
+        setExtrusionProgress(entry.extrusionMesh, entry.totalExtrusionVerts);
         if (entry.travelMesh) entry.travelMesh.geometry.setDrawRange(0, entry.totalTravelVerts);
         setSeamProgress(entry, Infinity);
       } else if (l === curMax) {
@@ -4104,7 +4094,7 @@ function applyLayerProgress(curLayer, intraRatio) {
     const prev = cachedLayerMeshes[l];
     if (prev) {
       if (!prev.group.visible) prev.group.visible = true;
-      if (prev.extrusionMesh) prev.extrusionMesh.geometry.setDrawRange(0, prev.totalExtrusionVerts);
+      setExtrusionProgress(prev.extrusionMesh, prev.totalExtrusionVerts);
       if (prev.travelMesh) prev.travelMesh.geometry.setDrawRange(0, prev.totalTravelVerts);
       setSeamProgress(prev, Infinity);
     }
@@ -4245,7 +4235,404 @@ function getSharedTravelMaterial() {
   return sharedTravelMaterial;
 }
 
+/* -------------------------------------------------------------------------
+ * GPU bead renderer
+ *
+ * Every extrusion chord is one instance of a rounded 7-point profile. The
+ * vertex shader sweeps the profile between two mitered ring stations and
+ * applies the per-instance width/height/bulge/smear computed by bead_physics.
+ * CPU work is O(moves) scalar math; no per-vertex arrays are ever built.
+ * ---------------------------------------------------------------------- */
+
+// Machine profile driving the physics. A host page may inject
+// window.VECTRA_MACHINE (or a job manifest may set it) to override the
+// FlashForge AD5M defaults.
+const VECTRA_MACHINE = (typeof BeadPhysics !== 'undefined')
+  ? BeadPhysics.resolveMachine(typeof window !== 'undefined' ? window.VECTRA_MACHINE : null)
+  : null;
+
+// Reflect the active machine profile in the sidebar (and prove where the
+// physics numbers come from).
+if (VECTRA_MACHINE) {
+  const _setStat = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  _setStat('stat-machine-nozzle',
+    VECTRA_MACHINE.nozzleDiameterMm.toFixed(2) + ' / ' + VECTRA_MACHINE.filamentDiameterMm.toFixed(2) + ' mm');
+  _setStat('stat-machine-flow',
+    VECTRA_MACHINE.maxVolumetricFlowMm3S.toFixed(0) + ' mm³/s / ' +
+    VECTRA_MACHINE.maxAccelMmS2.toFixed(0) + ' mm/s²');
+  _setStat('stat-machine-pa', VECTRA_MACHINE.pressureAdvanceS.toFixed(3) + ' s');
+  _setStat('stat-machine-shaper',
+    'MZV ' + VECTRA_MACHINE.shaperFreqXHz.toFixed(0) + ' / ' +
+    VECTRA_MACHINE.shaperFreqYHz.toFixed(0) + ' Hz');
+}
+
+function isBeadGeometry(g) {
+  return !!(g && g.instanceCount !== undefined && g.userData && g.userData.capacity !== undefined);
+}
+
+// Works for both instanced bead meshes (instanceCount) and line meshes
+// (drawRange), so every existing progressive-draw call site stays unchanged.
+function setExtrusionProgress(mesh, count) {
+  if (!mesh) return;
+  const g = mesh.geometry;
+  if (isBeadGeometry(g)) {
+    g.instanceCount = Math.max(0, Math.min(count, g.userData.capacity));
+  } else {
+    g.setDrawRange(0, count);
+  }
+}
+
+// The live nozzle segment reuses the static instance: only its end point is
+// overwritten each frame, then restored. No extra draw call, no extra mesh.
+let activeBeadOverride = null;
+
+function clearActiveBeadOverride() {
+  if (!activeBeadOverride) return;
+  const ov = activeBeadOverride;
+  const a = ov.geom.attributes.iP1.array;
+  a[ov.inst * 3] = ov.x2;
+  a[ov.inst * 3 + 1] = ov.y2;
+  a[ov.inst * 3 + 2] = ov.z2;
+  ov.geom.attributes.iP1.needsUpdate = true;
+  if (ov.geom.attributes.iP1.updateRange) {
+    ov.geom.attributes.iP1.updateRange.offset = ov.inst * 3;
+    ov.geom.attributes.iP1.updateRange.count = 3;
+  }
+  activeBeadOverride = null;
+}
+
+function buildTravelLines(moves, vis, oozeByMove) {
+  const pos = new VertexBufferBuilder(Float32Array, 3, Math.max(64, moves.length * 2));
+  const col = new VertexBufferBuilder(Uint8Array, 3, Math.max(64, moves.length * 2));
+  const offsets = new Int32Array(moves.length);
+
+  for (let m = 0; m < moves.length; m++) {
+    const move = moves[m];
+    const isTravel = (!move.isExtrude || move.role === 'travel' ||
+      (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0));
+
+    if (!isTravel || !isMoveVisible(move, vis)) {
+      offsets[m] = pos.vertexCount;
+      continue;
+    }
+
+    const dx = move.x2 - move.x1;
+    const dy = move.y2 - move.y1;
+    const dz = move.z2 - move.z1;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const ooze = oozeByMove ? oozeByMove[m] : 0;
+
+    // Dull steel for a clean retracted travel, warm and brighter as the nozzle
+    // oozes. On a dark bed this reads as stringing without extra geometry.
+    const cr = toByte255(0.30 + 0.34 * ooze);
+    const cg = toByte255(0.39 + 0.20 * ooze);
+    const cb = toByte255(0.50 - 0.10 * ooze);
+
+    const sag = (ooze > 0.28 && len > 1.2)
+      ? Math.min(0.55, 0.0016 * len * len) * ooze
+      : 0;
+
+    pos.reserve(4);
+    col.reserve(4);
+
+    if (sag > 0.004) {
+      const mx = (move.x1 + move.x2) * 0.5;
+      const my = (move.y1 + move.y2) * 0.5;
+      const mz = Math.min(move.z1, move.z2) - sag;
+      pos.push3(move.x1, move.y1, move.z1);
+      pos.push3(mx, my, mz);
+      pos.push3(mx, my, mz);
+      pos.push3(move.x2, move.y2, move.z2);
+      col.push3(cr, cg, cb);
+      col.push3(cr, cg, cb);
+      col.push3(cr, cg, cb);
+      col.push3(cr, cg, cb);
+    } else {
+      pos.push3(move.x1, move.y1, move.z1);
+      pos.push3(move.x2, move.y2, move.z2);
+      col.push3(cr, cg, cb);
+      col.push3(cr, cg, cb);
+    }
+    offsets[m] = pos.vertexCount;
+  }
+
+  return { pos: pos, col: col, offsets: offsets };
+}
+
+function buildLayerBeadMesh(layerIdx, vis, isSquishDroop, isWave, nozzleTemp, ambTemp) {
+  const moves = getLayerMoves(layerIdx);
+  if (!moves || moves.length === 0) return null;
+
+  const layerGroup = new THREE.Group();
+  const physicsOn = document.getElementById('chk-print-physics')
+    ? document.getElementById('chk-print-physics').checked
+    : true;
+
+  const cumDistances = new Float32Array(moves.length);
+  let totalDist = 0;
+  for (let m = 0; m < moves.length; m++) {
+    const mv = moves[m];
+    const dx = mv.x2 - mv.x1;
+    const dy = mv.y2 - mv.y1;
+    const dz = mv.z2 - mv.z1;
+    totalDist += Math.sqrt(dx * dx + dy * dy + dz * dz);
+    cumDistances[m] = totalDist;
+  }
+
+  const capacity = Math.max(1, moves.length);
+  const geom = BeadMaterial.createGeometry(THREE, capacity);
+  const instOf = new Int32Array(moves.length);
+  const offsets = new Int32Array(moves.length);
+  const moveOf = new Int32Array(capacity);
+
+  const res = BeadPhysics.computeLayer(moves, VECTRA_MACHINE, {
+    physics: physicsOn,
+    squish: isSquishDroop,
+    ringing: physicsOn && isWave,
+    visible: (mv) => isMoveVisible(mv, vis),
+    nominalWidthMm: VECTRA_MACHINE.nozzleDiameterMm * 1.05,
+    nominalHeightMm: VECTRA_MACHINE.layerHeightMm,
+    layerIdx: layerIdx
+  }, {
+    p0: geom.attributes.iP0.array,
+    p1: geom.attributes.iP1.array,
+    nrm: geom.attributes.iNrm.array,
+    wid: geom.attributes.iWid.array,
+    hgt: geom.attributes.iHgt.array,
+    bulge: geom.attributes.iBulge.array,
+    smear: geom.attributes.iSmear.array,
+    instOf: instOf,
+    offsets: offsets,
+    moveOf: moveOf
+  });
+
+  // Per-instance colour: one lookup per visible bead, not per vertex.
+  const colArr = geom.attributes.color.array;
+  for (let i = 0; i < res.count; i++) {
+    const mv = moves[res.moveOf[i]];
+    const c = getMoveColor(mv, layerIdx, ambTemp, nozzleTemp, _moveColorScratch);
+    colArr[i * 3] = toByte255(c.r);
+    colArr[i * 3 + 1] = toByte255(c.g);
+    colArr[i * 3 + 2] = toByte255(c.b);
+  }
+
+  let extMesh = null;
+  if (res.count > 0) {
+    geom.instanceCount = res.count;
+    extMesh = new THREE.Mesh(geom, getBeadMaterial());
+    // Instance bounds are not the template bounds; skip culling rather than
+    // uploading a per-layer bounding sphere.
+    extMesh.frustumCulled = false;
+    extMesh.userData = { type: 'extrusion', layerIdx: layerIdx };
+    layerGroup.add(extMesh);
+  }
+
+  const trv = buildTravelLines(moves, vis, res.ooze);
+  let trvMesh = null;
+  if (trv.pos.vertexCount > 0) {
+    const tg = new THREE.BufferGeometry();
+    tg.setAttribute('position', new THREE.BufferAttribute(trv.pos.view(), 3));
+    tg.setAttribute('color', new THREE.BufferAttribute(trv.col.view(), 3, true));
+    trvMesh = new THREE.LineSegments(tg, getSharedTravelMaterial());
+    layerGroup.add(trvMesh);
+  }
+
+  const seamRes = buildSeamMarkers(moves, layerIdx, vis, true);
+  if (seamRes.group) layerGroup.add(seamRes.group);
+
+  return {
+    group: layerGroup,
+    extrusionMesh: extMesh,
+    travelMesh: trvMesh,
+    seamGroup: seamRes.group,
+    seamMeshes: seamRes.seamMeshes,
+    totalExtrusionVerts: res.count,
+    totalTravelVerts: trv.pos.vertexCount,
+    moveExtOffsets: offsets,
+    moveTrvOffsets: trv.offsets,
+    instOf: instOf,
+    beadGeometry: extMesh ? geom : null,
+    cumDistances: cumDistances,
+    totalDist: totalDist
+  };
+}
+
+function buildSeamMarkers(moves, layerIdx, vis, isVol) {
+  const showSeamStart = vis.seamStart !== undefined ? vis.seamStart : true;
+  const showSeamEnd = vis.seamEnd !== undefined ? vis.seamEnd : true;
+  const seamShape = vis.seamShape || 'sphere';
+  const seamMeshes = [];
+  let seamGroup = null;
+
+  if (showSeamStart || showSeamEnd) {
+    const seams = [];
+    let inChain = false;
+    let chainStart = null;
+    let chainEnd = null;
+    let chainStartMoveIdx = 0;
+    let chainEndMoveIdx = 0;
+    let chainLen = 0;
+    let firstVec = [0, 0, 0];
+    let lastVec = [0, 0, 0];
+
+    for (let m = 0; m < moves.length; m++) {
+      const move = moves[m];
+      const isOuter = move.isExtrude && (
+        move.role === 'outerWall' ||
+        (move.role === 'overhang' && (move.ffFlags & 0x01))
+      );
+
+      if (isOuter) {
+        const dx = move.x2 - move.x1;
+        const dy = move.y2 - move.y1;
+        const dz = move.z2 - move.z1;
+        const segLen = Math.hypot(dx, dy, dz);
+
+        if (!inChain) {
+          inChain = true;
+          chainStart = [move.x1, move.y1, move.z1];
+          chainStartMoveIdx = m;
+          chainLen = segLen;
+          firstVec = [dx, dy, dz];
+        } else {
+          const gap = Math.hypot(move.x1 - chainEnd[0], move.y1 - chainEnd[1], move.z1 - chainEnd[2]);
+          if (gap > 0.05) {
+            if (chainLen > 0.3) {
+              seams.push({
+                start: chainStart,
+                end: chainEnd,
+                startMoveIdx: chainStartMoveIdx,
+                endMoveIdx: chainEndMoveIdx,
+                firstVec: firstVec,
+                lastVec: lastVec
+              });
+            }
+            chainStart = [move.x1, move.y1, move.z1];
+            chainStartMoveIdx = m;
+            chainLen = segLen;
+            firstVec = [dx, dy, dz];
+          } else {
+            chainLen += segLen;
+          }
+        }
+        chainEnd = [move.x2, move.y2, move.z2];
+        chainEndMoveIdx = m;
+        lastVec = [dx, dy, dz];
+      } else {
+        if (inChain) {
+          if (chainLen > 0.3) {
+            seams.push({
+              start: chainStart,
+              end: chainEnd,
+              startMoveIdx: chainStartMoveIdx,
+              endMoveIdx: chainEndMoveIdx,
+              firstVec: firstVec,
+              lastVec: lastVec
+            });
+          }
+          inChain = false;
+        }
+      }
+    }
+    if (inChain && chainLen > 0.3) {
+      seams.push({
+        start: chainStart,
+        end: chainEnd,
+        startMoveIdx: chainStartMoveIdx,
+        endMoveIdx: chainEndMoveIdx,
+        firstVec: firstVec,
+        lastVec: lastVec
+      });
+    }
+
+    if (seams.length > 0) {
+      const { geom, startMat, endMat } = getSharedSeamResources(seamShape);
+      seamGroup = new THREE.Group();
+      seamGroup.name = 'seams';
+
+      // Batch every marker of a layer into two InstancedMesh draw calls instead
+      // of one Mesh per seam (which meant ~1000 draw calls for the Bench).
+      const startMesh = showSeamStart ? new THREE.InstancedMesh(geom, startMat, seams.length) : null;
+      const endMesh = showSeamEnd ? new THREE.InstancedMesh(geom, endMat, seams.length) : null;
+      const startMoveIdx = new Int32Array(seams.length);
+      const endMoveIdx = new Int32Array(seams.length);
+      const mtx = new THREE.Matrix4();
+
+      if (startMesh) {
+        startMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        startMesh.frustumCulled = false;
+        startMesh.count = seams.length;
+      }
+      if (endMesh) {
+        endMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        endMesh.frustumCulled = false;
+        endMesh.count = seams.length;
+      }
+
+      for (let s = 0; s < seams.length; s++) {
+        const seam = seams[s];
+        let sX = seam.start[0], sY = seam.start[1], sZ = seam.start[2];
+        let eX = seam.end[0], eY = seam.end[1], eZ = seam.end[2];
+
+        // If closed loop with tiny gap, slightly nudge along tangent to avoid visual collision
+        const gap = Math.hypot(eX - sX, eY - sY, eZ - sZ);
+        if (gap < 0.25 && showSeamStart && showSeamEnd) {
+          const fL = Math.hypot(seam.firstVec[0], seam.firstVec[1]);
+          if (fL > 1e-4) {
+            sX += (seam.firstVec[0] / fL) * 0.18;
+            sY += (seam.firstVec[1] / fL) * 0.18;
+          }
+          const lL = Math.hypot(seam.lastVec[0], seam.lastVec[1]);
+          if (lL > 1e-4) {
+            eX -= (seam.lastVec[0] / lL) * 0.18;
+            eY -= (seam.lastVec[1] / lL) * 0.18;
+          }
+        }
+
+        // Center vertically on bead
+        const zOffset = isVol ? -0.08 : 0.0;
+
+        if (startMesh) {
+          mtx.makeTranslation(sX, sY, sZ + zOffset);
+          startMesh.setMatrixAt(s, mtx);
+          startMoveIdx[s] = seam.startMoveIdx;
+        }
+        if (endMesh) {
+          mtx.makeTranslation(eX, eY, eZ + zOffset);
+          endMesh.setMatrixAt(s, mtx);
+          endMoveIdx[s] = seam.endMoveIdx;
+        }
+      }
+
+      if (startMesh) {
+        startMesh.instanceMatrix.needsUpdate = true;
+        startMesh.userData = { type: 'seamStart', moveIdx: startMoveIdx, layerIdx };
+        seamGroup.add(startMesh);
+        seamMeshes.push(startMesh);
+      }
+      if (endMesh) {
+        endMesh.instanceMatrix.needsUpdate = true;
+        endMesh.userData = { type: 'seamEnd', moveIdx: endMoveIdx, layerIdx };
+        seamGroup.add(endMesh);
+        seamMeshes.push(endMesh);
+      }
+    }
+  }
+
+  return { group: seamGroup, seamMeshes: seamMeshes };
+}
+
+
 function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp) {
+  // Volumetric mode is served by the GPU-instanced rounded bead renderer.
+  // The legacy per-vertex path below is kept as a fallback if the bead
+  // modules are missing, and serves the wireframe (non-volumetric) mode.
+  if (isVol && typeof BeadPhysics !== 'undefined' && typeof BeadMaterial !== 'undefined' && VECTRA_MACHINE) {
+    return buildLayerBeadMesh(layerIdx, vis, isSquishDroop, isWave, nozzleTemp, ambTemp);
+  }
   if (layerIdx >= parsedLayers.length) return null;
   const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) return null;
@@ -4485,168 +4872,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     layerGroup.add(trvMesh);
   }
 
-  // Extract and build Seam Start and End markers on outer wall loops
-  const showSeamStart = vis.seamStart !== undefined ? vis.seamStart : true;
-  const showSeamEnd = vis.seamEnd !== undefined ? vis.seamEnd : true;
-  const seamShape = vis.seamShape || 'sphere';
-  const seamMeshes = [];
-  let seamGroup = null;
-
-  if (showSeamStart || showSeamEnd) {
-    const seams = [];
-    let inChain = false;
-    let chainStart = null;
-    let chainEnd = null;
-    let chainStartMoveIdx = 0;
-    let chainEndMoveIdx = 0;
-    let chainLen = 0;
-    let firstVec = [0, 0, 0];
-    let lastVec = [0, 0, 0];
-
-    for (let m = 0; m < moves.length; m++) {
-      const move = moves[m];
-      const isOuter = move.isExtrude && (
-        move.role === 'outerWall' ||
-        (move.role === 'overhang' && (move.ffFlags & 0x01))
-      );
-
-      if (isOuter) {
-        const dx = move.x2 - move.x1;
-        const dy = move.y2 - move.y1;
-        const dz = move.z2 - move.z1;
-        const segLen = Math.hypot(dx, dy, dz);
-
-        if (!inChain) {
-          inChain = true;
-          chainStart = [move.x1, move.y1, move.z1];
-          chainStartMoveIdx = m;
-          chainLen = segLen;
-          firstVec = [dx, dy, dz];
-        } else {
-          const gap = Math.hypot(move.x1 - chainEnd[0], move.y1 - chainEnd[1], move.z1 - chainEnd[2]);
-          if (gap > 0.05) {
-            if (chainLen > 0.3) {
-              seams.push({
-                start: chainStart,
-                end: chainEnd,
-                startMoveIdx: chainStartMoveIdx,
-                endMoveIdx: chainEndMoveIdx,
-                firstVec: firstVec,
-                lastVec: lastVec
-              });
-            }
-            chainStart = [move.x1, move.y1, move.z1];
-            chainStartMoveIdx = m;
-            chainLen = segLen;
-            firstVec = [dx, dy, dz];
-          } else {
-            chainLen += segLen;
-          }
-        }
-        chainEnd = [move.x2, move.y2, move.z2];
-        chainEndMoveIdx = m;
-        lastVec = [dx, dy, dz];
-      } else {
-        if (inChain) {
-          if (chainLen > 0.3) {
-            seams.push({
-              start: chainStart,
-              end: chainEnd,
-              startMoveIdx: chainStartMoveIdx,
-              endMoveIdx: chainEndMoveIdx,
-              firstVec: firstVec,
-              lastVec: lastVec
-            });
-          }
-          inChain = false;
-        }
-      }
-    }
-    if (inChain && chainLen > 0.3) {
-      seams.push({
-        start: chainStart,
-        end: chainEnd,
-        startMoveIdx: chainStartMoveIdx,
-        endMoveIdx: chainEndMoveIdx,
-        firstVec: firstVec,
-        lastVec: lastVec
-      });
-    }
-
-    if (seams.length > 0) {
-      const { geom, startMat, endMat } = getSharedSeamResources(seamShape);
-      seamGroup = new THREE.Group();
-      seamGroup.name = 'seams';
-
-      // Batch every marker of a layer into two InstancedMesh draw calls instead
-      // of one Mesh per seam (which meant ~1000 draw calls for the Bench).
-      const startMesh = showSeamStart ? new THREE.InstancedMesh(geom, startMat, seams.length) : null;
-      const endMesh = showSeamEnd ? new THREE.InstancedMesh(geom, endMat, seams.length) : null;
-      const startMoveIdx = new Int32Array(seams.length);
-      const endMoveIdx = new Int32Array(seams.length);
-      const mtx = new THREE.Matrix4();
-
-      if (startMesh) {
-        startMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        startMesh.frustumCulled = false;
-        startMesh.count = seams.length;
-      }
-      if (endMesh) {
-        endMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        endMesh.frustumCulled = false;
-        endMesh.count = seams.length;
-      }
-
-      for (let s = 0; s < seams.length; s++) {
-        const seam = seams[s];
-        let sX = seam.start[0], sY = seam.start[1], sZ = seam.start[2];
-        let eX = seam.end[0], eY = seam.end[1], eZ = seam.end[2];
-
-        // If closed loop with tiny gap, slightly nudge along tangent to avoid visual collision
-        const gap = Math.hypot(eX - sX, eY - sY, eZ - sZ);
-        if (gap < 0.25 && showSeamStart && showSeamEnd) {
-          const fL = Math.hypot(seam.firstVec[0], seam.firstVec[1]);
-          if (fL > 1e-4) {
-            sX += (seam.firstVec[0] / fL) * 0.18;
-            sY += (seam.firstVec[1] / fL) * 0.18;
-          }
-          const lL = Math.hypot(seam.lastVec[0], seam.lastVec[1]);
-          if (lL > 1e-4) {
-            eX -= (seam.lastVec[0] / lL) * 0.18;
-            eY -= (seam.lastVec[1] / lL) * 0.18;
-          }
-        }
-
-        // Center vertically on bead
-        const zOffset = isVol ? -0.08 : 0.0;
-
-        if (startMesh) {
-          mtx.makeTranslation(sX, sY, sZ + zOffset);
-          startMesh.setMatrixAt(s, mtx);
-          startMoveIdx[s] = seam.startMoveIdx;
-        }
-        if (endMesh) {
-          mtx.makeTranslation(eX, eY, eZ + zOffset);
-          endMesh.setMatrixAt(s, mtx);
-          endMoveIdx[s] = seam.endMoveIdx;
-        }
-      }
-
-      if (startMesh) {
-        startMesh.instanceMatrix.needsUpdate = true;
-        startMesh.userData = { type: 'seamStart', moveIdx: startMoveIdx, layerIdx };
-        seamGroup.add(startMesh);
-        seamMeshes.push(startMesh);
-      }
-      if (endMesh) {
-        endMesh.instanceMatrix.needsUpdate = true;
-        endMesh.userData = { type: 'seamEnd', moveIdx: endMoveIdx, layerIdx };
-        seamGroup.add(endMesh);
-        seamMeshes.push(endMesh);
-      }
-      layerGroup.add(seamGroup);
-    }
-  }
+  const _seamRes = buildSeamMarkers(moves, layerIdx, vis, isVol);
+  const seamGroup = _seamRes.group;
+  const seamMeshes = _seamRes.seamMeshes;
 
   return {
     group: layerGroup,
@@ -5090,7 +5318,7 @@ intraSlider.addEventListener('input', (e) => {
 });
 
 // Feature, Seam & Volumetric toggles
-['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-brim', 'chk-skirt', 'chk-aero', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer', 'chk-seam-start', 'chk-seam-end'].forEach(id => {
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-brim', 'chk-skirt', 'chk-aero', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-print-physics', 'chk-wave-stabilizer', 'chk-seam-start', 'chk-seam-end'].forEach(id => {
   const el = document.getElementById(id);
   if (el) {
     el.addEventListener('change', () => {
@@ -5529,6 +5757,7 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
       return;
     }
 
+    const streamStart = performance.now();
     const reader = response.body.getReader();
     let receivedChunks = [];
     let receivedBytes = 0;
@@ -5617,7 +5846,10 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
         requestRender();
         const pct = Math.round((nextLayerToBuild / layerCount) * 100);
         const mbRecv = (receivedBytes / (1024 * 1024)).toFixed(1);
-        updateStreamProgressPill(`Streaming layer ${nextLayerToBuild} / ${layerCount}`, pct, `${nextLayerToBuild}/${layerCount} (${pct}%) · ${mbRecv} MB`);
+        const secs = Math.max(0.001, (performance.now() - streamStart) / 1000);
+        const mbps = ((receivedBytes / (1024 * 1024)) / secs).toFixed(1);
+        updateStreamProgressPill(`Streaming layer ${nextLayerToBuild} / ${layerCount}`, pct,
+          `${nextLayerToBuild}/${layerCount} (${pct}%) · ${mbRecv} MB decoded · ${mbps} MB/s`);
       }
 
       if (nextLayerToBuild < layerCount) {
@@ -5668,7 +5900,17 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
         synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
         hideStreamProgressPill();
         hideLoading();
-        Telemetry.log('info', `Stream complete: All ${layerCount} layers rendered dynamically from bottom to top.`);
+        let wire = '';
+        try {
+          if (typeof performance.getEntriesByName === 'function') {
+            const ent = performance.getEntriesByName(url)[0];
+            if (ent && ent.encodedBodySize) {
+              wire = ` · ${(ent.encodedBodySize / 1048576).toFixed(2)} MB on wire` +
+                (ent.decodedBodySize ? ` (${(100 * ent.encodedBodySize / ent.decodedBodySize).toFixed(0)}% of decoded)` : '');
+            }
+          }
+        } catch (_) { }
+        Telemetry.log('info', `Stream complete: ${layerCount} layers · ${(receivedBytes / 1048576).toFixed(1)} MB decoded${wire}`);
         requestRender();
       }
     }
@@ -5706,8 +5948,14 @@ async function streamVirContainerFromUrl(url, fileName = 'benchy.vir') {
             }
           }
         } else {
-          fullBuffer.set(value, receivedBytes);
-          receivedBytes += value.byteLength;
+          // Clamp to the advertised size: a server (or proxy) that appends
+          // bytes must not throw RangeError inside the read loop.
+          const room = fullBuffer.length - receivedBytes;
+          if (room > 0) {
+            const take = Math.min(room, value.byteLength);
+            fullBuffer.set(take === value.byteLength ? value : value.subarray(0, take), receivedBytes);
+            receivedBytes += take;
+          }
         }
 
         if (headerParsed && layerTable.length === 0 && receivedBytes >= packetStartOffset) {
