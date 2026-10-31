@@ -304,7 +304,6 @@
   // Backward compatibility - legacy PROFILE maps to PROFILE_WALL
   var PROFILE = PROFILE_WALL;
 
-  var PROFILE_DATA = {};
   initProfileData();
 
   var PROFILE_POINTS = PROFILE_WALL.length;
@@ -407,7 +406,6 @@
   // Backward compatibility - legacy PROFILE maps to PROFILE_WALL
   var PROFILE = PROFILE_WALL;
 
-  var PROFILE_DATA = {};
   initProfileData();
 
   var PROFILE_POINTS = PROFILE_WALL.length;
