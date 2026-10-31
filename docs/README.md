@@ -3,39 +3,35 @@
 ## Documentation Index
 
 ### Architecture
-- [Architecture Overview](architecture/overview.md) - System architecture overview
-- [Slicer Pipeline](architecture/slicer_pipeline.md) - End-to-end slicing pipeline
-- [ECS World](architecture/ecs_world.md) - Entity Component System design
-- [Brick Stacking](architecture/brick_stacking.md) - Interlocking brick layer system
-- [Travel Optimization](architecture/travel_optimization.md) - Island-major travel planning
-
-### API Reference
-- [Pipeline API](api/pipeline.md) - Main slicer pipeline API
-- [Profile Configuration](api/profile.md) - SynthesizedSliceProfile reference
-- [Adaptive Width Config](api/adaptive_width.md) - AdaptiveWidthConfig reference
-- [Bridge Config](api/bridge_config.md) - BridgeConfig reference
-- [Intent Vector](api/intent_vector.md) - IntentVector & solver reference
-
-### Development
-- [Claims Ledger](../development/CLAIMS_LEDGER.md) - Immutable work claims
-- [Work Log](development/WORK_LOG.md) - Detailed technical implementation log
-- [Build & Test](development/build_test.md) - Build and test procedures
-- [Debugging](development/debugging.md) - Debugging procedures
+- [Research Specification](architecture/RESEARCH_SPEC.md) - Deep mathematical derivations and pseudocode for all 5 Pillars
+- [VFA Architecture](architecture/vfa.md) - Vector Field Algorithm reference architecture
+- [System Architecture](architecture/System%20Architecture%20Specification_%20Bare-Metal%20Multi-Core%20Rust%20Control%20Stack%20&%20Out-of-Core%20Streaming%20Slicer%20(Flashforge%20Adventurer%205M%20Target).txt) - Bare-metal multi-core architecture
+- [Technical White Paper](architecture/Technical%20White%20Paper_%20VectraFW%20&%20TesseraSlice%20Control%20Stack%20Architecture.txt) - Control stack architecture
+- [VFA Architecture](architecture/vfa.md) - Vector Field Algorithm reference
 
 ### Audit & Compliance
-- [Layer Audit](audit/layer_audit.md) - Layer-by-layer comparison vs PrusaSlicer
-- [Audit Summary](audit/summary.md) - High-level audit findings
-- [Gap Analysis](audit/gap_analysis.md) - Remaining gaps vs standard slicers
+- [Layer Audit](audit/LAYER_AUDIT_VS_SLICERS.md) - Layer-by-layer comparison vs PrusaSlicer/OrcaSlicer
+- [Final Audit Summary](audit/FINAL_AUDIT_SUMMARY.md) - High-level audit findings
+- [Gap Audit Report](audit/GAP_AUDIT_REPORT.md) - Remaining gaps vs standard slicers
+- [Audit & Optimizations](audit/AUDIT_AND_OPTIMIZATIONS.md) - Audit findings and optimizations
+- [Hardware Reference](audit/Flashforge%20Adventurer%205M%20(AD5M%20Non-Pro)%20Audited%20Hardware%20Reference%20Report.txt) - Hardware reference report
+
+### Development
+- [Claims Ledger](development/CLAIMS_LEDGER.md) - Immutable work claims (20 claims)
+- [Work Log](development/WORK_LOG.md) - Detailed technical implementation log (589 lines)
+- [Implementation Plan](development/IMPLEMENTATION_PLAN.md) - Fix 10 high-impact defects
+- [Implementation Summary](development/IMPLEMENTATION_SUMMARY.md) - Implementation overview
+- [Implementation Plan](development/IMPLEMENTATION_PLAN.md) - Detailed implementation plan
+- [Roadmap](development/ROADMAP.md) - Prioritized engineering TODO list
+- [Kickoff](development/KICKOFF.md) - Kickoff document with task references
+- [Original Request](development/ORIGINAL_REQUEST.md) - Original request specification
 
 ### Testing
-- [Test Infrastructure](testing/infrastructure.md) - Test suite organization
-- [Benchmarks](testing/benchmarks.md) - Benchmark suite & results
-- [Regression Tests](testing/regression.md) - Regression test suite
+- [Test Infrastructure](testing/TEST_INFRA.md) - Test suite organization
+- [Test Ready](testing/TEST_READY.md) - Test suite readiness checklist
 
 ### Guides
-- [Quick Start](guides/quick_start.md) - Getting started
-- [Configuration](guides/configuration.md) - Profile configuration guide
-- [Troubleshooting](guides/troubleshooting.md) - Common issues
+- [Air.md](guides/air.md) - Air reference
 
 ---
 
@@ -43,10 +39,11 @@
 
 | Document | Purpose |
 |----------|---------|
-| [WORK_LOG.md](../development/WORK_LOG.md) | Complete technical implementation log |
-| [CLAIMS_LEDGER.md](../development/CLAIMS_LEDGER.md) | Immutable work claims |
-| [AUDIT_SUMMARY.md](../audit/summary.md) | High-level audit findings |
-| [IMPLEMENTATION_SUMMARY.md](../IMPLEMENTATION_SUMMARY.md) | Implementation overview |
+| [WORK_LOG.md](development/WORK_LOG.md) | Complete technical implementation log (589 lines) |
+| [CLAIMS_LEDGER.md](development/CLAIMS_LEDGER.md) | Immutable work claims (20 claims) |
+| [FINAL_AUDIT_SUMMARY.md](audit/FINAL_AUDIT_SUMMARY.md) | High-level audit findings |
+| [IMPLEMENTATION_SUMMARY.md](development/IMPLEMENTATION_SUMMARY.md) | Implementation overview |
+| [LAYER_AUDIT_VS_SLICERS.md](audit/LAYER_AUDIT_VS_SLICERS.md) | Layer-by-layer comparison vs PrusaSlicer/OrcaSlicer |
 
 ---
 
