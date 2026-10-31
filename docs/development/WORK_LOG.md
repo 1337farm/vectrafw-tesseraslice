@@ -26,6 +26,9 @@
 | **ADV-03** | Adaptive Width Application | `effective_width_for_role()` applies per-geometry widths | `pipeline.rs` | ✅ DONE | - | 2026-10-31 |
 | **ADV-04** | Flow-Limited Feedrate | 14 mm³/s limit auto-reduces speed for infill/skin/bridge (exempts perimeters) | `pipeline.rs` | ✅ DONE | - | 2026-10-31 |
 | **ADV-05** | Brick Layer Z-Order | Topological sort with Z-elevation tie-breaker handles cross-layer ordering | `pipeline.rs`, `ecs_world.rs` | ✅ DONE | - | 2026-10-31 |
+| **ZWAV-01** | Z-Wave Overhang Detection | Wave-based overhang classification tracking Z-gradient continuity; Z-monotonic brick scheduling | `overhang_support.rs`, `tessera_vfa_and_brick.rs` | 📋 BACKLOG | - | 2026-10-31 |
+| **ZWAV-02** | Half-Layer Brick Pass Executor | True 0.5h compensation for partial gaps; runs AFTER all full layers | `pipeline.rs`, `tessera_vfa_and_brick.rs` | 📋 BACKLOG | - | 2026-10-31 |
+| **ZWAV-03** | ZWaveOverhangValidator | Cross-references brick schedule with gatekeeper's printed_z_horizon_mm | `pipeline.rs`, `gatekeeper.rs` | 📋 BACKLOG | - | 2026-10-31 |
 
 ---
 
@@ -181,6 +184,9 @@ pub struct AdaptiveWidthConfig {
 
 | Priority | Task | Rationale |
 |----------|------|-----------|
+| High | Z-Wave Overhang Detection (TODO#126) | Prevent travel/nozzle collision with half-layer brick walls; Z-monotonic scheduling |
+| High | Half-Layer Brick Pass Executor (TODO#127) | True 0.5h compensation for partial gaps & unfinished top layers |
+| High | Safety Integration: ZWaveOverhangValidator (TODO#128) | Cross-reference brick schedule with gatekeeper's printed_z_horizon_mm |
 | Low | PrusaSlicer comparison test | Requires PrusaSlicer binary (arm64 deps missing) |
 | Low | Floor layer 1-2 under-extrusion (0.87x) | Fundamental geometry trade-off, acceptable |
 | Low | Skin chaining packet count (3923→5003) | More segments = better boundary handling |
