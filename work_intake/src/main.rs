@@ -1,0 +1,177 @@
+//! Work Intake Service - LLM-powered task decomposition for CLAIMS_LEDGER.md
+//!
+//! Accepts work submissions via HTTP API, queues them, and uses an LLM agent
+//! to decompose into atomic claims for CLAIMS_LEDGER.md
+
+mod api;
+mod queue;
+mod llm_agent;
+mod claims_ledger;
+mod models;
+
+use std::sync::Arc;
+use axum::{Router, routing::{get, post}, serve};
+use tower_http::cors::{CorsLayer, Any};
+use tower::limit::ConcurrencyLimitLayer;
+use tokio::signal;
+use tokio::sync::Mutex;
+use tracing::{info, error};
+use clap::Parser;
+
+use crate::api::{AppState, submit_work, get_queue_status, health_check};
+use crate::queue::WorkQueue;
+use crate::llm_agent::LLMAgent;
+use crate::claims_ledger::ClaimsLedger;
+
+#[derive(Parser, Debug)]
+#[command(name = "work_intake", about = "Work intake service with LLM task decomposition")]
+struct Args {
+    /// HTTP server port
+    #[arg(short, long, default_value = "8080")]
+    port: u16,
+    
+    /// Database path for queue persistence
+    #[arg(long, default_value = "work_queue.db")]
+    db_path: String,
+    
+    /// Claims ledger path
+    #[arg(long, default_value = "../docs/development/CLAIMS_LEDGER.md")]
+    ledger_path: String,
+    
+    /// LLM API endpoint (OpenAI-compatible)
+    #[arg(long, default_value = "http://localhost:11434/v1")]
+    llm_endpoint: String,
+    
+    /// LLM model to use
+    #[arg(long, default_value = "llama3.1:8b")]
+    llm_model: String,
+    
+    /// Polling interval for queue processing (seconds)
+    #[arg(long, default_value = "10")]
+    poll_interval: u64,
+    
+    /// Enable CORS
+    #[arg(long)]
+    enable_cors: bool,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let args = Args::parse();
+    
+    info!("Starting Work Intake Service");
+    info!("Port: {}", args.port);
+    info!("DB: {}", args.db_path);
+    info!("Ledger: {}", args.ledger_path);
+    info!("LLM: {} @ {}", args.llm_model, args.llm_endpoint);
+
+    // Initialize database
+    let db_url = format!("sqlite:{}", args.db_path);
+    let pool = sqlx::SqlitePool::connect(&db_url).await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
+
+    // Initialize components
+    let queue = Arc::new(WorkQueue::new(pool.clone()));
+    let ledger = Arc::new(ClaimsLedger::new(args.ledger_path.clone()));
+    let llm_agent = Arc::new(LLMAgent::new(
+        args.llm_endpoint,
+        args.llm_model,
+    ));
+
+    let state = AppState {
+        queue: queue.clone(),
+        ledger: ledger.clone(),
+        llm_agent: llm_agent.clone(),
+    };
+
+    // Start background processor
+    let processor_queue = queue.clone();
+    let processor_ledger = ledger.clone();
+    let processor_llm = llm_agent.clone();
+    let poll_interval = args.poll_interval;
+    
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = process_queue(processor_queue.clone(), processor_ledger.clone(), processor_llm.clone()).await {
+                error!("Queue processing error: {}", e);
+            }
+            tokio::time::sleep(tokio::time::Duration::from_secs(poll_interval)).await;
+        }
+    });
+
+    // Build router
+    let mut app = Router::new()
+        .route("/health", get(health_check))
+        .route("/work", post(submit_work))
+        .route("/queue", get(get_queue_status))
+        .layer(ConcurrencyLimitLayer::new(100))
+        .with_state(state);
+
+    if args.enable_cors {
+        app = app.layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any));
+    }
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", args.port)).await?;
+    info!("Server listening on http://0.0.0.0:{}", args.port);
+    
+    serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install signal handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    info!("Shutdown signal received");
+}
+
+async fn process_queue(
+    queue: Arc<WorkQueue>,
+    ledger: Arc<ClaimsLedger>,
+    llm: Arc<LLMAgent>,
+) -> anyhow::Result<()> {
+    // Get pending work items
+    let items = queue.get_pending().await?;
+    
+    for item in items {
+        info!("Processing work item: {} - {}", item.id, item.title);
+        
+        // Mark as processing
+        queue.mark_processing(&item.id).await?;
+        
+        // Decompose with LLM
+        match llm.decompose(&item).await {
+            Ok(claims) => {
+                // Write claims to ledger
+                for claim in claims {
+                    ledger.append_claim(claim).await?;
+                }
+                queue.mark_completed(&item.id).await?;
+                info!("Successfully decomposed work item: {}", item.id);
+            }
+            Err(e) => {
+                error!("Failed to decompose {}: {}", item.id, e);
+                queue.mark_failed(&item.id, &e.to_string()).await?;
+            }
+        }
+    }
+    Ok(())
+}

@@ -148,6 +148,9 @@ ightarrow 133	ext{ Hz}$) for automated Input Shaper calibration
 - [x] **[123]** `tessera-slicer::gcode_parser`: Support Klipper extended macros (`SET_VELOCITY_LIMIT`, `SET_PRESSURE_ADVANCE`, `BED_MESH_CALIBRATE`, `SHAPER_CALIBRATE`, `PID_CALIBRATE`)
 - [x] **[124]** `tessera-slicer::pipeline`: Upgrade `TesseraStreamingPipeline::execute_passes_and_compile_layer` to generate multi-wall perimeters (`offset_polygon_contour`), top/bottom monotonic skins, 3D Gyroid/selected infill, and Overhang Supports automatically
 - [x] **[125]** `tessera-slicer::lib`: Add unit tests for `polygon_clipper`, `variable_width`, `infill_patterns`, `gcode_parser`, and multi-wall + infill pipeline execution
+- [ ] **[126]** `tessera-slicer::overhang_support`: Implement **Z-Wave Overhang Detection** — Wave-based overhang classification that tracks Z-gradient continuity across layers to prevent travel/nozzle intersection with partially printed half-layer brick walls. Uses Z-monotonic brick scheduling where all perimeters print at same Z per layer, with half-layer brick staggering deferred to a separate pass AFTER all full layers complete. Includes safety gatekeeper integration for collision detection against `printed_z_horizon_mm`.
+- [ ] **[127]** `tessera-slicer::pipeline`: Implement `HalfLayerBrickPass` executor that runs after all full layers complete, handling true half-layer height compensation for partial 0.5 gap fulfillment and unfinished top layer compensation.
+- [ ] **[128]** `tessera-slicer::safety_integration`: Add `ZWaveOverhangValidator` that cross-references brick layer schedule with safety gatekeeper's `printed_z_horizon_mm` to detect X/Y/Z travel collisions before emission. Flag `SafetyViolationType::ZMidPrintChange`, `XYPotentialCollision`, `ZHeightInconsistency`.
 
 ## Domain 6: `vectra-host` — FAT32 FileSystem, Ethernet/IPv4 Stack, Flashforge TCP `:8899` & 7-Screen Touch GUI
 

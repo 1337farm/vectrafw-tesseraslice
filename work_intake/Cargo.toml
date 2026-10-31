@@ -1,0 +1,22 @@
+[package]
+name = "work_intake"
+version = "0.1.0"
+edition = "2021"
+description = "Work intake service with LLM-powered task decomposition for CLAIMS_LEDGER.md"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+axum = { version = "0.7", features = ["json", "macros"] }
+tower = { version = "0.4", features = ["limit"] }
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "rustls-tls-webpki-roots"], default-features = false }
+sqlx = { version = "0.7", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "tls-rustls"] }
+notify = "6.0"
