@@ -221,12 +221,12 @@ console.log('bead physics');
 
 console.log('\nbead geometry');
 {
-  check(BM.PROFILE_POINTS === 7, '7-point rounded profile');
-  check(BM.TRIANGLES === 12, '12 triangles per bead instance');
-  check(BM.BYTES_PER_INSTANCE === 83, 'instance payload is 83 bytes', BM.BYTES_PER_INSTANCE);
+  check(BM.PROFILE_POINTS === 11, '11-point rounded profile');
+  check(BM.TRIANGLES === 20, '20 triangles per bead instance');
+  check(BM.BYTES_PER_INSTANCE === 87, 'instance payload is 87 bytes', BM.BYTES_PER_INSTANCE);
 
   const profileNormals = BM.PROFILE.map((p, i) => BM.PROFILE[i]);
-  check(profileNormals.length === 7, 'profile table present');
+  check(profileNormals.length === 11, 'profile table present');
 }
 
 if (failures) {
