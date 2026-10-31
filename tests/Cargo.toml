@@ -11,6 +11,14 @@ path = "e2e_requirements_test.rs"
 name = "test_3d_benchy_pipeline"
 path = "test_3d_benchy_pipeline.rs"
 
+[[test]]
+name = "test_benchy_prusa_comparison"
+path = "test_benchy_prusa_comparison.rs"
+
+[[test]]
+name = "test_geometry_comparison"
+path = "test_geometry_comparison.rs"
+
 [dependencies]
 vectra-core = { path = "../crates/vectra-core" }
 vectra-host = { path = "../crates/vectra-host" }

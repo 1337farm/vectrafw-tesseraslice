@@ -190,6 +190,83 @@ impl EdgeIndex {
         }
         inside
     }
+
+    /// Adds exact intersection parameters for polygon edges crossing `a`–`b`.
+    /// The y buckets restrict the work to edges whose vertical range overlaps the
+    /// segment; duplicate candidates from multiple buckets are removed before testing.
+    fn add_segment_intersections(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        poly: &PolygonContour2D,
+        out: &mut Vec<f64>,
+        candidates: &mut Vec<u32>,
+    ) {
+        let n = poly.vertices.len();
+        if n < 3 || self.buckets.is_empty() {
+            return;
+        }
+
+        let path_min_y = a[1].min(b[1]);
+        let path_max_y = a[1].max(b[1]);
+        let first_band = floor_to_i64(path_min_y - self.origin_y).max(0) as usize;
+        let last_band =
+            (floor_to_i64(path_max_y - self.origin_y).max(0) as usize).min(self.buckets.len() - 1);
+        if first_band >= self.buckets.len() {
+            return;
+        }
+
+        candidates.clear();
+        for bucket in &self.buckets[first_band..=last_band] {
+            candidates.extend_from_slice(bucket);
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+
+        let rx = b[0] - a[0];
+        let ry = b[1] - a[1];
+        let path_min_x = a[0].min(b[0]);
+        let path_max_x = a[0].max(b[0]);
+        let path_len_sq = rx * rx + ry * ry;
+        if path_len_sq <= 1e-24 {
+            return;
+        }
+
+        for &edge in candidates.iter() {
+            let i = edge as usize;
+            let j = (i + n - 1) % n;
+            let p = poly.vertices[j];
+            let q = poly.vertices[i];
+            if p[0].min(q[0]) > path_max_x
+                || p[0].max(q[0]) < path_min_x
+                || p[1].min(q[1]) > path_max_y
+                || p[1].max(q[1]) < path_min_y
+            {
+                continue;
+            }
+
+            let sx = q[0] - p[0];
+            let sy = q[1] - p[1];
+            let pax = p[0] - a[0];
+            let pay = p[1] - a[1];
+            let denom = rx * sy - ry * sx;
+            if denom.abs() > 1e-12 {
+                let t = (pax * sy - pay * sx) / denom;
+                let u = (pax * ry - pay * rx) / denom;
+                if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
+                    out.push(t);
+                }
+            } else if (pax * ry - pay * rx).abs() <= 1e-12 {
+                // Collinear overlap can begin or end at either polygon-edge endpoint.
+                for vertex in [p, q] {
+                    let t = ((vertex[0] - a[0]) * rx + (vertex[1] - a[1]) * ry) / path_len_sq;
+                    if t > 1e-12 && t < 1.0 - 1e-12 {
+                        out.push(t);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A lookahead layer's contours paired with their bounds, so a point can be checked
@@ -221,6 +298,29 @@ impl<'a> LayerCoverage<'a> {
             .zip(self.bounds.iter())
             .zip(self.edges.iter())
             .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly))
+    }
+
+    fn add_segment_intersections(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        out: &mut Vec<f64>,
+        candidates: &mut Vec<u32>,
+    ) {
+        let min_x = a[0].min(b[0]);
+        let max_x = a[0].max(b[0]);
+        let min_y = a[1].min(b[1]);
+        let max_y = a[1].max(b[1]);
+        for ((poly, bounds), index) in self.polys.iter().zip(&self.bounds).zip(&self.edges) {
+            if bounds.max_x < min_x
+                || bounds.min_x > max_x
+                || bounds.max_y < min_y
+                || bounds.min_y > max_y
+            {
+                continue;
+            }
+            index.add_segment_intersections(a, b, poly, out, candidates);
+        }
     }
 }
 
@@ -293,67 +393,216 @@ impl<'a> SolidRegionClassifier<'a> {
     pub fn is_solid(&self, pt: [f64; 2]) -> bool {
         self.kind_at(pt) != InfillRegionKind::SparseInternal
     }
+
+    /// Appends the sparse intervals of a segment after splitting it at every
+    /// relevant contour boundary. Classification is constant between consecutive
+    /// edge intersections, so midpoint classification of those intervals cannot
+    /// skip a narrow solid feature.
+    fn sparse_intervals(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        breakpoints: &mut Vec<f64>,
+        intervals: &mut Vec<(f64, f64)>,
+        candidates: &mut Vec<u32>,
+    ) {
+        breakpoints.clear();
+        intervals.clear();
+        breakpoints.push(0.0);
+        breakpoints.push(1.0);
+        for layer in self.above.iter().chain(self.below.iter()) {
+            layer.add_segment_intersections(a, b, breakpoints, candidates);
+        }
+        breakpoints.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+        breakpoints.dedup_by(|x, y| (*x - *y).abs() <= 1e-10);
+
+        for pair in breakpoints.windows(2) {
+            let (t0, t1) = (pair[0], pair[1]);
+            if t1 - t0 <= 1e-12 {
+                continue;
+            }
+            let t_mid = 0.5 * (t0 + t1);
+            let midpoint = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
+            if !self.is_solid(midpoint) {
+                intervals.push((t0, t1));
+            }
+        }
+    }
 }
 
-/// Removes the parts of `beads` that fall inside solid skin, splitting a bead where it
-/// crosses into solid area instead of bridging across it.
+/// Removes the parts of `beads` that fall inside solid skin, splitting paths at
+/// exact intersections with the classifier's polygon boundaries.
 ///
-/// This keeps the pattern generator authoritative for the sparse core: the skin pass decides
-/// *where* solid fill is needed, and the configured pattern fills only what is left.
+/// This keeps the pattern generator authoritative for the sparse core: skin paths
+/// own solid regions, and sparse paths survive only in the classified core.
 pub fn mask_solid_regions(
     beads: Vec<ExtrusionBeadComponent>,
     classifier: &SolidRegionClassifier<'_>,
 ) -> Vec<ExtrusionBeadComponent> {
     let mut kept = Vec::with_capacity(beads.len());
+    // Scratch buffers are reused across beads: a layer can hold thousands of
+    // sparse fragments, and they all walk the same classifier.
+    let mut runs: Vec<Vec<BeadVertex>> = Vec::new();
+    let mut current: Vec<BeadVertex> = Vec::new();
+    let mut breakpoints = Vec::new();
+    let mut intervals = Vec::new();
+    let mut candidate_edges = Vec::new();
 
     for bead in beads {
         if bead.vertices.len() < 2 {
             continue;
         }
-        let mut run: Vec<BeadVertex> = Vec::new();
-        let mut prev_pt: Option<[f64; 2]> = None;
+        runs.clear();
+        current.clear();
 
-        for v in &bead.vertices {
-            let pt = [v.x, v.y];
-            let solid = classifier.is_solid(pt);
-            // A segment whose midpoint is solid must not bridge the skin, even when both of
-            // its endpoints happen to fall outside it.
-            let bridges = match prev_pt {
-                Some(p) if !solid => {
-                    classifier.is_solid([0.5 * (p[0] + pt[0]), 0.5 * (p[1] + pt[1])])
-                }
-                _ => false,
-            };
+        let n = bead.vertices.len();
+        let segment_count = if bead.is_closed_loop { n } else { n - 1 };
+        let mut changed = false;
 
-            if solid || bridges {
-                if run.len() >= 2 {
-                    kept.push(ExtrusionBeadComponent {
-                        vertices: core::mem::take(&mut run),
-                        is_closed_loop: false,
-                        role_tag: bead.role_tag,
-                    });
-                } else {
-                    run.clear();
-                }
-                if !solid {
-                    run.push(*v);
-                }
-            } else {
-                run.push(*v);
+        for i in 0..segment_count {
+            let a = bead.vertices[i];
+            let b = bead.vertices[(i + 1) % n];
+            classifier.sparse_intervals(
+                [a.x, a.y],
+                [b.x, b.y],
+                &mut breakpoints,
+                &mut intervals,
+                &mut candidate_edges,
+            );
+            // `intervals` may be split by an above/below contour boundary without
+            // any of the pieces being solid. Only a missing portion means the bead
+            // must be rebuilt.
+            let sparse_len: f64 = intervals.iter().map(|(t0, t1)| t1 - t0).sum();
+            if sparse_len < 1.0 - 1e-9 {
+                changed = true;
             }
-            prev_pt = Some(pt);
+
+            if intervals.is_empty() {
+                if current.len() >= 2 {
+                    runs.push(core::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
+                continue;
+            }
+
+            for &(t0, t1) in &intervals {
+                let start = interpolate_vertex(a, b, t0);
+                let end = interpolate_vertex(a, b, t1);
+                let joins = current.last().is_some_and(|last| {
+                    let dx = last.x - start.x;
+                    let dy = last.y - start.y;
+                    dx * dx + dy * dy <= 1e-16
+                });
+                if !current.is_empty() && !joins {
+                    if current.len() >= 2 {
+                        runs.push(core::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+                if current.is_empty() {
+                    current.push(start);
+                }
+                let last = *current.last().expect("just initialized sparse run");
+                let dx = last.x - end.x;
+                let dy = last.y - end.y;
+                if dx * dx + dy * dy > 1e-16 {
+                    current.push(end);
+                }
+            }
         }
 
-        if run.len() >= 2 {
-            kept.push(ExtrusionBeadComponent {
-                vertices: run,
-                is_closed_loop: false,
-                role_tag: bead.role_tag,
-            });
+        if current.len() >= 2 {
+            runs.push(core::mem::take(&mut current));
         }
+        if !changed {
+            kept.push(bead);
+            continue;
+        }
+
+        // A closed loop can still reach the rebuild path with a single full-loop
+        // run, for example when its closing vertex is repeated and that degenerate
+        // segment classifies solid. Drop the duplicate closing point and keep the
+        // loop closed instead of demoting it to an open path with a zero-length
+        // final segment.
+        let mut keep_closed = false;
+        if bead.is_closed_loop {
+            if let [run] = runs.as_mut_slice() {
+                if run.len() >= 3 {
+                    let first_point = bead.vertices[0];
+                    let near_start = |v: &BeadVertex| {
+                        let dx = v.x - first_point.x;
+                        let dy = v.y - first_point.y;
+                        dx * dx + dy * dy <= 1e-16
+                    };
+                    let starts_at_seam = run.first().is_some_and(near_start);
+                    let ends_at_seam = run.last().is_some_and(near_start);
+                    if starts_at_seam && ends_at_seam {
+                        run.pop();
+                        keep_closed = true;
+                    }
+                }
+            }
+        }
+
+        // A closed path may have a sparse fragment on each side of its start vertex.
+        // Join those fragments so the seam itself does not create an artificial break.
+        if bead.is_closed_loop && !keep_closed && runs.len() > 1 {
+            let first_point = bead.vertices[0];
+            let joins_at_seam = runs.first().and_then(|run| run.first()).is_some_and(|v| {
+                let dx = v.x - first_point.x;
+                let dy = v.y - first_point.y;
+                dx * dx + dy * dy <= 1e-16
+            }) && runs.last().and_then(|run| run.last()).is_some_and(|v| {
+                let dx = v.x - first_point.x;
+                let dy = v.y - first_point.y;
+                dx * dx + dy * dy <= 1e-16
+            });
+            if joins_at_seam {
+                let mut tail = runs.pop().expect("at least two runs");
+                let head = runs.remove(0);
+                tail.extend(head.into_iter().skip(1));
+                runs.insert(0, tail);
+            }
+        }
+
+        kept.extend(
+            runs.drain(..)
+                .filter(|vertices| vertices.len() >= 2)
+                .map(|vertices| ExtrusionBeadComponent {
+                    vertices,
+                    is_closed_loop: keep_closed,
+                    role_tag: bead.role_tag,
+                }),
+        );
     }
 
     kept
+}
+
+/// Combines generated skin beads with sparse pattern beads clipped to the region
+/// classifier. The mask is applied even when the skin scanline pass emitted none:
+/// sparse infill must never fill a classified solid region simply because a narrow
+/// solid patch fell between skin scanlines.
+pub fn combine_skin_and_sparse_infill(
+    mut skin_beads: Vec<ExtrusionBeadComponent>,
+    sparse_beads: Vec<ExtrusionBeadComponent>,
+    classifier: &SolidRegionClassifier<'_>,
+) -> Vec<ExtrusionBeadComponent> {
+    skin_beads.extend(mask_solid_regions(sparse_beads, classifier));
+    skin_beads
+}
+
+#[inline]
+fn interpolate_vertex(a: BeadVertex, b: BeadVertex, t: f64) -> BeadVertex {
+    BeadVertex {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+        width_mm: a.width_mm + (b.width_mm - a.width_mm) * t,
+        height_mm: a.height_mm + (b.height_mm - a.height_mm) * t,
+    }
 }
 
 /// Cross-layer solid skin detection pass.
@@ -464,16 +713,24 @@ impl SolidLayersPass {
             return Vec::new();
         }
 
-        let mut beads = Vec::new();
+        // Collect all solid segments per scanline, then chain into polylines
         let spacing = width_mm;
-        let mut c = min_c + 0.5 * spacing;
         let sample_step = (width_mm * 0.5).min(self.config.sample_step_mm).max(0.05);
 
-        let mut line_counter = 0usize;
-        let mut last_end_pt: Option<[f64; 2]> = None;
+        // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional)
+        #[derive(Clone, Copy, Debug)]
+        struct SolidSegment {
+            c: f64,
+            s_start: f64,
+            s_end: f64,
+            kind: InfillRegionKind,
+            tag: &'static str,
+            is_unidirectional: bool,
+        }
 
-        // The classifier's coverage indexes are shared with the pattern mask, so they are
-        // built exactly once per layer.
+        let mut scanline_segments: Vec<Vec<SolidSegment>> = Vec::new();
+        let mut c = min_c + 0.5 * spacing;
+
         while c < max_c {
             let mut s_hits = Vec::new();
 
@@ -500,6 +757,7 @@ impl SolidLayersPass {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
+            let mut line_segments = Vec::new();
             for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
@@ -541,67 +799,23 @@ impl SolidLayersPass {
                             let sub_chord = seg_end_s - seg_start_s;
 
                             if sub_chord >= 0.05 {
-                                // Only solid regions produce beads here. The sparse core is
-                                // classified but left empty: the configured pattern generator
-                                // is the sole owner of sparse infill.
                                 let skin = match k {
                                     InfillRegionKind::TopSurface => {
-                                        Some(("Skin::TopSurface", true))
+                                        Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
                                     }
-                                    InfillRegionKind::SolidTop => Some(("Skin::SolidTop", false)),
-                                    InfillRegionKind::SolidBottom => {
-                                        Some(("Skin::SolidBottom", false))
-                                    }
+                                    InfillRegionKind::SolidTop => Some((InfillRegionKind::SolidTop, "Skin::SolidTop", false)),
+                                    InfillRegionKind::SolidBottom => Some((InfillRegionKind::SolidBottom, "Skin::SolidBottom", false)),
                                     InfillRegionKind::SparseInternal => None,
                                 };
 
-                                if let Some((tag, is_unidirectional)) = skin {
-                                    let p_start =
-                                        [c * nx + seg_start_s * ux, c * ny + seg_start_s * uy];
-                                    let p_end = [c * nx + seg_end_s * ux, c * ny + seg_end_s * uy];
-
-                                    let (p_from, p_to) = if !is_unidirectional {
-                                        if let Some(prev) = last_end_pt {
-                                            let d_start_sq = (p_start[0] - prev[0])
-                                                * (p_start[0] - prev[0])
-                                                + (p_start[1] - prev[1]) * (p_start[1] - prev[1]);
-                                            let d_end_sq = (p_end[0] - prev[0])
-                                                * (p_end[0] - prev[0])
-                                                + (p_end[1] - prev[1]) * (p_end[1] - prev[1]);
-                                            if d_end_sq < d_start_sq {
-                                                (p_end, p_start)
-                                            } else {
-                                                (p_start, p_end)
-                                            }
-                                        } else if line_counter % 2 == 1 {
-                                            (p_end, p_start)
-                                        } else {
-                                            (p_start, p_end)
-                                        }
-                                    } else {
-                                        (p_start, p_end) // Strictly monotonic forward direction for top surface
-                                    };
-                                    last_end_pt = Some(p_to);
-
-                                    beads.push(ExtrusionBeadComponent {
-                                        vertices: vec![
-                                            BeadVertex {
-                                                x: p_from[0],
-                                                y: p_from[1],
-                                                z: z_mm,
-                                                width_mm,
-                                                height_mm: layer_height_mm,
-                                            },
-                                            BeadVertex {
-                                                x: p_to[0],
-                                                y: p_to[1],
-                                                z: z_mm,
-                                                width_mm,
-                                                height_mm: layer_height_mm,
-                                            },
-                                        ],
-                                        is_closed_loop: false,
-                                        role_tag: tag,
+                                if let Some((kind, tag, is_unidirectional)) = skin {
+                                    line_segments.push(SolidSegment {
+                                        c,
+                                        s_start: seg_start_s,
+                                        s_end: seg_end_s,
+                                        kind,
+                                        tag,
+                                        is_unidirectional,
                                     });
                                 }
                             }
@@ -613,8 +827,121 @@ impl SolidLayersPass {
                 }
             }
 
+            if !line_segments.is_empty() {
+                scanline_segments.push(line_segments);
+            }
+
             c += spacing;
-            line_counter += 1;
+        }
+
+        // Now chain segments into polylines.
+        // Strategy: within each scanline, merge adjacent segments of same kind.
+        // Then connect scanlines in serpentine order: end of scanline i connects to
+        // start of scanline i+1 if their s-ranges overlap and kind matches.
+        let mut beads = Vec::new();
+        let mut current_polyline: Option<Vec<[f64; 2]>> = None;
+        let mut current_kind: Option<InfillRegionKind> = None;
+        let mut current_tag: Option<&'static str> = None;
+        let mut _current_is_unidirectional = false;
+
+        fn emit_polyline(
+            polyline: Vec<[f64; 2]>,
+            tag: &'static str,
+            z_mm: f64,
+            width_mm: f64,
+            layer_height_mm: f64,
+            beads: &mut Vec<ExtrusionBeadComponent>,
+        ) {
+            if polyline.len() < 2 {
+                return;
+            }
+            let mut vertices = Vec::with_capacity(polyline.len());
+            for pt in polyline {
+                vertices.push(BeadVertex {
+                    x: pt[0],
+                    y: pt[1],
+                    z: z_mm,
+                    width_mm,
+                    height_mm: layer_height_mm,
+                });
+            }
+            beads.push(ExtrusionBeadComponent {
+                vertices,
+                is_closed_loop: false,
+                role_tag: tag,
+            });
+        }
+
+        for (line_idx, segments) in scanline_segments.into_iter().enumerate() {
+            // Merge adjacent segments of same kind on this scanline
+            let mut merged: Vec<SolidSegment> = Vec::new();
+            for seg in segments {
+                if let Some(last) = merged.last_mut() {
+                    if last.kind == seg.kind && (seg.s_start - last.s_end).abs() < 1e-6 {
+                        last.s_end = seg.s_end;
+                        continue;
+                    }
+                }
+                merged.push(seg);
+            }
+
+            // Determine serpentine direction: even lines forward, odd lines backward
+            let forward = line_idx % 2 == 0;
+            let ordered_segments: Vec<SolidSegment> = if forward {
+                merged
+            } else {
+                let mut rev = merged;
+                rev.reverse();
+                rev
+            };
+
+            for seg in ordered_segments {
+                let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
+                let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
+
+                let (from, to) = if forward { (p_start, p_end) } else { (p_end, p_start) };
+
+                // Check if we can extend the current polyline
+                let can_extend = current_polyline.is_some()
+                    && current_kind == Some(seg.kind)
+                    && current_tag == Some(seg.tag);
+
+                if can_extend {
+                    // Check if the new segment starts where the polyline ended
+                    let poly = current_polyline.as_ref().unwrap();
+                    let last_pt = poly.last().unwrap();
+                    let dx = last_pt[0] - from[0];
+                    let dy = last_pt[1] - from[1];
+                    let dist_sq = dx * dx + dy * dy;
+
+                    if dist_sq <= 1e-8 {
+                        // Connect: add the new segment's points (skip first if it duplicates)
+                        let mut poly = current_polyline.take().unwrap();
+                        poly.push(from);
+                        if (to[0] - from[0]).abs() > 1e-9 || (to[1] - from[1]).abs() > 1e-9 {
+                            poly.push(to);
+                        }
+                        current_polyline = Some(poly);
+                        continue;
+                    }
+                }
+
+                // Cannot extend: emit current polyline and start new
+                if let Some(poly) = current_polyline.take() {
+                    emit_polyline(poly, current_tag.unwrap(), z_mm, width_mm, layer_height_mm, &mut beads);
+                }
+
+                // Start new polyline
+                current_polyline = Some(vec![from, to]);
+                current_kind = Some(seg.kind);
+                current_tag = Some(seg.tag);
+                _current_is_unidirectional = seg.is_unidirectional;
+            }
+        }
+
+        // Emit final polyline
+        if let Some(poly) = current_polyline {
+            emit_polyline(poly, current_tag.unwrap(), z_mm, width_mm, layer_height_mm, &mut beads);
         }
 
         beads
@@ -783,6 +1110,205 @@ mod tests {
                     "masked run must stay inside the covered bands, found x={}",
                     v.x
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn test_mask_solid_regions_detects_narrow_crossing_between_samples() {
+        let upper_with_notch = PolygonContour2D {
+            vertices: vec![
+                [95.0, 95.0],
+                [99.2, 95.0],
+                [99.2, 100.1],
+                [99.4, 100.1],
+                [99.4, 95.0],
+                [105.0, 95.0],
+                [105.0, 105.0],
+                [95.0, 105.0],
+            ],
+            signed_area_mm2: 0.0,
+        };
+        let above = [vec![make_square(100.0, 100.0, 5.0)], vec![upper_with_notch]];
+        let below = [vec![make_square(100.0, 100.0, 10.0)]];
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(2, 1));
+        let classifier = pass.build_classifier(&above, &below, 5);
+        assert!(classifier.is_solid([99.3, 100.0]));
+        assert!(!classifier.is_solid([99.0, 100.0]));
+        assert!(!classifier.is_solid([99.6, 100.0]));
+        assert!(classifier.is_solid([99.2, 100.0]));
+        assert!(!classifier.is_solid([99.5, 100.0]));
+        assert!(!classifier.is_solid([99.7, 100.0]));
+        let bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex {
+                    x: 98.0,
+                    y: 100.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 102.0,
+                    y: 100.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+            ],
+            is_closed_loop: false,
+            role_tag: "Infill::Grid",
+        };
+
+        let kept = mask_solid_regions(vec![bead], &classifier);
+        assert_eq!(
+            kept.len(),
+            2,
+            "the narrow roof must split the long infill segment"
+        );
+        for run in &kept {
+            assert_eq!(run.vertices.len(), 2);
+            for segment in run.vertices.windows(2) {
+                for step in 0..=16 {
+                    let t = step as f64 / 16.0;
+                    let x = segment[0].x + (segment[1].x - segment[0].x) * t;
+                    let y = segment[0].y + (segment[1].y - segment[0].y) * t;
+                    if step > 0 && step < 16 {
+                        assert_eq!(
+                            classifier.kind_at([x, y]),
+                            InfillRegionKind::SparseInternal,
+                            "masked output crosses solid at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(kept[0].vertices[1].x <= 99.2 + 1e-8);
+        assert!(kept[1].vertices[0].x >= 99.4 - 1e-8);
+    }
+
+    #[test]
+    fn test_mask_solid_regions_keeps_fully_sparse_closed_loop_unchanged() {
+        // `above[0]` covers the loop, so every point is sparse. The second,
+        // overlapping contour only contributes breakpoints; it must not split or
+        // reopen a loop that crosses no solid region.
+        let above = vec![vec![
+            make_square(100.0, 100.0, 20.0),
+            make_square(101.0, 101.0, 1.5),
+        ]];
+        let below = vec![vec![make_square(100.0, 100.0, 20.0)]];
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
+        let classifier = pass.build_classifier(&above, &below, 5);
+
+        let bead = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex {
+                    x: 98.0,
+                    y: 98.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 102.0,
+                    y: 98.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 102.0,
+                    y: 102.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 98.0,
+                    y: 102.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+            ],
+            is_closed_loop: true,
+            role_tag: "Infill::Gyroid",
+        };
+        let original_vertices = bead.vertices.clone();
+
+        let kept = mask_solid_regions(vec![bead], &classifier);
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept[0].is_closed_loop,
+            "a loop with no solid interval must stay closed"
+        );
+        assert_eq!(
+            kept[0].vertices.len(),
+            original_vertices.len(),
+            "breakpoints that do not remove material must not resample the loop"
+        );
+    }
+
+    #[test]
+    fn test_skin_sparse_combination_masks_even_without_skin_beads() {
+        let upper_with_notch = PolygonContour2D {
+            vertices: vec![
+                [95.0, 95.0],
+                [99.2, 95.0],
+                [99.2, 100.1],
+                [99.4, 100.1],
+                [99.4, 95.0],
+                [105.0, 95.0],
+                [105.0, 105.0],
+                [95.0, 105.0],
+            ],
+            signed_area_mm2: 0.0,
+        };
+        let above = [vec![make_square(100.0, 100.0, 5.0)], vec![upper_with_notch]];
+        let below = [vec![make_square(100.0, 100.0, 10.0)]];
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(2, 1));
+        let classifier = pass.build_classifier(&above, &below, 5);
+        let sparse = ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex {
+                    x: 98.0,
+                    y: 100.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 102.0,
+                    y: 100.0,
+                    z: 1.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+            ],
+            is_closed_loop: false,
+            role_tag: "Infill::Grid",
+        };
+
+        let beads = combine_skin_and_sparse_infill(Vec::new(), vec![sparse], &classifier);
+        assert_eq!(
+            beads.len(),
+            2,
+            "sparse infill must be masked even if skin scanlines emitted no bead"
+        );
+        for run in &beads {
+            for segment in run.vertices.windows(2) {
+                for step in 0..=16 {
+                    let t = step as f64 / 16.0;
+                    let x = segment[0].x + (segment[1].x - segment[0].x) * t;
+                    let y = segment[0].y + (segment[1].y - segment[0].y) * t;
+                    if step > 0 && step < 16 {
+                        assert_eq!(
+                            classifier.kind_at([x, y]),
+                            InfillRegionKind::SparseInternal,
+                            "masked output crosses solid at ({x}, {y})"
+                        );
+                    }
+                }
             }
         }
     }

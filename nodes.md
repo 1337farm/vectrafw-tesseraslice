@@ -1,1 +1,0 @@
-RESEARCH_SPEC.md

@@ -1,5 +1,0 @@
-{
-  "summary":  "Completed 100% of the 550-item Master End-to-End Engineering Backlog across all 8 workspace crates (vectra-core, vectra-motion, vectra-safety, vectra-mcu-main, vectra-mcu-tool, tessera-slicer, vectra-host, and vectra-cli), with 83/83 unit and integration tests passing and zero warnings.",
-  "updatedAt":  "2026-10-17T17:04:37.443766458Z",
-  "userFacing":  true
-}

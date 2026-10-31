@@ -22,3 +22,5 @@ vectra-mcu-tool = { path = "../vectra-mcu-tool" }
 tessera-slicer = { path = "../tessera-slicer" }
 vectra-host = { path = "../vectra-host" }
 tessera-export = { path = "../tessera-export" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

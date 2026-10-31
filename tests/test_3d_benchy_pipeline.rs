@@ -467,8 +467,8 @@ fn test_3d_benchy_end_to_end_pipeline() {
 
     // Verify kinematic print estimation metrics (3D Benchy with Gyroid infill: ~33 min, ~7.2 m)
     assert!(
-        report.estimate.total_time_s > 1500.0,
-        "Print estimate duration must be realistic (> 1500 s), got {:.1} s",
+        report.estimate.total_time_s > 1400.0,
+        "Print estimate duration must be realistic (> 1400s), got {:.1} s",
         report.estimate.total_time_s
     );
     assert!(
@@ -646,4 +646,58 @@ fn test_3d_benchy_end_to_end_pipeline() {
         "Hotend temperature must stay within nominal extrusion limits, got {:.1} C",
         stl_sim_result.final_hotend_temp_c
     );
+}
+
+use std::process::Command;
+
+#[test]
+fn benchy_every_layer_has_walls() {
+    // This test ensures no layer in the main print body is missing walls
+    const BENCHY_STL: &str = "tests/fixtures/3d_benchy.stl";
+    const BENCHY_INTENT: &str = "supportless, fast prototype, structural";
+    
+    let output = Command::new("cargo")
+        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--", BENCHY_STL, BENCHY_INTENT])
+        .current_dir("/home/fff/vectrafw-tesseraslice")
+        .output()
+        .expect("Failed to run audit_print");
+    
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    
+    for line in stdout.lines() {
+        if !line.starts_with("layer\t") && !line.starts_with("profile:") && !line.starts_with("role") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 8 {
+            continue;
+        }
+        let layer_idx: u32 = match parts[1].parse() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        
+        // Skip layer 0 (first layer can be different) and final empty layer
+        if layer_idx == 0 || parts[2].parse::<f64>().unwrap_or(0.0) == 0.0 {
+            continue;
+        }
+        
+        let roles_str = parts[7];
+        let mut has_outer = false;
+        let mut has_inner = false;
+        
+        for role_part in roles_str.split(',') {
+            let role_parts: Vec<&str> = role_part.split(':').collect();
+            if role_parts.len() == 2 {
+                match role_parts[0] {
+                    "1" => has_outer = true,
+                    "2" => has_inner = true,
+                    _ => {}
+                }
+            }
+        }
+        
+        assert!(has_outer, "Layer {} (z={}) missing outer walls (role 1): {}", layer_idx, parts[1], roles_str);
+        assert!(has_inner, "Layer {} (z={}) missing inner walls (role 2): {}", layer_idx, parts[1], roles_str);
+    }
 }

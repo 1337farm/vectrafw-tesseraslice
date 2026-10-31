@@ -9,6 +9,7 @@
 //!   `BrickStackPerimeterPass`, sets `perimeter_count >= 3`, widens inner beads, and caps fan speed).
 
 use crate::adhesion::AdhesionKind;
+use crate::infill_patterns::InfillPatternKind;
 use core::f32::consts::PI;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
 
@@ -76,6 +77,8 @@ pub struct SynthesizedSliceProfile {
     pub adhesion_kind: AdhesionKind,
     pub skirt_loops: u8,
     pub brim_loops: u8,
+    pub enable_auto_brim: bool,
+    pub enable_auto_mouse_ears: bool,
     pub enable_solid_skin_detection: bool,
     pub solid_layers_top: u8,
     pub solid_layers_bottom: u8,
@@ -87,7 +90,193 @@ pub struct SynthesizedSliceProfile {
     pub enable_fuzzy_skin: bool,
     pub fuzzy_skin_thickness_mm: f32,
     pub fuzzy_skin_point_distance_mm: f32,
+    /// Global minimum layer time (seconds) applied to all layers for cooling.
+    /// If a layer would print faster, all moves are uniformly slowed down.
+    pub min_layer_time_s: f32,
+    /// Sparse infill pattern (default: Grid, matching standard slicers).
+    pub infill_pattern: InfillPatternKind,
+    /// Sparse infill density as fraction [0.0, 1.0] (default: 0.15).
+    pub infill_density: f64,
+    // Phase 3: Advanced Features
+    /// Enable anti-warp mouse-ear corner pads (Fin::AntiWarpMouseEar) on Layer 0.
+    /// Detects sharp convex corners (θ < 110°) and places circular brims with thermal neck.
+    pub enable_mouse_ear_brims: bool,
+    /// Enable aero cooling fins / windbreak shields (Aero::Windbreak) on upper layers.
+    /// Currently disabled by default due to geometry collision bugs; toggle to re-enable when fixed.
+    pub enable_aero_cooling_fins: bool,
+    /// Enable organic tree supports (Support::OrganicTree) instead of pillar grid.
+    /// Tree supports use tapered branches with breakaway interface layers.
+    pub enable_tree_supports: bool,
+    /// Overhang angle thresholds for tiered speed/flow scaling.
+    /// Measured from horizontal: Mild (45-60°), Medium (60-75°), Severe (>75°), Wave (>85° near-horizontal).
+    pub overhang_tiers: OverhangTierConfig,
+    /// Corner radius for high-speed turns to maintain momentum and reduce accel/decel.
+    /// Applied to infill and perimeter corners where print direction changes > 30°.
+    pub corner_radius_mm: f32,
+    /// Minimum hot-layer time: target time to keep previous layer molten for next layer bonding.
+    /// When enabled, delays layer start until previous layer cools to optimal bonding temp (~80°C).
+    pub enable_hot_layer_bonding: bool,
+    /// Hot layer target temperature in °C for next-layer adhesion. Below this, wait or cool.
+    pub hot_layer_target_temp_c: f32,
+    /// Adaptive extrusion width configuration for different geometry types.
+    /// Allows wider/narrower lines per geometry type to optimize strength/speed/quality.
+    pub adaptive_width: AdaptiveWidthConfig,
     pub overhang_wall_config: OverhangWallConfig,
+}
+
+/// Overhang angle tiers from horizontal (0° = flat, 90° = vertical).
+/// Standard slicers use: Mild (45-60°), Medium (60-75°), Severe (75-85°), Wave (>85°).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverhangTierConfig {
+    /// Mild overhang: 45-60° from horizontal. Speed factor 0.75, flow 0.92.
+    pub mild_max_deg: f32,
+    /// Medium overhang: 60-75°. Speed factor 0.50, flow 0.90.
+    pub medium_max_deg: f32,
+    /// Severe overhang: 75-85°. Speed factor 0.25, flow 0.88.
+    pub severe_max_deg: f32,
+    /// Wave overhang: >85° (near-horizontal). Speed factor 0.15, flow 0.85, requires bridging/dense support.
+    pub wave_threshold_deg: f32,
+}
+
+/// Adaptive extrusion width configuration for different geometry types.
+/// Allows wider/narrower lines per geometry type to optimize strength/speed/quality.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveWidthConfig {
+    /// Multiplier for inner wall width (default 1.0). >1.0 reduces wall count by making walls wider.
+    /// Typical range: 0.8..1.5. Values >1.0 reduce wall count on narrow features.
+    pub inner_wall_width_multiplier: f32,
+    /// Multiplier for bridge line width (default 0.8). Narrower bridges sag less and cool faster.
+    /// Typical range: 0.5..1.0.
+    pub bridge_width_multiplier: f32,
+    /// Multiplier for overhang perimeter width (default 0.9). Narrower overhangs sag less.
+    /// Typical range: 0.7..1.0.
+    pub overhang_width_multiplier: f32,
+    /// Multiplier for sparse infill width (default 1.2). Wider infill = stronger parts, faster print.
+    /// Typical range: 1.0..1.5.
+    pub infill_width_multiplier: f32,
+    /// Multiplier for solid skin width (default 1.0).
+    /// Typical range: 0.8..1.2.
+    pub skin_width_multiplier: f32,
+    /// Maximum volumetric flow rate (mm³/s) the extruder can sustain.
+    /// When exceeded, speeds are automatically reduced to stay within capacity.
+    /// Typical: 12-15 mm³/s for 0.4mm nozzle with standard hotend.
+    pub max_volumetric_flow_mm3_s: f32,
+    /// Enable multi-pass bridging: first pass every-N lines for cooling, then fill.
+    pub bridge_multi_pass: bool,
+    /// First pass density for multi-pass bridges (every N lines). 2 = every other, 3 = every third.
+    pub bridge_first_pass_stride: u8,
+    /// Second pass fills remaining gaps with normal bridge settings.
+    pub bridge_second_pass: bool,
+}
+
+impl Default for AdaptiveWidthConfig {
+    fn default() -> Self {
+        Self {
+            inner_wall_width_multiplier: 1.0,
+            bridge_width_multiplier: 0.8,
+            overhang_width_multiplier: 0.9,
+            infill_width_multiplier: 1.2,
+            skin_width_multiplier: 1.0,
+            max_volumetric_flow_mm3_s: 14.0,
+            bridge_multi_pass: true,
+            bridge_first_pass_stride: 2,
+            bridge_second_pass: true,
+        }
+    }
+}
+
+impl Default for OverhangTierConfig {
+    fn default() -> Self {
+        Self {
+            mild_max_deg: 60.0,
+            medium_max_deg: 75.0,
+            severe_max_deg: 85.0,
+            wave_threshold_deg: 85.0,
+        }
+    }
+}
+
+impl OverhangTierConfig {
+    /// Returns tier index (0=mild, 1=medium, 2=severe, 3=wave) for given angle from horizontal.
+    pub fn tier_for_angle_deg(&self, angle_from_horizontal: f32) -> u8 {
+        if angle_from_horizontal >= self.wave_threshold_deg { 3 }
+        else if angle_from_horizontal >= self.severe_max_deg { 2 }
+        else if angle_from_horizontal >= self.medium_max_deg { 1 }
+        else { 0 }
+    }
+
+    /// Returns speed factor for tier (0=mild, 1=medium, 2=severe, 3=wave).
+    pub fn speed_factor(&self, tier: u8) -> f32 {
+        match tier {
+            0 => 0.75,  // Mild
+            1 => 0.50,  // Medium
+            2 => 0.25,  // Severe
+            _ => 0.15,  // Wave
+        }
+    }
+
+    /// Returns flow ratio for tier.
+    pub fn flow_ratio(&self, tier: u8) -> f32 {
+        match tier {
+            0 => 0.92,  // Mild
+            1 => 0.90,  // Medium
+            2 => 0.88,  // Severe
+            _ => 0.85,  // Wave
+        }
+    }
+}
+
+impl SynthesizedSliceProfile {
+    /// Returns the number of exterior walls (always 1).
+    #[inline]
+    pub const fn exterior_wall_count(&self) -> u8 {
+        1
+    }
+
+    /// Returns the number of interior walls (all walls except the exterior).
+    /// This corresponds to role code 2 (`Perimeter::Inner`) which combines
+    /// all interior walls into a single role.
+    #[inline]
+    pub fn interior_wall_count(&self) -> u8 {
+        self.perimeter_count.saturating_sub(1).max(1)
+    }
+
+    /// Returns the total number of perimeter walls (exterior + interior).
+    #[inline]
+    pub const fn total_wall_count(&self) -> u8 {
+        self.perimeter_count
+    }
+
+    /// Returns the overhang tier (0=mild, 1=medium, 2=severe, 3=wave) for a given
+    /// overhang angle measured from horizontal (0° = flat/horizontal, 90° = vertical).
+    #[inline]
+    pub fn overhang_tier_for_angle(&self, angle_from_horizontal_deg: f32) -> u8 {
+        self.overhang_tiers.tier_for_angle_deg(angle_from_horizontal_deg)
+    }
+
+    /// Returns the speed scaling factor for a given overhang tier.
+    #[inline]
+    pub fn overhang_speed_factor(&self, tier: u8) -> f32 {
+        self.overhang_tiers.speed_factor(tier)
+    }
+
+    /// Returns the flow ratio for a given overhang tier.
+    #[inline]
+    pub fn overhang_flow_ratio(&self, tier: u8) -> f32 {
+        self.overhang_tiers.flow_ratio(tier)
+    }
+
+    /// Returns the corner radius for high-speed turns to maintain momentum.
+    #[inline]
+    pub fn corner_radius(&self) -> f32 {
+        self.corner_radius_mm
+    }
+
+    /// Checks if hot-layer bonding wait should be applied.
+    #[inline]
+    pub fn should_wait_for_hot_layer(&self, prev_layer_temp_c: f32) -> bool {
+        self.enable_hot_layer_bonding && prev_layer_temp_c > self.hot_layer_target_temp_c
+    }
 }
 
 /// Pragmatic, deterministic configuration for overhanging perimeters & cooling physics.
@@ -227,11 +416,9 @@ impl MultiObjectiveIntentSolver {
 
         let layer_height_mm = (0.24 - 0.12 * w.quality + 0.04 * w.speed).clamp(0.08, 0.28);
         let outer_wall_width_mm = 0.42;
-        let inner_wall_width_mm = if enable_brick_stacking {
-            0.48 + 0.08 * w.strength
-        } else {
-            0.44
-        };
+        // Unified wall width: inner walls match outer to prevent over-extrusion on narrow features
+        // and ensure consistent ring spacing. Brick stacking uses stagger only, not width.
+        let inner_wall_width_mm = outer_wall_width_mm;
 
         let base_perims = 3 + (w.strength * 2.0) as u8;
         let perimeter_count = base_perims.max(3);
@@ -271,20 +458,33 @@ impl MultiObjectiveIntentSolver {
             max_part_fan_pwm,
             target_print_accel_mm_s2,
             fir_cutoff_hz,
-            adhesion_kind: AdhesionKind::None,
+            adhesion_kind: AdhesionKind::Skirt,
             skirt_loops: 2,
             brim_loops: 0,
+            enable_auto_brim: w.economy > 0.5,
+            enable_auto_mouse_ears: true,
             enable_solid_skin_detection: true,
             solid_layers_top: (4 + (w.quality * 2.0) as u8).max(4),
             solid_layers_bottom: (3 + (w.quality * 1.5) as u8).max(3),
             enable_monotonic_top_surface: true,
-            enable_bridging: false,
+            enable_bridging: true,
             enable_ironing: false,
-            enable_travel_opt: false,
+            enable_travel_opt: true,
             enable_adaptive_layers: false,
             enable_fuzzy_skin: false,
             fuzzy_skin_thickness_mm: 0.30,
             fuzzy_skin_point_distance_mm: 0.80,
+            min_layer_time_s: 10.0,
+            infill_pattern: InfillPatternKind::Grid,
+            infill_density: 0.15,
+            enable_mouse_ear_brims: true,
+            enable_aero_cooling_fins: false,  // Disabled by default - geometry bugs
+            enable_tree_supports: true,
+            overhang_tiers: OverhangTierConfig::default(),
+            corner_radius_mm: 0.5,  // 0.5mm corner radius for momentum
+            enable_hot_layer_bonding: w.quality > 0.5,
+            hot_layer_target_temp_c: 80.0,
+            adaptive_width: AdaptiveWidthConfig::default(),
             overhang_wall_config,
         }
     }
@@ -348,7 +548,7 @@ mod tests {
         let intent = IntentVector::new(0.5, 0.5, 0.3, 0.5, 0.5);
         let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
         assert!(!profile.enable_brick_stacking);
-        assert_eq!(profile.inner_wall_width_mm, 0.44);
+        assert_eq!(profile.inner_wall_width_mm, 0.42); // Unified wall width
         assert_eq!(profile.max_part_fan_pwm, 255);
     }
 
@@ -357,8 +557,38 @@ mod tests {
         let intent = IntentVector::new(0.5, 0.5, 0.9, 0.5, 0.5);
         let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
         assert!(profile.enable_brick_stacking);
-        assert!(profile.inner_wall_width_mm > 0.44);
+        assert_eq!(profile.inner_wall_width_mm, 0.42); // Unified wall width
         assert!(profile.max_part_fan_pwm < 255);
+    }
+
+    #[test]
+    fn test_wall_count_helpers() {
+        let intent = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5);
+        let profile = MultiObjectiveIntentSolver::solve_stage2_parameters(intent);
+
+        // Default: 4 perimeters -> 1 exterior + 3 interior
+        assert_eq!(profile.perimeter_count, 4);
+        assert_eq!(profile.exterior_wall_count(), 1);
+        assert_eq!(profile.interior_wall_count(), 3);
+        assert_eq!(profile.total_wall_count(), 4);
+
+        // Test edge case: minimum perimeters (3)
+        let profile3 = SynthesizedSliceProfile {
+            perimeter_count: 3,
+            ..profile
+        };
+        assert_eq!(profile3.exterior_wall_count(), 1);
+        assert_eq!(profile3.interior_wall_count(), 2);
+        assert_eq!(profile3.total_wall_count(), 3);
+
+        // Test edge case: single perimeter (1)
+        let profile1 = SynthesizedSliceProfile {
+            perimeter_count: 1,
+            ..profile
+        };
+        assert_eq!(profile1.exterior_wall_count(), 1);
+        assert_eq!(profile1.interior_wall_count(), 1); // clamped to 1
+        assert_eq!(profile1.total_wall_count(), 1);
     }
 
     #[test]

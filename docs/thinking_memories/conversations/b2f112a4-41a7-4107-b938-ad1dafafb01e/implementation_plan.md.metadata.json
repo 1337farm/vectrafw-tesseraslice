@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan for completing VectraFW bare-metal firmware and TesseraSlice out-of-core slicer, resolving the Host ARMv7-A compilation/linking blockers, and verifying end-to-end 3D Benchy slicing and kinodynamic simulation.",
-  "updatedAt":  "2026-10-24T11:46:36.073463997Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}
