@@ -25,6 +25,29 @@
 //! 4. Container Footer (8 bytes):
 //!    - `footer_magic`: `"VEND"` (`0x56, 0x45, 0x4E, 0x44`)
 //!    - `total_crc32c`: `u32` (Castagnoli CRC-32C digest covering all preceding container bytes)
+//!
+//! # Role Code Convention (Wall Counts)
+//!
+//! The `reserved_pad` field of each packet encodes a role code. **Wall counts per role
+//! are derived from the slice profile**, not stored per-packet:
+//!
+//! | Role Code | Role Tag | Wall Count | Notes |
+//! |---|---|---|---|
+//! | 1 | `Perimeter::Outer` | **1** | Exterior surface wall (always single) |
+//! | 2 | `Perimeter::Inner` | `perimeter_count - 1` | All interior walls combined into one role |
+//! | 3 | `Skin::Solid*` | 1 per bead | Solid skin / top/bottom surface |
+//! | 4 | `Infill::*` | 1 per bead | Sparse infill pattern lines |
+//! | 5 | `Bridge::Line` | 1 per bead | Bridge segments |
+//! | 6 | `Support::*` | 1 per bead | Support structures |
+//! | 7 | `Perimeter::Overhang::*` | 1 per wall | Overhang-speed walls (sub-classified by severity) |
+//! | 8 | `Adhesion::Brim*` | 1 per loop | Brim loops |
+//! | 9 | `Adhesion::Skirt`/`Raft::*` | 1 per loop | Skirt/raft |
+//! | 10 | `Aero::*` / `Fin::*` | 1 per bead | Mouse ears, windbreaks |
+//!
+//! **Renderer formula**: `interior_walls = max(1, profile.perimeter_count - 1)`
+//!
+//! The slice profile (including `perimeter_count`) is available in `SliceJobReport.profile`
+//! and should be passed alongside the `.vir` file to renderers.
 
 extern crate alloc;
 use alloc::vec::Vec;

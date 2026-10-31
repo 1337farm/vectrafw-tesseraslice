@@ -1355,6 +1355,7 @@
   <!-- Three.js & OrbitControls via CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js" crossorigin="anonymous"></script>
+  <script src="spline_tess.js"></script>
   <script src="arch_visualizer.js"></script>
 </head>
 <body>
@@ -2297,18 +2298,19 @@ function getMoveDimensions(move, isSquishDroop) {
   return { wEff, hEff };
 }
 
-function getMoveColor(move, layerIdx, ambTemp, nozzleTemp) {
-  let c = new THREE.Color();
+// Reused scratch color: geometry building calls this once per move and must not
+// allocate a new THREE.Color 100k+ times.
+const _moveColorScratch = new THREE.Color();
+
+function getMoveColor(move, layerIdx, ambTemp, nozzleTemp, target) {
+  const c = target || new THREE.Color();
   switch (currentRenderMode) {
     case 'speed':
-      c = getSpeedColor((move.f || 3600) / 60.0, 300);
-      break;
+      return getSpeedColor((move.f || 3600) / 60.0, 300, c);
     case 'thermal':
-      c = getThermalColor(move.tempC || 200, ambTemp || 25, nozzleTemp || 215);
-      break;
+      return getThermalColor(move.tempC || 200, ambTemp || 25, nozzleTemp || 215, c);
     case 'fan':
-      c = getFanColor(move.fanPwm || 0);
-      break;
+      return getFanColor(move.fanPwm || 0, c);
     case 'height':
       c.setHSL(Math.max(0, Math.min(1, (move.z2 || 0) / 50.0)) * 0.7, 0.9, 0.5);
       break;
@@ -2317,15 +2319,14 @@ function getMoveColor(move, layerIdx, ambTemp, nozzleTemp) {
       c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
       break;
     case 'healing':
-      c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
-      break;
+      return getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85, c);
     case 'pressure':
-      c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
-      break;
+      return getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0, c);
     case 'role':
     default:
-      c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
-      break;
+      const roleColor = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
+      if (target) return c.copy(roleColor);
+      return roleColor;
   }
   return c;
 }
@@ -2446,7 +2447,7 @@ function updateNozzlePosition(layerIdx, intraRatio) {
         if (m.isExtrude && m.role !== 'travel') {
           if (activeTravelMesh) activeTravelMesh.visible = false;
 
-          const c = getMoveColor(m, layerIdx, ambTemp, nozzleTemp);
+          const c = getMoveColor(m, layerIdx, ambTemp, nozzleTemp, _moveColorScratch);
 
           if (isVol && sLen > 0.0001) {
             const { wEff, hEff } = getMoveDimensions(m, isSquishDroop);
@@ -2728,9 +2729,7 @@ const Playback = {
           const finished = cachedLayerMeshes[curLayer];
           if (finished.extrusionMesh) finished.extrusionMesh.geometry.setDrawRange(0, finished.totalExtrusionVerts);
           if (finished.travelMesh) finished.travelMesh.geometry.setDrawRange(0, finished.totalTravelVerts);
-          if (finished.seamMeshes) {
-            for (let sm of finished.seamMeshes) sm.visible = true;
-          }
+          setSeamProgress(finished, Infinity);
         }
 
         curLayer++;
@@ -3095,10 +3094,10 @@ const ROLE_COLORS = {
   travel:    new THREE.Color(0x3e4452)  // Slate
 };
 
-function getThermalColor(tempC, minTemp, maxTemp) {
+function getThermalColor(tempC, minTemp, maxTemp, target) {
   const t = Math.max(0, Math.min(1, (tempC - minTemp) / (maxTemp - minTemp)));
   // Gradient: Deep Blue (ambient) -> Cyan -> Yellow -> Intense Red (nozzle melt)
-  const color = new THREE.Color();
+  const color = target || new THREE.Color();
   if (t < 0.33) {
     color.setRGB(0.1, 0.2 + t * 2.4, 0.8);
   } else if (t < 0.66) {
@@ -3111,23 +3110,23 @@ function getThermalColor(tempC, minTemp, maxTemp) {
   return color;
 }
 
-function getSpeedColor(speedMmS, maxSpeedMmS = 300) {
+function getSpeedColor(speedMmS, maxSpeedMmS = 300, target) {
   const t = Math.max(0, Math.min(1, speedMmS / maxSpeedMmS));
-  const color = new THREE.Color();
+  const color = target || new THREE.Color();
   color.setHSL((1.0 - t) * 0.65, 0.95, 0.5);
   return color;
 }
 
-function getFanColor(pwm) {
+function getFanColor(pwm, target) {
   const t = pwm / 255.0;
-  const color = new THREE.Color();
+  const color = target || new THREE.Color();
   color.setRGB(0.2 * (1 - t), 0.5 + 0.5 * t, 0.9 * t);
   return color;
 }
 
-function getHealingColor(dh) {
+function getHealingColor(dh, target) {
   const t = Math.max(0, Math.min(1, dh));
-  const color = new THREE.Color();
+  const color = target || new THREE.Color();
   // Color gradient:
   // Red (Dh < 0.3 delaminating) -> Amber (Dh ~ 0.65) -> Emerald Green / Cyan (Dh >= 0.90 full bulk weld strength)
   if (t < 0.30) {
@@ -3146,9 +3145,9 @@ function getHealingColor(dh) {
   return color;
 }
 
-function getPressureColor(pressureMpa, maxMpa = 18.0) {
+function getPressureColor(pressureMpa, maxMpa = 18.0, target) {
   const t = Math.max(0, Math.min(1, pressureMpa / maxMpa));
-  const color = new THREE.Color();
+  const color = target || new THREE.Color();
   // Color gradient:
   // Cool Blue 0 MPa (B=1.00) -> Teal -> Gold -> Magenta/Crimson 18 MPa (B >= 1.25)
   if (t < 0.25) {
@@ -3653,49 +3652,38 @@ function mapRoleFromPacket(pkt, isExtrude) {
 }
 
 function expandSplinePacketToMoves(pkt, layerIdx, totalPackets = 0) {
-  const hasHigherOrder = (
-    Math.abs(pkt.cx[2]) > 1e-6 || Math.abs(pkt.cx[3]) > 1e-6 || Math.abs(pkt.cx[4]) > 1e-6 || Math.abs(pkt.cx[5]) > 1e-6 ||
-    Math.abs(pkt.cy[2]) > 1e-6 || Math.abs(pkt.cy[3]) > 1e-6 || Math.abs(pkt.cy[4]) > 1e-6 || Math.abs(pkt.cy[5]) > 1e-6 ||
-    Math.abs(pkt.cz[2]) > 1e-6 || Math.abs(pkt.cz[3]) > 1e-6 || Math.abs(pkt.cz[4]) > 1e-6 || Math.abs(pkt.cz[5]) > 1e-6
-  );
-
-  // For massive models (>250k spline packets), evaluate P(0) -> P(1) directly or 2 sub-chords on high curvature
-  const M = hasHigherOrder ? (totalPackets > 250000 ? 1 : (totalPackets > 50000 ? 2 : 8)) : 1;
   const moves = [];
 
   const isExtrude = (pkt.endE > pkt.startE) || (pkt.endE > 0.001);
   const role = mapRoleFromPacket(pkt, isExtrude);
+  const speed = pkt.targetFeedrate || 50.0;
 
-  for (let j = 0; j < M; j++) {
-    const u1 = j / M;
-    const u2 = (j + 1) / M;
+  let ex = 0, ey = 0, ez = 0;
+  for (let k = 1; k < 6; k++) { ex += pkt.cx[k]; ey += pkt.cy[k]; ez += pkt.cz[k]; }
+  const chordDx = ex, chordDy = ey, chordDz = ez;
+  const chord = Math.sqrt(chordDx * chordDx + chordDy * chordDy + chordDz * chordDz);
 
-    const x1 = hornerQuintic(pkt.cx, u1);
-    const y1 = hornerQuintic(pkt.cy, u1);
-    const z1 = hornerQuintic(pkt.cz, u1);
+  _tessMoves = moves;
+  _tessLayerIdx = layerIdx;
+  _tessIsExtrude = isExtrude;
+  _tessRole = role;
+  _tessNozzleTemp = pkt.nozzleTemp || 215.0;
+  _tessFanPwm = pkt.partFanPwm || 0;
+  _tessWidthMm = pkt.nominalWidth || 0.42;
+  _tessHeightMm = pkt.nominalHeight || 0.20;
+  _tessFfFlags = pkt.ffFlags || 0;
+  _tessSpeedMmS = speed;
+  _tessChordMm = chord;
+  _tessDurationS = pkt.durationS || ((chord > 1e-9 && speed > 0) ? (chord / speed) : 0.001);
 
-    const x2 = hornerQuintic(pkt.cx, u2);
-    const y2 = hornerQuintic(pkt.cy, u2);
-    const z2 = hornerQuintic(pkt.cz, u2);
+  if (typeof VectraSpline !== 'undefined' && VectraSpline.tessellate) {
+    VectraSpline.tessellate(pkt.cx, pkt.cy, pkt.cz, _emitTessellatedMove, _tessOpts);
+  } else {
+    _emitTessellatedMove(pkt.cx[0], pkt.cy[0], pkt.cz[0], pkt.cx[0] + ex, pkt.cy[0] + ey, pkt.cz[0] + ez);
+  }
 
-    const segDist = Math.hypot(x2 - x1, y2 - y1, z2 - z1);
-    const speed = pkt.targetFeedrate || 50.0;
-    const segDurationS = pkt.durationS ? (pkt.durationS / M) : ((segDist > 0 && speed > 0) ? (segDist / speed) : 0.001);
-
-    moves.push({
-      x1, y1, z1,
-      x2, y2, z2,
-      f: speed * 60.0,
-      isExtrude,
-      role,
-      layerIndex: layerIdx,
-      nozzleTemp: pkt.nozzleTemp,
-      partFanPwm: pkt.partFanPwm,
-      nominalWidthMm: pkt.nominalWidth,
-      nominalHeightMm: pkt.nominalHeight,
-      deGennesHealingQ8: pkt.deGennesHealingQ8,
-      durationS: segDurationS
-    });
+  if (pkt.deGennesHealingQ8 !== undefined && pkt.deGennesHealingQ8 !== null) {
+    for (let m = 0; m < moves.length; m++) moves[m].deGennesHealingQ8 = pkt.deGennesHealingQ8;
   }
   return moves;
 }
@@ -3815,6 +3803,60 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
 // Fast Zero-Copy Lazy Packet Decoder
 let virContainerContext = null;
 
+// --- Adaptive quintic tessellation state (allocation-free hot loop) ---
+// Each .vir packet is a quintic polynomial. Decoding one straight chord per
+// packet was the source of the faceted/blocky curves; every packet is now
+// subdivided adaptively so the rendered path follows the true spline.
+const _tessCx = new Float64Array(6);
+const _tessCy = new Float64Array(6);
+const _tessCz = new Float64Array(6);
+const _tessOpts = { flatnessMm: (typeof VectraSpline !== 'undefined' && VectraSpline.DEFAULT_FLATNESS_MM) ? VectraSpline.DEFAULT_FLATNESS_MM : 0.045 };
+let _tessMoves = null;
+let _tessLayerIdx = 0;
+let _tessIsExtrude = false;
+let _tessRole = 'travel';
+let _tessNozzleTemp = 215;
+let _tessFanPwm = 0;
+let _tessWidthMm = 0;
+let _tessHeightMm = 0;
+let _tessFfFlags = 0;
+let _tessSpeedMmS = 50;
+let _tessDurationS = 0;
+let _tessChordMm = 0;
+
+function _emitTessellatedMove(x1, y1, z1, x2, y2, z2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dz = z2 - z1;
+  const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  const segDur = (_tessChordMm > 1e-9) ? (_tessDurationS * (segLen / _tessChordMm)) : _tessDurationS;
+  _tessMoves.push({
+    x1, y1, z1,
+    x2, y2, z2,
+    f: _tessSpeedMmS * 60.0,
+    isExtrude: _tessIsExtrude,
+    role: _tessRole,
+    layerIndex: _tessLayerIdx,
+    nozzleTemp: _tessNozzleTemp,
+    partFanPwm: _tessFanPwm,
+    nominalWidthMm: _tessWidthMm,
+    nominalHeightMm: _tessHeightMm,
+    durationS: segDur,
+    ffFlags: _tessFfFlags
+  });
+}
+
+function _tessellateCurrentPacket() {
+  if (typeof VectraSpline !== 'undefined' && VectraSpline.tessellate) {
+    return VectraSpline.tessellate(_tessCx, _tessCy, _tessCz, _emitTessellatedMove, _tessOpts);
+  }
+  // Defensive fallback if spline_tess.js is unavailable: emit the raw chord.
+  let ex = 0, ey = 0, ez = 0;
+  for (let k = 1; k < 6; k++) { ex += _tessCx[k]; ey += _tessCy[k]; ez += _tessCz[k]; }
+  _emitTessellatedMove(_tessCx[0], _tessCy[0], _tessCz[0], _tessCx[0] + ex, _tessCy[0] + ey, _tessCz[0] + ez);
+  return 1;
+}
+
 function getLayerMoves(layerIdx) {
   if (layerIdx < 0 || layerIdx >= parsedLayers.length) return [];
   const layer = parsedLayers[layerIdx];
@@ -3831,34 +3873,17 @@ function getLayerMoves(layerIdx) {
     let lastX = null, lastY = null, lastZ = null;
 
     for (let p = 0; p < count; p++) {
-      const pktIdx = startP + p;
-      const pktOff = packetStartOffset + pktIdx * 132;
+      const pktOff = packetStartOffset + (startP + p) * 132;
       if (pktOff + 108 > bytes.length) break;
 
-      const x0 = dataView.getFloat32(pktOff + 0, true);
-      const cx1 = dataView.getFloat32(pktOff + 4, true);
-      const cx2 = dataView.getFloat32(pktOff + 8, true);
-      const cx3 = dataView.getFloat32(pktOff + 12, true);
-      const cx4 = dataView.getFloat32(pktOff + 16, true);
-      const cx5 = dataView.getFloat32(pktOff + 20, true);
-
-      const y0 = dataView.getFloat32(pktOff + 24, true);
-      const cy1 = dataView.getFloat32(pktOff + 28, true);
-      const cy2 = dataView.getFloat32(pktOff + 32, true);
-      const cy3 = dataView.getFloat32(pktOff + 36, true);
-      const cy4 = dataView.getFloat32(pktOff + 40, true);
-      const cy5 = dataView.getFloat32(pktOff + 44, true);
-
-      const z0 = dataView.getFloat32(pktOff + 48, true);
-      const cz1 = dataView.getFloat32(pktOff + 52, true);
-      const cz2 = dataView.getFloat32(pktOff + 56, true);
-      const cz3 = dataView.getFloat32(pktOff + 60, true);
-      const cz4 = dataView.getFloat32(pktOff + 64, true);
-      const cz5 = dataView.getFloat32(pktOff + 68, true);
+      for (let k = 0; k < 6; k++) {
+        _tessCx[k] = dataView.getFloat32(pktOff + 4 * k, true);
+        _tessCy[k] = dataView.getFloat32(pktOff + 24 + 4 * k, true);
+        _tessCz[k] = dataView.getFloat32(pktOff + 48 + 4 * k, true);
+      }
 
       const area0 = dataView.getFloat32(pktOff + 72, true);
       const durationTicks = dataView.getUint32(pktOff + 88, true);
-      const targetExtruderMm = dataView.getFloat32(pktOff + 92, true);
       const targetHotendTemp = dataView.getFloat32(pktOff + 96, true);
       const partFanPwm = dataView.getUint8(pktOff + 100);
       const roleCode = dataView.getUint8(pktOff + 101);
@@ -3866,15 +3891,18 @@ function getLayerMoves(layerIdx) {
 
       const durationS = durationTicks * 0.00025;
       layerDuration += durationS;
-      const xEnd = x0 + cx1 + cx2 + cx3 + cx4 + cx5;
-      const yEnd = y0 + cy1 + cy2 + cy3 + cy4 + cy5;
-      const zEnd = z0 + cz1 + cz2 + cz3 + cz4 + cz5;
+
+      const x0 = _tessCx[0], y0 = _tessCy[0], z0 = _tessCz[0];
+      const xEnd = x0 + _tessCx[1] + _tessCx[2] + _tessCx[3] + _tessCx[4] + _tessCx[5];
+      const yEnd = y0 + _tessCy[1] + _tessCy[2] + _tessCy[3] + _tessCy[4] + _tessCy[5];
+      const zEnd = z0 + _tessCz[1] + _tessCz[2] + _tessCz[3] + _tessCz[4] + _tessCz[5];
 
       const isExtrude = (area0 > 1e-6);
 
       // Travel rapid move between non-contiguous spline endpoints (thin line)
       if (lastX !== null) {
-        const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
+        const jdx = x0 - lastX, jdy = y0 - lastY, jdz = z0 - lastZ;
+        const jumpDist = Math.sqrt(jdx * jdx + jdy * jdy + jdz * jdz);
         if (jumpDist > 0.05) {
           const travelDurationS = jumpDist / 150.0;
           layerDuration += travelDurationS;
@@ -3895,8 +3923,9 @@ function getLayerMoves(layerIdx) {
         }
       }
 
-      const chord = Math.hypot(xEnd - x0, yEnd - y0, zEnd - z0);
-      let speed = (durationS > 0) ? (chord / durationS) : 50.0;
+      const cdx = xEnd - x0, cdy = yEnd - y0, cdz = zEnd - z0;
+      const chord = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
+      const speed = (durationS > 0) ? (chord / durationS) : 50.0;
 
       let role = 'outerWall';
       if (!isExtrude) {
@@ -3925,20 +3954,20 @@ function getLayerMoves(layerIdx) {
         role = 'aero';
       }
 
-      moves.push({
-        x1: x0, y1: y0, z1: z0,
-        x2: xEnd, y2: yEnd, z2: zEnd,
-        f: speed * 60.0,
-        isExtrude,
-        role,
-        layerIndex: layerIdx,
-        nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
-        partFanPwm,
-        nominalWidthMm: isExtrude ? 0.42 : 0,
-        nominalHeightMm: area0 > 0 ? Math.max(0.08, area0 / 0.42) : (isExtrude ? 0.20 : 0),
-        durationS,
-        ffFlags
-      });
+      // Single reusable emitter: allocate no closures in the decode loop.
+      _tessMoves = moves;
+      _tessLayerIdx = layerIdx;
+      _tessIsExtrude = isExtrude;
+      _tessRole = role;
+      _tessNozzleTemp = (targetHotendTemp > 100) ? targetHotendTemp : 215.0;
+      _tessFanPwm = partFanPwm;
+      _tessWidthMm = isExtrude ? 0.42 : 0;
+      _tessHeightMm = area0 > 0 ? Math.max(0.08, area0 / 0.42) : (isExtrude ? 0.20 : 0);
+      _tessFfFlags = ffFlags;
+      _tessSpeedMmS = speed;
+      _tessDurationS = durationS;
+      _tessChordMm = chord;
+      _tessellateCurrentPacket();
 
       lastX = xEnd;
       lastY = yEnd;
@@ -3953,6 +3982,25 @@ function getLayerMoves(layerIdx) {
 }
 
 let progressiveTimer = null;
+
+// Show seam markers up to a given move index. Markers are stored as instanced
+// meshes whose per-instance move indices are sorted, so this is a binary
+// search plus one `count` update per mesh instead of touching every marker.
+function setSeamProgress(entry, maxMove) {
+  if (!entry || !entry.seamMeshes || entry.seamMeshes.length === 0) return;
+  for (let i = 0; i < entry.seamMeshes.length; i++) {
+    const sm = entry.seamMeshes[i];
+    const idx = sm.userData ? sm.userData.moveIdx : null;
+    if (!idx) continue;
+    let lo = 0, hi = idx.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (idx[mid] <= maxMove) lo = mid + 1; else hi = mid;
+    }
+    sm.count = lo;
+    sm.visible = true;
+  }
+}
 
 function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = null) {
   if (!currentToolpathGroup) {
@@ -4013,16 +4061,12 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, minLayerIdx = n
       if (l < curMax) {
         if (entry.extrusionMesh) entry.extrusionMesh.geometry.setDrawRange(0, entry.totalExtrusionVerts);
         if (entry.travelMesh) entry.travelMesh.geometry.setDrawRange(0, entry.totalTravelVerts);
-        if (entry.seamMeshes) {
-          for (let sm of entry.seamMeshes) sm.visible = true;
-        }
+        setSeamProgress(entry, Infinity);
       } else if (l === curMax) {
         if (entry.seamMeshes) {
           const layerMoves = getLayerMoves(curMax);
           const maxMove = Math.floor(intraLayerRatio * (layerMoves ? Math.max(0, layerMoves.length - 1) : 0));
-          for (let sm of entry.seamMeshes) {
-            sm.visible = (maxMove >= sm.userData.moveIdx);
-          }
+          setSeamProgress(entry, maxMove);
         }
       }
     }
@@ -4062,9 +4106,7 @@ function applyLayerProgress(curLayer, intraRatio) {
       if (!prev.group.visible) prev.group.visible = true;
       if (prev.extrusionMesh) prev.extrusionMesh.geometry.setDrawRange(0, prev.totalExtrusionVerts);
       if (prev.travelMesh) prev.travelMesh.geometry.setDrawRange(0, prev.totalTravelVerts);
-      if (prev.seamMeshes) {
-        for (let sm of prev.seamMeshes) sm.visible = true;
-      }
+      setSeamProgress(prev, Infinity);
     }
   }
 
@@ -4075,9 +4117,7 @@ function applyLayerProgress(curLayer, intraRatio) {
     if (top.seamMeshes) {
       const layerMoves = getLayerMoves(curLayer);
       const maxMove = Math.floor(intraRatio * (layerMoves ? Math.max(0, layerMoves.length - 1) : 0));
-      for (let sm of top.seamMeshes) {
-        sm.visible = (maxMove >= sm.userData.moveIdx);
-      }
+      setSeamProgress(top, maxMove);
     }
   }
 
@@ -4096,6 +4136,115 @@ function applyLayerProgress(curLayer, intraRatio) {
   }
 }
 
+/**
+ * Growable typed-array vertex buffer.
+ * Positions are Float32; normals are Int8 and colors Uint8, both uploaded as
+ * normalized attributes. That cuts per-vertex bandwidth from 36 bytes to 18
+ * bytes, which buys back the extra tessellation vertices and keeps the whole
+ * 211-layer Bench under the old GPU memory footprint.
+ */
+class VertexBufferBuilder {
+  constructor(Type, itemSize, initialVerts) {
+    this.Type = Type;
+    this.itemSize = itemSize;
+    this.data = new Type(Math.max(1, initialVerts | 0) * itemSize);
+    this.n = 0;
+  }
+
+  reserve(verts) {
+    const needed = this.n + verts * this.itemSize;
+    if (needed <= this.data.length) return;
+    let cap = this.data.length * 2;
+    while (cap < needed) cap *= 2;
+    const next = new this.Type(cap);
+    next.set(this.data.subarray(0, this.n));
+    this.data = next;
+  }
+
+  push3(a, b, c) {
+    const d = this.data;
+    const i = this.n;
+    d[i] = a;
+    d[i + 1] = b;
+    d[i + 2] = c;
+    this.n = i + 3;
+  }
+
+  get vertexCount() {
+    return this.n / this.itemSize;
+  }
+
+  view() {
+    return this.data.subarray(0, this.n);
+  }
+}
+
+function toByte255(v) {
+  v = Math.round(v * 255);
+  return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
+function toInt8Q(v) {
+  v = Math.round(v * 127);
+  return v < -127 ? -127 : (v > 127 ? 127 : v);
+}
+
+// Bead vertex emission tables. A bead is emitted as three quads (6 triangles):
+// top land, left wall, right wall. Vertex indices refer to the 8 corner points.
+const BEAD_TOP = new Int8Array([0, 1, 2, 1, 3, 2]);
+const BEAD_LEFT = new Int8Array([0, 2, 4, 2, 6, 4]);
+const BEAD_RIGHT = new Int8Array([1, 5, 3, 3, 5, 7]);
+const _beadX = new Float64Array(8);
+const _beadY = new Float64Array(8);
+const _beadZ = new Float64Array(8);
+// The bead cross-section is a unit vector tilted by 0.25 in Z, so the wall
+// normal is a constant scale of the segment normal.
+const WALL_NORMAL_SCALE = 1.0 / Math.sqrt(1.0625);
+const WALL_NORMAL_Z = 31; // round(0.25 / sqrt(1.0625) * 127)
+
+// Shared materials: one material for all layers instead of allocating a new
+// MeshStandardMaterial/LineBasicMaterial per layer on every rebuild.
+let sharedExtrusionMaterial = null;
+let sharedExtrusionLineMaterial = null;
+let sharedTravelMaterial = null;
+
+function getSharedExtrusionMaterial() {
+  if (!sharedExtrusionMaterial) {
+    sharedExtrusionMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.35,
+      metalness: 0.15,
+      side: THREE.DoubleSide
+    });
+    sharedExtrusionMaterial.userData = { isShared: true };
+  }
+  return sharedExtrusionMaterial;
+}
+
+function getSharedExtrusionLineMaterial() {
+  if (!sharedExtrusionLineMaterial) {
+    sharedExtrusionLineMaterial = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.95
+    });
+    sharedExtrusionLineMaterial.userData = { isShared: true };
+  }
+  return sharedExtrusionLineMaterial;
+}
+
+function getSharedTravelMaterial() {
+  if (!sharedTravelMaterial) {
+    sharedTravelMaterial = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.65
+    });
+    sharedTravelMaterial.userData = { isShared: true };
+  }
+  return sharedTravelMaterial;
+}
+
 function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp) {
   if (layerIdx >= parsedLayers.length) return null;
   const moves = getLayerMoves(layerIdx);
@@ -4103,86 +4252,137 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
   const layerGroup = new THREE.Group();
 
-  const travelPos = [];
-  const travelCol = [];
+  const travelPos = new VertexBufferBuilder(Float32Array, 3, moves.length * 2);
+  const travelCol = new VertexBufferBuilder(Uint8Array, 3, moves.length * 2);
 
-  const extPos = [];
-  const extNorm = [];
-  const extCol = [];
+  const extPos = new VertexBufferBuilder(Float32Array, 3, moves.length * 18);
+  const extNorm = new VertexBufferBuilder(Int8Array, 3, moves.length * 18);
+  const extCol = new VertexBufferBuilder(Uint8Array, 3, moves.length * 18);
 
   const moveExtOffsets = new Int32Array(moves.length);
   const moveTrvOffsets = new Int32Array(moves.length);
   const cumDistances = new Float32Array(moves.length);
   let totalDist = 0;
 
+  // Emits one rectangular bead segment: 2 top triangles + left/right walls.
+  // Defined once per layer so no per-move closures are allocated, and it writes
+  // straight into the typed arrays (no per-vertex accessor calls).
+  const appendBead = (cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, x1, y1, z1, x2, y2, z2) => {
+    const sdx = x2 - x1;
+    const sdy = y2 - y1;
+    const slen2 = sdx * sdx + sdy * sdy;
+    if (slen2 < 1e-8) return;
+    const invLen = 1.0 / Math.sqrt(slen2);
+    const snx = -sdy * invLen;
+    const sny = sdx * invLen;
+
+    const tx = w2 * snx, ty = w2 * sny;
+    const bwx = wBot2 * snx, bwy = wBot2 * sny;
+    const zBot1 = z1 - hEff, zBot2 = z2 - hEff;
+    const bxs = _beadX, bys = _beadY, bzs = _beadZ;
+
+    bxs[0] = x1 + tx; bys[0] = y1 + ty; bzs[0] = z1;
+    bxs[1] = x1 - tx; bys[1] = y1 - ty; bzs[1] = z1;
+    bxs[2] = x2 + tx; bys[2] = y2 + ty; bzs[2] = z2;
+    bxs[3] = x2 - tx; bys[3] = y2 - ty; bzs[3] = z2;
+    bxs[4] = x1 + bwx; bys[4] = y1 + bwy; bzs[4] = zBot1;
+    bxs[5] = x1 - bwx; bys[5] = y1 - bwy; bzs[5] = zBot1;
+    bxs[6] = x2 + bwx; bys[6] = y2 + bwy; bzs[6] = zBot2;
+    bxs[7] = x2 - bwx; bys[7] = y2 - bwy; bzs[7] = zBot2;
+
+    const lnx = toInt8Q(snx * WALL_NORMAL_SCALE);
+    const lny = toInt8Q(sny * WALL_NORMAL_SCALE);
+    const rnx = -lnx, rny = -lny;
+
+    extPos.reserve(18);
+    extNorm.reserve(18);
+    extCol.reserve(18);
+
+    const pd = extPos.data, nd = extNorm.data, cd = extCol.data;
+    let p = extPos.n, n = extNorm.n, c = extCol.n;
+
+    // Top land: flat upward normal, full bead colour.
+    for (let i = 0; i < 6; i++) {
+      const v = BEAD_TOP[i];
+      pd[p] = bxs[v]; pd[p + 1] = bys[v]; pd[p + 2] = bzs[v]; p += 3;
+      nd[n] = 0; nd[n + 1] = 0; nd[n + 2] = 127; n += 3;
+      cd[c] = cr; cd[c + 1] = cg; cd[c + 2] = cb; c += 3;
+    }
+    // Left wall: tilted outward normal, 82% shaded colour.
+    for (let i = 0; i < 6; i++) {
+      const v = BEAD_LEFT[i];
+      pd[p] = bxs[v]; pd[p + 1] = bys[v]; pd[p + 2] = bzs[v]; p += 3;
+      nd[n] = lnx; nd[n + 1] = lny; nd[n + 2] = WALL_NORMAL_Z; n += 3;
+      cd[c] = cdr; cd[c + 1] = cdg; cd[c + 2] = cdb; c += 3;
+    }
+    // Right wall.
+    for (let i = 0; i < 6; i++) {
+      const v = BEAD_RIGHT[i];
+      pd[p] = bxs[v]; pd[p + 1] = bys[v]; pd[p + 2] = bzs[v]; p += 3;
+      nd[n] = rnx; nd[n + 1] = rny; nd[n + 2] = WALL_NORMAL_Z; n += 3;
+      cd[c] = cdr; cd[c + 1] = cdg; cd[c + 2] = cdb; c += 3;
+    }
+
+    extPos.n = p;
+    extNorm.n = n;
+    extCol.n = c;
+  };
+
   for (let m = 0; m < moves.length; m++) {
     const move = moves[m];
-    const mLen = Math.hypot(move.x2 - move.x1, move.y2 - move.y1, move.z2 - move.z1);
+    const mdx = move.x2 - move.x1;
+    const mdy = move.y2 - move.y1;
+    const mdz = move.z2 - move.z1;
+    const mLen = Math.sqrt(mdx * mdx + mdy * mdy + mdz * mdz);
     totalDist += mLen;
     cumDistances[m] = totalDist;
 
+    if (!isMoveVisible(move, vis)) {
+      moveExtOffsets[m] = extPos.vertexCount;
+      moveTrvOffsets[m] = travelPos.vertexCount;
+      continue;
+    }
+
     if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
       if (vis.travel) {
-        travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-        travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
+        travelPos.reserve(2);
+        travelPos.push3(move.x1, move.y1, move.z1);
+        travelPos.push3(move.x2, move.y2, move.z2);
+        travelCol.reserve(2);
+        travelCol.push3(82, 107, 133);
+        travelCol.push3(82, 107, 133);
       }
-      moveExtOffsets[m] = extPos.length / 3;
-      moveTrvOffsets[m] = travelPos.length / 3;
+      moveExtOffsets[m] = extPos.vertexCount;
+      moveTrvOffsets[m] = travelPos.vertexCount;
       continue;
     }
 
-    if (move.role === 'outerWall' && !vis.outerWall) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'innerWall' && !vis.innerWall) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'infill' && !vis.infill) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'solidSkin' && !vis.solidSkin) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'bridge' && !vis.bridge) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'support' && vis.support !== undefined && !vis.support) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'brim' && vis.brim !== undefined && !vis.brim) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-    if (move.role === 'aero' && vis.aero !== undefined && !vis.aero) { moveExtOffsets[m] = extPos.length / 3; moveTrvOffsets[m] = travelPos.length / 3; continue; }
-
-    let c = new THREE.Color();
-    switch (currentRenderMode) {
-      case 'speed':
-        c = getSpeedColor(move.f / 60.0, 300);
-        break;
-      case 'thermal':
-        c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp);
-        break;
-      case 'fan':
-        c = getFanColor(move.fanPwm || 0);
-        break;
-      case 'height':
-        c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
-        break;
-      case 'acceleration':
-        const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
-        c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
-        break;
-      case 'healing':
-        c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
-        break;
-      case 'pressure':
-        c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
-        break;
-      case 'role':
-      default:
-        c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
-        break;
-    }
+    const c = getMoveColor(move, layerIdx, ambTemp, nozzleTemp, _moveColorScratch);
+    const cr = toByte255(c.r);
+    const cg = toByte255(c.g);
+    const cb = toByte255(c.b);
 
     if (!isVol) {
-      extPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-      extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      extPos.reserve(2);
+      extPos.push3(move.x1, move.y1, move.z1);
+      extPos.push3(move.x2, move.y2, move.z2);
+      extCol.reserve(2);
+      extCol.push3(cr, cg, cb);
+      extCol.push3(cr, cg, cb);
+      moveExtOffsets[m] = extPos.vertexCount;
+      moveTrvOffsets[m] = travelPos.vertexCount;
       continue;
     }
 
-    const dx = move.x2 - move.x1;
-    const dy = move.y2 - move.y1;
-    const dz = move.z2 - move.z1;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 0.0001) continue;
+    const dx = mdx;
+    const dy = mdy;
+    const dz = mdz;
+    const len = mLen;
+    if (len < 0.0001) {
+      moveExtOffsets[m] = extPos.vertexCount;
+      moveTrvOffsets[m] = travelPos.vertexCount;
+      continue;
+    }
 
     const ux = dx / len;
     const uy = dy / len;
@@ -4221,18 +4421,24 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       staggerY = stagger * ny;
     }
 
-    let subSegs = [];
+    const w2 = wEff * 0.5;
+    const wBot2 = w2 * 0.82;
+    const cdr = toByte255(c.r * 0.82);
+    const cdg = toByte255(c.g * 0.82);
+    const cdb = toByte255(c.b * 0.82);
+
+    const sx1 = move.x1 + staggerX, sy1 = move.y1 + staggerY, sz1 = move.z1;
+    const sx2 = move.x2 + staggerX, sy2 = move.y2 + staggerY, sz2 = move.z2;
+
     if (isSquishDroop && (move.role === 'bridge' || move.role === 'overhang') && len > 1.2) {
-      // Bridge & overhang catenary sag: fast movement keeps it taut; slow extrusion sags down under gravity
+      // Bridge & overhang catenary sag: fast movement keeps it taut; slow extrusion sags under gravity
       const sagScale = (move.role === 'bridge') ? 1.0 : 0.45;
       const sag = Math.min(hNom * 1.4, ((0.00045 * len * len) / Math.max(0.12, Math.pow(speed / 42.0, 1.35))) * sagScale);
       const mx = (move.x1 + move.x2) * 0.5 + staggerX;
       const my = (move.y1 + move.y2) * 0.5 + staggerY;
       const mz = (move.z1 + move.z2) * 0.5 - sag;
-      subSegs.push(
-        { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: mx, y2: my, z2: mz },
-        { x1: mx, y1: my, z1: mz, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
-      );
+      appendBead(cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, sx1, sy1, sz1, mx, my, mz);
+      appendBead(cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, mx, my, mz, sx2, sy2, sz2);
     } else if (isWave && (move.role === 'outerWall' || move.role === 'overhang') && (move.ffFlags && (move.ffFlags & 0x10)) && len > 1.0) {
       // Wave overhang / mazing perimeter anchoring
       const waveAmp = 0.07;
@@ -4240,80 +4446,15 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       const m1y = move.y1 + dy * 0.33 + waveAmp * ny + staggerY;
       const m2x = move.x1 + dx * 0.67 - waveAmp * nx + staggerX;
       const m2y = move.y1 + dy * 0.67 - waveAmp * ny + staggerY;
-      subSegs.push(
-        { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: m1x, y2: m1y, z2: move.z1 + dz * 0.33 },
-        { x1: m1x, y1: m1y, z1: move.z1 + dz * 0.33, x2: m2x, y2: m2y, z2: move.z1 + dz * 0.67 },
-        { x1: m2x, y1: m2y, z1: move.z1 + dz * 0.67, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
-      );
+      appendBead(cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, sx1, sy1, sz1, m1x, m1y, move.z1 + dz * 0.33);
+      appendBead(cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, m1x, m1y, move.z1 + dz * 0.33, m2x, m2y, move.z1 + dz * 0.67);
+      appendBead(cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, m2x, m2y, move.z1 + dz * 0.67, sx2, sy2, sz2);
     } else {
-      subSegs.push({
-        x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1,
-        x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2
-      });
+      appendBead(cr, cg, cb, cdr, cdg, cdb, w2, wBot2, hEff, sx1, sy1, sz1, sx2, sy2, sz2);
     }
 
-    const w2 = wEff * 0.5;
-    const h2 = hEff * 0.5;
-    const wBot2 = w2 * 0.82;
-
-    for (let s = 0; s < subSegs.length; s++) {
-      const seg = subSegs[s];
-      const sdx = seg.x2 - seg.x1;
-      const sdy = seg.y2 - seg.y1;
-      const slen = Math.hypot(sdx, sdy);
-      if (slen < 0.0001) continue;
-      const snx = -sdy / slen;
-      const sny = sdx / slen;
-
-      const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1;
-      const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1;
-      const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2;
-      const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2;
-
-      const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - hEff;
-      const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - hEff;
-      const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - hEff;
-      const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - hEff;
-
-      const invL = 1.0 / Math.hypot(snx, sny, 0.25);
-      const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
-      const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
-
-      // Tri 1 & 2: Top Face (Flat Land)
-      extPos.push(
-        v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
-        v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
-      );
-      extNorm.push(
-        0, 0, 1,  0, 0, 1,  0, 0, 1,
-        0, 0, 1,  0, 0, 1,  0, 0, 1
-      );
-      for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
-
-      // Tri 3 & 4: Left Side Wall
-      extPos.push(
-        v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
-        v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
-      );
-      extNorm.push(
-        lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
-        lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
-      );
-      for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
-
-      // Tri 5 & 6: Right Side Wall
-      extPos.push(
-        v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
-        v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
-      );
-      extNorm.push(
-        rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
-        rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
-      );
-      for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
-    }
-    moveExtOffsets[m] = extPos.length / 3;
-    moveTrvOffsets[m] = travelPos.length / 3;
+    moveExtOffsets[m] = extPos.vertexCount;
+    moveTrvOffsets[m] = travelPos.vertexCount;
   }
 
   let extMesh = null;
@@ -4321,34 +4462,26 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   let totalExtVerts = 0;
   let totalTrvVerts = 0;
 
-  if (extPos.length > 0) {
-    totalExtVerts = extPos.length / 3;
+  if (extPos.vertexCount > 0) {
+    totalExtVerts = extPos.vertexCount;
     const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(extPos, 3));
-    geom.setAttribute('color', new THREE.Float32BufferAttribute(extCol, 3));
+    geom.setAttribute('position', new THREE.BufferAttribute(extPos.view(), 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(extCol.view(), 3, true));
     if (isVol) {
-      geom.setAttribute('normal', new THREE.Float32BufferAttribute(extNorm, 3));
-      const mat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.35,
-        metalness: 0.15,
-        side: THREE.DoubleSide
-      });
-      extMesh = new THREE.Mesh(geom, mat);
+      geom.setAttribute('normal', new THREE.BufferAttribute(extNorm.view(), 3, true));
+      extMesh = new THREE.Mesh(geom, getSharedExtrusionMaterial());
     } else {
-      const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
-      extMesh = new THREE.LineSegments(geom, mat);
+      extMesh = new THREE.LineSegments(geom, getSharedExtrusionLineMaterial());
     }
     layerGroup.add(extMesh);
   }
 
-  if (travelPos.length > 0) {
-    totalTrvVerts = travelPos.length / 3;
+  if (travelPos.vertexCount > 0) {
+    totalTrvVerts = travelPos.vertexCount;
     const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
-    geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
-    trvMesh = new THREE.LineSegments(geom, mat);
+    geom.setAttribute('position', new THREE.BufferAttribute(travelPos.view(), 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(travelCol.view(), 3, true));
+    trvMesh = new THREE.LineSegments(geom, getSharedTravelMaterial());
     layerGroup.add(trvMesh);
   }
 
@@ -4445,6 +4578,25 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       seamGroup = new THREE.Group();
       seamGroup.name = 'seams';
 
+      // Batch every marker of a layer into two InstancedMesh draw calls instead
+      // of one Mesh per seam (which meant ~1000 draw calls for the Bench).
+      const startMesh = showSeamStart ? new THREE.InstancedMesh(geom, startMat, seams.length) : null;
+      const endMesh = showSeamEnd ? new THREE.InstancedMesh(geom, endMat, seams.length) : null;
+      const startMoveIdx = new Int32Array(seams.length);
+      const endMoveIdx = new Int32Array(seams.length);
+      const mtx = new THREE.Matrix4();
+
+      if (startMesh) {
+        startMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        startMesh.frustumCulled = false;
+        startMesh.count = seams.length;
+      }
+      if (endMesh) {
+        endMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        endMesh.frustumCulled = false;
+        endMesh.count = seams.length;
+      }
+
       for (let s = 0; s < seams.length; s++) {
         const seam = seams[s];
         let sX = seam.start[0], sY = seam.start[1], sZ = seam.start[2];
@@ -4468,20 +4620,29 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         // Center vertically on bead
         const zOffset = isVol ? -0.08 : 0.0;
 
-        if (showSeamStart) {
-          const meshStart = new THREE.Mesh(geom, startMat);
-          meshStart.position.set(sX, sY, sZ + zOffset);
-          meshStart.userData = { type: 'seamStart', moveIdx: seam.startMoveIdx, layerIdx };
-          seamGroup.add(meshStart);
-          seamMeshes.push(meshStart);
+        if (startMesh) {
+          mtx.makeTranslation(sX, sY, sZ + zOffset);
+          startMesh.setMatrixAt(s, mtx);
+          startMoveIdx[s] = seam.startMoveIdx;
         }
-        if (showSeamEnd) {
-          const meshEnd = new THREE.Mesh(geom, endMat);
-          meshEnd.position.set(eX, eY, eZ + zOffset);
-          meshEnd.userData = { type: 'seamEnd', moveIdx: seam.endMoveIdx, layerIdx };
-          seamGroup.add(meshEnd);
-          seamMeshes.push(meshEnd);
+        if (endMesh) {
+          mtx.makeTranslation(eX, eY, eZ + zOffset);
+          endMesh.setMatrixAt(s, mtx);
+          endMoveIdx[s] = seam.endMoveIdx;
         }
+      }
+
+      if (startMesh) {
+        startMesh.instanceMatrix.needsUpdate = true;
+        startMesh.userData = { type: 'seamStart', moveIdx: startMoveIdx, layerIdx };
+        seamGroup.add(startMesh);
+        seamMeshes.push(startMesh);
+      }
+      if (endMesh) {
+        endMesh.instanceMatrix.needsUpdate = true;
+        endMesh.userData = { type: 'seamEnd', moveIdx: endMoveIdx, layerIdx };
+        seamGroup.add(endMesh);
+        seamMeshes.push(endMesh);
       }
       layerGroup.add(seamGroup);
     }

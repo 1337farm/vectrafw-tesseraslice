@@ -43,7 +43,7 @@ use crate::polygon_clipper::{
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
 use crate::seam_placement::{select_seam_index, SeamPolicy};
-use crate::solid_layers::{mask_solid_regions, SolidLayersConfig, SolidLayersPass};
+use crate::solid_layers::{combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use alloc::vec::Vec;
@@ -660,17 +660,60 @@ pub struct AutoMeshTelemetry {
     pub centering_translation_mm: [f32; 3],
 }
 
-/// Coarse print-order rank for one bead.
+/// Number of print-order phases. [`print_order_rank`] returns `0..PRINT_ORDER_PHASES`,
+/// so a layer can be bucketed with `vec![Vec::new(); PRINT_ORDER_PHASES]`.
+pub const PRINT_ORDER_PHASES: usize = 12;
+
+/// Print-order phase for one bead, lowest prints first.
 ///
-/// `0` prints first (adhesion, supports, other), then every perimeter wall (`1`),
-/// and finally skin/infill (`2`). Walls therefore go down before the fill that
-/// anchors into them, including the walls that bound engraved text, which is what
-/// keeps the ends of the solid strokes stuck to their perimeter.
+/// The full ordering matrix, for a single layer:
+///
+/// | Phase | Roles | Why this position |
+/// |---|---|---|
+/// | 0 | `Purge::*` | Prime tower / front strip primes the nozzle and parks ooze away from the part. |
+/// | 1 | `Adhesion::Skirt` | Skirt confirms flow before anything touches the part footprint. |
+/// | 2 | `Raft::Base`, `Raft::Interface`, `Raft::Surface` | The raft body exists only on layer 0 and every part path sits on top of it. |
+/// | 3 | `Adhesion::Brim*` | The brim is attached to the part outline, so it bonds outward from a wall that does not exist yet only on layer 0; it still precedes part walls. |
+/// | 4 | `Fin::*` (mouse ears), `Aero::*` | Part-attached anti-warp pads / windbreak structures, same layer-0 role as the brim. |
+/// | 5 | every `Perimeter::*` | Walls first: fill anchors into them, and engraved-text walls are down before the surrounding base is filled. |
+/// | 6 | `Bridge::*` | A bridge spans between the two walls printed in phase 5, and must exist before skin laid over it. |
+/// | 7 | `Infill::*` except `Infill::Solid*` | Sparse core supports the skin printed afterwards. |
+/// | 8 | `Skin::Solid*`, `Skin::Monotonic`, `Infill::Solid*` | Bottom floors and sub-surface roofs close the core, resting on phase-7 infill. |
+/// | 9 | `Skin::TopSurface`, `Skin::MonotonicTop` | The exposed top surface prints last among fills so nothing is laid over it. |
+/// | 10 | `Ironing::*` | Micro-planarising pass finishes the exposed top surface. |
+/// | 11 | `Support::*` | Sacrificial support prints after the part so its ooze and stringing stay off finished surfaces. |
+///
+/// Unknown roles keep the legacy "other first" phase `0`.
 pub fn print_order_rank(role_tag: &str) -> u8 {
-    if role_tag.starts_with("Perimeter::") {
+    if role_tag.starts_with("Purge::") {
+        0
+    } else if role_tag.starts_with("Adhesion::Skirt") {
         1
-    } else if role_tag.starts_with("Infill::") || role_tag.starts_with("Skin::") {
+    } else if role_tag.starts_with("Raft::") {
         2
+    } else if role_tag.starts_with("Adhesion::Brim") {
+        3
+    } else if role_tag.starts_with("Fin::") || role_tag.starts_with("Aero::") {
+        4
+    } else if role_tag.starts_with("Perimeter::") {
+        5
+    } else if role_tag.starts_with("Bridge::") {
+        6
+    } else if role_tag.starts_with("Skin::TopSurface") || role_tag == "Skin::MonotonicTop" {
+        9
+    } else if role_tag.starts_with("Infill::Solid")
+        || role_tag.starts_with("Skin::Solid")
+        || role_tag == "Skin::Monotonic"
+    {
+        8
+    } else if role_tag.starts_with("Infill::") {
+        7
+    } else if role_tag.starts_with("Skin::") {
+        8
+    } else if role_tag.starts_with("Ironing::") {
+        10
+    } else if role_tag.starts_with("Support::") {
+        11
     } else {
         0
     }
@@ -747,7 +790,7 @@ impl TesseraStreamingPipeline {
     #[inline]
     pub fn speed_for_bead(&self, bead: &ExtrusionBeadComponent, base_feedrate_mm_s: f32) -> f32 {
         let cfg = &self.profile.overhang_wall_config;
-        if bead.role_tag.starts_with("Perimeter::Overhang::Severe") {
+        let overhang_speed = if bead.role_tag.starts_with("Perimeter::Overhang::Severe") {
             (base_feedrate_mm_s * cfg.overhanging_wall_speeds[2]).max(cfg.min_print_speed_mm_s)
         } else if bead.role_tag.starts_with("Perimeter::Overhang::Medium") {
             (base_feedrate_mm_s * cfg.overhanging_wall_speeds[1]).max(cfg.min_print_speed_mm_s)
@@ -755,7 +798,65 @@ impl TesseraStreamingPipeline {
             (base_feedrate_mm_s * cfg.overhanging_wall_speeds[0]).max(cfg.min_print_speed_mm_s)
         } else {
             base_feedrate_mm_s
+        };
+        
+        // Apply flow limiting based on extruder capacity
+        self.flow_limited_feedrate(bead, overhang_speed)
+    }
+
+    /// Computes the effective extrusion width for a given geometry type based on
+    /// the adaptive width configuration. This allows wider/narrower lines per
+    /// geometry type to optimize strength/speed/quality trade-offs.
+    fn effective_width_for_role(&self, role_tag: &str) -> f64 {
+        let base_width = self.profile.inner_wall_width_mm as f64;
+        let aw = &self.profile.adaptive_width;
+        
+        if role_tag.starts_with("Bridge::") {
+            base_width * (aw.bridge_width_multiplier as f64)
+        } else if role_tag.starts_with("Perimeter::Overhang") {
+            base_width * (aw.overhang_width_multiplier as f64)
+        } else if role_tag.starts_with("Infill::") && !role_tag.starts_with("Infill::Solid") {
+            base_width * (aw.infill_width_multiplier as f64)
+        } else if role_tag.starts_with("Skin::") || role_tag.starts_with("Infill::Solid") {
+            base_width * (aw.skin_width_multiplier as f64)
+        } else if role_tag.starts_with("Perimeter::Inner")
+            || role_tag.starts_with("Perimeter::HoleInner")
+            || role_tag.starts_with("Perimeter::Brick") {
+            base_width * (aw.inner_wall_width_multiplier as f64)
+        } else {
+            base_width
         }
+    }
+
+    /// Computes the maximum allowed feedrate for a bead based on the extruder's
+    /// maximum volumetric flow capacity. Returns the minimum of the requested
+    /// feedrate and the flow-limited feedrate.
+    /// Only applies to infill, skin, and bridge - not perimeter walls which use nominal width.
+    fn flow_limited_feedrate(&self, bead: &ExtrusionBeadComponent, requested_mm_s: f32) -> f32 {
+        // Skip flow limiting for perimeter walls (they use nominal width)
+        let role = bead.role_tag;
+        if role.starts_with("Perimeter::Outer")
+            || role.starts_with("Perimeter::Inner")
+            || role.starts_with("Perimeter::Hole")
+            || role.starts_with("Perimeter::Brick")
+            || role.starts_with("Adhesion::")
+            || role.starts_with("Support::") {
+            return requested_mm_s;
+        }
+        
+        // Estimate cross-sectional area from bead width/height
+        let width = bead.vertices.first().map(|v| v.width_mm).unwrap_or(0.4) as f32;
+        let height = bead.vertices.first().map(|v| v.height_mm).unwrap_or(0.2) as f32;
+        let cross_section = width * height;
+        
+        if cross_section <= 0.0 {
+            return requested_mm_s;
+        }
+        
+        let max_flow = self.profile.adaptive_width.max_volumetric_flow_mm3_s;
+        let max_feedrate = max_flow / cross_section;
+        
+        requested_mm_s.min(max_feedrate)
     }
 
     /// Pre-extracts overhang centroids once across all triangles to avoid re-scanning
@@ -926,7 +1027,7 @@ impl TesseraStreamingPipeline {
         let mut packets = Vec::new();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let mut groups: [Vec<ExtrusionBeadComponent>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            let mut groups: [Vec<ExtrusionBeadComponent>; 12] = [const { Vec::new() }; 12];
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
                     groups[print_order_rank(bead.role_tag) as usize].push(bead.clone());
@@ -936,7 +1037,7 @@ impl TesseraStreamingPipeline {
                 if group.is_empty() {
                     continue;
                 }
-                let report = planner.plan_layer_travel_from(&group, &[], self.last_layer_exit_xy);
+                let report = planner.plan_layer_travel_from(group.as_slice(), &[], self.last_layer_exit_xy);
                 for bead in &report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -952,7 +1053,7 @@ impl TesseraStreamingPipeline {
                 }
             }
         } else {
-            let mut groups: [Vec<EntityId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            let mut groups: [Vec<EntityId>; 12] = [const { Vec::new() }; 12];
             for id in layer_entities {
                 if let Some(bead) = self.world.beads.get(&id) {
                     groups[print_order_rank(bead.role_tag) as usize].push(id);
@@ -1059,6 +1160,91 @@ impl TesseraStreamingPipeline {
     /// 6. Continuous scarf joint seams via `ScarfSeamPass` (`ScarfJointSeamPass`).
     /// 8. First-layer rheology thermal/cooling ramp (`FirstLayerRheologyPass`).
     /// 9. Topological DAG sorting and compilation to sealed `VectraIrQuinticSplinePacket` frames.
+    /// 10. Infill clipping against inner walls to prevent over-extrusion.
+    /// Clips infill beads against inner wall beads for a specific island.
+    /// This prevents infill from being deposited where inner walls have already been placed.
+    fn clip_infill_against_inner_walls(
+        &self,
+        infill_beads: Vec<ExtrusionBeadComponent>,
+        island_id: u32,
+        layer_index: u32,
+    ) -> Vec<ExtrusionBeadComponent> {
+        // Collect inner wall beads for this island and layer
+        // Inner walls have concentric_ring_index > 0 and < 128 (128+ is infill/support)
+        let inner_wall_beads: Vec<ExtrusionBeadComponent> = self
+            .world
+            .perimeters
+            .iter()
+            .filter(|(_, meta)| {
+                meta.island_id == island_id
+                    && meta.layer_index == layer_index
+                    && meta.concentric_ring_index > 0
+                    && meta.concentric_ring_index < 128
+            })
+            .filter_map(|(id, _)| self.world.beads.get(id).cloned())
+            .collect();
+
+        if inner_wall_beads.is_empty() {
+            return infill_beads;
+        }
+
+        // Build inner wall polygons for point-in-polygon testing
+        let inner_polys: Vec<PolygonContour2D> = inner_wall_beads
+            .iter()
+            .map(|bead| {
+                let verts: Vec<[f64; 2]> = bead
+                    .vertices
+                    .iter()
+                    .map(|v| [v.x, v.y])
+                    .collect();
+                // Remove duplicate closing vertex if present
+                let clean_verts = if verts.len() >= 2 {
+                    let first = verts[0];
+                    let last = verts[verts.len() - 1];
+                    let dx = last[0] - first[0];
+                    let dy = last[1] - first[1];
+                    if dx * dx + dy * dy < 1e-8 {
+                        verts[..verts.len() - 1].to_vec()
+                    } else {
+                        verts
+                    }
+                } else {
+                    verts
+                };
+                let area = PolygonContour2D::compute_signed_area(&clean_verts);
+                PolygonContour2D {
+                    vertices: clean_verts,
+                    signed_area_mm2: area.abs(),
+                }
+            })
+            .collect();
+
+        if inner_polys.is_empty() {
+            return infill_beads;
+        }
+
+        let mut clipped_beads = Vec::with_capacity(infill_beads.len());
+        for bead in infill_beads {
+            // Simple point-in-polygon test on the bead midpoint
+            // More sophisticated clipping would split the bead at intersections
+            let mut keep_bead = true;
+            if bead.vertices.len() >= 2 {
+                let mid_idx = bead.vertices.len() / 2;
+                let mid_pt = [bead.vertices[mid_idx].x, bead.vertices[mid_idx].y];
+                for poly in &inner_polys {
+                    if point_in_polygon_vertices(mid_pt[0], mid_pt[1], &poly.vertices) {
+                        keep_bead = false;
+                        break;
+                    }
+                }
+            }
+            if keep_bead {
+                clipped_beads.push(bead);
+            }
+        }
+        clipped_beads
+    }
+
     pub fn execute_full_layer_with_infill_and_supports(
         &mut self,
         contours: &[PolygonContour2D],
@@ -1157,12 +1343,15 @@ impl TesseraStreamingPipeline {
             // Hole contours (post-stitcher CCW, interior = void) must offset OUTWARD
             // into the surrounding material; insetting them would extrude floating
             // walls in mid-air inside the void.
+            // Standard slicers use 1 wall for holes (the boundary). Additional walls
+            // deposit into surrounding solid, causing over-extrusion.
+            let hole_wall_count = 1usize;
             let gen_walls =
                 |base: &PolygonContour2D| -> (Vec<PolygonContour2D>, Option<PolygonContour2D>) {
                     if is_hole {
                         generate_multiwall_perimeters_around_hole_with_outset(
                             base,
-                            self.profile.perimeter_count as usize,
+                            hole_wall_count,
                             self.profile.outer_wall_width_mm as f64,
                             hole_outset_mm,
                         )
@@ -1258,7 +1447,13 @@ impl TesseraStreamingPipeline {
                     0
                 };
 
-            for (ring, poly) in perimeters.into_iter().enumerate() {
+            let rings: Vec<(usize, PolygonContour2D)> = if is_hole {
+                    perimeters.into_iter().enumerate().collect()
+                } else {
+                    perimeters.into_iter().enumerate().rev().collect()
+                };
+
+            for (ring, poly) in rings {
                 let (z_perim, h_perim, flow_mult) = if num_brick_specs > 0 {
                     if let Some(spec) = brick_schedule[..num_brick_specs]
                         .iter()
@@ -1279,7 +1474,8 @@ impl TesseraStreamingPipeline {
                 let wall_w = (if ring == 0 {
                     self.profile.outer_wall_width_mm as f64
                 } else {
-                    self.profile.inner_wall_width_mm as f64
+                    // Use adaptive inner wall width multiplier for inner walls
+                    self.effective_width_for_role("Perimeter::Inner")
                 }) * flow_mult;
 
                 let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
@@ -1464,13 +1660,15 @@ impl TesseraStreamingPipeline {
                     let island_holes = &holes_for_contour[island_idx];
 
                     let mut infill_beads = if is_bottom_layer {
+                        // Use adaptive skin width for bottom layer
+                        let skin_width = self.effective_width_for_role("Skin::SolidBottom");
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
                             island_holes,
                             z_mm,
                             layer_index,
                             h_mm,
-                            self.profile.inner_wall_width_mm as f64,
+                            skin_width,
                             "Skin::SolidBottom",
                         )
                     } else if is_top_layer {
@@ -1480,13 +1678,15 @@ impl TesseraStreamingPipeline {
                         } else {
                             "Skin::SolidTop"
                         };
+                        // Use adaptive skin width for top/bottom solid layers
+                        let skin_width = self.effective_width_for_role("Skin::SolidTop");
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
                             island_holes,
                             z_mm,
                             layer_index,
                             h_mm,
-                            self.profile.inner_wall_width_mm as f64,
+                            skin_width,
                             role,
                         )
                     } else if self.profile.enable_solid_skin_detection {
@@ -1519,41 +1719,21 @@ impl TesseraStreamingPipeline {
                             z_mm,
                             layer_index,
                             h_mm,
-                            self.profile.inner_wall_width_mm as f64,
+                            self.effective_width_for_role("Skin::SolidTop"),
                         );
-                        let has_roof = classified.iter().any(|b| {
-                            b.role_tag == "Skin::SolidTop" || b.role_tag == "Skin::TopSurface"
-                        });
-                        let has_floor =
-                            classified.iter().any(|b| b.role_tag == "Skin::SolidBottom");
-
-                        if has_roof || has_floor {
-                            // The skin pass owns *where* solid fill is needed and emits only
-                            // those beads; the configured pattern owns the whole sparse core,
-                            // masked against the same regions.
-                            let mut beads = classified;
-                            let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
-                                infill_pattern,
-                                &infill_poly,
-                                z_mm,
-                                layer_index,
-                                h_mm,
-                                self.profile.inner_wall_width_mm as f64,
-                                infill_density,
-                            );
-                            beads.extend(mask_solid_regions(pattern_beads, &classifier));
-                            beads
-                        } else {
-                            MultiPatternInfillGenerator::generate_sparse_infill(
-                                infill_pattern,
-                                &infill_poly,
-                                z_mm,
-                                layer_index,
-                                h_mm,
-                                self.profile.inner_wall_width_mm as f64,
-                                infill_density,
-                            )
-                        }
+                        // The pattern generator owns the sparse core; clip it to the
+                        // classifier even if the skin scanline pass happened to miss a
+                        // narrow solid patch and emitted no beads.
+                        let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
+                            infill_pattern,
+                            &infill_poly,
+                            z_mm,
+                            layer_index,
+                            h_mm,
+                            self.effective_width_for_role("Infill::Sparse"),
+                            infill_density,
+                        );
+                        combine_skin_and_sparse_infill(classified, pattern_beads, &classifier)
                     } else {
                         MultiPatternInfillGenerator::generate_sparse_infill(
                             infill_pattern,
@@ -1561,16 +1741,21 @@ impl TesseraStreamingPipeline {
                             z_mm,
                             layer_index,
                             h_mm,
-                            self.profile.inner_wall_width_mm as f64,
+                            self.effective_width_for_role("Infill::Sparse"),
                             infill_density,
                         )
                     };
+
+                    // Clip infill against inner walls to prevent over-extrusion
+                    // where inner walls have already deposited material.
+                    let island_id = 50_000 + (island_idx as u32 * 1_000);
+                    infill_beads = self.clip_infill_against_inner_walls(infill_beads, island_id, layer_index);
 
                     // Anchor the infill into the innermost wall: two beads that only
                     // touch at an edge share no volume, so they never fuse.
                     anchor_infill_ends(
                         &mut infill_beads,
-                        (self.profile.inner_wall_width_mm as f64) * ANCHOR_OVERLAP_FRACTION,
+                        self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION,
                     );
 
                     for (b_idx, bead) in infill_beads.into_iter().enumerate() {
@@ -1647,19 +1832,24 @@ impl TesseraStreamingPipeline {
         );
 
         // 3b. Unsupported void bridging
-        if self.profile.enable_bridging && layer_index > 0 {
+        // Only bridge on layers that are not bottom solid layers and not the very first layer
+        let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
+        if self.profile.enable_bridging && layer_index > 0 && !is_bottom_layer {
             let bridge_pass = BridgingPass::new(BridgeConfig::new_default());
             let prev_slice: &[PolygonContour2D] = match self.previous_contours {
                 Some(ref p) => p.as_slice(),
                 None => &[],
             };
             for (island_idx, contour) in contours.iter().enumerate() {
+                // Use adaptive bridge width multiplier for better cooling and sag resistance
+                let bridge_width = (self.profile.inner_wall_width_mm as f64)
+                    * (self.profile.adaptive_width.bridge_width_multiplier as f64);
                 let bridge_beads = bridge_pass.generate_bridge_lines(
                     contour,
                     prev_slice,
                     z_mm,
                     h_mm,
-                    self.profile.inner_wall_width_mm as f64,
+                    bridge_width,
                 );
                 for (b_idx, bead) in bridge_beads.into_iter().enumerate() {
                     let meta = PerimeterLoopComponent {
@@ -1782,71 +1972,152 @@ impl TesseraStreamingPipeline {
         let mut packets = Vec::new();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let mut perim_beads: Vec<ExtrusionBeadComponent> = Vec::new();
-            let mut infill_skin_beads: Vec<ExtrusionBeadComponent> = Vec::new();
-            let mut other_beads: Vec<ExtrusionBeadComponent> = Vec::new();
-
+            // Island-major ordering: group by island_id, then by print-order phase.
+            use alloc::collections::BTreeMap;
+            let mut island_phase_groups: BTreeMap<u32, Vec<Vec<ExtrusionBeadComponent>>> = BTreeMap::new();
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
-                    let bytes = bead.role_tag.as_bytes();
-                    if bytes.starts_with(b"Perimeter::") {
-                        perim_beads.push(bead.clone());
-                    } else if bytes.starts_with(b"Infill::") || bytes.starts_with(b"Skin::") {
-                        infill_skin_beads.push(bead.clone());
-                    } else {
-                        other_beads.push(bead.clone());
+                    if let Some(meta) = self.world.perimeters.get(id) {
+                        let island = meta.island_id;
+                        let phase = print_order_rank(bead.role_tag) as usize;
+                        let entry = island_phase_groups.entry(island).or_insert_with(|| {
+                            alloc::vec![Vec::new(); PRINT_ORDER_PHASES]
+                        });
+                        entry[phase].push(bead.clone());
                     }
                 }
             }
-
-            // Standard order: Adhesion/other -> All perimeter walls -> Infill & solid skins
-            let ordered_groups = [other_beads, perim_beads, infill_skin_beads];
-            for group in ordered_groups {
-                if !group.is_empty() {
-                    let report =
-                        planner.plan_layer_travel_from(&group, contours, self.last_layer_exit_xy);
-                    for bead in &report.ordered_beads {
-                        if let Some(last_v) = bead.vertices.last() {
-                            self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+            let mut island_order: Vec<u32> = island_phase_groups.keys().copied().collect();
+            island_order.sort_by_key(|&island| {
+                let mut centroid_x = 0.0f64;
+                let mut centroid_y = 0.0f64;
+                let mut count = 0usize;
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for phase_beads in phases {
+                        for bead in phase_beads {
+                            if let Some(v) = bead.vertices.first() {
+                                centroid_x += v.x;
+                                centroid_y += v.y;
+                                count += 1;
+                            }
                         }
-                        let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                        let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                            bead,
-                            bead_speed,
-                            layer_temp_c,
-                            layer_fan_pwm,
-                            &mut self.cumulative_extruder_mm,
-                        );
-                        packets.append(&mut seg_pkts);
+                    }
+                }
+                if count > 0 {
+                    centroid_x /= count as f64;
+                    centroid_y /= count as f64;
+                }
+                ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
+            });
+
+            for island in island_order {
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for phase in 0..PRINT_ORDER_PHASES {
+                        let group = &phases[phase];
+                        if group.is_empty() {
+                            continue;
+                        }
+                        let report = planner.plan_layer_travel_from(group.as_slice(), contours, self.last_layer_exit_xy);
+                        for bead in &report.ordered_beads {
+                            if let Some(last_v) = bead.vertices.last() {
+                                self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                            }
+                            let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
+                            let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                                bead,
+                                bead_speed,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                            );
+                            packets.append(&mut seg_pkts);
+                        }
                     }
                 }
             }
         } else {
-            // Without travel planning, still lay every perimeter wall before the
-            // skin/infill that meets it. Solid infill anchors into an already
-            // printed boundary, and on engraved text the stroke walls are down
-            // before the surrounding solid base is filled.
-            let mut groups: [Vec<EntityId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            // Without travel planning, use island-major ordering: finish all phases of one island
+            // before moving to the next. This respects the print-order matrix within each island
+            // and reduces travel between islands.
+            use alloc::collections::BTreeMap;
+            let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
             for id in layer_entities {
                 if let Some(bead) = self.world.beads.get(&id) {
-                    groups[print_order_rank(bead.role_tag) as usize].push(id);
+                    if let Some(meta) = self.world.perimeters.get(&id) {
+                        let island = meta.island_id;
+                        let phase = print_order_rank(bead.role_tag) as usize;
+                        let entry = island_phase_groups.entry(island).or_insert_with(|| {
+                            alloc::vec![Vec::new(); PRINT_ORDER_PHASES]
+                        });
+                        entry[phase].push(id);
+                    }
                 }
             }
-
-            for id in groups.into_iter().flatten() {
-                if let Some(bead) = self.world.beads.get(&id) {
-                    if let Some(last_v) = bead.vertices.last() {
-                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+            let mut island_order: Vec<u32> = island_phase_groups.keys().copied().collect();
+            island_order.sort_by_key(|&island| {
+                let mut centroid_x = 0.0f64;
+                let mut centroid_y = 0.0f64;
+                let mut count = 0usize;
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for phase_beads in phases {
+                        for &bid in phase_beads {
+                            if let Some(bead) = self.world.beads.get(&bid) {
+                                if let Some(v) = bead.vertices.first() {
+                                    centroid_x += v.x;
+                                    centroid_y += v.y;
+                                    count += 1;
+                                }
+                            }
+                        }
                     }
-                    let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                    let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                        bead,
-                        bead_speed,
-                        layer_temp_c,
-                        layer_fan_pwm,
-                        &mut self.cumulative_extruder_mm,
-                    );
-                    packets.append(&mut seg_pkts);
+                }
+                if count > 0 {
+                    centroid_x /= count as f64;
+                    centroid_y /= count as f64;
+                }
+                ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
+            });
+
+            for island in island_order {
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for phase in 0..PRINT_ORDER_PHASES {
+                        for id in &phases[phase] {
+                            if let Some(bead) = self.world.beads.get(id) {
+                                if let Some(last_v) = bead.vertices.last() {
+                                    self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
+                                }
+                                let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
+                                let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                                    bead,
+                                    bead_speed,
+                                    layer_temp_c,
+                                    layer_fan_pwm,
+                                    &mut self.cumulative_extruder_mm,
+                                );
+                                packets.append(&mut seg_pkts);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Enforce Global Minimum Layer Time for proper cooling on all layers
+        if !packets.is_empty() {
+            let layer_dur_s: f32 = packets
+                .iter()
+                .map(|p| p.duration_ticks as f32 * 0.000_250)
+                .sum();
+            if layer_dur_s < self.profile.min_layer_time_s {
+                let max_slowdown = feedrate_mm_s / self.profile.overhang_wall_config.min_print_speed_mm_s.max(1.0);
+                let factor =
+                    (self.profile.min_layer_time_s / layer_dur_s.max(0.001)).min(max_slowdown);
+                if factor > 1.001 {
+                    for p in &mut packets {
+                        p.duration_ticks =
+                            (((p.duration_ticks as f32 * factor) + 0.5) as u32).max(1);
+                        p.crc32c = p.compute_crc32c();
+                    }
                 }
             }
         }
@@ -2233,8 +2504,8 @@ impl TesseraStreamingPipeline {
                     layer_idx,
                     total_layers,
                     LayerInfillSpec {
-                        pattern: InfillPatternKind::Gyroid,
-                        density: 0.20,
+                        pattern: self.profile.infill_pattern,
+                        density: self.profile.infill_density,
                         feedrate_mm_s: 120.0,
                     },
                 );
@@ -2819,10 +3090,188 @@ mod tests {
                 "Adhesion::Brim",
                 "Perimeter::Outer",
                 "Perimeter::HoleOuter",
-                "Skin::SolidBottom",
                 "Infill::Sparse",
+                "Skin::SolidBottom",
             ],
             "every wall, including text/void walls, must precede solid skin and infill"
+        );
+    }
+
+    /// Role tags the slicer currently emits, with their expected phase. This is a
+    /// regression pin, not a compile-time exhaustiveness check: prefix families
+    /// such as `Infill::*` also classify names added later, and those cases are
+    /// covered by the second table below.
+    const PRINT_ORDER_MATRIX: &[(&str, u8)] = &[
+        ("Purge::FrontStrip", 0),
+        ("Purge::PrimeTower", 0),
+        ("Adhesion::Skirt", 1),
+        ("Raft::Base", 2),
+        ("Raft::Interface", 2),
+        ("Raft::Surface", 2),
+        ("Adhesion::Brim", 3),
+        ("Adhesion::BrimOuter", 3),
+        ("Adhesion::BrimInner", 3),
+        ("Fin::AntiWarpMouseEar", 4),
+        ("Aero::Windbreak", 4),
+        ("Perimeter::Outer", 5),
+        ("Perimeter::OuterWall", 5),
+        ("Perimeter::Inner", 5),
+        ("Perimeter::HoleOuter", 5),
+        ("Perimeter::HoleInner", 5),
+        ("Perimeter::VariableWidth", 5),
+        ("Perimeter::Brick", 5),
+        ("Perimeter::BrickBaseHalf", 5),
+        ("Perimeter::BrickStaggeredFull", 5),
+        ("Perimeter::BrickTopFlushHalf", 5),
+        ("Perimeter::BrickTopCapHalf", 5),
+        ("Perimeter::Overhang::Mild", 5),
+        ("Perimeter::Overhang::Medium", 5),
+        ("Perimeter::Overhang::Severe", 5),
+        ("Bridge::Line", 6),
+        ("Infill::Sparse", 7),
+        ("Infill::Grid", 7),
+        ("Infill::Triangles", 7),
+        ("Infill::Cubic3D", 7),
+        ("Infill::Lightning", 7),
+        ("Infill::Gyroid", 7),
+        ("Infill::AdaptiveCubic", 7),
+        ("Infill::SchwarzDiamond", 7),
+        ("Skin::SolidBottom", 8),
+        ("Skin::SolidTop", 8),
+        ("Skin::TopSurface", 9),
+        ("Ironing::Pass", 10),
+    ];
+
+    #[test]
+    fn test_print_order_matrix_assigns_every_role_a_phase() {
+        for &(role, expected) in PRINT_ORDER_MATRIX {
+            assert_eq!(
+                print_order_rank(role),
+                expected,
+                "{role} moved out of phase {expected}"
+            );
+        }
+        for (role, expected) in [
+            ("Support::OverhangPillar", 11),
+            ("Support::OrganicTree", 11),
+            ("Skin::Monotonic", 8),
+            ("Skin::MonotonicTop", 9),
+            ("Infill::Solid", 8),
+            ("Infill::SolidTop", 8),
+            ("Infill::SomeFuturePattern", 7),
+            ("Skin::SomeFutureRole", 8),
+            ("Support::SomeFutureRole", 11),
+            ("Vendor::Unknown", 0),
+        ] {
+            assert_eq!(print_order_rank(role), expected, "{role}");
+        }
+        assert!(
+            PRINT_ORDER_MATRIX
+                .iter()
+                .all(|(_, phase)| (*phase as usize) < PRINT_ORDER_PHASES),
+            "every phase must index a bucket"
+        );
+    }
+
+    /// Exercises the ordering each layer scenario actually produces.
+    #[test]
+    fn test_print_order_per_scenario() {
+        let ordered = |roles: &[&'static str]| -> Vec<&'static str> {
+            let mut pairs: Vec<(u8, &'static str)> = roles
+                .iter()
+                .map(|role| (print_order_rank(role), *role))
+                .collect();
+            pairs.sort_by_key(|(phase, _)| *phase);
+            pairs.into_iter().map(|(_, role)| role).collect()
+        };
+
+        // Layer 0, raft + brim + mouse ears + walls + floor skin.
+        assert_eq!(
+            ordered(&[
+                "Skin::SolidBottom",
+                "Perimeter::Outer",
+                "Fin::AntiWarpMouseEar",
+                "Raft::Surface",
+                "Adhesion::Brim",
+                "Adhesion::Skirt",
+            ]),
+            [
+                "Adhesion::Skirt",
+                "Raft::Surface",
+                "Adhesion::Brim",
+                "Fin::AntiWarpMouseEar",
+                "Perimeter::Outer",
+                "Skin::SolidBottom",
+            ],
+            "layer 0: skirt -> raft -> brim -> pads -> walls -> floor"
+        );
+
+        // Middle layer with sparse core, an overhang wall and supports.
+        assert_eq!(
+            ordered(&[
+                "Support::OrganicTree",
+                "Infill::Gyroid",
+                "Perimeter::Overhang::Severe",
+            ]),
+            [
+                "Perimeter::Overhang::Severe",
+                "Infill::Gyroid",
+                "Support::OrganicTree",
+            ],
+            "middle layer: walls -> sparse core -> support"
+        );
+
+        // Top layer: sub-surface roof closes the core, exposed surface, then ironing.
+        assert_eq!(
+            ordered(&[
+                "Ironing::Pass",
+                "Skin::TopSurface",
+                "Skin::SolidTop",
+                "Infill::Grid",
+                "Perimeter::Outer",
+            ]),
+            [
+                "Perimeter::Outer",
+                "Infill::Grid",
+                "Skin::SolidTop",
+                "Skin::TopSurface",
+                "Ironing::Pass",
+            ],
+            "top layer: walls -> infill -> solid roof -> top surface -> ironing"
+        );
+
+        // Cavity/bridge layer: bridges anchor on walls before any skin covers them.
+        assert_eq!(
+            ordered(&[
+                "Skin::SolidTop",
+                "Bridge::Line",
+                "Perimeter::HoleOuter",
+                "Infill::Sparse",
+            ]),
+            [
+                "Perimeter::HoleOuter",
+                "Bridge::Line",
+                "Infill::Sparse",
+                "Skin::SolidTop",
+            ],
+            "cavity layer: wall -> bridge -> sparse -> roof"
+        );
+
+        // Embossed text: the letter outline wall still precedes the base fill.
+        assert_eq!(
+            ordered(&[
+                "Infill::Grid",
+                "Skin::SolidTop",
+                "Perimeter::Outer",
+                "Perimeter::HoleInner",
+            ]),
+            [
+                "Perimeter::Outer",
+                "Perimeter::HoleInner",
+                "Infill::Grid",
+                "Skin::SolidTop",
+            ],
+            "embossed text: letter walls precede the solid base that meets them"
         );
     }
 

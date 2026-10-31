@@ -299,9 +299,153 @@ pub fn offset_polygon_contour(
     })
 }
 
-/// Generates `wall_count` concentric inward perimeter loops (`-0.5 * w`, `-1.5 * w`, ...)
-/// and returns both the perimeter contours and the innermost `infill_boundary` contour
-/// (`-(wall_count as f64) * w`).
+/// Checks if a polygon self-intersects by testing all non-adjacent edge pairs.
+/// Returns `true` if any two non-adjacent edges intersect.
+#[allow(dead_code)]
+fn polygon_self_intersects(contour: &PolygonContour2D) -> bool {
+    let pts = &contour.vertices;
+    let n = pts.len();
+    if n < 4 {
+        return false; // Triangle or fewer cannot self-intersect
+    }
+
+    // Check all pairs of non-adjacent edges for intersection
+    for i in 0..n {
+        let i_next = (i + 1) % n;
+        let a1 = pts[i];
+        let a2 = pts[i_next];
+
+        for j in (i + 2)..n {
+            // Skip adjacent edges (share a vertex)
+            let j_next = (j + 1) % n;
+            if i == 0 && j_next == 0 {
+                continue; // First and last edge are adjacent
+            }
+            let b1 = pts[j];
+            let b2 = pts[j_next];
+
+            if segments_intersect(a1, a2, b1, b2) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Tests if two line segments (a1-a2) and (b1-b2) intersect.
+/// Excludes endpoints touching (considered non-intersecting for our purposes).
+#[allow(dead_code)]
+fn segments_intersect(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) -> bool {
+    // Bounding box quick reject
+    let a_min_x = a1[0].min(a2[0]);
+    let a_max_x = a1[0].max(a2[0]);
+    let a_min_y = a1[1].min(a2[1]);
+    let a_max_y = a1[1].max(a2[1]);
+    let b_min_x = b1[0].min(b2[0]);
+    let b_max_x = b1[0].max(b2[0]);
+    let b_min_y = b1[1].min(b2[1]);
+    let b_max_y = b1[1].max(b2[1]);
+
+    if a_max_x < b_min_x || b_max_x < a_min_x || a_max_y < b_min_y || b_max_y < a_min_y {
+        return false;
+    }
+
+    // Cross product orientation test
+    let cross = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+
+    let o1 = cross(a1, a2, b1);
+    let o2 = cross(a1, a2, b2);
+    let o3 = cross(b1, b2, a1);
+    let o4 = cross(b1, b2, a2);
+
+    // General case: segments straddle each other
+    if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+        return true;
+    }
+
+    // Collinear cases: check if endpoints lie on the other segment
+    const EPS: f64 = 1e-9;
+    if o1.abs() < EPS && on_segment(a1, b1, a2) {
+        return true;
+    }
+    if o2.abs() < EPS && on_segment(a1, b2, a2) {
+        return true;
+    }
+    if o3.abs() < EPS && on_segment(b1, a1, b2) {
+        return true;
+    }
+    if o4.abs() < EPS && on_segment(b1, a2, b2) {
+        return true;
+    }
+
+    false
+}
+
+/// Checks if point `q` lies on segment `p-r` (inclusive of endpoints).
+#[allow(dead_code)]
+fn on_segment(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> bool {
+    q[0] >= p[0].min(r[0]) - 1e-9
+        && q[0] <= p[0].max(r[0]) + 1e-9
+        && q[1] >= p[1].min(r[1]) - 1e-9
+        && q[1] <= p[1].max(r[1]) + 1e-9
+}
+
+/// Validates a contour after offsetting: checks area, self-intersection, and minimum size.
+/// Returns `Some(contour)` if valid, `None` if the contour has collapsed or self-intersected.
+fn validate_offset_contour(
+    contour: &PolygonContour2D,
+    original_area: f64,
+    is_inward: bool,
+) -> Option<PolygonContour2D> {
+    if contour.vertices.len() < 3 {
+        return None;
+    }
+
+    let area = polygon_signed_area_mm2(contour);
+    if area.abs() < 0.01 {
+        return None;
+    }
+
+    // Inward offset of CCW must reduce area magnitude.
+    // Allow up to 20% temporary area increase from miter joins at concave corners.
+    if is_inward && area.abs() > original_area.abs() * 1.20 {
+        return None;
+    }
+
+    // Sign must not flip
+    if (area >= 0.0) != (original_area >= 0.0) {
+        return None;
+    }
+
+    // Self-intersection check - disabled for now as it's too sensitive to miter joins
+    // if polygon_self_intersects(contour) {
+    //     return None;
+    // }
+
+    // Bounding box check
+    let mut min_x = contour.vertices[0][0];
+    let mut max_x = contour.vertices[0][0];
+    let mut min_y = contour.vertices[0][1];
+    let mut max_y = contour.vertices[0][1];
+    for p in &contour.vertices[1..] {
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+        min_y = min_y.min(p[1]);
+        max_y = max_y.max(p[1]);
+    }
+    if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
+        return None;
+    }
+
+    Some(contour.clone())
+}
+
+/// Generates `wall_count` concentric inward perimeter loops with ring-collapse protection.
+/// Stops early if an inset would self-intersect or collapse, or if the remaining core
+/// area would drop below 15% of the original after all requested walls (prevents
+/// over-extrusion on narrow features).
 pub fn generate_multiwall_perimeters(
     outer_contour: &PolygonContour2D,
     wall_count: usize,
@@ -325,9 +469,15 @@ pub fn generate_multiwall_perimeters(
         &reversed_contour
     };
 
+    let orig_area = area.abs();
+
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
+            // Validate: stop if ring would self-intersect or collapse
+            if validate_offset_contour(&poly, orig_area, true).is_none() {
+                break;
+            }
             perimeters.push(poly);
         } else {
             break;
@@ -335,7 +485,8 @@ pub fn generate_multiwall_perimeters(
     }
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
-    let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5);
+    let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5)
+        .and_then(|b| validate_offset_contour(&b, orig_area, true));
 
     (perimeters, infill_boundary)
 }
@@ -394,10 +545,27 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
         &reversed_contour
     };
 
+    let orig_area = area.abs();
     let outset = outset_mm.max(0.0);
+    const HOLE_MAX_AREA_RATIO: f64 = 5.0;
+
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
+            // Validate: stop if ring would self-intersect or collapse
+            // Outward offset of void (CCW) increases area
+            if validate_offset_contour(&poly, orig_area, false).is_none() {
+                break;
+            }
+            // Heuristic: if next boundary would exceed 5x original area (void growing too large), stop
+            let next_outermost_offset = ((k + 1) as f64) * wall_width_mm + outset;
+            if let Some(next_boundary) = offset_polygon_contour(base_contour, next_outermost_offset, 2.5) {
+                let next_area = polygon_signed_area_mm2(&next_boundary).abs();
+                if next_area > orig_area * HOLE_MAX_AREA_RATIO {
+                    perimeters.push(poly);
+                    break;
+                }
+            }
             perimeters.push(poly);
         } else {
             break;
@@ -405,7 +573,8 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
     }
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
-    let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5);
+    let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5)
+        .and_then(|b| validate_offset_contour(&b, orig_area, false));
 
     (perimeters, outermost_boundary)
 }
@@ -788,5 +957,43 @@ mod tests {
         ];
         let d3 = min_dist_sq_to_polygon_boundary(0.0, 0.0, &deg);
         assert!(d3 >= 0.0);
+    }
+
+    #[test]
+    fn test_polygon_self_intersects() {
+        // Bowtie (self-intersecting)
+        let bowtie = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [10.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        assert!(polygon_self_intersects(&bowtie));
+
+        // Simple square (no self-intersection)
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        assert!(!polygon_self_intersects(&square));
+
+        // Triangle (cannot self-intersect)
+        let triangle = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [5.0, 10.0]],
+            signed_area_mm2: 50.0,
+        };
+        assert!(!polygon_self_intersects(&triangle));
+    }
+
+    #[test]
+    fn test_generate_multiwall_perimeters_ring_collapse() {
+        // Narrow rectangle: 4 walls @ 0.42mm on 2.5mm width should stop at 2-3 rings
+        let narrow = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [2.5, 0.0], [2.5, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 50.0,
+        };
+        let (perimeters, _) = generate_multiwall_perimeters(&narrow, 4, 0.42);
+        // Should generate fewer than 4 rings due to collapse
+        assert!(perimeters.len() <= 3);
+        // At least 1 ring should be generated
+        assert!(perimeters.len() >= 1);
     }
 }

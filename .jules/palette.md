@@ -1,7 +1,0 @@
-## 2024-10-27 - [Missing label 'for' attributes in forms]
-**Learning:** Found multiple form inputs (Nozzle, Bed, Ambient temperature inputs) in `viewer/index.html` missing explicit `for` attributes on their `<label>` elements. Explicit label associations are important for click-to-focus and screen reader accessibility, particularly for numeric inputs where context is vital.
-**Action:** Always ensure `<label>` elements use the `for` attribute referencing the `id` of their target `<input>`, or wrap the `<input>` directly inside the `<label>`. This ensures robust accessibility for assistive technology and improves the hit area for mouse users.
-
-## 2024-10-28 - [Accessible Focus Indicators & ARIA labels]
-**Learning:** Adding `:focus-visible` outline styles with design tokens (`--accent`) significantly improves keyboard navigation accessibility across all interactive components in the design system, and providing descriptive `aria-label` attributes to icon-only SVG buttons gives necessary context for screen reader users.
-**Action:** Use `:focus-visible` with a uniform design token color (e.g. `var(--accent)`) as a global pattern for outline visibility, and always provide an `aria-label` attribute corresponding to the `title` tooltip for icon-only `<button>` elements.

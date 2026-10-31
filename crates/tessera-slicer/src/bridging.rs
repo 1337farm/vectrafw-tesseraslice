@@ -23,6 +23,12 @@ pub struct BridgeConfig {
     pub speed_multiplier: f32,
     pub part_fan_pwm: u8,
     pub flow_ratio: f32,
+    /// Multi-pass bridge settings
+    pub multi_pass: bool,
+    /// First pass stride (every N lines). 2 = every other line, 3 = every third.
+    pub first_pass_stride: u8,
+    /// Whether to do a second pass filling gaps
+    pub second_pass: bool,
 }
 
 impl Default for BridgeConfig {
@@ -39,6 +45,9 @@ impl BridgeConfig {
             speed_multiplier: 0.50, // 50% nominal speed
             part_fan_pwm: 255,      // 100% centrifugal blower fan
             flow_ratio: 0.85,       // 85% flow ratio
+            multi_pass: true,
+            first_pass_stride: 2,
+            second_pass: true,
         }
     }
 }
@@ -230,6 +239,8 @@ impl BridgingPass {
 
     /// Detects unsupported bridge spans, chooses the shortest span axis, and emits
     /// anchored bridge lines tagged `"Bridge::Line"`.
+    /// Supports multi-pass bridging: first pass deposits every-N lines for cooling,
+    /// second pass fills the gaps with interlocking lines.
     pub fn generate_bridge_lines(
         &self,
         current_contour: &PolygonContour2D,
@@ -251,46 +262,83 @@ impl BridgingPass {
             width_mm,
         );
 
-        let mut beads = Vec::with_capacity(spans.len());
+        let mut beads = Vec::with_capacity(spans.len() * 2);
         let anchor = self.config.anchor_length_mm;
 
-        for span in spans {
-            // Anchor both endpoints by extending onto solid supported walls
-            let s_start_anchored = span.s0 - anchor;
-            let s_end_anchored = span.s1 + anchor;
+        // Calculate bridge line width (can be different from perimeter width)
+        let bridge_width = width_mm * (self.config.flow_ratio as f64);
 
-            let p_start = [
-                span.c * span.nx + s_start_anchored * span.ux,
-                span.c * span.ny + s_start_anchored * span.uy,
-            ];
-            let p_end = [
-                span.c * span.nx + s_end_anchored * span.ux,
-                span.c * span.ny + s_end_anchored * span.uy,
-            ];
+        // Multi-pass bridging: first pass deposits every-N lines for cooling
+        if self.config.multi_pass && self.config.first_pass_stride > 1 {
+            let stride = self.config.first_pass_stride as usize;
+            for (span_idx, span) in spans.iter().enumerate() {
+                if span_idx % stride != 0 {
+                    continue; // Skip this span on first pass
+                }
+                beads.push(self.create_bridge_bead(span, anchor, z_mm, layer_height_mm, bridge_width));
+            }
+        } else {
+            // Single pass or stride=1: generate all spans
+            for span in &spans {
+                beads.push(self.create_bridge_bead(span, anchor, z_mm, layer_height_mm, bridge_width));
+            }
+        }
 
-            beads.push(ExtrusionBeadComponent {
-                vertices: vec![
-                    BeadVertex {
-                        x: p_start[0],
-                        y: p_start[1],
-                        z: z_mm,
-                        width_mm: width_mm * (self.config.flow_ratio as f64),
-                        height_mm: layer_height_mm,
-                    },
-                    BeadVertex {
-                        x: p_end[0],
-                        y: p_end[1],
-                        z: z_mm,
-                        width_mm: width_mm * (self.config.flow_ratio as f64),
-                        height_mm: layer_height_mm,
-                    },
-                ],
-                is_closed_loop: false,
-                role_tag: "Bridge::Line",
-            });
+        // Second pass: fill in the gaps with interlocking lines
+        if self.config.multi_pass && self.config.second_pass && self.config.first_pass_stride > 1 {
+            let stride = self.config.first_pass_stride as usize;
+            for (span_idx, span) in spans.iter().enumerate() {
+                if span_idx % stride == 0 {
+                    continue; // Already printed in first pass
+                }
+                beads.push(self.create_bridge_bead(span, anchor, z_mm, layer_height_mm, bridge_width));
+            }
         }
 
         beads
+    }
+
+    /// Helper to create a single bridge bead from a span
+    fn create_bridge_bead(
+        &self,
+        span: &BridgeSpanSegment,
+        anchor: f64,
+        z_mm: f64,
+        layer_height_mm: f64,
+        bridge_width: f64,
+    ) -> ExtrusionBeadComponent {
+        let s_start_anchored = span.s0 - anchor;
+        let s_end_anchored = span.s1 + anchor;
+
+        let p_start = [
+            span.c * span.nx + s_start_anchored * span.ux,
+            span.c * span.ny + s_start_anchored * span.uy,
+        ];
+        let p_end = [
+            span.c * span.nx + s_end_anchored * span.ux,
+            span.c * span.ny + s_end_anchored * span.uy,
+        ];
+
+        ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex {
+                    x: p_start[0],
+                    y: p_start[1],
+                    z: z_mm,
+                    width_mm: bridge_width,
+                    height_mm: layer_height_mm,
+                },
+                BeadVertex {
+                    x: p_end[0],
+                    y: p_end[1],
+                    z: z_mm,
+                    width_mm: bridge_width,
+                    height_mm: layer_height_mm,
+                },
+            ],
+            is_closed_loop: false,
+            role_tag: "Bridge::Line",
+        }
     }
 }
 

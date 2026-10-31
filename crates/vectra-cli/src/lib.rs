@@ -3,6 +3,158 @@
 
 pub mod virtual_twin;
 
+/// Maximum chord-to-curve deviation (mm) allowed when emitting streaming preview
+/// chords. Mirrors `viewer/spline_tess.js` so the live SSE preview is exactly as
+/// smooth as the final `.vir` render (0.045 mm is ~1/8 of a 0.4 mm nozzle and
+/// far below one screen pixel at normal preview zoom).
+pub const PREVIEW_CHORD_FLATNESS_MM: f32 = 0.045;
+
+/// Hard subdivision cap (2^4 = 16 chords) for pathological packets.
+const PREVIEW_MAX_SUBDIV_DEPTH: u8 = 4;
+
+#[inline]
+fn quintic_eval(c: &[f32; 6], u: f32) -> f32 {
+    ((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0]
+}
+
+#[inline]
+fn point_chord_dist_sq(
+    px: f32,
+    py: f32,
+    pz: f32,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+) -> f32 {
+    let abx = x1 - x0;
+    let aby = y1 - y0;
+    let abz = z1 - z0;
+    let len2 = abx * abx + aby * aby + abz * abz;
+    let apx = px - x0;
+    let apy = py - y0;
+    let apz = pz - z0;
+    if len2 < 1e-12 {
+        return apx * apx + apy * apy + apz * apz;
+    }
+    let t = ((apx * abx + apy * aby + apz * abz) / len2).clamp(0.0, 1.0);
+    let dx = apx - t * abx;
+    let dy = apy - t * aby;
+    let dz = apz - t * abz;
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Adaptively subdivide one quintic packet into parameter spans whose chords
+/// stay within `flatness` of the real curve. This is what keeps live-streamed
+/// previews smooth instead of showing one faceted chord per packet.
+#[allow(clippy::too_many_arguments)]
+fn preview_subdivide(
+    poly_x: &[f32; 6],
+    poly_y: &[f32; 6],
+    poly_z: &[f32; 6],
+    flat2: f32,
+    (a0, ax, ay, az): (f32, f32, f32, f32),
+    (a1, bx, by, bz): (f32, f32, f32, f32),
+    depth: u8,
+    out: &mut Vec<(f32, f32)>,
+) {
+    let u25 = a0 + (a1 - a0) * 0.25;
+    let u50 = a0 + (a1 - a0) * 0.5;
+    let u75 = a0 + (a1 - a0) * 0.75;
+
+    let dev = point_chord_dist_sq(
+        quintic_eval(poly_x, u25),
+        quintic_eval(poly_y, u25),
+        quintic_eval(poly_z, u25),
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+    )
+    .max(point_chord_dist_sq(
+        quintic_eval(poly_x, u50),
+        quintic_eval(poly_y, u50),
+        quintic_eval(poly_z, u50),
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+    ))
+    .max(point_chord_dist_sq(
+        quintic_eval(poly_x, u75),
+        quintic_eval(poly_y, u75),
+        quintic_eval(poly_z, u75),
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+    ));
+
+    if dev <= flat2 || depth >= PREVIEW_MAX_SUBDIV_DEPTH {
+        out.push((a0, a1));
+        return;
+    }
+
+    let (mx, my, mz) = (
+        quintic_eval(poly_x, u50),
+        quintic_eval(poly_y, u50),
+        quintic_eval(poly_z, u50),
+    );
+    preview_subdivide(
+        poly_x,
+        poly_y,
+        poly_z,
+        flat2,
+        (a0, ax, ay, az),
+        (u50, mx, my, mz),
+        depth + 1,
+        out,
+    );
+    preview_subdivide(
+        poly_x,
+        poly_y,
+        poly_z,
+        flat2,
+        (u50, mx, my, mz),
+        (a1, bx, by, bz),
+        depth + 1,
+        out,
+    );
+}
+
+fn preview_chord_spans(
+    poly_x: &[f32; 6],
+    poly_y: &[f32; 6],
+    poly_z: &[f32; 6],
+    flatness: f32,
+    out: &mut Vec<(f32, f32)>,
+) {
+    let x0 = poly_x[0];
+    let y0 = poly_y[0];
+    let z0 = poly_z[0];
+    let x1: f32 = poly_x.iter().sum();
+    let y1: f32 = poly_y.iter().sum();
+    let z1: f32 = poly_z.iter().sum();
+    preview_subdivide(
+        poly_x,
+        poly_y,
+        poly_z,
+        flatness * flatness,
+        (0.0, x0, y0, z0),
+        (1.0, x1, y1, z1),
+        0,
+        out,
+    );
+}
+
 use std::boxed::Box;
 use std::format;
 use std::string::String;
@@ -608,6 +760,15 @@ where
         return Err("No printable layers: model is thinner than the configured layer height or slicing yielded no contours");
     }
 
+    // Pre-compute the last printable layer index for bounded sample logic
+    let last_printable_layer = all_contours
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, c)| !c.is_empty())
+        .map(|(i, _)| i as u32)
+        .unwrap_or(total_layers - 1);
+
     // Precompute overhang centroids to enable organic tree supports with collision avoidance
     pipeline.precompute_overhang_centroids(triangles);
 
@@ -699,24 +860,16 @@ where
             let planner = tessera_slicer::travel_planner::TravelPlanner::new(
                 tessera_slicer::travel_planner::TravelPlannerConfig::new_default(),
             );
-            let mut perim_beads = Vec::new();
-            let mut infill_skin_beads = Vec::new();
-            let mut other_beads = Vec::new();
-
+            let mut groups: Vec<Vec<_>> =
+                vec![Vec::new(); tessera_slicer::pipeline::PRINT_ORDER_PHASES];
             for bead in unoptimized_beads {
-                let tag_bytes = bead.role_tag.as_bytes();
-                if tag_bytes.starts_with(b"Perimeter::") {
-                    perim_beads.push(bead);
-                } else if tag_bytes.starts_with(b"Infill::") || tag_bytes.starts_with(b"Skin::") {
-                    infill_skin_beads.push(bead);
-                } else {
-                    other_beads.push(bead);
-                }
+                groups[tessera_slicer::pipeline::print_order_rank(bead.role_tag) as usize]
+                    .push(bead);
             }
 
             let mut ordered = Vec::new();
             let mut current_exit = prev_layer_exit;
-            for group in [other_beads, perim_beads, infill_skin_beads] {
+            for group in groups {
                 if !group.is_empty() {
                     let r = planner.plan_layer_travel_from(&group, contours, current_exit);
                     if let Some(last_b) = r.ordered_beads.last() {
@@ -730,10 +883,12 @@ where
             pipeline.last_layer_exit_xy = current_exit;
             ordered
         } else {
-            // Match the packet order used by the slicer: adhesion/other, then every
-            // perimeter wall, then infill/skin. Skin anchors into a wall that is
-            // already down, including the walls that bound engraved text.
-            let mut groups: [Vec<_>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            // Match the packet order used by the slicer: the phases in
+            // `print_order_rank` (purge/adhesion -> walls -> infill -> skin ->
+            // ironing -> support). Skin anchors into a wall that is already down,
+            // including the walls that bound engraved text.
+            let mut groups: Vec<Vec<_>> =
+                vec![Vec::new(); tessera_slicer::pipeline::PRINT_ORDER_PHASES];
             for bead in unoptimized_beads {
                 groups[tessera_slicer::pipeline::print_order_rank(bead.role_tag) as usize]
                     .push(bead);
@@ -750,7 +905,7 @@ where
         total_time_s += layer_est.total_time_s;
         total_filament_mm += layer_est.filament_length_mm;
 
-        if reported_layer_beads.len() < 16 || layer_idx + 1 == total_layers {
+        if reported_layer_beads.len() < 16 || layer_idx == last_printable_layer {
             reported_layer_beads.push(current_layer);
         }
 
@@ -767,10 +922,11 @@ where
         });
 
         if let Some(ref mut cb) = stage_callback {
-            let mut moves_json = String::with_capacity(layer_packets.len() * 45 + 16);
+            let mut moves_json = String::with_capacity(layer_packets.len() * 50 + 16);
             moves_json.push('[');
             let mut last_pos: Option<[f32; 3]> = None;
             let mut first = true;
+            let mut spans: Vec<(f32, f32)> = Vec::with_capacity(2);
 
             for pkt in &layer_packets {
                 let x0 = pkt.poly_x[0];
@@ -812,14 +968,46 @@ where
                     1 // perimeter
                 };
 
-                if !first {
-                    moves_json.push(',');
+                // Emit the packet as one or more chords that follow the real
+                // quintic, so the live preview is curve-accurate instead of a
+                // single faceted straight line per packet.
+                spans.clear();
+                preview_chord_spans(
+                    &pkt.poly_x,
+                    &pkt.poly_y,
+                    &pkt.poly_z,
+                    PREVIEW_CHORD_FLATNESS_MM,
+                    &mut spans,
+                );
+
+                if spans.len() == 1 {
+                    if !first {
+                        moves_json.push(',');
+                    }
+                    first = false;
+                    moves_json.push_str(&format!(
+                        "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
+                        x0, y0, z0, x1, y1, z1, spd, is_ext, role_code
+                    ));
+                } else {
+                    let mut prev = (x0, y0, z0);
+                    for &(_, u1) in spans.iter() {
+                        let p = (
+                            quintic_eval(&pkt.poly_x, u1),
+                            quintic_eval(&pkt.poly_y, u1),
+                            quintic_eval(&pkt.poly_z, u1),
+                        );
+                        if !first {
+                            moves_json.push(',');
+                        }
+                        first = false;
+                        moves_json.push_str(&format!(
+                            "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
+                            prev.0, prev.1, prev.2, p.0, p.1, p.2, spd, is_ext, role_code
+                        ));
+                        prev = p;
+                    }
                 }
-                first = false;
-                moves_json.push_str(&format!(
-                    "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
-                    x0, y0, z0, x1, y1, z1, spd, is_ext, role_code
-                ));
                 last_pos = Some([x1, y1, z1]);
             }
             moves_json.push(']');
