@@ -35,3 +35,4 @@ viewer/*.gcode
 viewer/*.log*
 viewer/*.vir.gz
 viewer/*.gz
+node_modules/

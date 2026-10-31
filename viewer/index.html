@@ -1378,9 +1378,9 @@
 
         <!-- Real 80x60 RGB565 LCD Hardware Preview -->
         <div class="card collapsible" id="card-gx-meta" style="display:none;">
-          <div class="card-title collapsible-header" id="card-gx-meta-header" style="display:flex; justify-content:space-between; align-items:center;" title="Click to collapse / expand hardware preview & stats">
+          <div class="card-title collapsible-header" id="card-gx-meta-header" style="display:flex; justify-content:space-between; align-items:center;" title="Click to collapse / expand hardware preview & stats" role="button" tabindex="0" aria-expanded="false" aria-controls="card-gx-meta-content">
             <span>Hardware RGB565 Buffer Preview & Stats</span>
-            <button class="btn-collapse-toggle" id="btn-gx-meta-toggle" title="Toggle section" aria-label="Toggle hardware preview section">▾</button>
+            <span aria-hidden="true" class="btn-collapse-toggle" id="btn-gx-meta-toggle">▾</span>
           </div>
           <div class="collapsible-content" id="card-gx-meta-content">
             <div style="display:flex; gap:12px; align-items:center; margin-bottom:10px;">
@@ -5213,9 +5213,20 @@ document.addEventListener('click', (e) => {
 // Collapsible Sidebar Hardware & Job Meta Card
 const cardGxMetaHeader = document.getElementById('card-gx-meta-header');
 if (cardGxMetaHeader) {
-  cardGxMetaHeader.addEventListener('click', () => {
+  const toggleGxMeta = (e) => {
+    e.stopPropagation();
     const card = document.getElementById('card-gx-meta');
-    if (card) card.classList.toggle('collapsed');
+    if (card) {
+      const isCollapsed = card.classList.toggle('collapsed');
+      cardGxMetaHeader.setAttribute('aria-expanded', !isCollapsed);
+    }
+  };
+  cardGxMetaHeader.addEventListener('click', toggleGxMeta);
+  cardGxMetaHeader.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggleGxMeta(e);
+    }
   });
 }
 
