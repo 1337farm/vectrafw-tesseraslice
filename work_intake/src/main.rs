@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 use tracing::{info, error};
 use clap::Parser;
 
-use crate::api::{AppState, submit_work, get_queue_status, health_check};
+use crate::api::{AppState, submit_work, get_queue_status, health_check, router};
 use crate::queue::WorkQueue;
 use crate::llm_agent::LLMAgent;
 use crate::claims_ledger::ClaimsLedger;
@@ -76,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Initialize components
     let queue = Arc::new(WorkQueue::new(pool.clone()));
-    let ledger = Arc::new(ClaimsLedger::new(args.ledger_path.clone()));
+    let ledger = ClaimsLedger::new(args.ledger_path.clone());
     let llm_agent = Arc::new(LLMAgent::new(
         args.llm_endpoint,
         args.llm_model,
@@ -104,12 +104,8 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // Build router
-    let mut app = Router::new()
-        .route("/health", get(health_check))
-        .route("/work", post(submit_work))
-        .route("/queue", get(get_queue_status))
-        .layer(ConcurrencyLimitLayer::new(100))
-        .with_state(state);
+    let mut app = router(Arc::new(state.clone()))
+        .layer(ConcurrencyLimitLayer::new(100));
 
     if args.enable_cors {
         app = app.layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any));

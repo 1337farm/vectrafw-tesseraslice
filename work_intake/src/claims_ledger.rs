@@ -40,8 +40,7 @@ impl ClaimsLedger {
     /// Append a new claim to the ledger
     pub async fn append_claim(&self, claim: DecomposedClaim) -> anyhow::Result<()> {
         let claim_id = self.generate_claim_id().await?;
-        let now = chrono::Utc::now();
-        let date = now.format("%Y-%m-%d").to_string();
+        let _now = chrono::Utc::now();
 
         let claim_text = format!(
             r#"### CLAIM-{}: {}
@@ -82,10 +81,14 @@ impl ClaimsLedger {
         for line in reader.lines() {
             let line = line?;
             if line.starts_with("### CLAIM-") {
-                if let Some(id_str) = line.split("CLAIM-").nth(1)?.split(":").next() {
-                    if let Ok(id) = id_str.parse::<u32>() {
-                        max_id = max_id.max(id);
-                    }
+                let id_str = line.split("CLAIM-")
+                    .nth(1)
+                    .ok_or_else(|| anyhow::anyhow!("Invalid CLAIM format"))?
+                    .split(":")
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid CLAIM format"))?;
+                if let Ok(id) = id_str.parse::<u32>() {
+                    max_id = max_id.max(id);
                 }
             }
         }

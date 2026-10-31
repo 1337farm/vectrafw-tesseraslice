@@ -79,34 +79,34 @@ pub struct SubmitWorkResponse {
 pub struct QueueStatusResponse {
     pub pending: usize,
     pub processing: usize,
-    completed_today: u64,
-    failed_today: u64,
+    pub completed_today: u64,
+    pub failed_today: u64,
 }
 
 /// Decomposed claim ready for ledger
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecomposedClaim {
     pub title: String,
-    description: String,
-    files: Vec<String>,
-    evidence: Vec<String>,
-    depends_on: Vec<String>, // Other claim IDs this depends on
-    priority: Priority,
-    category: Category,
+    pub description: String,
+    pub files: Vec<String>,
+    pub evidence: Vec<String>,
+    pub depends_on: Vec<String>, // Other claim IDs this depends on
+    pub priority: Priority,
+    pub category: Category,
 }
 
 /// LLM decomposition request
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DecompositionRequest {
-    work_item: WorkItem,
-    existing_claims: Vec<ClaimSummary>,
+    pub work_item: WorkItem,
+    pub existing_claims: Vec<ClaimSummary>,
 }
 
 /// LLM decomposition response
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DecompositionResponse {
-    claims: Vec<DecomposedClaim>,
-    reasoning: String,
+    pub claims: Vec<DecomposedClaim>,
+    pub reasoning: String,
 }
 
 /// Summary of existing claim for context
@@ -116,4 +116,13 @@ pub struct ClaimSummary {
     title: String,
     status: String,
     files: Vec<String>,
+}
+
+/// Queue statistics
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QueueStats {
+    pub pending: usize,
+    pub processing: usize,
+    pub completed_today: u64,
+    pub failed_today: u64,
 }

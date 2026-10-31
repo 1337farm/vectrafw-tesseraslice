@@ -2,103 +2,59 @@
 
 use super::models::{SubmitWorkRequest, SubmitWorkResponse, QueueStatusResponse, WorkStatus, WorkItem};
 use super::queue::WorkQueue;
-use super::models::QueueStats;
-use crate::models::WorkItem;
-use crate::queue::WorkQueue;
 use crate::claims_ledger::ClaimsLedger;
 use crate::llm_agent::LLMAgent;
 use axum::{
-    extract::{State, Json, Path},
+    extract::{State, Json as ExtractJson, Path},
     http::StatusCode,
-    response::Json,
+    response::Json as ResponseJson,
     routing::{get, post},
     Router,
 };
-use axum::extract::Extension;
-use crate::models::QueueStats;
 use std::sync::Arc;
-use sqlx::SqlitePool;
 
+#[derive(Clone)]
 pub struct AppState {
     pub queue: Arc<WorkQueue>,
     pub ledger: Arc<crate::claims_ledger::ClaimsLedger>,
     pub llm_agent: Arc<crate::llm_agent::LLMAgent>,
 }
 
-pub fn router() -> Router<Arc<()>> {
+pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
-        .route("/health", axum::routing::get(health_check))
-        .route("/work", axum::routing::post(submit_work))
-        .route("/queue", axum::routing::get(get_queue_status))
-}
-
-async fn health_check() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "healthy", "service": "work_intake" }))
-}
-
-async fn submit_work(
-    State(state): State<AppState>,
-    Json(req): Json<crate::models::SubmitWorkRequest>,
-) -> Result<Json<SubmitWorkResponse>, StatusCode> {
-    let item = state.queue.submit(req).await.map_err(|e| {
-        tracing::error!("Failed to submit work: {}", e);
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    Ok(Json(SubmitWorkResponse {
-        id: item.id,
-        status: item.status,
-        message: "Work item queued for processing".to_string(),
-    }))
-}
-
-async fn get_queue_status(State(state): State<AppState>) -> Result<Json<QueueStatusResponse>, StatusCode> {
-    let stats = state.queue.get_stats().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let pending_count = state.queue.get_pending().await.map(|v| v.len()).unwrap_or(0);
-    
-    // Count processing items
-    let pool = sqlx::SqlitePool::connect("sqlite:work_queue.db").await.unwrap();
-    let processing = sqlx::query_scalar!("SELECT COUNT(*) FROM work_items WHERE status = 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(0);
-
-    Ok(Json(crate::models::QueueStatusResponse {
-        pending: stats.pending,
-        processing: stats.processing,
-        completed_today: stats.completed_today,
-        failed_today: stats.failed_today,
-    }))
-}
-
-async fn health_check() -> &'static str {
-    "OK"
+        .route("/health", get(health_check))
+        .route("/work", post(submit_work))
+        .route("/queue", get(get_queue_status))
+        .with_state(state)
 }
 
 pub async fn submit_work(
-    State(state): State<AppState>,
-    Json(req): Json<crate::models::SubmitWorkRequest>,
-) -> Result<Json<SubmitWorkResponse>, StatusCode> {
+    State(state): State<Arc<AppState>>,
+    axum::extract::Json(req): axum::extract::Json<crate::models::SubmitWorkRequest>,
+) -> Result<axum::response::Json<SubmitWorkResponse>, StatusCode> {
     let item = state.queue.submit(req).await.map_err(|e| {
         tracing::error!("Failed to submit work: {}", e);
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    Ok(Json(SubmitWorkResponse {
+    Ok(axum::response::Json(SubmitWorkResponse {
         id: item.id,
         status: item.status,
         message: "Work item queued for processing".to_string(),
     }))
 }
 
-async fn get_queue_status(State(state): State<AppState>) -> Result<Json<QueueStatusResponse>, StatusCode> {
+pub async fn get_queue_status(axum::extract::State(state): axum::extract::State<Arc<AppState>>) -> Result<axum::response::Json<QueueStatusResponse>, StatusCode> {
     let stats = state.queue.get_stats().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let pending_count = state.queue.get_pending().await.map(|v| v.len()).unwrap_or(0);
     
-    Ok(Json(crate::models::QueueStatusResponse {
+    Ok(axum::response::Json(QueueStatusResponse {
         pending: stats.pending,
         processing: stats.processing,
         completed_today: stats.completed_today,
         failed_today: stats.failed_today,
     }))
+}
+
+pub async fn health_check() -> axum::response::Json<serde_json::Value> {
+    axum::response::Json(serde_json::json!({ "status": "healthy", "service": "work_intake" }))
 }

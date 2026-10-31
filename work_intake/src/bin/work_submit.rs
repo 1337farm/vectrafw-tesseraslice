@@ -4,7 +4,7 @@ use clap::Parser;
 use reqwest::Client;
 use serde_json::json;
 use uuid::Uuid;
-use crate::models::{SubmitWorkRequest, Priority, Category};
+use work_intake::models::{SubmitWorkRequest, Priority, Category};
 
 #[derive(Parser, Debug)]
 #[command(name = "work_submit", about = "Submit work to the intake queue")]
@@ -68,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
         serde_json::json!({})
     };
 
-    let req = crate::models::SubmitWorkRequest {
+    let req = work_intake::models::SubmitWorkRequest {
         title: args.title,
         description: args.description,
         priority: Some(priority),
@@ -90,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("Failed to submit work: {}", error);
     }
 
-    let response: crate::models::SubmitWorkResponse = response.json().await?;
+    let response: work_intake::models::SubmitWorkResponse = response.json().await?;
 
     if args.format == "json" {
         println!("{}", serde_json::to_string_pretty(&response)?);
