@@ -2090,12 +2090,12 @@
       <div id="viewport-topbar">
         <!-- Target & Current Job Badge with Dropdown Details -->
         <div id="hud-overlay" class="collapsed">
-          <div id="hud-header" title="Click to expand / collapse target and job details">
+          <div id="hud-header" role="button" tabindex="0" aria-expanded="false" aria-controls="hud-details" title="Click to expand / collapse target and job details">
             <span style="font-size:0.82rem;">🎯</span>
             <span class="hud-target-name">AD5M</span>
             <span class="hud-sep">·</span>
             <span id="hud-file-name-pill">benchy.vir</span>
-            <span id="btn-hud-toggle" class="hud-chevron">▾</span>
+            <span id="btn-hud-toggle" class="hud-chevron" aria-hidden="true">▾</span>
           </div>
           <div id="hud-details">
             <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
@@ -6369,10 +6369,21 @@ layoutTopbar();
 // Collapsible HUD Overlay (Target, Current Job, Speed, Nozzle, Overhangs)
 const hudHeader = document.getElementById('hud-header');
 if (hudHeader) {
-  hudHeader.addEventListener('click', (e) => {
+  const toggleHud = (e) => {
     e.stopPropagation();
     const hud = document.getElementById('hud-overlay');
-    if (hud) hud.classList.toggle('collapsed');
+    if (hud) {
+      hud.classList.toggle('collapsed');
+      hudHeader.setAttribute('aria-expanded', !hud.classList.contains('collapsed'));
+    }
+  };
+
+  hudHeader.addEventListener('click', toggleHud);
+  hudHeader.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); // Prevent page scroll on space
+      toggleHud(e);
+    }
   });
 }
 
@@ -6380,6 +6391,9 @@ document.addEventListener('click', (e) => {
   const hud = document.getElementById('hud-overlay');
   if (hud && !hud.contains(e.target) && !hud.classList.contains('collapsed')) {
     hud.classList.add('collapsed');
+    if (hudHeader) {
+      hudHeader.setAttribute('aria-expanded', 'false');
+    }
   }
 });
 

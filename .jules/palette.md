@@ -1,0 +1,3 @@
+## 2024-10-24 - Custom Dropdown Toggle Accessibility
+**Learning:** Custom dropdown toggles (like `#hud-header`) need semantic roles (`role="button"`), keyboard focusability (`tabindex="0"`), state tracking (`aria-expanded`, `aria-controls`), and keyboard event handlers (Space and Enter to toggle).  In addition, when a click outside the menu triggers a collapse, the toggle's `aria-expanded` state must be updated to `false` in the external click handler as well, otherwise it falls out of sync.
+**Action:** When implementing custom toggle interactions, ensure they include keyboard support (Enter/Space) and consistently sync `aria-expanded` to match the visual collapsed/expanded state across all ways the dropdown can be opened or closed.

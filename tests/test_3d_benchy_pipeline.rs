@@ -658,7 +658,6 @@ fn benchy_every_layer_has_walls() {
     
     let output = Command::new("cargo")
         .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--", BENCHY_STL, BENCHY_INTENT])
-        .current_dir("/home/fff/vectrafw-tesseraslice")
         .output()
         .expect("Failed to run audit_print");
     
