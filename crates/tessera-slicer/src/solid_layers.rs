@@ -292,12 +292,34 @@ impl<'a> LayerCoverage<'a> {
     }
 
     #[inline]
+    #[allow(dead_code)]
     fn contains(&self, pt: [f64; 2]) -> bool {
         self.polys
             .iter()
             .zip(self.bounds.iter())
             .zip(self.edges.iter())
             .any(|((poly, b), index)| b.may_contain(pt) && index.contains(pt, poly))
+    }
+
+    /// Depth-aware coverage: `true` iff `pt` lies in solid material on this
+    /// plane (inside an odd number of nested contours). Holes/voids (even
+    /// depth) are subtracted, so a deck point under the cabin outer hull but
+    /// inside the open cockpit void reads as air. An empty plane has depth 0
+    /// and returns `false` (air), preserving `contains` empty semantics.
+    #[inline]
+    fn contains_solid(&self, pt: [f64; 2]) -> bool {
+        let mut depth = 0usize;
+        for ((poly, b), index) in self
+            .polys
+            .iter()
+            .zip(self.bounds.iter())
+            .zip(self.edges.iter())
+        {
+            if b.may_contain(pt) && index.contains(pt, poly) {
+                depth += 1;
+            }
+        }
+        depth % 2 == 1
     }
 
     fn add_segment_intersections(
@@ -357,8 +379,8 @@ impl<'a> SolidRegionClassifier<'a> {
     /// Classifies a point with the same lookahead rules the scanline pass uses.
     pub fn kind_at(&self, pt: [f64; 2]) -> InfillRegionKind {
         // 1. Direct exposed top surface check (air at layer i+1). A roof point has
-        // air at i+1: above[0] empty OR non-containing. LayerCoverage::contains on an
-        // empty plane is `false`, so `!above[0].contains(pt)` already covers the
+        // air at i+1: above[0] empty OR non-containing. LayerCoverage::contains_solid on an
+        // empty plane is `false`, so `!above[0].contains_solid(pt)` already covers the
         // empty-plane case — do NOT guard with !above[0].is_empty() (the old code did,
         // which misclassified "air at i+1, geometry at i+2..i+N" as SparseInternal,
         // because gate 2 below starts at k=1 and skips above[0]).
@@ -369,15 +391,15 @@ impl<'a> SolidRegionClassifier<'a> {
         // solid_layers_top=0 never yields solid.
         let is_top_surface = self.solid_layers_top > 0
             && !self.above.is_empty()
-            && !self.above[0].contains(pt);
+            && !self.above[0].contains_solid(pt);
 
         // 2. Multi-layer roof lookahead (layers i+2 .. i+N_top; k=0 is gate 1 above).
-        // above[k] empty == air == contains()==false, so the predicate is !contains.
+        // above[k] empty == air == contains_solid()==false, so the predicate is !contains_solid.
         let needs_top = if is_top_surface {
             true
         } else {
             (1..self.solid_layers_top).any(|k| {
-                k < self.above.len() && !self.above[k].contains(pt)
+                k < self.above.len() && !self.above[k].contains_solid(pt)
             })
         };
 
@@ -386,7 +408,7 @@ impl<'a> SolidRegionClassifier<'a> {
             true
         } else {
             (0..self.solid_layers_bottom).any(|k| {
-                k < self.below.len() && (self.below[k].is_empty() || !self.below[k].contains(pt))
+                k < self.below.len() && (self.below[k].is_empty() || !self.below[k].contains_solid(pt))
             })
         };
 
@@ -1202,11 +1224,17 @@ mod tests {
     #[test]
     fn test_mask_solid_regions_keeps_fully_sparse_closed_loop_unchanged() {
         // `above[0]` covers the loop, so every point is sparse. The second,
-        // overlapping contour only contributes breakpoints; it must not split or
-        // reopen a loop that crosses no solid region.
+        // disjoint contour only exercises multi-contour coverage; it must not
+        // split or reopen a loop that crosses no solid region.
+        // NOTE: a contour nested inside the big square would be a HOLE under
+        // even-odd coverage (all slicer contours arrive CCW-normalized, so
+        // nesting depth — not winding sign — is the hole signal, matching
+        // pipeline `classify_contour_nesting` / `bead_inside_solid` parity).
+        // Such a hole crossed by the loop would correctly read as exposed roof,
+        // so the overlap case keeps the second contour disjoint instead.
         let above = vec![vec![
             make_square(100.0, 100.0, 20.0),
-            make_square(101.0, 101.0, 1.5),
+            make_square(140.0, 100.0, 1.5),
         ]];
         let below = vec![vec![make_square(100.0, 100.0, 20.0)]];
         let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
@@ -1384,6 +1412,101 @@ mod tests {
         let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
         assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SolidTop); // covered at i+1, air at i+2
         assert_eq!(c.kind_at([115.0, 115.0]), InfillRegionKind::TopSurface); // air at i+1
+    }
+
+    #[test]
+    fn test_kind_at_deck_interior_exposed_is_solid_top() {
+        // Synthetic 3-layer deck (BENCHY_DECK_ROOT_CAUSE §6 #1): below = hull
+        // 20x20, current = deck 20x20, above = [deck 20x20, cabin 6x6, air, air]
+        // with N_top=4. A deck-interior point outside the cabin walls is covered
+        // at i+1 but sees air at i+2, so it must be SolidTop — never Sparse.
+        let hull = make_square(100.0, 100.0, 10.0);
+        let deck = make_square(100.0, 100.0, 10.0);
+        let cabin = make_square(100.0, 100.0, 3.0);
+        let above: Vec<Vec<PolygonContour2D>> =
+            vec![vec![deck], vec![cabin], Vec::new(), Vec::new()];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![hull]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        // Deck edge outside the cabin (inside deck, outside 6x6 cabin).
+        assert_eq!(c.kind_at([108.0, 100.0]), InfillRegionKind::SolidTop);
+    }
+
+    #[test]
+    fn test_kind_at_cabin_void_hole_subtracted_is_top_surface() {
+        // Core blindness regression: the cabin opening is a hole nested in the
+        // deck plane, i.e. above[0] = [deck outer 20x20, cabin hole 6x6].
+        // A point inside the hole has even nesting depth (2) so it is air, even
+        // though the outer-contour `contains` (any-contour ray cast) reports
+        // covered. The old gate read it as Sparse; depth-aware coverage must
+        // read it as TopSurface.
+        let hull = make_square(100.0, 100.0, 10.0);
+        let deck_outer = make_square(100.0, 100.0, 10.0);
+        let cabin_hole = make_square(100.0, 100.0, 3.0);
+        let plane = vec![deck_outer, cabin_hole];
+        // Document the divergence directly on the coverage primitive.
+        let cov = LayerCoverage::new(&plane);
+        assert!(
+            cov.contains([100.0, 100.0]),
+            "outer-contour contains must stay true inside the hole (the bug)"
+        );
+        assert!(
+            !cov.contains_solid([100.0, 100.0]),
+            "depth-aware coverage must subtract the hole"
+        );
+        assert!(
+            cov.contains_solid([108.0, 100.0]),
+            "solid ring outside the hole stays solid"
+        );
+        // Single-layer lookahead isolates gate 1: missing k>=1 layers count as
+        // covered, so only the hole decides.
+        let above: Vec<Vec<PolygonContour2D>> = vec![plane];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![hull]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(
+            c.kind_at([100.0, 100.0]),
+            InfillRegionKind::TopSurface,
+            "cabin-void point under the outer hull must be exposed"
+        );
+        assert_eq!(
+            c.kind_at([108.0, 100.0]),
+            InfillRegionKind::SparseInternal,
+            "solid ring covered above and below stays sparse (no over-trigger)"
+        );
+    }
+
+    #[test]
+    fn test_kind_at_deck_hole_stack_ring_stays_sparse() {
+        // Enclosed solid stays Sparse: every lookahead plane carries the same
+        // [deck outer, cabin hole] nesting and the probe point sits on the
+        // solid ring (odd depth on all planes), supported below by the hull.
+        let hull = make_square(100.0, 100.0, 10.0);
+        let plane = || {
+            vec![
+                make_square(100.0, 100.0, 10.0),
+                make_square(100.0, 100.0, 3.0),
+            ]
+        };
+        let above: Vec<Vec<PolygonContour2D>> = vec![plane(), plane(), plane(), plane()];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![hull]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(
+            c.kind_at([108.0, 100.0]),
+            InfillRegionKind::SparseInternal
+        );
+    }
+
+    #[test]
+    fn test_kind_at_deck_fallback_above_current_stays_sparse() {
+        // Pinned contract (deck-flavoured duplicate of
+        // `test_kind_at_fallback_above_current_stays_sparse`): pipeline fallback
+        // above=[current] assumes covered, so a deck-interior point with no
+        // below lookahead (outside the bottom zone) stays Sparse.
+        let deck = make_square(100.0, 100.0, 10.0);
+        let above: Vec<Vec<PolygonContour2D>> = vec![vec![deck]];
+        let below: Vec<Vec<PolygonContour2D>> = Vec::new();
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SparseInternal);
+        assert_eq!(c.kind_at([108.0, 100.0]), InfillRegionKind::SparseInternal);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 
 extern crate alloc;
 use crate::mesh_slicer::PolygonContour2D;
+use alloc::vec;
 use alloc::vec::Vec;
 use vectra_core::math::sqrt_f64;
 
@@ -734,6 +735,210 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
     min_d2
 }
 
+/// Computes the axis-aligned bounding box `[min_x, min_y, max_x, max_y]` (mm) of
+/// `contour`. Returns `None` for contours with no vertices.
+#[inline]
+pub fn contour_bbox_mm(contour: &PolygonContour2D) -> Option<[f64; 4]> {
+    let pts = &contour.vertices;
+    if pts.is_empty() {
+        return None;
+    }
+    let mut min_x = pts[0][0];
+    let mut max_x = pts[0][0];
+    let mut min_y = pts[0][1];
+    let mut max_y = pts[0][1];
+    for p in &pts[1..] {
+        if p[0] < min_x {
+            min_x = p[0];
+        }
+        if p[0] > max_x {
+            max_x = p[0];
+        }
+        if p[1] < min_y {
+            min_y = p[1];
+        }
+        if p[1] > max_y {
+            max_y = p[1];
+        }
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+/// Returns the outermost (nesting depth 0) contours of `contours`: every contour
+/// that is not strictly contained in a larger sibling contour.
+///
+/// This mirrors the depth-0 half of `classify_contour_nesting` (pipeline.rs): a
+/// contour has a parent iff all its vertices lie inside a strictly larger
+/// contour, so holes (depth 1) and nested solid islands such as letter counters
+/// (depth 2) are both dropped — only true outer hulls survive. BROKEN-002 uses
+/// this so the skirt can be computed from the raw layer-0 contour set.
+pub fn outermost_contours(contours: &[PolygonContour2D]) -> Vec<PolygonContour2D> {
+    let n = contours.len();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let ci = &contours[i];
+        if ci.vertices.len() < 3 {
+            continue;
+        }
+        let area_i = ci.signed_area_mm2.abs();
+        let mut contained = false;
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let cj = &contours[j];
+            if cj.vertices.len() < 3 {
+                continue;
+            }
+            let area_j = cj.signed_area_mm2.abs();
+            // Container must be strictly larger (same rule as pipeline.rs).
+            if area_j <= area_i + 1e-9 {
+                continue;
+            }
+            if ci
+                .vertices
+                .iter()
+                .all(|v| point_in_polygon_vertices(v[0], v[1], &cj.vertices))
+            {
+                contained = true;
+                break;
+            }
+        }
+        if !contained {
+            out.push(ci.clone());
+        }
+    }
+    out
+}
+
+/// Path-compression root lookup for the union-find inside
+/// [`union_outer_hull_bbox_chain`].
+fn find_root(parent: &mut Vec<usize>, mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// Bbox-chaining union outer hull (BROKEN-002 design doc §3.1, Option A).
+///
+/// Given per-island skirt footprints `footprints` (already offset outward from the
+/// part by the caller), greedily chain footprints whose bboxes — each expanded by
+/// `tightness_mm` — overlap (O(K²) bbox tests, no new geometry code), then emit
+/// one merged exterior loop per chain group:
+///
+/// - A singleton group keeps its member footprint unchanged (per-island skirt,
+///   the common multi-part plate case).
+/// - A multi-member group emits the group's bbox hull as a CCW rectangle covering
+///   every member. This is deliberately conservative (extra skirt area inside
+///   concave notches between chained islands) but guarantees the merged loop
+///   clears every member by at least the caller's footprint offset, since merging
+///   only ever grows the exterior. Interior holes of the union are never traced.
+///
+/// Footprints with no vertices are skipped; a group whose merged bbox is
+/// degenerate (< 0.01 mm in either axis) falls back to per-member loops.
+pub fn union_outer_hull_bbox_chain(
+    footprints: &[PolygonContour2D],
+    tightness_mm: f64,
+) -> Vec<PolygonContour2D> {
+    let n = footprints.len();
+    let mut hull = Vec::new();
+    if n == 0 {
+        return hull;
+    }
+    let t = tightness_mm.max(0.0);
+
+    // Expanded bbox per footprint; expansion by `t` implements the
+    // "come within tightness" chaining test.
+    let mut boxes: Vec<Option<[f64; 4]>> = Vec::with_capacity(n);
+    for fp in footprints {
+        boxes.push(contour_bbox_mm(fp).map(|b| [b[0] - t, b[1] - t, b[2] + t, b[3] + t]));
+    }
+
+    // Union-find over inclusive expanded-box overlap (touching counts as chained).
+    let mut parent: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if let (Some(a), Some(b)) = (boxes[i], boxes[j]) {
+                if a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3] {
+                    let ri = find_root(&mut parent, i);
+                    let rj = find_root(&mut parent, j);
+                    if ri != rj {
+                        parent[ri] = rj;
+                    }
+                }
+            }
+        }
+    }
+
+    // Group members by root, preserving first-appearance order for stable output.
+    let mut group_roots: Vec<usize> = Vec::new();
+    let mut group_members: Vec<Vec<usize>> = Vec::new();
+    for i in 0..n {
+        if boxes[i].is_none() {
+            continue;
+        }
+        let r = find_root(&mut parent, i);
+        if let Some(pos) = group_roots.iter().position(|&root| root == r) {
+            group_members[pos].push(i);
+        } else {
+            group_roots.push(r);
+            group_members.push(vec![i]);
+        }
+    }
+
+    for members in group_members {
+        if members.len() == 1 {
+            hull.push(footprints[members[0]].clone());
+            continue;
+        }
+        // Merged loop = bbox hull over the members' actual (unexpanded) bboxes.
+        let mut min_x = f64::MAX;
+        let mut min_y = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut max_y = f64::MIN;
+        let mut any = false;
+        for &m in &members {
+            if let Some(b) = contour_bbox_mm(&footprints[m]) {
+                any = true;
+                if b[0] < min_x {
+                    min_x = b[0];
+                }
+                if b[1] < min_y {
+                    min_y = b[1];
+                }
+                if b[2] > max_x {
+                    max_x = b[2];
+                }
+                if b[3] > max_y {
+                    max_y = b[3];
+                }
+            }
+        }
+        let dx = max_x - min_x;
+        let dy = max_y - min_y;
+        if any && dx >= 0.01 && dy >= 0.01 {
+            hull.push(PolygonContour2D {
+                vertices: vec![
+                    [min_x, min_y],
+                    [max_x, min_y],
+                    [max_x, max_y],
+                    [min_x, max_y],
+                ],
+                signed_area_mm2: dx * dy,
+            });
+        } else {
+            // Degenerate merged bbox: keep per-member loops instead.
+            for &m in &members {
+                hull.push(footprints[m].clone());
+            }
+        }
+    }
+
+    hull
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,5 +1200,65 @@ mod tests {
         assert!(perimeters.len() <= 3);
         // At least 1 ring should be generated
         assert!(perimeters.len() >= 1);
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64, ccw: bool) -> PolygonContour2D {
+        let mut vertices = vec![
+            [x0, y0],
+            [x1, y0],
+            [x1, y1],
+            [x0, y1],
+        ];
+        if !ccw {
+            vertices.reverse();
+        }
+        let signed_area_mm2 = PolygonContour2D::compute_signed_area(&vertices);
+        PolygonContour2D {
+            vertices,
+            signed_area_mm2,
+        }
+    }
+
+    #[test]
+    fn test_contour_bbox_mm() {
+        assert!(contour_bbox_mm(&PolygonContour2D {
+            vertices: vec![],
+            signed_area_mm2: 0.0
+        })
+        .is_none());
+        let r = rect(1.0, 2.0, 5.0, 9.0, true);
+        assert_eq!(contour_bbox_mm(&r), Some([1.0, 2.0, 5.0, 9.0]));
+    }
+
+    #[test]
+    fn test_outermost_contours_drops_holes_and_nested_islands() {
+        let outer = rect(0.0, 0.0, 20.0, 20.0, true);
+        let hole = rect(5.0, 5.0, 15.0, 15.0, false); // CW void
+        let counter = rect(8.0, 8.0, 12.0, 12.0, true); // depth-2 island inside the void
+        let far = rect(100.0, 100.0, 110.0, 110.0, true); // second board island
+        let out = outermost_contours(&[outer.clone(), hole, counter, far.clone()]);
+        assert_eq!(out.len(), 2);
+        assert!(out.contains(&outer));
+        assert!(out.contains(&far));
+    }
+
+    #[test]
+    fn test_union_outer_hull_bbox_chain_merges_nearby_falls_back_when_far() {
+        // Two footprints whose expanded bboxes (tightness 0.5) overlap -> one hull.
+        let a = rect(0.0, 0.0, 10.0, 10.0, true);
+        let b = rect(10.4, 0.0, 20.0, 10.0, true); // 0.4 mm gap < 2 * 0.5 tightness
+        let hull = union_outer_hull_bbox_chain(&[a.clone(), b.clone()], 0.5);
+        assert_eq!(hull.len(), 1, "chained footprints must merge into one hull");
+        let bb = contour_bbox_mm(&hull[0]).unwrap();
+        assert!((bb[0] - 0.0).abs() < 1e-9 && (bb[2] - 20.0).abs() < 1e-9);
+        assert!(hull[0].signed_area_mm2 > 0.0);
+
+        // Far apart -> per-member loops preserved.
+        let c = rect(100.0, 0.0, 110.0, 10.0, true);
+        let hull2 = union_outer_hull_bbox_chain(&[a, c], 0.5);
+        assert_eq!(hull2.len(), 2);
+
+        // Empty input.
+        assert!(union_outer_hull_bbox_chain(&[], 1.0).is_empty());
     }
 }

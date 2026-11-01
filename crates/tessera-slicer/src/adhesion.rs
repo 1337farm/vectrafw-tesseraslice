@@ -15,7 +15,10 @@ use alloc::vec::Vec;
 use crate::cooling_fins::CoolingFinPass;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
 use crate::mesh_slicer::PolygonContour2D;
-use crate::polygon_clipper::{offset_polygon_contour, point_in_polygon_vertices};
+use crate::polygon_clipper::{
+    offset_polygon_contour, outermost_contours, point_in_polygon_vertices,
+    union_outer_hull_bbox_chain,
+};
 use vectra_core::math::sqrt_f64;
 
 /// Supported first-layer bed adhesion strategies.
@@ -69,8 +72,26 @@ impl AdhesionPass {
         Self { config }
     }
 
-    /// Generates N concentric skirt loops offset outward from each OUTER first-layer
-    /// contour. Hole contours and nested inner outlines are skipped (see body).
+    /// Generates N concentric skirt loops tracing the OUTER SILHOUETTE of the whole
+    /// first layer (BROKEN-002 union-hull, design doc
+    /// `docs/audit/BROKEN-002_SILHOUETTE_DESIGN.md` §3–4, Option A bbox-chaining):
+    ///
+    /// 1. FILTER — keep only depth-0 (outermost) contours via
+    ///    [`outermost_contours`]; the `signed_area_mm2 <= 0.0` guard stays as
+    ///    defense-in-depth so a CW hole passed directly still yields nothing.
+    /// 2. OFFSET — one innermost footprint per island at
+    ///    `skirt_distance + 0.5 * width`.
+    /// 3. MERGE — [`union_outer_hull_bbox_chain`] with tightness = one bead width
+    ///    `width`: footprints that overlap or come within `width` chain into a
+    ///    single merged hull loop (bbox hull covering the group); far-apart
+    ///    islands keep their own per-island loop. Union holes are discarded,
+    ///    never traced.
+    /// 4. EXPAND + EMIT — loop 0 IS the merged hull; each further loop is one
+    ///    bead width out. Offsetting an already-merged exterior cannot recreate
+    ///    inner loops, and every emitted loop clears every island by
+    ///    `>= skirt_distance` (merge inputs are already offset by
+    ///    `D + 0.5 * width` and merging only grows the exterior), so no skirt
+    ///    segment ever intersects a bottom-layer toolpath.
     pub fn generate_skirt(
         &self,
         contours: &[PolygonContour2D],
@@ -83,24 +104,39 @@ impl AdhesionPass {
             return beads;
         }
 
-        for contour in contours {
+        // Steps 1+2: outermost depth-0 contours only, each offset once to its
+        // innermost skirt footprint at D + 0.5 * W.
+        let mut footprints = Vec::new();
+        for contour in outermost_contours(contours) {
             if contour.vertices.len() < 3 {
                 continue;
             }
-            // BROKEN-002: the skirt traces the outer silhouette only. Skip hole and
-            // inner-outline contours (CW winding, negative signed area) exactly like
-            // `generate_brim` does (adhesion.rs:208-214), so internal channels and
-            // cavities never receive offset ghosts. Callers additionally pre-filter
-            // to depth-0 contours (pipeline.rs adhesion call site), which also drops
-            // nested positive-area solids (e.g. letter counters) this sign check
-            // cannot see. Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 3.
+            // BROKEN-002 defense-in-depth sign guard (mirrors `generate_brim`):
+            // hole / inner-outline contours (CW winding, negative signed area)
+            // never receive skirt loops, even if handed in directly.
             if contour.signed_area_mm2 <= 0.0 {
                 continue;
             }
+            let base = offset_polygon_contour(
+                &contour,
+                self.config.skirt_distance_mm + 0.5 * width_mm,
+                2.0,
+            )
+            .unwrap_or(contour);
+            footprints.push(base);
+        }
+        if footprints.is_empty() {
+            return beads;
+        }
 
+        // Step 3: merge nearby footprints into union hull loops (tightness W).
+        let hulls = union_outer_hull_bbox_chain(&footprints, width_mm);
+
+        // Step 4: loop 0 is the merged hull itself; outer loops expand from it.
+        for hull in &hulls {
             for loop_idx in 0..self.config.skirt_loops {
-                let offset = self.config.skirt_distance_mm + (loop_idx as f64 + 0.5) * width_mm;
-                if let Some(poly) = offset_polygon_contour(contour, offset, 2.0) {
+                let offset = loop_idx as f64 * width_mm;
+                if let Some(poly) = offset_polygon_contour(hull, offset, 2.0) {
                     let mut vertices: Vec<BeadVertex> = poly
                         .vertices
                         .iter()

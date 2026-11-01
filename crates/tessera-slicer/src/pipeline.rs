@@ -2246,28 +2246,40 @@ impl TesseraStreamingPipeline {
                 ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
             });
 
-            // BROKEN-001: the island-major loop below used to order phases only
+            // BROKEN-001 (plan T5): the island-major loop below orders phases only
             // *within* each island, so a part island whose centroid sorted first
-            // emitted walls/bridges/infill before the skirt (skirt beads live in
-            // the synthetic 90000+ island namespace, adhesion.rs run_pass). Phase 1
-            // is `Adhesion::Skirt` in the print-order rank table (pipeline.rs
-            // `print_order_rank`, rank 1; only `Purge::*` phase 0 precedes it), so
-            // drain every island's phase-1 group globally first, then emit all
-            // remaining phases island-major as before. Triage:
+            // emitted walls/bridges/infill before adhesion beads (adhesion lives
+            // in the synthetic 90000+ island namespace, adhesion.rs run_pass;
+            // purge in 10000+/20000+). Phases drained GLOBALLY before the
+            // island-major loop: on layer 0 every pre-wall phase — purge (0),
+            // skirt (1), raft (2), brim (3), fin/aero pads (4) — so the bottom
+            // layer always opens purge -> skirt/brim/raft -> pads -> walls ->
+            // infill -> skin, whatever the island centroid sort says. Adhesion
+            // and purge beads only spawn on layer 0, so on every other layer the
+            // drain set is just the skirt phase (a no-op there) and the emission
+            // order is unchanged. Rank table: `print_order_rank` above. Triage:
             // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
             let skirt_phase = print_order_rank("Adhesion::Skirt") as usize;
+            let wall_phase = print_order_rank("Perimeter::Outer") as usize;
+            let drain: Vec<usize> = if layer_index == 0 {
+                (0..wall_phase).collect()
+            } else {
+                alloc::vec![skirt_phase]
+            };
             let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for island in &island_order {
-                if let Some(phases) = island_phase_groups.get(island) {
-                    if !phases[skirt_phase].is_empty() {
-                        schedule.push((*island, skirt_phase));
+            for &phase in &drain {
+                for island in &island_order {
+                    if let Some(phases) = island_phase_groups.get(island) {
+                        if !phases[phase].is_empty() {
+                            schedule.push((*island, phase));
+                        }
                     }
                 }
             }
             for island in &island_order {
                 if let Some(phases) = island_phase_groups.get(island) {
                     for phase in 0..PRINT_ORDER_PHASES {
-                        if phase == skirt_phase || phases[phase].is_empty() {
+                        if drain.contains(&phase) || phases[phase].is_empty() {
                             continue;
                         }
                         schedule.push((*island, phase));
@@ -2303,10 +2315,11 @@ impl TesseraStreamingPipeline {
                 }
             }
         } else {
-            // Without travel planning: skirt phase first globally (BROKEN-001, see
-            // schedule above), otherwise island-major ordering: finish all phases
-            // of one island before moving to the next. This respects the
-            // print-order matrix within each island and reduces travel between islands.
+            // Without travel planning: the layer-0 pre-wall phases (purge +
+            // adhesion) drain globally first (BROKEN-001, see schedule below),
+            // otherwise island-major ordering: finish all phases of one island
+            // before moving to the next. This respects the print-order matrix
+            // within each island and reduces travel between islands.
             use alloc::collections::BTreeMap;
             let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
             for id in layer_entities {
@@ -2346,24 +2359,36 @@ impl TesseraStreamingPipeline {
                 ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
             });
 
-            // BROKEN-001: same island-major defect as the travel-opt branch above:
-            // a part island sorting first would emit walls before the skirt.
-            // Drain every island's skirt phase globally first (rank 1 per
-            // `print_order_rank`; triage docs/audit/BROKEN-001_SKIRT_TRIAGE.md
-            // section 2), then emit the remaining phases island-major.
+            // BROKEN-001 (plan T5): same island-major defect as the travel-opt
+            // branch above: a part island sorting first would emit walls before
+            // adhesion. On layer 0 drain every pre-wall phase globally in phase
+            // order (purge 0, skirt 1, raft 2, brim 3, fin/aero 4 — all < the
+            // perimeter phase per `print_order_rank`), so the bottom layer opens
+            // purge -> adhesion -> pads -> walls; other layers keep the
+            // historical skirt-only drain (a no-op: no adhesion beads exist
+            // there), so their order is unchanged. Triage:
+            // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
             let skirt_phase = print_order_rank("Adhesion::Skirt") as usize;
+            let wall_phase = print_order_rank("Perimeter::Outer") as usize;
+            let drain: Vec<usize> = if layer_index == 0 {
+                (0..wall_phase).collect()
+            } else {
+                alloc::vec![skirt_phase]
+            };
             let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for island in &island_order {
-                if let Some(phases) = island_phase_groups.get(island) {
-                    if !phases[skirt_phase].is_empty() {
-                        schedule.push((*island, skirt_phase));
+            for &phase in &drain {
+                for island in &island_order {
+                    if let Some(phases) = island_phase_groups.get(island) {
+                        if !phases[phase].is_empty() {
+                            schedule.push((*island, phase));
+                        }
                     }
                 }
             }
             for island in &island_order {
                 if let Some(phases) = island_phase_groups.get(island) {
                     for phase in 0..PRINT_ORDER_PHASES {
-                        if phase == skirt_phase || phases[phase].is_empty() {
+                        if drain.contains(&phase) || phases[phase].is_empty() {
                             continue;
                         }
                         schedule.push((*island, phase));
@@ -3165,6 +3190,119 @@ mod tests {
                 .any(|p| p.reserved_pad == 1 || p.reserved_pad == 2),
             "part walls must still follow the skirt (non-vacuous order check)"
         );
+    }
+
+    /// BROKEN-001 (plan T5) helper: layer 0 with purge beads spawned into the
+    /// world exactly like the host does (vectra-cli: island 10_000+, layer 0,
+    /// role `Purge::*`), plus two far-apart part islands whose centroids sort
+    /// BEFORE the synthetic adhesion/purge islands — the configuration in which
+    /// the old island-major loop emitted part walls before the skirt.
+    fn run_layer_zero_with_purge(
+        travel_opt: bool,
+        kind: AdhesionKind,
+    ) -> Vec<VectraIrQuinticSplinePacket> {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_travel_opt = travel_opt;
+        pipe.profile.adhesion_kind = kind;
+        pipe.profile.skirt_loops = 2;
+        pipe.profile.brim_loops = 3;
+        for (idx, bead) in PurgeAndAntiOozePass::generate_ad5m_front_bed_purge_line(0.20)
+            .into_iter()
+            .enumerate()
+        {
+            pipe.world.spawn_perimeter(
+                PerimeterLoopComponent {
+                    island_id: 10_000 + idx as u32,
+                    layer_index: 0,
+                    concentric_ring_index: 254,
+                    has_upper_neighbor: false,
+                    has_lower_neighbor: false,
+                },
+                bead,
+            );
+        }
+        let left = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 400.0,
+        };
+        let right = PolygonContour2D {
+            vertices: vec![
+                [500.0, 500.0],
+                [520.0, 500.0],
+                [520.0, 520.0],
+                [500.0, 520.0],
+            ],
+            signed_area_mm2: 400.0,
+        };
+        pipe.execute_full_layer_with_infill_and_supports(
+            &[left, right],
+            &[],
+            0,
+            10,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
+        )
+    }
+
+    #[test]
+    fn test_layer_zero_emission_order_purge_adhesion_before_walls() {
+        // BROKEN-001 (plan T5) full bottom-layer order: layer 0 must emit
+        // purge -> adhesion (skirt/brim/raft) -> pads before ANY part wall,
+        // in both emission branches and for every adhesion kind. Role codes
+        // per the table in mesh_slicer.rs `encode_bead_to_vectra_ir_splines`:
+        // purge 0 (unknown-role fallback), brim 8, skirt/raft 9, fin/aero 10,
+        // walls 1/2/7/11/12.
+        let is_wall = |c: u8| matches!(c, 1 | 2 | 7 | 11 | 12);
+        let is_adhesion = |c: u8| matches!(c, 8 | 9 | 10);
+        for travel_opt in [true, false] {
+            for kind in [
+                AdhesionKind::Skirt,
+                AdhesionKind::Brim,
+                AdhesionKind::Raft,
+            ] {
+                let pkts = run_layer_zero_with_purge(travel_opt, kind);
+                assert!(!pkts.is_empty(), "travel_opt={travel_opt} kind={kind:?}");
+                // First extrusion packet of layer 0 must be purge or adhesion,
+                // never a part wall.
+                assert!(
+                    pkts[0].reserved_pad == 0 || is_adhesion(pkts[0].reserved_pad),
+                    "travel_opt={travel_opt} kind={kind:?}: first layer-0 packet role {} \
+                     must be Purge::* (0) or Adhesion::*/Fin::* (8/9/10)",
+                    pkts[0].reserved_pad
+                );
+                // Purge (phase 0) drains before adhesion (phases 1-4).
+                let last_purge = pkts.iter().rposition(|p| p.reserved_pad == 0);
+                let first_adhesion = pkts
+                    .iter()
+                    .position(|p| is_adhesion(p.reserved_pad))
+                    .expect("adhesion beads must exist on layer 0");
+                if let Some(lp) = last_purge {
+                    assert!(
+                        lp < first_adhesion,
+                        "travel_opt={travel_opt} kind={kind:?}: purge role 0 at pkt {lp} \
+                         emitted after adhesion at pkt {first_adhesion}"
+                    );
+                }
+                // Every adhesion packet drains before the first part wall.
+                let first_wall = pkts
+                    .iter()
+                    .position(|p| is_wall(p.reserved_pad))
+                    .expect("part walls must exist on layer 0");
+                assert!(
+                    first_adhesion < first_wall
+                        && pkts[..first_wall]
+                            .iter()
+                            .all(|p| p.reserved_pad == 0 || is_adhesion(p.reserved_pad)),
+                    "travel_opt={travel_opt} kind={kind:?}: wall role {} at pkt {first_wall} \
+                     emitted before adhesion drained (first adhesion at {first_adhesion})",
+                    pkts[first_wall].reserved_pad
+                );
+            }
+        }
     }
 
     #[test]

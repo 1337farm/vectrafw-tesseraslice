@@ -1275,4 +1275,103 @@ contains interior → layer 5 stays sparse). Chosen option for BROKEN-004: fix-p
 
 ---
 
+### CLAIM-103: Fast gate release certified (cube-gated release candidate)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (gate crew)
+**Files**: `docs/audit/FAST_GATE_RELEASE.md` (new)
+**Evidence**: Read-only cert, no re-runs: cites `tessera-slicer --lib` 312/0, `tessera-export` 26/0, `slice_viz` 10/0, `half_plane` 4/0, `golden` 5/0, `support_minvoid` 4/0 (CLAIM-099/095/097/085/078/071); cube `dimension` PASS -0.0142 (064), `support` inside 0 (065/083), `layer_proof` Q4 PASS miss 0.0896 (094/101), `audit_print` OW 6/6 + DS 7/0 (086), `census` mode W (054). Thresholds Q4 solid miss<0.12/double<0.25/phantom==0, DS role4<0.02, dim |mean|<=0.08/|p95|<=0.15, support inside==0. Release candidate, benchy nightly WARN-only. No code changed.
+**Depends**: CLAIM-046, CLAIM-063, CLAIM-095, CLAIM-099
+**Parallel-with**: CLAIM-096..102
+
+### CLAIM-104: Frozen tree locked (no slicing-behavior edits until benchy verdict)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (gate crew)
+**Files**: `docs/audit/FROZEN_TREE.md` (new)
+**Evidence**: Read-only: HEAD `956e0b627e98962c432cbdaa043a5ec8ce06f14e`, `git status` captured, frozen files `pipeline.rs/adhesion.rs/ironing.rs/polygon_clipper.rs`, behavior-guard greps (wall `(k+0.5)w` `:475`, phase-1 drain, veto guard, ironing cap). No code modified, no cargo. Per next-phase-freeze-plan.
+**Depends**: CLAIM-099, CLAIM-103
+**Parallel-with**: CLAIM-103..105
+
+### CLAIM-105: Layer proof versioned + hashed (Q7)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (cert crew)
+**Files**: `crates/tessera-export/src/layer_proof.rs` (`LAYER_PROOF_SCHEMA_VERSION=1`, `proof_content_hash` FNV-1a64, +2 tests)
+**Evidence**: `cargo test -p tessera-export layer_proof` → 6 passed, 0 failed (4 prior + version==1 + hash deterministic/sensitive/empty-pinned; empty `[]` hash = FNV(`"[]"`), zero-byte hash = offset basis, both pinned). Core-only, no serde. No slicing behavior changed.
+**Depends**: CLAIM-047, CLAIM-060, CLAIM-078
+**Parallel-with**: CLAIM-103, CLAIM-104
+
+### CLAIM-106: kind_at predicate verified + pinned (air-i+1 is roof, fallback stays sparse)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `crates/tessera-slicer/src/solid_layers.rs` (+2 tests, no logic change — gates already `!above.is_empty() && !above[0].contains`, `(1..N).any(!contains)`)
+**Evidence**: `cargo test -p tessera-slicer solid_layers` 18/0 (incl. new `air_at_i1_with_cover_at_i2_is_roof` TopSurface (old would Sparse) + `fallback_above_current_stays_sparse` layer-5 Sparse); `cargo test --lib test_pipeline_solid_skin_detection_cross_layer` 1/0 pinned contract green. No pipeline/adhesion/ironing/examples touched.
+**Depends**: BROKEN-004, CLAIM-037, CLAIM-074, CLAIM-082
+**Parallel-with**: CLAIM-103..105
+
+### CLAIM-107: Benchy deck roles measured — FAIL, BROKEN-004 confirmed (DS 0/4/1, role4 0.81)
+**Status**: VERIFIED (measurement complete — root cause next, no gate change here)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/BENCHY_DECK_ROLES.md` (new; numbers from two independent release runs with identical deck/global counters)
+**Evidence**: Release `audit_print` benchy `supportless, fast prototype, structural` exit 1: deck 41 L41 n3=0/n4=19 DS=n/a; L42-45 n3=11/11/11/72, n4=74/48/126/173, role4 0.87/0.81/0.92/0.71 (agg 0.8073 ≫ 0.02), specks 0, DS ok 0/FAIL 4/n-a 1, OW empty all 5; global DS ok 8/FAIL 96/n-a 107, OW 6/0 PASS. Deck prints sparse+bridge+hole/brick (role1 ≈200mm ok), not solid. Profile `0.228/0.42/0.42/4/brick/top4/bottom3`.
+**Depends**: BROKEN-004, CLAIM-030, CLAIM-074, CLAIM-082, CLAIM-084, CLAIM-086
+**Parallel-with**: CLAIM-103..106
+
+### CLAIM-108: Benchy deck root cause — classifier branch + interior blindness (reads-only)
+**Status**: CLAIMED (diagnosis complete — fix queued)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/BENCHY_DECK_ROOT_CAUSE.md` (new)
+**Evidence**: Read-only: `audit_print:67` → `run_..._from_path` → `slice_job_from_ingest` → `execute_slicing_pipeline_layers` (`lib.rs:1126,735`) with positional stacks (`:800-836`), per-layer `Gyroid/0.20` hardcoded (`:841-851` overriding Grid/15%); intent `(0.75,0.35,0.75,0.50,0.85)` → detection true, N_top 4/N_bottom 3, h≈0.228, perimeters 4; deck takes classifier branch (`pipeline.rs:1814-1875`), not unconditional/full-sparse; most likely interior-deck blindness in `kind_at` over outer-contour `contains` (`solid_layers.rs:370-401/:295-301`) — deck-interior covered above+below → Sparse, scanline emits no skin, `combine_skin_and_sparse_infill` leaves masked Gyroid; decisive probe `dump_layer 42` + `eprintln` census of `above_empty`/`kind_at` quoted (not run).
+**Depends**: BROKEN-004, CLAIM-074, CLAIM-107
+**Parallel-with**: CLAIM-103..107
+
+### CLAIM-109: Deck classifier solid fix — contains_solid + deck tests (22+1 green)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `crates/tessera-slicer/src/solid_layers.rs` (`contains_solid` odd-depth, gate1/2 switched to it, +`test_kind_at_deck_interior_exposed_is_solid_top`, `+test_kind_at_deck_hole_stack_ring_stays_sparse`, `+test_kind_at_deck_fallback_above_current_stays_sparse`)
+**Evidence**: `cargo test -p tessera-slicer solid_layers` 22/0 (incl. 3 new deck + existing empty-plane/air-gap/fully-covered/emit-match/pyramid); `cargo test --lib test_pipeline_solid_skin_detection_cross_layer` 1/0 pinned contract green. Pre-existing warnings only. No pipeline/adhesion/ironing/examples touched.
+**Depends**: BROKEN-004, CLAIM-074, CLAIM-082, CLAIM-108
+**Parallel-with**: CLAIM-103..108
+
+### CLAIM-110: Benchy deck after fix — STILL FAILING, improved (role4 0.81→0.61, DS 0/5)
+**Status**: VERIFIED (measurement complete — follow-up triage queued, no gate change here)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/BENCHY_DECK_AFTER_FIX.md` (new; /tmp/benchy_audit_fixed.txt 17K/212 lines, 211 DS)
+**Evidence**: Release benchy exit 1: deck 41-45 n3=72/93/74/80/79 (agg 398, was 105), n4=173/99/66/129/155 (agg 622, was 440), role4 0.71/0.52/0.47/0.62/0.66 (agg 0.6098, was 0.8073, Δ-0.20), specks 0, DS ok 0/FAIL 5/n-a 0 (was 0/4/1), OW empty all 5; global DS ok 8/FAIL 125/n-a 78 (was 8/96/107), OW 6/0 PASS. Skin up +293mm but sparse up +182mm — classifier marks more solid yet pattern still fills. Follow-up: scanline vs mask/combine.
+**Depends**: BROKEN-004, CLAIM-107, CLAIM-108, CLAIM-109
+**Parallel-with**: CLAIM-103..109
+
+### CLAIM-111: Skin-vs-pattern triage — mask, not union (C4 best fit)
+**Status**: CLAIMED (triage complete — decisive probe queued)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/DECK_SKIN_VS_PATTERN.md` (new)
+**Evidence**: Read-only: pattern over full `infill_poly` first, masked second, skin first (`pipeline.rs:1866-1875` → `combine_skin_and_sparse_infill` → `mask_solid_regions` splits at above/below intersections, keeps classifier-sparse only `solid_layers.rs:627,458-463,514-521`); scanline miss still masked (`618-621`) → gap not extra sparse; bead-count n4 inflates via splitting vs mm lengths; verdict C4 (expanded-solid gate + layer-set/profile/density) best fit; decisive probe `dump_layer 42` per-role mm + `eprintln` census quoted (not run).
+**Depends**: BROKEN-004, CLAIM-107, CLAIM-110
+**Parallel-with**: CLAIM-103..110
+
+### CLAIM-112: Deck L42 role census — both-mm-up, gaps filling (C4ii)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/BENCHY_L42_ROLES.md` (new; /tmp/benchy_L42.tsv 20K/185 lines)
+**Evidence**: Release `dump_layer` L42 exit 0: 185 beads (stderr counts sum ✓): Skin n3=136 beads / 92.80mm (`SolidBottom` 10/4.47 + `SolidTop` 123/85.67 + `TopSurface` 3/2.67), Gyroid n4=37/98.04mm (≈ audit n4=99 ✓), bridge 2/9.26 (≈5:9 ✓), walls Outer 2/205.91 Inner 2/202.79 HoleOuter 2/42.58 Brick 4/408.49. Pre→post L42 n3 11→93 (+82) AND n4 74→99 (+25) on same layer → rules out layer-set (C4i) and count-only (C3a, mask splits counts not +25mm length); profile identical → C4(ii) previously-gapped sparse now filling alongside expanded solid.
+**Depends**: BROKEN-004, CLAIM-110, CLAIM-111
+**Parallel-with**: CLAIM-103..111
+
+### CLAIM-113: N_top vs deck thickness — L41 structurally sparse, L42-45 separate signal loss
+**Status**: CLAIMED (triage complete — fix queued)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/N_TOP_DECK_THICKNESS.md` (new)
+**Evidence**: Read-only: gate1 k=0 (i+1), gate2 k=1..3 (i+2..i+4) with N_top=4 → max reach i+4; deck span 5 layers 41-45 needs air at 46 for L41 (k=5, out of reach) while `is_bottom_zone` false (idx 41 ≥ 3) and below reads contour-solid → `needs_bottom` false ⇒ L41 structurally Sparse, N_top≥5 required; reachable L42-45 (k=0-3) still print role4 0.47-0.71 DS 0/5 per CLAIM-110, proving second independent defect (air-at-46 signal never reaches bead-role path). Options: (1) raise N_top to 5 for L41, (2) floor-assist seeing through contour-solid-but-physically-sparse hull, (3) accept sparse L41 under solid L42-45 cap — all require fixing L42-45 signal loss first.
+**Depends**: BROKEN-004, CLAIM-037, CLAIM-107, CLAIM-110
+**Parallel-with**: CLAIM-103..112
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

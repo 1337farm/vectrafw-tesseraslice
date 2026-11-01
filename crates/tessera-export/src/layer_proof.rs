@@ -32,6 +32,104 @@ pub struct LayerProof {
     pub census_mode: u8,
 }
 
+/// Q7 layer-proof schema version.
+///
+/// Bumped only on breaking certificate format changes; slicing behavior
+/// must not depend on it (tessera-export only).
+pub const LAYER_PROOF_SCHEMA_VERSION: u32 = 1;
+
+/// BROKEN-004 deck/solid invariant: maximum tolerated role-4 (sparse
+/// `Infill::*`) fraction of the infill-region beads on a classifier-solid
+/// layer (`docs/audit/DECK_INVARIANT_GATE.md` §3: `role4_frac < 0.02`;
+/// clipped fragments at region edges are tolerated below this).
+pub const SOLID_INVARIANT_ROLE4_MAX_FRAC: f64 = 0.02;
+
+/// Per-layer solid-invariant census row (BROKEN-004 gate, PLAN T4).
+///
+/// `n_skin` = role-3 beads (`Skin::*`, `Infill::Solid*`, `Ironing::*`),
+/// `n_sparse` = role-4 beads (`Infill::*` except `Infill::Solid*`); walls
+/// (role 1/2/11/12, `Perimeter::*`) and every other role are excluded from
+/// the denominator. `solid_marked` is set by the caller when the layer is
+/// model-global top/bottom or the geometric classifier (`kind_at`) marks any
+/// of its cross-section solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidRoleCensus {
+    /// Zero-based layer index.
+    pub layer_index: u32,
+    /// Layer top height in mm.
+    pub z_top_mm: f64,
+    /// Role-3 (solid skin) bead count.
+    pub n_skin: usize,
+    /// Role-4 (sparse infill) bead count.
+    pub n_sparse: usize,
+    /// Layer is classifier-solid (model-global top/bottom or geometric).
+    pub solid_marked: bool,
+    /// Model-global `is_top_layer` (last `solid_layers_top` layers).
+    pub global_top: bool,
+    /// Model-global `is_bottom_layer` (first `solid_layers_bottom` layers).
+    pub global_bottom: bool,
+    /// Geometric roof/floor via `SolidRegionClassifier::kind_at`.
+    pub geometric: bool,
+    /// Infill-region bead segments checked (denominator for the mismatch fraction).
+    pub bead_segments: usize,
+    /// Per-bead consistency violations: infill-region bead segments whose
+    /// midpoint classifies opposite to the bead's role (skin bead in a sparse
+    /// region, or sparse bead in a solid region — the E1/E2 speck classes).
+    pub bead_mismatches: usize,
+    /// `bead_mismatches > 0`, or for model-global top/bottom layers
+    /// (fully solid by construction) `role4_frac >= SOLID_INVARIANT_ROLE4_MAX_FRAC`.
+    pub violates: bool,
+}
+
+/// Per-bead role/classifier consistency (the precise BROKEN-004 invariant):
+/// a solid-skin bead (role 3) must have its midpoint in a classifier-solid
+/// region, and a sparse-infill bead (role 4) in a sparse region.
+/// `skin_role` = the bead's role-3 test, `region_solid` = `kind_at(mid) != SparseInternal`.
+pub fn bead_matches_classifier(skin_role: bool, region_solid: bool) -> bool {
+    skin_role == region_solid
+}
+
+/// Per-bead mismatch fraction; boundary-clipped fragments are tolerated below
+/// [`SOLID_INVARIANT_ROLE4_MAX_FRAC`] (same tolerance as the layer-level rule).
+/// Empty segment set is a vacuous pass. Never NaN.
+pub fn bead_mismatch_frac(bead_mismatches: usize, bead_segments: usize) -> f64 {
+    if bead_segments == 0 {
+        return 0.0;
+    }
+    (bead_mismatches as f64) / (bead_segments as f64)
+}
+
+/// `true` when the per-bead mismatch fraction reaches the tolerance.
+pub fn bead_mismatch_violates(bead_mismatches: usize, bead_segments: usize) -> bool {
+    bead_mismatch_frac(bead_mismatches, bead_segments) >= SOLID_INVARIANT_ROLE4_MAX_FRAC
+}
+
+/// Role-3 fraction of the infill-region beads (`n_skin / (n_skin + n_sparse)`).
+///
+/// A zero denominator (empty infill region on the layer) is a vacuous pass
+/// and returns `1.0`; the caller is expected to log it separately
+/// (`DECK_INVARIANT_GATE.md` §2b). Never returns `NaN`.
+pub fn solid_role3_frac(n_skin: usize, n_sparse: usize) -> f64 {
+    let denom = n_skin + n_sparse;
+    if denom == 0 {
+        return 1.0;
+    }
+    (n_skin as f64) / (denom as f64)
+}
+
+/// `true` when the (n_skin, n_sparse) census violates the solid invariant:
+/// a non-empty infill region whose role-4 fraction is at or above
+/// [`SOLID_INVARIANT_ROLE4_MAX_FRAC`] (role 3 not ≈ 100 %). An empty infill
+/// region (`denom == 0`) is a vacuous pass, mirroring
+/// [`solid_role3_frac`].
+pub fn solid_invariant_violates(n_skin: usize, n_sparse: usize) -> bool {
+    let denom = n_skin + n_sparse;
+    if denom == 0 {
+        return false;
+    }
+    (n_sparse as f64) / (denom as f64) >= SOLID_INVARIANT_ROLE4_MAX_FRAC
+}
+
 /// Append `v` formatted with exactly six decimal places.
 ///
 /// Rounds half away from zero via integer arithmetic
@@ -112,6 +210,21 @@ pub fn encode_proof_json(proofs: &[LayerProof]) -> String {
 /// deterministic; not a full JSON parser.
 pub fn decode_proof_count(json: &str) -> usize {
     json.matches("\"layer\":").count()
+}
+
+/// Deterministic content hash over the canonical proof encoding.
+///
+/// FNV-1a 64 over `encode_proof_json(proofs).as_bytes()` with offset basis
+/// `14695981039346656037` and prime `1099511628211` (wrapping mul/add).
+/// `core`-only loop; the only allocation is the canonical JSON itself.
+pub fn proof_content_hash(proofs: &[LayerProof]) -> u64 {
+    let json = encode_proof_json(proofs);
+    let mut hash: u64 = 14_695_981_039_346_656_037;
+    for b in json.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    hash
 }
 
 #[cfg(test)]
@@ -249,5 +362,115 @@ mod tests {
         assert!(json.contains("\"z_top\":0.400000"));
         assert!(json.contains("\"miss\":0.250000"));
         assert!(json.contains("\"repairs\":2"));
+    }
+
+    #[test]
+    fn schema_version_is_one() {
+        assert_eq!(LAYER_PROOF_SCHEMA_VERSION, 1);
+    }
+
+    #[test]
+    fn solid_role3_frac_guards_zero_denominator() {
+        // Empty infill region is a vacuous pass, never NaN.
+        assert_eq!(solid_role3_frac(0, 0), 1.0);
+        assert!(!solid_role3_frac(0, 0).is_nan());
+        assert_eq!(solid_role3_frac(10, 0), 1.0);
+        assert_eq!(solid_role3_frac(0, 10), 0.0);
+        assert!((solid_role3_frac(3, 1) - 0.75).abs() < 1e-12);
+        assert!((solid_role3_frac(1, 3) - 0.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn solid_invariant_threshold_is_strictly_below_two_percent() {
+        // role4_frac < 0.02 passes (≤ 2 % clipped edge fragments tolerated).
+        assert!(!solid_invariant_violates(99, 1)); // 1/100 = 0.01
+        assert!(!solid_invariant_violates(50, 0));
+        // Empty infill region: vacuous pass, not a violation.
+        assert!(!solid_invariant_violates(0, 0));
+        // role4_frac >= 0.02 fails: the §3 boundary is strict (< 0.02 passes).
+        assert!(solid_invariant_violates(98, 2)); // exactly 0.02
+        assert!(solid_invariant_violates(0, 5)); // fully sparse deck
+        assert!(solid_invariant_violates(1, 1)); // 0.5 speckled solid
+        assert!(solid_invariant_violates(24, 1)); // 1/25 = 0.04
+    }
+
+    #[test]
+    fn solid_role_census_copies_and_pins_fields() {
+        let c = SolidRoleCensus {
+            layer_index: 42,
+            z_top_mm: 8.6,
+            n_skin: 98,
+            n_sparse: 2,
+            solid_marked: true,
+            global_top: false,
+            global_bottom: false,
+            geometric: true,
+            bead_segments: 0,
+            bead_mismatches: 0,
+            violates: true,
+        };
+        let copy = c;
+        assert_eq!(copy, c);
+        assert_eq!(copy.layer_index, 42);
+        assert!(copy.solid_marked && copy.geometric && copy.violates);
+        assert!(!copy.global_top && !copy.global_bottom);
+        assert_eq!(copy.bead_mismatches, 0);
+    }
+
+    #[test]
+    fn bead_matches_classifier_pins_role_region_consistency() {
+        // skin bead in solid region: ok; sparse bead in sparse region: ok
+        assert!(bead_matches_classifier(true, true));
+        assert!(bead_matches_classifier(false, false));
+        // E1 speck (skin in sparse) and E2 crossing (sparse in solid): violations
+        assert!(!bead_matches_classifier(true, false));
+        assert!(!bead_matches_classifier(false, true));
+    }
+
+    #[test]
+    fn bead_mismatch_frac_pins_tolerance() {
+        assert_eq!(bead_mismatch_frac(0, 0), 0.0); // vacuous, never NaN
+        assert!(!bead_mismatch_violates(1, 100)); // 1% < 2% tolerated (edge fragments)
+        assert!(bead_mismatch_violates(2, 100)); // exactly 2% fails (strict)
+        assert!(bead_mismatch_violates(30, 130)); // ~23% systematic disagreement
+    }
+
+    #[test]
+    fn content_hash_deterministic_sensitive_and_empty_pinned() {
+        let proofs = [LayerProof {
+            layer_index: 0,
+            z_top_mm: 0.2,
+            h_mm: 0.2,
+            miss_frac: 0.0,
+            phantom_frac: 0.0,
+            double_frac: 0.0,
+            repairs: 0,
+            census_mode: 0,
+        }];
+        // Deterministic: same input twice hashes identically.
+        let h1 = proof_content_hash(&proofs);
+        let h2 = proof_content_hash(&proofs);
+        assert_eq!(h1, h2);
+        // Sensitive: changing any field changes the hash.
+        let mut altered = proofs;
+        altered[0].miss_frac = 0.5;
+        assert_ne!(proof_content_hash(&altered), h1);
+        // Empty LayerProof slice encodes as "[]"; pin FNV-1a over those bytes.
+        let empty_json = encode_proof_json(&[]);
+        assert_eq!(empty_json, "[]");
+        let mut expected: u64 = 14_695_981_039_346_656_037;
+        for b in empty_json.as_bytes() {
+            expected ^= *b as u64;
+            expected = expected.wrapping_mul(1_099_511_628_211);
+        }
+        assert_eq!(proof_content_hash(&[]), expected);
+        // FNV-1a of zero bytes is the offset basis itself.
+        let empty_bytes: &[u8] = &[];
+        let mut zero_len: u64 = 14_695_981_039_346_656_037;
+        for b in empty_bytes {
+            zero_len ^= *b as u64;
+            zero_len = zero_len.wrapping_mul(1_099_511_628_211);
+        }
+        assert_eq!(zero_len, 14_695_981_039_346_656_037);
     }
 }

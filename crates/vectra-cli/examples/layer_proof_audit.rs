@@ -35,19 +35,38 @@
 //! Gate runs after the JSON output is written (JSON always written,
 //! unchanged); FAIL prints to stderr and exits 1, PASS prints to stdout.
 //!
+//! BROKEN-004 deck/solid invariant gate (PLAN_2026-11-01 §3/T4,
+//! `docs/audit/DECK_INVARIANT_GATE.md`): every layer the solid classifier
+//! marks solid — model-global `is_top_layer` / `is_bottom_layer`
+//! (`pipeline.rs:1778-1780`) or geometric roof/floor via
+//! `SolidRegionClassifier::kind_at`, rebuilt here on the same positional
+//! contour stacks the production two-pass fills (`lib.rs:803-836`, empty
+//! planes preserved as air) — must carry role 3 (`Skin::*` / `Infill::Solid*` /
+//! `Ironing::*`) at ≈ 100 % of the infill-region beads with role 4
+//! (`Infill::*` sparse) ≈ 0; walls (role 1/2/11/12, `Perimeter::*`) and all
+//! other roles are excluded from the denominator. A per-layer verdict table
+//! (`role3_frac`, `role4_count` over infill-region beads) is printed, then
+//! `DECK/SOLID INVARIANT: PASS n/n` or `FAIL` with per-layer detail; FAIL
+//! prints to stderr and exits 1 (JSON already written, unchanged).
+//!
 //! Usage: cargo run -p vectra-cli --example layer_proof_audit -- <stl> <out.json> [intent]
 //!
-//! Exit 0 on success; exit 2 on bad args, IO failure, or slice failure.
+//! Exit 0 on success; exit 1 on Q4 or deck/solid invariant FAIL; exit 2 on
+//! bad args, IO failure, or slice failure.
 
 use std::process::ExitCode;
 
 use tessera_export::layer_cert::{bead_envelope_covers, grid_audit};
-use tessera_export::layer_proof::{encode_proof_json, LayerProof};
+use tessera_export::layer_proof::{
+    bead_matches_classifier, bead_mismatch_violates, encode_proof_json, solid_invariant_violates,
+    solid_role3_frac, LayerProof, SolidRoleCensus, SOLID_INVARIANT_ROLE4_MAX_FRAC,
+};
 use tessera_slicer::census::{census_triangles, mode_for};
 use tessera_slicer::mesh_slicer::{
-    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
+    stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use tessera_slicer::polygon_clipper::point_in_polygon_vertices;
+use tessera_slicer::solid_layers::{SolidLayersConfig, SolidLayersPass};
 
 /// Nominal probe grid step (mm).
 const GRID_STEP_MM: f64 = 0.10;
@@ -183,16 +202,83 @@ fn main() -> ExitCode {
     });
     let h_mm = (profile.layer_height_mm as f64).max(0.1);
 
-    // Monotonic horizon: layers visited in ascending z, never reset.
+    // Monotonic horizon: layer planes visited in ascending z, never reset.
     let mut layers: Vec<&tessera_export::LayerBeads> = report.layer_beads.iter().collect();
     layers.sort_by(|a, b| {
         a.z_mm
             .partial_cmp(&b.z_mm)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    // ---- BROKEN-004 gate setup: positional contour stacks -----------------
+    // Re-slice every layer plane (index 0..layer_count, empty planes kept as
+    // air) exactly once, so the per-layer classifier stacks below mirror the
+    // production two-pass fill (vectra-cli `lib.rs:803-836`): above[k] is
+    // layer i+1+k, below[k] is layer i-1-k, and an empty plane is AIR —
+    // filtering empties out would shift k and hide roofs (TRIAGE §2 branch D).
+    let total_layers = report.layer_count as usize;
+    let n_top = profile.solid_layers_top as usize;
+    let n_bottom = profile.solid_layers_bottom as usize;
+    let mut z_by_index: Vec<f64> = Vec::with_capacity(total_layers);
+    if !layers.is_empty() {
+        // z_layer = z_min + (i + 1) * h (lib.rs:776); recover z_min from the
+        // first reported layer, then pin reported z values where present.
+        let z_min = layers[0].z_mm - (layers[0].layer_index as f64 + 1.0) * h_mm;
+        for i in 0..total_layers {
+            z_by_index.push(z_min + (i as f64 + 1.0) * h_mm);
+        }
+        for l in &layers {
+            let i = l.layer_index as usize;
+            if i < total_layers {
+                z_by_index[i] = l.z_mm;
+            }
+        }
+    }
+    let mut all_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers);
     let mut horizon = ActiveSweepPlaneHorizon::new();
+    for z_top_i in z_by_index.iter() {
+        let z_mid = z_top_i - 0.5 * h_mm;
+        let segments = horizon.advance_and_slice(&triangles, z_mid);
+        all_contours.push(stitch_segments_topological_fixed_point(&segments));
+    }
+    for _ in all_contours.len()..total_layers {
+        all_contours.push(Vec::new());
+    }
+    // Classifier stacks MUST use the production slice planes (z_top = z_min +
+    // (i+1)*h, lib.rs:776), not the mid-planes above (those serve the Q4 census).
+    // Near the top of a part the two differ and flip roof classification.
+    let mut prod_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers);
+    let mut horizon2 = ActiveSweepPlaneHorizon::new();
+    for z_top_i in z_by_index.iter() {
+        let segments = horizon2.advance_and_slice(&triangles, *z_top_i);
+        prod_contours.push(stitch_segments_topological_fixed_point(&segments));
+    }
+    for _ in prod_contours.len()..total_layers {
+        prod_contours.push(Vec::new());
+    }
+    // above_planes[j] = layer j plane for j < layer_count, air past the top of
+    // the mesh; above_stack for layer i = above_planes[i+1 .. i+1+n_top].
+    let mut above_planes = prod_contours.clone();
+    for _ in 0..n_top {
+        above_planes.push(Vec::new());
+    }
+    // below_planes[q] = layer (total+n_bottom-1-q) plane, empty when out of
+    // range; below_stack for layer i = below_planes[total+n_bottom-i .. +n_bottom],
+    // i.e. below_stack[k] = layer i-1-k with air below the bottom of the mesh.
+    let below_len = total_layers + 2 * n_bottom;
+    let mut below_planes: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(below_len);
+    for q in 0..below_len {
+        let l = (total_layers + n_bottom) as isize - 1 - q as isize;
+        if l >= 0 && (l as usize) < total_layers {
+            below_planes.push(prod_contours[l as usize].clone());
+        } else {
+            below_planes.push(Vec::new());
+        }
+    }
+    let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(n_top, n_bottom));
 
     let mut proofs: Vec<LayerProof> = Vec::with_capacity(layers.len());
+    let mut census_rows: Vec<SolidRoleCensus> = Vec::with_capacity(layers.len());
     let mut skipped_empty = 0usize;
     // Solid-only scoring: sparse-only layers (no role-3 solid skin) are
     // emitted with miss/double zeroed (n/a) and excluded from the means.
@@ -209,9 +295,9 @@ fn main() -> ExitCode {
         // Walls-excluded role census (audit_print DS rule): n3 counts
         // solid-skin beads (Skin::*, Infill::Solid*, Ironing::*), n4 counts
         // sparse-infill beads (Infill::* except Infill::Solid*). Bead counts
-        // suffice here: only the n3 == 0 test gates scoring, and zero beads
-        // means zero length. n4 is tallied for parity with the DS n3/n4
-        // rule but does not gate anything.
+        // suffice here: only the n3 == 0 test gates the Q4 scoring, and zero
+        // beads means zero length. n3/n4 are the infill-region denominator
+        // of the BROKEN-004 invariant gate (walls role 1/2/11/12 excluded).
         let mut n3 = 0usize;
         let mut n4 = 0usize;
         for bead in &layer.beads {
@@ -222,19 +308,72 @@ fn main() -> ExitCode {
             }
         }
         let sparse_only = n3 == 0;
-        let _ = n4;
         let z_top = layer.z_mm;
-        let z_mid = z_top - 0.5 * h_mm;
 
-        let segments = horizon.advance_and_slice(&triangles, z_mid);
-        let contours = stitch_segments_topological_fixed_point(&segments);
+        // Classifier-solid determination for the BROKEN-004 gate: model-global
+        // top/bottom (pipeline.rs:1778-1780) or geometric roof/floor via
+        // kind_at on the same positional stacks the slicer used (lib.rs:803-836).
+        let idx = layer.layer_index as usize;
+        if idx >= total_layers {
+            continue;
+        }
+        let contours: &Vec<PolygonContour2D> = &all_contours[idx];
+        let above_stack = &above_planes[idx + 1..idx + 1 + n_top];
+        let below_off = total_layers + n_bottom - idx;
+        let below_stack = &below_planes[below_off..below_off + n_bottom];
+        let classifier =
+            solid_pass.build_classifier(above_stack, below_stack, layer.layer_index);
+        let is_global_top = (layer.layer_index + n_top as u32) >= report.layer_count;
+        let is_global_bottom = layer.layer_index < n_bottom as u32;
+        let mut geometric_solid = false;
+
+        // Per-bead consistency proof (the precise BROKEN-004 invariant): every
+        // infill-region bead segment (role 3 skin / role 4 sparse) must have its
+        // midpoint classify consistently with its role via the SAME classifier
+        // the pipeline used (kind_at on the positional stacks). A skin bead in a
+        // sparse region (E1 speck) or a sparse bead in a solid region (E2
+        // crossing) is a mismatch. Walls and other roles are excluded.
+        let mut bead_mismatches = 0usize;
+        let mut bead_segments = 0usize;
+        let mut mismatch_examples: Vec<String> = Vec::new();
+        for bead in &layer.beads {
+            let skin = is_solid_skin_role(bead.role_tag);
+            let sparse = is_sparse_infill_role(bead.role_tag);
+            if !skin && !sparse {
+                continue;
+            }
+            let n = bead.vertices.len();
+            if n < 2 {
+                continue;
+            }
+            let segs = if bead.is_closed_loop { n } else { n - 1 };
+            bead_segments += segs;
+            for i in 0..segs {
+                let a = &bead.vertices[i];
+                let b = &bead.vertices[(i + 1) % n];
+                let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
+                let region_solid = classifier.is_solid(mid);
+                if !bead_matches_classifier(skin, region_solid) {
+                    bead_mismatches += 1;
+                    if mismatch_examples.len() < 8 {
+                        mismatch_examples.push(format!(
+                            "layer {} [{}] seg {} mid=({:.2},{:.2}) region_solid={}",
+                            layer.layer_index, bead.role_tag, i, mid[0], mid[1], region_solid
+                        ));
+                    }
+                }
+            }
+        }
+        for m in &mismatch_examples {
+            eprintln!("  bead-mismatch: {m}");
+        }
 
         // Probe bbox: cross-section contours when present, else bead extents
         // (phantom-only audit over void).
         let (mut min_x, mut min_y, mut max_x, mut max_y) =
             (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         if !contours.is_empty() {
-            for c in &contours {
+            for c in contours {
                 for v in &c.vertices {
                     if v[0] < min_x {
                         min_x = v[0];
@@ -286,6 +425,21 @@ fn main() -> ExitCode {
             } else {
                 solid_count += 1;
             }
+            let solid_marked = is_global_top || is_global_bottom;
+            census_rows.push(SolidRoleCensus {
+                layer_index: layer.layer_index,
+                z_top_mm: z_top,
+                n_skin: n3,
+                n_sparse: n4,
+                solid_marked,
+                global_top: is_global_top,
+                global_bottom: is_global_bottom,
+                geometric: false,
+                bead_segments,
+                bead_mismatches,
+                violates: bead_mismatch_violates(bead_mismatches, bead_segments)
+                    || ((is_global_top || is_global_bottom) && solid_invariant_violates(n3, n4)),
+            });
             continue;
         }
 
@@ -362,6 +516,12 @@ fn main() -> ExitCode {
                     }
                 }
                 let is_solid = depth % 2 == 1;
+                // Geometric roof/floor: any parity-solid probe sample the
+                // classifier (kind_at) also marks solid makes this layer
+                // solid-marked for the invariant gate.
+                if is_solid && !geometric_solid && classifier.is_solid([px, py]) {
+                    geometric_solid = true;
+                }
                 let n_cover = if segs.is_empty() {
                     0
                 } else {
@@ -393,6 +553,28 @@ fn main() -> ExitCode {
             solid_phantom += phantom_frac;
             solid_double += double_frac;
         }
+        // BROKEN-004 invariant census row: solid-marked = model-global
+        // top/bottom or any geometric roof/floor point; violation = role-4
+        // fraction >= 2% of infill-region beads on a solid-marked layer.
+        let solid_marked = is_global_top || is_global_bottom || geometric_solid;
+        census_rows.push(SolidRoleCensus {
+            layer_index: layer.layer_index,
+            z_top_mm: z_top,
+            n_skin: n3,
+            n_sparse: n4,
+            solid_marked,
+            global_top: is_global_top,
+            global_bottom: is_global_bottom,
+            geometric: geometric_solid,
+            bead_segments,
+            bead_mismatches,
+            // Per-bead proof is the primary geometric check (mismatch fraction
+            // vs the documented 2% edge tolerance); the per-layer role-fraction
+            // rule applies only to model-global top/bottom layers (fully solid
+            // by construction — there the whole layer must be skin).
+            violates: bead_mismatch_violates(bead_mismatches, bead_segments)
+                || ((is_global_top || is_global_bottom) && solid_invariant_violates(n3, n4)),
+        });
         proofs.push(LayerProof {
             layer_index: layer.layer_index,
             z_top_mm: z_top,
@@ -429,6 +611,7 @@ fn main() -> ExitCode {
         census_mode,
         out_path
     );
+    let mut gate_fail = false;
     if solid_count > 0 {
         let n = solid_count as f64;
         let mean_miss = solid_miss / n;
@@ -447,10 +630,86 @@ fn main() -> ExitCode {
                 "Q4-GATE: FAIL miss={:.4} phantom={:.4} double={:.4} (gates miss<0.12 double<0.25 phantom==0.0)",
                 mean_miss, mean_phantom, mean_double
             );
-            std::process::exit(1);
+            gate_fail = true;
         } else {
             println!("Q4-GATE: PASS");
         }
+    }
+
+    // ---- BROKEN-004 deck/solid invariant gate (PLAN_2026-11-01 §3/T4) ------
+    // Per-layer verdict table: role3_frac / role4_count over infill-region
+    // beads (walls role 1/2/11/12 excluded from the denominator), with the
+    // solid-marked flag and its source (model-global top/bottom vs geometric
+    // roof/floor via kind_at).
+    let solid_total = census_rows.iter().filter(|r| r.solid_marked).count();
+    println!("solid-marked layers={} (of {} printable)", solid_total, census_rows.len());
+    println!(" layer      z  solid src         n3   n4 role3_frac mism verdict");
+    for r in &census_rows {
+        let src = if r.global_top {
+            "global-top"
+        } else if r.global_bottom {
+            "global-bottom"
+        } else if r.geometric {
+            "roof/floor"
+        } else {
+            "-"
+        };
+        let verdict = if !r.solid_marked {
+            "n/a"
+        } else if r.violates {
+            "FAIL"
+        } else {
+            "ok"
+        };
+        println!(
+            "{:>5} {:>7.3}   {:>3} {:<12} {:>4} {:>4} {:>8.4} {:>4} {}",
+            r.layer_index,
+            r.z_top_mm,
+            if r.solid_marked { "yes" } else { "no" },
+            src,
+            r.n_skin,
+            r.n_sparse,
+            solid_role3_frac(r.n_skin, r.n_sparse),
+            r.bead_mismatches,
+            verdict
+        );
+    }
+    let failing: Vec<&SolidRoleCensus> = census_rows.iter().filter(|r| r.violates).collect();
+    if failing.is_empty() {
+        println!("DECK/SOLID INVARIANT: PASS {}/{}", solid_total, solid_total);
+    } else {
+        eprintln!(
+            "DECK/SOLID INVARIANT: FAIL {}/{} solid-marked layers (role4_frac >= {:.2} with role 3 not ~100% of infill-region beads)",
+            solid_total - failing.len(),
+            solid_total,
+            SOLID_INVARIANT_ROLE4_MAX_FRAC
+        );
+        for r in &failing {
+            let role3_frac = solid_role3_frac(r.n_skin, r.n_sparse);
+            let src = if r.global_top {
+                "global-top"
+            } else if r.global_bottom {
+                "global-bottom"
+            } else {
+                "roof/floor"
+            };
+            eprintln!(
+                "  layer {} z={:.3} src={}: role4_count={} n3={} role3_frac={:.4} role4_frac={:.4} bead_mismatches={}",
+                r.layer_index,
+                r.z_top_mm,
+                src,
+                r.n_sparse,
+                r.n_skin,
+                role3_frac,
+                1.0 - role3_frac,
+                r.bead_mismatches
+            );
+        }
+        gate_fail = true;
+    }
+
+    if gate_fail {
+        std::process::exit(1);
     }
     ExitCode::SUCCESS
 }
