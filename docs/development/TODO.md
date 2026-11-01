@@ -60,3 +60,13 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [ ] **G2** `cargo test -p tessera-slicer -p vectra-cli` (0 failures)
 - [ ] **G3** `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` (expect `OW=ok` everywhere, exit 0)
 - [ ] **G4** `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` (expect `SEGMENT-VS-MESH: PASS`, exit 0, < 60 s) — CLAIM-036
+
+### 2026-11-01 plan — `docs/development/PLAN_2026-11-01_BROKEN004_DECK.md` (chosen options + deep `kind_at` finding)
+- [ ] **T1** `kind_at` gate-1 off-by-one fix (empty `above[0]` = air; gate 2 subsumes empties) — `solid_layers.rs` [P]
+- [ ] **T2** unit tests for T1 (air@i+1 → TopSurface, air@i+2 → SolidTop, covered → Sparse, `&[]` → sparse) [P]
+- [ ] **T3** loud signal when `default_above` fallback fires — `pipeline.rs` [P]
+- [ ] **T4** solid-layer invariant gate (role4≈0, role3≈100% on solid layers, exit 1) via `layer_proof_audit.rs` — depends T1 [P with T3]
+- [ ] **T5** BROKEN-001 skirt-first emission order fix — `pipeline.rs`/`adhesion.rs` [P]
+- [ ] **T6** BROKEN-002 skirt = bbox-chained union silhouette, no bottom-layer intersection — `adhesion.rs`/`polygon_clipper.rs` [P]
+- [ ] **T7** BROKEN-005 stray-line veto at generating pass — `pipeline.rs`/`travel_planner.rs` [P]
+- [ ] **T8** verify (full gate in the plan §5) + ledger addendum flipping BROKEN-00x

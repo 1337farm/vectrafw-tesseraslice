@@ -1260,4 +1260,19 @@ Bugs found BY the automation and fixed this session:
 
 ---
 
+## Plan note — 2026-11-01 (BROKEN-004 deep re-verification)
+
+`docs/development/PLAN_2026-11-01_BROKEN004_DECK.md` records the chosen options for
+BROKEN-001/002/004/005. New finding beyond BROKEN-004_TRIAGE: `SolidRegionClassifier::kind_at`
+(`solid_layers.rs:364-366`) gate 1 requires `!above[0].is_empty()`, but `LayerCoverage::contains`
+on an empty plane is `false` — so a fully-air plane at i+1 is NOT treated as a roof by gate 1, and
+gate 2 scans `1..N_top` skipping `above[0]`. Net: air at i+1 + geometry at i+2..i+N → SparseInternal
+(should be TopSurface/SolidTop). Floor gate uses `0..N_bottom` — the asymmetry is the bug.
+Fix = gate 1 `!above.is_empty() && !above[0].contains(pt)`, gate 2 `!above[k].contains(pt)`;
+pinned contract `test_pipeline_solid_skin_detection_cross_layer` stays green (fallback above=[current]
+contains interior → layer 5 stays sparse). Chosen option for BROKEN-004: fix-plan Option B (keep
+`default_above` fallback, add loud signal) + this predicate fix + the solid-layer invariant gate.
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
