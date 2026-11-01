@@ -665,14 +665,21 @@ fn benchy_every_layer_has_walls() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     
     for line in stdout.lines() {
-        if !line.starts_with("layer\t") && !line.starts_with("profile:") && !line.starts_with("role") {
+        // Skip header lines; keep only data rows `layer\tz\tarea\t...`.
+        if line.starts_with("layer\t") || line.starts_with("profile:") || line.starts_with("role") {
+            continue;
+        }
+        if line.trim().is_empty() {
             continue;
         }
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() < 8 {
             continue;
         }
-        let layer_idx: u32 = match parts[1].parse() {
+        // Column 0 is the layer index; column 1 is z_mm ("0.228"), column 2 is
+        // the mesh cross-section area. The old code parsed parts[1] as u32,
+        // which always fails on "0.228" and vacuously passed the test.
+        let layer_idx: u32 = match parts[0].trim().parse() {
             Ok(v) => v,
             Err(_) => continue,
         };

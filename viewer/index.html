@@ -395,7 +395,7 @@
       flex-shrink: 0;
     }
 
-    /* 3D Viewport Area */
+    /* Comparison View Layout */
     #viewport-container {
       flex: 1;
       position: relative;
@@ -405,12 +405,170 @@
       height: 100dvh;
       overflow: hidden;
       transition: height 0.25s cubic-bezier(0.4, 0, 0.2, 1), min-height 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      display: flex;
+      flex-direction: column;
     }
-    #webgl-canvas {
+
+    /* Comparison View - Split View */
+    #viewport-container.comparison-mode {
+      flex-direction: row;
+    }
+    #viewport-container.comparison-mode #viewport-secondary {
+      border-left: 2px solid var(--panel-border);
+    }
+    #viewport-container.vp-min .viewport-pane {
+      min-height: 0 !important;
+    }
+    
+    .viewport-pane {
+      flex: 1;
+      position: relative;
+      background: #090b10;
+      min-height: 450px;
+      height: 100%;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    
+    .viewport-pane > #webgl-canvas {
       width: 100%;
       height: 100%;
       display: block;
       touch-action: none;
+    }
+    
+    .viewport-pane .viewport-topbar {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      z-index: 25;
+      pointer-events: none;
+      gap: 10px;
+      padding: 8px;
+    }
+    
+    .viewport-pane .viewport-label {
+      background: rgba(16, 20, 30, 0.92);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      color: var(--text);
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+    }
+    
+    .viewport-pane .viewport-toggle {
+      background: rgba(16, 20, 30, 0.92);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      color: var(--text);
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      user-select: none;
+    }
+    
+    .viewport-pane .viewport-toggle:hover {
+      border-color: var(--accent);
+      background: rgba(22, 28, 42, 0.96);
+    }
+    
+    .viewport-pane .viewport-label {
+      font-weight: 700;
+      color: var(--accent);
+    }
+    
+    /* Comparison Mode Toggle */
+    .comparison-toggle {
+      background: rgba(16, 20, 30, 0.92);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-size: 0.76rem;
+      color: var(--text);
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      user-select: none;
+    }
+    
+    .comparison-toggle:hover {
+      border-color: var(--accent);
+      background: rgba(22, 28, 42, 0.96);
+    }
+    
+    .comparison-toggle.active {
+      background: var(--accent);
+      color: #0d1117;
+      border-color: var(--accent);
+      box-shadow: 0 2px 6px rgba(0, 210, 106, 0.35);
+    }
+    
+    .comparison-toggle .vp-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      width: 14px;
+      height: 14px;
+    }
+    .comparison-toggle .vp-icon svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+    
+    .viewport-pane .viewport-toggle .vp-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      width: 14px;
+      height: 14px;
+    }
+    .viewport-pane .viewport-toggle .vp-icon svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+    
+    .viewport-pane .viewport-toggle:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    
+    .viewport-pane .viewport-toggle.active {
+      background: var(--accent);
+      color: #0d1117;
+      border-color: var(--accent);
+      box-shadow: 0 2px 6px rgba(0, 210, 106, 0.35);
     }
 
     /* 3D Viewport Header Bar (Unified Toolbar) */
@@ -425,6 +583,49 @@
       z-index: 25;
       pointer-events: none;
       gap: 10px;
+    }
+
+    /* Right-side control cluster: never flows off the page — horizontal scroll
+       with edge fade is the fallback, and layoutTopbar() moves overflowing
+       buttons into the ⋯ menu. */
+    #topbar-controls {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      pointer-events: auto;
+      max-width: calc(100% - 200px);
+      overflow-x: auto;
+      scrollbar-width: none;
+      mask-image: linear-gradient(90deg, #000 88%, transparent 100%);
+      -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent 100%);
+    }
+    #topbar-controls::-webkit-scrollbar { display: none; }
+    #topbar-more-menu {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 150px;
+      padding: 6px;
+      background: rgba(16, 20, 30, 0.97);
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 40;
+    }
+    #topbar-more-menu.open { display: flex; }
+    #topbar-more-menu > * { width: 100%; justify-content: flex-start; }
+    .tb-more-dots { font-size: 14px; line-height: 1; font-weight: 700; }
+    @media (max-width: 840px) {
+      #topbar-controls { max-width: calc(100% - 150px); gap: 6px; }
+      #viewport-topbar .vp-tab-btn,
+      #viewport-topbar .comparison-toggle { padding: 6px 8px; }
+      #viewport-topbar .vp-label { font-size: 0.68rem; }
     }
 
     /* Target & Current Job Overlay Dropdown */
@@ -824,6 +1025,29 @@
       #viewport-container.vp-full #playback-bar {
         bottom: max(16px, env(safe-area-inset-bottom, 16px));
       }
+    }
+
+    /* Diff Mode: single full-width pane; ours and the reference render
+       overlapped in the primary canvas (see setViewportHeightMode('diff')) */
+    #viewport-container.vp-diff {
+      flex-direction: column;
+    }
+    #viewport-container.vp-diff #viewport-secondary {
+      display: none !important;
+    }
+    #viewport-container.vp-diff .viewport-pane {
+      min-height: 0;
+    }
+    body.vp-diff-active #vertical-layer-slider-container,
+    html.vp-diff-active #vertical-layer-slider-container {
+      display: block;
+    }
+    /* Diff-only controls (Swap / Contrast) are hidden outside diff mode */
+    .diff-only {
+      display: none;
+    }
+    #viewport-container.vp-diff .diff-only {
+      display: inline-flex;
     }
 
     /* Collapsible Cards */
@@ -1776,7 +2000,36 @@
 
     <!-- 3D WebGL Canvas Area -->
     <div id="viewport-container">
-      <canvas id="webgl-canvas"></canvas>
+      <div id="viewport-primary" class="viewport-pane">
+        <div class="viewport-topbar">
+          <div class="viewport-label">Our Slicer (TesseraSlice)</div>
+          <button class="viewport-toggle active" id="btn-sync-views" title="Synchronize Camera Views (primary camera drives the reference view)" aria-label="Synchronize Camera Views">
+            <span class="vp-icon">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8zm0 2V4h-8v8h8V4z"/></svg>
+            </span>
+            <span class="vp-label">Sync View</span>
+          </button>
+          <button class="viewport-toggle diff-only" id="btn-swap-compare" title="Diff mode: swap which model draws on top / is highlighted" aria-label="Swap Comparison">
+            <span class="vp-label">Swap</span>
+          </button>
+          <button class="viewport-toggle diff-only" id="btn-contrast-diff" title="Diff mode: render the reference as wireframe lines (contrast)" aria-label="Toggle Diff Contrast">
+            <span class="vp-label">Contrast</span>
+          </button>
+        </div>
+        <canvas id="webgl-canvas" class="webgl-canvas"></canvas>
+      </div>
+      <div id="viewport-secondary" class="viewport-pane" style="display: none;">
+        <div class="viewport-topbar">
+          <div class="viewport-label">PrusaSlicer (Reference)</div>
+          <button class="viewport-toggle" id="btn-load-reference" title="Load PrusaSlicer Reference" aria-label="Load PrusaSlicer Reference">
+            <span class="vp-icon">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8zm0 2V4H4v8h8V4z"/></svg>
+            </span>
+            <span class="vp-label">Load Ref</span>
+          </button>
+        </div>
+        <canvas id="webgl-canvas-secondary" class="webgl-canvas"></canvas>
+      </div>
 
       <!-- 3D Viewport Header Bar (Unified Toolbar) -->
       <div id="viewport-topbar">
@@ -1801,13 +2054,21 @@
           </div>
         </div>
 
-        <!-- Viewport Controls: Quick Seams Toggle & Height Mode Switcher -->
-        <div style="display:flex; align-items:center; gap:8px; pointer-events:auto;">
+        <!-- Viewport Controls: Quick Seams Toggle & Height Mode Switcher (overflow-safe: scroll + ⋯ menu) -->
+        <div id="topbar-controls">
           <button id="btn-vp-seams" class="vp-tab-btn active" title="Toggle Seam Markers on 3D Model (Start: White, End: Red)">
             <span class="vp-icon" id="quick-seam-icon">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="4.5"/></svg>
             </span>
             <span class="vp-label">Seams</span>
+          </button>
+
+          <!-- Comparison Mode Toggle -->
+          <button id="btn-comparison-mode" class="comparison-toggle" title="Toggle Side-by-Side Comparison View" aria-label="Toggle Comparison Mode">
+            <span class="vp-icon">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="1" y="2" width="6.5" height="12" rx="1"/><rect x="8.5" y="2" width="6.5" height="12" rx="1"/></svg>
+            </span>
+            <span class="vp-label">Compare</span>
           </button>
 
           <!-- 3D Viewport Height Mode Switcher -->
@@ -1830,7 +2091,19 @@
               </span>
               <span class="vp-label">Full</span>
             </button>
+            <button id="btn-vp-diff" class="vp-tab-btn" title="Diff Mode: Overlap Our Slice with the PrusaSlicer Reference (needs Compare on)">
+              <span class="vp-icon">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><circle cx="5.5" cy="8" r="3.5" opacity="0.55"/><circle cx="10.5" cy="8" r="3.5"/></svg>
+              </span>
+              <span class="vp-label">Diff</span>
+            </button>
           </div>
+
+          <!-- Overflow menu: buttons that don't fit are moved here by layoutTopbar() -->
+          <button id="btn-topbar-more" class="vp-tab-btn" title="More viewport controls" style="display:none;">
+            <span class="tb-more-dots">⋯</span>
+          </button>
+          <div id="topbar-more-menu"></div>
         </div>
       </div>
 
@@ -1992,6 +2265,24 @@ const container = document.getElementById('viewport-container');
 const canvas = document.getElementById('webgl-canvas');
 let scene, camera, renderer, controls;
 
+// --- Comparison / diff mode state (declared early: updateViewportSize() and
+// animate() reference these before the comparison block below executes) ---
+let comparisonActive = false;
+let refRenderer = null, refScene = null, refCamera = null, refControls = null;
+let refToolpathGroup = null;
+let refLayers = [];
+let refMeshes = [];
+let refBounds = null;
+let refLoaded = false;
+let refName = 'PrusaSlicer (Reference)';
+let cameraSyncEnabled = true;
+let diffSwap = false;
+let diffContrast = false;
+let lastRefSyncKey = '';
+const REF_COLOR = 0x8be9fd;   // neutral cyan: reference model
+const REF_ACCENT = 0x00d26a;  // accent when swapped to highlight
+const REF_WIRE = 0xffb86c;    // contrast wireframe color
+
 let currentRenderMode = 'role'; // 'role', 'speed', 'thermal', 'fan', 'height', 'acceleration', 'healing', 'pressure'
 let isPlaying = false;
 let playInterval = null;
@@ -2011,6 +2302,7 @@ function updateViewportSize() {
   if (renderer) {
     renderer.setSize(width, height);
   }
+  if (comparisonActive) updateSecondarySize();
 }
 
 try {
@@ -2788,12 +3080,22 @@ function animate(now) {
     active = true;
   }
 
-  if (needsRender) {
+  const shouldRender = needsRender;
+  if (shouldRender) {
     if (renderer && scene && camera) {
       renderer.render(scene, camera);
     }
     needsRender = false;
     frameCount++;
+  }
+
+  // Secondary (reference) pane: camera sync, layer sync, render
+  if (comparisonActive && refRenderer && refScene && refCamera) {
+    syncCameraToReference();
+    syncReferenceLayers(false);
+    let refDirty = shouldRender;
+    if (refControls && refControls.update()) refDirty = true;
+    if (refDirty) refRenderer.render(refScene, refCamera);
   }
 
   if (now - lastFpsTime >= 400) {
@@ -5477,20 +5779,23 @@ document.getElementById('btn-step-prev').addEventListener('click', () => {
 });
 
 // 3D Viewport Height Mode Switcher with Seamless Toggle
-let currentViewportMode = 'normal'; // 'min' | 'normal' | 'full'
+let currentViewportMode = 'normal'; // 'min' | 'normal' | 'full' | 'diff'
 
 function setViewportHeightMode(mode) {
   const vp = document.getElementById('viewport-container');
   const btnMin = document.getElementById('btn-vp-min');
   const btnNormal = document.getElementById('btn-vp-normal');
   const btnFull = document.getElementById('btn-vp-full');
+  const btnDiff = document.getElementById('btn-vp-diff');
 
   currentViewportMode = mode;
 
   if (btnMin) btnMin.classList.toggle('active', mode === 'min');
   if (btnNormal) btnNormal.classList.toggle('active', mode === 'normal');
+  if (btnFull) btnFull.classList.toggle('active', mode === 'full');
+  if (btnDiff) btnDiff.classList.toggle('active', mode === 'diff');
+
   if (btnFull) {
-    btnFull.classList.toggle('active', mode === 'full');
     const fullIcon = btnFull.querySelector('.vp-icon');
     const fullLabel = btnFull.querySelector('.vp-label');
     if (mode === 'full') {
@@ -5509,27 +5814,41 @@ function setViewportHeightMode(mode) {
   }
 
   if (vp) {
-    vp.classList.remove('vp-min', 'vp-full');
+    vp.classList.remove('vp-min', 'vp-full', 'vp-diff');
     if (mode === 'min') {
       vp.classList.add('vp-min');
       document.body.classList.remove('vp-fullscreen-active');
       document.documentElement.classList.remove('vp-fullscreen-active');
+      document.body.classList.remove('vp-diff-active');
+      document.documentElement.classList.remove('vp-diff-active');
     } else if (mode === 'full') {
       vp.classList.add('vp-full');
       document.body.classList.add('vp-fullscreen-active');
       document.documentElement.classList.add('vp-fullscreen-active');
+      document.body.classList.remove('vp-diff-active');
+      document.documentElement.classList.remove('vp-diff-active');
+    } else if (mode === 'diff') {
+      vp.classList.add('vp-diff');
+      document.body.classList.add('vp-diff-active');
+      document.documentElement.classList.add('vp-diff-active');
+      document.body.classList.remove('vp-fullscreen-active');
+      document.documentElement.classList.remove('vp-fullscreen-active');
     } else {
       document.body.classList.remove('vp-fullscreen-active');
       document.documentElement.classList.remove('vp-fullscreen-active');
+      document.body.classList.remove('vp-diff-active');
+      document.documentElement.classList.remove('vp-diff-active');
     }
   }
 
   // Trigger smooth resize and render refresh
   requestAnimationFrame(() => {
     updateViewportSize();
+    updateDiffOverlay();
     requestRender();
     setTimeout(() => {
       updateViewportSize();
+      updateDiffOverlay();
       requestRender();
     }, 150);
   });
@@ -5562,14 +5881,435 @@ if (btnVpFull) {
   });
 }
 
+const btnVpDiff = document.getElementById('btn-vp-diff');
+if (btnVpDiff) {
+  btnVpDiff.addEventListener('click', (e) => {
+    e.stopPropagation();
+    // Toggle diff mode; requires comparison mode so a reference is loaded
+    if (currentViewportMode === 'diff') {
+      setViewportHeightMode('normal');
+    } else {
+      if (!document.getElementById('viewport-container').classList.contains('comparison-mode')) {
+        setComparisonMode(true);
+      }
+      setViewportHeightMode('diff');
+    }
+  });
+}
+
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     const vp = document.getElementById('viewport-container');
-    if (vp && vp.classList.contains('vp-full')) {
+    if (vp && (vp.classList.contains('vp-full') || vp.classList.contains('vp-diff'))) {
       setViewportHeightMode('normal');
     }
   }
 });
+
+// --- Side-by-Side Comparison & Diff Mode (secondary renderer on webgl-canvas-secondary) ---
+// (state variables are declared at the top of the script, next to `scene`/`camera`,
+//  because updateViewportSize()/animate() reference them during initial layout)
+
+function initSecondaryRenderer() {
+  if (refRenderer) return;
+  const canvas2 = document.getElementById('webgl-canvas-secondary');
+  if (!canvas2 || typeof THREE === 'undefined') return;
+  try {
+    refScene = new THREE.Scene();
+    refScene.background = new THREE.Color(0x090c12);
+    const pane = document.getElementById('viewport-secondary');
+    const w = pane.clientWidth || 400, h = pane.clientHeight || 400;
+    refCamera = new THREE.PerspectiveCamera(42, w / h, 0.1, 3000);
+    refCamera.up.set(0, 0, 1);
+    refRenderer = new THREE.WebGLRenderer({ canvas: canvas2, antialias: true, alpha: false, powerPreference: 'high-performance' });
+    refRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    refRenderer.setSize(w, h);
+    refControls = new THREE.OrbitControls(refCamera, refRenderer.domElement);
+    refControls.enableDamping = true;
+    refControls.dampingFactor = 0.05;
+    refControls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    refControls.addEventListener('change', () => { if (!cameraSyncEnabled) requestRender(); });
+    refToolpathGroup = new THREE.Group();
+    refScene.add(refToolpathGroup);
+    if (camera) {
+      refCamera.position.copy(camera.position);
+      refCamera.quaternion.copy(camera.quaternion);
+      if (controls) refControls.target.copy(controls.target);
+      refControls.update();
+    }
+    if (typeof ResizeObserver !== 'undefined' && pane) {
+      new ResizeObserver(() => { updateSecondarySize(); requestRender(); }).observe(pane);
+    }
+    if (typeof Telemetry !== 'undefined') Telemetry.log('info', 'Secondary comparison renderer initialized');
+  } catch (e) {
+    if (typeof Telemetry !== 'undefined') Telemetry.log('error', 'Secondary renderer init failed: ' + e.message);
+  }
+}
+
+function updateSecondarySize() {
+  if (!refRenderer || !refCamera) return;
+  const pane = document.getElementById('viewport-secondary');
+  if (!pane || pane.clientWidth === 0) return;
+  const w = pane.clientWidth, h = pane.clientHeight;
+  refCamera.aspect = w / h;
+  refCamera.updateProjectionMatrix();
+  refRenderer.setSize(w, h);
+}
+
+function setComparisonMode(on) {
+  comparisonActive = !!on;
+  const vp = document.getElementById('viewport-container');
+  const sec = document.getElementById('viewport-secondary');
+  const btn = document.getElementById('btn-comparison-mode');
+  if (vp) vp.classList.toggle('comparison-mode', comparisonActive);
+  if (btn) btn.classList.toggle('active', comparisonActive);
+  if (sec) sec.style.display = comparisonActive ? '' : 'none';
+  if (comparisonActive) {
+    initSecondaryRenderer();
+    updateSecondarySize();
+    if (refLoaded) { lastRefSyncKey = ''; syncReferenceLayers(true); }
+  } else if (currentViewportMode === 'diff') {
+    setViewportHeightMode('normal');
+  }
+  updateDiffOverlay();
+  updateViewportSize();
+  requestRender();
+}
+
+// Parse a reference file into refLayers WITHOUT disturbing the primary job globals.
+function parseReferenceBuffer(arrayBuffer, fileName) {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.gcode') || lower.endsWith('.g') || lower.endsWith('.gco')) {
+    refLayers = parseGcodeReference(arrayBuffer);
+  } else {
+    refLayers = parseVirReference(arrayBuffer);
+  }
+  refMeshes = [];
+  lastRefSyncKey = '';
+  refLoaded = refLayers.length > 0;
+  if (refLoaded && refBounds && refCamera && refControls) {
+    const b = refBounds;
+    refCamera.position.set(b.cx + (b.dx || 100) + 60, b.cy - ((b.dy || 100) + 60), b.cz + (b.dz || 24) + 80);
+    refControls.target.set(b.cx, b.cy, b.cz);
+    refControls.update();
+    syncCameraToReference();
+  }
+}
+
+function parseVirReference(arrayBuffer) {
+  const savedLayers = parsedLayers, savedMoves = allMoves, savedCtx = virContainerContext, savedBounds = globalBounds;
+  const metaIds = ['meta-layers', 'meta-time', 'meta-filament', 'meta-temps'];
+  const savedMeta = metaIds.map(id => { const el = document.getElementById(id); return el ? { el, v: el.textContent } : null; });
+  const card = document.getElementById('card-gx-meta');
+  const savedCard = card ? card.style.display : '';
+  const thumb = document.getElementById('gx-thumb-canvas');
+  const savedThumb = (thumb && thumb.toDataURL) ? thumb.toDataURL() : null;
+  try {
+    parseVirContainer(arrayBuffer);
+    const layers = parsedLayers;
+    refBounds = globalBounds;
+    for (let i = 0; i < layers.length; i++) {
+      if (!layers[i].moves) layers[i].moves = getLayerMoves(i);
+    }
+    return layers;
+  } finally {
+    parsedLayers = savedLayers; allMoves = savedMoves; virContainerContext = savedCtx; globalBounds = savedBounds;
+    for (const m of savedMeta) if (m) m.el.textContent = m.v;
+    if (card) card.style.display = savedCard;
+    if (thumb && savedThumb) {
+      const img = new Image();
+      img.onload = () => { const c = thumb.getContext('2d'); if (c) { c.clearRect(0, 0, thumb.width, thumb.height); c.drawImage(img, 0, 0); } };
+      img.src = savedThumb;
+    }
+  }
+}
+
+// Minimal G-code (Cura/PrusaSlicer) reference parser -> same shape as parsedLayers.
+function parseGcodeReference(arrayBuffer) {
+  const text = new TextDecoder().decode(arrayBuffer);
+  const layers = [];
+  let cur = { z: 0.2, moves: [] };
+  let x = 0, y = 0, z = 0.2, e = 0, f = 1500;
+  let layerH = 0.2;
+  let role = 'Perimeter::Outer';
+  const roleMap = (t) => {
+    const u = t.toUpperCase();
+    if (u.includes('OUTER') || u.includes('EXTERNAL')) return 'Perimeter::Outer';
+    if (u.includes('INNER')) return 'Perimeter::Inner';
+    if (u.includes('SKIN') || u.includes('TOP') || u.includes('BOTTOM') || u.includes('SOLID')) return 'Skin::Solid';
+    if (u.includes('BRIDGE')) return 'Bridge::Line';
+    if (u.includes('SUPPORT')) return 'Support::Interface';
+    if (u.includes('SKIRT') || u.includes('BRIM') || u.includes('RAFT')) return 'Adhesion::Skirt';
+    return 'Infill::Sparse';
+  };
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const raw of text.split('\n')) {
+    const semi = raw.indexOf(';');
+    const line = (semi >= 0 ? raw.slice(0, semi) : raw).trim();
+    const comment = semi >= 0 ? raw.slice(semi + 1).trim() : '';
+    const cu = comment.toUpperCase();
+    if (cu.startsWith('LAYER_CHANGE') || /^LAYER:\d+/.test(cu)) {
+      if (cur.moves.length) layers.push(cur);
+      const zm = comment.match(/Z:??\s*([\d.]+)/i);
+      cur = { z: zm ? parseFloat(zm[1]) : cur.z + layerH, moves: [] };
+      continue;
+    }
+    if (cu.startsWith('TYPE:')) { role = roleMap(comment.slice(5)); continue; }
+    if (cu.startsWith('LAYER_HEIGHT')) { const m = comment.match(/([\d.]+)/); if (m) layerH = parseFloat(m[1]); continue; }
+    if (!line) continue;
+    if (line.startsWith('G92')) {
+      const g = (p) => { const m = line.match(new RegExp('\\b' + p + '(-?[\\d.]+)')); return m ? parseFloat(m[1]) : null; };
+      const ne = g('E'); if (ne !== null) e = ne;
+      continue;
+    }
+    if (!line.startsWith('G0') && !line.startsWith('G1')) continue;
+    const g = (p) => { const m = line.match(new RegExp('\\b' + p + '(-?[\\d.]+)')); return m ? parseFloat(m[1]) : null; };
+    const nx = g('X') ?? x, ny = g('Y') ?? y, nz = g('Z') ?? z, ne = g('E') ?? e, nf = g('F') ?? f;
+    const isMove = line.startsWith('G0') || line.startsWith('G1');
+    if (!isMove) { x = nx; y = ny; z = nz; e = ne; f = nf; continue; }
+    const len = Math.hypot(nx - x, ny - y, nz - z);
+    if (line.startsWith('G1') && ne > e && len > 1e-6) {
+      const widthMm = Math.max(0.1, (ne - e) * 2.405 / (len * layerH));
+      cur.moves.push({ x1: x, y1: y, z1: z, x2: nx, y2: ny, z2: nz, f: nf, isExtrude: true, role, layerIndex: layers.length, nominalWidthMm: widthMm, nominalHeightMm: layerH, durationS: nf > 0 ? len / (nf / 60) : 0 });
+      minX = Math.min(minX, x, nx); maxX = Math.max(maxX, x, nx);
+      minY = Math.min(minY, y, ny); maxY = Math.max(maxY, y, ny);
+      minZ = Math.min(minZ, z, nz); maxZ = Math.max(maxZ, z, nz);
+    } else {
+      cur.moves.push({ x1: x, y1: y, z1: z, x2: nx, y2: ny, z2: nz, f: nf, isExtrude: false, role: 'travel', layerIndex: layers.length, nominalWidthMm: 0, nominalHeightMm: layerH, durationS: 0 });
+    }
+    x = nx; y = ny; z = nz; e = ne; f = nf;
+  }
+  if (cur.moves.length) layers.push(cur);
+  if (isFinite(minX)) {
+    refBounds = { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, cz: (minZ + maxZ) / 2, dx: maxX - minX, dy: maxY - minY, dz: maxZ - minZ };
+  }
+  return layers;
+}
+
+// Simple solid-box (or wireframe line, in contrast mode) mesh for one reference layer.
+function buildRefLayerMesh(l) {
+  const layer = refLayers[l];
+  if (!layer || !layer.moves || !layer.moves.length) return null;
+  const color = diffContrast ? REF_WIRE : (diffSwap ? REF_ACCENT : REF_COLOR);
+  const c = new THREE.Color(color);
+  const pos = [], col = [];
+  for (const m of layer.moves) {
+    if (!m.isExtrude) continue;
+    const dx = m.x2 - m.x1, dy = m.y2 - m.y1;
+    if (dx * dx + dy * dy < 1e-8) continue;
+    if (diffContrast) {
+      pos.push(m.x1, m.y1, m.z1, m.x2, m.y2, m.z2);
+      col.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      continue;
+    }
+    const w = ((m.nominalWidthMm > 0.05 ? m.nominalWidthMm : 0.42)) / 2;
+    const hh = (m.nominalHeightMm || 0.2) / 2;
+    const inv = 1 / Math.sqrt(dx * dx + dy * dy);
+    const nx = -dy * inv, ny = dx * inv;
+    const tx = w * nx, ty = w * ny;
+    const x1 = m.x1, y1 = m.y1, z1 = m.z1, x2 = m.x2, y2 = m.y2, z2 = m.z2;
+    const p = [
+      [x1 + tx, y1 + ty, z1 + hh], [x1 - tx, y1 - ty, z1 + hh], [x2 + tx, y2 + ty, z2 + hh], [x2 - tx, y2 - ty, z2 + hh],
+      [x1 + tx, y1 + ty, z1 - hh], [x1 - tx, y1 - ty, z1 - hh], [x2 + tx, y2 + ty, z2 - hh], [x2 - tx, y2 - ty, z2 - hh]
+    ];
+    const faces = [[0,1,3,0,3,2],[4,6,7,4,7,5],[0,2,6,0,6,4],[1,5,7,1,7,3],[0,4,5,0,5,1],[2,3,7,2,7,6]];
+    for (const f of faces) for (const vi of f) { pos.push(p[vi][0], p[vi][1], p[vi][2]); col.push(c.r, c.g, c.b); }
+  }
+  if (!pos.length) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const mat = diffContrast
+    ? new THREE.LineBasicMaterial({ vertexColors: true })
+    : new THREE.MeshBasicMaterial({ vertexColors: true });
+  const mesh = diffContrast ? new THREE.LineSegments(g, mat) : new THREE.Mesh(g, mat);
+  const group = new THREE.Group();
+  group.add(mesh);
+  return group;
+}
+
+// Mirror the primary layer range onto the reference by normalized fraction.
+function syncReferenceLayers(force) {
+  if (!comparisonActive || !refLoaded || !refToolpathGroup) return;
+  const maxSlider = document.getElementById('layer-slider');
+  const minSlider = document.getElementById('layer-min-slider');
+  const intra = document.getElementById('intralayer-slider');
+  const maxL = maxSlider ? (parseInt(maxSlider.max) || 0) : 0;
+  const curMax = maxSlider ? (parseInt(maxSlider.value) || 0) : 0;
+  const curMin = minSlider ? (parseInt(minSlider.value) || 0) : 0;
+  const intraV = intra ? (parseFloat(intra.value) / 1000) : 1;
+  const key = `${curMin}:${curMax}:${intraV.toFixed(3)}:${refLayers.length}:${diffContrast}`;
+  if (!force && key === lastRefSyncKey) return;
+  lastRefSyncKey = key;
+  const n = refLayers.length;
+  const rMin = maxL > 0 ? Math.round((curMin / maxL) * (n - 1)) : 0;
+  const rMax = maxL > 0 ? Math.round((curMax / maxL) * (n - 1)) : (n - 1);
+  for (let l = 0; l < n; l++) {
+    if (!refMeshes[l]) {
+      const g = buildRefLayerMesh(l);
+      if (g) { refToolpathGroup.add(g); refMeshes[l] = g; }
+      else refMeshes[l] = null;
+    }
+    if (refMeshes[l]) refMeshes[l].visible = (l >= rMin && l <= rMax);
+  }
+  const lbl = document.querySelector('#viewport-secondary .viewport-label');
+  if (lbl) lbl.textContent = `${refName} — L ${rMin}–${rMax} / ${n - 1}`;
+  requestRender();
+}
+
+function syncCameraToReference() {
+  if (!cameraSyncEnabled || !refCamera || !camera) return;
+  refCamera.position.copy(camera.position);
+  refCamera.quaternion.copy(camera.quaternion);
+  if (refControls && controls) { refControls.target.copy(controls.target); refControls.update(); }
+}
+
+function isDiffMode() {
+  const vp = document.getElementById('viewport-container');
+  return !!(vp && vp.classList.contains('vp-diff'));
+}
+
+// In diff mode the reference group is overlaid into the PRIMARY scene (single canvas).
+function updateDiffOverlay() {
+  if (!refToolpathGroup || !scene) return;
+  if (isDiffMode() && comparisonActive && refLoaded) {
+    if (refToolpathGroup.parent !== scene) scene.add(refToolpathGroup);
+    refToolpathGroup.traverse(o => {
+      if (o.isMesh || o.isLineSegments) {
+        o.renderOrder = diffSwap ? 10 : 1;
+        if (o.material) o.material.depthTest = !diffSwap;
+      }
+    });
+  } else if (refToolpathGroup.parent === scene) {
+    scene.remove(refToolpathGroup);
+  }
+}
+
+function setDiffContrast(on) {
+  diffContrast = !!on;
+  const btn = document.getElementById('btn-contrast-diff');
+  if (btn) btn.classList.toggle('active', diffContrast);
+  if (refToolpathGroup) refToolpathGroup.clear();
+  refMeshes = [];
+  lastRefSyncKey = '';
+  if (comparisonActive && refLoaded) syncReferenceLayers(true);
+  updateDiffOverlay();
+  requestRender();
+}
+
+// --- Comparison UI handlers ---
+const btnComparisonMode = document.getElementById('btn-comparison-mode');
+if (btnComparisonMode) {
+  btnComparisonMode.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setComparisonMode(!comparisonActive);
+  });
+}
+
+const btnSyncViews = document.getElementById('btn-sync-views');
+if (btnSyncViews) {
+  btnSyncViews.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cameraSyncEnabled = !cameraSyncEnabled;
+    btnSyncViews.classList.toggle('active', cameraSyncEnabled);
+    if (cameraSyncEnabled) syncCameraToReference();
+    requestRender();
+  });
+}
+
+const btnSwapCompare = document.getElementById('btn-swap-compare');
+if (btnSwapCompare) {
+  btnSwapCompare.addEventListener('click', (e) => {
+    e.stopPropagation();
+    diffSwap = !diffSwap;
+    btnSwapCompare.classList.toggle('active', diffSwap);
+    updateDiffOverlay();
+    requestRender();
+  });
+}
+
+const btnContrastDiff = document.getElementById('btn-contrast-diff');
+if (btnContrastDiff) {
+  btnContrastDiff.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setDiffContrast(!diffContrast);
+  });
+}
+
+const btnLoadReference = document.getElementById('btn-load-reference');
+const refFileInput = document.createElement('input');
+refFileInput.type = 'file';
+refFileInput.accept = '.vir,.gcode,.g,.gco';
+refFileInput.style.display = 'none';
+document.body.appendChild(refFileInput);
+if (btnLoadReference) {
+  btnLoadReference.addEventListener('click', (e) => {
+    e.stopPropagation();
+    refFileInput.click();
+  });
+}
+refFileInput.addEventListener('change', () => {
+  const f = refFileInput.files && refFileInput.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      parseReferenceBuffer(reader.result, f.name);
+      refName = f.name;
+      const lbl = document.querySelector('#viewport-secondary .viewport-label');
+      if (lbl) lbl.textContent = `${f.name} (Reference)`;
+      if (!comparisonActive) setComparisonMode(true);
+      else { lastRefSyncKey = ''; syncReferenceLayers(true); }
+      updateDiffOverlay();
+      requestRender();
+      if (typeof Telemetry !== 'undefined') Telemetry.log('info', `Reference loaded: ${f.name} (${refLayers.length} layers)`);
+    } catch (err) {
+      if (typeof Telemetry !== 'undefined') Telemetry.log('error', 'Reference load failed: ' + err.message, { stack: err.stack });
+    }
+  };
+  reader.readAsArrayBuffer(f);
+  refFileInput.value = '';
+});
+
+// --- Topbar overflow handling (BROKEN-003): measured ⋯ menu + scroll fallback ---
+const topbarControls = document.getElementById('topbar-controls');
+const btnTopbarMore = document.getElementById('btn-topbar-more');
+const topbarMoreMenu = document.getElementById('topbar-more-menu');
+
+function layoutTopbar() {
+  if (!topbarControls || !btnTopbarMore || !topbarMoreMenu) return;
+  // Move everything back into the bar first, then measure.
+  while (topbarMoreMenu.firstChild) topbarControls.insertBefore(topbarMoreMenu.firstChild, btnTopbarMore);
+  topbarMoreMenu.classList.remove('open');
+  topbarControls.style.overflowX = 'hidden';
+  const keepVisible = new Set(['viewport-height-tabs', 'btn-topbar-more']);
+  let child = btnTopbarMore.previousElementSibling;
+  while (child && topbarControls.scrollWidth > topbarControls.clientWidth + 1) {
+    const prev = child.previousElementSibling;
+    if (!keepVisible.has(child.id)) topbarMoreMenu.appendChild(child);
+    child = prev;
+  }
+  topbarControls.style.overflowX = '';
+  btnTopbarMore.style.display = topbarMoreMenu.childElementCount > 0 ? '' : 'none';
+}
+
+if (btnTopbarMore && topbarMoreMenu) {
+  btnTopbarMore.addEventListener('click', (e) => {
+    e.stopPropagation();
+    topbarMoreMenu.classList.toggle('open');
+  });
+  document.addEventListener('click', (e) => {
+    if (!topbarMoreMenu.contains(e.target) && !btnTopbarMore.contains(e.target)) {
+      topbarMoreMenu.classList.remove('open');
+    }
+  });
+}
+if (typeof ResizeObserver !== 'undefined' && topbarControls) {
+  const topbar = document.getElementById('viewport-topbar');
+  if (topbar) new ResizeObserver(() => layoutTopbar()).observe(topbar);
+}
+window.addEventListener('resize', () => layoutTopbar());
+layoutTopbar();
 
 // Collapsible HUD Overlay (Target, Current Job, Speed, Nozzle, Overhangs)
 const hudHeader = document.getElementById('hud-header');

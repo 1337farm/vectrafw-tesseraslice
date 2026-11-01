@@ -595,5 +595,33 @@ if layer_has_overhang && layer_dur_s < cfg.min_layer_time_overhang_s {
 
 ---
 
-**Last Updated**: 2026-10-31 by [Automated]  
+## 2026-11-01 — Comparison/Diff View, Outer-Wall Verification, Audit-Tooling Overhaul
+
+Summary of the 2026-11-01 wave (see root `WORK_LOG.md` for the full wave table and
+`docs/development/CLAIMS_LEDGER.md` CLAIM-022..CLAIM-035):
+
+- **Bug fix**: solid top/bottom layers now emit a closed `Perimeter::Outer` loop around
+  the skin polygon — fixed in commit `308becc` (`crates/tessera-slicer/src/pipeline.rs:1749-1814`);
+  regression test `crates/tessera-slicer/tests/outer_wall_top_bottom.rs` (CLAIM-025).
+- **Viewer** (`viewer/index.html`, `viewer/RENDERING_IMPROVEMENTS.md`): side-by-side
+  comparison mode (`btn-comparison-mode`, lazy `renderer2`/`scene2`/`camera2` on
+  `webgl-canvas-secondary`), camera sync (`btn-sync-views`), shared layer sliders,
+  reference loading (`btn-load-reference`, `.vir`/`.gcode`), overlapped diff mode
+  (`btn-vp-diff`); `setViewportHeightMode` bugfix; tests in `viewer/tests/*.js`.
+- **Audit tooling** (`crates/vectra-cli/examples/`, `crates/vectra-cli/src/lib.rs`,
+  `crates/tessera-slicer/src/mesh_slicer.rs`, `crates/tessera-export/src/vir_container.rs`):
+  role-code split (overhang→7, hole→11, brick→12, unknown→0); per-layer outer-wall
+  invariant `OW=ok/FAIL` + exit(1) in `audit_print`; `VECTRA_FULL_LAYER_BEADS=1` full
+  `layer_beads`; real G-code adapter in `statistical_slice_analysis`; SkinGap guard fix;
+  benchmark_runner fixes (real coverage vs true_area, path-based travel_ratio, VmHWM
+  memory, no duplicate CSV, production-path slicing); arc length via `eval_position`;
+  `audit_layer` outside_hull vs all depth-0 contours; false-positive improvement
+  detectors removed.
+- **Docs**: `docs/audit/AUDIT_TOOLING_FLAWS.md`,
+  `docs/audit/ROOT_CAUSE_TOP_BOTTOM_WALLS.md`, addendum F11 in
+  `docs/audit/LAYER_AUDIT_VS_SLICERS.md`, `viewer/RENDERING_IMPROVEMENTS.md` section,
+  root `WORK_LOG.md` 2026-11-01 entry, this log, `docs/development/TODO.md`,
+  `docs/development/CLAIMS_LEDGER.md`.
+
+**Last Updated**: 2026-11-01 by [Automated]  
 **Next Review**: When new features added or bugs found

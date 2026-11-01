@@ -33,9 +33,10 @@
 //!
 //! | Role Code | Role Tag | Wall Count | Notes |
 //! |---|---|---|---|
-//! | 1 | `Perimeter::Outer` | **1** | Exterior surface wall (always single) |
-//! | 2 | `Perimeter::Inner` | `perimeter_count - 1` | All interior walls combined into one role |
-//! | 3 | `Skin::Solid*` | 1 per bead | Solid skin / top/bottom surface |
+//! | 0 | (unknown/unmapped) | — | Visible fallback; audits should treat as an error signal |
+//! | 1 | `Perimeter::Outer` | **1** | Exterior surface wall (always single; pure — overhang walls are code 7) |
+//! | 2 | `Perimeter::Inner` | `perimeter_count - 1` | Interior walls |
+//! | 3 | `Skin::Solid*` / `Infill::Solid` / `Ironing::*` | 1 per bead | Solid skin / top/bottom surface |
 //! | 4 | `Infill::*` | 1 per bead | Sparse infill pattern lines |
 //! | 5 | `Bridge::Line` | 1 per bead | Bridge segments |
 //! | 6 | `Support::*` | 1 per bead | Support structures |
@@ -43,6 +44,8 @@
 //! | 8 | `Adhesion::Brim*` | 1 per loop | Brim loops |
 //! | 9 | `Adhesion::Skirt`/`Raft::*` | 1 per loop | Skirt/raft |
 //! | 10 | `Aero::*` / `Fin::*` | 1 per bead | Mouse ears, windbreaks |
+//! | 11 | `Perimeter::Hole*` | 1 per wall | Boundary walls of interior holes |
+//! | 12 | `Perimeter::Brick*` | 1 per wall | Brick-stacked perimeters |
 //!
 //! **Renderer formula**: `interior_walls = max(1, profile.perimeter_count - 1)`
 //!

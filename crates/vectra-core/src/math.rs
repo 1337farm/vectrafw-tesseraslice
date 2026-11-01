@@ -11,8 +11,17 @@ pub use core::f32::consts::{PI, TAU};
 /// Exact IEEE-754 Newton-Raphson square root for `f32` in `no_std`.
 #[inline(always)]
 pub fn sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x < 0.0 {
+        return f32::NAN;
+    }
+    if x == 0.0 {
         return 0.0;
+    }
+    if x.is_infinite() {
+        return f32::INFINITY;
     }
     // Fast initial estimate via IEEE-754 exponent halving followed by 4 Newton-Raphson iterations
     let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
@@ -26,8 +35,17 @@ pub fn sqrt_f32(x: f32) -> f32 {
 /// Exact IEEE-754 Newton-Raphson square root for `f64` in `no_std`.
 #[inline(always)]
 pub fn sqrt_f64(x: f64) -> f64 {
-    if x <= 0.0 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
         return 0.0;
+    }
+    if x.is_infinite() {
+        return f64::INFINITY;
     }
     let mut y = f64::from_bits((x.to_bits() >> 1) + 0x1ff8_0000_0000_0000);
     y = 0.5 * (y + x / y);
@@ -41,6 +59,16 @@ pub fn sqrt_f64(x: f64) -> f64 {
 /// Ceiling function for `f32` in `no_std`.
 #[inline(always)]
 pub fn ceil_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    // Values with magnitude >= 2^22 are already integral in f32 precision.
+    if abs_f32(x) >= 8_388_608.0 {
+        return x;
+    }
     let i = x as i32;
     let f = i as f32;
     if x > f {
@@ -53,6 +81,16 @@ pub fn ceil_f32(x: f32) -> f32 {
 /// Ceiling function for `f64` in `no_std`.
 #[inline(always)]
 pub fn ceil_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    // Values with magnitude >= 2^52 are already integral in f64 precision.
+    if abs_f64(x) >= 4_503_599_627_370_496.0 {
+        return x;
+    }
     let i = x as i64;
     let f = i as f64;
     if x > f {
@@ -65,6 +103,15 @@ pub fn ceil_f64(x: f64) -> f64 {
 /// Round to nearest integer for `f32` in `no_std`.
 #[inline(always)]
 pub fn round_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    if abs_f32(x) >= 8_388_608.0 {
+        return x;
+    }
     if x >= 0.0 {
         (x + 0.5) as i32 as f32
     } else {
@@ -249,8 +296,17 @@ pub fn acos_f32(x: f32) -> f32 {
 /// Natural logarithm for `f32` in `no_std` via IEEE-754 exponent extraction and series expansion.
 #[inline]
 pub fn ln_f32(x: f32) -> f32 {
-    if x <= 0.0 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x < 0.0 {
+        return f32::NAN;
+    }
+    if x == 0.0 {
         return f32::NEG_INFINITY;
+    }
+    if x.is_infinite() {
+        return f32::INFINITY;
     }
     const LN_2: f32 = core::f32::consts::LN_2;
     let bits = x.to_bits();
@@ -308,8 +364,34 @@ pub fn pow_f32(base: f32, exp: f32) -> f32 {
     if exp == 0.0 {
         return 1.0;
     }
-    if base <= 0.0 {
-        0.0
+    if base.is_nan() || exp.is_nan() {
+        return f32::NAN;
+    }
+    if base == 1.0 {
+        return 1.0;
+    }
+    if base == 0.0 {
+        if exp > 0.0 {
+            return 0.0;
+        } else {
+            return f32::INFINITY;
+        }
+    }
+    if base < 0.0 {
+        // Negative base: only defined for integral exponents.
+        // `exp % 1.0 != 0.0` detects non-integral exponents (no_std-safe: the
+        // Rem operator is in core, unlike f32::fract which is std-only).
+        if exp % 1.0 != 0.0 {
+            return f32::NAN;
+        }
+        // exp is integral: compute |base|^exp then fix the sign for odd exp.
+        let mag = exp_f32(exp * ln_f32(abs_f32(base)));
+        // exp may be huge; parity via rem_euclid on f32 is exact for |exp| < 2^24.
+        if abs_f32(exp) < 16_777_216.0 && (exp % 2.0).abs() == 1.0 {
+            return -mag;
+        }
+        // Even integral exponent (or too large to determine parity): non-negative.
+        return mag;
     } else {
         exp_f32(exp * ln_f32(base))
     }
@@ -339,7 +421,15 @@ pub fn cbrt_f32(x: f32) -> f32 {
 /// Fast inverse square root `1 / sqrt(x)` for `f32` in `no_std` using `0x5f3759df` and 2 Newton iterations.
 #[inline]
 pub fn inv_sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 {
+    if x.is_nan() || x < 0.0 {
+        return f32::NAN;
+    }
+    if x == 0.0 {
+        // Contract (pinned by test_math_ln_exp_pow_cbrt_inv_sqrt): inv_sqrt(0) = 0,
+        // not inf — motion code relies on a finite zero-division result.
+        return 0.0;
+    }
+    if x.is_infinite() {
         return 0.0;
     }
     let xhalf = 0.5 * x;
@@ -354,6 +444,15 @@ pub fn inv_sqrt_f32(x: f32) -> f32 {
 /// Fast deterministic floor for `f32` in `no_std`.
 #[inline(always)]
 pub fn floor_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    if abs_f32(x) >= 8_388_608.0 {
+        return x;
+    }
     let i = x as i32;
     if (x < 0.0) && (x != i as f32) {
         (i - 1) as f32

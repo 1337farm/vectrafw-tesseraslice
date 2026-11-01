@@ -3,6 +3,9 @@
 use std::fs;
 
 fn main() {
+    // Return ALL layers in report.layer_beads (not just the bounded sample)
+    // so middle layers can be dumped too.
+    std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
     let a: Vec<String> = std::env::args().collect();
     let stl = fs::read(&a[1]).expect("read stl");
     let want: u32 = a[2].parse().unwrap();
@@ -29,6 +32,7 @@ fn main() {
         r.layer_count,
         r.layer_beads.len()
     );
+    let mut found = false;
     for lb in &r.layer_beads {
         let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
         for b in &lb.beads {
@@ -38,6 +42,7 @@ fn main() {
         if lb.layer_index != want {
             continue;
         }
+        found = true;
         for (i, b) in lb.beads.iter().enumerate() {
             let pts: Vec<String> = b
                 .vertices
@@ -53,5 +58,13 @@ fn main() {
                 pts.join(" ")
             );
         }
+    }
+    if !found {
+        eprintln!(
+            "error: layer {want} not found (layers={} beads={}); slice produced no toolpaths there or index out of range",
+            r.layer_count,
+            r.layer_beads.len()
+        );
+        std::process::exit(2);
     }
 }

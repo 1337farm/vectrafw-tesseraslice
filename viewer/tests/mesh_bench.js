@@ -63,6 +63,7 @@ class BufferGeometry {
   constructor() { this.attributes = {}; this.drawRange = { start: 0, count: Infinity }; this.userData = {}; }
   setAttribute(name, attr) { this.attributes[name] = attr; return this; }
   getAttribute(name) { return this.attributes[name]; }
+  getIndex() { return this.index; }
   setDrawRange(start, count) { this.drawRange = { start, count }; return this; }
   dispose() {}
   computeVertexNormals() {}
@@ -477,7 +478,12 @@ function main() {
             out.extBytes += g.attributes[name].array.byteLength;
           }
           out.instances = (out.instances || 0) + (g.instanceCount || 0);
-          out.triangles = (out.triangles || 0) + (g.instanceCount || 0) * 12;
+          // Wall profile has 11 points -> (11-1)*2 = 20 triangles per instance.
+          var _perInst = 20;
+          try {
+            if (typeof BM !== 'undefined' && BM.PROFILE_POINTS) { _perInst = (BM.PROFILE_POINTS - 1) * 2; }
+          } catch (e) { /* keep default */ }
+          out.triangles = (out.triangles || 0) + (g.instanceCount || 0) * _perInst;
         }
         if (entry.travelMesh) {
           const g = entry.travelMesh.geometry;

@@ -204,3 +204,27 @@ tension_factor = nozzle_temp_factor * material_factor * cooling_factor
 3. A/B test with sample models
 4. Gradual rollout
 5. Deprecate old profiles
+
+---
+
+## Comparison & Diff Modes (2026-11-01)
+
+Side-by-side comparison against a reference slicer (PrusaSlicer G-code or a `.vir`
+container) and an overlapped diff mode, all in `viewer/index.html`:
+
+- **`btn-comparison-mode`** — toggles side-by-side panes: primary pane renders
+  TesseraSlice output on `webgl-canvas`, secondary pane renders the PrusaSlicer
+  reference on `webgl-canvas-secondary` with lazily-created
+  `renderer2` / `scene2` / `camera2` (created on first enable, disposed on disable).
+- **`btn-sync-views`** — camera sync: the primary camera controls the view; on every
+  `change` event of the primary controls, `camera2` is copied from `camera` so both
+  panes stay aligned.
+- **Shared layer sliders** — the layer min/max sliders drive both scenes at once, so
+  both sides always show the same Z range.
+- **`btn-load-reference`** — loads a reference file (`.vir` or `.gcode`) into the
+  secondary scene.
+- **`btn-vp-diff`** — overlapped diff mode: both outputs rendered into one viewport,
+  TesseraSlice in the accent color vs the reference in a neutral color, with a swap
+  toggle (which side gets the accent) and a contrast slider.
+- **Tests**: `node viewer/tests/*.js` (plain node, zero deps) — see
+  `viewer/tests/comparison_ui_test.js` and `viewer/tests/bead_physics_test.js`.

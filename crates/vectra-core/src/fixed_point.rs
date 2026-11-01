@@ -53,7 +53,14 @@ impl FixedQ16_16 {
     #[inline(always)]
     pub const fn mul_fixed(self, other: Self) -> Self {
         let prod = (self.0 as i64) * (other.0 as i64);
-        Self((prod >> 16) as i32)
+        let shifted = prod >> 16;
+        if shifted > i32::MAX as i64 {
+            Self(i32::MAX)
+        } else if shifted < i32::MIN as i64 {
+            Self(i32::MIN)
+        } else {
+            Self(shifted as i32)
+        }
     }
 
     #[inline(always)]
@@ -66,7 +73,14 @@ impl FixedQ16_16 {
             }
         }
         let num = (self.0 as i64) << 16;
-        Self((num / (other.0 as i64)) as i32)
+        let q = num / (other.0 as i64);
+        if q > i32::MAX as i64 {
+            Self(i32::MAX)
+        } else if q < i32::MIN as i64 {
+            Self(i32::MIN)
+        } else {
+            Self(q as i32)
+        }
     }
 
     #[inline(always)]
@@ -148,7 +162,14 @@ impl FixedQ32_32 {
     #[inline(always)]
     pub const fn mul_fixed(self, other: Self) -> Self {
         let prod = (self.0 as i128) * (other.0 as i128);
-        Self((prod >> 32) as i64)
+        let shifted = prod >> 32;
+        if shifted > i64::MAX as i128 {
+            Self(i64::MAX)
+        } else if shifted < i64::MIN as i128 {
+            Self(i64::MIN)
+        } else {
+            Self(shifted as i64)
+        }
     }
 
     #[inline(always)]
@@ -161,7 +182,14 @@ impl FixedQ32_32 {
             }
         }
         let num = (self.0 as i128) << 32;
-        Self((num / (other.0 as i128)) as i64)
+        let q = num / (other.0 as i128);
+        if q > i64::MAX as i128 {
+            Self(i64::MAX)
+        } else if q < i64::MIN as i128 {
+            Self(i64::MIN)
+        } else {
+            Self(q as i64)
+        }
     }
 
     #[inline(always)]

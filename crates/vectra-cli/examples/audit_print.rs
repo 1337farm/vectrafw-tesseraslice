@@ -2,11 +2,16 @@
 //!
 //! For every layer of a sliced job this prints the true cross-section area of the
 //! mesh at that Z (nested hole loops subtracted), the area the toolpaths actually
-//! deposit (bead chord x bead width, taken from the emitted packets), the travel
+//! deposit (bead arc length x bead width, taken from the emitted packets), the travel
 //! distance (jumps between consecutive packets; `.vir` stores no travel moves),
 //! and the per-role split. Coverage = deposited area / cross-section area; 1.0
 //! means the layer is fully filled, <1 means gaps, >1 means beads overlap or
 //! perimeter footprint spills into a void.
+//!
+//! On solid top/bottom layers it also enforces the outer-wall invariant:
+//! role-1 (outer wall) arc length must cover >= 90% of the summed perimeter
+//! of all depth-even (material) contours at that z (`OW=` column). Any FAIL
+//! prints `outer-wall invariant: FAIL` to stderr and exits 1.
 //!
 //! Usage: cargo run --release -p vectra-cli --example audit_print -- <stl> [intent]
 
@@ -31,6 +36,8 @@ fn main() {
     let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(&intent);
     let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("intent");
     let h = profile.layer_height_mm as f64;
+    let solid_top = profile.solid_layers_top as usize;
+    let solid_bottom = profile.solid_layers_bottom as usize;
 
     eprintln!(
         "profile: layer_h={:.3} outer_w={:.2} inner_w={:.2} perimeters={} brick={} top={} bottom={}",
@@ -39,8 +46,8 @@ fn main() {
         profile.inner_wall_width_mm,
         profile.perimeter_count,
         profile.enable_brick_stacking,
-        profile.solid_layers_top,
-        profile.solid_layers_bottom
+        solid_top,
+        solid_bottom
     );
 
     let report =
@@ -55,12 +62,15 @@ fn main() {
     let mut widths: BTreeMap<u8, (f64, f64, f64, usize)> = BTreeMap::new();
 
     println!(
-        "layer\tz_mm\tarea_mm2\tdep_area_mm2\tcoverage\text_mm\ttravel_mm\troles(code:len_mm)"
+        "layer\tz_mm\tarea_mm2\tdep_area_mm2\tcoverage\text_mm\ttravel_mm\troles(code:len_mm)\tow"
     );
     // Jump distance from the end of the previous packet to the start of the next
     // one, including the layer change. The `.vir` carries no travel packets, so
     // this is the only way to see repositioning moves.
     let mut prev_end: Option<[f64; 3]> = None;
+    // Outer-wall invariant bookkeeping over the solid top/bottom layers.
+    let mut ow_checked = 0usize;
+    let mut ow_fail = 0usize;
 
     for (idx, span) in report.vir_layers.iter().enumerate() {
         let z = span.z_nm as f64 / 1_000_000.0;
@@ -68,17 +78,23 @@ fn main() {
         let contours = stitch_segments_topological_fixed_point(&segments);
         // Contours are all emitted with positive orientation, so nesting depth
         // (not winding) decides whether a loop is material or a hole.
-        let area: f64 = contours
+        let depths: Vec<usize> = contours
             .iter()
             .enumerate()
             .map(|(i, contour)| {
-                let depth = contours
+                contours
                     .iter()
                     .enumerate()
                     .filter(|(j, other)| {
                         *j != i && contour.vertices.iter().all(|v| point_in_polygon(*v, other))
                     })
-                    .count();
+                    .count()
+            })
+            .collect();
+        let area: f64 = contours
+            .iter()
+            .zip(&depths)
+            .map(|(contour, &depth)| {
                 let magnitude = contour.signed_area_mm2.abs();
                 if depth.is_multiple_of(2) {
                     magnitude
@@ -88,6 +104,24 @@ fn main() {
             })
             .sum::<f64>()
             .abs();
+        // Total perimeter of all depth-even (material, outer) contours at this
+        // z: on solid top/bottom layers the role-1 (outer wall) extrusion
+        // length must cover >= 90% of this sum.
+        let outer_perim_sum: f64 = contours
+            .iter()
+            .zip(&depths)
+            .filter(|(_, &depth)| depth % 2 == 0)
+            .map(|(contour, _)| {
+                let n = contour.vertices.len();
+                (0..n)
+                    .map(|k| {
+                        let a = contour.vertices[k];
+                        let b = contour.vertices[(k + 1) % n];
+                        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
 
         let mut dep = 0.0f64;
         let mut ext = 0.0f64;
@@ -96,13 +130,26 @@ fn main() {
 
         let end = span.first_packet + span.packet_count;
         for pkt in &report.spline_packets[span.first_packet..end] {
-            let x0 = pkt.poly_x[0] as f64;
-            let y0 = pkt.poly_y[0] as f64;
-            let z0 = pkt.poly_z[0] as f64;
-            let x1: f64 = pkt.poly_x.iter().map(|v| *v as f64).sum();
-            let y1: f64 = pkt.poly_y.iter().map(|v| *v as f64).sum();
-            let z1: f64 = pkt.poly_z.iter().map(|v| *v as f64).sum();
-            let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2) + (z1 - z0).powi(2)).sqrt();
+            // Packet length as arc length: sample the quintic at
+            // u = 0, 1/8, ..., 1 (8 segments) instead of the p(0)->p(1) chord.
+            let p_start = pkt.eval_position(0.0);
+            let x0 = p_start[0] as f64;
+            let y0 = p_start[1] as f64;
+            let z0 = p_start[2] as f64;
+            let mut len = 0.0f64;
+            let mut prev = p_start;
+            for k in 1..=8u32 {
+                let p = pkt.eval_position(k as f32 / 8.0);
+                len += ((p[0] as f64 - prev[0] as f64).powi(2)
+                    + (p[1] as f64 - prev[1] as f64).powi(2)
+                    + (p[2] as f64 - prev[2] as f64).powi(2))
+                    .sqrt();
+                prev = p;
+            }
+            let p_end = pkt.eval_position(1.0);
+            let x1 = p_end[0] as f64;
+            let y1 = p_end[1] as f64;
+            let z1 = p_end[2] as f64;
 
             if let Some(prev) = prev_end {
                 trav += ((x0 - prev[0]).powi(2) + (y0 - prev[1]).powi(2) + (z0 - prev[2]).powi(2))
@@ -135,8 +182,27 @@ fn main() {
             .iter()
             .map(|(k, v)| format!("{}:{:.0}", k, v))
             .collect();
+        // Outer-wall invariant: every printable solid top/bottom layer must
+        // deposit role-1 (outer wall) length >= 90% of the summed perimeter of
+        // all depth-even (material) contours at this z.
+        let total = report.vir_layers.len();
+        let solid_layer =
+            area > 0.0 && (idx < solid_bottom || idx >= total.saturating_sub(solid_top));
+        let ow = if solid_layer {
+            ow_checked += 1;
+            let roles1 = roles.get(&1).copied().unwrap_or(0.0);
+            let need = 0.9 * outer_perim_sum;
+            if roles1 >= need {
+                "OW=ok".to_string()
+            } else {
+                ow_fail += 1;
+                format!("OW=FAIL(roles1={:.1},need={:.1})", roles1, need)
+            }
+        } else {
+            String::new()
+        };
         println!(
-            "{}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.1}\t{:.1}\t{}",
+            "{}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}",
             idx,
             z,
             area,
@@ -144,7 +210,8 @@ fn main() {
             if area > 0.0 { dep / area } else { 0.0 },
             ext,
             trav,
-            role_str.join(",")
+            role_str.join(","),
+            ow
         );
     }
 
@@ -159,4 +226,13 @@ fn main() {
             n
         );
     }
+
+    if ow_fail > 0 {
+        eprintln!(
+            "outer-wall invariant: FAIL {}/{} solid layers",
+            ow_fail, ow_checked
+        );
+        std::process::exit(1);
+    }
+    eprintln!("outer-wall invariant: PASS {}/{} layers", ow_checked, ow_checked);
 }

@@ -905,7 +905,11 @@ where
         total_time_s += layer_est.total_time_s;
         total_filament_mm += layer_est.filament_length_mm;
 
-        if reported_layer_beads.len() < 16 || layer_idx == last_printable_layer {
+        // Bounded sample by default (first 16 layers + last printable layer) to keep
+        // memory flat on huge prints. Audit tools set VECTRA_FULL_LAYER_BEADS=1 to get
+        // every layer — audit_layer/dump_layer rely on this to inspect middle layers.
+        let full_beads = std::env::var_os("VECTRA_FULL_LAYER_BEADS").is_some();
+        if full_beads || reported_layer_beads.len() < 16 || layer_idx == last_printable_layer {
             reported_layer_beads.push(current_layer);
         }
 
@@ -961,11 +965,11 @@ where
                 let role_code = if is_ext == 0 {
                     0 // travel
                 } else if pkt.feedforward_flags.0 & 0x01 != 0 {
-                    7 // overhang
+                    7 // overhang signalled via PRE_BOOST_PART_COOLING_FAN bit
                 } else if pkt.reserved_pad > 0 {
                     pkt.reserved_pad
                 } else {
-                    1 // perimeter
+                    0 // unknown extrusion: surface as 0 so audits catch it; never silently map to 1
                 };
 
                 // Emit the packet as one or more chords that follow the real

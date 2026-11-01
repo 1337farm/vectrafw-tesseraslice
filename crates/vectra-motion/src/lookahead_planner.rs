@@ -280,7 +280,7 @@ impl LookaheadMotionPlanner {
         let v0 = block.entry_speed_mms;
         let v1 = block.exit_speed_mms;
         let v_nom = block.nominal_feedrate_mms;
-        let a = block.max_acceleration_mms2;
+        let a = block.max_acceleration_mms2.max(1e-6);
         let dist = block.distance_mm;
 
         if dist <= 1e-6 {
@@ -364,7 +364,7 @@ impl LookaheadMotionPlanner {
         let p0_start = block.start_pos;
         let p0_end = [
             p0_start[0] + l_acc * u_dir[0],
-            p0_start[0] + l_acc * u_dir[1],
+            p0_start[1] + l_acc * u_dir[1],
             p0_start[2] + l_acc * u_dir[2],
         ];
         let e0_end = start_e_mm + block.delta_e * (l_acc / dist);
