@@ -1746,14 +1746,20 @@ impl TesseraStreamingPipeline {
                         )
                     };
 
-                    // For top and bottom layers, generate outer perimeter walls around the infill area
-                    // to ensure the solid skin has an outer wall boundary.
+                    // For top and bottom layers, generate outer perimeter walls around the
+                    // solid skin to ensure the top/bottom surface has an outer wall boundary.
+                    // The walls must be based on the FULL island contour (`contour`, the same
+                    // polygon `spawn_contour_perimeters` walls from `contours`), NOT on
+                    // `infill_poly`: that polygon is already inset by
+                    // `perimeter_count * outer_wall_width`, so walling it would place the
+                    // `Perimeter::Outer` ring inside the true exterior boundary (the
+                    // missing-outer-wall defect on decks / boxes).
                     if is_top_layer || is_bottom_layer {
-                        // Generate outer perimeter walls around the infill area
+                        // Generate outer perimeter walls around the full island contour
                         let island_id = 50_000 + (island_idx as u32 * 1_000);
                         let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
                         let (skin_perimeters, _) = generate_multiwall_perimeters(
-                            &infill_poly,
+                            contour,
                             skin_wall_count,
                             self.profile.outer_wall_width_mm as f64,
                         );

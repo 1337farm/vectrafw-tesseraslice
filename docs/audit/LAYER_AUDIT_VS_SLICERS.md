@@ -357,3 +357,43 @@ masking). Nothing in those changes was reverted for this audit.
 - **Aero Fins**: Disabled by default due to geometry bugs (segments collide with part, leave stray whips)
 - **Mouse Ears**: 4mm radius, 12-segment, 0.15mm thermal neck at sharp convex corners (θ < 110°)
 
+---
+
+## Addendum 2026-11-01 — top/bottom outer wall + tooling audit
+
+### F11. Solid top/bottom layers emitted no `Perimeter::Outer` around the skin polygon
+
+- **Symptom**: the box at the back of the boat and the deck had solid top/bottom skin
+  but **no outer wall loop** around the skin polygon — the wall was simply absent, not
+  thin or misplaced.
+- **Fixed in commit `308becc`** (`crates/tessera-slicer/src/pipeline.rs:1749-1814`):
+  solid top/bottom layers now emit a closed `Perimeter::Outer` loop around each skin
+  island.
+- **Why the layer-by-layer audit missed it**: no real PrusaSlicer artifact in this
+  environment (the vs-Prusa path was a stub that never ran), coverage stays ≈ 1.0 with
+  a missing outer wall because skin fills the area, role code 1 mixed outer with
+  overhang walls, and the `layer_beads` sample (first 16 + last layer only) could not
+  reach the affected layers. Full chain: `docs/audit/ROOT_CAUSE_TOP_BOTTOM_WALLS.md`.
+- **Tooling flaws found while chasing it** (coverage formula always ≤ 1, travel_ratio
+  unit mix, hardcoded 0.0 peak memory, stub Prusa adapter, chord-vs-arc length,
+  bounded bead sample, single-contour hull test, ...):
+  `docs/audit/AUDIT_TOOLING_FLAWS.md`.
+
+### Reproduce (post-fix gates)
+
+```bash
+export PATH=/home/dan/.cargo/bin:$PATH
+cd /home/fff/vectrafw-tesseraslice
+
+# per-layer audit with the outer-wall invariant: prints OW=ok/OW=FAIL per layer,
+# exits 1 on any FAIL
+cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl
+echo "exit=$?"   # expect 0
+
+# inspect any (middle/top) layer — full layer_beads sample:
+VECTRA_FULL_LAYER_BEADS=1 cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 150
+
+# regression test for the fix itself:
+cargo test -p tessera-slicer outer_wall_top_bottom
+```
+

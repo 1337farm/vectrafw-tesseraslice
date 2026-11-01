@@ -16,6 +16,9 @@ use tessera_slicer::mesh_slicer::{
 use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 
 fn main() {
+    // Return ALL layers in report.layer_beads (not just the bounded sample)
+    // so middle layers are auditable too.
+    std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
     let args: Vec<String> = std::env::args().collect();
     let stl_bytes = fs::read(&args[1]).expect("read STL");
     let want: u32 = args[2].parse().unwrap();
@@ -95,6 +98,29 @@ fn main() {
         );
     }
 
+    // Depth-0 contours are the outermost material outline of every island
+    // (same depth logic as the print loop above). A bead midpoint counts as
+    // "outside the hull" only if it is inside NO depth-0 contour — testing
+    // against the single largest contour gives false positives on
+    // multi-island models.
+    let outer_contours: Vec<_> = (0..contours.len())
+        .filter(|&i| {
+            contours
+                .iter()
+                .enumerate()
+                .filter(|(j, other)| {
+                    *j != i
+                        && contours[i]
+                            .vertices
+                            .iter()
+                            .all(|v| point_in_polygon_vertices(v[0], v[1], &other.vertices))
+                })
+                .count()
+                == 0
+        })
+        .map(|i| &contours[i])
+        .collect();
+
     let mut in_void: BTreeMap<&str, usize> = BTreeMap::new();
     let mut outside_hull: BTreeMap<&str, usize> = BTreeMap::new();
     let mut examples: Vec<String> = Vec::new();
@@ -134,10 +160,11 @@ fn main() {
                 }
             }
 
-            if let Some(hull) = largest {
-                if !point_in_polygon_vertices(mx, my, &hull.vertices) {
-                    *outside_hull.entry(bead.role_tag).or_default() += 1;
-                }
+            if !outer_contours
+                .iter()
+                .any(|c| point_in_polygon_vertices(mx, my, &c.vertices))
+            {
+                *outside_hull.entry(bead.role_tag).or_default() += 1;
             }
         }
     }
@@ -157,7 +184,7 @@ fn main() {
     }
     println!("extrusion midpoints in expected void: {:?}", in_void);
     println!(
-        "extrusion midpoints outside largest contour: {:?}",
+        "extrusion midpoints outside all depth-0 contours: {:?}",
         outside_hull
     );
     for e in examples {

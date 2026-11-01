@@ -851,10 +851,14 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         flags = flags.union(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN);
     }
 
-    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer")
-        || bead.role_tag.starts_with("Perimeter::Overhang")
-    {
+    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
         1
+    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
+        7
+    } else if bead.role_tag.starts_with("Perimeter::Hole") {
+        11
+    } else if bead.role_tag.starts_with("Perimeter::Brick") {
+        12
     } else if bead.role_tag.starts_with("Perimeter::") {
         2
     } else if bead.role_tag.starts_with("Infill::Solid")
@@ -878,7 +882,9 @@ pub fn encode_bead_to_c4_multiphysics_splines(
     } else if bead.role_tag.starts_with("Aero::") || bead.role_tag.starts_with("Fin::") {
         10
     } else {
-        2
+        // Unknown role: emit 0 so audits can see it instead of silently
+        // counting it as an inner wall (code 2).
+        0
     };
 
     if n >= 2 {
@@ -1026,7 +1032,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                     &crate::tessera_vfa_and_brick::CoreXyNotchConfig::ad5m_default(),
                 );
 
-                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(5.0)).max(CONTROL_TICK_SEC);
+                let duration_sec = (span_arc_mm / eff_feedrate_mm_s.max(0.1)).max(CONTROL_TICK_SEC);
                 let duration_ticks = duration_ticks_from_sec(duration_sec);
 
                 let seg_flags = if v1.width_mm == 0.0 {
@@ -1158,7 +1164,7 @@ pub fn encode_bead_to_c4_multiphysics_splines(
             continue;
         }
 
-        let duration_sec = (chord_mm / feedrate_mm_s.max(5.0)).max(0.000_250);
+        let duration_sec = (chord_mm / feedrate_mm_s.max(0.1)).max(0.000_250);
         let duration_ticks = ((duration_sec / 0.000_250) as u32).max(1);
 
         let area_0 = (v0.width_mm * v0.height_mm) as f32;
@@ -1274,10 +1280,14 @@ pub fn encode_bead_to_vectra_ir_splines(
         flags = flags.union(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN);
     }
 
-    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer")
-        || bead.role_tag.starts_with("Perimeter::Overhang")
-    {
+    let role_code: u8 = if bead.role_tag.starts_with("Perimeter::Outer") {
         1
+    } else if bead.role_tag.starts_with("Perimeter::Overhang") {
+        7
+    } else if bead.role_tag.starts_with("Perimeter::Hole") {
+        11
+    } else if bead.role_tag.starts_with("Perimeter::Brick") {
+        12
     } else if bead.role_tag.starts_with("Perimeter::") {
         2
     } else if bead.role_tag.starts_with("Infill::Solid")
@@ -1301,7 +1311,9 @@ pub fn encode_bead_to_vectra_ir_splines(
     } else if bead.role_tag.starts_with("Aero::") || bead.role_tag.starts_with("Fin::") {
         10
     } else {
-        2
+        // Unknown role: emit 0 so audits can see it instead of silently
+        // counting it as an inner wall (code 2).
+        0
     };
 
     if n >= 2 {
@@ -1652,7 +1664,7 @@ pub fn encode_bead_to_vectra_ir_splines(
                 ];
 
                 let duration_sec =
-                    (sp.span_arc_mm / sp.eff_feedrate_mm_s.max(5.0)).max(CONTROL_TICK_SEC);
+                    (sp.span_arc_mm / sp.eff_feedrate_mm_s.max(0.1)).max(CONTROL_TICK_SEC);
                 let duration_ticks = duration_ticks_from_sec(duration_sec);
 
                 let poly_x = [

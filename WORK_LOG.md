@@ -148,3 +148,31 @@ cargo test -p vectra-e2e-tests          # All E2E tests
 cargo test -p tessera-slicer            # Unit tests
 ./target/debug/deps/test_geometry_comparison-<hash> --nocapture  # Geometry comparison
 ```
+
+---
+
+## 2026-11-01 — comparison/diff view, outer-wall verification, audit-tooling overhaul
+
+Top/bottom solid layers were missing the `Perimeter::Outer` loop (F11, fixed in
+`308becc`, `pipeline.rs:1749-1814`); root cause + tooling flaws in
+`docs/audit/ROOT_CAUSE_TOP_BOTTOM_WALLS.md` and `docs/audit/AUDIT_TOOLING_FLAWS.md`.
+New viewer comparison/diff modes (see `viewer/RENDERING_IMPROVEMENTS.md`).
+Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
+
+`[P]` = parallel-safe. `viewer/`, `crates/`, `docs/` are disjoint.
+
+| Wave | Tasks |
+|------|-------|
+| Wave1 [P] | A1 `btn-vp-diff` (viewer/index.html); A2 diff CSS; A3 `setViewportHeightMode` bugfix (viewer/index.html); CLAIM-028 benchmark fixes; CLAIM-029 role codes; CLAIM-031 prusa adapter; CLAIM-033 full layer_beads; CLAIM-034 audit_layer multi-island; CLAIM-035 arc length; docs |
+| Wave2 [P] | A4 comparison toggle + lazy renderer2 (viewer/index.html); CLAIM-030 audit invariant; CLAIM-032 improvement detectors |
+| Wave3 [P] | A5 reference load; A6 camera sync; A7 layer sync; A8 diff render; A9 animate/resize (viewer/index.html); CLAIM-025 outer-wall test |
+| Wave4 | Test gates: `node viewer/tests/*`, `cargo test -p tessera-slicer -p vectra-cli`, `audit_print` on `tests/fixtures/3d_benchy.stl` |
+
+### 2026-11-01 (gate results) — all waves landed, full gate green
+
+- Viewer: comparison view + `vp-diff` overlapped mode (swap/contrast) + camera/layer sync + `.vir`/`.gcode` reference loading + topbar overflow fix (BROKEN-003: scroll+fade + measured ⋯ menu) + TDZ/`fullLabel` bugfixes. `node viewer/tests/comparison_ui_test.js` 30/30; bead_physics, tessellation_bench, mesh_bench all PASS.
+- Slicer: skin walls on top/bottom layers now built from the FULL island contour (`eff_contour`), not the inset `infill_poly` — pre-fix they sat 1.05 mm inside the true exterior boundary (BROKEN-004 root cause). Regression test `crates/tessera-slicer/tests/outer_wall_top_bottom.rs` is discriminative (fails when the fix is reverted).
+- Audit tooling: role codes split (7=overhang, 11=hole, 12=brick, 0=unknown); `audit_print` per-layer `OW=ok/FAIL` invariant with `exit(1)` — benchy `PASS 6/6`; `VECTRA_FULL_LAYER_BEADS=1` for full `layer_beads`; `audit_layer` multi-island `outside_hull`; arc length via `eval_position`; `benchmark_runner` real coverage/travel_ratio/VmHWM/production-path; `statistical_slice_analysis` real G-code adapter (Prusa fields populate) + SkinGap guard fixed (zero skin + top layers flagged); false-positive improvement detectors removed; NEW `audit_segments_vs_mesh.rs` — 116193 segments vs the actual 3D mesh on benchy: `PASS`, 0 model-role violations.
+- Ledger: CLAIM-022..036 + BROKEN-001..005 recorded; verification addendum appended with gate evidence (387 tests, 0 failures). BROKEN-001/002/004/005 remain open.
+- Incidental fixes found in tree and kept after the gate went green (listed in the ledger addendum): math.rs edge cases + no_std `pow_f32` (`% 1.0`) + `inv_sqrt_f32(0)=0` contract restored; fixed_point saturation clamps; lookahead_planner index bug; spline_evaluator u2 tangential term (its boundary hunk was REVERTED — broke `test_cross_packet_fractional_tick_continuity`); diff_layer_toolpaths header parse; mesh_bench stub `getIndex`.
+- Final gate: `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` → exit 0, 387 passed / 0 failed; `audit_print` and `audit_segments_vs_mesh` on benchy → exit 0 PASS.

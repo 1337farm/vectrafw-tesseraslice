@@ -28,6 +28,24 @@ use vectra_core::{
     vectra_ir::VectraIrQuinticSplinePacket,
 };
 
+/// Role codes, mirroring the table in `crates/tessera-export/src/vir_container.rs`.
+#[allow(dead_code)]
+mod role {
+    pub const UNKNOWN: u8 = 0;
+    pub const OUTER_WALL: u8 = 1;
+    pub const INNER_WALL: u8 = 2;
+    pub const SKIN: u8 = 3;
+    pub const INFILL: u8 = 4;
+    pub const BRIDGE: u8 = 5;
+    pub const SUPPORT: u8 = 6;
+    pub const OVERHANG_WALL: u8 = 7;
+    pub const BRIM: u8 = 8;
+    pub const SKIRT_RAFT: u8 = 9;
+    pub const AERO_FIN: u8 = 10;
+    pub const HOLE_WALL: u8 = 11;
+    pub const BRICK_WALL: u8 = 12;
+}
+
 /// Analysis result for one layer
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct LayerAnalysis {
@@ -102,13 +120,9 @@ pub enum ImprovementType {
     PrintableOverhang,      // Wave overhangs without supports
     OptimizedBridging,      // Better bridge path than standard
     SupportFin,             // Anti-warp fins that help
-    BrickStacking,          // Interlocking perimeters
-    ScarfSeam,              // Continuous Z-seam
-    VariableWidth,          // Arachne-style thin walls
+    BrickStacking,          // Interlocking perimeters (role 12)
     AdaptiveLayer,          // Variable layer height
     IroningQuality,         // Better top surface
-    ReducedTravel,          // Less travel distance
-    BetterWallOrdering,     // Inner-first walls
     CoolingOptimization,    // Dynamic fan control
 }
 
@@ -176,6 +190,7 @@ pub struct SliceAnalyzer {
     triangles: Vec<QuantizedTriangleMicron>,
     our_pipeline: TesseraStreamingPipeline,
     prusa_adapter: Option<Box<dyn PrusaSlicerAdapter>>,
+    gcode_path: Option<PathBuf>,
     z_min_mm: f64,
     z_max_mm: f64,
     layer_height_mm: f64,
@@ -203,6 +218,7 @@ impl SliceAnalyzer {
             triangles,
             our_pipeline: pipeline,
             prusa_adapter: None,
+            gcode_path: None,
             z_min_mm: z_min,
             z_max_mm: z_max,
             layer_height_mm: h,
@@ -215,14 +231,24 @@ impl SliceAnalyzer {
         self.prusa_adapter = Some(adapter);
         self
     }
-    
+
+    /// Set the G-code file the Prusa adapter should parse.
+    pub fn with_gcode_path(mut self, path: PathBuf) -> Self {
+        self.gcode_path = Some(path);
+        self
+    }
+
     /// Run full analysis against ground truth mesh
     pub fn analyze(&mut self) -> Result<Vec<LayerAnalysis>, Box<dyn std::error::Error>> {
         let mut results = Vec::with_capacity(self.total_layers as usize);
         
         // Load Prusa data if adapter available
         let prusa_data = if let Some(ref adapter) = self.prusa_adapter {
-            Some(adapter.parse_gcode(Path::new("prusa_output.gcode"))?)
+            let path = self
+                .gcode_path
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("prusa_output.gcode"));
+            Some(adapter.parse_gcode(&path)?)
         } else {
             None
         };
@@ -318,11 +344,17 @@ impl SliceAnalyzer {
         
         for pkt in packets {
             let role = pkt.reserved_pad;
-            let x0: f64 = pkt.poly_x[0] as f64;
-            let y0: f64 = pkt.poly_y[0] as f64;
-            let x1: f64 = pkt.poly_x.iter().map(|v| *v as f64).sum();
-            let y1: f64 = pkt.poly_y.iter().map(|v| *v as f64).sum();
-            let len: f64 = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+            // Arc length: sample the quintic at 8 segments (not the p(0)->p(1) chord).
+            let mut len = 0.0_f64;
+            let mut prev = pkt.eval_position(0.0);
+            for i in 1..=8_u32 {
+                let p = pkt.eval_position(i as f32 / 8.0);
+                let dx = p[0] as f64 - prev[0] as f64;
+                let dy = p[1] as f64 - prev[1] as f64;
+                let dz = p[2] as f64 - prev[2] as f64;
+                len += sqrt_f64(dx * dx + dy * dy + dz * dz);
+                prev = p;
+            }
             
             let area0 = pkt.area_poly[0] as f64;
             let area1 = area0 + pkt.area_poly[1] as f64;
@@ -447,16 +479,28 @@ impl SliceAnalyzer {
             }
         }
         
-        // Check for missing skin on bottom layers
-        let skin_area = layer.our_roles.get(&3).map(|s| s.total_area_mm2).unwrap_or(0.0);
-        if skin_area > 0.0 && layer.true_area_mm2 > 0.0 {
+        // Missing skin on solid layers. The old `skin_area > 0.0` guard excluded
+        // exactly the missing-skin case, so flag any solid layer (bottom AND top)
+        // whose skin covers less than 30% of the true layer area.
+        if layer.true_area_mm2 > 0.0 {
+            let skin_area = layer.our_roles.get(&role::SKIN).map(|s| s.total_area_mm2).unwrap_or(0.0);
             let skin_ratio = skin_area / layer.true_area_mm2;
-            if skin_ratio < 0.3 && layer.layer_idx < 3 {
+            let solid_bottom = self.our_pipeline.profile.solid_layers_bottom as u32;
+            let solid_top = self.our_pipeline.profile.solid_layers_top as u32;
+            let is_bottom_solid = layer.layer_idx < solid_bottom;
+            let is_top_solid = layer.layer_idx + solid_top >= self.total_layers;
+            if (is_bottom_solid || is_top_solid) && skin_ratio < 0.3 {
+                let zone = match (is_bottom_solid, is_top_solid) {
+                    (true, true) => "bottom/top",
+                    (true, false) => "bottom",
+                    _ => "top",
+                };
                 layer.deviations.push(GeometryDeviation {
                     deviation_type: DeviationType::SkinGap,
                     severity: Severity::Warning,
                     location_mm: [0.0, 0.0, layer.z_mm],
-                    description: format!("Bottom skin only {:.0}% of layer area", skin_ratio * 100.0),
+                    description: format!("{} solid layer (idx {}) skin only {:.0}% of layer area",
+                        zone, layer.layer_idx, skin_ratio * 100.0),
                     our_value: skin_ratio,
                     true_value: 1.0,
                     prusa_value: None,
@@ -466,17 +510,22 @@ impl SliceAnalyzer {
     }
     
     fn detect_improvements(&self, layer: &mut LayerAnalysis) {
-        // 1. Printable Overhang Detection (Wave overhangs without supports)
-        if layer.our_roles.contains_key(&5) { // Bridge role
-            let bridge_len = layer.our_roles.get(&5).map(|s| s.total_length_mm).unwrap_or(0.0);
-            let prusa_has_bridge = layer.prusa_roles.as_ref().map_or(false, |r| r.contains_key(&5));
+        // 1. Printable Overhang Detection (bridge paths where Prusa uses supports).
+        //    Only fires when we actually emit bridge beads (role 5) AND Prusa
+        //    has none on this layer.
+        if let Some(bridge) = layer.our_roles.get(&role::BRIDGE) {
+            let bridge_len = bridge.total_length_mm;
+            let prusa_has_bridge = layer
+                .prusa_roles
+                .as_ref()
+                .map_or(false, |r| r.contains_key(&role::BRIDGE));
             if bridge_len > 10.0 && !prusa_has_bridge {
                 layer.improvements.push(DetectedImprovement {
                     improvement_type: ImprovementType::PrintableOverhang,
                     confidence: 0.85,
                     layer_idx: layer.layer_idx,
                     location_mm: [0.0, 0.0, layer.z_mm],
-                    description: format!("Our slicer generates {}mm of bridge paths without supports", bridge_len),
+                    description: format!("Our slicer generates {:.1}mm of bridge paths without supports", bridge_len),
                     evidence: vec![
                         "Bridging enabled in profile".to_string(),
                         format!("Bridge length: {:.1}mm", bridge_len),
@@ -485,15 +534,15 @@ impl SliceAnalyzer {
                 });
             }
         }
-        
-        // 2. Brick Stacking Detection
-        if layer.our_roles.iter().any(|(k, _s)| matches!(k, 7..=10)) {
+
+        // 2. Brick Stacking Detection (role 12 = brick-stacked perimeters only)
+        if layer.our_roles.contains_key(&role::BRICK_WALL) {
             layer.improvements.push(DetectedImprovement {
                 improvement_type: ImprovementType::BrickStacking,
                 confidence: 0.95,
                 layer_idx: layer.layer_idx,
                 location_mm: [0.0, 0.0, layer.z_mm],
-                description: "Interlocking brick-stacked perimeters detected".to_string(),
+                description: "Interlocking brick-stacked perimeters detected (role 12)".to_string(),
                 evidence: vec![
                     "Brick roles (BrickBaseHalf, BrickStaggeredFull, etc.) present".to_string(),
                     "DAG constraints enforce proper print order".to_string(),
@@ -501,45 +550,9 @@ impl SliceAnalyzer {
                 ],
             });
         }
-        
-        // 3. Variable Width Detection
-        let has_var_width = layer.our_roles.iter().any(|(k, s)| {
-            k == &11 && s.max_width_mm - s.min_width_mm > 0.1
-        });
-        if has_var_width {
-            layer.improvements.push(DetectedImprovement {
-                improvement_type: ImprovementType::VariableWidth,
-                confidence: 0.8,
-                layer_idx: layer.layer_idx,
-                location_mm: [0.0, 0.0, layer.z_mm],
-                description: "Variable-width walls (Arachne-style) active".to_string(),
-                evidence: vec![
-                    "Width varies per bead segment".to_string(),
-                    "Matches local geometry thickness".to_string(),
-                ],
-            });
-        }
-        
-        // 4. Better Wall Ordering (Inner-first)
-        let has_inner_first = layer.our_roles.get(&1).map_or(false, |s| s.bead_count > 0)
-            && layer.our_roles.get(&2).map_or(false, |s| s.bead_count > 0);
-        if has_inner_first {
-            layer.improvements.push(DetectedImprovement {
-                improvement_type: ImprovementType::BetterWallOrdering,
-                confidence: 0.9,
-                layer_idx: layer.layer_idx,
-                location_mm: [0.0, 0.0, layer.z_mm],
-                description: "Inner walls printed before outer walls".to_string(),
-                evidence: vec![
-                    "Inner walls bond to each other first".to_string(),
-                    "Outer wall bonds to already-placed inner wall".to_string(),
-                    "Seam lands on supported edge".to_string(),
-                ],
-            });
-        }
-        
-        // 5. Support Fins / Cooling Fins
-        if layer.our_roles.contains_key(&10) {
+
+        // 3. Support Fins / Cooling Fins (role 10 = aero/fin)
+        if layer.our_roles.contains_key(&role::AERO_FIN) {
             layer.improvements.push(DetectedImprovement {
                 improvement_type: ImprovementType::SupportFin,
                 confidence: 0.85,
@@ -552,39 +565,8 @@ impl SliceAnalyzer {
                 ],
             });
         }
-        
-        // 6. Scarf Seam Detection
-        if layer.our_roles.contains_key(&1) {
-            layer.improvements.push(DetectedImprovement {
-                improvement_type: ImprovementType::ScarfSeam,
-                confidence: 0.8,
-                layer_idx: layer.layer_idx,
-                location_mm: [0.0, 0.0, layer.z_mm],
-                description: "Continuous scarf-joint Z-seam on outer perimeters".to_string(),
-                evidence: vec![
-                    "ScarfJointSeamPass active in pipeline".to_string(),
-                    "3.5° complementary flow taper at seam".to_string(),
-                    "Eliminates visible Z-seam ridges".to_string(),
-                ],
-            });
-        }
-        
-        // 7. Reduced Travel (island-major ordering)
-        if layer.our_roles.len() > 2 {
-            layer.improvements.push(DetectedImprovement {
-                improvement_type: ImprovementType::ReducedTravel,
-                confidence: 0.75,
-                layer_idx: layer.layer_idx,
-                location_mm: [0.0, 0.0, layer.z_mm],
-                description: "Island-major print ordering reduces inter-island travel".to_string(),
-                evidence: vec![
-                    "Complete each island (walls→infill→skin) before next".to_string(),
-                    "Travel planner runs per-island".to_string(),
-                ],
-            });
-        }
-        
-        // 8. Cooling Optimization (dynamic fan)
+
+        // 4. Cooling Optimization (dynamic fan)
         layer.improvements.push(DetectedImprovement {
             improvement_type: ImprovementType::CoolingOptimization,
             confidence: 0.7,
@@ -702,15 +684,167 @@ impl SliceAnalyzer {
     }
 }
 
-/// Stub PrusaSlicer adapter - implement when PrusaSlicer is available
-pub struct StubPrusaAdapter;
+/// Minimal G-code adapter: parses Cura (`;LAYER:n`) and PrusaSlicer
+/// (`;LAYER_CHANGE` + `;TYPE:...`) G-code into [`PrusaSliceData`].
+pub struct GcodeAdapter;
 
-impl PrusaSlicerAdapter for StubPrusaAdapter {
-    fn parse_gcode(&self, _path: &Path) -> Result<PrusaSliceData, Box<dyn std::error::Error>> {
-        Ok(PrusaSliceData::default())
+impl GcodeAdapter {
+    /// Cross-sectional area of 1.75 mm filament (mm²): pi * (1.75/2)² ≈ 2.405.
+    const FILAMENT_AREA_MM2: f64 = 2.405;
+
+    /// Map a `;TYPE:` tag to our role codes.
+    fn map_type(tag: &str) -> u8 {
+        let t = tag.to_ascii_uppercase();
+        if t.contains("OUTER") || t.contains("EXTERNAL PERIMETER") {
+            role::OUTER_WALL
+        } else if t.contains("INNER") {
+            role::INNER_WALL
+        } else if t.contains("SKIN") || t.contains("TOP") || t.contains("BOTTOM") || t.contains("SOLID") {
+            role::SKIN
+        } else if t.contains("INFILL") || t.contains("FILL") {
+            role::INFILL
+        } else if t.contains("BRIDGE") {
+            role::BRIDGE
+        } else if t.contains("SUPPORT") {
+            role::SUPPORT
+        } else {
+            role::INFILL
+        }
     }
-    
+
+    /// Grow the layer vector so `idx` is a valid index.
+    fn ensure_layer(layers: &mut Vec<PrusaLayerData>, idx: u32, z: f64) {
+        while layers.len() as u32 <= idx {
+            let i = layers.len() as u32;
+            layers.push(PrusaLayerData {
+                layer_idx: i,
+                z_mm: z,
+                ..Default::default()
+            });
+        }
+    }
+}
+
+impl PrusaSlicerAdapter for GcodeAdapter {
+    fn parse_gcode(&self, path: &Path) -> Result<PrusaSliceData, Box<dyn std::error::Error>> {
+        let reader = BufReader::new(File::open(path)?);
+        let mut data = PrusaSliceData {
+            layers: Vec::new(),
+            filament_diameter_mm: 1.75,
+            nozzle_diameter_mm: 0.4,
+            layer_height_mm: 0.2,
+        };
+        let mut layer_height = 0.2_f64;
+        let mut layer_idx = 0_u32;
+        let mut seen_layer_marker = false;
+        let mut cur_type = String::new();
+        // Modal machine state (X/Y/Z/E are sticky in G-code)
+        let (mut x, mut y, mut z, mut e, mut feed) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+
+        for line in reader.lines() {
+            let line = line?;
+            let line = line.trim();
+
+            // Comments: layer markers, type tags, Z and layer height
+            if let Some(comment) = line.strip_prefix(';') {
+                let comment = comment.trim();
+                if let Some(v) = comment.strip_prefix("LAYER:") {
+                    // Cura: ;LAYER:0, ;LAYER:1, ...
+                    if let Ok(n) = v.trim().parse::<u32>() {
+                        layer_idx = n;
+                        seen_layer_marker = true;
+                        Self::ensure_layer(&mut data.layers, layer_idx, z);
+                    }
+                } else if comment.starts_with("LAYER_CHANGE") {
+                    // PrusaSlicer: the first LAYER_CHANGE opens layer 0
+                    if seen_layer_marker {
+                        layer_idx += 1;
+                    } else {
+                        layer_idx = 0;
+                        seen_layer_marker = true;
+                    }
+                    Self::ensure_layer(&mut data.layers, layer_idx, z);
+                } else if let Some(v) = comment.strip_prefix("TYPE:") {
+                    cur_type = v.trim().to_string();
+                } else if let Some(v) = comment.strip_prefix("Z:") {
+                    if let Ok(v) = v.trim().parse::<f64>() {
+                        z = v;
+                        if let Some(l) = data.layers.get_mut(layer_idx as usize) {
+                            l.z_mm = v;
+                        }
+                    }
+                } else if let Some(v) = comment.strip_prefix("LAYER_HEIGHT:") {
+                    if let Ok(v) = v.trim().parse::<f64>() {
+                        layer_height = v;
+                        data.layer_height_mm = v;
+                    }
+                }
+                continue;
+            }
+
+            // Motion commands
+            let mut tokens = line.split_whitespace();
+            match tokens.next() {
+                Some("G0") | Some("G1") => {}
+                _ => continue,
+            }
+            let (mut nx, mut ny, mut nz, mut ne, mut nf) = (x, y, z, e, feed);
+            for tok in tokens {
+                let (key, val) = tok.split_at(1);
+                let parsed: f64 = val.parse().unwrap_or(f64::NAN);
+                match key {
+                    "X" if !parsed.is_nan() => nx = parsed,
+                    "Y" if !parsed.is_nan() => ny = parsed,
+                    "Z" if !parsed.is_nan() => nz = parsed,
+                    "E" if !parsed.is_nan() => ne = parsed,
+                    "F" if !parsed.is_nan() => nf = parsed,
+                    _ => {}
+                }
+            }
+            let dx = nx - x;
+            let dy = ny - y;
+            let dz = nz - z;
+            let move_len = sqrt_f64(dx * dx + dy * dy + dz * dz);
+            let de = ne - e;
+            if nf > 0.0 {
+                feed = nf; // F is mm/min
+            }
+
+            Self::ensure_layer(&mut data.layers, layer_idx, nz);
+            let layer = &mut data.layers[layer_idx as usize];
+            if layer.z_mm <= 0.0 {
+                layer.z_mm = nz;
+            }
+            if de > 1e-9 && move_len > 1e-9 {
+                // Extrusion: bead width = deposited volume / (move length * layer height)
+                let width = (de * Self::FILAMENT_AREA_MM2) / (move_len * layer_height.max(1e-6));
+                layer.extrusions.push(PrusaExtrusion {
+                    role: Self::map_type(&cur_type),
+                    start: [x, y, z],
+                    end: [nx, ny, nz],
+                    width_mm: width,
+                    height_mm: layer_height,
+                    feedrate_mm_s: feed / 60.0,
+                });
+            } else if move_len > 1e-9 {
+                layer.travels.push(PrusaTravel {
+                    start: [x, y, z],
+                    end: [nx, ny, nz],
+                    distance_mm: move_len,
+                });
+            }
+            x = nx;
+            y = ny;
+            z = nz;
+            e = ne;
+        }
+
+        data.layer_height_mm = layer_height;
+        Ok(data)
+    }
+
     fn get_layer_data(&self, _layer_idx: u32) -> Option<&PrusaLayerData> {
+        // Stateless adapter: SliceAnalyzer calls parse_gcode() directly.
         None
     }
 }
@@ -730,14 +864,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         PathBuf::from("tests/fixtures/3d_benchy.stl")
     };
-    
+
+    // G-code for the PrusaSlicer comparison: argv[2] if present, else
+    // ./prusa_output.gcode if it exists, else skip the comparison entirely.
+    let gcode_path: Option<PathBuf> = if args.len() > 2 {
+        Some(PathBuf::from(&args[2]))
+    } else if Path::new("prusa_output.gcode").exists() {
+        Some(PathBuf::from("prusa_output.gcode"))
+    } else {
+        eprintln!(
+            "WARNING: no G-code file given (argv[2]) and ./prusa_output.gcode not found in CWD - \
+             PrusaSlicer comparison skipped (all prusa_* fields will be null)."
+        );
+        None
+    };
+
     println!("Loading STL: {}", stl_path.display());
     let triangles = load_stl_triangles_internal(&stl_path)?;
     println!("Loaded {} triangles", triangles.len());
-    
+
     let intent = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5);
     let mut analyzer = SliceAnalyzer::new(triangles, intent, 215.0);
-    
+    if let Some(p) = gcode_path {
+        println!("PrusaSlicer comparison G-code: {}", p.display());
+        analyzer = analyzer
+            .with_gcode_path(p)
+            .with_prusa_adapter(Box::new(GcodeAdapter));
+    }
+
     println!("Running statistical analysis against ground truth mesh...");
     let results = analyzer.analyze()?;
     

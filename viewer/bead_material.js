@@ -191,93 +191,17 @@
     PROFILE_SUPPORT_INTERFACE
   ];
 
-  // Profile index constants
-  var PROFILE_INDEX = {
-    WALL: 0,
-    INFILL: 1,
-    BRIDGE: 2,
-    OVERHANG: 3,
-    SUPPORT: 4,
-    IRONING: 5,
-    SUPPORT_INTERFACE: 6
-  };
-
   var PROFILE_KEYS = ['WALL', 'INFILL', 'BRIDGE', 'OVERHANG', 'SUPPORT', 'IRONING', 'SUPPORT_INTERFACE'];
 
-  // Pre-computed profile data for all profile types
+  // Pre-computed profile data for all profile types (single canonical store).
   var PROFILE_DATA = {};
 
-  function initProfileData() {
-    for (var i = 0; i < PROFILE_COUNT; i++) {
-      var profile = PROFILE_DEFS[i];
-      var n = profile.length;
-      var vertexCount = n * 2;
-      var triangles = (n - 1) * 2;
-      var indexCount = triangles * 3;
-
-      var pos = new Float32Array(vertexCount * 3);
-      var pn = new Float32Array(vertexCount * 2);
-      var idx = n > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
-
-      // Compute normals for this profile
-      var segN = [];
-      for (var i = 0; i < n - 1; i++) {
-        var du = profile[i + 1][0] - profile[i][0];
-        var dv = profile[i + 1][1] - profile[i][1];
-        var l = Math.sqrt(du * du + dv * dv) || 1;
-        segN.push([-dv / l, du / l]);
-      }
-      var normals = [];
-      for (var k = 0; k < n; k++) {
-        var a = segN[Math.max(0, k - 1)];
-        var b = segN[Math.min(segN.length - 1, k)];
-        var nx = a[0] + b[0];
-        var ny = a[1] + b[1];
-        var nl = Math.sqrt(nx * nx + ny * ny) || 1;
-        normals.push([nx / nl, ny / nl]);
-      }
-
-      var pos = new Float32Array(vertexCount * 3);
-      var pn = new Float32Array(vertexCount * 2);
-      var idx = n > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
-
-      for (var st = 0; st < 2; st++) {
-        for (var k = 0; k < n; k++) {
-          var vi = st * n + k;
-          pos[vi * 3] = points[k][0];
-          pos[vi * 3 + 1] = st;
-          pos[vi * 3 + 2] = points[k][1];
-          pn[vi * 2] = normals[k][0];
-          pn[vi * 2 + 1] = normals[k][1];
-        }
-      }
-
-      var w = 0;
-      for (var k2 = 0; k2 < n - 1; k2++) {
-        var a = k2;
-        var b = k2 + 1;
-        var c = n + k2 + 1;
-        var d = n + k2;
-        idx[w++] = a; idx[w++] = b; idx[w++] = c;
-        idx[w++] = a; idx[w++] = c; idx[w++] = d;
-      }
-
-      PROFILE_DATA[i] = {
-        position: pos,
-        pn: pn,
-        index: idx,
-        points: n,
-        vertexCount: vertexCount,
-        indexCount: indexCount,
-        triangleCount: triangles
-      };
-    }
-  }
+  // (Removed duplicate PROFILE_INDEX/PROFILE_DATA/initProfileData block:
+  // canonical definitions live above (PROFILE_INDEX/PROFILE_COUNT/PROFILE_DEFS)
+  // and the single initProfileData() implementation below.)
 
   // Backward compatibility - legacy PROFILE maps to PROFILE_WALL
   var PROFILE = PROFILE_WALL;
-
-  initProfileData();
 
   var PROFILE_POINTS = PROFILE_WALL.length;
   var VERTEX_COUNT = PROFILE_POINTS * 2;
@@ -295,19 +219,7 @@
     ['iProf', 1]  // Profile index for multi-profile support
   ];
 
-  var PROFILE_COUNT = 7;
-  var PROFILE_INDEX = {
-    WALL: 0,
-    INFILL: 1,
-    BRIDGE: 2,
-    OVERHANG: 3,
-    SUPPORT: 4,
-    IRONING: 5,
-    SUPPORT_INTERFACE: 6
-  };
-
-  // Pre-computed profile data for all profile types
-  var PROFILE_DATA = {};
+  // Note: PROFILE_COUNT / PROFILE_INDEX already defined above; do not redefine.
 
   function initProfileData() {
     for (var profileIdx = 0; profileIdx < PROFILE_COUNT; profileIdx++) {
@@ -339,9 +251,7 @@
         normals.push([nx / nl, ny / nl]);
       }
 
-      var pos = new Float32Array(vertexCount * 3);
-      var pn = new Float32Array(vertexCount * 2);
-      var idx = n > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+      // (Single allocation above; do not re-allocate pos/pn/idx here.)
 
       for (var st = 0; st < 2; st++) {
         for (var k = 0; k < n; k++) {
@@ -376,26 +286,9 @@
     }
   }
 
-  // Backward compatibility - legacy PROFILE maps to PROFILE_WALL
-  var PROFILE = PROFILE_WALL;
+  // PROFILE / PROFILE_POINTS / INSTANCE_ATTRS already defined above; single init below.
 
   initProfileData();
-
-  var PROFILE_POINTS = PROFILE_WALL.length;
-  var VERTEX_COUNT = PROFILE_POINTS * 2;
-  var TRIANGLES = (PROFILE_POINTS - 1) * 2;
-  var INDEX_COUNT = TRIANGLES * 3;
-
-  var INSTANCE_ATTRS = [
-    ['iP0', 3],
-    ['iP1', 3],
-    ['iNrm', 4],
-    ['iWid', 4],
-    ['iHgt', 2],
-    ['iBulge', 2],
-    ['iSmear', 2],
-    ['iProf', 1]  // Profile index for multi-profile support
-  ];
 
   /**
    * Build template geometry for a specific profile.
@@ -433,9 +326,9 @@
     var tpl = createTemplate(THREE, 0);
 
     var geom = new THREE.InstancedBufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(tpl.position, 3));
-    geom.setAttribute('pn', new THREE.BufferAttribute(tpl.pn, 2));
-    geom.setIndex(new THREE.BufferAttribute(tpl.index, 1));
+    geom.setAttribute('position', new THREE.BufferAttribute(tpl.getAttribute('position').array.slice(), 3));
+    geom.setAttribute('pn', new THREE.BufferAttribute(tpl.getAttribute('pn').array.slice(), 2));
+    geom.setIndex(new THREE.BufferAttribute(tpl.getIndex().array.slice(), 1));
 
     for (var i = 0; i < INSTANCE_ATTRS.length; i++) {
       var name = INSTANCE_ATTRS[i][0];
@@ -529,8 +422,7 @@
           'uniform vec2 profileNormals[' + (7 * 11) + '];',
           'uniform int profileCounts[7];',
           'uniform int profileOffsets[7];',
-          'uniform int profileCount;',
-          'uniform sampler2D profileTexture;'  // Alternative: use texture for profile data
+          'uniform int profileCount;'
         ].join('\n')
       );
 
@@ -545,8 +437,7 @@
           'float _bh = max(1e-4, mix(iHgt.x, iHgt.y, _bt));',
           'float _bb = mix(iBulge.x, iBulge.y, _bt);',
           'vec2 _bpn = normalize(vec2(pn.x / max(1e-4, _bw), pn.y / _bh) + vec2(1e-6));',
-          'vec3 objectNormal = normalize(vec3(_bn.x * _bpn.x, _bn.y * _bpn.x, _bpn.y));',
-          // Profile-aware normal computation
+          // Profile-aware normal computation (single objectNormal definition)
           'int _prof = int(iProf + 0.5);',
           'int _start = profileOffsets[_prof];',
           'int _count = profileCounts[_prof];',
@@ -619,7 +510,7 @@
 
   function setInstanceProfile(geom, idx, profileIndex) {
     var attr = geom.attributes.iProf;
-    a[idx] = profileIndex;
+    attr.array[idx] = profileIndex;
     attr.needsUpdate = true;
     if (attr.updateRange) {
       attr.updateRange.offset = idx;
@@ -637,7 +528,7 @@
     PROFILE_IRONING: PROFILE_IRONING,
     PROFILE_SUPPORT_INTERFACE: PROFILE_SUPPORT_INTERFACE,
     PROFILE_DEFS: PROFILE_DEFS,
-    PROFILE_DEFS_ARRAY: PROFILE_DEFS_ARRAY,
+    PROFILE_DEFS_ARRAY: PROFILE_DEFS,
     PROFILE_DATA: PROFILE_DATA,
     PROFILE_COUNT: PROFILE_COUNT,
     PROFILE_INDEX: PROFILE_INDEX,

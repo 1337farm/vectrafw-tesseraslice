@@ -42,7 +42,7 @@ Reports per class (outer wall / all walls / skin):
     Supports, rafts and purge structures print outside the part by design and are
     excluded from that containment check.
 
-`band` (5th argument, default 0.35 mm) ignores points within that distance of a
+`band` (6th argument, `argv[5]`, default 0.35 mm) ignores points within that distance of a
 reference contour: wall centreline placement differs by half a bead width between
 slicers, and elephant-foot compensation shifts it further. Only points clearly away
 from every reference ring count as outside/void intrusions.
@@ -74,6 +74,9 @@ TYPE_ALIASES = {
     "SUPPORT MATERIAL": "SUPPORT",
     "SUPPORT MATERIAL INTERFACE": "SUPPORT",
     "CUSTOM": "UNKNOWN",
+    # Our slicer emits Bridge::Line for bridging; treat it as SKIN so both
+    # sides land in the same bucket (matches BRIDGE INFILL -> SKIN above).
+    "BRIDGE::LINE": "SKIN",
 }
 
 
@@ -105,9 +108,25 @@ def orient(a, b, c):
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
 
+_EPS_ORIENT = 1e-9
+
+
 def segments_intersect(a, b, c, d):
+    # Robust orientation test with epsilon: endpoint touch and collinear
+    # overlap count as intersecting. Proof: orient() is the 2-D cross product
+    # (b-a)x(c-a); sign gives side. Requiring strict (o1>0)!=(o2>0) misses
+    # o==0 (touch). Using o1*o2<=eps covers touch/collinear.
     o1, o2 = orient(a, b, c), orient(a, b, d)
     o3, o4 = orient(c, d, a), orient(c, d, b)
+    if abs(o1) <= _EPS_ORIENT or abs(o2) <= _EPS_ORIENT or abs(o3) <= _EPS_ORIENT or abs(o4) <= _EPS_ORIENT:
+        # Touching: verify bounding boxes overlap (collinear or endpoint).
+        def bbox_overlap(p, q, r, s):
+            return (max(min(p[0], q[0]), min(r[0], s[0])) <= min(max(p[0], q[0]), max(r[0], s[0])) + _EPS_ORIENT
+                and max(min(p[1], q[1]), min(r[1], s[1])) <= min(max(p[1], q[1]), max(r[1], s[1])) + _EPS_ORIENT)
+        if o1 * o2 <= _EPS_ORIENT and o3 * o4 <= _EPS_ORIENT and bbox_overlap(a, b, c, d):
+            return True
+        # Non-collinear touch still counts only if boxes overlap.
+        return o1 * o2 <= 0.0 and o3 * o4 <= 0.0 and bbox_overlap(a, b, c, d)
     return (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0)
 
 
@@ -211,6 +230,7 @@ def parse_reference_gcode(path, want_layer):
     layer = -1
     active = False
     last = None
+    last_e = None  # last seen absolute E value; reset by G92
     use_layer_change = None  # None until the file shows its layer marker format
 
     def flush():
@@ -240,6 +260,15 @@ def parse_reference_gcode(path, want_layer):
                 layer += 1
                 active = layer == want_layer
                 continue
+            if line.startswith("G92"):
+                # Absolute extrusion baseline reset, e.g. `G92 E0`.
+                for tok in line.split()[1:]:
+                    if tok.startswith("E"):
+                        try:
+                            last_e = float(tok[1:])
+                        except ValueError:
+                            pass
+                continue
             if not active:
                 continue
             if line.startswith(";TYPE:"):
@@ -250,20 +279,37 @@ def parse_reference_gcode(path, want_layer):
                 continue
             if line.startswith(("G0", "G1")):
                 x = y = None
-                extrudes = False
+                e_val = None
                 for tok in line.split()[1:]:
                     if tok.startswith("X"):
-                        x = float(tok[1:])
+                        try:
+                            x = float(tok[1:])
+                        except ValueError:
+                            pass
                     elif tok.startswith("Y"):
-                        y = float(tok[1:])
+                        try:
+                            y = float(tok[1:])
+                        except ValueError:
+                            pass
                     elif tok.startswith("E"):
                         try:
-                            extrudes = float(tok[1:]) >= 0.0
+                            e_val = float(tok[1:])
                         except ValueError:
                             pass
                 if x is None or y is None:
                     continue
                 p = (x, y)
+                # Extrusion iff G1 with an E word that advances past the last
+                # seen E. This handles `G92 E0` resets which otherwise look
+                # like `E0` extrusion under a naive `E >= 0` test.
+                if e_val is not None:
+                    if last_e is None:
+                        extrudes = e_val > 1e-9
+                    else:
+                        extrudes = e_val > last_e + 1e-9
+                    last_e = e_val
+                else:
+                    extrudes = False
                 if line.startswith("G1") and extrudes:
                     if last is not None and current and current[-1] != last:
                         # A type change with no ;TYPE line still splits the path.
@@ -313,6 +359,8 @@ def classify(role):
     if role.startswith("Perimeter::"):
         return "WALL"
     if role.startswith("Skin::"):
+        return "SKIN"
+    if role.startswith("Bridge::"):
         return "SKIN"
     if role.startswith("Infill::"):
         return "FILL"
@@ -403,6 +451,11 @@ def main(argv):
           ", ".join(f"{k}={len(v)}" for k, v in sorted(ref_loops.items())))
     print(f"  rigid ref bbox outer: {bbox(ref_outer)}")
     print(f"  ours bbox outer:      {bbox(ours_outer)}")
+    print("  note: 2D same-index comparison; Z is not compared. Keep the model resting at z=0,")
+    print("  otherwise a z-translated STL shifts every plane by ~half a layer and looks like a defect.")
+    if (len(ref_outer) == 0) != (len(ours_outer) == 0):
+        print("  HINT: one side has no outer loops for this layer index. If the model was not at z=0")
+        print("  in both slicers, layer N in one file corresponds to a different Z in the other.")
 
     def compare(name, ref, ours):
         if not ref or not ours:

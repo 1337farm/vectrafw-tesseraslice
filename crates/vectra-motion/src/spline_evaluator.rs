@@ -229,6 +229,9 @@ impl CrossPacketSplineEvaluator {
 
         loop {
             let dur = self.current_duration_ticks;
+            // Boundary contract (pinned by test_cross_packet_fractional_tick_continuity):
+            // a packet of `dur` ticks emits dur+1 ticks — inclusive endpoints, with the
+            // boundary tick shared between consecutive packets.
             if self.progress_ticks <= dur {
                 let tick_out = self.eval_current();
                 self.progress_ticks += 1.0;
@@ -789,6 +792,15 @@ pub fn step_quintic_arc_length_tick_gl3_newton(
             horner_quintic_jet_3d(u_corr, &state.x_c, &state.y_c, &state.z_c);
         let sig_corr = sqrt_f64(dot3(&d1_corr, &d1_corr).max(1e-24));
         let u1_corr = kin.v_mms / sig_corr;
+        // Tangential correction: u2 = (a_t*σ² − s1*v²)/σ³ with s1 = (d1·d2)/σ.
+        // Proof: v = d1*u1, a = d2*u1² + d1*u2; projecting a onto the tangent
+        // and using σ = |d1|, s1 = dσ/du gives u2 above. Dropping the d1*u2
+        // term underestimates |a| on accel phases.
+        let s1_corr = dot3(&d1_corr, &d2_corr) / sig_corr;
+        let sig2_corr = sig_corr * sig_corr;
+        let u2_corr =
+            (kin.a_mms2 * sig2_corr - s1_corr * kin.v_mms * kin.v_mms)
+                / (sig2_corr * sig_corr);
 
         let mut a0 = state.area_c[5] as f64;
         let mut a1 = 0.0f64;
@@ -809,13 +821,13 @@ pub fn step_quintic_arc_length_tick_gl3_newton(
                 d1_corr[2] * u1_corr,
             ],
             acc_xyz: [
-                d2_corr[0] * u1_corr * u1_corr,
-                d2_corr[1] * u1_corr * u1_corr,
-                d2_corr[2] * u1_corr * u1_corr,
+                d2_corr[0] * u1_corr * u1_corr + d1_corr[0] * u2_corr,
+                d2_corr[1] * u1_corr * u1_corr + d1_corr[1] * u2_corr,
+                d2_corr[2] * u1_corr * u1_corr + d1_corr[2] * u2_corr,
             ],
             area_mm2: a0,
             d_area_dt: da_du * u1_corr,
-            d2_area_dt2: d2a_du2 * u1_corr * u1_corr,
+            d2_area_dt2: d2a_du2 * u1_corr * u1_corr + da_du * u2_corr,
             u_next: u_corr,
         }
     } else {
