@@ -221,7 +221,7 @@ impl GyroidLatticeInfillPass {
             let mut x_inters = Vec::new();
             for vi in 0..num_v {
                 let p0 = contour.vertices[vi];
-                let p1 = contour.vertices[(vi + 1) % num_v];
+                let p1 = contour.vertices[if vi + 1 == num_v { 0 } else { vi + 1 }];
                 if (p0[1] <= scan_y && p1[1] > scan_y) || (p1[1] <= scan_y && p0[1] > scan_y) {
                     let dy = p1[1] - p0[1];
                     if dy.abs() > 1e-12 {

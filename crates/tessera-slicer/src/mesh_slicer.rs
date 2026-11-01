@@ -143,6 +143,7 @@ impl PolygonContour2D {
             curr_y = next_y;
             n1x = n2x;
             n1y = n2y;
+
         }
 
         let area = Self::compute_signed_area(&out_pts);

@@ -148,7 +148,7 @@ impl EdgeIndex {
 
         for i in 0..n {
             // Edge `i` joins vertex `i - 1` to vertex `i`, matching the ray-cast pairing below.
-            let a = poly.vertices[(i + n - 1) % n][1];
+            let a = poly.vertices[if i == 0 { n - 1 } else { i - 1 }][1];
             let b = poly.vertices[i][1];
             let lo = a.min(b);
             let hi = a.max(b);
@@ -179,7 +179,7 @@ impl EdgeIndex {
         let mut inside = false;
         for &edge in edges {
             let i = edge as usize;
-            let j = (i + n - 1) % n;
+            let j = if i == 0 { n - 1 } else { i - 1 };
             let (xi, yi) = (poly.vertices[i][0], poly.vertices[i][1]);
             let (xj, yj) = (poly.vertices[j][0], poly.vertices[j][1]);
             let intersect =
@@ -234,7 +234,7 @@ impl EdgeIndex {
 
         for &edge in candidates.iter() {
             let i = edge as usize;
-            let j = (i + n - 1) % n;
+            let j = if i == 0 { n - 1 } else { i - 1 };
             let p = poly.vertices[j];
             let q = poly.vertices[i];
             if p[0].min(q[0]) > path_max_x
@@ -461,7 +461,7 @@ pub fn mask_solid_regions(
 
         for i in 0..segment_count {
             let a = bead.vertices[i];
-            let b = bead.vertices[(i + 1) % n];
+            let b = bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
             classifier.sparse_intervals(
                 [a.x, a.y],
                 [b.x, b.y],
@@ -736,7 +736,7 @@ impl SolidLayersPass {
 
             for i in 0..n_verts {
                 let p0 = contour_current.vertices[i];
-                let p1 = contour_current.vertices[(i + 1) % n_verts];
+                let p1 = contour_current.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
 
                 let c0 = p0[0] * nx + p0[1] * ny;
                 let c1 = p1[0] * nx + p1[1] * ny;
