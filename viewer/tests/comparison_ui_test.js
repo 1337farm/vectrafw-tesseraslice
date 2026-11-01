@@ -73,5 +73,12 @@ check(/ResizeObserver[\s\S]{0,200}layoutTopbar/.test(html) || /layoutTopbar\(\)/
 check(/#viewport-container\s*\{[^}]*flex-direction:\s*column/s.test(html), 'viewport-container base direction is column');
 check(/#viewport-container\.comparison-mode\s*\{[^}]*flex-direction:\s*row/s.test(html), 'comparison-mode switches to row');
 
+// --- Mobile / overlap layout rules (BROKEN: pane topbar overlapped shared topbar, buttons unclickable) ---
+check(/\.viewport-pane \.viewport-topbar\s*\{[^}]*display:\s*none/s.test(html), 'pane topbar hidden by default (no overlap with shared topbar)');
+check(/#viewport-container\.comparison-mode \.viewport-pane \.viewport-topbar\s*\{[^}]*display:\s*flex[^}]*top:\s*52px/s.test(html), 'pane topbar shown in comparison mode, stacked below shared topbar (top:52px)');
+check(/\.viewport-pane \.viewport-topbar \.viewport-toggle\s*\{[^}]*pointer-events:\s*auto/s.test(html), 'pane topbar buttons are clickable (pointer-events:auto)');
+check(/@media \(max-width: 540px\)[\s\S]*?\.viewport-toggle \.vp-label,\s*\n\s*\.comparison-toggle \.vp-label\s*\{\s*display:\s*none/s.test(html), 'mobile: topbar button labels icon-only at <=540px');
+check(/@media \(max-width: 840px\)[\s\S]*?#viewport-container\.comparison-mode \{\s*flex-direction:\s*column/s.test(html), 'mobile: comparison panes stack vertically at <=840px');
+
 console.log(failures === 0 ? '\nALL COMPARISON UI WIRING CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

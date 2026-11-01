@@ -443,13 +443,27 @@
       top: 10px;
       left: 10px;
       right: 10px;
-      display: flex;
+      /* Hidden by default: at top:10px it would overlap the shared
+         #viewport-topbar (HUD badge + main buttons). Only comparison mode
+         shows per-pane bars, stacked below the shared topbar (see below). */
+      display: none;
       justify-content: space-between;
       align-items: flex-start;
-      z-index: 25;
+      z-index: 26;
       pointer-events: none;
       gap: 10px;
       padding: 8px;
+    }
+    /* Comparison mode: per-pane bar sits BELOW the shared topbar and clear of
+       the vertical layer slider on the right edge. */
+    #viewport-container.comparison-mode .viewport-pane .viewport-topbar {
+      display: flex;
+      top: 52px;
+      right: 52px;
+    }
+    /* The pane bar itself is click-through; its buttons must be clickable. */
+    .viewport-pane .viewport-topbar .viewport-toggle {
+      pointer-events: auto;
     }
     
     .viewport-pane .viewport-label {
@@ -1085,6 +1099,7 @@
         font-size: 0.72rem;
         gap: 3px;
       }
+      #hud-overlay { max-width: 42vw; }
       #hud-file-name-pill {
         max-width: 80px;
       }
@@ -1094,6 +1109,36 @@
       }
       .vp-tab-btn .vp-label {
         display: none;
+      }
+      /* Icon-only for the remaining topbar buttons on phones */
+      #topbar-controls { max-width: calc(100% - 84px); gap: 5px; }
+      .viewport-toggle .vp-label,
+      .comparison-toggle .vp-label {
+        display: none;
+      }
+      .viewport-toggle, .comparison-toggle { padding: 6px 8px; }
+      /* Per-pane bar (comparison mode) below the shared topbar, clear of the
+         vertical slider; compact truncated label */
+      #viewport-container.comparison-mode .viewport-pane .viewport-topbar {
+        top: 46px;
+        left: 6px;
+        right: 46px;
+        padding: 4px;
+        gap: 6px;
+      }
+      .viewport-pane .viewport-label {
+        font-size: 0.66rem;
+        padding: 4px 8px;
+        max-width: 38vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #stream-progress-pill {
+        top: 84px;
+        min-width: 0;
+        max-width: calc(100% - 12px);
+        padding: 5px 10px;
       }
     }
 
@@ -1295,6 +1340,16 @@
         z-index: 20;
         border-bottom: 2px solid var(--panel-border);
       }
+      /* Mobile comparison: stack the two panes vertically (side-by-side at
+         50% width is unusable on a phone) */
+      #viewport-container.comparison-mode { flex-direction: column; }
+      #viewport-container.comparison-mode #viewport-secondary {
+        border-left: none;
+        border-top: 2px solid var(--panel-border);
+      }
+      #viewport-container.comparison-mode .viewport-pane { min-height: 0; }
+      /* Keep the streaming pill clear of the stacked pane topbars */
+      #stream-progress-pill { top: 92px; }
       #sidebar {
         width: 100%;
         max-width: 100%;
