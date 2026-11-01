@@ -356,9 +356,14 @@ impl<'a> SolidRegionClassifier<'a> {
 
     /// Classifies a point with the same lookahead rules the scanline pass uses.
     pub fn kind_at(&self, pt: [f64; 2]) -> InfillRegionKind {
-        // 1. Direct exposed top surface check (immediately above, layer i+1)
-        let is_top_surface =
-            self.above.is_empty() || (!self.above[0].is_empty() && !self.above[0].contains(pt));
+        // 1. Direct exposed top surface check (immediately above, layer i+1).
+        // Proof: a roof point has air at i+1, i.e. above[0] empty or
+        // non-containing. above[k] must be layer i+1+k (empties preserved);
+        // filtering empties shifts k and hides air gaps. Gated by N_top>0 so
+        // solid_layers_top=0 never yields solid.
+        let is_top_surface = self.solid_layers_top > 0
+            && (self.above.is_empty()
+                || (!self.above[0].is_empty() && !self.above[0].contains(pt)));
 
         // 2. Multi-layer roof lookahead (layers i+1 .. i+N_top)
         let needs_top = if is_top_surface {

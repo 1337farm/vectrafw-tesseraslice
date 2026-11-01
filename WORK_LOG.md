@@ -176,3 +176,45 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - Ledger: CLAIM-022..036 + BROKEN-001..005 recorded; verification addendum appended with gate evidence (387 tests, 0 failures). BROKEN-001/002/004/005 remain open.
 - Incidental fixes found in tree and kept after the gate went green (listed in the ledger addendum): math.rs edge cases + no_std `pow_f32` (`% 1.0`) + `inv_sqrt_f32(0)=0` contract restored; fixed_point saturation clamps; lookahead_planner index bug; spline_evaluator u2 tangential term (its boundary hunk was REVERTED — broke `test_cross_packet_fractional_tick_continuity`); diff_layer_toolpaths header parse; mesh_bench stub `getIndex`.
 - Final gate: `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` → exit 0, 387 passed / 0 failed; `audit_print` and `audit_segments_vs_mesh` on benchy → exit 0 PASS.
+
+## 2026-11-01 — Proof-gate batch (CLAIM-066..081)
+
+- CLAIM-066 CLAIMED: `layer_proof_audit` tool (Q4+Q7 integration) — check passes, cube run pending.
+- CLAIM-067 VERIFIED: wall unification fix (legacy ring0 → (k+0.5)w) — 304 lib tests green.
+- CLAIM-068 VERIFIED: wave bridge audit example (F2 A/B scaffold).
+- CLAIM-070 VERIFIED: tent/arch audit example (F3/F4 experiment scaffold).
+- CLAIM-069 VERIFIED: deck triage + Q2 flow docs filed (read-only).
+- CLAIM-074 CLAIMED (design): deck fix — keep fallback, fix caller fidelity (BROKEN-004; invariant gate pending).
+- CLAIM-080 VERIFIED: `void_audit` + min-area threshold 1.0 mm² (Q5 next step).
+- CLAIM-076 VERIFIED: Q9 wave-vs-raster A/B measured (travel only, sag deferred).
+- CLAIM-077 CLAIMED (design): Q10 sag/dimension rig (travel rejected as sole metric).
+- CLAIM-071 VERIFIED: half-plane conformance proof 4/4 (Q8 foundation).
+- CLAIM-072 CLAIMED (triage): skirt order-vs-silhouette split (BROKEN-001/002).
+- CLAIM-073 CLAIMED (triage): stray-lines detector chain + blind spots (BROKEN-005).
+- CLAIM-075 CLAIMED (design): stray generating-pass guard sketch (BROKEN-005).
+- CLAIM-081 CLAIMED (design): silhouette union-hull (BROKEN-002 geometry).
+- CLAIM-079 CLAIMED (design): ironing time model filed (time-blind proof).
+- CLAIM-078 VERIFIED: layer proof golden test 5/5 (Q7 regen).
+- Still running: benchy proof run, skirt fix, deck invariant gate.
+- Ledger: `docs/development/CLAIMS_LEDGER.md` CLAIM-066..081; details in `docs/development/WORK_LOG.md`.
+
+## 2026-11-01 — proof-gate batch 2 (CLAIM-073..098)
+
+- Stray triage/sketch landed; veto gate — 309 lib green.
+- Deck triage/fix-plan/invariant/DS column; n/a fix (cube DS 37 n/a / 7 ok / 0 FAIL).
+- Q4 cube proof FAIL + triage + half-max + grid A/B + solid-only (miss 0.09) + thresholds.
+- Support min-void + test 4/4.
+- Fast gate 13/13; full gate 439/1 -> fuzz fix 10/10.
+- Q9 travel + Q10 rig landed.
+- Ironing model + budget 12/12 + 312 lib green.
+- Silhouette + skirt triage + skirt fix 308 lib green.
+- Golden 5/5; half-plane 4/4; Q6 timing ~5s.
+- Ledger: `docs/development/CLAIMS_LEDGER.md` CLAIM-073..098; details in `docs/development/WORK_LOG.md`.
+
+## 2026-11-01 — proof-gate batch 3 (CLAIM-099..102)
+
+- Final full gate 361 green (0 failures).
+- Stray veto verify: cube/overhang zero model strays.
+- Q4 gate enforcement PASS on cube (solid miss 0.0896).
+- Skirt fix verify: order-first outer-only on cube/hole/multi-island.
+- Ledger: `docs/development/CLAIMS_LEDGER.md` CLAIM-099..102; details in `docs/development/WORK_LOG.md`.

@@ -66,6 +66,9 @@ check(declIdx > 0 && animateIdx > 0 && declIdx < animateIdx, 'comparison state d
 check(/id="topbar-controls"/.test(html), 'topbar-controls wrapper exists');
 check(/id="btn-topbar-more"/.test(html) && /id="topbar-more-menu"/.test(html), 'overflow ⋯ menu button + panel exist');
 check(/function layoutTopbar\(\)/.test(html), 'layoutTopbar() defined');
+check(/lastTopbarWidth/.test(html) && /if \(w === lastTopbarWidth\) return;/.test(html), 'layoutTopbar guarded against ResizeObserver feedback loop (width-change guard)');
+check(/#viewport-topbar\s*\{[^}]*overflow-x:\s*auto/s.test(html) === false && /#topbar-controls\s*\{[^}]*overflow-x:\s*auto/s.test(html), 'overflow scroll is on #topbar-controls, not #viewport-topbar (menu not clipped)');
+check(/<\/div>\s*\n\s*<!-- NOTE: the menu must NOT live inside/.test(html) || /id="topbar-more-menu"><\/div>\s*\n\s*<\/div>/.test(html), 'topbar-more-menu is a child of #viewport-topbar, not of the overflow container');
 check(/#topbar-controls\s*\{[^}]*overflow-x:\s*auto/s.test(html), 'topbar-controls scrolls horizontally (never off-page)');
 check(/ResizeObserver[\s\S]{0,200}layoutTopbar/.test(html) || /layoutTopbar\(\)/.test(html), 'layoutTopbar hooked to resize');
 

@@ -7,11 +7,24 @@
 //! and the per-role split. Coverage = deposited area / cross-section area; 1.0
 //! means the layer is fully filled, <1 means gaps, >1 means beads overlap or
 //! perimeter footprint spills into a void.
-//!
 //! On solid top/bottom layers it also enforces the outer-wall invariant:
 //! role-1 (outer wall) arc length must cover >= 90% of the summed perimeter
 //! of all depth-even (material) contours at that z (`OW=` column). Any FAIL
 //! prints `outer-wall invariant: FAIL` to stderr and exits 1.
+//!
+//! It also enforces the deck-solid (DS) invariant on classifier-solid layers:
+//! walls-excluded role-3 (skin/solid) vs role-4 (sparse infill) lengths are
+//! parsed back from the printed `roles(code:len_mm)` strings to get `n3`
+//! (role-3 len), `n4` (role-4 len), `role4_frac = n4/(n3+n4)` (0 when the
+//! denominator is 0), plus an isolated-speck heuristic (`speck = 1` when
+//! `n3 > 0 && n3 < 5.0mm && n4 > 50.0mm`, else 0 — lengths-only heuristic,
+//! not a bead-count/geometric isolation test; see dump_layer/audit_layer for
+//! the geometric version). `DS=ok` when `role4_frac < 0.02` and `speck == 0`;
+//! layers with total solid length `n3+n4 < 10mm` are treated as not
+//! classifier-solid (`DS=n/a`). Additionally sparse layers (`n3 == 0` with
+//! `n4 > 0`) are not classifier-solid => `DS=n/a`, not FAIL. Any `DS=FAIL`
+//! prints a deck-solid summary to stderr and exits 1 (gate blocks),
+ //! preserving the existing OW exit-1 behavior.
 //!
 //! Usage: cargo run --release -p vectra-cli --example audit_print -- <stl> [intent]
 
@@ -62,7 +75,7 @@ fn main() {
     let mut widths: BTreeMap<u8, (f64, f64, f64, usize)> = BTreeMap::new();
 
     println!(
-        "layer\tz_mm\tarea_mm2\tdep_area_mm2\tcoverage\text_mm\ttravel_mm\troles(code:len_mm)\tow"
+        "layer\tz_mm\tarea_mm2\tdep_area_mm2\tcoverage\text_mm\ttravel_mm\troles(code:len_mm)\tOW\tDS"
     );
     // Jump distance from the end of the previous packet to the start of the next
     // one, including the layer change. The `.vir` carries no travel packets, so
@@ -71,6 +84,10 @@ fn main() {
     // Outer-wall invariant bookkeeping over the solid top/bottom layers.
     let mut ow_checked = 0usize;
     let mut ow_fail = 0usize;
+    // Deck-solid invariant bookkeeping over classifier-solid layers
+    // (heuristic: walls-excluded solid length n3+n4 >= 10mm).
+    let mut ds_checked = 0usize;
+    let mut ds_fail = 0usize;
 
     for (idx, span) in report.vir_layers.iter().enumerate() {
         let z = span.z_nm as f64 / 1_000_000.0;
@@ -201,8 +218,48 @@ fn main() {
         } else {
             String::new()
         };
+        // Deck-solid (DS) invariant: walls-excluded n3/n4 parsed back from
+        // the already-printed `roles(code:len_mm)` strings above.
+        // role4_frac = n4/(n3+n4) (0 when denom == 0). speck is a
+        // lengths-only heuristic (NOT a bead-count isolation test): a tiny
+        // role-3 sliver inside a large sparse field reads as an isolated
+        // speck; the geometric bead-count version lives in dump_layer /
+        // audit_layer. Layers with total solid length < 10mm are treated as
+        // not classifier-solid => DS=n/a. Sparse layers (n3==0, n4>0) are
+        // not classifier-solid => DS=n/a, not FAIL. Speck heuristic
+        // unchanged (lengths-only, see above).
+        let mut n3 = 0.0f64;
+        let mut n4 = 0.0f64;
+        for entry in &role_str {
+            let mut parts = entry.split(':');
+            let code: u8 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(255);
+            let len: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            if code == 3 {
+                n3 += len;
+            } else if code == 4 {
+                n4 += len;
+            }
+        }
+        let denom = n3 + n4;
+        let role4_frac = if denom > 0.0 { n4 / denom } else { 0.0 };
+        let speck = if n3 > 0.0 && n3 < 5.0 && n4 > 50.0 {
+            1
+        } else {
+            0
+        };
+        let ds = if denom < 10.0 || n3 == 0.0 {
+            "DS=n/a".to_string()
+        } else {
+            ds_checked += 1;
+            if role4_frac < 0.02 && speck == 0 {
+                "DS=ok".to_string()
+            } else {
+                ds_fail += 1;
+                "DS=FAIL".to_string()
+            }
+        };
         println!(
-            "{}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}",
+            "{}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}",
             idx,
             z,
             area,
@@ -211,7 +268,8 @@ fn main() {
             ext,
             trav,
             role_str.join(","),
-            ow
+            ow,
+            ds
         );
     }
 
@@ -235,4 +293,15 @@ fn main() {
         std::process::exit(1);
     }
     eprintln!("outer-wall invariant: PASS {}/{} layers", ow_checked, ow_checked);
+    if ds_fail > 0 {
+        eprintln!(
+            "deck-solid invariant: FAIL {}/{} solid layers",
+            ds_fail, ds_checked
+        );
+        std::process::exit(1);
+    }
+    eprintln!(
+        "deck-solid invariant: PASS {}/{} layers",
+        ds_checked, ds_checked
+    );
 }

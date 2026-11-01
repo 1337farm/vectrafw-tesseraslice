@@ -803,8 +803,16 @@ where
         let mut next_stack = Vec::with_capacity(n_top);
         for k in 1..=n_top {
             let next_idx = (layer_idx as usize) + k;
-            if next_idx < all_contours.len() && !all_contours[next_idx].is_empty() {
+            if next_idx < all_contours.len() {
+                // Preserve empty planes: an empty contour means air (exposed
+                // roof). Filtering them out shifts indices so above[k] no
+                // longer corresponds to layer i+k, hiding air gaps under far
+                // future geometry (e.g. cabin roof over deck air) and turning
+                // true TopSurface into SparseInternal.
                 next_stack.push(all_contours[next_idx].clone());
+            } else {
+                // Past the top of the mesh: air.
+                next_stack.push(Vec::new());
             }
         }
         pipeline.next_contours_stack = next_stack;
@@ -814,9 +822,14 @@ where
         for k in 1..=n_bottom {
             if (layer_idx as usize) >= k {
                 let prev_idx = (layer_idx as usize) - k;
-                if prev_idx < all_contours.len() && !all_contours[prev_idx].is_empty() {
+                if prev_idx < all_contours.len() {
                     prev_stack.push(all_contours[prev_idx].clone());
+                } else {
+                    prev_stack.push(Vec::new());
                 }
+            } else {
+                // Below the bottom of the mesh: air (floor).
+                prev_stack.push(Vec::new());
             }
         }
         pipeline.previous_contours_stack = prev_stack;

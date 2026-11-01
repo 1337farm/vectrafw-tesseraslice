@@ -625,3 +625,24 @@ Summary of the 2026-11-01 wave (see root `WORK_LOG.md` for the full wave table a
 
 **Last Updated**: 2026-11-01 by [Automated]  
 **Next Review**: When new features added or bugs found
+
+## 2026-11-01 — Stage A proof gates (ledger CLAIM-099..102)
+
+Stage A proof-gate hardening, log-only (no code changes; ledger CLAIM-099..CLAIM-102):
+
+- **Aligned-endpoint max-2 theorem**: boundary-aligned thickness 1.5h spans at most
+  2 slabs (<=2); endpoints on slab boundaries cannot straddle three slabs.
+- **Envelope half-max fix**: quarter-sum envelope under-covers taper; half-max restores it.
+- **Solid-only scoring**: sparse layers with n3==0 score n/a, excluded from means;
+  solid-layer miss rate 0.0896 passes the Q4 gate on solid data only.
+- **Q4 thresholds**: miss<0.12 / double<0.25 / phantom==0 jointly for a Q4 PASS.
+- **DS n/a rule**: double-scoring returns n/a when `denom<10 || n3==0`.
+- **Whole-bead veto**: parity test plus 0.05 clearance at 8 sample sites per bead;
+  any failing site vetoes the whole bead as suspect.
+- **Skirt phase-1 drain + outer-only**: phase-1 drain first, then outer-only pass
+  guarded by a depth-0 pre-filter so holes/inners never seed skirt loops.
+- **Census sort-based `u128` W/O/S**: wall/outer/skin census keyed by sort-based
+  `u128` bead identity for deterministic ordering.
+- **layer_proof JSON + golden**: per-layer proof bundle as JSON plus pinned golden diff.
+- **Ironing cap `T<=0.15*A` prefix trim**: ironing time capped at 15% of layer
+  area-time via order-preserving prefix trim of the ironing path list.

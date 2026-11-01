@@ -426,6 +426,71 @@ impl<'a> SolidRegion<'a> {
     }
 }
 
+/// BROKEN-005 generating-pass whole-bead veto (design:
+/// `docs/audit/BROKEN-005_FIX_SKETCH.md` section 2).
+///
+/// Validated BEFORE `world.spawn_perimeter`: returns `false` when any bead
+/// vertex or segment midpoint lies outside the solid cross-section by more
+/// than `clearance_mm`. Samples nearer than the clearance to any contour are
+/// passed (parity is undefined in the guard band — same rule as the
+/// `audit_layer` example), as are beads under exempt roles. Kept beads are
+/// returned whole: closed loops stay closed, never split (anchored-trim is a
+/// follow-up; see the fix sketch section 3).
+const GENERATING_PASS_CLEARANCE_MM: f64 = 0.05;
+
+/// Roles that print off-part by design; the veto passes them through untouched.
+/// Mirrors the clip filter (`clip_layer_beads_to_solid`) plus the 3D-audit
+/// `is_model_role` gate.
+fn generating_pass_role_exempt(role_tag: &str) -> bool {
+    role_tag.starts_with("Adhesion::")
+        || role_tag.starts_with("Support::")
+        || role_tag.starts_with("Bridge::")
+        || role_tag.starts_with("Fin::")
+        || role_tag.starts_with("Purge")
+        || role_tag.starts_with("Raft::")
+}
+
+/// Pure predicate: `true` when the bead may be spawned.
+fn bead_inside_solid(
+    bead: &ExtrusionBeadComponent,
+    contours: &[PolygonContour2D],
+    clearance_mm: f64,
+) -> bool {
+    if generating_pass_role_exempt(bead.role_tag) {
+        return true;
+    }
+    if contours.is_empty() || bead.vertices.len() < 2 {
+        return true;
+    }
+    let limit_sq = clearance_mm * clearance_mm;
+    let clearly_outside_solid = |p: [f64; 2]| -> bool {
+        let near_boundary = contours
+            .iter()
+            .any(|c| min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) < limit_sq);
+        if near_boundary {
+            return false;
+        }
+        let depth = contours
+            .iter()
+            .filter(|c| point_in_polygon_vertices(p[0], p[1], &c.vertices))
+            .count();
+        depth % 2 == 0
+    };
+    for w in bead.vertices.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+            continue;
+        }
+        if clearly_outside_solid([a.x, a.y])
+            || clearly_outside_solid([b.x, b.y])
+            || clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)])
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn interpolate_vertex(a: &BeadVertex, b: &BeadVertex, t: f64) -> BeadVertex {
     BeadVertex {
         x: a.x + (b.x - a.x) * t,
@@ -891,6 +956,26 @@ impl TesseraStreamingPipeline {
         self.spawn_contour_perimeters(&contours, layer_index, total_layers)
     }
 
+    /// BROKEN-005 generating-pass gate: spawns the bead only if it passes the
+    /// whole-bead veto (`bead_inside_solid`); vetoed beads are dropped without
+    /// touching `world`, so closed loops are kept whole or not at all.
+    /// Returns `true` when the bead was spawned. Takes `world` directly (not
+    /// `&mut self`) so call sites holding other `&self` borrows (e.g. the
+    /// bridge `prev_slice`) still compile.
+    fn spawn_bead_if_inside_solid(
+        world: &mut SliceWorld,
+        meta: PerimeterLoopComponent,
+        bead: ExtrusionBeadComponent,
+        contours: &[PolygonContour2D],
+    ) -> bool {
+        if bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
+            world.spawn_perimeter(meta, bead);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Generates concentric perimeter rings (`0 .. profile.perimeter_count`) for a slice layer's
     /// closed 2D contours and inserts them into `SliceWorld`.
     pub fn spawn_contour_perimeters(
@@ -914,19 +999,19 @@ impl TesseraStreamingPipeline {
                 } else {
                     self.profile.inner_wall_width_mm as f64
                 };
-                // Hole rings offset outward into the material (negative inset for the
-                // CCW hole loop); outer rings inset inward as before.
+                // Centerline convention (matches production
+                // `generate_multiwall_perimeters` in `polygon_clipper.rs:475`):
+                // ring k sits (k+0.5)*w from the boundary so the bead's outer
+                // edge lands on the contour and the centerline sits w/2 inside.
+                // Holes use the mirrored negative inset, which `offset_inward`
+                // drives outward into the surrounding material.
                 let is_hole = depths[island_idx] % 2 == 1;
                 let inset = if is_hole {
-                    -(ring as f64) * width_mm
+                    -((ring as f64) + 0.5) * width_mm
                 } else {
-                    (ring as f64) * width_mm
+                    ((ring as f64) + 0.5) * width_mm
                 };
-                let active_poly = if ring == 0 {
-                    Some(contour.clone())
-                } else {
-                    contour.offset_inward(inset)
-                };
+                let active_poly = contour.offset_inward(inset);
 
                 if let Some(poly) = active_poly {
                     let mut vertices: Vec<BeadVertex> = poly
@@ -944,7 +1029,24 @@ impl TesseraStreamingPipeline {
                         vertices.push(first);
                     }
 
-                    self.world.spawn_perimeter(
+                    // BROKEN-005: gate the legacy emission path too; exempt roles
+                    // (none here — all `Perimeter::*`) must pass parity.
+                    let bead = ExtrusionBeadComponent {
+                        vertices,
+                        is_closed_loop: true,
+                        role_tag: if is_hole {
+                            if ring == 0 {
+                                "Perimeter::HoleOuter"
+                            } else {
+                                "Perimeter::HoleInner"
+                            }
+                        } else if ring == 0 {
+                            "Perimeter::Outer"
+                        } else {
+                            "Perimeter::Inner"
+                        },
+                    };
+                    if Self::spawn_bead_if_inside_solid(&mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
                             layer_index,
@@ -952,23 +1054,11 @@ impl TesseraStreamingPipeline {
                             has_upper_neighbor: (layer_index + 1) < total_layers,
                             has_lower_neighbor: layer_index > 0,
                         },
-                        ExtrusionBeadComponent {
-                            vertices,
-                            is_closed_loop: true,
-                            role_tag: if is_hole {
-                                if ring == 0 {
-                                    "Perimeter::HoleOuter"
-                                } else {
-                                    "Perimeter::HoleInner"
-                                }
-                            } else if ring == 0 {
-                                "Perimeter::Outer"
-                            } else {
-                                "Perimeter::Inner"
-                            },
-                        },
-                    );
-                    spawned += 1;
+                        bead,
+                        contours,
+                    ) {
+                        spawned += 1;
+                    }
                 }
             }
         }
@@ -1277,6 +1367,13 @@ impl TesseraStreamingPipeline {
         self.plugin_manager
             .execute_stage(SlicerHookStage::PreMultiWall, &mut self.world, &mut ctx);
 
+        // Classify contours by nesting depth. Even depth is a solid island (including
+        // a letter counter inside an engraved letter); odd depth is a void. Only the
+        // immediate child voids belong to an island's skin subtraction set.
+        // (Hoisted above the adhesion block: BROKEN-002 needs the depths to feed
+        // the skirt pass outer depth-0 contours only.)
+        let (depths, parents, holes_for_contour) = classify_contour_nesting(contours);
+
         // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
         if layer_index == 0 && self.profile.adhesion_kind != AdhesionKind::None {
             let eff_brim_loops = if self.profile.adhesion_kind == AdhesionKind::Brim
@@ -1302,9 +1399,29 @@ impl TesseraStreamingPipeline {
                 ..AdhesionConfig::new_default()
             };
             let adhesion_pass = AdhesionPass::new(adhesion_cfg);
+            // BROKEN-002: the skirt is the outer silhouette only ("never
+            // inner-feature outlines"). Feed it depth-0 contours alone so nested
+            // solids with positive signed area (e.g. an engraved letter's counter,
+            // depth 2) get no skirt loops of their own; `generate_skirt`
+            // additionally skips `signed_area_mm2 <= 0.0` hole contours like the
+            // brim path does. Brim/raft keep the raw contours (unchanged paths).
+            // Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 3.
+            let skirt_outer: Vec<PolygonContour2D>;
+            let adhesion_contours: &[PolygonContour2D] =
+                if self.profile.adhesion_kind == AdhesionKind::Skirt {
+                    skirt_outer = contours
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, _)| depths[*idx] == 0)
+                        .map(|(_, c)| c.clone())
+                        .collect();
+                    &skirt_outer
+                } else {
+                    contours
+                };
             adhesion_pass.run_pass(
                 &mut self.world,
-                contours,
+                adhesion_contours,
                 z_mm,
                 h_mm,
                 self.profile.outer_wall_width_mm as f64,
@@ -1316,11 +1433,6 @@ impl TesseraStreamingPipeline {
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
-
-        // Classify contours by nesting depth. Even depth is a solid island (including
-        // a letter counter inside an engraved letter); odd depth is a void. Only the
-        // immediate child voids belong to an island's skin subtraction set.
-        let (depths, parents, holes_for_contour) = classify_contour_nesting(contours);
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
@@ -1631,7 +1743,8 @@ impl TesseraStreamingPipeline {
                     fuzzy_pass.apply_fuzzy_skin_to_bead(&mut bead, layer_index);
                 }
 
-                self.world.spawn_perimeter(
+                // BROKEN-005: veto fuzzy-jittered stray walls before they exist.
+                Self::spawn_bead_if_inside_solid(&mut self.world,
                     PerimeterLoopComponent {
                         island_id: island_idx as u32,
                         layer_index,
@@ -1640,6 +1753,7 @@ impl TesseraStreamingPipeline {
                         has_lower_neighbor: layer_index > 0,
                     },
                     bead,
+                    contours,
                 );
             }
 
@@ -1695,14 +1809,21 @@ impl TesseraStreamingPipeline {
                             self.profile.solid_layers_bottom as usize,
                         ));
                         let default_above = [contours.to_vec()];
-                        let above_stack = if !self.next_contours_stack.is_empty() {
-                            self.next_contours_stack.as_slice()
-                        } else {
-                            match self.next_contours {
-                                Some(ref nc) => core::slice::from_ref(nc),
-                                None => &default_above,
-                            }
-                        };
+                        let above_stack: &[Vec<PolygonContour2D>] =
+                            if !self.next_contours_stack.is_empty() {
+                                self.next_contours_stack.as_slice()
+                            } else {
+                                match self.next_contours {
+                                    Some(ref nc) => core::slice::from_ref(nc),
+                                    // No lookahead (direct unit-test calls): assume covered
+                                    // (same as current) so isolated layers classify sparse,
+                                    // preserving `test_pipeline_solid_skin_detection_cross_layer`.
+                                    // Production paths (lib.rs two-pass, automated two-pass)
+                                    // always provide indexed stacks (empties preserved), so
+                                    // this fallback never hides real roofs there.
+                                    None => &default_above,
+                                }
+                            };
                         let below_stack = if !self.previous_contours_stack.is_empty() {
                             self.previous_contours_stack.as_slice()
                         } else {
@@ -1800,7 +1921,8 @@ impl TesseraStreamingPipeline {
                                 },
                             };
 
-                            self.world.spawn_perimeter(
+                            // BROKEN-005: veto stray skin walls before they exist.
+                            Self::spawn_bead_if_inside_solid(&mut self.world,
                                 PerimeterLoopComponent {
                                     island_id: island_id,
                                     layer_index,
@@ -1809,6 +1931,7 @@ impl TesseraStreamingPipeline {
                                     has_lower_neighbor: layer_index > 0,
                                 },
                                 bead,
+                                contours,
                             );
                         }
                         // Update last_seam_xy for the outer wall of the skin
@@ -1834,7 +1957,9 @@ impl TesseraStreamingPipeline {
                             has_upper_neighbor: (layer_index + 1) < total_layers,
                             has_lower_neighbor: layer_index > 0,
                         };
-                        self.world.spawn_perimeter(meta, bead);
+                        // BROKEN-005: veto anchored-overshoot strays; the bead is
+                        // kept whole or dropped (never trimmed here).
+                        Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
                     }
                 }
             }
@@ -1859,7 +1984,9 @@ impl TesseraStreamingPipeline {
                     has_upper_neighbor: (layer_index + 1) < total_layers,
                     has_lower_neighbor: layer_index > 0,
                 };
-                self.world.spawn_perimeter(meta, medial_bead);
+                // BROKEN-005: veto medial fill outside solid (voids already
+                // skipped above; this nets mis-classified contours).
+                Self::spawn_bead_if_inside_solid(&mut self.world,meta, medial_bead, contours);
             }
         }
 
@@ -1880,7 +2007,8 @@ impl TesseraStreamingPipeline {
                         has_upper_neighbor: true,
                         has_lower_neighbor: layer_index > 0,
                     };
-                    self.world.spawn_perimeter(meta, bead);
+                    // BROKEN-005 gate: `Support::` is exempt and passes through.
+                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
                 }
             } else {
                 support_pass.generate_organic_tree_support_branches(
@@ -1927,7 +2055,8 @@ impl TesseraStreamingPipeline {
                         has_upper_neighbor: (layer_index + 1) < total_layers,
                         has_lower_neighbor: true,
                     };
-                    self.world.spawn_perimeter(meta, bead);
+                    // BROKEN-005 gate: `Bridge::` spans voids by design (exempt).
+                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
                 }
             }
         }
@@ -2007,9 +2136,29 @@ impl TesseraStreamingPipeline {
 
         // 9b. Top-surface micro-planarizing ironing
         if self.profile.enable_ironing && IroningPass::is_top_layer(layer_index, total_layers) {
-            let ironing_pass = IroningPass::new(IroningConfig::new_default());
+            let ironing_cfg = IroningConfig::new_default();
+            let ironing_pass = IroningPass::new(ironing_cfg);
             for (island_idx, contour) in contours.iter().enumerate() {
-                let iron_beads = ironing_pass.generate_ironing_passes(contour, z_mm, h_mm);
+                // Time-budget enforcement (docs/audit/IRONING_TIME_MODEL.md
+                // §2-§3): full-face estimate T = A/2.0 s vs cap·A with cap =
+                // 0.15 s/mm². The ratio is area-independent (0.50 > 0.15), so
+                // a whole-face skip would delete ironing for every
+                // non-degenerate face; enforce the cap as graceful
+                // degradation instead (raster-order prefix within
+                // L_budget = v·cap·A, so T_actual ≤ cap·A). No eprintln here;
+                // example audit tools report timing.
+                let area_mm2 = contour.signed_area_mm2.abs();
+                let estimated_s = IroningConfig::estimate_time_s(area_mm2);
+                let full_beads = ironing_pass.generate_ironing_passes(contour, z_mm, h_mm);
+                // Skip the over-budget tail: keep the edge-first prefix within
+                // L_budget = v·cap·A so T_actual ≤ cap·A (see IroningPass::
+                // apply_time_budget; exceeds_time_budget is the tested
+                // predicate for this same comparison).
+                let iron_beads = if estimated_s > ironing_cfg.time_budget_s(area_mm2) {
+                    ironing_pass.apply_time_budget(full_beads, area_mm2)
+                } else {
+                    full_beads
+                };
                 for (i_idx, bead) in iron_beads.into_iter().enumerate() {
                     let meta = PerimeterLoopComponent {
                         island_id: 70_000 + (island_idx as u32 * 1_000) + (i_idx as u32),
@@ -2018,7 +2167,8 @@ impl TesseraStreamingPipeline {
                         has_upper_neighbor: false,
                         has_lower_neighbor: true,
                     };
-                    self.world.spawn_perimeter(meta, bead);
+                    // BROKEN-005: veto ironing passes that leave the solid.
+                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
                 }
             }
         }
@@ -2078,35 +2228,67 @@ impl TesseraStreamingPipeline {
                 ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
             });
 
-            for island in island_order {
-                if let Some(phases) = island_phase_groups.get(&island) {
+            // BROKEN-001: the island-major loop below used to order phases only
+            // *within* each island, so a part island whose centroid sorted first
+            // emitted walls/bridges/infill before the skirt (skirt beads live in
+            // the synthetic 90000+ island namespace, adhesion.rs run_pass). Phase 1
+            // is `Adhesion::Skirt` in the print-order rank table (pipeline.rs
+            // `print_order_rank`, rank 1; only `Purge::*` phase 0 precedes it), so
+            // drain every island's phase-1 group globally first, then emit all
+            // remaining phases island-major as before. Triage:
+            // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
+            let skirt_phase = print_order_rank("Adhesion::Skirt") as usize;
+            let mut schedule: Vec<(u32, usize)> = Vec::new();
+            for island in &island_order {
+                if let Some(phases) = island_phase_groups.get(island) {
+                    if !phases[skirt_phase].is_empty() {
+                        schedule.push((*island, skirt_phase));
+                    }
+                }
+            }
+            for island in &island_order {
+                if let Some(phases) = island_phase_groups.get(island) {
                     for phase in 0..PRINT_ORDER_PHASES {
-                        let group = &phases[phase];
-                        if group.is_empty() {
+                        if phase == skirt_phase || phases[phase].is_empty() {
                             continue;
                         }
-                        let report = planner.plan_layer_travel_from(group.as_slice(), contours, self.last_layer_exit_xy);
-                        for bead in &report.ordered_beads {
-                            if let Some(last_v) = bead.vertices.last() {
-                                self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
-                            }
-                            let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                            let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                                bead,
-                                bead_speed,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                            );
-                            packets.append(&mut seg_pkts);
+                        schedule.push((*island, phase));
+                    }
+                }
+            }
+
+            for (island, phase) in schedule {
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    let group = &phases[phase];
+                    if group.is_empty() {
+                        continue;
+                    }
+                    let report = planner.plan_layer_travel_from(
+                        group.as_slice(),
+                        contours,
+                        self.last_layer_exit_xy,
+                    );
+                    for bead in &report.ordered_beads {
+                        if let Some(last_v) = bead.vertices.last() {
+                            self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
+                        let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
+                        let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                            bead,
+                            bead_speed,
+                            layer_temp_c,
+                            layer_fan_pwm,
+                            &mut self.cumulative_extruder_mm,
+                        );
+                        packets.append(&mut seg_pkts);
                     }
                 }
             }
         } else {
-            // Without travel planning, use island-major ordering: finish all phases of one island
-            // before moving to the next. This respects the print-order matrix within each island
-            // and reduces travel between islands.
+            // Without travel planning: skirt phase first globally (BROKEN-001, see
+            // schedule above), otherwise island-major ordering: finish all phases
+            // of one island before moving to the next. This respects the
+            // print-order matrix within each island and reduces travel between islands.
             use alloc::collections::BTreeMap;
             let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
             for id in layer_entities {
@@ -2146,24 +2328,47 @@ impl TesseraStreamingPipeline {
                 ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
             });
 
-            for island in island_order {
-                if let Some(phases) = island_phase_groups.get(&island) {
+            // BROKEN-001: same island-major defect as the travel-opt branch above:
+            // a part island sorting first would emit walls before the skirt.
+            // Drain every island's skirt phase globally first (rank 1 per
+            // `print_order_rank`; triage docs/audit/BROKEN-001_SKIRT_TRIAGE.md
+            // section 2), then emit the remaining phases island-major.
+            let skirt_phase = print_order_rank("Adhesion::Skirt") as usize;
+            let mut schedule: Vec<(u32, usize)> = Vec::new();
+            for island in &island_order {
+                if let Some(phases) = island_phase_groups.get(island) {
+                    if !phases[skirt_phase].is_empty() {
+                        schedule.push((*island, skirt_phase));
+                    }
+                }
+            }
+            for island in &island_order {
+                if let Some(phases) = island_phase_groups.get(island) {
                     for phase in 0..PRINT_ORDER_PHASES {
-                        for id in &phases[phase] {
-                            if let Some(bead) = self.world.beads.get(id) {
-                                if let Some(last_v) = bead.vertices.last() {
-                                    self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
-                                }
-                                let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                                let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                                    bead,
-                                    bead_speed,
-                                    layer_temp_c,
-                                    layer_fan_pwm,
-                                    &mut self.cumulative_extruder_mm,
-                                );
-                                packets.append(&mut seg_pkts);
+                        if phase == skirt_phase || phases[phase].is_empty() {
+                            continue;
+                        }
+                        schedule.push((*island, phase));
+                    }
+                }
+            }
+
+            for (island, phase) in schedule {
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for id in &phases[phase] {
+                        if let Some(bead) = self.world.beads.get(id) {
+                            if let Some(last_v) = bead.vertices.last() {
+                                self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                             }
+                            let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
+                            let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                                bead,
+                                bead_speed,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                            );
+                            packets.append(&mut seg_pkts);
                         }
                     }
                 }
@@ -2560,25 +2765,62 @@ impl TesseraStreamingPipeline {
         let h_mm = (self.profile.layer_height_mm as f64).max(0.1);
         let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
 
-        let mut all_packets = Vec::new();
+        // Two-pass: first slice every plane (keeping empty planes as air) so
+        // the solid classifier gets true i+k-indexed above/below stacks.
+        // Single-pass on-the-fly slicing leaves next_contours_stack empty,
+        // which used to fall back to "above == current" and hid every roof.
+        let mut all_contours: Vec<Vec<PolygonContour2D>> =
+            Vec::with_capacity(total_layers as usize);
         for layer_idx in 0..total_layers {
             let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
             let segments = horizon.advance_and_slice(triangles, z_layer);
-            let contours = stitch_segments_topological_fixed_point(&segments);
-            if !contours.is_empty() {
-                let layer_pkts = self.execute_full_layer_with_infill_and_supports(
-                    &contours,
-                    triangles,
-                    layer_idx,
-                    total_layers,
-                    LayerInfillSpec {
-                        pattern: self.profile.infill_pattern,
-                        density: self.profile.infill_density,
-                        feedrate_mm_s: 120.0,
-                    },
-                );
-                all_packets.extend(layer_pkts);
+            all_contours.push(stitch_segments_topological_fixed_point(&segments));
+        }
+
+        let n_top = self.profile.solid_layers_top as usize;
+        let n_bottom = self.profile.solid_layers_bottom as usize;
+
+        let mut all_packets = Vec::new();
+        for layer_idx in 0..total_layers {
+            let contours = all_contours[layer_idx as usize].clone();
+            if contours.is_empty() {
+                continue;
             }
+            let mut next_stack = Vec::with_capacity(n_top.max(1));
+            for k in 1..=n_top.max(1) {
+                let ni = layer_idx as usize + k;
+                if ni < all_contours.len() {
+                    next_stack.push(all_contours[ni].clone());
+                } else {
+                    next_stack.push(Vec::new());
+                }
+            }
+            self.next_contours_stack = next_stack;
+            self.next_contours = self.next_contours_stack.first().cloned();
+            let mut prev_stack = Vec::with_capacity(n_bottom.max(1));
+            for k in 1..=n_bottom.max(1) {
+                if (layer_idx as usize) >= k {
+                    let pi = layer_idx as usize - k;
+                    prev_stack.push(all_contours[pi].clone());
+                } else {
+                    prev_stack.push(Vec::new());
+                }
+            }
+            self.previous_contours_stack = prev_stack;
+            self.previous_contours = self.previous_contours_stack.first().cloned();
+
+            let layer_pkts = self.execute_full_layer_with_infill_and_supports(
+                &contours,
+                triangles,
+                layer_idx,
+                total_layers,
+                LayerInfillSpec {
+                    pattern: self.profile.infill_pattern,
+                    density: self.profile.infill_density,
+                    feedrate_mm_s: 120.0,
+                },
+            );
+            all_packets.extend(layer_pkts);
         }
 
         (all_packets, telemetry)
@@ -2797,6 +3039,166 @@ mod tests {
             },
         );
         assert!(!pkts.is_empty());
+    }
+
+    fn run_layer_zero_two_islands(travel_opt: bool) -> Vec<VectraIrQuinticSplinePacket> {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_travel_opt = travel_opt;
+        pipe.profile.adhesion_kind = AdhesionKind::Skirt;
+        pipe.profile.skirt_loops = 2;
+        // Two far-apart part islands: skirt beads live in the synthetic 90000+
+        // island namespace (adhesion.rs `run_pass`) with a mid-board centroid,
+        // so the old island-major loop emitted the nearer part island's walls
+        // before any skirt. See BROKEN-001 triage section 2.
+        let left = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            signed_area_mm2: 400.0,
+        };
+        let right = PolygonContour2D {
+            vertices: vec![
+                [500.0, 500.0],
+                [520.0, 500.0],
+                [520.0, 520.0],
+                [500.0, 520.0],
+            ],
+            signed_area_mm2: 400.0,
+        };
+        pipe.execute_full_layer_with_infill_and_supports(
+            &[left, right],
+            &[],
+            0,
+            10,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
+        )
+    }
+
+    #[test]
+    fn test_skirt_phase_emits_before_part_islands_travel_opt() {
+        // BROKEN-001 proof (travel-opt production path): phase 1
+        // (`Adhesion::Skirt`, role code 9 in the mesh_slicer role-code table)
+        // must drain globally before any part-island phase. Without the drain,
+        // the first packets carry part-wall roles (1/2) from the nearer island.
+        // Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2. Rank table:
+        // pipeline.rs `print_order_rank` (rank 1, only `Purge::*` precedes it).
+        let pkts = run_layer_zero_two_islands(true);
+        assert!(!pkts.is_empty());
+        let first_non_skirt = pkts
+            .iter()
+            .position(|p| p.reserved_pad != 9)
+            .unwrap_or(pkts.len());
+        assert!(
+            first_non_skirt > 0,
+            "travel-opt layer 0 must open with skirt packets (role 9), got role {} first",
+            pkts[0].reserved_pad
+        );
+        assert!(
+            pkts[first_non_skirt..].iter().all(|p| p.reserved_pad != 9),
+            "travel-opt: every skirt packet (role 9) must drain before any part phase; \
+             the far island's skirt loops leaked behind part walls"
+        );
+        assert!(
+            pkts[first_non_skirt..]
+                .iter()
+                .any(|p| p.reserved_pad == 1 || p.reserved_pad == 2),
+            "part walls must still follow the skirt (non-vacuous order check)"
+        );
+        assert!(
+            pkts[first_non_skirt..]
+                .iter()
+                .any(|p| p.reserved_pad == 1 || p.reserved_pad == 2),
+            "part walls must still follow the skirt (non-vacuous order check)"
+        );
+    }
+
+    #[test]
+    fn test_skirt_phase_emits_before_part_islands_no_travel_opt() {
+        // BROKEN-001 proof for the non-travel-opt branch: same global phase-1
+        // drain, same role-9-first expectation as the travel-opt twin above.
+        let pkts = run_layer_zero_two_islands(false);
+        assert!(!pkts.is_empty());
+        let first_non_skirt = pkts
+            .iter()
+            .position(|p| p.reserved_pad != 9)
+            .unwrap_or(pkts.len());
+        assert!(
+            first_non_skirt > 0,
+            "no-travel-opt layer 0 must open with skirt packets (role 9), got role {} first",
+            pkts[0].reserved_pad
+        );
+        assert!(
+            pkts[first_non_skirt..].iter().all(|p| p.reserved_pad != 9),
+            "no-travel-opt: every skirt packet (role 9) must drain before any part phase; \
+             the far island's skirt loops leaked behind part walls"
+        );
+        assert!(
+            pkts[first_non_skirt..]
+                .iter()
+                .any(|p| p.reserved_pad == 1 || p.reserved_pad == 2),
+            "part walls must still follow the skirt (non-vacuous order check)"
+        );
+        assert!(
+            pkts[first_non_skirt..]
+                .iter()
+                .any(|p| p.reserved_pad == 1 || p.reserved_pad == 2),
+            "part walls must still follow the skirt (non-vacuous order check)"
+        );
+    }
+
+    #[test]
+    fn test_skirt_emits_outer_silhouette_only() {
+        // BROKEN-002 proof (call-site depth-0 pre-filter + `generate_skirt`
+        // sign guard): outer hull (depth 0) + CW hole (depth 1, negative area)
+        // + nested counter island (depth 2, positive area, which the sign guard
+        // alone cannot catch). Skirt beads in the world must equal exactly
+        // `skirt_loops` (one outer silhouette) instead of one outline per
+        // contour. Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 3.
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.adhesion_kind = AdhesionKind::Skirt;
+        pipe.profile.skirt_loops = 2;
+        let outer = ccw_rect(0.0, 0.0, 20.0, 20.0);
+        // Up the left side first = CW winding: interior is the void.
+        let hole_vertices = vec![[5.0, 5.0], [5.0, 15.0], [15.0, 15.0], [15.0, 5.0]];
+        let hole_area = PolygonContour2D::compute_signed_area(&hole_vertices);
+        assert!(hole_area < 0.0, "hole fixture must be CW (negative area)");
+        let hole = PolygonContour2D {
+            vertices: hole_vertices,
+            signed_area_mm2: hole_area,
+        };
+        let counter_island = ccw_rect(8.0, 8.0, 12.0, 12.0);
+        let contours = [outer, hole, counter_island];
+        let (depths, _, _) = classify_contour_nesting(&contours);
+        assert_eq!(
+            depths,
+            vec![0, 1, 2],
+            "fixture must nest hull > void > island"
+        );
+        let _ = pipe.execute_full_layer_with_infill_and_supports(
+            &contours,
+            &[],
+            0,
+            10,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
+        );
+        let skirt_beads = pipe
+            .world
+            .beads
+            .values()
+            .filter(|b| b.role_tag == "Adhesion::Skirt")
+            .count();
+        assert_eq!(
+            skirt_beads, 2,
+            "skirt must trace the outer silhouette only (skirt_loops beads), not one outline per contour"
+        );
     }
 
     #[test]
@@ -3479,5 +3881,87 @@ mod tests {
             variable_width_in_void, 0,
             "Arachne fill must never be generated inside a void"
         );
+    }
+
+    #[test]
+    fn test_generating_pass_veto_keeps_valid_drops_stray() {
+        // BROKEN-005: whole-bead veto on a synthetic square contour. The veto
+        // is a pure predicate — it keeps or drops the bead, never splits it,
+        // so closed loops stay closed.
+        let square = ccw_rect(0.0, 0.0, 20.0, 20.0);
+        let contours = [square];
+        let mk_bead = |pts: Vec<[f64; 2]>, role: &'static str| ExtrusionBeadComponent {
+            vertices: pts
+                .into_iter()
+                .map(|p| BeadVertex {
+                    x: p[0],
+                    y: p[1],
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: true,
+            role_tag: role,
+        };
+        // Valid inner bead: every vertex and midpoint well inside the solid.
+        let valid = mk_bead(
+            vec![
+                [5.0, 5.0],
+                [15.0, 5.0],
+                [15.0, 15.0],
+                [5.0, 15.0],
+                [5.0, 5.0],
+            ],
+            "Perimeter::Inner",
+        );
+        assert!(bead_inside_solid(
+            &valid,
+            &contours,
+            GENERATING_PASS_CLEARANCE_MM
+        ));
+        assert!(
+            valid.is_closed_loop,
+            "the veto must never split a closed loop"
+        );
+        // Far-outside bead: vetoed whole (every sample beyond clearance).
+        let stray = mk_bead(
+            vec![
+                [50.0, 50.0],
+                [60.0, 50.0],
+                [60.0, 60.0],
+                [50.0, 60.0],
+                [50.0, 50.0],
+            ],
+            "Perimeter::Outer",
+        );
+        assert!(!bead_inside_solid(
+            &stray,
+            &contours,
+            GENERATING_PASS_CLEARANCE_MM
+        ));
+        // One vertex outside is enough for the whole-bead veto.
+        let straddler = mk_bead(vec![[5.0, 5.0], [50.0, 5.0]], "Infill::Sparse");
+        assert!(!bead_inside_solid(
+            &straddler,
+            &contours,
+            GENERATING_PASS_CLEARANCE_MM
+        ));
+        // Same stray geometry under an exempt role passes through untouched.
+        let skirt = mk_bead(
+            vec![
+                [50.0, 50.0],
+                [60.0, 50.0],
+                [60.0, 60.0],
+                [50.0, 60.0],
+                [50.0, 50.0],
+            ],
+            "Adhesion::Skirt",
+        );
+        assert!(bead_inside_solid(
+            &skirt,
+            &contours,
+            GENERATING_PASS_CLEARANCE_MM
+        ));
     }
 }

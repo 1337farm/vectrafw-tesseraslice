@@ -616,9 +616,11 @@
     }
     #topbar-controls::-webkit-scrollbar { display: none; }
     #topbar-more-menu {
+      /* child of #viewport-topbar (NOT of the overflow-x:auto #topbar-controls,
+         which would clip it) — anchored to the topbar's right edge */
       position: absolute;
-      top: calc(100% + 8px);
-      right: 0;
+      top: calc(100% + 6px);
+      right: 10px;
       display: none;
       flex-direction: column;
       gap: 6px;
@@ -2154,12 +2156,15 @@
             </button>
           </div>
 
-          <!-- Overflow menu: buttons that don't fit are moved here by layoutTopbar() -->
+          <!-- Overflow menu button: buttons that don't fit are moved into the menu by layoutTopbar() -->
           <button id="btn-topbar-more" class="vp-tab-btn" title="More viewport controls" style="display:none;">
             <span class="tb-more-dots">⋯</span>
           </button>
-          <div id="topbar-more-menu"></div>
         </div>
+        <!-- NOTE: the menu must NOT live inside #topbar-controls — that container
+             has overflow-x:auto, which would clip the open dropdown. It is a child
+             of #viewport-topbar (no overflow) and positioned under the ⋯ button. -->
+        <div id="topbar-more-menu"></div>
       </div>
 
       <!-- Live Sliced Layer Streaming Progress Pill -->
@@ -6331,8 +6336,16 @@ const topbarControls = document.getElementById('topbar-controls');
 const btnTopbarMore = document.getElementById('btn-topbar-more');
 const topbarMoreMenu = document.getElementById('topbar-more-menu');
 
+let lastTopbarWidth = -1;
 function layoutTopbar() {
   if (!topbarControls || !btnTopbarMore || !topbarMoreMenu) return;
+  // Guard against ResizeObserver feedback loops: layoutTopbar mutates the DOM,
+  // which re-triggers the observer ("ResizeObserver loop completed with
+  // undelivered notifications" spam on mobile). Only re-layout when the
+  // available width actually changed.
+  const w = topbarControls.clientWidth;
+  if (w === lastTopbarWidth) return;
+  lastTopbarWidth = w;
   // Move everything back into the bar first, then measure.
   while (topbarMoreMenu.firstChild) topbarControls.insertBefore(topbarMoreMenu.firstChild, btnTopbarMore);
   topbarMoreMenu.classList.remove('open');

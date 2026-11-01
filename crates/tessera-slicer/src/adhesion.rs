@@ -69,7 +69,8 @@ impl AdhesionPass {
         Self { config }
     }
 
-    /// Generates N concentric skirt loops offset outward from each first-layer contour.
+    /// Generates N concentric skirt loops offset outward from each OUTER first-layer
+    /// contour. Hole contours and nested inner outlines are skipped (see body).
     pub fn generate_skirt(
         &self,
         contours: &[PolygonContour2D],
@@ -84,6 +85,16 @@ impl AdhesionPass {
 
         for contour in contours {
             if contour.vertices.len() < 3 {
+                continue;
+            }
+            // BROKEN-002: the skirt traces the outer silhouette only. Skip hole and
+            // inner-outline contours (CW winding, negative signed area) exactly like
+            // `generate_brim` does (adhesion.rs:208-214), so internal channels and
+            // cavities never receive offset ghosts. Callers additionally pre-filter
+            // to depth-0 contours (pipeline.rs adhesion call site), which also drops
+            // nested positive-area solids (e.g. letter counters) this sign check
+            // cannot see. Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 3.
+            if contour.signed_area_mm2 <= 0.0 {
                 continue;
             }
 
@@ -973,6 +984,43 @@ mod tests {
             assert_eq!(bead.role_tag, "Adhesion::Skirt");
             assert!(bead.is_closed_loop);
             assert!(bead.vertices.len() >= 4);
+        }
+    }
+
+    #[test]
+    fn test_skirt_skips_hole_contours() {
+        // BROKEN-002 proof: a CW hole contour (negative signed area) must not
+        // receive skirt loops of its own — the skirt traces the outer silhouette
+        // only, mirroring the `generate_brim` exclusion (adhesion.rs:208-214).
+        // Triage: docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 3. Without the
+        // `signed_area_mm2 <= 0.0` guard this yields 2 contours x 3 loops = 6
+        // beads; with it, exactly `skirt_loops` beads from the outer contour.
+        let outer = make_test_square();
+        // Up the left side first = CW winding: interior is the void.
+        let hole_vertices = vec![
+            [105.0, 105.0],
+            [105.0, 115.0],
+            [115.0, 115.0],
+            [115.0, 105.0],
+        ];
+        let hole_area = PolygonContour2D::compute_signed_area(&hole_vertices);
+        assert!(hole_area < 0.0, "hole fixture must be CW (negative area)");
+        let hole = PolygonContour2D {
+            vertices: hole_vertices,
+            signed_area_mm2: hole_area,
+        };
+        let mut cfg = AdhesionConfig::new_default();
+        cfg.kind = AdhesionKind::Skirt;
+        cfg.skirt_loops = 3;
+        cfg.skirt_distance_mm = 5.0;
+
+        let pass = AdhesionPass::new(cfg);
+        let skirt = pass.generate_skirt(&[outer, hole], 0.20, 0.20, 0.45);
+
+        assert_eq!(skirt.len(), 3, "holes must not receive skirt loops");
+        for bead in &skirt {
+            assert_eq!(bead.role_tag, "Adhesion::Skirt");
+            assert!(bead.is_closed_loop);
         }
     }
 

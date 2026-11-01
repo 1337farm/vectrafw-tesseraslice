@@ -19,6 +19,22 @@ path = "test_benchy_prusa_comparison.rs"
 name = "test_geometry_comparison"
 path = "test_geometry_comparison.rs"
 
+[[test]]
+name = "test_slice_viz"
+path = "test_slice_viz.rs"
+
+[[test]]
+name = "test_half_plane"
+path = "test_half_plane.rs"
+
+[[test]]
+name = "test_layer_proof_golden"
+path = "test_layer_proof_golden.rs"
+
+[[test]]
+name = "test_support_minvoid"
+path = "test_support_minvoid.rs"
+
 [dependencies]
 vectra-core = { path = "../crates/vectra-core" }
 vectra-host = { path = "../crates/vectra-host" }

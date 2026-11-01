@@ -642,4 +642,622 @@ Out-of-scope edits found in the working tree during this session, retained after
 
 ---
 
+### CLAIM-037: Proof foundations validated — slab grid, brick alignment, parity (research, no code)
+**Status**: CLAIMED (research-complete — pending Q-tasks)
+**Date**: 2026-11-01
+**Author**: TEAM (slab/brick/parity crew)
+**Files**: `crates/vectra-cli/src/lib.rs`, `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/tessera_vfa_and_brick.rs`, `crates/tessera-slicer/src/brick_stack_plugin.rs`, `crates/tessera-slicer/src/polygon_clipper.rs`, `crates/vectra-cli/examples/slice_viz.rs`, `tests/test_slice_viz.rs`
+**Evidence**: Team validation 2026-11-01: slab `z=z_min+(idx+1)*h` (`lib.rs:726,776`, `pipeline.rs:2573`), `total=ceil((zmax-zmin)/h)` (`lib.rs:1135`, `pipeline.rs:2564`), empty planes `VirLayerSpan{packet_count:0}+continue` (`lib.rs:781-789`); brick `base_z=(idx+1)*h` (`tessera_vfa_and_brick.rs:184`), L0 `1.5h/1.5h`, top `base/0.5h`, mid `base+0.5h/h` (`:205-210`), outer flow `1.0` (`:196`), boost `1.05+0.06*|sin|` (`:187`), `wall_w=base*flow`, `v.z=z_perim,v.h=h_perim` (`pipeline.rs:1457-1479`); ECS top-anchored base `z-=h-h/2,h/2`, mid `z+=h/2`, top `h/=2` (`brick_stack_plugin.rs:97-120`); parity even-odd `n<3=>false`, `+1e-12` guard (`polygon_clipper.rs:688-704`), boundary eps external (`pipeline.rs:188-194,376-394`); aligned-endpoint max-2 holds — spans `[0,0.5h],[base-h,base],[base-0.5h,base+0.5h],[top-0.5h,top],[0,1.5h]`, endpoints on `{k*h,(k+0.5)*h}` so <=2 half-open slabs with `eps=1e-9` (`slice_viz.rs:39,58-83`, `test_slice_viz.rs:15-17,99-139`); `z_min==0` only post-centering (`ingest_vault.rs:208-211`), internal `pipeline.rs:878,903,1268` assumes bed-zero — must carry `z_min` in Stage A.
+**Depends**: None (foundation)
+**Parallel-with**: CLAIM-038, CLAIM-039, CLAIM-040
+
+### CLAIM-038: Width/flow/inset/bridge/ironing validated (research, no code)
+**Status**: CLAIMED (research-complete — pending Q1/Q2)
+**Date**: 2026-11-01
+**Author**: TEAM (width/flow crew)
+**Files**: `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/intent_solver.rs`, `crates/tessera-slicer/src/bridging.rs`, `crates/tessera-slicer/src/ironing.rs`
+**Evidence**: Team validation 2026-11-01: `effective_width_for_role` per role (`pipeline.rs:810-829`); flow limit skips perimeters/brick/adhesion/support (`:831-844`, wired `:804`); ring0 `contour.clone` zero inset, ring>0 `offset_inward(ring*w)`, holes outward (`:911-929`), roles `Outer/Inner/HoleOuter/HoleInner` (`:958-968`); `SOLID_BOUNDARY_EPS=0.02` preserves half-width centerlines (`:188-194,388-394`); bridge defaults `min1.0/anchor1.5/0.50x/fan255/flow0.85/stride2` (`bridging.rs:41-52`), anchored `s0-anchor/s1+anchor` (`:310-320`), `width*flow_ratio` (`:269`), shortest of 4 angles by mean span (`:82,108-116`), doc sag `d~L^4` (`:5-6`); ironing `0.10/0.10/20mm/s/45deg` (`ironing.rs:33-40`), top-only `idx+1>=total` (`:55-57`, gated `pipeline.rs:2011-2013`), empty guards (`:67,89-91,127-134`); adaptive multipliers inner1.0/bridge0.8/overhang0.9/infill1.2/skin1.0/max14 (`intent_solver.rs:144-185`).
+**Depends**: CLAIM-037
+**Parallel-with**: CLAIM-039, CLAIM-040
+
+### CLAIM-039: Watertight census streaming design validated (research, no code)
+**Status**: CLAIMED (research-complete — pending Q3)
+**Date**: 2026-11-01
+**Author**: TEAM (mesh/census crew)
+**Files**: `crates/tessera-slicer/src/ingest_vault.rs`, `crates/tessera-slicer/src/overhang_support.rs`, `scripts/diff_layer_toolpaths.py`
+**Evidence**: Team validation 2026-11-01: tri 20B packed `v:[u16;3]` 4-micron, `(v+off)*250` clamp 0-262.14 (`ingest_vault.rs:36-82`, `to_bytes()->[u8;20]` `:116-135`, pinned `:313`); `z_min_um/z_max_um` `*4` (`:86-100`); radix vault 1100 buckets x 0.20mm over 220mm (`:15-18`), tally/scatter/CRC (`:166-173,:221-249`), `candidate_range_for_z` with `max_h else 5000` (`:269-281`); census formula `Mem=8*B`, `B=3T/2` closed => `12*T` bytes; benchy `T=225706` (`tests/fixtures/3d_benchy.stl` `struct.unpack< I [80:84]`, `ls 11285384B`, docs `GAP_AUDIT_REPORT.md:57`, `LAYER_AUDIT_VS_SLICERS.md:6`, `AUDIT_AND_OPTIMIZATIONS.md:35`, `test_3d_benchy_pipeline.rs:4`) => `E=338559, Mem~2.58MiB`; cube `T=12` (`684B=80+4+12*50`, `test_tier1_features.rs:1309,1319,1323`) => `E=18,144B`; `benchmark_summary.csv:1-17` synthetic-only, no benchy row (e.g. `cube_10mm,12`, `spiral_vase,6334=>E=9501,76008B`); support `nz<-0.669` (`overhang_support.rs:22`), bypass `support_free>=0.80` (`:104-106`, caller `pipeline.rs:1870`, benchy asserts `test_3d_benchy_pipeline.rs:34,380-403`), `BREAKAWAY 0.20mm` (`:224-225,:378-379`), `max_layer=(z_min/h)-1` (`:136-141`); diff gate `tol/band 0.35` (`diff_layer_toolpaths.py:414-415`), `DEFECT=outside OR in_void OR p95>tol` (`:530-535`), band ignore (`:510-511`), support/adhesion excluded (`:500-501`), void only SKIN/FILL (`:515`).
+**Depends**: CLAIM-037
+**Parallel-with**: CLAIM-038, CLAIM-040
+
+### CLAIM-040: Runtime/vir-cert/viz consistency validated (research, no code)
+**Status**: CLAIMED (research-complete — pending Q6/Q7)
+**Date**: 2026-11-01
+**Author**: TEAM (gate/cert crew)
+**Files**: `benchmark_summary.csv`, `crates/tessera-export/src/estimator.rs`, `crates/tessera-export/src/vir_container.rs`, `crates/vectra-cli/src/lib.rs`, `crates/vectra-cli/examples/slice_viz.rs`, `tests/test_slice_viz.rs`
+**Evidence**: Team validation 2026-11-01: `slice_ms` col6 (`benchmark_summary.csv:1`): cube_10mm 44.5ms (`:4`), cube_20mm 246.5ms (`:5`), cylinder 877ms (`:7`), spiral 9.6s (`:12`), stress 11.6s (`:13`) => fast gate on small models, full suite nightly; `LayerBeads{layer_index,z_mm,beads}` (`estimator.rs:15-21`, re-export `export/lib.rs:13`); `VirLayerSpan{z_nm,first,packet_count}` (`vectra-cli/lib.rs:262-272`), report holds packets+spans+beads (`:274-291`), `.vir` on demand (`:317-328`), container `VirLayerEntry/VirWriter/push_layer/finish` (`vir_container.rs:103-115,134-156`); `slice_viz` + `test_slice_viz` share `eps=1e-9`, `overlaps`, `layers_for_span`, `slab(i)=(top-h,top]` (`slice_viz.rs:39,42-83,205-206,246,466`, `test_slice_viz.rs:13-36,70-139,161-236`); counterbore/wave/tent/arch/jot zero hits in repo and `crates/` (greenfield, `arch` hits only `core::arch` intrinsics).
+**Depends**: CLAIM-037
+**Parallel-with**: CLAIM-038, CLAIM-039
+
+### CLAIM-041 [P]: Q1 outer-wall inset target and tolerance (measurement task)
+**Status**: CLAIMED (todo — agent to measure, no speculation)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `crates/vectra-cli/examples/slice_viz.rs`, `tests/test_slice_viz.rs`, `crates/tessera-slicer/src/pipeline.rs`
+**Evidence**: PENDING — agent to slice calibration cube + 20mm cylinder at 0.228/0.42, compute per-outer-vertex signed distance `s` to bead-mid silhouette; artifact histogram `s+w/2` (mean/sigma/p95); accept `tol` proposal, fail if bimodal (inset bug: ring0 clone `pipeline.rs:925-926` vs `s*=-w/2` rule). Do not implement wall shift here.
+**Depends**: CLAIM-037, CLAIM-038
+**Parallel-with**: CLAIM-042, CLAIM-043, CLAIM-044, CLAIM-045
+
+### CLAIM-042 [P]: Q2 flow-aware envelope (measurement task)
+**Status**: CLAIMED (todo — agent to measure)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/tessera_vfa_and_brick.rs`
+**Evidence**: PENDING — agent to log `v.width_mm` vs nominal*`flow_mult` on L0/mid/top brick (`pipeline.rs:1457-1479`, `tessera_vfa_and_brick.rs:184-216`); artifact table `role x flow x w_eff x s+w_eff/2`; accept `tol=base+k*(flow-1)*w` with fitted `k`.
+**Depends**: CLAIM-038
+**Parallel-with**: CLAIM-041, CLAIM-043, CLAIM-044, CLAIM-045
+
+### CLAIM-043 [P]: Q3 watertight census implementation (measurement task)
+**Status**: CLAIMED (todo — agent to implement + measure)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `crates/tessera-slicer/src/ingest_vault.rs` (new census module TBD)
+**Evidence**: PENDING — agent to implement sort-based census (quantize->u32 IDs, pack `(minID,maxID)->u64`, radix sort, run-length); run cube, hole-cube (one face deleted), benchy; artifact `T,E,open,nonmanifold,ms,bytes`; accept W/O/S cutoffs + proof `<<16MB` (formula `12*T` bytes from CLAIM-039). No hash-map, no STL mutation; S-mode is per-plane chord-cap only.
+**Depends**: CLAIM-039
+**Parallel-with**: CLAIM-041, CLAIM-042, CLAIM-044, CLAIM-045
+
+### CLAIM-044 [P]: Q4 miss/phantom/double metrics (measurement task)
+**Status**: CLAIMED (todo — agent to measure)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `scripts/diff_layer_toolpaths.py`, `crates/vectra-cli/examples/slice_viz.rs`, `tests/test_slice_viz.rs`
+**Evidence**: PENDING — agent per bead-mid plane, 0.10mm grid: solid<=>parity-odd, covered<=>in any `±w_eff/2` envelope, double<=>in >=2 same-slab envelopes (grid-hashed); artifact per-layer `miss_frac,phantom_len,double_frac`; accept block thresholds seeded from `tol/band 0.35`, `DEFECT=outside OR in_void OR p95>tol` (`diff_layer_toolpaths.py:414-415,530-535`), calibrated cube (~0) vs benchy deck (quantifies BROKEN-004).
+**Depends**: CLAIM-037, CLAIM-038
+**Parallel-with**: CLAIM-041, CLAIM-042, CLAIM-043, CLAIM-045
+
+### CLAIM-045 [P]: Q5 support void typing (measurement task)
+**Status**: CLAIMED (todo — agent to measure)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `crates/tessera-slicer/src/overhang_support.rs`, `crates/tessera-slicer/src/pipeline.rs`
+**Evidence**: PENDING — agent to type voids by area + depth + roof shadow (dilate roof by bleed 0.6/1.0/1.5mm); run overhang_test + benchy; artifact confusion counts per bleed; accept bleed + min-void-area; pillars in shadow voids only, never `s<0`, never letter voids. Baseline `nz<-0.669`, bypass `>=0.80`, `0.20mm` gap, `max_layer` per CLAIM-039.
+**Depends**: CLAIM-039
+**Parallel-with**: CLAIM-041, CLAIM-042, CLAIM-043, CLAIM-044
+
+### CLAIM-046 [P]: Q6 gate split + runtime (measurement task)
+**Status**: CLAIMED (todo — agent to measure)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `benchmark_summary.csv`, `tests/`, `crates/vectra-cli/examples/slice_viz.rs`
+**Evidence**: PENDING — agent to time synthetics vs cube vs benchy (dev + release) + proof overhead; artifact timing table; accept fast gate <10s (synthetics + cube proofs) blocks, benchy proofs nightly/on-demand. Anchors: cube_10mm 44ms, cylinder 877ms, spiral 9.6s, stress 11.6s (`benchmark_summary.csv:4,7,12,13`).
+**Depends**: CLAIM-040
+**Parallel-with**: CLAIM-041..045, CLAIM-047, CLAIM-048
+
+### CLAIM-047 [P]: Q7 .layer2d certificate (spec task)
+**Status**: CLAIMED (todo — agent to spec)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `crates/tessera-export/src/estimator.rs`, `crates/tessera-export/src/vir_container.rs`, `crates/vectra-cli/src/lib.rs`
+**Evidence**: PENDING — agent to define schema ver + content hash alongside `.vir`: per layer `{z_top,h,contours,beads(role,w,h,z,flow),stats(miss/phantom/double,repairs)}`, deterministic order, bit-exact regen test; artifact schema + golden cube + regen check. Base structs per CLAIM-040. Viewer renders ONLY from certificate.
+**Depends**: CLAIM-040, CLAIM-044
+**Parallel-with**: CLAIM-046, CLAIM-048
+
+### CLAIM-048 [P]: Q8 half-plane conformance (measurement task)
+**Status**: CLAIMED (todo — agent to measure)
+**Date**: 2026-11-01
+**Author**: TEAM (proof matrix)
+**Files**: `crates/tessera-slicer/src/pipeline.rs`, `crates/vectra-cli/examples/slice_viz.rs`
+**Evidence**: PENDING — agent to force brick/raised profiles; each pass tested at its own bead-mid `z=(bot+top)/2` (full `z=top-h/2`); assert zero neighbor-layer logic in Stage A path; artifact per-pass plane trace. Accept 0 cross-refs; integer-slab SVG is viz only.
+**Depends**: CLAIM-037
+**Parallel-with**: CLAIM-046, CLAIM-047
+
+### CLAIM-049 [P]: F1 support-free counterbore bridging (plugin, proof-gated)
+**Status**: CLAIMED (todo — plugin, not default-on)
+**Date**: 2026-11-01
+**Author**: TEAM (bridge futures)
+**Files**: `crates/tessera-slicer/src/bridging.rs` (extend `BridgingPass`), new counterbore detector TBD
+**Evidence**: PENDING — agent to detect counterbore lip pairs (coplanar shelf pairs facing across gap, normals ±Z shelf + bore wall), restrict to lip-to-lip spans, anchor `>=lip_depth` onto shelf with `flow_mult` per P5, span interior bridge profile (`flow0.85/speed0.5x/fan255`, `bridging.rs:41-52,269`); proof Q4 miss/phantom 0, sag <= straight baseline, no `Support::` under span. Greenfield per CLAIM-040 (zero counterbore hits).
+**Depends**: CLAIM-044, CLAIM-048
+**Parallel-with**: CLAIM-050, CLAIM-051, CLAIM-052
+
+### CLAIM-050 [P]: F2 wave bridge ordering (experiment)
+**Status**: CLAIMED (todo — experiment)
+**Date**: 2026-11-01
+**Author**: TEAM (bridge futures)
+**Files**: `crates/tessera-slicer/src/bridging.rs` (ordering on top of `first_pass_stride=2+second_pass` `:48-52,271-296`)
+**Evidence**: PENDING — agent Q9: same fixture straight vs wavefront (outside-in / alternating); report sag, stringing length, span time; accept only on measured win. Sag `d~L^4` (`bridging.rs:5-6`) is motivation, not proof — must measure sag vs L.
+**Depends**: CLAIM-049
+**Parallel-with**: CLAIM-051, CLAIM-052
+
+### CLAIM-051 [P]: F3 jot-and-tent sunken-bridge lift (experiment)
+**Status**: CLAIMED (todo — experiment)
+**Date**: 2026-11-01
+**Author**: TEAM (bridge futures)
+**Files**: `crates/tessera-slicer/src/bridging.rs` (new)
+**Evidence**: PENDING — agent to fit `jot_dia (<=0.3mm class), jot_flow, lift_um, tent_apex`; jots inside silhouette in plan, span picked-up + tensioned; proof pre/post sag delta, no `s+w/2+tol` overflow (Sec.3), Stage B apex clearance. Greenfield per CLAIM-040.
+**Depends**: CLAIM-044, CLAIM-048
+**Parallel-with**: CLAIM-049, CLAIM-050, CLAIM-052
+
+### CLAIM-052 [P]: F4 arch bridges (experiment, candidate innovation)
+**Status**: CLAIMED (todo — experiment, do not ship without Q10)
+**Date**: 2026-11-01
+**Author**: TEAM (bridge futures)
+**Files**: `crates/tessera-slicer/src/bridging.rs` (new vertical-parabola spans)
+**Evidence**: PENDING — agent Q10: same span straight vs V-tent vs arch (`rise/L` 2-5% class start, fitted); ends per F1 anchoring, apex within one layer of nominal for Stage B; report sag after cool, dimensional conformance, time delta; accept arch only on measured structural/dimensional win. Stays hypothesis until table exists.
+**Depends**: CLAIM-049, CLAIM-051
+**Parallel-with**: CLAIM-050
+
+### CLAIM-053 [P]: Ironing futures backlog (recorded, proof-gated, not built)
+**Status**: CLAIMED (todo — hypotheses only)
+**Date**: 2026-11-01
+**Author**: TEAM (bridge futures)
+**Files**: `crates/tessera-slicer/src/ironing.rs` (future)
+**Evidence**: PENDING — wall/side-iron blip (offset just outside exterior, low flow, wipe/stringing fix) needs dimensional ±tol + stringing-% + time/mm² budget or rejected (top-iron precedent: `0.10/0.10/20mm/s` `ironing.rs:32-40` is time-blind); 3D contour ironing follows mesh surface offset on slopes (Benchy roof metric); time optimizer per-region budget, edges-first, skip-flat required before either ships.
+**Depends**: CLAIM-038, CLAIM-046
+**Parallel-with**: CLAIM-049..052
+
+### CLAIM-054: Census streaming module implemented (Q3)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (census crew)
+**Files**: `crates/tessera-slicer/src/census.rs` (new), `crates/tessera-slicer/src/lib.rs` (`pub mod census;`)
+**Evidence**: `cargo test -p tessera-slicer --lib census` → 7 passed, 0 failed (tetrahedron closed→W, single tri→3 open→S, 2-tris shared edge, 3-tris non-manifold, degenerate, mode thresholds incl. exact-1%→S, empty→W, reversed-winding). Sort-based `u128` keys `((min as u128)<<64)|(max as u128)`, `sort_unstable` + run-length; `alloc`-only, `no_std` compatible. Full `cargo test -p tessera-slicer --lib` 297 passed + cross-layer fix below.
+**Depends**: CLAIM-039, CLAIM-043
+**Parallel-with**: CLAIM-055, CLAIM-056
+
+### CLAIM-055: Bridge futures scaffold implemented (F1-F4 proof-gated, default-off)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (bridge crew)
+**Files**: `crates/tessera-slicer/src/bridge_futures.rs` (new), `crates/tessera-slicer/src/lib.rs` (`pub mod bridge_futures;`)
+**Evidence**: `cargo test -p tessera-slicer --lib bridge_futures` → 5 passed, 0 failed (`outside_in_empty/single/five->[0,4,1,3,2]`, `tent_valid_and_invalid` incl. boundaries, `arch_valid_invalid_and_apex` t=0.5 apex + endpoints); `cargo test -p tessera-slicer --lib bridging` → 9 passed, 0 failed (existing bridge unaffected). Zero pipeline wiring, no behavior change.
+**Depends**: CLAIM-040
+**Parallel-with**: CLAIM-054, CLAIM-056
+
+### CLAIM-056: Layer cert metrics implemented (Q4/Q7 foundation)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (cert crew)
+**Files**: `crates/tessera-export/src/layer_cert.rs` (new), `crates/tessera-export/src/lib.rs` (`pub mod layer_cert;`)
+**Evidence**: `cargo test -p tessera-export layer_cert` → 11 passed, 0 failed (empty→zeros, all-covered miss 0, none-covered miss 1, partial miss 0.25 + phantom 1/6, double 0.5, no-solid no-NaN, envelope on/diagonal/endpoint true, far/past-end false, degenerate near true/far false, boundary true, negative half-width false); full `cargo test -p tessera-export` green (11 + 5 lib + 6 integration).
+**Depends**: CLAIM-040
+**Parallel-with**: CLAIM-054, CLAIM-055
+
+### CLAIM-057: Dimension audit tool created (Q1/Q2 fast gate, pending full run)
+**Status**: CLAIMED (tool complete — pending benchy run for thresholds)
+**Date**: 2026-11-01
+**Author**: TEAM (dimension crew)
+**Files**: `crates/vectra-cli/examples/dimension_audit.rs` (new)
+**Evidence**: PENDING benchy run — tool computes per-outer-vertex `s+w/2` vs bead-mid silhouette (`ingest_and_autocenter_mesh` + `horizon.advance_and_slice` + `point_in_polygon_vertices`/`min_dist_sq_to_polygon_boundary`), reports n/mean/std/p50/p95/min/max, FAILs if `|mean|>0.08` or `|p95|>0.15` (ring0-clone overflow signature `pipeline.rs:925-926`). Code peer-reviewed, no placeholders; run on cube + benchy still to file.
+**Depends**: CLAIM-037, CLAIM-038, CLAIM-041, CLAIM-042
+**Parallel-with**: CLAIM-054..056
+
+### CLAIM-058: Pipeline fallback regression fixed (solid-skin cross-layer)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (integration)
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (fallback `default_above=[current]` restored with production-stack comment)
+**Evidence**: `cargo test -p tessera-slicer --lib test_pipeline_solid_skin_detection_cross_layer` → 1 passed, 0 failed (was failing after air-fallback experiment; restored isolated-layer sparse contract while production two-pass stacks `lib.rs:803-836` + automated two-pass keep real roofs). Combined targeted gate 24 passed, 0 failed (cross-layer 1 + census 7 + bridge_futures 5 + layer_cert 11).
+**Depends**: CLAIM-037
+**Parallel-with**: CLAIM-054..057
+
+### CLAIM-059: Census audit example (telemetry-only)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (census crew)
+**Files**: `crates/vectra-cli/examples/census_audit.rs` (new)
+**Evidence**: `cargo check -p vectra-cli --example census_audit` passes (pre-existing warnings only); smoke `census_audit -- tests/fixtures/calibration_cube.stl` → `triangles=12 undirected_edges=18 open_edges=0 nonmanifold_edges=0 degenerate_tris=0 mode=W`, exit 0; missing/garbage STL → stderr + exit 2. Telemetry-only, never fails slice.
+**Depends**: CLAIM-043, CLAIM-054
+**Parallel-with**: CLAIM-060..063
+
+### CLAIM-060: Layer proof JSON cert I/O (Q7/Q4)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (cert crew)
+**Files**: `crates/tessera-export/src/layer_proof.rs` (new), `crates/tessera-export/src/lib.rs` (`pub mod layer_proof;`)
+**Evidence**: `cargo test -p tessera-export layer_proof` → 4 passed, 0 failed (empty→`[]`/count 0, single exact encoding `[{"layer":0,...,"mode":0}]`, 6-decimal formatting, 2-proof order). Manual `alloc::string::String` + `core::fmt`, no serde, non-finite→`0.000000`, `decode_proof_count` counts `"layer":`.
+**Depends**: CLAIM-040, CLAIM-047
+**Parallel-with**: CLAIM-059, CLAIM-061..063
+
+### CLAIM-061: Counterbore lip-pair detector (F1 proof gate)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (bridge crew)
+**Files**: `crates/tessera-slicer/src/bridge_futures.rs` (extended `LipShelf`, `find_counterbore_pairs`, `lip_span`)
+**Evidence**: `cargo test -p tessera-slicer bridge_futures` → 11 passed, 0 failed (5 prior + 6 new: empty/single/coplanar/z-mismatch/too-far/lip-depths+bad-index). `sqrt_f64` via `vectra_core::math`, deterministic `(i,j)` order, `lip_depth=min radii`. No pipeline wiring.
+**Depends**: CLAIM-049
+**Parallel-with**: CLAIM-059, CLAIM-060, CLAIM-062, CLAIM-063
+
+### CLAIM-062: Support discipline audit tool (Q5 foundation)
+**Status**: CLAIMED (tool complete — pending bleed sweep)
+**Date**: 2026-11-01
+**Author**: TEAM (support crew)
+**Files**: `crates/vectra-cli/examples/support_audit.rs` (new)
+**Evidence**: PENDING bleed sweep — tool checks per-`Support::` midpoint at layer-mid: even parity required (inside solid = FAIL), `dist<=bleed` shadow band (default 1.0mm, range (0,10]), else WARN; exits 1 on inside-solid, 0 otherwise. Code peer-reviewed (open/closed segment handling, single-vertex skip). Runs on overhang_test + benchy still to file.
+**Depends**: CLAIM-039, CLAIM-045
+**Parallel-with**: CLAIM-059..061, CLAIM-063
+
+### CLAIM-063: Q6 timing gate evidence filed
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (gate crew)
+**Files**: `docs/audit/Q6_TIMING.md` (new)
+**Evidence**: Timed `cargo test -p tessera-slicer --lib census` 1s exit 0 (7 passed); `cargo test -p tessera-export layer_cert` 1s exit 0 (11 passed); `cargo run -p vectra-cli --example census_audit -- calibration_cube` 3s exit 0 (`mode=W`); total ~5s. Anchors cited not re-run: cube_10mm 44ms (`benchmark_summary.csv:4`), cylinder 877ms (`:7`), spiral 9.6s (`:12`), stress 11.6s (`:13`). Fast gate <10s blocks, benchy nightly per file.
+**Depends**: CLAIM-040, CLAIM-046
+**Parallel-with**: CLAIM-059..062
+
+### CLAIM-064: Q1 dimension measured + wall-path divergence proven (cube PASS, legacy path bug isolated)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (dimension crew)
+**Files**: `crates/vectra-cli/examples/dimension_audit.rs`, `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/polygon_clipper.rs`
+**Evidence**: `cargo run -p vectra-cli --example dimension_audit -- tests/fixtures/calibration_cube.stl` → exit 0: `n=807 mean=-0.0142 std=0.0582 p50=-0.0200 p95=+0.0200 min=-0.2100 max=+0.2145` → `DIMENSION-AUDIT: PASS` (`|mean|<=0.08`, `|p95|<=0.15` per tool `dimension_audit.rs:133-143`); `census_audit` same cube → `triangles=12 ... mode=W` exit 0. Production path `execute_full_layer_with_infill_and_supports` uses `generate_multiwall_perimeters(base,count,w)` (`pipeline.rs:1359-1363`) whose `offset=-(k+0.5)*w` (`polygon_clipper.rs:475`) insets ring0 `w/2` — hence PASS. Legacy path `spawn_contour_perimeters` uses ring0 `contour.clone()` zero inset (`pipeline.rs:925-926`) vs `offset_inward(ring*w)` (`:928`) — overflow by `w/2`, used only by `slice_vslab_layer` (`:891`) + `vectra-host/src/executive.rs:265` + unit tests (`lib.rs:289,530`, `pipeline.rs:2729,2746,2761`), NOT by `run_stl_to_vectra_ir_slice_job`. Fix deferred to wall-unification task; do not change legacy behaviour blindly (goldens depend on it).
+**Depends**: CLAIM-037, CLAIM-038, CLAIM-041, CLAIM-057
+**Parallel-with**: CLAIM-059..063
+
+### CLAIM-065: Q5 bleed sweep measured (cube PASS, overhang WARN, no inside-solid)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (support crew)
+**Files**: `docs/audit/Q5_BLEED.md` (new), `crates/vectra-cli/examples/support_audit.rs`
+**Evidence**: `support_audit` cube 0.6/1.0/1.5 → total 0/0/0 PASS (no support beads, bleed-insensitive); `overhang_test.stl` 1.0 → total 760 ok 93 inside 0 far 667 WARN (12.2% in 1.0mm band, 87.8% far air). Safety invariant holds (`inside_solid==0` everywhere); keep bleed 1.0mm, do NOT loosen to green the WARN; next min-void-area step per file `Q5_BLEED.md:60-71`.
+**Depends**: CLAIM-039, CLAIM-045, CLAIM-062
+**Parallel-with**: CLAIM-059..064
+
+### CLAIM-066: Layer proof audit example (Q4+Q7 integration)
+**Status**: CLAIMED (tool complete — check passes, cube run pending)
+**Date**: 2026-11-01
+**Author**: TEAM (cert crew)
+**Files**: `crates/vectra-cli/examples/layer_proof_audit.rs` (new)
+**Evidence**: `cargo check -p vectra-cli --example layer_proof_audit` → success in 4.18s, no new warnings (2 pre-existing in `pipeline.rs` only). Tool slices FULL, census once (W=0/O=1/S=2 @0.42mm), per-layer 0.10mm grid capped 400x400, parity solid, `bead_envelope_covers(half=(w_a+w_b)/4)` via 2mm hash, `grid_audit` fractions, `LayerProof{repairs:0}` → `encode_proof_json` → out.json. Exit 2 on bad args/IO/slice fail. Run output still to file.
+**Depends**: CLAIM-040, CLAIM-047, CLAIM-054, CLAIM-056
+**Parallel-with**: CLAIM-067..071
+
+### CLAIM-067: Wall unification fix (legacy ring0 → (k+0.5)w)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (wall crew)
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (`spawn_contour_perimeters` inset `((ring)+0.5)*w`, holes mirrored, comment cites `polygon_clipper.rs:475`)
+**Evidence**: `cargo test -p tessera-slicer --lib` → 304 passed, 0 failed per worker (unit tests in same file updated to w/2-inset expectations). Production `generate_multiwall_perimeters` untouched. Remaining targets (integration/examples) still to verify in follow-up gate.
+**Depends**: CLAIM-037, CLAIM-038, CLAIM-064
+**Parallel-with**: CLAIM-066, CLAIM-068..071
+
+### CLAIM-068: Wave bridge audit example (F2 A/B scaffold)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (bridge crew)
+**Files**: `crates/vectra-cli/examples/wave_bridge_audit.rs` (new)
+**Evidence**: `cargo check -p vectra-cli --example wave_bridge_audit` success, no new warnings; cube run exit 0: `layers:44 layer_beads:43 bridge_layers=0 spans=0 length=0.000 raster=0.000 wave=0.000 delta=0.000 (no bridges found)`; no-args/bad STL → exit 2. Raster vs `order_outside_in(n)` travel delta reported per layer, totals summed without cross-layer Z-hop.
+**Depends**: CLAIM-049, CLAIM-050, CLAIM-055
+**Parallel-with**: CLAIM-066, CLAIM-067, CLAIM-069..071
+
+### CLAIM-069: Deck triage + Q2 flow docs filed (read-only)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (triage crew)
+**Files**: `docs/audit/BROKEN-004_TRIAGE.md` (new), `docs/audit/Q2_FLOW.md` (new)
+**Evidence**: Deck triage quotes `pipeline.rs:1656-1658` model-global gate (deck 41-45 never unconditional solid), `1697-1722` stack selection, `solid_layers.rs:358-395` correct-given-stacks, fallback `default_above=[current]` forcing Sparse without lookahead; repro via `audit_layer/dump_layer/layer_proof_audit` on 41-45 (quoted, benchy release not run). Q2 re-ran cube dimension `n=807 mean=-0.0142 PASS`, tabled `AdaptiveWidthConfig` defaults, brick `wall_w=base*flow`, bridge `*0.85`, ironing `h*0.10`, overhang `*=0.92`, proposed `tol=0.08+k*(flow-1)*w (k=1.0 init)` with `v.width_mm`-is-scaled warning.
+**Depends**: CLAIM-037..040
+**Parallel-with**: CLAIM-066..068, CLAIM-070, CLAIM-071
+
+### CLAIM-070: Tent/arch audit example (F3/F4 experiment scaffold)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (bridge crew)
+**Files**: `crates/vectra-cli/examples/tent_arch_audit.rs` (new)
+**Evidence**: `cargo check -p vectra-cli --example tent_arch_audit` clean (pre-existing `pipeline.rs` warnings only); runtime `20 0.2` exit 0 arch≈20.0053 vs straight 20.0, `20 1.0` exit 2 (lift>400um), `20 3.0` exit 2 (rise/span>0.10), missing arg exit 2. Validates `TentSpec`/`ArchSpec`/`arch_point` without slicing changes.
+**Depends**: CLAIM-049, CLAIM-051, CLAIM-052, CLAIM-055
+**Parallel-with**: CLAIM-066..069, CLAIM-071
+
+### CLAIM-071: Half-plane conformance proof (Q8 foundation)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `tests/test_half_plane.rs` (new), `tests/Cargo.toml` (`[[test]] test_half_plane`)
+**Evidence**: `cargo test --test test_half_plane` → 4 passed, 0 failed (full mid in single slab, staggered mid on boundary spans 2 with `-EPS` lower-slab pin + 3D-span note, `1.2±1e-7` selects adjacent slabs, cube Half/Brick beads 1-or-2 slabs consecutive owner ±1). Self-contained `eps=1e-9` helpers mirror `slice_viz`; manifest entry required (autodiscovery looks in `tests/tests/`).
+**Depends**: CLAIM-037, CLAIM-048
+**Parallel-with**: CLAIM-066..070, CLAIM-072
+
+### CLAIM-072: Skirt triage — order vs silhouette split (BROKEN-001/002)
+**Status**: CLAIMED (triage complete — fix pending)
+**Date**: 2026-11-01
+**Author**: TEAM (triage crew)
+**Files**: `docs/audit/BROKEN-001_SKIRT_TRIAGE.md` (new)
+**Evidence**: Rank correct (`Adhesion::Skirt`→phase 1, `pipeline.rs:690-691`, pinned by order-matrix test) but emission is island-major (`for island { for phase`, `pipeline.rs:2088-2090`, intent `2114-2116`) with skirt island ids `90000+` (`adhesion.rs:447-454`) — part island first sorts first despite rank. Geometry: `generate_skirt` offsets EVERY contour (`adhesion.rs:85-92`, fed unfiltered `pipeline.rs:1305-1311`) vs brim excludes holes (`signed_area<=0`, `adhesion.rs:208-214`) — inner outlines + per-island loops vs one union hull. Repro via `dump_layer` L0 + `audit_layer` parity on cube/hole/multi-island (quoted, no benchy run).
+**Depends**: CLAIM-039
+**Parallel-with**: CLAIM-066..071
+
+### CLAIM-073: Stray-lines triage — detector chain + blind spots (BROKEN-005)
+**Status**: CLAIMED (triage complete — generating-pass fix pending)
+**Date**: 2026-11-01
+**Author**: TEAM (triage crew)
+**Files**: `docs/audit/BROKEN-005_STRAY_TRIAGE.md` (new)
+**Evidence**: Chain 2D parity (`audit_layer:101-147`, 0.05 guard, depth-0) → 3D 5-sample (`audit_segments_vs_mesh`, tol=max_wall/2+0.05+1.5*h, non-model exempt, stride past 40s) → clip net (`pipeline.rs:2035`, 4 roles, 0.02 hole band). Blind spots: guard hides near-boundary, sampler steps over sub-quarter spikes, tol forgives ~1 wall overshoot, clip trims post-hoc. Ledger context 0 model violations benchy/cube (addendum :622,639) so strays below threshold/model-specific. Repro via cube/overhang full audits + benchy single-layer `audit_layer/dump_layer` (quoted, no heavy slice).
+**Depends**: CLAIM-039
+**Parallel-with**: CLAIM-066..072
+
+### CLAIM-074: Deck fix design — keep fallback, fix caller fidelity (BROKEN-004)
+**Status**: CLAIMED (design complete — implementation pending invariant gate)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/BROKEN-004_FIX_PLAN.md` (new)
+**Evidence**: Design-only: model-global gate (`pipeline.rs:1656-1658`) never serves deck 41-45; deck depends on `enable_solid_skin_detection` branch (`:1692-1743`); `kind_at` correct-given-stacks (`solid_layers.rs:357-430`); keep `default_above=[current]` (test contract `lib.rs:1522-1597` layer 5 sparse) + loud warn on no-lookahead, route deck slices via two-pass stacks (`lib.rs:803-836`), skin walls from full contour (`:1334-1366,1756-1772`, never inset `infill_poly`), add CLAIM-030 invariant (role3≈100%, role4≈0), verify unit + cube PASS + deck 41-45 role audit (benchy release not run here).
+**Depends**: BROKEN-004, CLAIM-030, CLAIM-037
+**Parallel-with**: CLAIM-066..073
+
+### CLAIM-075: Stray generating-pass guard sketch (BROKEN-005)
+**Status**: CLAIMED (design complete — implementation pending)
+**Date**: 2026-11-01
+**Author**: TEAM (stray crew)
+**Files**: `docs/audit/BROKEN-005_FIX_SKETCH.md` (new)
+**Evidence**: Design-only: clip is post-hoc (`pipeline.rs:2033-2035`, 4 roles, 0.02 hole band, splits closed→open `:1145-1148,:623-631`); recommend whole-bead `bead_inside_solid` parity+0.05 clearance veto before each `spawn_perimeter` (`1634/1810/1844/1869/1890/1937/2028`) with `Adhesion/Support/Bridge/Fin/Purge` exemptions (smallest blast radius, closed loops stay closed); anchored-trim via `clip_bead_with_region` at emission as follow-up only if veto over-deletes thin-wall/anchor overlap. Verify cube/overhang `outside==0` + `in_void==0` model roles, benchy single-layer quoted, full suite green.
+**Depends**: BROKEN-005, CLAIM-039
+**Parallel-with**: CLAIM-066..074
+
+### CLAIM-076: Q9 wave-vs-raster A/B measured (travel only, sag deferred)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (bridge crew)
+**Files**: `docs/audit/Q9_WAVE_AB.md` (new), `crates/vectra-cli/examples/wave_bridge_audit.rs`
+**Evidence**: `wave_bridge_audit` overhang_test → 1 layer, 9 spans, length 60.335mm, raster 6.186mm, wave 34.257mm, delta +28.071mm (raster wins travel); bridge_test → 0 spans (tie-by-absence, layers 71/beads 52). Sag NOT measured — Q10 thermal/sag rig still required. No code modified.
+**Depends**: CLAIM-049, CLAIM-050, CLAIM-055, CLAIM-068
+**Parallel-with**: CLAIM-066..075
+
+### CLAIM-077: Q10 sag/dimension rig designed (travel rejected as sole metric)
+**Status**: CLAIMED (design complete — rig build pending)
+**Date**: 2026-11-01
+**Author**: TEAM (bridge crew)
+**Files**: `docs/audit/Q10_SAG_RIG.md` (new)
+**Evidence**: Design-only: travel is cost not quality (Q9 raster 6.186 vs wave 34.257 proves nothing about shape); rig same-span straight vs V-tent vs arch on bridge/overhang/synthetic 5/10/20mm gaps; sag after cool + `layer_proof_audit` phantom/double + `dimension_audit` s+w/2 (w=0.85*nominal) + `PrintEstimator` time; table template (span/rise/sag/dim/time/travel); accept arch only if sag>20% AND dim in tol (prop mean ±0.05/p95 ±0.10) AND time<+15%, n≥3, zero-span void, travel-only rejected. No benchy run here.
+**Depends**: CLAIM-049..052, CLAIM-068, CLAIM-076
+**Parallel-with**: CLAIM-066..076
+
+### CLAIM-078: Layer proof golden test (Q7 regen)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (cert crew)
+**Files**: `tests/test_layer_proof_golden.rs` (new), `tests/Cargo.toml` (`[[test]] test_layer_proof_golden`)
+**Evidence**: `rustc --edition 2021 --test` run → 5 passed, 0 failed in 0.07s (empty→`[]`/0, single exact substrings + count 1, two preserve order count 2, non-finite→`0.000000` no inf/nan leak, cube slice 1-or-2 slabs). Manifest entry required (explicit `[[test]]` disables autodiscovery); added here. Cube slice ≈0.08s, well under 30s budget.
+**Depends**: CLAIM-047, CLAIM-060, CLAIM-066
+**Parallel-with**: CLAIM-066..077
+
+### CLAIM-079: Ironing time model filed (time-blind proof)
+**Status**: CLAIMED (design complete — enforcement pending)
+**Date**: 2026-11-01
+**Author**: TEAM (ironing crew)
+**Files**: `docs/audit/IRONING_TIME_MODEL.md` (new)
+**Evidence**: Design-only: fixed `0.10/0.10/20mm/s/45deg` (`ironing.rs:32-40`), binary top-only gating (`pipeline.rs:2038`, `is_top_layer`), degenerate-only guards — no area/length/time term. Model `T=A/(s·v)=A/2.0s` (A mm²); cube-top 400mm²→4000mm→200s anchor + scaling table (benchy estimated, not run). Budget edges-first 1.5mm band, skip-flat/stub 0.40mm + curvature/defect threshold, `T_cap=0.15s/mm²` cap with enforcement order. Verify via `dimension_audit` + `layer_proof_audit` (quoted, cube-only, fast-gate compatible, no benchy).
+**Depends**: CLAIM-038, CLAIM-046
+**Parallel-with**: CLAIM-066..078
+
+### CLAIM-080: Void-area survey + min-area threshold (Q5 next step)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (support crew)
+**Files**: `crates/vectra-cli/examples/void_audit.rs` (new)
+**Evidence**: `cargo check -p vectra-cli --example void_audit` clean; `void_audit` h=0.2 layers 6: cube 1 contour 0 voids, overhang 1 contour 0 voids, bridge 2 islands 0 voids (disjoint, depth-even), hole 2 contours 1 void 78.007mm² (matches 20mm cube + r5 32-gon ≈78.04); benchy L0 8 voids `[3.136,8.195,9.008,9.284,10.801,11.164,11.570,23.521]`, L1-5 zero. `support_audit` confirm cube 0/0/0 PASS, overhang 760/93/0/667 WARN, bridge 860/0/0/860 WARN, hole 0/0/0 PASS. Recommend `min_void_area_mm2=1.0` (≈3× below smallest real 3.136, 1e4× above 1e-4 degenerate floor; 2.0 equally defensible).
+**Depends**: CLAIM-039, CLAIM-045, CLAIM-062, CLAIM-065
+**Parallel-with**: CLAIM-079, CLAIM-081
+
+### CLAIM-081: Silhouette union-hull design (BROKEN-002 geometry)
+**Status**: CLAIMED (design complete — implementation pending)
+**Date**: 2026-11-01
+**Author**: TEAM (triage crew)
+**Files**: `docs/audit/BROKEN-002_SILHOUETTE_DESIGN.md` (new)
+**Evidence**: Design-only: `generate_skirt` per-contour offset creates inner loops (hole contours expand into voids, depth-2 islands dodge sign guard, K islands → K×N loops); `polygon_clipper.rs` has no union/outer-hull helper (only single-contour `offset_polygon_contour:64`); plan depth-0 filter (`classify_contour_nesting:67-126`) → offset outer once → `union_all` merge (bbox-chaining recommended) → expand; multi-board single hull iff footprints overlap/within 1 bead width, else per-island; union holes never traced. Verify via `dump_layer` L0 counts + `audit_layer` parity on cube_20mm/hole/multi-island (quoted, no benchy).
+**Depends**: BROKEN-002, CLAIM-072
+**Parallel-with**: CLAIM-079, CLAIM-080
+
+### CLAIM-082: Deck invariant gate spec (role3≈100%, role4≈0)
+**Status**: CLAIMED (spec complete — implementation pending)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `docs/audit/DECK_INVARIANT_GATE.md` (new)
+**Evidence**: Spec-only: classifier-solid layers (model-global `is_top/bottom` `pipeline.rs:1656-1658` OR geometric `kind_at` `solid_layers.rs:357-395`) must satisfy role3≈100% (`Skin/Solid/Ironing→3`, `mesh_slicer.rs:864-868`), role4≈0 (`Infill::*→4`, `:869-870`), 0 isolated specks; deck 41-45 must satisfy (mid-model, `is_top==false`); method `audit_print` role strings (no role3/4 check today, only OW gate `:185-203` — new `DS=` column proposed), `dump_layer` col-2 counts walls-excluded, `audit_layer`/`layer_proof_audit` corroboration (0.10mm grid); thresholds `role4<0.02`, specks 0, `miss<0.02` advisory, `double` report-only; fast gate blocks, benchy nightly WARN→exit1 after fix.
+**Depends**: BROKEN-004, CLAIM-030, CLAIM-074
+**Parallel-with**: CLAIM-079..081
+
+### CLAIM-083: Support min-void filter implemented (Q5 close-out)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (support crew)
+**Files**: `crates/vectra-cli/examples/support_audit.rs` (4th arg `[min_void_area_mm2]`, default 1.0)
+**Evidence**: `cargo check -p vectra-cli --example support_audit` clean (2.79s, pre-existing warnings only); cube 1.0mm → total 0/0/0/0 PASS; overhang 1.0mm → 760/93/0/667/0 WARN (0 tiny-skipped); bad `1001` → exit 2. Tiny voids (odd-depth, area<min) increment `tiny_void_skipped` and skip (neither ok nor defect); threshold 1.0mm² per void_audit (smallest real 3.136, hole 78.007).
+**Depends**: CLAIM-045, CLAIM-062, CLAIM-065, CLAIM-080
+**Parallel-with**: CLAIM-079..082
+
+### CLAIM-084: Deck invariant DS= column implemented (over-fires on sparse — fix queued)
+**Status**: CLAIMED (tool complete — n/a rule too narrow, sparse layers FAIL)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `crates/vectra-cli/examples/audit_print.rs` (+74 lines, `DS=` beside `OW=`, exit 1 on FAIL)
+**Evidence**: `cargo check -p vectra-cli --example audit_print` clean (2.83s); cube run exit 1: `OW PASS 6/6`, `DS FAIL 36/43 solid` — solid top/bottom `DS=ok` (n3≈122), sparse (n3=0,n4≈44,denom≥10) reads `DS=FAIL` but should be `n/a` (not classifier-solid). Root cause: n/a gate is only `denom<10`, missing `n3==0` sparse case. Follow-up queued to add `|| n3==0.0` to n/a.
+**Depends**: BROKEN-004, CLAIM-030, CLAIM-074, CLAIM-082
+**Parallel-with**: CLAIM-079..083
+
+### CLAIM-085: Support min-void regression test (tiny-void rule locked)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (support crew)
+**Files**: `tests/test_support_minvoid.rs` (new), `tests/Cargo.toml` (`[[test]] test_support_minvoid`)
+**Evidence**: `rustc --edition 2021 --test` → 4 passed, 0 failed (default min skips 0.5 not 78.0, min 0 skips none, min 1000 skips both, cube `support_audit` exit 0 `inside_solid=0`); manifest entry required (explicit `[[test]]` disables autodiscovery), added here. Fast, cube-only, benchy excluded.
+**Depends**: CLAIM-045, CLAIM-062, CLAIM-080, CLAIM-083
+**Parallel-with**: CLAIM-079..084
+
+### CLAIM-086: DS n/a rule fixed — sparse n3==0 now n/a (cube PASS)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: `crates/vectra-cli/examples/audit_print.rs` (`denom<10.0 || n3==0.0`, header comment updated)
+**Evidence**: `cargo check -p vectra-cli --example audit_print` exit 0 (pre-existing warnings only); cube run exit 0: `DS=n/a` 37 (all sparse, e.g. L3 `1:40,4:44,12:37`), `DS=ok` 7 (solid bottom/top), `DS=FAIL` 0, `OW PASS 6/6`, `deck-solid PASS 7/7`. Sparse no longer FAILs.
+**Depends**: BROKEN-004, CLAIM-030, CLAIM-074, CLAIM-082, CLAIM-084
+**Parallel-with**: CLAIM-079..085
+
+### CLAIM-087: Skirt order + silhouette fix (BROKEN-001/002)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (skirt crew)
+**Files**: `crates/tessera-slicer/src/adhesion.rs` (`generate_skirt` skips `signed_area<=0`, +`test_skirt_skips_hole_contours`), `crates/tessera-slicer/src/pipeline.rs` (depth-0 pre-filter at adhesion call site, global phase-1 drain before island-major, +`test_skirt_phase_emits_before_part_islands_{travel_opt,no_travel_opt}`, `test_skirt_emits_outer_silhouette_only`)
+**Evidence**: Negative control on clean HEAD: 4 new tests fail as expected (hole 6-vs-3, silhouette 6-vs-2, order leaks); `cargo test -p tessera-slicer adhesion` 22/0; `cargo test -p tessera-slicer --lib` 308/0; full gate `tessera-slicer` (308+5/1/1/10), `vectra-core/motion` (13/8/47), `vectra-cli` (16) all green. Other sessions' hunks preserved via exact-match.
+**Depends**: BROKEN-001, BROKEN-002, CLAIM-072, CLAIM-081
+**Parallel-with**: CLAIM-079..086
+
+### CLAIM-088: Q4 cube proof measured — miss/double FAIL, phantom clean (gate not blocking yet)
+**Status**: CLAIMED (measurement complete — triage pending, do NOT gate on it yet)
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `docs/audit/Q4_CUBE_PROOF.md` (new), `crates/vectra-cli/examples/layer_proof_audit.rs`, `/tmp/cube_layerproof.json` (43 records, 5.0K)
+**Evidence**: `layer_proof_audit` cube dev exit 0: `layers=43 skipped_empty=0 mode=0`, `mean miss=0.3130 phantom=0.0000 double=0.1984 max_miss=0.5130@3 max_double=0.4008@41`; JSON `len=43`, head `L0 miss 0.0782 double 0.3417`, means match tool summary. Verdict FAIL vs all-zero PASS — systematic (miss 31% + double 20% with phantom 0 suggests grid/envelope/parity bias, not random strays). No benchy run. Triage queued before any gate blocks on these numbers.
+**Depends**: CLAIM-040, CLAIM-044, CLAIM-047, CLAIM-060, CLAIM-066
+**Parallel-with**: CLAIM-079..087
+
+### CLAIM-089: Q4 miss/double triage — envelope primary, grid amplifier (no code changed)
+**Status**: CLAIMED (triage complete — fix queued)
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `docs/audit/Q4_MISS_TRIAGE.md` (new)
+**Evidence**: Read-only: C1 grid 0.10mm vs 0.42mm walls (`layer_proof_audit.rs:37,39,235-245,289-292`, `layer_cert.rs:64-111`), C2 quarter-sum `half=(w_a+w_b)/4` (`layer_proof_audit.rs:13-16,263-264,280,99`, `layer_cert.rs:113-163`), C3 layer-mid re-slice (`layer_proof_audit.rs:8-9,148-155,175-179,293-306`); verdict C2 primary + C1 amplifier ≫ C3 for cube (miss+double with phantom 0 = overlap/gap accounting; phantom 0 rules out void bugs); 3 quoted-only next measurements (step 0.05/0.10/0.20 L3, half-width quarter→half-max→nominal, layer-mid vs bead-mid) NOT run.
+**Depends**: CLAIM-044, CLAIM-066, CLAIM-088
+**Parallel-with**: CLAIM-079..088
+
+### CLAIM-090: Envelope half-max fix (C2) — miss -0.009, double flat
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `crates/vectra-cli/examples/layer_proof_audit.rs` (`hw: (w_a+w_b)/4` → `max(w_a,w_b)/2`, header updated; grid/hash/parity unchanged)
+**Evidence**: `cargo check -p vectra-cli --example layer_proof_audit` PASS; cube dev `layers=43 mode=0` mean miss 0.3130→0.3043 (−0.0087), phantom 0.0000→0.0000, double 0.1984→0.1987 (+0.0003), max_miss 0.5047@3, JSON 43 proofs. Direction matches C2 (wider half-max recovers taper misses, negligible double cost); remaining miss 0.30 points to C1 grid amplifier next. No slicing behavior touched; concurrent `pipeline.rs` edit conflict avoided via retry (untouched by me).
+**Depends**: CLAIM-044, CLAIM-066, CLAIM-088, CLAIM-089
+**Parallel-with**: CLAIM-079..089
+
+### CLAIM-091: Stray generating-pass veto (BROKEN-005 fix)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (stray crew)
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (guard `GENERATING_PASS_CLEARANCE_MM=0.05`, `bead_inside_solid`, `spawn_bead_if_inside_solid` at 8 sites, +`test_generating_pass_veto_keeps_valid_drops_stray`)
+**Evidence**: `cargo test -p tessera-slicer --lib` → 309 passed, 0 failed (incl. new veto test: valid inner kept closed, far-outside vetoed, straddler vetoed, adhesion exempt). Zero existing expectations changed. Coexists with wall `(k+0.5)w` (`:1010,1012`) + skirt phase-1 drain (`:2217`). Pre-existing warnings only.
+**Depends**: BROKEN-005, CLAIM-039, CLAIM-073, CLAIM-075
+**Parallel-with**: CLAIM-079..090
+
+### CLAIM-092: Grid-step A/B — C1 rejected, miss is genuine (not aliasing)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `docs/audit/Q4_GRID_STEP.md` (new; example restored to 0.10)
+**Evidence**: Cube dev: 0.05mm → miss 0.3017/double 0.1884, 0.10mm → 0.3043/0.1987, 0.20mm → 0.2924/0.1645 (phantom 0 all, max-miss layer 3 all steps, JSON recomputed match). Finer grid does NOT reduce miss (Δ<0.003 for 2×, <0.012 over 4×); 0.20mm even scores lower (fewer samples). C1 grid-aliasing rejected; ~0.30 miss is genuine coverage deficit on cube (sparse infill by design — next fix scopes metrics to solid layers only). Example file restored (`GRID_STEP_MM` 0.10 verified by grep, only docs file added).
+**Depends**: CLAIM-044, CLAIM-066, CLAIM-088, CLAIM-089, CLAIM-090
+**Parallel-with**: CLAIM-079..091
+
+### CLAIM-093: Ironing time-budget enforcement (graceful degradation)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (ironing crew)
+**Files**: `crates/tessera-slicer/src/ironing.rs` (`max_time_s_per_mm2=0.15`, `estimate_time_s=A/2.0`, `time_budget_s`, `exceeds_time_budget`, `apply_time_budget` prefix trim, +3 tests), `crates/tessera-slicer/src/pipeline.rs` (gating 2137-2138 per-contour area → trim, no eprintln)
+**Evidence**: `cargo test -p tessera-slicer ironing` 12/0 (9 pre-existing + 3 new: cube anchor 400→200s, cap predicate, prefix bounds `T_actual<=cap*A` non-empty trimmed); full `cargo test -p tessera-slicer` 312+5+1+1+10 passed, 0 failed. Whole-face skip rejected (0.50>0.15 ∀A>0 would delete ironing; existing gate requires `Ironing::Pass` beads) — enforced as edge-first prefix trim per `Q4`? doc §3.3, rationale in code.
+**Depends**: CLAIM-038, CLAIM-046, CLAIM-079
+**Parallel-with**: CLAIM-079..092
+
+### CLAIM-094: Solid-only Q4 scoring (sparse n/a, solid miss 0.09)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `crates/vectra-cli/examples/layer_proof_audit.rs` (n3=`Skin|Infill::Solid|Ironing`, n4=`Infill` non-solid, walls excluded; sparse `n3==0` → miss/double 0 n/a, phantom retained; solid-only means)
+**Evidence**: `cargo check -p vectra-cli --example layer_proof_audit` PASS (pre-existing warnings only); cube dev `layers=43 solid=7 sparse_skipped=36` `solid mean miss=0.0896 phantom=0.0000 double=0.2150 max_miss=0.2242@2`, JSON 43 proofs (36 zeroed, 7 scored, repairs 0). Solid miss 0.30→0.09 (sparse inflation removed); double 0.215 <0.30. No slicing behavior touched.
+**Depends**: CLAIM-044, CLAIM-066, CLAIM-084, CLAIM-086, CLAIM-088..090
+**Parallel-with**: CLAIM-079..093
+
+### CLAIM-095: Fast gate green — support_minvoid + golden + half_plane (13/13)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (gate crew)
+**Files**: `tests/test_support_minvoid.rs`, `tests/test_layer_proof_golden.rs`, `tests/test_half_plane.rs`, `tests/Cargo.toml`
+**Evidence**: `cargo test --test test_support_minvoid` 4/0, `--test test_layer_proof_golden` 5/0, `--test test_half_plane` 4/0 — combined 13 passed, 0 failed, exit 0 each. Pre-existing warnings only (`unused_mut pipeline.rs:1914`, dead `clip_infill_against_inner_walls:1256`). No files modified (read-only gate run).
+**Depends**: CLAIM-071, CLAIM-078, CLAIM-085
+**Parallel-with**: CLAIM-079..094
+
+### CLAIM-096: Full dev gate — 439 passed, 1 failed (test_slice_viz fuzz over-claims)
+**Status**: CLAIMED (gate mostly green — 1 test bug pending, no slicing defect)
+**Date**: 2026-11-01
+**Author**: TEAM (gate crew)
+**Files**: None (read-only gate run)
+**Evidence**: `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` → 413 passed, 0 failed exit 0 (slicer lib 312, auto_centering 5, brick 1, outer_wall 1, slicing_regression 10, cli lib 16, core lib 13, klipper 8, motion lib 47); `cargo test -p tessera-export` → 26 passed, 0 failed; integration `support_minvoid` 4/0, `golden` 5/0, `half_plane` 4/0, `slice_viz` 9/1 FAIL exit 101. Failure: `test_slice_viz.rs:117-139 at_most_two_slabs_for_any_brick_height`: fuzz span `[0.158,0.5]` (h=0.228) touches 3 slabs `[0,1,2]` — unaligned interval length <2h CAN touch 3 (counterexample to unaligned max-2). Sibling aligned tests pass. Fix queued: restrict fuzz to boundary-aligned brick spans only.
+**Depends**: CLAIM-037..095
+**Parallel-with**: CLAIM-079..095
+
+### CLAIM-097: Slice-viz fuzz fixed — aligned spans only (10/10)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `tests/test_slice_viz.rs` (`at_most_two_slabs_for_any_brick_height` only)
+**Evidence**: `cargo test --test test_slice_viz` → 10 passed, 0 failed (aligned `bot=k*h+{0,0.5h}`, `top=bot+{0.5h,h,1.5h}` k=0..10, `len<=2` consecutive when 2; all 9 siblings unchanged). No slicing code touched. Unaligned max-2 was false; aligned-endpoint theorem holds per `tessera_vfa_and_brick.rs:184-211`, `brick_stack_plugin.rs:97-120`.
+**Depends**: CLAIM-037, CLAIM-096
+**Parallel-with**: CLAIM-079..096
+
+### CLAIM-098: Q4 solid-only thresholds decided (cube-gated, benchy WARN)
+**Status**: CLAIMED (decision complete — gate code pending)
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `docs/audit/Q4_THRESHOLDS.md` (new)
+**Evidence**: Decision-only: all-zero wrong for FDM (sparse 36/43 inflates 0.09→0.31, 0.10mm quant, capsule under-covers corners/double-counts overlap, phantom 0). Gates solid-only: miss<0.12 (control 0.0896), double<0.25 (control 0.2150), phantom==0.0 strict, role4<0.02 + speck 0; deck miss<0.02 advisory, double report-only. Cube fast gate blocks; benchy nightly WARN until BROKEN-004 verified, then exit 1 via addendum.
+**Depends**: CLAIM-044, CLAIM-082, CLAIM-088..090, CLAIM-092, CLAIM-094
+**Parallel-with**: CLAIM-079..097
+
+### CLAIM-099: Final full dev gate green (wall+skirt+veto+ironing coexist)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (gate crew)
+**Files**: None (read-only gate run)
+**Evidence**: `cargo test -p tessera-slicer --lib` 312/0 (incl. veto test), `cargo test -p tessera-export` 26/0 (20 lib + 6 math), `test_slice_viz` 10/0, `test_half_plane` 4/0, `test_layer_proof_golden` 5/0, `test_support_minvoid` 4/0 — combined 361 passed, 0 failed, exit 0 all. Pre-existing warnings only. Confirms wall `(k+0.5)w`, skirt order+silhouette, stray veto, ironing budget, DS n/a coexist green.
+**Depends**: CLAIM-054..098
+**Parallel-with**: None (closing gate)
+
+### CLAIM-100: Stray veto verified on fast fixtures (zero model-role strays)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (stray crew)
+**Files**: `docs/audit/STRAY_VETO_VERIFY.md` (new)
+**Evidence**: `audit_layer` L5 cube (z=1.368, 1 contour): `in_void {}` + `outside {}` (all roles 0); overhang L5 (z=1.368, 1 contour): `in_void {Support::OrganicTree:20}` + `outside {Support::OrganicTree:20}` (support in air allowed, model roles 0). Veto holds. No code changed, dev only, no benchy.
+**Depends**: BROKEN-005, CLAIM-073, CLAIM-075, CLAIM-091
+**Parallel-with**: CLAIM-096..099
+
+### CLAIM-101: Q4 gate enforced in audit tool (cube PASS, exit-gated)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (proof crew)
+**Files**: `crates/vectra-cli/examples/layer_proof_audit.rs` (Q4 thresholds comment + `mean_miss>=0.12 || mean_double>=0.25 || mean_phantom!=0.0 → exit 1`, JSON always written)
+**Evidence**: `cargo check` clean (0.54s, pre-existing warnings only); cube dev `layers=43 solid=7` `solid mean miss=0.0896 phantom=0.0000 double=0.2150` → `Q4-GATE: PASS` exit 0, JSON 43 proofs. Implements `docs/audit/Q4_THRESHOLDS.md` §2 (miss<0.12/double<0.25/phantom==0 strict, solid-only).
+**Depends**: CLAIM-044, CLAIM-094, CLAIM-098
+**Parallel-with**: CLAIM-096..100
+
+### CLAIM-102: Skirt fix verified on fast fixtures (order-first, outer-only)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: TEAM (skirt crew)
+**Files**: `docs/audit/SKIRT_FIX_VERIFY.md` (new)
+**Evidence**: `dump_layer` L0 dev, no benchy: cube Skirt 2==loops, first roles 0,1 Skirt→MouseEar; hole Skirt 2 (hole 0 loops), first Skirt→MouseEar; multi-island Skirt 8=4×2 per-island (far-apart expected interim, single-hull merge deferred per 081), first 0–7 Skirt→MouseEar. Order-first ✔, outer-only ✔ (inner-feature outlines gone). Profile `layer_h=0.228 outer_w=0.42 inner_w=0.42 perimeters=4 brick=true`.
+**Depends**: BROKEN-001, BROKEN-002, CLAIM-072, CLAIM-081, CLAIM-087
+**Parallel-with**: CLAIM-096..101
+
+## Verification Addendum 2 — 2026-11-01 (Playwright UI automation, viewer/tests/ui_automation.js)
+
+Playwright (headless Chromium) drove the live viewer at http://localhost:8080/ — **26/26 checks passed**:
+boot + WebGL; Compare toggle (hit-test + comparison-mode + secondary pane + lazy renderer2);
+reference load via hidden file input (benchy.vir, 211 layers, synced label); layer sync
+(label followed slider to L 0–105/210); vp-diff (class, body class, Swap/Contrast visible,
+reference group overlaid into primary scene, diffSwap/diffContrast toggle, Escape exits);
+btn-sync-views toggles; mobile 390px: no page h-overflow (scrollW=390), overflow moves
+buttons into the ⋯ menu, ⋯ menu opens UNCLIPPED (rect 224–374 inside 390px viewport —
+fix: menu reparented out of the overflow-x:auto container), pane topbar hidden when
+comparison off, pane topbar below shared topbar (no overlap), sync button clickable;
+no new /api/errors entries during the run; no console/pageerrors.
+
+Bugs found BY the automation and fixed this session:
+- ResizeObserver feedback loop ("ResizeObserver loop completed with undelivered
+  notifications" ×26 from a real mobile client) — layoutTopbar() mutated DOM inside
+  its RO callback; now guarded by a clientWidth-change check (lastTopbarWidth).
+- ⋯ dropdown was clipped: #topbar-more-menu lived inside #topbar-controls
+  (overflow-x:auto) — reparented to #viewport-topbar, anchored right.
+- At moderate widths (≤~1100px) the Compare CTA overflows into the ⋯ menu by design;
+  automation uses 1680px desktop / 390px mobile to test both regimes.
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

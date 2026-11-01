@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
 use crate::mesh_slicer::PolygonContour2D;
-use vectra_core::math::{abs_f64, cos_f32, sin_f32, PI};
+use vectra_core::math::{abs_f64, cos_f32, sin_f32, sqrt_f64, PI};
 
 /// Configuration parameters for top-surface ironing passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +21,11 @@ pub struct IroningConfig {
     pub flow_ratio: f64,
     pub speed_mm_s: f32,
     pub raster_angle_rad: f64,
+    /// Max budgeted ironing time per unit top-face area (s/mm²).
+    ///
+    /// Design basis: `docs/audit/IRONING_TIME_MODEL.md` §3.3 proposes
+    /// `T_cap = 0.15 s/mm²` (~30% of today's `T/A = 1/(s·v) = 0.50 s/mm²`).
+    pub max_time_s_per_mm2: f64,
 }
 
 impl Default for IroningConfig {
@@ -36,7 +41,34 @@ impl IroningConfig {
             flow_ratio: 0.10,                   // 10% low-flow extrusion
             speed_mm_s: 20.0,                   // 20 mm/s ironing feedrate
             raster_angle_rad: PI as f64 * 0.25, // 45 degrees
+            max_time_s_per_mm2: 0.15,          // 0.15 s/mm² time-budget cap
         }
+    }
+
+    /// Estimated full-face ironing time for a top area `area_mm2`.
+    ///
+    /// Derivation (`docs/audit/IRONING_TIME_MODEL.md` §2.1): raster path length
+    /// `L ≈ A / s`, so `T ≈ L / v = A / (s·v) = A / (0.10·20.0) = A / 2.0`
+    /// seconds with default spacing/feedrate.
+    pub fn estimate_time_s(area_mm2: f64) -> f64 {
+        area_mm2 / 2.0
+    }
+
+    /// Budgeted ironing time for `area_mm2`: `T_cap · A`.
+    pub fn time_budget_s(&self, area_mm2: f64) -> f64 {
+        self.max_time_s_per_mm2 * abs_f64(area_mm2)
+    }
+
+    /// Returns `true` when the full-face estimate exceeds the time budget,
+    /// i.e. `estimate_time_s(A) > max_time_s_per_mm2 · A`.
+    ///
+    /// Note the ratio is area-independent with the analytic model
+    /// (`0.50 s/mm²` vs the `0.15 s/mm²` cap), so with default parameters any
+    /// non-degenerate face exceeds the budget and the pipeline degrades
+    /// gracefully (truncates to the budgeted prefix) instead of emitting the
+    /// full raster. Zero-area contours never exceed.
+    pub fn exceeds_time_budget(&self, area_mm2: f64) -> bool {
+        Self::estimate_time_s(abs_f64(area_mm2)) > self.time_budget_s(area_mm2)
     }
 }
 
@@ -171,6 +203,42 @@ impl IroningPass {
 
         beads
     }
+
+    /// Enforces the time budget on an already-generated pass list.
+    ///
+    /// Keeps the raster-order (edge-first) prefix whose cumulative extrusion
+    /// length fits `L_budget = v · T_cap · A`, so the emitted ironing time
+    /// satisfies `T_actual ≤ T_cap · A` (`docs/audit/IRONING_TIME_MODEL.md`
+    /// §3.3 enforcement order; full edges-band + stub prioritisation remains
+    /// future work). A whole-face skip would delete ironing for every
+    /// non-degenerate face under default parameters, so graceful truncation
+    /// preserves edge coverage while bounding print time. Degenerate
+    /// (zero-area) budgets keep no beads.
+    pub fn apply_time_budget(
+        &self,
+        beads: Vec<ExtrusionBeadComponent>,
+        area_mm2: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let length_budget_mm =
+            self.config.speed_mm_s as f64 * self.config.time_budget_s(area_mm2);
+        let mut kept = Vec::new();
+        let mut acc_mm = 0.0;
+        for bead in beads {
+            let seg_len_mm = if bead.vertices.len() == 2 {
+                let dx = bead.vertices[1].x - bead.vertices[0].x;
+                let dy = bead.vertices[1].y - bead.vertices[0].y;
+                sqrt_f64(dx * dx + dy * dy)
+            } else {
+                0.0
+            };
+            if acc_mm + seg_len_mm > length_budget_mm {
+                break;
+            }
+            acc_mm += seg_len_mm;
+            kept.push(bead);
+        }
+        kept
+    }
 }
 
 #[cfg(test)]
@@ -266,5 +334,60 @@ mod tests {
     #[test]
     fn test_is_top_layer_zero_total() {
         assert!(!IroningPass::is_top_layer(0, 0));
+    }
+
+    #[test]
+    fn test_estimate_time_s_cube_anchor() {
+        // Time-model anchor (docs/audit/IRONING_TIME_MODEL.md §2.2): the
+        // 20 mm calibration-cube top (A = 400 mm²) costs T = A/2 = 200 s.
+        assert!((IroningConfig::estimate_time_s(400.0) - 200.0).abs() < 1e-9);
+        assert!((IroningConfig::estimate_time_s(100.0) - 50.0).abs() < 1e-9);
+        assert!((IroningConfig::estimate_time_s(0.0) - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_time_budget_cap_enforcement() {
+        // Predicate-level cap check (no full pipeline): with the default
+        // 0.15 s/mm² cap, the 400 mm² cube face estimates 200 s against a
+        // 60 s budget, so the budget is exceeded and the pass list must be
+        // truncated, not emitted whole.
+        let cfg = IroningConfig::new_default();
+        assert_eq!(cfg.max_time_s_per_mm2, 0.15);
+        assert!(cfg.exceeds_time_budget(400.0));
+        assert!(!cfg.exceeds_time_budget(0.0));
+        // A generous cap (1.0 s/mm² > model 0.50 s/mm²) does not trigger.
+        let mut relaxed = IroningConfig::new_default();
+        relaxed.max_time_s_per_mm2 = 1.0;
+        assert!(!relaxed.exceeds_time_budget(400.0));
+    }
+
+    #[test]
+    fn test_apply_time_budget_bounds_actual_time() {
+        // Pins graceful degradation: truncating the full 10×10 mm raster to
+        // the 0.15 s/mm² budget keeps an edge-first prefix whose emitted
+        // time fits the cap, instead of dropping the face entirely.
+        let cfg = IroningConfig::new_default();
+        let pass = IroningPass::new(cfg);
+        let square = make_test_square();
+        let area = square.signed_area_mm2.abs();
+        let full = pass.generate_ironing_passes(&square, 10.0, 0.20);
+        assert!(!full.is_empty());
+        let kept = pass.apply_time_budget(full.clone(), area);
+        assert!(!kept.is_empty(), "budget must preserve edge coverage");
+        assert!(kept.len() < full.len(), "budget must trim the full raster");
+        let kept_len: f64 = kept
+            .iter()
+            .map(|b| {
+                let dx = b.vertices[1].x - b.vertices[0].x;
+                let dy = b.vertices[1].y - b.vertices[0].y;
+                sqrt_f64(dx * dx + dy * dy)
+            })
+            .sum();
+        let actual_s = kept_len / cfg.speed_mm_s as f64;
+        assert!(
+            actual_s <= cfg.time_budget_s(area) + 1e-9,
+            "T_actual ({actual_s} s) must fit cap·A ({} s)",
+            cfg.time_budget_s(area)
+        );
     }
 }

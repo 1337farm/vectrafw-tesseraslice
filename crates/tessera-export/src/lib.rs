@@ -8,6 +8,8 @@
 extern crate alloc;
 
 pub mod estimator;
+pub mod layer_cert;
+pub mod layer_proof;
 pub mod vir_container;
 
 pub use estimator::{LayerBeads, PrintEstimate, PrintEstimator, PrintEstimatorConfig};
