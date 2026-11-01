@@ -807,6 +807,12 @@ pub struct TesseraStreamingPipeline {
     pub last_seam_xy: Option<[f64; 2]>,
     /// Where each closed perimeter loop starts and ends.
     pub seam_policy: SeamPolicy,
+    /// Set when a layer classified with NO lookahead stacks (the `default_above = [current]`
+    /// fallback fired) on a non-terminal layer with solid_layers_top > 0 — the deck/skin
+    /// classifier then reads "assume covered" and roofs render sparse BY DESIGN. Host callers
+    /// (vectra-cli examples) should surface this as a warning; it is a caller-fidelity signal,
+    /// not a classifier bug. Reset at the start of each layer.
+    pub fallback_lookahead_used: bool,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -835,6 +841,7 @@ impl TesseraStreamingPipeline {
             last_layer_exit_xy: None,
             last_seam_xy: None,
             seam_policy: SeamPolicy::default(),
+            fallback_lookahead_used: false,
         }
     }
 
@@ -1356,6 +1363,7 @@ impl TesseraStreamingPipeline {
             self.profile.layer_height_mm as f64
         };
         let z_mm = (layer_index as f64 + 1.0) * h_mm;
+        self.fallback_lookahead_used = false;
         let mut ctx = HookExecutionContext::new(
             layer_index,
             z_mm,
@@ -1821,7 +1829,17 @@ impl TesseraStreamingPipeline {
                                     // Production paths (lib.rs two-pass, automated two-pass)
                                     // always provide indexed stacks (empties preserved), so
                                     // this fallback never hides real roofs there.
-                                    None => &default_above,
+                                    None => {
+                                        // Loud-but-nonbreaking signal: on a non-terminal
+                                        // layer with N_top > 0 this means the deck classifier
+                                        // read "assume covered" — roofs render sparse by design.
+                                        if !is_top_layer && !is_bottom_layer
+                                            && self.profile.solid_layers_top > 0
+                                        {
+                                            self.fallback_lookahead_used = true;
+                                        }
+                                        &default_above
+                                    }
                                 }
                             };
                         let below_stack = if !self.previous_contours_stack.is_empty() {

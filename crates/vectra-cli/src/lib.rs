@@ -854,6 +854,20 @@ where
             printable_layers += 1;
         }
 
+        // Loud caller-fidelity signal: this layer classified with no lookahead stacks
+        // (the assume-covered `default_above` fallback fired on a non-terminal layer),
+        // so its roofs/skin read sparse BY DESIGN. Warn once per run.
+        if pipeline.fallback_lookahead_used {
+            use std::sync::Once;
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                eprintln!(
+                    "warning: layer {layer_idx} classified with NO lookahead stacks \
+                     (assume-covered fallback); roofs/skin on this layer render sparse by design"
+                );
+            });
+        }
+
         let raw_layer_ids: Vec<tessera_slicer::ecs_world::EntityId> = pipeline
             .world
             .perimeters

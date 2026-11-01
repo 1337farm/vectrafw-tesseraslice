@@ -356,21 +356,28 @@ impl<'a> SolidRegionClassifier<'a> {
 
     /// Classifies a point with the same lookahead rules the scanline pass uses.
     pub fn kind_at(&self, pt: [f64; 2]) -> InfillRegionKind {
-        // 1. Direct exposed top surface check (immediately above, layer i+1).
-        // Proof: a roof point has air at i+1, i.e. above[0] empty or
-        // non-containing. above[k] must be layer i+1+k (empties preserved);
+        // 1. Direct exposed top surface check (air at layer i+1). A roof point has
+        // air at i+1: above[0] empty OR non-containing. LayerCoverage::contains on an
+        // empty plane is `false`, so `!above[0].contains(pt)` already covers the
+        // empty-plane case — do NOT guard with !above[0].is_empty() (the old code did,
+        // which misclassified "air at i+1, geometry at i+2..i+N" as SparseInternal,
+        // because gate 2 below starts at k=1 and skips above[0]).
+        // An entirely empty `above` slice (caller supplied no lookahead) classifies
+        // sparse — symmetric with the floor side's empty-`below` — instead of the old
+        // vacuous all-solid edge. above[k] must be layer i+1+k (empties preserved);
         // filtering empties shifts k and hides air gaps. Gated by N_top>0 so
         // solid_layers_top=0 never yields solid.
         let is_top_surface = self.solid_layers_top > 0
-            && (self.above.is_empty()
-                || (!self.above[0].is_empty() && !self.above[0].contains(pt)));
+            && !self.above.is_empty()
+            && !self.above[0].contains(pt);
 
-        // 2. Multi-layer roof lookahead (layers i+1 .. i+N_top)
+        // 2. Multi-layer roof lookahead (layers i+2 .. i+N_top; k=0 is gate 1 above).
+        // above[k] empty == air == contains()==false, so the predicate is !contains.
         let needs_top = if is_top_surface {
             true
         } else {
             (1..self.solid_layers_top).any(|k| {
-                k < self.above.len() && (self.above[k].is_empty() || !self.above[k].contains(pt))
+                k < self.above.len() && !self.above[k].contains(pt)
             })
         };
 
@@ -1324,6 +1331,79 @@ mod tests {
         assert_eq!(c, SolidLayersConfig::new_default());
         let p = SolidLayersPass::new(SolidLayersConfig::default());
         assert_eq!(p.config.solid_layers_top, 4);
+    }
+
+    #[test]
+    fn test_kind_at_empty_plane_above_is_roof() {
+        // above = one EMPTY plane (air at i+1): the point is an exposed top surface.
+        // Regression: the old gate 1 required !above[0].is_empty() and gate 2 skipped
+        // k=0, so this classified SparseInternal.
+        let cur = make_square(100.0, 100.0, 10.0);
+        let above: Vec<Vec<PolygonContour2D>> = vec![Vec::new()];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::TopSurface);
+    }
+
+    #[test]
+    fn test_kind_at_air_at_i1_with_cover_at_i2_is_roof() {
+        // BROKEN-004: air at i+1 + geometry at i+2..N => TopSurface (exposed at i+1),
+        // never SparseInternal. Old gate 1 required `!above[0].is_empty()` and gate 2
+        // scanned `1..N_top` (skipping above[0]), so [AIR, geom, geom] fell through
+        // to SparseInternal. Gate 1 is now `!above.is_empty() && !above[0].contains(pt)`
+        // so an empty above[0] counts as exposed.
+        let cur = make_square(100.0, 100.0, 10.0);
+        let above: Vec<Vec<PolygonContour2D>> =
+            vec![Vec::new(), vec![cur.clone()], vec![cur.clone()]];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::TopSurface);
+    }
+
+    #[test]
+    fn test_kind_at_fallback_above_current_stays_sparse() {
+        // Pinned contract for `test_pipeline_solid_skin_detection_cross_layer`:
+        // pipeline fallback above=[current] contains the interior point, so layer 5
+        // (outside the bottom zone, no below lookahead) stays SparseInternal.
+        let cur = make_square(100.0, 100.0, 10.0);
+        let above: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
+        let below: Vec<Vec<PolygonContour2D>> = Vec::new();
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SparseInternal);
+    }
+
+    #[test]
+    fn test_kind_at_air_gap_behind_geometry_is_solid_top() {
+        // above = [geom, AIR, geom, geom]: a point covered at i+1 but with air at i+2
+        // is SolidTop (within N_top of a roof); a point NOT covered at i+1 is TopSurface.
+        let cur = make_square(100.0, 100.0, 10.0);
+        let small = make_square(100.0, 100.0, 5.0);
+        let above: Vec<Vec<PolygonContour2D>> =
+            vec![vec![small.clone()], Vec::new(), vec![small.clone()], vec![small.clone()]];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SolidTop); // covered at i+1, air at i+2
+        assert_eq!(c.kind_at([115.0, 115.0]), InfillRegionKind::TopSurface); // air at i+1
+    }
+
+    #[test]
+    fn test_kind_at_fully_covered_is_sparse() {
+        let cur = make_square(100.0, 100.0, 10.0);
+        let above: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()], vec![cur.clone()]];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SparseInternal);
+    }
+
+    #[test]
+    fn test_kind_at_empty_above_slice_is_sparse_not_vacuous_solid() {
+        // Caller supplied NO lookahead (above = &[]): unknown ⇒ sparse, symmetric with
+        // empty below. The old code's `above.is_empty()` vacuous-true made everything solid.
+        let cur = make_square(100.0, 100.0, 10.0);
+        let above: Vec<Vec<PolygonContour2D>> = Vec::new();
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
+        let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
+        assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SparseInternal);
     }
 
     #[test]
