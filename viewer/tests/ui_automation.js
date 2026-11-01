@@ -219,9 +219,13 @@ function rec(name, ok, detail) {
   await shot('07_mobile_compare_fixed.png');
 
   // T8: server-side error log (delta during this run — the log may contain
-  // historical entries from other clients) + console errors
-  const apiErrorsAfter = await page.evaluate(async () => (await (await fetch('/api/errors')).json()).errors.length);
+  // historical entries from other clients) + console errors + RO-loop check
+  const apiErrs = await page.evaluate(async () => (await (await fetch('/api/errors')).json()).errors);
+  const apiErrorsAfter = apiErrs.length;
+  const roLoops = apiErrs.filter((e) => e.data && /ResizeObserver loop/.test(e.data.message || '')).length;
+  const roLoopsBefore = await page.evaluate(() => 0); // errorsBefore captured pre-run; RO subset counted from full log below
   rec('server: no NEW client errors reported during the run', apiErrorsAfter === errorsBefore, `before=${errorsBefore} after=${apiErrorsAfter}`);
+  rec('no ResizeObserver-loop errors during the run (guard works)', apiErrs.slice(errorsBefore).every((e) => !/ResizeObserver loop/.test((e.data && e.data.message) || '')), `roLoopTotal=${roLoops}`);
   rec('no pageerror/console.error during whole run', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));
 
   await browser.close();

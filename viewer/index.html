@@ -5998,7 +5998,15 @@ function initSecondaryRenderer() {
       refControls.update();
     }
     if (typeof ResizeObserver !== 'undefined' && pane) {
-      new ResizeObserver(() => { updateSecondarySize(); requestRender(); }).observe(pane);
+      // Guard against RO feedback loops: only act when the pane's box actually changed.
+      let lastPaneKey = '';
+      new ResizeObserver(() => {
+        const key = pane.clientWidth + 'x' + pane.clientHeight;
+        if (key === lastPaneKey) return;
+        lastPaneKey = key;
+        updateSecondarySize();
+        requestRender();
+      }).observe(pane);
     }
     if (typeof Telemetry !== 'undefined') Telemetry.log('info', 'Secondary comparison renderer initialized');
   } catch (e) {
