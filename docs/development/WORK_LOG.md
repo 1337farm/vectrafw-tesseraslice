@@ -29,6 +29,9 @@
 | **ZWAV-01** | Z-Wave Overhang Detection | Wave-based overhang classification tracking Z-gradient continuity; Z-monotonic brick scheduling | `overhang_support.rs`, `tessera_vfa_and_brick.rs` | 📋 BACKLOG | - | 2026-10-31 |
 | **ZWAV-02** | Half-Layer Brick Pass Executor | True 0.5h compensation for partial gaps; runs AFTER all full layers | `pipeline.rs`, `tessera_vfa_and_brick.rs` | 📋 BACKLOG | - | 2026-10-31 |
 | **ZWAV-03** | ZWaveOverhangValidator | Cross-references brick schedule with gatekeeper's printed_z_horizon_mm | `pipeline.rs`, `gatekeeper.rs` | 📋 BACKLOG | - | 2026-10-31 |
+| **PRNT-01** | Print Order Matrix Enforcement | 12-phase island-major print order enforced by emission loop; verified all role tags map to correct phases | `pipeline.rs`, `adhesion.rs`, `cooling_fins.rs`, `purge_ooze.rs` | ✅ DONE | - | 2026-10-31 |
+| **PRNT-02** | Layer 0 Print Sequence Verification | Purge (phase 0) → Skirt (1) → Raft (2) → Brim (3) → Fins (4) → Perimeters (5) → Bridge (6) → Infill (7) → Skin (8) → Top (9) → Ironing (10) → Support (11) | `pipeline.rs` emission loop (lines 2013-2036) | ✅ DONE | - | 2026-10-31 |
+| **VISU-01** | Visualizer BufferAttribute Fix | Fixed Three.js error "Cannot read properties of undefined (reading 'BYTES_PER_ELEMENT')" by removing duplicate declarations and adding defensive initialization checks | `viewer/bead_material.js` | ✅ DONE | - | 2026-10-31 |
 
 ---
 
