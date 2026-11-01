@@ -328,4 +328,20 @@ Depends: {CLAIM_IDS}
 
 ---
 
+### CLAIM-021: Fix WebGL Renderer 'Cannot read properties of undefined (reading 'position')' Error
+**Status**: VERIFIED  
+**Date**: 2026-10-31  
+**Author**: AUTO  
+**Files**: `viewer/bead_material.js`, `viewer/index.html`  
+**Evidence**: 
+- Console error: "Cannot read properties of undefined (reading 'position')" during live slice stream
+- Root cause: `PROFILE_DATA` object declared twice in `viewer/bead_material.js`, second declaration overwrote initialized data
+- Additional bug: variable shadowing in `initProfileData()` (outer loop variable 'i' shadowed by inner loop variable 'i')
+- Variable name mismatch in `initProfileData()` (used `points` instead of `profile`)
+- Fixed by: removing duplicate `PROFILE_DATA` declaration, fixing variable shadowing, fixing variable name mismatch
+**Depends**: CLAIM-001 (Ring Collapse Guard)
+**Depends**: CLAIM-012 (Adaptive Width Configuration)
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

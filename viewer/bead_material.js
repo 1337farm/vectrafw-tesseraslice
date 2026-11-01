@@ -191,19 +191,6 @@
     PROFILE_SUPPORT_INTERFACE
   ];
 
-  // Profile definitions mapped by index
-  var PROFILE_DEFS_ARRAY = [
-    PROFILE_WALL,
-    PROFILE_INFILL,
-    PROFILE_BRIDGE,
-    PROFILE_OVERHANG,
-    PROFILE_SUPPORT,
-    PROFILE_IRONING,
-    PROFILE_SUPPORT_INTERFACE
-  ];
-
-  var PROFILE_KEYS = ['WALL', 'INFILL', 'BRIDGE', 'OVERHANG', 'SUPPORT', 'IRONING', 'SUPPORT_INTERFACE'];
-
   // Profile index constants
   var PROFILE_INDEX = {
     WALL: 0,
@@ -215,23 +202,9 @@
     SUPPORT_INTERFACE: 6
   };
 
-  var PROFILE_COUNT = 7;
-
-  // Profile definitions mapped by index
-  var PROFILE_DEFS_ARRAY = [
-    PROFILE_WALL,
-    PROFILE_INFILL,
-    PROFILE_BRIDGE,
-    PROFILE_OVERHANG,
-    PROFILE_SUPPORT,
-    PROFILE_IRONING,
-    PROFILE_SUPPORT_INTERFACE
-  ];
-
   var PROFILE_KEYS = ['WALL', 'INFILL', 'BRIDGE', 'OVERHANG', 'SUPPORT', 'IRONING', 'SUPPORT_INTERFACE'];
 
   // Pre-computed profile data for all profile types
-  var PROFILE_DATA = {};
   var PROFILE_DATA = {};
 
   function initProfileData() {
@@ -337,8 +310,8 @@
   var PROFILE_DATA = {};
 
   function initProfileData() {
-    for (var i = 0; i < PROFILE_COUNT; i++) {
-      var points = PROFILE_DEFS[i];
+    for (var profileIdx = 0; profileIdx < PROFILE_COUNT; profileIdx++) {
+      var points = PROFILE_DEFS[profileIdx];
       var n = points.length;
       var vertexCount = n * 2;
       var triangles = (n - 1) * 2;
@@ -350,9 +323,9 @@
 
       // Compute normals for this profile
       var segN = [];
-      for (var i = 0; i < n - 1; i++) {
-        var du = points[i + 1][0] - points[i][0];
-        var dv = points[i + 1][1] - points[i][1];
+      for (var k = 0; k < n - 1; k++) {
+        var du = points[k + 1][0] - points[k][0];
+        var dv = points[k + 1][1] - points[k][1];
         var l = Math.sqrt(du * du + dv * dv) || 1;
         segN.push([-dv / l, du / l]);
       }
@@ -391,7 +364,7 @@
         idx[w++] = a; idx[w++] = c; idx[w++] = d;
       }
 
-      PROFILE_DATA[i] = {
+      PROFILE_DATA[profileIdx] = {
         position: pos,
         pn: pn,
         index: idx,
@@ -429,6 +402,11 @@
    */
   function createTemplate(THREE, profileIndex) {
     var data = PROFILE_DATA[profileIndex];
+    // Defensive: fallback to wall profile if data not initialized
+    if (!data || !data.position) {
+      console.warn('BeadMaterial: Profile data not initialized for index', profileIndex, '- falling back to wall profile');
+      return createTemplate(THREE, 0);
+    }
     var geom = new THREE.InstancedBufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(data.position, 3));
     geom.setAttribute('pn', new THREE.BufferAttribute(data.pn, 2));
@@ -445,6 +423,10 @@
    * The position attribute stores the profile template (u, station, v).
    */
   function createGeometry(THREE, capacity) {
+    // Ensure profile data is initialized
+    if (!PROFILE_DATA[0] || !PROFILE_DATA[0].position) {
+      initProfileData();
+    }
     var cap = Math.max(1, capacity | 0);
 
     // Create base geometry using the default wall profile (profile 0)

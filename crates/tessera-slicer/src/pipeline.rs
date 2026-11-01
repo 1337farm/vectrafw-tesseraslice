@@ -1746,10 +1746,72 @@ impl TesseraStreamingPipeline {
                         )
                     };
 
-                    // Clip infill against inner walls to prevent over-extrusion
-                    // where inner walls have already deposited material.
-                    let island_id = 50_000 + (island_idx as u32 * 1_000);
-                    infill_beads = self.clip_infill_against_inner_walls(infill_beads, island_id, layer_index);
+                    // For top and bottom layers, generate outer perimeter walls around the infill area
+                    // to ensure the solid skin has an outer wall boundary.
+                    if is_top_layer || is_bottom_layer {
+                        // Generate outer perimeter walls around the infill area
+                        let island_id = 50_000 + (island_idx as u32 * 1_000);
+                        let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
+                        let (skin_perimeters, _) = generate_multiwall_perimeters(
+                            &infill_poly,
+                            skin_wall_count,
+                            self.profile.outer_wall_width_mm as f64,
+                        );
+                        for (skin_ring, skin_poly) in skin_perimeters.clone().into_iter().enumerate() {
+                            let skin_wall_w = (if skin_ring == 0 {
+                                self.profile.outer_wall_width_mm as f64
+                            } else {
+                                self.effective_width_for_role("Perimeter::Inner")
+                            }) as f64;
+
+                            let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
+                            let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
+                            if seam_idx > 0 {
+                                vertices_2d.rotate_left(seam_idx);
+                            }
+
+                            let mut vertices: Vec<BeadVertex> = vertices_2d
+                                .iter()
+                                .map(|p| BeadVertex {
+                                    x: p[0],
+                                    y: p[1],
+                                    z: z_mm,
+                                    width_mm: skin_wall_w,
+                                    height_mm: h_mm,
+                                })
+                                .collect();
+                            if let Some(&first) = vertices.first() {
+                                vertices.push(first);
+                            }
+
+                            let mut bead = ExtrusionBeadComponent {
+                                vertices,
+                                is_closed_loop: true,
+                                role_tag: if skin_ring == 0 {
+                                    "Perimeter::Outer"
+                                } else {
+                                    "Perimeter::Inner"
+                                },
+                            };
+
+                            self.world.spawn_perimeter(
+                                PerimeterLoopComponent {
+                                    island_id: island_id,
+                                    layer_index,
+                                    concentric_ring_index: skin_ring as u32,
+                                    has_upper_neighbor: (layer_index + 1) < total_layers,
+                                    has_lower_neighbor: layer_index > 0,
+                                },
+                                bead,
+                            );
+                        }
+                        // Update last_seam_xy for the outer wall of the skin
+                        if let Some(first_skin_poly) = skin_perimeters.first() {
+                            if let Some(first_v) = first_skin_poly.vertices.first() {
+                                self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                            }
+                        }
+                }
 
                     // Anchor the infill into the innermost wall: two beads that only
                     // touch at an edge share no volume, so they never fuse.
