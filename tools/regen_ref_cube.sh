@@ -46,8 +46,12 @@ for t in tris:
 open(dst, 'wb').write(out)
 PY
 
-# build a matched config: 3.0 wants JSON (--save/--load), 2.9.2 wants INI
-if "$CLI" --version 2>/dev/null | grep -q "3\.0"; then
+# build a matched config: 3.0 wants JSON (--save/--load), 2.9.2 wants INI.
+# NOTE: 3.0 prints its version only via `--cli --version` (bare --version opens the GUI
+# path); action subcommands must NOT get --cli. (Capture before grep: pipefail + grep -q
+# SIGPIPEs and would always read as "not 3.0".)
+CLI_VER="$("$CLI" --cli --version 2>/dev/null | head -1)"
+case "$CLI_VER" in *3.0*)
   "$CLI" --save "$CACHE/ref_cube_default.json" >/dev/null 2>&1
   python3 - "$CACHE/ref_cube_default.json" "$PSDIR/config/ref_cube_3x.json" <<'PY'
 import json, sys

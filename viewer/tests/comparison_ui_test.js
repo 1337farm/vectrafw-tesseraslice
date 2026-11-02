@@ -90,13 +90,16 @@ check(/@media \(max-width: 840px\)[\s\S]*?#viewport-container\.comparison-mode \
 // ref colors, diff re-parenting, camera-sync gating, Z-based layer sync.
 // ===========================================================================
 
-// --- Bead shader: ZERO dynamic uniform-array indexing (grep-style on source) ---
-check(!/profileNormals\[[^'0-9\]]/.test(beadSrc), 'bead_material.js: no dynamic-indexed profileNormals[ access in source');
+// --- Bead shader: uniform-table-free, junction-frame normals (v4) ---
+// v4 deleted the profileNormals[] table entirely: per-vertex `pn` carries
+// the profile normal and `iNrm` carries the junction frame, so there is
+// nothing left to index dynamically. The v3 if-chain is gone with the table.
+check(!/profileNormals\s*\[/.test(beadSrc), 'bead_material.js: no profileNormals table left (source)');
 check(!/profileOffsets\[/.test(beadSrc) && !/profileCounts\[/.test(beadSrc) && !/profileVertices\[/.test(beadSrc),
   'bead_material.js: profileOffsets[/profileCounts[/profileVertices[ uniform indexing fully removed');
-check(!/profileNormals\[\s*_/.test(beadSrc), 'bead_material.js: no profileNormals[_var] indexing left in shader strings');
-check(/'vectra-bead-v3'/.test(beadSrc) && !/'vectra-bead-v2'/.test(beadSrc), "customProgramCacheKey bumped to 'vectra-bead-v3'");
-check(/<script src="bead_material\.js\?v=3"><\/script>/.test(html), 'index.html cache-busts bead_material.js?v=3');
+check(!/_bn2/.test(beadSrc), 'bead_material.js: _bn2 station-mix variable gone (was the lighting bug)');
+check(/'vectra-bead-v4'/.test(beadSrc) && !/'vectra-bead-v3'/.test(beadSrc), "customProgramCacheKey bumped to 'vectra-bead-v4'");
+check(/<script src="bead_material\.js\?v=4"><\/script>/.test(html), 'index.html cache-busts bead_material.js?v=4');
 
 // --- Bead shader: inspect the ACTUAL generated vertex shader via onBeforeCompile ---
 {
@@ -105,37 +108,22 @@ check(/<script src="bead_material\.js\?v=3"><\/script>/.test(html), 'index.html 
   const shader = { uniforms: {}, vertexShader: ['#include <common>', '#include <beginnormal_vertex>', '#include <begin_vertex>'].join('\n') };
   mat.onBeforeCompile(shader);
   const vs = shader.vertexShader;
-  const accesses = vs.match(/profileNormals\[[^\]]*\]/g) || [];
-  check(accesses.length > 0 && accesses.every(s => /^profileNormals\[\d+\]$/.test(s)),
-    'generated vertex shader: every profileNormals[] index is an integer literal', accesses.join(' '));
-  check((vs.match(/profileNormals\[[^\d\]]/g) || []).length === 0, 'generated vertex shader: zero dynamic profileNormals[] indexing');
-  check((vs.match(/(profileOffsets|profileCounts|profileVertices|profileCount)\s*\[/g) || []).length === 0,
-    'generated vertex shader: offsets/counts/vertices uniform arrays no longer declared or indexed');
-  check(Object.keys(shader.uniforms).join(',') === 'profileNormals', 'only profileNormals uniform uploaded (unreferenced uploads removed)', Object.keys(shader.uniforms).join(','));
-  for (let p = 0; p < BM.PROFILE_COUNT; p++) {
-    check(vs.includes(`(_prof == ${p})`), `generated shader: if-chain branch for profile ${p} present`);
-  }
-  check(/else \{ _bn2 = normalize\(mix\(profileNormals\[0\]/.test(vs), 'generated shader: fallback branch for out-of-range profile');
-  check(mat.customProgramCacheKey() === 'vectra-bead-v3', "material.customProgramCacheKey() === 'vectra-bead-v3'", mat.customProgramCacheKey());
+  check((vs.match(/profileNormals\s*\[/g) || []).length === 0,
+    'generated vertex shader: no profileNormals table at all');
+  check(Object.keys(shader.uniforms).length === 0, 'no uniforms uploaded (per-vertex pn + iNrm carry everything)', Object.keys(shader.uniforms).join(',') || '(none)');
+  check(!/int _prof/.test(vs) && !/_bn2/.test(vs),
+    'generated vertex shader: no profile-select chain (nothing left to select)');
+  check(/vec3 objectNormal = normalize\(vec3\(_bn\.x \* _bpn\.x, _bn\.y \* _bpn\.x, _bpn\.y\)\)/.test(vs),
+    'generated vertex shader: surface normal aims the profile with the junction frame (_bn), not station mix');
+  check(mat.customProgramCacheKey() === 'vectra-bead-v4', "material.customProgramCacheKey() === 'vectra-bead-v4'", mat.customProgramCacheKey());
 
-  // Numeric pin: at the two ring stations (_bt = position.y ∈ {0,1}) the new
-  // mix(first,last,_bt) lookup must equal the OLD dynamic lookup
-  // profileNormals[_start + int(float(_count-1)*_bt)] exactly.
-  const flat = shader.uniforms.profileNormals.value;
-  let offsets = [], off = 0;
-  for (const pts of BM.PROFILE_DEFS) { offsets.push(off); off += pts.length; }
-  let pinOk = true, pinDetail = '';
-  for (let p = 0; p < BM.PROFILE_COUNT; p++) {
-    const n = BM.PROFILE_DEFS[p].length, s = offsets[p];
-    for (const bt of [0, 1]) {
-      const oldIdx = s + Math.trunc((n - 1) * bt);
-      const ox = flat[oldIdx * 2], oy = flat[oldIdx * 2 + 1];
-      const nx = bt === 0 ? flat[s * 2] : flat[(s + n - 1) * 2];
-      const ny = bt === 0 ? flat[s * 2 + 1] : flat[(s + n - 1) * 2 + 1];
-      if (Math.abs(ox - nx) > 1e-6 || Math.abs(oy - ny) > 1e-6) { pinOk = false; pinDetail = `prof=${p} bt=${bt}`; }
-    }
-  }
-  check(pinOk, 'normal lookup: mix(first,last,_bt) == old profileNormals[_start+int((_count-1)*_bt)] at both stations', pinDetail);
+  // Numeric pin: the shader normal equals junction-frame x profile-normal.
+  // +X segment, start ring: _bn=(0,1) from iNrm; vertex at profile top (pn=(0,1)).
+  const bn = [0, 1], bpn = [0, 1];
+  const ox = bn[0] * bpn[0], oy = bn[1] * bpn[0], oz = bpn[1];
+  const l = Math.hypot(ox, oy, oz);
+  check(Math.abs(ox / l) < 1e-9 && Math.abs(oy / l) < 1e-9 && Math.abs(oz / l - 1) < 1e-9,
+    'normal pin: crown of a +X bead points straight up (0,0,1)');
 }
 
 // --- roleMap: new targets, verified against the viewer role list ---

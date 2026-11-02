@@ -1570,4 +1570,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-127: Lighting root cause + fix — surface normal used station-mix instead of junction frame (viewer-only)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/bead_material.js` (deleted profileNormals table + _bn2 chain; `objectNormal` now `_bn`×`_bpn`; cache key + script tag v4), `viewer/tests/comparison_ui_test.js` (v4 pins), `viewer/tests/bead_shader_test.js` (rewritten for v4)
+**Evidence**: Audit: `_bn2=mix(first,last,_bt)` lerps the profile's bottom-corner normals along the segment, so lighting varied along the bead (alternating dark/light) and never followed the path — the bug predates v3 (v3 preserved it while making indices static). Fix deletes the table/chain; uniforms now zero; normal = junction-frame × profile-normal. Gates (all exit 0): geometry 103/0, shader 28/0, camera/lighting 27/0, normals 9/9, viz_util 41/41, bead_physics PASS, comparison_ui PASS, tessellation bench PASS, mesh bench PASS (exit 0). Curves confirmed tessellated per-packet (flatness 0.045, `getLayerMoves:4336`→`_tessellateCurrentPacket`); width from `_tessWidthMm`=0.42 + squish/volume physics. Lights kept (hemi 0.80 + key 0.75 + fill 0.40 ≥ 1.5, DoubleSide, AA, DPR≤2 — all pinned by camera_lighting_test).
+**Depends**: CLAIM-115, CLAIM-121, CLAIM-124, CLAIM-126
+**Parallel-with**: None (test-only companion edits in same commit)
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

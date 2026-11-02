@@ -363,62 +363,13 @@
     });
 
     mat.onBeforeCompile = function (shader) {
-      // Build the flat normal table for all profiles. PROFILE_DEFS stays the
-      // single source: both the uploaded table and the shader-side constant
-      // indices below are generated from it here.
-      var profileNormals = [];
-      var normOffsets = [];
-
-      var offset = 0;
-      for (var i = 0; i < PROFILE_COUNT; i++) {
-        var points = PROFILE_DEFS[i];
-        var n = points.length;
-        normOffsets.push(offset);
-        // Compute normals for this profile
-        var segN = [];
-        for (var i2 = 0; i2 < points.length - 1; i2++) {
-          var du = points[i2 + 1][0] - points[i2][0];
-          var dv = points[i2 + 1][1] - points[i2][1];
-          var hdenom = Math.sqrt(du * du + dv * dv) || 1;
-          segN.push([-dv / hdenom, du / hdenom]);
-        }
-        for (var k = 0; k < n; k++) {
-          var a = segN[Math.max(0, k - 1)];
-          var b = segN[Math.min(segN.length - 1, k)];
-          var nx = a[0] + b[0];
-          var ny = a[1] + b[1];
-          var nl = Math.sqrt(nx * nx + ny * ny) || 1;
-          profileNormals.push(nx / nl, ny / nl);
-        }
-        offset += n;
-      }
-
-      // Upload only the normal table: it is the sole profile uniform the shader
-      // still references (the old profileVertices/Counts/Offsets arrays were
-      // removed together with their dynamic indexing — see the chain below).
-      shader.uniforms.profileNormals = { value: new Float32Array(profileNormals) };
-
-      // 7-way profile selection in which EVERY uniform-array index is an
-      // integer literal generated from PROFILE_DEFS. GLSL ES 1.0 vertex shaders
-      // may not index uniform arrays with runtime expressions (ANGLE/D3D
-      // reject it), so the old per-profile dynamic lookups into the offset /
-      // count / normal uniform arrays are all gone. position.y is the ring
-      // station (0 or 1), so mixing the profile's first and last point normal
-      // reproduces the old endpoint lookup exactly at both stations.
-      var normalChain = [];
-      for (var p = 0; p < PROFILE_COUNT; p++) {
-        var pn = PROFILE_DEFS[p].length;
-        var ps = normOffsets[p];
-        normalChain.push(
-          (p === 0 ? 'if' : 'else if') + ' (_prof == ' + p + ') { _bn2 = normalize(mix(' +
-          'profileNormals[' + ps + '], profileNormals[' + (ps + pn - 1) + '], _bt) + vec2(1e-6)); }'
-        );
-      }
-      normalChain.push(
-        'else { _bn2 = normalize(mix(profileNormals[0], profileNormals[' +
-        (PROFILE_DEFS[0].length - 1) + '], _bt) + vec2(1e-6)); }'
-      );
-      normalChain = normalChain.join('\n          ');
+      // No profile uniform tables: per-vertex `pn` (baked by initProfileData)
+      // already carries each vertex's profile normal, and the junction frame
+      // comes from the `iNrm` instance attribute. Past revisions uploaded a
+      // per-profile normal table indexed by profile/endpoint — that lookup mixed
+      // the profile's first/last POINT normals by ring station, so lighting
+      // varied along the bead instead of following the path. Deleted; the
+      // shader below is uniform-table-free and WebGL1-safe by construction.
 
       // Add instance attribute for profile index
       shader.vertexShader = shader.vertexShader.replace(
@@ -433,8 +384,7 @@
           'attribute vec2 iBulge;',
           'attribute vec2 iSmear;',
           'attribute vec2 pn;',
-          'attribute float iProf;',  // Profile index
-          'uniform vec2 profileNormals[' + offset + '];'
+          'attribute float iProf;'  // Profile index (reserved; shape comes from pn)
         ].join('\n')
       );
 
@@ -449,13 +399,11 @@
           'float _bh = max(1e-4, mix(iHgt.x, iHgt.y, _bt));',
           'float _bb = mix(iBulge.x, iBulge.y, _bt);',
           'vec2 _bpn = normalize(vec2(pn.x / max(1e-4, _bw), pn.y / _bh) + vec2(1e-6));',
-          // Profile-aware normal computation (single objectNormal definition).
-          // Constant-index if-chain generated from PROFILE_DEFS — no dynamic
-          // uniform-array indexing anywhere in this shader.
-          'int _prof = int(iProf + 0.5);',
-          'vec2 _bn2;',
-          normalChain,
-          'vec3 objectNormal = normalize(vec3(_bn2.x * _bpn.x, _bn2.y * _bpn.x, _bpn.y));'
+          // Surface normal of the swept profile: the junction frame (_bn,
+          // from iNrm) aims the profile's lateral axis, the profile normal
+          // (_bpn) gives lateral-vs-vertical. Single objectNormal definition;
+          // no uniform tables, no dynamic indexing — WebGL1-safe.
+          'vec3 objectNormal = normalize(vec3(_bn.x * _bpn.x, _bn.y * _bpn.x, _bpn.y));'
         ].join('\n')
       );
 
@@ -471,7 +419,7 @@
         ].join('\n')
       );
     };
-    mat.customProgramCacheKey = function () { return 'vectra-bead-v3'; };
+    mat.customProgramCacheKey = function () { return 'vectra-bead-v4'; };
     return mat;
   }
 
