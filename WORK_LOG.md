@@ -119,6 +119,7 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
   - Viewer Step-2 fixes DONE: bead shader v3 (zero dynamic uniform indexing), roleMap gaps, per-role ref colors, diff re-parenting, gated camera sync, Z-based layer sync + standalone `;Z:`, cache-bust `?v=3`; node 99/0+31/0+benches exit 0, Playwright 27/27 exit 0 (CLAIM-121)
   - Tooling Step-3 DONE: app-local Playwright 1.64.1 + `tools/run_ui_gate.sh`; PrusaSlicer real 2.9.2 arm64 in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists); `tests/fixtures/ref_cube.gcode` fixture (3836 lines / 94,049 bytes) (CLAIM-122)
 - Step-5 bookkeeping (this docs batch): ledger CLAIM-119..123, this log, docs/development/WORK_LOG.md, TODO.md
+- Viewer ribbon fix + black-box suites (CLAIM-124/126): junction left-normals landed, `bead_normals` 9/9; geometry 103/0, shader 32/0, camera/lighting 27/0; tessellation + mesh benches exit 0; always-latest 8080 (CLAIM-125, auto-pull live)
 
 ---
 
@@ -140,6 +141,7 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 8. ~~Deck 28-30 verdict~~ **DONE** — legitimate sparse ×3, DS speck-scale n/a scoping applied (CLAIM-117/118)
 9. ~~Viewer reference + shader fixes~~ **DONE** — CLAIM-121 (viewer-only)
 10. ~~App-local tooling (Playwright + PrusaSlicer + fixture)~~ **DONE** — CLAIM-122
+11. Playwright visual gate re-run with ribbon fix + new suites (needs browsers; `bash tools/run_ui_gate.sh`)
 11. **Deck 41-45 signal-loss fix** — the remaining blocker for benchy nightly promotion (CLAIM-113: air-at-46 signal never reaches bead roles; L41 structurally sparse at N_top=4)
 12. **Tests owner: update the 2 stale assertions** in `tests/test_3d_benchy_pipeline.rs` (CLAIM-116 triage)
 13. **Benchy nightly verdict** — promote WARN-only DS/Q4 gates to block only after deck 41-45 resolves (CLAIM-098 gate)
