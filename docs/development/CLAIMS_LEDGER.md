@@ -1713,4 +1713,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-137: Plastic drag striations in-shader (travel-direction micro-relief)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: `crates/tessera-render/src/slicer_pbr.wgsl` (drag axis/phase/perturb + roughness chatter), `src/lib.rs` (`drag_striations_run_along_travel_direction`)
+**Evidence**: Striation axis `cross(N, T)` (across bead, along-T streaks), phase from world pos (continuous across instances, no joint seams), triangle waves (f32-safe at bed coords), ±0.06 normal + ±0.03 roughness. `cargo test -p tessera-render` **20/20 exit 0**, clippy 0. Rust + WGSL only.
+**Depends**: CLAIM-129, CLAIM-134
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

@@ -350,6 +350,28 @@ mod tests {
     }
 
     #[test]
+    fn drag_striations_run_along_travel_direction() {
+        // Plastic drag: striation axis is cross(N, T) (across the bead),
+        // phase from world position (continuous across instances).
+        assert!(
+            SHADER_WGSL.contains("cross(N, T)"),
+            "striations vary across the bead, run along T"
+        );
+        assert!(
+            SHADER_WGSL.contains("drag_axis * (drag * 0.06)"),
+            "drag perturbs the normal laterally"
+        );
+        assert!(
+            SHADER_WGSL.contains("roughness + drag * 0.03"),
+            "drag chatter feeds roughness"
+        );
+        assert!(
+            SHADER_WGSL.contains("fract(drag_u"),
+            "triangle waves (precision-safe at bed coordinates)"
+        );
+    }
+
+    #[test]
     fn seam_ao_is_asymmetric_deep_bottom_shallow_crown() {
         // F1 fix: the groove must NOT darken the crown to groove depth.
         assert!(

@@ -86,6 +86,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 1. Perturb normal vertically across the bead profile to emphasize stacked layer lines
     var N = normalize(in.world_normal + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65));
 
+    // 1b. Plastic drag striations: the nozzle drags micro-grooves along the
+    // travel direction. Striations run ALONG T and vary ACROSS the bead, so
+    // the lateral axis is cross(N, T) and the phase comes from world position
+    // (continuous across segment joints — no seams at instance boundaries).
+    // Triangle waves (not sin) keep full precision at print-bed coordinates.
+    let drag_axis = normalize(cross(N, T) + vec3<f32>(1e-6, 0.0, 0.0));
+    let drag_u = dot(in.world_pos, drag_axis);
+    let drag_ph1 = fract(drag_u * 23.0);
+    let drag_ph2 = fract(drag_u * 7.0 + 0.37);
+    let drag = (abs(drag_ph1 * 2.0 - 1.0) - 0.5) * 0.7
+            + (abs(drag_ph2 * 2.0 - 1.0) - 0.5) * 0.3;
+    N = normalize(N + drag_axis * (drag * 0.06));
+
     // 2. Dynamic Roughness & Anisotropy per Slicer Line Type
     var roughness: f32 = 0.35;
     if (in.line_type == 0u) {
@@ -95,6 +108,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (in.line_type == 3u) {
         roughness *= 1.25; // Overhang / Bridge: High cooling = slightly duller
     }
+    // Drag chatter roughens along the striations (clamped so walls stay glossy).
+    roughness = clamp(roughness + drag * 0.03, 0.05, 1.0);
 
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
     // Asymmetric by design: the deep groove sits at the layer-bottom contact
