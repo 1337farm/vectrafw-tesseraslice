@@ -1559,4 +1559,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-126: Line-rendering black-box suites — geometry, shader, camera/lighting (viewer-only, untested-is-unshipped)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/tests/bead_geometry_test.js` (new), `viewer/tests/bead_shader_test.js` (new), `viewer/tests/camera_lighting_test.js` (new), `viewer/tests/bead_geometry_test.js` (float32-tolerance fix)
+**Evidence**: All exit 0: geometry **103/0** (7 profiles closed/symmetric/ranged, strip winding, index range, unit normals, instance layout, CPU sweep mirror full-width/height/degenerate-line); shader **32/0** (DoubleSide, single objectNormal, literal-only uniform indices, 7-branch+Mwall fallback, attr plumbing, lateral-width + vertical-height terms, floor/epsilon guards); camera/lighting **27/0** (42° lens both panes, Z-up, antialias + DPR≤2, damped bed-centered orbit, exact iso numbers 237.017/−17.017/151.017, hemi 0.80 + key 0.75 + fill 0.40, frustumCulled×≥4, 220mm bed/22-grid, ref-pane parity). Regression suites still green: `bead_normals_test` 9/9, `viz_util_test` 41/41, `bead_physics_test` PASS, `comparison_ui_test` PASS. The 7 geometry failures on first run were a test bug (bit-equality on Float32 storage), fixed with 1e-6 tolerance — no source change.
+**Depends**: CLAIM-115, CLAIM-121, CLAIM-124
+**Parallel-with**: None (new files only; no shared-file edits)
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

@@ -1,89 +1,97 @@
-# tools/ — app-local tooling (installed, never committed)
+# Local tooling — install & run (all repo-local, all git-ignored except manifests/scripts/docs/fixture)
 
-All external assets live under `tools/` and are git-ignored (see the marked
-block at the end of `.gitignore`). Only manifests, lockfiles, run scripts,
-docs, and small text fixtures are committed.
-
-## UI gate (Playwright, app-local)
-
-Playwright and its chromium browser are installed app-locally in
-`tools/playwright/` — never `/tmp`, never system-wide:
+Everything installs under `tools/` and never touches `/tmp` or the system.
+One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
-# from repo root
-npm --prefix tools/playwright install
+bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture
+python3 viewer/server.py &     # serve the viewer on :8080
+bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
+```
+
+## What gets installed, where, and pinned versions
+
+| Tool | Version (pinned) | Lands in | Committed |
+|---|---|---|---|
+| cargo | system toolchain at `/home/dan/.cargo/bin` (NOT on default PATH — `install.sh` exports it) | — | — |
+| Playwright | **1.64.1** exactly | `tools/playwright/node_modules` (ignored), browsers in `tools/playwright/browsers` (ignored), npm cache `tools/npm-cache` (ignored) | `tools/playwright/package.json`, `package-lock.json` |
+| Chromium headless shell | bundled with playwright 1.64.1 (chromium_headless_shell-1248) | `tools/playwright/browsers` (ignored) | — |
+| Chromium system libs + fonts | Debian bookworm arm64 debs | `tools/chromium-libs/` (ignored) | apt list below |
+| PrusaSlicer CLI | **3.0.0-alpha12** via flathub-beta flatpak (`com.prusa3d.PrusaSlicer//beta`, aarch64) — GitHub has NO 3.0 linux-aarch64 asset; fallback **2.9.2** arm64 deb | `tools/prusaslicer/` (ignored) | wrapper scripts, `config/`, README |
+| Reference fixture | generated | `tests/fixtures/ref_cube.gcode` | the text fixture only |
+
+## Chromium system libraries (needed to launch headless; fonts are mandatory)
+
+Without a font, Skia dies with `FATAL SkFontMgr_FontConfigInterface` when any page
+draws canvas text. Without libatk etc., the binary won't start at all.
+
+```
+libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2
+libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1
+libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core
+```
+
+As root: `apt-get install -y <list>`. Unprivileged (this container): `tools/install.sh`
+downloads the .debs (`apt-get install --print-uris`) and extracts them with `dpkg -x`
+into `tools/chromium-libs/root`, and `tools/run_ui_gate.sh` prepends
+`tools/chromium-libs/root/usr/lib/<arch>` to `LD_LIBRARY_PATH` and points
+`FONTCONFIG_FILE` at `tools/chromium-libs/fonts.conf`. A caller-set
+`LD_LIBRARY_PATH`/`FONTCONFIG_FILE`/`PW_LIBS_DIR` always wins.
+
+## Playwright
+
+```bash
+npm --prefix tools/playwright ci --cache tools/npm-cache      # lockfile-pinned install
 PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
-  npx --prefix tools/playwright playwright install chromium
-NODE_PATH=$PWD/tools/playwright/node_modules node viewer/tests/ui_automation.js
+  npx --prefix tools/playwright playwright install chromium    # browser, repo-local
+bash tools/run_ui_gate.sh                                       # the gate (needs :8080 up)
 ```
 
-`tools/run_ui_gate.sh` wraps these env vars (`NODE_PATH`,
-`PLAYWRIGHT_BROWSERS_PATH`, `npm_config_cache=tools/npm-cache`) so the gate is
-reproducible:
+`tools/run_ui_gate.sh` sets `NODE_PATH` + `PLAYWRIGHT_BROWSERS_PATH` app-locally and runs
+`viewer/tests/ui_automation.js` (env overrides: `VIEWER_URL`, `SHOTS_DIR`, `BENCHY_VIR`).
+Last green: 27/27 checks, exit 0, zero console/page errors.
+
+## PrusaSlicer CLI (reference slicer for the comparison pane)
+
+Preferred — **3.0.0-alpha12** via the flathub **beta** remote (aarch64 build exists there;
+GitHub releases ship no 3.0 linux-aarch64 asset):
 
 ```bash
-tools/run_ui_gate.sh
+# repo-local flatpak data (all under tools/prusaslicer/, git-ignored)
+export XDG_DATA_HOME=$PWD/tools/prusaslicer/flatpak-data XDG_CACHE_HOME=$PWD/tools/prusaslicer/flatpak-cache
+flatpak --user remote-add --if-not-exists flathub-beta https://flathub.org/beta-repo/flathub-beta.flatpakrepo
+flatpak --user install -y flathub-beta com.prusa3d.PrusaSlicer//beta
+tools/prusaslicer/prusa-slicer-3x --version     # -> PrusaSlicer-3.0.0-alpha12+flathub.org ...
 ```
 
-System deps for the chromium build (Debian/Ubuntu t64 names):
+The wrapper adds `--filesystem=host` (the sandbox otherwise hides `/tmp` and the repo —
+that cost us one lost `--save`). No system flatpak? `tools/install.sh` extracts one
+repo-locally from debs (`flatpak ostree bubblewrap xdg-dbus-proxy`) and runs it under
+`dbus-run-session`.
+
+Fallback — **2.9.2 arm64** deb (last GitHub/linux-aarch64 asset): `tools/prusaslicer/prusa-slicer`
+(same wrapper pattern, `dpkg -x` into `tools/prusaslicer/root-2x`). Real version string:
+`PrusaSlicer-2.9.2+UNKNOWN based on Slic3r`. Never label it 3.0.
+
+Regenerate the reference fixture (matched profile: 0.228 mm, 4 perimeters 0.42/0.54,
+20% gyroid, 4 top / 3 bottom solid, no skirt/brim/raft, no elephant-foot):
 
 ```bash
-sudo apt-get install -y \
-  libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 \
-  libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-  libgbm1 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core
+bash tools/regen_ref_cube.sh          # writes tests/fixtures/ref_cube.gcode
 ```
 
-## PrusaSlicer CLI (internal reference-slicer artifact)
+Gotchas:
+- PrusaSlicer rejects binary STLs with all-zero facet normals (`calibration_cube.stl` has
+  them) — `regen_ref_cube.sh` slices a normal-recomputed copy with identical vertices.
+- 3.0 configs are **JSON** (`--save`/`--load`); 2.9.2 used sectioned INI (silently ignored
+  by 3.0 `--load`). The regen script handles both.
+- 3.0 CLI: use `--version`/`--help` freely; action subcommands (`--export-gcode`) take no `--cli`.
+- Keep the model at z=0 when comparing (our slicer slices at the STL's own min-Z; Prusa drops
+  to the bed — see scripts/diff_layer_toolpaths.py).
 
-Installed self-contained under `tools/prusaslicer/` (git-ignored), invoked
-only via the wrapper `tools/prusaslicer/prusa-slicer` (sets `LD_LIBRARY_PATH`
-to the bundled libs and a contained `HOME`).
+## Git hygiene
 
-**Recorded version: `PrusaSlicer-2.9.2+UNKNOWN based on Slic3r (with GUI support)`**
-(aarch64). Verified with:
-
-```bash
-tools/prusaslicer/prusa-slicer --version
-# -> "Unknown option --version" + banner "PrusaSlicer-2.9.2+UNKNOWN based on Slic3r (with GUI support)"
-```
-
-Availability check (2026-11-01, GitHub API on prusa3d/PrusaSlicer releases):
-**no PrusaSlicer 3.0 aarch64 asset exists.** Linux arm64/aarch64 tarballs were
-only published up to `version_2.7.5-rc1`
-(`PrusaSlicer-2.7.5-rc1+linux-arm64-GTK3-202406070503.tar.bz2`); from 2.8.0 on
-only linux-x64 AppImages, and 2.9.x / 3.0.0-alphas ship no Linux assets at
-all (win64 zip / macOS dmg only). The latest aarch64-available build is
-therefore the Debian arm64 package:
-
-- Asset: `prusa-slicer_2.9.2+dfsg-1_arm64.deb` (Debian, arm64)
-- Extracted with `dpkg-deb -x` into `tools/prusaslicer/root/`, plus the
-  bundled runtime libs it needs (libocct 7.8, libfreeimage3, libraw20,
-  libopenexr 3.1, libimath 3.1, libjxr, libopenjp2-7 — all arm64 debs from
-  deb.debian.org, merged into `tools/prusaslicer/root/usr/lib/aarch64-linux-gnu/`).
-- Real version recorded above; **not** labeled 3.0.
-
-### Regenerate the reference fixture
-
-`tests/fixtures/ref_cube.gcode` (committed text fixture) is generated from
-`tests/fixtures/calibration_cube.stl` with the matched profile in
-`tools/prusaslicer/config/ref_cube.ini` (0.228 mm layers, 4 perimeters at
-0.42 outer / 0.54 inner, 20% gyroid infill, 4 top / 3 bottom solid layers,
-no skirt/brim/raft, model resting at z=0):
-
-```bash
-tools/prusaslicer/prusa-slicer --export-gcode \
-  --load tools/prusaslicer/config/ref_cube.ini \
-  -o tests/fixtures/ref_cube.gcode <model.stl>
-```
-
-Gotcha: PrusaSlicer 2.9.2 refuses binary STLs with all-zero facet normals,
-which `calibration_cube.stl` has. Slice a normal-recomputed copy (identical
-vertices, e.g. `/tmp/calibration_cube_fixednorm.stl`) — the geometry, and
-therefore the gcode, is unchanged.
-
-Fixture stats (2026-11-01): 94,049 bytes, 44 `;LAYER_CHANGE` / 44 `;Z:` lines
-(z 0.228 … 10.032), `;TYPE:` coverage: External perimeter 44, Perimeter 44,
-Internal infill 37, Solid infill 6, Top solid infill 1, Bridge infill 1,
-Custom 2. Parses with the viewer's `parseGcodeReference` (45 layer entries
-incl. header, roles outerWall/innerWall/solidSkin/infill/bridge + travel).
+`.gitignore` covers `tools/playwright/{node_modules,browsers,test-results,playwright-report}`,
+`tools/npm-cache/`, `tools/chromium-libs/`, `tools/prusaslicer/`. Committed from `tools/`:
+`README.md`, `install.sh`, `run_ui_gate.sh`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
+`prusaslicer/prusa-slicer{,-3x}` wrappers + `prusaslicer/config/`.
