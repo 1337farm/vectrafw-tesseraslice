@@ -1,0 +1,37 @@
+// Fullscreen HDR resolve pass: samples the linear HDR layer, applies the
+// same ACES filmic curve as the direct path, and outputs to the swapchain.
+// Keeps one canonical tonemap definition across both paths.
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
+    // Fullscreen triangle from vertex_index alone: no vertex buffers.
+    var out: VsOut;
+    let x = f32(i32(vi & 1u) * 2 - 1);
+    let y = f32(i32((vi >> 1u) & 1u) * 2 - 1);
+    out.pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+    return out;
+}
+
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@group(0) @binding(0) var hdr_tex: texture_2d<f32>;
+@group(0) @binding(1) var hdr_smp: sampler;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let linear_color = textureSample(hdr_tex, hdr_smp, in.uv).rgb;
+    return vec4<f32>(aces_tonemap(linear_color), 1.0);
+}

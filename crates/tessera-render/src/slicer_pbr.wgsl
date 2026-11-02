@@ -73,6 +73,11 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Pipeline switch: direct-to-swapchain (tonemap here) vs HDR pipeline (linear
+// out, tonemap applied by the fullscreen pass in tonemap.wgsl). Set at
+// pipeline creation; default keeps the original direct behavior.
+override TONEMAP_DIRECT: bool = true;
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let V = normalize(u_globals.camera_pos - in.world_pos);
@@ -124,9 +129,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Low-intensity studio ambient fill
     let ambient = u_globals.base_color * vec3<f32>(0.12, 0.13, 0.15) * seam_ao;
 
-    // Combine and ACES Tonemap
+    // Combine and output. Direct path tonemaps here; the HDR pipeline
+    // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.
     let linear_color = ambient + direct_key + sss_glow + rim_light;
-    let mapped_color = aces_tonemap(linear_color);
-
-    return vec4<f32>(mapped_color, 1.0);
+    if (TONEMAP_DIRECT) {
+        return vec4<f32>(aces_tonemap(linear_color), 1.0);
+    }
+    return vec4<f32>(linear_color, 1.0);
 }

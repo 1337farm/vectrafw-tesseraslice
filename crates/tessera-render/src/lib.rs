@@ -6,9 +6,11 @@
 //! between the control points, shaped to the exact extrusion width and layer
 //! height. No watertight CAD mesh is involved at any stage.
 
+pub mod frustum;
 pub mod instance;
 pub mod tube;
 
+pub use frustum::{aabb_visible, frustum_planes};
 pub use instance::{
     build_instances_from_vertices, build_layer_instances, line_type_for_role_code,
     line_type_for_role_tag, BeadInput, ControlPoint, LineType, ToolpathSegmentInstance,
@@ -20,6 +22,52 @@ pub use tube::{unit_tube_octagon, TubeMesh};
 /// The photorealistic print WGSL shader (swept tubes + grazing PBR +
 /// subsurface backlight + ACES). Single source included into the binary.
 pub const SHADER_WGSL: &str = include_str!("slicer_pbr.wgsl");
+
+/// Fullscreen HDR resolve shader: samples the linear HDR target, applies the
+/// same ACES curve, outputs to the swapchain. No vertex buffers needed.
+pub const TONEMAP_WGSL: &str = include_str!("tonemap.wgsl");
+
+/// Quality switches for [`create_render_pipeline`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RenderConfig {
+    /// MSAA samples for the beauty target. 1, 2, or 4; anything else
+    /// falls back to 1 (unfiltered drivers reject exotic counts).
+    pub samples: u32,
+    /// HDR linear pipeline with a fullscreen ACES resolve. When false, the
+    /// direct path tonemaps inside `slicer_pbr.wgsl` (`TONEMAP_DIRECT`).
+    pub hdr: bool,
+}
+
+impl Default for RenderConfig {
+    fn default() -> Self {
+        Self { samples: 4, hdr: true }
+    }
+}
+
+impl RenderConfig {
+    /// Validated MSAA count for `MultisampleState::count`.
+    pub fn msaa_count(&self) -> u32 {
+        match self.samples {
+            2 => 2,
+            4 => 4,
+            _ => 1,
+        }
+    }
+
+    /// Value for the `TONEMAP_DIRECT` pipeline override: direct path
+    /// tonemaps in-shader, HDR path emits linear color for the resolve pass.
+    pub fn tonemap_direct(&self) -> bool {
+        !self.hdr
+    }
+
+    fn tonemap_override(&self) -> f64 {
+        if self.tonemap_direct() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+}
 
 /// Shared uniform block mirrored in `slicer_pbr.wgsl` (`Globals`).
 /// 96 bytes, 16-byte aligned throughout.
@@ -74,9 +122,15 @@ pub fn instance_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 /// Bind-group layout of the single `Globals` uniform (binding 0, visible to
 /// both stages). Returned alongside the pipeline so callers can allocate the
 /// uniform buffer and bind group themselves.
+///
+/// MSAA `count` comes from [`RenderConfig::msaa_count`]; a 24-bit depth
+/// buffer is always bound (opaque tubes sort correctly). HDR mode emits
+/// linear color for the fullscreen resolve pass, direct mode tonemaps
+/// in-shader (`TONEMAP_DIRECT` pipeline override).
 pub fn create_render_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
+    config: &RenderConfig,
 ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("slicer-pbr-globals-layout"),
@@ -119,10 +173,94 @@ pub fn create_render_pipeline(
                 blend: Some(wgpu::BlendState::REPLACE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("TONEMAP_DIRECT", config.tonemap_override())],
+                ..Default::default()
+            },
         }),
         // Closed tubes, but culling is OFF by design: a flipped or degenerate
         // joint must never punch a hole in the preview.
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::Ccw,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: config.msaa_count(),
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+    (pipeline, bgl)
+}
+
+/// Fullscreen HDR resolve pipeline: `tonemap.wgsl` over the linear HDR
+/// target, output to the swapchain format. Vertex-free (the triangle is
+/// generated from `vertex_index`); the caller binds the HDR texture view +
+/// filtering sampler as group 0.
+pub fn create_tonemap_pipeline(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("tonemap-bind-layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tonemap-layout"),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("tonemap"),
+        source: wgpu::ShaderSource::Wgsl(TONEMAP_WGSL.into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("tonemap-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             cull_mode: None,
@@ -171,6 +309,42 @@ mod tests {
             .collect();
         assert!(names.contains(&"vs_main"), "vertex entry vs_main");
         assert!(names.contains(&"fs_main"), "fragment entry fs_main");
+    }
+
+    #[test]
+    fn tonemap_shader_parses_with_both_entry_points() {
+        let module = naga::front::wgsl::parse_str(TONEMAP_WGSL)
+            .expect("tonemap.wgsl must parse");
+        assert_eq!(module.entry_points.len(), 2);
+        let names: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|ep| ep.function.name.as_deref().unwrap_or(""))
+            .collect();
+        assert!(names.contains(&"vs_main"), "tonemap vertex vs_main");
+        assert!(names.contains(&"fs_main"), "tonemap fragment fs_main");
+    }
+
+    #[test]
+    fn render_config_maps_to_valid_gpu_settings() {
+        let def = RenderConfig::default();
+        assert_eq!(def.msaa_count(), 4, "default is 4x MSAA");
+        assert!(def.hdr, "HDR pipeline by default");
+        assert!(!def.tonemap_direct(), "HDR emits linear for the resolve pass");
+        // Exotic counts fall back to 1 (unfiltered drivers reject them).
+        for (ask, want) in [(0, 1), (1, 1), (2, 2), (3, 1), (4, 4), (8, 1), (16, 1)] {
+            let c = RenderConfig { samples: ask, hdr: true };
+            assert_eq!(c.msaa_count(), want, "samples={ask}");
+        }
+        let ldr = RenderConfig { samples: 1, hdr: false };
+        assert!(ldr.tonemap_direct());
+        assert_eq!(ldr.tonemap_override(), 1.0);
+        assert_eq!(def.tonemap_override(), 0.0);
+        // The override must exist in the shader or the pipeline bakes garbage.
+        assert!(
+            SHADER_WGSL.contains("override TONEMAP_DIRECT: bool"),
+            "pipeline override declared in WGSL"
+        );
     }
 
     #[test]

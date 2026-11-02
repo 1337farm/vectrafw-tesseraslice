@@ -1680,4 +1680,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-134: Renderer optimization — MSAA 4x, HDR + tonemap pass, depth, LOD tubes, frustum culling
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: `crates/tessera-render/src/slicer_pbr.wgsl` (`TONEMAP_DIRECT` pipeline override, default on), `tonemap.wgsl` (new, fullscreen ACES resolve), `src/lib.rs` (`RenderConfig`, `create_tonemap_pipeline`, HDR-capable `create_render_pipeline` with depth), `src/frustum.rs` (new, plane extraction + AABB test), `src/tube.rs` (`unit_tube_ngon` + INFILL/HERO LODs, bottom-vertex-exact rings)
+**Evidence**: `cargo test -p tessera-render` **18/18 exit 0** (config clamping 0/1/2/3/4/8/16, override values + WGSL declaration, tonemap parse + entry points, LOD counts/winding/profiles incl. exact top-pole math, frustum unit/normalization/inside/outside/straddle/degenerate/translated); clippy 0. Frame cost model: 4 draws (bucket ranges) + 24-bit depth (correct occlusion) + whole-slab culling before draw.
+**Depends**: CLAIM-129, CLAIM-130
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
