@@ -250,5 +250,118 @@ check(/<script src="bead_material\.js\?v=4"><\/script>/.test(html), 'index.html 
   check(vis.join(',') === 'true,true,true,false', 'Z-based sync: primary z 0.2–0.61 → ref layers 0–2 visible, 3 hidden (fraction map would show 0–3)', vis.join(','));
 }
 
+// ===========================================================================
+// Model ghost overlay (original mesh, transparent, never above bead data)
+// ===========================================================================
+
+// --- Ghost UI elements exist by id ---
+['ghost-mode-off', 'ghost-mode-full', 'ghost-mode-range', 'ghost-opacity',
+ 'ghost-opacity-value', 'ghost-status', 'card-display',
+ 'display-ghost-section', 'display-render-section', 'display-features-section',
+ 'display-policy-section', 'ghost-mode-group'].forEach((id) => {
+  check(new RegExp('id="' + id + '"').test(html), 'ghost UI element #' + id + ' exists');
+});
+
+// --- Ghost mode + opacity wiring ---
+check(/data-ghost-mode="off"/.test(html) && /data-ghost-mode="full"/.test(html) && /data-ghost-mode="range"/.test(html),
+  'ghost mode selector has all 3 states (off/full/range)');
+check(/setGhostMode\(btn\.dataset\.ghostMode\)/.test(html) || /setGhostMode\(btn\.dataset\[/.test(html),
+  'ghost mode buttons wired to setGhostMode');
+check(/id="ghost-opacity"[^>]*min="0\.05"[^>]*max="0\.6"/.test(html),
+  'ghost opacity slider range 0.05–0.6');
+check(/value="0\.18"/.test(html), 'ghost default opacity ~0.18');
+check(/GhostOverlay\.opacity = /.test(html) && /material\.opacity = GhostOverlay\.opacity/.test(html),
+  'opacity slider drives ghost material opacity');
+
+// --- Two-pass jello transparency, ghost below bead meshes ---
+check(/THREE\.BackSide/.test(html) && /THREE\.FrontSide/.test(html),
+  'ghost two-pass render (BackSide + FrontSide meshes)');
+check(/depthWrite:\s*false/.test(html), 'ghost materials depthWrite:false (never hides beads)');
+check(/transparent:\s*true/.test(html), 'ghost materials transparent:true');
+check(/GHOST_RENDER_ORDER = -10/.test(html) && /renderOrder = GHOST_RENDER_ORDER/.test(html),
+  'ghost renderOrder (-10) below bead meshes (default 0)');
+check(/renderer\.localClippingEnabled = true/.test(html), 'renderer.localClippingEnabled = true');
+
+// --- Layer-range clipping planes (spec-exact) ---
+check(/new THREE\.Plane\(new THREE\.Vector3\(0,\s*0,\s*-1\), maxZ\)/.test(html),
+  'range clip keeps z<=max: Plane((0,0,-1), maxZ)');
+check(/new THREE\.Plane\(new THREE\.Vector3\(0,\s*0,\s*1\), -minZ\)/.test(html),
+  'range clip keeps z>=min: Plane((0,0,1), -minZ)');
+check(/parsedLayers\[curMin\]\.z/.test(html) && /parsedLayers\[curMax\]\.z/.test(html),
+  'clip bounds mapped from parsedLayers[curMin/curMax].z');
+check(/updateGhostClipping\(\)/.test(html) && /typeof updateGhostClipping === 'function'\) updateGhostClipping\(\);/.test(html),
+  'updateGhostClipping driven by layer slider changes');
+
+// --- Ghost alignment: XY on toolpath bounds center, min-Z on first layer ---
+check(/globalBounds\.cx/.test(html) && /globalBounds\.cy/.test(html) && /parsedLayers\[0\]\.z/.test(html),
+  'ghost aligns XY to toolpath bounds center, min-Z to first layer z');
+
+// --- Zero new dependencies: hand-rolled STL parser, no new external scripts ---
+check(/function parseBinaryStl\(buffer\)/.test(html), 'hand-rolled binary STL parser present (no library)');
+check(/getUint32\(80, true\)/.test(html) && /\* 50/.test(html), 'STL parser reads 84-byte header + 50 bytes/facet');
+check(/computeVertexNormals\(\)/.test(html), 'ghost geometry gets computed vertex normals');
+check(/fetch\('\/api\/model\.stl'\)/.test(html), 'ghost fetches /api/model.stl');
+{
+  const extSrc = (html.match(/<script src="http[^"]*"/g) || []);
+  check(extSrc.length === 2, 'no new external <script src> added (still exactly 2 CDN scripts)', extSrc.join(' | '));
+  const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.py'), 'utf8');
+  check(/\/api\/model\.stl/.test(serverSrc) && /3d_benchy\.stl/.test(serverSrc),
+    'server.py serves /api/model.stl from tests/fixtures/3d_benchy.stl');
+  check(/model\/stl/.test(serverSrc) && /Content-Length/.test(serverSrc),
+    'model.stl served binary with Content-Type + Content-Length');
+  check(/root_dir = os\.path\.dirname\(DIRECTORY\)/.test(serverSrc),
+    'model.stl endpoint follows existing root_dir pattern');
+}
+
+// --- parseBinaryStl functional pin: 1-triangle STL round-trips exactly ---
+{
+  const m = html.match(/function parseBinaryStl\(buffer\) \{[\s\S]*?\n\}/);
+  check(!!m, 'parseBinaryStl extracted for functional test');
+  if (m) {
+    const parseBinaryStl = new Function(m[0] + '\nreturn parseBinaryStl;')();
+    const buf = new ArrayBuffer(84 + 50);
+    const dv = new DataView(buf);
+    dv.setUint32(80, 1, true);
+    dv.setFloat32(84 + 12 + 0, 1.5, true);
+    dv.setFloat32(84 + 12 + 4, -2.5, true);
+    dv.setFloat32(84 + 12 + 8, 0.25, true);
+    dv.setFloat32(84 + 12 + 12, 10, true);
+    dv.setFloat32(84 + 12 + 16, 20, true);
+    dv.setFloat32(84 + 12 + 20, 30, true);
+    dv.setFloat32(84 + 12 + 24, -1, true);
+    dv.setFloat32(84 + 12 + 28, -2, true);
+    dv.setFloat32(84 + 12 + 32, -3, true);
+    const pos = parseBinaryStl(buf);
+    check(pos.length === 9, '1 facet → 9 position floats', 'got ' + pos.length);
+    check(pos[0] === 1.5 && pos[1] === -2.5 && pos[2] === 0.25, 'vertex 0 round-trips bit-exact', Array.from(pos.slice(0, 3)).join(','));
+    check(pos[3] === 10 && pos[8] === -3, 'vertices 1–2 round-trip', Array.from(pos.slice(3)).join(','));
+    let threw = false;
+    try { parseBinaryStl(new ArrayBuffer(10)); } catch (e) { threw = true; }
+    check(threw, 'truncated STL header throws (no silent misparse)');
+  }
+}
+
+// --- Menu consolidation: every pre-existing control id still present exactly once ---
+['cam-iso', 'cam-dimetric', 'cam-trimetric', 'cam-top', 'cam-front', 'cam-side',
+ 'chk-outer-wall', 'chk-inner-wall', 'chk-overhang', 'chk-seam-start', 'chk-seam-end',
+ 'sel-seam-shape', 'seam-shape-badge', 'chk-infill', 'chk-solid-skin', 'chk-bridge',
+ 'chk-brim', 'chk-support', 'chk-skirt', 'chk-aero', 'chk-travel', 'sel-overhang-angle',
+ 'layer-slider', 'layer-min-slider', 'intralayer-slider', 'btn-recompute-thermal',
+ 'chk-volumetric', 'chk-squish-droop', 'chk-print-physics', 'chk-wave-stabilizer',
+ 'chk-nozzle-indicator', 'input-nozzle-temp', 'input-bed-temp', 'input-ambient-temp',
+ 'color-legend-bar', 'legend-min', 'legend-mid', 'legend-max',
+ 'btn-comparison-mode', 'btn-sync-views', 'btn-vp-diff', 'btn-swap-compare', 'btn-contrast-diff',
+ 'btn-load-reference', 'layer-track-highlight', 'current-layer-max', 'layer-range-display'].forEach((id) => {
+  const n = (html.match(new RegExp('id="' + id + '"', 'g')) || []).length;
+  check(n === 1, 'pre-existing #' + id + ' present exactly once', 'found ' + n);
+});
+
+// --- Mobile: Display-card labels never display:none, no page-overflow CSS ---
+check(!/#card-display[^{]*\{[^}]*display:\s*none/.test(html) &&
+      !/#card-display[^{]*\.toggle-chip span[^}]*display:\s*none/.test(html),
+  'no display:none rule hides Display-card labels at any width');
+check(/@media \(max-width: 540px\)[\s\S]{0,3000}?#card-display/.test(html),
+  'mobile <=540px rules scope the Display card (smaller font/wrap, no overflow)');
+
 console.log(failures === 0 ? '\nALL COMPARISON UI WIRING CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

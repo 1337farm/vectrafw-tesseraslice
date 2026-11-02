@@ -383,6 +383,27 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
             self.handle_slice_stream()
+        elif self.path.split('?')[0].split('#')[0] == "/api/model.stl":
+            # Original sliced mesh (binary STL) for the model-ghost overlay.
+            # Served raw (no gzip transcode): the hand-rolled parser in
+            # index.html reads the exact binary STL byte layout.
+            root_dir = os.path.dirname(DIRECTORY)
+            stl_path = os.path.join(root_dir, "tests", "fixtures", "3d_benchy.stl")
+            try:
+                size = os.path.getsize(stl_path)
+                with open(stl_path, "rb") as f:
+                    body = f.read()
+                if len(body) != size:
+                    raise OSError("size changed during read")
+                self.send_response(200)
+                self.send_header("Content-Type", "model/stl")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError as exc:
+                logger.error("model.stl unavailable: %s", exc)
+                self.send_error(404, "model STL not found")
         elif self.path.startswith("/api/version"):
             resp_bytes = json.dumps(version_info()).encode("utf-8")
             self.send_response(200)
