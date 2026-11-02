@@ -120,11 +120,12 @@ else
     log "no dbus-run-session — skipping flatpak, using 2.9.2 deb fallback"
   fi
   if flatpak --user info com.prusa3d.PrusaSlicer//beta >/dev/null 2>&1; then
-    # wrapper that runs the 3.0-beta via the repo-local flatpak data
+    # wrapper that runs the 3.0-beta via the repo-local flatpak data.
+    # --filesystem=host: the sandbox otherwise hides /tmp and the repo from the app.
     cat > "$PSDIR/prusa-slicer-3x" <<EOF
 #!/bin/sh
 export XDG_DATA_HOME="$PSDIR/flatpak-data" XDG_CACHE_HOME="$PSDIR/flatpak-cache"
-exec flatpak --user run com.prusa3d.PrusaSlicer//beta "\$@"
+exec flatpak --user run --filesystem=host com.prusa3d.PrusaSlicer//beta "\$@"
 EOF
     chmod +x "$PSDIR/prusa-slicer-3x"
     PSVER="$("$PSDIR/prusa-slicer-3x" --version 2>/dev/null | head -1)"
@@ -161,8 +162,7 @@ if [ -f "$FIX" ]; then
   log "fixture exists: $FIX ($(wc -l < "$FIX") lines)"
 else
   log "regenerating $FIX with the installed CLI (matched profile: 0.228mm, 4 perimeters, 20% gyroid, 4 top/3 bottom)"
-  CLI="$PSDIR/prusa-slicer-3x"; [ -x "$CLI" ] || CLI="$PSDIR/prusa-slicer"
-  "$REPO/tools/regen_ref_cube.sh" "$CLI"
+  "$REPO/tools/regen_ref_cube.sh"
 fi
 
 log "DONE. Run the UI gate with: bash tools/run_ui_gate.sh"

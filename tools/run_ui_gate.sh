@@ -7,13 +7,12 @@
 #   python3 viewer/server.py &        # serves viewer/ at http://localhost:8080/
 #   bash tools/run_ui_gate.sh
 #
-# Install (once):
-#   npm --prefix tools/playwright install
-#   PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
-#     npx --prefix tools/playwright playwright install chromium
+# Install (once, does everything incl. chromium libs + PrusaSlicer):
+#   bash tools/install.sh
 #
 # Env overrides: VIEWER_URL, SHOTS_DIR, BENCHY_VIR (see ui_automation.js),
-#                PW_LIBS_DIR (local chromium lib+font set, see below).
+#                PW_LIBS_DIR (extra local chromium lib+font set; the repo-local
+#                tools/chromium-libs from tools/install.sh is picked up automatically).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -22,24 +21,27 @@ export NODE_PATH="$ROOT/tools/playwright/node_modules"
 export PLAYWRIGHT_BROWSERS_PATH="$ROOT/tools/playwright/browsers"
 
 # Chromium needs system libs (libatk, fontconfig, ...) plus at least one font,
-# which minimal boxes lack; without fonts Skia FATALs on canvas text. If a
-# local lib set is present, prepend it to LD_LIBRARY_PATH (a caller-set
-# LD_LIBRARY_PATH / FONTCONFIG_FILE always wins). Default PW_LIBS_DIR points at
-# the known-good local set on this machine; override with PW_LIBS_DIR=...
-# (or PW_LIBS_DIR= to disable).
-PW_LIBS_DIR="${PW_LIBS_DIR-/home/fff/pw/pwlibs}"
-if [ -n "$PW_LIBS_DIR" ] && [ -d "$PW_LIBS_DIR" ]; then
-  for _d in "$PW_LIBS_DIR"/usr/lib/*/ "$PW_LIBS_DIR"/usr/lib; do
-    [ -d "$_d" ] || continue
+# which minimal boxes lack; without fonts Skia FATALs on canvas text. Prepend a
+# local lib set to LD_LIBRARY_PATH if present (caller-set LD_LIBRARY_PATH /
+# FONTCONFIG_FILE always win). Layouts supported:
+#   tools/chromium-libs/root/usr/lib/<arch>/... + tools/chromium-libs/fonts.conf  (tools/install.sh)
+#   <dir>/usr/lib/<arch>/... + <dir>/../fonts.conf                                 (PW_LIBS_DIR override)
+add_libdir() {
+  local base="$1" d
+  for d in "$base"/root/usr/lib/*/ "$base"/root/usr/lib "$base"/usr/lib/*/ "$base"/usr/lib; do
+    [ -d "$d" ] || continue
     case ":${LD_LIBRARY_PATH:-}:" in
-      *":$_d:"*) ;; # already present
-      *) LD_LIBRARY_PATH="$_d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+      *":$d:"*) ;;
+      *) LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
     esac
   done
   export LD_LIBRARY_PATH
-  if [ -z "${FONTCONFIG_FILE:-}" ] && [ -f "$PW_LIBS_DIR/../fonts.conf" ]; then
-    export FONTCONFIG_FILE="$PW_LIBS_DIR/../fonts.conf"
+  if [ -z "${FONTCONFIG_FILE:-}" ]; then
+    [ -f "$base/fonts.conf" ] && export FONTCONFIG_FILE="$base/fonts.conf"
+    [ -f "$base/root/etc/fonts/fonts.conf" ] && export FONTCONFIG_FILE="$base/root/etc/fonts/fonts.conf"
   fi
-fi
+}
+[ -d "$ROOT/tools/chromium-libs" ] && add_libdir "$ROOT/tools/chromium-libs"
+if [ -n "${PW_LIBS_DIR:-}" ] && [ -d "${PW_LIBS_DIR:-}" ]; then add_libdir "$PW_LIBS_DIR"; fi
 
 exec node viewer/tests/ui_automation.js "$@"

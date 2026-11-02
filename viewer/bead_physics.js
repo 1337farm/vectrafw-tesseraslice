@@ -318,25 +318,31 @@
 
       var nx, ny, miter = 1.0, turn = 0.0, hJ, wBase;
 
+      // Junction frame: iNrm carries the LEFT normal (-dirY, dirX), never the
+      // tangent. The vertex shader offsets width along this vector, so
+      // writing the tangent here collapses every bead into a vertical
+      // ribbon (height x length, no width). Miter from the two normals.
       if (linked) {
-        var bx = dirX[prev] + dirX[next];
-        var by = dirY[prev] + dirY[next];
+        var nxP = -dirY[prev], nyP = dirX[prev];
+        var nxN = -dirY[next], nyN = dirX[next];
+        var bx = nxP + nxN;
+        var by = nyP + nyN;
         var bl = Math.sqrt(bx * bx + by * by);
         if (bl > 1e-6) {
           nx = bx / bl; ny = by / bl;
-          miter = 1.0 / Math.max(0.55, (nx * dirX[next] + ny * dirY[next]));
+          miter = 1.0 / Math.max(0.55, (nx * nxN + ny * nyN));
         } else {
-          nx = dirX[next]; ny = dirY[next];
+          nx = nxN; ny = nyN;
         }
         turn = dirX[prev] * dirY[next] - dirY[prev] * dirX[next];
         wBase = 0.5 * (hw[prev] + hw[next]);
         hJ = 0.5 * (hh[prev] + hh[next]);
       } else if (hasNext) {
-        nx = dirX[next]; ny = dirY[next];
+        nx = -dirY[next]; ny = dirX[next];
         wBase = hw[next];
         hJ = hh[next];
       } else {
-        nx = dirX[prev]; ny = dirY[prev];
+        nx = -dirY[prev]; ny = dirX[prev];
         wBase = hw[prev];
         hJ = hh[prev];
       }

@@ -1537,4 +1537,26 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-124: Ribbon fix — junction frames carry the left normal, not the tangent (viewer-only)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/bead_physics.js` (junction block: left normals `(-dirY,dirX)`, miter from normal bisector), `viewer/tests/bead_normals_test.js` (new, 9 checks)
+**Evidence**: Root cause of "lines have no width, just height and length": `computeLayer` pass 2 wrote the segment tangent into `iNrm`, but the shader offsets width along `iNrm` — so width extruded along the path and lateral extent collapsed to ~0 (vertical ribbons). Fix writes the left normal; miter = `1/max(0.55, dot(bn,nNext))`; turn (cross of dirs) unchanged. Gates (all exit 0): new `node viewer/tests/bead_normals_test.js` **9/9** (+X→(0,1), +Y→(−1,0), L-turn miter (−0.707,0.707), half-width 0.21); `bead_physics_test.js` PASS; `viz_util_test.js` 41/41; `comparison_ui_test.js` PASS. No slicing changes; no existing test touched.
+**Depends**: CLAIM-115, CLAIM-121
+**Parallel-with**: CLAIM-125
+
+---
+
+### CLAIM-125: Viewer always-latest + debug tooling (single-layer lock, copy-debug, auto-reload)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/viz_util.js` + `viewer/tests/viz_util_test.js` (new), `viewer/index.html` (script tag, 1-Layer lock, Debug copy button, `pinLayerRange` delegation, 5s `/api/version` auto-reload poller), `viewer/server.py` (`GET /api/version`, HEAD log, auto-pull thread)
+**Evidence**: `viz_util_test.js` **41/41**; `comparison_ui_test.js` PASS; `bead_physics_test.js` PASS. Live check: old 8080 (started 11:11) returned 404 on `/api/version`; restarted, now 200 with HEAD matching pushed tree, and HEAD advanced on its own via auto-pull (`25f7963`→`e94e224` observed live). `VIEWER_AUTO_PULL=1` default (set `0` to disable); browser reloads automatically on HEAD/file change — no manual hard-refresh needed after the first load.
+**Depends**: CLAIM-115, CLAIM-121
+**Parallel-with**: CLAIM-124
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
