@@ -30,6 +30,8 @@ import struct, sys, math
 src, dst = sys.argv[1], sys.argv[2]
 data = open(src, 'rb').read()
 n = struct.unpack('<I', data[80:84])[0]
+if 84 + 50 * n != len(data):   # not a well-formed binary STL -> copy through as-is
+    open(dst, 'wb').write(data); sys.exit(0)
 tris = []
 off = 84
 for _ in range(n):
