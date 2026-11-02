@@ -5,6 +5,8 @@ target/
 # Intermediate compiler and library artifacts
 *.rmeta
 *.rlib
+__pycache__/
+*.pyc
 
 # Temporary, swap, backup, and lock files
 *~
