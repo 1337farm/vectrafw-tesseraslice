@@ -1,0 +1,12 @@
+[package]
+name = "tessera-render"
+version = "0.1.0"
+edition = "2021"
+description = "TesseraSlice native wgpu renderer: instanced swept-tube extrusion preview (Rust-only, zero JS)"
+
+[dependencies]
+bytemuck = "1"
+wgpu = "30"
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }

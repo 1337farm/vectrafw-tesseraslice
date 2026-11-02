@@ -1,0 +1,337 @@
+//! Per-instance toolpath segment: one hardware instance per consecutive
+//! bead-vertex pair, straight from the sliced toolpath data.
+//!
+//! Layout is shader-driven: [`ToolpathSegmentInstance`] is 48 bytes,
+//! 16-byte aligned, with field offsets matching `slicer_pbr.wgsl`
+//! (`InstanceInput` locations 3..7).
+
+/// Slicer line-type buckets consumed by the shader (`line_type`).
+///
+/// The shader tunes roughness per bucket: outer walls glossy, infill matte,
+/// bridges/overhangs dulled by cooling.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LineType {
+    /// 0 — Outer walls, solid skin, adhesion loops. Slow = smooth, glossy.
+    OuterWall = 0,
+    /// 1 — Inner walls, hole and brick perimeters.
+    InnerWall = 1,
+    /// 2 — Sparse infill, supports, unknowns. Fast = matte.
+    Infill = 2,
+    /// 3 — Bridges and overhangs. High cooling = slightly dull.
+    BridgeOrOverhang = 3,
+}
+
+/// Byte stride of one [`ToolpathSegmentInstance`] (= `size_of`, 48).
+pub const INSTANCE_STRIDE_BYTES: usize = 48;
+/// Byte stride of one unit-tube vertex (float32x3 + float32x3 + float32 = 28).
+pub const VERTEX_STRIDE_BYTES: usize = 28;
+
+/// One instanced toolpath segment.
+///
+/// Wire order is explicit: control point `i`, line type, control point `i+1`,
+/// extrusion width, layer height, then padding to the 16-byte boundary.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ToolpathSegmentInstance {
+    /// Control point `i` (mm, Z-up world).
+    pub start_pos: [f32; 3],
+    /// [`LineType`] discriminant (0..=3).
+    pub line_type: u32,
+    /// Control point `i+1` (mm, Z-up world).
+    pub end_pos: [f32; 3],
+    /// Bead width across the segment (mm). Endpoints are averaged by the builder.
+    pub extrusion_width: f32,
+    /// Layer height of the segment (mm). Endpoints are averaged by the builder.
+    pub layer_height: f32,
+    /// 16-byte alignment padding for WebGPU/WGSL. Must stay zero.
+    pub _padding: [f32; 3],
+}
+
+impl ToolpathSegmentInstance {
+    /// Build one instance from an endpoint pair. Width/height are averaged
+    /// across the endpoints so variable-width beads taper smoothly instead of
+    /// stepping per segment.
+    pub fn new(
+        start: [f32; 3],
+        end: [f32; 3],
+        line_type: u32,
+        start_width_mm: f32,
+        end_width_mm: f32,
+        start_height_mm: f32,
+        end_height_mm: f32,
+    ) -> Self {
+        Self {
+            start_pos: start,
+            line_type,
+            end_pos: end,
+            extrusion_width: 0.5 * (start_width_mm + end_width_mm),
+            layer_height: 0.5 * (start_height_mm + end_height_mm),
+            _padding: [0.0; 3],
+        }
+    }
+
+    /// Squared segment length. Zero-length instances are dropped by the
+    /// builder (closed-loop duplicate points) instead of reaching the GPU.
+    pub fn len_sq(&self) -> f32 {
+        let dx = self.end_pos[0] - self.start_pos[0];
+        let dy = self.end_pos[1] - self.start_pos[1];
+        let dz = self.end_pos[2] - self.start_pos[2];
+        dx * dx + dy * dy + dz * dz
+    }
+}
+
+/// Map a slicer `role_tag` (e.g. `"Perimeter::Outer"`) to a shader line type.
+///
+/// Prefix rules, in order:
+/// - `Perimeter::Overhang` → BridgeOrOverhang (3)
+/// - `Perimeter::Outer` → OuterWall (0)
+/// - `Perimeter::*` (Inner, Hole, Brick) → InnerWall (1)
+/// - `Skin::*, Infill::Solid*, Ironing::*` → OuterWall (0, glossy top surfaces)
+/// - `Infill::*` (rest) → Infill (2)
+/// - `Bridge::*` → BridgeOrOverhang (3)
+/// - `Support::*` → Infill (2, matte sacrificial)
+/// - `Adhesion::*, Aero::*, Fin::*` → OuterWall (0, wall-like loops/fins)
+/// - anything else (incl. empty) → Infill (2, neutral matte)
+pub fn line_type_for_role_tag(tag: &str) -> u32 {
+    if tag.starts_with("Perimeter::Overhang") {
+        LineType::BridgeOrOverhang as u32
+    } else if tag.starts_with("Perimeter::Outer") {
+        LineType::OuterWall as u32
+    } else if tag.starts_with("Perimeter::") {
+        LineType::InnerWall as u32
+    } else if tag.starts_with("Skin::")
+        || tag.starts_with("Infill::Solid")
+        || tag.starts_with("Ironing::")
+    {
+        LineType::OuterWall as u32
+    } else if tag.starts_with("Infill::") {
+        LineType::Infill as u32
+    } else if tag.starts_with("Bridge::") {
+        LineType::BridgeOrOverhang as u32
+    } else if tag.starts_with("Support::") {
+        LineType::Infill as u32
+    } else if tag.starts_with("Adhesion::")
+        || tag.starts_with("Aero::")
+        || tag.starts_with("Fin::")
+    {
+        LineType::OuterWall as u32
+    } else {
+        LineType::Infill as u32
+    }
+}
+
+/// Map a `.vir` role code (see `vir_container.rs` role table, 1..=12) to a
+/// shader line type. Code 0 (unknown) and anything unassigned → Infill (2).
+pub fn line_type_for_role_code(code: u8) -> u32 {
+    match code {
+        1 => LineType::OuterWall as u32,
+        2 | 11 | 12 => LineType::InnerWall as u32,
+        3 | 8 | 9 | 10 => LineType::OuterWall as u32,
+        4 | 6 => LineType::Infill as u32,
+        5 | 7 => LineType::BridgeOrOverhang as u32,
+        _ => LineType::Infill as u32,
+    }
+}
+
+/// Minimal bead-vertex view so the builder does not depend on the slicer
+/// crate: position + width + height per control point.
+#[derive(Copy, Clone, Debug)]
+pub struct ControlPoint {
+    pub pos: [f32; 3],
+    pub width_mm: f32,
+    pub height_mm: f32,
+}
+
+/// Build instances from one bead's control-point polyline.
+///
+/// - Consecutive pairs become instances (width/height averaged per pair).
+/// - Zero-length pairs (duplicate points) are dropped.
+/// - `closed`: when the polyline is a loop whose last point does not repeat
+///   the first, the closing segment is appended.
+/// - Empty/single-point input yields no instances. Never panics.
+pub fn build_instances_from_vertices(
+    points: &[ControlPoint],
+    role_tag: &str,
+    closed: bool,
+) -> Vec<ToolpathSegmentInstance> {
+    let line_type = line_type_for_role_tag(role_tag);
+    let mut out = Vec::new();
+    if points.len() < 2 {
+        return out;
+    }
+    let mut push_pair = |a: &ControlPoint, b: &ControlPoint| {
+        let inst = ToolpathSegmentInstance::new(
+            a.pos, b.pos, line_type, a.width_mm, b.width_mm, a.height_mm, b.height_mm,
+        );
+        if inst.len_sq() > 1e-12 {
+            out.push(inst);
+        }
+    };
+    for w in points.windows(2) {
+        push_pair(&w[0], &w[1]);
+    }
+    if closed && points.len() >= 3 {
+        let first = &points[0];
+        let last = &points[points.len() - 1];
+        let dx = last.pos[0] - first.pos[0];
+        let dy = last.pos[1] - first.pos[1];
+        let dz = last.pos[2] - first.pos[2];
+        if dx * dx + dy * dy + dz * dz > 1e-12 {
+            push_pair(last, first);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    fn cp(x: f32, y: f32, z: f32, w: f32, h: f32) -> ControlPoint {
+        ControlPoint { pos: [x, y, z], width_mm: w, height_mm: h }
+    }
+
+    #[test]
+    fn instance_layout_is_48_bytes_16_aligned_with_shader_offsets() {
+        assert_eq!(size_of::<ToolpathSegmentInstance>(), 48);
+        // Rust-side alignment is 4 (max field alignment); the 16-byte WGSL
+        // rows hold by exact offsets plus a stride that is a multiple of 16.
+        assert_eq!(size_of::<ToolpathSegmentInstance>() % 16, 0);
+        assert_eq!(INSTANCE_STRIDE_BYTES, 48);
+        assert_eq!(offset_of!(ToolpathSegmentInstance, start_pos), 0);
+        assert_eq!(offset_of!(ToolpathSegmentInstance, line_type), 12);
+        assert_eq!(offset_of!(ToolpathSegmentInstance, end_pos), 16);
+        assert_eq!(offset_of!(ToolpathSegmentInstance, extrusion_width), 28);
+        assert_eq!(offset_of!(ToolpathSegmentInstance, layer_height), 32);
+        // WGSL vec3 start_pos occupies 16 bytes (12 data + 4 rounding).
+        assert_eq!(offset_of!(ToolpathSegmentInstance, end_pos)
+            - offset_of!(ToolpathSegmentInstance, start_pos), 16);
+    }
+
+    #[test]
+    fn pod_roundtrip_preserves_bytes() {
+        let inst = ToolpathSegmentInstance::new(
+            [1.0, 2.0, 0.2], [4.0, 6.0, 0.2], 0, 0.42, 0.42, 0.2, 0.2,
+        );
+        let bytes: &[u8] = bytemuck::bytes_of(&inst);
+        assert_eq!(bytes.len(), 48);
+        let back: ToolpathSegmentInstance = *bytemuck::from_bytes(bytes);
+        assert_eq!(back.start_pos, [1.0, 2.0, 0.2]);
+        assert_eq!(back.end_pos, [4.0, 6.0, 0.2]);
+        assert_eq!(back.line_type, 0);
+        assert_eq!(back.extrusion_width, 0.42);
+        assert_eq!(back.layer_height, 0.2);
+        assert_eq!(back._padding, [0.0; 3]);
+        let v = vec![inst, inst];
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&v).len(), 96);
+    }
+
+    #[test]
+    fn role_tags_cover_every_slicer_prefix_plus_fallbacks() {
+        let cases: &[(&str, u32)] = &[
+            ("Perimeter::Outer", 0),
+            ("Perimeter::Inner", 1),
+            ("Perimeter::HoleOuter", 1),
+            ("Perimeter::HoleInner", 1),
+            ("Perimeter::BrickStaggeredFull", 1),
+            ("Perimeter::Overhang::Severe", 3),
+            ("Perimeter::Overhang", 3),
+            ("Skin::SolidTop", 0),
+            ("Skin::TopSurface", 0),
+            ("Skin::SolidBottom", 0),
+            ("Infill::Solid", 0),
+            ("Infill::Gyroid", 2),
+            ("Infill::Sparse", 2),
+            ("Ironing::Pass", 0),
+            ("Bridge::Line", 3),
+            ("Support::OrganicTree", 2),
+            ("Support::Interface", 2),
+            ("Adhesion::Skirt", 0),
+            ("Adhesion::Brim", 0),
+            ("Raft::Base", 2), // unknown prefix -> matte fallback
+            ("Aero::WindbreakFin", 0),
+            ("Fin::Anchor", 0),
+            ("Travel", 2),
+            ("", 2),
+        ];
+        for (tag, want) in cases {
+            assert_eq!(line_type_for_role_tag(tag), *want, "tag {tag:?}");
+        }
+    }
+
+    #[test]
+    fn role_codes_cover_vir_table_0_to_12_plus_unassigned() {
+        let cases: &[(u8, u32)] = &[
+            (0, 2), // unknown
+            (1, 0), (2, 1), (3, 0), (4, 2), (5, 3), (6, 2),
+            (7, 3), (8, 0), (9, 0), (10, 0), (11, 1), (12, 1),
+            (13, 2), (255, 2), // unassigned -> matte fallback
+        ];
+        for (code, want) in cases {
+            assert_eq!(line_type_for_role_code(*code), *want, "code {code}");
+        }
+        // Tag/code mappings agree on every known role.
+        let pairs: &[(&str, u8)] = &[
+            ("Perimeter::Outer", 1), ("Perimeter::Inner", 2),
+            ("Skin::SolidTop", 3), ("Infill::Gyroid", 4),
+            ("Bridge::Line", 5), ("Support::X", 6),
+            ("Perimeter::Overhang::Mild", 7), ("Adhesion::Brim", 8),
+            ("Adhesion::Skirt", 9), ("Aero::Fin", 10),
+            ("Perimeter::HoleOuter", 11), ("Perimeter::BrickFull", 12),
+        ];
+        for (tag, code) in pairs {
+            assert_eq!(
+                line_type_for_role_tag(tag), line_type_for_role_code(*code),
+                "tag {tag:?} vs code {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn builder_averages_widths_and_skips_degenerates() {
+        // Open polyline: 3 points -> 2 instances, widths averaged per pair.
+        let pts = vec![
+            cp(0.0, 0.0, 0.2, 0.40, 0.20),
+            cp(10.0, 0.0, 0.2, 0.44, 0.22),
+            cp(10.0, 10.0, 0.2, 0.44, 0.22),
+        ];
+        let insts = build_instances_from_vertices(&pts, "Perimeter::Outer", false);
+        assert_eq!(insts.len(), 2);
+        assert_eq!(insts[0].line_type, 0);
+        assert!((insts[0].extrusion_width - 0.42).abs() < 1e-6);
+        assert!((insts[0].layer_height - 0.21).abs() < 1e-6);
+        assert_eq!(insts[1].start_pos, [10.0, 0.0, 0.2]);
+        // Duplicate consecutive point: dropped, survivor kept.
+        let dup = vec![
+            cp(0.0, 0.0, 0.2, 0.42, 0.2),
+            cp(0.0, 0.0, 0.2, 0.42, 0.2),
+            cp(5.0, 0.0, 0.2, 0.42, 0.2),
+        ];
+        assert_eq!(build_instances_from_vertices(&dup, "Infill::Gyroid", false).len(), 1);
+    }
+
+    #[test]
+    fn builder_closed_loop_appends_closing_segment_once() {
+        // Square without repeated first point, closed -> 4 instances.
+        let sq = vec![
+            cp(0.0, 0.0, 0.2, 0.42, 0.2), cp(10.0, 0.0, 0.2, 0.42, 0.2),
+            cp(10.0, 10.0, 0.2, 0.42, 0.2), cp(0.0, 10.0, 0.2, 0.42, 0.2),
+        ];
+        let closed = build_instances_from_vertices(&sq, "Perimeter::Outer", true);
+        assert_eq!(closed.len(), 4);
+        assert_eq!(closed[3].end_pos, [0.0, 0.0, 0.2]);
+        // Same square left open -> 3 instances.
+        assert_eq!(build_instances_from_vertices(&sq, "Perimeter::Outer", false).len(), 3);
+        // Already-closed polyline (last == first) + closed flag: no double segment.
+        let mut shut = sq.clone();
+        shut.push(cp(0.0, 0.0, 0.2, 0.42, 0.2));
+        assert_eq!(build_instances_from_vertices(&shut, "Perimeter::Outer", true).len(), 4);
+        // Degenerate inputs yield nothing, never panic.
+        assert!(build_instances_from_vertices(&[], "Infill::X", false).is_empty());
+        assert!(build_instances_from_vertices(&[cp(0.0, 0.0, 0.2, 0.42, 0.2)], "Infill::X", true).is_empty());
+        let two_same = vec![cp(1.0, 1.0, 0.2, 0.42, 0.2), cp(1.0, 1.0, 0.2, 0.42, 0.2)];
+        assert!(build_instances_from_vertices(&two_same, "Bridge::Line", false).is_empty());
+    }
+}

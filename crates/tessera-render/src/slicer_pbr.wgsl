@@ -1,0 +1,132 @@
+struct Globals {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec3<f32>,
+    _pad0: f32,
+    base_color: vec3<f32>,
+    subsurface_strength: f32,
+};
+
+@group(0) @binding(0) var<uniform> u_globals: Globals;
+
+struct VertexInput {
+    @location(0) local_pos: vec3<f32>,   // Unit tube: xy in [-0.5, 0.5], z in [0.0, 1.0]
+    @location(1) local_normal: vec3<f32>,
+    @location(2) bead_profile: f32,      // -1.0 (layer bottom) to 1.0 (layer top)
+};
+
+struct InstanceInput {
+    @location(3) start_pos: vec3<f32>,
+    @location(4) line_type: u32,
+    @location(5) end_pos: vec3<f32>,
+    @location(6) extrusion_width: f32,
+    @location(7) layer_height: f32,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) segment_dir: vec3<f32>,
+    @location(3) bead_profile: f32,
+    @location(4) @interpolate(flat) line_type: u32,
+};
+
+@vertex
+fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
+    var out: VertexOutput;
+
+    let seg_vec = instance.end_pos - instance.start_pos;
+    let seg_len = max(length(seg_vec), 0.0001);
+    let forward = seg_vec / seg_len;
+
+    // Build orthonormal basis along the G-code toolpath segment (Z-up world)
+    let up_ref = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(forward.z) > 0.99);
+    let right = normalize(cross(forward, up_ref));
+    let up = normalize(cross(right, forward));
+
+    // Scale unit tube cross-section by extrusion width and layer height
+    let radial_offset = (right * (vertex.local_pos.x * instance.extrusion_width))
+                      + (up * (vertex.local_pos.y * instance.layer_height));
+    let world_pos = instance.start_pos + (forward * (vertex.local_pos.z * seg_len)) + radial_offset;
+
+    let world_normal = normalize(
+        (right * (vertex.local_normal.x / max(instance.extrusion_width, 0.001))) +
+        (up * (vertex.local_normal.y / max(instance.layer_height, 0.001)))
+    );
+
+    out.clip_position = u_globals.view_proj * vec4<f32>(world_pos, 1.0);
+    out.world_pos = world_pos;
+    out.world_normal = world_normal;
+    out.segment_dir = forward;
+    out.bead_profile = vertex.bead_profile;
+    out.line_type = instance.line_type;
+    return out;
+}
+
+// ACES Filmic Tone Mapping
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let V = normalize(u_globals.camera_pos - in.world_pos);
+    let T = normalize(in.segment_dir);
+
+    // 1. Perturb normal vertically across the bead profile to emphasize stacked layer lines
+    var N = normalize(in.world_normal + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65));
+
+    // 2. Dynamic Roughness & Anisotropy per Slicer Line Type
+    var roughness: f32 = 0.35;
+    if (in.line_type == 0u) {
+        roughness *= 0.85; // Outer Wall: Slower print speed = smoother, glossier
+    } else if (in.line_type == 2u) {
+        roughness = clamp(roughness * 1.6, 0.0, 1.0); // Infill: Fast extrusion = matte/rough
+    } else if (in.line_type == 3u) {
+        roughness *= 1.25; // Overhang / Bridge: High cooling = slightly duller
+    }
+
+    // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
+    let seam_ao = mix(0.35, 1.0, 1.0 - pow(abs(in.bead_profile), 2.5));
+
+    // 4. Studio Lighting Setup:
+    //    - Key Light: Steep grazing raking angle from above to catch layer ridges
+    //    - Back Light: Strong rim light behind object to drive subsurface glow
+    let key_dir = normalize(vec3<f32>(0.25, 0.15, 0.95));
+    let key_color = vec3<f32>(3.2, 3.1, 3.0);
+
+    let back_dir = normalize(vec3<f32>(-0.2, -0.85, 0.25));
+    let back_color = vec3<f32>(4.5, 3.8, 3.2);
+
+    // Grazing Key Light Evaluation (Diffuse + Anisotropic Specular along extrusion path)
+    let NdotL_key = max(dot(N, key_dir), 0.0);
+    let H_key = normalize(V + key_dir);
+    let TdotH = dot(T, H_key);
+    let aniso_spec = sqrt(max(0.0, 1.0 - TdotH * TdotH));
+    let spec_power = mix(64.0, 8.0, roughness);
+    let spec_key = pow(max(dot(N, H_key), 0.0) * aniso_spec, spec_power) * (1.0 - roughness * 0.6);
+
+    let direct_key = (u_globals.base_color * NdotL_key + vec3<f32>(spec_key * 0.25)) * key_color * seam_ao;
+
+    // Backlight Subsurface Scattering (SSS) / Plastic Translucency
+    let sss_wrap = max(0.0, dot(-V, back_dir + N * 0.45));
+    let sss_glow = pow(sss_wrap, 3.0) * u_globals.subsurface_strength * u_globals.base_color * back_color;
+
+    // Soft Rim Highlight
+    let rim = pow(1.0 - max(dot(N, V), 0.0), 4.0) * max(dot(N, back_dir), 0.0);
+    let rim_light = rim * back_color * 0.15;
+
+    // Low-intensity studio ambient fill
+    let ambient = u_globals.base_color * vec3<f32>(0.12, 0.13, 0.15) * seam_ao;
+
+    // Combine and ACES Tonemap
+    let linear_color = ambient + direct_key + sss_glow + rim_light;
+    let mapped_color = aces_tonemap(linear_color);
+
+    return vec4<f32>(mapped_color, 1.0);
+}

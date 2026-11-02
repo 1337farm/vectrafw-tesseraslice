@@ -1603,4 +1603,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-129: Native wgpu render crate — instanced swept tubes from toolpath data (Rust-only, zero JS)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: `crates/tessera-render/` (new: `Cargo.toml`, `src/lib.rs`, `src/instance.rs`, `src/tube.rs`, `src/slicer_pbr.wgsl`), root `Cargo.toml` (workspace member)
+**Evidence**: `cargo test -p tessera-render` **11/0 exit 0** (layout 48B/offsets 0/12/16/28/32, Pod roundtrip, role tags ×24 + codes 0-12/13/255 with tag/code agreement, builder averaging/degenerate/closed-loop, tube counts/normals/winding, naga WGSL parse + vs_main/fs_main, buffer layouts, Globals 96B); `cargo clippy -p tessera-render --all-targets` zero warnings. Ground truth honored: builder consumes bead-vertex polylines (`pos/width/height`, role_tag, closed flag) mirroring `ExtrusionBeadComponent`; cull_mode None by design (no missing backfaces); width/height averaged per pair for smooth taper. Deps: bytemuck 1, wgpu 30, naga 30 (dev, wgsl-in) — all via crates.io, no JS anywhere.
+**Depends**: vir role table (`vir_container.rs:31-48`), `ExtrusionBeadComponent` (`ecs_world.rs:61-65`)
+**Parallel-with**: None (new crate + root member line only)
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
