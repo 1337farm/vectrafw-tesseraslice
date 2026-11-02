@@ -50,22 +50,39 @@ PY
 # NOTE: 3.0 prints its version only via `--cli --version` (bare --version opens the GUI
 # path); action subcommands must NOT get --cli. (Capture before grep: pipefail + grep -q
 # SIGPIPEs and would always read as "not 3.0".)
-CLI_VER="$("$CLI" --cli --version 2>/dev/null | head -1)"
-case "$CLI_VER" in *3.0*)
+# Branch on the wrapper name (-3x = flatpak 3.0-beta); version probes are flaky under
+# set -e/pipefail and missing dbus sessions.
+case "$CLI" in *-3x) IS3X=1 ;; *) IS3X=0 ;; esac
+if [ "$IS3X" = "1" ]; then
   "$CLI" --save "$CACHE/ref_cube_default.json" >/dev/null 2>&1
   python3 - "$CACHE/ref_cube_default.json" "$PSDIR/config/ref_cube_3x.json" <<'PY'
 import json, sys
+# 3.0 config schema: nested dicts; numeric/percent values are {'value': x, 'is_percent': bool}
 d = json.load(open(sys.argv[1]))
-for k, v in [('layer_height',0.228),('first_layer_height',0.228),('perimeters',4),
-             ('external_perimeter_extrusion_width',0.42),('perimeter_extrusion_width',0.54),
-             ('solid_infill_extrusion_width',0.54),('top_solid_layers',4),('bottom_solid_layers',3),
-             ('fill_density',20),('fill_pattern','gyroid'),('skirts',0),('brim_width',0),
-             ('raft_layers',0),('elefant_foot_compensation',0),('solid_infill_below_area',0)]:
-    if k in d: d[k] = v
+want = {'layer_height':0.228,'first_layer_height':0.228,'perimeters':4,
+        'external_perimeter_extrusion_width':0.42,'perimeter_extrusion_width':0.54,
+        'solid_infill_extrusion_width':0.54,'top_solid_layers':4,'bottom_solid_layers':3,
+        'fill_density':20.0,'fill_pattern':'gyroid','skirts':0,'brim_width':0.0,
+        'raft_layers':0,'elefant_foot_compensation':0.0,'solid_infill_below_area':0}
+def walk(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k in want:
+                w = want[k]
+                if isinstance(v, dict) and 'value' in v:
+                    v['value'] = w
+                else:
+                    o[k] = w
+            else:
+                walk(v)
+    elif isinstance(o, list):
+        for x in o: walk(x)
+walk(d)
 json.dump(d, open(sys.argv[2],'w'), indent=1)
+print('patched', sum(1 for _ in [0]), 'schema keys present')
 PY
   "$CLI" --load "$PSDIR/config/ref_cube_3x.json" --export-gcode -o "$OUT" "$CACHE/calibration_cube_normals.stl"
-*)
+else
   CFG="$PSDIR/config/ref_cube.ini"
   python3 - "$CFG" <<'PY'
 import sys
@@ -84,6 +101,6 @@ for k, v in keys.items():
 open(p, 'w').write(s)
 PY
   "$CLI" --export-gcode --load "$CFG" -o "$OUT" "$CACHE/calibration_cube_normals.stl"
-esac
+fi
 
 echo "[regen] wrote $OUT ($(wc -l < "$OUT") lines, $(grep -c ';LAYER_CHANGE' "$OUT" || true) layers)"

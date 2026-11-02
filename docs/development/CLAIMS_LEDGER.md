@@ -1592,4 +1592,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-124: App-local tooling install (tools/install.sh) + PrusaSlicer 3.0.0-alpha12 via flathub-beta flatpak + 3.0-generated reference fixture
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: AUTO
+**Files**: `tools/install.sh`, `tools/run_ui_gate.sh`, `tools/regen_ref_cube.sh`, `tools/README.md`, `tools/playwright/package.json`, `tools/playwright/package-lock.json`, `tools/prusaslicer/prusa-slicer`, `tools/prusaslicer/prusa-slicer-3x`, `tools/prusaslicer/config/`, `tests/fixtures/ref_cube.gcode`, `.gitignore`
+**Evidence** (all this session): GitHub has NO PrusaSlicer 3.0 linux-aarch64 asset (releases API checked to 3.0.0-alpha12); flathub-beta carries it — installed repo-locally (flatpak runtime extracted from debs into tools/prusaslicer/flatpak-runtime, app into tools/prusaslicer/flatpak-data, both git-ignored) and `tools/prusaslicer/prusa-slicer-3x --cli --version` → `3.0.0-alpha12`, exit 0. Fallback 2.9.2 arm64 deb wrapper `tools/prusaslicer/prusa-slicer` (real version `PrusaSlicer-2.9.2+UNKNOWN...`, recorded, not labeled 3.0). Fixture regenerated WITH 3.0.0-alpha12: `tests/fixtures/ref_cube.gcode` = 5192 lines, 44 layers, header pins layer_height=0.228, perimeters=4, 0.54/0.42 widths, fill 20% gyroid, bottom_solid_layers=3; parses through the viewer's parseGcodeReference (45 layer entries, all role classes). Playwright pinned 1.64.1 app-local; `bash tools/run_ui_gate.sh` → 27/27 checks, exit 0. `bash tools/install.sh` idempotent installer covers cargo PATH, playwright, chromium libs+fonts (tools/chromium-libs), flatpak runtime, prusaslicer, fixture.
+**Depends**: CLAIM-122, CLAIM-121
+**Parallel-with**: None (sequential coordinator work)
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
