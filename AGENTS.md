@@ -3,6 +3,14 @@
 Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/vectrafw-tesseraslice`. No CI, no pre-commit hooks.
 
 ## Hard constraints (non-negotiable)
+- **No externally hosted assets, ever.** No CDN scripts, stylesheets, fonts,
+  images, WASM, or any other network-fetched third-party resource — in the
+  viewer, docs, tests, tooling, or firmware. Every asset must be vendored in
+  the repo (or generated at build time from vendored inputs) and loaded from
+  local paths only. New code that introduces a remote URL (including
+  `<script src>`, `@import`, `fetch(` to a third party, or a package install
+  from a registry at runtime) is rejected. Package-manager lockfiles at
+  install time are the only exception, and installs are app-local, never global.
 - **Rust-first, zero-new-JS.** No new Three.js. No new JavaScript. No new
   TypeScript. No npm packages. All new 3D slicer renderer work — windowing /
   surface, buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like
