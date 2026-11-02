@@ -440,6 +440,38 @@ impl<'a> SolidRegionClassifier<'a> {
         intervals: &mut Vec<(f64, f64)>,
         candidates: &mut Vec<u32>,
     ) {
+        self.classified_intervals(a, b, false, breakpoints, intervals, candidates);
+    }
+
+    /// Appends the SOLID intervals of a segment — the exact dual of
+    /// [`Self::sparse_intervals`]: same breakpoint splitting at every above/below
+    /// contour edge, but keeps sub-intervals whose midpoint is solid. Emitting
+    /// skin from these (instead of sample-quantized runs) makes the skin pass
+    /// consistent with `kind_at` at every point of the emitted segment, which is
+    /// what the per-bead midpoint proof in `layer_proof_audit` checks.
+    pub fn solid_intervals(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        breakpoints: &mut Vec<f64>,
+        intervals: &mut Vec<(f64, f64)>,
+        candidates: &mut Vec<u32>,
+    ) {
+        self.classified_intervals(a, b, true, breakpoints, intervals, candidates);
+    }
+
+    /// Shared breakpoint machinery: split `a->b` at every above/below contour
+    /// edge intersection, then keep sub-intervals whose midpoint classifies
+    /// solid (`want_solid == true`) or sparse (`false`).
+    fn classified_intervals(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        want_solid: bool,
+        breakpoints: &mut Vec<f64>,
+        intervals: &mut Vec<(f64, f64)>,
+        candidates: &mut Vec<u32>,
+    ) {
         breakpoints.clear();
         intervals.clear();
         breakpoints.push(0.0);
@@ -457,7 +489,7 @@ impl<'a> SolidRegionClassifier<'a> {
             }
             let t_mid = 0.5 * (t0 + t1);
             let midpoint = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
-            if !self.is_solid(midpoint) {
+            if self.is_solid(midpoint) == want_solid {
                 intervals.push((t0, t1));
             }
         }
@@ -749,7 +781,11 @@ impl SolidLayersPass {
 
         // Collect all solid segments per scanline, then chain into polylines
         let spacing = width_mm;
-        let sample_step = (width_mm * 0.5).min(self.config.sample_step_mm).max(0.05);
+        // Scratch buffers reused across all chords: exact breakpoint splitting
+        // (same machinery as the sparse mask) — no sample quantization.
+        let mut breakpoints: Vec<f64> = Vec::new();
+        let mut intervals: Vec<(f64, f64)> = Vec::new();
+        let mut candidate_edges: Vec<u32> = Vec::new();
 
         // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional)
         #[derive(Clone, Copy, Debug)]
@@ -807,56 +843,42 @@ impl SolidLayersPass {
                     continue;
                 }
 
-                // Sample points along chord to classify into solid or sparse
-                let num_samples = (chord_len / sample_step).max(1.0) as usize;
-                let ds = chord_len / (num_samples as f64);
+                // Exact solid intervals along the chord: split at every above/below
+                // contour edge (classifier.solid_intervals, the dual of the sparse
+                // mask's sparse_intervals) and classify each sub-interval midpoint.
+                // This emits skin only where kind_at says solid at EVERY point of
+                // the segment — sample-quantized emission overshot by up to one
+                // sample step into sparse bands at narrow hull edges (BROKEN-004 E1).
+                let a_pt = [c * nx + s0 * ux, c * ny + s0 * uy];
+                let b_pt = [c * nx + s1 * ux, c * ny + s1 * uy];
+                classifier.solid_intervals(a_pt, b_pt, &mut breakpoints, &mut intervals, &mut candidate_edges);
 
-                let mut current_kind: Option<InfillRegionKind> = None;
-                let mut seg_start_s = s0;
-
-                for step in 0..=num_samples {
-                    let s_curr = (s0 + (step as f64) * ds).min(s1);
-                    let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
-
-                    let sample_kind = classifier.kind_at(pt);
-
-                    match current_kind {
-                        None => {
-                            current_kind = Some(sample_kind);
-                            seg_start_s = s_curr;
+                for &(t0, t1) in &intervals {
+                    let seg_start_s = s0 + (s1 - s0) * t0;
+                    let seg_end_s = s0 + (s1 - s0) * t1;
+                    if seg_end_s - seg_start_s < 0.05 {
+                        continue;
+                    }
+                    let mid_s = 0.5 * (seg_start_s + seg_end_s);
+                    let mid_pt2 = [c * nx + mid_s * ux, c * ny + mid_s * uy];
+                    let k = classifier.kind_at(mid_pt2);
+                    let skin = match k {
+                        InfillRegionKind::TopSurface => {
+                            Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
                         }
-                        Some(k) if k == sample_kind && step < num_samples => {
-                            // Continue segment
-                        }
-                        Some(k) => {
-                            let seg_end_s = s_curr;
-                            let sub_chord = seg_end_s - seg_start_s;
-
-                            if sub_chord >= 0.05 {
-                                let skin = match k {
-                                    InfillRegionKind::TopSurface => {
-                                        Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
-                                    }
-                                    InfillRegionKind::SolidTop => Some((InfillRegionKind::SolidTop, "Skin::SolidTop", false)),
-                                    InfillRegionKind::SolidBottom => Some((InfillRegionKind::SolidBottom, "Skin::SolidBottom", false)),
-                                    InfillRegionKind::SparseInternal => None,
-                                };
-
-                                if let Some((kind, tag, is_unidirectional)) = skin {
-                                    line_segments.push(SolidSegment {
-                                        c,
-                                        s_start: seg_start_s,
-                                        s_end: seg_end_s,
-                                        kind,
-                                        tag,
-                                        is_unidirectional,
-                                    });
-                                }
-                            }
-
-                            current_kind = Some(sample_kind);
-                            seg_start_s = s_curr;
-                        }
+                        InfillRegionKind::SolidTop => Some((InfillRegionKind::SolidTop, "Skin::SolidTop", false)),
+                        InfillRegionKind::SolidBottom => Some((InfillRegionKind::SolidBottom, "Skin::SolidBottom", false)),
+                        InfillRegionKind::SparseInternal => None,
+                    };
+                    if let Some((kind, tag, is_unidirectional)) = skin {
+                        line_segments.push(SolidSegment {
+                            c,
+                            s_start: seg_start_s,
+                            s_end: seg_end_s,
+                            kind,
+                            tag,
+                            is_unidirectional,
+                        });
                     }
                 }
             }

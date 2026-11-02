@@ -1,20 +1,48 @@
 # AGENTS.md — VectraFW / TesseraSlice
 
-Rust workspace + static Three.js viewer + bare-metal firmware, all in this repo
-(`/home/fff/vectrafw-tesseraslice`). No CI, no pre-commit hooks.
+Rust workspace + static Three.js viewer + bare-metal firmware. Root: `/home/fff/vectrafw-tesseraslice`. No CI, no pre-commit hooks.
 
-## First 60 seconds (workflow — keeps token usage low)
+## Operating principles (read once, obey always)
+- Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.
+- Parallel by default. Background everything slow. Never idle-wait on a build, a test suite, or a decision.
+- Proof over prose. Every claim cites `file:line` or measured output. No placeholders, no TODOs in code, no speculative constants, no unverified "probably".
+- Small diffs, always green. One logical change per commit; fast gate green before push.
+
+## First 60 seconds (low-token startup)
 1. `export PATH=/home/dan/.cargo/bin:$PATH` — cargo is NOT on the default PATH.
-2. Skim the tail of `docs/development/CLAIMS_LEDGER.md` (open `BROKEN-*` / `CLAIMED` items) and `docs/development/TODO.md` before starting work.
-3. **grep before reading.** Files here are huge (`viewer/index.html` ~7.7k lines, `pipeline.rs` ~2k). Use a specific `grep -n` pattern to locate, then `read` with offset/limit. Never read a whole file (a `^` pattern dumps everything).
-4. Focused test loop while iterating: `cargo test <name> -p <crate>`. Run the full gate (below) only before claiming done.
-5. Never use `--release` except for the audit examples — release profile is `lto="fat", codegen-units=1, panic="abort"` (root `Cargo.toml`), very slow.
-6. One commit per logical change; push when the gate is green.
+2. Skim the tail of `docs/development/CLAIMS_LEDGER.md` (open `BROKEN-*` / `CLAIMED` items) and `docs/development/TODO.md`. Do not start work already claimed — grep the ledger for your topic first.
+3. **grep before reading.** Files here are huge (`viewer/index.html` ~7.7k lines, `pipeline.rs` ~2k). `grep -n` with a specific pattern first, then `read` with offset/limit. Never read a whole file (a `^` pattern dumps everything).
+4. Focused test loop while iterating: `cargo test <name> -p <crate>`. Fast gate (below) before claiming done — never the benchy nightly.
+5. Never use `--release` except for the audit examples — release profile is `lto="fat", codegen-units=1, panic="abort"` (root `Cargo.toml`), very slow. Benchy release runs go in the background and never block iteration (see Gates).
+6. One commit per logical change; push when the fast gate is green. Never wait on the benchy nightly to commit, push, or continue working.
+
+## Maximalist efficiency (do more per turn, waste nothing)
+- Batch independent tool calls in one turn (one call per message, back-to-back). Never round-trip the user for something a grep can answer.
+- Fan out with subagents for independent tracks (viewer/ vs crates/ vs docs/ are disjoint; different files within one area are usually safe too). Never have two agents edit the same file.
+- Reuse evidence, don't re-measure. If the ledger already proves it (test output, audit numbers), cite the CLAIM — do not re-run the build, test, or benchy slice.
+- Respect the cargo lock: at most one cargo build/run at a time; it serializes anyway. While it runs, do reads, docs, and ledger work — never sleep-poll. Prefer `cargo test <name>` over full-suite runs; prefer `cargo check` over `cargo build` for compile validation; prefer cube fixtures (`calibration_cube.stl`, `generated/overhang_test.stl`, seconds) over benchy (minutes, release-only).
+- Keep diffs surgical: exact-match `edit` boundaries, no drive-by refactors, no unrelated hunks. Run `git status --short` before committing and explain every entry; revert anything you didn't intend.
+- Kill your own stale background jobs; never `cargo clean`, never `--release` for iteration, never run from repo root when the tool writes into CWD (benchmark into `/tmp`).
+
+## Ledger = shared work queue (claims are the unit of work)
+- Check before you act: tail of `docs/development/CLAIMS_LEDGER.md` first. If a CLAIMED/BROKEN item covers your task, work that item — do not open a duplicate. If nothing covers it, open one: next sequential ID, fields Status/Date/Author/Files/Evidence/Depends (+`Parallel-with` when fanning out).
+- Reserve before you build: file (or reuse) the CLAIMED entry with PENDING evidence *first*, so parallel agents see the topic taken. Status moves CLAIMED → VERIFIED only with gate/test output pasted as evidence.
+- `BROKEN-*` entries are the defect backlog (user-reported). Fixing one means: reproduce with a gate (test or audit exit code), fix at the generating pass (never clip/mask after the fact unless the design doc says so), prove it green, file the VERIFIED follow-up — never edit the original entry.
+- Verification is an appended addendum, never an edit. The ledger is append-only, end of file, `*End of Claims Ledger*` stays last.
+- Sync the human surface: root `WORK_LOG.md` (Active/Blocked/Next) on every batch; details in `docs/development/WORK_LOG.md`. Tasks live in `docs/development/TODO.md`.
+
+## Quality bar (what "done" means — no exceptions)
+- Slicing behavior change: focused `cargo test` green + fast gate green + cube-fixture audit showing the defect fixed and no new violations. Benchy proof is nightly-only evidence, not a dev-loop requirement.
+- Test/example/docs-only change: the relevant gate green (`cargo test --test <name>` / `cargo check -p <crate> --example <name>` / quoted-only docs with file:line pins). Docs-only means zero code diff — verify with `git diff --stat`.
+- Every fix ships with its regression test in the same commit (unit test pinning the numbers, or an audit gate with exit code). A fix without a test is not done.
+- Formulas carry their derivation in a comment plus a numeric pinning test written BEFORE wiring it in (see the `u2` tangential-correction proof in `spline_evaluator.rs`).
+- Constants are measured, not guessed: cite the calibration run (fixture, command, output) in the ledger. Ranges and thresholds come with the experiment that set them.
+- Red protocol: on red, revert the hunk first (`git checkout -- <file>` or targeted re-edit), then diagnose. Never `--force`, never commit red, never "fix forward" on a broken tree. If a pre-existing test fails and `git stash` proves it red on HEAD, say so with the evidence and keep moving.
 
 ## Commands (verified 2026-11-01)
 ```bash
 export PATH=/home/dan/.cargo/bin:$PATH
-# Full gate (387 tests) — run before claiming anything:
+# Fast gate (dev, blocks claims) + benchy nightly (background, never blocks) — see Gates below:
 cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion
 # Focused: cargo test <test_name> -p <crate>
 cargo test -p vectra-e2e-tests -- --nocapture      # 4-tier E2E suite in tests/
@@ -30,6 +58,11 @@ node viewer/tests/bead_physics_test.js    # plus tessellation_bench.js, mesh_ben
 # Serve viewer: python3 viewer/server.py  -> http://localhost:8080
 # Reference diff: python3 scripts/diff_layer_toolpaths.py ref.gcode layer.tsv (needs external Cura/Prusa G-code)
 ```
+
+## Gates (tiered — the benchy nightly never blocks iteration)
+- **Fast gate (blocks commits, claims, and pushes):** `cargo test` on the touched crates (dev profile, no `--release`) + the relevant `node viewer/tests/*.js` + cube-fixture audits dev-only (`calibration_cube.stl`, `generated/overhang_test.stl`, never benchy). Cube slice is seconds; the whole fast gate is minutes. If it is green, commit, push, and keep going.
+- **Benchy nightly (never blocks):** `audit_print` + `audit_segments_vs_mesh` on `tests/fixtures/3d_benchy.stl` (`--release`, LTO fat — very slow). Run it in the background, at most one at a time (cargo lock serializes anyway), and keep working while it runs. A red nightly files a follow-up CLAIM — it never retroactively blocks already-green fast-gate work and never justifies stopping.
+- **Rule of thumb:** if a gate takes >10 minutes, it is a nightly gate by definition. Background it, record a CLAIMED todo with PENDING evidence, and continue on the next track.
 
 ## Packet / IR math (verified in crates/vectra-core/src/vectra_ir.rs)
 - `VectraIrQuinticSplinePacket.poly_x/y/z` are **power-basis quintic coefficients** (mm), `p(u)=Σ cᵢuⁱ`. Start = `poly[0]`; endpoint `p(1)` = **sum of all 6 coefficients** — NOT `poly[5]`. Evaluate with `eval_position(u)` (never hand-roll Horner).
@@ -60,12 +93,14 @@ node viewer/tests/bead_physics_test.js    # plus tessellation_bench.js, mesh_ben
 ## Reference-slicer diff gotcha
 Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model onto the bed. Keep test models at z=0 or layers shift ~half a layer and diffs look broken. Match profile settings (layer height, wall count/widths, solid layers) between ours and the reference.
 
-## Process rules (standing requirements)
-- Gate before claiming: full `cargo test` above + relevant `node viewer/tests/*.js` + `audit_print`/`audit_segments_vs_mesh` on `tests/fixtures/3d_benchy.stl` (both must exit 0).
-- `docs/development/CLAIMS_LEDGER.md` is **append-only**: sequential IDs, fields Status/Date/Author/Files/Evidence/Depends; `VERIFIED` only with gate output as evidence. Record verification as an appended addendum — never edit existing entries. `BROKEN-*` entries in the "Known Broken Defects" section track user-reported defects.
-- Coordinate in root `WORK_LOG.md`; details in `docs/development/WORK_LOG.md`; tasks in `docs/development/TODO.md`. Mark parallelizable work with `[P]` — viewer/, crates/, docs/ are disjoint and safe to parallelize.
+## Autopilot (keep iterating to completion — do not stop)
+- The default state is working, not waiting. Never end a turn with "waiting on X to continue" if any other track can move: benchy builds, long test suites, and blocked decisions are backgrounded, not waited on.
+- When anything takes >10 minutes or needs the cargo lock, run it in the background, file a `CLAIMED` ledger entry with PENDING evidence, and immediately continue on the next independent track (viewer/ vs crates/ vs docs/ are disjoint; different files within one area are usually safe too — never have two agents edit the same file).
+- Blocked on a decision or measurement is not blocked overall: record the question plus the exact command/artifact that would answer it, pick the highest-value unblocked task, and keep shipping. Multi-day backlogs (hardware rigs, benchy-gated promotions, union-hull merge, anchored-trim follow-up) stay backlog until their trigger evidence appears — their CLAIMs say what that trigger is.
+- A turn ends with either landed work (files + tests + ledger entry) or newly spawned background agents covering every open track — never with idle waiting.
+- You are never "done for now". Done means: every open ledger item is VERIFIED with gate output, or explicitly deferred with its trigger recorded. Until then, keep shipping.
 
 ## Quirks
 - `benchmark_runner` / `statistical_slice_analysis` write CSV/JSON into the **CWD** (`benchmark_summary.csv` is committed at repo root — regenerate from /tmp, never hand-edit).
-- `viewer/*.gz`, `*.vir`, `*.log` are gitignored but some are force-committed; the dev server re-gzips stale assets, so editing viewer sources is enough.
+- `viewer/*.gz`, `*.vir`, `*.log` are gitignored but some are force-committed; the dev server re-gzips stale assets, so editing viewer sources is enough. Hard-refresh the browser after viewer edits (CDN-less static server sends 304s for fixed files).
 - OpenCode provider config: `/home/fff/opencode.jsonc` (needs `NVIDIA_API_KEY`).

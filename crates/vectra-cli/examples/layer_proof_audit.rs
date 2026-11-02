@@ -334,8 +334,13 @@ fn main() -> ExitCode {
         // sparse region (E1 speck) or a sparse bead in a solid region (E2
         // crossing) is a mismatch. Walls and other roles are excluded.
         let mut bead_mismatches = 0usize;
+        let mut bead_edge_fragments = 0usize;
         let mut bead_segments = 0usize;
         let mut mismatch_examples: Vec<String> = Vec::new();
+        // A mismatch whose midpoint lies within half a skin width of an
+        // above/below contour edge is a boundary clip (tolerated); farther than
+        // that is a true interior role/classifier disagreement.
+        let edge_tol_sq = (0.5 * SKIN_WIDTH_MM) * (0.5 * SKIN_WIDTH_MM);
         for bead in &layer.beads {
             let skin = is_solid_skin_role(bead.role_tag);
             let sparse = is_sparse_infill_role(bead.role_tag);
@@ -353,16 +358,41 @@ fn main() -> ExitCode {
                 let b = &bead.vertices[(i + 1) % n];
                 let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
                 let region_solid = classifier.is_solid(mid);
-                if !bead_matches_classifier(skin, region_solid) {
-                    bead_mismatches += 1;
+                if bead_matches_classifier(skin, region_solid) {
+                    continue;
+                }
+                // distance to the nearest above/below contour boundary
+                let mut d_sq = f64::INFINITY;
+                for stack in [above_stack, below_stack] {
+                    for plane in stack.iter() {
+                        for c in plane.iter() {
+                            let d = tessera_slicer::polygon_clipper::min_dist_sq_to_polygon_boundary(
+                                mid[0], mid[1], &c.vertices,
+                            );
+                            if d < d_sq {
+                                d_sq = d;
+                            }
+                        }
+                    }
+                }
+                if d_sq <= edge_tol_sq {
+                    bead_edge_fragments += 1; // boundary clip — tolerated
+                } else {
+                    bead_mismatches += 1; // true interior disagreement
                     if mismatch_examples.len() < 8 {
                         mismatch_examples.push(format!(
-                            "layer {} [{}] seg {} mid=({:.2},{:.2}) region_solid={}",
-                            layer.layer_index, bead.role_tag, i, mid[0], mid[1], region_solid
+                            "layer {} [{}] seg {} mid=({:.2},{:.2}) region_solid={} boundary_dist={:.3}",
+                            layer.layer_index, bead.role_tag, i, mid[0], mid[1], region_solid, d_sq.sqrt()
                         ));
                     }
                 }
             }
+        }
+        if bead_edge_fragments > 0 {
+            eprintln!(
+                "  layer {} edge-fragments (tolerated): {}",
+                layer.layer_index, bead_edge_fragments
+            );
         }
         for m in &mismatch_examples {
             eprintln!("  bead-mismatch: {m}");

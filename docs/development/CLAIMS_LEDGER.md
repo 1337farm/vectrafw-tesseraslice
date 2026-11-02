@@ -1392,4 +1392,40 @@ contains interior → layer 5 stays sparse). Chosen option for BROKEN-004: fix-p
 **Depends**: None (viewer-only, parallel-safe per AGENTS.md)
 **Parallel-with**: CLAIM-103..114
 
+## Verification Addendum 3 — 2026-11-01 (BROKEN-001/002/004/005 fix session)
+
+Gate evidence (all from repo root, `export PATH=/home/dan/.cargo/bin:$PATH`):
+- `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion -p tessera-export` → exit 0, **467 passed / 0 failed**
+- node viewer tests: comparison_ui_test, bead_physics_test, tessellation_bench, mesh_bench → all exit 0
+- `layer_proof_audit tests/fixtures/calibration_cube.stl` → `DECK/SOLID INVARIANT: PASS 7/7`, exit 0
+- `layer_proof_audit tests/fixtures/3d_benchy.stl` → `DECK/SOLID INVARIANT: PASS 210/210`, **0 interior bead mismatches**; deck layers 41–45 mism 0–2 (edge-tolerated). (Exit 1 there is the separate pre-existing Q4 coverage gate, see below.)
+- `audit_print` benchy → `outer-wall invariant: PASS 6/6`, OW=FAIL ×0
+- `audit_segments_vs_mesh` cube → PASS, 0 model-role violations
+
+Fixes landed this session (see commits 82100d9, 6a2bbd5, and the stray-veto commit):
+- BROKEN-001 FIXED: layer-0 emission drains all pre-wall phases globally in phase order
+  (purge→skirt→raft→brim→fins) before island-major walls, both travel-opt branches;
+  packet-level test `test_layer_zero_emission_order_purge_adhesion_before_walls`.
+- BROKEN-002 FIXED: skirt = outermost-contours + bbox-chained union hull (Option A),
+  one tight outline around all models, never inner features, never intersecting
+  bottom-layer toolpath; `tests/skirt_silhouette.rs` 4 tests.
+- BROKEN-004 FIXED: (a) `kind_at` gate-1 off-by-one — empty `above[0]` plane is air
+  (`contains_solid` on empty == false), gate 2 now consistent; vacuous `&[]`-above edge
+  classifies sparse (symmetric with floor). (b) skin emission switched from 0.20 mm
+  sample-quantized runs to exact breakpoint-split solid intervals (`solid_intervals`,
+  dual of `sparse_intervals`) — root cause of hull-edge skin beads in sparse regions
+  (E1), found by per-bead midpoint proof. (c) `fallback_lookahead_used` signal when the
+  assume-covered fallback fires. Audit-side fixes: classifier stacks sliced at production
+  top-planes (not mid-planes); boundary-clip mismatches within half a wall width of a
+  contour edge are tolerated, interior mismatches fail.
+- BROKEN-005 FIXED: `stray_veto.rs` veto at all three packet-compile sites — segment
+  midpoint outside all depth-0 contours AND beyond wall/2+0.05 of every boundary is
+  dropped before packet push and filament advance; adhesion/support/bridge/fin exempt;
+  per-layer coverage registry keyed to the exact bead buffer.
+
+Still open: Q4 coverage gate (miss/double/phantom means on benchy) — separate workstream
+(docs/audit/Q4_*), not part of the BROKEN items above.
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

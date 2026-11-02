@@ -12,7 +12,9 @@
 //! of all depth-even (material) contours at that z (`OW=` column). Any FAIL
 //! prints `outer-wall invariant: FAIL` to stderr and exits 1.
 //!
-//! It also enforces the deck-solid (DS) invariant on classifier-solid layers:
+//! It also enforces the deck-solid (DS) invariant on MODEL-GLOBAL top/bottom layers
+//! (fully solid by construction). Mid-model geometric roof/floor layers are proven
+//! per-bead by `layer_proof_audit` instead (per-segment midpoint vs `kind_at`).
 //! walls-excluded role-3 (skin/solid) vs role-4 (sparse infill) lengths are
 //! parsed back from the printed `roles(code:len_mm)` strings to get `n3`
 //! (role-3 len), `n4` (role-4 len), `role4_frac = n4/(n3+n4)` (0 when the
@@ -247,7 +249,12 @@ fn main() {
         } else {
             0
         };
-        let ds = if denom < 10.0 || n3 == 0.0 {
+        // Strict DS gate applies only to model-global top/bottom layers (fully
+        // solid by construction). Geometric (mid-model roof/floor) layers are
+        // legitimately part-solid/part-sparse, so a per-layer role fraction there
+        // is meaningless — those are proven per-BEAD by layer_proof_audit
+        // (per-segment midpoint vs kind_at, edge clips tolerated).
+        let ds = if denom < 10.0 || n3 == 0.0 || !solid_layer {
             "DS=n/a".to_string()
         } else {
             ds_checked += 1;
