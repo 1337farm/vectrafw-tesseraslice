@@ -1625,4 +1625,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-125: Benchy reference G-code generated with PrusaSlicer 3.0.0-alpha12 (flathub-beta, aarch64)
+**Status**: VERIFIED
+**Date**: 2026-11-01
+**Author**: AUTO
+**Files**: `tools/prusaslicer/prusa-slicer-3x`, `tools/prusaslicer/config/ref_cube_3x.json`, artifact `/home/fff/pw/benchy_ref.gcode` (not committed — 3.9 MB binary artifact)
+**Evidence**: `tools/prusaslicer/prusa-slicer-3x --load tools/prusaslicer/config/ref_cube_3x.json --export-gcode -o /home/fff/pw/benchy_ref.gcode <benchy normals-recomputed stl>` → exit 0, CLI version `PrusaSlicer-3.0.0-alpha12+flathub.org`. Output: 162,017 lines, **211 `;LAYER_CHANGE` layers** (matches our slicer's 211 at 0.228 mm), header pins matched profile (0.228/4 perimeters/0.42+0.54/20% gyroid/4 top/3 bottom). Parses through the viewer's `parseGcodeReference`: 212 layer entries, 42,212 extrude + 79,252 travel moves, roles incl. overhang (roleMap fix verified end-to-end). Real PrusaSlicer reference now loadable in the comparison pane via `btn-load-reference`.
+**Depends**: CLAIM-124, CLAIM-121
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
