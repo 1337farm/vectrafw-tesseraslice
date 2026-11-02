@@ -3,11 +3,14 @@
 Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/vectrafw-tesseraslice`. No CI, no pre-commit hooks.
 
 ## Hard constraints (non-negotiable)
-- **Rust-only, zero-JS.** No Three.js. No JavaScript. No TypeScript. No npm
-  packages. Every part of the 3D slicer renderer — windowing/surface,
-  buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like `wgpu`,
-  `bytemuck`) and native `.wgsl` files. The old Three.js viewer was deleted;
-  do not reintroduce it under any path or filename.
+- **Rust-first, zero-new-JS.** No new Three.js. No new JavaScript. No new
+  TypeScript. No npm packages. All new 3D slicer renderer work — windowing /
+  surface, buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like
+  `wgpu`, `bytemuck`) and native `.wgsl` files in `crates/tessera-render` /
+  `crates/vectra-preview`.
+- The legacy browser viewer (`viewer/`, restored 2026-11-02 because it is the
+  working app) is **frozen**: critical fixes only, no new features, no new JS
+  dependencies. It is removed for good once the native preview reaches parity.
 
 ## Operating principles (read once, obey always)
 - Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.

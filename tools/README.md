@@ -1,11 +1,12 @@
-# Local tooling — install & run (all repo-local, all git-ignored except scripts/docs/fixture)
+# Local tooling — install & run (all repo-local, all git-ignored except manifests/scripts/docs/fixture)
 
 Everything installs under `tools/` and never touches `/tmp` or the system.
 One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
-bash tools/install.sh          # cargo PATH + prusaslicer + fixture
-cargo test -p tessera-render   # native wgpu renderer gates (Rust-only, zero JS)
+bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture
+python3 viewer/server.py &     # serve the viewer on :8080
+bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
 ```
 
 ## What gets installed, where, and pinned versions
@@ -13,10 +14,44 @@ cargo test -p tessera-render   # native wgpu renderer gates (Rust-only, zero JS)
 | Tool | Version (pinned) | Lands in | Committed |
 |---|---|---|---|
 | cargo | system toolchain at `/home/dan/.cargo/bin` (NOT on default PATH — `install.sh` exports it) | — | — |
+| Playwright | **1.64.1** exactly | `tools/playwright/node_modules` (ignored), browsers in `tools/playwright/browsers` (ignored), npm cache `tools/npm-cache` (ignored) | `tools/playwright/package.json`, `package-lock.json` |
+| Chromium headless shell | bundled with playwright 1.64.1 (chromium_headless_shell-1248) | `tools/playwright/browsers` (ignored) | — |
+| Chromium system libs + fonts | Debian bookworm arm64 debs | `tools/chromium-libs/` (ignored) | apt list below |
 | PrusaSlicer CLI | **3.0.0-alpha12** via flathub-beta flatpak (`com.prusa3d.PrusaSlicer//beta`, aarch64) — GitHub has NO 3.0 linux-aarch64 asset; fallback **2.9.2** arm64 deb | `tools/prusaslicer/` (ignored) | wrapper scripts, `config/`, README |
 | Reference fixture | generated | `tests/fixtures/ref_cube.gcode` | the text fixture only |
 
-## PrusaSlicer CLI (reference slicer for toolpath comparison)
+## Chromium system libraries (needed to launch headless; fonts are mandatory)
+
+Without a font, Skia dies with `FATAL SkFontMgr_FontConfigInterface` when any page
+draws canvas text. Without libatk etc., the binary won't start at all.
+
+```
+libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2
+libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1
+libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core
+```
+
+As root: `apt-get install -y <list>`. Unprivileged (this container): `tools/install.sh`
+downloads the .debs (`apt-get install --print-uris`) and extracts them with `dpkg -x`
+into `tools/chromium-libs/root`, and `tools/run_ui_gate.sh` prepends
+`tools/chromium-libs/root/usr/lib/<arch>` to `LD_LIBRARY_PATH` and points
+`FONTCONFIG_FILE` at `tools/chromium-libs/fonts.conf`. A caller-set
+`LD_LIBRARY_PATH`/`FONTCONFIG_FILE`/`PW_LIBS_DIR` always wins.
+
+## Playwright
+
+```bash
+npm --prefix tools/playwright ci --cache tools/npm-cache      # lockfile-pinned install
+PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
+  npx --prefix tools/playwright playwright install chromium    # browser, repo-local
+bash tools/run_ui_gate.sh                                       # the gate (needs :8080 up)
+```
+
+`tools/run_ui_gate.sh` sets `NODE_PATH` + `PLAYWRIGHT_BROWSERS_PATH` app-locally and runs
+`viewer/tests/ui_automation.js` (env overrides: `VIEWER_URL`, `SHOTS_DIR`, `BENCHY_VIR`).
+Last green: 27/27 checks, exit 0, zero console/page errors.
+
+## PrusaSlicer CLI (reference slicer for the comparison pane)
 
 Preferred — **3.0.0-alpha12** via the flathub **beta** remote (aarch64 build exists there;
 GitHub releases ship no 3.0 linux-aarch64 asset):
@@ -56,6 +91,7 @@ Gotchas:
 
 ## Git hygiene
 
-`.gitignore` covers `tools/prusaslicer/`. Committed from `tools/`:
-`README.md`, `install.sh`, `regen_ref_cube.sh`,
+`.gitignore` covers `tools/playwright/{node_modules,browsers,test-results,playwright-report}`,
+`tools/npm-cache/`, `tools/chromium-libs/`, `tools/prusaslicer/`. Committed from `tools/`:
+`README.md`, `install.sh`, `run_ui_gate.sh`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
 `prusaslicer/prusa-slicer{,-3x}` wrappers + `prusaslicer/config/`.

@@ -1669,4 +1669,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-133: Viewer app restored (deletion was wrong — freeze instead)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: Restored `viewer/` app + tests + `server.py`, `tools/playwright/*`, `tools/run_ui_gate.sh`, `tools/README.md`, `tools/install.sh` (from pre-deletion tree); `AGENTS.md` constraint now Rust-first/frozen-viewer
+**Evidence**: `git status` shows all app files restored (`A` staged); `:8080` serving again (`GET /api/version` 200, HEAD reported). Server restarted via `nohup python3 server.py`; auto-pull + browser auto-reload still active. Rule going forward: no new JS, viewer frozen except critical fixes, removal only at native-preview parity.
+**Depends**: CLAIM-132
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
