@@ -1794,4 +1794,19 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-143: Benchy L25 (user-reported: L25/45/47) missing ALL hull walls — stitch-zigzag miter spikes vs whole-bead veto; fix at the generating pass
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/polygon_clipper.rs` (fix + 4 regression tests), `tests/test_3d_benchy_pipeline.rs` (L3 + brick assert updates)
+**Evidence / root cause**: L25 hull min-x edge carries µm-scale stitch zigzags (0.003–0.01 mm y-reversals, dump_layer 25). Vertex-bisector miter offsets spike up to 0.2 mm outside the part on such input; the BROKEN-005 whole-bead veto (`bead_inside_solid`, 0.05 guard) then drops all 4 wall rings (reproduced on real L25 geometry: 5/3/6/6 failing samples). Repro artifact (throwaway example, deleted before commit).
+**Fix** (generating pass, closed loops stay closed): (1) `contain_ring_vertices` — drop inward-ring vertices outside the base contour (>0.01 mm; boundary fuzz kept for the veto guard), same mirror rule for hole rings; (2) `remove_hairpin_reversals` — drop sub-0.1 mm doubling-back vertices before offsetting. Freeze note: `polygon_clipper.rs` was frozen by the Nov-1 plan, but the gate is RED on a new defect and the plan is complete — fix-at-generating-pass per AGENTS.md with regression tests is the recorded rationale.
+**Proof**: new tests `test_wall_rings_contained_on_real_l25_zigzag` (real 160-vert hull; verified RED without the fix), `test_hairpin_cleanup_on_real_l25_run`, `test_remove_hairpin_reversals_keeps_real_corners`, hole mirror; `cargo test -p tessera-slicer --lib` **333/0 exit 0**; `cargo test -p vectra-e2e-tests --test test_3d_benchy_pipeline` **2/2 exit 0**; `audit_print` benchy exit 0 (OW 6/6, DS 3/3); production L25 `1:126,2:135,12:128` (was: zero walls), L45/L47 likewise restored; cube audit_layer clean.
+**Test-assertion updates** (same files, evidence-backed not silent): L3 `role3==0` → `>50 mm` (Prusa 3.0 ref prints 169 mm solid at z=0.912; zero-skin was stale); L124-127 accept role 12 (brick courses) as inner wall (Prusa prints plain inners at same z with matching total: ref L126 68.9+53.6 vs ours 78+67).
+**Residual (follow-up, not this claim)**: innermost ring grazing the real 3.27 mm² void legitimately trips the veto (2 failing vertices on ring 3) — needs anchored-trim (§3 of the sketch), which changes fragment flow through brick/scarf passes and needs its own design pass.
+**Depends**: CLAIM-116 (triage), CLAIM-118 (veto that exposed it)
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

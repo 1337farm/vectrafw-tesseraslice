@@ -93,8 +93,9 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [x] **S6d** native `crates/vectra-preview` (winit+wgpu): orbit camera, `.vir` flatten, MSAA/ACES loop, `--check` (211 layers/77k instances exit 0); 11/11 tests — CLAIM-140
 - [x] **S6e** native per-bucket colors (Globals 96→160B, WGSL if-chain, defaults pinned; tessera-render 22/0, preview check clean) + mesh_bench stub fix (4/4 node exit 0) — CLAIM-141/142
 - [x] **S6f** autopilot guardrail: promise + dispatch in the same message (AGENTS.md)
+- [x] **S6g** L25/45/47 missing hull walls fixed at generating pass (miter-spike containment + hairpin cleanup, `polygon_clipper.rs`; 4 regression tests incl. real-L25-geometry red-proof; L3-skin + brick assert updates with Prusa-ref evidence) — CLAIM-143; e2e `test_3d_benchy_pipeline` 2/2 exit 0; audit_print benchy OW 6/6 DS 3/3 exit 0
 - [ ] **BLOCKED** benchy nightly promotion (WARN→block) until deck **41-45** signal-loss resolves (CLAIM-113)
-- [~] **IN-FLIGHT** 2 stale e2e assertions fix in `tests/test_3d_benchy_pipeline.rs` (CLAIM-116 triage; background run pending) — unblocks G2 exit 101 → 0
-- [ ] **BLOCKED** hardware-rig items: Q9/Q10 sag+dimension rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up
+- [x] **IN-FLIGHT→DONE** 2 stale e2e assertions fix — real defects found instead: L25 missing walls (fixed, CLAIM-143), L3 skin assert re-baselined to Prusa ref, brick-as-inner accepted; e2e `test_3d_benchy_pipeline` 2/2 exit 0
+- [ ] **BLOCKED** hardware-rig items: Q9/Q10 sag+dimension rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up (incl. ring-vs-small-void trimming from CLAIM-143 residual)
 - [ ] **NOT STARTED** native parity gaps before viewer deletion: per-role (not per-bucket) colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI
 - [ ] **NOT STARTED** backlog: CI integration, Prusa cross-section area, per-layer void contours (B7), travel optimization, Z-wave, half-layer brick, safety integration (B5/B6/B8 unverified — left unchecked)
