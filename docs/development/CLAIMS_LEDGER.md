@@ -1658,4 +1658,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-126: Full-print layer-diff tooling vs PrusaSlicer 3.0.0-alpha12 + benchy analysis
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/vectra-cli/examples/dump_all_layers.rs`, `scripts/diff_print_vs_prusa.py`, `docs/audit/PRINT_DIFF_VS_PRUSA_3X.md`
+**Evidence**: dump_all_layers on 3d_benchy.stl → exit 0, 11,952 beads/210 bead-layers; differ vs `/home/fff/pw/benchy_ref.gcode` (PrusaSlicer 3.0.0-alpha12, 211 layers) → per-layer CSV `/home/fff/pw/benchy_diff3.csv`, report `/home/fff/pw/benchy_diff3.txt`: XY bbox-center alignment dx=15.13/dy=0.51 applied; M83 relative-E + G92 + ;Z: parsing; adhesion/support excluded from geometry metrics. Outcome: no stray-line/wall regressions; divergences localized to bridge/brick feature layers and bottom-layer adhesion config. Details in PRINT_DIFF_VS_PRUSA_3X.md.
+**Depends**: CLAIM-124, CLAIM-125
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

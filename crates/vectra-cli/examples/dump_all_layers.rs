@@ -1,7 +1,7 @@
 //! Dump EVERY layer's beads (role, closed flag, vertices) as one TSV, for
 //! full-print diffing against a reference slicer (scripts/diff_print_vs_prusa.py).
 //!
-//! Columns: layer, bead_idx, role_tag, is_closed, vertex_count, "x,y x,y ..."
+//! Columns: layer, z_mm, bead_idx, role_tag, is_closed, vertex_count, "x,y x,y ..."
 //!
 //! Usage: cargo run --release -p vectra-cli --example dump_all_layers -- <stl> [intent]
 
@@ -38,8 +38,9 @@ fn main() {
                 .map(|v| format!("{:.3},{:.3}", v.x, v.y))
                 .collect();
             println!(
-                "{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{:.3}\t{}\t{}\t{}\t{}\t{}",
                 lb.layer_index,
+                lb.z_mm,
                 i,
                 b.role_tag,
                 b.is_closed_loop,

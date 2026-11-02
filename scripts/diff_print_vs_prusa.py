@@ -37,13 +37,15 @@ from diff_layer_toolpaths import (  # noqa: E402
 
 
 def parse_reference_gcode_all(path):
-    """{layer_idx: {type: [polyline, ...]}} for the whole file."""
+    """({layer_idx: {type: [polyline, ...]}}, {layer_idx: z_mm}) for the whole file."""
     layers = defaultdict(lambda: defaultdict(list))
+    z_of = {}
     current = []
     cur_type = "UNKNOWN"
     layer = -1
     last = None
     last_e = None
+    relative_e = False
     use_layer_change = None
 
     def flush():
@@ -66,6 +68,18 @@ def parse_reference_gcode_all(path):
                 use_layer_change = True
                 flush()
                 layer += 1
+                continue
+            if line.startswith(";Z:") and layer >= 0:
+                try:
+                    z_of[layer] = float(line[3:])
+                except ValueError:
+                    pass
+                continue
+            if line.startswith("M83"):
+                relative_e = True
+                continue
+            if line.startswith("M82"):
+                relative_e = False
                 continue
             if line.startswith("G92"):
                 for tok in line.split()[1:]:
@@ -96,8 +110,11 @@ def parse_reference_gcode_all(path):
                     continue
                 p = (x, y)
                 if e_val is not None:
-                    extrudes = (e_val > 1e-9) if last_e is None else (e_val > last_e + 1e-9)
-                    last_e = e_val
+                    if relative_e:
+                        extrudes = e_val > 1e-9          # M83: E is a delta
+                    else:
+                        extrudes = (e_val > 1e-9) if last_e is None else (e_val > last_e + 1e-9)
+                        last_e = e_val
                 else:
                     extrudes = False
                 if line.startswith("G1") and extrudes:
@@ -111,25 +128,30 @@ def parse_reference_gcode_all(path):
                     flush()
                 last = p
     flush()
-    return layers
+    return layers, z_of
 
 
 def parse_our_all(path):
     """{layer_idx: [ {role, closed, pts} ]} from dump_all_layers TSV."""
     layers = defaultdict(list)
+    z_of = {}
     with open(path) as fh:
         for line in fh:
             parts = line.rstrip("\n").split("\t")
-            if len(parts) != 6:
+            if len(parts) == 7:      # layer, z, idx, role, closed, n, pts (dump_all_layers)
+                layer, z, _idx, role, closed, _n, pts = parts
+                z_of[int(layer)] = float(z)
+            elif len(parts) == 6:    # legacy dump_layer: layer, idx, role, closed, n, pts
+                layer, _idx, role, closed, _n, pts = parts
+            else:
                 continue
-            layer, _idx, role, closed, _n, pts = parts
             poly = []
             if pts.strip():
                 for pair in pts.split(" "):
                     x, y = pair.split(",")
                     poly.append((float(x), float(y)))
             layers[int(layer)].append({"role": role, "closed": closed == "true", "pts": poly})
-    return layers
+    return layers, z_of
 
 
 def layer_stats(ours_beads, ref_loops, band):
@@ -151,11 +173,16 @@ def layer_stats(ours_beads, ref_loops, band):
         row[f"ref_{cls}_n"] = sum(len(p) - 1 for p in r)
         row[f"ref_{cls}_mm"] = round(sum(polyline_length(p) for p in r), 1)
 
-    # symmetric chamfer over all extrusion geometry
-    our_pts = densify([p for pls in our_by_class.values() for p in pls])
-    ref_pts = densify([p for pls in ref_by_class.values() for p in pls])
-    ref_grid = SegmentGrid(segments_of([p for pls in ref_by_class.values() for p in pls]))
-    our_grid = SegmentGrid(segments_of([p for pls in our_by_class.values() for p in pls]))
+    # symmetric chamfer over model-material geometry only — adhesion/purge/support
+    # print off-part by design and would false-positive as "stray"
+    GEO_CLASSES = ("OUTER", "HOLE", "WALL", "SKIN", "FILL")
+    our_geo = [p for cls in GEO_CLASSES for p in our_by_class.get(cls, [])]
+    ref_geo = [p for cls in GEO_CLASSES for t, pls in ref_by_class.items()
+               if t in ("WALL-OUTER", "WALL-INNER", "SKIN", "FILL", "HOLE") for p in pls]
+    our_pts = densify(our_geo)
+    ref_pts = densify(ref_geo)
+    ref_grid = SegmentGrid(segments_of(ref_geo))
+    our_grid = SegmentGrid(segments_of(our_geo))
     o2r = sorted(ref_grid.nearest(p) for p in our_pts) if our_pts else []
     r2o = sorted(our_grid.nearest(p) for p in ref_pts) if ref_pts else []
 
@@ -190,19 +217,52 @@ def main():
     ap.add_argument("--csv", default=None)
     ap.add_argument("--band", type=float, default=0.5)
     ap.add_argument("--top", type=int, default=15, help="worst-N table size")
+    ap.add_argument("--no-align", action="store_true",
+                    help="do not translate our XY to the reference bbox center")
     args = ap.parse_args()
 
-    ours = parse_our_all(args.our_tsv)
-    ref = parse_reference_gcode_all(args.ref_gcode)
+    ours, z_ours = parse_our_all(args.our_tsv)
+    ref, z_ref = parse_reference_gcode_all(args.ref_gcode)
     n_ours = max(ours) + 1 if ours else 0
     n_ref = max(ref) + 1 if ref else 0
     print(f"layers: ours={n_ours} ref={n_ref} (match={n_ours == n_ref})")
 
+    # Align our XY frame to the reference's: our slicer autocenters the bbox on
+    # the bed, Prusa centers differently — without this, every layer shows a
+    # constant offset as a fake defect.
+    dx = dy = 0.0
+    if not args.no_align:
+        o_all = [p for bs in ours.values() for b in bs for p in b["pts"]]
+        r_all = [p for t in ref.values() for pls in t.values() for pl in pls for p in pl]
+        if o_all and r_all:
+            dx = (min(p[0] for p in r_all) + max(p[0] for p in r_all)) / 2 - \
+                 (min(p[0] for p in o_all) + max(p[0] for p in o_all)) / 2
+            dy = (min(p[1] for p in r_all) + max(p[1] for p in r_all)) / 2 - \
+                 (min(p[1] for p in o_all) + max(p[1] for p in o_all)) / 2
+            print(f"aligning our XY by bbox-center offset dx={dx:.2f} dy={dy:.2f}")
+            for bs in ours.values():
+                for b in bs:
+                    b["pts"] = [(x + dx, y + dy) for (x, y) in b["pts"]]
+
+    # Pair layers by nearest Z (our layer_beads skips empty planes, so index
+    # alignment can drift by one).
+    def our_layer_for(ri):
+        zr = z_ref.get(ri)
+        if zr is None:
+            return ri
+        best, bd = None, 1e9
+        for li, z in z_ours.items():
+            d = abs(z - zr)
+            if d < bd:
+                best, bd = li, d
+        return best if bd <= 0.12 else ri
+
     rows = []
-    n = max(n_ours, n_ref)
-    for i in range(n):
-        row = layer_stats(ours.get(i, []), ref.get(i, {}), args.band)
-        row["layer"] = i
+    for ri in range(n_ref):
+        li = our_layer_for(ri)
+        row = layer_stats(ours.get(li, []), ref.get(ri, {}), args.band)
+        row["layer"] = ri
+        row["z"] = round(z_ref.get(ri, 0.0), 3)
         rows.append(row)
 
     fields = ["layer"] + [k for k in rows[0] if k != "layer"]
@@ -227,10 +287,11 @@ def main():
     hard = []
     if abs(n_ours - n_ref) > 2:
         hard.append(f"layer count mismatch ours={n_ours} ref={n_ref}")
-    far_layers = [r["layer"] for r in rows if r["ours_far_frac"] > 0.01]
+    both = [r for r in rows if r["ours_pts"] > 0 and r["ref_pts"] > 0]
+    far_layers = [r["layer"] for r in both if r["ours_far_frac"] > 0.01]
     if far_layers:
         hard.append(f"our beads > {args.band}mm from reference on layers {far_layers[:10]}")
-    unc = [r["layer"] for r in rows if r["outer_p95"] is not None and r["outer_p95"] > args.band]
+    unc = [r["layer"] for r in both if r["outer_p95"] is not None and r["outer_p95"] > args.band]
     if unc:
         hard.append(f"reference outer wall uncovered at p95>band on layers {unc[:10]}")
     if hard:
