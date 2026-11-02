@@ -31,15 +31,15 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 
 ### B — crates/ audit tooling [P]
 - [x] **B1** role-code split in `mesh_slicer.rs` (both sites): overhang→7, hole→11, brick→12, unknown→0; doc table in `vir_container.rs` — CLAIM-029 [P] (`cargo check` green)
-- [ ] **B2** `audit_print` per-layer outer-wall invariant `OW=ok/FAIL` + `exit(1)` on FAIL + arc length + outer-wall proximity-to-contour and skin-anchoring assertions — CLAIM-030 [P]
-- [~] **B3** `VECTRA_FULL_LAYER_BEADS=1` full `layer_beads` — lib.rs side DONE; `audit_layer`/`dump_layer` set the env var (in flight) — CLAIM-033 [P]
+- [x] **B2** `audit_print` per-layer outer-wall invariant `OW=ok/FAIL` + `exit(1)` on FAIL + arc length + outer-wall proximity-to-contour and skin-anchoring assertions — CLAIM-030 [P] (verified: benchy OW PASS 6/6 exit 0, CLAIM-117/G3; cube 6/6)
+- [x] **B3** `VECTRA_FULL_LAYER_BEADS=1` full `layer_beads` — lib.rs side DONE; `audit_layer`/`dump_layer`/`dump_all_layers` set the env var — CLAIM-033/126 [P]
 - [x] **B4** `benchmark_runner` fixes: real coverage vs `true_area`, path-based `travel_ratio`, VmHWM `peak_memory_mb`, no duplicate CSV, production-path slicing, arc length — CLAIM-028 [P] (verified: over-extrusion counters now live, 16/16 models)
 - [ ] **B5** real G-code adapter in `statistical_slice_analysis` + SkinGap guard fix (zero skin flagged, top layers too) — CLAIM-031 [P]
 - [ ] **B6** remove false-positive improvement detectors (ScarfSeam/BetterWallOrdering/ReducedTravel; brick keyed to 12; drop code-11 variable-width) — CLAIM-032 [P]
 - [ ] **B7** `audit_layer` `outside_hull` vs all depth-0 contours (multi-island) — CLAIM-034 [P]
 - [ ] **B8** arc length via `eval_position` in all three analyzers — CLAIM-035 [P]
-- [ ] **B9** top/bottom outer-wall regression test (`crates/tessera-slicer/tests/outer_wall_top_bottom.rs`); fix itself in `308becc`; verify `infill_poly` is the full island contour — CLAIM-025 [P]
-- [ ] **B10** NEW `crates/vectra-cli/examples/audit_segments_vs_mesh.rs`: intersect every filament segment (5 samples/segment) against the actual 3D mesh via XY-grid-accelerated ray casting; tolerance = max_wall_width/2 + 0.05 mm; per-layer/per-role violations; `exit(1)` on any — CLAIM-036 [P]
+- [x] **B9** top/bottom outer-wall regression test (`crates/tessera-slicer/tests/outer_wall_top_bottom.rs` — in tree); fix itself in `308becc`; verify `infill_poly` is the full island contour — CLAIM-025 [P]
+- [x] **B10** `crates/vectra-cli/examples/audit_segments_vs_mesh.rs` (in tree): every filament segment vs the actual 3D mesh, tolerance max_wall_width/2 + 0.05, per-layer/per-role violations, `exit(1)` on any — CLAIM-036 [P] (verified: benchy SEGMENT-VS-MESH PASS, 0 model-role violations)
 
 ### C — docs/ [P]
 - [x] **C1** `docs/audit/AUDIT_TOOLING_FLAWS.md` — CLAIM-027 [P]
@@ -49,27 +49,27 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [x] **C5** CLAIMS_LEDGER.md entries CLAIM-022..CLAIM-036 + BROKEN-001..005 + WORK_LOG.md entries — CLAIM-027 [P]
 
 ### BROKEN — user-reported defects (tracked in CLAIMS_LEDGER.md "Known Broken Defects", 2026-11-01)
-- [ ] **BROKEN-001** skirt not printed first on bottom layer (verify order with `dump_layer ... 0`) [P]
-- [ ] **BROKEN-002** skirt = outer silhouette of ALL models only (union hull + outward offset), never inner features, never intersects bottom layers [P]
+- [x] **BROKEN-001** skirt printed first on bottom layer — layer-0 phase drain (purge→adhesion→pads before walls, `pipeline.rs:2264`) — CLAIM-118 [P]
+- [x] **BROKEN-002** skirt = outer silhouette of ALL models only (`outermost_contours` + `union_outer_hull_bbox_chain`, `adhesion.rs:19-20,84`) + `skirt_silhouette.rs` — CLAIM-118 [P]
 - [x] **BROKEN-003** topbar buttons flow off page → scroll+fade + ⋯ overflow menu (A11) [P]
-- [ ] **BROKEN-004** deck missing solid top/bottom layers + stray solid-infill specks — add solid-layer invariant to CLAIM-030 gate (role 3 ≈ 100%, role 4 ≈ 0 on solid layers) [P]
-- [ ] **BROKEN-005** stray lines sticking out of model — detected by B7 (2D) + B10 (3D segment-vs-mesh); fix at generating pass [P]
+- [x] **BROKEN-004** deck solid layers — `kind_at` empty-plane fix + exact breakpoint-split `solid_intervals`; per-bead proof PASS 210/210 benchy — CLAIM-118 [P]
+- [x] **BROKEN-005** stray lines — `stray_veto.rs` veto at packet-compile sites + 3D segment-vs-mesh PASS — CLAIM-118 [P]
 
 ### G — test gates (run after waves land)
-- [x] **G1** `node viewer/tests/*.js` — re-run fresh 2026-11-02: comparison_ui_test **99/0**, bead_physics_test **31/0**, tessellation_bench + mesh_bench PASS, all exit 0 (CLAIM-121; /home/fff/pw/agentB_node.txt)
+- [x] **G1** `node viewer/tests/*.js` — comparison_ui_test **180/0** (CLAIM-139), bead_physics 31/0, tessellation + mesh_bench PASS exit 0 (CLAIM-141 stub fix); all exit 0
 - [x] **G2** `cargo test -p tessera-slicer -p vectra-cli` (0 failures) — re-run fresh 2026-11-02: 5-crate gate 467/0 exit 0 each + e2e 304/2 (2 stale-triaged) (CLAIM-116/119; /home/fff/pw/agentA_step0.txt)
 - [x] **G3** `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` — single authorized benchy run, exit 0, `OW PASS 6/6`, `DS PASS 3/3` (CLAIM-117; /home/fff/pw/step1_audit_print_benchy.out)
 - [ ] **G4** `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` (expect `SEGMENT-VS-MESH: PASS`, exit 0, < 60 s) — CLAIM-036 — not re-run this session (not evidence per plan §10)
 
 ### 2026-11-01 plan — `docs/development/PLAN_2026-11-01_BROKEN004_DECK.md` (chosen options + deep `kind_at` finding)
-- [ ] **T1** `kind_at` gate-1 off-by-one fix (empty `above[0]` = air; gate 2 subsumes empties) — `solid_layers.rs` [P]
-- [ ] **T2** unit tests for T1 (air@i+1 → TopSurface, air@i+2 → SolidTop, covered → Sparse, `&[]` → sparse) [P]
-- [ ] **T3** loud signal when `default_above` fallback fires — `pipeline.rs` [P]
-- [ ] **T4** solid-layer invariant gate (role4≈0, role3≈100% on solid layers, exit 1) via `layer_proof_audit.rs` — depends T1 [P with T3]
-- [ ] **T5** BROKEN-001 skirt-first emission order fix — `pipeline.rs`/`adhesion.rs` [P]
-- [ ] **T6** BROKEN-002 skirt = bbox-chained union silhouette, no bottom-layer intersection — `adhesion.rs`/`polygon_clipper.rs` [P]
-- [ ] **T7** BROKEN-005 stray-line veto at generating pass — `pipeline.rs`/`travel_planner.rs` [P]
-- [ ] **T8** verify (full gate in the plan §5) + ledger addendum flipping BROKEN-00x
+- [x] **T1** `kind_at` gate-1 off-by-one fix (empty `above[0]` = air; `contains_solid`, 43 refs in `solid_layers.rs`) [P]
+- [x] **T2** unit tests for T1 (mask/kind_at tests in `solid_layers.rs`) [P]
+- [x] **T3** loud signal when `default_above` fallback fires (`fallback_lookahead_used`, `pipeline.rs:815,1839`) [P]
+- [x] **T4** solid-layer invariant gate via `layer_proof_audit.rs` (per-bead proof, DECK/SOLID PASS 210/210) [P]
+- [x] **T5** BROKEN-001 skirt-first emission order fix — `pipeline.rs:2264` layer-0 drain [P]
+- [x] **T6** BROKEN-002 skirt = bbox-chained union silhouette — `adhesion.rs` [P]
+- [x] **T7** BROKEN-005 stray-line veto at generating pass — `stray_veto.rs` [P]
+- [x] **T8** verify (full gate: cargo 467/0, node 4/4, Playwright 27/27, benchy audits exit 0) + ledger addenda [P]
 
 ### 2026-11-01 plan — revalidate / tooling / deck 28-30 / viewer (Steps 0-5, CLAIM-116..123)
 
@@ -86,6 +86,15 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [x] **S3b** fixture `tests/fixtures/ref_cube.gcode` from `calibration_cube.stl` (3,836 lines / 94,049 bytes, 44 `;LAYER_CHANGE`/`;Z:`) — CLAIM-122
 - [x] **S3c** `.gitignore` marked tools block; `tools/README.md` (install/run, version + regenerate, apt deps); app-local Playwright 1.64.1 + `tools/run_ui_gate.sh` — CLAIM-122
 - [x] **S5** bookkeeping: ledger CLAIM-119..123 (baseline supersession, freeze-baseline correction df22d9a, viewer, tooling, verification table), root WORK_LOG Active/Blocked/Next, docs WORK_LOG batch entry, this TODO
-- [ ] **BLOCKED** benchy nightly promotion (WARN→block) until deck **41-45** signal-loss resolves (CLAIM-113; deck 28-30 now done)
-- [ ] **BLOCKED** 2 stale e2e assertions in `tests/test_3d_benchy_pipeline.rs` (:707 role-1 vs overhang re-tag, :469 1387.6s < 1400s floor) — triaged CLAIM-116, awaiting tests owner
+### 2026-11-02 batch — tooling, render, native preview (CLAIM-124..142)
+- [x] **S6a** `tools/install.sh` idempotent installer + PrusaSlicer **3.0.0-alpha12** via flathub-beta flatpak (repo-local) + `ref_cube.gcode` regenerated with 3.0 (5192 lines, 44 layers) — CLAIM-124
+- [x] **S6b** full-print diff tooling (`dump_all_layers` + `diff_print_vs_prusa.py`) vs PrusaSlicer 3.0 benchy ref (211 layers, dx=15.13 alignment, no stray/wall regressions) — CLAIM-125/126
+- [x] **S6c** render batch: MSAA/HDR/tonemap (134), dark-half lift + crown AO (135), benchy.vir regen L36/37 skin (136), drag striations (137), studio rig (138), ghost overlay + Display card (139), no-external-assets rule (AGENTS.md)
+- [x] **S6d** native `crates/vectra-preview` (winit+wgpu): orbit camera, `.vir` flatten, MSAA/ACES loop, `--check` (211 layers/77k instances exit 0); 11/11 tests — CLAIM-140
+- [x] **S6e** native per-bucket colors (Globals 96→160B, WGSL if-chain, defaults pinned; tessera-render 22/0, preview check clean) + mesh_bench stub fix (4/4 node exit 0) — CLAIM-141/142
+- [x] **S6f** autopilot guardrail: promise + dispatch in the same message (AGENTS.md)
+- [ ] **BLOCKED** benchy nightly promotion (WARN→block) until deck **41-45** signal-loss resolves (CLAIM-113)
+- [~] **IN-FLIGHT** 2 stale e2e assertions fix in `tests/test_3d_benchy_pipeline.rs` (CLAIM-116 triage; background run pending) — unblocks G2 exit 101 → 0
 - [ ] **BLOCKED** hardware-rig items: Q9/Q10 sag+dimension rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up
+- [ ] **NOT STARTED** native parity gaps before viewer deletion: per-role (not per-bucket) colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI
+- [ ] **NOT STARTED** backlog: CI integration, Prusa cross-section area, per-layer void contours (B7), travel optimization, Z-wave, half-layer brick, safety integration (B5/B6/B8 unverified — left unchecked)

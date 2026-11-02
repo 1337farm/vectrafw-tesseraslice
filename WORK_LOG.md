@@ -113,43 +113,31 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 ---
 
 ## Active / In Progress
-- Nothing active in code — Steps 0-4 of the 2026-11-01 revalidate/tooling/deck/viewer plan are DONE (see CLAIM-116..118, 121, 122):
-  - Test-charter revalidation DONE: fresh baseline 467/0 across 5 crates + e2e 304/2 (2 stale assertions triaged, CLAIM-116/119)
-  - Deck 28-30 verdict DONE: legitimate sparse ×3 (CLAIM-117); single authorized change (audit_print.rs speck-scale n/a scoping) landed + re-verified (CLAIM-118)
-  - Viewer Step-2 fixes DONE: bead shader v3 (zero dynamic uniform indexing), roleMap gaps, per-role ref colors, diff re-parenting, gated camera sync, Z-based layer sync + standalone `;Z:`, cache-bust `?v=3`; node 99/0+31/0+benches exit 0, Playwright 27/27 exit 0 (CLAIM-121)
-  - Tooling Step-3 DONE: app-local Playwright 1.64.1 + `tools/run_ui_gate.sh`; PrusaSlicer real 2.9.2 arm64 in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists); `tests/fixtures/ref_cube.gcode` fixture (3836 lines / 94,049 bytes) (CLAIM-122)
-- Step-5 bookkeeping (this docs batch): ledger CLAIM-119..123, this log, docs/development/WORK_LOG.md, TODO.md
-- Viewer ribbon fix + black-box suites (CLAIM-124/126): junction left-normals landed, `bead_normals` 9/9; geometry 103/0, shader 32/0, camera/lighting 27/0; tessellation + mesh benches exit 0; always-latest 8080 (CLAIM-125, auto-pull live)
-- Exposure rebalance (CLAIM-131): light stack ~2.3→~1.5, all viewer suites green
-- Viewer deletion REVERTED, app restored (CLAIM-133): frozen-viewer rule in AGENTS.md; :8080 back up with auto-pull
-- Dark-half lift + native crown AO fix (CLAIM-135): viewer hemi 0.5/key 0.8/fill 0.35, 8/8 suites green; rust F1 asymmetric AO, 19/19, clippy 0
-- Drag striations in-shader (CLAIM-137): along-T micro-relief + roughness chatter, 20/20 green
-- Clean-form studio rig (CLAIM-138): raking key + PCFSoft shadows + grey stage, viewer 8/8 green
+- E2E stale-assertion fix IN FLIGHT (background): `tests/test_3d_benchy_pipeline.rs` hunks per CLAIM-116 triage in place, run pending — unblocks G2 exit 101 → 0
+- Native parity track OPEN (viewer frozen until deletion at parity): per-bucket colors landed (CLAIM-142); remaining: per-role colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI
+- Prior batches DONE: revalidate/tooling/deck/viewer plan Steps 0-5 (CLAIM-116..123), render batch (CLAIM-130/131/134/135/137/138), ghost overlay (CLAIM-139), benchy.vir regen (CLAIM-136), install.sh + PrusaSlicer 3.0.0-alpha12 + ref fixture (CLAIM-124), full-print diff tooling + benchy verdict (CLAIM-125/126), native preview crate (CLAIM-140), palette + mesh_bench fix (CLAIM-141/142), AGENTS.md guardrail (no-external-assets + promise-and-dispatch)
+- TODO.md BROKEN-001/002/004/005 + T1–T8 + B2/B3/B9/B10 flipped to done with in-tree evidence (2026-11-02 sync); B5/B6/B7/B8 left unchecked (unverified)
 
 ---
 
 ## Blocked
-- **Benchy nightly promotion** (WARN→block on DS/Q4 gates) — still blocked until deck **41-45** signal-loss resolves (deck 28-30 is now resolved: legitimate sparse, CLAIM-117). CLAIM-098 gate rule stands.
-- **2 stale e2e assertions in `tests/test_3d_benchy_pipeline.rs`** — triaged in CLAIM-116 (`:707` role-1-vs-overhang-re-tag; `:469` 1387.6s < 1400s floor), not regressions (df22d9a touched no pipeline/vir code); awaiting tests owner to update assertions. Blocks a fully-green e2e exit 101 → 0.
-- Hardware-gated experiments (Q9/Q10 sag rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up — no thermal/metrology rig)
+- **Benchy nightly promotion** (WARN→block on DS/Q4 gates) — still blocked until deck **41-45** signal-loss resolves (CLAIM-113). Deck 28-30 resolved (legitimate sparse, CLAIM-117/118).
+- **Hardware-gated experiments** (Q9/Q10 sag rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up — no thermal/metrology rig)
 
 ---
 
 ## Next Priority Items (If Needed)
-1. Add CI integration for geometry comparison tests
-2. Improve Prusa cross-section area calculation (beyond circle approximation)
-3. Add per-layer void contour detection for all layers (not just 0 and 190+)
-4. Implement travel move optimization to reduce 3.5x travel ratio
-5. **Z-Wave Overhang Detection** - Wave-based overhang classification with Z-monotonic brick scheduling (TODO_MASTER_750.md items 126-128)
-6. **Half-Layer Brick Pass Executor** - Runs after all full layers, handles 0.5 gap compensation
-7. **Safety Integration** - Cross-reference brick schedule with gatekeeper's printed_z_horizon_mm
-8. ~~Deck 28-30 verdict~~ **DONE** — legitimate sparse ×3, DS speck-scale n/a scoping applied (CLAIM-117/118)
-9. ~~Viewer reference + shader fixes~~ **DONE** — CLAIM-121 (viewer-only)
-10. ~~App-local tooling (Playwright + PrusaSlicer + fixture)~~ **DONE** — CLAIM-122
-11. Playwright visual gate re-run with ribbon fix + new suites (needs browsers; `bash tools/run_ui_gate.sh`)
-11. **Deck 41-45 signal-loss fix** — the remaining blocker for benchy nightly promotion (CLAIM-113: air-at-46 signal never reaches bead roles; L41 structurally sparse at N_top=4)
-12. **Tests owner: update the 2 stale assertions** in `tests/test_3d_benchy_pipeline.rs` (CLAIM-116 triage)
-13. **Benchy nightly verdict** — promote WARN-only DS/Q4 gates to block only after deck 41-45 resolves (CLAIM-098 gate)
+1. Land E2E fix when background run reports green (commit `tests/test_3d_benchy_pipeline.rs` + ledger addendum)
+2. Native parity slices, smallest first: per-role colors → reference-G-code pane → ghost mesh → compare/diff → HIL UI
+3. Add CI integration for geometry comparison tests
+4. Improve Prusa cross-section area calculation (beyond circle approximation)
+5. Add per-layer void contour detection for all layers (not just 0 and 190+)
+6. Implement travel move optimization to reduce 3.5x travel ratio
+7. **Z-Wave Overhang Detection** - Wave-based overhang classification with Z-monotonic brick scheduling (TODO_MASTER_750.md items 126-128)
+8. **Half-Layer Brick Pass Executor** - Runs after all full layers, handles 0.5 gap compensation
+9. **Safety Integration** - Cross-reference brick schedule with gatekeeper's printed_z_horizon_mm
+10. **Deck 41-45 signal-loss fix** — the remaining blocker for benchy nightly promotion (CLAIM-113)
+11. **Benchy nightly verdict** — promote WARN-only DS/Q4 gates to block only after deck 41-45 resolves (CLAIM-098 gate)
 
 ---
 
