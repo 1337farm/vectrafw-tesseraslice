@@ -241,7 +241,7 @@ const THREE = {
   Euler: class { constructor() {} set() { return this; } },
   Fog: class { constructor() {} },
   AmbientLight: class { constructor() {} },
-  DirectionalLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); this.shadow = { camera: {}, mapSize: {} }; } },
+  DirectionalLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); this.shadow = { camera: {}, mapSize: { x: 0, y: 0, set(x, y) { this.x = x; this.y = y; return this; } } }; } },
   HemisphereLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); } },
   PointLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); } },
   Sprite: class { constructor() { this.material = {}; this.position = new Vector3(); } },

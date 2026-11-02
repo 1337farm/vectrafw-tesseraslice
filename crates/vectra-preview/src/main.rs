@@ -23,7 +23,7 @@ use std::sync::Arc;
 use camera::OrbitCamera;
 use tessera_render::{
     create_instance_buffer, create_render_pipeline, create_tonemap_pipeline, frustum_planes,
-    unit_tube_octagon, Globals, RenderConfig,
+    unit_tube_octagon, Globals, RenderConfig, BUCKET_COLORS_DEFAULT,
 };
 use vir_flat::{flatten_vir, union_bbox, FlatLayer};
 use wgpu::util::DeviceExt;
@@ -407,8 +407,9 @@ impl App {
             view_proj: self.camera.view_proj(aspect),
             camera_pos: self.camera.eye(),
             _pad0: 0.0,
-            base_color: [0.78, 0.75, 0.72],
+            base_color: [0.96, 0.95, 0.93],
             subsurface_strength: 0.35,
+            bucket_color: BUCKET_COLORS_DEFAULT,
         };
         gpu.queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::cast_slice(&[g]));
     }

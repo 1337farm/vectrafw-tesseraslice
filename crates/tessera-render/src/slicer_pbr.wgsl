@@ -4,6 +4,7 @@ struct Globals {
     _pad0: f32,
     base_color: vec3<f32>,
     subsurface_strength: f32,
+    bucket_color: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> u_globals: Globals;
@@ -111,6 +112,23 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Drag chatter roughens along the striations (clamped so walls stay glossy).
     roughness = clamp(roughness + drag * 0.03, 0.05, 1.0);
 
+    // 2b. Per-line-type albedo from the bucket palette. Static if-chain on
+    // the flat line_type (same pattern as the viewer bead-shader v3 fix):
+    // WGSL forbids indexing a uniform array with a dynamic value, so each
+    // bucket resolves through a literal index.
+    var bucket_albedo: vec3<f32>;
+    if (in.line_type == 0u) {
+        bucket_albedo = u_globals.bucket_color[0].rgb;
+    } else if (in.line_type == 1u) {
+        bucket_albedo = u_globals.bucket_color[1].rgb;
+    } else if (in.line_type == 2u) {
+        bucket_albedo = u_globals.bucket_color[2].rgb;
+    } else {
+        bucket_albedo = u_globals.bucket_color[3].rgb;
+    }
+    // Global tint multiplies the bucket albedo (preview uploads near-white).
+    let albedo = u_globals.base_color * bucket_albedo;
+
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
     // Asymmetric by design: the deep groove sits at the layer-bottom contact
     // (p -> -1); the crown (p -> +1) keeps 80% so flat top skins stay bright.
@@ -135,18 +153,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let spec_power = mix(64.0, 8.0, roughness);
     let spec_key = pow(max(dot(N, H_key), 0.0) * aniso_spec, spec_power) * (1.0 - roughness * 0.6);
 
-    let direct_key = (u_globals.base_color * NdotL_key + vec3<f32>(spec_key * 0.25)) * key_color * seam_ao;
+    let direct_key = (albedo * NdotL_key + vec3<f32>(spec_key * 0.25)) * key_color * seam_ao;
 
     // Backlight Subsurface Scattering (SSS) / Plastic Translucency
     let sss_wrap = max(0.0, dot(-V, back_dir + N * 0.45));
-    let sss_glow = pow(sss_wrap, 3.0) * u_globals.subsurface_strength * u_globals.base_color * back_color;
+    let sss_glow = pow(sss_wrap, 3.0) * u_globals.subsurface_strength * albedo * back_color;
 
     // Soft Rim Highlight
     let rim = pow(1.0 - max(dot(N, V), 0.0), 4.0) * max(dot(N, back_dir), 0.0);
     let rim_light = rim * back_color * 0.15;
 
     // Low-intensity studio ambient fill
-    let ambient = u_globals.base_color * vec3<f32>(0.12, 0.13, 0.15) * seam_ao;
+    let ambient = albedo * vec3<f32>(0.12, 0.13, 0.15) * seam_ao;
 
     // Combine and output. Direct path tonemaps here; the HDR pipeline
     // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.

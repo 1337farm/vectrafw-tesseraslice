@@ -1772,4 +1772,26 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-141: mesh_bench red gate fixed (stub-only, mapSize.set mock)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `viewer/tests/mesh_bench.js` (1 line, test stub only — no product changes)
+**Evidence**: root cause `viewer/index.html:2599` calls `keyLight.shadow.mapSize.set(2048,2048)`; stub had `mapSize:{}`. Mock now `{x,y,set(x,y)}`. Fresh re-run this session: `node viewer/tests/mesh_bench.js` PASSED (211 layers, 101087 moves) exit 0; comparison_ui/bead_physics/tessellation all PASS exit 0. The post-PASS `[Telemetry Error] network disabled` line is the stub's intentional fetch rejection, exit code unaffected.
+**Depends**: CLAIM-139 (triage)
+**Parallel-with**: CLAIM-142
+
+---
+
+### CLAIM-142: Native per-bucket base colors (tessera-render palette + preview upload)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/tessera-render/src/lib.rs`, `crates/tessera-render/src/slicer_pbr.wgsl`, `crates/vectra-preview/src/main.rs`
+**Evidence**: `Globals` gains `bucket_color: [[f32;4];4]` (96→160 bytes, derivation in comment); WGSL resolves albedo via static 4-way if-chain on flat `line_type` (no dynamic indexing); defaults outer [0.88,0.42,0.46] / inner [0.38,0.68,0.94] / infill [0.60,0.76,0.41] / bridge [0.34,0.71,0.76]; 48-byte instance layout untouched. Fresh re-run this session: `cargo test -p tessera-render` **22/0 exit 0** (incl. layout + WGSL parse tests), `cargo check -p vectra-preview` exit 0, zero warnings on the new crate.
+**Depends**: CLAIM-140
+**Parallel-with**: CLAIM-141
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
