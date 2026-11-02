@@ -107,7 +107,8 @@ else
        while read -r u; do f="$(basename "$u")"; [ -f "$f" ] || curl -sS -m 300 -O "$u"; done < uris.txt
        for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$FPRT/root"; done)
     fi
-    export LD_LIBRARY_PATH="$FPRT/root/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    ARCH="$(uname -m)-linux-gnu"
+    export LD_LIBRARY_PATH="$FPRT/root/usr/lib/$ARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export PATH="$FPRT/root/usr/bin:$PATH"
   fi
   export XDG_DATA_HOME="$PSDIR/flatpak-data" XDG_CACHE_HOME="$PSDIR/flatpak-cache"
