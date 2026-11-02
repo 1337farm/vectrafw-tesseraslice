@@ -67,16 +67,25 @@ check(/function setIsometricCamera\(cx = 110, cy = 110, cz = 24, dist = 220\)/.t
   }
 }
 
-// --- Lighting rig: hemi fill + warm key + cool fill, no black beads ---
+// --- Lighting rig: clean-form studio rig, no black halves, no white blob ---
 {
   const hemi = html.match(/HemisphereLight\(0xffffff,\s*0x1c2233,\s*([\d.]+)\)/);
-  check(!!hemi && near(parseFloat(hemi[1]), 0.50, 1e-9), 'hemisphere 0.50 (lifts the dark half)', hemi && hemi[1]);
+  check(!!hemi && near(parseFloat(hemi[1]), 0.30, 1e-9), 'hemisphere 0.30 (base fill, form preserved)', hemi && hemi[1]);
   const key = html.match(/DirectionalLight\(0xfff5ea,\s*([\d.]+)\)/);
-  check(!!key && near(parseFloat(key[1]), 0.80, 1e-9), 'warm key 0.80', key && key[1]);
+  check(!!key && near(parseFloat(key[1]), 1.00, 1e-9), 'warm key 1.00 (dominant form light)', key && key[1]);
   const fill = html.match(/DirectionalLight\(0xddeeff,\s*([\d.]+)\)/);
-  check(!!fill && near(parseFloat(fill[1]), 0.35, 1e-9), 'cool fill 0.35', fill && fill[1]);
-  const total = 0.50 + 0.80 + 0.35;
-  check(total >= 1.5, 'combined intensity leaves no black shards', total.toFixed(2));
+  check(!!fill && near(parseFloat(fill[1]), 0.30, 1e-9), 'cool fill 0.30', fill && fill[1]);
+  const keyPos = html.match(/keyLight\.position\.set\(([^)]+)\)/);
+  check(!!keyPos && keyPos[1].replace(/\s/g, '') === '30,-80,260',
+    'key sits upper-left-front (raking form light)', keyPos && keyPos[1]);
+  check(/keyLight\.castShadow\s*=\s*true/.test(html), 'key casts soft shadows (crevice occlusion)');
+  check(/keyLight\.shadow\.mapSize\.set\(2048,\s*2048\)/.test(html), '2048 shadow map');
+  check(/THREE\.PCFSoftShadowMap/.test(html), 'PCF soft shadow filtering');
+  check(/renderer\.shadowMap\.enabled\s*=\s*true/.test(html), 'shadow maps enabled on the renderer');
+  check(/scene\.background = new THREE\.Color\(0x3a3f4b\)/.test(html),
+    'neutral grey backdrop (clean silhouette, not a black hole)');
+  check(/extMesh\.castShadow = true/.test(html) && /extMesh\.receiveShadow = true/.test(html),
+    'extrusion meshes cast + receive (self-shadowing grooves)');
 }
 
 // --- Frustum culling: instanced bounds are the template, not the layer ---

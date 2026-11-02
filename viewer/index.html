@@ -2382,7 +2382,7 @@ function updateViewportSize() {
 
 try {
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x090c12);
+  scene.background = new THREE.Color(0x3a3f4b);
 
   const initialWidth = container.clientWidth || window.innerWidth;
   const initialHeight = container.clientHeight || 400;
@@ -2395,6 +2395,8 @@ try {
   renderer.setSize(initialWidth, initialHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -2472,24 +2474,33 @@ function createPrinterBed() {
 }
 createPrinterBed();
 
-// --- CAD-style lighting: world key/fill aimed at the bed + camera headlight ---
-// DirectionalLight shines from position toward target. Both world targets sit
-// at the bed center (the model — never the world origin), and a headlight
-// rides each camera so orbiting never leaves the model dark and highlights
-// stay glued to the view instead of swimming across the part. This is what
-// CAD viewers do. Tone mapping + sRGB output keep brights from clipping.
+// --- Clean-form studio rig: one dominant upper-left-front key with soft
+// shadows, dim cool fill from the back-right, low hemisphere base, small
+// headlight for camera-side readability. Nothing was removed: the shape is
+// modeled by light falloff + real shadow occlusion, not by flattening.
 const BED_C = { x: 110, y: 110, z: 0 };
-const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.50);
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.30);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.80);
-keyLight.position.set(180, 120, 280);
+const keyLight = new THREE.DirectionalLight(0xfff5ea, 1.00);
+keyLight.position.set(30, -80, 260);
 keyLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.left = -140;
+keyLight.shadow.camera.right = 140;
+keyLight.shadow.camera.top = 140;
+keyLight.shadow.camera.bottom = -140;
+keyLight.shadow.camera.near = 10;
+keyLight.shadow.camera.far = 900;
+keyLight.shadow.bias = -0.0002;
+keyLight.shadow.normalBias = 0.15;
+keyLight.shadow.radius = 4;
 scene.add(keyLight.target);
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xddeeff, 0.35);
-fillLight.position.set(-140, 200, 160);
+const fillLight = new THREE.DirectionalLight(0xddeeff, 0.30);
+fillLight.position.set(280, 300, 140);
 fillLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
 scene.add(fillLight.target);
 scene.add(fillLight);
@@ -4835,6 +4846,8 @@ function buildLayerBeadMesh(layerIdx, vis, isSquishDroop, isWave, nozzleTemp, am
     // Instance bounds are not the template bounds; skip culling rather than
     // uploading a per-layer bounding sphere.
     extMesh.frustumCulled = false;
+    extMesh.castShadow = true;
+    extMesh.receiveShadow = true;
     extMesh.userData = { type: 'extrusion', layerIdx: layerIdx };
     layerGroup.add(extMesh);
   }
@@ -5266,6 +5279,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     if (isVol) {
       geom.setAttribute('normal', new THREE.BufferAttribute(extNorm.view(), 3, true));
       extMesh = new THREE.Mesh(geom, getSharedExtrusionMaterial());
+      extMesh.castShadow = true;
+      extMesh.receiveShadow = true;
     } else {
       extMesh = new THREE.LineSegments(geom, getSharedExtrusionLineMaterial());
     }
@@ -6038,7 +6053,7 @@ function initSecondaryRenderer() {
   if (!canvas2 || typeof THREE === 'undefined') return;
   try {
     refScene = new THREE.Scene();
-    refScene.background = new THREE.Color(0x090c12);
+    refScene.background = new THREE.Color(0x3a3f4b);
     const pane = document.getElementById('viewport-secondary');
     const w = pane.clientWidth || 400, h = pane.clientHeight || 400;
     refCamera = new THREE.PerspectiveCamera(42, w / h, 0.1, 3000);

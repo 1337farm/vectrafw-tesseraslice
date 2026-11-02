@@ -124,6 +124,7 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 - Viewer deletion REVERTED, app restored (CLAIM-133): frozen-viewer rule in AGENTS.md; :8080 back up with auto-pull
 - Dark-half lift + native crown AO fix (CLAIM-135): viewer hemi 0.5/key 0.8/fill 0.35, 8/8 suites green; rust F1 asymmetric AO, 19/19, clippy 0
 - Drag striations in-shader (CLAIM-137): along-T micro-relief + roughness chatter, 20/20 green
+- Clean-form studio rig (CLAIM-138): raking key + PCFSoft shadows + grey stage, viewer 8/8 green
 
 ---
 

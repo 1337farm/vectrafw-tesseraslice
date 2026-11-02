@@ -1724,4 +1724,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-138: Clean-form studio rig — raking key + real shadows + grey stage (viewer)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/index.html` (key upper-left-front 1.0 + PCFSoft 2048 shadows, fill 0.30 back-right, hemi 0.30, head 0.25, grey `0x3a3f4b` stage both panes, extrusion meshes cast+receive), `viewer/tests/camera_lighting_test.js` (45 checks), `viewer/tests/lighting_math_test.js` (15 checks incl. dark floor 0.399>0.35, top stack ~1.53)
+**Evidence**: All 8 viewer suites green (lighting_math 15/15, camera_lighting 45/45, geometry 103, shader 28, normals 9, viz_util 41, bead_physics PASS, comparison_ui PASS). Nothing removed: form modeled by raking falloff + shadow occlusion. :8080 auto-pulls.
+**Depends**: CLAIM-128, CLAIM-131, CLAIM-135
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
