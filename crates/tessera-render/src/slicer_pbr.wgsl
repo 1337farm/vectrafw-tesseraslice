@@ -97,7 +97,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
-    let seam_ao = mix(0.35, 1.0, 1.0 - pow(abs(in.bead_profile), 2.5));
+    // Asymmetric by design: the deep groove sits at the layer-bottom contact
+    // (p -> -1); the crown (p -> +1) keeps 80% so flat top skins stay bright.
+    let ao_bot = mix(0.35, 1.0, 1.0 - pow(abs(min(in.bead_profile, 0.0)), 2.5));
+    let ao_top = mix(0.80, 1.0, 1.0 - pow(abs(max(in.bead_profile, 0.0)), 2.5));
+    let seam_ao = ao_bot * ao_top;
 
     // 4. Studio Lighting Setup:
     //    - Key Light: Steep grazing raking angle from above to catch layer ridges

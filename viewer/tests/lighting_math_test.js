@@ -27,8 +27,8 @@ function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
 // Scene numbers (must match viewer/index.html light rig).
 const BED = [110, 110, 0];
-const KEY_POS = [180, 120, 280], KEY_I = 0.90;
-const FILL_POS = [-140, 200, 160], FILL_I = 0.25;
+const KEY_POS = [180, 120, 280], KEY_I = 0.80;
+const FILL_POS = [-140, 200, 160], FILL_I = 0.35;
 const HEAD_I = 0.30;
 
 // three.js directional: light vector points from target toward the position.
@@ -49,7 +49,7 @@ check(near(fillDir[0], -0.8061, 1e-3) && near(fillDir[1], 0.2902, 1e-3) && near(
   const top = [0, 0, 1];
   const ndotl = dot(top, keyDir);
   check(near(ndotl, 0.9695, 1e-3) && ndotl > 0.9, 'top face key response ~0.97', ndotl.toFixed(4));
-  check(near(ndotl * KEY_I, 0.8725, 1e-3), 'top face key contribution ~0.87', (ndotl * KEY_I).toFixed(4));
+  check(near(ndotl * KEY_I, 0.7756, 1e-3), 'top face key contribution ~0.78', (ndotl * KEY_I).toFixed(4));
 }
 
 // Headlight stability: camera at azimuth A vs azimuth B, same elevation —
@@ -84,11 +84,20 @@ check(near(hemiMix([0, -1, 0]), 0, 1e-9), '−Y side face gets full ground');
 // Total stack on a top face stays in a filmic-friendly band (nothing clips).
 {
   const top = [0, 0, 1];
-  const total = 0.35 * 1 + // hemi: 0.5 sky + 0.5 ground at intensity 0.35 -> 0.35
+  const total = 0.50 * 1 + // hemi: 0.5 sky + 0.5 ground at intensity 0.50 -> 0.50
     Math.max(0, dot(top, keyDir)) * KEY_I +
     Math.max(0, dot(top, fillDir)) * FILL_I +
     1.0 * HEAD_I; // headlight straight down the view on the viewed face
-  check(total > 1.0 && total < 1.8, 'top-face light stack in filmic band (ACES, no clipping)', total.toFixed(3));
+  check(total > 1.4 && total < 2.0, 'top-face light stack in filmic band (ACES, no clipping)', total.toFixed(3));
+  // The dark-side floor: horizontal face away from key still reads ~0.8.
+  {
+    const side = [-keyDir[0], -keyDir[1], 0];
+    const sl = Math.hypot(side[0], side[1]) || 1;
+    const ndotlS = Math.max(0, side[0] / sl * keyDir[0] + side[1] / sl * keyDir[1]);
+    const fillFace = Math.max(0, dot(side.map((v, i) => v / sl), fillDir));
+    const dark = 0.50 * 0.5 + ndotlS * KEY_I + fillFace * FILL_I;
+    check(dark > 0.4, 'dark-side floor stays readable (no black half)', dark.toFixed(3));
+  }
 }
 
 console.log('\n' + passes + ' passed, ' + failures + ' failed');

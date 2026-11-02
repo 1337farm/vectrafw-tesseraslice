@@ -121,7 +121,8 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 - Step-5 bookkeeping (this docs batch): ledger CLAIM-119..123, this log, docs/development/WORK_LOG.md, TODO.md
 - Viewer ribbon fix + black-box suites (CLAIM-124/126): junction left-normals landed, `bead_normals` 9/9; geometry 103/0, shader 32/0, camera/lighting 27/0; tessellation + mesh benches exit 0; always-latest 8080 (CLAIM-125, auto-pull live)
 - Exposure rebalance (CLAIM-131): light stack ~2.3→~1.5, all viewer suites green
-- Three.js viewer DELETED, Rust-only enforced (CLAIM-132): app/tests/server/playwright removed; `tessera-render` (wgpu + WGSL) is the sole renderer; :8080 down
+- Viewer deletion REVERTED, app restored (CLAIM-133): frozen-viewer rule in AGENTS.md; :8080 back up with auto-pull
+- Dark-half lift + native crown AO fix (CLAIM-135): viewer hemi 0.5/key 0.8/fill 0.35, 8/8 suites green; rust F1 asymmetric AO, 19/19, clippy 0
 
 ---
 

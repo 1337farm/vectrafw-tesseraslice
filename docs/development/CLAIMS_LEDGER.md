@@ -1691,4 +1691,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-135: Dark-half fix (viewer) + crown AO fix (native) — both green
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: `viewer/index.html` (hemi 0.35→0.50, key 0.90→0.80, fill 0.25→0.35), `viewer/tests/lighting_math_test.js` (+dark-floor check), `viewer/tests/camera_lighting_test.js` (pins), `crates/tessera-render/src/slicer_pbr.wgsl` (F1 asymmetric AO), `src/lib.rs` (AO formula test + `Globals` column-major doc), `docs/audit/RENDER_AUDIT_NATIVE.md` (F1 marked FIXED)
+**Evidence**: Viewer 8 suites green (lighting_math 15/15 incl. dark floor >0.4, camera_lighting 39/39, geometry 103, shader 28, normals 9, viz_util 41, physics PASS, comparison PASS). Rust 19/19 exit 0, clippy 0. :8080 auto-pulls, browsers auto-reload.
+**Depends**: CLAIM-128, CLAIM-131, CLAIM-134
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

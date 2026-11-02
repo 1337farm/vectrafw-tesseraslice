@@ -2479,16 +2479,16 @@ createPrinterBed();
 // stay glued to the view instead of swimming across the part. This is what
 // CAD viewers do. Tone mapping + sRGB output keep brights from clipping.
 const BED_C = { x: 110, y: 110, z: 0 };
-const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.35);
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.50);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.90);
+const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.80);
 keyLight.position.set(180, 120, 280);
 keyLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
 scene.add(keyLight.target);
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xddeeff, 0.25);
+const fillLight = new THREE.DirectionalLight(0xddeeff, 0.35);
 fillLight.position.set(-140, 200, 160);
 fillLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
 scene.add(fillLight.target);

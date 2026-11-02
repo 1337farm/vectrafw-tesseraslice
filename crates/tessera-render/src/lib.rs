@@ -70,7 +70,10 @@ impl RenderConfig {
 }
 
 /// Shared uniform block mirrored in `slicer_pbr.wgsl` (`Globals`).
-/// 96 bytes, 16-byte aligned throughout.
+/// 96 bytes, 16-byte aligned rows throughout.
+///
+/// `view_proj` is column-major (`m[col][row]`), matching WGSL `mat4x4<f32>`:
+/// clip = view_proj * vec4(world, 1). Build it column by column.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Globals {
@@ -326,8 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn render_config_maps_to_valid_gpu_settings() {
-        let def = RenderConfig::default();
+    fn render_config_maps_to_valid_gpu_settings() {        let def = RenderConfig::default();
         assert_eq!(def.msaa_count(), 4, "default is 4x MSAA");
         assert!(def.hdr, "HDR pipeline by default");
         assert!(!def.tonemap_direct(), "HDR emits linear for the resolve pass");
@@ -344,6 +346,27 @@ mod tests {
         assert!(
             SHADER_WGSL.contains("override TONEMAP_DIRECT: bool"),
             "pipeline override declared in WGSL"
+        );
+    }
+
+    #[test]
+    fn seam_ao_is_asymmetric_deep_bottom_shallow_crown() {
+        // F1 fix: the groove must NOT darken the crown to groove depth.
+        assert!(
+            SHADER_WGSL.contains("ao_bot = mix(0.35, 1.0"),
+            "deep bottom contact shadow pinned"
+        );
+        assert!(
+            SHADER_WGSL.contains("ao_top = mix(0.80, 1.0"),
+            "shallow crown groove pinned"
+        );
+        assert!(
+            SHADER_WGSL.contains("let seam_ao = ao_bot * ao_top;"),
+            "grooves multiply"
+        );
+        assert!(
+            !SHADER_WGSL.contains("1.0 - pow(abs(in.bead_profile), 2.5)"),
+            "old symmetric groove formula gone"
         );
     }
 
