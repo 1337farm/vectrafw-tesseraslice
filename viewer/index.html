@@ -2393,6 +2393,8 @@ try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(initialWidth, initialHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.outputEncoding = THREE.sRGBEncoding;
 
   controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -2470,17 +2472,37 @@ function createPrinterBed() {
 }
 createPrinterBed();
 
-// --- Cinematic Balanced Lighting for Volumetric Extrusions & Metallic Toolhead ---
+// --- CAD-style lighting: world key/fill aimed at the bed + camera headlight ---
+// DirectionalLight shines from position toward target. Both world targets sit
+// at the bed center (the model — never the world origin), and a headlight
+// rides each camera so orbiting never leaves the model dark and highlights
+// stay glued to the view instead of swimming across the part. This is what
+// CAD viewers do. Tone mapping + sRGB output keep brights from clipping.
+const BED_C = { x: 110, y: 110, z: 0 };
 const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.80);
 scene.add(hemiLight);
 
 const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.75);
 keyLight.position.set(180, 120, 280);
+keyLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
+scene.add(keyLight.target);
 scene.add(keyLight);
 
 const fillLight = new THREE.DirectionalLight(0xddeeff, 0.40);
 fillLight.position.set(-140, 200, 160);
+fillLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
+scene.add(fillLight.target);
 scene.add(fillLight);
+
+// Headlight at the lens: children only affect the render when the camera is
+// in the scene, and the target is re-aimed at controls.target every frame
+// (see animate loop) so the beam always matches the view direction.
+scene.add(camera);
+const headLight = new THREE.DirectionalLight(0xffffff, 0.55);
+camera.add(headLight);
+const headTarget = new THREE.Object3D();
+scene.add(headTarget);
+headLight.target = headTarget;
 
 // --- 3D Precision Toolhead & Nozzle Position Indicator ---
 let nozzleAssembly = null;
@@ -3158,6 +3180,11 @@ function animate(now) {
   const shouldRender = needsRender;
   if (shouldRender) {
     if (renderer && scene && camera) {
+      try {
+        if (typeof headTarget !== 'undefined' && headTarget && controls) {
+          headTarget.position.copy(controls.target);
+        }
+      } catch (eH) {}
       renderer.render(scene, camera);
     }
     needsRender = false;
@@ -3168,6 +3195,11 @@ function animate(now) {
   if (comparisonActive && refRenderer && refScene && refCamera) {
     syncCameraToReference();
     syncReferenceLayers(false);
+    try {
+      if (window.refHeadTarget && refControls) {
+        window.refHeadTarget.position.copy(refControls.target);
+      }
+    } catch (eR) {}
     let refDirty = shouldRender;
     if (refControls && refControls.update()) refDirty = true;
     if (refDirty) refRenderer.render(refScene, refCamera);
@@ -6013,6 +6045,8 @@ function initSecondaryRenderer() {
     refCamera.up.set(0, 0, 1);
     refRenderer = new THREE.WebGLRenderer({ canvas: canvas2, antialias: true, alpha: false, powerPreference: 'high-performance' });
     refRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    refRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    refRenderer.outputEncoding = THREE.sRGBEncoding;
     refRenderer.setSize(w, h);
     refControls = new THREE.OrbitControls(refCamera, refRenderer.domElement);
     refControls.enableDamping = true;
@@ -6021,6 +6055,12 @@ function initSecondaryRenderer() {
     refControls.addEventListener('change', () => { if (!cameraSyncEnabled) requestRender(); });
     refToolpathGroup = new THREE.Group();
     refScene.add(refToolpathGroup);
+    refScene.add(refCamera);
+    var refHeadLight = new THREE.DirectionalLight(0xffffff, 0.55);
+    refCamera.add(refHeadLight);
+    window.refHeadTarget = new THREE.Object3D();
+    refScene.add(window.refHeadTarget);
+    refHeadLight.target = window.refHeadTarget;
     if (camera) {
       refCamera.position.copy(camera.position);
       refCamera.quaternion.copy(camera.quaternion);

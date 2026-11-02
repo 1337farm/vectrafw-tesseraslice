@@ -1581,4 +1581,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-128: CAD lighting rig — headlight + bed-aimed key/fill + ACES/sRGB (viewer-only)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/index.html` (rig, headlight, per-frame aim, ref rig, ACES/sRGB both panes), `viewer/tests/lighting_math_test.js` (new), `viewer/tests/camera_lighting_test.js` (+12 rig pins)
+**Evidence**: Why it felt bad: (1) key/fill aimed at the world origin, not the model; (2) no headlight, so orbiting swung speculars across the part; (3) linear output with no tone mapping (clipped brights, washed mids); (4) hemi sky axis is +Y while the world is Z-up (top faces got a flat 50/50 mix — pinned, compensated by headlight). Kept the 3 world lights (values already sane); added lens headlight (0.55) both panes + bed-center targets + ACES/sRGB. Gates (all exit 0): lighting_math 14/14 (key dir, bed-aim, top response 0.97, headlight ndotl==1 at 4 azimuths, hemi 50/50, filmic band), camera_lighting 39/39, geometry 103/0, shader 28/0, normals 9/9, viz_util 41/41, bead_physics PASS, comparison_ui PASS.
+**Depends**: CLAIM-115, CLAIM-121, CLAIM-127
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

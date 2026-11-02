@@ -94,6 +94,21 @@ check(/AxesHelper\(30\)/.test(html), 'axes helper present');
 // --- Reference pane shares the rig (no dark second view) ---
 check(/refCamera = new THREE\.PerspectiveCamera\(42,/.test(html), 'reference pane same 42° lens');
 check(/refControls\.target\.copy\(controls\.target\)/.test(html), 'reference target follows primary');
+check(/refRenderer\.toneMapping = THREE\.ACESFilmicToneMapping/.test(html), 'reference pane same ACES tone mapping');
+check(/refRenderer\.outputEncoding = THREE\.sRGBEncoding/.test(html), 'reference pane same sRGB output');
+check(/refCamera\.add\(refHeadLight\)/.test(html), 'reference pane has its own headlight');
+
+// --- CAD rig: lights aim at the bed, headlight rides the camera, filmic output ---
+check(/renderer\.toneMapping = THREE\.ACESFilmicToneMapping/.test(html), 'ACES filmic tone mapping (no clipped brights)');
+check(/renderer\.outputEncoding = THREE\.sRGBEncoding/.test(html), 'sRGB output encoding (no washed linear colors)');
+check(/keyLight\.target\.position\.set\(BED_C\.x,\s*BED_C\.y,\s*BED_C\.z\)/.test(html), 'key light aims at bed center');
+check(/fillLight\.target\.position\.set\(BED_C\.x,\s*BED_C\.y,\s*BED_C\.z\)/.test(html), 'fill light aims at bed center');
+check(/scene\.add\(keyLight\.target\)/.test(html) && /scene\.add\(fillLight\.target\)/.test(html),
+  'light targets added to scene (three.js needs them in-graph)');
+check(/scene\.add\(camera\)/.test(html), 'camera in scene (headlight child renders)');
+check(/camera\.add\(headLight\)/.test(html), 'headlight rides the camera');
+check(/headTarget\.position\.copy\(controls\.target\)/.test(html), 'headlight re-aimed at orbit target every frame');
+check(/refHeadLight\.target = window\.refHeadTarget/.test(html), 'reference headlight target wired');
 
 console.log('\n' + passes + ' passed, ' + failures + ' failed');
 process.exitCode = failures ? 1 : 0;

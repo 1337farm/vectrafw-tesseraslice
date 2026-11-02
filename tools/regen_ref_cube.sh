@@ -65,7 +65,7 @@ for k, v in [('layer_height',0.228),('first_layer_height',0.228),('perimeters',4
 json.dump(d, open(sys.argv[2],'w'), indent=1)
 PY
   "$CLI" --load "$PSDIR/config/ref_cube_3x.json" --export-gcode -o "$OUT" "$CACHE/calibration_cube_normals.stl"
-else
+*)
   CFG="$PSDIR/config/ref_cube.ini"
   python3 - "$CFG" <<'PY'
 import sys
@@ -84,6 +84,6 @@ for k, v in keys.items():
 open(p, 'w').write(s)
 PY
   "$CLI" --export-gcode --load "$CFG" -o "$OUT" "$CACHE/calibration_cube_normals.stl"
-fi
+esac
 
 echo "[regen] wrote $OUT ($(wc -l < "$OUT") lines, $(grep -c ';LAYER_CHANGE' "$OUT" || true) layers)"
