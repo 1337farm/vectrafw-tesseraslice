@@ -220,8 +220,8 @@ const THREE = {
   DynamicDrawUsage: 35048,
   StaticDrawUsage: 35044,
   TOUCH: { ROTATE: 0, DOLLY_PAN: 1, DOLLY_ROTATE: 2 },
-  PerspectiveCamera: class { constructor() { this.position = new Vector3(); this.up = new Vector3(); } updateProjectionMatrix() {} lookAt() {} },
-  OrthographicCamera: class { constructor() { this.position = new Vector3(); this.up = new Vector3(); } updateProjectionMatrix() {} lookAt() {} },
+  PerspectiveCamera: class extends Object3D { constructor() { super(); this.up = new Vector3(); } updateProjectionMatrix() {} lookAt() {} },
+  OrthographicCamera: class extends Object3D { constructor() { super(); this.up = new Vector3(); } updateProjectionMatrix() {} lookAt() {} },
   WebGLRenderer: class {
     constructor() { this.domElement = makeElement('canvas'); this.shadowMap = {}; this.info = { render: {} }; }
     setSize() {} setPixelRatio() {} render() { this.renderCalls = (this.renderCalls || 0) + 1; } setClearColor() {}
@@ -241,9 +241,9 @@ const THREE = {
   Euler: class { constructor() {} set() { return this; } },
   Fog: class { constructor() {} },
   AmbientLight: class { constructor() {} },
-  DirectionalLight: class { constructor() { this.position = new Vector3(); this.shadow = { camera: {}, mapSize: {} }; } },
-  HemisphereLight: class { constructor() {} },
-  PointLight: class { constructor() { this.position = new Vector3(); } },
+  DirectionalLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); this.shadow = { camera: {}, mapSize: {} }; } },
+  HemisphereLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); } },
+  PointLight: class { constructor() { this.position = new Vector3(); this.target = new Object3D(); } },
   Sprite: class { constructor() { this.material = {}; this.position = new Vector3(); } },
   SpriteMaterial: Material,
   ShaderMaterial: Material
