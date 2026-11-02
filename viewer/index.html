@@ -2479,16 +2479,16 @@ createPrinterBed();
 // stay glued to the view instead of swimming across the part. This is what
 // CAD viewers do. Tone mapping + sRGB output keep brights from clipping.
 const BED_C = { x: 110, y: 110, z: 0 };
-const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.80);
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.35);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.75);
+const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.90);
 keyLight.position.set(180, 120, 280);
 keyLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
 scene.add(keyLight.target);
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xddeeff, 0.40);
+const fillLight = new THREE.DirectionalLight(0xddeeff, 0.25);
 fillLight.position.set(-140, 200, 160);
 fillLight.target.position.set(BED_C.x, BED_C.y, BED_C.z);
 scene.add(fillLight.target);
@@ -2498,7 +2498,7 @@ scene.add(fillLight);
 // in the scene, and the target is re-aimed at controls.target every frame
 // (see animate loop) so the beam always matches the view direction.
 scene.add(camera);
-const headLight = new THREE.DirectionalLight(0xffffff, 0.55);
+const headLight = new THREE.DirectionalLight(0xffffff, 0.30);
 camera.add(headLight);
 const headTarget = new THREE.Object3D();
 scene.add(headTarget);
@@ -6056,7 +6056,7 @@ function initSecondaryRenderer() {
     refToolpathGroup = new THREE.Group();
     refScene.add(refToolpathGroup);
     refScene.add(refCamera);
-    var refHeadLight = new THREE.DirectionalLight(0xffffff, 0.55);
+    var refHeadLight = new THREE.DirectionalLight(0xffffff, 0.30);
     refCamera.add(refHeadLight);
     window.refHeadTarget = new THREE.Object3D();
     refScene.add(window.refHeadTarget);

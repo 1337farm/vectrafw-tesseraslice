@@ -1636,4 +1636,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-131: Exposure rebalance — kill the white blob (viewer-only)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (viewer crew)
+**Files**: `viewer/index.html` (hemi 0.80→0.35, key 0.75→0.90, fill 0.40→0.25, head 0.55→0.30 both panes), `viewer/tests/lighting_math_test.js` + `camera_lighting_test.js` (pins updated)
+**Evidence**: Prior stack summed ~2.3 on lit faces → ACES mapped to near-white, erasing all shading. New stack ~1.5 on directly-lit tops (0.35 hemi + 0.87 key + 0.13 fill + 0.30 head) with real falloff on sides, so shape reads again; seam-AO grooves (×0.35) and spec highlights do the plastic layer-line work. Gates (all exit 0): lighting_math 14/14, camera_lighting 39/39, geometry 103/0, shader 28/0, normals 9/9, viz_util 41/41, bead_physics PASS, comparison_ui PASS.
+**Depends**: CLAIM-128
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
