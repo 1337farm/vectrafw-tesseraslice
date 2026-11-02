@@ -10,13 +10,21 @@
  *   geometry between shared and pane topbars, page horizontal overflow,
  *   server-side /api/errors, and console/page errors.
  *
- * Setup (once, in a scratch dir — NOT added to the repo's deps):
- *   mkdir /tmp/pw && cd /tmp/pw && npm init -y && npm i playwright
- *   npx playwright install chromium
+ * Setup (once, APP-LOCAL in tools/ — never /tmp, never system-wide):
+ *   npm --prefix tools/playwright install
+ *   PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
+ *     npx --prefix tools/playwright playwright install chromium
+ *   (tools/playwright/package.json pins playwright@1.64.1; node_modules/ and
+ *    browsers/ are git-ignored — only the manifests + lockfile are committed)
  *
  * Run:
- *   python3 viewer/server.py &                       # serve the viewer
- *   NODE_PATH=/tmp/pw/node_modules node viewer/tests/ui_automation.js
+ *   python3 viewer/server.py &          # serve the viewer on :8080
+ *   bash tools/run_ui_gate.sh            # sets NODE_PATH + PLAYWRIGHT_BROWSERS_PATH
+ *                                        # (+ local chromium libs via PW_LIBS_DIR)
+ * or directly from the repo root:
+ *   NODE_PATH=$PWD/tools/playwright/node_modules \
+ *   PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
+ *     node viewer/tests/ui_automation.js
  *
  * Env overrides: VIEWER_URL (default http://localhost:8080/),
  *                SHOTS_DIR  (default /home/fff/.ui-shots),

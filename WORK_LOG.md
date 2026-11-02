@@ -113,15 +113,19 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 ---
 
 ## Active / In Progress
-- Deck layers 27-32 scope triage (CLAIM-114 — solid floors missing vs hollow-hull gate misfire)
-- Viewer reference-pane + bead-shader fixes (CLAIM-115 — roleMap gaps, per-role/single-color, diff-group parenting, Z-based sync, GLSL indexing, cache-bust)
-- Benchy nightly verdict (blocked on benchy proof run; WARN-only until deck 41-45 + 28-30 resolve)
+- Nothing active in code — Steps 0-4 of the 2026-11-01 revalidate/tooling/deck/viewer plan are DONE (see CLAIM-116..118, 121, 122):
+  - Test-charter revalidation DONE: fresh baseline 467/0 across 5 crates + e2e 304/2 (2 stale assertions triaged, CLAIM-116/119)
+  - Deck 28-30 verdict DONE: legitimate sparse ×3 (CLAIM-117); single authorized change (audit_print.rs speck-scale n/a scoping) landed + re-verified (CLAIM-118)
+  - Viewer Step-2 fixes DONE: bead shader v3 (zero dynamic uniform indexing), roleMap gaps, per-role ref colors, diff re-parenting, gated camera sync, Z-based layer sync + standalone `;Z:`, cache-bust `?v=3`; node 99/0+31/0+benches exit 0, Playwright 27/27 exit 0 (CLAIM-121)
+  - Tooling Step-3 DONE: app-local Playwright 1.64.1 + `tools/run_ui_gate.sh`; PrusaSlicer real 2.9.2 arm64 in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists); `tests/fixtures/ref_cube.gcode` fixture (3836 lines / 94,049 bytes) (CLAIM-122)
+- Step-5 bookkeeping (this docs batch): ledger CLAIM-119..123, this log, docs/development/WORK_LOG.md, TODO.md
 
 ---
 
 ## Blocked
-- Benchy proof run (release, in flight — cargo lock serializes; no duplicate benchy runs until it reports)
-- Hardware-gated experiments (Q9/Q10 sag rig, tent/arch print validation — no thermal/metrology rig)
+- **Benchy nightly promotion** (WARN→block on DS/Q4 gates) — still blocked until deck **41-45** signal-loss resolves (deck 28-30 is now resolved: legitimate sparse, CLAIM-117). CLAIM-098 gate rule stands.
+- **2 stale e2e assertions in `tests/test_3d_benchy_pipeline.rs`** — triaged in CLAIM-116 (`:707` role-1-vs-overhang-re-tag; `:469` 1387.6s < 1400s floor), not regressions (df22d9a touched no pipeline/vir code); awaiting tests owner to update assertions. Blocks a fully-green e2e exit 101 → 0.
+- Hardware-gated experiments (Q9/Q10 sag rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up — no thermal/metrology rig)
 
 ---
 
@@ -133,9 +137,12 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 5. **Z-Wave Overhang Detection** - Wave-based overhang classification with Z-monotonic brick scheduling (TODO_MASTER_750.md items 126-128)
 6. **Half-Layer Brick Pass Executor** - Runs after all full layers, handles 0.5 gap compensation
 7. **Safety Integration** - Cross-reference brick schedule with gatekeeper's printed_z_horizon_mm
-8. **Deck 28-30 verdict** — solid-diaphragm fix vs DS speck-scale n/a scoping (CLAIM-114; needs scope call: solid floors missing vs hollow hull)
-9. **Viewer reference + shader fixes** — roleMap gaps, ref colors, diff-group parenting, Z-based sync, GLSL indexing, cache-bust (CLAIM-115; viewer-only, parallel-safe)
-10. **Benchy nightly verdict** — promote WARN-only DS/Q4 gates to block only after deck 41-45 + 28-30 resolve (CLAIM-098 gate; needs benchy proof completion)
+8. ~~Deck 28-30 verdict~~ **DONE** — legitimate sparse ×3, DS speck-scale n/a scoping applied (CLAIM-117/118)
+9. ~~Viewer reference + shader fixes~~ **DONE** — CLAIM-121 (viewer-only)
+10. ~~App-local tooling (Playwright + PrusaSlicer + fixture)~~ **DONE** — CLAIM-122
+11. **Deck 41-45 signal-loss fix** — the remaining blocker for benchy nightly promotion (CLAIM-113: air-at-46 signal never reaches bead roles; L41 structurally sparse at N_top=4)
+12. **Tests owner: update the 2 stale assertions** in `tests/test_3d_benchy_pipeline.rs` (CLAIM-116 triage)
+13. **Benchy nightly verdict** — promote WARN-only DS/Q4 gates to block only after deck 41-45 resolves (CLAIM-098 gate)
 
 ---
 
@@ -224,3 +231,12 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - Q4 gate enforcement PASS on cube (solid miss 0.0896).
 - Skirt fix verify: order-first outer-only on cube/hole/multi-island.
 - Ledger: `docs/development/CLAIMS_LEDGER.md` CLAIM-099..102; details in `docs/development/WORK_LOG.md`.
+
+## 2026-11-01 — revalidate/tooling/deck/viewer plan, Steps 0-5 (CLAIM-116..123)
+
+- **Step 0 (crates, AGENT-A)**: fresh revalidation at HEAD df22d9a — 5-crate 467/0 exit 0 each, e2e 304/2 (2 stale assertions triaged), examples build exit 0. CLAIM-116; artifacts /home/fff/pw/agentA_step0.txt + step0_*.log. CLAIM-099/100 counts superseded-as-evidence by CLAIM-119.
+- **Step 1+4 (crates, AGENT-A)**: deck 28-30 verdict = legitimate sparse ×3 (dev probes + single authorized benchy release run exit 0, OW 6/6 DS 3/3) — CLAIM-117; single authorized change audit_print.rs speck-scale n/a scoping landed and re-verified (467/0 + cube audits PASS) — CLAIM-118; artifacts agentA_step1*.txt, agentA_step4.txt.
+- **Step 2 (viewer, AGENT-B)**: bead shader v3 (no dynamic uniform indexing, cache key `vectra-bead-v3`, `?v=3` cache-bust), roleMap fixes, per-role ref colors, diff re-parenting, gated camera sync, Z-based layer sync + standalone `;Z:` — node 99/0 + 31/0 + tessellation/mesh benches exit 0, Playwright `tools/run_ui_gate.sh` 27/27 exit 0, zero console errors — CLAIM-121; artifacts agentB_node.txt, agentB_pw.txt.
+- **Step 3 (tools, AGENT-C)**: PrusaSlicer real **2.9.2 arm64** in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists), `tests/fixtures/ref_cube.gcode` (3836 lines / 94,049 bytes), `.gitignore` tools block, `tools/README.md`, app-local Playwright 1.64.1 + `tools/run_ui_gate.sh` — CLAIM-122.
+- **Step 5 (docs, AGENT-D)**: freeze-baseline correction (df22d9a, not b0ff6bd; FROZEN_TREE.md history untouched) — CLAIM-120; verification addendum with full command×counts×exit-code table — CLAIM-123; this log + `docs/development/WORK_LOG.md` + `docs/development/TODO.md` updated.
+- Still blocked: benchy nightly promotion (until deck 41-45 signal-loss resolves), 2 stale e2e assertions in tests/test_3d_benchy_pipeline.rs (awaiting tests owner), hardware-rig items.

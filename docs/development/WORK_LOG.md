@@ -665,3 +665,51 @@ Log-only wave (no slicing behavior changes; benchy proof still in flight):
   reference-pane black stacks missing data (`/tmp` install gone, zero `.gcode`)
   + single flat color + roleMap gaps + ignored standalone `;Z:` + diff-group
   stealing + camera fighting. Fixes queued viewer-only (parallel-safe).
+
+## 2026-11-01 — Revalidate / tooling / deck 28-30 / viewer plan, Steps 0-5 batch (ledger CLAIM-116..123)
+
+One parallel batch (agents A/B/C on disjoint trees, D on docs after their reports),
+per `/home/dan/.opencode/plan/revalidate-tooling-deck-viewer-plan.md`. Session-start
+HEAD **df22d9a** (correction to the plan's assumed b0ff6bd — CLAIM-120; touches only
+non-frozen files; FROZEN_TREE.md history left as-is).
+
+- **Step 0 — revalidation (AGENT-A, CLAIM-116/119)**: fresh 5-crate dev gate
+  **467/0** (slicer 350, export 33, cli 16, core 21, motion 47, each exit 0) +
+  `vectra-e2e-tests` **304/2** exit 101 (the 2 failures in
+  `tests/test_3d_benchy_pipeline.rs` triaged as stale assertions — :707 role-1 vs
+  overhang re-tag, :469 1387.6 s < 1400 s floor; not regressions) + `cargo build
+  --examples -p vectra-cli` exit 0. CLAIM-099/100 counts superseded-as-evidence.
+  Artifacts: /home/fff/pw/agentA_step0.txt, step0_*.log.
+- **Steps 1+4 — deck 28-30 verdict + single authorized change (AGENT-A, CLAIM-117/118)**:
+  dump_layer/audit_layer L27-32 + debug_skin_mismatch L28 (all exit 0) + the single
+  authorized benchy release `audit_print` (exit 0, OW PASS 6/6, DS PASS 3/3) ⇒
+  layers 28-30 are **legitimate sparse** (solid hull covered above/below; only
+  2-4 mm skin specks in 257-426 mm sparse fields). One authorized change:
+  `audit_print.rs` speck-scale n/a scoping (non-frozen audit file); post-change
+  re-run identical (467/0, e2e 304/2 same triaged, cube audits PASS: dimension
+  mean -0.0149, support inside 0, Q4 miss 0.0896, OW 6/6 DS 6/6). Artifacts:
+  agentA_step1*.txt/.out/.err/.tsv, agentA_step4.txt, step4_*.log.
+- **Step 2 — viewer fixes (AGENT-B, CLAIM-121)**: bead shader **v3** (zero dynamic
+  uniform indexing; generated if-chains; `customProgramCacheKey 'vectra-bead-v3'`;
+  `bead_material.js?v=3` cache-bust), roleMap (`Overhang perimeter`→overhang, plain
+  `Perimeter`→innerWall), per-role `ROLE_COLORS`, diff-mode `refToolpathGroup`
+  re-parenting, primary-moved-only camera sync incl. `diffSwap`, Z-based layer sync
+  (`nearestRefLayerByZ`) + standalone `;Z:` parsing. Gates: node comparison_ui_test
+  **99/0**, bead_physics **31/0**, tessellation_bench + mesh_bench PASS (all exit 0);
+  Playwright via `bash tools/run_ui_gate.sh` **27/27 exit 0**, zero console/page
+  errors. Artifacts: agentB_node.txt, agentB_pw.txt.
+- **Step 3 — tooling (AGENT-C, CLAIM-122)**: app-local **Playwright 1.64.1**
+  (`tools/playwright/package.json` + lock committed; node_modules/browsers/cache
+  git-ignored) + `tools/run_ui_gate.sh`; **PrusaSlicer real 2.9.2 arm64**
+  (`PrusaSlicer-2.9.2+UNKNOWN based on Slic3r`) self-contained in git-ignored
+  `tools/prusaslicer/` — no 3.0 aarch64 asset exists (checked); fixture
+  `tests/fixtures/ref_cube.gcode` from `calibration_cube.stl` (3,836 lines /
+  94,049 bytes; brief said 4,289 — tree+README agree on 3,836, corrected in CLAIM-122);
+  `.gitignore` marked tools block; `tools/README.md` has install/run commands,
+  PrusaSlicer version + regenerate command, chromium apt deps.
+- **Step 5 — bookkeeping (AGENT-D, CLAIM-119..123)**: ledger addenda appended
+  (baseline supersession, freeze-baseline correction, viewer claim, tooling claim,
+  full command×counts×exit-code verification table); root `WORK_LOG.md`
+  Active/Blocked/Next updated; `docs/development/TODO.md` burndown updated.
+- Still blocked after the batch: benchy nightly promotion (deck **41-45** signal
+  loss), the 2 stale e2e assertions (tests owner), hardware-rig items.

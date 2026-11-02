@@ -98,6 +98,7 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
 - When anything takes >10 minutes or needs the cargo lock, run it in the background, file a `CLAIMED` ledger entry with PENDING evidence, and immediately continue on the next independent track (viewer/ vs crates/ vs docs/ are disjoint; different files within one area are usually safe too — never have two agents edit the same file).
 - Blocked on a decision or measurement is not blocked overall: record the question plus the exact command/artifact that would answer it, pick the highest-value unblocked task, and keep shipping. Multi-day backlogs (hardware rigs, benchy-gated promotions, union-hull merge, anchored-trim follow-up) stay backlog until their trigger evidence appears — their CLAIMs say what that trigger is.
 - A turn ends with either landed work (files + tests + ledger entry) or newly spawned background agents covering every open track — never with idle waiting.
+- Every turn ends with a short "what I did" summary (1-5 bullets: files touched, test output, CLAIM numbers, what is next/blocked) — even when yielding mid-chain for tool calls. No silent handoffs, no bare tool-call turns.
 - You are never "done for now". Done means: every open ledger item is VERIFIED with gate output, or explicitly deferred with its trigger recorded. Until then, keep shipping.
 
 ## Quirks

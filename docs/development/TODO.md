@@ -56,10 +56,10 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [ ] **BROKEN-005** stray lines sticking out of model — detected by B7 (2D) + B10 (3D segment-vs-mesh); fix at generating pass [P]
 
 ### G — test gates (run after waves land)
-- [ ] **G1** `node viewer/tests/*.js` (bead_physics_test 36/36, tessellation_bench <0.055mm, comparison_ui_test 30/30, mesh_bench)
-- [ ] **G2** `cargo test -p tessera-slicer -p vectra-cli` (0 failures)
-- [ ] **G3** `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` (expect `OW=ok` everywhere, exit 0)
-- [ ] **G4** `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` (expect `SEGMENT-VS-MESH: PASS`, exit 0, < 60 s) — CLAIM-036
+- [x] **G1** `node viewer/tests/*.js` — re-run fresh 2026-11-02: comparison_ui_test **99/0**, bead_physics_test **31/0**, tessellation_bench + mesh_bench PASS, all exit 0 (CLAIM-121; /home/fff/pw/agentB_node.txt)
+- [x] **G2** `cargo test -p tessera-slicer -p vectra-cli` (0 failures) — re-run fresh 2026-11-02: 5-crate gate 467/0 exit 0 each + e2e 304/2 (2 stale-triaged) (CLAIM-116/119; /home/fff/pw/agentA_step0.txt)
+- [x] **G3** `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` — single authorized benchy run, exit 0, `OW PASS 6/6`, `DS PASS 3/3` (CLAIM-117; /home/fff/pw/step1_audit_print_benchy.out)
+- [ ] **G4** `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` (expect `SEGMENT-VS-MESH: PASS`, exit 0, < 60 s) — CLAIM-036 — not re-run this session (not evidence per plan §10)
 
 ### 2026-11-01 plan — `docs/development/PLAN_2026-11-01_BROKEN004_DECK.md` (chosen options + deep `kind_at` finding)
 - [ ] **T1** `kind_at` gate-1 off-by-one fix (empty `above[0]` = air; gate 2 subsumes empties) — `solid_layers.rs` [P]
@@ -70,3 +70,22 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [ ] **T6** BROKEN-002 skirt = bbox-chained union silhouette, no bottom-layer intersection — `adhesion.rs`/`polygon_clipper.rs` [P]
 - [ ] **T7** BROKEN-005 stray-line veto at generating pass — `pipeline.rs`/`travel_planner.rs` [P]
 - [ ] **T8** verify (full gate in the plan §5) + ledger addendum flipping BROKEN-00x
+
+### 2026-11-01 plan — revalidate / tooling / deck 28-30 / viewer (Steps 0-5, CLAIM-116..123)
+
+- [x] **S0** test-charter revalidation: 5-crate 467/0 exit 0 each + e2e 304/2 (2 stale assertions triaged) + examples build exit 0 — CLAIM-116/119; artifacts /home/fff/pw/agentA_step0.txt, agentA_step4.txt
+- [x] **S1** deck 28-30 verdict: legitimate sparse ×3 (dump/audit L27-32 + debug_skin_mismatch + single authorized benchy release exit 0) — CLAIM-117
+- [x] **S4** single authorized change (audit_print.rs speck-scale n/a scoping) landed + post-change gates 467/0, cube audits PASS — CLAIM-118
+- [x] **S2a** bead shader v3: zero dynamic uniform indexing, `vectra-bead-v3` cache key, `?v=3` cache-bust — CLAIM-121 (node checks 43-61)
+- [x] **S2b** roleMap: `OVERHANG`→overhang(7), plain `PERIMETER`→innerWall; per-role `ROLE_COLORS` — CLAIM-121
+- [x] **S2c** `updateDiffOverlay` re-parents `refToolpathGroup` back to `refScene` — CLAIM-121
+- [x] **S2d** camera sync gated to primary-moved, `diffSwap` in sync key — CLAIM-121
+- [x] **S2e** Z-based layer sync (`nearestRefLayerByZ`) + standalone `;Z:` parsing — CLAIM-121
+- [x] **S2f** gates: node 99/0 + 31/0 + 2 benches exit 0; Playwright `tools/run_ui_gate.sh` 27/27 exit 0, zero console errors — CLAIM-121; /home/fff/pw/agentB_node.txt, agentB_pw.txt
+- [x] **S3a** PrusaSlicer real **2.9.2 arm64** in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists; never labeled 3.0) — CLAIM-122
+- [x] **S3b** fixture `tests/fixtures/ref_cube.gcode` from `calibration_cube.stl` (3,836 lines / 94,049 bytes, 44 `;LAYER_CHANGE`/`;Z:`) — CLAIM-122
+- [x] **S3c** `.gitignore` marked tools block; `tools/README.md` (install/run, version + regenerate, apt deps); app-local Playwright 1.64.1 + `tools/run_ui_gate.sh` — CLAIM-122
+- [x] **S5** bookkeeping: ledger CLAIM-119..123 (baseline supersession, freeze-baseline correction df22d9a, viewer, tooling, verification table), root WORK_LOG Active/Blocked/Next, docs WORK_LOG batch entry, this TODO
+- [ ] **BLOCKED** benchy nightly promotion (WARN→block) until deck **41-45** signal-loss resolves (CLAIM-113; deck 28-30 now done)
+- [ ] **BLOCKED** 2 stale e2e assertions in `tests/test_3d_benchy_pipeline.rs` (:707 role-1 vs overhang re-tag, :469 1387.6s < 1400s floor) — triaged CLAIM-116, awaiting tests owner
+- [ ] **BLOCKED** hardware-rig items: Q9/Q10 sag+dimension rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up

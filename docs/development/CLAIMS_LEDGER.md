@@ -1428,4 +1428,113 @@ Still open: Q4 coverage gate (miss/double/phantom means on benchy) — separate 
 
 ---
 
+### CLAIM-116: STEP-0 test-charter revalidation baseline (this session, df22d9a) + freeze-baseline correction
+**Status**: VERIFIED (all commands re-run fresh in this session with captured counts + exit codes; artifacts /home/fff/pw/agentA_step0.txt, step0_*.log)
+**Date**: 2026-11-01
+**Author**: AGENT-A (crates crew)
+**Files**: None (read-only gate run; report at /home/fff/pw/agentA_step0.txt)
+**Evidence**: Session start 2026-11-02T01:21:46Z, HEAD df22d9a, tree clean, no cargo/rustc running. Combined command from plan §3 executed in split form (per crate, each exit code recorded): `cargo test -p tessera-slicer` exit 0, 350 passed/0 failed (329 lib + 5+1+1+4+10 integration, 7 binaries); `cargo test -p tessera-export` exit 0, 33/0; `cargo test -p vectra-cli` exit 0, 16/0; `cargo test -p vectra-core` exit 0, 21/0; `cargo test -p vectra-motion` exit 0, 47/0; `cargo test -p vectra-e2e-tests` exit 101 — e2e_requirements_test 260/0 exit 0 (tier1-4 are modules of it, not standalone targets), test_3d_benchy_pipeline 0/2 FAILED exit 101, remaining binaries run explicitly: test_benchy_prusa_comparison 4/0 exit 0 (PrusaSlicer 2.9.2 at /tmp/opencode/prusa runs under the tests' LD_LIBRARY_PATH), test_geometry_comparison 11/0 exit 0, test_slice_viz 10/0, test_half_plane 4/0, test_layer_proof_golden 5/0, test_support_minvoid 4/0 — all exit 0. E2E total 304 passed/2 failed. `cargo build --examples -p vectra-cli` exit 0 (one pre-existing warning: unused `mut` in debug_skin_mismatch example). Five-crate lib total 467/0 matches Verification Addendum 3. Triage of the 2 e2e failures (both in tests/test_3d_benchy_pipeline.rs, outside crates/ ownership — reported, not edited): (1) `benchy_every_layer_has_walls` panics at :707 "Layer 11 (z=2.736) missing outer walls (role 1): 2:104,3:22,4:263,5:54,7:110,12:209" — role 7 (overhang walls) is present, code 1 absent because pipeline.rs:1730 re-tags qualifying ring-0 overhang walls to `Perimeter::Overhang::*` (role 7); df22d9a touched only AGENTS.md/solid_layers.rs/audit_print.rs/layer_proof_audit.rs/CLAIMS_LEDGER.md (not pipeline.rs, not vir_container.rs), so the L11 role mix is identical at b0ff6bd → STALE ASSERTION (test predates/ignores overhang re-tag), not a regression. (2) `test_3d_benchy_end_to_end_pipeline` panics at :469 "Print estimate duration must be realistic (> 1400s), got 1387.6 s" — the 1400s floor was set at e275cd0 (lowered from 1500); df22d9a's BROKEN-005 stray veto + exact skin intervals intentionally removed stray/hull-edge beads, dropping the estimate 0.9% below the arbitrary floor while layer_count==211, packets>40000, CRC, layer_beads<=17 all pass → STALE THRESHOLD vs intended df22d9a behavior, not a real regression. Neither failure is a broken tool (PrusaSlicer binary works). Addenda: (a) freeze baseline correction — plan §1 assumed clean HEAD b0ff6bd, but HEAD is df22d9a; df22d9a touches only non-frozen files, so freeze baseline = **df22d9a** (FROZEN_TREE.md's 956e0b6 remains stale history, correction appended here per plan §1.23, file not rewritten). (b) CLAIM-099/100 counts are superseded-by-revalidation (not false): fresh five-crate total 467/0 matches them; e2e fresh baseline is 304/2 as above.
+**Depends**: CLAIM-099, CLAIM-100, CLAIM-104, CLAIM-115
+**Parallel-with**: None
+
+### CLAIM-117: Deck layers 28-30 verdict — all three (i) legitimate sparse; one authorized change (audit_print.rs speck-scale n/a scoping only)
+**Status**: VERIFIED (verdict; dev probes + the single authorized benchy release run, all exit 0; artifacts /home/fff/pw/agentA_step1*.txt/.out/.err)
+**Date**: 2026-11-01
+**Author**: AGENT-A (crates crew)
+**Files**: None yet (verdict recorded BEFORE any code change per plan §4; the single authorized change is `crates/vectra-cli/examples/audit_print.rs` speck-scale n/a scoping — non-frozen audit file)
+**Evidence**: HEAD df22d9a. Profile line from every dump_layer stderr: `layer_h=0.228 outer_w=0.42 inner_w=0.42 perimeters=4 brick=true solid_top=4 solid_bottom=3`, detection on (debug_skin_mismatch profile: `enable_solid_skin_detection=true`), layers=211; no "NO lookahead stacks" fallback warning in any probe stderr → production two-pass stacks (lib.rs:803-836) supplied, empties preserved. Geometry map (audit_layer dev, exit 0 each): L27-36 cross-section = outer hull contour (995-1145mm²) + 3.27mm² hole + a 56.00mm² pocket hole at constant bbox [93.18,100.18]x[106,114] (vertical walls through L42); the big hull cavity (depth-1 contour 645→733mm² with depth-2 pillar ~160mm²) opens only at L37 and closes at L46. So at L28-30 the material (~950-990mm² solid hull) is covered above within N_top=4 reach (L29-32 identical cross-sections) and below (L27 solid) → `kind_at`=SparseInternal is CORRECT; the pocket floor is at L27 (L27 prints n3=141mm skin — classifier fires correctly there) and the big-cavity floor at L33 (n3=1198mm). Per-layer fresh release `audit_print` (single authorized run, default intent, exit 0, OW PASS 6/6, DS PASS 3/3): L27 3:141/4:328, L28 3:2/4:320, L29 3:1/4:426, L30 3:3/4:257, L31 3:0/4:247, L32 3:3/4:317 — all DS=n/a (mid-model). debug_skin_mismatch dev L28: plane diffs 0, classifier disagreements audit-vs-pipeline 0, skin/sparse segment mismatches 0, skin re-run 37 beads/0 SPARSE-midpoint; L29: 0/0; L30: 0 disagreements, 4 mismatches — all ≤0.06mm `Skin::TopSurface` slivers exactly at the pocket bbox corners with above[k] contains_solid=true k0-k3 at their midpoints (kind_at=SPARSE there; only endpoints touch the pocket boundary) → boundary-clip artifacts within half a wall width, the class layer_proof_audit already tolerates. dump_layer dev role mixes L27-32 (exit 0 each): L28 {Gyroid:15, SolidTop:3, SolidBottom:1, ...}, L29 {Gyroid:24, SolidBottom:4, SolidTop:1, ...}, L30 {Gyroid:12, SolidBottom:4, SolidTop:1, TopSurface:6, ...}. THREE-WAY CLASSIFICATION: L28 = (i), L29 = (i), L30 = (i) — legitimate sparse, no cavity above the layer material; NOT (ii) (no solid floors missing: classifier signal present and agrees with pipeline, 0 disagreements; floors that do exist at L27/L33 print solid) and NOT (iii) (no signal loss: stacks supplied, no fallback warning, audit==pipeline stacks). CLAIM-114's speck=1 FAIL reading of L28-30 is superseded: same n3/n4 magnitudes (its "supportless" intent gave n3 3/2/4 vs fresh default-intent 2/1/3; n4 identical 320/426/257) but those specks are pocket-corner edge skin, and df22d9a already scopes DS to model-global layers (fresh run exit 0). AUTHORIZED CHANGE (exactly one): `crates/vectra-cli/examples/audit_print.rs` — speck-scale n/a scoping: a speck-scale solid sliver (n3>0 && n3<5 && n4>50) now reports DS=n/a instead of speck=FAIL, with verdict evidence in the comment. No frozen-file change, no slicing-behavior change, no test edits in scope (no test in crates/ or tests/ pins the speck FAIL path).
+**Depends**: BROKEN-004, CLAIM-104, CLAIM-106, CLAIM-113, CLAIM-114, CLAIM-116
+**Parallel-with**: None
+
+### CLAIM-118: Single authorized change landed + verified — audit_print.rs speck-scale n/a scoping (CLAIM-117 verdict (i))
+**Status**: VERIFIED (fresh post-change gates in this session; artifacts /home/fff/pw/agentA_step4.txt, step4_*.log)
+**Date**: 2026-11-01
+**Author**: AGENT-A (crates crew)
+**Files**: `crates/vectra-cli/examples/audit_print.rs` (only file changed; non-frozen audit file; no frozen-file, viewer/, tools/, tests/, or .gitignore edits; no commit/push — left in working tree)
+**Evidence**: Change: DS rule now `n/a` when `denom<10 || n3==0 || !solid_layer || speck==1` (speck-scale solid sliver = cavity-edge skin per CLAIM-117, never FAIL); `DS=ok` iff `role4_frac<0.02`; doc comment updated with verdict evidence. Post-change fresh runs (dev profile, HEAD df22d9a + this diff): `cargo test -p tessera-slicer --lib` exit 0, 329/0; full Step-0 set — tessera-slicer 350/0 exit 0, tessera-export 33/0 exit 0, vectra-cli 16/0 exit 0, vectra-core 21/0 exit 0, vectra-motion 47/0 exit 0, vectra-e2e-tests exit 101 with the SAME 2 pre-triaged stale assertions (test_3d_benchy_pipeline.rs:707 role-1-vs-overhang-re-tag, :469 1387.6s<1400s floor; no new failures); `cargo build --examples -p vectra-cli` exit 0. Cube audits dev-only, all exit 0, no regression: dimension_audit cube PASS mean=-0.0149 (|mean|<=0.08) p95=+0.0200 (|p95|<=0.15); support_audit cube PASS inside_solid=0; layer_proof_audit cube Q4-GATE PASS (miss mean 0.0896<0.12, double 0.2150<0.25, phantom 0.0000==0) + DECK/SOLID INVARIANT PASS 7/7; audit_print cube OW PASS 6/6, DS PASS 6/6, 0 DS=FAIL. The single authorized benchy release run (CLAIM-117, before the code change, budget consumed) exited 0 with OW PASS 6/6, DS PASS 3/3 — no second benchy release run launched. No cube audit regressed, so no revert.
+**Depends**: CLAIM-116, CLAIM-117
+**Parallel-with**: None
+
+### CLAIM-119: Revalidation baseline addendum — CLAIM-099/100 counts superseded as evidence (Step 0 bookkeeping)
+**Status**: VERIFIED (fresh runs this session, captured artifacts; addendum only — CLAIM-099/100 entries untouched per append-only rule)
+**Date**: 2026-11-01
+**Author**: AGENT-D (docs crew, Step 5 bookkeeping; runs by AGENT-A)
+**Files**: None (read-only gate runs; report /home/fff/pw/agentA_step0.txt, agentA_step4.txt)
+**Evidence**: Per plan §0.1 no prior result is evidence until re-run in the executing session. CLAIM-099 (361/0 combined gate) and CLAIM-100 counts are SUPERSEDED-BY-REVALIDATION — not false, just no longer evidence. Fresh baseline at HEAD df22d9a (session start 2026-11-02T01:21:46Z, tree clean): five-crate dev gate `cargo test -p tessera-slicer -p tessera-export -p vectra-cli -p vectra-core -p vectra-motion` = **467 passed / 0 failed**, each crate exit 0 (slicer 350 = 329 lib + 5+1+1+4+10 integration + 0; export 33 = 27+6+0; cli 16; core 21 = 13+8+0; motion 47); `cargo test -p vectra-e2e-tests` exit 101 with **304 passed / 2 failed** (e2e_requirements_test 260/0 incl. tiers 1-4 as modules; test_3d_benchy_pipeline 0/2 FAILED — both triaged as STALE ASSERTIONS in CLAIM-116, not regressions: :707 role-1-vs-overhang-re-tag, :469 1387.6s < 1400s floor; explicit remaining binaries benchy_prusa 4/0, geometry 11/0, slice_viz 10/0, half_plane 4/0, golden 5/0, minvoid 4/0 all exit 0); `cargo build --examples -p vectra-cli` exit 0 (1 pre-existing warning, debug_skin_mismatch unused mut). Post-change re-run (CLAIM-118) identical: 467/0 + 304/2 same triaged failures. Artifacts: /home/fff/pw/agentA_step0.txt, step0_*.log, agentA_step4.txt, step4_*.log.
+**Depends**: CLAIM-099, CLAIM-100, CLAIM-116, CLAIM-118
+**Parallel-with**: None (bookkeeping)
+
+---
+
+### CLAIM-120: Freeze-baseline correction — actual baseline is df22d9a, not b0ff6bd (append-only note)
+**Status**: VERIFIED (read-only git evidence, this session)
+**Date**: 2026-11-01
+**Author**: AGENT-D (docs crew)
+**Files**: None (ledger note only — FROZEN_TREE.md history deliberately NOT rewritten)
+**Evidence**: Plan §1 assumed clean HEAD `b0ff6bd`; actual session-start HEAD is **`df22d9a`** (`df22d9aac530809e8b040bde52536b6fafbab58a`, "fix: BROKEN-005 stray veto + BROKEN-004 exact skin intervals + gate alignment (T7/T8)"), one commit later than the plan assumed. `git show --stat df22d9a` confirms it touches ONLY non-frozen files: `AGENTS.md`, `crates/tessera-slicer/src/solid_layers.rs`, `crates/vectra-cli/examples/audit_print.rs`, `crates/vectra-cli/examples/layer_proof_audit.rs`, `docs/development/CLAIMS_LEDGER.md` — none of the four frozen files (`pipeline.rs`, `adhesion.rs`, `ironing.rs`, `polygon_clipper.rs`). `docs/audit/FROZEN_TREE.md` still records `956e0b6` and is left as-is per plan §1/§11 ("append a correction note only"); this entry is that note. Freeze in force from df22d9a; the single authorized change since (CLAIM-118, audit_print.rs only) respects it.
+**Depends**: CLAIM-104, CLAIM-116
+**Parallel-with**: None (bookkeeping)
+
+---
+
+### CLAIM-121: Viewer Step-2 fixes — bead shader v3 + comparison/reference correctness (VERIFIED with fresh counts)
+**Status**: VERIFIED (all gates re-run fresh this session with captured exit codes; artifacts /home/fff/pw/agentB_node.txt, agentB_pw.txt)
+**Date**: 2026-11-01
+**Author**: AGENT-B (viewer crew; recorded by AGENT-D)
+**Files**: `viewer/bead_material.js`, `viewer/index.html`, `viewer/tests/comparison_ui_test.js`, `viewer/tests/ui_automation.js`
+**Evidence**: Bead shader v3: `customProgramCacheKey` = `'vectra-bead-v3'` (`bead_material.js:474`), cache-busted script tag `bead_material.js?v=3` (`index.html:1640`); zero dynamic uniform-array indexing — the only remaining `profileNormals[` occurrences are JS build-time string concatenation (`:414,:418,:437`) emitting integer-literal indices into the generated GLSL; node checks assert generated shader has 7 if-chain branches + fallback, constant-only indices, and unreferenced uniform uploads removed (checks 43-61 of 99). roleMap: `Overhang perimeter`→overhang, plain `Perimeter`→innerWall, `External/Outer perimeter`→outerWall; per-role `ROLE_COLORS` ref colors; `updateDiffOverlay` re-adds `refToolpathGroup` to `refScene` when leaving diff mode; `syncCameraToReference` gated to primary-moved-only with `diffSwap` in the sync key; layer sync by nearest Z (`nearestRefLayerByZ`) + standalone `;Z:` parsing. Fresh gates (all exit 0): `node viewer/tests/comparison_ui_test.js` **99 ok / 0 fail**; `node viewer/tests/bead_physics_test.js` **31/0**; `node viewer/tests/tessellation_bench.js` PASS (worst residual 0.048mm); `node viewer/tests/mesh_bench.js` PASS (2,007,220 triangles); `bash tools/run_ui_gate.sh` (app-local Playwright 1.64.1, `tools/playwright/`) **27/27 checks, GATE_EXIT=0**, zero pageerror/console.error, no new server-side client errors (before=47 after=47), no ResizeObserver-loop errors. Artifacts: /home/fff/pw/agentB_node.txt, agentB_pw.txt.
+**Depends**: CLAIM-115, CLAIM-119
+**Parallel-with**: CLAIM-116..118, CLAIM-122, CLAIM-123
+
+---
+
+### CLAIM-122: Tooling Step-3 — app-local Playwright 1.64.1 + PrusaSlicer real 2.9.2 arm64 + ref fixture + git-ignore hygiene
+**Status**: VERIFIED (tree inspection + version command re-run this session; agent C artifacts in working tree)
+**Date**: 2026-11-01
+**Author**: AGENT-C (tools crew; recorded by AGENT-D)
+**Files**: `tools/README.md`, `tools/run_ui_gate.sh`, `tools/playwright/package.json`, `tools/playwright/package-lock.json`, `tools/prusaslicer/` (git-ignored), `tests/fixtures/ref_cube.gcode`, `.gitignore` (marked tools block)
+**Evidence**: (1) PrusaSlicer: **real version recorded = `PrusaSlicer-2.9.2+UNKNOWN based on Slic3r (with GUI support)` (aarch64)** — re-run this session via `tools/prusaslicer/prusa-slicer --version` (banner matches; `--version` is an unknown option on 2.9.2, banner is the version source). No PrusaSlicer 3.0 aarch64 asset exists (2026-11-01 GitHub API check on prusa3d/PrusaSlicer releases: linux-arm64 tarballs stop at 2.7.5-rc1; 2.8.0+ ship linux-x64 AppImage only; 2.9.x/3.0.0-alphas ship no Linux assets) → latest aarch64-available build installed = Debian `prusa-slicer_2.9.2+dfsg-1_arm64.deb` + bundled arm64 libs, self-contained under `tools/prusaslicer/` (git-ignored), invoked only via the wrapper. NOT labeled 3.0. (2) Fixture: `tests/fixtures/ref_cube.gcode` committed text fixture from `tests/fixtures/calibration_cube.stl` via `tools/prusaslicer/config/ref_cube.ini` — measured this session: **3,836 lines / 94,049 bytes**, 44 `;LAYER_CHANGE`, 44 `;Z:`, 135 `;TYPE:` (z 0.228…10.032). NOTE: the Step-5 brief said "4289 lines" — the tree and `tools/README.md` agree on 3,836 lines / 94,049 bytes; the 4289 figure is wrong and is corrected here. (3) Git hygiene: `.gitignore` marked block ignores `tools/playwright/node_modules|browsers|test-results|playwright-report`, `tools/npm-cache/`, `tools/prusaslicer/` — `git status` shows `tools/` untracked as a whole dir with only manifests/README/scripts intended for commit. (4) Playwright app-local: `tools/playwright/package.json` pins `playwright: 1.64.1` (+ committed `package-lock.json`); browsers under `tools/playwright/browsers` via `PLAYWRIGHT_BROWSERS_PATH`; `tools/run_ui_gate.sh` wraps `NODE_PATH`/`PLAYWRIGHT_BROWSERS_PATH`/`npm_config_cache` (gate result in CLAIM-121). (5) `tools/README.md` complete: install commands (`npm --prefix tools/playwright install`; `PLAYWRIGHT_BROWSERS_PATH=... npx --prefix tools/playwright playwright install chromium`), `bash tools/run_ui_gate.sh`, PrusaSlicer version + regenerate command (`--export-gcode --load tools/prusaslicer/config/ref_cube.ini -o tests/fixtures/ref_cube.gcode`, incl. the zero-normal binary-STL gotcha), chromium system-deps apt list.
+**Depends**: CLAIM-119
+**Parallel-with**: CLAIM-116..118, CLAIM-121, CLAIM-123
+
+---
+
+### CLAIM-123: Verification addendum — Step 5 command × counts × exit-code table (all artifacts under /home/fff/pw/)
+**Status**: VERIFIED (every row cites exact command, counts, exit code, artifact; per plan §10 nothing inherited from earlier CLAIMs)
+**Date**: 2026-11-01
+**Author**: AGENT-D (docs crew; runs by AGENT-A/AGENT-B, HEAD df22d9a, `export PATH=/home/dan/.cargo/bin:$PATH`)
+**Files**: None (read-only bookkeeping)
+**Evidence**: Command × passed/failed × exit code:
+
+| # | Command | passed/failed | exit | artifact |
+|---|---------|---------------|------|----------|
+| 1 | `cargo test -p tessera-slicer` | 350/0 (329 lib + 5+1+1+4+10 int + 0) | 0 | agentA_step0.txt, step0_test_tessera-slicer.log |
+| 2 | `cargo test -p tessera-export` | 33/0 (27+6+0) | 0 | agentA_step0.txt, step0_test_tessera-export.log |
+| 3 | `cargo test -p vectra-cli` | 16/0 | 0 | agentA_step0.txt, step0_test_vectra-cli.log |
+| 4 | `cargo test -p vectra-core` | 21/0 (13+8+0) | 0 | agentA_step0.txt, step0_test_vectra-core.log |
+| 5 | `cargo test -p vectra-motion` | 47/0 | 0 | agentA_step0.txt, step0_test_vectra-motion.log |
+| 6 | `cargo test -p vectra-e2e-tests` | 304/2 (req 260/0; benchy_pipeline 0/2 stale-triaged; prusa 4/0, geom 11/0, slice_viz 10/0, half_plane 4/0, golden 5/0, minvoid 4/0 all exit 0) | 101 | agentA_step0.txt, step0_test_vectra-e2e-tests.log, step0_e2e_*.log |
+| 7 | `cargo build --examples -p vectra-cli` | build ok (1 pre-existing warning) | 0 | agentA_step0.txt, step0_examples_build.log |
+| 8 | `cargo run -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl {27..32}` | 6 runs, role-mix TSVs | 0 ×6 | agentA_step1.txt, step1_dump_L2*.tsv/.err |
+| 9 | `cargo run -p vectra-cli --example audit_layer -- tests/fixtures/3d_benchy.stl {27..31}` | 5 runs, void/outside maps | 0 ×5 | agentA_step1.txt, step1_audit_L2*.out/.err |
+| 10 | `cargo run -p vectra-cli --example debug_skin_mismatch -- tests/fixtures/3d_benchy.stl 28` | classifier-vs-pipeline diff 0 | 0 | agentA_step1.txt, step1_dsm28.out/.err |
+| 11 | `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` (single authorized benchy run) | OW PASS 6/6, DS PASS 3/3 (deck 28-30 n/a) | 0 | agentA_step1.txt, step1_audit_print_benchy.out/.err |
+| 12 | post-change re-run of rows 1-7 (CLAIM-118) | 467/0 five-crate; e2e 304/2 same 2 triaged; examples build ok | 0 (101 on e2e row as row 6) | agentA_step4.txt, step4_*.log |
+| 13 | `cargo run -p vectra-cli --example dimension_audit -- tests/fixtures/calibration_cube.stl` | PASS mean=-0.0149 p95=+0.0200 | 0 | agentA_step4.txt, step4_dim_cube.out |
+| 14 | `cargo run -p vectra-cli --example support_audit -- tests/fixtures/calibration_cube.stl` | PASS inside_solid=0 | 0 | agentA_step4.txt, step4_sup_cube.out |
+| 15 | `cargo run -p vectra-cli --example layer_proof_audit -- tests/fixtures/calibration_cube.stl ...` | Q4-GATE PASS (miss 0.0896 / double 0.2150 / phantom 0), invariant 7/7 | 0 | agentA_step4.txt, step4_lpa_cube.out/.json |
+| 16 | `cargo run -p vectra-cli --example audit_print -- tests/fixtures/calibration_cube.stl` | OW PASS 6/6, deck-solid PASS 6/6, DS FAIL 0 | 0 | agentA_step4.txt, step4_ap_cube.out/.err |
+| 17 | `node viewer/tests/comparison_ui_test.js` | 99 ok / 0 fail | 0 | agentB_node.txt |
+| 18 | `node viewer/tests/bead_physics_test.js` | 31/0 | 0 | agentB_node.txt |
+| 19 | `node viewer/tests/tessellation_bench.js` | PASS (worst residual 0.0480mm) | 0 | agentB_node.txt |
+| 20 | `node viewer/tests/mesh_bench.js` | PASS (2,007,220 tris) | 0 | agentB_node.txt |
+| 21 | `bash tools/run_ui_gate.sh` (app-local Playwright 1.64.1) | 27/27 checks, 0 pageerror/console.error, 0 new server errors | 0 | agentB_pw.txt |
+| 22 | `tools/prusaslicer/prusa-slicer --version` | banner `PrusaSlicer-2.9.2+UNKNOWN based on Slic3r (with GUI support)` | 0 | this session, tools/README.md |
+
+Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are recorded CLAIMED-stale (CLAIM-116) and handed to the tests owner; no other row failed, so no CLAIM here is BLOCKED. Inconsistency found vs the Step-5 brief: ref_cube.gcode is 3,836 lines (not 4,289) — see CLAIM-122.
+**Depends**: CLAIM-116, CLAIM-117, CLAIM-118, CLAIM-119, CLAIM-120, CLAIM-121, CLAIM-122
+**Parallel-with**: None (closing addendum)
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

@@ -1637,9 +1637,10 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js" crossorigin="anonymous"></script>
   <script src="bead_physics.js"></script>
-  <script src="bead_material.js"></script>
+  <script src="bead_material.js?v=3"></script>
   <script src="spline_tess.js"></script>
   <script src="arch_visualizer.js"></script>
+  <script src="viz_util.js?v=1"></script>
 </head>
 <body>
 
@@ -2156,6 +2157,19 @@
             </button>
           </div>
 
+          <button id="btn-layer-lock" class="vp-tab-btn" title="Lock to single layer (min follows max)" aria-label="Lock to single layer">
+            <span class="vp-icon">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2" width="10" height="12" rx="1.5"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>
+            </span>
+            <span class="vp-label">1-Layer</span>
+          </button>
+          <button id="btn-copy-debug" class="vp-tab-btn" title="Copy debug details (layer, nozzle, active line) to clipboard" aria-label="Copy debug details">
+            <span class="vp-icon">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            </span>
+            <span class="vp-label">Debug</span>
+          </button>
+
           <!-- Overflow menu button: buttons that don't fit are moved into the menu by layoutTopbar() -->
           <button id="btn-topbar-more" class="vp-tab-btn" title="More viewport controls" style="display:none;">
             <span class="tb-more-dots">⋯</span>
@@ -2339,6 +2353,7 @@ let cameraSyncEnabled = true;
 let diffSwap = false;
 let diffContrast = false;
 let lastRefSyncKey = '';
+let lastPrimaryCamKey = '';
 const REF_COLOR = 0x8be9fd;   // neutral cyan: reference model
 const REF_ACCENT = 0x00d26a;  // accent when swapped to highlight
 const REF_WIRE = 0xffb86c;    // contrast wireframe color
@@ -5502,14 +5517,29 @@ function syncLayerSlidersAndRender(changedHandle) {
   let maxVal = layerSlider ? parseInt(layerSlider.value) : 0;
   const total = layerSlider ? parseInt(layerSlider.max) : 0;
 
-  // Cooperative pushing behavior: as one handle slides past the other, push it along
-  if (changedHandle === 'min') {
+  // Cooperative pushing behavior (delegated to VizUtil.pinLayerRange when
+  // present so unit tests pin the same logic; single-layer lock forces
+  // min==max on whichever handle moved).
+  if (typeof VizUtil !== 'undefined' && VizUtil.pinLayerRange) {
+    var _pinned = VizUtil.pinLayerRange(minVal, maxVal, total, changedHandle, !!window.singleLayerLock);
+    minVal = _pinned.min; maxVal = _pinned.max;
+    if (layerMinSlider) layerMinSlider.value = minVal;
+    if (layerSlider) layerSlider.value = maxVal;
+  } else if (changedHandle === 'min') {
     if (minVal > maxVal) {
+      maxVal = minVal;
+      if (layerSlider) layerSlider.value = maxVal;
+    }
+    if (window.singleLayerLock) {
       maxVal = minVal;
       if (layerSlider) layerSlider.value = maxVal;
     }
   } else if (changedHandle === 'max') {
     if (maxVal < minVal) {
+      minVal = maxVal;
+      if (layerMinSlider) layerMinSlider.value = minVal;
+    }
+    if (window.singleLayerLock) {
       minVal = maxVal;
       if (layerMinSlider) layerMinSlider.value = minVal;
     }
@@ -6060,7 +6090,7 @@ function parseReferenceBuffer(arrayBuffer, fileName) {
     refCamera.position.set(b.cx + (b.dx || 100) + 60, b.cy - ((b.dy || 100) + 60), b.cz + (b.dz || 24) + 80);
     refControls.target.set(b.cx, b.cy, b.cz);
     refControls.update();
-    syncCameraToReference();
+    syncCameraToReference(true);
   }
 }
 
@@ -6099,16 +6129,23 @@ function parseGcodeReference(arrayBuffer) {
   let cur = { z: 0.2, moves: [] };
   let x = 0, y = 0, z = 0.2, e = 0, f = 1500;
   let layerH = 0.2;
-  let role = 'Perimeter::Outer';
+  let role = 'outerWall';
+  // Maps slicer TYPE comments to the viewer's own role keys — the same keys
+  // ROLE_NAMES/ROLE_COLORS use and mapRoleFromPacket() returns for .vir
+  // packets, so reference moves color exactly like primary moves.
+  // Order matters: OVERHANG before PERIMETER/WALL ("Overhang perimeter"),
+  // EXTERNAL|OUTER before PERIMETER ("External perimeter").
   const roleMap = (t) => {
     const u = t.toUpperCase();
-    if (u.includes('OUTER') || u.includes('EXTERNAL')) return 'Perimeter::Outer';
-    if (u.includes('INNER')) return 'Perimeter::Inner';
-    if (u.includes('SKIN') || u.includes('TOP') || u.includes('BOTTOM') || u.includes('SOLID')) return 'Skin::Solid';
-    if (u.includes('BRIDGE')) return 'Bridge::Line';
-    if (u.includes('SUPPORT')) return 'Support::Interface';
-    if (u.includes('SKIRT') || u.includes('BRIM') || u.includes('RAFT')) return 'Adhesion::Skirt';
-    return 'Infill::Sparse';
+    if (u.includes('OVERHANG')) return 'overhang';
+    if (u.includes('OUTER') || u.includes('EXTERNAL')) return 'outerWall';
+    if (u.includes('INNER')) return 'innerWall';
+    if (u.includes('PERIMETER') || u.includes('WALL')) return 'innerWall'; // plain Perimeter = inner wall
+    if (u.includes('SKIN') || u.includes('TOP') || u.includes('BOTTOM') || u.includes('SOLID')) return 'solidSkin';
+    if (u.includes('BRIDGE')) return 'bridge';
+    if (u.includes('SUPPORT')) return 'support';
+    if (u.includes('SKIRT') || u.includes('BRIM') || u.includes('RAFT')) return 'skirt';
+    return 'infill';
   };
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (const raw of text.split('\n')) {
@@ -6120,6 +6157,22 @@ function parseGcodeReference(arrayBuffer) {
       if (cur.moves.length) layers.push(cur);
       const zm = comment.match(/Z:??\s*([\d.]+)/i);
       cur = { z: zm ? parseFloat(zm[1]) : cur.z + layerH, moves: [] };
+      continue;
+    }
+    if (cu.startsWith('Z:')) {
+      // Standalone ";Z:<height>" comment row (PrusaSlicer emits it right after
+      // ;LAYER_CHANGE): set the real layer Z instead of guessing cur.z + layerH.
+      const zm = comment.match(/Z:\s*([-+]?[\d.]+)/i);
+      if (zm) {
+        const nz = parseFloat(zm[1]);
+        if (cur.moves.length && Math.abs(nz - cur.z) > 1e-6) {
+          layers.push(cur);
+          cur = { z: nz, moves: [] };
+        } else {
+          cur.z = nz;
+        }
+        z = nz;
+      }
       continue;
     }
     if (cu.startsWith('TYPE:')) { role = roleMap(comment.slice(5)); continue; }
@@ -6158,13 +6211,17 @@ function parseGcodeReference(arrayBuffer) {
 function buildRefLayerMesh(l) {
   const layer = refLayers[l];
   if (!layer || !layer.moves || !layer.moves.length) return null;
-  const color = diffContrast ? REF_WIRE : (diffSwap ? REF_ACCENT : REF_COLOR);
-  const c = new THREE.Color(color);
+  // Swap/contrast modes override with one accent color; normal mode colors each
+  // move by its role (ROLE_COLORS, same palette as the primary pane) so the
+  // reference reads legibly on the dark reference background.
+  const flat = diffContrast ? REF_WIRE : (diffSwap ? REF_ACCENT : null);
+  const flatC = (flat !== null) ? new THREE.Color(flat) : null;
   const pos = [], col = [];
   for (const m of layer.moves) {
     if (!m.isExtrude) continue;
     const dx = m.x2 - m.x1, dy = m.y2 - m.y1;
     if (dx * dx + dy * dy < 1e-8) continue;
+    const c = flatC || ROLE_COLORS[m.role] || ROLE_COLORS.infill;
     if (diffContrast) {
       pos.push(m.x1, m.y1, m.z1, m.x2, m.y2, m.z2);
       col.push(c.r, c.g, c.b, c.r, c.g, c.b);
@@ -6196,7 +6253,21 @@ function buildRefLayerMesh(l) {
   return group;
 }
 
-// Mirror the primary layer range onto the reference by normalized fraction.
+// Nearest reference layer index by Z height (used for Z-based layer sync).
+function nearestRefLayerByZ(z) {
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < refLayers.length; i++) {
+    const rz = refLayers[i] && refLayers[i].z;
+    if (typeof rz !== 'number') continue;
+    const d = Math.abs(rz - z);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+
+// Mirror the primary layer range onto the reference by Z HEIGHT (nearest
+// reference layer to the primary layer's z), not by index fraction, so
+// differing layer heights still line up side by side.
 function syncReferenceLayers(force) {
   if (!comparisonActive || !refLoaded || !refToolpathGroup) return;
   const maxSlider = document.getElementById('layer-slider');
@@ -6206,12 +6277,22 @@ function syncReferenceLayers(force) {
   const curMax = maxSlider ? (parseInt(maxSlider.value) || 0) : 0;
   const curMin = minSlider ? (parseInt(minSlider.value) || 0) : 0;
   const intraV = intra ? (parseFloat(intra.value) / 1000) : 1;
-  const key = `${curMin}:${curMax}:${intraV.toFixed(3)}:${refLayers.length}:${diffContrast}`;
+  const pMinL = parsedLayers[curMin], pMaxL = parsedLayers[curMax];
+  const pMinZ = (pMinL && typeof pMinL.z === 'number') ? pMinL.z : null;
+  const pMaxZ = (pMaxL && typeof pMaxL.z === 'number') ? pMaxL.z : null;
+  const key = `${curMin}:${curMax}:${intraV.toFixed(3)}:${refLayers.length}:${diffContrast}:${diffSwap}:${pMinZ}:${pMaxZ}`;
   if (!force && key === lastRefSyncKey) return;
   lastRefSyncKey = key;
   const n = refLayers.length;
-  const rMin = maxL > 0 ? Math.round((curMin / maxL) * (n - 1)) : 0;
-  const rMax = maxL > 0 ? Math.round((curMax / maxL) * (n - 1)) : (n - 1);
+  let rMin, rMax;
+  if (n > 0 && pMinZ !== null && pMaxZ !== null) {
+    rMin = nearestRefLayerByZ(pMinZ);
+    rMax = Math.max(rMin, nearestRefLayerByZ(pMaxZ));
+  } else {
+    // Fallback (primary layer z unknown): normalized index fraction.
+    rMin = maxL > 0 ? Math.round((curMin / maxL) * (n - 1)) : 0;
+    rMax = maxL > 0 ? Math.round((curMax / maxL) * (n - 1)) : (n - 1);
+  }
   for (let l = 0; l < n; l++) {
     if (!refMeshes[l]) {
       const g = buildRefLayerMesh(l);
@@ -6221,12 +6302,27 @@ function syncReferenceLayers(force) {
     if (refMeshes[l]) refMeshes[l].visible = (l >= rMin && l <= rMax);
   }
   const lbl = document.querySelector('#viewport-secondary .viewport-label');
-  if (lbl) lbl.textContent = `${refName} — L ${rMin}–${rMax} / ${n - 1}`;
+  if (lbl) {
+    const rz = (i) => (refLayers[i] && typeof refLayers[i].z === 'number') ? refLayers[i].z.toFixed(2) : '?';
+    lbl.textContent = `${refName} — L ${rMin}–${rMax} / ${n - 1} — z ${rz(rMin)}–${rz(rMax)}`;
+  }
   requestRender();
 }
 
-function syncCameraToReference() {
+function syncCameraToReference(force) {
   if (!cameraSyncEnabled || !refCamera || !camera) return;
+  // Only re-sync when the PRIMARY camera actually moved (position/quaternion/
+  // target) or diffSwap changed — copying unconditionally every frame fights
+  // refControls damping in the reference pane.
+  const t = controls ? controls.target : null;
+  const key = [
+    camera.position.x, camera.position.y, camera.position.z,
+    camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w,
+    t ? t.x : 0, t ? t.y : 0, t ? t.z : 0,
+    diffSwap ? 1 : 0
+  ].join(',');
+  if (!force && key === lastPrimaryCamKey) return;
+  lastPrimaryCamKey = key;
   refCamera.position.copy(camera.position);
   refCamera.quaternion.copy(camera.quaternion);
   if (refControls && controls) { refControls.target.copy(controls.target); refControls.update(); }
@@ -6250,6 +6346,9 @@ function updateDiffOverlay() {
     });
   } else if (refToolpathGroup.parent === scene) {
     scene.remove(refToolpathGroup);
+    // Re-parent into the reference scene so the secondary pane is not left
+    // empty after a diff cycle.
+    if (refScene && refToolpathGroup.parent !== refScene) refScene.add(refToolpathGroup);
   }
 }
 
@@ -6280,7 +6379,7 @@ if (btnSyncViews) {
     e.stopPropagation();
     cameraSyncEnabled = !cameraSyncEnabled;
     btnSyncViews.classList.toggle('active', cameraSyncEnabled);
-    if (cameraSyncEnabled) syncCameraToReference();
+    if (cameraSyncEnabled) syncCameraToReference(true);
     requestRender();
   });
 }
@@ -6386,6 +6485,147 @@ if (typeof ResizeObserver !== 'undefined' && topbarControls) {
 }
 window.addEventListener('resize', () => layoutTopbar());
 layoutTopbar();
+
+// Single-layer lock + copy-debug-details (viewer-only, pure UI).
+// Logic lives in VizUtil so node tests pin it; here is only DOM wiring.
+window.singleLayerLock = !!window.singleLayerLock;
+(function wireSingleLayerAndDebug() {
+  var lockBtn = document.getElementById('btn-layer-lock');
+  if (lockBtn) {
+    var paintLock = function () {
+      lockBtn.classList.toggle('active', !!window.singleLayerLock);
+      lockBtn.title = window.singleLayerLock
+        ? 'Single-layer lock ON (min follows max) — click to release'
+        : 'Lock to single layer (min follows max)';
+    };
+    paintLock();
+    lockBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      window.singleLayerLock = !window.singleLayerLock;
+      try {
+        var mx = document.getElementById('layer-slider');
+        var mn = document.getElementById('layer-min-slider');
+        if (window.singleLayerLock && mx && mn) {
+          mn.value = mx.value;
+        }
+        if (typeof syncLayerSlidersAndRender === 'function') {
+          syncLayerSlidersAndRender(window.singleLayerLock ? 'max' : undefined);
+        }
+      } catch (err) { /* keep viewer alive */ }
+      paintLock();
+      try { layoutTopbar(); } catch (err2) {}
+    });
+  }
+  var dbgBtn = document.getElementById('btn-copy-debug');
+  if (dbgBtn && !dbgBtn.dataset.wired) {
+    dbgBtn.dataset.wired = '1';
+    dbgBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var prev = dbgBtn.querySelector('.vp-label');
+      var prevText = prev ? prev.textContent : null;
+      function flash(msg) {
+        if (prev) prev.textContent = msg;
+        setTimeout(function () { if (prev) prev.textContent = prevText || 'Debug'; }, 1200);
+      }
+      try {
+        var maxEl = document.getElementById('layer-slider');
+        var minEl = document.getElementById('layer-min-slider');
+        var intraEl = document.getElementById('intralayer-slider');
+        var maxL = maxEl ? (parseInt(maxEl.value, 10) || 0) : 0;
+        var minL = minEl ? (parseInt(minEl.value, 10) || 0) : 0;
+        var intra = intraEl ? (parseFloat(intraEl.value) / 10.0) : 100;
+        var total = (typeof parsedLayers !== 'undefined' && parsedLayers) ? parsedLayers.length : 0;
+        var minZ = (typeof parsedLayers !== 'undefined' && parsedLayers[minL]) ? parsedLayers[minL].z : null;
+        var maxZ = (typeof parsedLayers !== 'undefined' && parsedLayers[maxL]) ? parsedLayers[maxL].z : null;
+        var moves = (typeof getLayerMoves === 'function') ? getLayerMoves(maxL) : [];
+        var count = moves ? moves.length : 0;
+        var moveIdx = 0, frac = 0;
+        var entry = (typeof cachedLayerMeshes !== 'undefined' && cachedLayerMeshes) ? cachedLayerMeshes[maxL] : null;
+        if (entry && entry.cumDistances && entry.totalDist > 0 && typeof VizUtil !== 'undefined') {
+          var target = Math.max(0, Math.min(entry.totalDist, (intra / 100) * entry.totalDist));
+          moveIdx = VizUtil.findActiveMoveIndex(entry.cumDistances, count, target);
+          if (moveIdx < 0) moveIdx = 0;
+          var dS = (moveIdx > 0 ? entry.cumDistances[moveIdx - 1] : 0);
+          var dE = entry.cumDistances[moveIdx];
+          frac = (dE > dS) ? Math.min(1, Math.max(0, (target - dS) / (dE - dS))) : 0;
+        } else if (count > 0) {
+          var mf = Math.min(count - 1, Math.max(0, (intra / 100) * (count - 1)));
+          moveIdx = Math.floor(mf); frac = mf - moveIdx;
+        }
+        var m = (moves && moves[moveIdx]) || null;
+        var cur = null, role = null, feed = null, spd = null, len = null;
+        if (m) {
+          cur = {
+            x: m.x1 + (m.x2 - m.x1) * frac,
+            y: m.y1 + (m.y2 - m.y1) * frac,
+            z: m.z1 + (m.z2 - m.z1) * frac
+          };
+          role = (!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall');
+          feed = (m.f != null ? m.f : null);
+          spd = (feed != null ? feed / 60 : null);
+          len = Math.hypot(m.x2 - m.x1, m.y2 - m.y1, m.z2 - m.z1);
+        }
+        var nz = null;
+        try {
+          if (typeof nozzleAssembly !== 'undefined' && nozzleAssembly && nozzleAssembly.position) {
+            nz = { x: nozzleAssembly.position.x, y: nozzleAssembly.position.y, z: nozzleAssembly.position.z };
+          }
+        } catch (eN) {}
+        if (!nz && cur) nz = cur;
+        var fileEl = document.getElementById('hud-file-name');
+        var state = {
+          file: fileEl ? fileEl.textContent : null,
+          layersTotal: total, minLayer: minL, maxLayer: maxL,
+          minZ: minZ, maxZ: maxZ, intraPct: Math.round(intra),
+          playing: (typeof Playback !== 'undefined' && Playback) ? !!Playback.isPlaying : false,
+          speed: (typeof Playback !== 'undefined' && Playback && Playback.speedMultiplier) ? (Playback.speedMultiplier + 'x') : null,
+          nozzle: nz,
+          move: m ? { index: moveIdx, count: count, role: role, feed: feed, speed: spd, len: len, x: cur.x, y: cur.y, z: cur.z } : null,
+          visibleLayers: (maxL >= minL ? (maxL - minL + 1) : 0),
+          instances: (entry && entry.totalExtrusionVerts != null ? entry.totalExtrusionVerts : null),
+          travelVerts: (entry && entry.totalTravelVerts != null ? entry.totalTravelVerts : null),
+          renderMode: (typeof currentRenderMode !== 'undefined' ? currentRenderMode : null),
+          camera: null, drawCalls: null, tris: null, errors: 0
+        };
+        try {
+          if (typeof camera !== 'undefined' && camera && typeof controls !== 'undefined' && controls && controls.target) {
+            state.camera = { px: camera.position.x, py: camera.position.y, pz: camera.position.z, tx: controls.target.x, ty: controls.target.y, tz: controls.target.z };
+          }
+        } catch (eC) {}
+        try {
+          if (typeof renderer !== 'undefined' && renderer && renderer.info) {
+            state.drawCalls = renderer.info.render.calls;
+            state.tris = renderer.info.render.triangles;
+          }
+        } catch (eR) {}
+        try {
+          if (typeof Telemetry !== 'undefined' && Telemetry && Telemetry.errors) state.errors = Telemetry.errors.length;
+        } catch (eT) {}
+        var text = (typeof VizUtil !== 'undefined')
+          ? VizUtil.buildDebugDetails(state)
+          : JSON.stringify(state, null, 2);
+        var done = function () { flash('Copied'); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, function () {
+            try {
+              var ta = document.createElement('textarea');
+              ta.value = text; document.body.appendChild(ta);
+              ta.select(); document.execCommand('copy');
+              document.body.removeChild(ta); done();
+            } catch (eF) { flash('Failed'); }
+          });
+        } else {
+          try {
+            var ta2 = document.createElement('textarea');
+            ta2.value = text; document.body.appendChild(ta2);
+            ta2.select(); document.execCommand('copy');
+            document.body.removeChild(ta2); done();
+          } catch (eF2) { flash('Failed'); }
+        }
+      } catch (err) { flash('Failed'); }
+    });
+  }
+})();
 
 // Collapsible HUD Overlay (Target, Current Job, Speed, Nozzle, Overhangs)
 const hudHeader = document.getElementById('hud-header');

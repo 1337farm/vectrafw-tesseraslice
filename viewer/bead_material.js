@@ -363,21 +363,17 @@
     });
 
     mat.onBeforeCompile = function (shader) {
-      // Build profile data as uniform arrays for shader
-      var profileVertices = [];
+      // Build the flat normal table for all profiles. PROFILE_DEFS stays the
+      // single source: both the uploaded table and the shader-side constant
+      // indices below are generated from it here.
       var profileNormals = [];
-      var profileCounts = [];
-      var profileOffsets = [];
+      var normOffsets = [];
 
       var offset = 0;
       for (var i = 0; i < PROFILE_COUNT; i++) {
         var points = PROFILE_DEFS[i];
         var n = points.length;
-        profileCounts.push(n);
-        profileOffsets.push(offset);
-        for (var k = 0; k < n; k++) {
-          profileVertices.push(points[k][0], points[k][1]);
-        }
+        normOffsets.push(offset);
         // Compute normals for this profile
         var segN = [];
         for (var i2 = 0; i2 < points.length - 1; i2++) {
@@ -397,12 +393,32 @@
         offset += n;
       }
 
-      // Upload profile data as uniforms
-      shader.uniforms.profileVertices = { value: new Float32Array(profileVertices) };
+      // Upload only the normal table: it is the sole profile uniform the shader
+      // still references (the old profileVertices/Counts/Offsets arrays were
+      // removed together with their dynamic indexing — see the chain below).
       shader.uniforms.profileNormals = { value: new Float32Array(profileNormals) };
-      shader.uniforms.profileCounts = { value: new Int32Array(profileCounts) };
-      shader.uniforms.profileOffsets = { value: new Int32Array(profileOffsets) };
-      shader.uniforms.profileCount = { value: 7 };
+
+      // 7-way profile selection in which EVERY uniform-array index is an
+      // integer literal generated from PROFILE_DEFS. GLSL ES 1.0 vertex shaders
+      // may not index uniform arrays with runtime expressions (ANGLE/D3D
+      // reject it), so the old per-profile dynamic lookups into the offset /
+      // count / normal uniform arrays are all gone. position.y is the ring
+      // station (0 or 1), so mixing the profile's first and last point normal
+      // reproduces the old endpoint lookup exactly at both stations.
+      var normalChain = [];
+      for (var p = 0; p < PROFILE_COUNT; p++) {
+        var pn = PROFILE_DEFS[p].length;
+        var ps = normOffsets[p];
+        normalChain.push(
+          (p === 0 ? 'if' : 'else if') + ' (_prof == ' + p + ') { _bn2 = normalize(mix(' +
+          'profileNormals[' + ps + '], profileNormals[' + (ps + pn - 1) + '], _bt) + vec2(1e-6)); }'
+        );
+      }
+      normalChain.push(
+        'else { _bn2 = normalize(mix(profileNormals[0], profileNormals[' +
+        (PROFILE_DEFS[0].length - 1) + '], _bt) + vec2(1e-6)); }'
+      );
+      normalChain = normalChain.join('\n          ');
 
       // Add instance attribute for profile index
       shader.vertexShader = shader.vertexShader.replace(
@@ -418,11 +434,7 @@
           'attribute vec2 iSmear;',
           'attribute vec2 pn;',
           'attribute float iProf;',  // Profile index
-          'uniform vec2 profileVertices[' + (7 * 11) + '];',  // max 11 points per profile
-          'uniform vec2 profileNormals[' + (7 * 11) + '];',
-          'uniform int profileCounts[7];',
-          'uniform int profileOffsets[7];',
-          'uniform int profileCount;'
+          'uniform vec2 profileNormals[' + offset + '];'
         ].join('\n')
       );
 
@@ -437,14 +449,12 @@
           'float _bh = max(1e-4, mix(iHgt.x, iHgt.y, _bt));',
           'float _bb = mix(iBulge.x, iBulge.y, _bt);',
           'vec2 _bpn = normalize(vec2(pn.x / max(1e-4, _bw), pn.y / _bh) + vec2(1e-6));',
-          // Profile-aware normal computation (single objectNormal definition)
+          // Profile-aware normal computation (single objectNormal definition).
+          // Constant-index if-chain generated from PROFILE_DEFS — no dynamic
+          // uniform-array indexing anywhere in this shader.
           'int _prof = int(iProf + 0.5);',
-          'int _start = profileOffsets[_prof];',
-          'int _count = profileCounts[_prof];',
-          'vec2 _bn2 = normalize(vec2(',
-          '  profileNormals[_start + int(float(_count - 1) * _bt)].x,',
-          '  profileNormals[_start + int(float(_count - 1) * _bt)].y',
-          ') + vec2(1e-6));',
+          'vec2 _bn2;',
+          normalChain,
           'vec3 objectNormal = normalize(vec3(_bn2.x * _bpn.x, _bn2.y * _bpn.x, _bpn.y));'
         ].join('\n')
       );
@@ -461,7 +471,7 @@
         ].join('\n')
       );
     };
-    mat.customProgramCacheKey = function () { return 'vectra-bead-v2'; };
+    mat.customProgramCacheKey = function () { return 'vectra-bead-v3'; };
     return mat;
   }
 
