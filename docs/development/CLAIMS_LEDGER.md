@@ -1743,4 +1743,33 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Evidence**: node battery — comparison_ui 180/180 exit 0, bead_physics 31/31 exit 0, tessellation_bench PASS exit 0, mesh_bench exit 1 RED-ON-HEAD (identical `keyLight.shadow.mapSize.set` mock TypeError on `git stash -u` clean HEAD, unrelated); Playwright — ui_automation 27/27 exit 0 (run directly with gate-equivalent env: gate wrapper hard-overrides NODE_PATH to empty tools/playwright/node_modules; test file unmodified), model_ghost 25/25 exit 0 (ghost meshes in scene+visible, sides 1+0, opacity 0.4/clamp 0.6, planes track sliders c0=9.576=zMax, XY=(110,110)=bounds, minZ 0.228=layer0, 96 beads visible under ghost, mobile scrollW=390 + 34/34 labels visible). Endpoint: `curl /api/model.stl` → 200, 11285384 bytes, byte-identical to fixture, 225706 facets. Render proof: renderer.info OFF 852616 tris → ON 1941792 tris; shots `ghost_before/desktop_boot.png` vs `ghost_after/desktop_after.png` (layout intact), `ghost_after/ghost_full_op06.png` (beads through 0.6 shell), `ghost_after/mobile_after.png`. Record files `/home/fff/pw/agent_ghost_node.txt`, `/home/fff/pw/agent_ghost_pw.txt`. NOTE (method artifact, not product): `beads_no_ghost.png` also shows ghost — rAF freeze before the off-click froze the last presented frame; on/off pair superseded by triangle counts. Server on :8080 restarted for the new endpoint (same cmdline+cwd, superset behavior).
 **Depends**: None (viewer-only; AGENTS.md viewer-freeze exception per explicit user instruction — noted here)
 **Parallel-with**: None (server restart + background Playwright runs sequenced to avoid port/compositor contention; node suites run while browser ran)
+### CLAIM-140: Abandon Three.js — native `vectra-preview` (winit+wgpu) replaces the CDN-loaded r128 viewer
+**Status**: CLAIMED (reserving — PENDING evidence, implementing now)
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/vectra-preview/` (new), `Cargo.toml` (workspace members), *viewer/ untouched (frozen)*
+**Evidence (research)**:
+- Violation: `viewer/index.html:1725-1726` loads `three.min.js` r128 from cdnjs + `OrbitControls.js` from jsdelivr — banned by the no-externally-hosted-assets rule. Only addon is OrbitControls; local modules `bead_material.js bead_physics.js spline_tess.js arch_visualizer.js viz_util.js`. THREE surface is broad (Scene/PerspectiveCamera/WebGLRenderer ACES+sRGB+PCFSoft shadows/OrbitControls/Group/GridHelper/AxesHelper/BufferGeometry+Instanced variants/LineSegments/Mesh+Cylinder/Ring/Plane/Sphere/Box geoms/Standard+Basic+Line materials/CanvasTexture/Color/Hemi+3xDirectional lights/CanvasTexture nozzle decal). Test stub `viewer/tests/mesh_bench.js` mocks part of it; no THREE.* usage outside `viewer/` except docs.
+- Native path: `tessera-render` already has instanced swept-tube beauty+ACES pipeline (`lib.rs:133-208,214-279`), role mapping (`instance.rs:84-135`), tube LODs (`tube.rs`), frustum culling (`frustum.rs`) — all CPU-tested. Missing: window/surface, orbit camera, `.vir` loading/flattening, layer UI. `vectra-preview` crate does NOT exist (workspace `Cargo.toml:14-16` ends at `tessera-render`; AGENTS.md:77/107 documents a command/crate that fails today).
+- Policy verdict: hand-rolled WebGL2-in-JS is banned (zero-new-JS, viewer frozen). Native winit+wgpu shell is the only allowed direction. wgpu 30.0.1 already in `Cargo.lock`; winit/pollster need fetching (crates.io reachable, 200). `/dev/dri` present but no X/Wayland here → window can't open on this box; gate is `cargo test` (CPU logic) + `cargo check` (GPU code compiles), plus a `--check` headless mode that loads a real `.vir` and prints stats.
+**Depends**: None (render track; viewer/ untouched)
+**Parallel-with**: None (single crate + workspace edit + ledger)
+
+---
+
+### CLAIM-140-VERIFY: Abandon Three.js — native `vectra-preview` builds, 11/11 tests, real `.vir` flattens headless
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/vectra-preview/{Cargo.toml,src/main.rs,src/camera.rs,src/vir_flat.rs}`, `Cargo.toml` (workspace members), *viewer/ untouched (frozen)*
+**Evidence**:
+- `cargo test -p vectra-preview` → **11 passed / 0 failed, exit 0** (6 camera math incl. near→0/far→1 NDC pin + monotonic, 4 `.vir` flatten incl. endpoints/role/width/degenerate-drop/bucket-order/garbage-reject, 1 layer-step clamp).
+- `cargo run -p vectra-preview -- --vir viewer/benchy.vir --check` → `loaded 211 layers, 77005 instances`, bbox `x=[79.4,140.3] y=[93.5,125.5] z=[0.11,48.11]`, **exit 0** — real container parses end-to-end with zero window/GPU needed.
+- GPU code compiles in the same test build (wgpu 30.0.1 API verified against registry source: `CurrentSurfaceTexture` + `Queue::present`, `RenderPassDepthStencilAttachment`, `multiview_mask`, `color_space`, `InstanceDescriptor::new_without_display_handle_from_env()`); new deps winit 0.30 + pollster 0.4 fetched from crates.io. Window run needs a display (none on this box; `/dev/dri` present) — documented in module docs.
+- What this delivers toward abandonment: windowed orbit/zoom/layer-step viewer rendering the same instanced swept-tube pipeline as the audit path, zero JS, zero CDN; `AGENTS.md:77,107` (`cargo run -p vectra-preview`, layout entry) are now true. Remaining for parity (explicit follow-ups, NOT this claim): per-role colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI, then viewer/ deletion per the freeze rule. CDN violation (`viewer/index.html:1725-1726`) stays recorded against CLAIM-140 until deletion.
+**Depends**: CLAIM-140
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
