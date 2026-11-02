@@ -1702,4 +1702,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-136: Viewer showed stale benchy.vir — release binary was pre-fix; regenerated, layer 36/37 skin now present
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `viewer/benchy.vir` (regenerated), `viewer/server.py` (unchanged — streams via target/release/vectra-cli)
+**Evidence**: root cause of "layer 36/37 missing solid in the viewer": `viewer/server.py` regenerates benchy.vir via `target/release/vectra-cli optimize … --stream`, but that binary was built Oct 31 16:07 — BEFORE the solid-skin fixes (solid_layers.rs Nov 1 19:36). Old .vir layer 36/37 had ZERO role-3 (skin) packets (L36: {1:59,2:186,4:519,5:17}, L37: {1:95,2:358,4:289,5:18}). After `cargo build --release -p vectra-cli` (Nov 2 05:42) and re-running the server's exact command (exit 0), new benchy.vir: L36 skin=299/infill=210, L37 skin=157/infill=185. Reload the viewer (server serves no-cache) → solid layers visible at 36/37.
+**Depends**: CLAIM-118 (skin fixes), CLAIM-126
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
