@@ -1,6 +1,13 @@
 # AGENTS.md — VectraFW / TesseraSlice
 
-Rust workspace + static Three.js viewer + bare-metal firmware. Root: `/home/fff/vectrafw-tesseraslice`. No CI, no pre-commit hooks.
+Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/vectrafw-tesseraslice`. No CI, no pre-commit hooks.
+
+## Hard constraints (non-negotiable)
+- **Rust-only, zero-JS.** No Three.js. No JavaScript. No TypeScript. No npm
+  packages. Every part of the 3D slicer renderer — windowing/surface,
+  buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like `wgpu`,
+  `bytemuck`) and native `.wgsl` files. The old Three.js viewer was deleted;
+  do not reintroduce it under any path or filename.
 
 ## Operating principles (read once, obey always)
 - Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.
@@ -11,14 +18,14 @@ Rust workspace + static Three.js viewer + bare-metal firmware. Root: `/home/fff/
 ## First 60 seconds (low-token startup)
 1. `export PATH=/home/dan/.cargo/bin:$PATH` — cargo is NOT on the default PATH.
 2. Skim the tail of `docs/development/CLAIMS_LEDGER.md` (open `BROKEN-*` / `CLAIMED` items) and `docs/development/TODO.md`. Do not start work already claimed — grep the ledger for your topic first.
-3. **grep before reading.** Files here are huge (`viewer/index.html` ~7.7k lines, `pipeline.rs` ~2k). `grep -n` with a specific pattern first, then `read` with offset/limit. Never read a whole file (a `^` pattern dumps everything).
+3. **grep before reading.** Files here are huge (`pipeline.rs` ~2k, `vir_container.rs` large). `grep -n` with a specific pattern first, then `read` with offset/limit. Never read a whole file (a `^` pattern dumps everything).
 4. Focused test loop while iterating: `cargo test <name> -p <crate>`. Fast gate (below) before claiming done — never the benchy nightly.
 5. Never use `--release` except for the audit examples — release profile is `lto="fat", codegen-units=1, panic="abort"` (root `Cargo.toml`), very slow. Benchy release runs go in the background and never block iteration (see Gates).
 6. One commit per logical change; push when the fast gate is green. Never wait on the benchy nightly to commit, push, or continue working.
 
 ## Maximalist efficiency (do more per turn, waste nothing)
 - Batch independent tool calls in one turn (one call per message, back-to-back). Never round-trip the user for something a grep can answer.
-- Fan out with subagents for independent tracks (viewer/ vs crates/ vs docs/ are disjoint; different files within one area are usually safe too). Never have two agents edit the same file.
+- Fan out with subagents for independent tracks (render/ vs slicer/ vs docs/ are disjoint; different files within one area are usually safe too). Never have two agents edit the same file.
 - Reuse evidence, don't re-measure. If the ledger already proves it (test output, audit numbers), cite the CLAIM — do not re-run the build, test, or benchy slice.
 - Respect the cargo lock: at most one cargo build/run at a time; it serializes anyway. While it runs, do reads, docs, and ledger work — never sleep-poll. Prefer `cargo test <name>` over full-suite runs; prefer `cargo check` over `cargo build` for compile validation; prefer cube fixtures (`calibration_cube.stl`, `generated/overhang_test.stl`, seconds) over benchy (minutes, release-only).
 - Keep diffs surgical: exact-match `edit` boundaries, no drive-by refactors, no unrelated hunks. Run `git status --short` before committing and explain every entry; revert anything you didn't intend.
@@ -54,15 +61,13 @@ cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixt
 cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 0       # one layer's beads as TSV
 cargo run --release -p vectra-cli --example audit_layer -- tests/fixtures/3d_benchy.stl 100    # 2D slice audit of any layer
 cargo run --release -p vectra-cli --example benchmark_runner   # writes benchmark_summary.csv into CWD — run from /tmp, not repo root
-# Viewer tests (plain node, zero deps):
-node viewer/tests/comparison_ui_test.js   # 30 wiring checks for comparison/diff UI
-node viewer/tests/bead_physics_test.js    # plus tessellation_bench.js, mesh_bench.js
-# Serve viewer: python3 viewer/server.py  -> http://localhost:8080
-# Reference diff: python3 scripts/diff_layer_toolpaths.py ref.gcode layer.tsv (needs external Cura/Prusa G-code)
+# Native renderer (pure Rust + WGSL, zero JS):
+cargo test -p tessera-render                                  # instance layout, role mapping, tube mesh, WGSL parse, buffer layouts
+cargo run -p vectra-preview -- --vir <file.vir>               # native wgpu preview window (see crates/vectra-preview)
 ```
 
 ## Gates (tiered — the benchy nightly never blocks iteration)
-- **Fast gate (blocks commits, claims, and pushes):** `cargo test` on the touched crates (dev profile, no `--release`) + the relevant `node viewer/tests/*.js` + cube-fixture audits dev-only (`calibration_cube.stl`, `generated/overhang_test.stl`, never benchy). Cube slice is seconds; the whole fast gate is minutes. If it is green, commit, push, and keep going.
+- **Fast gate (blocks commits, claims, and pushes):** `cargo test` on the touched crates (dev profile, no `--release`) + cube-fixture audits dev-only (`calibration_cube.stl`, `generated/overhang_test.stl`, never benchy). Cube slice is seconds; the whole fast gate is minutes. If it is green, commit, push, and keep going.
 - **Benchy nightly (never blocks):** `audit_print` + `audit_segments_vs_mesh` on `tests/fixtures/3d_benchy.stl` (`--release`, LTO fat — very slow). Run it in the background, at most one at a time (cargo lock serializes anyway), and keep working while it runs. A red nightly files a follow-up CLAIM — it never retroactively blocks already-green fast-gate work and never justifies stopping.
 - **Rule of thumb:** if a gate takes >10 minutes, it is a nightly gate by definition. Background it, record a CLAIMED todo with PENDING evidence, and continue on the next track.
 
@@ -87,8 +92,9 @@ node viewer/tests/bead_physics_test.js    # plus tessellation_bench.js, mesh_ben
 - `crates/tessera-export` — `.vir` container writer + role-code doc table.
 - `crates/vectra-cli` — CLI; `examples/` are the audit/diagnostic tools listed above.
 - `crates/vectra-core` — IR packets + `no_std` math + fixed point. `crates/vectra-motion` — trajectory/spline evaluator. `crates/vectra-host`, `vectra-safety`, `vectra-mcu-*` — firmware/host.
+- `crates/tessera-render` — native wgpu renderer: instanced swept tubes from toolpath data (`ToolpathSegmentInstance`, `slicer_pbr.wgsl`, `create_render_pipeline`). Rust + WGSL only.
+- `crates/vectra-preview` — native preview window (winit + wgpu surface, orbit camera, MSAA): loads `.vir` via `tessera-export` and renders through `tessera-render`.
 - `tests/` — `vectra-e2e-tests` crate + fixtures (`tests/fixtures/3d_benchy.stl`, `calibration_cube.stl`, `generated/`).
-- `viewer/` — static viewer (`index.html`), no build step. `server.py` auto-regenerates stale `.gz`; client errors → `viewer/viewer_errors.log`.
 - `docs/` — index at `docs/README.md`. `docs/testing/TEST_*.md` reference stale `/root/code` paths. `work_intake/` needs local Ollama — don't run casually.
 - Firmware (thumbv7em) needs `RUSTC_BOOTSTRAP=1`; use `scripts/build-bare-metal.sh` or `cargo build-mainboard`/`build-toolhead` aliases. Slicer work never needs it.
 
@@ -97,7 +103,7 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
 
 ## Autopilot (keep iterating to completion — do not stop)
 - The default state is working, not waiting. Never end a turn with "waiting on X to continue" if any other track can move: benchy builds, long test suites, and blocked decisions are backgrounded, not waited on.
-- When anything takes >10 minutes or needs the cargo lock, run it in the background, file a `CLAIMED` ledger entry with PENDING evidence, and immediately continue on the next independent track (viewer/ vs crates/ vs docs/ are disjoint; different files within one area are usually safe too — never have two agents edit the same file).
+- When anything takes >10 minutes or needs the cargo lock, run it in the background, file a `CLAIMED` ledger entry with PENDING evidence, and immediately continue on the next independent track (render/ vs slicer/ vs docs/ are disjoint; different files within one area are usually safe too — never have two agents edit the same file).
 - Blocked on a decision or measurement is not blocked overall: record the question plus the exact command/artifact that would answer it, pick the highest-value unblocked task, and keep shipping. Multi-day backlogs (hardware rigs, benchy-gated promotions, union-hull merge, anchored-trim follow-up) stay backlog until their trigger evidence appears — their CLAIMs say what that trigger is.
 - A turn ends with either landed work (files + tests + ledger entry) or newly spawned background agents covering every open track — never with idle waiting.
 - Every turn ends with a short "what I did" summary (1-5 bullets: files touched, test output, CLAIM numbers, what is next/blocked) — even when yielding mid-chain for tool calls. No silent handoffs, no bare tool-call turns.
@@ -105,5 +111,4 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
 
 ## Quirks
 - `benchmark_runner` / `statistical_slice_analysis` write CSV/JSON into the **CWD** (`benchmark_summary.csv` is committed at repo root — regenerate from /tmp, never hand-edit).
-- `viewer/*.gz`, `*.vir`, `*.log` are gitignored but some are force-committed; the dev server re-gzips stale assets, so editing viewer sources is enough. Hard-refresh the browser after viewer edits (CDN-less static server sends 304s for fixed files).
 - OpenCode provider config: `/home/fff/opencode.jsonc` (needs `NVIDIA_API_KEY`).

@@ -2,11 +2,9 @@
 # tools/install.sh — fast, idempotent, repo-local installation of ALL external
 # tooling used by this repo's dev gates:
 #   1. cargo (expected at /home/dan/.cargo/bin — just PATH, nothing to install)
-#   2. Playwright (pinned 1.64.1)  -> tools/playwright/   (node_modules+browsers ignored)
-#   3. Chromium system libs + fonts (for headless Playwright/SwiftShader)
-#   4. PrusaSlicer CLI            -> tools/prusaslicer/  (3.0.0-alpha12 via flathub-beta
+#   2. PrusaSlicer CLI            -> tools/prusaslicer/  (3.0.0-alpha12 via flathub-beta
 #                                 flatpak, repo-local; 2.9.2 arm64 deb as fallback)
-#   5. reference fixture          -> tests/fixtures/ref_cube.gcode (regenerated if missing)
+#   3. reference fixture          -> tests/fixtures/ref_cube.gcode (regenerated if missing)
 #
 # Everything lands under tools/ (git-ignored except manifests/scripts/README/fixture).
 # Re-running is cheap: each step skips when its artifact already exists.
@@ -26,61 +24,7 @@ fi
 command -v cargo >/dev/null 2>&1 || { echo "[install] cargo not found even at /home/dan/.cargo/bin" >&2; exit 1; }
 log "cargo $(cargo --version | awk '{print $2}')"
 
-# ------------------------------------------------------- 2. Playwright (node)
-PW="$TOOLS/playwright"
-if [ -d "$PW/node_modules/playwright" ]; then
-  log "playwright already installed ($(node -e "console.log(require('$PW/node_modules/playwright/package.json').version)"))"
-else
-  log "installing playwright (pinned, lockfile) into $PW"
-  npm --prefix "$PW" ci --cache "$TOOLS/npm-cache" --no-audit --no-fund
-fi
-export PLAYWRIGHT_BROWSERS_PATH="$PW/browsers"
-if [ ! -d "$PLAYWRIGHT_BROWSERS_PATH" ] || [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null)" ]; then
-  log "downloading chromium headless shell into $PLAYWRIGHT_BROWSERS_PATH"
-  npx --prefix "$PW" playwright install chromium
-else
-  log "chromium already present in $PLAYWRIGHT_BROWSERS_PATH"
-fi
-
-# ------------------------------------- 3. Chromium system libs + fonts (Skia)
-# Headless chromium needs libatk/fontconfig/etc., and WITHOUT a font it dies
-# with FATAL SkFontMgr_FontConfigInterface when a page draws canvas text.
-CHROMIUM_APT_PKGS="libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core"
-LIBDIR="$TOOLS/chromium-libs"
-if ldconfig -p 2>/dev/null | grep -q "libatk-1.0.so.0" && fc-list 2>/dev/null | grep -qi dejavu; then
-  log "chromium system libs + fonts already present system-wide"
-else
-  log "chromium libs/fonts missing -> installing into $LIBDIR (repo-local)"
-  mkdir -p "$LIBDIR/debs"
-  if command -v apt-get >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
-    apt-get install -y $CHROMIUM_APT_PKGS
-  else
-    # unprivileged: download .debs and extract locally
-    cd "$LIBDIR/debs"
-    apt-get install --print-uris -y $CHROMIUM_APT_PKGS 2>/dev/null \
-      | grep -oE "'https?://[^']+'" | tr -d "'" > uris.txt || true
-    while read -r u; do
-      f="$(basename "$u")"; [ -f "$f" ] || curl -sS -m 180 -O "$u" || echo "[install] WARN download failed: $u"
-    done < uris.txt
-    for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$LIBDIR/root"; done
-    cd "$REPO"
-    # fontconfig config pointing at the extracted fonts
-    mkdir -p "$LIBDIR/root/etc/fonts" "$LIBDIR/fontcache"
-    if [ ! -f "$LIBDIR/root/etc/fonts/fonts.conf" ]; then
-      cat > "$LIBDIR/fonts.conf" <<EOF
-<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <dir>$LIBDIR/root/usr/share/fonts</dir>
-  <cachedir>$LIBDIR/fontcache</cachedir>
-</fontconfig>
-EOF
-    fi
-    log "extracted $(ls "$LIBDIR/debs" | wc -l) debs into $LIBDIR/root (use via tools/run_ui_gate.sh)"
-  fi
-fi
-
-# ------------------------------------------------------- 4. PrusaSlicer CLI
+# ------------------------------------------------------- 2. PrusaSlicer CLI
 PSDIR="$TOOLS/prusaslicer"
 mkdir -p "$PSDIR"
 PSVER=""
@@ -157,7 +101,7 @@ EOF
   fi
 fi
 
-# ------------------------------------------------------- 5. reference fixture
+# ------------------------------------------------------- 3. reference fixture
 FIX="$REPO/tests/fixtures/ref_cube.gcode"
 if [ -f "$FIX" ]; then
   log "fixture exists: $FIX ($(wc -l < "$FIX") lines)"
@@ -166,4 +110,4 @@ else
   "$REPO/tools/regen_ref_cube.sh"
 fi
 
-log "DONE. Run the UI gate with: bash tools/run_ui_gate.sh"
+log "DONE. Verify with: cargo test -p tessera-render"

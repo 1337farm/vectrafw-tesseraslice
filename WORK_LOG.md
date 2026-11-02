@@ -120,6 +120,8 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
   - Tooling Step-3 DONE: app-local Playwright 1.64.1 + `tools/run_ui_gate.sh`; PrusaSlicer real 2.9.2 arm64 in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists); `tests/fixtures/ref_cube.gcode` fixture (3836 lines / 94,049 bytes) (CLAIM-122)
 - Step-5 bookkeeping (this docs batch): ledger CLAIM-119..123, this log, docs/development/WORK_LOG.md, TODO.md
 - Viewer ribbon fix + black-box suites (CLAIM-124/126): junction left-normals landed, `bead_normals` 9/9; geometry 103/0, shader 32/0, camera/lighting 27/0; tessellation + mesh benches exit 0; always-latest 8080 (CLAIM-125, auto-pull live)
+- Exposure rebalance (CLAIM-131): light stack ~2.3→~1.5, all viewer suites green
+- Three.js viewer DELETED, Rust-only enforced (CLAIM-132): app/tests/server/playwright removed; `tessera-render` (wgpu + WGSL) is the sole renderer; :8080 down
 
 ---
 

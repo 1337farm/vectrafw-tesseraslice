@@ -1647,4 +1647,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-132: Three.js viewer deleted — Rust-only, zero-JS enforced
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: Deleted `viewer/index.html`, `viewer/*.js` (5), `viewer/tests/*.js` (11), `viewer/server.py`, `viewer/*.gz`, `viewer/benchy.vir*`, `viewer_errors.log*`, `tools/playwright/*`, `tools/run_ui_gate.sh`; scrubbed `tools/install.sh`, `tools/README.md`, `AGENTS.md`, `.gitignore`
+**Evidence**: `git ls-files | grep -E '\.(js|ts)$'` → empty; no `package.json` tracked; no CDN/three/OrbitControls/npm/npx references in `.rs/.wgsl/.toml/.sh` under `crates/ tools/ tests/`; :8080 server process terminated (port down). Kept (not three.js/JS): `viewer/hil.html`+`hil.wasm`+firmware `.bin` (HIL emulator UI, wasm is Rust-built), `docs/audit/*` + ledger/WORK_LOG history (append-only records), PrusaSliner tooling + `ref_cube.gcode` fixture. The only renderer is now `crates/tessera-render` (wgpu 30 + `slicer_pbr.wgsl`, CLAIM-129/130) with `create_render_pipeline` (single `Globals` uniform binding 0, `vs_main`/`fs_main`, cull_mode None by design) + `create_instance_buffer` + `build_layer_instances` (4-draw buckets).
+**Depends**: CLAIM-129, CLAIM-130
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

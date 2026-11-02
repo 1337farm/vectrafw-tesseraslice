@@ -31,18 +31,5 @@ core.*
 *.vslab
 tmp/
 test_output/
-viewer/*.gx
-viewer/*.vir
-viewer/*.gcode
-viewer/*.log*
-viewer/*.vir.gz
-viewer/*.gz
-
 # Local tooling / external artifacts — installed, never committed
-tools/playwright/node_modules/
-tools/playwright/browsers/
-tools/playwright/test-results/
-tools/playwright/playwright-report/
-tools/npm-cache/
-tools/chromium-libs/
 tools/prusaslicer/
