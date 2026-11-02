@@ -341,6 +341,14 @@ impl TravelPlanner {
         let greedy = Self::nearest_neighbour_units(units, start);
         let optimized = Self::flatten_units(self.two_opt_units(greedy));
 
+        // BROKEN-005 (plan T7): publish the current layer's contours as the
+        // stray-veto coverage consulted by the bead→packet compile sites in
+        // `mesh_slicer.rs`. The coverage is keyed to this group's
+        // `ordered_beads` buffer (recorded before the move below), so each
+        // bead only ever sees its own layer's coverage — parallel slicers
+        // never veto each other's beads. An empty contour list clears it.
+        crate::stray_veto::install_layer_coverage_for_beads(island_perimeters, &optimized);
+
         let optimized_travel = Self::eval_total_travel(&optimized);
         let reduction = if initial_travel > 1e-4 {
             ((initial_travel - optimized_travel) / initial_travel).max(0.0) * 100.0

@@ -1374,4 +1374,22 @@ contains interior → layer 5 stays sparse). Chosen option for BROKEN-004: fix-p
 **Depends**: BROKEN-004, CLAIM-037, CLAIM-107, CLAIM-110
 **Parallel-with**: CLAIM-103..112
 
+### CLAIM-114: Deck layers 27-32 audit — sparse-dominated, speck n3 (scope triage pending)
+**Status**: CLAIMED (measurement complete — solid-vs-gate-misfire triage pending, no gate change here)
+**Date**: 2026-11-01
+**Author**: TEAM (deck crew)
+**Files**: None (read-only release run, /tmp artifacts session-local)
+**Evidence**: Release `audit_print` benchy `supportless, fast prototype, structural` exit 1: L27 n3=141/n4=328 role4 0.699; L28 n3=3/n4=320 role4 0.991 speck=1; L29 n3=2/n4=426 role4 0.995 speck=1; L30 n3=4/n4=257 role4 0.985 speck=1; L31 n3=0/n4=247 n/a (sparse); L32 n3=5/n4=317 role4 0.984 speck=1; OW empty all 6 (not top/bottom). L28-30 carry only 2-4mm skin specks in 257-426mm sparse fields (vs deck 41-45 n3 11-93). Open question: solid floors missing (slicer bug, fix next) vs hollow hull gated as solid (DS scoping fix: treat speck-scale n3 as n/a).
+**Depends**: BROKEN-004, CLAIM-030, CLAIM-074, CLAIM-082, CLAIM-086, CLAIM-107
+**Parallel-with**: CLAIM-103..113
+
+### CLAIM-115: Rendering triage — viewer reference black + bead shader (reads only)
+**Status**: CLAIMED (triage complete — fixes queued, viewer-only, no slicing changes)
+**Date**: 2026-11-01
+**Author**: TEAM (viewer crew)
+**Files**: `docs/audit/RENDERING_TRIAGE.md` (new)
+**Evidence**: Read-only: error log shows only ResizeObserver loops (no shader/WebGL exceptions logged); `bead_material.js` served as 304s so browsers run pre-fix shader (duplicate `objectNormal` → compile fail → black/vanished meshes); remaining defect is dynamic uniform indexing (`profileOffsets[_prof]`, `profileNormals[...]` at `bead_material.js:441-446`), illegal in GLSL ES 1.0 vertex shaders. Reference pane black stacks: (1) no data exists (`/tmp/opencode/prusa` gone, zero `.gcode` in repo), (2) single flat `REF_COLOR` per layer (`index.html:6161-6196`), (3) roleMap gaps (plain `Perimeter`, `Overhang perimeter` → `Infill::Sparse`, `:6103-6112`; E-tracking itself correct at `:6128-6142`), (4) standalone `;Z:` lines ignored + index-fraction layer sync (`:6119-6127,:6213-6214`). Plus diff-group stealing (`:6241-6253` never re-adds to `refScene`) and camera-sync fighting (`:6228-6233`).
+**Depends**: None (viewer-only, parallel-safe per AGENTS.md)
+**Parallel-with**: CLAIM-103..114
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

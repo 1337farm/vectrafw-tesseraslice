@@ -804,6 +804,30 @@ pub fn coalesce_bead_knots_adaptive(
     knots
 }
 
+/// BROKEN-005 (plan T7) stray check for one compiled span: returns `true` when
+/// any bead segment inside `k0..k1` has its midpoint outside every depth-0
+/// contour of the current layer (beyond the wall boundary tolerance). See
+/// `crate::stray_veto` for the predicate and the current-layer coverage
+/// registry.
+fn span_is_stray(bead: &ExtrusionBeadComponent, k0: usize, k1: usize) -> bool {
+    for r in k0..k1 {
+        let a = bead.vertices[r];
+        let b = bead.vertices[r + 1];
+        if crate::stray_veto::bead_segment_is_stray(
+            bead.role_tag,
+            bead,
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            a.width_mm.max(b.width_mm),
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Encodes an `ExtrusionBeadComponent` into a sequence of $C^4$-continuous Quintic B-Spline
 /// packets with non-Newtonian Barus die-swell flow compensation (Task 4, Pillar 1 & 2).
 ///
@@ -1019,6 +1043,14 @@ pub fn encode_bead_to_c4_multiphysics_splines(
                     continue;
                 }
 
+                // BROKEN-005 (plan T7): stray veto at the bead→packet compile
+                // site — never emit a span containing a bead segment whose
+                // midpoint lies outside all depth-0 contours of the current
+                // layer. Dropped spans also skip their filament advance below.
+                if span_is_stray(bead, k0, k1) {
+                    continue;
+                }
+
                 *cumulative_extruder_mm += span_filament_mm;
 
                 let area_0 = (v0.width_mm * v0.height_mm) as f32;
@@ -1161,6 +1193,21 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         let dz = (v1.z - v0.z) as f32;
         let chord_mm = sqrt_f32(dx * dx + dy * dy + dz * dz);
         if chord_mm < 1e-4 {
+            continue;
+        }
+
+        // BROKEN-005 (plan T7): stray veto at the bead→packet compile site —
+        // drop the packet (and its filament advance below) when this bead
+        // segment's midpoint is outside all depth-0 contours of the layer.
+        if crate::stray_veto::bead_segment_is_stray(
+            bead.role_tag,
+            bead,
+            v0.x,
+            v0.y,
+            v1.x,
+            v1.y,
+            v0.width_mm.max(v1.width_mm),
+        ) {
             continue;
         }
 
@@ -1618,6 +1665,14 @@ pub fn encode_bead_to_vectra_ir_splines(
             for sp in &spans {
                 let v0: BeadVertex = bead.vertices[sp.k0];
                 let v1: BeadVertex = bead.vertices[sp.k1];
+
+                // BROKEN-005 (plan T7): stray veto at the bead→packet compile
+                // site — never emit a span containing a bead segment whose
+                // midpoint lies outside all depth-0 contours of the current
+                // layer. Dropped spans also skip their filament advance below.
+                if span_is_stray(bead, sp.k0, sp.k1) {
+                    continue;
+                }
 
                 *cumulative_extruder_mm += sp.span_filament_mm;
 

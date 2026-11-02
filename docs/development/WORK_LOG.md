@@ -646,3 +646,22 @@ Stage A proof-gate hardening, log-only (no code changes; ledger CLAIM-099..CLAIM
 - **layer_proof JSON + golden**: per-layer proof bundle as JSON plus pinned golden diff.
 - **Ironing cap `T<=0.15*A` prefix trim**: ironing time capped at 15% of layer
   area-time via order-preserving prefix trim of the ironing path list.
+
+## 2026-11-01 — Deck 27-32 audit, rendering triage, N_top verdict (ledger CLAIM-111..115)
+
+Log-only wave (no slicing behavior changes; benchy proof still in flight):
+
+- **Deck 27-32 measurement** (release `audit_print`, CLAIM-114): L28-30 carry
+  only 2-4mm skin specks in 257-426mm sparse fields (role4 0.985-0.995,
+  speck=1, DS=FAIL; L31 `n3==0` correctly n/a). Open scope question recorded:
+  solid floors missing (slicer fix next) vs hollow hull gated as solid
+  (DS speck-scale n/a scoping next).
+- **N_top verdict** (CLAIM-113): gate1 k=0 + gate2 k=1..3 with N_top=4 reaches
+  i+4 max, so 5-thick decks leave the bottom layer structurally sparse;
+  reachable L42-45 still fail separately (signal never reaches bead roles).
+- **Rendering triage** (`docs/audit/RENDERING_TRIAGE.md`, CLAIM-115): log shows
+  only ResizeObserver noise; 304-cached pre-fix shader explains black/vanished
+  meshes; bead-shader dynamic uniform indexing is the remaining defect;
+  reference-pane black stacks missing data (`/tmp` install gone, zero `.gcode`)
+  + single flat color + roleMap gaps + ignored standalone `;Z:` + diff-group
+  stealing + camera fighting. Fixes queued viewer-only (parallel-safe).

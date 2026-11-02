@@ -113,12 +113,15 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 ---
 
 ## Active / In Progress
-- None currently
+- Deck layers 27-32 scope triage (CLAIM-114 — solid floors missing vs hollow-hull gate misfire)
+- Viewer reference-pane + bead-shader fixes (CLAIM-115 — roleMap gaps, per-role/single-color, diff-group parenting, Z-based sync, GLSL indexing, cache-bust)
+- Benchy nightly verdict (blocked on benchy proof run; WARN-only until deck 41-45 + 28-30 resolve)
 
 ---
 
 ## Blocked
-- None currently
+- Benchy proof run (release, in flight — cargo lock serializes; no duplicate benchy runs until it reports)
+- Hardware-gated experiments (Q9/Q10 sag rig, tent/arch print validation — no thermal/metrology rig)
 
 ---
 
@@ -130,6 +133,9 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 5. **Z-Wave Overhang Detection** - Wave-based overhang classification with Z-monotonic brick scheduling (TODO_MASTER_750.md items 126-128)
 6. **Half-Layer Brick Pass Executor** - Runs after all full layers, handles 0.5 gap compensation
 7. **Safety Integration** - Cross-reference brick schedule with gatekeeper's printed_z_horizon_mm
+8. **Deck 28-30 verdict** — solid-diaphragm fix vs DS speck-scale n/a scoping (CLAIM-114; needs scope call: solid floors missing vs hollow hull)
+9. **Viewer reference + shader fixes** — roleMap gaps, ref colors, diff-group parenting, Z-based sync, GLSL indexing, cache-bust (CLAIM-115; viewer-only, parallel-safe)
+10. **Benchy nightly verdict** — promote WARN-only DS/Q4 gates to block only after deck 41-45 + 28-30 resolve (CLAIM-098 gate; needs benchy proof completion)
 
 ---
 

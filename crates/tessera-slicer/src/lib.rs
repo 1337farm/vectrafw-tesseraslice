@@ -33,6 +33,7 @@ pub mod seam_placement;
 pub mod slm_gbnf_compiler;
 pub mod solid_layers;
 pub mod stl_parser;
+pub mod stray_veto;
 pub mod tessera_vfa_and_brick;
 pub mod threemf_parser;
 pub mod travel_planner;
