@@ -6627,6 +6627,38 @@ window.singleLayerLock = !!window.singleLayerLock;
   }
 })();
 
+// Auto-refresh on server updates: poll /api/version every 5s; when the git
+// HEAD or any watched viewer file changes (edit or background auto-pull),
+// reload once so the 8080 app is always latest main. No build step.
+(function wireAutoReload() {
+  var sig0 = null, fails = 0;
+  function sigOf(v) {
+    try { return (v && v.head || '?') + '|' + JSON.stringify((v && v.files) || {}); }
+    catch (e) { return null; }
+  }
+  function tick() {
+    try {
+      fetch('api/version', { cache: 'no-store' }).then(function (r) {
+        if (!r.ok) return null;
+        return r.json();
+      }).then(function (v) {
+        if (!v) return;
+        var s = sigOf(v);
+        if (!s) return;
+        fails = 0;
+        if (sig0 === null) { sig0 = s; return; }
+        if (s !== sig0) {
+          try { console.log('[viewer] update detected, reloading', v); } catch (e) {}
+          location.reload();
+        }
+      }).catch(function () {
+        fails++;
+      });
+    } catch (e) { fails++; }
+  }
+  try { setInterval(tick, 5000); } catch (e) {}
+})();
+
 // Collapsible HUD Overlay (Target, Current Job, Speed, Nozzle, Overhangs)
 const hudHeader = document.getElementById('hud-header');
 if (hudHeader) {

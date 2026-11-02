@@ -81,6 +81,76 @@ def ensure_gzip(path):
         logger.warning("gzip transcode failed for %s: %s", path, exc)
         return None
 
+
+REPO_DIR = os.path.dirname(DIRECTORY)
+# Files the auto-reload poller watches. Change = browser reloads.
+WATCH_FILES = (
+    "index.html",
+    "bead_material.js",
+    "bead_physics.js",
+    "spline_tess.js",
+    "arch_visualizer.js",
+    "viz_util.js",
+)
+
+
+def git_head():
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=REPO_DIR,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return out.stdout.strip() if out.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def source_signature():
+    sig = {}
+    for name in WATCH_FILES:
+        p = os.path.join(DIRECTORY, name)
+        try:
+            st = os.stat(p)
+            sig[name] = "%d-%d" % (int(st.st_mtime), st.st_size)
+        except OSError:
+            sig[name] = None
+    return sig
+
+
+def version_info():
+    return {
+        "head": git_head(),
+        "files": source_signature(),
+        "time": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def auto_pull_loop(interval_s=60):
+    """Background: keep local main at latest origin/master (fast-forward only)."""
+    import subprocess
+    import time
+    while True:
+        try:
+            time.sleep(interval_s)
+            if os.environ.get("VIEWER_AUTO_PULL", "1") != "1":
+                continue
+            r = subprocess.run(
+                ["git", "pull", "--ff-only", "origin", "master"],
+                cwd=REPO_DIR,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if "Already up to date" not in (r.stdout + r.stderr):
+                logger.info("auto-pull: %s", (r.stdout + r.stderr).strip()[:300])
+        except Exception as exc:
+            logger.warning("auto-pull failed: %s", exc)
+
+
 class ErrorReportingHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -313,6 +383,14 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/slice-stream") or self.path.startswith("/api/optimize-stream"):
             self.handle_slice_stream()
+        elif self.path.startswith("/api/version"):
+            resp_bytes = json.dumps(version_info()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(resp_bytes)
         elif self.path == "/api/errors":
             resp_bytes = json.dumps({"errors": recent_errors}, indent=2).encode("utf-8")
             self.send_response(200)
@@ -333,6 +411,9 @@ class ErrorReportingHandler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.chdir(DIRECTORY)
+    logger.info("viewer HEAD: %s (auto-pull=%s)", git_head(), os.environ.get("VIEWER_AUTO_PULL", "1"))
+    _puller = threading.Thread(target=auto_pull_loop, daemon=True)
+    _puller.start()
     server_address = ("", PORT)
     httpd = ThreadingHTTPServer(server_address, ErrorReportingHandler)
     logger.info(f"VectraFW Viewer Server running on http://0.0.0.0:{PORT} (Serving: {DIRECTORY})")
