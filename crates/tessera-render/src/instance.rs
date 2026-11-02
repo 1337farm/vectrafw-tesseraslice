@@ -143,6 +143,47 @@ pub struct ControlPoint {
     pub height_mm: f32,
 }
 
+/// One bead's worth of batch input: role tag, control polyline, loop flag.
+pub struct BeadInput<'a> {
+    pub role_tag: &'a str,
+    pub points: &'a [ControlPoint],
+    pub closed: bool,
+}
+
+/// Build every instance for a layer, grouped into 4 contiguous line-type
+/// buckets (outer, inner, infill, bridge) in that order.
+///
+/// A whole frame then renders in 4 draw calls (one base-tube mesh + one
+/// instance range per bucket) instead of one draw per bead. Returns the
+/// instances plus `ranges[b] = start..end` into the vec for bucket `b`.
+/// Empty buckets yield empty ranges. Never panics.
+pub fn build_layer_instances(
+    beads: &[BeadInput],
+) -> (Vec<ToolpathSegmentInstance>, [std::ops::Range<usize>; 4]) {
+    let mut out = Vec::new();
+    let mut ranges = [
+        0..0,
+        0..0,
+        0..0,
+        0..0,
+    ];
+    for bucket in 0..4u32 {
+        let start = out.len();
+        for bead in beads {
+            if line_type_for_role_tag(bead.role_tag) != bucket {
+                continue;
+            }
+            out.extend(build_instances_from_vertices(
+                bead.points,
+                bead.role_tag,
+                bead.closed,
+            ));
+        }
+        ranges[bucket as usize] = start..out.len();
+    }
+    (out, ranges)
+}
+
 /// Build instances from one bead's control-point polyline.
 ///
 /// - Consecutive pairs become instances (width/height averaged per pair).
@@ -333,5 +374,38 @@ mod tests {
         assert!(build_instances_from_vertices(&[cp(0.0, 0.0, 0.2, 0.42, 0.2)], "Infill::X", true).is_empty());
         let two_same = vec![cp(1.0, 1.0, 0.2, 0.42, 0.2), cp(1.0, 1.0, 0.2, 0.42, 0.2)];
         assert!(build_instances_from_vertices(&two_same, "Bridge::Line", false).is_empty());
+    }
+
+    #[test]
+    fn batch_build_groups_four_contiguous_buckets_in_order() {
+        let outer = vec![cp(0.0, 0.0, 0.2, 0.42, 0.2), cp(10.0, 0.0, 0.2, 0.42, 0.2)];
+        let inner = vec![cp(0.0, 1.0, 0.2, 0.40, 0.2), cp(10.0, 1.0, 0.2, 0.40, 0.2)];
+        let infill = vec![
+            cp(0.0, 2.0, 0.2, 0.45, 0.2), cp(5.0, 2.0, 0.2, 0.45, 0.2),
+            cp(5.0, 7.0, 0.2, 0.45, 0.2),
+        ];
+        let bridge = vec![cp(0.0, 3.0, 5.0, 0.34, 0.2), cp(20.0, 3.0, 5.0, 0.34, 0.2)];
+        // Deliberately shuffled input order: output must still be bucket-ordered.
+        let beads = [
+            BeadInput { role_tag: "Infill::Gyroid", points: &infill, closed: false },
+            BeadInput { role_tag: "Bridge::Line", points: &bridge, closed: false },
+            BeadInput { role_tag: "Perimeter::Outer", points: &outer, closed: false },
+            BeadInput { role_tag: "Perimeter::Inner", points: &inner, closed: false },
+        ];
+        let (insts, ranges) = build_layer_instances(&beads);
+        assert_eq!(insts.len(), 1 + 1 + 2 + 1);
+        assert_eq!(ranges[0], 0..1);
+        assert_eq!(ranges[1], 1..2);
+        assert_eq!(ranges[2], 2..4);
+        assert_eq!(ranges[3], 4..5);
+        for (bucket, range) in ranges.iter().enumerate() {
+            for inst in &insts[range.clone()] {
+                assert_eq!(inst.line_type, bucket as u32, "bucket {bucket} is pure");
+            }
+        }
+        // Empty layer: no instances, all ranges empty.
+        let (empty, eranges) = build_layer_instances(&[]);
+        assert!(empty.is_empty());
+        assert!(eranges.iter().all(|r| r.is_empty()));
     }
 }

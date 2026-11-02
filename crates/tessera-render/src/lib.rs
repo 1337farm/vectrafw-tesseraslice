@@ -10,8 +10,9 @@ pub mod instance;
 pub mod tube;
 
 pub use instance::{
-    build_instances_from_vertices, line_type_for_role_code, line_type_for_role_tag,
-    LineType, ToolpathSegmentInstance, INSTANCE_STRIDE_BYTES, VERTEX_STRIDE_BYTES,
+    build_instances_from_vertices, build_layer_instances, line_type_for_role_code,
+    line_type_for_role_tag, BeadInput, ControlPoint, LineType, ToolpathSegmentInstance,
+    INSTANCE_STRIDE_BYTES, VERTEX_STRIDE_BYTES,
 };
 
 pub use tube::{unit_tube_octagon, TubeMesh};

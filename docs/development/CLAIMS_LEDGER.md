@@ -1614,4 +1614,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-130: Layer batch builder — 4-draw buckets from bead lists (render crate)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: TEAM (render crew)
+**Files**: `crates/tessera-render/src/instance.rs` (`BeadInput`, `build_layer_instances`), `src/lib.rs` (re-exports)
+**Evidence**: New `batch_build_groups_four_contiguous_buckets_in_order` test: shuffled bead input → bucket-ordered output with exact ranges 0..1/1..2/2..4/4..5, per-bucket purity, empty-layer case. Full `cargo test -p tessera-render` **12/12 exit 0**, clippy 0 warnings. A frame is now 4 draws (one base-tube mesh + one instance range per line-type bucket); also fixed a mangled comment line from the prior edit.
+**Depends**: CLAIM-129
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
