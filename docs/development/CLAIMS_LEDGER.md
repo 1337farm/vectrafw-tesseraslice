@@ -1954,4 +1954,13 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-155 (defects filed), CLAIM-153/154 (renderer)
 **Parallel-with**: render track (same file touched — hunks are disjoint and described above; owner to confirm on next pass)
 
+### CLAIM-158: Browser gate script + substrate correction (WebGL fallback, not WebGPU) + SMOKE-PASS
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (new gate entry), `` (retry loop, state-based waits, env-configurable URL/vir/attempts), `tools/playwright/test-results/websmoke.png` (ignored artifact, 1280x800)
+**Evidence**: `bash ` → `SMOKE-PASS` exit 0: `STATUS: gpu: {"hdr":true,"samples":4,"format":"Rgba8Unorm"}` vir 211 layers/81639 inst, slider→layer 5, next→layer 6, All→all layers, ERRORS(0). CORRECTION to CLAIM-155/157: the substrate is the wgpu **WebGL fallback**, not native WebGPU — `navigator.gpu` is absent in this headless shell under every flag set (`--enable-unsafe-webgpu`, `+Vulkan/DefaultANGLEVulkan/VulkanFromANGLE`), while `webgl2` works; `Rgba8Unorm` (non-sRGB) surface format corroborates. Init/render/layer proof stands; only the backend label was wrong. Flakiness found + mitigated: SwiftShader GPU process intermittently dies at first navigation (low load, no concurrent browsers) — harness retries launch+goto (3 attempts, backoff, loadavg logging) and polls state (`#status` losing `…`, hud text) instead of fixed sleeps; browser-stderr SharedImage noise is compositing-only and correctly excluded. Screenshot banked at the path above (page HUD + layer controls visible; canvas pixels not asserted — no pixel oracle yet).
+**Depends**: CLAIM-155 (harness), CLAIM-157 (defect fixes)
+**Parallel-with**: render track (tools/ + ledger only)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
