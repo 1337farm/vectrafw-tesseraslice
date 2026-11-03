@@ -749,3 +749,10 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - Render (CLAIM-164): Globals bucket[4]→role[13] (160→304B, offset 96 pinned), flatten stores raw role 0..12 (bucket only for 4 draw ranges), WGSL static 13-arm role albedo + role-derived roughness buckets. WebGPU NotFound fixed at request: force_fallback true (hardware preferred, SwiftShader allowed) + actionable error in Rust and HUD (Chrome113+/http/gate recipe). Gates: render 26/0, web 18/0, wasm check clean, smoke SMOKE-PASS (81844 inst).
 - Tooling (CLAIM-165): ray_probe --dist (Grid3/Ericson, additive, check PASS) + accuracy_vs_ref.py (zero remote URLs, thresholds calibrated). Gates: vectra-cli lib 16/0, cube OW/DS 6/6. Benchy accuracy run = nightly.
+
+## 2026-11-03 — WebGPU adapter chain (CLAIM-166 VERIFIED) + parity TODO superseded
+
+- Adapter: HighPerf+surface → LowPower+surface → surface-less probe; JS navigator.gpu + secure-context gate with recipe. User NotFound now diagnoses no-WebGPU vs surface-incompatible. Gates: web 18/0, wasm clean, smoke SMOKE-PASS (81844).
+- Stale Nov02 watcher (pre-deletion logic) killed; it was recreating viewer/benchy.vir. Fresh watcher started; viewer/ removed twice, canonical is ignored target/benchy.vir.
+- TODO parity lines (102/116) marked SUPERSEDED: viewer deleted per directive; per-role DONE (164), ref/diff/ghost/HIL live in scripts + tools/hil + accuracy script (165).
+- G4 benchy segment-vs-mesh re-run launched in background (release); result to be filed on completion.

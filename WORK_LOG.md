@@ -282,3 +282,11 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 ### Completed
 - Per-role 13-color render path end-to-end; WebGPU fallback unblocked with actionable errors; smoke SMOKE-PASS.
 - Mesh-distance accuracy audit tooling reviewed + green on fast gate (cube OW/DS 6/6).
+
+## 2026-11-03: WebGPU chain (CLAIM-166) + parity superseded
+
+### Completed
+- Adapter chain + navigator.gpu gate; smoke SMOKE-PASS.
+- Stale watcher replaced; viewer/ dup removed.
+- Parity TODOs superseded by deletion (per-role done, tooling covers rest).
+- G4 re-run in flight (background).

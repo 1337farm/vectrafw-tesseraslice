@@ -2056,4 +2056,9 @@ Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 
 **Depends**: CLAIM-164 (fallback + errors)
 **Parallel-with**: none (web-only hunks)
 
+
+### CLAIM-166 ADDENDUM — LAN-IP secure-context cause identified
+**Date**: 2026-11-03
+User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secureContext=false`. Browser HAS WebGPU — Chrome hides `navigator.gpu` on insecure origins, and LAN-IP `http://<host>` (not localhost/127.0.0.1, not https) is insecure. HUD now names the host and gives the three outs: reload as `http://localhost:8081/...` on the machine, `ssh -L 8081:localhost:8081 <host>` + localhost, or Chrome `--unsafely-treat-insecure-origin-as-secure=http://<host>:8081`. Gate script unaffected (headless localhost = secure).
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
