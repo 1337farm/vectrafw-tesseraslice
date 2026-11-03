@@ -1840,6 +1840,24 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: None (measurement tool)
 **Parallel-with**: None
 
+### CLAIM-147: Rust WASM web viewer (, wgpu WebGPU, decoupled touch) replaces Three.js CDN viewer
+**Status**: CLAIMED (reserving — implementing now)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: ``, ``, ``, ``, ``, ``, `` (new), `Cargo.toml` (workspace member)
+**Evidence**: PENDING — `cargo test -p ` green + `cargo check -p  --target wasm32-unknown-unknown` green; touch decoupling proven by `pure_pinch_spread_zooms_without_pan` + `rigid_two_finger_slide_pans_without_zoom` (old `viewer/index.html:2515,6342` `DOLLY_PAN` coupling); `.vir` parity via `flatten_*` tests (same width `area/h` clamp `0.05..2.5`, degenerate `1e-12`, `h` fallback `0.2` as `vectra-preview/src/vir_flat.rs:37-97`); vendored `index.html` has zero remote URLs (no CDN/three/OrbitControls).
+**Depends**: CLAIM-129, CLAIM-130, CLAIM-134, CLAIM-140 (tessera-render pipelines, native preview orbit/flatten contracts)
+**Parallel-with**: None (touches only new crate + workspace manifest + ledger)
+
 ---
+
+### CLAIM-147-VERIFY: Rust WASM web viewer builds + 18/18 tests + wasm32 check green (replaces Three.js CDN viewer)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (new), `Cargo.toml`, `Cargo.lock`, `WORK_LOG.md`
+**Evidence**: `cargo test -p  --lib` → 18 passed / 0 failed (camera orbit/pan/perspective 6, flatten endpoints/role/width + degenerate + truncated + bbox 4, touch orbit/pinch/pan/rebaseline/3-finger/NaN 7, version 1); `cargo check -p  --target wasm32-unknown-unknown` → exit 0, zero errors, zero  warnings (only 2 pre-existing tessera-slicer warnings from other tracks' working-tree edits). Touch decoupling proven: symmetric-spread composes to zoom `d0/d2` with net pan 0, rigid-slide composes to zoom product 1.0 with pan sum = drift (old `viewer/index.html:2515,6342` `DOLLY_PAN` coupled both). `.vir` parity: width `area/h` clamp `0.05..2.5`, degenerate `1e-12`, `h` fallback `0.2` — same as `vectra-preview/src/vir_flat.rs:37-97`. Vendored `index.html`: zero remote URLs (grep finds only a localhost serve doc + THREE in comments). wgpu `BROWSER_WEBGPU` init uses adapter limits (never `Limits::default`) with HDR/MSAA→direct downlevel fallback; `RequestAdapterOptions.apply_limit_buckets` + `SurfaceConfiguration.color_space` + ctor (not `Default`) fixed per `wgpu-30.0.1` source.
+**Depends**: CLAIM-147
+**Parallel-with**: None
 
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

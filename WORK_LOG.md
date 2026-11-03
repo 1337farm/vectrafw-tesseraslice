@@ -113,6 +113,7 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 ---
 
 ## Active / In Progress
+- Rust WASM web viewer (CLAIM-147, new ``): replaces the frozen Three.js CDN viewer with Rust → `wasm32-unknown-unknown` + wgpu `BROWSER_WEBGPU`; decoupled touch (1-finger orbit, pinch-spread zoom, midpoint-drift pan) fixing `viewer/index.html:2515,6342` `DOLLY_PAN` coupling; `.vir` flatten parity with native preview; vendored `index.html` (zero remote URLs). Native gate `cargo test -p  --lib` 18/18 green; `cargo check --target wasm32-unknown-unknown` running as the wasm proof
 - Anchored-trim follow-up (CLAIM-143 residual): innermost ring grazing the real 3.27 mm² void trips the veto by design — needs trim-to-interval work (sketch §3) with its own design pass; does not block any gate
 - Q4 green on cube+benchy (CLAIM-144): nightly promotion now needs only the deck 41-45 verdict (CLAIM-113) + formal promotion addendum — Q4/DS/OW/segment-vs-mesh all PASS
 - Freshness tooling live (CLAIM-145): `bash tools/serve.sh` is the blessed entry point (watcher + server); `tools/check_fresh.py` gates staleness; benchy.vir refreshed with L25 walls

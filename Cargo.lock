@@ -4043,6 +4043,21 @@ dependencies = [
 ]
 
 [[package]]
+name = ""
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "js-sys",
+ "tessera-export",
+ "tessera-render",
+ "vectra-core",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
