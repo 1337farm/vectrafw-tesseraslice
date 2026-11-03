@@ -209,7 +209,6 @@ pub fn replace_hook(
 mod tests {
     use super::*;
     use crate::ecs_world::BeadVertex;
-    use alloc::vec;
 
     fn meta() -> PerimeterLoopComponent {
         PerimeterLoopComponent {

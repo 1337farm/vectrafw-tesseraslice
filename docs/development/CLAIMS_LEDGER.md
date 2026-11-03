@@ -2003,4 +2003,17 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Date**: 2026-11-03
 Two distinct VERIFIED claims share the number 161: (a) `e1406fe` viewer-retirement (Antigravity: legacy Three.js app deleted, HIL to `tools/hil`, vir to `target/`), and (b) `ce17ce9` L0/L1 wall-bond fix (AUTO: inner rings restored, veto clips, brick lower-seam chaining). Both stand as written; numbering collision is administrative only. The next new claim is **CLAIM-162**. Post-fix re-verification on the combined tree: `cargo test -p tessera-slicer` 346 lib + 24 integration green, e2e benchy 3/3 green, `bash  target/benchy.vir` **SMOKE-PASS** (211 layers, 81844 instances = +30 vs pre-wall-fix from restored inner-ring walls; bbox z-max 47.88 vs 48.108 because descending odd rings no longer overshoot the part top — more correct, no floating cap).
 
+### CLAIM-162: Narrow-channel squeeze + exterior crispness guard (new plugins, unit-tested, unwired)
+**Status**: CLAIMED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/channel_squeeze.rs` (new: `NarrowChannelSqueezePlugin` boost-to-nominal cap 1.5x on `Perimeter::VariableWidth` only + `ExteriorCrispnessGuardPlugin` outer-width detector + `replace_hook` + 6 regression tests), `crates/tessera-slicer/src/lib.rs` (`pub mod channel_squeeze`)
+**Evidence**: PENDING — `cargo test -p tessera-slicer` focused run (module is registration-free by design: wiring is a separate pipeline-track commit; zero behavior change until registered)
+**Depends**: variable-width role tags (`variable_width.rs`), `SlicerHookStage::PostBrickStack` (`plugin_hooks.rs`)
+**Parallel-with**: pipeline track (disjoint: no pipeline/profile/dag files touched)
+
+### CLAIM-162 VERIFICATION ADDENDUM — VERIFIED
+**Date**: 2026-11-03
+Removed own `use alloc::vec;` (unused-import warning was the only new warning; the 2 remaining `pipeline.rs` warnings are pre-existing, untouched). Gate: `cargo test -p tessera-slicer` **346 lib + 24 integration (5+1+1+4+10+3) all green, 0 failed** — includes the 6 new `channel_squeeze` tests. Module is registration-free (no pipeline/profile/dag files touched), so slicing behavior is unchanged by construction.
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
