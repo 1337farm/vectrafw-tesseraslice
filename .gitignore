@@ -42,6 +42,9 @@ tools/playwright/playwright-report/
 tools/npm-cache/
 tools/chromium-libs/
 tools/prusaslicer/
+tools/wasm-bindgen/
+
+
 tools/.watch-state
 tools/watch_rebuild.log
 tools/.freshness.json

@@ -4,10 +4,23 @@ Everything installs under `tools/` and never touches `/tmp` or the system.
 One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
-bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture
+bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen
 python3 viewer/server.py &     # serve the viewer on :8080
 bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
 ```
+
+##  (Rust WASM viewer — replaces the Three.js CDN viewer)
+
+```bash
+cargo build -p  --target wasm32-unknown-unknown
+tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \
+  target/wasm32-unknown-unknown/debug/.wasm
+python3 -m http.server 8080   # from the repo root (no external hosts)
+# open: http://localhost:8080/
+```
+
+`` is generated app-local (git-ignored). No CDN, no npm,
+no hand-written JS beyond the 60-line module-shim boot in `index.html`.
 
 ## What gets installed, where, and pinned versions
 
@@ -19,6 +32,7 @@ bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
 | Chromium system libs + fonts | Debian bookworm arm64 debs | `tools/chromium-libs/` (ignored) | apt list below |
 | PrusaSlicer CLI | **3.0.0-alpha12** via flathub-beta flatpak (`com.prusa3d.PrusaSlicer//beta`, aarch64) — GitHub has NO 3.0 linux-aarch64 asset; fallback **2.9.2** arm64 deb | `tools/prusaslicer/` (ignored) | wrapper scripts, `config/`, README |
 | Reference fixture | generated | `tests/fixtures/ref_cube.gcode` | the text fixture only |
+| wasm-bindgen CLI | **0.2.130** exactly (must match Cargo.lock wasm-bindgen lib) | `tools/wasm-bindgen/bin` (ignored) | step 6 in `install.sh` |
 
 ## Chromium system libraries (needed to launch headless; fonts are mandatory)
 

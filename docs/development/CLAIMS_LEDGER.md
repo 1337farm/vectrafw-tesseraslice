@@ -1871,4 +1871,24 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-149: native preview solidity + crispness — vertical bead overlap kills coplanar z-fight/light-leak; de-hazed studio lighting
+**Status**: CLAIMED (reserving — implementing now)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `crates/tessera-render/src/slicer_pbr.wgsl`, `crates/vectra-preview/src/main.rs`, `crates/tessera-render/src/lib.rs` (pin test)
+**Evidence**: PENDING — `cargo test -p tessera-render -p vectra-preview -p ` green incl. new overlap pin test; headless `--check` on benchy.vir still parses/flattens.
+**Depends**: CLAIM-140 (native preview), CLAIM-147 (shared render pipeline)
+**Parallel-with**: UI-buttons track (touches only viewer/tools — no shared files; verified `git status` clean of render files)
+
+---
+
+### CLAIM-150:  install + pkg + Node smoke + native parity (CLAIM-147 follow-through)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `tools/install.sh` (step 6), `tools/README.md`, `.gitignore`, `` + `pkg-node/` (generated, ignored)
+**Evidence**: `tools/wasm-bindgen/bin/wasm-bindgen --version` → `0.2.130` (pinned to Cargo.lock lib; tarball-first fast path + cargo fallback in install.sh — source builds trip sandboxed shells). `wasm-bindgen --target web --out-dir ` + `--target nodejs --out-dir ` on `target/wasm32-unknown-unknown/debug/.wasm` → both exit 0; exports present (`init_gpu`, `vir_stats`, `WebCamera`, `pointer_*`). URL grep: zero remote fetches (only localhost serve doc + MDN string inside generated glue). Node smoke on real `viewer/benchy.vir` (10.7 MB): `vir_stats` → 211 layers, 81639 instances, bbox [[79.434,93.500,0.114],[140.288,125.497,48.108]], 474 ms, SMOKE-PASS — EXACT match vs native `./target/debug/vectra-preview --vir viewer/benchy.vir --check` → `loaded 211 layers, 81639 instances`, bbox x=[79.4,140.3] y=[93.5,125.5] z=[0.11,48.11]. Served: `:8080` viewer 200, `:8081` repo root (`/`, pkg js) 200.
+**Depends**: CLAIM-147, CLAIM-147-VERIFY
+**Parallel-with**: CLAIM-149 (touches only tools/.gitignore/ledger — no shared files)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

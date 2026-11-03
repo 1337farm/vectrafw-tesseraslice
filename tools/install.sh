@@ -7,6 +7,8 @@
 #   4. PrusaSlicer CLI            -> tools/prusaslicer/  (3.0.0-alpha12 via flathub-beta
 #                                 flatpak, repo-local; 2.9.2 arm64 deb as fallback)
 #   5. reference fixture          -> tests/fixtures/ref_cube.gcode (regenerated if missing)
+#   6. wasm-bindgen CLI (0.2.130)-> tools/wasm-bindgen/ (repo-local; matches
+#                                 Cargo.lock wasm-bindgen lib for  pkg)
 #
 # Everything lands under tools/ (git-ignored except manifests/scripts/README/fixture).
 # Re-running is cheap: each step skips when its artifact already exists.
@@ -155,6 +157,40 @@ EOF
       log "WARN: could not obtain any PrusaSlicer build (network?) — reference fixture not regenerated"
     fi
   fi
+fi
+
+# ------------------------------------------------------- 6. wasm-bindgen CLI
+# Pinned to the Cargo.lock wasm-bindgen lib (0.2.130) — the CLI minor must
+# match the lib minor or the generated JS glue mismatches at runtime.
+# Used by: cargo build -p  --target wasm32-unknown-unknown, then
+#   tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \
+#     target/wasm32-unknown-unknown/debug/.wasm
+WBGVER="0.2.130"
+WBGDIR="$TOOLS/wasm-bindgen"
+if [ -x "$WBGDIR/bin/wasm-bindgen" ] && "$WBGDIR/bin/wasm-bindgen" --version 2>/dev/null | grep -q "$WBGVER"; then
+  log "wasm-bindgen already installed ($("$WBGDIR/bin/wasm-bindgen" --version))"
+else
+  log "installing wasm-bindgen-cli $WBGVER into $WBGDIR (repo-local)"
+  # Fast path: pinned upstream tarball (source build via cargo install takes
+  # >10 min and trips sandboxed shells; same version either way).
+  case "$(uname -m)" in
+    aarch64|arm64) WBGTRIPLE="aarch64-unknown-linux-gnu" ;;
+    x86_64)        WBGTRIPLE="x86_64-unknown-linux-gnu" ;;
+    *)             WBGTRIPLE="" ;;
+  esac
+  if [ -n "${WBGTRIPLE:-}" ] && curl -sS -m 180 -L \
+      -o "$WBGDIR/wbg.tgz" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WBGVER/wasm-bindgen-$WBGVER-$WBGTRIPLE.tar.gz"; then
+    mkdir -p "$WBGDIR/bin"
+    tar xzf "$WBGDIR/wbg.tgz" -C "$WBGDIR" --strip-components=1 \
+      "wasm-bindgen-$WBGVER-$WBGTRIPLE/wasm-bindgen" \
+      "wasm-bindgen-$WBGVER-$WBGTRIPLE/wasm-bindgen-test-runner"
+    mv "$WBGDIR/wasm-bindgen" "$WBGDIR/wasm-bindgen-test-runner" "$WBGDIR/bin/"
+    rm "$WBGDIR/wbg.tgz"
+  else
+    # Fallback: build from source (slow).
+    cargo install wasm-bindgen-cli --version "$WBGVER" --root "$WBGDIR"
+  fi
+  log "installed: $("$WBGDIR/bin/wasm-bindgen" --version)"
 fi
 
 # ------------------------------------------------------- 5. reference fixture
