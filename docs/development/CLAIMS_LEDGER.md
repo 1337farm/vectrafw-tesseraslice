@@ -1860,4 +1860,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-147
 **Parallel-with**: None
 
+### CLAIM-148: L41 wedge closeout — hole wall already restored by CLAIM-143; gap-wall plan withdrawn (analysis, no code change)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: none (analysis only; working-tree patch reverted, tree clean)
+**Evidence**: The inter-island gap-wall + skin-suppression patch (pre-pass pairing solid↔solid islands, `88_000+` tag, skin-covered-by-gap-wall veto) was built against a stale baseline and is a proven no-op on real geometry — reverted, not committed. (1) Stale-baseline proof: `/home/fff/pw/L41.tsv` (06:00) predates `0753dfd` (L25 miter containment + hole mirror, 17:52); post-fix dump `/home/fff/pw/L41_after.tsv` (19:45) contains the void-3 `HoleOuter` wall `n=104 len=121.3 bbox=[81.1,116.2]x[98.0,122.0]` that the stale file lacked. (2) Neutrality proof by code reading: on L41 the solid↔solid pairing can never fire (only even-depth pair is hull+island2, far apart; measured hull→void-3 `2.17–2.22 mm`, residual `1.75–1.80` vs `[0.2,0.7]` gate); with zero gap beads the `88_000+` suppression predicate is identically false — confirmed by measurement (skin beads `232/232` identical, skin len unchanged). (3) Veto probe (throwaway `debug_l41`, deleted): void-3 wall generates (`n=96` + outer bound, raw offset ok) and passes the generating-pass veto `0/96` bad verts, `0` bad mids — the wall was killed pre-`0753dfd` by uncontained miter/hairpin geometry, already fixed. (4) Suppression blast-radius measurement rejects the broad fix: `176/232` L41 skin beads (`66.2/106.4 mm`) sit fully inside some wall envelope (`129` by `HoleOuter` alone) — skin-under-wall is bonding by design (CLAIM-144 wall-band exclusion), so dropping covered skin would gut solid layers. (5) Residual geometry needs no wall: `2.17 − 1.68 (4 hull rings) − 0.42 (hole wall) = 0.07 mm`. Remaining 30 wedge 2-pt specks sit on the hole-wall band (`29/30` within `0.21 mm`, all nearest `HoleOuter`), tolerated by the Q4 wall-band rule; `ray_probe` (CLAIM-146) says the strip is solid `23/23`. Ref (aligned) wedge `TOTAL 98.4 mm` walls-only vs ours now hull-4-rings + hole wall + fragments. Pre-existing unrelated `viewer/index.html` working-tree polish left untouched (not this track's file); the throwaway `debug_l41.rs` probe was deleted. Gate: `cargo test -p tessera-slicer --lib` **333/0** at HEAD (this track's edits fully reverted) this session.
+**Depends**: CLAIM-143 (hole-wall restoration), CLAIM-144 (wall-band exclusion), CLAIM-146 (solidity proof)
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

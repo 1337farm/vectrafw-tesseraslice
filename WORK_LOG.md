@@ -238,3 +238,8 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - **Step 3 (tools, AGENT-C)**: PrusaSlicer real **2.9.2 arm64** in git-ignored `tools/prusaslicer/` (no 3.0 aarch64 asset exists), `tests/fixtures/ref_cube.gcode` (3836 lines / 94,049 bytes), `.gitignore` tools block, `tools/README.md`, app-local Playwright 1.64.1 + `tools/run_ui_gate.sh` — CLAIM-122.
 - **Step 5 (docs, AGENT-D)**: freeze-baseline correction (df22d9a, not b0ff6bd; FROZEN_TREE.md history untouched) — CLAIM-120; verification addendum with full command×counts×exit-code table — CLAIM-123; this log + `docs/development/WORK_LOG.md` + `docs/development/TODO.md` updated.
 - Still blocked: benchy nightly promotion (until deck 41-45 signal-loss resolves), 2 stale e2e assertions in tests/test_3d_benchy_pipeline.rs (awaiting tests owner), hardware-rig items.
+## 2026-11-03 — L41 wedge closeout (CLAIM-148, analysis only)
+
+- Gap-wall + skin-suppression patch reverted uncommitted: built against stale pre-0753dfd dump; solid↔solid pairing never fires on L41 (residual 1.75-1.80 vs gate 0.2-0.7); void-3 HoleOuter (n=104, 121.3mm) already restored by CLAIM-143 miter fix.
+- Broad skin suppression rejected by measurement: 176/232 skin beads sit in wall envelopes (bonding by design, CLAIM-144). Residual strip 0.07mm needs no wall; 30 wedge specks ride the hole-wall band (gates tolerate).
+- Tree clean of this track's edits (pre-existing unrelated `viewer/index.html` polish left untouched); `cargo test -p tessera-slicer --lib` 333/0. Ledger: CLAIM-148.
