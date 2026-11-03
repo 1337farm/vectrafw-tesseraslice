@@ -1999,4 +1999,8 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-159 (L0 solid), CLAIM-118 (solid intervals), CLAIM-143/144
 **Parallel-with**: viewer-retirement track (disjoint files; its staged viewer/ deletions + tools rewrites untouched by this claim)
 
+### CLAIM-161 COLLISION NOTE (append-only correction, no entries modified)
+**Date**: 2026-11-03
+Two distinct VERIFIED claims share the number 161: (a) `e1406fe` viewer-retirement (Antigravity: legacy Three.js app deleted, HIL to `tools/hil`, vir to `target/`), and (b) `ce17ce9` L0/L1 wall-bond fix (AUTO: inner rings restored, veto clips, brick lower-seam chaining). Both stand as written; numbering collision is administrative only. The next new claim is **CLAIM-162**. Post-fix re-verification on the combined tree: `cargo test -p tessera-slicer` 346 lib + 24 integration green, e2e benchy 3/3 green, `bash  target/benchy.vir` **SMOKE-PASS** (211 layers, 81844 instances = +30 vs pre-wall-fix from restored inner-ring walls; bbox z-max 47.88 vs 48.108 because descending odd rings no longer overshoot the part top — more correct, no floating cap).
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
