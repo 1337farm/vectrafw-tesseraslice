@@ -2047,4 +2047,13 @@ Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 
 **Depends**: CLAIM-036 (segment-vs-mesh gate lineage), CLAIM-146 (ray_probe parity)
 **Parallel-with**: render role-color track (CLAIM-164, disjoint files)
 
+### CLAIM-166: WebGPU adapter chain — HighPerf→LowPower→surface-less probe + navigator.gpu gate
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (adapter chain), `` (navigator.gpu + secure-context gate with recipe)
+**Evidence**: User report `no WebGPU adapter: NotFound BROWSER_WEBGPU` on a WebGPU-capable browser. Old code tried HighPerformance+surface only with force_fallback true — single-GPU/integrated laptops and surface-incompatible canvases all collapsed into one NotFound. Fix tries HighPerf+surface → LowPower+surface → surface-less probe, reporting which legs missed and whether a bare adapter exists (distinguishes "no WebGPU in browser" from "WebGPU present, canvas incompatible": new profile/default GPU flags/`--disable-gpu` off/http://localhost/chrome://gpu). JS gate checks `navigator.gpu` + protocol/secure-context before wasm, with the same recipe. Gates: `cargo test -p  --lib` 18/0, `cargo check --target wasm32-unknown-unknown` clean, pkgs rebuilt, `bash  target/benchy.vir` SMOKE-PASS (hdr:true/samples:4, 211/81844, layer 5/6/all, ERRORS 0).
+**Depends**: CLAIM-164 (fallback + errors)
+**Parallel-with**: none (web-only hunks)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
