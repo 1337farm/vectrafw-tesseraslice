@@ -4,8 +4,8 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
 
 ## Hard constraints (non-negotiable)
 - **No externally hosted assets, ever.** No CDN scripts, stylesheets, fonts,
-  images, WASM, or any other network-fetched third-party resource — in the
-  viewer, docs, tests, tooling, or firmware. Every asset must be vendored in
+  images, WASM, or any other network-fetched third-party resource — in
+  docs, tests, tooling, or firmware. Every asset must be vendored in
   the repo (or generated at build time from vendored inputs) and loaded from
   local paths only. New code that introduces a remote URL (including
   `<script src>`, `@import`, `fetch(` to a third party, or a package install
@@ -16,10 +16,11 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
   surface, buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like
   `wgpu`, `bytemuck`) and native `.wgsl` files in `crates/tessera-render` /
   ``.
-- The legacy browser viewer (`viewer/`, restored 2026-11-02 because it is the
-  working app) is **frozen**: critical fixes only, no new features, no new JS
-  dependencies. It is removed for good once `` reaches parity. The
-  desktop target is abandoned (out of the workspace); ``
+- The legacy browser viewer (`viewer/`, Three.js r128 via CDN) was deleted
+  2026-11-03 by explicit user directive once `` reached interactive
+  parity (browser SMOKE-PASS). Do not recreate it. Its HIL/fault lab survives
+  at `tools/hil/` (vendored `hil.html` + `hil.wasm` + firmware `.bin`s).
+  The desktop target is abandoned (out of the workspace); ``
   (Rust → WASM + wgpu WebGPU) is the single app path.
 
 ## Operating principles (read once, obey always)

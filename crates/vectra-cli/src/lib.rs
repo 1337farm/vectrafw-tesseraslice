@@ -4,8 +4,8 @@
 pub mod virtual_twin;
 
 /// Maximum chord-to-curve deviation (mm) allowed when emitting streaming preview
-/// chords. Mirrors `viewer/spline_tess.js` so the live SSE preview is exactly as
-/// smooth as the final `.vir` render (0.045 mm is ~1/8 of a 0.4 mm nozzle and
+/// chords. Matches the web viewer contract (straight packet endpoints), so the
+/// live preview is exactly as smooth as the final `.vir` render (0.045 mm is ~1/8 of a 0.4 mm nozzle and
 /// far below one screen pixel at normal preview zoom).
 pub const PREVIEW_CHORD_FLATNESS_MM: f32 = 0.045;
 

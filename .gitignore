@@ -32,7 +32,7 @@ core.*
 tmp/
 test_output/
 # Local tooling / external artifacts — installed, never committed.
-# Committed from tools/: README.md, install.sh, run_ui_gate.sh, regen_ref_cube.sh,
+# Committed from tools/: README.md, install.sh, .sh, .cjs, regen_ref_cube.sh,
 # prusa-slicer wrappers + config, playwright package.json + package-lock.json,
 # check_fresh.py, watch_rebuild.py, serve.sh. Everything else ignored.
 tools/playwright/node_modules/

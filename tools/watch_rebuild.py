@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Watch Rust sources and auto-rebuild stale artifacts (CLI + benchy.vir + web pkg).
 
-The stale-binary incident (viewer served a pre-skin-fix .vir for a day
+The stale-binary incident (a pre-skin-fix .vir was served for a day
 because target/release/vectra-cli predated the sources) must not recur:
 this loop polls crate mtimes every few seconds and, after a quiescence
 window with no further edits, rebuilds whatever is stale:
 
 - CLI side (non-web sources changed): `cargo build --release -p vectra-cli`
-  and regenerate `viewer/benchy.vir` with the exact command
-  viewer/server.py streams. The viewer itself needs no changes
-  (static files + no-cache).
+  and regenerate `target/benchy.vir` (ex-`viewer/benchy.vir`; the legacy
+  viewer is deleted — the smoke harness loads the .vir by local path).
 - Web side ( changed): `cargo build -p 
   --target wasm32-unknown-unknown` (dev profile, seconds) + `wasm-bindgen
   --target web` into ``. Web edits never trigger the
@@ -19,10 +18,10 @@ Freshness split lives in tools/check_fresh.py (`cli_reasons` / `web_reasons`).
 
 Usage:
     python3 tools/watch_rebuild.py [--once] [--dry-run] [--interval S] [--quiet-period S]
-    tools/watch_rebuild.py --once        # build-if-stale once, then exit (serve.sh path)
+    tools/watch_rebuild.py --once        # build-if-stale once, then exit
     tools/watch_rebuild.py --once --dry-run  # report what WOULD happen, change nothing
 
-    bash tools/serve.sh                  # watcher in background + viewer server
+    python3 tools/watch_rebuild.py &       # watcher in background (no server needed)
 
 State: in-memory only (a restart rebuilds if stale — safe default).
 Logs to stdout and tools/watch_rebuild.log (git-ignored).
@@ -68,10 +67,10 @@ def rebuild_once(dry=False):
         tail = (res.stderr or "")[-2000:]
         log("BUILD FAILED (exit %d), keeping old binary:\n%s" % (res.returncode, tail))
         return False
-    log("build ok in %.0fs; regenerating viewer/benchy.vir ..." % (time.time() - t0))
+    log("build ok in %.0fs; regenerating target/benchy.vir ..." % (time.time() - t0))
     cli = os.path.join(REPO, "target", "release", "vectra-cli")
     stl = os.path.join(REPO, "tests", "fixtures", "3d_benchy.stl")
-    vir = os.path.join(REPO, "viewer", "benchy.vir")
+    vir = os.path.join(REPO, "target", "benchy.vir")
     res = run([cli, "optimize", stl, vir, "fast prototype, structural", "--stream"])
     if res.returncode != 0:
         log("vir regen FAILED (exit %d): %s" % (res.returncode, (res.stderr or "")[-1000:]))

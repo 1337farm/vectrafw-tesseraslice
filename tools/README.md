@@ -5,8 +5,8 @@ One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
 bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen
-python3 viewer/server.py &     # serve the viewer on :8080
-bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
+python3 -m http.server 8081 &  # serve the repo root (web app + HIL lab)
+bash      # headless-Chromium smoke for the WASM viewer
 ```
 
 ##  (Rust WASM viewer — replaces the Three.js CDN viewer)
@@ -15,8 +15,9 @@ bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
 cargo build -p  --target wasm32-unknown-unknown
 tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \
   target/wasm32-unknown-unknown/debug/.wasm
-python3 -m http.server 8081   # from the repo root, :8080 is the viewer server
-# open: http://localhost:8081/
+python3 -m http.server 8081   # from the repo root
+# open: http://localhost:8081/   (the app)
+# open: http://localhost:8081/tools/hil/hil.html             (HIL + fault lab)
 ```
 
 `` is generated app-local (git-ignored). No CDN, no npm,
@@ -33,7 +34,7 @@ export LD_LIBRARY_PATH=$PWD/tools/chromium-libs/root/usr/lib/$A-linux-gnu${LD_LI
 export FONTCONFIG_FILE=$PWD/tools/chromium-libs/fonts.conf
 export NODE_PATH=$PWD/tools/playwright/node_modules
 export PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers
-node  [viewer/benchy.vir]   # exit 0 = SMOKE-PASS
+node  [target/benchy.vir]   # exit 0 = SMOKE-PASS
 ```
 
 ## What gets installed, where, and pinned versions
@@ -62,19 +63,18 @@ libavahi-client3 libavahi-common3
 
 As root: `apt-get install -y <list>`. Unprivileged (this container): `tools/install.sh`
 downloads the .debs (`apt-get install --print-uris`) and extracts them with `dpkg -x`
-into `tools/chromium-libs/root`, and `tools/run_ui_gate.sh` prepends
+into `tools/chromium-libs/root`, and `` prepends
 `tools/chromium-libs/root/usr/lib/<arch>` to `LD_LIBRARY_PATH` and points
 `FONTCONFIG_FILE` at `tools/chromium-libs/fonts.conf`. A caller-set
 `LD_LIBRARY_PATH`/`FONTCONFIG_FILE`/`PW_LIBS_DIR` always wins.
 
 ## Staying fresh — auto-rebuild watcher (never serve a stale binary again)
 
-The viewer streams `target/release/vectra-cli`, so a stale binary serves stale
-slices (this bit us: the viewer showed a pre-skin-fix `benchy.vir` for a day).
-Two tools close the loop:
+A stale release binary once served a stale `.vir` for a day. Two tools close
+the loop:
 
 ```bash
-bash tools/serve.sh                    # watcher (bg) + viewer server (fg)
+python3 tools/watch_rebuild.py &      # watcher loop (no server needed)
 python3 tools/check_fresh.py           # exit 0 fresh / 1 stale (gates, cron)
 python3 tools/check_fresh.py --json    # machine-readable report
 python3 tools/watch_rebuild.py --once  # build-if-stale + .vir refresh, then exit
@@ -83,35 +83,35 @@ python3 tools/watch_rebuild.py --once  # build-if-stale + .vir refresh, then exi
 - `tools/watch_rebuild.py` polls crate mtimes (2 s, `crates/*/src/**/*.rs` +
   manifests only — never `target/`), waits for 8 s of edit quiescence, then
   rebuilds whatever `tools/check_fresh.py` reports stale — split by side:
-  non-web edits → `cargo build --release -p vectra-cli` + `viewer/benchy.vir`
+  non-web edits → `cargo build --release -p vectra-cli` + `target/benchy.vir`
   refresh; `` edits → wasm dev build (seconds) +
   `wasm-bindgen` pkg refresh. Web edits never trigger the minutes-long
   release CLI build. Build failures are logged and the old artifacts kept
-  (never break a running viewer). Missing `wasm-bindgen` skips only the web
+  (never break a running app). Missing `wasm-bindgen` skips only the web
   side (run `tools/install.sh` step 6).
 - `tools/check_fresh.py` compares mtimes only (no build): CLI side (release
   binary + `.vir` vs all non-web sources) and web side (wasm + `pkg/` vs
    sources). Exit 1 names the stale input.
 - `tools/serve.sh` starts both; Ctrl-C stops the server and the watcher.
 
-What is (and isn't) watched: Rust sources + manifests only. `viewer/*.html/js`
-are served from disk with no-cache (always fresh on reload). `benchy.vir` is
-refreshed by the watcher after every successful build.
+What is (and isn't) watched: Rust sources + manifests only. `target/benchy.vir`
+is refreshed by the watcher after every successful build (the smoke harness
+loads it by local file path).
 
-## Playwright
+## Playwright (web gate only)
 
 ```bash
 npm --prefix tools/playwright ci --cache tools/npm-cache      # lockfile-pinned install
 PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
   npx --prefix tools/playwright playwright install chromium    # browser, repo-local
-bash tools/run_ui_gate.sh                                       # the gate (needs :8080 up)
+bash                                         # the gate (needs repo root on :8081)
 ```
 
-`tools/run_ui_gate.sh` sets `NODE_PATH` + `PLAYWRIGHT_BROWSERS_PATH` app-locally and runs
-`viewer/tests/ui_automation.js` (env overrides: `VIEWER_URL`, `SHOTS_DIR`, `BENCHY_VIR`).
-Last green: 27/27 checks, exit 0, zero console/page errors.
+`` sets `NODE_PATH` + `PLAYWRIGHT_BROWSERS_PATH` app-locally and runs
+`` (env overrides: `WEB_URL`, `VIR` path, `WEB_ATTEMPTS`).
+Last green: SMOKE-PASS, exit 0, zero console/page errors.
 
-## PrusaSlicer CLI (reference slicer for the comparison pane)
+## PrusaSlicer CLI (reference slicer for audits)
 
 Preferred — **3.0.0-alpha12** via the flathub **beta** remote (aarch64 build exists there;
 GitHub releases ship no 3.0 linux-aarch64 asset):
@@ -152,6 +152,7 @@ Gotchas:
 ## Git hygiene
 
 `.gitignore` covers `tools/playwright/{node_modules,browsers,test-results,playwright-report}`,
-`tools/npm-cache/`, `tools/chromium-libs/`, `tools/prusaslicer/`. Committed from `tools/`:
-`README.md`, `install.sh`, `run_ui_gate.sh`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
-`prusaslicer/prusa-slicer{,-3x}` wrappers + `prusaslicer/config/`.
+`tools/npm-cache/`, `tools/chromium-libs/`, `tools/prusaslicer/`, `tools/wasm-bindgen/`,
+`` (generated glue). Committed from `tools/`:
+`README.md`, `install.sh`, `.sh`, `.cjs`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
+`prusaslicer/prusa-slicer{,-3x}` wrappers + `prusaslicer/config/`, `hil/hil.html`, `hil.wasm`, firmware `.bin`s.

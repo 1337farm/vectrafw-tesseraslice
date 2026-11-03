@@ -1981,4 +1981,13 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-155/157/158 (smoke harness), CLAIM-159 (solid fix changes instance count 81639 -> 81814, hence the floor)
 **Parallel-with**: slicer solid track (CLAIM-159, disjoint files)
 
+### CLAIM-161: Legacy viewer deleted cleanly; HIL preserved; tooling rewired to target/benchy.vir
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `viewer/` deleted (33 tracked files: app, tests, server, docs, `.gz` caches, errors log); HIL set `git mv` → `tools/hil/` (history kept: hil.html, hil.wasm, 3 firmware bins); `viewer/benchy.vir` → `target/benchy.vir` (untracked build output, watcher-regenerated); `tools/serve.sh` + `tools/run_ui_gate.sh` deleted (stack dead); rewired: `tools/watch_rebuild.py`, `tools/check_fresh.py`, `` (new default), `tools/README.md`, `.gitignore` comment, `AGENTS.md` (freeze rule → deletion record, asset rule de-viewered), `crates/vectra-cli/src/lib.rs:7` (1-line comment: contract now matches the web viewer, not the deleted `spline_tess.js`)
+**Evidence**: `python3 tools/watch_rebuild.py --once` → release rebuilt in 98 s, `target/benchy.vir` regenerated 10.8 MB; `python3 tools/check_fresh.py` → FRESH both sides; `bash ` → SMOKE-PASS exit 0 first attempt (gpu hdr:true/samples:4, fresh vir 211 layers/81844 inst, layer 5/6/all stepping, ERRORS(0)); `:8080` server process killed, `:8081` repo root still serves app + HIL. `viewer/benchy.vir` had zero uncommitted diff (clean at HEAD); render-track viewer polish (if any) lives in git history. HIL verified present at `tools/hil/` with relative `hil.wasm` fetch intact (line `hil.html:687` moves with it). lib.rs carries the slicer track's uncommitted hunks — my change is the 1 comment line only.
+**Depends**: CLAIM-147/150/154/157/158 (web app + gates), user directive 2026-11-03 (deletion)
+**Parallel-with**: slicer/render tracks (their files untouched; their viewer edits, if any, superseded by deletion per directive)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

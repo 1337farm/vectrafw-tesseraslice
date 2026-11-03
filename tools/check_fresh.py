@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-shot freshness check: release CLI + benchy.vir AND wasm viewer pkg.
 
-- CLI side: is target/release/vectra-cli (and viewer/benchy.vir) newer than
+- CLI side: is target/release/vectra-cli (and target/benchy.vir) newer than
   every Rust source that feeds it (all crates EXCEPT )?
 - Web side: are the wasm artifact + 
   newer than the  sources?
@@ -100,7 +100,7 @@ def newest_source(paths=None):
 def check():
     """Return (fresh_bool, report_dict). Both sides must be fresh."""
     cli_bin = os.path.join(REPO, "target", "release", "vectra-cli")
-    vir_file = os.path.join(REPO, "viewer", "benchy.vir")
+    vir_file = os.path.join(REPO, "target", "benchy.vir")
     wasm_file = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", ".wasm")
     pkg_js = os.path.join(REPO, "crates", WEB_CRATE, "pkg", ".js")
     cli_src_path, cli_src_mtime = newest_source(cli_source_files())
@@ -127,7 +127,7 @@ def check():
     elif cli_src_mtime > bin_mtime:
         cli_reasons.append("source newer than binary: %s" % os.path.relpath(cli_src_path or "?", REPO))
     if vir_mtime == 0.0:
-        cli_reasons.append("missing viewer/benchy.vir")
+        cli_reasons.append("missing target/benchy.vir")
     elif bin_mtime > 0.0 and vir_mtime < bin_mtime:
         cli_reasons.append("benchy.vir older than vectra-cli binary")
     web_reasons = []
@@ -168,8 +168,8 @@ def main(argv):
             print("STALE:")
             for r in report["reasons"]:
                 print("  -", r)
-            print("Run: bash tools/serve.sh   (builds, refreshes .vir, serves)")
-            print("  or: python3 tools/watch_rebuild.py --once")
+            print("Run: python3 tools/watch_rebuild.py --once   (builds, refreshes .vir)")
+            print("  or: python3 tools/watch_rebuild.py &          (watch loop, no server needed)")
             print("  web pkg: cargo build -p  --target wasm32-unknown-unknown &&")
             print("    tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \\")
             print("      target/wasm32-unknown-unknown/debug/.wasm")
