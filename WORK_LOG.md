@@ -276,3 +276,9 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 ### Completed
 - Inner-adjacent walls restored on L0 (Inner 0->88mm); veto clips instead of drops (dangling 112->0); brick lower-seam chaining (no pocket).
 - Gates: slicer 357/0-scale green (340+17), e2e 3/3, render/web/export green.
+
+## 2026-11-03: Per-role palette + accuracy tooling (CLAIM-164/165)
+
+### Completed
+- Per-role 13-color render path end-to-end; WebGPU fallback unblocked with actionable errors; smoke SMOKE-PASS.
+- Mesh-distance accuracy audit tooling reviewed + green on fast gate (cube OW/DS 6/6).

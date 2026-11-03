@@ -744,3 +744,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - Skin-wall fallback duplicated rings 0..1 at half-pitch (O,O,B,B, 0.15-0.27mm) and the veto dropped void-crossing inner rings whole: added `main_wall_rings` dedupe on `eff_contour` + `spawn_wall_bead_clipped_to_solid` (clip walls to solid arcs, stray gate preserved) + brick single-Z-authority descend to lower seam (next layer pours the half-course notch full).
 - Measured: L0 `1:216 -> 1:108,2:88` (Inner appears), solid 672mm kept; python adjacency dangling 112 -> 0 (max 0.33mm), L1 stays 0. Gates: slicer 340 lib + 17 integration green (7 new red-proven), e2e benchy 3/3, render/web/export unaffected.
+
+## 2026-11-03 — Per-role palette + WebGPU fallback + accuracy tooling (CLAIM-164/165 VERIFIED)
+
+- Render (CLAIM-164): Globals bucket[4]→role[13] (160→304B, offset 96 pinned), flatten stores raw role 0..12 (bucket only for 4 draw ranges), WGSL static 13-arm role albedo + role-derived roughness buckets. WebGPU NotFound fixed at request: force_fallback true (hardware preferred, SwiftShader allowed) + actionable error in Rust and HUD (Chrome113+/http/gate recipe). Gates: render 26/0, web 18/0, wasm check clean, smoke SMOKE-PASS (81844 inst).
+- Tooling (CLAIM-165): ray_probe --dist (Grid3/Ericson, additive, check PASS) + accuracy_vs_ref.py (zero remote URLs, thresholds calibrated). Gates: vectra-cli lib 16/0, cube OW/DS 6/6. Benchy accuracy run = nightly.

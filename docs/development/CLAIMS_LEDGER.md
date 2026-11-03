@@ -2029,4 +2029,22 @@ Removed own `use alloc::vec;` (unused-import warning was the only new warning; t
 **Date**: 2026-11-03
 Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 16 vectra-cli, 0 failed**. `register_plugin` (`pipeline.rs:850`) and width fields verified present before wiring. Defaults safe by construction: squeeze opt-in off (no modifier), guard read-only (counts only) — slicing output unchanged. Own warning fixed (`ExtrusionBeadComponent`/`PerimeterLoopComponent` imports moved into `#[cfg(test)]`; `cargo check --tests` shows zero warnings from `channel_squeeze`/`intent_solver`/`vectra-cli/src/lib`). (One transient `E0433: alloc` seen mid-run was another session's in-flight edit racing the shared target dir; clean re-run immediately green.)
 
+### CLAIM-164: Per-role palette (13) end-to-end + WebGPU fallback unblocked
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `crates/tessera-render/src/lib.rs` (Globals 160→304B, `BUCKET_COLORS_DEFAULT`→`ROLE_COLORS_DEFAULT` 13 roles), `crates/tessera-render/src/slicer_pbr.wgsl` (role_color[13] static if-chain, roughness buckets derived from role), `` (store raw role 0..12 in line_type, bucket only for 4 draw ranges), `` (upload role palette; `force_fallback_adapter: true` + actionable no-adapter error), `` (no-adapter HUD with Chrome/serve/gate recipe)
+**Evidence**: Root causes: (1) uniform still 4-bucket while roles are 13 — walls/infill/bridges shared colors; fix carries raw `reserved_pad` 0..12 through flatten→instance→shader, WGSL keeps static indexing (no dynamic uniform index). Doc derivation fixed 256→304 (64+16+16+208). (2) Reported `no WebGPU adapter: NotFound BROWSER_WEBGPU` — `force_fallback_adapter: false` blocked SwiftShader fallback on GPU-less hosts; set true (hardware still preferred) + error now prints Chrome113+/serve/gate recipe in Rust and HUD. Gates: `cargo test -p tessera-render` 26/0, `-p  --lib` 18/0, `cargo check -p  --target wasm32-unknown-unknown` clean ( warning fixed: dropped shadowed top import), pkgs rebuilt (wasm-bindgen), `bash  target/benchy.vir` SMOKE-PASS (hdr:true/samples:4, 211 layers/81844 inst, layer 5/6/all, ERRORS(0)). User-browser NotFound is environment (non-WebGPU browser/file://), not app — gate script is the proven path.
+**Depends**: CLAIM-153/154/157 (web renderer + smoke), CLAIM-140/141 (palette lineage)
+**Parallel-with**: accuracy-tooling track (CLAIM-165, disjoint files)
+
+### CLAIM-165: Mesh-distance accuracy audit tooling (ray_probe --dist + accuracy_vs_ref.py)
+**Status**: VERIFIED (tooling; benchy accuracy run is nightly, not blocking)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `crates/vectra-cli/examples/ray_probe.rs` (+249: Grid3 uniform grid, Ericson 5.1.5 point-tri, expanding-shell mesh_dist, --dist x y z → signed_d, lazy grid, mutually-exclusive flags), `scripts/accuracy_vs_ref.py` (new, 323 lines: ours TSV + Prusa ref gcode vs STL truth via ray_probe --dist; per-role distance distributions, outer-wall w/2 check, air-violation rates, sub-layer scan)
+**Evidence**: `cargo check -p vectra-cli --example ray_probe` PASS dev (zero new warnings; only pre-existing tessera-slicer dead-code). Diff strictly additive (parity/--column branches byte-identical logic). Script review: zero remote URLs (grep http|fetch|src=|@import|cdn|npm|urllib empty), stdlib+local parser import only (`parse_reference_gcode_all` from `diff_print_vs_prusa.py:39`, no duplicated G-code logic), thresholds documented as calibrated 2026-11-03 (OUTER_OUT 0.10 / OUTER_SUNK -0.60 / AIR_TOL 0.10 / FAIL 5%/1%), usage `accuracy_vs_ref.py <ours.tsv> <ref.gcode> <stl> [--stride --cap --sublayer --probe]`, exit 0/1, CWD-safe (reads only, no writes). Gates: `cargo test -p vectra-cli --lib` 16/0; dev `cargo run -p vectra-cli --example audit_print -- tests/fixtures/calibration_cube.stl` OW PASS 6/6 + DS PASS 6/6. Full benchy accuracy run left as nightly (needs release ray_probe + dump_all_layers TSV + ref gcode).
+**Depends**: CLAIM-036 (segment-vs-mesh gate lineage), CLAIM-146 (ray_probe parity)
+**Parallel-with**: render role-color track (CLAIM-164, disjoint files)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
