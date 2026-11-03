@@ -3,12 +3,11 @@
  * Playwright UI automation for the VectraFW Thermal HIL Visualizer.
  *
  * Verifies, against a running viewer (default http://localhost:8080/):
- *   boot (.vir fallback load, WebGL renderer), comparison mode toggle,
- *   reference loading via the hidden file input, layer sync to the
- *   reference pane, diff mode + swap + contrast + Escape, sync-views
- *   clickability, mobile (390px) topbar overflow "⋯" menu, overlap
- *   geometry between shared and pane topbars, page horizontal overflow,
- *   server-side /api/errors, and console/page errors.
+ *   boot (.vir fallback load, WebGL renderer), STL ghost overlay
+ *   (/api/model.stl), mobile (390px) topbar overflow "⋯" menu,
+ *   page horizontal overflow, server-side /api/errors, and console/page errors.
+ *   (Reference/G-code split view was removed; G-code diffing lives in
+ *   scripts/diff_* + tests/fixtures, not in the viewer.)
  *
  * Setup (once, APP-LOCAL in tools/ — never /tmp, never system-wide):
  *   npm --prefix tools/playwright install
@@ -57,7 +56,7 @@ function rec(name, ok, detail) {
     args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--no-sandbox'],
   });
   // Wide desktop viewport: at narrower widths the topbar legitimately overflows
-  // into the ⋯ menu, which would hide #btn-comparison-mode (tested at 390px below).
+  // into the ⋯ menu (tested at 390px below).
   const page = await browser.newPage({ viewport: { width: 1680, height: 1000 } });
   // SwiftShader frames are slow — screenshots need the compositor idle, so they
   // are non-fatal (a timeout must not abort the logic checks)
@@ -105,60 +104,14 @@ function rec(name, ok, detail) {
   await page.waitForTimeout(300);
   await shot('01_desktop_boot.png');
 
-  // T2: comparison mode toggle (DOM click; hit-test separately below)
-  const hitCompare = await hitTest('#btn-comparison-mode');
-  rec('compare: #btn-comparison-mode passes elementFromPoint hit-test', hitCompare.hit && hitCompare.pointerEvents !== 'none', JSON.stringify(hitCompare));
-  await click('#btn-comparison-mode');
-  await page.waitForTimeout(400);
-  rec('compare: container has comparison-mode', await page.evaluate(() => document.getElementById('viewport-container').classList.contains('comparison-mode')));
-  rec('compare: secondary pane visible', await page.evaluate(() => { const el = document.getElementById('viewport-secondary'); return !!(el && el.offsetParent !== null); }));
-  rec('compare: secondary renderer initialized (renderer2)', await page.evaluate(() => typeof refRenderer !== 'undefined' && !!refRenderer));
-  await shot('02_desktop_compare.png');
-
-  // T3: load reference .vir through the hidden file input
-  await page.setInputFiles('input[type=file]', BENCHY_VIR);
-  await page.waitForFunction(() => typeof refLoaded !== 'undefined' && refLoaded, null, { timeout: 15000 }).catch(() => {});
-  const refLoaded = await page.evaluate(() => typeof refLoaded !== 'undefined' && refLoaded);
-  rec('reference: refLoaded after loading benchy.vir', refLoaded, `layers=${await page.evaluate(() => refLayers.length)}`);
-  const refLabel = await page.evaluate(() => { const el = document.querySelector('#viewport-secondary .viewport-label'); return el ? el.textContent : ''; });
-  rec('reference: secondary label shows file + synced range', /benchy\.vir/.test(refLabel), refLabel);
-  await shot('03_desktop_compare_loaded.png');
-
-  // T4: layer sync — move the layer slider, expect the reference label range to follow
-  await page.evaluate(() => {
-    const s = document.getElementById('layer-slider');
-    s.value = Math.floor((parseInt(s.max) || 0) * 0.5);
-    s.dispatchEvent(new Event('input', { bubbles: true }));
-    syncReferenceLayers(false); // rAF loop is frozen in tests — drive sync directly
-  });
-  await page.waitForTimeout(300);
-  const lbl2 = await page.evaluate(() => { const el = document.querySelector('#viewport-secondary .viewport-label'); return el ? el.textContent : ''; });
-  rec('layer sync: secondary label updated to ~half range', /L \d+–\d+/.test(lbl2), lbl2);
-
-  // T5: diff mode + swap + contrast + overlay into primary scene
-  await click('#btn-vp-diff');
-  await page.waitForTimeout(300);
-  await page.evaluate(() => updateDiffOverlay()); // rAF frozen — apply overlay now
-  rec('diff: vp-diff class on container', await page.evaluate(() => document.getElementById('viewport-container').classList.contains('vp-diff')));
-  rec('diff: body vp-diff-active', await page.evaluate(() => document.body.classList.contains('vp-diff-active')));
-  rec('diff: swap/contrast buttons visible', await page.evaluate(() => {
-    const a = document.getElementById('btn-swap-compare'), b = document.getElementById('btn-contrast-diff');
-    return !!(a && b && a.offsetParent !== null && b.offsetParent !== null);
-  }));
-  rec('diff: reference group overlaid into primary scene', await page.evaluate(() => typeof refToolpathGroup !== 'undefined' && refToolpathGroup.parent === scene));
-  await click('#btn-swap-compare');
-  rec('diff: swap toggles diffSwap', await page.evaluate(() => diffSwap === true));
-  await click('#btn-contrast-diff');
-  rec('diff: contrast toggles diffContrast', await page.evaluate(() => diffContrast === true));
-  await shot('04_desktop_diff.png');
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(200);
-  rec('diff: Escape exits to normal', await page.evaluate(() => !document.getElementById('viewport-container').classList.contains('vp-diff')));
-
-  // T6: sync-views toggle is clickable
-  await click('#btn-sync-views');
-  rec('sync: btn-sync-views clickable, toggles cameraSyncEnabled', await page.evaluate(() => cameraSyncEnabled === false));
-  await click('#btn-sync-views');
+  // T2: reference split view removed — assert absence, STL ghost present instead.
+  // (G-code diffing lives in scripts/diff_* + tests/fixtures, not in the viewer.)
+  rec('no-compare: secondary pane removed', await page.evaluate(() => !document.getElementById('viewport-secondary')));
+  rec('no-compare: compare/diff buttons removed', await page.evaluate(() => !document.getElementById('btn-comparison-mode') && !document.getElementById('btn-vp-diff') && !document.getElementById('btn-sync-views') && !document.getElementById('btn-swap-compare') && !document.getElementById('btn-contrast-diff') && !document.getElementById('btn-load-reference')));
+  rec('no-compare: no reference globals', await page.evaluate(() => typeof comparisonActive === 'undefined' && typeof refRenderer === 'undefined' && typeof refLayers === 'undefined' && typeof syncReferenceLayers === 'undefined' && typeof updateDiffOverlay === 'undefined' && typeof parseGcodeReference === 'undefined'));
+  rec('ghost: overlay UI present (STL preview)', await page.evaluate(() => !!(document.getElementById('ghost-mode-full') && document.getElementById('ghost-mode-range') && document.getElementById('ghost-mode-off') && document.getElementById('ghost-status'))));
+  rec('ghost: GhostOverlay state object exists', await page.evaluate(() => typeof GhostOverlay !== 'undefined'));
+  await shot('02_desktop_no_compare.png');
 
   // T7: mobile 390px — overflow menu + overlap geometry + page overflow
   await page.setViewportSize({ width: 390, height: 844 });
@@ -167,14 +120,12 @@ function rec(name, ok, detail) {
     const tc = document.getElementById('topbar-controls');
     const more = document.getElementById('btn-topbar-more');
     const menu = document.getElementById('topbar-more-menu');
-    const paneBar = document.querySelector('#viewport-primary .viewport-topbar');
     return {
       overflowing: tc.scrollWidth > tc.clientWidth + 1,
       moreVisible: !!(more && getComputedStyle(more).display !== 'none'),
       menuChildren: menu ? menu.childElementCount : 0,
       pageHOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
       pageScrollW: document.documentElement.scrollWidth,
-      paneBarDisplay: paneBar ? getComputedStyle(paneBar).display : 'missing',
     };
   });
   rec('mobile: no horizontal page overflow', !mobile.pageHOverflow, `scrollW=${mobile.pageScrollW} vs innerW=390`);
@@ -202,29 +153,9 @@ function rec(name, ok, detail) {
   rec('mobile: ⋯ menu opens, holds moved buttons, NOT clipped by the scroll container', menuInfo.open && menuInfo.children > 0 && menuInfo.visible && menuInfo.insideViewport, JSON.stringify(menuInfo));
   await shot('06_mobile_menu_open.png');
 
-  // leave comparison -> pane topbar must hide (no overlap with shared topbar)
-  await click('#btn-comparison-mode');
-  await page.waitForTimeout(300);
-  const paneDisplay = await page.evaluate(() => getComputedStyle(document.querySelector('#viewport-primary .viewport-topbar')).display);
-  rec('mobile: pane topbar hidden when comparison off', paneDisplay === 'none', `display=${paneDisplay}`);
-
-  // re-enter comparison -> pane bar below shared bar, and buttons clickable at 390px
-  await click('#btn-comparison-mode');
-  await page.waitForTimeout(300);
-  const sep = await page.evaluate(() => {
-    const a = document.getElementById('viewport-topbar').getBoundingClientRect();
-    const bar = document.querySelector('#viewport-primary .viewport-topbar');
-    const b = bar.getBoundingClientRect();
-    return { aBottom: a.bottom, bTop: b.top, separated: b.top >= a.bottom - 1, visible: getComputedStyle(bar).display };
-  });
-  rec('mobile: pane topbar below shared topbar (no overlap)', sep.visible !== 'none' && sep.separated, JSON.stringify(sep));
-  const syncClicked = await page.evaluate(() => {
-    const before = cameraSyncEnabled;
-    document.getElementById('btn-sync-views').click();
-    return cameraSyncEnabled !== before;
-  });
-  rec('mobile: sync button clickable at 390px (pointer-events fix)', syncClicked);
-  await shot('07_mobile_compare_fixed.png');
+  // single-pane mode: no per-pane topbar should exist (removed with split view)
+  rec('mobile: no per-pane topbar in single-pane mode', await page.evaluate(() => !document.querySelector('#viewport-primary .viewport-topbar')));
+  await shot('07_mobile_single_pane.png');
 
   // T8: server-side error log (delta during this run — the log may contain
   // historical entries from other clients) + console errors + RO-loop check

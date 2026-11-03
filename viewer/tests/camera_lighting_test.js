@@ -30,7 +30,7 @@ check(/new THREE\.PerspectiveCamera\(42,\s*[^,]+,\s*0\.1,\s*3000\)/.test(html),
   'primary camera is 42° fov, near 0.1, far 3000');
 {
   const cams = html.match(/new THREE\.PerspectiveCamera\(42,[^)]+\)/g) || [];
-  check(cams.length >= 2, 'reference camera uses the same lens', cams.length);
+  check(cams.length === 1, 'single primary camera (reference pane removed)', cams.length);
 }
 check(/camera\.up\.set\(0,\s*0,\s*1\)/.test(html), 'Z-up world (no tipped-over prints)');
 
@@ -100,13 +100,6 @@ check(/borderVertices = new Float32Array\(\[\s*0,\s*0,\s*0,\s*220,/.test(html),
   'bed border spans 0..220');
 check(/AxesHelper\(30\)/.test(html), 'axes helper present');
 
-// --- Reference pane shares the rig (no dark second view) ---
-check(/refCamera = new THREE\.PerspectiveCamera\(42,/.test(html), 'reference pane same 42° lens');
-check(/refControls\.target\.copy\(controls\.target\)/.test(html), 'reference target follows primary');
-check(/refRenderer\.toneMapping = THREE\.ACESFilmicToneMapping/.test(html), 'reference pane same ACES tone mapping');
-check(/refRenderer\.outputEncoding = THREE\.sRGBEncoding/.test(html), 'reference pane same sRGB output');
-check(/refCamera\.add\(refHeadLight\)/.test(html), 'reference pane has its own headlight');
-
 // --- CAD rig: lights aim at the bed, headlight rides the camera, filmic output ---
 check(/renderer\.toneMapping = THREE\.ACESFilmicToneMapping/.test(html), 'ACES filmic tone mapping (no clipped brights)');
 check(/renderer\.outputEncoding = THREE\.sRGBEncoding/.test(html), 'sRGB output encoding (no washed linear colors)');
@@ -117,7 +110,8 @@ check(/scene\.add\(keyLight\.target\)/.test(html) && /scene\.add\(fillLight\.tar
 check(/scene\.add\(camera\)/.test(html), 'camera in scene (headlight child renders)');
 check(/camera\.add\(headLight\)/.test(html), 'headlight rides the camera');
 check(/headTarget\.position\.copy\(controls\.target\)/.test(html), 'headlight re-aimed at orbit target every frame');
-check(/refHeadLight\.target = window\.refHeadTarget/.test(html), 'reference headlight target wired');
+check(!/refHeadLight/.test(html) && !/refHeadTarget/.test(html), 'no reference headlight leftovers');
+check(!/refRenderer|refScene|refCamera|comparisonActive|setComparisonMode/.test(html), 'no reference/compare globals (split view removed)');
 
 console.log('\n' + passes + ' passed, ' + failures + ' failed');
 process.exitCode = failures ? 1 : 0;

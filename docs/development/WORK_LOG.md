@@ -723,3 +723,13 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - `slicer_pbr.wgsl`: `VERTICAL_OVERLAP=1.18` on height occupancy only (normals untouched) + pin test `vertical_overlap_kills_coplanar_layer_caps`; key/back/rim/ambient dimmed to neutral, `main.rs`: white `base_color`, SSS 0.12, clear 0.012. No fog exists anywhere (verified negative).
 - Gates: tessera-render 23/0, vectra-preview 11/11,  18/18; cube audits exit 0 (OW 6/6, DS 6/6, seg-vs-mesh 3282/0, Q4 PASS, DECK 7/7).
+
+## 2026-11-03 — WASM-first render path (CLAIM-153/154, build+gates green)
+
+- User directive: primary focus the WASM build; abandon the desktop target entirely.
+- `` now owns the app: `load_vir` flattens + stores layers, fits camera, builds the 4-bucket instance buffer; `render_frame` draws HDR MSAA → fullscreen ACES resolve when the adapter can render `Rgba16Float`, otherwise falls back to a direct `TONEMAP_DIRECT` swapchain pass (1x depth, no MSAA). Pointer orbit/pinch/pan, wheel, layer prev/next/all/range, refit, resize — all present frames.
+- HTML/JS is a vendored shim only (no Three.js, no CDN, no npm) with a stale-pkg guard that prints the rebuild command if `pkg/` is missing/old.
+- `crates/vectra-preview` removed from workspace members and `Cargo.lock` and deleted (`rm -rf`) per explicit user approval; AGENTS.md/TODO updated; `` is the single app path.
+- Security fix: `VirReader::open` size math is u64 (wasm32 `usize` overflow on declared counts), `packets_from` validates layer packet ranges against `packet_count`, `packet_at`/`seek_segment` use checked u64 offsets; 64-bit `VIR\x01` reader gets the same u64 treatment; regression tests in `vir_container.rs` (all green).
+- Correctness fix: frustum near plane uses wgpu `0..1` depth (row 2), pinned by `near_plane_uses_webgpu_zero_to_one_depth`.
+- Build/gates: `cargo build -p  --target wasm32-unknown-unknown` exit 0 (zero  warnings); `pkg/` and `pkg-node/` regenerated with wasm-bindgen 0.2.130 — all required exports present; `cargo test -p  --lib` 18/0; `cargo check -p  --target wasm32-unknown-unknown` exit 0; `cargo test -p tessera-export` 31/0 (+6/0 integration); `cargo test -p tessera-render` 24/0; Node `pkg-node` smoke: `vir_stats` on `viewer/benchy.vir` → `211 layers, 81639 instances, bbox [[79.434,93.5,0.114],[140.288,125.497,48.108]]`; `pointer_down` without GPU fails cleanly with `gpu not initialized` (previously the stale pkg broke callers at the ABI boundary). Browser visual verification remains open (no WebGPU browser run on this host).

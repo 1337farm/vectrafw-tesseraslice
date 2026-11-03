@@ -15,10 +15,12 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
   TypeScript. No npm packages. All new 3D slicer renderer work — windowing /
   surface, buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like
   `wgpu`, `bytemuck`) and native `.wgsl` files in `crates/tessera-render` /
-  `crates/vectra-preview`.
+  ``.
 - The legacy browser viewer (`viewer/`, restored 2026-11-02 because it is the
   working app) is **frozen**: critical fixes only, no new features, no new JS
-  dependencies. It is removed for good once the native preview reaches parity.
+  dependencies. It is removed for good once `` reaches parity. The
+  desktop target is abandoned (out of the workspace); ``
+  (Rust → WASM + wgpu WebGPU) is the single app path.
 
 ## Operating principles (read once, obey always)
 - Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.
@@ -72,9 +74,10 @@ cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixt
 cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 0       # one layer's beads as TSV
 cargo run --release -p vectra-cli --example audit_layer -- tests/fixtures/3d_benchy.stl 100    # 2D slice audit of any layer
 cargo run --release -p vectra-cli --example benchmark_runner   # writes benchmark_summary.csv into CWD — run from /tmp, not repo root
-# Native renderer (pure Rust + WGSL, zero JS):
+# Web renderer (pure Rust + WGSL, zero JS app logic):
 cargo test -p tessera-render                                  # instance layout, role mapping, tube mesh, WGSL parse, buffer layouts
-cargo run -p vectra-preview -- --vir <file.vir>               # native wgpu preview window (see crates/vectra-preview)
+cargo check -p  --target wasm32-unknown-unknown     # wasm compile gate (no window needed)
+python3 -m http.server 8080                                   # then open / (needs WebGPU-capable browser)
 ```
 
 ## Gates (tiered — the benchy nightly never blocks iteration)
@@ -103,8 +106,8 @@ cargo run -p vectra-preview -- --vir <file.vir>               # native wgpu prev
 - `crates/tessera-export` — `.vir` container writer + role-code doc table.
 - `crates/vectra-cli` — CLI; `examples/` are the audit/diagnostic tools listed above.
 - `crates/vectra-core` — IR packets + `no_std` math + fixed point. `crates/vectra-motion` — trajectory/spline evaluator. `crates/vectra-host`, `vectra-safety`, `vectra-mcu-*` — firmware/host.
-- `crates/tessera-render` — native wgpu renderer: instanced swept tubes from toolpath data (`ToolpathSegmentInstance`, `slicer_pbr.wgsl`, `create_render_pipeline`). Rust + WGSL only.
-- `crates/vectra-preview` — native preview window (winit + wgpu surface, orbit camera, MSAA): loads `.vir` via `tessera-export` and renders through `tessera-render`.
+- `crates/tessera-render` — wgpu renderer shared by the web app: instanced swept tubes from toolpath data (`ToolpathSegmentInstance`, `slicer_pbr.wgsl`, `create_render_pipeline`). Rust + WGSL only.
+- `` — the app: Rust → WASM + wgpu WebGPU browser viewer (winit/desktop target removed). Loads `.vir` via `tessera-export` (with 32-bit-safe bounds checks) and renders through `tessera-render`; the HTML is a vendored boot shim only.
 - `tests/` — `vectra-e2e-tests` crate + fixtures (`tests/fixtures/3d_benchy.stl`, `calibration_cube.stl`, `generated/`).
 - `docs/` — index at `docs/README.md`. `docs/testing/TEST_*.md` reference stale `/root/code` paths. `work_intake/` needs local Ollama — don't run casually.
 - Firmware (thumbv7em) needs `RUSTC_BOOTSTRAP=1`; use `scripts/build-bare-metal.sh` or `cargo build-mainboard`/`build-toolhead` aliases. Slicer work never needs it.

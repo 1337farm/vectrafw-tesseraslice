@@ -97,7 +97,7 @@ pub struct Globals {
 
 /// Default per-line-type albedo palette, approximating the viewer
 /// `ROLE_COLORS`: 0 outer coral-red, 1 inner cyan-blue, 2 infill olive,
-/// 3 bridge teal. Uploaded by `vectra-preview`; `base_color` stays a
+/// 3 bridge teal. Uploaded by ``; `base_color` stays a
 /// global multiplier on top.
 pub const BUCKET_COLORS_DEFAULT: [[f32; 4]; 4] = [
     [0.88, 0.42, 0.46, 1.0],

@@ -12,7 +12,20 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
-## 2026-10-31: Print Order Matrix Verification, Z-Wave Backlog & Visualizer Fix (Latest)
+## 2026-11-03: WASM-first render path (CLAIM-153)
+
+### Active
+- `` is the app path; desktop target abandoned and `crates/vectra-preview` deleted.
+- `` renders: local `.vir` → instances → wgpu surface (WebGPU), HDR MSAA + ACES resolve with direct fallback; orbit/pinch/pan; layer prev/next/all/range + refit.
+- Critical parser hardening: `.vir` size math is u64/checked (wasm32 usize overflow); layer packet ranges validated; regression tests green.
+- wasm build exit 0; `pkg/` regenerated (all exports present); gates green:  18/0, tessera-export 31/0+6/0, tessera-render 24/0.
+
+### Next
+- Browser smoke on a WebGPU-capable machine; then decide `viewer/` deletion.
+
+---
+
+## 2026-10-31: Print Order Matrix Verification, Z-Wave Backlog & Visualizer Fix
 
 ### Completed
 - **Print Order Matrix (12 phases)** verified - all role tags map to correct phases
@@ -114,7 +127,8 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 
 ## Active / In Progress
 - Rust WASM web viewer (CLAIM-147 + CLAIM-150 VERIFIED): `` serves at `:8081/` (viewer on `:8080`); next: in-browser WebGPU smoke via app-local Playwright; parity gaps per TODO (per-role colors, ref-G-code pane, compare/diff, ghost mesh, HIL UI)
-- Audit sweep post-reboot (CLAIM-151 VERIFIED, read-only):  18/18 vs CLAIM-149's render edits; cube dev suite all PASS (OW/DS 6/6, dimension, support, DECK/SOLID 7/7, census W); benchy release pair PASS with prebuilt bins (OW 6/6, DS 3/3, SEGMENT-VS-MESH 0 violations) — caveat: bins predate uncommitted slicer edits, re-run after settle
+- Audit sweep post-reboot (CLAIM-151 VERIFIED, read-only):  18/18; cube dev suite all PASS; benchy release pair PASS with prebuilt bins (caveat: re-run after tree settles)
+- Watcher covers the web build (CLAIM-152 CLAIMED, code done, verify+commit need shell): `check_fresh` splits CLI/web staleness, `watch_rebuild` refreshes only stale sides — web edits no longer force release LTO rebuilds
 - Anchored-trim follow-up (CLAIM-143 residual): innermost ring grazing the real 3.27 mm² void trips the veto by design — needs trim-to-interval work (sketch §3) with its own design pass; does not block any gate
 - Q4 green on cube+benchy (CLAIM-144): nightly promotion now needs only the deck 41-45 verdict (CLAIM-113) + formal promotion addendum — Q4/DS/OW/segment-vs-mesh all PASS
 - Freshness tooling live (CLAIM-145): `bash tools/serve.sh` is the blessed entry point (watcher + server); `tools/check_fresh.py` gates staleness; benchy.vir refreshed with L25 walls

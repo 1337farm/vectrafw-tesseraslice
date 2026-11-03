@@ -5,7 +5,7 @@
 //! frustum keeps overdraw proportional to the visible print instead of the
 //! whole model. Planes are extracted from the column-major view-projection
 //! matrix the caller already uploads in `Globals::view_proj`, so no second
-//! math library is needed.
+//! math library is needed. Depth is WebGPU's `0..1` convention.
 
 /// Six normalized half-space planes in `[a, b, c, d]` form: a point `p` is
 /// inside when `a*x + b*y + c*z + d >= 0`. Order: left, right, bottom, top,
@@ -36,7 +36,10 @@ pub fn frustum_planes(view_proj: [[f32; 4]; 4]) -> [[f32; 4]; 6] {
         combine(r3, r0, -1.0), // right
         combine(r3, r1, 1.0),  // bottom
         combine(r3, r1, -1.0), // top
-        combine(r3, r2, 1.0),  // near
+        // wgpu/WebGPU depth is 0..1 (not OpenGL's -w..w): the near plane is
+        // clip z >= 0, i.e. row 2 itself. row3+row2 would be the looser
+        // OpenGL near plane and under-cull geometry behind the camera.
+        combine(r2, [0.0; 4], 0.0), // near = unit(r2)
         combine(r3, r2, -1.0), // far
     ]
 }
@@ -83,6 +86,13 @@ mod tests {
             let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
             assert!((l - 1.0).abs() < 1e-6, "normalized plane");
         }
+    }
+
+    #[test]
+    fn near_plane_uses_webgpu_zero_to_one_depth() {
+        let planes = identity_planes();
+        assert_eq!(planes[4], [0.0, 0.0, 1.0, 0.0], "near = clip z >= 0");
+        assert_eq!(planes[5], [0.0, 0.0, -1.0, 1.0], "far = w - z >= 0");
     }
 
     #[test]

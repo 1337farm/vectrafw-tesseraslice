@@ -37,8 +37,11 @@ add_libdir() {
   done
   export LD_LIBRARY_PATH
   if [ -z "${FONTCONFIG_FILE:-}" ]; then
-    [ -f "$base/fonts.conf" ] && export FONTCONFIG_FILE="$base/fonts.conf"
-    [ -f "$base/root/etc/fonts/fonts.conf" ] && export FONTCONFIG_FILE="$base/root/etc/fonts/fonts.conf"
+    if [ -f "$base/fonts.conf" ]; then
+      export FONTCONFIG_FILE="$base/fonts.conf"
+    elif [ -f "$base/root/etc/fonts/fonts.conf" ]; then
+      export FONTCONFIG_FILE="$base/root/etc/fonts/fonts.conf"
+    fi
   fi
 }
 [ -d "$ROOT/tools/chromium-libs" ] && add_libdir "$ROOT/tools/chromium-libs"

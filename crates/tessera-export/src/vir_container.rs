@@ -282,12 +282,14 @@ impl<'a> VirReader<'a> {
             return Err(VirError::InvalidHeaderCrc);
         }
 
-        let expected_size = VIR_HEADER_SIZE
-            + (layer_count as usize * VIR_LAYER_ENTRY_SIZE)
-            + (packet_count as usize * VIR_PACKET_RECORD_SIZE)
-            + VIR_FOOTER_SIZE;
+        // Reject absurd counts before any multiplication can wrap on wasm32
+        // (usize is 32 bits there). All size math is done in u64.
+        let expected_size = VIR_HEADER_SIZE as u64
+            + (layer_count as u64 * VIR_LAYER_ENTRY_SIZE as u64)
+            + (packet_count as u64 * VIR_PACKET_RECORD_SIZE as u64)
+            + VIR_FOOTER_SIZE as u64;
 
-        if bytes.len() < expected_size {
+        if (bytes.len() as u64) < expected_size {
             return Err(VirError::Truncated);
         }
 
@@ -355,10 +357,11 @@ impl<'a> VirReader<'a> {
             return Err(VirError::PacketIndexOutOfBounds);
         }
 
-        let offset = self.packet_area_offset + idx * VIR_PACKET_RECORD_SIZE;
-        if offset + VIR_PACKET_RECORD_SIZE > self.data.len() {
+        let offset = self.packet_area_offset as u64 + idx as u64 * VIR_PACKET_RECORD_SIZE as u64;
+        if offset + VIR_PACKET_RECORD_SIZE as u64 > self.data.len() as u64 {
             return Err(VirError::Truncated);
         }
+        let offset = offset as usize;
 
         let pkt =
             Self::decode_packet_payload(&self.data[offset..offset + VIR_PACKET_PAYLOAD_SIZE])?;
@@ -371,8 +374,14 @@ impl<'a> VirReader<'a> {
     /// Returns all `VectraIrQuinticSplinePacket`s associated with `layer`.
     pub fn packets_from(&self, layer: u32) -> Result<Vec<VectraIrQuinticSplinePacket>, VirError> {
         let entry = self.layer_entry(layer).ok_or(VirError::InvalidLayerIndex)?;
+        let packet_count = self.packet_count as usize;
         let start = entry.first_packet_idx as usize;
-        let end = start + entry.packet_count as usize;
+        let end = start
+            .checked_add(entry.packet_count as usize)
+            .ok_or(VirError::InvalidLayerIndex)?;
+        if start > packet_count || end > packet_count {
+            return Err(VirError::InvalidLayerIndex);
+        }
 
         let mut packets = Vec::with_capacity(entry.packet_count as usize);
         for idx in start..end {
@@ -673,12 +682,13 @@ impl<'a> VirStreamContainerReader<'a> {
             return Err(VirError::InvalidHeaderCrc);
         }
 
-        let layer_table_offset = header.layer_index_offset as usize;
-        let expected_table_bytes = header.layer_count as usize * 64;
-        if data.len() < layer_table_offset + expected_table_bytes {
+        let layer_table_offset = header.layer_index_offset as u64;
+        let expected_table_bytes = header.layer_count as u64 * 64;
+        if (data.len() as u64) < layer_table_offset + expected_table_bytes {
             return Err(VirError::Truncated);
         }
 
+        let layer_table_offset = layer_table_offset as usize;
         let mut layer_entries = Vec::with_capacity(header.layer_count as usize);
         for i in 0..header.layer_count as usize {
             let start = layer_table_offset + i * 64;
@@ -725,10 +735,11 @@ impl<'a> VirStreamContainerReader<'a> {
         segment_id: u32,
     ) -> Result<VirSegmentPacket128, VirError> {
         let entry = self.layer_entry(layer).ok_or(VirError::InvalidLayerIndex)?;
-        let offset = entry.seek_segment_offset(segment_id, 128) as usize;
-        if self.data.len() < offset + 128 {
+        let offset = entry.seek_segment_offset(segment_id, 128);
+        if offset.checked_add(128).map(|e| e > self.data.len() as u64).unwrap_or(true) {
             return Err(VirError::PacketIndexOutOfBounds);
         }
+        let offset = offset as usize;
         let mut buf = [0u8; 128];
         buf.copy_from_slice(&self.data[offset..offset + 128]);
         let pkt = VirSegmentPacket128::from_bytes(&buf);
@@ -736,5 +747,69 @@ impl<'a> VirStreamContainerReader<'a> {
             return Err(VirError::PacketCorrupted(segment_id as usize));
         }
         Ok(pkt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vectra_core::math::crc32c;
+
+    fn header_bytes(layer_count: u32, packet_count: u32) -> [u8; VIR_HEADER_SIZE] {
+        let mut b = [0u8; VIR_HEADER_SIZE];
+        b[0..4].copy_from_slice(&VIR_MAGIC);
+        b[4..6].copy_from_slice(&VIR_VERSION.to_le_bytes());
+        b[8..12].copy_from_slice(&layer_count.to_le_bytes());
+        b[12..16].copy_from_slice(&packet_count.to_le_bytes());
+        let crc = crc32c(&b[0..16]);
+        b[16..20].copy_from_slice(&crc.to_le_bytes());
+        b
+    }
+
+    fn footer(bytes_without_footer: &mut Vec<u8>) {
+        bytes_without_footer.extend_from_slice(&VIR_FOOTER_MAGIC);
+        let crc = crc32c(bytes_without_footer);
+        bytes_without_footer.extend_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn open_rejects_huge_counts_without_overflow() {
+        // Smallest buffer that satisfies len >= header+footer; the huge
+        // declared counts must fail the size gate (and must not wrap usize).
+        let mut b = header_bytes(u32::MAX, u32::MAX).to_vec();
+        footer(&mut b);
+        assert_eq!(VirReader::open(&b), Err(VirError::Truncated));
+        let mut b = header_bytes(u32::MAX, 0).to_vec();
+        footer(&mut b);
+        assert_eq!(VirReader::open(&b), Err(VirError::Truncated));
+    }
+
+    #[test]
+    fn packets_from_rejects_layer_range_outside_packet_area() {
+        // Header says: one layer, zero packets. Table claims one packet:
+        // packets_from must reject the range instead of walking OOB memory.
+        let mut b = header_bytes(1, 0).to_vec();
+        let mut entry = [0u8; VIR_LAYER_ENTRY_SIZE];
+        entry[0..4].copy_from_slice(&0u32.to_le_bytes()); // layer_index
+        entry[4..8].copy_from_slice(&0u32.to_le_bytes()); // first_packet_idx
+        entry[8..12].copy_from_slice(&1u32.to_le_bytes()); // packet_count
+        b.extend_from_slice(&entry);
+        footer(&mut b);
+        let reader = VirReader::open(&b).expect("container passes size gates");
+        assert_eq!(reader.packets_from(0), Err(VirError::InvalidLayerIndex));
+    }
+
+    #[test]
+    fn packets_from_rejects_first_packet_idx_out_of_bounds() {
+        let mut b = header_bytes(1, 1).to_vec();
+        let mut entry = [0u8; VIR_LAYER_ENTRY_SIZE];
+        entry[0..4].copy_from_slice(&0u32.to_le_bytes());
+        entry[4..8].copy_from_slice(&1u32.to_le_bytes()); // first == packet_count
+        entry[8..12].copy_from_slice(&1u32.to_le_bytes()); // end == 2 > 1
+        b.extend_from_slice(&entry);
+        b.resize(b.len() + VIR_PACKET_RECORD_SIZE, 0); // one packet-sized hole
+        footer(&mut b);
+        let reader = VirReader::open(&b).expect("container passes size gates");
+        assert_eq!(reader.packets_from(0), Err(VirError::InvalidLayerIndex));
     }
 }
