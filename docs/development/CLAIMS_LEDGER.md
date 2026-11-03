@@ -1927,4 +1927,13 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-153 (implementation), CLAIM-150 (pkg tooling)
 **Parallel-with**: viewer freeze track (no viewer/ edits)
 
+### CLAIM-155: Browser smoke harness works — WebGPU proven, 2 web defects filed with repro
+**Status**: VERIFIED (harness + findings; the 2 defects belong to the render track)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (new harness), `tools/install.sh` (+libavahi), `tools/README.md` (smoke recipe)
+**Evidence**: Host unblocked with repo-local libs (`tools/chromium-libs`, +`libavahi-client3/-common3` now pinned in install.sh step 3): Playwright `chromium.launch()` LAUNCH-OK, then `node ` on the served page — `STATUS: gpu: {"hdr":true,"samples":4,"format":"Rgba8Unorm"}` (WebGPU on SwiftShader negotiates the HDR/MSAA4 path in a real browser), `.vir` load clean (211 layers / 81639 instances, buttons enabled, zero load-path errors). Two defects, both with one-click repro in the harness: (D1) `,129` calls `.then()` on the SYNC wasm exports `layer_up/layer_down/show_layer/refit/resize` (only `init_gpu` is `async` — `web.rs:592` vs sync `732,759,792,798,804,866`) → `TypeError: ... .then is not a function`, every layer button dead; (D2) `show_layer(null)` (click `#layer-all`) traps the wasm (`RuntimeError: unreachable` via `rust_panic`→`__rust_start_panic`→`__rust_abort`) while `show_layer(5)` (Some-branch) executes clean — None/render-all path only. Harness exits non-zero until both are fixed (SMOKE-FAIL today). Screenshot at `/tmp/opencode/websmoke.png`.
+**Depends**: CLAIM-147/150 (web crate + pkg), CLAIM-153/154 (renderer)
+**Parallel-with**: render track (tools/ + ledger only — no shared files; `web.rs`/`index.html` left for the owner)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

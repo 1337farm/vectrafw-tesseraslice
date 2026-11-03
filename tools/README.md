@@ -22,6 +22,20 @@ python3 -m http.server 8081   # from the repo root, :8080 is the viewer server
 `` is generated app-local (git-ignored). No CDN, no npm,
 no hand-written JS beyond the 60-line module-shim boot in `index.html`.
 
+Browser smoke (headless Chromium + SwiftShader WebGPU, all app-local):
+
+```bash
+npm ci --prefix tools/playwright --cache tools/npm-cache --no-audit --no-fund
+PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers \
+  npx --prefix tools/playwright playwright install chromium
+A=$(uname -m)
+export LD_LIBRARY_PATH=$PWD/tools/chromium-libs/root/usr/lib/$A-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export FONTCONFIG_FILE=$PWD/tools/chromium-libs/fonts.conf
+export NODE_PATH=$PWD/tools/playwright/node_modules
+export PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers
+node  [viewer/benchy.vir]   # exit 0 = SMOKE-PASS
+```
+
 ## What gets installed, where, and pinned versions
 
 | Tool | Version (pinned) | Lands in | Committed |
@@ -43,6 +57,7 @@ draws canvas text. Without libatk etc., the binary won't start at all.
 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2
 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1
 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core
+libavahi-client3 libavahi-common3
 ```
 
 As root: `apt-get install -y <list>`. Unprivileged (this container): `tools/install.sh`

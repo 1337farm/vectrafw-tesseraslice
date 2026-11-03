@@ -47,7 +47,7 @@ fi
 # ------------------------------------- 3. Chromium system libs + fonts (Skia)
 # Headless chromium needs libatk/fontconfig/etc., and WITHOUT a font it dies
 # with FATAL SkFontMgr_FontConfigInterface when a page draws canvas text.
-CHROMIUM_APT_PKGS="libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core"
+CHROMIUM_APT_PKGS="libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libnss3 libnspr4 fontconfig fonts-dejavu-core libavahi-client3 libavahi-common3"
 LIBDIR="$TOOLS/chromium-libs"
 if ldconfig -p 2>/dev/null | grep -q "libatk-1.0.so.0" && fc-list 2>/dev/null | grep -qi dejavu; then
   log "chromium system libs + fonts already present system-wide"
