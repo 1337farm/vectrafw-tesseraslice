@@ -1872,11 +1872,11 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 ---
 
 ### CLAIM-149: native preview solidity + crispness — vertical bead overlap kills coplanar z-fight/light-leak; de-hazed studio lighting
-**Status**: CLAIMED (reserving — implementing now)
+**Status**: VERIFIED
 **Date**: 2026-11-03
 **Author**: AUTO
 **Files**: `crates/tessera-render/src/slicer_pbr.wgsl`, `crates/vectra-preview/src/main.rs`, `crates/tessera-render/src/lib.rs` (pin test)
-**Evidence**: PENDING — `cargo test -p tessera-render -p vectra-preview -p ` green incl. new overlap pin test; headless `--check` on benchy.vir still parses/flattens.
+**Evidence**: Root causes (both measured; no fog exists anywhere — verified negative by ripgrep over render+preview crates): (1) tube caps spaced exactly h apart with half-height h/2 → coplanar contact planes on every layer boundary (z-fight) + hairline leaks from float error; fix `VERTICAL_OVERLAP=1.18` scales height occupancy only (`slicer_pbr.wgsl`, normals untouched), pinned by `vertical_overlap_kills_coplanar_layer_caps`. (2) Haze = 3–4.5x light colors driving every pixel into the ACES shoulder + SSS 0.35 veil + 0.15 rim halo + blue-tilted ambient + grey 0.055 background + grey `base_color` tint; now key 2.0 / back 2.6 / rim 0.05 / neutral ambient 0.05 / SSS 0.12 / white tint / near-black clear 0.012. Gates: `cargo test -p tessera-render --lib` 23/0, `-p vectra-preview` 11/11, `-p  --lib` 18/18; cube `audit_print` OW 6/6 DS 6/6 exit 0, `audit_segments_vs_mesh` PASS (3282 segs, 0 model violations) exit 0, `layer_proof_audit` Q4-GATE PASS + DECK 7/7 exit 0.  inherits automatically (shares shader + Globals layout).
 **Depends**: CLAIM-140 (native preview), CLAIM-147 (shared render pipeline)
 **Parallel-with**: UI-buttons track (touches only viewer/tools — no shared files; verified `git status` clean of render files)
 

@@ -718,3 +718,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - Reverted uncommitted inter-island gap-wall pre-pass + gap-wall skin suppression + viewer polish + throwaway `debug_l41.rs`: the plan assumed the stale `/home/fff/pw/L41.tsv` (06:00, pre-`0753dfd`) in which void-3 had no `HoleOuter` wall. Post-fix dump (`L41_after.tsv`) shows the wall restored (`n=104 len=121.3`); veto probe `0/96` bad; solid↔solid residual `1.75–1.80 mm` outside the `[0.2,0.7]` gate so the pre-pass is a no-op (skin `232/232` identical).
 - Suppression blast radius measured before rejecting: `176/232` skin beads fully wall-covered (`66.2/106.4 mm`) — dropping them would gut solid-layer bonding (CLAIM-144 exclusion). Residual `2.17−1.68−0.42=0.07 mm`; specks on hole-wall band tolerated by gates, strip proven solid by `ray_probe` (CLAIM-146).
 - Gate: `cargo test -p tessera-slicer --lib` **333/0** at HEAD (this track's edits fully reverted; pre-existing unrelated `viewer/index.html` polish left untouched). No code change; ledger CLAIM-148 appended.
+
+## 2026-11-03 — native preview solidity + crispness (CLAIM-149 VERIFIED)
+
+- `slicer_pbr.wgsl`: `VERTICAL_OVERLAP=1.18` on height occupancy only (normals untouched) + pin test `vertical_overlap_kills_coplanar_layer_caps`; key/back/rim/ambient dimmed to neutral, `main.rs`: white `base_color`, SSS 0.12, clear 0.012. No fog exists anywhere (verified negative).
+- Gates: tessera-render 23/0, vectra-preview 11/11,  18/18; cube audits exit 0 (OW 6/6, DS 6/6, seg-vs-mesh 3282/0, Q4 PASS, DECK 7/7).

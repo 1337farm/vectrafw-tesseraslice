@@ -45,9 +45,18 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let right = normalize(cross(forward, up_ref));
     let up = normalize(cross(right, forward));
 
-    // Scale unit tube cross-section by extrusion width and layer height
+    // Scale unit tube cross-section by extrusion width and layer height.
+    // Vertical overlap (interpenetration, not exact touch): adjacent layers'
+    // tube caps are spaced exactly one layer height apart with half-height
+    // h/2, so without overlap the cap planes are coplanar across the whole
+    // contact patch — z-fighting everywhere they meet plus hairline light
+    // leaks from float error. 18% extra height (~0.04 mm at h=0.228) buries
+    // each cap inside its neighbour like real extrudate squish; faces are no
+    // longer coplanar so neither artifact can form. Normals stay on the true
+    // (unscaled) shape so lighting does not change, only occupancy.
+    const VERTICAL_OVERLAP: f32 = 1.18;
     let radial_offset = (right * (vertex.local_pos.x * instance.extrusion_width))
-                      + (up * (vertex.local_pos.y * instance.layer_height));
+                      + (up * (vertex.local_pos.y * instance.layer_height * VERTICAL_OVERLAP));
     let world_pos = instance.start_pos + (forward * (vertex.local_pos.z * seg_len)) + radial_offset;
 
     let world_normal = normalize(
@@ -136,14 +145,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ao_top = mix(0.80, 1.0, 1.0 - pow(abs(max(in.bead_profile, 0.0)), 2.5));
     let seam_ao = ao_bot * ao_top;
 
-    // 4. Studio Lighting Setup:
+    // 4. Studio Lighting Setup (de-hazed 2026-11-03: the old 3-4.5x light
+    // colors drove every pixel into the ACES shoulder, and the 0.35 SSS +
+    // 0.15 rim + blue-tilted ambient wrapped everything in a white veil):
     //    - Key Light: Steep grazing raking angle from above to catch layer ridges
-    //    - Back Light: Strong rim light behind object to drive subsurface glow
+    //    - Back Light: rim drive for subsurface glow (kept modest now)
     let key_dir = normalize(vec3<f32>(0.25, 0.15, 0.95));
-    let key_color = vec3<f32>(3.2, 3.1, 3.0);
+    let key_color = vec3<f32>(2.0, 1.95, 1.9);
 
     let back_dir = normalize(vec3<f32>(-0.2, -0.85, 0.25));
-    let back_color = vec3<f32>(4.5, 3.8, 3.2);
+    let back_color = vec3<f32>(2.6, 2.2, 1.8);
 
     // Grazing Key Light Evaluation (Diffuse + Anisotropic Specular along extrusion path)
     let NdotL_key = max(dot(N, key_dir), 0.0);
@@ -159,12 +170,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let sss_wrap = max(0.0, dot(-V, back_dir + N * 0.45));
     let sss_glow = pow(sss_wrap, 3.0) * u_globals.subsurface_strength * albedo * back_color;
 
-    // Soft Rim Highlight
+    // Soft Rim Highlight (kept whisper-thin: it is a cool-white halo on
+    // every silhouette and was a major haze contributor at 0.15)
     let rim = pow(1.0 - max(dot(N, V), 0.0), 4.0) * max(dot(N, back_dir), 0.0);
-    let rim_light = rim * back_color * 0.15;
+    let rim_light = rim * back_color * 0.05;
 
-    // Low-intensity studio ambient fill
-    let ambient = albedo * vec3<f32>(0.12, 0.13, 0.15) * seam_ao;
+    // Low-intensity neutral studio ambient fill (was blue-tilted grey that
+    // lifted every shadow toward milk; neutral + dim keeps blacks black)
+    let ambient = albedo * vec3<f32>(0.05, 0.05, 0.055) * seam_ao;
 
     // Combine and output. Direct path tonemaps here; the HDR pipeline
     // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.

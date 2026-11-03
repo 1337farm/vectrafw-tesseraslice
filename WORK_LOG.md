@@ -243,3 +243,8 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - Gap-wall + skin-suppression patch reverted uncommitted: built against stale pre-0753dfd dump; solid↔solid pairing never fires on L41 (residual 1.75-1.80 vs gate 0.2-0.7); void-3 HoleOuter (n=104, 121.3mm) already restored by CLAIM-143 miter fix.
 - Broad skin suppression rejected by measurement: 176/232 skin beads sit in wall envelopes (bonding by design, CLAIM-144). Residual strip 0.07mm needs no wall; 30 wedge specks ride the hole-wall band (gates tolerate).
 - Tree clean of this track's edits (pre-existing unrelated `viewer/index.html` polish left untouched); `cargo test -p tessera-slicer --lib` 333/0. Ledger: CLAIM-148.
+
+## 2026-11-03 — native preview solidity + crispness (CLAIM-149 VERIFIED)
+
+- Bead tubes overlapped 1.18x vertically in shader (coplanar caps caused z-fight + light leaks); studio lighting de-hazed (key 2.0/back 2.6/rim 0.05/neutral ambient/SSS 0.12/white tint/near-black clear).
+- Gates: tessera-render 23/0, vectra-preview 11/11,  18/18; cube audit_print OW+DS 6/6, segment-vs-mesh PASS (3282), Q4-GATE PASS + DECK 7/7.

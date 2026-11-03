@@ -407,8 +407,11 @@ impl App {
             view_proj: self.camera.view_proj(aspect),
             camera_pos: self.camera.eye(),
             _pad0: 0.0,
-            base_color: [0.96, 0.95, 0.93],
-            subsurface_strength: 0.35,
+            // Pure-white tint: the old warm-grey [0.96,0.95,0.93] desaturated
+            // every bucket 4-7% before lighting even ran (haze contributor).
+            base_color: [1.0, 1.0, 1.0],
+            // Was 0.35: wrapped the whole print in a translucent white veil.
+            subsurface_strength: 0.12,
             bucket_color: BUCKET_COLORS_DEFAULT,
         };
         gpu.queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::cast_slice(&[g]));
@@ -443,7 +446,7 @@ impl App {
                     view: &gpu.msaa_view,
                     resolve_target: Some(&gpu.resolve_view),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.055, g: 0.06, b: 0.075, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.012, g: 0.013, b: 0.016, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,

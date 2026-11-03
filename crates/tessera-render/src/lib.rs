@@ -463,6 +463,22 @@ mod tests {
     }
 
     #[test]
+    fn vertical_overlap_kills_coplanar_layer_caps() {
+        // Adjacent tube caps are spaced exactly h apart with half-height h/2:
+        // without overlap the contact planes are coplanar (z-fight + light
+        // leaks). The vertex shader must scale height by VERTICAL_OVERLAP so
+        // each cap buries into its neighbour; normals stay on the true shape.
+        assert!(
+            SHADER_WGSL.contains("VERTICAL_OVERLAP"),
+            "height overlap factor present in vertex stage"
+        );
+        assert!(
+            SHADER_WGSL.contains("instance.layer_height * VERTICAL_OVERLAP"),
+            "overlap scales occupancy only, not the normal un-scale"
+        );
+    }
+
+    #[test]
     fn bucket_palette_resolves_via_static_if_chain() {
         // No dynamic uniform-array indexing (rejected on some WGSL targets):
         // every bucket resolves through a literal index on the flat line_type.
