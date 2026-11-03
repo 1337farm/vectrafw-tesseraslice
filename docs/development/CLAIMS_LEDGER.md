@@ -1945,4 +1945,13 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-151 (caveat), CLAIM-152 (watcher), CLAIM-154 (render fixes in tree)
 **Parallel-with**: render track (no files touched)
 
+### CLAIM-157: Web smoke defects fixed — async exports + trap-safe app borrow + buffer reuse (SMOKE-PASS)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (fix hunks only), `` (harness, already committed)
+**Evidence**: Root causes from full wasm stacks: (D1) shim awaited Promises but `show_layer/layer_up/layer_down/refit/resize` were sync — marked all five `pub async fn` (bodies unchanged; only `init_gpu` was async before). (D2) two layers: (a) `with_app` held a `RefCell` borrow across wgpu calls, and a wasm `unreachable` trap does not unwind, so the stuck flag poisoned every later call (`already borrowed`) — rewritten to take/replace (a trapped call can at worst drop the app; next call cleanly reports "gpu not initialized"); (b) every layer change called `create_buffer` (whose JS-throw path is the observed `unwrap_failed` in `WebDevice::create_buffer`) — `rebuild_instances` now reuses one `VERTEX|COPY_DST` allocation sized for the full flatten and uploads subsets via `write_buffer` (subset ≤ full set by construction; empty set skips the write). `node ` → `SMOKE-PASS` exit 0: gpu hdr:true/samples:4, vir 211 layers, slider→layer 5, next→layer 6, All→all layers, ERRORS(0). Gates: `cargo test -p  --lib` 18/18, `cargo check --target wasm32-unknown-unknown` exit 0, both pkgs regenerated. Note: `web.rs` carries the render track's uncommitted renderer work — this commit's hunks are only the async markers, buffer reuse, take/replace, and the dropped `create_instance_buffer` import.
+**Depends**: CLAIM-155 (defects filed), CLAIM-153/154 (renderer)
+**Parallel-with**: render track (same file touched — hunks are disjoint and described above; owner to confirm on next pass)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
