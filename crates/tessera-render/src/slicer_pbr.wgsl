@@ -4,7 +4,7 @@ struct Globals {
     _pad0: f32,
     base_color: vec3<f32>,
     subsurface_strength: f32,
-    bucket_color: array<vec4<f32>, 4>,
+    role_color: array<vec4<f32>, 13>,
 };
 
 @group(0) @binding(0) var<uniform> u_globals: Globals;
@@ -120,34 +120,63 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             + (abs(drag_ph2 * 2.0 - 1.0) - 0.5) * 0.3;
     N = normalize(N + drag_axis * (drag * 0.06));
 
-    // 2. Dynamic Roughness & Anisotropy per Slicer Line Type
+    // 2. Dynamic Roughness per Slicer Bucket (derived from role code).
+    // Role code -> bucket: 1/3/8/9/10 outer (glossy), 2/11/12 inner (smooth),
+    // 4/6 infill (matte), 5/7 bridge (dull). Unknown (0) uses infill/matte default.
+    var bucket: u32 = 2u; // default infill/matte (unknown role 0)
+    if (in.line_type == 1u || in.line_type == 3u || in.line_type == 8u || in.line_type == 9u || in.line_type == 10u) {
+        bucket = 0u; // outer wall: glossy
+    } else if (in.line_type == 4u || in.line_type == 6u) {
+        bucket = 2u; // infill: matte
+    } else if (in.line_type == 5u || in.line_type == 7u) {
+        bucket = 3u; // bridge/overhang: dull
+    } else if (in.line_type == 2u || in.line_type == 11u || in.line_type == 12u) {
+        bucket = 1u; // inner wall: smooth
+    }
     var roughness: f32 = 0.35;
-    if (in.line_type == 0u) {
+    if (bucket == 0u) {
         roughness *= 0.85; // Outer Wall: Slower print speed = smoother, glossier
-    } else if (in.line_type == 2u) {
+    } else if (bucket == 2u) {
         roughness = clamp(roughness * 1.6, 0.0, 1.0); // Infill: Fast extrusion = matte/rough
-    } else if (in.line_type == 3u) {
+    } else if (bucket == 3u) {
         roughness *= 1.25; // Overhang / Bridge: High cooling = slightly duller
     }
     // Drag chatter roughens along the striations (clamped so walls stay glossy).
     roughness = clamp(roughness + drag * 0.03, 0.05, 1.0);
 
-    // 2b. Per-line-type albedo from the bucket palette. Static if-chain on
-    // the flat line_type (same pattern as the viewer bead-shader v3 fix):
+    // 2b. Per-role albedo from the role palette (13 codes from `.vir`).
     // WGSL forbids indexing a uniform array with a dynamic value, so each
-    // bucket resolves through a literal index.
-    var bucket_albedo: vec3<f32>;
+    // role resolves through a literal index on the flat role_code.
+    var role_albedo: vec3<f32>;
     if (in.line_type == 0u) {
-        bucket_albedo = u_globals.bucket_color[0].rgb;
+        role_albedo = u_globals.role_color[0].rgb;
     } else if (in.line_type == 1u) {
-        bucket_albedo = u_globals.bucket_color[1].rgb;
+        role_albedo = u_globals.role_color[1].rgb;
     } else if (in.line_type == 2u) {
-        bucket_albedo = u_globals.bucket_color[2].rgb;
+        role_albedo = u_globals.role_color[2].rgb;
+    } else if (in.line_type == 3u) {
+        role_albedo = u_globals.role_color[3].rgb;
+    } else if (in.line_type == 4u) {
+        role_albedo = u_globals.role_color[4].rgb;
+    } else if (in.line_type == 5u) {
+        role_albedo = u_globals.role_color[5].rgb;
+    } else if (in.line_type == 6u) {
+        role_albedo = u_globals.role_color[6].rgb;
+    } else if (in.line_type == 7u) {
+        role_albedo = u_globals.role_color[7].rgb;
+    } else if (in.line_type == 8u) {
+        role_albedo = u_globals.role_color[8].rgb;
+    } else if (in.line_type == 9u) {
+        role_albedo = u_globals.role_color[9].rgb;
+    } else if (in.line_type == 10u) {
+        role_albedo = u_globals.role_color[10].rgb;
+    } else if (in.line_type == 11u) {
+        role_albedo = u_globals.role_color[11].rgb;
     } else {
-        bucket_albedo = u_globals.bucket_color[3].rgb;
+        role_albedo = u_globals.role_color[12].rgb;
     }
-    // Global tint multiplies the bucket albedo (preview uploads near-white).
-    let albedo = u_globals.base_color * bucket_albedo;
+    // Global tint multiplies the role albedo (preview uploads near-white).
+    let albedo = u_globals.base_color * role_albedo;
 
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
     // Asymmetric by design: the deep groove sits at the layer-bottom contact

@@ -70,11 +70,11 @@ impl RenderConfig {
 }
 
 /// Shared uniform block mirrored in `slicer_pbr.wgsl` (`Globals`).
-/// 160 bytes, 16-byte aligned rows throughout.
+/// 304 bytes, 16-byte aligned rows throughout.
 ///
 /// Derivation: view_proj 64 + (camera_pos 12 + _pad0 4) 16
 /// + (base_color 12 + subsurface_strength 4) 16
-/// + bucket_color 4x16 64 = 160.
+/// + role_color 13x16 208 = 304.
 ///
 /// `view_proj` is column-major (`m[col][row]`), matching WGSL `mat4x4<f32>`:
 /// clip = view_proj * vec4(world, 1). Build it column by column.
@@ -85,25 +85,39 @@ pub struct Globals {
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
     pub _pad0: f32,
-    /// Global multiplier on the per-bucket albedo (preview uploads
-    /// near-white so the bucket palette shows through unshifted).
+    /// Global multiplier on the per-role albedo (preview uploads
+    /// near-white so the role palette shows through unshifted).
     pub base_color: [f32; 3],
     pub subsurface_strength: f32,
-    /// Per-line-type albedo palette, indexed by `line_type` (0 outer wall,
-    /// 1 inner wall, 2 infill, 3 bridge/overhang). Each row is a `vec4`
-    /// (rgb + 1.0 pad) so every row stays 16-byte aligned.
-    pub bucket_color: [[f32; 4]; 4],
+    /// Per-role albedo palette, indexed by `.vir` role code (0..=12).
+    /// Role codes per `tessera_export::vir_container`:
+    /// 0 unknown, 1 outer wall, 2 inner wall, 3 skin/solid/ironing,
+    /// 4 infill, 5 bridge, 6 support, 7 overhang walls,
+    /// 8 brim, 9 skirt/raft, 10 aero/fin, 11 hole walls, 12 brick.
+    /// Each row is a `vec4` (rgb + 1.0 pad) so every row stays 16-byte aligned.
+    pub role_color: [[f32; 4]; 13],
 }
 
-/// Default per-line-type albedo palette, approximating the viewer
-/// `ROLE_COLORS`: 0 outer coral-red, 1 inner cyan-blue, 2 infill olive,
-/// 3 bridge teal. Uploaded by ``; `base_color` stays a
-/// global multiplier on top.
-pub const BUCKET_COLORS_DEFAULT: [[f32; 4]; 4] = [
-    [0.88, 0.42, 0.46, 1.0],
-    [0.38, 0.68, 0.94, 1.0],
-    [0.60, 0.76, 0.41, 1.0],
-    [0.34, 0.71, 0.76, 1.0],
+/// Default per-role albedo palette, indexed by `.vir` role code (0..=12):
+/// 0 unknown grey, 1 outer coral-red, 2 inner cyan-blue, 3 skin olive,
+/// 4 infill sage, 5 bridge rust, 6 support slate, 7 overhang amber,
+/// 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
+/// 12 brick rust.
+/// Uploaded by ``; `base_color` stays a global multiplier.
+pub const ROLE_COLORS_DEFAULT: [[f32; 4]; 13] = [
+    [0.60, 0.62, 0.64, 1.0], // 0 unknown / neutral
+    [0.88, 0.42, 0.46, 1.0], // 1 outer wall
+    [0.38, 0.68, 0.94, 1.0], // 2 inner wall
+    [0.60, 0.76, 0.41, 1.0], // 3 skin / solid / ironing
+    [0.72, 0.78, 0.55, 1.0], // 4 infill
+    [0.82, 0.45, 0.38, 1.0], // 5 bridge
+    [0.55, 0.60, 0.65, 1.0], // 6 support
+    [0.92, 0.58, 0.22, 1.0], // 7 overhang walls
+    [0.78, 0.52, 0.44, 1.0], // 8 brim
+    [0.70, 0.65, 0.50, 1.0], // 9 skirt / raft
+    [0.35, 0.70, 0.78, 1.0], // 10 aero / fin
+    [0.65, 0.42, 0.75, 1.0], // 11 hole walls
+    [0.80, 0.35, 0.30, 1.0], // 12 brick
 ];
 
 /// Vertex-buffer layout of the static unit tube.
@@ -434,32 +448,44 @@ mod tests {
     }
 
     #[test]
-    fn globals_uniform_is_160_bytes() {
+    fn globals_uniform_is_304_bytes() {
         // Derivation: view_proj 64 + (camera_pos 12 + _pad0 4) 16
         // + (base_color 12 + subsurface_strength 4) 16
-        // + bucket_color 4 rows x 16 = 64. Total 64+16+16+64 = 160.
-        assert_eq!(std::mem::size_of::<Globals>(), 160);
+        // + role_color 13 rows x 16 = 208. Total 64+16+16+208 = 304.
+        assert_eq!(std::mem::size_of::<Globals>(), 304);
         assert_eq!(std::mem::size_of::<Globals>() % 16, 0);
-        assert_eq!(std::mem::offset_of!(Globals, bucket_color), 96);
+        assert_eq!(std::mem::offset_of!(Globals, role_color), 96);
     }
 
     #[test]
-    fn bucket_palette_defaults_match_viewer_role_colors() {
+    fn role_palette_defaults_match_viewer_role_codes() {
         // Pinned defaults approximating the viewer ROLE_COLORS:
-        // 0 outer coral-red, 1 inner cyan-blue, 2 infill olive, 3 bridge teal.
-        assert_eq!(BUCKET_COLORS_DEFAULT[0], [0.88, 0.42, 0.46, 1.0]);
-        assert_eq!(BUCKET_COLORS_DEFAULT[1], [0.38, 0.68, 0.94, 1.0]);
-        assert_eq!(BUCKET_COLORS_DEFAULT[2], [0.60, 0.76, 0.41, 1.0]);
-        assert_eq!(BUCKET_COLORS_DEFAULT[3], [0.34, 0.71, 0.76, 1.0]);
+        // 0 unknown / neutral, 1 outer coral-red, 2 inner cyan-blue, 3 skin olive,
+        // 4 infill sage, 5 bridge rust, 6 support slate, 7 overhang amber,
+        // 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
+        // 12 brick rust.
+        assert_eq!(ROLE_COLORS_DEFAULT[0], [0.60, 0.62, 0.64, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[1], [0.88, 0.42, 0.46, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[2], [0.38, 0.68, 0.94, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[3], [0.60, 0.76, 0.41, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[4], [0.72, 0.78, 0.55, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[5], [0.82, 0.45, 0.38, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[6], [0.55, 0.60, 0.65, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[7], [0.92, 0.58, 0.22, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[8], [0.78, 0.52, 0.44, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[9], [0.70, 0.65, 0.50, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[10], [0.35, 0.70, 0.78, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[11], [0.65, 0.42, 0.75, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[12], [0.80, 0.35, 0.30, 1.0]);
         let g = Globals {
             view_proj: [[0.0; 4]; 4],
             camera_pos: [0.0; 3],
             _pad0: 0.0,
             base_color: [1.0; 3],
             subsurface_strength: 0.0,
-            bucket_color: BUCKET_COLORS_DEFAULT,
+            role_color: ROLE_COLORS_DEFAULT,
         };
-        assert_eq!(g.bucket_color[2], [0.60, 0.76, 0.41, 1.0]);
+        assert_eq!(g.role_color[2], [0.38, 0.68, 0.94, 1.0]);
     }
 
     #[test]
@@ -497,19 +523,21 @@ mod tests {
     }
 
     #[test]
-    fn bucket_palette_resolves_via_static_if_chain() {
+    fn role_palette_resolves_via_static_if_chain() {
         // No dynamic uniform-array indexing (rejected on some WGSL targets):
-        // every bucket resolves through a literal index on the flat line_type.
-        for lit in ["bucket_color[0]", "bucket_color[1]", "bucket_color[2]", "bucket_color[3]"] {
+        // every role resolves through a literal index on the flat role_code.
+        for lit in ["role_color[0]", "role_color[1]", "role_color[2]", "role_color[3]",
+                    "role_color[4]", "role_color[5]", "role_color[6]", "role_color[7]",
+                    "role_color[8]", "role_color[9]", "role_color[10]", "role_color[11]", "role_color[12]"] {
             assert!(SHADER_WGSL.contains(lit), "{lit} via literal index");
         }
         assert!(
-            !SHADER_WGSL.contains("bucket_color[in."),
+            !SHADER_WGSL.contains("role_color[in."),
             "no dynamic index off the interpolated input"
         );
         assert!(
-            SHADER_WGSL.contains("let albedo = u_globals.base_color * bucket_albedo;"),
-            "base_color stays a global multiplier on the bucket albedo"
+            SHADER_WGSL.contains("let albedo = u_globals.base_color * role_albedo;"),
+            "base_color stays a global multiplier on the role albedo"
         );
     }
 }
