@@ -15,8 +15,8 @@ bash tools/run_ui_gate.sh      # Playwright UI gate (27 checks) against :8080
 cargo build -p  --target wasm32-unknown-unknown
 tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \
   target/wasm32-unknown-unknown/debug/.wasm
-python3 -m http.server 8080   # from the repo root (no external hosts)
-# open: http://localhost:8080/
+python3 -m http.server 8081   # from the repo root, :8080 is the viewer server
+# open: http://localhost:8081/
 ```
 
 `` is generated app-local (git-ignored). No CDN, no npm,
@@ -67,13 +67,16 @@ python3 tools/watch_rebuild.py --once  # build-if-stale + .vir refresh, then exi
 
 - `tools/watch_rebuild.py` polls crate mtimes (2 s, `crates/*/src/**/*.rs` +
   manifests only — never `target/`), waits for 8 s of edit quiescence, then
-  runs `cargo build --release -p vectra-cli` and regenerates `viewer/benchy.vir`
-  with the exact command the server streams. Logs to stdout +
-  `tools/watch_rebuild.log` (ignored). `--dry-run` reports without changing
-  anything. One build at a time; build failures are logged and the old binary
-  is kept (never break a running viewer).
-- `tools/check_fresh.py` compares mtimes only (no build): binary vs newest
-  source, plus `benchy.vir` vs binary. Exit 1 names the stale input.
+  rebuilds whatever `tools/check_fresh.py` reports stale — split by side:
+  non-web edits → `cargo build --release -p vectra-cli` + `viewer/benchy.vir`
+  refresh; `` edits → wasm dev build (seconds) +
+  `wasm-bindgen` pkg refresh. Web edits never trigger the minutes-long
+  release CLI build. Build failures are logged and the old artifacts kept
+  (never break a running viewer). Missing `wasm-bindgen` skips only the web
+  side (run `tools/install.sh` step 6).
+- `tools/check_fresh.py` compares mtimes only (no build): CLI side (release
+  binary + `.vir` vs all non-web sources) and web side (wasm + `pkg/` vs
+   sources). Exit 1 names the stale input.
 - `tools/serve.sh` starts both; Ctrl-C stops the server and the watcher.
 
 What is (and isn't) watched: Rust sources + manifests only. `viewer/*.html/js`

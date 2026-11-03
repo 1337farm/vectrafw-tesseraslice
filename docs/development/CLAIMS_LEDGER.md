@@ -1900,4 +1900,31 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-118 (cube baselines), CLAIM-036 (segment-vs-mesh gate), CLAIM-150 ( green)
 **Parallel-with**: CLAIM-149 (no shared files touched — audit runs only)
 
+### CLAIM-152: Watcher + freshness gate cover the web build (split CLI/web staleness)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `tools/check_fresh.py`, `tools/watch_rebuild.py`, `tools/README.md`
+**Evidence**: `python3 tools/check_fresh.py --json` → `fresh:false`, `cli_reasons:["source newer than binary: Cargo.lock"]`, `web_reasons:[]` (web pkg current vs web sources; old code would have blamed `` and forced a full release LTO rebuild). `python3 tools/watch_rebuild.py --once --dry-run` → routes to CLI-only rebuild plan, web side untouched. `python3 tools/check_fresh.py` text gate prints the split + pkg recipe. Live-loop proof (edit → pkg refresh without CLI rebuild) still open — watcher not yet started post-reboot; start command: `setsid nohup python3 tools/watch_rebuild.py >>tools/watch_rebuild.log 2>&1 &` (watcher alone; `:8080` already serves viewer).
+**Depends**: CLAIM-145 (freshness tooling), CLAIM-147/150 (web crate + pkg)
+**Parallel-with**: CLAIM-149/153/154 (tools/ only — no shared files)
+
+### CLAIM-153: WASM-first render path — finish  renderer, remove native desktop target, audit wasm/render stack
+**Status**: CLAIMED (implementing now)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: ``, ``, `Cargo.toml`, `Cargo.lock`, `crates/tessera-export/src/vir_container.rs`, `crates/tessera-render/src/frustum.rs`, `crates/tessera-render/src/lib.rs`, `AGENTS.md`, `docs/audit/.md` (new), `docs/development/WORK_LOG.md`, `docs/development/TODO.md`; `crates/vectra-preview/` removal requested (blocked by shell gate if not deletable from tools)
+**Evidence**: PENDING — `cargo test -p  --lib`; `cargo check -p  --target wasm32-unknown-unknown`; `cargo test -p tessera-render`; `cargo test -p tessera-export`; cube audits if runnable; user decision 2026-11-03: primary focus WASM build, abandon desktop target entirely. Critical fix in scope: `VirReader` 32-bit `usize` overflow/unchecked packet ranges on untrusted `.vir` (wasm32). Renderer must present frames in-browser without JS GL/Three; JS shim remains thin event glue only.
+**Depends**: CLAIM-147, CLAIM-149, CLAIM-150, CLAIM-152
+**Parallel-with**: viewer freeze track (no viewer/ edits)
+
+### CLAIM-154: WASM-first render path — build green, pkg regenerated, desktop target deleted (CLAIM-153 verification + boot fix)
+**Status**: VERIFIED (build + gates; browser visual verification still open)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (stale-pkg guard), `` (unused-mut), `crates/vectra-preview/` (deleted), `` + `pkg-node/` (generated, ignored), `docs/development/TODO.md`, `docs/development/WORK_LOG.md`, `WORK_LOG.md`, `docs/audit/.md`
+**Evidence**: Root cause of reported `pointer_down` failure: `` was the pre-renderer build (exports only `WebCamera`, `init_gpu`, `vir_stats`, `initSync`/`default`; `missing: load_vir,show_layer,layer_up,layer_down,refit,pointer_down,pointer_move,pointer_up,wheel_zoom,resize`) while the shim imported the new freestanding API. Fix: `cargo build -p  --target wasm32-unknown-unknown` exit 0 (zero  warnings after removing one `mut`); `wasm-bindgen 0.2.130 --target web/nodejs` regenerated both packages; Node ESM export check → `missing: none`; `vir_stats` on `viewer/benchy.vir` (10.7 MB) → `{"layers":211,"instances":81639,"bbox":[[79.434,93.500,0.114],[140.288,125.497,48.108]]}`; `pointer_down(0,10,10)` without GPU now fails cleanly with `gpu not initialized` (no ABI/type error). The shim now verifies all 11 required exports and prints the exact rebuild commands instead of crashing on a stale pkg; file picker/pointer/layer buttons remain untested visually (no WebGPU browser session on this host). Gates: `cargo test -p  --lib` **18/0**; `cargo check -p  --target wasm32-unknown-unknown` **exit 0**; `cargo test -p tessera-export` **31/0 lib + 6/0 integration** (new `open_rejects_huge_counts_without_overflow`, `packets_from_rejects_layer_range_outside_packet_area`, `packets_from_rejects_first_packet_idx_out_of_bounds` green); `cargo test -p tessera-render` **24/0** (near-plane pin green). Desktop target removed everywhere: workspace member dropped, lock entry removed, `rm -rf crates/vectra-preview` completed (4 files), AGENTS.md/TODO/WORK_LOG updated. Unrelated working-tree edits from other tracks (`viewer/index.html(.gz)`, `tools/*`) were not touched or staged. Node smoke cannot call `load_vir` headless (requires a live WebGPU device) — browser gate owed.
+**Depends**: CLAIM-153 (implementation), CLAIM-150 (pkg tooling)
+**Parallel-with**: viewer freeze track (no viewer/ edits)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

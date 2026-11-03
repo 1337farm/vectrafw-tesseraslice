@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Watch Rust sources and auto-rebuild the release CLI + benchy.vir.
+"""Watch Rust sources and auto-rebuild stale artifacts (CLI + benchy.vir + web pkg).
 
 The stale-binary incident (viewer served a pre-skin-fix .vir for a day
 because target/release/vectra-cli predated the sources) must not recur:
 this loop polls crate mtimes every few seconds and, after a quiescence
-window with no further edits, rebuilds `target/release/vectra-cli` and
-regenerates `viewer/benchy.vir` with the exact command viewer/server.py
-streams. The viewer itself needs no changes (static files + no-cache).
+window with no further edits, rebuilds whatever is stale:
+
+- CLI side (non-web sources changed): `cargo build --release -p vectra-cli`
+  and regenerate `viewer/benchy.vir` with the exact command
+  viewer/server.py streams. The viewer itself needs no changes
+  (static files + no-cache).
+- Web side ( changed): `cargo build -p 
+  --target wasm32-unknown-unknown` (dev profile, seconds) + `wasm-bindgen
+  --target web` into ``. Web edits never trigger the
+  release CLI build.
+
+Freshness split lives in tools/check_fresh.py (`cli_reasons` / `web_reasons`).
 
 Usage:
     python3 tools/watch_rebuild.py [--once] [--dry-run] [--interval S] [--quiet-period S]
@@ -71,6 +80,46 @@ def rebuild_once(dry=False):
     return True
 
 
+def rebuild_web(dry=False):
+    """wasm dev build + wasm-bindgen pkg. Returns True when pkg is fresh."""
+    wbg = os.path.join(REPO, "tools", "wasm-bindgen", "bin", "wasm-bindgen")
+    if dry:
+        log("dry-run: would run cargo build -p  --target wasm32-unknown-unknown + wasm-bindgen pkg")
+        return False
+    if not os.path.isfile(wbg):
+        log("web: wasm-bindgen missing — run bash tools/install.sh (step 6); skipping web pkg (CLI refresh unaffected)")
+        return False
+    log("web sources changed -> cargo build -p  --target wasm32-unknown-unknown ...")
+    t0 = time.time()
+    res = run([os.path.join(CARGO_BIN, "cargo"), "build", "-p", "",
+               "--target", "wasm32-unknown-unknown"])
+    if res.returncode != 0:
+        tail = (res.stderr or "")[-2000:]
+        log("WEB BUILD FAILED (exit %d), keeping old pkg:\n%s" % (res.returncode, tail))
+        return False
+    log("web build ok in %.0fs; running wasm-bindgen ..." % (time.time() - t0))
+    wasm = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", ".wasm")
+    pkgdir = os.path.join(REPO, "crates", "", "pkg")
+    res = run([wbg, "--target", "web", "--out-dir", pkgdir, wasm])
+    if res.returncode != 0:
+        log("wasm-bindgen FAILED (exit %d): %s" % (res.returncode, (res.stderr or "")[-1000:]))
+        return False
+    log("web pkg refreshed")
+    return True
+
+
+def refresh(report, dry=False):
+    """Rebuild each stale side (CLI+vir, web pkg). Returns True when all fresh."""
+    ok = True
+    if report.get("cli_reasons"):
+        log("stale: %s" % "; ".join(report["cli_reasons"]))
+        ok = rebuild_once(dry=dry) and ok
+    if report.get("web_reasons"):
+        log("stale: %s" % "; ".join(report["web_reasons"]))
+        ok = rebuild_web(dry=dry) and ok
+    return ok
+
+
 def snapshot():
     """mtime snapshot dict path->mtime for change detection."""
     snap = {}
@@ -103,10 +152,10 @@ def main(argv):
 
     fresh, report = check()
     if fresh:
-        log("tree fresh at startup (binary + .vir newer than all sources)")
+        log("tree fresh at startup (binaries + .vir + web pkg newer than their sources)")
     else:
         log("stale at startup: %s" % "; ".join(report["reasons"]))
-        if rebuild_once(dry=dry):
+        if refresh(report, dry=dry):
             log("startup refresh complete")
         elif dry:
             pass
@@ -129,11 +178,12 @@ def main(argv):
             continue
         if last_change and time.time() - last_change >= quiet:
             last_change = 0.0
-            log("edit quiescence reached; rebuilding ...")
-            if rebuild_once(dry=dry):
+            log("edit quiescence reached; checking freshness ...")
+            _, report = check()
+            if refresh(report, dry=dry):
                 log("refresh complete; resuming watch")
             else:
-                log("refresh failed; resuming watch (will retry on next change)")
+                log("refresh failed or nothing stale; resuming watch (will retry on next change)")
             snap = snapshot()
     return 0
 

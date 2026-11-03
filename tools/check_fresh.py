@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""One-shot freshness check: is target/release/vectra-cli (and viewer/benchy.vir)
-newer than every Rust source that feeds it?
+"""One-shot freshness check: release CLI + benchy.vir AND wasm viewer pkg.
+
+- CLI side: is target/release/vectra-cli (and viewer/benchy.vir) newer than
+  every Rust source that feeds it (all crates EXCEPT )?
+- Web side: are the wasm artifact + 
+  newer than the  sources?
+
+Web edits must not mark the CLI stale (release LTO is minutes; the wasm dev
+build is seconds), so the two sides track separate source sets.
 
 Usage:
     python3 tools/check_fresh.py [--json]
 
-Exit 0 when fresh, 1 when stale (missing binary, older binary, or older .vir).
-No building, no network — pure mtime comparison. The auto-rebuild loop lives
-in tools/watch_rebuild.py; this script is the gate/manual probe for it.
+Exit 0 when fresh, 1 when stale. No building, no network — pure mtime
+comparison. The auto-rebuild loop lives in tools/watch_rebuild.py; this
+script is the gate/manual probe for it.
 """
 import json
 import os
@@ -42,10 +49,45 @@ def source_files():
                     yield os.path.join(dirpath, fn)
 
 
-def newest_source():
-    """(path, mtime) of the newest build input, or (None, 0.0)."""
-    best_path, best_mtime = None, 0.0
+WEB_CRATE = ""
+
+
+def cli_source_files():
+    """Build inputs for target/release/vectra-cli: everything EXCEPT the
+    web viewer crate. Editing web files must not mark the CLI stale — the
+    release LTO build is minutes, the wasm dev build is seconds."""
+    web_prefix = os.path.join("crates", WEB_CRATE) + os.sep
+    web_manifest = os.path.join("crates", WEB_CRATE, "Cargo.toml")
     for p in source_files():
+        rel = os.path.relpath(p, REPO)
+        if rel == web_manifest or rel.startswith(web_prefix):
+            continue
+        yield p
+
+
+def web_source_files():
+    """Build inputs for the wasm viewer:  sources + manifest + page."""
+    crate = os.path.join(REPO, "crates", WEB_CRATE)
+    for extra in ("Cargo.toml", "index.html"):
+        p = os.path.join(crate, extra)
+        if os.path.isfile(p):
+            yield p
+    src = os.path.join(crate, "src")
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames[:] = [d for d in dirnames if d not in ("target", ".git")]
+        for fn in filenames:
+            if fn.endswith(".rs"):
+                yield os.path.join(dirpath, fn)
+
+
+def newest_source(paths=None):
+    """(path, mtime) of the newest build input, or (None, 0.0).
+
+    `paths`: iterable of files to consider (default: all crate sources).
+    Pass `cli_source_files()` / `web_source_files()` for per-side checks.
+    """
+    best_path, best_mtime = None, 0.0
+    for p in source_files() if paths is None else paths:
         try:
             mt = os.path.getmtime(p)
         except OSError:
@@ -56,10 +98,13 @@ def newest_source():
 
 
 def check():
-    """Return (fresh_bool, report_dict)."""
+    """Return (fresh_bool, report_dict). Both sides must be fresh."""
     cli_bin = os.path.join(REPO, "target", "release", "vectra-cli")
     vir_file = os.path.join(REPO, "viewer", "benchy.vir")
-    src_path, src_mtime = newest_source()
+    wasm_file = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", ".wasm")
+    pkg_js = os.path.join(REPO, "crates", WEB_CRATE, "pkg", ".js")
+    cli_src_path, cli_src_mtime = newest_source(cli_source_files())
+    web_src_path, web_src_mtime = newest_source(web_source_files())
     try:
         bin_mtime = os.path.getmtime(cli_bin)
     except OSError:
@@ -68,21 +113,46 @@ def check():
         vir_mtime = os.path.getmtime(vir_file)
     except OSError:
         vir_mtime = 0.0
-    reasons = []
+    try:
+        wasm_mtime = os.path.getmtime(wasm_file)
+    except OSError:
+        wasm_mtime = 0.0
+    try:
+        pkg_mtime = os.path.getmtime(pkg_js)
+    except OSError:
+        pkg_mtime = 0.0
+    cli_reasons = []
     if bin_mtime == 0.0:
-        reasons.append("missing target/release/vectra-cli")
-    elif src_mtime > bin_mtime:
-        reasons.append("source newer than binary: %s" % os.path.relpath(src_path or "?", REPO))
+        cli_reasons.append("missing target/release/vectra-cli")
+    elif cli_src_mtime > bin_mtime:
+        cli_reasons.append("source newer than binary: %s" % os.path.relpath(cli_src_path or "?", REPO))
     if vir_mtime == 0.0:
-        reasons.append("missing viewer/benchy.vir")
+        cli_reasons.append("missing viewer/benchy.vir")
     elif bin_mtime > 0.0 and vir_mtime < bin_mtime:
-        reasons.append("benchy.vir older than vectra-cli binary")
+        cli_reasons.append("benchy.vir older than vectra-cli binary")
+    web_reasons = []
+    if wasm_mtime == 0.0:
+        web_reasons.append("missing wasm target/wasm32-unknown-unknown/debug/.wasm")
+    elif web_src_mtime > wasm_mtime:
+        web_reasons.append("web source newer than wasm: %s" % os.path.relpath(web_src_path or "?", REPO))
+    if pkg_mtime == 0.0:
+        web_reasons.append("missing  (run the watcher or tools/install.sh step 6 + pkg recipe)")
+    elif wasm_mtime > 0.0 and pkg_mtime < wasm_mtime:
+        web_reasons.append("web pkg older than wasm (re-run wasm-bindgen)")
+    reasons = cli_reasons + web_reasons
+    src_path, src_mtime = newest_source()
     report = {
         "fresh": not reasons,
         "reasons": reasons,
+        "cli_reasons": cli_reasons,
+        "web_reasons": web_reasons,
         "newest_source": (os.path.relpath(src_path, REPO) if src_path else None),
+        "newest_cli_source": (os.path.relpath(cli_src_path, REPO) if cli_src_path else None),
+        "newest_web_source": (os.path.relpath(web_src_path, REPO) if web_src_path else None),
         "cli_built_at": bin_mtime or None,
         "vir_built_at": vir_mtime or None,
+        "wasm_built_at": wasm_mtime or None,
+        "pkg_built_at": pkg_mtime or None,
     }
     return not reasons, report
 
@@ -93,13 +163,16 @@ def main(argv):
         print(json.dumps(report, indent=1))
     else:
         if fresh:
-            print("FRESH: vectra-cli + benchy.vir are newer than all crate sources.")
+            print("FRESH: vectra-cli + benchy.vir AND wasm + web pkg are newer than their sources.")
         else:
             print("STALE:")
             for r in report["reasons"]:
                 print("  -", r)
             print("Run: bash tools/serve.sh   (builds, refreshes .vir, serves)")
             print("  or: python3 tools/watch_rebuild.py --once")
+            print("  web pkg: cargo build -p  --target wasm32-unknown-unknown &&")
+            print("    tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \\")
+            print("      target/wasm32-unknown-unknown/debug/.wasm")
     return 0 if fresh else 1
 
 
