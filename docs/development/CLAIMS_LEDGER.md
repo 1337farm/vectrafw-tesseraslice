@@ -1891,4 +1891,13 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-147, CLAIM-147-VERIFY
 **Parallel-with**: CLAIM-149 (touches only tools/.gitignore/ledger — no shared files)
 
+### CLAIM-151: Post-reboot audit sweep — cube dev suite + benchy release pair green (prebuilt binaries)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: none (read-only runs; no code changed)
+**Evidence**: `cargo test -p  --lib` → 18/18 green (also proves CLAIM-149's uncommitted tessera-render edits don't break the web crate's usage). Cube dev (`tests/fixtures/calibration_cube.stl`, `target/debug/examples/*`): `audit_print` OW PASS 6/6 + DS PASS 6/6 exit 0; `dimension_audit` PASS mean=-0.0149 p95=+0.0200; `support_audit` PASS inside_solid=0; `layer_proof_audit` DECK/SOLID PASS 7/7; `census_audit` 12 tris / 0 open / mode=W. Benchy release (`tests/fixtures/3d_benchy.stl`, prebuilt `target/release/examples/*`, no rebuild): `audit_print` (bin Nov 2 17:49) OW PASS 6/6 + DS PASS 3/3 exit 0; `audit_segments_vs_mesh` (bin Nov 1 20:03) PASS 103965 segs / 0 model-role violations / 684 non-model in air / 21.66 s wall exit 0. Caveats (do not over-claim): release binaries predate the current uncommitted slicer edits (`pipeline.rs`, `variable_width.rs`, other tracks) — results prove the binaries, not the working tree; re-run `cargo run --release` gates after the tree settles. Nits observed (not fixed, out of lane): `dimension_audit`/`layer_proof_audit` usage strings show `--` but the code reads `args[1]` as the file, so the `--` form fails (`error: cannot read --`); `audit_print` takes bare `<stl>`.
+**Depends**: CLAIM-118 (cube baselines), CLAIM-036 (segment-vs-mesh gate), CLAIM-150 ( green)
+**Parallel-with**: CLAIM-149 (no shared files touched — audit runs only)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
