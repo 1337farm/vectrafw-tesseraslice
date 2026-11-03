@@ -756,3 +756,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - Stale Nov02 watcher (pre-deletion logic) killed; it was recreating viewer/benchy.vir. Fresh watcher started; viewer/ removed twice, canonical is ignored target/benchy.vir.
 - TODO parity lines (102/116) marked SUPERSEDED: viewer deleted per directive; per-role DONE (164), ref/diff/ghost/HIL live in scripts + tools/hil + accuracy script (165).
 - G4 benchy segment-vs-mesh re-run launched in background (release); result to be filed on completion.
+
+## 2026-11-03 — G4 benchy segment-vs-mesh re-run PASS on current tree
+
+- `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` → SEGMENT-VS-MESH: PASS (110490 segments, 0 model-role violations, 684 non-model in air by design), 11.34 s audit / 19.07 s wall. CLAIM-036 gate holds with role-color + adapter-chain tree.
+- Stale `:8123` probe server killed; canonical is `:8081` repo root only. `:8080` viewer server confirmed dead. `viewer/` absent.

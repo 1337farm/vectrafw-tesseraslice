@@ -59,7 +59,7 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [x] **G1** `node viewer/tests/*.js` — comparison_ui_test **180/0** (CLAIM-139), bead_physics 31/0, tessellation + mesh_bench PASS exit 0 (CLAIM-141 stub fix); all exit 0
 - [x] **G2** `cargo test -p tessera-slicer -p vectra-cli` (0 failures) — re-run fresh 2026-11-02: 5-crate gate 467/0 exit 0 each + e2e 304/2 (2 stale-triaged) (CLAIM-116/119; /home/fff/pw/agentA_step0.txt)
 - [x] **G3** `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` — single authorized benchy run, exit 0, `OW PASS 6/6`, `DS PASS 3/3` (CLAIM-117; /home/fff/pw/step1_audit_print_benchy.out)
-- [ ] **G4** `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` (expect `SEGMENT-VS-MESH: PASS`, exit 0, < 60 s) — CLAIM-036 — not re-run this session (not evidence per plan §10)
+- [x] **G4** `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` — re-ran 2026-11-03 on current tree: `SEGMENT-VS-MESH: PASS (110490 segments, 0 model-role violations, 684 non-model in air by design)` exit 0 — CLAIM-036 gate holds
 
 ### 2026-11-01 plan — `docs/development/PLAN_2026-11-01_BROKEN004_DECK.md` (chosen options + deep `kind_at` finding)
 - [x] **T1** `kind_at` gate-1 off-by-one fix (empty `above[0]` = air; `contains_solid`, 43 refs in `solid_layers.rs`) [P]
