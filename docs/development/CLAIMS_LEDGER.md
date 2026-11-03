@@ -1831,4 +1831,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-146: ray_probe mesh ray-casting tool (parity + columns, all 6 dirs)
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/vectra-cli/examples/ray_probe.rs` (new)
+**Evidence**: 2D audits (`audit_layer`) work per-plane; this answers the 3D question directly against mesh triangles (uniform grid + Möller-Trumbore, epsilon-nudged origins, closed-mesh parity). Cube known-answer run: center (110,110,5) inside in all 6 dirs (±x ±y ±z, 1 hit each), outside point 0 hits, column through center exactly 2 hits (z=10.0/0.0), column outside part 0 hits — exit 0. First use: L41 wedge specks all 23/23 inside solid (rules out void-pocket hypothesis); deck columns map vertical structure (e.g. (100,110): solid 0..6.5; (115,120): solid 3.68..8.56; (90,90): air).
+**Depends**: None (measurement tool)
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
