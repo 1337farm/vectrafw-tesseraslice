@@ -35,7 +35,7 @@
 
 extern crate alloc;
 
-use crate::ecs_world::{ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
+use crate::ecs_world::SliceWorld;
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginHook};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -208,7 +208,7 @@ pub fn replace_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs_world::BeadVertex;
+    use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent};
 
     fn meta() -> PerimeterLoopComponent {
         PerimeterLoopComponent {

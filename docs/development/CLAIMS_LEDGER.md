@@ -2025,4 +2025,8 @@ Removed own `use alloc::vec;` (unused-import warning was the only new warning; t
 **Depends**: CLAIM-162 (module)
 **Parallel-with**: audit/web recon tracks (disjoint files)
 
+### CLAIM-163 VERIFICATION ADDENDUM — VERIFIED
+**Date**: 2026-11-03
+Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 16 vectra-cli, 0 failed**. `register_plugin` (`pipeline.rs:850`) and width fields verified present before wiring. Defaults safe by construction: squeeze opt-in off (no modifier), guard read-only (counts only) — slicing output unchanged. Own warning fixed (`ExtrusionBeadComponent`/`PerimeterLoopComponent` imports moved into `#[cfg(test)]`; `cargo check --tests` shows zero warnings from `channel_squeeze`/`intent_solver`/`vectra-cli/src/lib`). (One transient `E0433: alloc` seen mid-run was another session's in-flight edit racing the shared target dir; clean re-run immediately green.)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
