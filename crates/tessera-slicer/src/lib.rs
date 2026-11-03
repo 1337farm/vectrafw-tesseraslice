@@ -12,6 +12,7 @@ pub mod brick_stack_plugin;
 pub mod bridge_futures;
 pub mod bridging;
 pub mod census;
+pub mod channel_squeeze;
 pub mod cooling_fins;
 pub mod ecs_world;
 pub mod first_layer_rheology;
