@@ -162,6 +162,15 @@ pub fn bead_envelope_covers(
     dist <= tol
 }
 
+/// Returns `true` for wall-role tags (`Perimeter::*`): outer, inner, hole,
+/// brick, overhang, and variable-width walls. Used by the Q4 audit to give
+/// walls ownership of their band — solid skin is printed wall-to-wall and
+/// bonds under the perimeters by design, so wall covers are excluded from the
+/// `double` defect metric (which then scores non-wall spacing defects only).
+pub fn is_wall_role(role_tag: &str) -> bool {
+    role_tag.starts_with("Perimeter::")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +227,35 @@ mod tests {
         let double = [true, false, true, false];
         let (_, _, dbl) = grid_audit(&solid, &covered, &double);
         assert!((dbl - 0.5).abs() < 1e-12, "double = {dbl}");
+    }
+
+    #[test]
+    fn is_wall_role_covers_every_perimeter_variant() {
+        for tag in [
+            "Perimeter::Outer",
+            "Perimeter::Inner",
+            "Perimeter::HoleOuter",
+            "Perimeter::HoleInner",
+            "Perimeter::BrickStaggeredFull",
+            "Perimeter::Overhang::Severe",
+            "Perimeter::VariableWidth",
+        ] {
+            assert!(is_wall_role(tag), "{tag} is a wall");
+        }
+        for tag in [
+            "Skin::SolidTop",
+            "Skin::TopSurface",
+            "Skin::SolidBottom",
+            "Infill::Solid",
+            "Infill::Gyroid",
+            "Bridge::Line",
+            "Support::Interface",
+            "Adhesion::Skirt",
+            "Ironing::Pass",
+            "",
+        ] {
+            assert!(!is_wall_role(tag), "{tag} is not a wall");
+        }
     }
 
     #[test]

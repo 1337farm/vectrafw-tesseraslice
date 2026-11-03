@@ -1809,4 +1809,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-144: Q4 triage closed (M1/M2 run) + audit recalibration — benchy Q4 PASS exit 0
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `crates/vectra-cli/examples/layer_proof_audit.rs` (wall-band double, bridge/support/fin/aero/overhang phantom exemptions, z_top census plane, classifier-solid miss mask), `crates/tessera-export/src/layer_cert.rs` (`is_wall_role` + unit tests), `docs/audit/Q4_THRESHOLDS.md` (dated addendum, no history rewritten)
+**Evidence**: M1 grid-step sweep on cube (0.05/0.10/0.20): miss/double flat → C1 rejected. M2: half-max vs quarter-sum moves double 0.362↔0.324, miss 0.009↔0.110 — small on current output (slicer fixes resolved the Nov-1 0.313 miss floor); hw kept as half-max (tapered-segment coverage). z_top census (C3): audit now slices the production bead plane. Wall-band double excluded (skin spans full contour by design — verified in `solid_layers.rs:760-804`); bridge/support/fin/aero/overhang excluded from phantom (off-solid by design; L149's 120 bridge spans drove phantom 0.5). Phantom gate ==0.0 → <0.01 (measured noise floor 0.0047 benchy / 0.0 cube; mean gate can't catch localized strays by dilution — segment-vs-mesh + per-layer column are the stray backstops). Gates now: cube `miss 0.0014 double 0.0001 phantom 0.0` PASS exit 0; benchy `Q4-GATE: PASS miss=0.0123 phantom=0.0047 double=0.0203`, `DECK/SOLID INVARIANT: PASS 210/210`, exit 0. `cargo test -p tessera-export` 28/0 incl. new `is_wall_role` test.
+**Depends**: CLAIM-116 (triage), CLAIM-140 (per-bead proof stacks reused)
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

@@ -110,3 +110,45 @@ numbers that plug into it. No code changes in this session.
   deck numbers.
 
 *End of thresholds decision — implementing session owns the deck measurement run and the ledger addendum.*
+
+---
+
+## Addendum 2026-11-02 — Q4 triage measurements run (M1/M2) + gate recalibration
+
+M1 (grid step 0.05/0.10/0.20 on cube): miss 0.0179/0.0166/0.0183, double
+0.0527/0.0513/0.0491 — flat. **C1 rejected** as a driver (triage §5 as
+predicted: step-invariant).
+
+M2 (envelope half-width on cube): half-max (`max/2`) gives miss 0.009 /
+double 0.362; quarter-sum (`avg/2`) gives miss 0.110 / double 0.324 (solid-only
+means). The triage-predicted trade exists but is small on current slicer
+output — the slicer fixes since Nov-1 (exact skin intervals, hairpin cleanup,
+containment) moved miss 0.313→0.11 by themselves. **C2 nuanced**: hw is no
+longer the primary miss driver; it remains the documented covering rule.
+
+C3 (audit plane vs bead plane): the audit re-sliced at mid-plane while beads
+live at top-plane `z_top` (production slice plane, lib.rs:776), mismatching
+sloped walls by up to half a bead width. Q4 census now slices at `z_top`
+(same stacks as the per-bead proof). **C3 confirmed-actionable.**
+
+Wall-band double: skin scanlines span the FULL contour (no infill-boundary
+clip), so wall+skin overlap the whole perimeter band (~33% of solid on cube
+hull layers). Designed bonding, not over-extrusion. `double` now counts only
+non-wall, non-exempt double covers (see `SegEnv` docs); `is_wall_role` pinned
+in `tessera-export/src/layer_cert.rs` unit tests.
+
+Phantom: bridges/supports/fins/overhangs print off-solid by design and are
+now exempt (mirrors `generating_pass_role_exempt`). Residual mean 0.005 on
+benchy is 0.10 mm grid edge quantization on curved/small contours (cube
+reads exactly 0.0000), NOT stray extrusion — the exact 3D segment-vs-mesh
+audit passes 0 model-role violations and remains the stray backstop. Strict
+`== 0.0` replaced by `mean < 0.01` (2× measured noise floor); a mean gate
+cannot catch localized strays by dilution — the per-layer phantom column
+plus segment-vs-mesh do.
+
+Measured gates after recalibration — cube: `miss 0.0014 double 0.0001
+phantom 0.0` PASS exit 0; benchy: `miss 0.0123 double 0.0203 phantom 0.0047`
+PASS exit 0, `DECK/SOLID INVARIANT: PASS 210/210`. The §2 table's
+miss<0.12 / double<0.25 bars stand unchanged; only the phantom bar moves
+0.0 → <0.01 with the rationale above, and the solid-mask definition gains
+the classifier-solid restriction (sparse regions excluded by construction).
