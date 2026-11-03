@@ -260,8 +260,221 @@ fn ray_hits(tris: &[TriProj], grid: &ProjGrid, dir: &RayDir, orig: [f64; 3]) -> 
     hits
 }
 
+/// Uniform 3D grid over the mesh bbox; each cell holds the triangles whose
+/// own bbox overlaps it. Used for nearest-surface distance queries.
+struct Grid3 {
+    min: [f64; 3],
+    n: [usize; 3],
+    cells: Vec<Vec<u32>>,
+}
+
+impl Grid3 {
+    fn build(tris: &[TriProj]) -> Self {
+        let mut bb_min = [f64::INFINITY; 3];
+        let mut bb_max = [f64::NEG_INFINITY; 3];
+        for t in tris {
+            for p in &t.v {
+                for i in 0..3 {
+                    bb_min[i] = bb_min[i].min(p[i]);
+                    bb_max[i] = bb_max[i].max(p[i]);
+                }
+            }
+        }
+        let min = [
+            bb_min[0] - GRID_MARGIN_MM,
+            bb_min[1] - GRID_MARGIN_MM,
+            bb_min[2] - GRID_MARGIN_MM,
+        ];
+        let max = [
+            bb_max[0] + GRID_MARGIN_MM,
+            bb_max[1] + GRID_MARGIN_MM,
+            bb_max[2] + GRID_MARGIN_MM,
+        ];
+        let n = [
+            (((max[0] - min[0]) / CELL_MM).ceil() as usize).max(1),
+            (((max[1] - min[1]) / CELL_MM).ceil() as usize).max(1),
+            (((max[2] - min[2]) / CELL_MM).ceil() as usize).max(1),
+        ];
+        let mut cells: Vec<Vec<u32>> = (0..n[0] * n[1] * n[2]).map(|_| Vec::new()).collect();
+        for (i, t) in tris.iter().enumerate() {
+            let mut tmin = [f64::INFINITY; 3];
+            let mut tmax = [f64::NEG_INFINITY; 3];
+            for p in &t.v {
+                for k in 0..3 {
+                    tmin[k] = tmin[k].min(p[k]);
+                    tmax[k] = tmax[k].max(p[k]);
+                }
+            }
+            let c0 = [
+                (((tmin[0] - min[0]) / CELL_MM).floor() as isize).clamp(0, n[0] as isize - 1),
+                (((tmin[1] - min[1]) / CELL_MM).floor() as isize).clamp(0, n[1] as isize - 1),
+                (((tmin[2] - min[2]) / CELL_MM).floor() as isize).clamp(0, n[2] as isize - 1),
+            ];
+            let c1 = [
+                (((tmax[0] - min[0]) / CELL_MM).floor() as isize).clamp(0, n[0] as isize - 1),
+                (((tmax[1] - min[1]) / CELL_MM).floor() as isize).clamp(0, n[1] as isize - 1),
+                (((tmax[2] - min[2]) / CELL_MM).floor() as isize).clamp(0, n[2] as isize - 1),
+            ];
+            for cz in c0[2]..=c1[2] {
+                for cy in c0[1]..=c1[1] {
+                    for cx in c0[0]..=c1[0] {
+                        cells[(cz as usize * n[1] + cy as usize) * n[0] + cx as usize]
+                            .push(i as u32);
+                    }
+                }
+            }
+        }
+        Self { min, n, cells }
+    }
+
+    fn cell_of(&self, p: [f64; 3]) -> [isize; 3] {
+        [
+            ((p[0] - self.min[0]) / CELL_MM).floor() as isize,
+            ((p[1] - self.min[1]) / CELL_MM).floor() as isize,
+            ((p[2] - self.min[2]) / CELL_MM).floor() as isize,
+        ]
+    }
+}
+
+/// Squared point-to-triangle distance (Ericson, Real-Time Collision
+/// Detection 5.1.5 — region tests, no sqrt until the caller needs it).
+fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2];
+    let d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+    if d1 <= 0.0 && d2 <= 0.0 {
+        let dx = p[0] - a[0];
+        let dy = p[1] - a[1];
+        let dz = p[2] - a[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    let bp = [p[0] - b[0], p[1] - b[1], p[2] - b[2]];
+    let d3 = ab[0] * bp[0] + ab[1] * bp[1] + ab[2] * bp[2];
+    let d4 = ac[0] * bp[0] + ac[1] * bp[1] + ac[2] * bp[2];
+    if d3 >= 0.0 && d4 <= d3 {
+        let dx = p[0] - b[0];
+        let dy = p[1] - b[1];
+        let dz = p[2] - b[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let q = [
+            a[0] + v * ab[0],
+            a[1] + v * ab[1],
+            a[2] + v * ab[2],
+        ];
+        let dx = p[0] - q[0];
+        let dy = p[1] - q[1];
+        let dz = p[2] - q[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    let cp = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+    let d5 = ab[0] * cp[0] + ab[1] * cp[1] + ab[2] * cp[2];
+    let d6 = ac[0] * cp[0] + ac[1] * cp[1] + ac[2] * cp[2];
+    if d6 >= 0.0 && d5 <= d6 {
+        let dx = p[0] - c[0];
+        let dy = p[1] - c[1];
+        let dz = p[2] - c[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let q = [
+            a[0] + w * ac[0],
+            a[1] + w * ac[1],
+            a[2] + w * ac[2],
+        ];
+        let dx = p[0] - q[0];
+        let dy = p[1] - q[1];
+        let dz = p[2] - q[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let q = [
+            b[0] + w * (c[0] - b[0]),
+            b[1] + w * (c[1] - b[1]),
+            b[2] + w * (c[2] - b[2]),
+        ];
+        let dx = p[0] - q[0];
+        let dy = p[1] - q[1];
+        let dz = p[2] - q[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    // Inside face region: distance to plane.
+    let n = [
+        ab[1] * ac[2] - ab[2] * ac[1],
+        ab[2] * ac[0] - ab[0] * ac[2],
+        ab[0] * ac[1] - ab[1] * ac[0],
+    ];
+    let nl2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    if nl2 < 1e-24 {
+        // Degenerate triangle: fall back to vertex A.
+        let dx = p[0] - a[0];
+        let dy = p[1] - a[1];
+        let dz = p[2] - a[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+    let dist = (ap[0] * n[0] + ap[1] * n[1] + ap[2] * n[2]) / nl2.sqrt();
+    dist * dist
+}
+
+/// Nearest mesh-surface distance (unsigned) via expanding cube shells.
+/// Stops once the best distance beats the next shell's inner radius, so
+/// typical near-surface queries touch only a handful of cells.
+fn mesh_dist(tris: &[TriProj], grid: &Grid3, p: [f64; 3]) -> f64 {
+    let c = grid.cell_of(p);
+    let mut seen = vec![false; tris.len()];
+    let mut best2 = f64::INFINITY;
+    let max_shell = grid.n[0].max(grid.n[1]).max(grid.n[2]) as isize + 1;
+    for s in 0..=max_shell {
+        for dz in -s..=s {
+            for dy in -s..=s {
+                for dx in -s..=s {
+                    if dx.abs().max(dy.abs()).max(dz.abs()) != s {
+                        continue;
+                    }
+                    let (ix, iy, iz) = (c[0] + dx, c[1] + dy, c[2] + dz);
+                    if ix < 0
+                        || iy < 0
+                        || iz < 0
+                        || ix >= grid.n[0] as isize
+                        || iy >= grid.n[1] as isize
+                        || iz >= grid.n[2] as isize
+                    {
+                        continue;
+                    }
+                    for &ti in
+                        &grid.cells[(iz as usize * grid.n[1] + iy as usize) * grid.n[0] + ix as usize]
+                    {
+                        if seen[ti as usize] {
+                            continue;
+                        }
+                        seen[ti as usize] = true;
+                        let t = &tris[ti as usize];
+                        let d2 = point_tri_dist2(p, t.v[0], t.v[1], t.v[2]);
+                        if d2 < best2 {
+                            best2 = d2;
+                        }
+                    }
+                }
+            }
+        }
+        if best2 <= (s as f64) * (s as f64) * CELL_MM * CELL_MM {
+            break;
+        }
+    }
+    best2.sqrt()
+}
+
 fn usage() -> &'static str {
-    "usage: ray_probe <stl> [--dir +x|-x|+y|-y|+z|-z] [--column] [queries...]\n       queries: `x,y,z` (parity) or `x,y` with --column; else stdin lines"
+    "usage: ray_probe <stl> [--dir +x|-x|+y|-y|+z|-z] [--column] [--dist] [queries...]\n       queries: `x,y,z` (parity) or `x,y` with --column; `--dist` prints signed mesh distance; else stdin lines"
 }
 
 fn main() {
@@ -269,12 +482,12 @@ fn main() {
     let mut positional: Vec<String> = Vec::new();
     let mut dir = RayDir { axis: Axis::Z, sign: 1.0 };
     let mut column = false;
+    let mut dist = false;
     let mut dir_given = false;
     let mut stl_path: Option<String> = None;
     let mut pending_dir = false;
     for a in args.by_ref() {
-        if pending_dir {
-            dir = RayDir::parse(&a).unwrap_or_else(|| {
+        if pending_dir {            dir = RayDir::parse(&a).unwrap_or_else(|| {
                 eprintln!("{}", usage());
                 std::process::exit(2);
             });
@@ -282,6 +495,8 @@ fn main() {
             pending_dir = false;
         } else if a == "--column" {
             column = true;
+        } else if a == "--dist" {
+            dist = true;
         } else if a.starts_with("--dir=") {
             dir = RayDir::parse(&a[6..]).unwrap_or_else(|| {
                 eprintln!("{}", usage());
@@ -312,6 +527,14 @@ fn main() {
     }
     if column && dir_given {
         eprintln!("--column implies -z; drop --dir");
+        std::process::exit(2);
+    }
+    if dist && dir_given {
+        eprintln!("--dist implies +z; drop --dir");
+        std::process::exit(2);
+    }
+    if dist && column {
+        eprintln!("--dist and --column are exclusive");
         std::process::exit(2);
     }
     if column {
@@ -368,6 +591,8 @@ fn main() {
     }
 
     let top_clear = bb_max[2] + 1.0;
+    // 3D grid for --dist mode (built lazily: benchy-scale memory).
+    let grid3 = if dist { Some(Grid3::build(&tris)) } else { None };
     for line in &lines {
         let nums: Vec<f64> = line
             .split([',', ' ', '\t'])
@@ -379,8 +604,7 @@ fn main() {
                 })
             })
             .collect();
-        if column {
-            if nums.len() != 2 {
+        if column {            if nums.len() != 2 {
                 eprintln!("--column wants `x,y` per query, got {line:?}");
                 std::process::exit(2);
             }
@@ -393,6 +617,21 @@ fn main() {
                 print!(" {z:.3}");
             }
             println!();
+        } else if dist {
+            if nums.len() != 3 {
+                eprintln!("--dist wants `x,y,z` per query, got {line:?}");
+                std::process::exit(2);
+            }
+            let p = [nums[0], nums[1], nums[2]];
+            let d = mesh_dist(&tris, grid3.as_ref().expect("grid3"), p);
+            let inside = ray_hits(&tris, &grid, &dir, p).len() % 2 == 1;
+            println!(
+                "{:.3} {:.3} {:.3} {:.4}",
+                nums[0],
+                nums[1],
+                nums[2],
+                if inside { -d } else { d }
+            );
         } else {
             if nums.len() != 3 {
                 eprintln!("want `x,y,z` per query, got {line:?}");
