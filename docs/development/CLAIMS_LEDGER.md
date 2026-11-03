@@ -1936,4 +1936,13 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-147/150 (web crate + pkg), CLAIM-153/154 (renderer)
 **Parallel-with**: render track (tools/ + ledger only — no shared files; `web.rs`/`index.html` left for the owner)
 
+### CLAIM-156: Fresh-tree benchy gates green (closes CLAIM-151 staleness caveat)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: none (read-only runs; binary built by the watcher at 22:39-22:40 from the then-current tree)
+**Evidence**: Watcher startup refresh rebuilt `target/release/vectra-cli` in 49 s (incremental) + regenerated `viewer/benchy.vir`, now watching 158 files. Fresh-binary runs on `tests/fixtures/3d_benchy.stl`: `audit_print` → OW PASS 6/6 + deck-solid PASS 3/3, no FAIL lines; `audit_segments_vs_mesh` → PASS, 103965 segments, 0 model-role violations, 684 non-model in air by design, 21.48 s wall. This binary includes the render-track working-tree edits (W1/W2/W3 fixes) — i.e. the numbers prove the current tree, not a stale build. Remaining: re-run on every tree change is now automatic (watcher loop).
+**Depends**: CLAIM-151 (caveat), CLAIM-152 (watcher), CLAIM-154 (render fixes in tree)
+**Parallel-with**: render track (no files touched)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
