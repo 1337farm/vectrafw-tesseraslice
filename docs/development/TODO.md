@@ -34,10 +34,10 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [x] **B2** `audit_print` per-layer outer-wall invariant `OW=ok/FAIL` + `exit(1)` on FAIL + arc length + outer-wall proximity-to-contour and skin-anchoring assertions — CLAIM-030 [P] (verified: benchy OW PASS 6/6 exit 0, CLAIM-117/G3; cube 6/6)
 - [x] **B3** `VECTRA_FULL_LAYER_BEADS=1` full `layer_beads` — lib.rs side DONE; `audit_layer`/`dump_layer`/`dump_all_layers` set the env var — CLAIM-033/126 [P]
 - [x] **B4** `benchmark_runner` fixes: real coverage vs `true_area`, path-based `travel_ratio`, VmHWM `peak_memory_mb`, no duplicate CSV, production-path slicing, arc length — CLAIM-028 [P] (verified: over-extrusion counters now live, 16/16 models)
-- [ ] **B5** real G-code adapter in `statistical_slice_analysis` + SkinGap guard fix (zero skin flagged, top layers too) — CLAIM-031 [P]
-- [ ] **B6** remove false-positive improvement detectors (ScarfSeam/BetterWallOrdering/ReducedTravel; brick keyed to 12; drop code-11 variable-width) — CLAIM-032 [P]
-- [ ] **B7** `audit_layer` `outside_hull` vs all depth-0 contours (multi-island) — CLAIM-034 [P]
-- [ ] **B8** arc length via `eval_position` in all three analyzers — CLAIM-035 [P]
+- [x] **B5** real G-code adapter in `statistical_slice_analysis` + SkinGap guard fix (zero skin flagged, top layers too) — CLAIM-031 [P] (code-verified 2026-11-03: `GcodeAdapter` parses `;LAYER_CHANGE/;TYPE/;Z:/LAYER_HEIGHT` + modal G0/G1; SkinGap flags bottom+top at skin_ratio<0.3)
+- [x] **B6** remove false-positive improvement detectors (ScarfSeam/BetterWallOrdering/ReducedTravel; brick keyed to 12; drop code-11 variable-width) — CLAIM-032 [P] (code-verified 2026-11-03: only PrintableOverhang/BrickStacking/SupportFin/CoolingOptimization emitted; dead variants retained, harmless)
+- [x] **B7** `audit_layer` `outside_hull` vs all depth-0 contours (multi-island) — CLAIM-034 [P] (code-verified 2026-11-03: every containing-0-others contour tested, single-largest explicitly rejected)
+- [x] **B8** arc length via `eval_position` in all three analyzers — CLAIM-035 [P] (code-verified 2026-11-03: 8-sample loop in audit_print/benchmark_runner/statistical_slice_analysis; audit_layer measures no lengths by construction)
 - [x] **B9** top/bottom outer-wall regression test (`crates/tessera-slicer/tests/outer_wall_top_bottom.rs` — in tree); fix itself in `308becc`; verify `infill_poly` is the full island contour — CLAIM-025 [P]
 - [x] **B10** `crates/vectra-cli/examples/audit_segments_vs_mesh.rs` (in tree): every filament segment vs the actual 3D mesh, tolerance max_wall_width/2 + 0.05, per-layer/per-role violations, `exit(1)` on any — CLAIM-036 [P] (verified: benchy SEGMENT-VS-MESH PASS, 0 model-role violations)
 
@@ -102,7 +102,7 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [ ] **NOT STARTED** native parity gaps before viewer deletion: per-role (not per-bucket) colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI
 - [x] **L0/L1 wall adjacency (CLAIM-161)**: inner rings restored (L0 Inner 0->88mm), whole-bead veto clips walls to solid arcs (dangling 112->0), brick descends to lower seam (no 0.5h pocket); slicer 340+17 green, e2e 3/3
 - [x] **L0 solid + dotted joints (CLAIM-159/160)**: anchor->veto kill chain fixed at generating pass (hole-margin pullback, L0 role3 48->672mm); sealed tube caps + axial-normal shader branch (dotted joints); per-layer bottom-solid gate (`benchy_bottom_solid_consistency`, mean leg recalibrated to absolute 3.0mm floor); smoke harness count floor; gates: slicer 357/0, render 26/0, e2e 3/3, smoke/UI/ghost PASS
-- [ ] **NOT STARTED** backlog: CI integration, Prusa cross-section area, per-layer void contours (B7), travel optimization, Z-wave, half-layer brick, safety integration (B5/B6/B8 unverified — left unchecked)
+- [x] **B5/B6/B7/B8 verified in code 2026-11-03** (ledger addendum effective-VERIFIED + recon pins; audit_layer exempt from arc-length by construction) — remaining audit backlog: CI integration, Prusa cross-section area, per-layer void contours, travel optimization
 
 ### 2026-11-03 batch — WASM-first render path (CLAIM-153)
 - [x] **R1** `VirReader`/64-bit container size math made 32-bit-safe (`usize` overflow on wasm32 for huge/malicious counts; layer packet ranges validated against `packet_count`; regression tests added) — CLAIM-153
