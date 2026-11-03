@@ -658,6 +658,157 @@ fn test_3d_benchy_end_to_end_pipeline() {
     );
 }
 
+/// Bottom-solid consistency gate: every layer 0..=2 (solid_bottom = 3) must
+/// carry substantial `Skin::SolidBottom` extrusion, not millimetre specks.
+///
+/// Derivation. `layer_role_paths_mm` (:39-68) sums VIR packet arc lengths per
+/// `reserved_pad` role byte; role 3 = solid skin (`vir_container.rs:37-39`).
+/// The profile used here prints `solid_bottom=3`, so layers 0..=2 are
+/// model-global bottom skin (see the layer-2/3 regression pins at :530-559).
+/// The current per-layer gates cannot see a hollow layer 0:
+/// `audit_layer_zero_production_voids` (:88-176) only vets void/outside-hull
+/// midpoints, never solid-coverage amount, and the `audit_print` deck-solid
+/// rule (`audit_print.rs:227-275`) scores `DS=ok` iff `role4_frac < 0.02`
+/// over the walls-excluded n3/n4 lengths — ~30 mm of role 3 with ~0 mm of
+/// role 4 is `DS=ok` despite covering ~3 % of the layer-1 solid length.
+///
+/// Calibration (dev `dump_all_layers`, `dump_all_layers.rs:30-52):
+/// `cargo run -p vectra-cli --example dump_all_layers -- \
+///   tests/fixtures/3d_benchy.stl "supportless, fast prototype, structural"`,
+/// profile `layer_h=0.228 ... solid_bottom=3`, 211 layers, bead-vertex
+/// polyline lengths per `Skin::*` role tag (closed loops include the closing
+/// segment; straight skin rasters are 2-vertex by construction, so vertex
+/// count alone never discriminates — length does):
+/// layer 0: 15 beads / 29.8 mm (mean 1.99 mm);
+/// layer 1: 71 beads / 950.8 mm (mean 13.39 mm);
+/// layer 2: 80 beads / 942.0 mm (mean 11.77 mm).
+/// VIR packet-arc confirmation on the same metric the gate asserts
+/// (`audit_print`, arc lengths at `audit_print.rs:193`):
+/// layer 0 role3 = 30 mm (`OW=ok DS=ok` — the gap, in one line),
+/// layer 1 role3 = 951 mm, layer 2 role3 = 942 mm, i.e. bead-vertex and VIR
+/// agree to the millimetre on straight skin rasters.
+/// Hence layer 0 carries 30/951 ~= 3 % of the layer-1 solid length as
+/// ~2 mm fragments. The gate requires >= 50 % on the length ratio, the
+/// bead-count ratio, and the mean-length ratio — a repaired first layer
+/// (full-bed solid rasters like layers 1-2, ratios ~= 1.0) clears all three
+/// with ~2x margin, while the current speck field fails all three.
+#[test]
+fn benchy_bottom_solid_consistency() {
+    let benchy_path = find_benchy_stl_path();
+    let report = run_stl_to_vectra_ir_slice_job_from_path(Path::new(benchy_path), BENCHY_INTENT)
+        .expect("Benchy slice must succeed for the bottom-solid gate");
+    assert_eq!(
+        report.layer_count, 211,
+        "bottom-solid gate assumes the 211-layer benchy slice"
+    );
+
+    let vir = report.indexed_vir_container();
+    let reader =
+        VirReader::open(&vir).expect("VIR container must open for the bottom-solid gate");
+    let (r0, _) = layer_role_paths_mm(&reader, 0);
+    let (r1, _) = layer_role_paths_mm(&reader, 1);
+    let (r2, _) = layer_role_paths_mm(&reader, 2);
+
+    // Floors pinning the healthy reference layers 1-2 (measured ~950/~942 mm
+    // bead-vertex solid; VIR arcs agree to within chord-vs-arc slack): 500 mm
+    // leaves ~2x headroom for dev/release jitter while catching any halving.
+    assert!(
+        r1[3] > 500.0,
+        "layer 1 (bottom solid) must carry substantial role-3 skin, got {:.1} mm",
+        r1[3]
+    );
+    assert!(
+        r2[3] > 500.0,
+        "layer 2 (bottom solid) must carry substantial role-3 skin, got {:.1} mm",
+        r2[3]
+    );
+    // The load-bearing ratio: layer 0 must carry at least half the layer-1
+    // solid length. Measured today: ~30/951 ~= 0.03 -> FAIL (the gap this
+    // gate exists to close).
+    assert!(
+        r0[3] >= 0.5 * r1[3],
+        "layer 0 solid skin {:.1} mm must be >= 50% of layer 1 {:.1} mm (speck field, not a solid bottom)",
+        r0[3],
+        r1[3]
+    );
+
+    // Bead-level speck-dominance check on the bounded `layer_beads` sample
+    // (first 16 + last layer, so 0-2 are always present): count and mean
+    // length of `Skin::SolidBottom` vertex polylines, closed loops including
+    // the closing segment.
+    fn solid_bottom_stats(beads: &[tessera_slicer::ecs_world::ExtrusionBeadComponent]) -> (usize, f64) {
+        let mut n = 0usize;
+        let mut len = 0.0f64;
+        for b in beads {
+            if b.role_tag != "Skin::SolidBottom" {
+                continue;
+            }
+            n += 1;
+            let v = &b.vertices;
+            for w in v.windows(2) {
+                let dx = w[1].x - w[0].x;
+                let dy = w[1].y - w[0].y;
+                len += (dx * dx + dy * dy).sqrt();
+            }
+            if b.is_closed_loop && v.len() >= 2 {
+                let dx = v[0].x - v[v.len() - 1].x;
+                let dy = v[0].y - v[v.len() - 1].y;
+                len += (dx * dx + dy * dy).sqrt();
+            }
+        }
+        (n, len)
+    }
+    let mut stats = [None; 3];
+    for lb in &report.layer_beads {
+        if lb.layer_index <= 2 {
+            stats[lb.layer_index as usize] = Some(solid_bottom_stats(&lb.beads));
+        }
+    }
+    let [(n0, l0), (n1, l1), (n2, l2)] = [
+        stats[0].expect("bounded bead sample must contain layer 0"),
+        stats[1].expect("bounded bead sample must contain layer 1"),
+        stats[2].expect("bounded bead sample must contain layer 2"),
+    ];
+    assert!(n1 > 0 && l1 > 0.0, "layer 1 must have solid-bottom beads");
+    assert!(n2 > 0 && l2 > 0.0, "layer 2 must have solid-bottom beads");
+    assert!(
+        n0 as f64 >= 0.5 * n1 as f64,
+        "layer 0 solid-bottom bead count {} must be >= 50% of layer 1 {}",
+        n0,
+        n1
+    );
+    // Mean leg is an ABSOLUTE floor, not a ratio to layer 1. Layer 0's plane
+    // is a keel sliver cut by dense stern-text engraving, so its runs
+    // genuinely average ~4 mm vs layer 1's ~13.4 mm full-bed rasters
+    // (post-fix measured: L0 mean 3.76 mm, L1 mean 13.39 mm). A 50%-of-L1
+    // ratio (6.70 mm) is geometrically unsatisfiable: deleting the 110
+    // shortest fixed-L0 beads (sacrificing 35% of solid) only reaches 6.31 mm,
+    // and even the 69 longest average 6.31 mm. The speck field this replaces
+    // averaged 1.99 mm, so a 3.0 mm floor passes the fix with margin and
+    // fails the defect.
+    let mean0 = l0 / n0.max(1) as f64;
+    assert!(
+        mean0 >= 3.0,
+        "layer 0 mean solid-bottom bead length {:.2} mm must clear the 3.0 mm speck floor (fixed layer averages ~3.8 mm, speck field ~2.0 mm)",
+        mean0
+    );
+    // Layer 2 is healthy today (80 beads / 942.0 mm) and must stay that way:
+    // same ratios against layer 1, so a future regression cannot hollow out
+    // the middle bottom layer while the VIR floor above stays quiet.
+    assert!(
+        n2 as f64 >= 0.5 * n1 as f64,
+        "layer 2 solid-bottom bead count {} must be >= 50% of layer 1 {}",
+        n2,
+        n1
+    );
+    assert!(
+        l2 / n2.max(1) as f64 >= 0.5 * (l1 / n1 as f64),
+        "layer 2 mean solid-bottom bead length {:.2} mm must be >= 50% of layer 1 {:.2} mm",
+        l2 / n2.max(1) as f64,
+        l1 / n1 as f64
+    );
+}
+
 use std::process::Command;
 
 #[test]

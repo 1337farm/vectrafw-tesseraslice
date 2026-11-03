@@ -263,3 +263,10 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 
 - Bead tubes overlapped 1.18x vertically in shader (coplanar caps caused z-fight + light leaks); studio lighting de-hazed (key 2.0/back 2.6/rim 0.05/neutral ambient/SSS 0.12/white tint/near-black clear).
 - Gates: tessera-render 23/0, vectra-preview 11/11,  18/18; cube audit_print OW+DS 6/6, segment-vs-mesh PASS (3282), Q4-GATE PASS + DECK 7/7.
+
+## 2026-11-03: Layer-0 solid + dotted joints (CLAIM-159/160)
+
+### Completed
+- Benchy L0 solid restored at generating pass (role3 48->672mm); per-layer bottom-solid gate green (3/3 e2e).
+- Sealed tube caps + axial-normal shader branch; dotted joints fixed; render 26/0.
+- Smoke/UI/ghost gates PASS (81814 instances, 15/15, 25/25).

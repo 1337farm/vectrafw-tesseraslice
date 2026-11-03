@@ -250,6 +250,49 @@ impl MultiPatternInfillGenerator {
                             }
                             hi = outside_s;
                         }
+                        // Veto-safe hole margin: a hole-abutting end sits exactly on
+                        // the void boundary, but the downstream generating pass first
+                        // anchors every open skin bead outward by `overlap_mm`
+                        // (Infill::Sparse width x ANCHOR_OVERLAP_FRACTION = 0.25,
+                        // `infill_anchoring.rs`) and then drops the WHOLE bead when
+                        // any endpoint/midpoint lands deeper than
+                        // GENERATING_PASS_CLEARANCE_MM (0.05 mm, `pipeline.rs`
+                        // `bead_inside_solid`) inside a void. The anchor therefore
+                        // pushes every hole-trimmed tip back into the engraving and
+                        // the veto deletes the entire line — on a hole-dense plane
+                        // (benchy layer 0 stern text) bottom skin collapses to
+                        // specks. Pull each hole-abutting end back by M so the
+                        // anchored tip still lands in solid:
+                        //   M = 0.75 x width_mm  >=  max anchor overshoot
+                        //       (inner_w x infill_mult<=1.5 x 0.25 <= 0.47 x width
+                        //       via `intent_solver.rs` multiplier ranges and
+                        //       skin_mult>=0.8) + veto clearance 0.05 mm,
+                        //   M - min overshoot (0.31 x width) = 0.44 x width, so the
+                        //       tip stays inside the hole-wall extrusion (one wall
+                        //       width, `pipeline.rs` hole-wall outset path) and keeps
+                        //       bonding to the wall instead of printing in air.
+                        // Detection probes 0.01 mm past the end: every segment end
+                        // produced above sits either on a hole edge (probe lands in
+                        // the void) or on the outer boundary (probe lands outside
+                        // the part, never in a hole), so outer-wall ends are spared
+                        // and keep their full anchor overlap into the walls. The
+                        // 0.01 mm probe clears the 1e-4 edge-dedup noise above yet
+                        // stays far from any interior hole across concave
+                        // re-entries; sub-probe void slivers are simply bridged by
+                        // the anchor and pass the veto in solid.
+                        if !holes.is_empty() {
+                            let hole_margin_mm = width_mm * 0.75;
+                            let end_abuts_hole = |s: f64| {
+                                let p = pt_at(s);
+                                holes.iter().any(|h| point_in_polygon([p[0], p[1]], h))
+                            };
+                            if end_abuts_hole(lo - 0.01) {
+                                lo += hole_margin_mm;
+                            }
+                            if end_abuts_hole(hi + 0.01) {
+                                hi -= hole_margin_mm;
+                            }
+                        }
                         chord = hi - lo;
                         if chord > 0.05 {
                             line_segs.push((lo, hi));

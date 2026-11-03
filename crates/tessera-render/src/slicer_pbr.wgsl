@@ -59,9 +59,20 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
                       + (up * (vertex.local_pos.y * instance.layer_height * VERTICAL_OVERLAP));
     let world_pos = instance.start_pos + (forward * (vertex.local_pos.z * seg_len)) + radial_offset;
 
-    let world_normal = normalize(
-        (right * (vertex.local_normal.x / max(instance.extrusion_width, 0.001))) +
-        (up * (vertex.local_normal.y / max(instance.layer_height, 0.001)))
+    // End-cap centers (`unit_tube_ngon` cap fans, `local_pos.xy == 0`) carry
+    // axial normals, not radial ones: the inverse-transpose rescale below
+    // would normalize a zero vector (NaN lighting on every sealed joint).
+    // Start cap (`z == 0`) faces back along the segment, end cap (`z == 1`)
+    // faces forward — exactly closing the tube the packet sweep leaves open.
+    let is_cap_center = dot(vertex.local_pos.xy, vertex.local_pos.xy) < 1e-12;
+    let cap_normal = forward * (select(-1.0, 1.0, vertex.local_pos.z > 0.5));
+    let world_normal = select(
+        normalize(
+            (right * (vertex.local_normal.x / max(instance.extrusion_width, 0.001))) +
+            (up * (vertex.local_normal.y / max(instance.layer_height, 0.001)))
+        ),
+        cap_normal,
+        is_cap_center
     );
 
     out.clip_position = u_globals.view_proj * vec4<f32>(world_pos, 1.0);

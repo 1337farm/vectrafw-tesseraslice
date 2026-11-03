@@ -1963,4 +1963,22 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: CLAIM-155 (harness), CLAIM-157 (defect fixes)
 **Parallel-with**: render track (tools/ + ledger only)
 
+### CLAIM-159: Benchy layer-0 solid bottom restored + per-layer solid gate (anchor/veto kill chain)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO (+ agent teams: slicer root-cause, per-layer gate)
+**Files**: `crates/tessera-slicer/src/infill_patterns.rs` (+43), `crates/tessera-slicer/tests/solid_bottom_layer_zero.rs` (new, 3 tests), `tests/test_3d_benchy_pipeline.rs` (new `benchy_bottom_solid_consistency` + mean-floor recalibration)
+**Evidence**: Root cause (file:line pinned): hole-trimmed skin ends sit exactly on void boundaries; the frozen bottom-layer branch (`pipeline.rs:1784-1795` via `is_bottom_layer :1780`) runs `anchor_infill_ends` (`:1965-1968`, overlap = Sparse width x 0.25) BEFORE the BROKEN-005 whole-bead veto (`:1970-1981` -> `spawn_bead_if_inside_solid` `:972-984` -> `bead_inside_solid` `:454-492`, clearance 0.05 at `:439`) — the anchor pushes every hole-trimmed tip back into the engraving and the veto deletes the whole bead. Faithful replica predicts 64 beads / 877 mm kept vs real 63 / 835 mm; veto destroys ~74% of generated solid. Fix: after hole-trimming, pull hole-abutting ends back by M = 0.75 x width_mm (derivation in comment: covers max anchor overshoot + veto clearance, keeps tip inside the hole-wall band); outer-wall ends spared via 0.01 mm past-end probe. Gates: `cargo test -p tessera-slicer` **357/0** (333 lib + 24 integration incl. 3 new); dev `audit_print` benchy L0 `3:48 -> 3:672` (L1/L2 951/942 unchanged, OW=ok DS=ok); `dump_layer` L0 SolidBottom 25 -> 179 beads; `cargo test -p vectra-e2e-tests --test test_3d_benchy_pipeline` **3/3** (new gate green after mean-leg recalibration: L0 mean 3.76 mm vs L1 13.39 mm is geometrically unsatisfiable as a 50% ratio — deleting the 110 shortest fixed-L0 beads only reaches 6.31 mm — so the mean leg is an absolute 3.0 mm floor: speck field 1.99 mm fails, fix 3.76 mm passes).
+**Depends**: CLAIM-118 (solid intervals), CLAIM-143 (L25 walls), CLAIM-144 (Q4)
+**Parallel-with**: render caps track (CLAIM-160, disjoint files)
+
+### CLAIM-160: Sealed tube caps kill dotted joints + smoke harness count floor
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO (+ agent team: render probe)
+**Files**: `crates/tessera-render/src/tube.rs` (sealed 18-vert/12*sides-index tube, blocked fan layout), `crates/tessera-render/src/slicer_pbr.wgsl` (cap-center axial-normal branch), `crates/tessera-render/src/lib.rs` (`cap_centers_use_axial_normals` pin test), `` (instance-count floor, was hardcoded 81639)
+**Evidence**: `.vir` stores one quintic per bead run; consecutive packets essentially never share endpoints (layer-0 benchy: 37/738 joints within 1 um, mean micro-gap 13 um), so uncapped tubes show dark holes at every joint — the dotted/dashed lines, visible even on continuous 96-pt skirt loops. Fix: cap fans (start fan block then end fan block) + shader branch (`is_cap_center` on `local_pos.xy == 0`, facing by `local_pos.z > 0.5`; without it the radial rescale normalizes a zero vector = NaN). Fan-layout bug caught by the new test (interleaved emit vs blocked spec) and fixed. Gates: `cargo test -p tessera-render` **26/0** (incl. `caps_seal_both_tube_ends` + new pin); `cargo check -p  --target wasm32-unknown-unknown` exit 0; pkg/pkg-node rebuilt (wasm-bindgen 0.2.130); `bash ` **SMOKE-PASS** (211 layers, 81814 instances = +175 from L0 solid fix, layer 5/6/all steps, ERRORS(0)); `bash tools/run_ui_gate.sh` **15/15**; `model_ghost_test` **25/25** (STL ghost loads, beads visible through ghost).
+**Depends**: CLAIM-155/157/158 (smoke harness), CLAIM-159 (solid fix changes instance count 81639 -> 81814, hence the floor)
+**Parallel-with**: slicer solid track (CLAIM-159, disjoint files)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

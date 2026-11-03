@@ -100,6 +100,7 @@ entries in `docs/development/CLAIMS_LEDGER.md` (2026-11-01, CLAIM-022..CLAIM-035
 - [x] **IN-FLIGHT→DONE** 2 stale e2e assertions fix — real defects found instead: L25 missing walls (fixed, CLAIM-143), L3 skin assert re-baselined to Prusa ref, brick-as-inner accepted; e2e `test_3d_benchy_pipeline` 2/2 exit 0
 - [ ] **BLOCKED** hardware-rig items: Q9/Q10 sag+dimension rig, wave/tent/arch print validation, wall/side + 3D ironing builds, union-hull merge, anchored-trim follow-up (incl. ring-vs-small-void trimming from CLAIM-143 residual)
 - [ ] **NOT STARTED** native parity gaps before viewer deletion: per-role (not per-bucket) colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI
+- [x] **L0 solid + dotted joints (CLAIM-159/160)**: anchor->veto kill chain fixed at generating pass (hole-margin pullback, L0 role3 48->672mm); sealed tube caps + axial-normal shader branch (dotted joints); per-layer bottom-solid gate (`benchy_bottom_solid_consistency`, mean leg recalibrated to absolute 3.0mm floor); smoke harness count floor; gates: slicer 357/0, render 26/0, e2e 3/3, smoke/UI/ghost PASS
 - [ ] **NOT STARTED** backlog: CI integration, Prusa cross-section area, per-layer void contours (B7), travel optimization, Z-wave, half-layer brick, safety integration (B5/B6/B8 unverified — left unchecked)
 
 ### 2026-11-03 batch — WASM-first render path (CLAIM-153)

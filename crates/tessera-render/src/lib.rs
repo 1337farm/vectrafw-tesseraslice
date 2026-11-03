@@ -479,6 +479,24 @@ mod tests {
     }
 
     #[test]
+    fn cap_centers_use_axial_normals() {
+        // Sealed tube ends (`unit_tube_ngon` cap fans) must not go through
+        // the radial inverse-transpose rescale: their stored normal is
+        // (0,0,+/-1), i.e. a zero xy vector, and normalizing that is NaN.
+        // The vertex shader branches cap centers (`local_pos.xy == 0`) to
+        // +/-forward by end (`local_pos.z`), pinned here so a refactor of
+        // the normal math cannot silently reopen the dotted-joint holes.
+        assert!(
+            SHADER_WGSL.contains("is_cap_center"),
+            "cap-center branch present in vertex stage"
+        );
+        assert!(
+            SHADER_WGSL.contains("local_pos.z > 0.5"),
+            "cap facing selected by tube end"
+        );
+    }
+
+    #[test]
     fn bucket_palette_resolves_via_static_if_chain() {
         // No dynamic uniform-array indexing (rejected on some WGSL targets):
         // every bucket resolves through a literal index on the flat line_type.

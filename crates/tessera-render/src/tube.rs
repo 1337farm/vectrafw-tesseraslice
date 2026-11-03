@@ -1,13 +1,23 @@
 //! Static unit-tube base mesh: one low-poly octagonal tube swept by the
-//! shader from `[0,0,0]` to `[0,0,1]`.
+//! shader from `[0,0,0]` to `[0,0,1]`, sealed at both ends.
 //!
 //! The ring lives in the `xy` plane: `x` is lateral (scaled by extrusion
 //! width), `y` is vertical (scaled by layer height). `bead_profile` is the
 //! normalized vertical position (-1 layer bottom … +1 layer top) driving the
-//! seam-AO groove in the shader. Caps are omitted by design: consecutive
-//! instances overlap at shared joints, so caps would z-fight.
+//! seam-AO groove in the shader.
+//!
+//! Both tube ends carry a cap fan to an axis center vertex (`xy == 0`,
+//! `z = 0/1`, detected by the vertex shader, which shades centers with the
+//! axial normal). Caps are required, not decorative: `.vir` stores one
+//! quintic packet per bead run and consecutive packets essentially never
+//! share endpoints exactly (layer-0 benchy audit: 37 of 738 joints within
+//! 1 µm, mean micro-gap 13 µm inside the skirt loop), so uncapped tubes
+//! show a dark open hole at every packet joint — the dotted/dashed lines.
+//! With sealed ends a joint reads as solid filament at any zoom; true
+//! travel gaps still show background between two closed ends, as they should.
 
-/// Eight-sided tube: 16 vertices (2 rings x 8), 48 indices (8 quads x 2).
+/// Eight-sided sealed tube: 18 vertices (2 rings x 8 + 2 cap centers),
+/// 96 indices (8 side quads x 2 + 2 cap fans x 8).
 /// Default quality: hero walls. Use fewer sides for infill, more for closeups.
 pub const TUBE_SIDES: usize = 8;
 
@@ -17,12 +27,15 @@ pub const TUBE_SIDES_INFILL: usize = 6;
 /// Hero LOD for closeups: 32 vertices, 96 indices.
 pub const TUBE_SIDES_HERO: usize = 16;
 
-/// Build an `n`-sided swept tube (`sides >= 3`): `2*sides` vertices,
-/// `6*sides` indices, same winding and profile conventions as
+/// Build an `n`-sided swept tube (`sides >= 3`): `2*sides+2` vertices,
+/// `12*sides` indices, same winding and profile conventions as
 /// [`unit_tube_octagon`]. Deterministic: vertex `i` is ring `i / sides`
 /// (0 = start `z=0`, 1 = end `z=1`), angle `-PI/2 + 2*PI*(i % sides)/sides`,
 /// so a vertex always sits exactly at the layer bottom (`profile == -1`,
 /// deepest groove on every LOD); the top (`+1`) is exact on even counts.
+/// The final two vertices are the start/end cap centers (`xy == 0`,
+/// `z = 0/1`, axial normals, `profile == 0`); the trailing `6*sides`
+/// indices are the two cap fans (start fan first, then end fan).
 pub fn unit_tube_ngon(sides: usize) -> TubeMesh {
     assert!(sides >= 3, "tube needs at least 3 sides");
     let mut positions = Vec::with_capacity(sides * 2);
@@ -38,13 +51,34 @@ pub fn unit_tube_ngon(sides: usize) -> TubeMesh {
             profiles.push(s); // vertical position: -1 bottom … +1 top
         }
     }
-    let mut indices = Vec::with_capacity(sides * 6);
+    let mut indices = Vec::with_capacity(sides * 12);
     for i in 0..sides {
         let a = i as u32;
         let b = ((i + 1) % sides) as u32;
         let c = sides as u32 + ((i + 1) % sides) as u32;
         let d = sides as u32 + i as u32;
         indices.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    // End caps: fan each ring to its axis center. Culling is OFF in the
+    // pipeline, and the shader assigns analytic (axial) normals, so fan
+    // winding only needs to be consistent, not outward-facing.
+    let c0 = (2 * sides) as u32;
+    let c1 = (2 * sides + 1) as u32;
+    positions.push([0.0, 0.0, 0.0]);
+    normals.push([0.0, 0.0, -1.0]);
+    profiles.push(0.0); // cap centers carry no seam groove
+    positions.push([0.0, 0.0, 1.0]);
+    normals.push([0.0, 0.0, 1.0]);
+    profiles.push(0.0);
+    for i in 0..sides {
+        let a = i as u32;
+        let b = ((i + 1) % sides) as u32;
+        indices.extend_from_slice(&[c0, b, a]);
+    }
+    for i in 0..sides {
+        let d = sides as u32 + i as u32;
+        let e = sides as u32 + ((i + 1) % sides) as u32;
+        indices.extend_from_slice(&[c1, d, e]);
     }
     TubeMesh { positions, normals, profiles, indices }
 }
@@ -72,10 +106,10 @@ mod tests {
     #[test]
     fn tube_counts_and_ranges() {
         let t = unit_tube_octagon();
-        assert_eq!(t.positions.len(), 16);
-        assert_eq!(t.normals.len(), 16);
-        assert_eq!(t.profiles.len(), 16);
-        assert_eq!(t.indices.len(), 48);
+        assert_eq!(t.positions.len(), 2 * TUBE_SIDES + 2);
+        assert_eq!(t.normals.len(), 2 * TUBE_SIDES + 2);
+        assert_eq!(t.profiles.len(), 2 * TUBE_SIDES + 2);
+        assert_eq!(t.indices.len(), 12 * TUBE_SIDES);
         for p in &t.positions {
             assert!(p[0] >= -0.5 - 1e-6 && p[0] <= 0.5 + 1e-6);
             assert!(p[1] >= -0.5 - 1e-6 && p[1] <= 0.5 + 1e-6);
@@ -94,13 +128,22 @@ mod tests {
     #[test]
     fn tube_normals_radial_and_indices_valid() {
         let t = unit_tube_octagon();
-        for (p, n) in t.positions.iter().zip(t.normals.iter()) {
+        // Ring vertices: radial unit normals pointing outward.
+        for (p, n) in t.positions.iter().zip(t.normals.iter()).take(2 * TUBE_SIDES) {
             let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             assert!((l - 1.0).abs() < 1e-6, "unit normals");
             assert!(n[2].abs() < 1e-6, "normals lie in the ring plane");
             // Outward: normal points away from the tube axis.
             assert!(n[0] * p[0] + n[1] * p[1] > 0.0, "normals point outward");
         }
+        // Cap centers: on the axis, axial normals, no seam groove.
+        let c0 = 2 * TUBE_SIDES;
+        assert_eq!(t.positions[c0], [0.0, 0.0, 0.0]);
+        assert_eq!(t.normals[c0], [0.0, 0.0, -1.0]);
+        assert_eq!(t.positions[c0 + 1], [0.0, 0.0, 1.0]);
+        assert_eq!(t.normals[c0 + 1], [0.0, 0.0, 1.0]);
+        assert_eq!(t.profiles[c0], 0.0);
+        assert_eq!(t.profiles[c0 + 1], 0.0);
         for ix in &t.indices {
             assert!((*ix as usize) < t.positions.len(), "indices in range");
         }
@@ -116,20 +159,58 @@ mod tests {
     }
 
     #[test]
+    fn caps_seal_both_tube_ends() {
+        // Regression: open tube ends rendered dark holes at every packet
+        // joint (dotted lines). Both rings must fan to an axis center.
+        for sides in [3usize, TUBE_SIDES_INFILL, TUBE_SIDES, TUBE_SIDES_HERO] {
+            let t = unit_tube_ngon(sides);
+            let c0 = (2 * sides) as u32;
+            let c1 = (2 * sides + 1) as u32;
+            let cap_base = 6 * sides;
+            assert_eq!(t.indices.len(), 12 * sides, "sides={sides}");
+            // Start fan covers every start-ring vertex exactly once per
+            // triangle edge (each ring vertex in 2 fan triangles: shared rim).
+            let start_fan = &t.indices[cap_base..cap_base + 3 * sides];
+            let end_fan = &t.indices[cap_base + 3 * sides..];
+            for (fan, center, ring_off) in [(start_fan, c0, 0), (end_fan, c1, sides)] {
+                assert_eq!(fan.len(), 3 * sides);
+                let mut center_hits = 0;
+                let mut rim_hits = vec![0u32; sides];
+                for tri in fan.chunks_exact(3) {
+                    assert!(tri.contains(&center), "fan triangle uses its center");
+                    center_hits += tri.iter().filter(|&&v| v == center).count();
+                    for &v in tri {
+                        if v != center {
+                            let r = (v as usize) - ring_off;
+                            assert!(r < sides, "fan rim vertex on its own ring");
+                            rim_hits[r] += 1;
+                        }
+                    }
+                }
+                assert_eq!(center_hits, sides, "center in every fan triangle");
+                assert!(
+                    rim_hits.iter().all(|&h| h == 2),
+                    "each rim vertex shared by 2 fan triangles: {rim_hits:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ngon_lod_counts_winding_and_profiles() {
         // Budget (infill), default, hero: vertex/index budgets scale linearly.
         for sides in [3usize, TUBE_SIDES_INFILL, TUBE_SIDES, TUBE_SIDES_HERO] {
             let t = unit_tube_ngon(sides);
-            assert_eq!(t.positions.len(), 2 * sides, "sides={sides}");
-            assert_eq!(t.indices.len(), 6 * sides, "sides={sides}");
-            assert_eq!(t.profiles.len(), 2 * sides);
-            for (p, n) in t.positions.iter().zip(t.normals.iter()) {
+            assert_eq!(t.positions.len(), 2 * sides + 2, "sides={sides}");
+            assert_eq!(t.indices.len(), 12 * sides, "sides={sides}");
+            assert_eq!(t.profiles.len(), 2 * sides + 2);
+            for (p, n) in t.positions.iter().zip(t.normals.iter()).take(2 * sides) {
                 let l = (n[0] * n[0] + n[1] * n[1]).sqrt();
                 assert!((l - 1.0).abs() < 1e-5, "unit radial normals");
                 assert!(n[0] * p[0] + n[1] * p[1] > 0.0, "outward");
             }
             for ix in &t.indices {
-                assert!((*ix as usize) < 2 * sides, "indices in range");
+                assert!((*ix as usize) < 2 * sides + 2, "indices in range");
             }
             let mut lo = f32::INFINITY;
             let mut hi = f32::NEG_INFINITY;
@@ -147,7 +228,7 @@ mod tests {
             };
             assert!((hi - want_top).abs() < 1e-5, "top profile for sides={sides}");
         }
-        assert_eq!(TUBE_SIDES_INFILL * 2, 12);
-        assert_eq!(TUBE_SIDES_HERO * 2, 32);
+        assert_eq!(TUBE_SIDES_INFILL * 2 + 2, 14);
+        assert_eq!(TUBE_SIDES_HERO * 2 + 2, 34);
     }
 }
