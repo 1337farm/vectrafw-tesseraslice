@@ -172,6 +172,13 @@ impl Default for BrickPassSpec {
 
 /// Generates collision-free Z-monotonic brick-layer pass specifications for layer `layer_idx`
 /// out of `total_layers`, given nominal layer height `h_mm` and wall overhang slant `slant_rad`.
+///
+/// NOTE (wall_solid_bond): the production wall loop consumes only
+/// `flow_multiplier` from this schedule. The z/h stagger is applied by
+/// `BrickStackPerimeterPass` as a lower-seam straddle (odd courses land on
+/// the course below and never exceed their layer plane, fault 0x301); the
+/// absolute elevations below are the schedule's standalone spec, kept
+/// covered by its own unit tests.
 pub fn plan_interlocking_brick_layer<const MAX_PERIMS: usize>(
     layer_idx: u32,
     total_layers: u32,

@@ -740,3 +740,7 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - Gate: `benchy_bottom_solid_consistency` (VIR length ratio >= 50%, bead-count ratio >= 50%, mean absolute floor 3.0 mm — the 50%-of-L1 mean ratio proved geometrically unsatisfiable). New slicer regression file `solid_bottom_layer_zero.rs` (3/3). Gates: slicer 357/0, e2e benchy pipeline 3/3, audit_print L0 confirmed.
 - Render: sealed tube ends (18 verts, 12*sides indices, blocked fans) + WGSL cap-center axial-normal branch (radial rescale would NaN on (0,0,+/-1)) + pin test; fan-layout interleave bug caught and fixed. Smoke harness count hardcoded 81639 -> floor >= 81639 (fix adds ~175 instances -> 81814). Gates: render 26/0, wasm check exit 0, pkgs rebuilt, web smoke SMOKE-PASS, UI gate 15/15, ghost 25/25.
 
+## 2026-11-03 — L0/L1 wall-before-solid (CLAIM-161 VERIFIED)
+
+- Skin-wall fallback duplicated rings 0..1 at half-pitch (O,O,B,B, 0.15-0.27mm) and the veto dropped void-crossing inner rings whole: added `main_wall_rings` dedupe on `eff_contour` + `spawn_wall_bead_clipped_to_solid` (clip walls to solid arcs, stray gate preserved) + brick single-Z-authority descend to lower seam (next layer pours the half-course notch full).
+- Measured: L0 `1:216 -> 1:108,2:88` (Inner appears), solid 672mm kept; python adjacency dangling 112 -> 0 (max 0.33mm), L1 stays 0. Gates: slicer 340 lib + 17 integration green (7 new red-proven), e2e benchy 3/3, render/web/export unaffected.

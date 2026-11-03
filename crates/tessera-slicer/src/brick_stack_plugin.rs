@@ -5,25 +5,25 @@
 //! relative to the nominal layer grid:
 //! - Layer 0 Base (`!has_lower_neighbor`): a gate-safe half-height course
 //!   (`ratio * h`, default `0.5 * h`) extruded upward from the plate. Role tag
-//!   `"Perimeter::BrickBaseHalf"`. NOTE: the streaming weaver
-//!   (`plan_interlocking_brick_layer`) uses a tall `1.5 * h` first course on paths that
-//!   are not screened by the nozzle-cone safety gate; the ECS path MUST keep every
-//!   same-layer bead at or below the nominal layer plane, because
-//!   `DeterministicSafetyGatekeeper` rejects any subsequent pass whose capsule crosses
-//!   a shared 1 mm horizon cell more than 50 µm above the current nozzle plane
-//!   (fault 0x301). The residual cost is a `0.5 * h` unbonded pocket under the first
-//!   raised odd ring, which is laterally bonded to the adjacent full-height outer wall.
-//! - Intermediate Layers: shifted upward by `+ (1 - ratio) * h` to straddle the
-//!   horizontal seam plane of adjacent even rings. Role tag
-//!   `"Perimeter::BrickStaggeredFull"`. (Raised beads top out `(1 - ratio) * h` BELOW
-//!   the next layer's nozzle plane, so no pass ever collides with the nozzle cone.)
+//!   `"Perimeter::BrickBaseHalf"`. NOTE: every same-layer bead stays at or
+//!   below the nominal layer plane, because `DeterministicSafetyGatekeeper`
+//!   rejects any subsequent pass whose capsule crosses a shared 1 mm horizon
+//!   cell more than 50 µm above the current nozzle plane (fault 0x301). The
+//!   `0.5 * h` notch above the half course is poured full by the next layer's
+//!   descending odd ring, so the odd column bonds continuously with no
+//!   unbonded pocket (wall_solid_bond).
+//! - Intermediate Layers: shifted DOWNWARD by `(1 - ratio) * h` to straddle the
+//!   LOWER horizontal seam plane ([(L-1+ratio)h, (L+ratio)h]). Role tag
+//!   `"Perimeter::BrickStaggeredFull"`. (Lowered beads top out `(1 - ratio) * h`
+//!   BELOW their own layer's nozzle plane, so no pass ever collides with the
+//!   nozzle cone, and each course lands on the odd course below.)
 //! - Terminal Top Layer (`!has_upper_neighbor`): an unraised half-height
 //!   (`ratio * h`) cap course flush with the part's top surface, continuous with the
 //!   odd column rising from below. Role tag `"Perimeter::BrickTopFlushHalf"`.
 //!   (The ring was previously raised a full layer above the part top and capped with a
 //!   floating bead above that.)
 //! - Topological Dependency Wiring: Layer 0 prints the base before the outer wall;
-//!   layers >= 1 print the outer wall before the raised odd ring.
+//!   layers >= 1 print the outer wall before the descending odd ring.
 
 extern crate alloc;
 use crate::ecs_world::{EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
@@ -112,10 +112,16 @@ impl BrickStackPerimeterPass {
                 }
                 bead.role_tag = "Perimeter::BrickTopFlushHalf";
             } else {
-                // Intermediate layer: raise the full-height ring by (1 - ratio) * h to
-                // straddle the seam plane of the adjacent even rings.
+                // Intermediate layer: drop the full-height ring by (1 - ratio) * h
+                // to straddle the LOWER seam plane ([(L-1+ratio)h, (L+ratio)h]).
+                // The course lands on the previous odd course (or L0's half
+                // course), chaining the half-bond column with no unbonded
+                // pocket — and never rises above its own layer plane, so the
+                // nozzle-cone safety gate (fault 0x301) still passes. Raising
+                // here (as before) double-staggered with the weaver and left
+                // whole odd columns floating a slab too high.
                 for v in &mut bead.vertices {
-                    v.z += v.height_mm * (1.0 - self.z_stagger_ratio);
+                    v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
                 }
                 bead.role_tag = "Perimeter::BrickStaggeredFull";
             }
@@ -127,12 +133,14 @@ impl BrickStackPerimeterPass {
             );
             if let Some(&outer_id) = ring_lookup.get(&outer_key) {
                 if !meta.has_lower_neighbor {
-                    // Layer 0: tall first-course brick (0 .. (2-ratio)h) prints before
-                    // the full-height outer wall (0 .. h)
+                    // Layer 0: gate-safe half-height first course (0 .. ratio*h)
+                    // prints before the full-height outer wall (0 .. h).
                     world.add_constraint(entity_id, outer_id);
                 } else {
-                    // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints before
-                    // the upward-staggered brick ((L+2-ratio-1)h .. (L+2-ratio)h)
+                    // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints
+                    // before the lower-seam-straddling brick
+                    // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
+                    // wall's lower half and the odd course below.
                     world.add_constraint(outer_id, entity_id);
                 }
             }
@@ -168,8 +176,10 @@ impl BrickStackPerimeterPass {
             bead.role_tag = "Perimeter::BrickTopFlushHalf";
             None
         } else {
+            // Intermediate layer: lower-seam straddle matching `run_pass` —
+            // chains onto the odd course below with no unbonded pocket.
             for v in &mut bead.vertices {
-                v.z += v.height_mm * (1.0 - self.z_stagger_ratio);
+                v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
             }
             bead.role_tag = "Perimeter::BrickStaggeredFull";
             None
@@ -301,6 +311,9 @@ mod tests {
         pass.run_pass(&mut world);
         let b = world.beads.get(&e).unwrap();
         assert_eq!(b.role_tag, "Perimeter::BrickStaggeredFull");
+        // Lower-seam straddle, same as `process_layer`: [(L-1+r)h,(L+r)h].
+        assert!((b.vertices[0].height_mm - 0.20).abs() < 1e-9);
+        assert!((b.vertices[0].z - 0.30).abs() < 1e-9);
         assert!(!world
             .beads
             .values()
@@ -415,6 +428,11 @@ mod tests {
         let m = meta(1, 1, 1, true, true); // has lower, has upper
         let cap = pass.process_layer(&m, &mut b);
         assert_eq!(b.role_tag, "Perimeter::BrickStaggeredFull");
+        // Lower-seam straddle: full-height ring drops by (1-ratio)*h onto the
+        // odd course below ([0.2,0.4] -> [0.1,0.3]), chaining the half-bond
+        // column with no unbonded pocket and never above its layer plane.
+        assert!((b.vertices[0].height_mm - 0.20).abs() < 1e-9);
+        assert!((b.vertices[0].z - 0.30).abs() < 1e-9);
         assert!(cap.is_none());
     }
 

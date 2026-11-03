@@ -46,6 +46,7 @@ use crate::seam_placement::{select_seam_index, SeamPolicy};
 use crate::solid_layers::{combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// Down-facing normal threshold (`cos 45°`) that classifies overhang triangles for
@@ -983,6 +984,40 @@ impl TesseraStreamingPipeline {
         }
     }
 
+    /// Wall-preserving generating-pass spawn (wall_solid_bond Fix B).
+    ///
+    /// A closed `Perimeter::*` loop whose path crosses a void (e.g. an inner
+    /// hull ring crossing interior holes) must not be dropped whole by the
+    /// BROKEN-005 veto: the solid skin still fills to the full-depth infill
+    /// boundary, so its ends would dangle ~1 mm from the nearest surviving
+    /// outer wall (benchy L0 measured 112/358 ends, worst 1.03 mm). The loop
+    /// is clipped to the solid region instead: solid-bounded arcs survive as
+    /// open wall fragments the fill bonds to, void excursions are removed so
+    /// nothing prints in mid-air, and a fully-void bead still clips to
+    /// nothing and is dropped (BROKEN-005 stray gate preserved). Unchanged
+    /// beads spawn whole, so closed loops wholly inside solid stay closed
+    /// with exact vertex counts. Non-wall roles keep the whole-bead veto
+    /// path (`spawn_bead_if_inside_solid`).
+    fn spawn_wall_bead_clipped_to_solid(
+        world: &mut SliceWorld,
+        meta: PerimeterLoopComponent,
+        bead: ExtrusionBeadComponent,
+        region: &SolidRegion<'_>,
+    ) -> bool {
+        if generating_pass_role_exempt(bead.role_tag) {
+            world.spawn_perimeter(meta, bead);
+            return true;
+        }
+        let pieces = clip_bead_with_region(&bead, region);
+        if pieces.is_empty() {
+            return false;
+        }
+        for piece in pieces {
+            world.spawn_perimeter(meta.clone(), piece);
+        }
+        true
+    }
+
     /// Generates concentric perimeter rings (`0 .. profile.perimeter_count`) for a slice layer's
     /// closed 2D contours and inserts them into `SliceWorld`.
     pub fn spawn_contour_perimeters(
@@ -998,6 +1033,9 @@ impl TesseraStreamingPipeline {
         // Classify by nesting depth, not "anything nested is a hole": a letter
         // counter is a solid island nested inside a letter void.
         let (depths, _, _) = classify_contour_nesting(contours);
+        // Wall-preserving spawn clips rings crossing voids to their solid
+        // arcs instead of dropping them whole (wall_solid_bond Fix B).
+        let wall_clip_region = SolidRegion::with_nesting(contours, &depths);
 
         for (island_idx, contour) in contours.iter().enumerate() {
             for ring in 0..self.profile.perimeter_count {
@@ -1053,7 +1091,7 @@ impl TesseraStreamingPipeline {
                             "Perimeter::Inner"
                         },
                     };
-                    if Self::spawn_bead_if_inside_solid(&mut self.world,
+                    if Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
                             layer_index,
@@ -1062,7 +1100,7 @@ impl TesseraStreamingPipeline {
                             has_lower_neighbor: layer_index > 0,
                         },
                         bead,
-                        contours,
+                        &wall_clip_region,
                     ) {
                         spawned += 1;
                     }
@@ -1382,6 +1420,16 @@ impl TesseraStreamingPipeline {
         // the skirt pass outer depth-0 contours only.)
         let (depths, parents, holes_for_contour) = classify_contour_nesting(contours);
 
+        // Wall-preserving spawn clips rings crossing voids to their solid
+        // arcs instead of dropping them whole (wall_solid_bond Fix B); the
+        // region matches the step-3 clip so spawn and clip agree.
+        let wall_clip_region = SolidRegion::with_nesting(contours, &depths);
+        // Main-wall rings attempted per island, so the bottom/top skin-wall
+        // fallback (below) only emits rings the main pass never generated
+        // instead of duplicating rings 0..1 at a half-pitch offset
+        // (wall_solid_bond Fix A).
+        let mut main_wall_rings: BTreeMap<u32, usize> = BTreeMap::new();
+
         // First-layer bed adhesion (Skirt / Brim / Raft) with Auto-Brim fallback (air.md Section 2.3)
         if layer_index == 0 && self.profile.adhesion_kind != AdhesionKind::None {
             let eff_brim_loops = if self.profile.adhesion_kind == AdhesionKind::Brim
@@ -1572,9 +1620,19 @@ impl TesseraStreamingPipeline {
                 } else {
                     perimeters.into_iter().enumerate().rev().collect()
                 };
+            // Rings the main pass attempted on this island (Fix A): the
+            // skin-wall fallback below skips these even when Fix B clipped
+            // them to fragments, so no duplicate family appears.
+            main_wall_rings.insert(island_idx as u32, rings.len());
 
             for (ring, poly) in rings {
-                let (z_perim, h_perim, flow_mult) = if num_brick_specs > 0 {
+                // The brick pass (step 4) is the single Z authority: it
+                // staggers plain slab beads from (z_mm, h_mm) into chained
+                // half-bond courses. The weaver contributes only its
+                // slant-compensating flow multiplier here — consuming its
+                // z/h as well staggered twice (benchy L1 odd rings landed a
+                // full slab too high, leaving unbonded odd columns).
+                let (_z_weaver, _h_weaver, flow_mult) = if num_brick_specs > 0 {
                     if let Some(spec) = brick_schedule[..num_brick_specs]
                         .iter()
                         .find(|s| s.perimeter_index as usize == ring)
@@ -1590,6 +1648,7 @@ impl TesseraStreamingPipeline {
                 } else {
                     (z_mm, h_mm, 1.0)
                 };
+                let (z_perim, h_perim) = (z_mm, h_mm);
 
                 let wall_w = (if ring == 0 {
                     self.profile.outer_wall_width_mm as f64
@@ -1752,7 +1811,9 @@ impl TesseraStreamingPipeline {
                 }
 
                 // BROKEN-005: veto fuzzy-jittered stray walls before they exist.
-                Self::spawn_bead_if_inside_solid(&mut self.world,
+                // Wall-preserving spawn: rings crossing voids clip to solid
+                // arcs (Fix B), so the wall next to the solid always exists.
+                Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
                     PerimeterLoopComponent {
                         island_id: island_idx as u32,
                         layer_index,
@@ -1761,7 +1822,7 @@ impl TesseraStreamingPipeline {
                         has_lower_neighbor: layer_index > 0,
                     },
                     bead,
-                    contours,
+                    &wall_clip_region,
                 );
             }
 
@@ -1887,22 +1948,28 @@ impl TesseraStreamingPipeline {
 
                     // For top and bottom layers, generate outer perimeter walls around the
                     // solid skin to ensure the top/bottom surface has an outer wall boundary.
-                    // The walls must be based on the FULL island contour (`contour`, the same
-                    // polygon `spawn_contour_perimeters` walls from `contours`), NOT on
-                    // `infill_poly`: that polygon is already inset by
-                    // `perimeter_count * outer_wall_width`, so walling it would place the
-                    // `Perimeter::Outer` ring inside the true exterior boundary (the
-                    // missing-outer-wall defect on decks / boxes).
+                    // Fallback only: rings the main pass already attempted (even
+                    // when clipped to fragments) are skipped, so this never
+                    // duplicates the main family at a half-pitch offset (Fix A).
+                    // The base is the same EFC-shifted `eff_contour` the main
+                    // pass used, so a surviving fallback ring lands exactly on
+                    // the main pitch instead of overlapping its neighbours.
                     if is_top_layer || is_bottom_layer {
                         // Generate outer perimeter walls around the full island contour
                         let island_id = 50_000 + (island_idx as u32 * 1_000);
+                        let main_count =
+                            main_wall_rings.get(&(island_idx as u32)).copied().unwrap_or(0);
                         let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
                         let (skin_perimeters, _) = generate_multiwall_perimeters(
-                            contour,
+                            &eff_contour,
                             skin_wall_count,
                             self.profile.outer_wall_width_mm as f64,
                         );
+                        let mut skin_spawned_any = false;
                         for (skin_ring, skin_poly) in skin_perimeters.clone().into_iter().enumerate() {
+                            if skin_ring < main_count {
+                                continue;
+                            }
                             let skin_wall_w = (if skin_ring == 0 {
                                 self.profile.outer_wall_width_mm as f64
                             } else {
@@ -1940,7 +2007,9 @@ impl TesseraStreamingPipeline {
                             };
 
                             // BROKEN-005: veto stray skin walls before they exist.
-                            Self::spawn_bead_if_inside_solid(&mut self.world,
+                            // Wall-preserving spawn (Fix B): fallback walls
+                            // crossing voids clip to solid arcs.
+                            if Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
                                 PerimeterLoopComponent {
                                     island_id: island_id,
                                     layer_index,
@@ -1949,13 +2018,18 @@ impl TesseraStreamingPipeline {
                                     has_lower_neighbor: layer_index > 0,
                                 },
                                 bead,
-                                contours,
-                            );
+                                &wall_clip_region,
+                            ) {
+                                skin_spawned_any = true;
+                            }
                         }
                         // Update last_seam_xy for the outer wall of the skin
-                        if let Some(first_skin_poly) = skin_perimeters.first() {
-                            if let Some(first_v) = first_skin_poly.vertices.first() {
-                                self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                        // (only when a fallback ring actually emitted).
+                        if skin_spawned_any {
+                            if let Some(first_skin_poly) = skin_perimeters.first() {
+                                if let Some(first_v) = first_skin_poly.vertices.first() {
+                                    self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                                }
                             }
                         }
                 }
@@ -2004,7 +2078,9 @@ impl TesseraStreamingPipeline {
                 };
                 // BROKEN-005: veto medial fill outside solid (voids already
                 // skipped above; this nets mis-classified contours).
-                Self::spawn_bead_if_inside_solid(&mut self.world,meta, medial_bead, contours);
+                // Wall-preserving spawn (Fix B): medial walls crossing voids
+                // clip to solid arcs instead of dropping whole.
+                Self::spawn_wall_bead_clipped_to_solid(&mut self.world,meta, medial_bead, &wall_clip_region);
             }
         }
 
@@ -2246,26 +2322,24 @@ impl TesseraStreamingPipeline {
                 ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
             });
 
-            // BROKEN-001 (plan T5): the island-major loop below orders phases only
-            // *within* each island, so a part island whose centroid sorted first
-            // emitted walls/bridges/infill before adhesion beads (adhesion lives
-            // in the synthetic 90000+ island namespace, adhesion.rs run_pass;
-            // purge in 10000+/20000+). Phases drained GLOBALLY before the
-            // island-major loop: on layer 0 every pre-wall phase — purge (0),
-            // skirt (1), raft (2), brim (3), fin/aero pads (4) — so the bottom
-            // layer always opens purge -> skirt/brim/raft -> pads -> walls ->
-            // infill -> skin, whatever the island centroid sort says. Adhesion
-            // and purge beads only spawn on layer 0, so on every other layer the
-            // drain set is just the skirt phase (a no-op there) and the emission
-            // order is unchanged. Rank table: `print_order_rank` above. Triage:
+            // BROKEN-001 (plan T5) + wall_solid_bond Fix C: the island-major loop
+            // below orders phases only *within* each island, so a part island
+            // whose centroid sorted first emitted walls/bridges/infill before
+            // adhesion beads (adhesion lives in the synthetic 90000+ island
+            // namespace, adhesion.rs run_pass; purge in 10000+/20000+).
+            // Phases drained GLOBALLY before the island-major loop: every
+            // pre-wall phase — purge (0), skirt (1), raft (2), brim (3),
+            // fin/aero pads (4) — plus the wall phase itself (5), so every
+            // layer opens purge -> skirt/brim/raft -> pads -> walls and only
+            // then per-island bridges -> infill -> skin, whatever the island
+            // centroid sort says. Fill in any island therefore always anchors
+            // into already-printed walls. Adhesion and purge beads only spawn
+            // on layer 0, so on later layers the pre-wall drain entries are
+            // empty and only the global wall drain takes effect. Rank table:
+            // `print_order_rank` above. Triage:
             // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
-            let skirt_phase = print_order_rank("Adhesion::Skirt") as usize;
             let wall_phase = print_order_rank("Perimeter::Outer") as usize;
-            let drain: Vec<usize> = if layer_index == 0 {
-                (0..wall_phase).collect()
-            } else {
-                alloc::vec![skirt_phase]
-            };
+            let drain: Vec<usize> = (0..=wall_phase).collect();
             let mut schedule: Vec<(u32, usize)> = Vec::new();
             for &phase in &drain {
                 for island in &island_order {
@@ -2359,22 +2433,15 @@ impl TesseraStreamingPipeline {
                 ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
             });
 
-            // BROKEN-001 (plan T5): same island-major defect as the travel-opt
-            // branch above: a part island sorting first would emit walls before
-            // adhesion. On layer 0 drain every pre-wall phase globally in phase
-            // order (purge 0, skirt 1, raft 2, brim 3, fin/aero 4 — all < the
-            // perimeter phase per `print_order_rank`), so the bottom layer opens
-            // purge -> adhesion -> pads -> walls; other layers keep the
-            // historical skirt-only drain (a no-op: no adhesion beads exist
-            // there), so their order is unchanged. Triage:
+            // BROKEN-001 (plan T5) + wall_solid_bond Fix C: same island-major
+            // defect as the travel-opt branch above — now with the wall phase
+            // (5) drained globally too, so fill in any island anchors into
+            // already-printed walls on every layer. On non-zero layers the
+            // pre-wall drain entries are empty (no adhesion there), so only
+            // the wall drain takes effect. Triage:
             // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
-            let skirt_phase = print_order_rank("Adhesion::Skirt") as usize;
             let wall_phase = print_order_rank("Perimeter::Outer") as usize;
-            let drain: Vec<usize> = if layer_index == 0 {
-                (0..wall_phase).collect()
-            } else {
-                alloc::vec![skirt_phase]
-            };
+            let drain: Vec<usize> = (0..=wall_phase).collect();
             let mut schedule: Vec<(u32, usize)> = Vec::new();
             for &phase in &drain {
                 for island in &island_order {

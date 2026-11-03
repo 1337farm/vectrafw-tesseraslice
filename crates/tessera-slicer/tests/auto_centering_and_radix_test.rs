@@ -172,7 +172,11 @@ fn test_sliding_window_scoping_guards() {
     // Verify: Layer 1 bead WAS mutated
     let b_l1 = world.beads.get(&e_l1).unwrap();
     assert_eq!(b_l1.role_tag, "Perimeter::BrickStaggeredFull");
-    assert!((b_l1.vertices[0].z - 0.50).abs() < 1e-4);
+    // Lower-seam straddle: the full-height ring drops half a layer onto the
+    // odd course below ([0.2,0.4] -> [0.1,0.3]), chaining the half-bond
+    // column with no unbonded pocket (wall_solid_bond). The old upward
+    // stagger landed a full slab too high and left odd columns void.
+    assert!((b_l1.vertices[0].z - 0.30).abs() < 1e-4);
 
     // Test AeroThermal draft shield layer scoping and distinct ring index
     let _e_outer_l0 = world.spawn_perimeter(

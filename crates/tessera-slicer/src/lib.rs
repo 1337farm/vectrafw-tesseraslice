@@ -38,6 +38,7 @@ pub mod tessera_vfa_and_brick;
 pub mod threemf_parser;
 pub mod travel_planner;
 pub mod variable_width;
+pub mod wall_solid_bond;
 
 pub use adhesion::{
     calibrate_flow_ratio_yolo, AutoBrimSolver, BrimTopologyMode, DualDuctConvectionController,

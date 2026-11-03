@@ -139,11 +139,15 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
     let pass = BrickStackPerimeterPass::new(0.50);
     pass.run_pass(&mut world);
 
-    // Test specific directive: "Test BrickStackPerimeterPass on a 3-layer straight wall and verify the middle odd-ring Z elevation is exactly 1.5 * h_layer."
+    // Test specific directive: "Test BrickStackPerimeterPass on a 3-layer straight wall and verify the middle odd-ring Z elevation is exactly 0.5 * h_layer."
+    // Lower-seam straddle: the middle odd ring drops half a layer onto the
+    // course below (z 1.0*h -> 0.5*h), chaining the half-bond column with no
+    // unbonded pocket (wall_solid_bond). Up-staggering here double-staggered
+    // with the weaver and left whole odd columns floating a slab too high.
     let l1_odd_bead = world.beads.get(&l1_odd).unwrap();
     assert_eq!(l1_odd_bead.role_tag, "Perimeter::BrickStaggeredFull");
     assert!(
-        (l1_odd_bead.vertices[0].z - (1.5 * h_layer)).abs() < 1e-6,
-        "Expected middle odd-ring Z to be 1.5 * h_layer"
+        (l1_odd_bead.vertices[0].z - (0.5 * h_layer)).abs() < 1e-6,
+        "Expected middle odd-ring Z to be 0.5 * h_layer"
     );
 }

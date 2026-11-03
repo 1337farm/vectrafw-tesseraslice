@@ -270,3 +270,9 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - Benchy L0 solid restored at generating pass (role3 48->672mm); per-layer bottom-solid gate green (3/3 e2e).
 - Sealed tube caps + axial-normal shader branch; dotted joints fixed; render 26/0.
 - Smoke/UI/ghost gates PASS (81814 instances, 15/15, 25/25).
+
+## 2026-11-03: L0/L1 wall adjacency (CLAIM-161)
+
+### Completed
+- Inner-adjacent walls restored on L0 (Inner 0->88mm); veto clips instead of drops (dangling 112->0); brick lower-seam chaining (no pocket).
+- Gates: slicer 357/0-scale green (340+17), e2e 3/3, render/web/export green.
