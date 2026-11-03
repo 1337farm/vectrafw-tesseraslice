@@ -2016,4 +2016,13 @@ Two distinct VERIFIED claims share the number 161: (a) `e1406fe` viewer-retireme
 **Date**: 2026-11-03
 Removed own `use alloc::vec;` (unused-import warning was the only new warning; the 2 remaining `pipeline.rs` warnings are pre-existing, untouched). Gate: `cargo test -p tessera-slicer` **346 lib + 24 integration (5+1+1+4+10+3) all green, 0 failed** — includes the 6 new `channel_squeeze` tests. Module is registration-free (no pipeline/profile/dag files touched), so slicing behavior is unchanged by construction.
 
+### CLAIM-163: Wire channel-squeeze plugins into pipeline via profile flags (defaults safe)
+**Status**: VERIFIED
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/intent_solver.rs` (`enable_channel_squeeze: false`, `enable_exterior_guard: true`), `crates/vectra-cli/src/lib.rs` (`register_optional_plugins`, called after `pipeline.profile = profile`)
+**Evidence**: `cargo test -p tessera-slicer -p vectra-cli --lib` → **346 + 16 green, 0 failed** (incl. channel_squeeze 6 + stage2-defaults squeeze-off/guard-on asserts). Zero pipeline.rs edits (wiring lives in vectra-cli behind the public `register_plugin` API + pub `profile`), so the wall-clip track is untouched. Behavior: squeeze off by default (no modifier); guard on by default (counts only, no output change) — flipping `enable_channel_squeeze` on is the only behavior delta and stays opt-in pending a benchy gate.
+**Depends**: CLAIM-162 (module)
+**Parallel-with**: audit/web recon tracks (disjoint files)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

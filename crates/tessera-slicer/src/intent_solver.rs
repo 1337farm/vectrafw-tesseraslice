@@ -70,6 +70,12 @@ pub struct SynthesizedSliceProfile {
     pub perimeter_count: u8,
     pub enable_brick_stacking: bool,
     pub brick_stagger_ratio: f64,
+    /// Opt-in narrow-channel squeeze (`NarrowChannelSqueezePlugin`): boosts
+    /// starved variable-width beads toward nominal (default off — modifier).
+    pub enable_channel_squeeze: bool,
+    /// Exterior crispness guard (`ExteriorCrispnessGuardPlugin`): read-only
+    /// detector, flags outer-wall droop/boost (default on — no modifier).
+    pub enable_exterior_guard: bool,
     pub max_part_fan_pwm: u8,
     pub target_print_accel_mm_s2: f32,
     pub fir_cutoff_hz: f32,
@@ -455,6 +461,8 @@ impl MultiObjectiveIntentSolver {
             perimeter_count,
             enable_brick_stacking,
             brick_stagger_ratio: 0.50,
+            enable_channel_squeeze: false,
+            enable_exterior_guard: true,
             max_part_fan_pwm,
             target_print_accel_mm_s2,
             fir_cutoff_hz,
@@ -550,6 +558,10 @@ mod tests {
         assert!(!profile.enable_brick_stacking);
         assert_eq!(profile.inner_wall_width_mm, 0.42); // Unified wall width
         assert_eq!(profile.max_part_fan_pwm, 255);
+        // Toggleable wall plugins: squeeze off (modifier opt-in), guard on
+        // (read-only detector, no modifier).
+        assert!(!profile.enable_channel_squeeze);
+        assert!(profile.enable_exterior_guard);
     }
 
     #[test]

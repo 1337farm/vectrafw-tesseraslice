@@ -176,6 +176,9 @@ use tessera_slicer::mesh_slicer::{
 };
 use tessera_slicer::overhang_support::OverhangSupportPass;
 use tessera_slicer::pipeline::{AutoMeshTelemetry, LayerInfillSpec, TesseraStreamingPipeline};
+use tessera_slicer::channel_squeeze::{
+    ExteriorCrispnessGuardPlugin, NarrowChannelSqueezePlugin,
+};
 use tessera_slicer::plugin_hooks::{
     HookExecutionContext, SlicerHookStage, SlicerPluginHook, SlicerPluginManager,
 };
@@ -730,6 +733,23 @@ fn slice_layer_contours(
     all_contours
 }
 
+/// Registers the toggleable wall plugins from the active profile flags.
+/// Omitted registration = fully off (zero cost); each plugin also honors its
+/// own `enabled` switch (registered-but-off = no modifier), and
+/// `channel_squeeze::replace_hook` swaps implementations under one name.
+fn register_optional_plugins(pipeline: &mut TesseraStreamingPipeline) {
+    if pipeline.profile.enable_channel_squeeze {
+        pipeline.register_plugin(Box::new(NarrowChannelSqueezePlugin::new(
+            pipeline.profile.inner_wall_width_mm as f64,
+        )));
+    }
+    if pipeline.profile.enable_exterior_guard {
+        pipeline.register_plugin(Box::new(ExteriorCrispnessGuardPlugin::new(
+            pipeline.profile.outer_wall_width_mm as f64,
+        )));
+    }
+}
+
 /// Shared execution engine for out-of-core layer-by-layer slicing, quintic spline
 /// generation, native VIR stream indexing, and estimation.
 fn execute_slicing_pipeline_layers<F>(
@@ -1158,6 +1178,7 @@ where
 
     let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
     pipeline.profile = profile;
+    register_optional_plugins(&mut pipeline);
 
     execute_slicing_pipeline_layers(
         pipeline,
@@ -1236,6 +1257,7 @@ where
 
     let mut pipeline = TesseraStreamingPipeline::new(intent, 215.0);
     pipeline.profile = profile;
+    register_optional_plugins(&mut pipeline);
 
     if let Some(ref mut cb) = stage_callback {
         cb("{\"event\":\"stage\",\"stage\":\"orient_optimize\",\"progress\":0.05,\"message\":\"Executing SO(3) 64-axis Fibonacci orientation optimizer & bed centering...\"}\n");
