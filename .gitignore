@@ -31,5 +31,17 @@ core.*
 *.vslab
 tmp/
 test_output/
-# Local tooling / external artifacts — installed, never committed
+# Local tooling / external artifacts — installed, never committed.
+# Committed from tools/: README.md, install.sh, run_ui_gate.sh, regen_ref_cube.sh,
+# prusa-slicer wrappers + config, playwright package.json + package-lock.json,
+# check_fresh.py, watch_rebuild.py, serve.sh. Everything else ignored.
+tools/playwright/node_modules/
+tools/playwright/browsers/
+tools/playwright/test-results/
+tools/playwright/playwright-report/
+tools/npm-cache/
+tools/chromium-libs/
 tools/prusaslicer/
+tools/.watch-state
+tools/watch_rebuild.log
+tools/.freshness.json

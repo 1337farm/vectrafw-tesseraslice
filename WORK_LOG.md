@@ -115,6 +115,7 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 ## Active / In Progress
 - Anchored-trim follow-up (CLAIM-143 residual): innermost ring grazing the real 3.27 mm² void trips the veto by design — needs trim-to-interval work (sketch §3) with its own design pass; does not block any gate
 - Q4 green on cube+benchy (CLAIM-144): nightly promotion now needs only the deck 41-45 verdict (CLAIM-113) + formal promotion addendum — Q4/DS/OW/segment-vs-mesh all PASS
+- Freshness tooling live (CLAIM-145): `bash tools/serve.sh` is the blessed entry point (watcher + server); `tools/check_fresh.py` gates staleness; benchy.vir refreshed with L25 walls
 - Native parity track OPEN (viewer frozen until deletion at parity): per-bucket colors landed (CLAIM-142); remaining: per-role colors, reference-G-code pane, compare/diff, ghost mesh, HIL UI
 - Prior batches DONE: revalidate/tooling/deck/viewer plan Steps 0-5 (CLAIM-116..123), render batch (CLAIM-130/131/134/135/137/138), ghost overlay (CLAIM-139), benchy.vir regen (CLAIM-136), install.sh + PrusaSlicer 3.0.0-alpha12 + ref fixture (CLAIM-124), full-print diff tooling + benchy verdict (CLAIM-125/126), native preview crate (CLAIM-140), palette + mesh_bench fix (CLAIM-141/142), AGENTS.md guardrail (no-external-assets + promise-and-dispatch)
 - TODO.md BROKEN-001/002/004/005 + T1–T8 + B2/B3/B9/B10 flipped to done with in-tree evidence (2026-11-02 sync); B5/B6/B7/B8 left unchecked (unverified)

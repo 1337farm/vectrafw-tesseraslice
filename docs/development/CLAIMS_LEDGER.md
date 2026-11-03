@@ -1820,4 +1820,15 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
+### CLAIM-145: Build/viewer freshness — watch-and-rebuild tooling (serve.sh + watcher + check_fresh) + classifier short-circuit
+**Status**: VERIFIED
+**Date**: 2026-11-02
+**Author**: AUTO
+**Files**: `tools/watch_rebuild.py`, `tools/check_fresh.py`, `tools/serve.sh`, `tools/README.md` (watcher section), `.gitignore` (full tools block — node_modules/browsers/npm-cache/chromium-libs/watch state), `crates/vectra-cli/examples/layer_proof_audit.rs` (short-circuit), `viewer/benchy.vir` (regenerated with post-L25-fix binary)
+**Evidence**: root cause of the repeated "viewer shows stale layers" confusion: nothing rebuilt `target/release/vectra-cli` when sources changed, and the server streams whatever binary exists. Fix: `watch_rebuild.py` polls crate mtimes (2 s, quiescence 8 s), rebuilds on change, regenerates `benchy.vir` with the server's exact command; `check_fresh.py` exits 1 with reasons when stale (verified: reported `.vir`-stale correctly, exit 1); `serve.sh` boots watcher + server. End-to-end proof this session: watcher detected stale `.vir` → no-op rebuild (binary fresh) → regenerated `.vir`; new `.vir` L25 has skin=26/inner=90 (stale file had zero walls), L45 skin/inner present; `check_fresh.py` now reports FRESH exit 0. Classifier short-circuit (`is_solid &&` guard): identical gates, skips most per-sample polygon work on sparse layers; cube Q4 PASS exit 0 after. No server.py/viewer changes (viewer frozen; no protocol changes — freshness is enforced around the server, not in it).
+**Depends**: CLAIM-136 (stale-.vir incident), CLAIM-143 (L25 walls now visible)
+**Parallel-with**: None
+
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

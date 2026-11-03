@@ -38,6 +38,34 @@ into `tools/chromium-libs/root`, and `tools/run_ui_gate.sh` prepends
 `FONTCONFIG_FILE` at `tools/chromium-libs/fonts.conf`. A caller-set
 `LD_LIBRARY_PATH`/`FONTCONFIG_FILE`/`PW_LIBS_DIR` always wins.
 
+## Staying fresh — auto-rebuild watcher (never serve a stale binary again)
+
+The viewer streams `target/release/vectra-cli`, so a stale binary serves stale
+slices (this bit us: the viewer showed a pre-skin-fix `benchy.vir` for a day).
+Two tools close the loop:
+
+```bash
+bash tools/serve.sh                    # watcher (bg) + viewer server (fg)
+python3 tools/check_fresh.py           # exit 0 fresh / 1 stale (gates, cron)
+python3 tools/check_fresh.py --json    # machine-readable report
+python3 tools/watch_rebuild.py --once  # build-if-stale + .vir refresh, then exit
+```
+
+- `tools/watch_rebuild.py` polls crate mtimes (2 s, `crates/*/src/**/*.rs` +
+  manifests only — never `target/`), waits for 8 s of edit quiescence, then
+  runs `cargo build --release -p vectra-cli` and regenerates `viewer/benchy.vir`
+  with the exact command the server streams. Logs to stdout +
+  `tools/watch_rebuild.log` (ignored). `--dry-run` reports without changing
+  anything. One build at a time; build failures are logged and the old binary
+  is kept (never break a running viewer).
+- `tools/check_fresh.py` compares mtimes only (no build): binary vs newest
+  source, plus `benchy.vir` vs binary. Exit 1 names the stale input.
+- `tools/serve.sh` starts both; Ctrl-C stops the server and the watcher.
+
+What is (and isn't) watched: Rust sources + manifests only. `viewer/*.html/js`
+are served from disk with no-cache (always fresh on reload). `benchy.vir` is
+refreshed by the watcher after every successful build.
+
 ## Playwright
 
 ```bash

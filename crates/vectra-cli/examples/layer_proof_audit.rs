@@ -628,7 +628,10 @@ fn main() -> ExitCode {
                 // this point. Q4 miss scores ONLY here — sparse-infill regions
                 // are intentionally under-covered, and counting them as miss
                 // misfires on every mixed hull layer (triage C3/sparse).
-                let cls_solid = classifier.is_solid([px, py]);
+                // Short-circuit: void samples never need the classifier (it
+                // only feeds solid-gated checks), skipping most per-sample
+                // point-in-polygon work on sparse layers.
+                let cls_solid = is_solid && classifier.is_solid([px, py]);
                 // Geometric roof/floor: any parity-solid probe sample the
                 // classifier (kind_at) also marks solid makes this layer
                 // solid-marked for the invariant gate.
