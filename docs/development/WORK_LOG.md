@@ -761,3 +761,11 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - `cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixtures/3d_benchy.stl` → SEGMENT-VS-MESH: PASS (110490 segments, 0 model-role violations, 684 non-model in air by design), 11.34 s audit / 19.07 s wall. CLAIM-036 gate holds with role-color + adapter-chain tree.
 - Stale `:8123` probe server killed; canonical is `:8081` repo root only. `:8080` viewer server confirmed dead. `viewer/` absent.
+
+## 2026-11-04 — Rendering audit session resumed: tonemap fix + viewer/ vendored resurrection (CLAIM-168..171)
+
+- `tonemap.wgsl` half-screen triangle → full-cover `(-1,-1),(3,-1),(-1,3)`; root cause of the 1/2 black-triangle report. Proven headless (wgpu offscreen, SwiftShader Vulkan, real `target/benchy.vir`): full framebuffer covered. render 26/26.
+- ``: play/pause, speed 0.25–8×, loop off/model/layer, single/range/all layers, right-dock vertical slider, procedural bed grid, `nozzle.rs` hex+cone (cone flush in hex apothem, 3 tests). web 21/0, wasm clean.
+- New `crates/vectra-layer-viz`: 2-panel layer-progress compare (red/blue/purple), `.vir`+`.gcode`, time scrub + nozzle playhead, headless bin. 4/0, wasm clean.
+- `viewer/` resurrected from git `0072878` per user directive, three.js r128 vendored (`viewer/vendor/`, 0 remote refs), `/target/benchy.vir` fallback + `?vir=`. Headless verified: r128, 0 errors, benchy 218,200 tris, WebGL screenshot capture works. AGENTS.md amended.
+- Session note: the old OpenCode session died on the provider 8-images-per-prompt limit (PNG `read`s inlined into context) — image inspection now goes through pixel-stat scripts only, never `read` on PNGs.

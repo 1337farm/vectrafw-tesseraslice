@@ -12,6 +12,20 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-04: Rendering audit resumed — black-triangle root cause fixed, viewer/ resurrected vendored (CLAIM-168..171)
+
+### Completed
+- **Root cause of "1/2 proper, 1/2 black triangle"**: `tonemap.wgsl` fullscreen triangle covered only half the NDC screen (`draw(0..3)` → (-1,-1),(1,-1),(-1,1)); replaced with full-cover (-1,-1),(3,-1),(-1,3). Proven by headless wgpu offscreen render (SwiftShader Vulkan) of the real `target/benchy.vir` through the actual `tessera-render` HDR pipeline — full framebuffer covered, no black half. `tessera-render` 26/26.
+- ** upgrades**: play/pause, speed 0.25–8×, loop off→model→layer (rAF time-based), layer modes single/range/all, vertical layer slider docked right, procedural 220×220 mm bed grid, new `nozzle.rs` V6 hex-body nozzle with cone solved flush inside the hex apothem (never protrudes; 3 pinning tests). `` 21/21, wasm check clean.
+- **New tool `crates/vectra-layer-viz`**: 1–2 panel layer-progress compare viewer (red/blue/purple), `.vir` + `.gcode` support, time-based scrub with nozzle playhead, shared bg slider, headless PNG bin. 4/4 tests, wasm clean.
+- **`viewer/` resurrected per explicit user directive** (git `0072878`) with three.js r128 **vendored** at `viewer/vendor/` — zero remote URLs; `/target/benchy.vir` autoload fallback + `?vir=` param added. Verified headless: THREE r128, 0 errors, benchy 218,200 tris / cube via `?vir=`, and WebGL canvas IS capturable headless (unlike WebGPU). AGENTS.md amended to record the directive change.
+
+### Next
+- Parity roadmap viewer/ vs  (old viewer has role toggles, HIL panel, camera presets, ghost views); candidate first step: link `tools/hil/` from the viewer bar.
+- wgpu verification stays on the offscreen readback path — WebGPU canvas capture is black in headless Chrome upstream.
+
+---
+
 ## 2026-11-03: WASM-first render path (CLAIM-153)
 
 ### Active

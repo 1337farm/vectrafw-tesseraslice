@@ -2070,4 +2070,40 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-164 (role path), CLAIM-166 (adapter chain)
 **Parallel-with**: none (web-only hunks)
 
+### CLAIM-168: Black-triangle root cause — tonemap.wgsl fullscreen triangle covered only half the NDC screen
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `crates/tessera-render/src/tonemap.wgsl` (`vs_main`)
+**Evidence**: Original `vs_main` derived positions from `vi&1` / `vi>>1` with `draw(0..3)` → vertices (-1,-1),(1,-1),(-1,1): a right triangle covering only `x+y<=0` (bottom-left half); the top-right half kept the clear color → the reported "1/2 proper, 1/2 black triangle". Fix: explicit full-cover triangle (-1,-1),(3,-1),(-1,3) — every NDC point in [-1,1]^2 satisfies x+y<=2. Proof: headless wgpu offscreen render on the Pi 4B (SwiftShader Vulkan via `VK_ICD_FILENAMES`, scratch crate) of the real `target/benchy.vir` through the actual `tessera-render` pipeline incl. the HDR tonemap path → 138,490 non-background pixels, full framebuffer covered, no black half. Gates: `cargo test -p tessera-render` 26/26 (incl. `tonemap_shader_parses`); `cargo test -p  -p vectra-layer-viz` 21/0 + 4/0; wasm check both crates clean; debug clear colors reverted (`web.rs` clears back to `0.012,0.013,0.016` / `BLACK`).
+**Depends**: CLAIM-167
+**Parallel-with**: none
+
+### CLAIM-169:  playback + layer modes + bed grid + constrained V6 nozzle
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: ``, ``, `` (new), ``
+**Evidence**: Play/pause + speed dropdown (0.25–8x) + loop button cycling off→model→layer, driven by rAF `tick(dt)` (purely time-based); layer modes single / range (min,max → `show_range`) / all, prev/next retained; layer slider docked as a vertical panel on the right edge; procedural 220x220 mm bed grid (10 mm pitch + frame) appended as instances; `nozzle.rs` = hex body (8 mm across-flats) + 6-ring tapered cone at 52° half-angle, cone height solved so base radius == hex apothem exactly → cone flush inside the hex side planes, never protrudes; 3 pinning tests (flush equality, monotonic taper, body width). Gates: `cargo test -p ` 21/0, wasm check clean, headless render shows hex+cone nozzle at the playhead.
+**Depends**: CLAIM-168
+**Parallel-with**: CLAIM-170
+
+### CLAIM-170: New tool `crates/vectra-layer-viz` — 1–2 panel layer-progress compare viewer
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `crates/vectra-layer-viz/` (Cargo.toml, src/{lib,model,viz,web,main}.rs, index.html, pkg/), root `Cargo.toml` (member)
+**Evidence**: Zero new external crates (wgpu/bytemuck/wasm-bindgen/web-sys already in Cargo.lock + path deps). `model.rs` loads `.vir` (via `` flatten) and `.gcode` (own G0/G1 parser: abs/rel, feedrate, Z-change layer split, `;TYPE` role map), per-segment durations, `locate(t)` → (layer, seg, frac); 4/4 unit tests. `viz.rs` reuses the `tessera-render` tube pipeline + a solid-color bg pass; panels via `set_viewport`; nozzle-cone marker instance at the playhead; left=red / right=blue / shared=purple tint, shared bg slider 0–100%. wasm app + native headless bin (offscreen → PNG). Verified headless on the Pi 4B: single-panel purple benchy layer and 2-panel red-benchy vs blue-cube both render with nozzle cones. Gates: `cargo test -p vectra-layer-viz` 4/0, wasm check clean.
+**Depends**: CLAIM-168
+**Parallel-with**: CLAIM-169
+
+### CLAIM-171: Legacy `viewer/` resurrected vendored (user directive 2026-11-04) + verified headless
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `viewer/` (restored from git `0072878`), `viewer/vendor/{three.min.js,OrbitControls.js,README.md}`, `viewer/index.html` (local script tags, `/target/benchy.vir` fallback, `?vir=` autoload), `AGENTS.md` (amendment bullet)
+**Evidence**: User lifted the 2026-11-03 deletion directive: resurrect `viewer/` with self-served three.js. `git checkout 0072878 -- viewer/`; `npm pack three@0.128.0` → vendored `build/three.min.js` + `examples/js/controls/OrbitControls.js` (tgz/package dir removed after extraction). `grep -cE 'https?://' viewer/index.html` = 0 (zero remote refs). Headless Chromium (SwiftShader WebGL flags) on `http://localhost:8081/viewer/`: THREE.REVISION=128, 0 console errors, 0 failed requests, real `benchy.vir` loaded from `/target/benchy.vir` (not the procedural fallback): 218,200 triangles / 299 draw calls, canvas 890x800, and `page.screenshot` captures the canvas (WebGL headless capture works; WebGPU canvas capture stays black upstream). `?vir=/target/cube.vir` autoload added (same convention as ``).
+**Depends**: none
+**Parallel-with**: CLAIM-168/169/170
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
