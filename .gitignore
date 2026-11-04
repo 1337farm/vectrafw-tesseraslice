@@ -2,6 +2,9 @@
 target/
 **/target/
 
+# Server-sliced model served next to the standalone viewer (symlink to target/)
+viewer/benchy.vir
+
 # Intermediate compiler and library artifacts
 *.rmeta
 *.rlib
