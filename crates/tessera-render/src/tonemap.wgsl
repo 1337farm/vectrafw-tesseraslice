@@ -10,11 +10,17 @@ struct VsOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     // Fullscreen triangle from vertex_index alone: no vertex buffers.
+    // 3 vertices cover the entire screen: (-1,-1), (3,-1), (-1,3).
+    // Every NDC point in [-1,1]² satisfies x+y<=2 so the whole swapchain
+    // is covered; UVs outside [0,1] clamp to edge via the filtering sampler.
     var out: VsOut;
-    let x = f32(i32(vi & 1u) * 2 - 1);
-    let y = f32(i32((vi >> 1u) & 1u) * 2 - 1);
-    out.pos = vec4<f32>(x, y, 0.0, 1.0);
-    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+    let pos = array(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 3.0, -1.0),
+        vec2<f32>(-1.0,  3.0),
+    )[vi];
+    out.pos = vec4<f32>(pos, 0.0, 1.0);
+    out.uv = vec2<f32>((pos.x + 1.0) * 0.5, (1.0 - pos.y) * 0.5);
     return out;
 }
 
