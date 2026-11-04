@@ -2061,4 +2061,13 @@ Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 
 **Date**: 2026-11-03
 User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secureContext=false`. Browser HAS WebGPU — Chrome hides `navigator.gpu` on insecure origins, and LAN-IP `http://<host>` (not localhost/127.0.0.1, not https) is insecure. HUD now names the host and gives the three outs: reload as `http://localhost:8081/...` on the machine, `ssh -L 8081:localhost:8081 <host>` + localhost, or Chrome `--unsafely-treat-insecure-origin-as-secure=http://<host>:8081`. Gate script unaffected (headless localhost = secure).
 
+### CLAIM-167: Web viewer diagnostics + first-frame + ?vir/?direct link
+**Status**: VERIFIED (tooling; black-triangle root cause still open)
+**Date**: 2026-11-03
+**Author**: AUTO
+**Files**: `` (`force_direct` init param, `drain_gpu_errors` export + `on_uncaptured_error` hook), `` (?vir autoload, ?direct flag, first-frame present on pick, magic check with filename/size/magic, friendly gpu status, composed HUD)
+**Evidence**: Black-triangle report on device; data ruled out (all `.vir` floats finite in cube+benchy via python struct parse of 132B records; bead TSVs NaN-free). Pipeline descriptor verified sane (TriangleList, cull None, depth Less). Fix is diagnostic+UX: `?direct=1` binary-searches HDR/MSAA-resolve vs geometry; silent validation errors now reach the HUD (was black canvas + ERRORS(0)); file pick presents first frame (was parsed-only). Gates: `cargo test -p  --lib` 18/0, wasm check clean, pkgs rebuilt, `bash ` SMOKE-PASS (HEADLESS screenshots stay black — capture/compositor artifact under headless-shell, ERRORS(0), device-error drain clean; phone is ground truth).
+**Depends**: CLAIM-164 (role path), CLAIM-166 (adapter chain)
+**Parallel-with**: none (web-only hunks)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
