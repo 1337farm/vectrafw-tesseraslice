@@ -26,6 +26,15 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-04: viewer/ three.js upgraded r128 → r187 vendored (CLAIM-172)
+
+### Completed
+- `npm pack three@0.187.0` (latest) → vendored `three.module.js` + `three.core.js` + `addons/controls/OrbitControls.js` + `LICENSE` in `viewer/vendor/`; old UMD files removed (no UMD build exists since r160).
+- `viewer/index.html`: importmap + module shim exposing `window.THREE` (Proxy incl. `OrbitControls`); 111 KB main inline script extracted verbatim to `viewer/main.js` (`defer`) — zero code changes in the app logic; deferred classic + module scripts run in document order before DOMContentLoaded.
+- Headless verified: REVISION=187, 0 console errors, benchy 196,654 tris / 287 calls, `?vir=` cube 1,588 tris, screenshot pixel stats match r128 baseline.
+
+---
+
 ## 2026-11-03: WASM-first render path (CLAIM-153)
 
 ### Active

@@ -769,3 +769,9 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - New `crates/vectra-layer-viz`: 2-panel layer-progress compare (red/blue/purple), `.vir`+`.gcode`, time scrub + nozzle playhead, headless bin. 4/0, wasm clean.
 - `viewer/` resurrected from git `0072878` per user directive, three.js r128 vendored (`viewer/vendor/`, 0 remote refs), `/target/benchy.vir` fallback + `?vir=`. Headless verified: r128, 0 errors, benchy 218,200 tris, WebGL screenshot capture works. AGENTS.md amended.
 - Session note: the old OpenCode session died on the provider 8-images-per-prompt limit (PNG `read`s inlined into context) — image inspection now goes through pixel-stat scripts only, never `read` on PNGs.
+
+## 2026-11-04 — viewer/ three.js r128 → r187 vendored upgrade (CLAIM-172)
+
+- `npm pack three@0.187.0` → `viewer/vendor/{three.module.js,three.core.js,addons/controls/OrbitControls.js,LICENSE}`; UMD files removed (gone upstream since r160) → importmap + module shim in `index.html` exposing `window.THREE` via Proxy (incl. `OrbitControls`); main inline script extracted verbatim to `main.js` (`defer`), zero app-code changes.
+- API audit: no `THREE.Geometry`/`outputEncoding`/`sRGBEncoding`/PointLight usage — no other fallout.
+- Headless verified: REVISION=187, 0 errors, benchy 196,654 tris/287 calls, `?vir=` cube 1,588 tris, screenshot pixel stats match r128 baseline (model green ≈1.6% of frame).

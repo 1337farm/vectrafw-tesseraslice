@@ -2106,4 +2106,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: CLAIM-168/169/170
 
+### CLAIM-172: Vendored three.js upgraded r128 → r187 in resurrected viewer/
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `viewer/vendor/` (`three.module.js` + `three.core.js` + `addons/controls/OrbitControls.js` + `LICENSE` from `three@0.187.0` npm tarball; old UMD `three.min.js`/`OrbitControls.js` removed), `viewer/index.html` (importmap + module shim exposing `window.THREE` via Proxy incl. `OrbitControls`; main inline script extracted verbatim to `main.js`, loaded with `defer`), `viewer/vendor/README.md`, `AGENTS.md` (amendment text)
+**Evidence**: `npm view three version` = 0.187.0 (latest 2026-11-04). r187 ships no UMD build (removed upstream r160), so loading moved to importmap + ES modules; deferred classic `main.js` and the module shim execute in document order before DOMContentLoaded, so the 111 KB main script needed zero code changes. API audit of `viewer/index.html`: no `THREE.Geometry`, `outputEncoding`/`sRGBEncoding`, `texture.encoding`, Point/SpotLights (only Hemisphere+Directional, unaffected by the r155 physical-lights default) — no other fallout. Headless Chromium (SwiftShader WebGL) on `http://localhost:8081/viewer/`: `THREE.REVISION` = **187**, 0 console errors, 0 failed requests, benchy.vir autoload from `/target/benchy.vir` renders 196,654 tris / 287 draw calls (canvas 890x800), `?vir=/target/cube.vir` renders 1,588 tris / 17 calls; `page.screenshot` pixel stats match the r128 baseline (model-green `(0,192,96)` ≈ 1.6% of frame, 39.9% non-black). Zero remote refs: `grep -cE 'https?://' viewer/index.html` = 0.
+**Depends**: CLAIM-171
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
