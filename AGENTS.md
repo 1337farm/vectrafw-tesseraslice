@@ -23,9 +23,11 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
   The desktop target is abandoned (out of the workspace); ``
   (Rust → WASM + wgpu WebGPU) is the single app path.
   - **Amended 2026-11-04 by explicit user directive:** `viewer/` was resurrected
-    from git `0072878` as a comparison/reference UI with three.js r128
-    **vendored** at `viewer/vendor/` (zero remote URLs, provenance in
-    `viewer/vendor/README.md`) — the CDN form stays banned. ``
+    from git `0072878` as a comparison/reference UI with three.js **vendored**
+    at `viewer/vendor/` (zero remote URLs, provenance in
+    `viewer/vendor/README.md`; r128 → **r187** upgrade 2026-11-04 via importmap
+    + ES modules, UMD builds are gone upstream since r160) — the CDN form
+    stays banned. ``
     remains the primary app path; no NEW JS/Three.js beyond the restored
     legacy viewer. Headless capture note: WebGL screenshots work headless
     (SwiftShader), WebGPU canvas capture stays black upstream — use the
