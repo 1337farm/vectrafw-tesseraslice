@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layer Viz — print progress</title>
+<!-- Vendored boot shim only: no CDN, no remote assets. App logic is Rust→wasm. -->
+<style>
+  html, body { margin: 0; height: 100%; background: #10141e; color: #cdd6f4; font-family: system-ui, sans-serif; }
+  #bar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #1a2233; flex-wrap: wrap; font-size: 12px; }
+  #bar button { background: #2b364f; color: #cdd6f4; border: 1px solid #3d4b66; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+  #bar input[type=range] { width: 140px; accent-color: #6ea8fe; }
+  #stage { position: relative; height: calc(100% - 76px); }
+  #view { width: 100%; height: 100%; display: block; touch-action: none; }
+  #hud { position: absolute; left: 10px; top: 10px; background: rgba(16,20,30,.85); border: 1px solid #3d4b66;
+         border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; white-space: pre; max-width: 90%; overflow: hidden; }
+  #status { opacity: .75; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <strong>Layer Viz</strong>
+  <label>L <input id="f0" type="file" accept=".vir,.gcode"></label>
+  <label>R <input id="f1" type="file" accept=".vir,.gcode"></label>
+  <button id="play">▶</button>
+  <label>layer <input id="layer" type="range" min="0" max="0" value="0"></label>
+  <label>time <input id="time" type="range" min="0" max="1000" value="0"></label>
+  <label>bg <input id="bg" type="range" min="0" max="100" value="60"></label>
+  <button id="layout">side-by-side</button>
+  <span id="status">gpu: …</span>
+</div>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div id="hud">load a .vir or .gcode — slot L and/or R</div>
+</div>
+<script type="module">
+  const canvas = document.getElementById('view');
+  const hud = document.getElementById('hud');
+  const status = document.getElementById('status');
+  const fit = () => {
+    const r = canvas.parentElement.getBoundingClientRect();
+    canvas.width = Math.max(1, Math.floor(r.width));
+    canvas.height = Math.max(1, Math.floor(r.height));
+  };
+  fit();
+  let wasm = null;
+  try { wasm = await import('./pkg/vectra_layer_viz.js'); }
+  catch (e) {
+    status.textContent = 'wasm pkg missing — build: cargo build -p vectra-layer-viz --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir crates/vectra-layer-viz/pkg target/wasm32-unknown-unknown/debug/vectra_layer_viz.wasm';
+    throw e;
+  }
+  const { default: init, viz_init_gpu: init_gpu, viz_load_slot: load_slot, viz_set_layer: set_layer, viz_set_time_frac: set_time_frac, viz_set_bg: set_bg, viz_set_layout_side: set_layout_side, viz_set_playing: set_playing, viz_set_speed: set_speed, viz_resize: resize, viz_tick: tick } = wasm;
+  await init();
+  const g = await init_gpu('view', canvas.width, canvas.height);
+  status.textContent = 'gpu: ' + g;
+  let layerMax = 0;
+  const setHud = (s) => { try { const j = JSON.parse(s); if (j.hud) hud.textContent = j.hud; } catch { hud.textContent = s; } };
+  const loadFile = async (slot, input) => {
+    const f = input.files[0]; if (!f) return;
+    const res = load_slot(slot, f.name, new Uint8Array(await f.arrayBuffer()));
+    setHud(res);
+    try { layerMax = JSON.parse(res).layers - 1; document.getElementById('layer').max = String(layerMax); } catch {}
+  };
+  document.getElementById('f0').addEventListener('change', e => loadFile(0, e.target));
+  document.getElementById('f1').addEventListener('change', e => loadFile(1, e.target));
+  let playing = false;
+  document.getElementById('play').addEventListener('click', () => {
+    playing = !playing;
+    document.getElementById('play').textContent = playing ? '⏸' : '▶';
+    set_playing(playing);
+  });
+  document.getElementById('layer').addEventListener('input', e => setHud(set_layer(Number(e.target.value))));
+  document.getElementById('time').addEventListener('input', e => setHud(set_time_frac(Number(e.target.value) / 1000)));
+  document.getElementById('bg').addEventListener('input', e => setHud(set_bg(Number(e.target.value) / 100)));
+  let side = true;
+  document.getElementById('layout').addEventListener('click', () => {
+    side = !side;
+    document.getElementById('layout').textContent = side ? 'side-by-side' : 'stacked';
+    setHud(set_layout_side(side));
+  });
+  addEventListener('resize', () => { fit(); resize(canvas.width, canvas.height); });
+  // rAF loop: pure time-based advance (dt from wall clock), render each frame
+  let last = performance.now();
+  const loop = (now) => {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    setHud(tick(dt));
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+</script>
+</body>
+</html>

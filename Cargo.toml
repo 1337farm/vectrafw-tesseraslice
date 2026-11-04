@@ -13,6 +13,7 @@ members = [
     "crates/vectra-emulator-wasm",
     "tests", "crates/vectra-drivers", "crates/vectra-ui", "xtask",
     "work_intake", "crates/tessera-render", "",
+    "crates/vectra-layer-viz",
 ]
 
 [profile.release]

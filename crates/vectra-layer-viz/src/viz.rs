@@ -1,0 +1,293 @@
+//! GPU side shared by the wasm app (surface) and the native headless bin
+//! (offscreen texture -> PNG). Two pipelines from `tessera-render` + one
+//! tiny solid-color fullscreen pipeline for per-panel backgrounds.
+//! Panels are drawn with `set_viewport`; each panel = bg triangle + tubes.
+
+use tessera_render::{create_render_pipeline, unit_tube_octagon, RenderConfig};
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct TubeVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    profile: f32,
+}
+
+const BG_WGSL: &str = r#"
+struct C { color: vec4<f32>, };
+@group(0) @binding(0) var<uniform> u: C;
+struct VOut { @builtin(position) pos: vec4<f32>, };
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
+    let p = array(vec2<f32>(-1.0,-1.0), vec2<f32>(3.0,-1.0), vec2<f32>(-1.0,3.0))[vi];
+    var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); return o;
+}
+@fragment fn fs(_in: VOut) -> @location(0) vec4<f32> { return u.color; }
+"#;
+
+pub struct Panel {
+    /// instances to draw for this panel (printed-so-far + nozzle marker appended last)
+    pub instances: Vec<tessera_render::ToolpathSegmentInstance>,
+    pub view_proj: [[f32; 4]; 4],
+    pub camera_pos: [f32; 3],
+    pub role_color: [[f32; 4]; 13],
+    pub bg: [f32; 4],
+    pub viewport: (f32, f32, f32, f32), // x, y, w, h px
+}
+
+pub struct VizGpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub tube_pipeline: wgpu::RenderPipeline,
+    pub tube_bgl: wgpu::BindGroupLayout,
+    pub bg_pipeline: wgpu::RenderPipeline,
+    pub bg_bgl: wgpu::BindGroupLayout,
+    pub tube_vb: wgpu::Buffer,
+    pub tube_ib: wgpu::Buffer,
+    pub tube_count: u32,
+}
+
+pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
+    let mut p = tessera_render::ROLE_COLORS_DEFAULT;
+    for row in p.iter_mut() {
+        row[0] *= tint[0];
+        row[1] *= tint[1];
+        row[2] *= tint[2];
+    }
+    p
+}
+
+pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> VizGpu {
+    let cfg = RenderConfig { samples: 1, hdr: false };
+    let (tube_pipeline, tube_bgl) = create_render_pipeline(&device, format, &cfg);
+
+    let bg_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("bg-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let bg_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("bg-layout"),
+        bind_group_layouts: &[Some(&bg_bgl)],
+        immediate_size: 0,
+    });
+    let bg_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("bg"),
+        source: wgpu::ShaderSource::Wgsl(BG_WGSL.into()),
+    });
+    let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bg-pipeline"),
+        layout: Some(&bg_layout),
+        vertex: wgpu::VertexState {
+            module: &bg_mod,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &bg_mod,
+            entry_point: Some("fs"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let tube = unit_tube_octagon();
+    let mut verts = Vec::with_capacity(tube.positions.len());
+    for ((p, n), pr) in tube.positions.iter().zip(tube.normals.iter()).zip(tube.profiles.iter()) {
+        verts.push(TubeVertex { pos: *p, normal: *n, profile: *pr });
+    }
+    let tube_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("tube-vb"),
+        contents: bytemuck::cast_slice(&verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let tube_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("tube-ib"),
+        contents: bytemuck::cast_slice(&tube.indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    VizGpu {
+        device,
+        queue,
+        tube_pipeline,
+        tube_bgl,
+        bg_pipeline,
+        bg_bgl,
+        tube_vb,
+        tube_ib,
+        tube_count: tube.indices.len() as u32,
+    }
+}
+
+pub fn make_globals(p: &Panel) -> tessera_render::Globals {
+    tessera_render::Globals {
+        view_proj: p.view_proj,
+        camera_pos: p.camera_pos,
+        _pad0: 0.0,
+        base_color: [1.0, 1.0, 1.0],
+        subsurface_strength: 0.0,
+        role_color: p.role_color,
+    }
+}
+
+/// Build a panel for `m` at `layer_idx`, progress `t_frac` within the layer.
+/// Nozzle marker appended as the last instance.
+pub fn panel_for(
+    m: &crate::model::Model,
+    layer_idx: usize,
+    t_frac: f32,
+    vp: (f32, f32, f32, f32),
+    tint: [f32; 3],
+    bg_f: f32,
+) -> Panel {
+    use crate::model::locate;
+    use ::camera::OrbitCamera;
+    let li = layer_idx.min(m.layers.len().saturating_sub(1));
+    let layer = &m.layers[li];
+    let lt = t_frac * layer.dur();
+    let (_, si, frac) = locate(m, layer.t0 + lt);
+    let z = layer.z;
+    let mut instances = Vec::new();
+    if layer.segs.is_empty() {
+        // still emit camera/bg; no tubes
+    } else {
+    let upto = si.min(layer.segs.len() - 1);
+    for s in &layer.segs[..=upto] {
+        instances.push(tessera_render::ToolpathSegmentInstance::new(
+            [s.a[0], s.a[1], z],
+            [s.b[0], s.b[1], z],
+            if s.extrude { s.role.max(1) } else { 0 },
+            0.42, 0.42, 0.2, 0.2,
+        ));
+    }
+    if let Some(s) = layer.segs.get(si) {
+        let cur = [
+            s.a[0] + (s.b[0] - s.a[0]) * frac,
+            s.a[1] + (s.b[1] - s.a[1]) * frac,
+            z,
+        ];
+        instances.extend(::nozzle::nozzle_instances(cur));
+    }
+    } // end !segs.is_empty()
+    let mut cam = OrbitCamera::default();
+    cam.yaw_rad = -0.7;
+    cam.pitch_rad = 0.9;
+    cam.target = [
+        0.5 * (m.bbox_min[0] + m.bbox_max[0]),
+        0.5 * (m.bbox_min[1] + m.bbox_max[1]),
+        z,
+    ];
+    let r = 0.5 * (m.bbox_max[0] - m.bbox_min[0]).max(m.bbox_max[1] - m.bbox_min[1]).max(1.0);
+    cam.dist_mm = (r / 0.4).max(5.0) * 1.1;
+    let aspect = vp.2 / vp.3;
+    let bg = [
+        0.02 + tint[0] * bg_f,
+        0.02 + tint[1] * bg_f,
+        0.03 + tint[2] * bg_f,
+        1.0,
+    ];
+    Panel {
+        instances,
+        view_proj: cam.view_proj(aspect),
+        camera_pos: cam.eye(),
+        role_color: tint_palette(tint),
+        bg,
+        viewport: vp,
+    }
+}
+
+/// Current text line for HUD: the gcode/vir line at the playhead.
+pub fn current_line(m: &crate::model::Model, layer_idx: usize, t_frac: f32) -> String {
+    use crate::model::locate;
+    if m.layers.is_empty() {
+        return String::new();
+    }
+    let li = layer_idx.min(m.layers.len() - 1);
+    let layer = &m.layers[li];
+    let (_, si, _) = locate(m, layer.t0 + t_frac * layer.dur());
+    layer
+        .segs
+        .get(si)
+        .and_then(|s| layer.lines.get(s.line))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One frame: clear once, then per panel (viewport-clipped) draw bg triangle
+/// + tube instances. `panel_bufs[i]` holds `panels[i].instances` as a vertex
+/// buffer; `globals_bgs[i]` and `bg_bgs[i]` are the panel's bind groups.
+pub fn encode_frame(
+    g: &VizGpu,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    panels: &[Panel],
+    panel_bufs: &[wgpu::Buffer],
+    globals_bgs: &[wgpu::BindGroup],
+    bg_bgs: &[wgpu::BindGroup],
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("layer-viz"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.02, b: 0.03, a: 1.0 }),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_vertex_buffer(0, g.tube_vb.slice(..));
+    pass.set_index_buffer(g.tube_ib.slice(..), wgpu::IndexFormat::Uint32);
+    for (i, p) in panels.iter().enumerate() {
+        let (x, y, w, h) = p.viewport;
+        if w < 1.0 || h < 1.0 {
+            continue;
+        }
+        pass.set_viewport(x, y, w, h, 0.0, 1.0);
+        // background
+        pass.set_pipeline(&g.bg_pipeline);
+        pass.set_bind_group(0, &bg_bgs[i], &[]);
+        pass.draw(0..3, 0..1);
+        // tubes
+        pass.set_pipeline(&g.tube_pipeline);
+        pass.set_bind_group(0, &globals_bgs[i], &[]);
+        if !p.instances.is_empty() {
+            pass.set_vertex_buffer(1, panel_bufs[i].slice(..));
+            pass.draw_indexed(0..g.tube_count, 0, 0..p.instances.len() as u32);
+        }
+    }
+}

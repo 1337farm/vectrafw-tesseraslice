@@ -1,0 +1,28 @@
+[package]
+name = "vectra-layer-viz"
+version = "0.1.0"
+edition = "2021"
+description = "Layer print viewer: text + 2D top-down nozzle preview, 1-2 panels, time-based scrub. Rust/wgpu, zero JS logic, zero assets, zero new external crates."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "layer-viz-headless"
+path = "src/main.rs"
+
+[dependencies]
+wgpu = "30"
+bytemuck = "1"
+ = { path = "../" }
+tessera-render = { path = "../tessera-render" }
+tessera-export = { path = "../tessera-export" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Window", "Document", "HtmlCanvasElement", "Element", "Navigator", "Gpu",
+] }

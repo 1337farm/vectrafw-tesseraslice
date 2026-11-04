@@ -3245,6 +3245,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "vectra-layer-viz"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "js-sys",
+ "tessera-export",
+ "tessera-render",
+ "",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "vectra-mcu-main"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,358 @@
+//! wasm32 app shell: wgpu surface from `<canvas>`, file loading into 1-2
+//! model slots, time-based playback state, per-frame panel render through
+//! the shared `viz` module. All logic in Rust; the HTML is a boot shim.
+
+use std::cell::RefCell;
+use wasm_bindgen::prelude::*;
+use web_sys::HtmlCanvasElement;
+use wgpu::util::DeviceExt;
+
+use crate::model::{load_file, locate, Model};
+use crate::viz::{self, Panel, VizGpu};
+
+struct App {
+    gpu: VizGpu,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    depth: wgpu::TextureView,
+    models: [Option<Model>; 2],
+    layer_idx: usize,
+    t_frac: f32,
+    playing: bool,
+    speed: f32,
+    layout_side: bool,
+    bg_f: f32,
+    panel_bufs: [Option<wgpu::Buffer>; 2],
+    globals_bgs: [Option<wgpu::BindGroup>; 2],
+    bg_bgs: [Option<wgpu::BindGroup>; 2],
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = RefCell::new(None);
+}
+
+fn err(s: impl Into<String>) -> JsValue {
+    JsValue::from_str(&s.into())
+}
+
+fn canvas_by_id(id: &str) -> Result<HtmlCanvasElement, JsValue> {
+    let w = web_sys::window().ok_or_else(|| err("no window"))?;
+    let d = w.document().ok_or_else(|| err("no document"))?;
+    d.get_element_by_id(id)
+        .ok_or_else(|| err("no canvas"))?
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| err("not a canvas"))
+}
+
+fn build_panels(app: &App) -> (Vec<Panel>, Vec<wgpu::Buffer>, Vec<wgpu::BindGroup>, Vec<wgpu::BindGroup>) {
+    let (w, h) = (app.config.width.max(1) as f32, app.config.height.max(1) as f32);
+    let shared = match (&app.models[0], &app.models[1]) {
+        (Some(a), Some(b)) => a.name == b.name,
+        _ => true,
+    };
+    let mut panels = Vec::new();
+    let mut bufs = Vec::new();
+    let mut gbs = Vec::new();
+    let mut bbs = Vec::new();
+    let mut add = |m: &Model, slot: usize, vp: (f32, f32, f32, f32)| {
+        let tint = match (slot, shared, app.models[1].is_some()) {
+            (0, true, _) => [0.7, 0.3, 1.0],          // shared/single: purple
+            (0, false, true) => [1.0, 0.25, 0.25],    // left: red
+            (_, false, true) => [0.25, 0.45, 1.0],    // right: blue
+            _ => [0.7, 0.3, 1.0],
+        };
+        let p = viz::panel_for(m, app.layer_idx, app.t_frac, vp, tint, app.bg_f);
+        let buf = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("panel-inst"),
+            contents: bytemuck::cast_slice(&p.instances),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let ub = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("globals"),
+            contents: bytemuck::cast_slice(&[viz::make_globals(&p)]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let gb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("g"),
+            layout: &app.gpu.tube_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }],
+        });
+        let cb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("bgc"),
+            contents: bytemuck::cast_slice(&[p.bg]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg"),
+            layout: &app.gpu.bg_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: cb.as_entire_binding() }],
+        });
+        panels.push(p);
+        bufs.push(buf);
+        gbs.push(gb);
+        bbs.push(bb);
+    };
+    match (&app.models[0], &app.models[1]) {
+        (Some(m0), Some(m1)) => {
+            if app.layout_side {
+                add(m0, 0, (0.0, 0.0, w / 2.0, h));
+                add(m1, 1, (w / 2.0, 0.0, w / 2.0, h));
+            } else {
+                add(m0, 0, (0.0, 0.0, w, h / 2.0));
+                add(m1, 1, (0.0, h / 2.0, w, h / 2.0));
+            }
+        }
+        (Some(m0), None) => add(m0, 0, (0.0, 0.0, w, h)),
+        _ => {}
+    }
+    (panels, bufs, gbs, bbs)
+}
+
+fn render(app: &mut App) -> Result<(), JsValue> {
+    let frame = match app.surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(tex)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            app.surface.configure(&app.gpu.device, &app.config);
+            return Ok(());
+        }
+        wgpu::CurrentSurfaceTexture::Validation => return Err(err("surface validation")),
+    };
+    let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let (panels, bufs, gbs, bbs) = build_panels(app);
+    if panels.is_empty() {
+        return Ok(());
+    }
+    let mut enc = app.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
+    viz::encode_frame(&app.gpu, &mut enc, &view, &app.depth, &panels, &bufs, &gbs, &bbs);
+    app.gpu.queue.submit(Some(enc.finish()));
+    app.gpu.queue.present(frame);
+    Ok(())
+}
+
+fn hud(app: &App) -> String {
+    let m = app.models.iter().flatten().next();
+    match m {
+        Some(m) if !m.layers.is_empty() => {
+            let li = app.layer_idx.min(m.layers.len() - 1);
+            let line = viz::current_line(m, li, app.t_frac);
+            format!(
+                "layer {}/{} · t={:.0}% · {}",
+                li + 1,
+                m.layers.len(),
+                app.t_frac * 100.0,
+                line.chars().take(120).collect::<String>()
+            )
+        }
+        _ => "no model loaded".to_string(),
+    }
+}
+
+#[wasm_bindgen]
+pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<String, JsValue> {
+    let canvas = canvas_by_id(&canvas_id)?;
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+    let instance = wgpu::Instance::new(desc);
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+        .map_err(|e| err(format!("surface: {e:?}")))?;
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: true,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(|e| err(format!("adapter: {e:?}")))?;    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("layer-viz"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            memory_hints: wgpu::MemoryHints::default(),
+            trace: wgpu::Trace::Off,
+            experimental_features: Default::default(),
+        })
+        .await
+        .map_err(|e| err(format!("device: {e:?}")))?;
+    let caps = surface.get_capabilities(&adapter);
+    let format = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: width.max(1),
+        height: height.max(1),
+        present_mode: wgpu::PresentMode::Fifo,
+        desired_maximum_frame_latency: 2,
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
+        color_space: wgpu::SurfaceColorSpace::default(),
+    };
+    surface.configure(&device, &config);
+    let depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("depth"),
+        size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth24Plus,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+    let gpu = viz::init(device, queue, format);
+    APP.with(|c| {
+        *c.borrow_mut() = Some(App {
+            gpu,
+            surface,
+            config,
+            depth: depth_view,
+            models: [None, None],
+            layer_idx: 0,
+            t_frac: 0.0,
+            playing: false,
+            speed: 1.0,
+            layout_side: true,
+            bg_f: 0.6,
+            panel_bufs: [None, None],
+            globals_bgs: [None, None],
+            bg_bgs: [None, None],
+        })
+    });
+    Ok(format!("{format:?}"))
+}
+
+#[wasm_bindgen]
+pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let m = load_file(&name, bytes).map_err(err)?;
+        let n = m.layers.len();
+        let dur = m.total_dur;
+        app.models[slot as usize] = Some(m);
+        app.layer_idx = 0;
+        app.t_frac = 0.0;
+        render(app)?;
+        Ok(format!("{{\"layers\":{n},\"total_dur\":{dur:.1},\"hud\":\"{}\"}}", hud(app)))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_layer(i: u32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.layer_idx = i as usize;
+        app.t_frac = 0.0;
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_time_frac(f: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.t_frac = f.clamp(0.0, 1.0);
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_bg(f: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.bg_f = f.clamp(0.0, 1.0);
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_layout_side(side: bool) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.layout_side = side;
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_playing(p: bool) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.playing = p;
+        Ok(())
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_set_speed(s: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.speed = s.max(0.1);
+        Ok(())
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.config.width = width.max(1);
+        app.config.height = height.max(1);
+        app.surface.configure(&app.gpu.device, &app.config);
+        app.depth = app.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d { width: app.config.width, height: app.config.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth24Plus,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        }).create_view(&wgpu::TextureViewDescriptor::default());
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+/// Called by the shim's rAF loop each frame with dt in seconds.
+#[wasm_bindgen]
+pub fn viz_tick(dt: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        if app.playing {
+            if let Some(m) = app.models.iter().flatten().next() {
+                if !m.layers.is_empty() {
+                    let li = app.layer_idx.min(m.layers.len() - 1);
+                    let ld = m.layers[li].dur().max(0.001);
+                    app.t_frac += dt * app.speed / ld;
+                    if app.t_frac >= 1.0 {
+                        app.t_frac = 0.0;
+                        app.layer_idx = (li + 1) % m.layers.len();
+                    }
+                }
+            }
+        }
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+#[wasm_bindgen]
+pub fn viz_hud_text() -> String {
+    APP.with(|c| c.borrow().as_ref().map(hud).unwrap_or_else(|| "no gpu".into()))
+}
