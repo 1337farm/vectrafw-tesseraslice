@@ -1,0 +1,168 @@
+{
+  "source_csv": "/home/fff/vectrafw-tesseraslice/benchmark_summary.csv",
+  "rows": 16,
+  "columns": [
+    "model",
+    "triangles",
+    "layers",
+    "packets",
+    "total_slice_ms",
+    "slice_ms",
+    "avg_coverage",
+    "min_coverage",
+    "max_coverage",
+    "under_extruded",
+    "over_extruded",
+    "severe_under",
+    "severe_over",
+    "ext_mm",
+    "travel_mm",
+    "travel_ratio",
+    "filament_mm",
+    "outer_wall",
+    "inner_wall",
+    "skin",
+    "infill",
+    "bridge",
+    "support"
+  ],
+  "numeric_stats": {
+    "triangles": {
+      "min": 6.0,
+      "max": 6334.0,
+      "mean": 476.375,
+      "median": 30.0
+    },
+    "layers": {
+      "min": 16.0,
+      "max": 401.0,
+      "mean": 100.6875,
+      "median": 78.5
+    },
+    "packets": {
+      "min": 815.0,
+      "max": 149521.0,
+      "mean": 21073.5,
+      "median": 3658.5
+    },
+    "total_slice_ms": {
+      "min": 10.4968,
+      "max": 11578.4293,
+      "mean": 1525.8365,
+      "median": 72.211,
+      "total": 24413.3841
+    },
+    "slice_ms": {
+      "min": 10.4137,
+      "max": 11578.1195,
+      "mean": 1525.5941,
+      "median": 72.0893,
+      "total": 24409.5054
+    },
+    "avg_coverage": {
+      "min": 0.2585,
+      "max": 0.6891,
+      "mean": 0.5235,
+      "median": 0.5479
+    },
+    "min_coverage": {
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "median": 0.0
+    },
+    "max_coverage": {
+      "min": 0.2828,
+      "max": 1.0,
+      "mean": 0.6694,
+      "median": 0.6726
+    },
+    "under_extruded": {
+      "min": 16.0,
+      "max": 401.0,
+      "mean": 100.4375,
+      "median": 78.5
+    },
+    "over_extruded": {
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "median": 0.0
+    },
+    "severe_under": {
+      "min": 16.0,
+      "max": 401.0,
+      "mean": 100.375,
+      "median": 78.5
+    },
+    "severe_over": {
+      "min": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "median": 0.0
+    },
+    "ext_mm": {
+      "min": 1563.7,
+      "max": 840793.4,
+      "mean": 87598.3688,
+      "median": 14453.05,
+      "total": 1401573.9
+    },
+    "travel_mm": {
+      "min": 425.3,
+      "max": 1086915.9,
+      "mean": 86608.1812,
+      "median": 5670.15,
+      "total": 1385730.9
+    },
+    "travel_ratio": {
+      "min": 0.8701,
+      "max": 0.9745,
+      "mean": 0.9247,
+      "median": 0.9252
+    },
+    "filament_mm": {
+      "min": 56.1,
+      "max": 28885.0,
+      "mean": 3002.1813,
+      "median": 481.05,
+      "total": 48034.9
+    },
+    "outer_wall": {
+      "min": 496.8,
+      "max": 121042.3,
+      "mean": 13370.9062,
+      "median": 3162.55
+    },
+    "inner_wall": {
+      "min": 0.0,
+      "max": 234464.7,
+      "mean": 28588.15,
+      "median": 6364.45
+    },
+    "skin": {
+      "min": 114.6,
+      "max": 12823.3,
+      "mean": 3385.0,
+      "median": 1695.55
+    },
+    "infill": {
+      "min": 99.2,
+      "max": 329346.2,
+      "mean": 32653.625,
+      "median": 3155.8
+    },
+    "bridge": {
+      "min": 0.0,
+      "max": 798.2,
+      "mean": 58.5563,
+      "median": 0.0
+    },
+    "support": {
+      "min": 0.0,
+      "max": 149161.3,
+      "mean": 9542.125,
+      "median": 0.0
+    }
+  }
+}

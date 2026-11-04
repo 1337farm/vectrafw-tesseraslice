@@ -1753,6 +1753,15 @@ function getLayerMoves(layerIdx) {
 
 let progressiveTimer = null;
 
+// Order in which layers are added to the view when they must be rendered one
+// at a time: always bottom-to-top (layer 0 = bed first), matching how the
+// print actually grows. Never top-to-bottom.
+function layerBuildOrder(maxLayerIdx) {
+  const order = [];
+  for (let l = 0; l <= maxLayerIdx; l++) order.push(l);
+  return order;
+}
+
 function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
   if (!currentToolpathGroup) {
     currentToolpathGroup = new THREE.Group();
@@ -1795,12 +1804,15 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
     }
   }
 
-  // Show active layers and build as many lower layers as fit in 12ms budget
+  // Show active layers and build as many as fit in the 12ms budget. Layers
+  // that must be built one at a time are always added bottom-to-top
+  // (layerBuildOrder: 0..maxLayerIdx), never top-to-bottom.
   const tStart = performance.now();
-  let l = maxLayerIdx;
-  let remainingStart = -1;
+  const buildOrder = layerBuildOrder(maxLayerIdx);
+  let streamFrom = -1; // index into buildOrder of the first not-yet-handled layer
 
-  while (l >= 0) {
+  for (let i = 0; i < buildOrder.length; i++) {
+    const l = buildOrder[i];
     if (!cachedLayerMeshes[l]) {
       const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
       if (entry) {
@@ -1808,10 +1820,6 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
         cachedLayerMeshes[l] = entry;
       } else {
         cachedLayerMeshes[l] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
-      }
-      if (performance.now() - tStart > 12.0) {
-        remainingStart = l - 1;
-        break;
       }
     }
     if (cachedLayerMeshes[l]) {
@@ -1825,16 +1833,21 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
         }
       }
     }
-    l--;
+    if (performance.now() - tStart > 12.0 && i + 1 < buildOrder.length) {
+      streamFrom = i + 1;
+      break;
+    }
   }
 
-  // If time budget reached, stream remaining lower layers progressively
-  if (remainingStart >= 0) {
+  // If the time budget ran out, stream the remaining layers progressively,
+  // still bottom-to-top (buildOrder is ascending).
+  if (streamFrom >= 0) {
     if (progressiveTimer) cancelAnimationFrame(progressiveTimer);
-    let curL = remainingStart;
+    let curI = streamFrom;
     function progressiveStep() {
       const t0 = performance.now();
-      while (curL >= 0 && performance.now() - t0 < 8.0) {
+      while (curI < buildOrder.length && performance.now() - t0 < 8.0) {
+        const curL = buildOrder[curI];
         if (!cachedLayerMeshes[curL]) {
           const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
           if (entry) {
@@ -1855,10 +1868,10 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
             }
           }
         }
-        curL--;
+        curI++;
       }
       requestRender();
-      if (curL >= 0) {
+      if (curI < buildOrder.length) {
         progressiveTimer = requestAnimationFrame(progressiveStep);
       } else {
         progressiveTimer = null;

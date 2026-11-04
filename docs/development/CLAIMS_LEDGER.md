@@ -2124,4 +2124,22 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-174: Benchmark tooling emits all datasets/metrics/reports itself — no LLM interpretation step
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `scripts/bench_vs_prusa.py`, `scripts/summarize_benchmark.py`, `docs/audit/BENCHMARK_VS_PRUSASLICER.md` (regenerated, GENERATED header), `docs/audit/benchmark_summary.summary.md`, `docs/audit/benchmark_summary.summary.json`
+**Evidence**: Survey: `benchmark_runner.rs` already writes `benchmark_summary.csv` directly (CLAIM-020/028); `diff_print_vs_prusa.py`/`accuracy_vs_ref.py` self-output CSV/TSV + exit codes. Gap closed: `scripts/bench_vs_prusa.py` now emits `results.json` + `results.csv` (raw), `summary.json` (min/max/mean/median per metric, output consistency, ours/prusa ratios) and `report.md` (full markdown report incl. deterministic Verdict table) directly; `--from <results.json>` regenerates all outputs without slicing (regenerated `docs/audit/BENCHMARK_VS_PRUSASLICER.md` from CLAIM-173 raw data; regenerated `results.csv` byte-identical to committed `docs/audit/benchmark_vs_prusa_2026-11-04.csv` via `diff`). `scripts/summarize_benchmark.py` turns framework CSV into `benchmark_summary.summary.{json,md}` (16 models). Gates: `python3 -m py_compile` both scripts OK; full end-to-end rerun `python3 scripts/bench_vs_prusa.py --runs 5 --out /tmp/opencode/bench_e2e2` exit 0, all 10 runs exit 0, report/summary written (verdict: vectra-cli wins wall 1.59×, CPU 4.52×, memory 7.79×; layers tie 211; filament Prusa 1.05× lower). A bug found during e2e (stats_table KeyError on display label) fixed and re-verified via `--from` + full rerun.
+**Depends**: CLAIM-173
+**Parallel-with**: CLAIM-175
+
+### CLAIM-175: Viewer adds layers bottom-to-top when rendered one at a time (was top-to-bottom)
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/tests/layer_order_test.js`
+**Evidence**: `viewer/main.js` `buildToolpathMeshes` built layers `l = maxLayerIdx … l--` and streamed progressively `curL--` (top-to-bottom). Now `layerBuildOrder(maxLayerIdx)` returns `[0..maxLayerIdx]` and both the 12 ms initial pass and the 8 ms/frame progressive stream iterate it ascending (bottom layer 0 = bed first). Selected top layer is still built immediately (single layer, not a sequence) and gets the intra-layer draw range; higher layers still hidden. Gates: `node --check viewer/main.js` OK; `node viewer/tests/layer_order_test.js` → 8/8 ok (order(4)=[0..4], order(0)=[0], order(-1)=[], order(210)=0..210 strictly ascending, no `while (l >= 0)` / `l--` / `remainingStart` remains), exit 0.
+**Depends**: none
+**Parallel-with**: CLAIM-174
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

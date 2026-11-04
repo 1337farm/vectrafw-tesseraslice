@@ -26,6 +26,17 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-04: Benchmark tooling now self-outputs all reports (CLAIM-174) + viewer layers bottom-to-top (CLAIM-175)
+
+### Completed
+- **Benchmark tooling: no LLM in the loop anymore.** `scripts/bench_vs_prusa.py` now emits raw `results.json`/`results.csv` + `summary.json` (stats/ratios) + `report.md` (full report incl. deterministic Verdict table) itself; `--from results.json` regenerates everything without re-slicing. `scripts/summarize_benchmark.py` summarizes the framework-written `benchmark_summary.csv` → `docs/audit/benchmark_summary.summary.{md,json}`. Committed `docs/audit/BENCHMARK_VS_PRUSASLICER.md` is now GENERATED (byte-identical CSV check via diff). **Verdict: vectra-cli wins wall (1.60×), total CPU (4.53× less), peak memory (7.8× less); layers tie 211; filament Prusa 1.05× lower.** E2E rerun exit 0, 10/10 runs green.
+- **Viewer layer order**: `buildToolpathMeshes` in `viewer/main.js` streamed layers top-to-bottom (`l--`); now `layerBuildOrder()` = `[0..maxLayerIdx]`, initial pass + progressive stream both bottom-to-top (bed first). Regression test `viewer/tests/layer_order_test.js` 8/8 pass, `node --check` clean.
+
+### Next
+- Ask user what "not good" means for the  app () — no directive yet, don't guess.
+
+---
+
 ## 2026-11-04: Benchy resource benchmark vs PrusaSlicer 2.9.2, 5 runs each (CLAIM-173)
 
 ### Completed

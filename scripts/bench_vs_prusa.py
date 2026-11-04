@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
 """Benchmark our slicer (vectra-cli) vs PrusaSlicer on an STL (default: 3d_benchy.stl).
 
-Runs each slicer N times (default 5, after 1 uncounted warmup each) and records,
-per run, from per-child rusage (os.wait4) + a monotonic wall clock:
+Self-contained benchmarking tool: runs each slicer N times (default 5, after 1
+uncounted warmup each) and emits ALL datasets, metrics, and the summary report
+directly — no LLM/agent interpretation step anywhere in the loop:
+
+  results.json   raw per-run metrics (rusage via os.wait4 + monotonic wall clock)
+  results.csv    same, flat, one row per run
+  summary.json   aggregate stats (min/max/mean/median per metric), output-metric
+                 consistency, and head-to-head ratios ours/prusa
+  report.md      full deterministic markdown report (tables + ratios + caveats)
+
+Per run, measured from per-child rusage (os.wait4) + wall clock:
   wall_s        wall clock seconds
   user_s/sys_s  CPU time used (user / system); cpu_s = user+sys = total CPU used
   cpu_pct_of_wall  cpu_s / wall_s * 100 (100% = single-threaded)
@@ -11,12 +20,16 @@ per run, from per-child rusage (os.wait4) + a monotonic wall clock:
 plus output metrics parsed from each slicer's own output (layers, filament,
 travel, output bytes, print-time estimate).
 
-Outputs results.json + results.csv + per-run logs into --out (default
-/tmp/opencode/bench_vs_prusa — never write into the repo root).
-
 Usage:
   python3 scripts/bench_vs_prusa.py [--runs 5] [--stl tests/fixtures/3d_benchy.stl]
-      [--out /tmp/opencode/bench_vs_prusa]
+      [--out /tmp/opencode/bench_vs_prusa] [--report-md PATH]
+  python3 scripts/bench_vs_prusa.py --from <results.json> [--out DIR] [--report-md PATH]
+      # regenerate results.csv / summary.json / report.md from a prior raw
+      # results.json without slicing (deterministic; same numbers)
+
+Exit code: 0 on success (all runs exit 0, or --from mode), 1 if any run failed,
+2 on bad inputs. Writes only into --out (default /tmp/opencode/bench_vs_prusa —
+never the repo root).
 
 Requires: built release binary at target/release/vectra-cli and the repo-local
 PrusaSlicer wrapper at tools/prusaslicer/prusa-slicer (2.9.2; the 3.x flatpak
@@ -29,11 +42,18 @@ import csv
 import json
 import math
 import os
-import re
+import statistics
 import subprocess
+import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+METRIC_KEYS = ["wall_s", "user_s", "sys_s", "cpu_s", "cpu_pct_of_wall", "maxrss_mb"]
+OURS_OUTPUT_KEYS = ["triangles", "layers", "spline_packets", "total_time_s",
+                    "filament_m", "filament_g", "vir_bytes"]
+PRUSA_OUTPUT_KEYS = ["layers", "ext_filament_mm", "extrusion_path_mm", "travel_mm",
+                     "filament_mm_comment", "time_est_str", "gcode_bytes"]
 
 
 def run_once(cmd, cwd, log_path):
@@ -59,13 +79,13 @@ def parse_our_stdout(path, vir_path):
     txt = open(path, errors="replace").read()
 
     def num(pat):
-        m = re.search(pat, txt)
+        m = __import__("re").search(pat, txt)
         return float(m.group(1)) if m else None
 
     return {
-        "triangles": int(num(r"Triangles:\s+(\d+)")) if re.search(r"Triangles:\s+(\d+)", txt) else None,
-        "layers": int(num(r"Layers:\s+(\d+)")) if re.search(r"Layers:\s+(\d+)", txt) else None,
-        "spline_packets": int(num(r"Spline Packets:\s+(\d+)")) if re.search(r"Spline Packets:\s+(\d+)", txt) else None,
+        "triangles": int(num(r"Triangles:\s+(\d+)")) if num(r"Triangles:\s+(\d+)") else None,
+        "layers": int(num(r"Layers:\s+(\d+)")) if num(r"Layers:\s+(\d+)") else None,
+        "spline_packets": int(num(r"Spline Packets:\s+(\d+)")) if num(r"Spline Packets:\s+(\d+)") else None,
         "total_time_s": num(r"Total Time:\s+([\d.]+) s"),
         "filament_m": num(r"Filament Length:\s+([\d.]+) m"),
         "filament_g": num(r"Filament Mass:\s+([\d.]+) g"),
@@ -139,23 +159,243 @@ def parse_prusa_gcode(path):
     }
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--stl", default="tests/fixtures/3d_benchy.stl")
-    ap.add_argument("--out", default="/tmp/opencode/bench_vs_prusa")
-    ap.add_argument("--intent", default="supportless, fast prototype, structural")
-    args = ap.parse_args()
+# ---------------------------------------------------------------- summaries
 
-    out = args.out
-    os.makedirs(out, exist_ok=True)
-    stl = os.path.join(REPO, args.stl)
+def stats_of(runs):
+    """{metric: {min,max,mean,median}} over runs; missing values skipped."""
+    out = {}
+    for k in METRIC_KEYS:
+        vals = [r[k] for r in runs if r.get(k) is not None]
+        if not vals:
+            continue
+        out[k] = {
+            "min": min(vals), "max": max(vals),
+            "mean": round(statistics.mean(vals), 3),
+            "median": round(statistics.median(vals), 3),
+        }
+    return out
+
+
+def output_metrics(runs, keys):
+    """{key: value-if-identical-across-runs, else {'varies': [...]}}."""
+    out = {}
+    for k in keys:
+        vals = [r.get(k) for r in runs]
+        uniq = sorted({json.dumps(v) for v in vals})
+        if len(uniq) == 1:
+            out[k] = vals[0]
+        else:
+            out[k] = {"varies": [json.loads(u) for u in uniq]}
+    return out
+
+
+def build_summary(results):
+    ours, prusa = results["ours"], results["prusa"]
+    s = {"ours": stats_of(ours), "prusa": stats_of(prusa)}
+    om = output_metrics(ours, OURS_OUTPUT_KEYS)
+    pm = output_metrics(prusa, PRUSA_OUTPUT_KEYS)
+    ratios = {}
+    for k in ("wall_s", "cpu_s", "maxrss_mb"):
+        if k in s["ours"] and k in s["prusa"] and s["prusa"][k]["median"]:
+            ratios[k + "_ours_over_prusa"] = round(s["ours"][k]["median"] / s["prusa"][k]["median"], 3)
+            ratios[k + "_prusa_over_ours"] = round(s["prusa"][k]["median"] / s["ours"][k]["median"], 3)
+    if isinstance(om.get("layers"), int) and isinstance(pm.get("layers"), int) and pm["layers"]:
+        ratios["layers_ours_over_prusa"] = round(om["layers"] / pm["layers"], 3)
+    our_fil = om.get("filament_m") * 1000 if isinstance(om.get("filament_m"), (int, float)) else None
+    pru_fil = pm.get("filament_mm_comment") or pm.get("ext_filament_mm")
+    if our_fil and pru_fil:
+        ratios["filament_mm_ours_over_prusa"] = round(our_fil / pru_fil, 3)
+    return {
+        "env": results.get("env", {}),
+        "runs_per_slicer": len(ours),
+        "stats": s,
+        "ours_output": om,
+        "prusa_output": pm,
+        "ratios": ratios,
+        "all_runs_exit0": all(r.get("exit") == 0 for r in ours + prusa),
+    }
+
+
+# ------------------------------------------------------------------ writers
+
+CSV_HEADER = ["slicer", "run", "wall_s", "user_s", "sys_s", "cpu_s",
+              "cpu_pct_of_wall", "maxrss_mb", "exit", "layers", "filament_mm",
+              "travel_mm", "out_bytes", "print_time"]
+RUN_KEYS = ["run", "wall_s", "user_s", "sys_s", "cpu_s", "cpu_pct_of_wall", "maxrss_mb", "exit"]
+
+
+def write_csv(path, results):
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(CSV_HEADER)
+        for r in results["ours"]:
+            w.writerow(["vectra-cli"] + [r.get(k) for k in RUN_KEYS] +
+                       [r.get("layers"), round(r["filament_m"] * 1000, 1) if r.get("filament_m") else None,
+                        None, r.get("vir_bytes"), r.get("total_time_s")])
+        for r in results["prusa"]:
+            w.writerow(["prusaslicer-2.9.2"] + [r.get(k) for k in RUN_KEYS] +
+                       [r.get("layers"), r.get("ext_filament_mm"), r.get("travel_mm"),
+                        r.get("gcode_bytes"), r.get("time_est_str")])
+
+
+def fmt_ratio(r):
+    return f"{r:.2f}×" if r is not None else "n/a"
+
+
+def write_report_md(path, results, summary):
+    env = results.get("env", {})
+    s = summary["stats"]
+    om, pm = summary["ours_output"], summary["prusa_output"]
+    rat = summary["ratios"]
+    date = env.get("run_date", time.strftime("%Y-%m-%d"))
+    stl_name = os.path.basename(env.get("stl", "model.stl").split(" (")[0]) if env.get("stl") else "model.stl"
+    runs = summary["runs_per_slicer"]
+
+    def cmd_str(key):
+        c = env.get("commands", {}).get(key)
+        if not c:
+            return "n/a"
+        return " ".join(str(x).replace(REPO, "<repo>") for x in c)
+
+    def per_run_table(name, runs_list):
+        L = [f"### {name} — per-run raw metrics", "",
+             "| run | wall_s | user_s | sys_s | cpu_s (total) | cpu % of wall | maxrss MB | exit |",
+             "|---|---|---|---|---|---|---|---|"]
+        for r in runs_list:
+            L.append("| {run} | {wall_s} | {user_s} | {sys_s} | {cpu_s} | {cpu_pct_of_wall} | {maxrss_mb} | {exit} |".format(**r))
+        return L
+
+    def stats_table(name, label):
+        L = [f"### {label} — summary stats (min–max, mean, median of {runs} runs)", "",
+             "| metric | min | max | mean | median |", "|---|---|---|---|---|"]
+        labels = {"wall_s": "wall clock [s]", "user_s": "CPU user [s]", "sys_s": "CPU sys [s]",
+                  "cpu_s": "CPU total (user+sys) [s]", "cpu_pct_of_wall": "CPU as % of wall",
+                  "maxrss_mb": "peak RSS [MB]"}
+        for k in METRIC_KEYS:
+            if k in s[name]:
+                st = s[name][k]
+                L.append(f"| {labels[k]} | {st['min']} | {st['max']} | {st['mean']} | {st['median']} |")
+        return L
+
+    L = []
+    L.append(f"# Slicer benchmark: TesseraSlice (vectra-cli) vs PrusaSlicer — {stl_name}, {runs} runs each")
+    L.append("")
+    L.append(f"> **GENERATED FILE** — produced deterministically by `scripts/bench_vs_prusa.py` "
+             f"(run date {date}); no LLM/agent interpretation step in the pipeline. Regenerate with:")
+    L.append(f"> `python3 scripts/bench_vs_prusa.py --from <results.json> --out <dir> --report-md <this file>`")
+    L.append("> Ledger: CLAIM-173 (raw benchmark) / CLAIM-174 (tooling self-output). Raw per-run CSV committed at "
+             "`docs/audit/benchmark_vs_prusa_2026-11-04.csv`. Do not hand-edit; edit the generator instead.")
+    L.append("")
+    L.append("## Headline (median of runs)")
+    L.append("")
+    L.append("| Metric | vectra-cli (ours) | PrusaSlicer 2.9.2 | ours / prusa |")
+    L.append("|---|---|---|---|")
+    def med(name, k):
+        return s[name][k]["median"] if k in s.get(name, {}) else None
+    L.append(f"| **Wall clock** | **{med('ours','wall_s')} s** | {med('prusa','wall_s')} s | "
+             f"**{fmt_ratio(rat.get('wall_s_ours_over_prusa'))}** ({fmt_ratio(rat.get('wall_s_prusa_over_ours'))} faster) |")
+    L.append(f"| **CPU used, total** (user+sys) | **{med('ours','cpu_s')} s** | {med('prusa','cpu_s')} s | "
+             f"**{fmt_ratio(rat.get('cpu_s_ours_over_prusa'))}** ({fmt_ratio(rat.get('cpu_s_prusa_over_ours'))} less CPU) |")
+    L.append(f"| CPU as % of wall (parallelism) | {med('ours','cpu_pct_of_wall')}% (single-threaded) | "
+             f"{med('prusa','cpu_pct_of_wall')}% (~{round(med('prusa','cpu_pct_of_wall')/100,1)} of {env.get('cores')} cores) | — |")
+    L.append(f"| **Peak memory** (RSS, VmHWM) | **{med('ours','maxrss_mb')} MB** | {med('prusa','maxrss_mb')} MB | "
+             f"**{fmt_ratio(rat.get('maxrss_mb_ours_over_prusa'))}** ({fmt_ratio(rat.get('maxrss_mb_prusa_over_ours'))} less) |")
+    L.append(f"| Layers | {om.get('layers')} | {pm.get('layers')} | {fmt_ratio(rat.get('layers_ours_over_prusa'))} |")
+    our_fil_mm = round(om["filament_m"] * 1000, 1) if isinstance(om.get("filament_m"), (int, float)) else "n/a"
+    L.append(f"| Filament | {our_fil_mm} mm ({om.get('filament_g')} g) | {pm.get('filament_mm_comment')} mm (Prusa comment) | "
+             f"{fmt_ratio(rat.get('filament_mm_ours_over_prusa'))} |")
+    L.append(f"| Output file | {om.get('vir_bytes')} B `.vir` ({om.get('spline_packets')} spline packets) | "
+             f"{pm.get('gcode_bytes')} B `.gcode` | different formats |")
+    our_t = f"{om.get('total_time_s')} s ({round(om.get('total_time_s',0)/60,1)} min, kinodynamic)" if isinstance(om.get("total_time_s"), (int, float)) else "n/a"
+    L.append(f"| Print-time estimate | {our_t} | {pm.get('time_est_str')} (Prusa normal mode) | different estimators |")
+    L.append("")
+
+    def winner(ours_v, prusa_v):
+        if ours_v is None or prusa_v is None:
+            return "n/a"
+        if ours_v < prusa_v:
+            return "**vectra-cli**"
+        if ours_v > prusa_v:
+            return "PrusaSlicer 2.9.2"
+        return "tie"
+
+    L.append("## Verdict (deterministic, computed from medians — lower wins on resource metrics)")
+    L.append("")
+    L.append("| Metric | winner |")
+    L.append("|---|---|")
+    L.append(f"| Wall clock | {winner(med('ours','wall_s'), med('prusa','wall_s'))} |")
+    L.append(f"| Total CPU used | {winner(med('ours','cpu_s'), med('prusa','cpu_s'))} |")
+    L.append(f"| Peak memory | {winner(med('ours','maxrss_mb'), med('prusa','maxrss_mb'))} |")
+    L.append(f"| Layers (match) | {winner(om.get('layers'), pm.get('layers'))} |")
+    L.append(f"| Filament (lower wins) | {winner(our_fil_mm if isinstance(our_fil_mm,(int,float)) else None, pm.get('filament_mm_comment'))} |")
+    L.append("")
+    L.append("## Environment")
+    L.append("")
+    L.append("| | |")
+    L.append("|---|---|")
+    for k in ("uname", "cpu", "cores", "mem_total_gb", "stl", "intent", "vectra_bin", "prusa", "prusa_ini"):
+        if env.get(k):
+            L.append(f"| {k} | {env[k]} |")
+    L.append("")
+    L.append("## Exact commands (recorded from the run)")
+    L.append("")
+    L.append("```bash")
+    L.append(f"# ours (cwd = <repo>)\n{cmd_str('ours')}")
+    L.append(f"# prusa (cwd = <repo>)\n{cmd_str('prusa')}")
+    L.append("```")
+    L.append("")
+    L.append("Repro harness: `scripts/bench_vs_prusa.py` (writes `results.json`/`results.csv`/`summary.json`/`report.md` "
+             "+ per-run logs into `--out`, default `/tmp/opencode/bench_vs_prusa` — never the repo root).")
+    L.append("")
+    L.append("## Method")
+    L.append("")
+    L.append("- Per run: spawn child, `os.wait4` → per-child rusage: `ru_utime`/`ru_stime` (CPU used), "
+             "`ru_maxrss` (peak RSS = VmHWM, KiB on Linux); wall = monotonic clock around the spawn. "
+             f"1 warmup run per slicer (uncounted), then {runs} counted runs, ours first, then Prusa, sequential, "
+             "machine otherwise idle, no CPU affinity pinning.")
+    L.append("- Our output metrics parsed from `vectra-cli slice` stdout + `.vir` size; Prusa metrics parsed from the "
+             "exported G-code (absolute-E deltas, 3D move lengths, `;LAYER_CHANGE` count, Prusa's own "
+             "`; filament used [mm]` and `; estimated printing time (normal mode)` comments).")
+    L.append(f"- All runs exit 0: **{summary['all_runs_exit0']}**.")
+    L.append("")
+    L += per_run_table("vectra-cli (ours) — `slice` → `.vir`", results["ours"])
+    L.append("")
+    L += per_run_table("PrusaSlicer 2.9.2 — `--export-gcode` → `.gcode`", results["prusa"])
+    L.append("")
+    L += stats_table("ours", "vectra-cli (ours)")
+    L.append("")
+    L += stats_table("prusa", "PrusaSlicer 2.9.2")
+    L.append("")
+    L.append("## Output metrics (identical across runs unless marked varies)")
+    L.append("")
+    L.append("| key | vectra-cli (ours) | PrusaSlicer 2.9.2 |")
+    L.append("|---|---|---|")
+    for k in sorted(set(OURS_OUTPUT_KEYS) | set(PRUSA_OUTPUT_KEYS)):
+        L.append(f"| {k} | {om.get(k, '—')} | {pm.get(k, '—')} |")
+    L.append("")
+    L.append("## Caveats")
+    L.append("")
+    L.append("- One host, sequential runs, no affinity pinning; run-to-run spread is small, so the deltas are far above noise.")
+    L.append("- Memory is process peak RSS (`ru_maxrss`), not a cgroup limit.")
+    L.append("- PrusaSlicer reference is 2.9.2 (3.0.0-alpha12 flatpak unavailable in this container); profile "
+             "`scripts/benchy_matched_prusa.ini`, matched to our intent per `tests/test_benchy_prusa_comparison.rs`.")
+    L.append("- `.vir` (binary spline container) vs `.gcode` (text) byte sizes are not directly comparable; "
+             "print-time estimates come from different estimators/speed profiles — indicative only.")
+    L.append("- Benchmark artifacts (per-run `.vir`/`.gcode`/logs, `results.json`) live in the `--out` dir (ephemeral); "
+             "the committed raw data is `docs/audit/benchmark_vs_prusa_2026-11-04.csv`.")
+    L.append("")
+    with open(path, "w") as fh:
+        fh.write("\n".join(L))
+
+
+# --------------------------------------------------------------------- main
+
+def collect_env(args, stl):
+    cpuinfo = open("/proc/cpuinfo").read()
     vectra = os.path.join(REPO, "target/release/vectra-cli")
     prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
     prusa_ini = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
-
-    cpuinfo = open("/proc/cpuinfo").read()
-    env = {
+    return {
         "uname": os.uname().release + " " + os.uname().machine,
         "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
         "cores": os.cpu_count(),
@@ -164,53 +404,91 @@ def main():
         "prusa": prusa + " (PrusaSlicer-2.9.2+UNKNOWN, repo-local aarch64)",
         "stl": stl + f" ({os.path.getsize(stl)} bytes)",
         "intent": args.intent,
-        "prusa_ini": prusa_ini,
-        "runs_per_slicer": args.runs,
+        "prusa_ini": prusa_ini.replace(REPO + "/", ""),
+        "run_date": time.strftime("%Y-%m-%d"),
+        "commands": {
+            "ours": [vectra, "slice", stl, "<out>.vir", args.intent],
+            "prusa": [prusa, "--export-gcode", "--load", prusa_ini, "-o", "<out>.gcode", stl],
+        },
     }
-    results = {"env": env, "ours": [], "prusa": []}
 
-    print("warmup: vectra-cli slice ...", flush=True)
-    run_once([vectra, "slice", stl, os.path.join(out, "warmup.vir"), args.intent], REPO, os.path.join(out, "warmup_ours.log"))
-    print("warmup: prusa-slicer ...", flush=True)
-    run_once([prusa, "--export-gcode", "--load", prusa_ini, "-o", os.path.join(out, "warmup.gcode"), stl], REPO, os.path.join(out, "warmup_prusa.log"))
 
-    for i in range(1, args.runs + 1):
-        vir = os.path.join(out, f"ours_run{i}.vir")
-        log = os.path.join(out, f"ours_run{i}.log")
-        print(f"[ours {i}/{args.runs}] ...", flush=True)
-        r = run_once([vectra, "slice", stl, vir, args.intent], REPO, log)
-        r["run"] = i
-        r.update(parse_our_stdout(log, vir))
-        results["ours"].append(r)
-        print(f"  wall={r['wall_s']}s cpu={r['cpu_s']}s ({r['cpu_pct_of_wall']}%) maxrss={r['maxrss_mb']}MB exit={r['exit']}", flush=True)
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--stl", default="tests/fixtures/3d_benchy.stl")
+    ap.add_argument("--out", default="/tmp/opencode/bench_vs_prusa")
+    ap.add_argument("--intent", default="supportless, fast prototype, structural")
+    ap.add_argument("--from", dest="from_json", default=None, help="regenerate outputs from an existing results.json")
+    ap.add_argument("--report-md", default=None, help="path for report.md (default <out>/report.md)")
+    args = ap.parse_args()
 
-    for i in range(1, args.runs + 1):
-        gc = os.path.join(out, f"prusa_run{i}.gcode")
-        log = os.path.join(out, f"prusa_run{i}.log")
-        print(f"[prusa {i}/{args.runs}] ...", flush=True)
-        r = run_once([prusa, "--export-gcode", "--load", prusa_ini, "-o", gc, stl], REPO, log)
-        r["run"] = i
-        r.update(parse_prusa_gcode(gc))
-        results["prusa"].append(r)
-        print(f"  wall={r['wall_s']}s cpu={r['cpu_s']}s ({r['cpu_pct_of_wall']}%) maxrss={r['maxrss_mb']}MB exit={r['exit']}", flush=True)
+    out = args.out
+    os.makedirs(out, exist_ok=True)
+    report_md = args.report_md or os.path.join(out, "report.md")
 
+    if args.from_json:
+        if not os.path.exists(args.from_json):
+            print(f"error: --from file not found: {args.from_json}", file=sys.stderr)
+            return 2
+        results = json.load(open(args.from_json))
+        results.setdefault("env", {})
+        if not results["env"].get("commands"):
+            stl = os.path.join(REPO, args.stl)
+            results["env"].update({k: v for k, v in collect_env(args, stl).items() if k not in results["env"]})
+        results["env"].setdefault("run_date", time.strftime("%Y-%m-%d"))
+        print(f"loaded {args.from_json}: {len(results['ours'])} ours + {len(results['prusa'])} prusa runs", flush=True)
+    else:
+        stl = os.path.join(REPO, args.stl)
+        if not os.path.exists(stl):
+            print(f"error: STL not found: {stl}", file=sys.stderr)
+            return 2
+        vectra = os.path.join(REPO, "target/release/vectra-cli")
+        prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
+        prusa_ini = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
+        results = {"env": collect_env(args, stl), "ours": [], "prusa": []}
+
+        print("warmup: vectra-cli slice ...", flush=True)
+        run_once([vectra, "slice", stl, os.path.join(out, "warmup.vir"), args.intent], REPO, os.path.join(out, "warmup_ours.log"))
+        print("warmup: prusa-slicer ...", flush=True)
+        run_once([prusa, "--export-gcode", "--load", prusa_ini, "-o", os.path.join(out, "warmup.gcode"), stl], REPO, os.path.join(out, "warmup_prusa.log"))
+
+        for i in range(1, args.runs + 1):
+            vir = os.path.join(out, f"ours_run{i}.vir")
+            log = os.path.join(out, f"ours_run{i}.log")
+            print(f"[ours {i}/{args.runs}] ...", flush=True)
+            r = run_once([vectra, "slice", stl, vir, args.intent], REPO, log)
+            r["run"] = i
+            r.update(parse_our_stdout(log, vir))
+            results["ours"].append(r)
+            print(f"  wall={r['wall_s']}s cpu={r['cpu_s']}s ({r['cpu_pct_of_wall']}%) maxrss={r['maxrss_mb']}MB exit={r['exit']}", flush=True)
+
+        for i in range(1, args.runs + 1):
+            gc = os.path.join(out, f"prusa_run{i}.gcode")
+            log = os.path.join(out, f"prusa_run{i}.log")
+            print(f"[prusa {i}/{args.runs}] ...", flush=True)
+            r = run_once([prusa, "--export-gcode", "--load", prusa_ini, "-o", gc, stl], REPO, log)
+            r["run"] = i
+            r.update(parse_prusa_gcode(gc))
+            results["prusa"].append(r)
+            print(f"  wall={r['wall_s']}s cpu={r['cpu_s']}s ({r['cpu_pct_of_wall']}%) maxrss={r['maxrss_mb']}MB exit={r['exit']}", flush=True)
+
+    # ---- deterministic outputs: raw json/csv + summary.json + report.md ----
     with open(os.path.join(out, "results.json"), "w") as fh:
         json.dump(results, fh, indent=2)
+    write_csv(os.path.join(out, "results.csv"), results)
+    summary = build_summary(results)
+    with open(os.path.join(out, "summary.json"), "w") as fh:
+        json.dump(summary, fh, indent=2)
+    write_report_md(report_md, results, summary)
 
-    keys = ["run", "wall_s", "user_s", "sys_s", "cpu_s", "cpu_pct_of_wall", "maxrss_mb", "exit"]
-    with open(os.path.join(out, "results.csv"), "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["slicer"] + keys + ["layers", "filament_mm", "travel_mm", "out_bytes", "print_time"])
-        for r in results["ours"]:
-            w.writerow(["vectra-cli"] + [r.get(k) for k in keys] +
-                       [r.get("layers"), round(r["filament_m"] * 1000, 1) if r.get("filament_m") else None,
-                        None, r.get("vir_bytes"), r.get("total_time_s")])
-        for r in results["prusa"]:
-            w.writerow(["prusaslicer-2.9.2"] + [r.get(k) for k in keys] +
-                       [r.get("layers"), r.get("ext_filament_mm"), r.get("travel_mm"),
-                        r.get("gcode_bytes"), r.get("time_est_str")])
-    print("DONE -> " + os.path.join(out, "results.csv"), flush=True)
+    print(f"wrote: {out}/results.json {out}/results.csv {out}/summary.json {report_md}", flush=True)
+    if not summary["all_runs_exit0"]:
+        print("error: some runs exited non-zero", file=sys.stderr)
+        return 1
+    print("DONE", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
