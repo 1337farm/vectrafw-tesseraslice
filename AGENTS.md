@@ -18,10 +18,18 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
   ``.
 - The legacy browser viewer (`viewer/`, Three.js r128 via CDN) was deleted
   2026-11-03 by explicit user directive once `` reached interactive
-  parity (browser SMOKE-PASS). Do not recreate it. Its HIL/fault lab survives
+  parity (browser SMOKE-PASS). Its HIL/fault lab survives
   at `tools/hil/` (vendored `hil.html` + `hil.wasm` + firmware `.bin`s).
   The desktop target is abandoned (out of the workspace); ``
   (Rust → WASM + wgpu WebGPU) is the single app path.
+  - **Amended 2026-11-04 by explicit user directive:** `viewer/` was resurrected
+    from git `0072878` as a comparison/reference UI with three.js r128
+    **vendored** at `viewer/vendor/` (zero remote URLs, provenance in
+    `viewer/vendor/README.md`) — the CDN form stays banned. ``
+    remains the primary app path; no NEW JS/Three.js beyond the restored
+    legacy viewer. Headless capture note: WebGL screenshots work headless
+    (SwiftShader), WebGPU canvas capture stays black upstream — use the
+    offscreen readback path for wgpu verification.
 
 ## Operating principles (read once, obey always)
 - Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.
