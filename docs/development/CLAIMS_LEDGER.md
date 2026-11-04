@@ -2115,4 +2115,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-171
 **Parallel-with**: none
 
+### CLAIM-173: Benchy benchmark vs PrusaSlicer 2.9.2 — 5 runs each, wall/CPU/memory documented
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `docs/audit/BENCHMARK_VS_PRUSASLICER.md`, `docs/audit/benchmark_vs_prusa_2026-11-04.csv`, `scripts/bench_vs_prusa.py`, `scripts/benchy_matched_prusa.ini`
+**Evidence**: BENCHMARK_DATA. Pi 4B (4×A72@1.8GHz, 7.6GiB), `tests/fixtures/3d_benchy.stl` (11,285,384 B, 225,706 tris), 1 warmup + 5 counted runs each, per-child rusage via `os.wait4` (ru_maxrss=VmHWM). vectra-cli (release bin 2026-11-03 15:48, 0 newer slicer-crate sources): wall median 7.195 s (7.182–7.211), CPU total median 7.193 s = 100% of wall (single-threaded), peak RSS median 35.6 MB; output 211 layers / 81,511 packets / 10,766,236 B .vir / 4.84 m filament, identical all runs. PrusaSlicer 2.9.2 (`tools/prusaslicer/prusa-slicer` + `scripts/benchy_matched_prusa.ini`): wall median 11.531 s (11.414–11.728), CPU total median 32.615 s = 282% of wall (~2.8 cores), peak RSS median 279.1 MB; output 211 layers / 2,844,197 B gcode / 4,605.09 mm filament / travel 24,174.3 mm. Head-to-head: 1.60× faster wall, 4.54× less total CPU, 7.8× less peak memory, layers identical, filament 1.05×. Raw: `docs/audit/benchmark_vs_prusa_2026-11-04.csv`; harness `scripts/bench_vs_prusa.py` (rerun: `python3 scripts/bench_vs_prusa.py --runs 5`).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

@@ -26,6 +26,17 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-04: Benchy resource benchmark vs PrusaSlicer 2.9.2, 5 runs each (CLAIM-173)
+
+### Completed
+- **Head-to-head on `tests/fixtures/3d_benchy.stl`** (225,706 tris), 1 warmup + 5 counted runs per slicer, per-child rusage via `os.wait4`: **vectra-cli** wall median **7.195 s**, total CPU **7.193 s (100% of wall, single-threaded)**, peak RSS **35.6 MB**; **PrusaSlicer 2.9.2** wall median **11.531 s**, total CPU **32.615 s (282% of wall, ~2.8 cores)**, peak RSS **279.1 MB** → **1.60× faster wall, 4.54× less CPU, 7.8× less memory**; layers identical (211 @ 0.228 mm), filament 4,840 vs 4,605 mm (1.05×).
+- Report: `docs/audit/BENCHMARK_VS_PRUSASLICER.md`; raw per-run CSV: `docs/audit/benchmark_vs_prusa_2026-11-04.csv`; reproducible harness: `scripts/bench_vs_prusa.py`; matched Prusa profile committed as `scripts/benchy_matched_prusa.ini` (3.x flatpak wrapper unusable here — no flatpak in container, so 2.9.2 is the reference).
+
+### Next
+- (unchanged) parity roadmap viewer/ vs .
+
+---
+
 ## 2026-11-04: viewer/ three.js upgraded r128 → r187 vendored (CLAIM-172)
 
 ### Completed

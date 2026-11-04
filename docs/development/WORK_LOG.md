@@ -775,3 +775,10 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - `npm pack three@0.187.0` → `viewer/vendor/{three.module.js,three.core.js,addons/controls/OrbitControls.js,LICENSE}`; UMD files removed (gone upstream since r160) → importmap + module shim in `index.html` exposing `window.THREE` via Proxy (incl. `OrbitControls`); main inline script extracted verbatim to `main.js` (`defer`), zero app-code changes.
 - API audit: no `THREE.Geometry`/`outputEncoding`/`sRGBEncoding`/PointLight usage — no other fallout.
 - Headless verified: REVISION=187, 0 errors, benchy 196,654 tris/287 calls, `?vir=` cube 1,588 tris, screenshot pixel stats match r128 baseline (model green ≈1.6% of frame).
+
+## 2026-11-04 — Benchy benchmark vs PrusaSlicer 2.9.2, 5 runs each (CLAIM-173 VERIFIED)
+
+- Method: 1 warmup + 5 counted runs per slicer on `tests/fixtures/3d_benchy.stl` (225,706 tris), sequential, per-child rusage via `os.wait4` (ru_maxrss = VmHWM), wall via monotonic clock. Harness `scripts/bench_vs_prusa.py` -> `/tmp/opencode/bench_vs_prusa` by default.
+- vectra-cli (release bin 2026-11-03 15:48, verified current for all slicer crates): wall median 7.195 s (7.182-7.211), CPU total 7.193 s = 100% of wall (single-threaded), peak RSS 35.6 MB; 211 layers / 81,511 packets / 10,766,236 B .vir / 4.84 m filament, identical across runs.
+- PrusaSlicer 2.9.2 (`tools/prusaslicer/prusa-slicer` + `scripts/benchy_matched_prusa.ini`, same profile as `tests/test_benchy_prusa_comparison.rs`): wall median 11.531 s (11.414-11.728), CPU total 32.615 s = 282% of wall (~2.8 of 4 cores), peak RSS 279.1 MB; 211 layers / 2,844,197 B gcode / 4,605.09 mm filament / travel 24,174.3 mm.
+- Head-to-head: 1.60x faster wall, 4.54x less total CPU, 7.8x less peak memory, identical layer count, filament within 5.1%. Report `docs/audit/BENCHMARK_VS_PRUSASLICER.md`, raw `docs/audit/benchmark_vs_prusa_2026-11-04.csv`. 3.x flatpak wrapper unavailable (no flatpak in container) - 2.9.2 is the reference.
