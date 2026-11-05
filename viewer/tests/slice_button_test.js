@@ -25,12 +25,20 @@ check('status swaps into the playback badge #paf-text via __statusOverride',
   /function showLoading[\s\S]*__statusOverride/.test(js) && /getElementById\('paf-text'\)/.test(js));
 check('badge text has a clean line break (role newline speed) + pre-line CSS',
   /`\$\{roleName\}\\n\$\{spd\} mm\/s`/.test(js) && /#paf-text \{[\s\S]*?white-space:\s*pre-line/.test(html));
-check('slicing pulses the badge + slider thumbs (body.slicing-active)',
-  /body\.slicing-active #playback-active-feature/.test(html) && /body\.slicing-active #v-layer-slider::-webkit-slider-thumb/.test(html));
+check('slicing pulses the BADGE only — slider thumbs do NOT pulse',
+  /body\.slicing-active #playback-active-feature/.test(html) && !/slicing-active[^}]*slider-thumb/.test(html) && !/slicing-active[^}]*range-thumb/.test(html));
 check('slicing-active class set on live-slice start and cleared on completion',
   /beginLiveSlice[\s\S]*classList\.add\('slicing-active'\)/.test(js) && /classList\.remove\('slicing-active'\)/.test(js));
-check('slider thumb rides upward in real time during slicing (slider.value = li per layer event)',
-  /function addStreamedLayer[\s\S]*slider\.value = String\(li\)/.test(js));
+check('during slicing the top bound never exceeds the current generated layer (slider.max = li per event)',
+  /function addStreamedLayer[\s\S]*slider\.max = String\(li\)[\s\S]*slider\.value = String\(li\)/.test(js));
+check('slice start sets slider bound to 0; completion opens it to the full layer count',
+  /beginLiveSlice[\s\S]*slider\.max = '0'/.test(js) && /streamState\.totalLayers - 1/.test(js));
+check('playback bar compact: padding 6px 12px, gap 10px',
+  /#playback-bar \{[\s\S]*?padding: 6px 12px;[\s\S]*?gap: 10px;/.test(html));
+check('playback buttons compact: 34px, label font 0.85rem',
+  /\.playback-btn \{[\s\S]*?width: 34px;[\s\S]*?font-size: 0\.85rem;/.test(html));
+check('layer details strictly single-line (slider-header + badge container nowrap)',
+  /\.slider-header \{[\s\S]*?white-space: nowrap;/.test(html) && /#playback-active-feature \{[\s\S]*?white-space: nowrap;/.test(html));
 check('instant (non-streaming) loads skip the layer-add animation (buildToolpathMeshes(..., true))',
   /function buildToolpathMeshes\([^)]*instant = false\)/.test(js) && /if \(!instant && performance\.now\(\)/.test(js) &&
   /buildToolpathMeshes\(parseInt\(slider\.value\), 1\.0, true\)/.test(js));
