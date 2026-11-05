@@ -823,3 +823,9 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - Root cause: vertical layer slider container was pointer-events:none and the input only 8px wide -> touch had to hit a pixel-perfect strip. Now: container pointer-events:auto + touch-action:none, input width:100% (full 26px column), all range inputs touch-action:none, plus pointerdown/move handlers on the container mapping any Y to a layer (vSliderValueFromY, top=max/bottom=0/clamped) with pointer capture and dispatched input events.
 - Gates: slider_drag_test.js 13/13 (incl. functional Y->value math), node --check ok, slice_button + layer_order tests PASS.
+
+## 2026-11-05 — Mandatory validation pipeline + telemetry + headless smoke (CLAIM-186 VERIFIED)
+
+- Telemetry: viewer hooks error/unhandledrejection/console.error/warn -> POST /api/log -> target/logs/client.log (JSONL, rotated); read via GET /api/logs?tail=N. Live :8081 restarted with new serve.py (204 verified).
+- Smoke: tools/smoke_viewer.cjs — self-contained headless Chromium (SwiftShader WebGL), spawns own serve.py, phone-portrait 390x844 + tablet-landscape 1024x768, waits __viewerReady, exercises layer slider + step button, telemetry probe asserted in server log; verdict from error logs only (no screenshots). SMOKE-PASS both viewports, 0 errors, 211 layers. Result JSON in target/logs/smoke-*.json.
+- Pipeline: tools/validate.sh = py_compile + viewer/tests/*.js + smoke; installed as .git/hooks/pre-push (+ install.sh step 7). validate.sh exit 0 ALL GREEN. Rule recorded in AGENTS.md: user-reported error with empty client.log => reproduce via smoke.

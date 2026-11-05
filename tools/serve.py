@@ -42,6 +42,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOG_DIR = os.path.join(REPO, "target", "logs")
+CLIENT_LOG = os.path.join(LOG_DIR, "client.log")  # JSONL, rotated at 5 MiB
+LOG_MAX_BYTES = 5 * 1024 * 1024
 CLI = os.path.join(REPO, "target/release/vectra-cli")
 DEFAULT_STL = os.path.join(REPO, "tests/fixtures/3d_benchy.stl")
 INTENT = "supportless, fast prototype, structural"
@@ -58,6 +61,27 @@ _jobs_lock = threading.Lock()
 def log(msg):
     with _print_lock:
         print("[serve] " + msg, flush=True)
+
+
+def append_client_log(entry):
+    """Append one JSON line to the client error/telemetry log (rotated)."""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        if os.path.isfile(CLIENT_LOG) and os.path.getsize(CLIENT_LOG) > LOG_MAX_BYTES:
+            os.replace(CLIENT_LOG, CLIENT_LOG + ".1")
+        with open(CLIENT_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, default=str)[:4000] + "\n")
+    except OSError:
+        pass
+
+
+def read_client_log(tail):
+    try:
+        with open(CLIENT_LOG, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        return [json.loads(l) for l in lines[-tail:] if l.strip()]
+    except (OSError, json.JSONDecodeError):
+        return []
 
 
 def sanitize_name(name):
@@ -182,6 +206,9 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        if u.path == "/api/logs":
+            tail = int(q.get("tail", ["200"])[0] or 200)
+            return self._json(200, {"log": os.path.relpath(CLIENT_LOG, REPO), "entries": read_client_log(tail)})
         if u.path == "/api/slice/status":
             info = {"ok": os.path.isfile(CLI), "cli": os.path.relpath(CLI, REPO),
                     "default_stl": os.path.relpath(DEFAULT_STL, REPO), "intent": INTENT,
@@ -259,6 +286,21 @@ class Handler(SimpleHTTPRequestHandler):
     # ------------------------------------------------------------ POST
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/api/log":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > 64 * 1024:
+                return self._json(400, {"error": "bad log body"})
+            try:
+                entry = json.loads(self.rfile.read(length))
+            except json.JSONDecodeError:
+                return self._json(400, {"error": "bad json"})
+            entry.setdefault("ts", time.time())
+            entry["ip"] = self.client_address[0]
+            append_client_log(entry)
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if not u.path.startswith("/api/slice"):
             return self._json(404, {"error": "not found"})
         q = parse_qs(u.query)

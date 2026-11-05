@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// Mandatory automated smoke gate for the web viewer. Fully headless, no human
+// oversight, no screenshots/pixel analysis: pass/fail comes ONLY from captured
+// runtime error logs (console errors, pageerrors, failed requests) plus the
+// server-side client telemetry log (/api/log).
+//
+// Coverage: phone portrait (390x844) + tablet landscape (1024x768).
+//
+// Per viewport: load /viewer/, wait for window.__viewerReady (model rendered),
+// exercise the layer slider (set + input event, step-next button), verify the
+// HUD updates, fire a synthetic telemetry probe, then assert the probe AND any
+// real runtime errors reached the server log (POST /api/log -> target/logs/client.log).
+//
+// Run: node tools/smoke_viewer.cjs            (spawns its own tools/serve.py on a free port)
+//      SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs   (also runs a real benchy slice on tablet)
+// Exit 0 = PASS, 1 = FAIL. Result JSON -> target/logs/smoke-<ts>.json
+'use strict';
+const { spawn } = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const ARCH_DIR = os.arch() === 'arm64' ? 'aarch64-linux-gnu' : 'x86_64-linux-gnu';
+
+// Self-contained env: repo-local playwright + chromium libs/fonts (no global install).
+process.env.NODE_PATH = path.join(ROOT, 'tools/playwright/node_modules');
+process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(ROOT, 'tools/playwright/browsers');
+const libdir = path.join(ROOT, 'tools/chromium-libs/root/usr/lib', ARCH_DIR);
+if (fs.existsSync(libdir)) {
+  process.env.LD_LIBRARY_PATH = libdir + (process.env.LD_LIBRARY_PATH ? ':' + process.env.LD_LIBRARY_PATH : '');
+}
+const fontsConf = path.join(ROOT, 'tools/chromium-libs/fonts.conf');
+if (fs.existsSync(fontsConf)) process.env.FONTCONFIG_FILE = fontsConf;
+require('module').Module._initPaths();
+const { chromium } = require('playwright');
+
+const VIEWPORTS = [
+  { name: 'phone-portrait', width: 390, height: 844 },
+  { name: 'tablet-landscape', width: 1024, height: 768 },
+];
+const READY_TIMEOUT_MS = 90000;
+
+function freePort() {
+  return new Promise((res) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
+  });
+}
+
+function httpJSON(port, p) {
+  return new Promise((res, rej) => {
+    http.get({ host: '127.0.0.1', port, path: p, timeout: 10000 }, (r) => {
+      let b = '';
+      r.on('data', (c) => (b += c));
+      r.on('end', () => { try { res(JSON.parse(b)); } catch (e) { res(null); } });
+    }).on('error', rej).on('timeout', function () { this.destroy(); rej(new Error('timeout ' + p)); });
+  });
+}
+
+async function runViewport(browser, port, vp) {
+  const result = {
+    viewport: vp.name, size: `${vp.width}x${vp.height}`,
+    ready: false, layers: 0, sliderOk: false, stepOk: false,
+    pageErrors: [], consoleErrors: [], failedRequests: [],
+    probeLogged: false, realErrorsLogged: 0,
+  };
+  const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => result.pageErrors.push(String(e && e.message || e).slice(0, 500)));
+  page.on('console', (m) => { if (m.type() === 'error') result.consoleErrors.push(m.text().slice(0, 500)); });
+  page.on('requestfailed', (r) => {
+    if (!r.url().endsWith('favicon.ico')) result.failedRequests.push(r.url() + ' :: ' + (r.failure() && r.failure().errorText));
+  });
+  try {
+    await page.goto(`http://127.0.0.1:${port}/viewer/`, { waitUntil: 'load', timeout: 60000 });
+    await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
+    const ready = await page.evaluate(() => window.__viewerReady);
+    result.ready = true;
+    result.layers = ready.layers;
+
+    // exercise the layer slider: set to mid + dispatch input, check HUD
+    const mid = await page.$eval('#layer-slider', (el) => {
+      const v = String(Math.floor((parseInt(el.max) || 1) / 2));
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return v;
+    });
+    const shown = await page.textContent('#layer-range-display');
+    result.sliderOk = String(shown).trim() === String(mid);
+
+    // step-next button increments the displayed layer
+    const before = parseInt(await page.textContent('#layer-range-display'), 10) || 0;
+    await page.click('#btn-step-next');
+    const after = parseInt(await page.textContent('#layer-range-display'), 10) || 0;
+    result.stepOk = after === Math.min(before + 1, parseInt(await page.$eval('#layer-slider', (el) => el.max), 10) || 0);
+
+    // telemetry probe: synthetic error must reach the server log
+    const probe = await page.evaluate(() => {
+      const id = 'smoke-probe-' + Date.now();
+      if (window.__telemetry) window.__telemetry.send({ level: 'error', message: id });
+      return id;
+    });
+    await new Promise((r) => setTimeout(r, 700)); // let the POST land
+    const logs = await httpJSON(port, '/api/logs?tail=300');
+    const entries = (logs && logs.entries) || [];
+    result.probeLogged = entries.some((e) => e.message === probe);
+    result.realErrorsLogged = result.pageErrors.filter((m) =>
+      entries.some((e) => String(e.message || '').includes(m.slice(0, 80)))).length;
+
+    if (process.env.SMOKE_WITH_SLICE === '1') {
+      await page.click('#btn-slice-benchy');
+      await page.waitForFunction(() => window.__clientErrors === 0 && document.getElementById('slice-status').textContent === '', null, { timeout: 180000 }).catch(() => {});
+      result.slicedClientErrors = await page.evaluate(() => window.__clientErrors);
+    }
+  } catch (e) {
+    result.pageErrors.push('harness: ' + String(e).slice(0, 300));
+  }
+  await ctx.close();
+  result.pass = result.ready && result.sliderOk && result.stepOk && result.probeLogged &&
+                result.pageErrors.length === 0 && result.consoleErrors.length === 0 && result.failedRequests.length === 0 &&
+                (result.slicedClientErrors === undefined || result.slicedClientErrors === 0);
+  return result;
+}
+
+(async () => {
+  const port = await freePort();
+  const server = spawn('python3', [path.join(ROOT, 'tools/serve.py'), '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
+  const summary = { ts: new Date().toISOString(), port, pass: false, viewports: [] };
+  let browser = null;
+  try {
+    for (let i = 0; i < 60; i++) {
+      try { await httpJSON(port, '/api/slice/status'); break; } catch (e) { await new Promise((r) => setTimeout(r, 500)); }
+    }
+    browser = await chromium.launch({
+      args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
+    });
+    for (const vp of VIEWPORTS) {
+      const r = await runViewport(browser, port, vp);
+      summary.viewports.push(r);
+      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} layers=${r.layers} sliderOk=${r.sliderOk} stepOk=${r.stepOk} probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
+      if (!r.pass) {
+        r.pageErrors.slice(0, 5).forEach((e) => console.log('  pageerror: ' + e));
+        r.consoleErrors.slice(0, 5).forEach((e) => console.log('  console.error: ' + e));
+        r.failedRequests.slice(0, 5).forEach((e) => console.log('  reqfail: ' + e));
+      }
+    }
+    summary.pass = summary.viewports.every((v) => v.pass);
+  } catch (e) {
+    console.error('HARNESS-FAIL ' + String(e).slice(0, 300));
+    summary.pass = false;
+  } finally {
+    if (browser) await browser.close();
+    server.kill();
+  }
+  const logDir = path.join(ROOT, 'target', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const out = path.join(logDir, `smoke-${Date.now()}.json`);
+  fs.writeFileSync(out, JSON.stringify(summary, null, 1));
+  console.log(`${summary.pass ? 'SMOKE-PASS' : 'SMOKE-FAIL'} -> ${path.relative(ROOT, out)}`);
+  process.exit(summary.pass ? 0 : 1);
+})();

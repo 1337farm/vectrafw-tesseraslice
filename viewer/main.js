@@ -2311,6 +2311,7 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       Telemetry.log('info', `Rendered ${layersCount} layers with dynamic thermal kinodynamics`);
       hideLoading();
       requestRender();
+      window.__viewerReady = { file: fileName, layers: layersCount }; // smoke-test hook
     } catch (err) {
       Telemetry.log('error', `Parse failed for ${fileName}: ` + err.message, { stack: err.stack });
       hideLoading();
@@ -3047,6 +3048,7 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       document.getElementById('card-gx-meta').style.display = 'block';
 
       synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
+      window.__viewerReady = { file: name, layers: parsedLayers.length, procedural: true }; // smoke-test hook
 
       document.getElementById('hud-file-name').textContent = name;
       const pill = document.getElementById('hud-file-name-pill');

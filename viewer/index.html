@@ -834,6 +834,48 @@
     });
   </script>
   <script src="./main.js" defer></script>
+  <script>
+  // Client error telemetry: every uncaught exception, unhandled rejection and
+  // console error/warn is POSTed to the server (/api/log) so incidents are
+  // recorded centrally even when a user just opens the app. Best-effort:
+  // never let telemetry itself throw.
+  (function () {
+    var q = [];
+    function send(entry) {
+      try {
+        entry.url = location.href;
+        entry.ua = navigator.userAgent;
+        entry.ts = Date.now();
+        var body = JSON.stringify(entry);
+        if (navigator.sendBeacon && navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))) return;
+        fetch('/api/log', { method: 'POST', body: body, headers: { 'Content-Type': 'application/json' }, keepalive: true }).catch(function () {});
+      } catch (e) {}
+    }
+    window.__clientErrors = 0;
+    window.addEventListener('error', function (e) {
+      window.__clientErrors++;
+      send({ level: 'error', message: String(e.message || e.type), stack: String(e.error && e.error.stack || ''), src: String(e.filename || '') + ':' + (e.lineno || 0) });
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      window.__clientErrors++;
+      send({ level: 'unhandledrejection', message: String(e.reason && (e.reason.stack || e.reason.message) || e.reason) });
+    });
+    ['error', 'warn'].forEach(function (lvl) {
+      var orig = console[lvl].bind(console);
+      console[lvl] = function () {
+        try {
+          var args = Array.prototype.slice.call(arguments).map(function (a) {
+            return (a && a.stack) ? String(a.stack) : String(a);
+          });
+          window.__clientErrors += (lvl === 'error') ? 1 : 0;
+          send({ level: 'console.' + lvl, message: args.join(' ').slice(0, 2000) });
+        } catch (e) {}
+        orig.apply(null, arguments);
+      };
+    });
+    window.__telemetry = { send: send };
+  })();
+  </script>
 </head>
 <body>
 

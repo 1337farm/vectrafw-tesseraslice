@@ -25,6 +25,23 @@ in a per-job temp dir, argv-only (no shell), 900 s timeout, 256 MiB upload cap,
 basename-only names. Test: `python3 tools/test_serve_slice.py` (spawns a real
 server, streams a benchy job end-to-end, checks 409/404/error paths).
 
+## Error telemetry + mandatory smoke gate
+
+- Client → server: `viewer/index.html` hooks `error`, `unhandledrejection` and
+  `console.error/warn` and POSTs them to `/api/log` (sendBeacon, keepalive
+  fallback) → `target/logs/client.log` (JSONL, rotated at 5 MiB). Read back
+  with `GET /api/logs?tail=N`. So any error a user sees while using the app is
+  already in the log; if a report has no log entries, reproduce headlessly.
+- Push gate: `tools/validate.sh` (py_compile + `viewer/tests/*.js` +
+  `node tools/smoke_viewer.cjs`). Installed as `.git/hooks/pre-push` by
+  `tools/install.sh` step 7. The smoke spawns its own `serve.py` on a free
+  port, loads `/viewer/` headless (SwiftShader WebGL) at phone-portrait
+  390x844 and tablet-landscape 1024x768, waits for `window.__viewerReady`,
+  exercises the layer slider + step button, fires a telemetry probe and
+  asserts it reached `/api/log`; verdict is from error logs only (no
+  screenshots). `SMOKE_WITH_SLICE=1` additionally runs a real benchy slice.
+  Results: `target/logs/smoke-<ts>.json`.
+
 ## What serves from the repo root on :8081
 
 - `/viewer/` — browser viewer (three.js vendored r187, zero remote URLs),

@@ -202,4 +202,17 @@ else
   "$REPO/tools/regen_ref_cube.sh"
 fi
 
-log "DONE. Run the UI gate with: bash tools/run_ui_gate.sh"
+# ------------------------------------------------------- 7. push validation hook
+# Mandatory automated validation on every push: .git/hooks/pre-push runs
+# tools/validate.sh (py_compile + viewer unit tests + headless smoke of the
+# web app at phone-portrait and tablet-landscape viewports; pass/fail from
+# runtime error logs only). Local hooks are not cloned — install.sh is the way.
+HOOK="$REPO/.git/hooks/pre-push"
+if [ ! -f "$HOOK" ]; then
+  mkdir -p "$REPO/.git/hooks"
+  printf '#!/bin/sh\n# Mandatory automated validation before any push (2026-11-05 directive).\nexec sh tools/validate.sh\n' > "$HOOK"
+  chmod +x "$HOOK"
+  log "installed pre-push hook -> tools/validate.sh"
+fi
+
+log "DONE. Validate any time with: sh tools/validate.sh (headless smoke: node tools/smoke_viewer.cjs)"

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Mandatory automated validation phase — runs on every finalized update
+# (installed as .git/hooks/pre-push by tools/install.sh; also runnable by hand).
+# Fully automated: static checks + viewer unit tests + headless browser smoke
+# (phone portrait + tablet landscape; pass/fail from runtime error logs only,
+# no screenshots/pixel analysis). Fast: no slicing unless SMOKE_WITH_SLICE=1.
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT"
+
+echo "[validate] python compile checks"
+python3 -m py_compile tools/serve.py tools/test_serve_slice.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
+
+echo "[validate] viewer unit tests"
+for t in viewer/tests/*.js; do
+  echo "  - $t"
+  node "$t" > /dev/null
+done
+
+echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
+node tools/smoke_viewer.cjs
+
+echo "[validate] ALL GREEN"
