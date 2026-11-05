@@ -1,45 +1,58 @@
 #!/usr/bin/env python3
-"""Repo-root static server + local slice API for the viewer (stdlib only).
+"""Repo-root static server + local slice API (with live streaming) for the viewer.
 
 Serves the repo root (so /viewer/, /target/benchy.vir, /tools/hil/ all work)
 and adds:
 
-  GET  /api/slice/status          -> {"ok": bool, "cli": ..., "default_stl": ...}
-  POST /api/slice?name=foo.stl    body = raw STL bytes  -> 200 .vir bytes
-  POST /api/slice?default=benchy  no body; slices tests/fixtures/3d_benchy.stl
+  GET  /api/slice/status            -> readiness + layer math constants + default model info
+  POST /api/slice?name=foo.stl      -> blocking: STL body -> 200 .vir bytes (compat/tests)
+  POST /api/slice?default=benchy    -> blocking: slice tests/fixtures/3d_benchy.stl
+  POST /api/slice/start?name=foo.stl|?default=benchy  -> {"job": id} (STL body for uploads)
+  GET  /api/slice/progress?job=id   -> SSE (text/event-stream) of vectra-cli --stream events
+  GET  /api/slice/result?job=id     -> 200 .vir bytes once done (409 while running, 404 unknown)
 
-Errors are JSON {"error": ...} with 4xx/5xx. Slicing runs the release binary
-`target/release/vectra-cli slice <in.stl> <out.vir> "<intent>"` (no shell, argv
-list only), in a fresh temp dir, with a timeout. Uploads are capped and the
-name is sanitized to a basename of [A-Za-z0-9._-].
+Slicing runs `target/release/vectra-cli slice <in.stl> <out.vir> "<intent>" --stream`
+(argv list only, no shell) in a fresh temp dir, streaming its per-layer JSON
+events to /progress. Uploads capped at 256 MiB, names sanitized to basenames.
+
+Layer-count math (mirrors vectra-cli/src/lib.rs:1169):
+  layers = max(1, ceil(max(z_max - z_min, h) / h)),  h = 0.228 mm for the
+  "supportless, fast prototype, structural" intent (profile pinned by
+  tests/test_benchy_prusa_comparison.rs; calibrated on benchy: z 0..48.0 mm ->
+  ceil(48.0/0.228) = 211 = actual .vir layer count).
 
 Usage:
   python3 tools/serve.py [--port 8081] [--host 127.0.0.1]
   # then open http://localhost:8081/viewer/
-
-This replaces `python3 -m http.server 8081` when you want the Slice button in
-the viewer to work. Without it, the viewer still loads /target/benchy.vir by
-default and the Slice button reports the API is unavailable.
 """
 import argparse
 import json
+import math
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(REPO, "target/release/vectra-cli")
 DEFAULT_STL = os.path.join(REPO, "tests/fixtures/3d_benchy.stl")
 INTENT = "supportless, fast prototype, structural"
-MAX_UPLOAD = 256 * 1024 * 1024  # 256 MiB
+LAYER_HEIGHT_MM = 0.228  # see module docstring for provenance/calibration
+MAX_UPLOAD = 256 * 1024 * 1024
 SLICE_TIMEOUT_S = 900
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 _print_lock = threading.Lock()
+_jobs = {}
+_jobs_lock = threading.Lock()
 
 
 def log(msg):
@@ -49,54 +62,214 @@ def log(msg):
 
 def sanitize_name(name):
     if not name or name != os.path.basename(name) or "/" in name or "\\" in name:
-        return None  # reject anything that is not a plain basename
+        return None
     if not NAME_RE.match(name) or not name.lower().endswith(".stl"):
         return None
     return name
 
 
-def run_slice(stl_path, vir_path):
-    return subprocess.run(
-        [CLI, "slice", stl_path, vir_path, INTENT],
-        cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S,
-    )
+def stl_z_bounds(data):
+    """(z_min, z_max) of an STL (binary or ASCII). None if unparseable."""
+    if len(data) >= 84:
+        head = data[:80].lstrip()[:5].lower()
+        is_ascii = head == b"solid" and b"facet" in data[:512].lower()
+        if not is_ascii:
+            try:
+                (n,) = struct.unpack_from("<I", data, 80)
+                if 84 + n * 50 == len(data) or 84 + n * 50 <= len(data):
+                    zmin, zmax = math.inf, -math.inf
+                    off = 84
+                    for _ in range(n):
+                        for k in (20, 32, 44):  # z of v1, v2, v3
+                            (z,) = struct.unpack_from("<f", data, off + k)
+                            if z < zmin:
+                                zmin = z
+                            if z > zmax:
+                                zmax = z
+                        off += 50
+                    if n > 0 and zmin <= zmax:
+                        return zmin, zmax
+            except struct.error:
+                pass
+        else:
+            try:
+                txt = data[:64 * 1024 * 1024].decode("ascii", "replace")
+                zs = [float(m.group(3)) for m in re.finditer(r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", txt)]
+                if zs:
+                    return min(zs), max(zs)
+            except Exception:
+                pass
+    return None
+
+
+def est_layers(zmin, zmax, h=LAYER_HEIGHT_MM):
+    """Exact pre-slice layer count — mirrors vectra-cli/src/lib.rs:1169."""
+    return max(1, math.ceil(max(zmax - zmin, h) / h))
+
+
+def run_slice(stl_path, vir_path, stream=False):
+    cmd = [CLI, "slice", stl_path, vir_path, INTENT] + (["--stream"] if stream else [])
+    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S)
+
+
+def _run_job(job):
+    """Background thread: run vectra-cli --stream, collect JSON line events."""
+    try:
+        proc = subprocess.Popen(
+            [CLI, "slice", job["stl_path"], job["vir_path"], INTENT, "--stream"],
+            cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        job["proc"] = proc
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                ev = {"event": "log", "line": line[:500]}
+            with _jobs_lock:
+                job["events"].append(ev)
+        rc = proc.wait(timeout=SLICE_TIMEOUT_S)
+        err_tail = (proc.stderr.read() or "")[-1500:]
+        with _jobs_lock:
+            if rc == 0 and os.path.isfile(job["vir_path"]):
+                job["status"] = "done"
+                job["events"].append({"event": "complete", "name": job["out_name"],
+                                      "vir_bytes": os.path.getsize(job["vir_path"])})
+            else:
+                job["status"] = "error"
+                job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
+                job["events"].append({"event": "error", "error": job["error"]})
+    except subprocess.TimeoutExpired:
+        with _jobs_lock:
+            job["status"] = "error"
+            job["error"] = "slice timed out after %ds" % SLICE_TIMEOUT_S
+            job["events"].append({"event": "error", "error": job["error"]})
+    except Exception as e:  # noqa: BLE001
+        with _jobs_lock:
+            job["status"] = "error"
+            job["error"] = str(e)
+            job["events"].append({"event": "error", "error": str(e)})
+
+
+def start_job(stl_path, name):
+    tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
+                              if os.path.isdir(os.path.join(REPO, "target")) else None)
+    out_name = (name[:-4] + ".vir") if name.lower().endswith(".stl") else name + ".vir"
+    # Copy the input STL into the job's own tmpdir so the caller may free its
+    # temp dir immediately; the job cleans everything up on terminal result fetch.
+    job_stl = os.path.join(tmpdir, os.path.basename(name))
+    if os.path.abspath(stl_path) != os.path.abspath(job_stl):
+        shutil.copyfile(stl_path, job_stl)
+    job = {"id": uuid.uuid4().hex[:12], "name": name, "out_name": out_name, "status": "running",
+           "events": [], "stl_path": job_stl, "vir_path": os.path.join(tmpdir, out_name),
+           "tmpdir": tmpdir, "error": None, "created": time.time()}
+    with _jobs_lock:
+        _jobs[job["id"]] = job
+    threading.Thread(target=_run_job, args=(job,), daemon=True).start()
+    return job
 
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
 
-    def log_message(self, fmt, *args):  # quieter logs
+    def log_message(self, fmt, *args):
         log("%s - %s" % (self.address_string(), fmt % args))
 
     # ------------------------------------------------------------- GET
     def do_GET(self):
-        if self.path == "/api/slice/status":
-            return self._json(200, {
-                "ok": os.path.isfile(CLI),
-                "cli": os.path.relpath(CLI, REPO),
-                "default_stl": os.path.relpath(DEFAULT_STL, REPO),
-                "intent": INTENT,
-            })
-        if self.path.startswith("/api/slice"):
-            return self._json(405, {"error": "use POST /api/slice?name=x.stl (STL body) or POST /api/slice?default=benchy"})
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path == "/api/slice/status":
+            info = {"ok": os.path.isfile(CLI), "cli": os.path.relpath(CLI, REPO),
+                    "default_stl": os.path.relpath(DEFAULT_STL, REPO), "intent": INTENT,
+                    "layer_height_mm": LAYER_HEIGHT_MM}
+            if os.path.isfile(DEFAULT_STL):
+                data = open(DEFAULT_STL, "rb").read()
+                zb = stl_z_bounds(data)
+                info["default_stl_info"] = {
+                    "size_bytes": len(data),
+                    "z_min_mm": zb[0] if zb else None, "z_max_mm": zb[1] if zb else None,
+                    "height_mm": (zb[1] - zb[0]) if zb else None,
+                    "est_layers": est_layers(*zb) if zb else None,
+                }
+            return self._json(200, info)
+        if u.path == "/api/slice/progress":
+            return self._sse_progress(q.get("job", [None])[0])
+        if u.path == "/api/slice/result":
+            return self._result(q.get("job", [None])[0])
+        if u.path.startswith("/api/slice"):
+            return self._json(405, {"error": "unknown /api/slice GET; use /status, /progress?job=, /result?job="})
         return super().do_GET()
+
+    def _sse_progress(self, job_id):
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+        if not job:
+            return self._json(404, {"error": "unknown job"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        sent = 0
+        deadline = time.time() + SLICE_TIMEOUT_S + 60
+        try:
+            while time.time() < deadline:
+                with _jobs_lock:
+                    evs = job["events"][sent:]
+                    terminal = job["status"] != "running"
+                for ev in evs:
+                    self.wfile.write(("data: " + json.dumps(ev) + "\n\n").encode())
+                    self.wfile.flush()
+                    sent += 1
+                if terminal:
+                    break
+                time.sleep(0.2)
+            if not terminal:
+                self.wfile.write(b'data: {"event":"error","error":"progress timeout"}\n\n')
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _result(self, job_id):
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+        if not job:
+            return self._json(404, {"error": "unknown or already-fetched job"})
+        if job["status"] == "running":
+            return self._json(409, {"error": "still slicing", "job": job_id})
+        with _jobs_lock:
+            _jobs.pop(job_id, None)  # terminal job: consume it now
+        try:
+            if job["status"] == "error":
+                return self._json(500, {"error": job["error"]})
+            data = open(job["vir_path"], "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Slice-Name", job["out_name"])
+            self.end_headers()
+            self.wfile.write(data)
+            log("job %s done: %s (%d bytes vir)" % (job_id, job["out_name"], len(data)))
+        finally:
+            shutil.rmtree(job["tmpdir"], ignore_errors=True)  # only reached on terminal jobs
 
     # ------------------------------------------------------------ POST
     def do_POST(self):
-        if not self.path.startswith("/api/slice"):
+        u = urlparse(self.path)
+        if not u.path.startswith("/api/slice"):
             return self._json(404, {"error": "not found"})
-        from urllib.parse import urlparse, parse_qs
-        q = parse_qs(urlparse(self.path).query)
+        q = parse_qs(u.query)
+        streaming = u.path == "/api/slice/start"
 
-        tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
-                                  if os.path.isdir(os.path.join(REPO, "target")) else None)
+        tmpdir = None
         try:
             if "default" in q:
                 if not os.path.isfile(DEFAULT_STL):
                     return self._json(404, {"error": "default STL missing: " + os.path.relpath(DEFAULT_STL, REPO)})
-                stl_path = DEFAULT_STL
-                out_name = "benchy.vir"
+                stl_path, name = DEFAULT_STL, "benchy.stl"  # out_name -> benchy.vir (matches blocking API)
             else:
                 name = sanitize_name(q.get("name", [None])[0])
                 if not name:
@@ -109,14 +282,26 @@ class Handler(SimpleHTTPRequestHandler):
                 body = self.rfile.read(length)
                 if len(body) != length:
                     return self._json(400, {"error": "truncated body"})
+                tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
+                                          if os.path.isdir(os.path.join(REPO, "target")) else None)
                 stl_path = os.path.join(tmpdir, name)
                 with open(stl_path, "wb") as fh:
                     fh.write(body)
-                out_name = name[:-4] + ".vir"
+            out_name = name[:-4] + ".vir"
 
+            if streaming:
+                job = start_job(stl_path, name)  # copies the STL into the job's own tmpdir
+                if tmpdir is not None:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+                    tmpdir = None
+                log("job %s started: %s (%d bytes)" % (job["id"], name, os.path.getsize(stl_path)))
+                return self._json(200, {"job": job["id"], "name": name, "out_name": out_name})
+
+            if tmpdir is None:
+                tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
+                                          if os.path.isdir(os.path.join(REPO, "target")) else None)
             vir_path = os.path.join(tmpdir, out_name)
-            log("slicing %s (%d bytes) -> %s" % (os.path.basename(stl_path),
-                                                 os.path.getsize(stl_path), out_name))
+            log("slicing %s (%d bytes) -> %s" % (name, os.path.getsize(stl_path), out_name))
             try:
                 res = run_slice(stl_path, vir_path)
             except subprocess.TimeoutExpired:
@@ -124,7 +309,6 @@ class Handler(SimpleHTTPRequestHandler):
             if res.returncode != 0 or not os.path.isfile(vir_path):
                 tail = (res.stderr or res.stdout or "")[-1500:]
                 return self._json(500, {"error": "vectra-cli slice failed (exit %d): %s" % (res.returncode, tail)})
-
             data = open(vir_path, "rb").read()
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -134,8 +318,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(data)
             log("sliced ok: %s (%d bytes vir)" % (out_name, len(data)))
         finally:
-            import shutil
-            shutil.rmtree(tmpdir, ignore_errors=True)
+            if not streaming:
+                shutil.rmtree(tmpdir, ignore_errors=True)
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
@@ -153,9 +337,9 @@ def main():
     args = ap.parse_args()
     os.makedirs(os.path.join(REPO, "target", "tmp"), exist_ok=True)
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    log("serving %s on http://%s:%d/  (viewer: /viewer/, slice API: POST /api/slice)" % (REPO, args.host, args.port))
+    log("serving %s on http://%s:%d/  (viewer: /viewer/, slice API: /api/slice/*)" % (REPO, args.host, args.port))
     if not os.path.isfile(CLI):
-        log("WARN: %s missing — build it (cargo build --release -p vectra-cli) for the Slice button to work" % os.path.relpath(CLI, REPO))
+        log("WARN: %s missing — build it (cargo build --release -p vectra-cli) for slicing to work" % os.path.relpath(CLI, REPO))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

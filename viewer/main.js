@@ -2586,25 +2586,119 @@ document.getElementById('file-picker').addEventListener('change', (e) => {
   reader.readAsArrayBuffer(file);
 });
 
-// Slice API (tools/serve.py): POST /api/slice?name=x.stl with the STL as body,
-// or POST /api/slice?default=benchy to slice the server-side benchy STL.
-// Response is the .vir bytes; we then load them through the normal path.
+// Slice API (tools/serve.py), actively streamed:
+//   POST /api/slice/start?name=x.stl (STL body) | ?default=benchy  -> {job}
+//   GET  /api/slice/progress?job=...  (SSE)   -> live {"event":"layer",...} events
+//   GET  /api/slice/result?job=...    -> .vir bytes once complete
+// Before slicing starts we estimate the exact layer count from the STL height
+// with the same formula as the slicer (vectra-cli/src/lib.rs:1169):
+//   layers = max(1, ceil(max(z_max - z_min, h) / h)),  h = layer_height_mm.
+function parseStlZBounds(buffer) {
+  const dv = new DataView(buffer);
+  const len = buffer.byteLength;
+  if (len < 84) return null;
+  const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(80, len))).trimStart().slice(0, 5).toLowerCase();
+  const head512 = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(512, len))).toLowerCase();
+  if (head === 'solid' && head512.includes('facet')) {
+    // ASCII STL: scan vertex lines for z (cap decode at 64 MiB)
+    const txt = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(len, 64 * 1024 * 1024)));
+    let zMin = Infinity, zMax = -Infinity, m;
+    const re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
+    while ((m = re.exec(txt)) !== null) {
+      const z = parseFloat(m[3]);
+      if (!isNaN(z)) { if (z < zMin) zMin = z; if (z > zMax) zMax = z; }
+    }
+    return (zMin <= zMax) ? { zMin, zMax } : null;
+  }
+  // Binary STL: u32 tri count at offset 80, then 50 B/tri; vertex z at +20/+32/+44
+  const n = dv.getUint32(80, true);
+  if (84 + n * 50 > len) return null;
+  let zMin = Infinity, zMax = -Infinity;
+  let off = 84;
+  for (let i = 0; i < n; i++) {
+    for (const k of [20, 32, 44]) {
+      const z = dv.getFloat32(off + k, true);
+      if (z < zMin) zMin = z;
+      if (z > zMax) zMax = z;
+    }
+    off += 50;
+  }
+  return (n > 0 && zMin <= zMax) ? { zMin, zMax } : null;
+}
+
+function estLayerCount(zMin, zMax, h) {
+  return Math.max(1, Math.ceil(Math.max(zMax - zMin, h) / h));
+}
+
+// Pre-size the viewer for the slice: layer slider max + HUD, before any .vir exists.
+function prepareForSlice(name, estLayers, layerHeight) {
+  const slider = document.getElementById('layer-slider');
+  if (slider && estLayers) {
+    slider.max = String(Math.max(0, estLayers - 1));
+    const maxEl = document.getElementById('current-layer-max');
+    if (maxEl) maxEl.textContent = slider.max;
+  }
+  const ztxt = estLayers ? ' — expecting ' + estLayers + ' layers (h=' + layerHeight + ' mm)' : '';
+  showLoading('Slicing ' + name + ztxt + ' …');
+}
+
+// Follow the SSE progress stream until the job reaches a terminal event.
+function streamSliceProgress(job, name) {
+  return new Promise((resolve, reject) => {
+    const es = new EventSource('/api/slice/progress?job=' + encodeURIComponent(job));
+    es.onmessage = (e) => {
+      let ev;
+      try { ev = JSON.parse(e.data); } catch (_) { return; }
+      if (ev.event === 'layer' && ev.total_layers) {
+        showLoading('Slicing ' + name + ' — layer ' + (ev.layer + 1) + '/' + ev.total_layers +
+                    ' (z=' + Number(ev.z).toFixed(3) + ' mm, t=' + Number(ev.cumulative_time_s).toFixed(1) + ' s)');
+      } else if (ev.event === 'log') {
+        showLoading('Slicing ' + name + ' — ' + ev.line);
+      } else if (ev.event === 'complete') {
+        es.close();
+        resolve(ev);
+      } else if (ev.event === 'error') {
+        es.close();
+        reject(new Error(ev.error || 'slice error'));
+      }
+    };
+    es.onerror = () => { /* EventSource retries; the server closes after terminal */ };
+  });
+}
+
 async function sliceAndLoad(file) {
   const label = file ? file.name : 'benchy.stl (server default)';
-  showLoading('Slicing ' + label + ' with vectra-cli … (large models take a while)');
   try {
-    const res = file
-      ? await fetch('/api/slice?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
-      : await fetch('/api/slice?default=benchy', { method: 'POST' });
+    const status = await fetch('/api/slice/status').then(r => r.json()).catch(() => ({}));
+    const h = status.layer_height_mm || 0.228;
+    let buf = null, name = 'benchy.stl', est = status.default_stl_info && status.default_stl_info.est_layers;
+    if (file) {
+      name = file.name;
+      buf = await file.arrayBuffer();
+      const zb = parseStlZBounds(buf);
+      if (zb) est = estLayerCount(zb.zMin, zb.zMax, h);
+    }
+    prepareForSlice(label, est, h); // exact layer count known before slicing starts
+
+    const startRes = await fetch('/api/slice/start?' + (file ? 'name=' + encodeURIComponent(name) : 'default=benchy'),
+                                  { method: 'POST', body: buf || undefined });
+    if (!startRes.ok) {
+      let msg = 'HTTP ' + startRes.status;
+      try { const j = await startRes.json(); if (j.error) msg = j.error; } catch (_) {}
+      throw new Error(msg + ' — is tools/serve.py running on this port?');
+    }
+    const { job, out_name } = await startRes.json();
+    await streamSliceProgress(job, label); // live per-layer progress
+    showLoading('Loading ' + out_name + ' …');
+    const res = await fetch('/api/slice/result?job=' + encodeURIComponent(job));
     if (!res.ok) {
       let msg = 'HTTP ' + res.status;
       try { const j = await res.json(); if (j.error) msg = j.error; } catch (_) {}
-      throw new Error(msg + ' — is tools/serve.py running on this port?');
+      throw new Error(msg);
     }
     const buffer = await res.arrayBuffer();
-    const outName = res.headers.get('X-Slice-Name') || (file ? file.name.replace(/\.stl$/i, '') + '.vir' : 'benchy.vir');
-    Telemetry.log('info', 'Sliced ' + label + ' -> ' + outName + ' (' + buffer.byteLength + ' bytes)');
-    loadAndDisplayFile(outName, buffer);
+    Telemetry.log('info', 'Sliced ' + label + ' -> ' + out_name + ' (' + buffer.byteLength + ' bytes)');
+    loadAndDisplayFile(out_name, buffer);
   } catch (err) {
     hideLoading();
     Telemetry.log('error', 'slice failed: ' + err.message);

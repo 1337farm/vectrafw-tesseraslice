@@ -797,3 +797,9 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - `tools/serve.py`: repo-root static server on :8081 + slice API (`GET /api/slice/status`, `POST /api/slice?name=x.stl` STL body -> .vir bytes, `POST /api/slice?default=benchy`); runs release vectra-cli argv-only in a temp dir, 900s timeout, 256 MiB cap, basename sanitization (traversal -> 400).
 - `viewer/`: ingest card gains "Slice STL -> .vir" file picker (#file-stl, accept .stl) + "Slice benchy.stl" button; main.js sliceAndLoad() posts to /api/slice and loads the .vir via the existing loadAndDisplayFile path. Default autoload still /target/benchy.vir (benchy kept as default).
 - Gates: tools/test_serve_slice.py 9/9 PASS (incl. real cube + benchy slices returning VIRC), viewer/tests/slice_button_test.js 9/9 PASS, layer_order_test still PASS, node --check ok. Restart the :8081 server with `python3 tools/serve.py` to enable the button.
+
+## 2026-11-04 — Actively streamed slicing + pre-slice layer count (CLAIM-181 VERIFIED)
+
+- `tools/serve.py`: per-job streaming slice — `POST /api/slice/start` -> job id, `GET /api/slice/progress?job=` SSE of vectra-cli --stream layer events, `GET /api/slice/result?job=` -> .vir (409 running / 404 consumed); blocking `/api/slice` kept. status now reports layer_height_mm=0.228 + default benchy z-bounds (0..48mm) and est_layers=211.
+- `viewer/main.js`: parseStlZBounds (binary+ASCII STL) + estLayerCount = max(1, ceil(max(zmax-zmin,h)/h)) mirroring lib.rs:1169; prepareForSlice pre-sets layer slider max + loading text BEFORE slicing; streamSliceProgress shows live "layer k/211 (z, t)" via EventSource; result loads via loadAndDisplayFile. Benchy default autoload unchanged.
+- Gates: test_serve_slice.py 20/20 PASS (real streamed benchy job end-to-end), slice_button_test.js 14/14 (incl. functional benchy STL -> 211), layer_order PASS, node --check ok. Bugs fixed en route: 409-result tmpdir wipe, default out_name. Live :8081 restarted with new serve.py, verified.

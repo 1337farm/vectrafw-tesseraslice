@@ -9,12 +9,21 @@ python3 tools/serve.py         # serve the repo root on :8081 + slice API for th
                                # (plain `python3 -m http.server 8081` also works, but then /api/slice is absent)
 ```
 
-Slice API (used by the viewer's ⚙️ Slice buttons): `POST /api/slice?name=x.stl`
-with the STL as the raw body → returns the sliced `.vir` bytes; `POST
-/api/slice?default=benchy` slices the server-side `tests/fixtures/3d_benchy.stl`;
-`GET /api/slice/status` reports readiness. Runs `target/release/vectra-cli`
-with a fixed intent, in a temp dir, argv-only (no shell), 256 MiB upload cap.
-Test: `python3 tools/test_serve_slice.py`.
+Slice API (used by the viewer's ⚙️ Slice buttons), actively streamed:
+- `POST /api/slice/start?name=x.stl` (STL as raw body) or `?default=benchy` → `{"job": id}`
+- `GET /api/slice/progress?job=id` → SSE stream of the CLI's live per-layer
+  `{"event":"layer",...}` events (from `vectra-cli slice --stream`) until `complete`/`error`
+- `GET /api/slice/result?job=id` → the `.vir` bytes (409 while running, 404 once consumed)
+- Blocking compat endpoints: `POST /api/slice?name=x.stl` / `?default=benchy` → `.vir` bytes directly
+- `GET /api/slice/status` → readiness + `layer_height_mm` (0.228) + default model
+  z-bounds and `est_layers` (pre-slice layer count: `ceil(max(zmax-zmin,h)/h)`,
+  mirrors `vectra-cli/src/lib.rs:1169`; benchy 48.0 mm → 211)
+
+The viewer estimates the exact layer count from the uploaded STL's z-bounds
+before slicing starts and pre-sizes the layer slider. Runs `target/release/vectra-cli`
+in a per-job temp dir, argv-only (no shell), 900 s timeout, 256 MiB upload cap,
+basename-only names. Test: `python3 tools/test_serve_slice.py` (spawns a real
+server, streams a benchy job end-to-end, checks 409/404/error paths).
 
 ## What serves from the repo root on :8081
 

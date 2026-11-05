@@ -19,6 +19,8 @@
 //!   course bottom lands on the previous odd top, and no course rises above
 //!   its own layer plane (fault 0x301).
 
+#![allow(dead_code)]
+
 use alloc::vec::Vec;
 
 use crate::ecs_world::SliceWorld;

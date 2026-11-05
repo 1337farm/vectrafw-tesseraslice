@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+SLICE_TIMEOUT = 600
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(REPO, "target/release/vectra-cli")
 CUBE = os.path.join(REPO, "tests/fixtures/calibration_cube.stl")
@@ -59,6 +61,58 @@ def main():
 
         st = json.loads(r.read())
         check("status ok=true, cli exists, default stl = benchy", st.get("ok") and "benchy" in st.get("default_stl", ""))
+        check("status layer_height_mm = 0.228", st.get("layer_height_mm") == 0.228)
+        dsi = st.get("default_stl_info") or {}
+        check("status default benchy z 0..48 mm, est_layers = 211",
+              dsi.get("z_min_mm") == 0.0 and dsi.get("z_max_mm") == 48.0 and dsi.get("est_layers") == 211)
+
+        # streaming flow on the server-default benchy: start -> SSE progress -> result
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request("POST", "/api/slice/start?default=benchy")
+        r = c.getresponse()
+        job = json.loads(r.read()).get("job")
+        check("POST /api/slice/start?default=benchy -> job id", bool(job))
+
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request("GET", "/api/slice/result?job=" + job)
+        r = c.getresponse(); r.read()
+        check("result while running -> 409", r.status == 409)
+
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=SLICE_TIMEOUT)
+        c.request("GET", "/api/slice/progress?job=" + job)
+        r = c.getresponse()
+        check("progress -> 200 text/event-stream", r.status == 200 and "text/event-stream" in (r.getheader("Content-Type") or ""))
+        events = []
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            line = r.readline()
+            if not line:
+                break
+            line = line.strip()
+            if line.startswith(b"data: "):
+                events.append(json.loads(line[6:]))
+                if events[-1].get("event") in ("complete", "error"):
+                    break
+        r.read()
+        layer_evs = [e for e in events if e.get("event") == "layer"]
+        check("progress streamed >= 200 layer events", len(layer_evs) >= 200)
+        check("last layer event total_layers = 211", layer_evs and layer_evs[-1].get("total_layers") == 211)
+        check("terminal event = complete", events and events[-1].get("event") == "complete")
+
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        c.request("GET", "/api/slice/result?job=" + job)
+        r = c.getresponse()
+        data = r.read()
+        check("result after complete -> 200 VIRC benchy.vir", r.status == 200 and data[:4] == VIR_MAGIC
+              and r.getheader("X-Slice-Name") == "benchy.vir")
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request("GET", "/api/slice/result?job=" + job)
+        r = c.getresponse(); r.read()
+        check("result re-fetch (job consumed) -> 404", r.status == 404)
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request("GET", "/api/slice/progress?job=nosuchjob")
+        r = c.getresponse(); r.read()
+        check("progress unknown job -> 404", r.status == 404)
 
         # static serving still works (viewer page)
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
