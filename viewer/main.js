@@ -2539,24 +2539,29 @@ if (speedBtn && speedPanel) {
     const rect = speedBtn.getBoundingClientRect();
     speedPanel.style.position = 'fixed';
     speedPanel.style.left = `${rect.left + rect.width / 2}px`;
-    speedPanel.style.top = `${rect.top}px`;
+    speedPanel.style.top = `${rect.bottom}px`;
     speedPanel.style.transform = 'translateX(-50%) translateY(-100%)';
-    speedPanel.style.marginTop = '-4px';
+    speedPanel.style.marginTop = '0px';
   };
+  // Close when clicking outside
+  const closePanel = () => { if (speedPanel) speedPanel.style.display = 'none'; };
+  // Use pointerdown for better mobile coverage
+  document.addEventListener('pointerdown', (e) => {
+    if (!speedPanel || speedPanel.style.display === 'none') return;
+    const insidePanel = speedPanel.contains(e.target);
+    const isButton = e.target === speedBtn;
+    if (!insidePanel && !isButton) {
+      closePanel();
+    }
+  });
   speedBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const showing = speedPanel.style.display !== 'none';
     speedPanel.style.display = showing ? 'none' : 'block';
     if (!showing) positionPanel();
   });
-  // close panel when clicking outside
-  document.addEventListener('mousedown', (e) => {
-    if (!speedPanel.contains(e.target) && e.target !== speedBtn && speedPanel.style.display !== 'none') {
-      speedPanel.style.display = 'none';
-    }
-  });
   // prevent clicks inside panel from closing it
-  speedPanel.addEventListener('mousedown', (e) => e.stopPropagation());
+  speedPanel.addEventListener('pointerdown', (e) => e.stopPropagation());
 }
 if (speedSlider) {
   speedSlider.addEventListener('input', (e) => {
