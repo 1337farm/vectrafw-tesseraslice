@@ -515,8 +515,7 @@
       overflow: hidden !important;
     }
     #viewport-container.vp-min #playback-bar,
-    #viewport-container.vp-min #vertical-layer-slider-container,
-    #viewport-container.vp-min #loading-indicator {
+    #viewport-container.vp-min #vertical-layer-slider-container {
       display: none !important;
     }
     #viewport-container.vp-min #viewport-topbar {
@@ -665,33 +664,25 @@
       font-size: 0.70rem;
     }
 
-    #loading-indicator {
+    /* Slice/load status: small corner pill, never covers the model. */
+    #slice-status {
       position: absolute;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      background: rgba(15, 18, 25, 0.96);
+      left: 12px;
+      bottom: 12px;
+      max-width: 60%;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(15, 18, 25, 0.72);
       border: 1px solid var(--panel-border);
-      padding: 22px 30px;
-      border-radius: 12px;
-      font-size: 0.9rem;
+      font-size: 0.78rem;
+      color: #9aa4b2;
+      pointer-events: none;
+      z-index: 25;
       display: none;
-      align-items: center;
-      gap: 12px;
-      box-shadow: 0 8px 32px rgba(0,0,0,0.7);
-      z-index: 50;
-      max-width: 90%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .spinner {
-      width: 22px;
-      height: 22px;
-      border: 3px solid rgba(0, 210, 106, 0.2);
-      border-top-color: var(--accent);
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-      flex-shrink: 0;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
 
     #log-console {
       max-height: 110px;
@@ -1218,10 +1209,7 @@
         </div>
       </div>
 
-      <div id="loading-indicator">
-        <div class="spinner"></div>
-        <span id="loading-text">Simulating thermal kinodynamics...</span>
-      </div>
+      <span id="slice-status"></span>
     </div>
   </div>
 

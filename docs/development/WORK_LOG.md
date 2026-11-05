@@ -813,3 +813,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - vectra-cli --stream layer events now carry `packets` (hex of the exact 108-byte .vir payload) instead of preview chords; viewer decodes with the same decodeVectraCoreQuinticPacket108 + expandSplinePacketToMoves as a .vir load, so live render == final geometry. On complete: no reload; .vir fetched only for the new "Save last .vir" button. Legacy moves fallback kept.
 - Gates: cargo test -p vectra-cli 16/0; release rebuilt (62 s); test_serve_slice.py 21/21 (packets in events, benchy 211 layers, result 200); slice_button_test.js PASS incl. functional packet decode/expand; live :8081 verified streaming packets.
+
+## 2026-11-05 — Centered loading overlay removed from viewer (CLAIM-184 VERIFIED)
+
+- Deleted #loading-indicator (div + CSS + spinner + vp-min rule); status text now goes to a small pointer-events:none corner pill #slice-status via showLoading/hideLoading (all call sites unchanged). The live layer rendering shows progress visually; the pill keeps one line of text (e.g. "Slicing benchy.stl — layer 87/211 …") in the corner, never over the model.
+- Gates: grep 0 refs to loading-indicator; node --check ok; slice_button_test.js PASS (new pins), layer_order_test PASS.

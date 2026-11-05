@@ -2042,4 +2042,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-181, CLAIM-182
 **Parallel-with**: none
 
+### CLAIM-184: Centered loading/slicing overlay removed from the viewer (status -> corner pill)
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/main.js`, `viewer/tests/slice_button_test.js`
+**Evidence**: User report: the `#loading-indicator` overlay (absolute, top/left 50%, translate(-50%,-50%), opaque bg, z-index 50) covered the model center for the whole slice since live streaming (CLAIM-181/182/183) keeps it up per-layer. Fix: deleted the overlay div, its CSS block, the `.spinner` CSS, and the vp-min rule entry; added a small `pointer-events:none` corner pill `#slice-status` (bottom-left, translucent, 0.78rem). `showLoading`/`hideLoading` now write/clear that pill, so all existing call sites (initial load, live slice per-layer text, procedural fallback) work unchanged — progress info is in the corner, the 3D render shows the actual layers appearing. Gates: `grep -c loading-indicator viewer/index.html viewer/main.js` = 0/0; `node --check viewer/main.js` ok; `node viewer/tests/slice_button_test.js` PASS (new pins: overlay absent, slice-status pill present and used); `node viewer/tests/layer_order_test.js` PASS.
+**Depends**: CLAIM-183
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

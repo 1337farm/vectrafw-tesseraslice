@@ -2340,12 +2340,15 @@ function updateLayerDisplay(layerIdx) {
   }
 }
 
+// Status text goes to the small corner pill (#slice-status) — never a centered
+// overlay: the 3D render itself shows slicing progress (layers appear live).
 function showLoading(msg) {
-  document.getElementById('loading-text').textContent = msg;
-  document.getElementById('loading-indicator').style.display = 'flex';
+  const el = document.getElementById('slice-status');
+  if (el) { el.textContent = msg; el.style.display = 'block'; }
 }
 function hideLoading() {
-  document.getElementById('loading-indicator').style.display = 'none';
+  const el = document.getElementById('slice-status');
+  if (el) { el.textContent = ''; el.style.display = 'none'; }
 }
 
 // Camera Presets
