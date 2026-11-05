@@ -2105,6 +2105,24 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-189
 **Parallel-with**: none
 
+### CLAIM-191: No thumb pulse on the scroll bar; slider top bound capped at the current generated layer during slicing
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/main.js`, `viewer/tests/slice_button_test.js`
+**Evidence**: (1) Removed the `body.slicing-active …slider-thumb / …range-thumb` pulse rules (webkit+moz) — slider thumbs no longer pulse; the slicing badge (`#playback-active-feature`) keeps its `pulseGlow` animation. (2) During a live slice the slider top bound never exceeds the currently generated layer: `prepareForSlice`/`beginLiveSlice` start `slider.max = '0'` (expected total only shown as the informational `/ N` label), `addStreamedLayer` sets `slider.max = vSlider.max = slider.value = vSlider.value = li` on every layer event (thumb rides upward per generated layer), and on completion the bound opens to the full `totalLayers - 1` with the thumb resting at top. Gates: slice_button_test PASS with new pins (badge-only pulse, max=li per event, max='0' at start, full-count on completion); dom_refs/slider_drag/layer_order PASS; `sh tools/validate.sh` ALL GREEN exit 0 (smoke SMOKE-PASS phone 390x844 + tablet 1024x768, 0 errors).
+**Depends**: CLAIM-190
+**Parallel-with**: none
+
+### CLAIM-192: Playback controls compacted; layer details locked to one line
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/tests/slice_button_test.js`
+**Evidence**: `#playback-bar` padding 8px 16px → 6px 12px, gap 12px → 10px; `.playback-btn` 38px → 34px box, label font 0.95rem → 0.85rem; `#playback-active-feature` font 0.72rem → 0.68rem. Layer details never wrap: `.slider-header` and `#playback-active-feature` now `white-space: nowrap`. Gates: slice_button_test PASS with pins (padding/gap, 34px/0.85rem, nowrap on slider-header + badge); `sh tools/validate.sh` ALL GREEN exit 0 (smoke SMOKE-PASS both viewports, 0 errors).
+**Depends**: CLAIM-191
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
