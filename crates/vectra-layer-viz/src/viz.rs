@@ -175,12 +175,13 @@ pub fn panel_for(
     if layer.segs.is_empty() {
         // still emit camera/bg; no tubes
     } else {
-    // Render all finished segments fully
+    // Render all finished extruded segments fully; travel moves drive nozzle but are not drawn
     for s in &layer.segs[..si] {
+        if !s.extrude { continue; }
         instances.push(tessera_render::ToolpathSegmentInstance::new(
             [s.a[0], s.a[1], z],
             [s.b[0], s.b[1], z],
-            if s.extrude { s.role.max(1) } else { 0 },
+            s.role.max(1),
             0.42, 0.42, 0.2, 0.2,
         ));
     }
