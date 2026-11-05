@@ -2534,17 +2534,28 @@ playBtn.addEventListener('click', () => {
 const speedBtn = document.getElementById('btn-speed-toggle');
 const speedPanel = document.getElementById('speed-slider-panel');
 const speedSlider = document.getElementById('speed-slider');
-if (speedBtn) {
-  speedBtn.addEventListener('click', () => {
-    if (speedPanel) {
-      speedPanel.style.display = speedPanel.style.display === 'none' ? 'block' : 'none';
+if (speedBtn && speedPanel) {
+  speedBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    speedPanel.style.display = speedPanel.style.display === 'none' ? 'block' : 'none';
+  });
+  // close panel when clicking outside
+  document.addEventListener('click', (e) => {
+    if (!speedPanel.contains(e.target) && e.target !== speedBtn) {
+      speedPanel.style.display = 'none';
     }
   });
+  // prevent clicks inside panel from closing it
+  speedPanel.addEventListener('click', (e) => e.stopPropagation());
 }
 if (speedSlider) {
   speedSlider.addEventListener('input', (e) => {
     const v = parseFloat(e.target.value);
     Playback.setSpeed(v);
+  });
+  // close on change end
+  speedSlider.addEventListener('change', () => {
+    if (speedPanel) speedPanel.style.display = 'none';
   });
 }
 // Initialize speed UI to current multiplier
@@ -2713,10 +2724,12 @@ function sliceBadgeText(name) {
 // Pre-size the viewer for the slice: layer slider max + HUD, before any .vir exists.
 function prepareForSlice(name, estLayers, layerHeight) {
   const slider = document.getElementById('layer-slider');
-  if (slider && estLayers) {
-    slider.max = String(Math.max(0, estLayers - 1));
+  // During slicing the top bound NEVER exceeds the currently generated layer:
+  // slider.max starts at 0 and is raised per generated layer in addStreamedLayer.
+  if (slider) {
+    slider.max = '0';
     const maxEl = document.getElementById('current-layer-max');
-    if (maxEl) maxEl.textContent = slider.max;
+    if (maxEl && estLayers) maxEl.textContent = String(Math.max(0, estLayers - 1)); // expected total, informational
   }
   showLoading(sliceBadgeText(name));
 }
@@ -2762,9 +2775,9 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
   allMoves = [];
   invalidateLayerMeshCache();
   const slider = document.getElementById('layer-slider');
-  slider.min = 0; slider.max = Math.max(0, totalLayers - 1); slider.value = 0;
+  slider.min = 0; slider.max = '0'; slider.value = 0; // grows per generated layer (see addStreamedLayer)
   const vSlider = document.getElementById('v-layer-slider');
-  if (vSlider) { vSlider.min = 0; vSlider.max = slider.max; vSlider.value = 0; }
+  if (vSlider) { vSlider.min = 0; vSlider.max = '0'; vSlider.value = 0; }
   document.getElementById('current-layer-max').textContent = slider.max;
   const hud = document.getElementById('hud-file-name');
   if (hud) hud.textContent = name + ' — live slice';
@@ -2826,9 +2839,11 @@ function addStreamedLayer(ev) {
   parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
   streamState.received = Math.max(streamState.received, li + 1);
   const slider = document.getElementById('layer-slider');
-  slider.value = String(li); // thumb rides upward in real time as layers are sliced
+  // Top bound = current generated layer (never higher); thumb rides upward per layer.
+  slider.max = String(li);
+  slider.value = String(li);
   const vSlider = document.getElementById('v-layer-slider');
-  if (vSlider) vSlider.value = String(li);
+  if (vSlider) { vSlider.max = String(li); vSlider.value = String(li); }
   updateLayerDisplay(li);
   buildToolpathMeshes(li, 1.0); // animated bottom-to-top build — data IS actively streaming here
   requestRender();
@@ -2895,6 +2910,15 @@ async function sliceAndLoad(file) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
     hideLoading();
+    // Slice finished: open the top bound to the full layer count and rest at the top.
+    if (streamState) {
+      const top = Math.max(0, streamState.totalLayers - 1);
+      const slider = document.getElementById('layer-slider');
+      const vSlider = document.getElementById('v-layer-slider');
+      if (slider) { slider.max = String(top); slider.value = String(top); }
+      if (vSlider) { vSlider.max = String(top); vSlider.value = String(top); }
+      updateLayerDisplay(top);
+    }
     restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer
   } catch (err) {
     document.body.classList.remove('slicing-active');

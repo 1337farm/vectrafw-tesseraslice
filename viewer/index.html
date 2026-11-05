@@ -202,6 +202,7 @@
       display: flex;
       justify-content: space-between;
       font-size: 0.78rem;
+      white-space: nowrap; /* layer details always on one line, never wrap */
     }
     input[type=range] {
       width: 100%;
@@ -605,11 +606,11 @@
       background: rgba(16, 20, 30, 0.92);
       border: 1px solid var(--panel-border);
       backdrop-filter: blur(10px);
-      padding: 8px 16px;
+      padding: 6px 12px;
       border-radius: 30px;
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       z-index: 10;
       box-shadow: 0 4px 24px rgba(0,0,0,0.6);
     }
@@ -617,12 +618,12 @@
       background: #252c3e;
       border: 1px solid #3c4562;
       border-radius: 50%;
-      width: 38px;
-      height: 38px;
-      min-width: 38px;
-      min-height: 38px;
-      max-width: 38px;
-      max-height: 38px;
+      width: 34px;
+      height: 34px;
+      min-width: 34px;
+      min-height: 34px;
+      max-width: 34px;
+      max-height: 34px;
       aspect-ratio: 1 / 1;
       flex-shrink: 0;
       color: #fff;
@@ -634,7 +635,7 @@
       padding: 0;
       margin: 0;
       cursor: pointer;
-      font-size: 0.95rem;
+      font-size: 0.85rem;
       box-sizing: border-box;
       touch-action: manipulation;
     }
@@ -650,7 +651,8 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 0.72rem;
+      font-size: 0.68rem;
+      white-space: nowrap;
       font-weight: 600;
       padding: 3px 10px;
       border-radius: 12px;
@@ -687,16 +689,7 @@
       animation: pulseGlow 1s ease-in-out infinite;
       border-color: var(--accent);
     }
-    body.slicing-active #v-layer-slider::-webkit-slider-thumb,
-    body.slicing-active #layer-slider::-webkit-slider-thumb,
-    body.slicing-active #intralayer-slider::-webkit-slider-thumb {
-      animation: pulseGlow 1s ease-in-out infinite;
-    }
-    body.slicing-active #v-layer-slider::-moz-range-thumb,
-    body.slicing-active #layer-slider::-moz-range-thumb,
-    body.slicing-active #intralayer-slider::-moz-range-thumb {
-      animation: pulseGlow 1s ease-in-out infinite;
-    }
+    /* Slider thumbs deliberately do NOT pulse — the badge carries the slicing indicator. */
 
     #log-console {
       max-height: 110px;
@@ -1259,9 +1252,9 @@
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
         <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:auto; padding:0 8px; border-radius:12px; font-size:0.7rem; font-weight:600;">1x</button>
-        <div id="speed-slider-panel" style="display:none; position:absolute; background:#0b0e14; border:1px solid #2a3340; border-radius:10px; padding:8px 10px; margin-top:4px; width:220px; z-index:1000;">
-          <div style="font-size:0.7rem; margin-bottom:4px;">Playback speed: <span id="speed-value">1x</span></div>
-          <input id="speed-slider" type="range" min="0.1" max="10" step="0.1" value="1" style="width:100%;">
+        <div id="speed-slider-panel" style="display:none; position:absolute; background:#0b0e14; border:1px solid #2a3340; border-radius:10px; padding:8px 10px; margin-top:4px; width:80px; height:200px; z-index:1000;">
+          <div style="font-size:0.7rem; margin-bottom:4px; text-align:center;">Playback speed: <span id="speed-value">1x</span></div>
+          <input id="speed-slider" type="range" min="0.1" max="10" step="0.1" value="1" orient="vertical" style="width:100%; height:140px; -webkit-appearance: slider-vertical; appearance: slider-vertical; writing-mode: bt-lr;">
         </div>
         <div id="playback-active-feature">
           <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
