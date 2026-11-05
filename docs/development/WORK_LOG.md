@@ -791,3 +791,9 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 ## 2026-11-04 — Repo-wide wraparound-modulo cleanup (CLAIM-179)
 
 - 33 more `(x+1)%N` sites beyond CLAIM-178 converted to branch wraparound: tessera-render tube builder, vectra-motion FIR ring-buffer head (per-tick 4 kHz hot path; head_idx invariant 0..TAPS-1 verified, delay_idx true-modulo kept), slicer fuzzy_skin/infill hole loops/pipeline/mesh_slicer triangle edges, layer-viz playhead, 9 vectra-cli audit examples, 2 test helpers. Left alone: true modulo of arbitrary values (motion trigger_idx, proactive remainders), the tier2 wraparound pin test, Python/JS. Gates: render 26/0, motion 47/0, layer-viz 18/0, slicer 347/0+, cli ok, e2e-tests compile clean.
+
+## 2026-11-04 — Viewer Slice button (CLAIM-180 VERIFIED)
+
+- `tools/serve.py`: repo-root static server on :8081 + slice API (`GET /api/slice/status`, `POST /api/slice?name=x.stl` STL body -> .vir bytes, `POST /api/slice?default=benchy`); runs release vectra-cli argv-only in a temp dir, 900s timeout, 256 MiB cap, basename sanitization (traversal -> 400).
+- `viewer/`: ingest card gains "Slice STL -> .vir" file picker (#file-stl, accept .stl) + "Slice benchy.stl" button; main.js sliceAndLoad() posts to /api/slice and loads the .vir via the existing loadAndDisplayFile path. Default autoload still /target/benchy.vir (benchy kept as default).
+- Gates: tools/test_serve_slice.py 9/9 PASS (incl. real cube + benchy slices returning VIRC), viewer/tests/slice_button_test.js 9/9 PASS, layer_order_test still PASS, node --check ok. Restart the :8081 server with `python3 tools/serve.py` to enable the button.

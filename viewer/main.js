@@ -2586,6 +2586,38 @@ document.getElementById('file-picker').addEventListener('change', (e) => {
   reader.readAsArrayBuffer(file);
 });
 
+// Slice API (tools/serve.py): POST /api/slice?name=x.stl with the STL as body,
+// or POST /api/slice?default=benchy to slice the server-side benchy STL.
+// Response is the .vir bytes; we then load them through the normal path.
+async function sliceAndLoad(file) {
+  const label = file ? file.name : 'benchy.stl (server default)';
+  showLoading('Slicing ' + label + ' with vectra-cli … (large models take a while)');
+  try {
+    const res = file
+      ? await fetch('/api/slice?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+      : await fetch('/api/slice?default=benchy', { method: 'POST' });
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j.error) msg = j.error; } catch (_) {}
+      throw new Error(msg + ' — is tools/serve.py running on this port?');
+    }
+    const buffer = await res.arrayBuffer();
+    const outName = res.headers.get('X-Slice-Name') || (file ? file.name.replace(/\.stl$/i, '') + '.vir' : 'benchy.vir');
+    Telemetry.log('info', 'Sliced ' + label + ' -> ' + outName + ' (' + buffer.byteLength + ' bytes)');
+    loadAndDisplayFile(outName, buffer);
+  } catch (err) {
+    hideLoading();
+    Telemetry.log('error', 'slice failed: ' + err.message);
+    alert('Slice failed: ' + err.message);
+  }
+}
+document.getElementById('file-stl').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = ''; // allow re-picking the same file
+  if (file) sliceAndLoad(file);
+});
+document.getElementById('btn-slice-benchy').addEventListener('click', () => sliceAndLoad(null));
+
 function fetchFileWithFallbacks(paths) {
   return new Promise((resolve, reject) => {
     let index = 0;

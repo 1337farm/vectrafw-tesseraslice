@@ -83,6 +83,7 @@ cargo run --release -p vectra-cli --example benchmark_runner   # writes benchmar
 cargo test -p tessera-render                                  # instance layout, role mapping, tube mesh, WGSL parse, buffer layouts
 cargo test -p vectra-layer-viz                                # wasm viewer lib tests (camera/flatten/model/nozzle/viz)
 cargo check -p vectra-layer-viz --target wasm32-unknown-unknown  # wasm compile gate (no window needed)
+python3 tools/serve.py                                      # serve repo root on :8081 + /api/slice for the viewer's Slice button (plain http.server works too, minus the API)
 python3 -m http.server 8081                                   # then open /viewer/ (vendored three.js) or /crates/vectra-layer-viz/index.html
 ```
 

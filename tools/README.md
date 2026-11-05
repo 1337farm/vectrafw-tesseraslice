@@ -5,8 +5,16 @@ One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
 bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen
-python3 -m http.server 8081 &  # serve the repo root (viewer/ + HIL lab)
+python3 tools/serve.py         # serve the repo root on :8081 + slice API for the viewer's Slice button
+                               # (plain `python3 -m http.server 8081` also works, but then /api/slice is absent)
 ```
+
+Slice API (used by the viewer's ⚙️ Slice buttons): `POST /api/slice?name=x.stl`
+with the STL as the raw body → returns the sliced `.vir` bytes; `POST
+/api/slice?default=benchy` slices the server-side `tests/fixtures/3d_benchy.stl`;
+`GET /api/slice/status` reports readiness. Runs `target/release/vectra-cli`
+with a fixed intent, in a temp dir, argv-only (no shell), 256 MiB upload cap.
+Test: `python3 tools/test_serve_slice.py`.
 
 ## What serves from the repo root on :8081
 

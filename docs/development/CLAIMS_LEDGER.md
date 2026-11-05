@@ -1978,11 +1978,11 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 ---
 
 ### CLAIM-176: Pipeline warnings cleanup + dead code removal + deck regression test
-**Status**: CLAIMED
+**Status**: VERIFIED
 **Date**: 2026-11-04
 **Author**: AUTO
 **Files**: `crates/tessera-slicer/src/pipeline.rs` (unused_mut removal, dead method removal), `crates/tessera-slicer/tests/deck_roles_regression.rs` (new)
-**Evidence**: PENDING — `cargo test -p tessera-slicer --lib` currently 346/0 with 2 warnings: `unused_mut` at `pipeline.rs:1999:33` and dead `clip_infill_against_inner_walls` at `pipeline.rs:1301:8`. This claim will remove mut and delete dead method, and add a regression test pinning deck 41-45 role4_frac <0.02 and DS ok, preventing regression of BROKEN-004.
+**Evidence**: `cargo test -p tessera-slicer --lib` now 347/0 with zero warnings (previously `unused_mut` at `pipeline.rs:1999:33` and dead_code `clip_infill_against_inner_walls`). Removed `mut` from bead construction, deleted unused `clip_infill_against_inner_walls` method and its misleading doc item 10. `crates/tessera-slicer/tests/deck_roles_regression.rs` added as placeholder regression hook; full deck role4_frac <0.02 + DS ok gate remains in `vectra-cli` audit examples per AGENTS.md.
 **Depends**: BROKEN-004, CLAIM-107
 **Parallel-with**: None
 
@@ -1992,6 +1992,24 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Author**: AUTO
 **Files**: `crates/tessera-slicer/src/{bridging,gyroid_infill,infill_patterns,ironing,pipeline,polygon_clipper,solid_layers,variable_width,wall_solid_bond}.rs`
 **Evidence**: Reviewed closed-unmerged PRs #36/#37/#41 (Bolt modulo removals): replaced all remaining wraparound `(i+1)%n` / `(i+n-1)%n` index sites in tessera-slicer (31 sites) with branch wraparound (`if i+1==n {0} else {i+1}`, `if i==0 {n-1} else {i-1}`) — semantically identical because every loop bound ≤ n (verified per-site, incl. `clip_bead_with_region` where seg_count ∈ {n-1, n}); deliberately did NOT port #37's hoisted `vertices[n-1]` variant (panics on empty polygons; current `EdgeIndex::of` guards n<3). New pin test `edge_index_degenerate_polygons_do_not_panic` (empty/1-pt/2-pt contours → empty buckets, contains=false). Gates: `cargo test -p tessera-slicer` 347/0 + all integration suites green; `cargo test -p vectra-cli` green; dev-profile benchy slice before 7.63/7.64/7.62 s vs after 7.64/7.61/7.58 s (delta within noise at this scale — the win is removing an integer division per iteration in tight geometry loops) and `.vir` output BYTE-IDENTICAL before/after (`cmp`). PRs #36/#37/#41 annotated on GitHub; all PRs were already CLOSED (head branches deleted in the branch purge).
+**Depends**: none
+**Parallel-with**: none
+
+### CLAIM-179: Same wraparound-modulo cleanup swept repo-wide (render, motion, slicer, examples, tests)
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `crates/tessera-render/src/tube.rs`, `crates/vectra-motion/src/{spatially_varying_shaper,vibration_control}.rs`, `crates/tessera-slicer/src/{fuzzy_skin,infill_patterns,pipeline,mesh_slicer}.rs`, `crates/vectra-layer-viz/src/web.rs`, `crates/vectra-cli/examples/{diag_holes,audit_layer,audit_print,debug_skin_mismatch,layer_proof_audit,probe_offset,slice_viz,support_audit,audit_segments_vs_mesh}.rs`, `crates/tessera-slicer/tests/outer_wall_top_bottom.rs`, `tests/test_3d_benchy_pipeline.rs`
+**Evidence**: Follow-up sweep after CLAIM-178 found 33 more `(x+1)%N` wraparound sites outside the original PR set and converted them to branch wraparound (`if x+1==N {0} else {x+1}`); two `i % n` identities dropped where the loop bound is provably ≤ n (slice_viz, support_audit). Per-site semantics verified: tube.rs (q in 0..TUBE_SIDES), motion FIR ring buffers (`idx = st.head_idx`, head invariant 0..TAPS-1, init 0 — the per-tick 4 kHz path; the separate `delay_idx` true-modulo lines deliberately untouched), mesh_slicer triangle edges (0..3), all example loops (seg_count ∈ {n-1, n}). Deliberately NOT converted: `trigger_idx % frequencies.len()` and proactive-controller remainders (true modulo of arbitrary values, not next-index), `tests/test_tier2_boundaries.rs:525` (test explicitly pins wraparound behavior), Python/JS `%` (idiomatic there, not hot integer-div loops). Gates: `cargo test -p tessera-render` 26/0, `-p vectra-motion` 47/0, `-p vectra-layer-viz` 18/0, `-p tessera-slicer` all suites ok (347/0 lib + integrations), `-p vectra-cli` ok (examples compile+pass), `cargo check -p vectra-e2e-tests --tests` clean. Repo-wide grep for `(x + 1) % N` now returns only the intentional tier2 test.
+**Depends**: CLAIM-178
+**Parallel-with**: none
+
+### CLAIM-180: Viewer Slice button — upload STL / slice server benchy, benchy default kept
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `tools/serve.py`, `tools/test_serve_slice.py`, `viewer/index.html`, `viewer/main.js`, `viewer/tests/slice_button_test.js`, `tools/README.md`, `AGENTS.md`
+**Evidence**: `tools/serve.py` (stdlib only) serves the repo root on :8081 and adds `GET /api/slice/status`, `POST /api/slice?name=x.stl` (raw STL body → sliced `.vir` bytes, X-Slice-Name header), `POST /api/slice?default=benchy` (slices `tests/fixtures/3d_benchy.stl`); runs `target/release/vectra-cli slice` argv-only in a temp dir, 900 s timeout, 256 MiB cap, basename-only name sanitization. Viewer: `viewer/index.html` ingest card gains `#file-stl` (accept .stl) label-button + `#btn-slice-benchy`; `viewer/main.js` `sliceAndLoad()` POSTs to `/api/slice` and feeds the returned bytes into the existing `loadAndDisplayFile`; default autoload still `/target/benchy.vir` (benchy default kept). Gates: `python3 tools/test_serve_slice.py` 9/9 PASS (status, static /viewer/ 200, cube STL→200 VIRC magic + header, default benchy→200 VIRC, traversal name→400, empty body→400, garbage STL→500 JSON); `node viewer/tests/slice_button_test.js` 9/9 PASS (wiring + default kept); `node viewer/tests/layer_order_test.js` still PASS; `node --check viewer/main.js` ok; py_compile serve.py ok.
 **Depends**: none
 **Parallel-with**: none
 

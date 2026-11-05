@@ -857,6 +857,11 @@
           <div style="margin-top:8px;">
             <button class="btn btn-secondary" id="btn-load-benchy-vir" style="width:100%; border-color:var(--accent); color:var(--accent); font-weight:600;">⚡ Load Native benchy.vir Spline Stream</button>
           </div>
+          <div style="margin-top:8px; display:flex; gap:6px;">
+            <input type="file" id="file-stl" accept=".stl" style="display:none">
+            <label for="file-stl" class="file-input-btn" style="flex:1; text-align:center; cursor:pointer;" title="Pick an .stl, slice it with vectra-cli via the local server (tools/serve.py), and load the .vir">⚙️ Slice STL → .vir…</label>
+            <button class="btn btn-secondary" id="btn-slice-benchy" style="flex:1;" title="Slice the server-side tests/fixtures/3d_benchy.stl and load the result">⚙️ Slice benchy.stl</button>
+          </div>
         </div>
 
         <!-- Real 80x60 RGB565 LCD Hardware Preview -->

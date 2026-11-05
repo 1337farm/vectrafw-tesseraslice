@@ -1295,90 +1295,7 @@ impl TesseraStreamingPipeline {
     /// 6. Continuous scarf joint seams via `ScarfSeamPass` (`ScarfJointSeamPass`).
     /// 8. First-layer rheology thermal/cooling ramp (`FirstLayerRheologyPass`).
     /// 9. Topological DAG sorting and compilation to sealed `VectraIrQuinticSplinePacket` frames.
-    /// 10. Infill clipping against inner walls to prevent over-extrusion.
-    /// Clips infill beads against inner wall beads for a specific island.
-    /// This prevents infill from being deposited where inner walls have already been placed.
-    fn clip_infill_against_inner_walls(
-        &self,
-        infill_beads: Vec<ExtrusionBeadComponent>,
-        island_id: u32,
-        layer_index: u32,
-    ) -> Vec<ExtrusionBeadComponent> {
-        // Collect inner wall beads for this island and layer
-        // Inner walls have concentric_ring_index > 0 and < 128 (128+ is infill/support)
-        let inner_wall_beads: Vec<ExtrusionBeadComponent> = self
-            .world
-            .perimeters
-            .iter()
-            .filter(|(_, meta)| {
-                meta.island_id == island_id
-                    && meta.layer_index == layer_index
-                    && meta.concentric_ring_index > 0
-                    && meta.concentric_ring_index < 128
-            })
-            .filter_map(|(id, _)| self.world.beads.get(id).cloned())
-            .collect();
 
-        if inner_wall_beads.is_empty() {
-            return infill_beads;
-        }
-
-        // Build inner wall polygons for point-in-polygon testing
-        let inner_polys: Vec<PolygonContour2D> = inner_wall_beads
-            .iter()
-            .map(|bead| {
-                let verts: Vec<[f64; 2]> = bead
-                    .vertices
-                    .iter()
-                    .map(|v| [v.x, v.y])
-                    .collect();
-                // Remove duplicate closing vertex if present
-                let clean_verts = if verts.len() >= 2 {
-                    let first = verts[0];
-                    let last = verts[verts.len() - 1];
-                    let dx = last[0] - first[0];
-                    let dy = last[1] - first[1];
-                    if dx * dx + dy * dy < 1e-8 {
-                        verts[..verts.len() - 1].to_vec()
-                    } else {
-                        verts
-                    }
-                } else {
-                    verts
-                };
-                let area = PolygonContour2D::compute_signed_area(&clean_verts);
-                PolygonContour2D {
-                    vertices: clean_verts,
-                    signed_area_mm2: area.abs(),
-                }
-            })
-            .collect();
-
-        if inner_polys.is_empty() {
-            return infill_beads;
-        }
-
-        let mut clipped_beads = Vec::with_capacity(infill_beads.len());
-        for bead in infill_beads {
-            // Simple point-in-polygon test on the bead midpoint
-            // More sophisticated clipping would split the bead at intersections
-            let mut keep_bead = true;
-            if bead.vertices.len() >= 2 {
-                let mid_idx = bead.vertices.len() / 2;
-                let mid_pt = [bead.vertices[mid_idx].x, bead.vertices[mid_idx].y];
-                for poly in &inner_polys {
-                    if point_in_polygon_vertices(mid_pt[0], mid_pt[1], &poly.vertices) {
-                        keep_bead = false;
-                        break;
-                    }
-                }
-            }
-            if keep_bead {
-                clipped_beads.push(bead);
-            }
-        }
-        clipped_beads
-    }
 
     pub fn execute_full_layer_with_infill_and_supports(
         &mut self,
@@ -1996,7 +1913,7 @@ impl TesseraStreamingPipeline {
                                 vertices.push(first);
                             }
 
-                            let mut bead = ExtrusionBeadComponent {
+                            let bead = ExtrusionBeadComponent {
                                 vertices,
                                 is_closed_loop: true,
                                 role_tag: if skin_ring == 0 {
