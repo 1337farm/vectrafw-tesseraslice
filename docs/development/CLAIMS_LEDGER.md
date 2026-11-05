@@ -2033,4 +2033,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-175, CLAIM-181
 **Parallel-with**: none
 
+### CLAIM-183: Stream production packets (not preview chords) — live render is the final geometry, no reload
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `crates/vectra-cli/src/lib.rs`, `viewer/main.js`, `viewer/index.html`, `viewer/tests/slice_button_test.js`, `tools/test_serve_slice.py`
+**Evidence**: Design change per user: the `--stream` layer events now carry `packets` = hex of each packet's exact 108-byte `.vir` payload (`packet_payload_hex`, mirroring `vir_container::encode_packet_record`) instead of preview chord `moves` (empty-layer events -> `"packets":[]`). Viewer: `streamPacketToPkt` decodes each hex with the same `decodeVectraCoreQuinticPacket108` the `.vir` parser uses, `addStreamedLayer` expands via the same `expandSplinePacketToMoves` (plus travel jumps), so live geometry is bit-identical to a `.vir` load; on `complete` the viewer does NOT reload — it fetches the `.vir` only as a downloadable artifact (new 💾 Save last .vir button, `btn-save-vir`). Legacy `ev.moves` chord fallback kept. Saves: no 10.8 MB .vir transfer/re-parse/re-render per slice, and streamed payload (hex 108 B/packet) is smaller than the chord preview. Gates: `cargo test -p vectra-cli` 16/0; release rebuilt (watch_rebuild --once, 62 s) so the live :8081 server (execs CLI per job) emits the new format; `python3 tools/test_serve_slice.py` 21/21 PASS incl. streamed benchy: >=200 layer events with 216-char hex packets, total_layers 211, complete, result 200; live curl of :8081 progress shows `"packets":["6eef…"]`, result 200; `node viewer/tests/slice_button_test.js` PASS incl. functional synthetic 108-byte packet -> hex -> decode -> expand -> move ends at p(1)=(15,20,0.2), role outerWall; layer_order_test PASS; `node --check` ok.
+**Depends**: CLAIM-181, CLAIM-182
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

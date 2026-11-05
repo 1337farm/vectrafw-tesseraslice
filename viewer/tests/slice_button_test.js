@@ -24,7 +24,11 @@ check('main.js wires #btn-slice-benchy click handler', /getElementById\('btn-sli
 check('main.js starts streaming jobs via /api/slice/start', /\/api\/slice\/start\?/.test(js));
 check('main.js follows SSE progress via EventSource /api/slice/progress?job=', /EventSource\('\/api\/slice\/progress\?job='/.test(js));
 check('main.js downloads the .vir via /api/slice/result?job=', /\/api\/slice\/result\?job='/.test(js));
-check('slice result is loaded via loadAndDisplayFile', /sliceAndLoad[\s\S]*loadAndDisplayFile\(/.test(js));
+check('direct .vir loads still use loadAndDisplayFile (file picker path)', /reader\.onload = \(\) => loadAndDisplayFile\(/.test(js));
+const sliceAndLoadBody = (js.match(/function sliceAndLoad\([\s\S]*?\n\}/) || [''])[0];
+check('sliceAndLoad does NOT reload geometry after streaming (no loadAndDisplayFile inside)', !/loadAndDisplayFile/.test(sliceAndLoadBody));
+check('index.html has #btn-save-vir (download artifact only)', /id="btn-save-vir"/.test(html));
+check('main.js wires #btn-save-vir download handler', /getElementById\('btn-save-vir'\)\.addEventListener\('click'/.test(js));
 check('benchy default autoload unchanged (/target/benchy.vir fallback list)',
   /\/target\/benchy\.vir/.test(js) && /'benchy\.vir'/.test(js));
 check('main.js has parseStlZBounds + estLayerCount + prepareForSlice (pre-slice layer math)',
@@ -41,8 +45,12 @@ check('addStreamedLayer renders the new layer immediately via buildToolpathMeshe
   /function addStreamedLayer[\s\S]*buildToolpathMeshes\(li/.test(js));
 check('progress stream feeds layer events into addStreamedLayer',
   /streamSliceProgress[\s\S]*addStreamedLayer\(ev\)/.test(js));
-check('streamed moves convert spd mm/s -> f mm/min (* 60)',
-  /\(m\[6\] \|\| 0\) \* 60\.0/.test(js));
+check('streamed production packets: hexToBytes + streamPacketToPkt via decodeVectraCoreQuinticPacket108',
+  /function hexToBytes\(/.test(js) && /function streamPacketToPkt\(/.test(js) &&
+  /streamPacketToPkt[\s\S]*decodeVectraCoreQuinticPacket108/.test(js));
+check('addStreamedLayer expands ev.packets with expandSplinePacketToMoves (same as .vir parse)',
+  /function addStreamedLayer[\s\S]*ev\.packets[\s\S]*expandSplinePacketToMoves\(/.test(js));
+check('legacy chord fallback (ev.moves) still present', /ev\.moves \|\| \[\]/.test(js));
 
 
 // Functional: run the extracted helpers on the real benchy STL.
@@ -75,5 +83,36 @@ if (streamRoleKey) {
   check('streamRoleKey extractable', false);
 }
 
+// Functional: a synthetic production packet (hex of the 108-byte .vir payload)
+// must decode and expand identically through the stream path.
+(function () {
+  const names = ['hornerQuintic', 'mapRoleFromPacket', 'expandSplinePacketToMoves',
+                 'decodeVectraCoreQuinticPacket108', 'hexToBytes', 'streamPacketToPkt'];
+  const src = names.map(grab).filter(Boolean).join('\n');
+  if (!src.includes('streamPacketToPkt')) { check('packet fns extractable', false); return; }
+  const scope = new Function(src + '; return { streamPacketToPkt, expandSplinePacketToMoves };')();
+  // straight packet: p(u) = (10 + 5u, 20, 0.2), area 0.084, 4000 ticks, role 1
+  const buf = new Uint8Array(108);
+  const dv = new DataView(buf.buffer);
+  const cx = [10, 5, 0, 0, 0, 0], cy = [20, 0, 0, 0, 0, 0], cz = [0.2, 0, 0, 0, 0, 0];
+  cx.forEach((v, k) => dv.setFloat32(k * 4, v, true));
+  cy.forEach((v, k) => dv.setFloat32(24 + k * 4, v, true));
+  cz.forEach((v, k) => dv.setFloat32(48 + k * 4, v, true));
+  dv.setFloat32(72, 0.084, true);   // area0
+  dv.setUint32(88, 4000, true);      // duration ticks
+  dv.setFloat32(92, 1.0, true);      // extruder mm
+  dv.setFloat32(96, 215, true);      // temp
+  dv.setUint8(100, 128);             // fan
+  dv.setUint8(101, 1);               // role code = outer wall
+  dv.setUint16(102, 0, true);        // ff flags
+  const hex = Array.from(buf).map(b => b.toString(16).padStart(2, '0')).join('');
+  const pkt = scope.streamPacketToPkt(hex);
+  const moves = scope.expandSplinePacketToMoves(pkt, 0, 100);
+  const last = moves[moves.length - 1];
+  check('streamed packet decodes (108B payload) and expands to moves', moves.length >= 1);
+  check('expanded move ends at p(1) = (15, 20, 0.2)', Math.abs(last.x2 - 15) < 1e-4 && Math.abs(last.y2 - 20) < 1e-4 && Math.abs(last.z2 - 0.2) < 1e-4);
+  check('expanded move is extrusion outerWall', last.isExtrude === true && last.role === 'outerWall');
+})();
+
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
-console.log('PASS: viewer slice button wired (streaming + live layer render), benchy default kept, layer estimate exact');
+console.log('PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact');

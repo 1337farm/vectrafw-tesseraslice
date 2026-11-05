@@ -808,3 +808,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - viewer/main.js: beginLiveSlice pre-allocates parsedLayers to exact total_layers (slider/HUD sized before slicing); addStreamedLayer converts each streamed layer event's moves (spd mm/s -> f mm/min, role code -> key via streamRoleKey) and renders immediately via buildToolpathMeshes(li) — bottom-to-top per CLAIM-175; on complete the authoritative .vir still loads via loadAndDisplayFile.
 - Gates: slice_button_test.js 20/20 (incl. functional benchy STL -> 211 layers, role-code map), layer_order_test PASS, node --check ok, test_serve_slice.py 20/20, live :8081 serves updated main.js.
+
+## 2026-11-05 — Stream production packets live; no geometry reload after slice (CLAIM-183 VERIFIED)
+
+- vectra-cli --stream layer events now carry `packets` (hex of the exact 108-byte .vir payload) instead of preview chords; viewer decodes with the same decodeVectraCoreQuinticPacket108 + expandSplinePacketToMoves as a .vir load, so live render == final geometry. On complete: no reload; .vir fetched only for the new "Save last .vir" button. Legacy moves fallback kept.
+- Gates: cargo test -p vectra-cli 16/0; release rebuilt (62 s); test_serve_slice.py 21/21 (packets in events, benchy 211 layers, result 200); slice_button_test.js PASS incl. functional packet decode/expand; live :8081 verified streaming packets.

@@ -130,6 +130,46 @@ fn preview_subdivide(
     );
 }
 
+/// Hex-encode the 108-byte payload of a `VectraIrQuinticSplinePacket` — the exact
+/// bytes the `.vir` container stores (mirrors `vir_container::encode_packet_record`).
+/// Streamed as hex so the viewer can decode packets bit-identically to a `.vir`
+/// parse (no preview approximation, no reload at the end).
+fn packet_payload_hex(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> String {
+    let mut buf = [0u8; 108];
+    let mut off = 0usize;
+    for arr in [&pkt.poly_x, &pkt.poly_y, &pkt.poly_z] {
+        for &v in arr {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+            off += 4;
+        }
+    }
+    for &v in &pkt.area_poly {
+        buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        off += 4;
+    }
+    buf[off..off + 4].copy_from_slice(&pkt.duration_ticks.to_le_bytes());
+    off += 4;
+    buf[off..off + 4].copy_from_slice(&pkt.target_extruder_mm.to_le_bytes());
+    off += 4;
+    buf[off..off + 4].copy_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
+    off += 4;
+    buf[off] = pkt.part_fan_pwm;
+    buf[off + 1] = pkt.reserved_pad;
+    off += 2;
+    buf[off..off + 2].copy_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
+    off += 2;
+    buf[off..off + 4].copy_from_slice(&pkt.crc32c.to_le_bytes());
+    off += 4;
+    debug_assert_eq!(off, 108);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(216);
+    for &b in &buf {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
 fn preview_chord_spans(
     poly_x: &[f32; 6],
     poly_y: &[f32; 6],
@@ -809,7 +849,7 @@ where
             });
             if let Some(ref mut cb) = stage_callback {
                 let layer_event = format!(
-                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"moves\":[]}}\n",
+                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"packets\":[]}}\n",
                     layer_idx, total_layers, z_layer, cumulative_time_us as f64 / 1_000_000.0
                 );
                 cb(&layer_event);
@@ -973,99 +1013,25 @@ where
         });
 
         if let Some(ref mut cb) = stage_callback {
-            let mut moves_json = String::with_capacity(layer_packets.len() * 50 + 16);
-            moves_json.push('[');
-            let mut last_pos: Option<[f32; 3]> = None;
-            let mut first = true;
-            let mut spans: Vec<(f32, f32)> = Vec::with_capacity(2);
-
-            for pkt in &layer_packets {
-                let x0 = pkt.poly_x[0];
-                let y0 = pkt.poly_y[0];
-                let z0 = pkt.poly_z[0];
-                let x1: f32 = pkt.poly_x.iter().sum();
-                let y1: f32 = pkt.poly_y.iter().sum();
-                let z1: f32 = pkt.poly_z.iter().sum();
-
-                if let Some(lp) = last_pos {
-                    let dx = x0 - lp[0];
-                    let dy = y0 - lp[1];
-                    let dz = z0 - lp[2];
-                    let jump_sq = dx * dx + dy * dy + dz * dz;
-                    if jump_sq > 0.0025 {
-                        if !first {
-                            moves_json.push(',');
-                        }
-                        first = false;
-                        moves_json.push_str(&format!(
-                            "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},150,0,0]",
-                            lp[0], lp[1], lp[2], x0, y0, z0
-                        ));
-                    }
+            // Stream the authoritative packets (exact 108-byte payloads as hex),
+            // NOT preview chords: the viewer decodes these bit-identically to a
+            // `.vir` parse, renders them live, and needs no geometry reload at
+            // the end — the live stream IS the production output.
+            let mut packets_json = String::with_capacity(layer_packets.len() * 220 + 16);
+            packets_json.push('[');
+            for (i, pkt) in layer_packets.iter().enumerate() {
+                if i > 0 {
+                    packets_json.push(',');
                 }
-
-                let dur_s = pkt.duration_ticks as f32 * 0.00025;
-                let chord =
-                    ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt();
-                let spd = if dur_s > 0.0 { chord / dur_s } else { 50.0 };
-                let is_ext = if pkt.area_poly[0] > 1e-6 { 1 } else { 0 };
-                let role_code = if is_ext == 0 {
-                    0 // travel
-                } else if pkt.feedforward_flags.0 & 0x01 != 0 {
-                    7 // overhang signalled via PRE_BOOST_PART_COOLING_FAN bit
-                } else if pkt.reserved_pad > 0 {
-                    pkt.reserved_pad
-                } else {
-                    0 // unknown extrusion: surface as 0 so audits catch it; never silently map to 1
-                };
-
-                // Emit the packet as one or more chords that follow the real
-                // quintic, so the live preview is curve-accurate instead of a
-                // single faceted straight line per packet.
-                spans.clear();
-                preview_chord_spans(
-                    &pkt.poly_x,
-                    &pkt.poly_y,
-                    &pkt.poly_z,
-                    PREVIEW_CHORD_FLATNESS_MM,
-                    &mut spans,
-                );
-
-                if spans.len() == 1 {
-                    if !first {
-                        moves_json.push(',');
-                    }
-                    first = false;
-                    moves_json.push_str(&format!(
-                        "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
-                        x0, y0, z0, x1, y1, z1, spd, is_ext, role_code
-                    ));
-                } else {
-                    let mut prev = (x0, y0, z0);
-                    for &(_, u1) in spans.iter() {
-                        let p = (
-                            quintic_eval(&pkt.poly_x, u1),
-                            quintic_eval(&pkt.poly_y, u1),
-                            quintic_eval(&pkt.poly_z, u1),
-                        );
-                        if !first {
-                            moves_json.push(',');
-                        }
-                        first = false;
-                        moves_json.push_str(&format!(
-                            "[{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{},{}]",
-                            prev.0, prev.1, prev.2, p.0, p.1, p.2, spd, is_ext, role_code
-                        ));
-                        prev = p;
-                    }
-                }
-                last_pos = Some([x1, y1, z1]);
+                packets_json.push('"');
+                packets_json.push_str(&packet_payload_hex(pkt));
+                packets_json.push('"');
             }
-            moves_json.push(']');
+            packets_json.push(']');
 
             let layer_event = format!(
-                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"moves\":{}}}\n",
-                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, moves_json
+                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packets\":{}}}\n",
+                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, packets_json
             );
             cb(&layer_event);
         }

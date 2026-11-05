@@ -97,6 +97,10 @@ def main():
         layer_evs = [e for e in events if e.get("event") == "layer"]
         check("progress streamed >= 200 layer events", len(layer_evs) >= 200)
         check("last layer event total_layers = 211", layer_evs and layer_evs[-1].get("total_layers") == 211)
+        pkt_layers = [e for e in layer_evs if e.get("packets")]
+        check("layer events carry production packets (hex 108B payloads), >= 200 non-empty layers",
+              len(pkt_layers) >= 200 and all(len(p) == 216 and all(c in "0123456789abcdef" for c in p)
+                                           for e in pkt_layers[:5] for p in e["packets"][:3]))
         check("terminal event = complete", events and events[-1].get("event") == "complete")
 
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)

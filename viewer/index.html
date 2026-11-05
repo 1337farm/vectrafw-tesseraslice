@@ -860,7 +860,10 @@
           <div style="margin-top:8px; display:flex; gap:6px;">
             <input type="file" id="file-stl" accept=".stl" style="display:none">
             <label for="file-stl" class="file-input-btn" style="flex:1; text-align:center; cursor:pointer;" title="Pick an .stl, slice it with vectra-cli via the local server (tools/serve.py), and load the .vir">⚙️ Slice STL → .vir…</label>
-            <button class="btn btn-secondary" id="btn-slice-benchy" style="flex:1;" title="Slice the server-side tests/fixtures/3d_benchy.stl and load the result">⚙️ Slice benchy.stl</button>
+            <button class="btn btn-secondary" id="btn-slice-benchy" style="flex:1;" title="Slice the server-side tests/fixtures/3d_benchy.stl and render it live">⚙️ Slice benchy.stl</button>
+          </div>
+          <div style="margin-top:8px;">
+            <button class="btn btn-secondary" id="btn-save-vir" style="width:100%;" disabled title="Download the .vir of the last slice (the render is already live — this only saves the file)">💾 Save last .vir</button>
           </div>
         </div>
 

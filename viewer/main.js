@@ -2642,6 +2642,19 @@ function prepareForSlice(name, estLayers, layerHeight) {
   showLoading('Slicing ' + name + ztxt + ' …');
 }
 
+function hexToBytes(hex) {
+  const b = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return b;
+}
+
+// Decode one streamed packet (hex of the exact 108-byte .vir payload) with the
+// same decoder the .vir parser uses — live geometry is bit-identical to final.
+function streamPacketToPkt(hex) {
+  const bytes = hexToBytes(hex);
+  return decodeVectraCoreQuinticPacket108(new DataView(bytes.buffer), 0);
+}
+
 // Role code (vir role table 1..=12, 0 = travel) -> viewer role key.
 function streamRoleKey(code, isExt) {
   if (!isExt || !code) return 'travel';
@@ -2682,24 +2695,51 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
 
 // Append one freshly sliced layer and render it immediately (bottom-to-top:
 // buildToolpathMeshes builds only not-yet-cached layers, in ascending order).
+// Production path: ev.packets carries the exact .vir packet payloads (hex), so
+// the live-rendered geometry IS the final geometry — no reload needed later.
 function addStreamedLayer(ev) {
   if (!streamState) return;
   const li = ev.layer | 0;
   if (li < 0 || li >= streamState.totalLayers) return;
-  const raw = ev.moves || [];
-  const moves = new Array(raw.length);
-  for (let i = 0; i < raw.length; i++) {
-    const m = raw[i];
-    moves[i] = {
-      x1: m[0], y1: m[1], z1: m[2], x2: m[3], y2: m[4], z2: m[5],
-      f: (m[6] || 0) * 60.0, // stream spd is mm/s; viewer feed f is mm/min
-      isExtrude: !!m[7],
-      role: streamRoleKey(m[8] | 0, m[7]),
-      layerIndex: li,
-      nozzleTemp: 215, partFanPwm: 0,
-      nominalWidthMm: 0.42, nominalHeightMm: streamState.layerHeight,
-      durationS: 0, ffFlags: 0
-    };
+  const moves = [];
+  if (ev.packets && ev.packets.length) {
+    let lastX = null, lastY = null, lastZ = null;
+    for (const hex of ev.packets) {
+      const pkt = streamPacketToPkt(hex);
+      const x0 = pkt.cx[0], y0 = pkt.cy[0], z0 = pkt.cz[0];
+      if (lastX !== null) {
+        const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
+        if (jumpDist > 0.05) {
+          moves.push({
+            x1: lastX, y1: lastY, z1: lastZ, x2: x0, y2: y0, z2: z0,
+            f: 9000.0, isExtrude: false, role: 'travel', layerIndex: li,
+            nozzleTemp: pkt.nozzleTemp, partFanPwm: pkt.partFanPwm,
+            nominalWidthMm: 0, nominalHeightMm: 0, durationS: jumpDist / 150.0, ffFlags: 0
+          });
+        }
+      }
+      const segs = expandSplinePacketToMoves(pkt, li, streamState.totalLayers);
+      for (const s of segs) moves.push(s);
+      lastX = pkt.cx[0] + pkt.cx[1] + pkt.cx[2] + pkt.cx[3] + pkt.cx[4] + pkt.cx[5]; // p(1) = sum of coeffs
+      lastY = pkt.cy[0] + pkt.cy[1] + pkt.cy[2] + pkt.cy[3] + pkt.cy[4] + pkt.cy[5];
+      lastZ = pkt.cz[0] + pkt.cz[1] + pkt.cz[2] + pkt.cz[3] + pkt.cz[4] + pkt.cz[5];
+    }
+  } else {
+    // Legacy preview-chord fallback (ev.moves).
+    const raw = ev.moves || [];
+    for (let i = 0; i < raw.length; i++) {
+      const m = raw[i];
+      moves.push({
+        x1: m[0], y1: m[1], z1: m[2], x2: m[3], y2: m[4], z2: m[5],
+        f: (m[6] || 0) * 60.0, // stream spd is mm/s; viewer feed f is mm/min
+        isExtrude: !!m[7],
+        role: streamRoleKey(m[8] | 0, m[7]),
+        layerIndex: li,
+        nozzleTemp: 215, partFanPwm: 0,
+        nominalWidthMm: 0.42, nominalHeightMm: streamState.layerHeight,
+        durationS: 0, ffFlags: 0
+      });
+    }
   }
   for (const m of moves) allMoves.push(m);
   parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
@@ -2760,17 +2800,17 @@ async function sliceAndLoad(file) {
       throw new Error(msg + ' — is tools/serve.py running on this port?');
     }
     const { job, out_name } = await startRes.json();
-    await streamSliceProgress(job, label, h); // renders each layer live as it is sliced
-    showLoading('Loading authoritative ' + out_name + ' …');
+    await streamSliceProgress(job, label, h); // renders each production packet live — this IS the final geometry
+    // Fetch the .vir only as a downloadable artifact; the already-rendered
+    // streamed geometry is kept (no re-parse, no reload, no double render).
     const res = await fetch('/api/slice/result?job=' + encodeURIComponent(job));
-    if (!res.ok) {
-      let msg = 'HTTP ' + res.status;
-      try { const j = await res.json(); if (j.error) msg = j.error; } catch (_) {}
-      throw new Error(msg);
+    if (res.ok) {
+      window.lastSliceVir = { name: out_name, blob: await res.blob() };
+      const sb = document.getElementById('btn-save-vir');
+      if (sb) sb.disabled = false;
+      Telemetry.log('info', 'Sliced ' + label + ' -> ' + out_name + ' (' + window.lastSliceVir.blob.size + ' bytes, live-rendered, no reload)');
     }
-    const buffer = await res.arrayBuffer();
-    Telemetry.log('info', 'Sliced ' + label + ' -> ' + out_name + ' (' + buffer.byteLength + ' bytes)');
-    loadAndDisplayFile(out_name, buffer);
+    hideLoading();
   } catch (err) {
     hideLoading();
     Telemetry.log('error', 'slice failed: ' + err.message);
@@ -2783,6 +2823,18 @@ document.getElementById('file-stl').addEventListener('change', (e) => {
   if (file) sliceAndLoad(file);
 });
 document.getElementById('btn-slice-benchy').addEventListener('click', () => sliceAndLoad(null));
+
+// Save the last sliced .vir (streamed geometry is already on screen; this only
+// downloads the artifact).
+document.getElementById('btn-save-vir').addEventListener('click', () => {
+  const v = window.lastSliceVir;
+  if (!v) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(v.blob);
+  a.download = v.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
 
 function fetchFileWithFallbacks(paths) {
   return new Promise((resolve, reject) => {
