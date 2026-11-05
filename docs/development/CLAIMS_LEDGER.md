@@ -2087,4 +2087,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-173..187
 **Parallel-with**: none
 
+### CLAIM-189: Viewer rendering/UI refinements: no layer-add animation for instantly-renderable assets, boot nozzle parked low, live thumb-follow + pulsing during slicing, slicing status in the feature badge (overlay fully gone)
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`
+**Evidence**: (1) `buildToolpathMeshes(max, ratio, instant=false)`: `instant=true` skips the 12 ms budget break and the progressive rAF stream — full synchronous build, no layer-add animation when the asset is already complete (.vir load + procedural fallback both call with `true`); animated bottom-to-top build remains only for actively streaming slices (addStreamedLayer). (2) Boot nozzle: loadAndDisplayFile now calls `updateNozzlePosition(0, 1.0)` — rests at the bottom layer/park instead of the topmost layer. (3) During slicing, addStreamedLayer sets both sliders' value per layer event (thumb rides upward in real time) and `body.slicing-active` pulses the slider thumbs + badge via `pulseGlow` keyframes (webkit+moz thumb selectors); class set in beginLiveSlice, removed on complete/error. (4) Progress overlay fully gone: `#slice-status` pill element+CSS deleted; `showLoading/hideLoading` now swap `#paf-text` via `window.__statusOverride` (e.g. "⚙ slicing… layer k/N"), and the badge's normal text is two-line `${roleName}\n${spd} mm/s` with `white-space: pre-line` (the requested clean line break in the "Solid Skin · 10 mm/s" badge). (5) smoke_viewer.cjs slice check updated to `__slicingActive===false`. Gates: `node --check` ok; dom_refs 81/99 PASS (no dangling refs after pill removal); slice_button_test PASS with new pins (instant build, slicing-active class, thumb/badge pulse CSS, badge override, pre-line, slider.value=li, updateNozzlePosition(0)); layer_order + slider_drag PASS; `sh tools/validate.sh` ALL GREEN exit 0 — smoke SMOKE-PASS both viewports (phone 390x844, tablet 1024x768), 0 errors after fixes. Note: one transient `Playback.cycleSpeed is not a function` pageerror appeared in an intermediate smoke run (mid-edit file) and was captured in target/logs/client.log by the telemetry — re-run on final HEAD is clean.
+**Depends**: CLAIM-184, CLAIM-186, CLAIM-187
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

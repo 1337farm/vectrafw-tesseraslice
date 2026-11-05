@@ -20,7 +20,21 @@ check('index.html has #file-stl accepting .stl', /<input[^>]*id="file-stl"[^>]*a
 check('index.html has #btn-slice-benchy button', /id="btn-slice-benchy"/.test(html));
 check('index.html keeps the .vir file picker', /id="file-picker"[^>]*accept="\.vir"/.test(html));
 check('centered loading overlay removed from the view (no #loading-indicator)', !/loading-indicator|loading-text/.test(html));
-check('status goes to the corner pill #slice-status instead', /id="slice-status"/.test(html) && /getElementById\('slice-status'\)/.test(js));
+check('no corner pill either (#slice-status fully removed)', !/slice-status/.test(html) && !/slice-status/.test(js));
+check('status swaps into the playback badge #paf-text via __statusOverride',
+  /function showLoading[\s\S]*__statusOverride/.test(js) && /getElementById\('paf-text'\)/.test(js));
+check('badge text has a clean line break (role newline speed) + pre-line CSS',
+  /`\$\{roleName\}\\n\$\{spd\} mm\/s`/.test(js) && /#paf-text \{[\s\S]*?white-space:\s*pre-line/.test(html));
+check('slicing pulses the badge + slider thumbs (body.slicing-active)',
+  /body\.slicing-active #playback-active-feature/.test(html) && /body\.slicing-active #v-layer-slider::-webkit-slider-thumb/.test(html));
+check('slicing-active class set on live-slice start and cleared on completion',
+  /beginLiveSlice[\s\S]*classList\.add\('slicing-active'\)/.test(js) && /classList\.remove\('slicing-active'\)/.test(js));
+check('slider thumb rides upward in real time during slicing (slider.value = li per layer event)',
+  /function addStreamedLayer[\s\S]*slider\.value = String\(li\)/.test(js));
+check('instant (non-streaming) loads skip the layer-add animation (buildToolpathMeshes(..., true))',
+  /function buildToolpathMeshes\([^)]*instant = false\)/.test(js) && /if \(!instant && performance\.now\(\)/.test(js) &&
+  /buildToolpathMeshes\(parseInt\(slider\.value\), 1\.0, true\)/.test(js));
+check('boot nozzle rests at bottom layer, not topmost', /updateNozzlePosition\(0, 1\.0\)/.test(js));
 check('main.js wires #file-stl change handler', /getElementById\('file-stl'\)\.addEventListener\('change'/.test(js));
 check('main.js wires #btn-slice-benchy click handler', /getElementById\('btn-slice-benchy'\)\.addEventListener\('click'/.test(js));
 check('main.js starts streaming jobs via /api/slice/start', /\/api\/slice\/start\?/.test(js));

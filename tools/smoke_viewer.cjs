@@ -153,7 +153,7 @@ async function runViewport(browser, port, vp) {
 
     if (process.env.SMOKE_WITH_SLICE === '1') {
       await page.click('#btn-slice-benchy');
-      await page.waitForFunction(() => window.__clientErrors === 0 && document.getElementById('slice-status').textContent === '', null, { timeout: 180000 }).catch(() => {});
+      await page.waitForFunction(() => window.__clientErrors === 0 && window.__slicingActive === false, null, { timeout: 180000 }).catch(() => {});
       result.slicedClientErrors = await page.evaluate(() => window.__clientErrors);
     }
   } catch (e) {
