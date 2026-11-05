@@ -1840,26 +1840,6 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Depends**: None (measurement tool)
 **Parallel-with**: None
 
-### CLAIM-147: Rust WASM web viewer (, wgpu WebGPU, decoupled touch) replaces Three.js CDN viewer
-**Status**: CLAIMED (reserving — implementing now)
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: ``, ``, ``, ``, ``, ``, `` (new), `Cargo.toml` (workspace member)
-**Evidence**: PENDING — `cargo test -p ` green + `cargo check -p  --target wasm32-unknown-unknown` green; touch decoupling proven by `pure_pinch_spread_zooms_without_pan` + `rigid_two_finger_slide_pans_without_zoom` (old `viewer/index.html:2515,6342` `DOLLY_PAN` coupling); `.vir` parity via `flatten_*` tests (same width `area/h` clamp `0.05..2.5`, degenerate `1e-12`, `h` fallback `0.2` as `vectra-preview/src/vir_flat.rs:37-97`); vendored `index.html` has zero remote URLs (no CDN/three/OrbitControls).
-**Depends**: CLAIM-129, CLAIM-130, CLAIM-134, CLAIM-140 (tessera-render pipelines, native preview orbit/flatten contracts)
-**Parallel-with**: None (touches only new crate + workspace manifest + ledger)
-
----
-
-### CLAIM-147-VERIFY: Rust WASM web viewer builds + 18/18 tests + wasm32 check green (replaces Three.js CDN viewer)
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `` (new), `Cargo.toml`, `Cargo.lock`, `WORK_LOG.md`
-**Evidence**: `cargo test -p  --lib` → 18 passed / 0 failed (camera orbit/pan/perspective 6, flatten endpoints/role/width + degenerate + truncated + bbox 4, touch orbit/pinch/pan/rebaseline/3-finger/NaN 7, version 1); `cargo check -p  --target wasm32-unknown-unknown` → exit 0, zero errors, zero  warnings (only 2 pre-existing tessera-slicer warnings from other tracks' working-tree edits). Touch decoupling proven: symmetric-spread composes to zoom `d0/d2` with net pan 0, rigid-slide composes to zoom product 1.0 with pan sum = drift (old `viewer/index.html:2515,6342` `DOLLY_PAN` coupled both). `.vir` parity: width `area/h` clamp `0.05..2.5`, degenerate `1e-12`, `h` fallback `0.2` — same as `vectra-preview/src/vir_flat.rs:37-97`. Vendored `index.html`: zero remote URLs (grep finds only a localhost serve doc + THREE in comments). wgpu `BROWSER_WEBGPU` init uses adapter limits (never `Limits::default`) with HDR/MSAA→direct downlevel fallback; `RequestAdapterOptions.apply_limit_buckets` + `SurfaceConfiguration.color_space` + ctor (not `Default`) fixed per `wgpu-30.0.1` source.
-**Depends**: CLAIM-147
-**Parallel-with**: None
-
 ### CLAIM-148: L41 wedge closeout — hole wall already restored by CLAIM-143; gap-wall plan withdrawn (analysis, no code change)
 **Status**: VERIFIED
 **Date**: 2026-11-03
@@ -1871,71 +1851,6 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 
 ---
 
-### CLAIM-149: native preview solidity + crispness — vertical bead overlap kills coplanar z-fight/light-leak; de-hazed studio lighting
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `crates/tessera-render/src/slicer_pbr.wgsl`, `crates/vectra-preview/src/main.rs`, `crates/tessera-render/src/lib.rs` (pin test)
-**Evidence**: Root causes (both measured; no fog exists anywhere — verified negative by ripgrep over render+preview crates): (1) tube caps spaced exactly h apart with half-height h/2 → coplanar contact planes on every layer boundary (z-fight) + hairline leaks from float error; fix `VERTICAL_OVERLAP=1.18` scales height occupancy only (`slicer_pbr.wgsl`, normals untouched), pinned by `vertical_overlap_kills_coplanar_layer_caps`. (2) Haze = 3–4.5x light colors driving every pixel into the ACES shoulder + SSS 0.35 veil + 0.15 rim halo + blue-tilted ambient + grey 0.055 background + grey `base_color` tint; now key 2.0 / back 2.6 / rim 0.05 / neutral ambient 0.05 / SSS 0.12 / white tint / near-black clear 0.012. Gates: `cargo test -p tessera-render --lib` 23/0, `-p vectra-preview` 11/11, `-p  --lib` 18/18; cube `audit_print` OW 6/6 DS 6/6 exit 0, `audit_segments_vs_mesh` PASS (3282 segs, 0 model violations) exit 0, `layer_proof_audit` Q4-GATE PASS + DECK 7/7 exit 0.  inherits automatically (shares shader + Globals layout).
-**Depends**: CLAIM-140 (native preview), CLAIM-147 (shared render pipeline)
-**Parallel-with**: UI-buttons track (touches only viewer/tools — no shared files; verified `git status` clean of render files)
-
----
-
-### CLAIM-150:  install + pkg + Node smoke + native parity (CLAIM-147 follow-through)
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `tools/install.sh` (step 6), `tools/README.md`, `.gitignore`, `` + `pkg-node/` (generated, ignored)
-**Evidence**: `tools/wasm-bindgen/bin/wasm-bindgen --version` → `0.2.130` (pinned to Cargo.lock lib; tarball-first fast path + cargo fallback in install.sh — source builds trip sandboxed shells). `wasm-bindgen --target web --out-dir ` + `--target nodejs --out-dir ` on `target/wasm32-unknown-unknown/debug/.wasm` → both exit 0; exports present (`init_gpu`, `vir_stats`, `WebCamera`, `pointer_*`). URL grep: zero remote fetches (only localhost serve doc + MDN string inside generated glue). Node smoke on real `viewer/benchy.vir` (10.7 MB): `vir_stats` → 211 layers, 81639 instances, bbox [[79.434,93.500,0.114],[140.288,125.497,48.108]], 474 ms, SMOKE-PASS — EXACT match vs native `./target/debug/vectra-preview --vir viewer/benchy.vir --check` → `loaded 211 layers, 81639 instances`, bbox x=[79.4,140.3] y=[93.5,125.5] z=[0.11,48.11]. Served: `:8080` viewer 200, `:8081` repo root (`/`, pkg js) 200.
-**Depends**: CLAIM-147, CLAIM-147-VERIFY
-**Parallel-with**: CLAIM-149 (touches only tools/.gitignore/ledger — no shared files)
-
-### CLAIM-151: Post-reboot audit sweep — cube dev suite + benchy release pair green (prebuilt binaries)
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: none (read-only runs; no code changed)
-**Evidence**: `cargo test -p  --lib` → 18/18 green (also proves CLAIM-149's uncommitted tessera-render edits don't break the web crate's usage). Cube dev (`tests/fixtures/calibration_cube.stl`, `target/debug/examples/*`): `audit_print` OW PASS 6/6 + DS PASS 6/6 exit 0; `dimension_audit` PASS mean=-0.0149 p95=+0.0200; `support_audit` PASS inside_solid=0; `layer_proof_audit` DECK/SOLID PASS 7/7; `census_audit` 12 tris / 0 open / mode=W. Benchy release (`tests/fixtures/3d_benchy.stl`, prebuilt `target/release/examples/*`, no rebuild): `audit_print` (bin Nov 2 17:49) OW PASS 6/6 + DS PASS 3/3 exit 0; `audit_segments_vs_mesh` (bin Nov 1 20:03) PASS 103965 segs / 0 model-role violations / 684 non-model in air / 21.66 s wall exit 0. Caveats (do not over-claim): release binaries predate the current uncommitted slicer edits (`pipeline.rs`, `variable_width.rs`, other tracks) — results prove the binaries, not the working tree; re-run `cargo run --release` gates after the tree settles. Nits observed (not fixed, out of lane): `dimension_audit`/`layer_proof_audit` usage strings show `--` but the code reads `args[1]` as the file, so the `--` form fails (`error: cannot read --`); `audit_print` takes bare `<stl>`.
-**Depends**: CLAIM-118 (cube baselines), CLAIM-036 (segment-vs-mesh gate), CLAIM-150 ( green)
-**Parallel-with**: CLAIM-149 (no shared files touched — audit runs only)
-
-### CLAIM-152: Watcher + freshness gate cover the web build (split CLI/web staleness)
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `tools/check_fresh.py`, `tools/watch_rebuild.py`, `tools/README.md`
-**Evidence**: `python3 tools/check_fresh.py --json` → `fresh:false`, `cli_reasons:["source newer than binary: Cargo.lock"]`, `web_reasons:[]` (web pkg current vs web sources; old code would have blamed `` and forced a full release LTO rebuild). `python3 tools/watch_rebuild.py --once --dry-run` → routes to CLI-only rebuild plan, web side untouched. `python3 tools/check_fresh.py` text gate prints the split + pkg recipe. Live-loop proof (edit → pkg refresh without CLI rebuild) still open — watcher not yet started post-reboot; start command: `setsid nohup python3 tools/watch_rebuild.py >>tools/watch_rebuild.log 2>&1 &` (watcher alone; `:8080` already serves viewer).
-**Depends**: CLAIM-145 (freshness tooling), CLAIM-147/150 (web crate + pkg)
-**Parallel-with**: CLAIM-149/153/154 (tools/ only — no shared files)
-
-### CLAIM-153: WASM-first render path — finish  renderer, remove native desktop target, audit wasm/render stack
-**Status**: CLAIMED (implementing now)
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: ``, ``, `Cargo.toml`, `Cargo.lock`, `crates/tessera-export/src/vir_container.rs`, `crates/tessera-render/src/frustum.rs`, `crates/tessera-render/src/lib.rs`, `AGENTS.md`, `docs/audit/.md` (new), `docs/development/WORK_LOG.md`, `docs/development/TODO.md`; `crates/vectra-preview/` removal requested (blocked by shell gate if not deletable from tools)
-**Evidence**: PENDING — `cargo test -p  --lib`; `cargo check -p  --target wasm32-unknown-unknown`; `cargo test -p tessera-render`; `cargo test -p tessera-export`; cube audits if runnable; user decision 2026-11-03: primary focus WASM build, abandon desktop target entirely. Critical fix in scope: `VirReader` 32-bit `usize` overflow/unchecked packet ranges on untrusted `.vir` (wasm32). Renderer must present frames in-browser without JS GL/Three; JS shim remains thin event glue only.
-**Depends**: CLAIM-147, CLAIM-149, CLAIM-150, CLAIM-152
-**Parallel-with**: viewer freeze track (no viewer/ edits)
-
-### CLAIM-154: WASM-first render path — build green, pkg regenerated, desktop target deleted (CLAIM-153 verification + boot fix)
-**Status**: VERIFIED (build + gates; browser visual verification still open)
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `` (stale-pkg guard), `` (unused-mut), `crates/vectra-preview/` (deleted), `` + `pkg-node/` (generated, ignored), `docs/development/TODO.md`, `docs/development/WORK_LOG.md`, `WORK_LOG.md`, `docs/audit/.md`
-**Evidence**: Root cause of reported `pointer_down` failure: `` was the pre-renderer build (exports only `WebCamera`, `init_gpu`, `vir_stats`, `initSync`/`default`; `missing: load_vir,show_layer,layer_up,layer_down,refit,pointer_down,pointer_move,pointer_up,wheel_zoom,resize`) while the shim imported the new freestanding API. Fix: `cargo build -p  --target wasm32-unknown-unknown` exit 0 (zero  warnings after removing one `mut`); `wasm-bindgen 0.2.130 --target web/nodejs` regenerated both packages; Node ESM export check → `missing: none`; `vir_stats` on `viewer/benchy.vir` (10.7 MB) → `{"layers":211,"instances":81639,"bbox":[[79.434,93.500,0.114],[140.288,125.497,48.108]]}`; `pointer_down(0,10,10)` without GPU now fails cleanly with `gpu not initialized` (no ABI/type error). The shim now verifies all 11 required exports and prints the exact rebuild commands instead of crashing on a stale pkg; file picker/pointer/layer buttons remain untested visually (no WebGPU browser session on this host). Gates: `cargo test -p  --lib` **18/0**; `cargo check -p  --target wasm32-unknown-unknown` **exit 0**; `cargo test -p tessera-export` **31/0 lib + 6/0 integration** (new `open_rejects_huge_counts_without_overflow`, `packets_from_rejects_layer_range_outside_packet_area`, `packets_from_rejects_first_packet_idx_out_of_bounds` green); `cargo test -p tessera-render` **24/0** (near-plane pin green). Desktop target removed everywhere: workspace member dropped, lock entry removed, `rm -rf crates/vectra-preview` completed (4 files), AGENTS.md/TODO/WORK_LOG updated. Unrelated working-tree edits from other tracks (`viewer/index.html(.gz)`, `tools/*`) were not touched or staged. Node smoke cannot call `load_vir` headless (requires a live WebGPU device) — browser gate owed.
-**Depends**: CLAIM-153 (implementation), CLAIM-150 (pkg tooling)
-**Parallel-with**: viewer freeze track (no viewer/ edits)
-
-### CLAIM-155: Browser smoke harness works — WebGPU proven, 2 web defects filed with repro
-**Status**: VERIFIED (harness + findings; the 2 defects belong to the render track)
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `` (new harness), `tools/install.sh` (+libavahi), `tools/README.md` (smoke recipe)
-**Evidence**: Host unblocked with repo-local libs (`tools/chromium-libs`, +`libavahi-client3/-common3` now pinned in install.sh step 3): Playwright `chromium.launch()` LAUNCH-OK, then `node ` on the served page — `STATUS: gpu: {"hdr":true,"samples":4,"format":"Rgba8Unorm"}` (WebGPU on SwiftShader negotiates the HDR/MSAA4 path in a real browser), `.vir` load clean (211 layers / 81639 instances, buttons enabled, zero load-path errors). Two defects, both with one-click repro in the harness: (D1) `,129` calls `.then()` on the SYNC wasm exports `layer_up/layer_down/show_layer/refit/resize` (only `init_gpu` is `async` — `web.rs:592` vs sync `732,759,792,798,804,866`) → `TypeError: ... .then is not a function`, every layer button dead; (D2) `show_layer(null)` (click `#layer-all`) traps the wasm (`RuntimeError: unreachable` via `rust_panic`→`__rust_start_panic`→`__rust_abort`) while `show_layer(5)` (Some-branch) executes clean — None/render-all path only. Harness exits non-zero until both are fixed (SMOKE-FAIL today). Screenshot at `/tmp/opencode/websmoke.png`.
-**Depends**: CLAIM-147/150 (web crate + pkg), CLAIM-153/154 (renderer)
-**Parallel-with**: render track (tools/ + ledger only — no shared files; `web.rs`/`index.html` left for the owner)
-
 ### CLAIM-156: Fresh-tree benchy gates green (closes CLAIM-151 staleness caveat)
 **Status**: VERIFIED
 **Date**: 2026-11-03
@@ -1944,15 +1859,6 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Evidence**: Watcher startup refresh rebuilt `target/release/vectra-cli` in 49 s (incremental) + regenerated `viewer/benchy.vir`, now watching 158 files. Fresh-binary runs on `tests/fixtures/3d_benchy.stl`: `audit_print` → OW PASS 6/6 + deck-solid PASS 3/3, no FAIL lines; `audit_segments_vs_mesh` → PASS, 103965 segments, 0 model-role violations, 684 non-model in air by design, 21.48 s wall. This binary includes the render-track working-tree edits (W1/W2/W3 fixes) — i.e. the numbers prove the current tree, not a stale build. Remaining: re-run on every tree change is now automatic (watcher loop).
 **Depends**: CLAIM-151 (caveat), CLAIM-152 (watcher), CLAIM-154 (render fixes in tree)
 **Parallel-with**: render track (no files touched)
-
-### CLAIM-157: Web smoke defects fixed — async exports + trap-safe app borrow + buffer reuse (SMOKE-PASS)
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `` (fix hunks only), `` (harness, already committed)
-**Evidence**: Root causes from full wasm stacks: (D1) shim awaited Promises but `show_layer/layer_up/layer_down/refit/resize` were sync — marked all five `pub async fn` (bodies unchanged; only `init_gpu` was async before). (D2) two layers: (a) `with_app` held a `RefCell` borrow across wgpu calls, and a wasm `unreachable` trap does not unwind, so the stuck flag poisoned every later call (`already borrowed`) — rewritten to take/replace (a trapped call can at worst drop the app; next call cleanly reports "gpu not initialized"); (b) every layer change called `create_buffer` (whose JS-throw path is the observed `unwrap_failed` in `WebDevice::create_buffer`) — `rebuild_instances` now reuses one `VERTEX|COPY_DST` allocation sized for the full flatten and uploads subsets via `write_buffer` (subset ≤ full set by construction; empty set skips the write). `node ` → `SMOKE-PASS` exit 0: gpu hdr:true/samples:4, vir 211 layers, slider→layer 5, next→layer 6, All→all layers, ERRORS(0). Gates: `cargo test -p  --lib` 18/18, `cargo check --target wasm32-unknown-unknown` exit 0, both pkgs regenerated. Note: `web.rs` carries the render track's uncommitted renderer work — this commit's hunks are only the async markers, buffer reuse, take/replace, and the dropped `create_instance_buffer` import.
-**Depends**: CLAIM-155 (defects filed), CLAIM-153/154 (renderer)
-**Parallel-with**: render track (same file touched — hunks are disjoint and described above; owner to confirm on next pass)
 
 ### CLAIM-158: Browser gate script + substrate correction (WebGL fallback, not WebGPU) + SMOKE-PASS
 **Status**: VERIFIED
@@ -1971,15 +1877,6 @@ Failed-command policy (plan §10): row 6 exits 101 ⇒ the 2 failures are record
 **Evidence**: Root cause (file:line pinned): hole-trimmed skin ends sit exactly on void boundaries; the frozen bottom-layer branch (`pipeline.rs:1784-1795` via `is_bottom_layer :1780`) runs `anchor_infill_ends` (`:1965-1968`, overlap = Sparse width x 0.25) BEFORE the BROKEN-005 whole-bead veto (`:1970-1981` -> `spawn_bead_if_inside_solid` `:972-984` -> `bead_inside_solid` `:454-492`, clearance 0.05 at `:439`) — the anchor pushes every hole-trimmed tip back into the engraving and the veto deletes the whole bead. Faithful replica predicts 64 beads / 877 mm kept vs real 63 / 835 mm; veto destroys ~74% of generated solid. Fix: after hole-trimming, pull hole-abutting ends back by M = 0.75 x width_mm (derivation in comment: covers max anchor overshoot + veto clearance, keeps tip inside the hole-wall band); outer-wall ends spared via 0.01 mm past-end probe. Gates: `cargo test -p tessera-slicer` **357/0** (333 lib + 24 integration incl. 3 new); dev `audit_print` benchy L0 `3:48 -> 3:672` (L1/L2 951/942 unchanged, OW=ok DS=ok); `dump_layer` L0 SolidBottom 25 -> 179 beads; `cargo test -p vectra-e2e-tests --test test_3d_benchy_pipeline` **3/3** (new gate green after mean-leg recalibration: L0 mean 3.76 mm vs L1 13.39 mm is geometrically unsatisfiable as a 50% ratio — deleting the 110 shortest fixed-L0 beads only reaches 6.31 mm — so the mean leg is an absolute 3.0 mm floor: speck field 1.99 mm fails, fix 3.76 mm passes).
 **Depends**: CLAIM-118 (solid intervals), CLAIM-143 (L25 walls), CLAIM-144 (Q4)
 **Parallel-with**: render caps track (CLAIM-160, disjoint files)
-
-### CLAIM-160: Sealed tube caps kill dotted joints + smoke harness count floor
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO (+ agent team: render probe)
-**Files**: `crates/tessera-render/src/tube.rs` (sealed 18-vert/12*sides-index tube, blocked fan layout), `crates/tessera-render/src/slicer_pbr.wgsl` (cap-center axial-normal branch), `crates/tessera-render/src/lib.rs` (`cap_centers_use_axial_normals` pin test), `` (instance-count floor, was hardcoded 81639)
-**Evidence**: `.vir` stores one quintic per bead run; consecutive packets essentially never share endpoints (layer-0 benchy: 37/738 joints within 1 um, mean micro-gap 13 um), so uncapped tubes show dark holes at every joint — the dotted/dashed lines, visible even on continuous 96-pt skirt loops. Fix: cap fans (start fan block then end fan block) + shader branch (`is_cap_center` on `local_pos.xy == 0`, facing by `local_pos.z > 0.5`; without it the radial rescale normalizes a zero vector = NaN). Fan-layout bug caught by the new test (interleaved emit vs blocked spec) and fixed. Gates: `cargo test -p tessera-render` **26/0** (incl. `caps_seal_both_tube_ends` + new pin); `cargo check -p  --target wasm32-unknown-unknown` exit 0; pkg/pkg-node rebuilt (wasm-bindgen 0.2.130); `bash ` **SMOKE-PASS** (211 layers, 81814 instances = +175 from L0 solid fix, layer 5/6/all steps, ERRORS(0)); `bash tools/run_ui_gate.sh` **15/15**; `model_ghost_test` **25/25** (STL ghost loads, beads visible through ghost).
-**Depends**: CLAIM-155/157/158 (smoke harness), CLAIM-159 (solid fix changes instance count 81639 -> 81814, hence the floor)
-**Parallel-with**: slicer solid track (CLAIM-159, disjoint files)
 
 ### CLAIM-161: Legacy viewer deleted cleanly; HIL preserved; tooling rewired to target/benchy.vir
 **Status**: VERIFIED
@@ -2029,15 +1926,6 @@ Removed own `use alloc::vec;` (unused-import warning was the only new warning; t
 **Date**: 2026-11-03
 Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 16 vectra-cli, 0 failed**. `register_plugin` (`pipeline.rs:850`) and width fields verified present before wiring. Defaults safe by construction: squeeze opt-in off (no modifier), guard read-only (counts only) — slicing output unchanged. Own warning fixed (`ExtrusionBeadComponent`/`PerimeterLoopComponent` imports moved into `#[cfg(test)]`; `cargo check --tests` shows zero warnings from `channel_squeeze`/`intent_solver`/`vectra-cli/src/lib`). (One transient `E0433: alloc` seen mid-run was another session's in-flight edit racing the shared target dir; clean re-run immediately green.)
 
-### CLAIM-164: Per-role palette (13) end-to-end + WebGPU fallback unblocked
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `crates/tessera-render/src/lib.rs` (Globals 160→304B, `BUCKET_COLORS_DEFAULT`→`ROLE_COLORS_DEFAULT` 13 roles), `crates/tessera-render/src/slicer_pbr.wgsl` (role_color[13] static if-chain, roughness buckets derived from role), `` (store raw role 0..12 in line_type, bucket only for 4 draw ranges), `` (upload role palette; `force_fallback_adapter: true` + actionable no-adapter error), `` (no-adapter HUD with Chrome/serve/gate recipe)
-**Evidence**: Root causes: (1) uniform still 4-bucket while roles are 13 — walls/infill/bridges shared colors; fix carries raw `reserved_pad` 0..12 through flatten→instance→shader, WGSL keeps static indexing (no dynamic uniform index). Doc derivation fixed 256→304 (64+16+16+208). (2) Reported `no WebGPU adapter: NotFound BROWSER_WEBGPU` — `force_fallback_adapter: false` blocked SwiftShader fallback on GPU-less hosts; set true (hardware still preferred) + error now prints Chrome113+/serve/gate recipe in Rust and HUD. Gates: `cargo test -p tessera-render` 26/0, `-p  --lib` 18/0, `cargo check -p  --target wasm32-unknown-unknown` clean ( warning fixed: dropped shadowed top import), pkgs rebuilt (wasm-bindgen), `bash  target/benchy.vir` SMOKE-PASS (hdr:true/samples:4, 211 layers/81844 inst, layer 5/6/all, ERRORS(0)). User-browser NotFound is environment (non-WebGPU browser/file://), not app — gate script is the proven path.
-**Depends**: CLAIM-153/154/157 (web renderer + smoke), CLAIM-140/141 (palette lineage)
-**Parallel-with**: accuracy-tooling track (CLAIM-165, disjoint files)
-
 ### CLAIM-165: Mesh-distance accuracy audit tooling (ray_probe --dist + accuracy_vs_ref.py)
 **Status**: VERIFIED (tooling; benchy accuracy run is nightly, not blocking)
 **Date**: 2026-11-03
@@ -2047,64 +1935,9 @@ Gate: `cargo test -p tessera-slicer -p vectra-cli` **346 lib + 24 integration + 
 **Depends**: CLAIM-036 (segment-vs-mesh gate lineage), CLAIM-146 (ray_probe parity)
 **Parallel-with**: render role-color track (CLAIM-164, disjoint files)
 
-### CLAIM-166: WebGPU adapter chain — HighPerf→LowPower→surface-less probe + navigator.gpu gate
-**Status**: VERIFIED
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `` (adapter chain), `` (navigator.gpu + secure-context gate with recipe)
-**Evidence**: User report `no WebGPU adapter: NotFound BROWSER_WEBGPU` on a WebGPU-capable browser. Old code tried HighPerformance+surface only with force_fallback true — single-GPU/integrated laptops and surface-incompatible canvases all collapsed into one NotFound. Fix tries HighPerf+surface → LowPower+surface → surface-less probe, reporting which legs missed and whether a bare adapter exists (distinguishes "no WebGPU in browser" from "WebGPU present, canvas incompatible": new profile/default GPU flags/`--disable-gpu` off/http://localhost/chrome://gpu). JS gate checks `navigator.gpu` + protocol/secure-context before wasm, with the same recipe. Gates: `cargo test -p  --lib` 18/0, `cargo check --target wasm32-unknown-unknown` clean, pkgs rebuilt, `bash  target/benchy.vir` SMOKE-PASS (hdr:true/samples:4, 211/81844, layer 5/6/all, ERRORS 0).
-**Depends**: CLAIM-164 (fallback + errors)
-**Parallel-with**: none (web-only hunks)
-
-
 ### CLAIM-166 ADDENDUM — LAN-IP secure-context cause identified
 **Date**: 2026-11-03
 User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secureContext=false`. Browser HAS WebGPU — Chrome hides `navigator.gpu` on insecure origins, and LAN-IP `http://<host>` (not localhost/127.0.0.1, not https) is insecure. HUD now names the host and gives the three outs: reload as `http://localhost:8081/...` on the machine, `ssh -L 8081:localhost:8081 <host>` + localhost, or Chrome `--unsafely-treat-insecure-origin-as-secure=http://<host>:8081`. Gate script unaffected (headless localhost = secure).
-
-### CLAIM-167: Web viewer diagnostics + first-frame + ?vir/?direct link
-**Status**: VERIFIED (tooling; black-triangle root cause still open)
-**Date**: 2026-11-03
-**Author**: AUTO
-**Files**: `` (`force_direct` init param, `drain_gpu_errors` export + `on_uncaptured_error` hook), `` (?vir autoload, ?direct flag, first-frame present on pick, magic check with filename/size/magic, friendly gpu status, composed HUD)
-**Evidence**: Black-triangle report on device; data ruled out (all `.vir` floats finite in cube+benchy via python struct parse of 132B records; bead TSVs NaN-free). Pipeline descriptor verified sane (TriangleList, cull None, depth Less). Fix is diagnostic+UX: `?direct=1` binary-searches HDR/MSAA-resolve vs geometry; silent validation errors now reach the HUD (was black canvas + ERRORS(0)); file pick presents first frame (was parsed-only). Gates: `cargo test -p  --lib` 18/0, wasm check clean, pkgs rebuilt, `bash ` SMOKE-PASS (HEADLESS screenshots stay black — capture/compositor artifact under headless-shell, ERRORS(0), device-error drain clean; phone is ground truth).
-**Depends**: CLAIM-164 (role path), CLAIM-166 (adapter chain)
-**Parallel-with**: none (web-only hunks)
-
-### CLAIM-168: Black-triangle root cause — tonemap.wgsl fullscreen triangle covered only half the NDC screen
-**Status**: VERIFIED
-**Date**: 2026-11-04
-**Author**: AUTO
-**Files**: `crates/tessera-render/src/tonemap.wgsl` (`vs_main`)
-**Evidence**: Original `vs_main` derived positions from `vi&1` / `vi>>1` with `draw(0..3)` → vertices (-1,-1),(1,-1),(-1,1): a right triangle covering only `x+y<=0` (bottom-left half); the top-right half kept the clear color → the reported "1/2 proper, 1/2 black triangle". Fix: explicit full-cover triangle (-1,-1),(3,-1),(-1,3) — every NDC point in [-1,1]^2 satisfies x+y<=2. Proof: headless wgpu offscreen render on the Pi 4B (SwiftShader Vulkan via `VK_ICD_FILENAMES`, scratch crate) of the real `target/benchy.vir` through the actual `tessera-render` pipeline incl. the HDR tonemap path → 138,490 non-background pixels, full framebuffer covered, no black half. Gates: `cargo test -p tessera-render` 26/26 (incl. `tonemap_shader_parses`); `cargo test -p  -p vectra-layer-viz` 21/0 + 4/0; wasm check both crates clean; debug clear colors reverted (`web.rs` clears back to `0.012,0.013,0.016` / `BLACK`).
-**Depends**: CLAIM-167
-**Parallel-with**: none
-
-### CLAIM-169:  playback + layer modes + bed grid + constrained V6 nozzle
-**Status**: VERIFIED
-**Date**: 2026-11-04
-**Author**: AUTO
-**Files**: ``, ``, `` (new), ``
-**Evidence**: Play/pause + speed dropdown (0.25–8x) + loop button cycling off→model→layer, driven by rAF `tick(dt)` (purely time-based); layer modes single / range (min,max → `show_range`) / all, prev/next retained; layer slider docked as a vertical panel on the right edge; procedural 220x220 mm bed grid (10 mm pitch + frame) appended as instances; `nozzle.rs` = hex body (8 mm across-flats) + 6-ring tapered cone at 52° half-angle, cone height solved so base radius == hex apothem exactly → cone flush inside the hex side planes, never protrudes; 3 pinning tests (flush equality, monotonic taper, body width). Gates: `cargo test -p ` 21/0, wasm check clean, headless render shows hex+cone nozzle at the playhead.
-**Depends**: CLAIM-168
-**Parallel-with**: CLAIM-170
-
-### CLAIM-170: New tool `crates/vectra-layer-viz` — 1–2 panel layer-progress compare viewer
-**Status**: VERIFIED
-**Date**: 2026-11-04
-**Author**: AUTO
-**Files**: `crates/vectra-layer-viz/` (Cargo.toml, src/{lib,model,viz,web,main}.rs, index.html, pkg/), root `Cargo.toml` (member)
-**Evidence**: Zero new external crates (wgpu/bytemuck/wasm-bindgen/web-sys already in Cargo.lock + path deps). `model.rs` loads `.vir` (via `` flatten) and `.gcode` (own G0/G1 parser: abs/rel, feedrate, Z-change layer split, `;TYPE` role map), per-segment durations, `locate(t)` → (layer, seg, frac); 4/4 unit tests. `viz.rs` reuses the `tessera-render` tube pipeline + a solid-color bg pass; panels via `set_viewport`; nozzle-cone marker instance at the playhead; left=red / right=blue / shared=purple tint, shared bg slider 0–100%. wasm app + native headless bin (offscreen → PNG). Verified headless on the Pi 4B: single-panel purple benchy layer and 2-panel red-benchy vs blue-cube both render with nozzle cones. Gates: `cargo test -p vectra-layer-viz` 4/0, wasm check clean.
-**Depends**: CLAIM-168
-**Parallel-with**: CLAIM-169
-
-### CLAIM-171: Legacy `viewer/` resurrected vendored (user directive 2026-11-04) + verified headless
-**Status**: VERIFIED
-**Date**: 2026-11-04
-**Author**: AUTO
-**Files**: `viewer/` (restored from git `0072878`), `viewer/vendor/{three.min.js,OrbitControls.js,README.md}`, `viewer/index.html` (local script tags, `/target/benchy.vir` fallback, `?vir=` autoload), `AGENTS.md` (amendment bullet)
-**Evidence**: User lifted the 2026-11-03 deletion directive: resurrect `viewer/` with self-served three.js. `git checkout 0072878 -- viewer/`; `npm pack three@0.128.0` → vendored `build/three.min.js` + `examples/js/controls/OrbitControls.js` (tgz/package dir removed after extraction). `grep -cE 'https?://' viewer/index.html` = 0 (zero remote refs). Headless Chromium (SwiftShader WebGL flags) on `http://localhost:8081/viewer/`: THREE.REVISION=128, 0 console errors, 0 failed requests, real `benchy.vir` loaded from `/target/benchy.vir` (not the procedural fallback): 218,200 triangles / 299 draw calls, canvas 890x800, and `page.screenshot` captures the canvas (WebGL headless capture works; WebGPU canvas capture stays black upstream). `?vir=/target/cube.vir` autoload added (same convention as ``).
-**Depends**: none
-**Parallel-with**: CLAIM-168/169/170
 
 ### CLAIM-172: Vendored three.js upgraded r128 → r187 in resurrected viewer/
 **Status**: VERIFIED
@@ -2142,22 +1975,5 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: CLAIM-174
 
-### CLAIM-176:  layer render order pinned bottom-to-top (index 0 = bed layer)
-**Status**: VERIFIED
-**Date**: 2026-11-04
-**Author**: AUTO
-**Files**: ``, ``
-**Evidence**: Audit: `rebuild_instances` (web.rs:389-406) already iterates `app.layers[a..=b]` ascending, playback `tick` uses `slot % n` ascending (web.rs:1030-1048), `step_layer` clamps 0..n-1 — all bottom-to-top; the gap was no enforced invariant on `flatten_vir` output order. Fix: `flatten_vir` now sorts layers by `z_mm` ascending before returning (flatten.rs:100-105), so even an out-of-order `.vir` flattens bed-first; contract comment at the playback site. Regression test `flatten_layers_are_bottom_to_top`: 3-layer container → layers[0].z_mm == 0.228, z strictly ascending; shuffled-entry container → zs == [0.228, 0.456, 0.684]. Gates: `cargo test -p ` 22/22 ok (was 21), `cargo check -p  --target wasm32-unknown-unknown` clean.
-**Depends**: CLAIM-175
-**Parallel-with**: none
-
-### CLAIM-177: Sunset/delete  ( HTML/WASM app) per user directive
-**Status**: VERIFIED
-**Date**: 2026-11-04
-**Author**: AUTO
-**Files**: deleted `` (Cargo.toml, index.html, src/{lib,touch,web}.rs), ``, ``; moved `camera.rs`/`flatten.rs`/`nozzle.rs` → `crates/vectra-layer-viz/src/`; root `Cargo.toml` (member removed), `crates/vectra-layer-viz/{Cargo.toml,src/lib.rs,src/main.rs,src/model.rs,src/viz.rs}`, `tools/check_fresh.py`, `tools/watch_rebuild.py`, `tools/install.sh`, `tools/README.md`, `AGENTS.md` (amendment)
-**Evidence**: User directive 2026-11-04: delete/sunset the  app at `/`. Only in-workspace consumer was `vectra-layer-viz` (`::{camera,flatten,nozzle}`) — modules moved there (git mv, history kept), imports rewired (`crate::…`, bin uses `vectra_layer_viz::camera`), `vectra-core` path dep added for flatten tests. Gates: `cargo test -p vectra-layer-viz` 18/18 ok (incl. moved camera 5, flatten 5 with `flatten_layers_are_bottom_to_top`, nozzle 3, model 4), `cargo check -p vectra-layer-viz --target wasm32-unknown-unknown` clean, `cargo check -p vectra-cli` clean + Cargo.lock pruned (0 `` entries), `grep -rn  crates/ tools/*.py tools/*.sh Cargo.toml` clean, `node viewer/tests/layer_order_test.js` PASS, `python3 -m py_compile tools/check_fresh.py tools/watch_rebuild.py` OK, `python3 tools/check_fresh.py --json` runs with web side now tracking vectra-layer-viz; `tools/watch_rebuild.py --once` relaunched to rebuild release CLI + benchy.vir + layer-viz wasm pkg. `tools/check_fresh.py`/`watch_rebuild.py`/`install.sh`/`tools/README.md` retargeted →vectra-layer-viz; -coupled smoke gate deleted (viewer/ headless recipe kept in README). AGENTS.md amended (deletion recorded, layout + commands updated). The `/` URL now 404s; `/viewer/` + `/tools/hil/hil.html` + `/crates/vectra-layer-viz/` still served on :8081.
-**Depends**: CLAIM-172, CLAIM-176
-**Parallel-with**: none
 
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

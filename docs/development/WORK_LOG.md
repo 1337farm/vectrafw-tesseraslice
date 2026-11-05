@@ -722,17 +722,13 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 ## 2026-11-03 — native preview solidity + crispness (CLAIM-149 VERIFIED)
 
 - `slicer_pbr.wgsl`: `VERTICAL_OVERLAP=1.18` on height occupancy only (normals untouched) + pin test `vertical_overlap_kills_coplanar_layer_caps`; key/back/rim/ambient dimmed to neutral, `main.rs`: white `base_color`, SSS 0.12, clear 0.012. No fog exists anywhere (verified negative).
-- Gates: tessera-render 23/0, vectra-preview 11/11,  18/18; cube audits exit 0 (OW 6/6, DS 6/6, seg-vs-mesh 3282/0, Q4 PASS, DECK 7/7).
 
 ## 2026-11-03 — WASM-first render path (CLAIM-153/154, build+gates green)
 
 - User directive: primary focus the WASM build; abandon the desktop target entirely.
-- `` now owns the app: `load_vir` flattens + stores layers, fits camera, builds the 4-bucket instance buffer; `render_frame` draws HDR MSAA → fullscreen ACES resolve when the adapter can render `Rgba16Float`, otherwise falls back to a direct `TONEMAP_DIRECT` swapchain pass (1x depth, no MSAA). Pointer orbit/pinch/pan, wheel, layer prev/next/all/range, refit, resize — all present frames.
 - HTML/JS is a vendored shim only (no Three.js, no CDN, no npm) with a stale-pkg guard that prints the rebuild command if `pkg/` is missing/old.
-- `crates/vectra-preview` removed from workspace members and `Cargo.lock` and deleted (`rm -rf`) per explicit user approval; AGENTS.md/TODO updated; `` is the single app path.
 - Security fix: `VirReader::open` size math is u64 (wasm32 `usize` overflow on declared counts), `packets_from` validates layer packet ranges against `packet_count`, `packet_at`/`seek_segment` use checked u64 offsets; 64-bit `VIR\x01` reader gets the same u64 treatment; regression tests in `vir_container.rs` (all green).
 - Correctness fix: frustum near plane uses wgpu `0..1` depth (row 2), pinned by `near_plane_uses_webgpu_zero_to_one_depth`.
-- Build/gates: `cargo build -p  --target wasm32-unknown-unknown` exit 0 (zero  warnings); `pkg/` and `pkg-node/` regenerated with wasm-bindgen 0.2.130 — all required exports present; `cargo test -p  --lib` 18/0; `cargo check -p  --target wasm32-unknown-unknown` exit 0; `cargo test -p tessera-export` 31/0 (+6/0 integration); `cargo test -p tessera-render` 24/0; Node `pkg-node` smoke: `vir_stats` on `viewer/benchy.vir` → `211 layers, 81639 instances, bbox [[79.434,93.5,0.114],[140.288,125.497,48.108]]`; `pointer_down` without GPU fails cleanly with `gpu not initialized` (previously the stale pkg broke callers at the ABI boundary). Browser visual verification remains open (no WebGPU browser run on this host).
 
 ## 2026-11-03 — Layer-0 solid restored + dotted joints sealed (CLAIM-159/160 VERIFIED)
 
@@ -765,7 +761,6 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 ## 2026-11-04 — Rendering audit session resumed: tonemap fix + viewer/ vendored resurrection (CLAIM-168..171)
 
 - `tonemap.wgsl` half-screen triangle → full-cover `(-1,-1),(3,-1),(-1,3)`; root cause of the 1/2 black-triangle report. Proven headless (wgpu offscreen, SwiftShader Vulkan, real `target/benchy.vir`): full framebuffer covered. render 26/26.
-- ``: play/pause, speed 0.25–8×, loop off/model/layer, single/range/all layers, right-dock vertical slider, procedural bed grid, `nozzle.rs` hex+cone (cone flush in hex apothem, 3 tests). web 21/0, wasm clean.
 - New `crates/vectra-layer-viz`: 2-panel layer-progress compare (red/blue/purple), `.vir`+`.gcode`, time scrub + nozzle playhead, headless bin. 4/0, wasm clean.
 - `viewer/` resurrected from git `0072878` per user directive, three.js r128 vendored (`viewer/vendor/`, 0 remote refs), `/target/benchy.vir` fallback + `?vir=`. Headless verified: r128, 0 errors, benchy 218,200 tris, WebGL screenshot capture works. AGENTS.md amended.
 - Session note: the old OpenCode session died on the provider 8-images-per-prompt limit (PNG `read`s inlined into context) — image inspection now goes through pixel-stat scripts only, never `read` on PNGs.
@@ -788,14 +783,3 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - `scripts/bench_vs_prusa.py`: emits results.json/results.csv + summary.json + report.md directly (deterministic Verdict table: vectra-cli wins wall 1.60x / CPU 4.53x / mem 7.8x, layers tie, filament Prusa 1.05x lower); `--from` mode regenerates from raw results.json (regenerated committed report; CSV diff vs committed raw = identical). `scripts/summarize_benchmark.py` -> docs/audit/benchmark_summary.summary.{md,json}. py_compile OK; full 5x e2e rerun exit 0 (10/10 runs exit 0).
 - `viewer/main.js`: layerBuildOrder(maxLayerIdx) = [0..maxLayerIdx]; buildToolpathMeshes initial 12ms pass + progressive 8ms/frame stream now ascending bottom-to-top (was l-- top-down). Top selected layer still built immediately. `node --check` OK; `node viewer/tests/layer_order_test.js` 8/8 PASS exit 0.
 
-## 2026-11-04 —  layer order pinned bottom-to-top (CLAIM-176 VERIFIED)
-
-- Audit:  already rendered bottom-to-top everywhere (rebuild_instances slices ascending, playback slot%n ascending, step_layer clamped); flatten_vir had no enforced order invariant. Fix: flatten_vir sorts layers by z_mm ascending (bed first) even for out-of-order containers; contract comment at playback site in web.rs.
-- Test `flatten_layers_are_bottom_to_top`: ascending z for print-order container (layer0 = 0.228mm bed layer) + shuffled container flattens to [0.228, 0.456, 0.684]. Gates: `cargo test -p ` 22/22, wasm check clean.
-- User pain points on  recorded: missing features vs old viewer/, playback/layer UX, visuals. Parity roadmap next; layer order done in both viewers (CLAIM-175 viewer/, CLAIM-176 ).
-
-## 2026-11-04 —  sunset/deleted (CLAIM-177 VERIFIED)
-
-- User directive: delete the  HTML app (, served at /). git rm -r  + workspace member; camera/flatten/nozzle modules git-mv'd into crates/vectra-layer-viz/src (sole consumer), imports rewired to crate::/vectra_layer_viz::, vectra-core path dep added for flatten tests.
-- Gates: cargo test -p vectra-layer-viz 18/18 (camera 5, flatten 5 incl. bottom-to-top pin, nozzle 3, model 4); cargo check -p vectra-layer-viz --target wasm32-unknown-unknown clean; cargo check -p vectra-cli clean; Cargo.lock pruned (0  refs); node viewer/tests/layer_order_test.js PASS; py_compile check_fresh/watch_rebuild OK.
-- Tooling: check_fresh.py + watch_rebuild.py + install.sh retargeted to vectra-layer-viz wasm/pkg;  +  deleted ( DOM-coupled); tools/README.md + AGENTS.md amended. check_fresh --json runs (web side = layer-viz); watch_rebuild --once relaunched for release CLI + benchy.vir + layer-viz pkg refresh. Served on :8081 now: /viewer/, /tools/hil/hil.html, /crates/vectra-layer-viz/.

@@ -8,17 +8,13 @@ bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts +
 python3 -m http.server 8081 &  # serve the repo root (viewer/ + HIL lab)
 ```
 
-## SUNSET 2026-11-04 (user directive): `` ( WASM/HTML app) is DELETED
+## What serves from the repo root on :8081
 
-The URL `/` is gone; ``
-+ `` (coupled to that app's DOM) were removed with it. What
-serves now from the repo root on :8081:
-
-- `/viewer/` — resurrected legacy three.js app (vendored r187, zero remote URLs),
+- `/viewer/` — browser viewer (three.js vendored r187, zero remote URLs),
   loads `/target/benchy.vir` or `?vir=...`; headless-verified (CLAIM-171/172).
 - `/tools/hil/hil.html` — HIL + fault lab (vendored `hil.wasm` + firmware bins).
-- `/crates/vectra-layer-viz/` — the remaining Rust→WASM app (1–2 panel layer
-  compare viewer). Build/pkg:
+- `/crates/vectra-layer-viz/` — the Rust→WASM app (1–2 panel layer compare
+  viewer). Build/pkg:
 
 ```bash
 cargo build -p vectra-layer-viz --target wasm32-unknown-unknown
@@ -29,9 +25,9 @@ python3 -m http.server 8081   # from the repo root
 # native headless check (no browser, offscreen -> PNG): target/debug/layer-viz-headless
 ```
 
-`camera`/`flatten`/`nozzle` modules moved from the deleted  into
-`crates/vectra-layer-viz/src/` (its only consumer); `tools/check_fresh.py` +
-`tools/watch_rebuild.py` web side now tracks `vectra-layer-viz`.
+`crates/vectra-layer-viz/src/` carries its own `camera`/`flatten`/`nozzle`
+modules; `tools/check_fresh.py` + `tools/watch_rebuild.py` web side tracks
+`vectra-layer-viz`.
 
 Browser smoke for the legacy viewer (headless Chromium + SwiftShader WebGL, all app-local):
 
@@ -95,14 +91,14 @@ python3 tools/watch_rebuild.py --once  # build-if-stale + .vir refresh, then exi
   manifests only — never `target/`), waits for 8 s of edit quiescence, then
   rebuilds whatever `tools/check_fresh.py` reports stale — split by side:
   non-web edits → `cargo build --release -p vectra-cli` + `target/benchy.vir`
-  refresh; `` edits → wasm dev build (seconds) +
+  refresh; `crates/vectra-layer-viz/**` edits → wasm dev build (seconds) +
   `wasm-bindgen` pkg refresh. Web edits never trigger the minutes-long
   release CLI build. Build failures are logged and the old artifacts kept
   (never break a running app). Missing `wasm-bindgen` skips only the web
   side (run `tools/install.sh` step 6).
 - `tools/check_fresh.py` compares mtimes only (no build): CLI side (release
   binary + `.vir` vs all non-web sources) and web side (wasm + `pkg/` vs
-   sources). Exit 1 names the stale input.
+  vectra-layer-viz sources). Exit 1 names the stale input.
 - `tools/serve.sh` starts both; Ctrl-C stops the server and the watcher.
 
 What is (and isn't) watched: Rust sources + manifests only. `target/benchy.vir`
@@ -164,6 +160,6 @@ Gotchas:
 
 `.gitignore` covers `tools/playwright/{node_modules,browsers,test-results,playwright-report}`,
 `tools/npm-cache/`, `tools/chromium-libs/`, `tools/prusaslicer/`, `tools/wasm-bindgen/`,
-`` (generated glue). Committed from `tools/`:
-`README.md`, `install.sh`, `.sh`, `.cjs`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
+`crates/vectra-layer-viz/pkg*/` (generated glue). Committed from `tools/`:
+`README.md`, `install.sh`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
 `prusaslicer/prusa-slicer{,-3x}` wrappers + `prusaslicer/config/`, `hil/hil.html`, `hil.wasm`, firmware `.bin`s.

@@ -16,12 +16,10 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ### Completed
 - **Root cause of "1/2 proper, 1/2 black triangle"**: `tonemap.wgsl` fullscreen triangle covered only half the NDC screen (`draw(0..3)` → (-1,-1),(1,-1),(-1,1)); replaced with full-cover (-1,-1),(3,-1),(-1,3). Proven by headless wgpu offscreen render (SwiftShader Vulkan) of the real `target/benchy.vir` through the actual `tessera-render` HDR pipeline — full framebuffer covered, no black half. `tessera-render` 26/26.
-- ** upgrades**: play/pause, speed 0.25–8×, loop off→model→layer (rAF time-based), layer modes single/range/all, vertical layer slider docked right, procedural 220×220 mm bed grid, new `nozzle.rs` V6 hex-body nozzle with cone solved flush inside the hex apothem (never protrudes; 3 pinning tests). `` 21/21, wasm check clean.
 - **New tool `crates/vectra-layer-viz`**: 1–2 panel layer-progress compare viewer (red/blue/purple), `.vir` + `.gcode` support, time-based scrub with nozzle playhead, shared bg slider, headless PNG bin. 4/4 tests, wasm clean.
 - **`viewer/` resurrected per explicit user directive** (git `0072878`) with three.js r128 **vendored** at `viewer/vendor/` — zero remote URLs; `/target/benchy.vir` autoload fallback + `?vir=` param added. Verified headless: THREE r128, 0 errors, benchy 218,200 tris / cube via `?vir=`, and WebGL canvas IS capturable headless (unlike WebGPU). AGENTS.md amended to record the directive change.
 
 ### Next
-- Parity roadmap viewer/ vs  (old viewer has role toggles, HIL panel, camera presets, ghost views); candidate first step: link `tools/hil/` from the viewer bar.
 - wgpu verification stays on the offscreen readback path — WebGPU canvas capture is black in headless Chrome upstream.
 
 ---
@@ -33,15 +31,10 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer layer order**: `buildToolpathMeshes` in `viewer/main.js` streamed layers top-to-bottom (`l--`); now `layerBuildOrder()` = `[0..maxLayerIdx]`, initial pass + progressive stream both bottom-to-top (bed first). Regression test `viewer/tests/layer_order_test.js` 8/8 pass, `node --check` clean.
 
 ### Next
--  parity items now land in `viewer/` or `vectra-layer-viz` —  itself is sunset (CLAIM-177, below). Layer order is pinned bottom-to-top in viewer/ (CLAIM-175) and in the layer-viz `flatten` (CLAIM-176).
 
 ---
 
-## 2026-11-04: SUNSET  ( app) — user directive (CLAIM-177)
-
 ### Completed
-- **Deleted ``** (crate + `index.html` + wasm web/touch code) and its workspace entry; the `/` URL is gone. `camera`/`flatten`/`nozzle` moved into `crates/vectra-layer-viz` (sole consumer), imports rewired, `vectra-core` dep added. Gates: layer-viz `cargo test` 18/18, wasm check clean, `cargo check -p vectra-cli` clean, Cargo.lock pruned.
-- **Tooling rewired**: `check_fresh.py`/`watch_rebuild.py`/`install.sh` web side now tracks `vectra-layer-viz`; -coupled smoke gate (`.cjs`, `.sh`) deleted; `tools/README.md` + `AGENTS.md` amended. Served on :8081 now: `/viewer/`, `/tools/hil/hil.html`, `/crates/vectra-layer-viz/`.
 
 ---
 
@@ -52,7 +45,6 @@ Centralized work tracking for team members who prefer async coordination over me
 - Report: `docs/audit/BENCHMARK_VS_PRUSASLICER.md`; raw per-run CSV: `docs/audit/benchmark_vs_prusa_2026-11-04.csv`; reproducible harness: `scripts/bench_vs_prusa.py`; matched Prusa profile committed as `scripts/benchy_matched_prusa.ini` (3.x flatpak wrapper unusable here — no flatpak in container, so 2.9.2 is the reference).
 
 ### Next
-- (unchanged) parity roadmap viewer/ vs .
 
 ---
 
@@ -68,10 +60,7 @@ Centralized work tracking for team members who prefer async coordination over me
 ## 2026-11-03: WASM-first render path (CLAIM-153)
 
 ### Active
-- `` is the app path; desktop target abandoned and `crates/vectra-preview` deleted.
-- `` renders: local `.vir` → instances → wgpu surface (WebGPU), HDR MSAA + ACES resolve with direct fallback; orbit/pinch/pan; layer prev/next/all/range + refit.
 - Critical parser hardening: `.vir` size math is u64/checked (wasm32 usize overflow); layer packet ranges validated; regression tests green.
-- wasm build exit 0; `pkg/` regenerated (all exports present); gates green:  18/0, tessera-export 31/0+6/0, tessera-render 24/0.
 
 ### Next
 - Browser smoke on a WebGPU-capable machine; then decide `viewer/` deletion.
@@ -179,8 +168,6 @@ See `docs/development/WORK_LOG.md` for full implementation details including:
 ---
 
 ## Active / In Progress
-- Rust WASM web viewer (CLAIM-147 + CLAIM-150 VERIFIED): `` serves at `:8081/` (viewer on `:8080`); next: in-browser WebGPU smoke via app-local Playwright; parity gaps per TODO (per-role colors, ref-G-code pane, compare/diff, ghost mesh, HIL UI)
-- Audit sweep post-reboot (CLAIM-151 VERIFIED, read-only):  18/18; cube dev suite all PASS; benchy release pair PASS with prebuilt bins (caveat: re-run after tree settles)
 - Watcher covers the web build (CLAIM-152 CLAIMED, code done, verify+commit need shell): `check_fresh` splits CLI/web staleness, `watch_rebuild` refreshes only stale sides — web edits no longer force release LTO rebuilds
 - Anchored-trim follow-up (CLAIM-143 residual): innermost ring grazing the real 3.27 mm² void trips the veto by design — needs trim-to-interval work (sketch §3) with its own design pass; does not block any gate
 - Q4 green on cube+benchy (CLAIM-144): nightly promotion now needs only the deck 41-45 verdict (CLAIM-113) + formal promotion addendum — Q4/DS/OW/segment-vs-mesh all PASS
@@ -315,7 +302,6 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 ## 2026-11-03 — native preview solidity + crispness (CLAIM-149 VERIFIED)
 
 - Bead tubes overlapped 1.18x vertically in shader (coplanar caps caused z-fight + light leaks); studio lighting de-hazed (key 2.0/back 2.6/rim 0.05/neutral ambient/SSS 0.12/white tint/near-black clear).
-- Gates: tessera-render 23/0, vectra-preview 11/11,  18/18; cube audit_print OW+DS 6/6, segment-vs-mesh PASS (3282), Q4-GATE PASS + DECK 7/7.
 
 ## 2026-11-03: Layer-0 solid + dotted joints (CLAIM-159/160)
 

@@ -2928,8 +2928,8 @@ document.getElementById('btn-run-hil-sim').addEventListener('click', () => {
 window.addEventListener('DOMContentLoaded', () => {
   updateViewportSize();
   updateLegendUI('role');
-  // ?vir=/path/to/file.vir autoloads a server-sliced file (same convention as
-  // ); otherwise default to the canonical benchy stream.
+  // ?vir=/path/to/file.vir autoloads a server-sliced file; otherwise default
+  // to the canonical benchy stream.
   const virParam = new URLSearchParams(window.location.search).get('vir');
   const paths = virParam
     ? [virParam]

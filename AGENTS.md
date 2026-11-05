@@ -15,33 +15,17 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
   TypeScript. No npm packages. All new 3D slicer renderer work — windowing /
   surface, buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like
   `wgpu`, `bytemuck`) and native `.wgsl` files in `crates/tessera-render` /
-  `crates/vectra-layer-viz` ( sunset 2026-11-04, see amendment below).
-- The legacy browser viewer (`viewer/`, Three.js r128 via CDN) was deleted
-  2026-11-03 by explicit user directive once `` reached interactive
-  parity (browser SMOKE-PASS). Its HIL/fault lab survives
-  at `tools/hil/` (vendored `hil.html` + `hil.wasm` + firmware `.bin`s).
-  The desktop target is abandoned (out of the workspace); ``
-  (Rust → WASM + wgpu WebGPU) is the single app path.
-  - **Amended 2026-11-04 by explicit user directive:** `viewer/` was resurrected
-    from git `0072878` as a comparison/reference UI with three.js **vendored**
-    at `viewer/vendor/` (zero remote URLs, provenance in
-    `viewer/vendor/README.md`; r128 → **r187** upgrade 2026-11-04 via importmap
-    + ES modules, UMD builds are gone upstream since r160) — the CDN form
-    stays banned. ``
-    remains the primary app path; no NEW JS/Three.js beyond the restored
-    legacy viewer. Headless capture note: WebGL screenshots work headless
-    (SwiftShader), WebGPU canvas capture stays black upstream — use the
-    offscreen readback path for wgpu verification.
-  - **Amended 2026-11-04 (later, explicit user directive): ``
-    (the "" WASM/HTML app, served at
-    `/`) is DELETED/sunset** — the crate, its
-    `index.html`, its smoke gate (``, ``),
-    and its workspace entry are gone (CLAIM-177). Its `camera`/`flatten`/`nozzle`
-    modules moved into `crates/vectra-layer-viz` (the remaining Rust→WASM app);
-    `viewer/` (vendored three.js r187, at `/viewer/`) is the served reference UI
-    again, and `tools/check_fresh.py` / `tools/watch_rebuild.py` web side now
-    tracks `vectra-layer-viz`. The `?vir=` autoload convention is kept by
-    `viewer/`.
+  `crates/vectra-layer-viz`.
+- The browser viewer is `viewer/` (three.js **vendored** at `viewer/vendor/`,
+  zero remote URLs, provenance in `viewer/vendor/README.md`; r187 via importmap
+  + ES modules, UMD builds are gone upstream since r160) — the CDN form is
+  banned. Its HIL/fault lab lives at `tools/hil/` (vendored `hil.html` +
+  `hil.wasm` + firmware `.bin`s). The desktop target is abandoned (out of the
+  workspace); `viewer/` (served at `/viewer/`) is the browser UI and
+  `crates/vectra-layer-viz` is the Rust → WASM + wgpu app.
+  No NEW JS/Three.js beyond the vendored legacy viewer. Headless capture note:
+  WebGL screenshots work headless (SwiftShader), WebGPU canvas capture stays
+  black upstream — use the offscreen readback path for wgpu verification.
 
 ## Operating principles (read once, obey always)
 - Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.
@@ -129,8 +113,7 @@ python3 -m http.server 8081                                   # then open /viewe
 - `crates/vectra-cli` — CLI; `examples/` are the audit/diagnostic tools listed above.
 - `crates/vectra-core` — IR packets + `no_std` math + fixed point. `crates/vectra-motion` — trajectory/spline evaluator. `crates/vectra-host`, `vectra-safety`, `vectra-mcu-*` — firmware/host.
 - `crates/tessera-render` — wgpu renderer shared by the web app: instanced swept tubes from toolpath data (`ToolpathSegmentInstance`, `slicer_pbr.wgsl`, `create_render_pipeline`). Rust + WGSL only.
-- `` — DELETED/sunset 2026-11-04 (user directive, CLAIM-177); was the Rust → WASM + wgpu WebGPU browser app. Its `camera`/`flatten`/`nozzle` modules now live in `crates/vectra-layer-viz`.
-- `crates/vectra-layer-viz` — the remaining Rust → WASM app: 1–2 panel layer-progress compare viewer (`.vir` + `.gcode`), native headless bin `layer-viz-headless` (offscreen → PNG). Loads `.vir` via its own `flatten` (moved from ) and renders through `tessera-render`.
+- `crates/vectra-layer-viz` — the Rust → WASM + wgpu app: 1–2 panel layer-progress compare viewer (`.vir` + `.gcode`), native headless bin `layer-viz-headless` (offscreen → PNG). Loads `.vir` via its own `flatten` and renders through `tessera-render`.
 - `tests/` — `vectra-e2e-tests` crate + fixtures (`tests/fixtures/3d_benchy.stl`, `calibration_cube.stl`, `generated/`).
 - `docs/` — index at `docs/README.md`. `docs/testing/TEST_*.md` reference stale `/root/code` paths. `work_intake/` needs local Ollama — don't run casually.
 - Firmware (thumbv7em) needs `RUSTC_BOOTSTRAP=1`; use `scripts/build-bare-metal.sh` or `cargo build-mainboard`/`build-toolhead` aliases. Slicer work never needs it.

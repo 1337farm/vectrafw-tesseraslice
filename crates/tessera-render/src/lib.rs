@@ -103,7 +103,7 @@ pub struct Globals {
 /// 4 infill sage, 5 bridge rust, 6 support slate, 7 overhang amber,
 /// 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
 /// 12 brick rust.
-/// Uploaded by ``; `base_color` stays a global multiplier.
+/// Uploaded by the viewer app; `base_color` stays a global multiplier.
 pub const ROLE_COLORS_DEFAULT: [[f32; 4]; 13] = [
     [0.60, 0.62, 0.64, 1.0], // 0 unknown / neutral
     [0.88, 0.42, 0.46, 1.0], // 1 outer wall
