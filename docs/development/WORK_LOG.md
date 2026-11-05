@@ -834,3 +834,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - New viewer/tests/dom_refs_test.js: all 80 DOM ids referenced in main.js must exist in index.html (blocks the null-element error class from the logged phone TypeError). Passes at HEAD.
 - smoke_viewer.cjs extended: per-viewport interaction sweep (27 button clicks, 12 checkbox toggles, 3 sliders min/mid/max), warm-cache reload re-ready pass, HTTP>=400 tracking. It caught: romImages firmware URLs 404 (bins live in tools/hil/ — fixed) and Telemetry endpoint /api/log-error 404 (unified to /api/log — fixed). Now SMOKE-PASS both viewports with 0 errors; validate.sh ALL GREEN.
+
+## 2026-11-05 — Session self-evaluation recorded (CLAIM-188 VERIFIED)
+
+- Durable record: docs/development/SELF_EVAL_2026-11-05.md — every 2026-11-04/05 directive checked off with evidence (commits, CLAIM-173..187, reports, smoke JSONs, gh PR comments), leftovers listed (Prusa 3.x unavailable here; benchy nightly not re-run; stale-cache hard-reload note). Cross-links: CLAIMS_LEDGER.md (CLAIM-188), WORK_LOG x2, TODO.md session checklist, AGENTS.md commands (bench/validate/smoke/serve/telemetry), target/logs/*.
+- Gate: sh tools/validate.sh ALL GREEN exit 0 (4 viewer tests + headless smoke SMOKE-PASS phone-portrait + tablet-landscape).

@@ -38,6 +38,13 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-05: Session closed with durable self-evaluation (CLAIM-188) — all directives DONE
+
+- [x] Benchy vs PrusaSlicer benchmark 5× (CLAIM-173) · [x] benchmark tooling self-output (CLAIM-174) · [x] bottom-to-top layer adds (CLAIM-175/176) · [x] retired web app purged from tree+history, single-branch repo · [x] PR perf port + close (CLAIM-178/179) · [x] viewer Slice button + serve.py (CLAIM-180) · [x] live streaming slice + pre-slice layer count (CLAIM-181) · [x] production packet streaming, no reload (CLAIM-182/183) · [x] overlay removed (CLAIM-184) · [x] slider drag hit area (CLAIM-185) · [x] mandatory headless push validation + telemetry (CLAIM-186) · [x] extended smoke caught 2×404 (CLAIM-187)
+- **Self-evaluation record (on disk): `docs/development/SELF_EVAL_2026-11-05.md`** — full checked-off objective list with evidence + leftovers; cross-referenced to `docs/development/CLAIMS_LEDGER.md` (CLAIM-173…188), both WORK_LOGs, `target/logs/client.log` + `target/logs/smoke-*.json`, and git history. TODO.md and AGENTS.md updated to match.
+
+---
+
 ## 2026-11-04: Benchy resource benchmark vs PrusaSlicer 2.9.2, 5 runs each (CLAIM-173)
 
 ### Completed

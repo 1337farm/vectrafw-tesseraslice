@@ -1,5 +1,24 @@
 # Master Feature Burndown: VectraFW & TesseraSlice (Flashforge AD5M Non-Pro)
 
+## 2026-11-04/05 session — user directives (all DONE; see docs/development/SELF_EVAL_2026-11-05.md)
+
+- [x] Benchy benchmark vs PrusaSlicer 5× (mem/CPU/wall) — CLAIM-173; report `docs/audit/BENCHMARK_VS_PRUSASLICER.md` (tool-generated verdict: vectra-cli wins wall/CPU/memory)
+- [x] Benchmark tooling self-outputs all datasets/reports (no LLM step) — CLAIM-174; `scripts/bench_vs_prusa.py --from`, `scripts/summarize_benchmark.py`
+- [x] Layers added to the view bottom-to-top when rendered one at a time — CLAIM-175/176; `viewer/tests/layer_order_test.js`
+- [x] Retired web app fully removed (tree + git history scrubbed; single-branch repo on GitHub) — `git filter-repo`, branch purge, leased force-push of master
+- [x] PR triage: real perf work ported + pushed, PRs annotated & closed — CLAIM-178/179; 0 open PRs
+- [x] Viewer Slice button (STL upload + server benchy), benchy default kept — CLAIM-180; `tools/serve.py`
+- [x] Live-streamed slicing (start → SSE progress → result) — CLAIM-181
+- [x] Exact pre-slice layer count from STL height — CLAIM-181 (benchy → 211 = actual)
+- [x] Production packets streamed live; no geometry reload after slice — CLAIM-182/183
+- [x] Centered loading overlay removed from the view — CLAIM-184
+- [x] Layer slider drag hit area fixed (whole bar draggable) — CLAIM-185
+- [x] Mandatory automated validation on every push (headless smoke, phone portrait + tablet landscape, logs-only verdict) — CLAIM-186; `.git/hooks/pre-push` → `tools/validate.sh`
+- [x] Client→server automatic error telemetry — CLAIM-186; `POST /api/log` → `target/logs/client.log`
+- [x] Smoke extended until it caught real defects (2× 404 fixed) — CLAIM-187; `viewer/tests/dom_refs_test.js`
+
+
+
 - [x] **Phase 1 (`crates/vectra-core`)**: Audited hardware register map, memory carve-outs (126 MB Cached WBWA + 2 MB Uncached DMA), negative hardware constraints, `VectraIrQuinticSplinePacket`, `SplitMcuHomingInterruptFrame`, `UnderBedLoadCellCommand`, `VolatileRegister<T>` MMIO wrapper (`mmio.rs`), `HList` lifecycle trait, and pure `no_std` IEEE-754 math/CRC.
 - [x] **Phase 2 (`crates/vectra-host`)**: Bare-metal linker script (`linker.ld`), AMP Core 0/Core 1 boot (`boot.rs`), `GicDistributorBlock` / `GicCpuInterfaceBlock` & `Gic400InterruptDispatcher` (`registers.rs`, `interrupts.rs`), `T113HardwareWatchdog` dual-core heartbeat supervisor (`watchdog.rs`), ARMv7-A VMSAv7 L1 page table & cache ops (`mmu.rs`), 64-byte aligned SPSC trajectory ring (`ipc.rs`), APB2 150 MHz UART baud fix (`ccu_uart.rs`), Cadence HiFi4 DSP `MSGBOX` + Goertzel STFT spectral peak analyzer + RLS resonance tracker (`dsp_msgbox.rs`), Split-MCU homing coordinator (`homing_coordinator.rs`), and bare-metal `SMHC2` eMMC / `USB_EHCI` (`CBW`, `CSW`, `EhciOperationalRegisters`) / `EMAC` MDIO / `SMHC1` SDIO Wi-Fi WPA2-PSK / `PortDRegisterBlock` `PD0..PD25` LCD AF2 / `DE2.0` + `TCON_LCD` VBLANK swap / `PWM_CH0` / `GT911` / **350W 24V PSU Power Budget Governor** (`peripherals.rs`).
 - [x] **Phase 3 (`crates/vectra-motion`)**: 64-bit nanostep (`Vec2i64`) Proactive Kinodynamic Controller, `BresenhamNanostepAccumulator` (zero cumulative microstep drift), normalized 62-tap Blackman-Harris zero-phase FIR (`1.0000` DC gain), 4-wide SIMD vectorized FIR convolution, non-dimensionalized 5-point central finite differences (`eval_derivatives_dimensionless` with $\tau = \Delta t \cdot \omega_n$), 2D Spatial LPV Modal Map, Differential Flatness inversion, Dynamic Pressure Advance, and 129-sample non-causal spline evaluator with cubic flow integration (`eval_spline_tick_with_cubic_flow`).

@@ -2078,4 +2078,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-186
 **Parallel-with**: none
 
+### CLAIM-188: Durable self-evaluation record + doc sync for the 2026-11-04/05 session
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `docs/development/SELF_EVAL_2026-11-05.md`, `docs/development/TODO.md`, `AGENTS.md`, `WORK_LOG.md`, `docs/development/WORK_LOG.md`
+**Evidence**: Per operational directive, the on-disk evaluation `docs/development/SELF_EVAL_2026-11-05.md` lists every session objective as checked-off with evidence (commits ba51eb1…73dec8e, CLAIM-173…187, report/CSV files, smoke JSONs in target/logs/, gh PR comments) and enumerates known leftovers (PrusaSlicer 3.x unavailable here; benchy nightly audits not re-run this session; one-time hard-reload for stale-cached clients). Cross-linked both directions: TODO.md session checklist → SELF_EVAL file; AGENTS.md commands section gained bench/validate/smoke/telemetry lines + pointer to SELF_EVAL; WORK_LOG (root + dev) gained the session entry pointing at SELF_EVAL; this CLAIM-188 points back. Gate: `sh tools/validate.sh` ALL GREEN exit 0 (py_compile + 4 viewer tests + headless smoke SMOKE-PASS both viewports).
+**Depends**: CLAIM-173..187
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

@@ -79,6 +79,12 @@ cargo run --release -p vectra-cli --example audit_segments_vs_mesh -- tests/fixt
 cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 0       # one layer's beads as TSV
 cargo run --release -p vectra-cli --example audit_layer -- tests/fixtures/3d_benchy.stl 100    # 2D slice audit of any layer
 cargo run --release -p vectra-cli --example benchmark_runner   # writes benchmark_summary.csv into CWD — run from /tmp, not repo root
+python3 scripts/bench_vs_prusa.py --runs 5      # benchy vs PrusaSlicer (wall/CPU/mem) -> results+summary+report.md in --out (/tmp/opencode/...)
+sh tools/validate.sh                            # MANDATORY push gate (also .git/hooks/pre-push): py_compile + viewer tests + headless smoke
+node tools/smoke_viewer.cjs                     # headless smoke only: /viewer/ at phone-portrait 390x844 + tablet-landscape 1024x768, verdict from error logs only
+python3 tools/serve.py                          # :8081 repo-root server + /api/slice/* (live streaming slice) + /api/log + /api/logs (client error telemetry)
+curl -s localhost:8081/api/logs?tail=50         # inspect client-side runtime errors captured automatically
+# Session self-evaluation record: docs/development/SELF_EVAL_2026-11-05.md (cross-linked to CLAIMS_LEDGER.md CLAIM-173..188)
 # Web renderer (pure Rust + WGSL, zero JS app logic):
 cargo test -p tessera-render                                  # instance layout, role mapping, tube mesh, WGSL parse, buffer layouts
 cargo test -p vectra-layer-viz                                # wasm viewer lib tests (camera/flatten/model/nozzle/viz)
