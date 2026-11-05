@@ -175,8 +175,8 @@ pub fn panel_for(
     if layer.segs.is_empty() {
         // still emit camera/bg; no tubes
     } else {
-    let upto = si.min(layer.segs.len() - 1);
-    for s in &layer.segs[..=upto] {
+    // Render all finished segments fully
+    for s in &layer.segs[..si] {
         instances.push(tessera_render::ToolpathSegmentInstance::new(
             [s.a[0], s.a[1], z],
             [s.b[0], s.b[1], z],
@@ -184,12 +184,22 @@ pub fn panel_for(
             0.42, 0.42, 0.2, 0.2,
         ));
     }
+    // Render the current segment partially up to frac
     if let Some(s) = layer.segs.get(si) {
         let cur = [
             s.a[0] + (s.b[0] - s.a[0]) * frac,
             s.a[1] + (s.b[1] - s.a[1]) * frac,
             z,
         ];
+        if s.extrude && frac > 0.0 {
+            instances.push(tessera_render::ToolpathSegmentInstance::new(
+                [s.a[0], s.a[1], z],
+                [cur[0], cur[1], z],
+                s.role.max(1),
+                0.42, 0.42, 0.2, 0.2,
+            ));
+        }
+        // Nozzle always at the exact tip center
         instances.extend(crate::nozzle::nozzle_instances(cur));
     }
     } // end !segs.is_empty()
