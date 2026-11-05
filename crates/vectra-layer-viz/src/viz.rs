@@ -302,3 +302,57 @@ pub fn encode_frame(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Layer, Model, Seg};
+
+    fn make_model() -> Model {
+        let segs = vec![
+            Seg { a: [0.0, 0.0], b: [10.0, 0.0], extrude: true, dur: 1.0, line: 0, role: 1 },
+            Seg { a: [10.0, 0.0], b: [10.0, 10.0], extrude: false, dur: 0.5, line: 1, role: 0 },
+            Seg { a: [10.0, 10.0], b: [0.0, 10.0], extrude: true, dur: 2.0, line: 2, role: 1 },
+        ];
+        let layer = Layer { z: 0.2, segs, lines: vec!["l0".into(), "l1".into(), "l2".into()], t0: 0.0 };
+        Model {
+            name: "test".into(),
+            layers: vec![layer],
+            total_dur: 3.5,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 10.0],
+        }
+    }
+
+    #[test]
+    fn panel_for_nozzle_syncs_with_segment_interpolation() {
+        let m = make_model();
+        for t_frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let panel = panel_for(&m, 0, t_frac, (0.,0.,800.,600.), [1.,1.,1.], 0.5);
+            let nozzle_insts: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 10).collect();
+            assert!(!nozzle_insts.is_empty(), "nozzle missing at t_frac {t_frac}");
+            let tip = nozzle_insts[0].start_pos;
+            let layer = &m.layers[0];
+            let lt = t_frac * layer.dur();
+            let (_, si, frac) = crate::model::locate(&m, layer.t0 + lt);
+            let s = &layer.segs[si];
+            let expected = [
+                s.a[0] + (s.b[0] - s.a[0]) * frac,
+                s.a[1] + (s.b[1] - s.a[1]) * frac,
+                layer.z,
+            ];
+            assert!((tip[0] - expected[0]).abs() < 1e-5);
+            assert!((tip[1] - expected[1]).abs() < 1e-5);
+            assert!((tip[2] - expected[2]).abs() < 1e-5);
+            if s.extrude && frac > 0.0 {
+                let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+                let last = extruded.last().expect("no extruded instances");
+                assert!((last.end_pos[0] - tip[0]).abs() < 1e-5);
+                assert!((last.end_pos[1] - tip[1]).abs() < 1e-5);
+            }
+            for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
+                assert!(inst.line_type != 0, "travel segment rendered at t_frac {t_frac}");
+            }
+        }
+    }
+}
