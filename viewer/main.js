@@ -2642,16 +2642,88 @@ function prepareForSlice(name, estLayers, layerHeight) {
   showLoading('Slicing ' + name + ztxt + ' …');
 }
 
-// Follow the SSE progress stream until the job reaches a terminal event.
-function streamSliceProgress(job, name) {
+// Role code (vir role table 1..=12, 0 = travel) -> viewer role key.
+function streamRoleKey(code, isExt) {
+  if (!isExt || !code) return 'travel';
+  switch (code) {
+    case 1: return 'outerWall';
+    case 2: case 11: case 12: return 'innerWall';
+    case 3: case 8: case 9: case 10: return 'solidSkin';
+    case 4: case 6: return 'infill';
+    case 5: return 'bridge';
+    case 7: return 'overhang';
+    default: return 'outerWall';
+  }
+}
+
+// Live slice state while streaming layers into the viewer.
+let streamState = null; // { name, totalLayers, layerHeight, received }
+
+// Pre-allocate the layer list (exact count known from the STL height) and
+// reset the scene so layers can be appended as they are sliced.
+function beginLiveSlice(name, totalLayers, layerHeight) {
+  streamState = { name, totalLayers, layerHeight, received: 0 };
+  parsedLayers = new Array(totalLayers);
+  for (let i = 0; i < totalLayers; i++) parsedLayers[i] = { z: (i + 1) * layerHeight, moves: [] };
+  allMoves = [];
+  invalidateLayerMeshCache();
+  const slider = document.getElementById('layer-slider');
+  slider.min = 0; slider.max = Math.max(0, totalLayers - 1); slider.value = 0;
+  const vSlider = document.getElementById('v-layer-slider');
+  if (vSlider) { vSlider.min = 0; vSlider.max = slider.max; vSlider.value = 0; }
+  document.getElementById('current-layer-max').textContent = slider.max;
+  const hud = document.getElementById('hud-file-name');
+  if (hud) hud.textContent = name + ' — live slice';
+  updateLayerDisplay(0);
+  buildToolpathMeshes(0, 1.0); // empty bed first; layers stream in bottom-to-top
+  setIsometricCamera(110, 110, Math.max(1, totalLayers * layerHeight / 2));
+  requestRender();
+}
+
+// Append one freshly sliced layer and render it immediately (bottom-to-top:
+// buildToolpathMeshes builds only not-yet-cached layers, in ascending order).
+function addStreamedLayer(ev) {
+  if (!streamState) return;
+  const li = ev.layer | 0;
+  if (li < 0 || li >= streamState.totalLayers) return;
+  const raw = ev.moves || [];
+  const moves = new Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    const m = raw[i];
+    moves[i] = {
+      x1: m[0], y1: m[1], z1: m[2], x2: m[3], y2: m[4], z2: m[5],
+      f: (m[6] || 0) * 60.0, // stream spd is mm/s; viewer feed f is mm/min
+      isExtrude: !!m[7],
+      role: streamRoleKey(m[8] | 0, m[7]),
+      layerIndex: li,
+      nozzleTemp: 215, partFanPwm: 0,
+      nominalWidthMm: 0.42, nominalHeightMm: streamState.layerHeight,
+      durationS: 0, ffFlags: 0
+    };
+  }
+  for (const m of moves) allMoves.push(m);
+  parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
+  streamState.received = Math.max(streamState.received, li + 1);
+  const slider = document.getElementById('layer-slider');
+  slider.value = String(li);
+  updateLayerDisplay(li);
+  buildToolpathMeshes(li, 1.0);
+  requestRender();
+}
+
+// Follow the SSE progress stream until the job reaches a terminal event,
+// rendering each layer live as it is sliced.
+function streamSliceProgress(job, name, layerHeight) {
   return new Promise((resolve, reject) => {
     const es = new EventSource('/api/slice/progress?job=' + encodeURIComponent(job));
     es.onmessage = (e) => {
       let ev;
       try { ev = JSON.parse(e.data); } catch (_) { return; }
       if (ev.event === 'layer' && ev.total_layers) {
+        if (!streamState) beginLiveSlice(name, ev.total_layers, layerHeight || 0.228);
+        addStreamedLayer(ev);
         showLoading('Slicing ' + name + ' — layer ' + (ev.layer + 1) + '/' + ev.total_layers +
-                    ' (z=' + Number(ev.z).toFixed(3) + ' mm, t=' + Number(ev.cumulative_time_s).toFixed(1) + ' s)');
+                    ' (z=' + Number(ev.z).toFixed(3) + ' mm, t=' + Number(ev.cumulative_time_s).toFixed(1) + ' s) — rendering live');
       } else if (ev.event === 'log') {
         showLoading('Slicing ' + name + ' — ' + ev.line);
       } else if (ev.event === 'complete') {
@@ -2688,8 +2760,8 @@ async function sliceAndLoad(file) {
       throw new Error(msg + ' — is tools/serve.py running on this port?');
     }
     const { job, out_name } = await startRes.json();
-    await streamSliceProgress(job, label); // live per-layer progress
-    showLoading('Loading ' + out_name + ' …');
+    await streamSliceProgress(job, label, h); // renders each layer live as it is sliced
+    showLoading('Loading authoritative ' + out_name + ' …');
     const res = await fetch('/api/slice/result?job=' + encodeURIComponent(job));
     if (!res.ok) {
       let msg = 'HTTP ' + res.status;

@@ -2022,4 +2022,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-180
 **Parallel-with**: none
 
+### CLAIM-182: Real-time slice: layers render in the viewer live as they are sliced (streamed), authoritative .vir swapped in at the end
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/tests/slice_button_test.js`
+**Evidence**: The CLI's `--stream` layer events already carry full per-layer `moves` (`[x1,y1,z1,x2,y2,z2,spd_mm/s,is_ext,role_code]`); the viewer now consumes them for live rendering: `beginLiveSlice` pre-allocates `parsedLayers` to the exact `total_layers` (slider/HUD pre-sized), `addStreamedLayer(ev)` converts each event's moves to viewer move objects (spd mm/s → f mm/min ×60, role code → role key via `streamRoleKey` mirroring the vir role table 0..12) and calls `buildToolpathMeshes(li)` per layer — which, since CLAIM-175, builds only not-yet-cached layers in ascending (bottom-to-top) order — plus `requestRender()`, so each sliced layer appears immediately. `streamSliceProgress` wires EventSource layer events into `addStreamedLayer`. On `complete`, the authoritative `.vir` is still downloaded and loaded via `loadAndDisplayFile` (streamed moves are the curve-accurate preview; the .vir is ground truth). Gates: `node viewer/tests/slice_button_test.js` 20/20 PASS (wiring pins + functional: parseStlZBounds(benchy)→z 0..48 → estLayerCount 211, streamRoleKey code map 0/1-7/11/12), `node viewer/tests/layer_order_test.js` PASS, `node --check viewer/main.js` ok, `python3 tools/test_serve_slice.py` 20/20 PASS (server side unchanged, still streams moves), live :8081 serves the updated main.js (grep-verified).
+**Depends**: CLAIM-175, CLAIM-181
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

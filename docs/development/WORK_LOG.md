@@ -803,3 +803,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - `tools/serve.py`: per-job streaming slice — `POST /api/slice/start` -> job id, `GET /api/slice/progress?job=` SSE of vectra-cli --stream layer events, `GET /api/slice/result?job=` -> .vir (409 running / 404 consumed); blocking `/api/slice` kept. status now reports layer_height_mm=0.228 + default benchy z-bounds (0..48mm) and est_layers=211.
 - `viewer/main.js`: parseStlZBounds (binary+ASCII STL) + estLayerCount = max(1, ceil(max(zmax-zmin,h)/h)) mirroring lib.rs:1169; prepareForSlice pre-sets layer slider max + loading text BEFORE slicing; streamSliceProgress shows live "layer k/211 (z, t)" via EventSource; result loads via loadAndDisplayFile. Benchy default autoload unchanged.
 - Gates: test_serve_slice.py 20/20 PASS (real streamed benchy job end-to-end), slice_button_test.js 14/14 (incl. functional benchy STL -> 211), layer_order PASS, node --check ok. Bugs fixed en route: 409-result tmpdir wipe, default out_name. Live :8081 restarted with new serve.py, verified.
+
+## 2026-11-04 — Real-time slice rendering in viewer (CLAIM-182 VERIFIED)
+
+- viewer/main.js: beginLiveSlice pre-allocates parsedLayers to exact total_layers (slider/HUD sized before slicing); addStreamedLayer converts each streamed layer event's moves (spd mm/s -> f mm/min, role code -> key via streamRoleKey) and renders immediately via buildToolpathMeshes(li) — bottom-to-top per CLAIM-175; on complete the authoritative .vir still loads via loadAndDisplayFile.
+- Gates: slice_button_test.js 20/20 (incl. functional benchy STL -> 211 layers, role-code map), layer_order_test PASS, node --check ok, test_serve_slice.py 20/20, live :8081 serves updated main.js.

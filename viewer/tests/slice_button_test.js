@@ -32,6 +32,19 @@ check('main.js has parseStlZBounds + estLayerCount + prepareForSlice (pre-slice 
 check('estLayerCount mirrors slicer formula ceil(max(zmax-zmin,h)/h), min 1',
   /Math\.max\(1, Math\.ceil\(Math\.max\(zMax - zMin, h\) \/ h\)\)/.test(js));
 
+// Live rendering while slicing
+check('main.js has beginLiveSlice + addStreamedLayer + streamRoleKey (live render path)',
+  /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js) && /function streamRoleKey\(/.test(js));
+check('beginLiveSlice pre-allocates parsedLayers to the exact total layer count',
+  /function beginLiveSlice[\s\S]*new Array\(totalLayers\)/.test(js));
+check('addStreamedLayer renders the new layer immediately via buildToolpathMeshes',
+  /function addStreamedLayer[\s\S]*buildToolpathMeshes\(li/.test(js));
+check('progress stream feeds layer events into addStreamedLayer',
+  /streamSliceProgress[\s\S]*addStreamedLayer\(ev\)/.test(js));
+check('streamed moves convert spd mm/s -> f mm/min (* 60)',
+  /\(m\[6\] \|\| 0\) \* 60\.0/.test(js));
+
+
 // Functional: run the extracted helpers on the real benchy STL.
 // benchy z range is exactly 0..48.0 mm -> ceil(48/0.228) = 211 layers (= actual .vir count).
 const grab = (name) => {
@@ -51,5 +64,16 @@ if (parseStlZBounds && estLayerCount) {
   check('parseStlZBounds/estLayerCount extractable', false);
 }
 
+const streamRoleKey = grab('streamRoleKey');
+if (streamRoleKey) {
+  const cases = [[0, 0, 'travel'], [0, 1, 'travel'], [1, 1, 'outerWall'], [2, 1, 'innerWall'],
+                 [3, 1, 'solidSkin'], [4, 1, 'infill'], [5, 1, 'bridge'], [6, 1, 'infill'],
+                 [7, 1, 'overhang'], [11, 1, 'innerWall'], [12, 1, 'innerWall']];
+  check('streamRoleKey maps vir role codes (0 travel, 1-7, 11/12)',
+    cases.every(([c, e, want]) => streamRoleKey(c, e) === want));
+} else {
+  check('streamRoleKey extractable', false);
+}
+
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
-console.log('PASS: viewer slice button wired (streaming), benchy default kept, layer estimate exact');
+console.log('PASS: viewer slice button wired (streaming + live layer render), benchy default kept, layer estimate exact');
