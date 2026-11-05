@@ -1,0 +1,245 @@
+//! `.vir` → render instances: flatten each packet's quintic to a straight
+//! segment (endpoints `eval(0)` / `eval(1)`), derive bead width from the area
+//! polynomial, and bucket by shader line type.
+//!
+//! Width math: `area_poly = [a0, ...]` is bead cross-section area in mm²
+//! (`vectra_core::vectra_ir`), so `width = a0 / layer_height`, where the layer
+//! height comes from consecutive layer elevations (`z_nm`). Degenerate packets
+//! (zero-length) are dropped — the GPU tube builder skips them too
+//! (`build_instances_from_vertices`).
+//!
+//! The contract mirrors the removed desktop parser (it cannot be depended on
+//! directly); headless stats stay byte-identical for the same `.vir`.
+
+use std::ops::Range;
+use tessera_export::vir_container::VirReader;
+use tessera_render::ToolpathSegmentInstance;
+
+/// One printable layer's worth of instances plus its world-space bounds.
+#[derive(Clone, Debug, Default)]
+pub struct FlatLayer {
+    /// Layer elevation in mm.
+    pub z_mm: f32,
+    /// Instances in 4 contiguous buckets (outer, inner, infill, bridge).
+    pub instances: Vec<ToolpathSegmentInstance>,
+    /// `ranges[b]` indexes `instances` for line-type bucket `b`.
+    pub ranges: [Range<usize>; 4],
+    /// World-space bounds over all segments (for camera fit + culling).
+    pub bbox_min: [f32; 3],
+    /// World-space bounds over all segments (for camera fit + culling).
+    pub bbox_max: [f32; 3],
+}
+
+impl FlatLayer {
+    pub fn is_empty(&self) -> bool {
+        self.instances.is_empty()
+    }
+}
+
+/// Flatten every layer of a `.vir` container into render instances.
+/// `Err` on truncated/invalid containers (message only — no panics).
+pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
+    let reader = VirReader::open(bytes).map_err(|e| format!("vir open: {e:?}"))?;
+    let n = reader.layer_count();
+    let mut layers = Vec::with_capacity(n as usize);
+    let mut prev_z_mm = 0.0f32;
+    for li in 0..n {
+        let entry = reader.layer_entry(li).ok_or_else(|| format!("vir: no entry for layer {li}"))?;
+        let z_mm = entry.z_nm as f32 / 1e6;
+        // Layer height from elevation delta; first layer uses its own z.
+        let mut h_mm = if li == 0 { z_mm } else { z_mm - prev_z_mm };
+        prev_z_mm = z_mm;
+        if !(h_mm > 0.05) {
+            h_mm = 0.2; // degenerate elevation: fall back to nominal
+        }
+        let packets = reader.packets_from(li).map_err(|e| format!("vir layer {li}: {e:?}"))?;
+        let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
+            [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        let mut bbox_min = [f32::INFINITY; 3];
+        let mut bbox_max = [f32::NEG_INFINITY; 3];
+        for pkt in &packets {
+            let s = pkt.eval_position(0.0);
+            let e = pkt.eval_position(1.0);
+            let dx = e[0] - s[0];
+            let dy = e[1] - s[1];
+            let dz = e[2] - s[2];
+            if dx * dx + dy * dy + dz * dz <= 1e-12 {
+                continue; // degenerate: duplicate control points
+            }
+            let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
+            let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
+            let inst = ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
+            if inst.len_sq() <= 1e-12 {
+                continue;
+            }
+            for p in [s, e] {
+                for a in 0..3 {
+                    if p[a] < bbox_min[a] {
+                        bbox_min[a] = p[a];
+                    }
+                    if p[a] > bbox_max[a] {
+                        bbox_max[a] = p[a];
+                    }
+                }
+            }
+            use tessera_render::line_type_for_role_code;
+            let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
+            typed[bucket].push(inst);
+        }
+        let mut instances = Vec::new();
+        let mut ranges = [0..0, 0..0, 0..0, 0..0];
+        for (b, bucket) in typed.into_iter().enumerate() {
+            let start = instances.len();
+            instances.extend(bucket);
+            ranges[b] = start..instances.len();
+        }
+        if bbox_min[0] == f32::INFINITY {
+            bbox_min = [0.0; 3];
+            bbox_max = [0.0; 3];
+        }
+        layers.push(FlatLayer { z_mm, instances, ranges, bbox_min, bbox_max });
+    }
+    // Render-order contract: index 0 = bottom layer (bed first). The slicer
+    // writes layers in print order, but sort by elevation so the invariant
+    // holds even for a container whose entries were not stored in order —
+    // anything that renders layers one at a time iterates bottom-to-top.
+    layers.sort_by(|a, b| a.z_mm.partial_cmp(&b.z_mm).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(layers)
+}
+
+/// Union bounds over a layer slice (for camera fit).
+pub fn union_bbox(layers: &[FlatLayer]) -> Option<([f32; 3], [f32; 3])> {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+    for l in layers {
+        if l.is_empty() {
+            continue;
+        }
+        any = true;
+        for a in 0..3 {
+            lo[a] = lo[a].min(l.bbox_min[a]);
+            hi[a] = hi[a].max(l.bbox_max[a]);
+        }
+    }
+    any.then_some((lo, hi))
+}
+
+/// Headless summary for the `--check`-style gate and the WASM `stats()` call:
+/// `(layers, instances, Option<(bbox_min, bbox_max)>)`.
+pub fn stats(bytes: &[u8]) -> Result<(u32, usize, Option<([f32; 3], [f32; 3])>), String> {
+    let layers = flatten_vir(bytes)?;
+    let n = layers.len() as u32;
+    let inst = layers.iter().map(|l| l.instances.len()).sum();
+    Ok((n, inst, union_bbox(&layers)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tessera_export::vir_container::VirWriter;
+    use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
+
+    fn straight_packet(x0: f32, x1: f32, role: u8, area: f32) -> VectraIrQuinticSplinePacket {
+        // Power-basis: p(u) = c0 + c1*u; start = c0, end = c0 + c1.
+        let mut pkt = VectraIrQuinticSplinePacket {
+            poly_x: [x0, x1 - x0, 0.0, 0.0, 0.0, 0.0],
+            poly_y: [0.0; 6],
+            poly_z: [0.2, 0.0, 0.0, 0.0, 0.0, 0.0],
+            area_poly: [area, 0.0, 0.0, 0.0],
+            duration_ticks: 4,
+            target_extruder_mm: 1.0,
+            target_hotend_temp_c: 210.0,
+            part_fan_pwm: 0,
+            reserved_pad: role,
+            feedforward_flags: vectra_core::vectra_ir::FeedforwardEventFlags(0),
+            crc32c: 0,
+        };
+        pkt.seal();
+        pkt
+    }
+
+    fn container_with_layers(specs: &[(u64, Vec<VectraIrQuinticSplinePacket>)]) -> Vec<u8> {
+        let mut w = VirWriter::new();
+        for (z_nm, pkts) in specs {
+            w.push_layer(*z_nm, 0, pkts);
+        }
+        w.finish()
+    }
+
+    #[test]
+    fn flatten_straight_packet_endpoints_role_width() {
+        let bytes = container_with_layers(&[(
+            228000,
+            vec![straight_packet(0.0, 10.0, 1, 0.084)],
+        )]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].instances.len(), 1);
+        let inst = &layers[0].instances[0];
+        // role 1 (outer wall) → bucket 0; width = 0.084/0.228 ≈ 0.368.
+        assert_eq!(layers[0].ranges[0].len(), 1);
+        let w = 0.084 / 0.228;
+        assert!((inst.extrusion_width - w).abs() < 1e-4, "width = area/h, got {}", inst.extrusion_width);
+    }
+
+    #[test]
+    fn flatten_drops_degenerate_and_clamps_width() {
+        let bytes = container_with_layers(&[(
+            200000,
+            vec![
+                straight_packet(5.0, 5.0, 4, 0.084), // zero-length: dropped
+                straight_packet(0.0, 10.0, 4, 100.0), // huge area: clamped to 2.5
+            ],
+        )]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        assert_eq!(layers[0].instances.len(), 1);
+        assert!(layers[0].instances[0].extrusion_width <= 2.5 + 1e-6);
+    }
+
+    #[test]
+    fn flatten_rejects_truncated() {
+        assert!(flatten_vir(&[0u8; 10]).is_err());
+        assert!(flatten_vir(&[]).is_err());
+    }
+
+    #[test]
+    fn union_bbox_skips_empty_layers() {
+        let bytes = container_with_layers(&[
+            (200000, vec![]),
+            (400000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+        ]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        let (lo, hi) = union_bbox(&layers).expect("bbox");
+        assert!(lo[0] <= 0.0 && hi[0] >= 10.0);
+    }
+
+    #[test]
+    fn flatten_layers_are_bottom_to_top() {
+        // Layers rendered one at a time must go bottom-to-top: index 0 = bed
+        // layer (lowest z), strictly ascending z afterwards. The slicer writes
+        // in print order; the sort in flatten_vir also covers out-of-order
+        // container entries.
+        let bytes = container_with_layers(&[
+            (228000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+            (456000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+            (684000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+        ]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        assert_eq!(layers.len(), 3);
+        assert!((layers[0].z_mm - 0.228).abs() < 1e-6, "layer 0 is the 0.228 mm bed layer");
+        for w in layers.windows(2) {
+            assert!(w[0].z_mm < w[1].z_mm, "z strictly ascending bottom-to-top");
+        }
+
+        // Out-of-order container entries are still flattened bottom-to-top.
+        let shuffled = container_with_layers(&[
+            (684000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+            (228000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+            (456000, vec![straight_packet(0.0, 10.0, 1, 0.084)]),
+        ]);
+        let layers = flatten_vir(&shuffled).expect("flatten shuffled");
+        let zs: Vec<f32> = layers.iter().map(|l| l.z_mm).collect();
+        assert_eq!(zs, vec![0.228, 0.456, 0.684]);
+    }
+}

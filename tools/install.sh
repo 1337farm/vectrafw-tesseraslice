@@ -8,7 +8,7 @@
 #                                 flatpak, repo-local; 2.9.2 arm64 deb as fallback)
 #   5. reference fixture          -> tests/fixtures/ref_cube.gcode (regenerated if missing)
 #   6. wasm-bindgen CLI (0.2.130)-> tools/wasm-bindgen/ (repo-local; matches
-#                                 Cargo.lock wasm-bindgen lib for  pkg)
+#                                 Cargo.lock wasm-bindgen lib for vectra-layer-viz pkg)
 #
 # Everything lands under tools/ (git-ignored except manifests/scripts/README/fixture).
 # Re-running is cheap: each step skips when its artifact already exists.
@@ -162,9 +162,9 @@ fi
 # ------------------------------------------------------- 6. wasm-bindgen CLI
 # Pinned to the Cargo.lock wasm-bindgen lib (0.2.130) — the CLI minor must
 # match the lib minor or the generated JS glue mismatches at runtime.
-# Used by: cargo build -p  --target wasm32-unknown-unknown, then
-#   tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \
-#     target/wasm32-unknown-unknown/debug/.wasm
+# Used by: cargo build -p vectra-layer-viz --target wasm32-unknown-unknown, then
+#   tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir crates/vectra-layer-viz/pkg \
+#     target/wasm32-unknown-unknown/debug/vectra_layer_viz.wasm
 WBGVER="0.2.130"
 WBGDIR="$TOOLS/wasm-bindgen"
 if [ -x "$WBGDIR/bin/wasm-bindgen" ] && "$WBGDIR/bin/wasm-bindgen" --version 2>/dev/null | grep -q "$WBGVER"; then

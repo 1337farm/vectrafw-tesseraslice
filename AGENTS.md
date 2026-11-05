@@ -15,7 +15,7 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
   TypeScript. No npm packages. All new 3D slicer renderer work — windowing /
   surface, buffers, pipelines, shaders — is Rust (`Cargo.toml` crates like
   `wgpu`, `bytemuck`) and native `.wgsl` files in `crates/tessera-render` /
-  ``.
+  `crates/vectra-layer-viz` ( sunset 2026-11-04, see amendment below).
 - The legacy browser viewer (`viewer/`, Three.js r128 via CDN) was deleted
   2026-11-03 by explicit user directive once `` reached interactive
   parity (browser SMOKE-PASS). Its HIL/fault lab survives
@@ -32,6 +32,16 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
     legacy viewer. Headless capture note: WebGL screenshots work headless
     (SwiftShader), WebGPU canvas capture stays black upstream — use the
     offscreen readback path for wgpu verification.
+  - **Amended 2026-11-04 (later, explicit user directive): ``
+    (the "" WASM/HTML app, served at
+    `/`) is DELETED/sunset** — the crate, its
+    `index.html`, its smoke gate (``, ``),
+    and its workspace entry are gone (CLAIM-177). Its `camera`/`flatten`/`nozzle`
+    modules moved into `crates/vectra-layer-viz` (the remaining Rust→WASM app);
+    `viewer/` (vendored three.js r187, at `/viewer/`) is the served reference UI
+    again, and `tools/check_fresh.py` / `tools/watch_rebuild.py` web side now
+    tracks `vectra-layer-viz`. The `?vir=` autoload convention is kept by
+    `viewer/`.
 
 ## Operating principles (read once, obey always)
 - Throughput wins. Token budget, wall-clock, and cargo-lock time are scarce — spend them on evidence, not ceremony.
@@ -87,8 +97,9 @@ cargo run --release -p vectra-cli --example audit_layer -- tests/fixtures/3d_ben
 cargo run --release -p vectra-cli --example benchmark_runner   # writes benchmark_summary.csv into CWD — run from /tmp, not repo root
 # Web renderer (pure Rust + WGSL, zero JS app logic):
 cargo test -p tessera-render                                  # instance layout, role mapping, tube mesh, WGSL parse, buffer layouts
-cargo check -p  --target wasm32-unknown-unknown     # wasm compile gate (no window needed)
-python3 -m http.server 8080                                   # then open / (needs WebGPU-capable browser)
+cargo test -p vectra-layer-viz                                # wasm viewer lib tests (camera/flatten/model/nozzle/viz)
+cargo check -p vectra-layer-viz --target wasm32-unknown-unknown  # wasm compile gate (no window needed)
+python3 -m http.server 8081                                   # then open /viewer/ (vendored three.js) or /crates/vectra-layer-viz/index.html
 ```
 
 ## Gates (tiered — the benchy nightly never blocks iteration)
@@ -118,7 +129,8 @@ python3 -m http.server 8080                                   # then open / (nee
 - `crates/vectra-cli` — CLI; `examples/` are the audit/diagnostic tools listed above.
 - `crates/vectra-core` — IR packets + `no_std` math + fixed point. `crates/vectra-motion` — trajectory/spline evaluator. `crates/vectra-host`, `vectra-safety`, `vectra-mcu-*` — firmware/host.
 - `crates/tessera-render` — wgpu renderer shared by the web app: instanced swept tubes from toolpath data (`ToolpathSegmentInstance`, `slicer_pbr.wgsl`, `create_render_pipeline`). Rust + WGSL only.
-- `` — the app: Rust → WASM + wgpu WebGPU browser viewer (winit/desktop target removed). Loads `.vir` via `tessera-export` (with 32-bit-safe bounds checks) and renders through `tessera-render`; the HTML is a vendored boot shim only.
+- `` — DELETED/sunset 2026-11-04 (user directive, CLAIM-177); was the Rust → WASM + wgpu WebGPU browser app. Its `camera`/`flatten`/`nozzle` modules now live in `crates/vectra-layer-viz`.
+- `crates/vectra-layer-viz` — the remaining Rust → WASM app: 1–2 panel layer-progress compare viewer (`.vir` + `.gcode`), native headless bin `layer-viz-headless` (offscreen → PNG). Loads `.vir` via its own `flatten` (moved from ) and renders through `tessera-render`.
 - `tests/` — `vectra-e2e-tests` crate + fixtures (`tests/fixtures/3d_benchy.stl`, `calibration_cube.stl`, `generated/`).
 - `docs/` — index at `docs/README.md`. `docs/testing/TEST_*.md` reference stale `/root/code` paths. `work_intake/` needs local Ollama — don't run casually.
 - Firmware (thumbv7em) needs `RUSTC_BOOTSTRAP=1`; use `scripts/build-bare-metal.sh` or `cargo build-mainboard`/`build-toolhead` aliases. Slicer work never needs it.

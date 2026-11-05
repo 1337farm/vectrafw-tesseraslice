@@ -2151,4 +2151,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-175
 **Parallel-with**: none
 
+### CLAIM-177: Sunset/delete  ( HTML/WASM app) per user directive
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: deleted `` (Cargo.toml, index.html, src/{lib,touch,web}.rs), ``, ``; moved `camera.rs`/`flatten.rs`/`nozzle.rs` → `crates/vectra-layer-viz/src/`; root `Cargo.toml` (member removed), `crates/vectra-layer-viz/{Cargo.toml,src/lib.rs,src/main.rs,src/model.rs,src/viz.rs}`, `tools/check_fresh.py`, `tools/watch_rebuild.py`, `tools/install.sh`, `tools/README.md`, `AGENTS.md` (amendment)
+**Evidence**: User directive 2026-11-04: delete/sunset the  app at `/`. Only in-workspace consumer was `vectra-layer-viz` (`::{camera,flatten,nozzle}`) — modules moved there (git mv, history kept), imports rewired (`crate::…`, bin uses `vectra_layer_viz::camera`), `vectra-core` path dep added for flatten tests. Gates: `cargo test -p vectra-layer-viz` 18/18 ok (incl. moved camera 5, flatten 5 with `flatten_layers_are_bottom_to_top`, nozzle 3, model 4), `cargo check -p vectra-layer-viz --target wasm32-unknown-unknown` clean, `cargo check -p vectra-cli` clean + Cargo.lock pruned (0 `` entries), `grep -rn  crates/ tools/*.py tools/*.sh Cargo.toml` clean, `node viewer/tests/layer_order_test.js` PASS, `python3 -m py_compile tools/check_fresh.py tools/watch_rebuild.py` OK, `python3 tools/check_fresh.py --json` runs with web side now tracking vectra-layer-viz; `tools/watch_rebuild.py --once` relaunched to rebuild release CLI + benchy.vir + layer-viz wasm pkg. `tools/check_fresh.py`/`watch_rebuild.py`/`install.sh`/`tools/README.md` retargeted →vectra-layer-viz; -coupled smoke gate deleted (viewer/ headless recipe kept in README). AGENTS.md amended (deletion recorded, layout + commands updated). The `/` URL now 404s; `/viewer/` + `/tools/hil/hil.html` + `/crates/vectra-layer-viz/` still served on :8081.
+**Depends**: CLAIM-172, CLAIM-176
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

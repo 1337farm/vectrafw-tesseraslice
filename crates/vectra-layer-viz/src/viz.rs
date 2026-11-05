@@ -165,7 +165,7 @@ pub fn panel_for(
     bg_f: f32,
 ) -> Panel {
     use crate::model::locate;
-    use ::camera::OrbitCamera;
+    use crate::camera::OrbitCamera;
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
     let layer = &m.layers[li];
     let lt = t_frac * layer.dur();
@@ -190,7 +190,7 @@ pub fn panel_for(
             s.a[1] + (s.b[1] - s.a[1]) * frac,
             z,
         ];
-        instances.extend(::nozzle::nozzle_instances(cur));
+        instances.extend(crate::nozzle::nozzle_instances(cur));
     }
     } // end !segs.is_empty()
     let mut cam = OrbitCamera::default();

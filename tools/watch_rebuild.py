@@ -9,9 +9,9 @@ window with no further edits, rebuilds whatever is stale:
 - CLI side (non-web sources changed): `cargo build --release -p vectra-cli`
   and regenerate `target/benchy.vir` (ex-`viewer/benchy.vir`; the legacy
   viewer is deleted — the smoke harness loads the .vir by local path).
-- Web side ( changed): `cargo build -p 
+- Web side (crates/vectra-layer-viz/** changed): `cargo build -p vectra-layer-viz
   --target wasm32-unknown-unknown` (dev profile, seconds) + `wasm-bindgen
-  --target web` into ``. Web edits never trigger the
+  --target web` into `crates/vectra-layer-viz/pkg/`. Web edits never trigger the
   release CLI build.
 
 Freshness split lives in tools/check_fresh.py (`cli_reasons` / `web_reasons`).
@@ -83,22 +83,22 @@ def rebuild_web(dry=False):
     """wasm dev build + wasm-bindgen pkg. Returns True when pkg is fresh."""
     wbg = os.path.join(REPO, "tools", "wasm-bindgen", "bin", "wasm-bindgen")
     if dry:
-        log("dry-run: would run cargo build -p  --target wasm32-unknown-unknown + wasm-bindgen pkg")
+        log("dry-run: would run cargo build -p vectra-layer-viz --target wasm32-unknown-unknown + wasm-bindgen pkg")
         return False
     if not os.path.isfile(wbg):
         log("web: wasm-bindgen missing — run bash tools/install.sh (step 6); skipping web pkg (CLI refresh unaffected)")
         return False
-    log("web sources changed -> cargo build -p  --target wasm32-unknown-unknown ...")
+    log("web sources changed -> cargo build -p vectra-layer-viz --target wasm32-unknown-unknown ...")
     t0 = time.time()
-    res = run([os.path.join(CARGO_BIN, "cargo"), "build", "-p", "",
+    res = run([os.path.join(CARGO_BIN, "cargo"), "build", "-p", "vectra-layer-viz",
                "--target", "wasm32-unknown-unknown"])
     if res.returncode != 0:
         tail = (res.stderr or "")[-2000:]
         log("WEB BUILD FAILED (exit %d), keeping old pkg:\n%s" % (res.returncode, tail))
         return False
     log("web build ok in %.0fs; running wasm-bindgen ..." % (time.time() - t0))
-    wasm = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", ".wasm")
-    pkgdir = os.path.join(REPO, "crates", "", "pkg")
+    wasm = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", "vectra_layer_viz.wasm")
+    pkgdir = os.path.join(REPO, "crates", "vectra-layer-viz", "pkg")
     res = run([wbg, "--target", "web", "--out-dir", pkgdir, wasm])
     if res.returncode != 0:
         log("wasm-bindgen FAILED (exit %d): %s" % (res.returncode, (res.stderr or "")[-1000:]))

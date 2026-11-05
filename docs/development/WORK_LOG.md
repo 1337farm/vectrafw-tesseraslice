@@ -793,3 +793,9 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - Audit:  already rendered bottom-to-top everywhere (rebuild_instances slices ascending, playback slot%n ascending, step_layer clamped); flatten_vir had no enforced order invariant. Fix: flatten_vir sorts layers by z_mm ascending (bed first) even for out-of-order containers; contract comment at playback site in web.rs.
 - Test `flatten_layers_are_bottom_to_top`: ascending z for print-order container (layer0 = 0.228mm bed layer) + shuffled container flattens to [0.228, 0.456, 0.684]. Gates: `cargo test -p ` 22/22, wasm check clean.
 - User pain points on  recorded: missing features vs old viewer/, playback/layer UX, visuals. Parity roadmap next; layer order done in both viewers (CLAIM-175 viewer/, CLAIM-176 ).
+
+## 2026-11-04 —  sunset/deleted (CLAIM-177 VERIFIED)
+
+- User directive: delete the  HTML app (, served at /). git rm -r  + workspace member; camera/flatten/nozzle modules git-mv'd into crates/vectra-layer-viz/src (sole consumer), imports rewired to crate::/vectra_layer_viz::, vectra-core path dep added for flatten tests.
+- Gates: cargo test -p vectra-layer-viz 18/18 (camera 5, flatten 5 incl. bottom-to-top pin, nozzle 3, model 4); cargo check -p vectra-layer-viz --target wasm32-unknown-unknown clean; cargo check -p vectra-cli clean; Cargo.lock pruned (0  refs); node viewer/tests/layer_order_test.js PASS; py_compile check_fresh/watch_rebuild OK.
+- Tooling: check_fresh.py + watch_rebuild.py + install.sh retargeted to vectra-layer-viz wasm/pkg;  +  deleted ( DOM-coupled); tools/README.md + AGENTS.md amended. check_fresh --json runs (web side = layer-viz); watch_rebuild --once relaunched for release CLI + benchy.vir + layer-viz pkg refresh. Served on :8081 now: /viewer/, /tools/hil/hil.html, /crates/vectra-layer-viz/.

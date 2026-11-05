@@ -5,25 +5,35 @@ One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
 bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen
-python3 -m http.server 8081 &  # serve the repo root (web app + HIL lab)
-bash      # headless-Chromium smoke for the WASM viewer
+python3 -m http.server 8081 &  # serve the repo root (viewer/ + HIL lab)
 ```
 
-##  (Rust WASM viewer — replaces the Three.js CDN viewer)
+## SUNSET 2026-11-04 (user directive): `` ( WASM/HTML app) is DELETED
+
+The URL `/` is gone; ``
++ `` (coupled to that app's DOM) were removed with it. What
+serves now from the repo root on :8081:
+
+- `/viewer/` — resurrected legacy three.js app (vendored r187, zero remote URLs),
+  loads `/target/benchy.vir` or `?vir=...`; headless-verified (CLAIM-171/172).
+- `/tools/hil/hil.html` — HIL + fault lab (vendored `hil.wasm` + firmware bins).
+- `/crates/vectra-layer-viz/` — the remaining Rust→WASM app (1–2 panel layer
+  compare viewer). Build/pkg:
 
 ```bash
-cargo build -p  --target wasm32-unknown-unknown
-tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir  \
-  target/wasm32-unknown-unknown/debug/.wasm
+cargo build -p vectra-layer-viz --target wasm32-unknown-unknown
+tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir crates/vectra-layer-viz/pkg \
+  target/wasm32-unknown-unknown/debug/vectra_layer_viz.wasm
 python3 -m http.server 8081   # from the repo root
-# open: http://localhost:8081/   (the app)
-# open: http://localhost:8081/tools/hil/hil.html             (HIL + fault lab)
+# open: http://localhost:8081/crates/vectra-layer-viz/index.html
+# native headless check (no browser, offscreen -> PNG): target/debug/layer-viz-headless
 ```
 
-`` is generated app-local (git-ignored). No CDN, no npm,
-no hand-written JS beyond the 60-line module-shim boot in `index.html`.
+`camera`/`flatten`/`nozzle` modules moved from the deleted  into
+`crates/vectra-layer-viz/src/` (its only consumer); `tools/check_fresh.py` +
+`tools/watch_rebuild.py` web side now tracks `vectra-layer-viz`.
 
-Browser smoke (headless Chromium + SwiftShader WebGPU, all app-local):
+Browser smoke for the legacy viewer (headless Chromium + SwiftShader WebGL, all app-local):
 
 ```bash
 npm ci --prefix tools/playwright --cache tools/npm-cache --no-audit --no-fund
@@ -34,7 +44,8 @@ export LD_LIBRARY_PATH=$PWD/tools/chromium-libs/root/usr/lib/$A-linux-gnu${LD_LI
 export FONTCONFIG_FILE=$PWD/tools/chromium-libs/fonts.conf
 export NODE_PATH=$PWD/tools/playwright/node_modules
 export PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers
-node  [target/benchy.vir]   # exit 0 = SMOKE-PASS
+# load http://localhost:8081/viewer/ headless, assert THREE.REVISION + 0 console errors
+# (recipe proven in CLAIM-171/172; WebGL capture works headless, WebGPU canvas stays black upstream)
 ```
 
 ## What gets installed, where, and pinned versions

@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use vectra_layer_viz::model::{load_file, locate, Model};
 use vectra_layer_viz::viz::{self, Panel, VizGpu};
-use ::camera::OrbitCamera;
+use vectra_layer_viz::camera::OrbitCamera;
 use wgpu::util::DeviceExt;
 
 fn dummy_raw_waker() -> RawWaker {

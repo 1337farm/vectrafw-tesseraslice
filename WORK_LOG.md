@@ -33,7 +33,15 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer layer order**: `buildToolpathMeshes` in `viewer/main.js` streamed layers top-to-bottom (`l--`); now `layerBuildOrder()` = `[0..maxLayerIdx]`, initial pass + progressive stream both bottom-to-top (bed first). Regression test `viewer/tests/layer_order_test.js` 8/8 pass, `node --check` clean.
 
 ### Next
--  parity roadmap vs legacy viewer/ (user confirmed pain points 2026-11-04: missing features vs old viewer, playback/layer UX, visuals): old viewer has role toggles, HIL panel, camera presets, ghost views. Layer order is now pinned bottom-to-top in BOTH viewer/ (CLAIM-175) and  (CLAIM-176).
+-  parity items now land in `viewer/` or `vectra-layer-viz` —  itself is sunset (CLAIM-177, below). Layer order is pinned bottom-to-top in viewer/ (CLAIM-175) and in the layer-viz `flatten` (CLAIM-176).
+
+---
+
+## 2026-11-04: SUNSET  ( app) — user directive (CLAIM-177)
+
+### Completed
+- **Deleted ``** (crate + `index.html` + wasm web/touch code) and its workspace entry; the `/` URL is gone. `camera`/`flatten`/`nozzle` moved into `crates/vectra-layer-viz` (sole consumer), imports rewired, `vectra-core` dep added. Gates: layer-viz `cargo test` 18/18, wasm check clean, `cargo check -p vectra-cli` clean, Cargo.lock pruned.
+- **Tooling rewired**: `check_fresh.py`/`watch_rebuild.py`/`install.sh` web side now tracks `vectra-layer-viz`; -coupled smoke gate (`.cjs`, `.sh`) deleted; `tools/README.md` + `AGENTS.md` amended. Served on :8081 now: `/viewer/`, `/tools/hil/hil.html`, `/crates/vectra-layer-viz/`.
 
 ---
 

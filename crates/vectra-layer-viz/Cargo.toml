@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 wgpu = "30"
 bytemuck = "1"
- = { path = "../" }
+vectra-core = { path = "../vectra-core" }
 tessera-render = { path = "../tessera-render" }
 tessera-export = { path = "../tessera-export" }
 

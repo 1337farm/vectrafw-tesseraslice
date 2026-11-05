@@ -1,7 +1,7 @@
-//! Shared model: load `.vir` (via  flatten) or `.gcode` (own parser)
+//! Shared model: load `.vir` (via crate `flatten`) or `.gcode` (own parser)
 //! into per-layer segment lists with durations, and locate(t) for playback.
 
-use ::flatten::flatten_vir;
+use crate::flatten::flatten_vir;
 
 #[derive(Clone, Debug)]
 pub struct Seg {

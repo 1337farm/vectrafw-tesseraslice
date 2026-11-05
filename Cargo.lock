@@ -3252,7 +3252,7 @@ dependencies = [
  "js-sys",
  "tessera-export",
  "tessera-render",
- "",
+ "vectra-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3293,21 +3293,6 @@ name = "vectra-ui"
 version = "0.1.0"
 dependencies = [
  "rusttype",
-]
-
-[[package]]
-name = ""
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "js-sys",
- "tessera-export",
- "tessera-render",
- "vectra-core",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "wgpu",
 ]
 
 [[package]]
