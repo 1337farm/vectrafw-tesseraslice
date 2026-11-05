@@ -308,7 +308,11 @@ function updateNozzlePosition(layerIdx, intraRatio) {
   const pafText = document.getElementById('paf-text');
   const pafDot = document.getElementById('paf-dot');
   if (pafText && pafDot) {
-    pafText.textContent = featureStr;
+    if (window.__statusOverride) {
+      pafText.textContent = window.__statusOverride; // e.g. "⚙ slicing…" while a slice runs
+    } else {
+      pafText.textContent = `${roleName}\n${spd} mm/s`; // clean line break inside the badge
+    }
     pafDot.style.background = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
   }
 
@@ -343,14 +347,15 @@ function updatePlayPauseButton() {
 const Playback = {
   isPlaying: false,
   speedMultiplier: 1.0,
-  speedOptions: [0.5, 1.0, 2.0, 4.0, 8.0],
-  speedIdx: 1,
 
-  cycleSpeed() {
-    this.speedIdx = (this.speedIdx + 1) % this.speedOptions.length;
-    this.speedMultiplier = this.speedOptions[this.speedIdx];
+  setSpeed(v) {
+    this.speedMultiplier = Math.max(0.1, Math.min(10.0, v));
     const btn = document.getElementById('btn-speed-toggle');
-    if (btn) btn.textContent = `${this.speedMultiplier}x`;
+    if (btn) btn.textContent = `${this.speedMultiplier.toFixed(1).replace(/\.0$/, '')}x`;
+    const valSpan = document.getElementById('speed-value');
+    if (valSpan) valSpan.textContent = `${this.speedMultiplier.toFixed(1).replace(/\.0$/, '')}x`;
+    const slider = document.getElementById('speed-slider');
+    if (slider) slider.value = this.speedMultiplier;
     Telemetry.log('info', `Simulation playback speed: ${this.speedMultiplier}x`);
     requestRender();
   },
@@ -1762,7 +1767,10 @@ function layerBuildOrder(maxLayerIdx) {
   return order;
 }
 
-function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
+// instant=true: the asset is already fully in memory (a .vir load) — build all
+// layers in one synchronous pass, NO progressive layer-add animation. The
+// animated bottom-to-top build only runs while data is actively streaming.
+function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false) {
   if (!currentToolpathGroup) {
     currentToolpathGroup = new THREE.Group();
     scene.add(currentToolpathGroup);
@@ -1833,15 +1841,16 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0) {
         }
       }
     }
-    if (performance.now() - tStart > 12.0 && i + 1 < buildOrder.length) {
+    if (!instant && performance.now() - tStart > 12.0 && i + 1 < buildOrder.length) {
       streamFrom = i + 1;
       break;
     }
   }
 
   // If the time budget ran out, stream the remaining layers progressively,
-  // still bottom-to-top (buildOrder is ascending).
-  if (streamFrom >= 0) {
+  // still bottom-to-top (buildOrder is ascending). Skipped entirely for
+  // instant loads — everything was already built above.
+  if (!instant && streamFrom >= 0) {
     if (progressiveTimer) cancelAnimationFrame(progressiveTimer);
     let curI = streamFrom;
     function progressiveStep() {
@@ -2305,7 +2314,8 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       document.getElementById('play-progress-display').textContent = '100%';
 
       updateLayerDisplay(parseInt(slider.value));
-      buildToolpathMeshes(parseInt(slider.value), 1.0);
+      buildToolpathMeshes(parseInt(slider.value), 1.0, true); // instant: no layer-add animation for a fully-loaded asset
+      updateNozzlePosition(0, 1.0); // boot: nozzle rests at the bottom layer / park, not stuck on the topmost layer
 
       setIsometricCamera(bounds.cx, bounds.cy, bounds.cz);
       Telemetry.log('info', `Rendered ${layersCount} layers with dynamic thermal kinodynamics`);
@@ -2341,15 +2351,18 @@ function updateLayerDisplay(layerIdx) {
   }
 }
 
-// Status text goes to the small corner pill (#slice-status) — never a centered
-// overlay: the 3D render itself shows slicing progress (layers appear live).
+// Transient status (load/slice progress) swaps into the playback badge
+// (#paf-text) — no centered overlay and no corner pill anymore; the 3D render
+// itself shows progress (layers appear live, slider thumb rides upward).
 function showLoading(msg) {
-  const el = document.getElementById('slice-status');
-  if (el) { el.textContent = msg; el.style.display = 'block'; }
+  window.__statusOverride = msg;
+  const el = document.getElementById('paf-text');
+  if (el) el.textContent = msg;
 }
 function hideLoading() {
-  const el = document.getElementById('slice-status');
-  if (el) { el.textContent = ''; el.style.display = 'none'; }
+  window.__statusOverride = null;
+  const slider = document.getElementById('layer-slider');
+  if (slider) updateNozzlePosition(parseInt(slider.value) || 0, 1.0); // restore normal badge text
 }
 
 // Camera Presets
@@ -2507,10 +2520,24 @@ playBtn.addEventListener('click', () => {
 });
 
 const speedBtn = document.getElementById('btn-speed-toggle');
+const speedPanel = document.getElementById('speed-slider-panel');
+const speedSlider = document.getElementById('speed-slider');
 if (speedBtn) {
   speedBtn.addEventListener('click', () => {
-    Playback.cycleSpeed();
+    if (speedPanel) {
+      speedPanel.style.display = speedPanel.style.display === 'none' ? 'block' : 'none';
+    }
   });
+}
+if (speedSlider) {
+  speedSlider.addEventListener('input', (e) => {
+    const v = parseFloat(e.target.value);
+    Playback.setSpeed(v);
+  });
+}
+// Initialize speed UI to current multiplier
+if (Playback.speedMultiplier !== undefined) {
+  Playback.setSpeed(Playback.speedMultiplier);
 }
 
 document.getElementById('btn-step-next').addEventListener('click', () => {
@@ -2711,6 +2738,8 @@ let streamState = null; // { name, totalLayers, layerHeight, received }
 // reset the scene so layers can be appended as they are sliced.
 function beginLiveSlice(name, totalLayers, layerHeight) {
   streamState = { name, totalLayers, layerHeight, received: 0 };
+  document.body.classList.add('slicing-active'); // pulses slider thumb + badge while slicing
+  window.__slicingActive = true;
   parsedLayers = new Array(totalLayers);
   for (let i = 0; i < totalLayers; i++) parsedLayers[i] = { z: (i + 1) * layerHeight, moves: [] };
   allMoves = [];
@@ -2780,9 +2809,11 @@ function addStreamedLayer(ev) {
   parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
   streamState.received = Math.max(streamState.received, li + 1);
   const slider = document.getElementById('layer-slider');
-  slider.value = String(li);
+  slider.value = String(li); // thumb rides upward in real time as layers are sliced
+  const vSlider = document.getElementById('v-layer-slider');
+  if (vSlider) vSlider.value = String(li);
   updateLayerDisplay(li);
-  buildToolpathMeshes(li, 1.0);
+  buildToolpathMeshes(li, 1.0); // animated bottom-to-top build — data IS actively streaming here
   requestRender();
 }
 
@@ -2845,8 +2876,12 @@ async function sliceAndLoad(file) {
       if (sb) sb.disabled = false;
       Telemetry.log('info', 'Sliced ' + label + ' -> ' + out_name + ' (' + window.lastSliceVir.blob.size + ' bytes, live-rendered, no reload)');
     }
+    document.body.classList.remove('slicing-active');
+    window.__slicingActive = false;
     hideLoading();
   } catch (err) {
+    document.body.classList.remove('slicing-active');
+    window.__slicingActive = false;
     hideLoading();
     Telemetry.log('error', 'slice failed: ' + err.message);
     alert('Slice failed: ' + err.message);
@@ -3071,7 +3106,7 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       document.getElementById('play-progress-display').textContent = '100%';
 
       updateLayerDisplay(parseInt(slider.value));
-      buildToolpathMeshes(parseInt(slider.value), 1.0);
+      buildToolpathMeshes(parseInt(slider.value), 1.0, true); // instant: procedural asset is complete, no animation
       setIsometricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz);
       hideLoading();
       Telemetry.log('info', `Rendered ${parsedLayers.length} procedural calibration layers with live multiphysics`);

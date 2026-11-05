@@ -669,24 +669,30 @@
       font-size: 0.70rem;
     }
 
-    /* Slice/load status: small corner pill, never covers the model. */
-    #slice-status {
-      position: absolute;
-      left: 12px;
-      bottom: 12px;
-      max-width: 60%;
-      padding: 4px 10px;
-      border-radius: 8px;
-      background: rgba(15, 18, 25, 0.72);
-      border: 1px solid var(--panel-border);
-      font-size: 0.78rem;
-      color: #9aa4b2;
-      pointer-events: none;
-      z-index: 25;
-      display: none;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    /* Badge text renders on two lines (role / speed) via pre-line. */
+    #paf-text {
+      white-space: pre-line;
+      text-align: center;
+      line-height: 1.25;
+    }
+    /* Pulsing glow while a slice is actively streaming (slider thumbs + badge). */
+    @keyframes pulseGlow {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(0, 210, 106, 0.55); }
+      50%      { box-shadow: 0 0 14px 4px rgba(0, 210, 106, 0.9); }
+    }
+    body.slicing-active #playback-active-feature {
+      animation: pulseGlow 1s ease-in-out infinite;
+      border-color: var(--accent);
+    }
+    body.slicing-active #v-layer-slider::-webkit-slider-thumb,
+    body.slicing-active #layer-slider::-webkit-slider-thumb,
+    body.slicing-active #intralayer-slider::-webkit-slider-thumb {
+      animation: pulseGlow 1s ease-in-out infinite;
+    }
+    body.slicing-active #v-layer-slider::-moz-range-thumb,
+    body.slicing-active #layer-slider::-moz-range-thumb,
+    body.slicing-active #intralayer-slider::-moz-range-thumb {
+      animation: pulseGlow 1s ease-in-out infinite;
     }
 
     #log-console {
@@ -1250,13 +1256,16 @@
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
         <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:auto; padding:0 8px; border-radius:12px; font-size:0.7rem; font-weight:600;">1x</button>
+        <div id="speed-slider-panel" style="display:none; position:absolute; background:#0b0e14; border:1px solid #2a3340; border-radius:10px; padding:8px 10px; margin-top:4px; width:220px; z-index:1000;">
+          <div style="font-size:0.7rem; margin-bottom:4px;">Playback speed: <span id="speed-value">1x</span></div>
+          <input id="speed-slider" type="range" min="0.1" max="10" step="0.1" value="1" style="width:100%;">
+        </div>
         <div id="playback-active-feature">
           <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
           <span id="paf-text">Outer Wall · 60 mm/s</span>
         </div>
       </div>
 
-      <span id="slice-status"></span>
     </div>
   </div>
 
