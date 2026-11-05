@@ -33,7 +33,7 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer layer order**: `buildToolpathMeshes` in `viewer/main.js` streamed layers top-to-bottom (`l--`); now `layerBuildOrder()` = `[0..maxLayerIdx]`, initial pass + progressive stream both bottom-to-top (bed first). Regression test `viewer/tests/layer_order_test.js` 8/8 pass, `node --check` clean.
 
 ### Next
-- Ask user what "not good" means for the  app () — no directive yet, don't guess.
+-  parity roadmap vs legacy viewer/ (user confirmed pain points 2026-11-04: missing features vs old viewer, playback/layer UX, visuals): old viewer has role toggles, HIL panel, camera presets, ghost views. Layer order is now pinned bottom-to-top in BOTH viewer/ (CLAIM-175) and  (CLAIM-176).
 
 ---
 

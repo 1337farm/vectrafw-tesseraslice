@@ -2142,4 +2142,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: CLAIM-174
 
+### CLAIM-176:  layer render order pinned bottom-to-top (index 0 = bed layer)
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: ``, ``
+**Evidence**: Audit: `rebuild_instances` (web.rs:389-406) already iterates `app.layers[a..=b]` ascending, playback `tick` uses `slot % n` ascending (web.rs:1030-1048), `step_layer` clamps 0..n-1 — all bottom-to-top; the gap was no enforced invariant on `flatten_vir` output order. Fix: `flatten_vir` now sorts layers by `z_mm` ascending before returning (flatten.rs:100-105), so even an out-of-order `.vir` flattens bed-first; contract comment at the playback site. Regression test `flatten_layers_are_bottom_to_top`: 3-layer container → layers[0].z_mm == 0.228, z strictly ascending; shuffled-entry container → zs == [0.228, 0.456, 0.684]. Gates: `cargo test -p ` 22/22 ok (was 21), `cargo check -p  --target wasm32-unknown-unknown` clean.
+**Depends**: CLAIM-175
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

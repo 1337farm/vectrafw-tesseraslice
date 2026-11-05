@@ -787,3 +787,9 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - `scripts/bench_vs_prusa.py`: emits results.json/results.csv + summary.json + report.md directly (deterministic Verdict table: vectra-cli wins wall 1.60x / CPU 4.53x / mem 7.8x, layers tie, filament Prusa 1.05x lower); `--from` mode regenerates from raw results.json (regenerated committed report; CSV diff vs committed raw = identical). `scripts/summarize_benchmark.py` -> docs/audit/benchmark_summary.summary.{md,json}. py_compile OK; full 5x e2e rerun exit 0 (10/10 runs exit 0).
 - `viewer/main.js`: layerBuildOrder(maxLayerIdx) = [0..maxLayerIdx]; buildToolpathMeshes initial 12ms pass + progressive 8ms/frame stream now ascending bottom-to-top (was l-- top-down). Top selected layer still built immediately. `node --check` OK; `node viewer/tests/layer_order_test.js` 8/8 PASS exit 0.
+
+## 2026-11-04 —  layer order pinned bottom-to-top (CLAIM-176 VERIFIED)
+
+- Audit:  already rendered bottom-to-top everywhere (rebuild_instances slices ascending, playback slot%n ascending, step_layer clamped); flatten_vir had no enforced order invariant. Fix: flatten_vir sorts layers by z_mm ascending (bed first) even for out-of-order containers; contract comment at playback site in web.rs.
+- Test `flatten_layers_are_bottom_to_top`: ascending z for print-order container (layer0 = 0.228mm bed layer) + shuffled container flattens to [0.228, 0.456, 0.684]. Gates: `cargo test -p ` 22/22, wasm check clean.
+- User pain points on  recorded: missing features vs old viewer/, playback/layer UX, visuals. Parity roadmap next; layer order done in both viewers (CLAIM-175 viewer/, CLAIM-176 ).
