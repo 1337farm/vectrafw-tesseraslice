@@ -2535,18 +2535,28 @@ const speedBtn = document.getElementById('btn-speed-toggle');
 const speedPanel = document.getElementById('speed-slider-panel');
 const speedSlider = document.getElementById('speed-slider');
 if (speedBtn && speedPanel) {
+  const positionPanel = () => {
+    const rect = speedBtn.getBoundingClientRect();
+    speedPanel.style.position = 'fixed';
+    speedPanel.style.left = `${rect.left + rect.width / 2}px`;
+    speedPanel.style.top = `${rect.top}px`;
+    speedPanel.style.transform = 'translateX(-50%) translateY(-100%)';
+    speedPanel.style.marginTop = '-4px';
+  };
   speedBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    speedPanel.style.display = speedPanel.style.display === 'none' ? 'block' : 'none';
+    const showing = speedPanel.style.display !== 'none';
+    speedPanel.style.display = showing ? 'none' : 'block';
+    if (!showing) positionPanel();
   });
   // close panel when clicking outside
-  document.addEventListener('click', (e) => {
-    if (!speedPanel.contains(e.target) && e.target !== speedBtn) {
+  document.addEventListener('mousedown', (e) => {
+    if (!speedPanel.contains(e.target) && e.target !== speedBtn && speedPanel.style.display !== 'none') {
       speedPanel.style.display = 'none';
     }
   });
   // prevent clicks inside panel from closing it
-  speedPanel.addEventListener('click', (e) => e.stopPropagation());
+  speedPanel.addEventListener('mousedown', (e) => e.stopPropagation());
 }
 if (speedSlider) {
   speedSlider.addEventListener('input', (e) => {
