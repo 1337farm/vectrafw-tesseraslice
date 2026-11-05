@@ -1,6 +1,8 @@
 # Claims CLI
 
-A std-only Rust CLI for querying the append-only `CLAIMS_LEDGER.md`.
+A std-only Rust CLI for querying and appending to the append-only `CLAIMS_LEDGER.md`.
+
+**Policy:** Agents must not edit `docs/development/CLAIMS_LEDGER.md` directly. All appends must go through this CLI. The ledger is append-only; existing entries are never modified.
 
 ## Build
 
