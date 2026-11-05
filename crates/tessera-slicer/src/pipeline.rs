@@ -146,7 +146,7 @@ fn polyline_intrudes_into(
     };
     for i in 0..n {
         let a = poly.vertices[i];
-        let b = poly.vertices[(i + 1) % n];
+        let b = poly.vertices[if i + 1 == n { 0 } else { i + 1 }];
         if clearly_inside(a) {
             return true;
         }
@@ -175,7 +175,7 @@ fn polyline_leaves_contour(
     };
     for i in 0..n {
         let a = poly.vertices[i];
-        let b = poly.vertices[(i + 1) % n];
+        let b = poly.vertices[if i + 1 == n { 0 } else { i + 1 }];
         if clearly_outside(a) {
             return true;
         }
@@ -644,7 +644,7 @@ fn clip_bead_with_region(
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
-        let b = bead.vertices[(i + 1) % n];
+        let b = bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
         if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
             continue;
         }
@@ -1713,7 +1713,7 @@ impl TesseraStreamingPipeline {
 
                         for i in 0..n_pts {
                             let p0 = poly.vertices[i];
-                            let p1 = poly.vertices[(i + 1) % n_pts];
+                            let p1 = poly.vertices[if i + 1 == n_pts { 0 } else { i + 1 }];
                             let mx = 0.5 * (p0[0] + p1[0]);
                             let my = 0.5 * (p0[1] + p1[1]);
                             let seg_len = sqrt_f64(

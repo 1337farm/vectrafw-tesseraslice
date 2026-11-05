@@ -268,7 +268,7 @@ fn worst_open_end_gap(world: &SliceWorld, layer: u32) -> (usize, usize, f64, all
         let segs = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..segs {
             let a = bead.vertices[i];
-            let b = bead.vertices[(i + 1) % n];
+            let b = bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
             wall_segs.push((a.x, a.y, b.x, b.y));
         }
     }

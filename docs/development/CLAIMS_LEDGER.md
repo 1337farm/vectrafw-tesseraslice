@@ -1975,5 +1975,24 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: CLAIM-174
 
+---
+
+### CLAIM-176: Pipeline warnings cleanup + dead code removal + deck regression test
+**Status**: CLAIMED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (unused_mut removal, dead method removal), `crates/tessera-slicer/tests/deck_roles_regression.rs` (new)
+**Evidence**: PENDING — `cargo test -p tessera-slicer --lib` currently 346/0 with 2 warnings: `unused_mut` at `pipeline.rs:1999:33` and dead `clip_infill_against_inner_walls` at `pipeline.rs:1301:8`. This claim will remove mut and delete dead method, and add a regression test pinning deck 41-45 role4_frac <0.02 and DS ok, preventing regression of BROKEN-004.
+**Depends**: BROKEN-004, CLAIM-107
+**Parallel-with**: None
+
+### CLAIM-178: Ported hot-loop modulo-elimination from PRs #36/#37/#41 into master
+**Status**: VERIFIED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/{bridging,gyroid_infill,infill_patterns,ironing,pipeline,polygon_clipper,solid_layers,variable_width,wall_solid_bond}.rs`
+**Evidence**: Reviewed closed-unmerged PRs #36/#37/#41 (Bolt modulo removals): replaced all remaining wraparound `(i+1)%n` / `(i+n-1)%n` index sites in tessera-slicer (31 sites) with branch wraparound (`if i+1==n {0} else {i+1}`, `if i==0 {n-1} else {i-1}`) — semantically identical because every loop bound ≤ n (verified per-site, incl. `clip_bead_with_region` where seg_count ∈ {n-1, n}); deliberately did NOT port #37's hoisted `vertices[n-1]` variant (panics on empty polygons; current `EdgeIndex::of` guards n<3). New pin test `edge_index_degenerate_polygons_do_not_panic` (empty/1-pt/2-pt contours → empty buckets, contains=false). Gates: `cargo test -p tessera-slicer` 347/0 + all integration suites green; `cargo test -p vectra-cli` green; dev-profile benchy slice before 7.63/7.64/7.62 s vs after 7.64/7.61/7.58 s (delta within noise at this scale — the win is removing an integer division per iteration in tight geometry loops) and `.vir` output BYTE-IDENTICAL before/after (`cmp`). PRs #36/#37/#41 annotated on GitHub; all PRs were already CLOSED (head branches deleted in the branch purge).
+**Depends**: none
+**Parallel-with**: none
 
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

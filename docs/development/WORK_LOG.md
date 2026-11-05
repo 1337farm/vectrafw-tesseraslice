@@ -783,3 +783,7 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - `scripts/bench_vs_prusa.py`: emits results.json/results.csv + summary.json + report.md directly (deterministic Verdict table: vectra-cli wins wall 1.60x / CPU 4.53x / mem 7.8x, layers tie, filament Prusa 1.05x lower); `--from` mode regenerates from raw results.json (regenerated committed report; CSV diff vs committed raw = identical). `scripts/summarize_benchmark.py` -> docs/audit/benchmark_summary.summary.{md,json}. py_compile OK; full 5x e2e rerun exit 0 (10/10 runs exit 0).
 - `viewer/main.js`: layerBuildOrder(maxLayerIdx) = [0..maxLayerIdx]; buildToolpathMeshes initial 12ms pass + progressive 8ms/frame stream now ascending bottom-to-top (was l-- top-down). Top selected layer still built immediately. `node --check` OK; `node viewer/tests/layer_order_test.js` 8/8 PASS exit 0.
 
+
+## 2026-11-04 — Ported PR perf work (CLAIM-178): modulo-elimination in slicer hot loops
+
+- All 41 PRs were already CLOSED (0 open; head branches deleted in the branch purge). Reviewed closed-unmerged PRs for real perf content: #36/#37/#41 (Bolt: remove `% n` wraparound in geometry loops). Ported the safe variant to master: 31 sites across 9 tessera-slicer files now use branch wraparound; #37's hoisted-index variant rejected (panics on empty polygons). Pin test added. Gates: slicer 347/0, vectra-cli 16/0, benchy .vir byte-identical before/after, dev wall ~7.6 s both sides (no measurable delta at benchy scale; win is per-iteration integer-div removal). PRs #36/#37/#41 annotated via gh.

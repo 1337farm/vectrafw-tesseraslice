@@ -132,7 +132,7 @@ impl IroningPass {
 
             for i in 0..n_verts {
                 let p0 = top_contour.vertices[i];
-                let p1 = top_contour.vertices[(i + 1) % n_verts];
+                let p1 = top_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
 
                 let c0 = p0[0] * nx + p0[1] * ny;
                 let c1 = p1[0] * nx + p1[1] * ny;

@@ -312,13 +312,13 @@ fn polygon_self_intersects(contour: &PolygonContour2D) -> bool {
 
     // Check all pairs of non-adjacent edges for intersection
     for i in 0..n {
-        let i_next = (i + 1) % n;
+        let i_next = if i + 1 == n { 0 } else { i + 1 };
         let a1 = pts[i];
         let a2 = pts[i_next];
 
         for j in (i + 2)..n {
             // Skip adjacent edges (share a vertex)
-            let j_next = (j + 1) % n;
+            let j_next = if j + 1 == n { 0 } else { j + 1 };
             if i == 0 && j_next == 0 {
                 continue; // First and last edge are adjacent
             }
@@ -514,9 +514,9 @@ fn remove_hairpin_reversals(vertices: &[[f64; 2]]) -> Vec<[f64; 2]> {
         let mut out: Vec<[f64; 2]> = Vec::with_capacity(n);
         let mut removed = 0usize;
         for i in 0..n {
-            let a = cur[(i + n - 1) % n];
+            let a = cur[if i == 0 { n - 1 } else { i - 1 }];
             let b = cur[i];
-            let c = cur[(i + 1) % n];
+            let c = cur[if i + 1 == n { 0 } else { i + 1 }];
             let ab = [b[0] - a[0], b[1] - a[1]];
             let bc = [c[0] - b[0], c[1] - b[1]];
             let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
@@ -844,7 +844,7 @@ pub fn min_dist_sq_to_polygon_boundary(px: f64, py: f64, pts: &[[f64; 2]]) -> f6
     let mut min_d2 = f64::MAX;
     for i in 0..n {
         let p1 = pts[i];
-        let p2 = pts[(i + 1) % n];
+        let p2 = pts[if i + 1 == n { 0 } else { i + 1 }];
         let dx = p2[0] - p1[0];
         let dy = p2[1] - p1[1];
         let len2 = dx * dx + dy * dy;

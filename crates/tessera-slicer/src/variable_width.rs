@@ -194,7 +194,7 @@ impl VariableWidthWallPass {
             let mut map: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
             for j in 0..n {
                 let a = contour.vertices[j];
-                let b = contour.vertices[(j + 1) % n];
+                let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
                 let min_gx = floor_f64_to_i32(a[0].min(b[0]) / cell_size);
                 let max_gx = floor_f64_to_i32(a[0].max(b[0]) / cell_size);
                 let min_gy = floor_f64_to_i32(a[1].min(b[1]) / cell_size);
@@ -339,7 +339,7 @@ impl VariableWidthWallPass {
             let mut map: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
             for j in 0..n {
                 let a = contour.vertices[j];
-                let b = contour.vertices[(j + 1) % n];
+                let b = contour.vertices[if j + 1 == n { 0 } else { j + 1 }];
                 let min_gx = floor_f64_to_i32(a[0].min(b[0]) / cell_size);
                 let max_gx = floor_f64_to_i32(a[0].max(b[0]) / cell_size);
                 let min_gy = floor_f64_to_i32(a[1].min(b[1]) / cell_size);
