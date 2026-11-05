@@ -266,7 +266,7 @@ impl EdgeGrid {
             }
             for i in 0..c.vertices.len() {
                 let a = c.vertices[i];
-                let b = c.vertices[(i + 1) % c.vertices.len()];
+                let b = c.vertices[if i + 1 == c.vertices.len() { 0 } else { i + 1 }];
                 if (a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12 {
                     continue;
                 }

@@ -299,8 +299,8 @@ fn main() {
         // Full layer detail: every segment counts. Closed loops wrap last->first.
         let seg_count = if vb.closed { n } else { n - 1 };
         for i in 0..seg_count {
-            let a = vb.pts[i % n];
-            let b = vb.pts[(i + 1) % n];
+            let a = vb.pts[i];
+            let b = vb.pts[if i + 1 == n { 0 } else { i + 1 }];
             let mx = 0.5 * (a.0 + b.0);
             let my = 0.5 * (a.1 + b.1);
             let bd = contours

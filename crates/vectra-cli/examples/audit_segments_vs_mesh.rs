@@ -438,7 +438,7 @@ fn main() {
             let pairs = segment_count(bead);
             for s in 0..pairs {
                 let a = &bead.vertices[s];
-                let b = &bead.vertices[(s + 1) % n];
+                let b = &bead.vertices[if s + 1 == n { 0 } else { s + 1 }];
                 let _ = check_segment(&tris, &grid, a, b, tol);
                 probed += 1;
                 if probed >= PROBE_SEGMENTS {
@@ -483,7 +483,7 @@ fn main() {
             for s in (0..pairs).step_by(stride) {
                 checked += 1;
                 let a = &bead.vertices[s];
-                let b = &bead.vertices[(s + 1) % n];
+                let b = &bead.vertices[if s + 1 == n { 0 } else { s + 1 }];
                 if let Some((p, d)) = check_segment(&tris, &grid, a, b, tol) {
                     *per_layer_role
                         .entry((layer.layer_index, bead.role_tag))

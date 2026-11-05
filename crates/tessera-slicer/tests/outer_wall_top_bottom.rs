@@ -83,7 +83,7 @@ fn contour_perimeter_mm(contour: &PolygonContour2D) -> f64 {
     let mut len = 0.0;
     for i in 0..n {
         let p = v[i];
-        let q = v[(i + 1) % n];
+        let q = v[if i + 1 == n { 0 } else { i + 1 }];
         len += ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
     }
     len

@@ -787,3 +787,7 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 ## 2026-11-04 — Ported PR perf work (CLAIM-178): modulo-elimination in slicer hot loops
 
 - All 41 PRs were already CLOSED (0 open; head branches deleted in the branch purge). Reviewed closed-unmerged PRs for real perf content: #36/#37/#41 (Bolt: remove `% n` wraparound in geometry loops). Ported the safe variant to master: 31 sites across 9 tessera-slicer files now use branch wraparound; #37's hoisted-index variant rejected (panics on empty polygons). Pin test added. Gates: slicer 347/0, vectra-cli 16/0, benchy .vir byte-identical before/after, dev wall ~7.6 s both sides (no measurable delta at benchy scale; win is per-iteration integer-div removal). PRs #36/#37/#41 annotated via gh.
+
+## 2026-11-04 — Repo-wide wraparound-modulo cleanup (CLAIM-179)
+
+- 33 more `(x+1)%N` sites beyond CLAIM-178 converted to branch wraparound: tessera-render tube builder, vectra-motion FIR ring-buffer head (per-tick 4 kHz hot path; head_idx invariant 0..TAPS-1 verified, delay_idx true-modulo kept), slicer fuzzy_skin/infill hole loops/pipeline/mesh_slicer triangle edges, layer-viz playhead, 9 vectra-cli audit examples, 2 test helpers. Left alone: true modulo of arbitrary values (motion trigger_idx, proactive remainders), the tier2 wraparound pin test, Python/JS. Gates: render 26/0, motion 47/0, layer-viz 18/0, slicer 347/0+, cli ok, e2e-tests compile clean.

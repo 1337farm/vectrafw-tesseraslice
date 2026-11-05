@@ -222,7 +222,7 @@ pub fn step_spatial_modal_shaper_and_skyhook(
     let vz_sync = st.hist_vz[delay_idx];
     let ve_sync = st.hist_ve[delay_idx];
 
-    st.head_idx = (idx + 1) % FIR_TAPS;
+    st.head_idx = if idx + 1 == FIR_TAPS { 0 } else { idx + 1 };
 
     // 4 kHz Tustin Biquad Skyhook Band-Pass Velocity Observer (12 Hz to 120 Hz)
     // Direct Form II transposed or Direct Form I biquad step:

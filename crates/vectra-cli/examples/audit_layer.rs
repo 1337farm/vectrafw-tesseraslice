@@ -75,7 +75,7 @@ fn main() {
         let mut perimeter = 0.0;
         for k in 0..c.vertices.len() {
             let a = c.vertices[k];
-            let b = c.vertices[(k + 1) % c.vertices.len()];
+            let b = c.vertices[if k + 1 == c.vertices.len() { 0 } else { k + 1 }];
             perimeter += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
         }
         let effective_width = if perimeter > 0.0 {
@@ -133,7 +133,7 @@ fn main() {
         let seg_count = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..seg_count {
             let a = &bead.vertices[i];
-            let b = &bead.vertices[(i + 1) % n];
+            let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
             let mx = 0.5 * (a.x + b.x);
             let my = 0.5 * (a.y + b.y);
 

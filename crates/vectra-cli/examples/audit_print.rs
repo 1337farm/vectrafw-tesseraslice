@@ -139,7 +139,7 @@ fn main() {
                 (0..n)
                     .map(|k| {
                         let a = contour.vertices[k];
-                        let b = contour.vertices[(k + 1) % n];
+                        let b = contour.vertices[if k + 1 == n { 0 } else { k + 1 }];
                         ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
                     })
                     .sum::<f64>()

@@ -342,7 +342,7 @@ pub fn viz_tick(dt: f32) -> Result<String, JsValue> {
                     app.t_frac += dt * app.speed / ld;
                     if app.t_frac >= 1.0 {
                         app.t_frac = 0.0;
-                        app.layer_idx = (li + 1) % m.layers.len();
+                        app.layer_idx = if li + 1 == m.layers.len() { 0 } else { li + 1 };
                     }
                 }
             }

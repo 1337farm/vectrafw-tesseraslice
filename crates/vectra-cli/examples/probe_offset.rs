@@ -23,7 +23,7 @@ fn main() {
             .collect();
         let n = v.len();
         for i in 0..n {
-            let (p, q) = (v[i], v[(i + 1) % n]);
+            let (p, q) = (v[i], v[if i + 1 == n { 0 } else { i + 1 }]);
             let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
             if d < 0.2 {
                 println!("short edge {i}: {d:.5} at {:?}", p);
@@ -83,7 +83,7 @@ fn main() {
             let mut short = 0;
             for i in 0..n {
                 let p = c.vertices[i];
-                let q = c.vertices[(i + 1) % n];
+                let q = c.vertices[if i + 1 == n { 0 } else { i + 1 }];
                 let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
                 minlen = minlen.min(d);
                 if d < 1.0 {

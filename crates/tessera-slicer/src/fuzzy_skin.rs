@@ -100,7 +100,7 @@ impl FuzzySkinPass {
 
         for i in 0..n_edges {
             let v0 = bead.vertices[i];
-            let v1 = bead.vertices[(i + 1) % orig_len];
+            let v1 = bead.vertices[if i + 1 == orig_len { 0 } else { i + 1 }];
 
             let dx = v1.x - v0.x;
             let dy = v1.y - v0.y;

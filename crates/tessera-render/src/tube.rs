@@ -54,8 +54,8 @@ pub fn unit_tube_ngon(sides: usize) -> TubeMesh {
     let mut indices = Vec::with_capacity(sides * 12);
     for i in 0..sides {
         let a = i as u32;
-        let b = ((i + 1) % sides) as u32;
-        let c = sides as u32 + ((i + 1) % sides) as u32;
+        let b = (if i + 1 == sides { 0 } else { i + 1 }) as u32;
+        let c = sides as u32 + (if i + 1 == sides { 0 } else { i + 1 }) as u32;
         let d = sides as u32 + i as u32;
         indices.extend_from_slice(&[a, b, c, a, c, d]);
     }
@@ -72,12 +72,12 @@ pub fn unit_tube_ngon(sides: usize) -> TubeMesh {
     profiles.push(0.0);
     for i in 0..sides {
         let a = i as u32;
-        let b = ((i + 1) % sides) as u32;
+        let b = (if i + 1 == sides { 0 } else { i + 1 }) as u32;
         indices.extend_from_slice(&[c0, b, a]);
     }
     for i in 0..sides {
         let d = sides as u32 + i as u32;
-        let e = sides as u32 + ((i + 1) % sides) as u32;
+        let e = sides as u32 + (if i + 1 == sides { 0 } else { i + 1 }) as u32;
         indices.extend_from_slice(&[c1, d, e]);
     }
     TubeMesh { positions, normals, profiles, indices }
@@ -151,8 +151,8 @@ mod tests {
         for q in 0..TUBE_SIDES {
             let chunk = &t.indices[q * 6..q * 6 + 6];
             let a = q as u32;
-            let b = ((q + 1) % TUBE_SIDES) as u32;
-            let c = TUBE_SIDES as u32 + ((q + 1) % TUBE_SIDES) as u32;
+            let b = (if q + 1 == TUBE_SIDES { 0 } else { q + 1 }) as u32;
+            let c = TUBE_SIDES as u32 + (if q + 1 == TUBE_SIDES { 0 } else { q + 1 }) as u32;
             let d = TUBE_SIDES as u32 + q as u32;
             assert_eq!(chunk, &[a, b, c, a, c, d], "quad {q} winding");
         }

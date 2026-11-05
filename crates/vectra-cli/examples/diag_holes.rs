@@ -84,7 +84,7 @@ fn main() {
         let n = poly.vertices.len();
         (0..n).any(|i| {
             let a = poly.vertices[i];
-            let b = poly.vertices[(i + 1) % n];
+            let b = poly.vertices[if i + 1 == n { 0 } else { i + 1 }];
             inside(a) || inside([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])])
         })
     };

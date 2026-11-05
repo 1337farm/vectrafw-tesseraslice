@@ -112,8 +112,8 @@ fn main() {
             }
             let segs_n = if b.is_closed_loop { n } else { n.saturating_sub(1).max(1) };
             for i in 0..segs_n {
-                let a = &b.vertices[i % n];
-                let c = &b.vertices[(i + 1) % n];
+                let a = &b.vertices[i];
+                let c = &b.vertices[if i + 1 == n { 0 } else { i + 1 }];
                 if !b.is_closed_loop && i + 1 >= n {
                     break;
                 }

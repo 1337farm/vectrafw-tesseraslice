@@ -157,7 +157,7 @@ impl MultiPatternInfillGenerator {
                     let mut hole_s_hits = Vec::new();
                     for i in 0..h_verts {
                         let hp0 = hole.vertices[i];
-                        let hp1 = hole.vertices[(i + 1) % h_verts];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
                         let hc0 = hp0[0] * nx + hp0[1] * ny;
                         let hc1 = hp1[0] * nx + hp1[1] * ny;
                         let hdenom = hc1 - hc0;

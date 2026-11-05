@@ -413,7 +413,7 @@ fn main() -> ExitCode {
             bead_segments += segs;
             for i in 0..segs {
                 let a = &bead.vertices[i];
-                let b = &bead.vertices[(i + 1) % n];
+                let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
                 let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y)];
                 let region_solid = classifier.is_solid(mid);
                 if bead_matches_classifier(skin, region_solid) {
@@ -583,7 +583,7 @@ fn main() -> ExitCode {
             let seg_count = if bead.is_closed_loop { n } else { n - 1 };
             for i in 0..seg_count {
                 let a = &bead.vertices[i];
-                let b = &bead.vertices[(i + 1) % n];
+                let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
                 segs.push(SegEnv {
                     ax: a.x,
                     ay: a.y,

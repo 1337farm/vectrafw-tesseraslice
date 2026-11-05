@@ -128,7 +128,7 @@ fn audit_layer_zero_production_voids(
         let segment_count = if bead.is_closed_loop { n } else { n - 1 };
         for i in 0..segment_count {
             let a = &bead.vertices[i];
-            let b = &bead.vertices[(i + 1) % n];
+            let b = &bead.vertices[if i + 1 == n { 0 } else { i + 1 }];
             let mx = 0.5 * (a.x + b.x);
             let my = 0.5 * (a.y + b.y);
 

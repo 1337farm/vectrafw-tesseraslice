@@ -205,7 +205,7 @@ pub fn intersect_triangle_at_z(tri: &QuantizedTriangleMicron, z_mm: f64) -> Opti
 
     for edge in 0..3 {
         let a = pts[edge];
-        let b = pts[(edge + 1) % 3];
+        let b = pts[if edge + 1 == 3 { 0 } else { edge + 1 }];
         let da = a[2] - z_mm;
         let db = b[2] - z_mm;
 
