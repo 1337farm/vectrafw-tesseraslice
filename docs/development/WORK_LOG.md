@@ -829,3 +829,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - Telemetry: viewer hooks error/unhandledrejection/console.error/warn -> POST /api/log -> target/logs/client.log (JSONL, rotated); read via GET /api/logs?tail=N. Live :8081 restarted with new serve.py (204 verified).
 - Smoke: tools/smoke_viewer.cjs — self-contained headless Chromium (SwiftShader WebGL), spawns own serve.py, phone-portrait 390x844 + tablet-landscape 1024x768, waits __viewerReady, exercises layer slider + step button, telemetry probe asserted in server log; verdict from error logs only (no screenshots). SMOKE-PASS both viewports, 0 errors, 211 layers. Result JSON in target/logs/smoke-*.json.
 - Pipeline: tools/validate.sh = py_compile + viewer/tests/*.js + smoke; installed as .git/hooks/pre-push (+ install.sh step 7). validate.sh exit 0 ALL GREEN. Rule recorded in AGENTS.md: user-reported error with empty client.log => reproduce via smoke.
+
+## 2026-11-05 — Smoke gate extended; it caught 2 real 404s (CLAIM-187 VERIFIED)
+
+- New viewer/tests/dom_refs_test.js: all 80 DOM ids referenced in main.js must exist in index.html (blocks the null-element error class from the logged phone TypeError). Passes at HEAD.
+- smoke_viewer.cjs extended: per-viewport interaction sweep (27 button clicks, 12 checkbox toggles, 3 sliders min/mid/max), warm-cache reload re-ready pass, HTTP>=400 tracking. It caught: romImages firmware URLs 404 (bins live in tools/hil/ — fixed) and Telemetry endpoint /api/log-error 404 (unified to /api/log — fixed). Now SMOKE-PASS both viewports with 0 errors; validate.sh ALL GREEN.

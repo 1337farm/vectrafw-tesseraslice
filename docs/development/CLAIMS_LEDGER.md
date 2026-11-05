@@ -2060,4 +2060,22 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-184
 **Parallel-with**: none
 
+### CLAIM-186: Mandatory automated validation pipeline + client→server error telemetry + headless smoke (phone portrait & tablet landscape, logs-only verdict)
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `tools/serve.py`, `tools/smoke_viewer.cjs`, `tools/validate.sh`, `tools/install.sh`, `.git/hooks/pre-push`, `viewer/index.html`, `viewer/main.js`, `tools/README.md`, `AGENTS.md`
+**Evidence**: (1) Telemetry: `viewer/index.html` early inline hook POSTs every `error`/`unhandledrejection`/`console.error/warn` to `/api/log` (sendBeacon + keepalive fetch) — server appends JSONL to `target/logs/client.log` (5 MiB rotation), readable via `GET /api/logs?tail=N`. Verified live on :8081: POST /api/log → 204, probe entries present. (2) Smoke gate: `tools/smoke_viewer.cjs` is self-contained (sets repo-local playwright/chromium env itself, spawns its own serve.py on a free port), loads `/viewer/` headless at **390x844 phone portrait** and **1024x768 tablet landscape**, waits for `window.__viewerReady` (set in main.js on load), exercises layer slider + step-next button, fires a synthetic telemetry probe and asserts it reached the server log, and fails on ANY pageerror/console.error/failed request (favicon excluded). Verdict from logs only — no screenshots/pixel analysis. Result JSON → `target/logs/smoke-<ts>.json`. Gates: `node tools/smoke_viewer.cjs` → SMOKE-PASS both viewports (ready=true, layers=211, sliderOk, stepOk, probeLogged=true, 0 errors); `sh tools/validate.sh` → ALL GREEN exit 0. (3) Pipeline: `tools/validate.sh` (py_compile + all viewer/tests/*.js + smoke) installed as `.git/hooks/pre-push` (also via install.sh step 7) — every push now runs the automated validation; AGENTS.md gates section records the directive + the "if a user-reported error has no log entries, reproduce via smoke" rule. One bug found by the first smoke run and fixed: serve.py referenced REPO before definition (NameError at import) — fixed, re-verified. Current HEAD smoke is clean: no instant-on-open errors headless; from now on any error the user sees on-device is captured in client.log automatically.
+**Depends**: CLAIM-184, CLAIM-185
+**Parallel-with**: none
+
+### CLAIM-187: Smoke gate made extensive — caught 2 real 404s (firmware paths, telemetry endpoint) + stale-asset class now covered
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `tools/smoke_viewer.cjs`, `viewer/tests/dom_refs_test.js`, `viewer/main.js`, `viewer/index.html`
+**Evidence**: User challenged that the smoke missed the on-device error class. Extended the gate: (a) `viewer/tests/dom_refs_test.js` — static check that all 80 DOM ids referenced in main.js (getElementById/querySelector) exist in index.html (the exact "Cannot set properties of null" class from CLAIM-186's logged phone error); passes at HEAD. (b) smoke_viewer.cjs now also does an interaction sweep per viewport (clicks all 27 buttons except slice/save, toggles all 12 checkboxes, sweeps all 3 range sliders min/mid/max + dispatches input), a warm-cache `page.reload()` re-ready pass (catches stale-asset mismatches like the logged showLoading TypeError), tracks HTTP >=400 responses (not just network failures), and requires reloadReady + sweep counts in the verdict. The extended sweep immediately caught 2 real defects per viewport: `GET /mainboard-firmware.bin 404` (romImages URLs pointed at repo root; firmware lives in `tools/hil/` — fixed all three URLs) and `POST /api/log-error 404` (pre-existing Telemetry.endpoint in index.html pointed at a non-existent route — unified to `/api/log`). After fixes: `node tools/smoke_viewer.cjs` → SMOKE-PASS both viewports (ready, reload, 211 layers, slider/step ok, sweep 27c/12t/3s, probeLogged, 0 pageErrors, 0 consoleErrors, 0 failedReq); `sh tools/validate.sh` → ALL GREEN exit 0.
+**Depends**: CLAIM-186
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

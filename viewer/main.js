@@ -3100,9 +3100,9 @@ const Emulator = {
   isRunning: false,
   firmwareValidated: false,
   romImages: {
-    mainboard: { url: '/mainboard-firmware.bin', size: 1720, sp: 0x20024000, reset: 0x0800A167, valid: false },
-    toolhead:  { url: '/toolhead-firmware.bin',  size: 2648, sp: 0x20024000, reset: 0x0800A145, valid: false },
-    host:      { url: '/host-firmware.bin',      size: 1844, armBranch: 0xEA00000E, valid: false }
+    mainboard: { url: '/tools/hil/mainboard-firmware.bin', size: 1720, sp: 0x20024000, reset: 0x0800A167, valid: false },
+    toolhead:  { url: '/tools/hil/toolhead-firmware.bin',  size: 2648, sp: 0x20024000, reset: 0x0800A145, valid: false },
+    host:      { url: '/tools/hil/host-firmware.bin',      size: 1844, armBranch: 0xEA00000E, valid: false }
   },
   plant: {
     massKg: 0.350,

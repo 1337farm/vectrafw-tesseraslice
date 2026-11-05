@@ -74,6 +74,9 @@ async function runViewport(browser, port, vp) {
   page.on('requestfailed', (r) => {
     if (!r.url().endsWith('favicon.ico')) result.failedRequests.push(r.url() + ' :: ' + (r.failure() && r.failure().errorText));
   });
+  page.on('response', (r) => {
+    if (r.status() >= 400 && !r.url().endsWith('favicon.ico')) result.failedRequests.push(r.url() + ' :: HTTP ' + r.status());
+  });
   try {
     await page.goto(`http://127.0.0.1:${port}/viewer/`, { waitUntil: 'load', timeout: 60000 });
     await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
@@ -110,6 +113,44 @@ async function runViewport(browser, port, vp) {
     result.realErrorsLogged = result.pageErrors.filter((m) =>
       entries.some((e) => String(e.message || '').includes(m.slice(0, 80)))).length;
 
+    // Interaction sweep: click every button, toggle every checkbox, sweep every
+    // range input — handler errors (null refs, bad state) surface as pageerrors.
+    result.sweepClicks = await page.evaluate(() => {
+      let n = 0;
+      for (const b of document.querySelectorAll('button')) {
+        if (b.id === 'btn-slice-benchy' || b.id === 'btn-save-vir') continue; // slow/artifact paths
+        try { b.click(); n++; } catch (e) { throw new Error('click ' + b.id + ': ' + e.message); }
+      }
+      return n;
+    });
+    result.sweepToggles = await page.evaluate(() => {
+      let n = 0;
+      for (const c of document.querySelectorAll('input[type="checkbox"]')) {
+        c.click(); c.click(); n++; // on then off, back to original state
+      }
+      return n;
+    });
+    result.sweepSliders = await page.evaluate(() => {
+      let n = 0;
+      for (const s of document.querySelectorAll('input[type="range"]')) {
+        for (const v of [s.min, String(Math.floor((parseInt(s.max) || 1) / 2)), s.max]) {
+          s.value = v;
+          s.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        s.value = s.max;
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        n++;
+      }
+      return n;
+    });
+
+    // Warm-cache reload pass: second load uses cached assets — catches
+    // stale-asset mismatches (the class that produced the on-device
+    // showLoading TypeError after the overlay removal).
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
+    result.reloadReady = true;
+
     if (process.env.SMOKE_WITH_SLICE === '1') {
       await page.click('#btn-slice-benchy');
       await page.waitForFunction(() => window.__clientErrors === 0 && document.getElementById('slice-status').textContent === '', null, { timeout: 180000 }).catch(() => {});
@@ -119,7 +160,8 @@ async function runViewport(browser, port, vp) {
     result.pageErrors.push('harness: ' + String(e).slice(0, 300));
   }
   await ctx.close();
-  result.pass = result.ready && result.sliderOk && result.stepOk && result.probeLogged &&
+  result.pass = result.ready && result.sliderOk && result.stepOk && result.probeLogged && result.reloadReady &&
+                result.sweepClicks > 0 && result.sweepToggles >= 0 && result.sweepSliders > 0 &&
                 result.pageErrors.length === 0 && result.consoleErrors.length === 0 && result.failedRequests.length === 0 &&
                 (result.slicedClientErrors === undefined || result.slicedClientErrors === 0);
   return result;
@@ -140,7 +182,7 @@ async function runViewport(browser, port, vp) {
     for (const vp of VIEWPORTS) {
       const r = await runViewport(browser, port, vp);
       summary.viewports.push(r);
-      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} layers=${r.layers} sliderOk=${r.sliderOk} stepOk=${r.stepOk} probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
+      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} reload=${r.reloadReady} layers=${r.layers} sliderOk=${r.sliderOk} stepOk=${r.stepOk} sweep=${r.sweepClicks}c/${r.sweepToggles}t/${r.sweepSliders}s probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
       if (!r.pass) {
         r.pageErrors.slice(0, 5).forEach((e) => console.log('  pageerror: ' + e));
         r.consoleErrors.slice(0, 5).forEach((e) => console.log('  console.error: ' + e));

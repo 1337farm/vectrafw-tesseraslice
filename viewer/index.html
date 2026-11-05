@@ -737,7 +737,7 @@
   <script>
     // --- Frontend Telemetry & API Error Reporting ---
     const Telemetry = {
-      endpoint: '/api/log-error',
+      endpoint: '/api/log',
       log(level, message, details = {}) {
         const consoleEl = document.getElementById('log-console');
         if (consoleEl) {
