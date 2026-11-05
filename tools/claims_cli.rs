@@ -112,13 +112,25 @@ fn main() {
 
     match cmd {
         "add" => {
-            if args.len() < 5 { eprintln!("Usage: claims add <ID> <TITLE> --status STATUS --date DATE"); return; }
+            if args.len() < 4 { eprintln!("Usage: claims add <ID> <TITLE> --status STATUS --date DATE"); return; }
             let id = args[2].to_uppercase();
-            let title = args[3].clone();
-            let status = parse_kv(&args[4..], "--status").unwrap_or_else(|| "CLAIMED".to_string());
-            let date = parse_kv(&args[4..], "--date").unwrap_or_else(|| "1970-01-01".to_string());
-            let author = parse_kv(&args[4..], "--author");
-            let files = parse_kv(&args[4..], "--files");
+            // collect title tokens until first '--'
+            let mut title_parts = Vec::new();
+            let mut i = 3;
+            while i < args.len() && !args[i].starts_with("--") { title_parts.push(args[i].clone()); i += 1; }
+            let title = title_parts.join(" ");
+            if title.is_empty() { eprintln!("Title required"); return; }
+            let rest = &args[i..];
+            let status = parse_kv(rest, "--status").unwrap_or_else(|| "CLAIMED".to_string());
+            let date = parse_kv(rest, "--date").unwrap_or_else(|| "1970-01-01".to_string());
+            let author = parse_kv(rest, "--author");
+            let files = parse_kv(rest, "--files");
+            // duplicate check
+            let existing = parse_ledger(ledger_path);
+            if existing.iter().any(|c| c.id.eq_ignore_ascii_case(&id)) {
+                eprintln!("Claim {} already exists – ledger is append-only, use a new ID", id);
+                return;
+            }
             let claim = Claim { id, title, status, date, author, files };
             if let Err(e) = append_claim(ledger_path, &claim) { eprintln!("Failed to append: {}", e); return; }
             println!("Appended claim {}", claim.id);
@@ -128,11 +140,18 @@ fn main() {
             let id = args[2].to_uppercase();
             let date = parse_kv(&args[3..], "--date").unwrap_or_else(|| "1970-01-01".to_string());
             let note = parse_kv(&args[3..], "--note").unwrap_or_default();
+            // ensure claim exists
+            let existing = parse_ledger(ledger_path);
+            if !existing.iter().any(|c| c.id.eq_ignore_ascii_case(&id)) {
+                eprintln!("Claim {} not found", id);
+                return;
+            }
             let mut f = std::fs::OpenOptions::new().append(true).create(true).open(ledger_path).expect("open ledger");
             use std::io::Write;
             writeln!(f, "").unwrap();
             writeln!(f, "### VERIFICATION: {} on {}", id, date).unwrap();
             if !note.is_empty() { writeln!(f, "**Note**: {}", note).unwrap(); }
+            writeln!(f, "**Verified**: true").unwrap();
             println!("Appended verification for {}", id);
         }
         _ => {
