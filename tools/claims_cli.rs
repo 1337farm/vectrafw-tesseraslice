@@ -26,8 +26,9 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
             }
             let rest = line.trim_start_matches("### CLAIM-").trim();
             let mut parts = rest.splitn(2, ':');
-            let id = parts.next().unwrap_or("").trim().to_string();
+            let id_num = parts.next().unwrap_or("").trim().to_string();
             let title = parts.next().unwrap_or("").trim().to_string();
+            let id = format!("CLAIM-{}", id_num);
             current = Some(Claim { id, title, status: String::new(), date: String::new(), author: None, files: None });
         } else if let Some(ref mut c) = current {
             if line.contains("**Status**") {
@@ -67,6 +68,7 @@ fn print_help() {
     println!("  add <ID> <TITLE> --status STATUS --date DATE [--author AUTHOR] [--files FILES]");
     println!("                                                Append a new claim");
     println!("  verify <CLAIM-ID> --date DATE [--note NOTE]   Append verification addendum");
+    println!("  check                                         Validate ledger integrity");
     println!("  stale <days>                                  Claims CLAIMED longer than days");
     println!("  stats                                         Summary counts per status");
     println!("  help                                          Show this help");
@@ -114,6 +116,7 @@ fn main() {
         "add" => {
             if args.len() < 4 { eprintln!("Usage: claims add <ID> <TITLE> --status STATUS --date DATE"); return; }
             let id = args[2].to_uppercase();
+            if !id.starts_with("CLAIM-") { eprintln!("ID must start with CLAIM-"); return; }
             // collect title tokens until first '--'
             let mut title_parts = Vec::new();
             let mut i = 3;
@@ -122,7 +125,10 @@ fn main() {
             if title.is_empty() { eprintln!("Title required"); return; }
             let rest = &args[i..];
             let status = parse_kv(rest, "--status").unwrap_or_else(|| "CLAIMED".to_string());
+            let allowed = ["CLAIMED","VERIFIED","DISPUTED","SUPERSEDED"];
+            if !allowed.contains(&status.as_str()) { eprintln!("Invalid status {}", status); return; }
             let date = parse_kv(rest, "--date").unwrap_or_else(|| "1970-01-01".to_string());
+            if date.len()!=10 || !date[4..5].eq("-") { eprintln!("Date must be YYYY-MM-DD"); return; }
             let author = parse_kv(rest, "--author");
             let files = parse_kv(rest, "--files");
             // duplicate check
@@ -185,6 +191,18 @@ fn main() {
                     for c in claims.iter().filter(|c| c.status.eq_ignore_ascii_case("CLAIMED")) {
                         println!("{}  CLAIMED since {}  {}", c.id, c.date, c.title);
                     }
+                }
+                "check" => {
+                    let mut ok = true;
+                    let mut seen = std::collections::HashSet::new();
+                    for c in &claims {
+                        if !c.id.starts_with("CLAIM-") { eprintln!("Bad ID: {}", c.id); ok=false; }
+                        if c.status.is_empty() { eprintln!("Missing status for {}", c.id); ok=false; }
+                        if c.date.len()!=10 || !c.date.contains('-') { eprintln!("Bad date {} for {}", c.date, c.id); ok=false; }
+                        if !seen.insert(c.id.clone()) { eprintln!("Duplicate ID {}", c.id); ok=false; }
+                    }
+                    if ok { println!("Ledger integrity OK: {} claims", claims.len()); }
+                    else { std::process::exit(1); }
                 }
                 "stats" => {
                     use std::collections::HashMap;
