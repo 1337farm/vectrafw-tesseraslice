@@ -818,3 +818,8 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - Deleted #loading-indicator (div + CSS + spinner + vp-min rule); status text now goes to a small pointer-events:none corner pill #slice-status via showLoading/hideLoading (all call sites unchanged). The live layer rendering shows progress visually; the pill keeps one line of text (e.g. "Slicing benchy.stl — layer 87/211 …") in the corner, never over the model.
 - Gates: grep 0 refs to loading-indicator; node --check ok; slice_button_test.js PASS (new pins), layer_order_test PASS.
+
+## 2026-11-05 — Layer slider drag hit area fixed (CLAIM-185 VERIFIED)
+
+- Root cause: vertical layer slider container was pointer-events:none and the input only 8px wide -> touch had to hit a pixel-perfect strip. Now: container pointer-events:auto + touch-action:none, input width:100% (full 26px column), all range inputs touch-action:none, plus pointerdown/move handlers on the container mapping any Y to a layer (vSliderValueFromY, top=max/bottom=0/clamped) with pointer capture and dispatched input events.
+- Gates: slider_drag_test.js 13/13 (incl. functional Y->value math), node --check ok, slice_button + layer_order tests PASS.

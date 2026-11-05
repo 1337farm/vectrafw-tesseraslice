@@ -461,7 +461,8 @@
       align-items: center;
       justify-content: center;
       z-index: 20;
-      pointer-events: none;
+      pointer-events: auto;   /* the WHOLE column is the drag hit area */
+      touch-action: none;     /* touch drags the slider, never scrolls the page */
     }
     #vertical-layer-slider-container input {
       pointer-events: auto;
@@ -471,7 +472,7 @@
       appearance: slider-vertical;
       writing-mode: vertical-lr;
       direction: rtl; /* 0 at bottom, max at top */
-      width: 8px;
+      width: 100%;            /* fill the 26px container: wide hit area, thin visual track */
       height: 100%;
       cursor: pointer;
       accent-color: var(--accent);
@@ -481,6 +482,10 @@
       outline: none;
       padding: 0;
       margin: 0;
+      touch-action: none;
+    }
+    input[type="range"] {
+      touch-action: none;     /* all sliders: drag = slider, not page scroll */
     }
     #v-layer-tooltip {
       position: absolute;

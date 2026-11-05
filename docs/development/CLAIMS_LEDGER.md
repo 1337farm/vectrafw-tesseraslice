@@ -2051,4 +2051,13 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-183
 **Parallel-with**: none
 
+### CLAIM-185: Layer slider drag hit area fixed — whole vertical bar draggable, not just the 8px thumb strip
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/main.js`, `viewer/tests/slider_drag_test.js`
+**Evidence**: User report: dragging the layer thumb only updated the layer when the touch landed on a pixel-perfect strip. Root cause: `#vertical-layer-slider-container` was `pointer-events:none` with only the 8px-wide `#v-layer-slider` input interactive (`pointer-events:auto; width:8px`) — an 8px touch target inside a 26px column. Fix: container now `pointer-events:auto; touch-action:none`, input `width:100%` (fills the 26px column; visual track stays thin), generic `input[type=range]{touch-action:none}` so drags never scroll the page; plus a pointer-driven path in main.js — `vSliderValueFromY` maps any pointer Y to a layer (top=max, bottom=0, clamped), `pointerdown` on the container captures the pointer and sets the value, `pointermove` keeps updating while dragging (even off-element), dispatching a normal `input` event so the existing rebuild path runs. Gates: `node viewer/tests/slider_drag_test.js` 13/13 PASS (CSS pins + handler pins + functional Y→value: top→max 210, bottom→0, middle→105, clamped); `node --check viewer/main.js` ok; slice_button_test + layer_order_test still PASS.
+**Depends**: CLAIM-184
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*

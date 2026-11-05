@@ -2410,6 +2410,37 @@ if (vLayerSlider) {
   });
 }
 
+// Map a pointer Y position to a layer index on the vertical slider
+// (top of the bar = max layer, bottom = 0; 0 at bottom via direction: rtl).
+function vSliderValueFromY(clientY, rectTop, rectHeight, max) {
+  const frac = 1 - (clientY - rectTop) / Math.max(1, rectHeight);
+  return Math.round(Math.min(1, Math.max(0, frac)) * Math.max(0, max | 0));
+}
+
+// Drag anywhere on the vertical slider bar (not just the 8px native strip):
+// pointer capture on the container keeps the drag alive off-element too.
+(function () {
+  const cont = document.getElementById('vertical-layer-slider-container');
+  const slider = document.getElementById('v-layer-slider');
+  if (!cont || !slider) return;
+  function setFromY(clientY) {
+    const r = cont.getBoundingClientRect();
+    const val = vSliderValueFromY(clientY, r.top, r.height, parseInt(slider.max) || 0);
+    if (val !== parseInt(slider.value)) {
+      slider.value = String(val);
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  cont.addEventListener('pointerdown', (e) => {
+    try { cont.setPointerCapture(e.pointerId); } catch (_) {}
+    setFromY(e.clientY);
+    e.preventDefault();
+  });
+  cont.addEventListener('pointermove', (e) => {
+    if ((e.buttons & 1) || e.pointerType === 'touch') setFromY(e.clientY);
+  });
+})();
+
 // Intra-layer slider
 const intraSlider = document.getElementById('intralayer-slider');
 intraSlider.addEventListener('input', (e) => {
