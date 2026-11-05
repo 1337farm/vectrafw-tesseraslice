@@ -2096,4 +2096,23 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-184, CLAIM-186, CLAIM-187
 **Parallel-with**: none
 
+### CLAIM-190: Slicing badge = two lines ("slicing" / model name); long names fade via gradient mask (no ellipsis); nozzle rests at top layer after load/slice
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `viewer/tests/slice_button_test.js`
+**Evidence**: (1) `sliceBadgeText(name)` = `'slicing\n' + name.replace(/\.stl$/i,'')` — the playback badge during slicing shows exactly "slicing" on line 1 and the model name (e.g. "benchy") on line 2; used by prepareForSlice and every stream event (layer progress now shown by the slider thumb, not the badge text). (2) Long names: `#hud-file-name, #hud-file-name-pill, #paf-text, #playback-active-feature` get `mask-image: linear-gradient(to right, #000 78%, transparent 98%)` (smooth fade at the boundary) and both `text-overflow: ellipsis` rules were removed — no "..." punctuation anywhere. (3) Nozzle rest: new `restNozzleAtTop()` picks the highest layer with moves and calls `updateNozzlePosition` on it; invoked on all three completion paths (vir load, procedural fallback, live-slice complete), replacing the earlier layer-0 boot call — after load/slice the nozzle rests at the TOP layer, matching the slider at max, and `hideLoading` clears the "Analyzing thermal…" override so the badge returns to the normal two-line role/speed text. Gates: `node --check` ok; slice_button_test PASS incl. functional `sliceBadgeText('benchy.stl') === 'slicing\nbenchy'` and mask/no-ellipsis pins; dom_refs PASS; `sh tools/validate.sh` ALL GREEN exit 0 — headless smoke SMOKE-PASS both viewports (phone 390x844, tablet 1024x768), 0 errors.
+**Depends**: CLAIM-189
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
+
+### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
+**Status**: CLAIMED
+**Date**: 2026-11-04
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/viz.rs
+
+### VERIFICATION: CLAIM-190 on 2026-11-04
+**Note**: panel_for renders partial segment to nozzle tip, travel moves skipped, regression test passes
+**Verified**: true

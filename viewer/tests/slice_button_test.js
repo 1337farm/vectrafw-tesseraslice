@@ -34,7 +34,9 @@ check('slider thumb rides upward in real time during slicing (slider.value = li 
 check('instant (non-streaming) loads skip the layer-add animation (buildToolpathMeshes(..., true))',
   /function buildToolpathMeshes\([^)]*instant = false\)/.test(js) && /if \(!instant && performance\.now\(\)/.test(js) &&
   /buildToolpathMeshes\(parseInt\(slider\.value\), 1\.0, true\)/.test(js));
-check('boot nozzle rests at bottom layer, not topmost', /updateNozzlePosition\(0, 1\.0\)/.test(js));
+check('nozzle rests at the TOP layer after load/slice (restNozzleAtTop on all completion paths)',
+  /function restNozzleAtTop\(/.test(js) && (js.match(/restNozzleAtTop\(\)/g) || []).length >= 3);
+
 check('main.js wires #file-stl change handler', /getElementById\('file-stl'\)\.addEventListener\('change'/.test(js));
 check('main.js wires #btn-slice-benchy click handler', /getElementById\('btn-slice-benchy'\)\.addEventListener\('click'/.test(js));
 check('main.js starts streaming jobs via /api/slice/start', /\/api\/slice\/start\?/.test(js));
@@ -129,6 +131,20 @@ if (streamRoleKey) {
   check('expanded move ends at p(1) = (15, 20, 0.2)', Math.abs(last.x2 - 15) < 1e-4 && Math.abs(last.y2 - 20) < 1e-4 && Math.abs(last.z2 - 0.2) < 1e-4);
   check('expanded move is extrusion outerWall', last.isExtrude === true && last.role === 'outerWall');
 })();
+
+// Slicing badge: exactly two lines ("slicing" / model name)
+const sbt = grab('sliceBadgeText');
+check('sliceBadgeText exists and returns "slicing\\n<name without .stl>"',
+  !!sbt && sbt('benchy.stl') === 'slicing\nbenchy' && sbt('My Model.STL') === 'slicing\nMy Model');
+check('slicing badge used during streaming (no long progress string in badge)',
+  /showLoading\(sliceBadgeText\(name\)\)/.test(js));
+
+// Long-name truncation: gradient mask fade, NO ellipsis
+check('gradient mask fade on badge/name elements (mask-image linear-gradient)',
+  /mask-image:\s*linear-gradient\(to right, #000 78%, transparent 98%\)/.test(html) &&
+  /#hud-file-name, #hud-file-name-pill, #paf-text, #playback-active-feature/.test(html));
+check('no text-overflow:ellipsis left on those elements',
+  !/text-overflow:\s*ellipsis/.test(html));
 
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
 console.log('PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact');

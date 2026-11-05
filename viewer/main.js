@@ -269,6 +269,18 @@ const ROLE_NAMES = {
   travel: 'Travel Move'
 };
 
+// Rest the nozzle at the topmost printable layer (highest layer with moves) —
+// the natural "finished" pose, matching the slider resting at max after load.
+function restNozzleAtTop() {
+  let top = -1;
+  for (let i = parsedLayers.length - 1; i >= 0; i--) {
+    const l = parsedLayers[i];
+    if (l && getLayerMoves(i).length > 0) { top = i; break; }
+  }
+  if (top >= 0) updateNozzlePosition(top, 1.0);
+  else if (nozzleAssembly) nozzleAssembly.position.set(110, 110, 0.2);
+}
+
 function updateNozzlePosition(layerIdx, intraRatio) {
   if (!nozzleAssembly) return;
   const showNozzle = document.getElementById('chk-nozzle-indicator') ? document.getElementById('chk-nozzle-indicator').checked : true;
@@ -2315,11 +2327,11 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
 
       updateLayerDisplay(parseInt(slider.value));
       buildToolpathMeshes(parseInt(slider.value), 1.0, true); // instant: no layer-add animation for a fully-loaded asset
-      updateNozzlePosition(0, 1.0); // boot: nozzle rests at the bottom layer / park, not stuck on the topmost layer
 
       setIsometricCamera(bounds.cx, bounds.cy, bounds.cz);
       Telemetry.log('info', `Rendered ${layersCount} layers with dynamic thermal kinodynamics`);
-      hideLoading();
+      hideLoading(); // clears the "Analyzing thermal…" badge override back to the normal two-line badge
+      restNozzleAtTop(); // rest at the top layer (slider is at max) — not stuck mid-model
       requestRender();
       window.__viewerReady = { file: fileName, layers: layersCount }; // smoke-test hook
     } catch (err) {
@@ -2692,6 +2704,12 @@ function estLayerCount(zMin, zMax, h) {
   return Math.max(1, Math.ceil(Math.max(zMax - zMin, h) / h));
 }
 
+// Slicing badge text: exactly two lines — "slicing" over the model name
+// (extension stripped; long names fade out via the CSS gradient mask).
+function sliceBadgeText(name) {
+  return 'slicing\n' + String(name).replace(/\.stl$/i, '');
+}
+
 // Pre-size the viewer for the slice: layer slider max + HUD, before any .vir exists.
 function prepareForSlice(name, estLayers, layerHeight) {
   const slider = document.getElementById('layer-slider');
@@ -2700,8 +2718,7 @@ function prepareForSlice(name, estLayers, layerHeight) {
     const maxEl = document.getElementById('current-layer-max');
     if (maxEl) maxEl.textContent = slider.max;
   }
-  const ztxt = estLayers ? ' — expecting ' + estLayers + ' layers (h=' + layerHeight + ' mm)' : '';
-  showLoading('Slicing ' + name + ztxt + ' …');
+  showLoading(sliceBadgeText(name));
 }
 
 function hexToBytes(hex) {
@@ -2828,10 +2845,9 @@ function streamSliceProgress(job, name, layerHeight) {
       if (ev.event === 'layer' && ev.total_layers) {
         if (!streamState) beginLiveSlice(name, ev.total_layers, layerHeight || 0.228);
         addStreamedLayer(ev);
-        showLoading('Slicing ' + name + ' — layer ' + (ev.layer + 1) + '/' + ev.total_layers +
-                    ' (z=' + Number(ev.z).toFixed(3) + ' mm, t=' + Number(ev.cumulative_time_s).toFixed(1) + ' s) — rendering live');
+        showLoading(sliceBadgeText(name)); // badge stays "slicing" / name; thumb shows progress
       } else if (ev.event === 'log') {
-        showLoading('Slicing ' + name + ' — ' + ev.line);
+        showLoading(sliceBadgeText(name));
       } else if (ev.event === 'complete') {
         es.close();
         resolve(ev);
@@ -2879,6 +2895,7 @@ async function sliceAndLoad(file) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
     hideLoading();
+    restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer
   } catch (err) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
@@ -3109,6 +3126,7 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       buildToolpathMeshes(parseInt(slider.value), 1.0, true); // instant: procedural asset is complete, no animation
       setIsometricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz);
       hideLoading();
+      restNozzleAtTop();
       Telemetry.log('info', `Rendered ${parsedLayers.length} procedural calibration layers with live multiphysics`);
     } catch (e) {
       hideLoading();

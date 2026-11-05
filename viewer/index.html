@@ -356,10 +356,14 @@
       color: #fff;
       font-weight: 600;
       overflow: hidden;
-      text-overflow: ellipsis;
       max-width: 140px;
       display: inline-block;
       vertical-align: middle;
+    }
+    /* Long names truncate by a smooth gradient fade at the edge — no "..." ellipsis. */
+    #hud-file-name, #hud-file-name-pill, #paf-text, #playback-active-feature {
+      -webkit-mask-image: linear-gradient(to right, #000 78%, transparent 98%);
+      mask-image: linear-gradient(to right, #000 78%, transparent 98%);
     }
     .hud-chevron {
       color: var(--text-muted);
@@ -655,7 +659,6 @@
       white-space: nowrap;
       max-width: 240px;
       overflow: hidden;
-      text-overflow: ellipsis;
     }
     #playback-active-feature .color-dot {
       width: 7px;
