@@ -148,9 +148,12 @@ check('slicing badge used during streaming (no long progress string in badge)',
   /showLoading\(sliceBadgeText\(name\)\)/.test(js));
 
 // Long-name truncation: gradient mask fade, NO ellipsis
-check('gradient mask fade on badge/name elements (mask-image linear-gradient)',
+check('gradient mask fade on TEXT elements only (never the outer badge widget)',
   /mask-image:\s*linear-gradient\(to right, #000 78%, transparent 98%\)/.test(html) &&
-  /#hud-file-name, #hud-file-name-pill, #paf-text, #playback-active-feature/.test(html));
+  /#hud-file-name, #hud-file-name-pill, #paf-text \{/.test(html) &&
+  !/mask-image[\s\S]{0,200}#playback-active-feature/.test(html) && !/#playback-active-feature[^}]*mask-image/.test(html));
+check('#paf-text is inline-block so the mask clips text, not the widget',
+  /#paf-text \{[\s\S]*?display: inline-block;/.test(html));
 check('no text-overflow:ellipsis left on those elements',
   !/text-overflow:\s*ellipsis/.test(html));
 

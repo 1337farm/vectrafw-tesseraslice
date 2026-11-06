@@ -361,8 +361,10 @@
       display: inline-block;
       vertical-align: middle;
     }
-    /* Long names truncate by a smooth gradient fade at the edge — no "..." ellipsis. */
-    #hud-file-name, #hud-file-name-pill, #paf-text, #playback-active-feature {
+    /* Long names truncate by a smooth gradient fade at the edge — no "..." ellipsis.
+       The mask applies to the TEXT elements only, never the outer widget (badge
+       box keeps its full border/background; only overflowing characters fade). */
+    #hud-file-name, #hud-file-name-pill, #paf-text {
       -webkit-mask-image: linear-gradient(to right, #000 78%, transparent 98%);
       mask-image: linear-gradient(to right, #000 78%, transparent 98%);
     }
@@ -676,6 +678,7 @@
 
     /* Badge text renders on two lines (role / speed) via pre-line. */
     #paf-text {
+      display: inline-block; /* so the gradient mask clips the text, not the widget */
       white-space: pre-line;
       text-align: center;
       line-height: 1.25;
