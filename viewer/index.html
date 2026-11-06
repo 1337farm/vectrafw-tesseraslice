@@ -614,10 +614,12 @@
     }
 
     #playback-bar {
-      position: fixed;
+      position: absolute;
       bottom: 20px;
       left: 50%;
       transform: translateX(-50%);
+      min-width: max-content;
+      width: max-content;
       background: transparent;
       border: none;
       backdrop-filter: none;
