@@ -340,8 +340,37 @@ function updateNozzlePosition(layerIdx, intraRatio) {
   }
 }
 
-window.addEventListener('resize', updateViewportSize);
-window.addEventListener('orientationchange', () => setTimeout(updateViewportSize, 200));
+// Any viewport size change (window resize, orientation, vp-min/normal/full tab
+// switches, CSS height transitions) must resize the renderer AND render a new
+// frame — otherwise the canvas keeps the old size and no fresh frame is drawn.
+function handleViewportResize() {
+  updateViewportSize();
+  requestRender();
+}
+window.addEventListener('resize', handleViewportResize);
+window.addEventListener('orientationchange', () => setTimeout(handleViewportResize, 200));
+{
+  const vpContainer = document.getElementById('viewport-container');
+  if (vpContainer && window.ResizeObserver) {
+    // Catches class-driven size changes (tab switches) and transition frames.
+    new ResizeObserver(() => handleViewportResize()).observe(vpContainer);
+  }
+}
+
+// Overflow fade: only when the text is wider than the available width. The
+// element width shrink-wraps to the widest string (inline-block + max-width),
+// and .fade-overflow applies the gradient mask only while scrollWidth overflows.
+function updateOverflowFade(el) {
+  if (!el) return;
+  el.classList.toggle('fade-overflow', el.scrollWidth > el.clientWidth + 1);
+}
+function refreshOverflowFades() {
+  updateOverflowFade(document.getElementById('paf-text'));
+  updateOverflowFade(document.getElementById('hud-file-name'));
+  updateOverflowFade(document.getElementById('hud-file-name-pill'));
+  updateOverflowFade(document.getElementById('layer-range-display'));
+  updateOverflowFade(document.getElementById('current-layer-max'));
+}
 
 // --- 120 FPS High-Refresh Animation & Real-Time HIL Playback Engine ---
 let lastFrameTime = performance.now();

@@ -362,9 +362,18 @@
       vertical-align: middle;
     }
     /* Long names truncate by a smooth gradient fade at the edge — no "..." ellipsis.
-       The mask applies to the TEXT elements only, never the outer widget (badge
-       box keeps its full border/background; only overflowing characters fade). */
-    #hud-file-name, #hud-file-name-pill, #paf-text {
+       The mask applies ONLY when text actually overflows (class .fade-overflow is
+       toggled by JS via scrollWidth > clientWidth), to TEXT elements only, never
+       the outer widget (badge box keeps its full border/background). Elements are
+       inline-block so their width shrink-wraps to the widest string (capped by
+       max-width). */
+    #hud-file-name, #hud-file-name-pill, #paf-text, #layer-range-display, #current-layer-max {
+      display: inline-block;
+      overflow: hidden;
+    }
+    #hud-file-name { max-width: 180px; }
+    #layer-range-display, #current-layer-max { max-width: 80px; }
+    .fade-overflow {
       -webkit-mask-image: linear-gradient(to right, #000 78%, transparent 98%);
       mask-image: linear-gradient(to right, #000 78%, transparent 98%);
     }
