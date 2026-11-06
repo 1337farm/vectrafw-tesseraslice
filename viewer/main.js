@@ -364,8 +364,6 @@ const Playback = {
     this.speedMultiplier = Math.max(0.1, Math.min(10.0, v));
     const btn = document.getElementById('btn-speed-toggle');
     if (btn) btn.textContent = `${this.speedMultiplier.toFixed(1).replace(/\.0$/, '')}x`;
-    const valSpan = document.getElementById('speed-value');
-    if (valSpan) valSpan.textContent = `${this.speedMultiplier.toFixed(1).replace(/\.0$/, '')}x`;
     const slider = document.getElementById('speed-slider');
     if (slider) slider.value = this.speedMultiplier;
     Telemetry.log('info', `Simulation playback speed: ${this.speedMultiplier}x`);
