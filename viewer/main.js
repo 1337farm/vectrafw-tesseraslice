@@ -2867,12 +2867,16 @@ function addStreamedLayer(ev) {
   for (const m of moves) allMoves.push(m);
   parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
   streamState.received = Math.max(streamState.received, li + 1);
+  // Keep the layer handle continuously synced while slicing streams in:
+  // top bound = current generated layer (never higher), thumb value = that
+  // layer on BOTH sliders, numeric readout updated — every single event.
   const slider = document.getElementById('layer-slider');
-  // Top bound = current generated layer (never higher); thumb rides upward per layer.
   slider.max = String(li);
   slider.value = String(li);
   const vSlider = document.getElementById('v-layer-slider');
   if (vSlider) { vSlider.max = String(li); vSlider.value = String(li); }
+  const rangeDisp = document.getElementById('layer-range-display');
+  if (rangeDisp) rangeDisp.textContent = String(li);
   updateLayerDisplay(li);
   buildToolpathMeshes(li, 1.0); // animated bottom-to-top build — data IS actively streaming here
   requestRender();
@@ -2946,6 +2950,8 @@ async function sliceAndLoad(file) {
       const vSlider = document.getElementById('v-layer-slider');
       if (slider) { slider.max = String(top); slider.value = String(top); }
       if (vSlider) { vSlider.max = String(top); vSlider.value = String(top); }
+      const rangeDisp = document.getElementById('layer-range-display');
+      if (rangeDisp) rangeDisp.textContent = String(top);
       updateLayerDisplay(top);
     }
     restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer

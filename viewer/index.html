@@ -748,7 +748,22 @@
         padding-bottom: 30px;
       }
       .content { overflow-y: visible; height: auto; padding: 12px; }
-      #playback-bar { bottom: 10px; padding: 6px 12px; }
+      /* Phone-width: let the playback bar wrap instead of overflowing the viewport */
+      #playback-bar {
+        bottom: 10px;
+        padding: 4px 8px;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: center;
+        max-width: 96vw;
+      }
+      .playback-btn {
+        width: 30px; height: 30px;
+        min-width: 30px; min-height: 30px;
+        max-width: 30px; max-height: 30px;
+        font-size: 0.78rem;
+      }
+      #playback-active-feature { max-width: 150px; }
     }
   </style>
 

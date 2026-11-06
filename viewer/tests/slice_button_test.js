@@ -31,6 +31,9 @@ check('slicing-active class set on live-slice start and cleared on completion',
   /beginLiveSlice[\s\S]*classList\.add\('slicing-active'\)/.test(js) && /classList\.remove\('slicing-active'\)/.test(js));
 check('during slicing the top bound never exceeds the current generated layer (slider.max = li per event)',
   /function addStreamedLayer[\s\S]*slider\.max = String\(li\)[\s\S]*slider\.value = String\(li\)/.test(js));
+check('thumb fully synced per streamed layer: both sliders max+value=li AND numeric readout updated',
+  /function addStreamedLayer[\s\S]*vSlider\.max = String\(li\); vSlider\.value = String\(li\)/.test(js) &&
+  /function addStreamedLayer[\s\S]*layer-range-display'\)\;?[\s\S]*textContent = String\(li\)/.test(js));
 check('slice start sets slider bound to 0; completion opens it to the full layer count',
   /beginLiveSlice[\s\S]*slider\.max = '0'/.test(js) && /streamState\.totalLayers - 1/.test(js));
 check('playback bar compact: padding 6px 12px, gap 10px',

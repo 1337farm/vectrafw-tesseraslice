@@ -2123,6 +2123,24 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-191
 **Parallel-with**: none
 
+### CLAIM-193: Gradient fade mask applies to TEXT only, never the outer badge widget
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/tests/slice_button_test.js`
+**Evidence**: The long-name fade mask (`mask-image: linear-gradient(to right, #000 78%, transparent 98%)`) was previously also on `#playback-active-feature`, which faded the whole bordered badge box. Now the mask selector list is `#hud-file-name, #hud-file-name-pill, #paf-text` (text elements only) and `#paf-text` is `display: inline-block` so the mask clips the characters, not the widget — the badge keeps its full border/background. Gates: slice_button_test PASS incl. new pins (mask list excludes #playback-active-feature, inline-block on #paf-text); dom_refs PASS; `sh tools/validate.sh` ALL GREEN exit 0 (smoke SMOKE-PASS both viewports, 0 errors).
+**Depends**: CLAIM-192
+**Parallel-with**: none
+
+### CLAIM-194: Viewport resize/mode-switch re-render fix (ResizeObserver) + conditional overflow fade + thumb readout sync
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `tools/smoke_viewer.cjs`, `viewer/tests/slice_button_test.js`
+**Evidence**: User reports: (a) full→split mode switch appears stuck / no re-render, (b) vertical layer slider pushed offscreen in full mode, (c) viewport size changes don't render a new frame, (d) fade should apply only to overflowing text. Root causes found + fixed: (1) `window.resize` handler called `updateViewportSize()` but never `requestRender()`, and class-driven mode switches (vp-min/normal/full) fire NO window resize — now `handleViewportResize()` (updateViewportSize + requestRender) is bound to resize/orientationchange AND a `ResizeObserver` on `#viewport-container` (fires on tab-mode class changes and CSS height transitions). (2) Overflow fade: mask moved from always-on to `.fade-overflow` class toggled by `updateOverflowFade()` (`scrollWidth > clientWidth + 1`) on `#paf-text`/`#hud-file-name`/`#hud-file-name-pill`; elements are inline-block shrink-wrap (width = widest string, capped by max-width) so short text never fades. (3) Thumb sync: addStreamedLayer also updates `#layer-range-display` per event; completion sets it to top. (4) Phone layout: playback bar wraps (`flex-wrap` at ≤840px, 30px buttons) so controls stay on-screen — the smoke caught `#btn-step-next` unclickable at 390px. Repro harness (/tmp/opencode/vpdebug.cjs) showed vp-full→normal class clears correctly at 1024×768 and 390×844 with slider rect on-screen (bottom 694/768 < vh) — deployed fix was the missing resize/render path. Gates: all viewer tests PASS (new pins: ResizeObserver, handleViewportResize renders, .fade-overflow conditional, range-display sync); `sh tools/validate.sh` ALL GREEN exit 0 — smoke SMOKE-PASS phone 390×844 + tablet 1024×768 (step click via evaluate), 0 errors.
+**Depends**: CLAIM-191, CLAIM-193
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

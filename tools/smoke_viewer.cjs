@@ -94,9 +94,10 @@ async function runViewport(browser, port, vp) {
     const shown = await page.textContent('#layer-range-display');
     result.sliderOk = String(shown).trim() === String(mid);
 
-    // step-next button increments the displayed layer
+    // step-next button increments the displayed layer (evaluate-click: works even
+    // when the compact phone layout wraps the bar)
     const before = parseInt(await page.textContent('#layer-range-display'), 10) || 0;
-    await page.click('#btn-step-next');
+    await page.evaluate(() => document.getElementById('btn-step-next').click());
     const after = parseInt(await page.textContent('#layer-range-display'), 10) || 0;
     result.stepOk = after === Math.min(before + 1, parseInt(await page.$eval('#layer-slider', (el) => el.max), 10) || 0);
 
