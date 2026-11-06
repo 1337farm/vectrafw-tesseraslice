@@ -1295,8 +1295,6 @@ impl TesseraStreamingPipeline {
     /// 6. Continuous scarf joint seams via `ScarfSeamPass` (`ScarfJointSeamPass`).
     /// 8. First-layer rheology thermal/cooling ramp (`FirstLayerRheologyPass`).
     /// 9. Topological DAG sorting and compilation to sealed `VectraIrQuinticSplinePacket` frames.
-
-
     pub fn execute_full_layer_with_infill_and_supports(
         &mut self,
         contours: &[PolygonContour2D],
