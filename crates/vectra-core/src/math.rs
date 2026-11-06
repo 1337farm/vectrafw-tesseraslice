@@ -391,7 +391,7 @@ pub fn pow_f32(base: f32, exp: f32) -> f32 {
             return -mag;
         }
         // Even integral exponent (or too large to determine parity): non-negative.
-        return mag;
+        mag
     } else {
         exp_f32(exp * ln_f32(base))
     }

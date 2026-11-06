@@ -1889,7 +1889,7 @@ impl TesseraStreamingPipeline {
                                 self.profile.outer_wall_width_mm as f64
                             } else {
                                 self.effective_width_for_role("Perimeter::Inner")
-                            }) as f64;
+                            });
 
                             let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
                             let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
@@ -1926,7 +1926,7 @@ impl TesseraStreamingPipeline {
                             // crossing voids clip to solid arcs.
                             if Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
                                 PerimeterLoopComponent {
-                                    island_id: island_id,
+                                    island_id,
                                     layer_index,
                                     concentric_ring_index: skin_ring as u32,
                                     has_upper_neighbor: (layer_index + 1) < total_layers,

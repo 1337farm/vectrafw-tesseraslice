@@ -290,7 +290,7 @@ pub fn install_layer_coverage_for_beads(
     beads: &[ExtrusionBeadComponent],
 ) {
     let lo = beads.as_ptr() as usize;
-    let hi = lo + beads.len() * core::mem::size_of::<ExtrusionBeadComponent>();
+    let hi = lo + core::mem::size_of_val(beads);
     let active = if contours.is_empty() {
         None
     } else {
