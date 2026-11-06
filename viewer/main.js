@@ -2563,10 +2563,17 @@ const speedPanel = document.getElementById('speed-slider-panel');
 const speedSlider = document.getElementById('speed-slider');
 if (speedBtn && speedPanel) {
   const closePanel = () => { if (speedPanel) speedPanel.style.display = 'none'; };
+  const positionPanel = () => {
+    const rect = speedBtn.getBoundingClientRect();
+    speedPanel.style.left = `${rect.left + rect.width / 2}px`;
+    speedPanel.style.top = `${rect.top}px`;
+    speedPanel.style.transform = 'translateX(-50%) translateY(-100%)';
+  };
   speedBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const showing = speedPanel.style.display !== 'none';
     speedPanel.style.display = showing ? 'none' : 'block';
+    if (!showing) positionPanel();
   });
   // close on outside pointerdown
   document.addEventListener('pointerdown', (e) => {
