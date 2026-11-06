@@ -805,6 +805,24 @@ mod tests {
         assert_eq!(act9, FlashforgeAction::CancelPrint);
         assert_eq!(resp9, "CMD M26 Received.\r\nPrint cancelled.\r\nok\r\n");
         assert!(!server.is_printing);
+
+        // 9. M602 Release Control (lock from step 1 must clear)
+        let (act10, resp10) = server.handle_command("~M602\r\n");
+        assert_eq!(act10, FlashforgeAction::ControlReleased);
+        assert_eq!(resp10, "CMD M602 Received.\r\nControl Release.\r\nok\r\n");
+        assert!(!server.control_locked);
+
+        // 10. Re-login after release; second concurrent login refused
+        let (act11, resp11) = server.handle_command("~M601 S1\r\n");
+        assert_eq!(act11, FlashforgeAction::ControlAcquired);
+        assert!(resp11.contains("Control Success"));
+        let (act12, resp12) = server.handle_command("~M601 S1\r\n");
+        assert_eq!(act12, FlashforgeAction::None);
+        assert_eq!(
+            resp12,
+            "CMD M601 Received.\r\nControl Failed.\r\n"
+        );
+        assert!(server.control_locked);
     }
 
     #[test]

@@ -12,6 +12,14 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-05: Flashforge :8899 login bug fixed — M602 release arm + single-session M601 refusal (BROKEN-006)
+
+### Completed
+- **Login bug in the Flashforge legacy TCP control session**: `FlashforgePort8899Server` could log in (`~M601 S1`) but never log out — `~M602` fell to the default OK arm and `control_locked` leaked forever; a second client's `~M601` silently overwrote the live session instead of the documented `Control Failed` refusal. Fixed in `crates/vectra-host/src/network_stack.rs`: refusal arm added, `~M602` (`CMD M602 Received.\r\nControl Release.\r\nok\r\n`) implemented, `FlashforgeAction::ControlReleased` added. Behavior pinned against the Flashforge TCP protocol reference (Parallel-7/flashforge-api-docs wiki).
+- **Gates**: `cargo test --lib -p vectra-host` 24/0 green incl. extended `test_flashforge_port_8899_ascii_control_server` (release clears lock, relogin, double-login refusal exact-string pins). Filed VERIFIED as **BROKEN-006** in `docs/development/CLAIMS_LEDGER.md`.
+
+---
+
 ## 2026-11-04: Rendering audit resumed — black-triangle root cause fixed, viewer/ resurrected vendored (CLAIM-168..171)
 
 ### Completed

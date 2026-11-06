@@ -321,6 +321,7 @@ impl EthernetIpv4Engine {
 pub enum FlashforgeAction {
     None,
     ControlAcquired,
+    ControlReleased,
     UploadStarted {
         filename: String,
         size: usize,
@@ -342,7 +343,9 @@ pub enum FlashforgeAction {
 /// Official Flashforge Legacy TCP Port 8899 ASCII Protocol Server.
 ///
 /// Implements full protocol compatibility with OrcaSlicer and FlashPrint:
-/// - `~M601 S1`: Take control lock (returns `Control Success V2.1.`)
+/// - `~M601 S1`: Take control lock (returns `Control Success V2.1.`; a second
+///   login while a session is active is refused with `Control Failed`)
+/// - `~M602`: Release the control lock (returns `Control Release.`)
 /// - `~M115`: Machine capabilities and firmware identity
 /// - `~M105`: Live nozzle and bed temperatures
 /// - `~M114`: Live XYZ toolhead coordinates
@@ -467,12 +470,34 @@ impl FlashforgePort8899Server {
             trimmed
         };
 
-        // 1. ~M601 S1: Control Lock Handshake
+        // 1. ~M601 S1: Control Lock Handshake.
+        // Single control session per Flashforge TCP protocol: a second
+        // M601 while a session is active is refused with `Control Failed`
+        // (real firmware refuses while the previous connection is open);
+        // the previous session must release first via ~M602.
         if cmd.starts_with("M601") {
+            if self.control_locked {
+                return (
+                    FlashforgeAction::None,
+                    String::from("CMD M601 Received.\r\nControl Failed.\r\n"),
+                );
+            }
             self.control_locked = true;
             return (
                 FlashforgeAction::ControlAcquired,
                 String::from("CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n"),
+            );
+        }
+
+        // 1b. ~M602: Release Control Lock.
+        // Session logout — clears the control lock and returns the printer
+        // to the unlocked state. Missing this arm previously left
+        // `control_locked` stuck true forever (login could never be undone).
+        if cmd.starts_with("M602") {
+            self.control_locked = false;
+            return (
+                FlashforgeAction::ControlReleased,
+                String::from("CMD M602 Received.\r\nControl Release.\r\nok\r\n"),
             );
         }
 

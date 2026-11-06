@@ -2152,3 +2152,12 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 ### VERIFICATION: CLAIM-190 on 2026-11-04
 **Note**: panel_for renders partial segment to nozzle tip, travel moves skipped, regression test passes
 **Verified**: true
+
+### BROKEN-006: Flashforge :8899 control-session login incomplete — no `~M602` release arm, second `~M601` silently re-grants the lock
+**Status**: VERIFIED
+**Date**: 2026-11-05
+**Author**: AUTO
+**Files**: crates/vectra-host/src/network_stack.rs, crates/vectra-host/src/lib.rs
+**Evidence**: Root cause (pinned at 2026-11-05 HEAD): `FlashforgePort8899Server::handle_command` implemented only the acquire arm (`~M601` → `Control Success V2.1.`): (1) `~M602` fell through to the default `"CMD Received.\r\nok\r\n"` arm and never cleared `control_locked` — logout was impossible and the control lock leaked forever; (2) a second client's `~M601 S1` silently re-granted and overwrote the live session instead of refusing with `Control Failed`. Verified against the Flashforge TCP protocol reference (Parallel-7/flashforge-api-docs wiki, TCP-Protocol + Authentication pages): acquire success `CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n`; refusal arm `Control Failed` while the previous session is open; release `CMD M602 Received.\r\nControl Release.\r\nok\r\n`; "Always send M602 before disconnecting" is the documented protocol flow.
+**Fix** (at the generating pass, never masked): M601 handler now refuses while `control_locked` and returns `CMD M601 Received.\r\nControl Failed.\r\n`; new `~M602` arm clears the lock and returns the protocol-pinned `Control Release.` frame; `FlashforgeAction::ControlReleased` added additively (enum consumers audited — used only in `crates/vectra-host` `network_stack.rs` + `lib.rs` tests; no exhaustive matches elsewhere). Relogin after release still succeeds.
+**Gates**: `cargo test --lib -p vectra-host` **24 passed / 0 failed**, incl. extended `test_flashforge_port_8899_ascii_control_server`: original 9-step protocol flow unchanged green + new steps 9/10 — M602 clears lock (`control_locked == false`), exact-string release frame pin, relogin succeeds, double-login refusal exact-string pin with lock retained. Fix ships with its regression tests in the same change.
