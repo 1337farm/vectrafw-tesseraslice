@@ -1,0 +1,10 @@
+name = "slicer_verify"
+version = "0.1.0"
+defaultTargets = ["slicer_verify"]
+
+[[lean_lib]]
+name = "SlicerVerify"
+
+[[lean_exe]]
+name = "slicer_verify"
+root = "Main"

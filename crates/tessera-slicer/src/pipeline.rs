@@ -1235,6 +1235,23 @@ impl TesseraStreamingPipeline {
 
         let region = SolidRegion::with_nesting(contours, depths);
 
+        // Compute mesh cross-section bbox from contours for a final safety clamp.
+        // This catches any wall offset drift that slips through the SolidRegion clip.
+        let mut cmin_x = f64::INFINITY;
+        let mut cmax_x = f64::NEG_INFINITY;
+        let mut cmin_y = f64::INFINITY;
+        let mut cmax_y = f64::NEG_INFINITY;
+        for c in contours {
+            for v in &c.vertices {
+                cmin_x = cmin_x.min(v[0]);
+                cmax_x = cmax_x.max(v[0]);
+                cmin_y = cmin_y.min(v[1]);
+                cmax_y = cmax_y.max(v[1]);
+            }
+        }
+        // Centre-line precision gate: 0.2 mm numerical + 0.21 mm half-bead = 0.41 mm XY clamp
+        const CLAMP_TOL_MM: f64 = 0.41;
+
         let ids: Vec<EntityId> = self
             .world
             .perimeters
@@ -1267,18 +1284,75 @@ impl TesseraStreamingPipeline {
                 continue;
             }
 
-            if pieces.len() == 1 && pieces[0].vertices == bead.vertices {
+            let meta = self.world.perimeters.get(&id).cloned();
+
+            // Apply safety clamp to all pieces: ensure bead vertices stay within
+            // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
+            // This catches any wall offset drift that slips through SolidRegion clip.
+            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
+            for piece in pieces {
+                let mut clamped_vertices: Vec<BeadVertex> = Vec::new();
+                let mut needs_clamp = false;
+                for v in &piece.vertices {
+                    let mut x = v.x;
+                    let mut y = v.y;
+                    if x < cmin_x - CLAMP_TOL_MM {
+                        x = cmin_x - CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    if x > cmax_x + CLAMP_TOL_MM {
+                        x = cmax_x + CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    if y < cmin_y - CLAMP_TOL_MM {
+                        y = cmin_y - CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    if y > cmax_y + CLAMP_TOL_MM {
+                        y = cmax_y + CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    clamped_vertices.push(BeadVertex {
+                        x,
+                        y,
+                        z: v.z,
+                        width_mm: v.width_mm,
+                        height_mm: v.height_mm,
+                    });
+                }
+                if needs_clamp {
+                    let clamped = ExtrusionBeadComponent {
+                        vertices: clamped_vertices,
+                        ..piece.clone()
+                    };
+                    // Re-clip the clamped bead to ensure it's still inside the solid region
+                    let re_pieces = clip_bead_with_region(&clamped, &region);
+                    if !re_pieces.is_empty() {
+                        final_pieces.extend(re_pieces);
+                    }
+                    // If re-clip yields nothing, drop the clamped piece (it was outside solid)
+                } else {
+                    final_pieces.push(piece);
+                }
+            }
+
+            if final_pieces.is_empty() {
+                let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                    + core::mem::size_of::<ExtrusionBeadComponent>()
+                    + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                self.world.arena_tracker.record_reclaim(footprint);
+                self.world.perimeters.remove(&id);
+                self.world.beads.remove(&id);
                 continue;
             }
 
-            let meta = self.world.perimeters.get(&id).cloned();
-            if let Some(first) = pieces.first() {
+            if let Some(first) = final_pieces.first() {
                 if let Some(target) = self.world.beads.get_mut(&id) {
                     *target = first.clone();
                 }
             }
             if let Some(meta) = meta {
-                for piece in pieces.into_iter().skip(1) {
+                for piece in final_pieces.into_iter().skip(1) {
                     self.world.spawn_perimeter(meta.clone(), piece);
                 }
             }

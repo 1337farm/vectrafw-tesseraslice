@@ -91,11 +91,11 @@ pub fn offset_polygon_contour(
         return Some(contour.clone());
     }
 
-    let orig_area = if contour.signed_area_mm2.abs() < 1e-9 {
-        polygon_signed_area_mm2(contour)
-    } else {
-        contour.signed_area_mm2
-    };
+    // Always compute signed area from actual vertices rather than trusting the
+    // cached signed_area_mm2 field, which may be stale after vertex mutations.
+    // Using a stale/wrong sign would offset outward instead of inward, placing
+    // wall beads outside the model cross-section (BROKEN-004 centre-line drift).
+    let orig_area = polygon_signed_area_mm2(contour);
 
     if orig_area.abs() < 0.01 {
         return None;

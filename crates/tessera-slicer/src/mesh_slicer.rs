@@ -89,11 +89,13 @@ impl PolygonContour2D {
             return None;
         }
         let mut out_pts = Vec::with_capacity(n);
-        let sign = if self.signed_area_mm2 >= 0.0 {
-            1.0
-        } else {
-            -1.0
-        };
+        // Compute orientation from actual vertices rather than trusting the cached
+        // signed_area_mm2 field, which may be stale after vertex mutations
+        // (e.g. hairpin removal in generate_multiwall_perimeters). Using the
+        // cached value with the wrong sign would offset outward instead of inward,
+        // placing wall beads outside the model cross-section.
+        let signed_area = Self::compute_signed_area(&self.vertices);
+        let sign = if signed_area >= 0.0 { 1.0 } else { -1.0 };
 
         let mut curr_x = self.vertices[0][0];
         let mut curr_y = self.vertices[0][1];

@@ -6,3 +6,6 @@ description = "TesseraSlice: Out-of-Core Z-Slab Streaming JIT Slicer, Spatial EC
 
 [dependencies]
 vectra-core = { path = "../vectra-core" }
+
+[dev-dependencies]
+vectra-cli = { path = "../vectra-cli" }

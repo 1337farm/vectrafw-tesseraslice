@@ -2780,6 +2780,7 @@ dependencies = [
 name = "tessera-slicer"
 version = "0.1.0"
 dependencies = [
+ "vectra-cli",
  "vectra-core",
 ]
 
