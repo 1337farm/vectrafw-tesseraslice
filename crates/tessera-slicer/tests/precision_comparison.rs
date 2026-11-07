@@ -44,7 +44,6 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
     let mut vir_max_y = f64::NEG_INFINITY;
     let mut vir_min_z = f64::INFINITY;
     let mut vir_max_z = f64::NEG_INFINITY;
-    let mut first_violations: Vec<(u32, f64, f64, f64, f64, usize)> = Vec::new();
     for (li, layer) in report.vir_layers.iter().enumerate() {
         let start = layer.first_packet as usize;
         let end = start + layer.packet_count as usize;
@@ -69,12 +68,6 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
                 vir_max_y = vir_max_y.max(y);
                 vir_min_z = vir_min_z.min(z);
                 vir_max_z = vir_max_z.max(z);
-                // Record first few violations per layer
-                if x < min_x - 0.41 || x > max_x + 0.41 || y < min_y - 0.41 || y > max_y + 0.41 {
-                    if first_violations.len() < 10 {
-                        first_violations.push((li as u32, x, y, z, min_x, pi));
-                    }
-                }
             }
         }
         if li < 5 || l_min_x < min_x - 0.1 || l_max_x > max_x + 0.1 || l_min_y < min_y - 0.1 || l_max_y > max_y + 0.1 {
@@ -82,10 +75,6 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
                 li, l_min_x, l_max_x, l_min_y, l_max_y, min_x, max_x, min_y, max_y,
                 l_min_x - min_x, max_x - l_max_x, l_min_y - min_y, max_y - l_max_y);
         }
-    }
-    println!("\nFirst {} VIR violations (layer, x, y, z, mesh_min_x, packet_idx):", first_violations.len());
-    for (l, x, y, z, mx, pi) in &first_violations {
-        println!("  Layer {}: pkt {}  x={:.3} y={:.3} z={:.3}  dx_from_mesh_min={:.3}", l, pi, x, y, z, x - mx);
     }
 
     // PrusaSlicer G-code bbox - we now have a generated fixture
@@ -155,8 +144,40 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
         println!("Delta VIR vs GCODE X edge aligned: {:.3} mm", vir_vs_gcode_x);
     }
 
-    // Basic sanity: VIR should stay within mesh + 0.5 mm tolerance
+    // Collect ALL violations instead of panicking on first — gives a complete
+    // picture of drift across layers for debugging (BROKEN-004).
     let tol = 0.5;
+    let mut violations: Vec<(u32, f64, f64, f64, f64, f64, usize)> = Vec::new();
+    for (li, layer) in report.vir_layers.iter().enumerate() {
+        let start = layer.first_packet as usize;
+        let end = start + layer.packet_count as usize;
+        for (pi, pkt) in report.spline_packets[start..end].iter().enumerate() {
+            for i in 0..=8 {
+                let u = i as f32 / 8.0;
+                let p = pkt.eval_position(u);
+                let x = p[0] as f64;
+                let y = p[1] as f64;
+                let z = p[2] as f64;
+                if x < min_x - tol || x > max_x + tol || y < min_y - tol || y > max_y + tol {
+                    violations.push((li as u32, x, y, z, min_x, max_x, pi));
+                }
+            }
+        }
+    }
+
+    if !violations.is_empty() {
+        println!("\n=== {} VIR violations outside mesh +/- {:.1} mm tolerance ===", violations.len(), tol);
+        for (l, x, y, z, mnx, mxx, pi) in &violations {
+            let dx_min = (mnx - x).abs();
+            let dx_max = (mxx - x).abs();
+            println!("  Layer {} pkt {}: x={:.4} y={:.4} z={:.4}  mesh X[{:.3},{:.3}]  dx_min={:.4} dx_max={:.4}",
+                l, pi, x, y, z, mnx, mxx, dx_min, dx_max);
+        }
+    }
+
+    // Basic sanity: VIR should stay within mesh + 0.5 mm tolerance
+    assert!(violations.is_empty(),
+        "VIR out of mesh bounds: {} violations (see details above)", violations.len());
     assert!(vir_min_x >= min_x - tol && vir_max_x <= max_x + tol, "VIR X out of mesh bounds");
     assert!(vir_min_y >= min_y - tol && vir_max_y <= max_y + tol, "VIR Y out of mesh bounds");
 }
