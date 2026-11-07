@@ -51,7 +51,7 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
         let mut l_max_x = f64::NEG_INFINITY;
         let mut l_min_y = f64::INFINITY;
         let mut l_max_y = f64::NEG_INFINITY;
-        for (pi, pkt) in report.spline_packets[start..end].iter().enumerate() {
+        for (_pi, pkt) in report.spline_packets[start..end].iter().enumerate() {
             for i in 0..=8 {
                 let u = i as f32 / 8.0;
                 let p = pkt.eval_position(u);

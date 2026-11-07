@@ -1274,7 +1274,7 @@ impl TesseraStreamingPipeline {
                 || tag.starts_with("Skin::")
                 || tag.starts_with("Ironing::");
 
-            let mut pieces: Vec<ExtrusionBeadComponent> = if solid_clip {
+            let pieces: Vec<ExtrusionBeadComponent> = if solid_clip {
                 let p = clip_bead_with_region(&bead, &region);
                 if p.is_empty() {
                     let footprint = core::mem::size_of::<PerimeterLoopComponent>()
@@ -1975,11 +1975,11 @@ impl TesseraStreamingPipeline {
                             if skin_ring < main_count {
                                 continue;
                             }
-                            let skin_wall_w = (if skin_ring == 0 {
+                            let skin_wall_w = if skin_ring == 0 {
                                 self.profile.outer_wall_width_mm as f64
                             } else {
                                 self.effective_width_for_role("Perimeter::Inner")
-                            });
+                            };
 
                             let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
                             let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
