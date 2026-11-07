@@ -2185,3 +2185,63 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Date**: 2026-11-06
 **Author**: AUTO
 **Files**: slicer_verify/Main.lean,slicer_verify/SlicerVerify.lean,slicer_verify/SlicerVerify/Basic.lean,slicer_verify/SlicerVerify/PrecisionGate.lean,slicer_verify/SlicerVerify/TravelMoves.lean,slicer_verify/SlicerVerify/WallOffset.lean
+
+### CLAIM-199: Integrate tools/vir_gcode_diff.rs into workspace Cargo.toml as a formal audit binary
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: tools/vir_gcode_diff.rs,Cargo.toml
+
+### CLAIM-200: Tighten precision_comparison tolerance from 0.5mm to 0.41mm (centre-line tolerance) now that VIR drift is fixed
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/tests/precision_comparison.rs
+
+### CLAIM-201: Investigate vir_gcode_diff 15.4mm delta at higher layers (layers 176+) — empty layer handling or alignment bug
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: tools/vir_gcode_diff.rs,tests/fixtures/3d_benchy_prusa_no_skirt.gcode
+
+### CLAIM-202: Test layer 9 travel moves specifically (original symptom: travel moves appearing on layer 9 at ~1% printed)
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/travel_planner.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/tests/slicing_regression_tests.rs
+
+### CLAIM-203: Address spline intermediate overshoot — current clamp only fixes u=0 and u=1 endpoints; intermediate u values can still exceed mesh bbox
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/mesh_slicer.rs
+
+### CLAIM-204: Consider explicit travel move serialization in VIR packets — currently travel moves are implicit gaps between beads, not explicit packets
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/vectra-core/src/vectra_ir.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/travel_planner.rs
+
+### CLAIM-205: Document out_of_bounds_print_paths.rs test coverage — what it validates and its relationship to BROKEN-004 precision gate
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/tests/out_of_bounds_print_paths.rs
+
+### CLAIM-206: Document deck_roles_regression.rs test coverage — audit_print gate asserting outer-wall and deck-solid invariants
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/tests/deck_roles_regression.rs
+
+### CLAIM-207: Optimize classify_contour_nesting — O(n²) point-in-polygon nesting classification; consider spatial index (bounding box hierarchy or grid)
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/polygon_clipper.rs
+
+### CLAIM-208: Optimize two_opt_units — max_2opt_iterations=30 hardcoded; consider adaptive iteration count or early termination based on improvement threshold
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/travel_planner.rs
