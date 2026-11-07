@@ -2161,3 +2161,27 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Evidence**: Root cause (pinned at 2026-11-05 HEAD): `FlashforgePort8899Server::handle_command` implemented only the acquire arm (`~M601` → `Control Success V2.1.`): (1) `~M602` fell through to the default `"CMD Received.\r\nok\r\n"` arm and never cleared `control_locked` — logout was impossible and the control lock leaked forever; (2) a second client's `~M601 S1` silently re-granted and overwrote the live session instead of refusing with `Control Failed`. Verified against the Flashforge TCP protocol reference (Parallel-7/flashforge-api-docs wiki, TCP-Protocol + Authentication pages): acquire success `CMD M601 Received.\r\nControl Success V2.1.\r\nok\r\n`; refusal arm `Control Failed` while the previous session is open; release `CMD M602 Received.\r\nControl Release.\r\nok\r\n`; "Always send M602 before disconnecting" is the documented protocol flow.
 **Fix** (at the generating pass, never masked): M601 handler now refuses while `control_locked` and returns `CMD M601 Received.\r\nControl Failed.\r\n`; new `~M602` arm clears the lock and returns the protocol-pinned `Control Release.` frame; `FlashforgeAction::ControlReleased` added additively (enum consumers audited — used only in `crates/vectra-host` `network_stack.rs` + `lib.rs` tests; no exhaustive matches elsewhere). Relogin after release still succeeds.
 **Gates**: `cargo test --lib -p vectra-host` **24 passed / 0 failed**, incl. extended `test_flashforge_port_8899_ascii_control_server`: original 9-step protocol flow unchanged green + new steps 9/10 — M602 clears lock (`control_locked == false`), exact-string release frame pin, relogin succeeds, double-login refusal exact-string pin with lock retained. Fix ships with its regression tests in the same change.
+
+### CLAIM-195: Investigate layer 9 travel moves at ~1% printed
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/travel_planner.rs,crates/tessera-slicer/src/pipeline.rs
+
+### CLAIM-196: Slicer performance optimization — profile hot paths (classify_contour_nesting O(n²), two_opt_units O(iterations×n²), encode_bead_to_vectra_ir_splines)
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/travel_planner.rs,crates/tessera-slicer/src/mesh_slicer.rs
+
+### CLAIM-197: Add per-layer max delta report to precision_comparison.rs to pinpoint worst VIR vs Prusa drift layers
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/tests/precision_comparison.rs
+
+### CLAIM-198: Resolve remaining  placeholders in slicer_verify Lean proofs (ring_0_inset_is_half_bead, all_valid_no_unexplained)
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: slicer_verify/Main.lean,slicer_verify/SlicerVerify.lean,slicer_verify/SlicerVerify/Basic.lean,slicer_verify/SlicerVerify/PrecisionGate.lean,slicer_verify/SlicerVerify/TravelMoves.lean,slicer_verify/SlicerVerify/WallOffset.lean
