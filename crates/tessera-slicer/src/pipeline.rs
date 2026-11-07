@@ -1265,30 +1265,43 @@ impl TesseraStreamingPipeline {
                 continue;
             };
             let tag = bead.role_tag;
-            let clip = tag.starts_with("Perimeter::")
+            // SolidRegion clip: only wall/infill/skin/ironing beads must stay
+            // inside the part cross-section. Adhesion/Support beads intentionally
+            // lie outside the solid and must NOT be dropped by the SolidRegion
+            // clip (they only receive the safety bbox clamp below).
+            let solid_clip = tag.starts_with("Perimeter::")
                 || tag.starts_with("Infill::")
                 || tag.starts_with("Skin::")
                 || tag.starts_with("Ironing::");
-            if !clip {
-                continue;
-            }
 
-            let pieces = clip_bead_with_region(&bead, &region);
-            if pieces.is_empty() {
-                let footprint = core::mem::size_of::<PerimeterLoopComponent>()
-                    + core::mem::size_of::<ExtrusionBeadComponent>()
-                    + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
-                self.world.arena_tracker.record_reclaim(footprint);
-                self.world.perimeters.remove(&id);
-                self.world.beads.remove(&id);
-                continue;
-            }
+            let mut pieces: Vec<ExtrusionBeadComponent> = if solid_clip {
+                let p = clip_bead_with_region(&bead, &region);
+                if p.is_empty() {
+                    let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                        + core::mem::size_of::<ExtrusionBeadComponent>()
+                        + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                    self.world.arena_tracker.record_reclaim(footprint);
+                    self.world.perimeters.remove(&id);
+                    self.world.beads.remove(&id);
+                    continue;
+                }
+                p
+            } else {
+                // Adhesion/Support/other: keep the bead as-is, safety clamp below.
+                {
+                    let mut v = Vec::new();
+                    v.push(bead.clone());
+                    v
+                }
+            };
 
             let meta = self.world.perimeters.get(&id).cloned();
 
             // Apply safety clamp to all pieces: ensure bead vertices stay within
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
-            // This catches any wall offset drift that slips through SolidRegion clip.
+            // This catches any wall offset drift or spline overshoot that slips
+            // through the SolidRegion clip, for ALL bead roles including
+            // Adhesion/Support (BROKEN-004 defence-in-depth).
             let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
             for piece in pieces {
                 let mut clamped_vertices: Vec<BeadVertex> = Vec::new();
@@ -1325,12 +1338,15 @@ impl TesseraStreamingPipeline {
                         vertices: clamped_vertices,
                         ..piece.clone()
                     };
-                    // Re-clip the clamped bead to ensure it's still inside the solid region
-                    let re_pieces = clip_bead_with_region(&clamped, &region);
-                    if !re_pieces.is_empty() {
-                        final_pieces.extend(re_pieces);
+                    // For solid-clipped beads, re-clip to ensure still inside solid
+                    if solid_clip {
+                        let re_pieces = clip_bead_with_region(&clamped, &region);
+                        if !re_pieces.is_empty() {
+                            final_pieces.extend(re_pieces);
+                        }
+                    } else {
+                        final_pieces.push(clamped);
                     }
-                    // If re-clip yields nothing, drop the clamped piece (it was outside solid)
                 } else {
                     final_pieces.push(piece);
                 }
@@ -2260,6 +2276,24 @@ impl TesseraStreamingPipeline {
         // ordering and spline encoding.
         self.clip_layer_beads_to_solid(layer_index, contours, &depths);
 
+        // Mesh cross-section bbox (from layer contours) for a final safety clamp
+        // on spline packet evaluations, preventing quintic B-spline overshoot
+        // from pushing VIR positions outside the mesh cross-section (BROKEN-004).
+        let mut bbox_min_x = f64::INFINITY;
+        let mut bbox_max_x = f64::NEG_INFINITY;
+        let mut bbox_min_y = f64::INFINITY;
+        let mut bbox_max_y = f64::NEG_INFINITY;
+        for c in contours {
+            for v in &c.vertices {
+                bbox_min_x = bbox_min_x.min(v[0]);
+                bbox_max_x = bbox_max_x.max(v[0]);
+                bbox_min_y = bbox_min_y.min(v[1]);
+                bbox_max_y = bbox_max_y.max(v[1]);
+            }
+        }
+        // Small epsilon so contours exactly on the boundary aren't clamped away.
+        const BBOX_EPS_MM: f64 = 1e-4;
+
         // 10. DAG Topological Sort & Spline Encoding
         let raw_layer_entities: Vec<EntityId> = self
             .world
@@ -2528,6 +2562,47 @@ impl TesseraStreamingPipeline {
         if layer_index >= SLIDING_WINDOW_LAYERS {
             let new_base = layer_index - SLIDING_WINDOW_LAYERS + 1;
             self.world.advance_sliding_window(new_base);
+        }
+
+        // BROKEN-004 final gate: clamp quintic B-spline packet endpoints to the
+        // mesh cross-section bbox to prevent spline overshoot from pushing VIR
+        // positions outside the model geometry. This is a safety net, not a
+        // substitute for correct wall offsets — bead vertices are already clamped
+        // by clip_layer_beads_to_solid, but spline evaluation can exceed control
+        // vertex positions near sharp corners.
+        for p in &mut packets {
+            // Clamp X at u=0 (c0 = poly_x[0])
+            let x0 = p.poly_x[0] as f64;
+            if x0 < bbox_min_x - BBOX_EPS_MM {
+                p.poly_x[0] = (bbox_min_x - BBOX_EPS_MM) as f32;
+            } else if x0 > bbox_max_x + BBOX_EPS_MM {
+                p.poly_x[0] = (bbox_max_x + BBOX_EPS_MM) as f32;
+            }
+            // Clamp X at u=1 (sum of all coeffs). Adjust poly_x[5] to bring P(1) in bounds.
+            let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+            if x1 < bbox_min_x - BBOX_EPS_MM {
+                let deficit = (bbox_min_x - BBOX_EPS_MM) - x1;
+                p.poly_x[5] = (p.poly_x[5] as f64 + deficit) as f32;
+            } else if x1 > bbox_max_x + BBOX_EPS_MM {
+                let excess = x1 - (bbox_max_x + BBOX_EPS_MM);
+                p.poly_x[5] = (p.poly_x[5] as f64 - excess) as f32;
+            }
+            // Same for Y
+            let y0 = p.poly_y[0] as f64;
+            if y0 < bbox_min_y - BBOX_EPS_MM {
+                p.poly_y[0] = (bbox_min_y - BBOX_EPS_MM) as f32;
+            } else if y0 > bbox_max_y + BBOX_EPS_MM {
+                p.poly_y[0] = (bbox_max_y + BBOX_EPS_MM) as f32;
+            }
+            let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+            if y1 < bbox_min_y - BBOX_EPS_MM {
+                let deficit = (bbox_min_y - BBOX_EPS_MM) - y1;
+                p.poly_y[5] = (p.poly_y[5] as f64 + deficit) as f32;
+            } else if y1 > bbox_max_y + BBOX_EPS_MM {
+                let excess = y1 - (bbox_max_y + BBOX_EPS_MM);
+                p.poly_y[5] = (p.poly_y[5] as f64 - excess) as f32;
+            }
+            p.crc32c = p.compute_crc32c();
         }
 
         packets

@@ -1208,6 +1208,66 @@ mod tests {
         assert!(b3.is_some());
     }
 
+    /// Regression: EFC inward offset + wall ring offset must keep wall centerlines
+    /// inside the original contour. If `offset_inward` or `offset_polygon_contour`
+    /// has a sign flip, wall beads escape the model cross-section (BROKEN-004).
+    #[test]
+    fn test_efc_plus_wall_stays_inside() {
+        // 10x10 mm square CCW outer contour
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+
+        // Debug: print what offset generate_multiwall_perimeters uses
+        let (rings, _) = generate_multiwall_perimeters(&square, 1, 0.42);
+        if let Some(ring) = rings.first() {
+            let min_v = ring.vertices.iter().map(|v| v[0]).fold(f64::INFINITY, f64::min);
+            // No EFC in this direct call: wall centerline at 0.5*0.42 = 0.21 inward from x=0
+            assert!((min_v - 0.21).abs() < 1e-6, "wall ring min_x = {:.4}, expected ~0.21", min_v);
+        }
+        let square = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+
+        // Step 1: EFC inward offset (layer 0: d_input=0.15, linear decay → 0.15 mm)
+        let efc_contour = square.offset_inward(0.15).expect("EFC offset must succeed");
+        // EFC-shrunk square should be entirely inside original
+        for v in &efc_contour.vertices {
+            assert!(
+                v[0] >= 0.0 && v[0] <= 10.0 && v[1] >= 0.0 && v[1] <= 10.0,
+                "EFC vertex ({:.4},{:.4}) outside original square",
+                v[0], v[1]
+            );
+        }
+
+        // Step 2: wall ring 0 offset from EFC contour (-0.5 * 0.42 = -0.21 mm inward)
+        let (rings, _) = generate_multiwall_perimeters(&efc_contour, 1, 0.42);
+        assert_eq!(rings.len(), 1, "must generate one wall ring");
+        let ring = &rings[0];
+
+        // All wall ring vertices must be inside the ORIGINAL square
+        for v in &ring.vertices {
+            let inside = point_in_polygon_vertices(v[0], v[1], &square.vertices);
+            let d2 = min_dist_sq_to_polygon_boundary(v[0], v[1], &square.vertices);
+            assert!(
+                inside || d2 <= 1e-8,
+                "wall vertex ({:.4},{:.4}) outside original square (d={:.6})",
+                v[0], v[1], d2.sqrt()
+            );
+        }
+
+        // Wall centerline should be at least 0.15 mm inside (EFC) on all sides
+        for v in &ring.vertices {
+            assert!(v[0] >= 0.14, "wall vertex x={:.4} < 0.14 (EFC+shrink+wall/2)",
+                v[0]);
+            assert!(v[0] <= 9.86, "wall vertex x={:.4} > 9.86", v[0]);
+            assert!(v[1] >= 0.14, "wall vertex y={:.4} < 0.14", v[1]);
+            assert!(v[1] <= 9.86, "wall vertex y={:.4} > 9.86", v[1]);
+        }
+    }
+
     /// Full real benchy L25 hull contour (160 vertices as stitched, CCW).
     /// Its min-x edge carries µm-scale stitch zigzags that folded miter rings
     /// across the boundary. Using the full loop avoids artificial closures.

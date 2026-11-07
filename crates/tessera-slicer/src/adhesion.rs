@@ -121,8 +121,15 @@ impl AdhesionPass {
                 &contour,
                 self.config.skirt_distance_mm + 0.5 * width_mm,
                 2.0,
-            )
-            .unwrap_or(contour);
+            );
+            let Some(base) = base else {
+                // If the outward offset fails (e.g. miter collapse on concave
+                // corners), do not fall back to the un-offset contour — that
+                // would place skirt beads at the part boundary, outside the
+                // mesh cross-section and uncaught by clip_layer_beads_to_solid
+                // (BROKEN-004). Skip this contour instead.
+                continue;
+            };
             footprints.push(base);
         }
         if footprints.is_empty() {
