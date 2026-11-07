@@ -2245,3 +2245,57 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Date**: 2026-11-06
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/travel_planner.rs
+
+### CLAIM-209: Investigate EFC/adhesion interaction as a possible drift source — EFC applies 0.15mm inward shrink on layer 0, may interact with wall offset sign
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/adhesion.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/mesh_slicer.rs
+
+### CLAIM-210: Investigate non-convex contour gaps in clip_bead_with_region — possible source of wall beads escaping mesh bounds
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/polygon_clipper.rs
+
+### CLAIM-211: Verify generate_multiwall_perimeters sign convention on non-convex contours — ring k offset direction may be wrong for outer perimeter on concave geometry
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/polygon_clipper.rs,crates/tessera-slicer/tests/slicing_regression_tests.rs
+
+### CLAIM-212: Verify spawn_contour_perimeters centreline convention matches polygon_clipper.rs — ring k sits (k+0.5)*width from boundary, check sign and centreline convention parity
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/polygon_clipper.rs
+
+### CLAIM-213: Verify offset_inward sign direction on non-convex contours — recomputes signed_area from vertices but sign convention not verified on concave geometry
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/tests/slicing_regression_tests.rs
+
+### CLAIM-214: Set up tools/vir_gcode_diff.rs as a CI regression gate — per-layer VIR vs Prusa G-code bbox comparison, run on every slice job
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: tools/vir_gcode_diff.rs,tests/fixtures/3d_benchy_prusa_no_skirt.gcode
+
+### CLAIM-215: Optimize encode_bead_to_vectra_ir_splines performance — per-bead quintic spline encoding is a hot path, profile and optimize knot computation and tangent/curvature calculation
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs
+
+### CLAIM-216: Implement VIR packet intermediate spline point clamping — current clamp only fixes u=0 and u=1 endpoints; add multi-u-value clamping (u=0.25, 0.5, 0.75) to prevent intermediate overshoot beyond mesh bbox
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/mesh_slicer.rs
+
+### CLAIM-217: Test layer 9 travel moves specifically — original symptom was travel moves appearing on layer 9 at ~1% printed; only layer 0 was audited, need to verify layer 9 travel pattern and retraction/zhop behavior
+**Status**: CLAIMED
+**Date**: 2026-11-06
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/travel_planner.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/tests/slicing_regression_tests.rs
