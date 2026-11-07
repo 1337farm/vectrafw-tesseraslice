@@ -516,6 +516,151 @@ fn test_benchy_layer_three_packet_integrity() {
 }
 
 #[test]
+fn test_layer_zero_travel_moves_sanity() {
+    // Audit travel moves on layer 0: verify no unreasonably long unretracted
+    // travel between phases (purge → skirt → walls → infill → skin) and that
+    // long travel crosses open air with retraction + Z-hop.
+    // This targets the "travel moves appearing on layer 9 at ~1% printed" defect
+    // — travel gaps between phase groups should not create long unretracted jumps.
+    let total_layers = 6;
+    let world = slice_layer_beads(0, total_layers);
+
+    // Collect all layer-0 beads with their island_id and phase (matching pipeline
+    // travel-opt grouping)
+    use std::collections::BTreeMap;
+    let mut island_phase_groups: BTreeMap<(u32, usize), Vec<ExtrusionBeadComponent>> = BTreeMap::new();
+    for (id, bead) in &world.beads {
+        if let Some(meta) = world.perimeters.get(id) {
+            if ![
+                "Purge::", "Adhesion::", "Raft::", "Perimeter::", "Infill::",
+                "Skin::", "Bridge::", "Support::",
+            ]
+            .iter()
+            .any(|prefix| bead.role_tag.starts_with(prefix))
+            {
+                continue;
+            }
+            let phase = print_order_rank_for_test(bead.role_tag) as usize;
+            island_phase_groups
+                .entry((meta.island_id, phase))
+                .or_default()
+                .push(bead.clone());
+        }
+    }
+
+    let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
+    let contours = vec![PolygonContour2D {
+        vertices: vec![[50.0, 50.0], [90.0, 50.0], [90.0, 90.0], [50.0, 90.0]],
+        signed_area_mm2: 1600.0,
+    }];
+
+    // Process groups in phase-drain order (0..=wall_phase globally, then per-island)
+    let wall_phase = 5; // Perimeter::Outer rank
+    let mut last_exit: Option<[f64; 2]> = None;
+    let mut max_travel_dist = 0.0f64;
+    let mut long_unretracted = 0usize;
+
+    let mut schedule: Vec<(u32, usize)> = Vec::new();
+    // Drain phases 0..=wall_phase across all islands first
+    for phase in 0..=wall_phase {
+        for (island_id, p) in island_phase_groups.keys() {
+            if *p == phase {
+                schedule.push((*island_id, *p));
+            }
+        }
+    }
+    // Then remaining phases per island
+    for (island_id, p) in island_phase_groups.keys() {
+        if *p > wall_phase {
+            schedule.push((*island_id, *p));
+        }
+    }
+
+    for (island_id, phase) in schedule {
+        let key = (island_id, phase);
+        let Some(group) = island_phase_groups.get(&key) else { continue };
+        if group.is_empty() { continue; }
+
+        let report = planner.plan_layer_travel_from(group, &contours, last_exit);
+
+        // Check travel moves within this group
+        for mv in &report.travel_moves {
+            if !mv.is_wipe {
+                let dist = ((mv.to[0] - mv.from[0]).powi(2) + (mv.to[1] - mv.from[1]).powi(2)).sqrt();
+                max_travel_dist = max_travel_dist.max(dist);
+                if dist > 1.5 && !mv.is_retract {
+                    long_unretracted += 1;
+                    eprintln!(
+                        "Layer 0: long unretracted travel {:.2}mm phase={} island={}",
+                        dist, phase, island_id
+                    );
+                }
+                assert!(
+                    dist <= 1.5 || mv.is_retract,
+                    "Travel move of {:.2}mm at phase {} island {} must have retraction (BROKEN-005)",
+                    dist, phase, island_id
+                );
+            }
+        }
+
+        // Update last_exit from the last bead in this group
+        if let Some(last_b) = report.ordered_beads.last() {
+            if let Some(last_v) = last_b.vertices.last() {
+                last_exit = Some([last_v.x, last_v.y]);
+            }
+        }
+    }
+
+    eprintln!(
+        "Layer 0 travel audit: max travel {:.2}mm, {} long unretracted travels",
+        max_travel_dist, long_unretracted
+    );
+
+    // No travel move should exceed 30mm on layer 0 (part is 40x40mm)
+    assert!(
+        max_travel_dist < 30.0,
+        "Layer 0: max travel {:.2}mm exceeds reasonable bound",
+        max_travel_dist
+    );
+}
+
+/// Helper: print_order_rank duplicated for test (not exported from pipeline)
+fn print_order_rank_for_test(role_tag: &str) -> u8 {
+    if role_tag.starts_with("Purge::") {
+        0
+    } else if role_tag.starts_with("Adhesion::Skirt") {
+        1
+    } else if role_tag.starts_with("Raft::") {
+        2
+    } else if role_tag.starts_with("Adhesion::Brim") {
+        3
+    } else if role_tag.starts_with("Fin::") || role_tag.starts_with("Aero::") {
+        4
+    } else if role_tag.starts_with("Perimeter::") {
+        5
+    } else if role_tag.starts_with("Bridge::") {
+        6
+    } else if role_tag.starts_with("Skin::TopSurface") || role_tag == "Skin::MonotonicTop" {
+        9
+    } else if role_tag.starts_with("Infill::Solid")
+        || role_tag.starts_with("Skin::Solid")
+        || role_tag == "Skin::Monotonic"
+    {
+        8
+    } else if role_tag.starts_with("Infill::") {
+        7
+    } else if role_tag.starts_with("Skin::") {
+        8
+    } else if role_tag.starts_with("Ironing::") {
+        10
+    } else if role_tag.starts_with("Support::") {
+        11
+    } else {
+        0
+    }
+}
+
+#[test]
 fn test_benchy_layer_three_has_walls_and_travel_sanity() {
     // Specifically targets layer 3 (the cabin step of the benchy-like geometry):
     //   * must have outer walls (no missing walls),
