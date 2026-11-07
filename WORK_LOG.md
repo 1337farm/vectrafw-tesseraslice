@@ -344,3 +344,10 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - Stale watcher replaced; viewer/ dup removed.
 - Parity TODOs superseded by deletion (per-role done, tooling covers rest).
 - G4 re-run in flight (background).
+
+## 2026-11-06: Resume verification at HEAD bb69fca — layout-bug fix (CLAIM-194) confirmed on live build
+
+- State reconstructed: tree clean, master == origin == bb69fca, 0 open issues/PRs, :8081 serving serve.py (pid 147744).
+- `sh tools/validate.sh` exit 0 ALL GREEN at HEAD; headless smoke SMOKE-PASS phone-portrait 390x844 + tablet-landscape 1024x768, 0 errors.
+- vpdebug repro at both viewports: vp-full sets class, direct Normal click clears it (full->split works without the min workaround), vertical layer slider rect fully on-screen in all modes (390x844: bottom 768 < vh 844; 1024x768: 694 < 768).
+- Live :8081 serves the fixed main.js (handleViewportResize present). Users with stale cached assets should hard-reload once.
