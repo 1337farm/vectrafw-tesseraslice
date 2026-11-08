@@ -71,8 +71,6 @@
 
     .grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
     @media (min-width: 1024px) { .grid { grid-template-columns: 3fr 2fr; } }
-    .grid-dataflow { display: grid; grid-template-columns: 1fr; gap: 16px; }
-    @media (min-width: 1024px) { .grid-dataflow { grid-template-columns: 5fr 3fr; } }
 
     .card {
       background: var(--card-bg);
@@ -218,7 +216,6 @@
 <!-- TOP NAVIGATION TABS -->
 <nav class="nav-tabs">
   <button class="nav-tab active" id="tab-btn-hil">⚡ Plant Multiphysics & Oscilloscope</button>
-  <button class="nav-tab" id="tab-btn-dataflow">🌐 Multi-Processor Bus & Data Flow Map</button>
   <button class="nav-tab" id="tab-btn-pipeline">📐 Slicer-to-Electrons Pipeline & Registers</button>
 </nav>
 
@@ -361,38 +358,7 @@
   </div>
 </div>
 
-<!-- TAB 2: Interactive System Architecture & Live Bus Data Flow Map -->
-<div id="view-dataflow" class="tab-view">
-  <div class="grid-dataflow">
-    <!-- Left Column: Interactive Vector Bus Topology & Animated Signal Pulses -->
-    <div class="card" style="padding:10px;">
-      <div class="card-title">
-        <span>🌐 Multi-Processor Bus & Live Signal Topology</span>
-        <span style="font-size:0.7rem; font-weight:normal; color:var(--text-muted);">Click any chip/node to inspect registers & physics</span>
-      </div>
-
-      <!-- Bus Legend -->
-      <div class="legend" style="margin-bottom:4px; padding-bottom:6px; border-bottom:1px solid var(--border);">
-        <div class="legend-item"><div class="legend-dot" style="background:#61afef;"></div> Slicer Stream (COBS)</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#38bdf8;"></div> UART5 230.4k (Host ↔ Mainboard)</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#c084fc;"></div> UART1 230.4k (Host ↔ Toolhead)</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#fb923c;"></div> Step/Dir + TMC2209</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#f87171;"></div> 50W Ceramic PWM</div>
-        <div class="legend-item"><div class="legend-dot" style="background:#facc15;"></div> Bed Strain Trip (!PB4)</div>
-      </div>
-
-      <!-- Canvas -->
-      <canvas id="cv-arch" width="900" height="520" style="height:520px;"></canvas>
-    </div>
-
-    <!-- Right Column: Interactive Hardware & Equation Inspector -->
-    <div class="card" id="arch-inspector" style="min-height:520px; overflow-y:auto;">
-      <!-- Populated dynamically by VectraArchitectureVisualizer -->
-    </div>
-  </div>
-</div>
-
-<!-- TAB 3: Full End-to-End Pipeline & Hardware Register Reference -->
+<!-- TAB 2: Full End-to-End Pipeline & Hardware Register Reference -->
 <div id="view-pipeline" class="tab-view">
   <div class="card">
     <div class="card-title">
@@ -587,7 +553,6 @@
   </div>
 </div>
 
-<script src="arch_visualizer.js"></script>
 <script>
 window.addEventListener('error', e => {
   const filename = e.filename ? e.filename.split('/').pop().split('?')[0] : 'hil.html';
@@ -640,18 +605,8 @@ const ctxFault = cvFault.getContext('2d');
 const faultHistory = []; // rolling history for oscilloscope
 const MAX_HIST = 250;
 
-// Initialize Architecture Visualizer
-let archVis = null;
-if (window.VectraArchitectureVisualizer) {
-  archVis = new VectraArchitectureVisualizer('cv-arch', 'arch-inspector');
-}
-
 // Navigation Tabs Logic
 document.getElementById('tab-btn-hil').onclick = () => switchTab('view-hil', 'tab-btn-hil');
-document.getElementById('tab-btn-dataflow').onclick = () => {
-  switchTab('view-dataflow', 'tab-btn-dataflow');
-  if (archVis) archVis.resizeCanvas();
-};
 document.getElementById('tab-btn-pipeline').onclick = () => switchTab('view-pipeline', 'tab-btn-pipeline');
 
 function switchTab(viewId, btnId) {
@@ -739,32 +694,6 @@ function renderLoop(now) {
       }
 
       updateFaultUI(latest);
-
-      // Feed live telemetric values to the System Architecture Visualizer!
-      if (archVis) {
-        archVis.updateTelemetry({
-          tBlock: latest.tBlock,
-          tMelt: latest.tMelt,
-          tTarget: latest.tTarget,
-          powerW: latest.powerW,
-          qCmd: latest.qCmd,
-          qAct: latest.qAct,
-          deficitPct: latest.deficitPct,
-          motorSg: latest.motorSg,
-          sgBase: latest.sgBase,
-          switchPresent: latest.switchPresent,
-          verdict: latest.verdict,
-          action: latest.action,
-          recoveryState: latest.recoveryState,
-          zPosMm: latest.zPosMm,
-          arrNominal: Math.round(T[7]) || 3600,
-          arrMod: Math.round(T[8]) || 3600,
-          bedTemp: T[34] || 60.0,
-          bedPwm: Math.round(T[35]) || 142,
-          strainForceG: T[40] || 12.0,
-          vfaDb: -21.4,
-        });
-      }
     }
   }
 

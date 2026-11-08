@@ -17,6 +17,9 @@ for t in viewer/tests/*.js; do
   node "$t" > /dev/null
 done
 
+echo "[validate] hil refs test (deleted arch_visualizer.js)"
+node tools/hil/hil_refs_test.js
+
 echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
 node tools/smoke_viewer.cjs
 

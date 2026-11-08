@@ -2299,3 +2299,12 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Date**: 2026-11-06
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/travel_planner.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/tests/slicing_regression_tests.rs
+
+### CLAIM-218: Remove deleted arch_visualizer.js Dataflow tab from HIL (209ab41 residual) + hil refs regression test
+**Status**: CLAIMED
+**Date**: 2026-11-08
+**Files**: tools/hil/hil.html,tools/hil/hil_refs_test.js,tools/validate.sh
+
+### VERIFICATION: CLAIM-218 on 2026-11-08
+**Note**: cargo check exit 0 (4 pre-existing vectra-layer-viz warnings); cargo test -p vectra-cli 16/0; node tools/hil/hil_refs_test.js 16/0; sh tools/validate.sh ALL GREEN (py_compile + viewer 4/4 + hil 16/16 + smoke PASS phone+tablet, 0 page/console/failedReq); live HTTP hil.html 200 + hil.wasm 200, served html has 0 arch_visualizer refs; grep live tree = only regression test deadRef list
+**Verified**: true
