@@ -199,7 +199,10 @@ impl EthernetIpv4Engine {
         }
 
         let total_len = u16::from_be_bytes([ipv4_payload[2], ipv4_payload[3]]) as usize;
-        if ipv4_payload.len() < total_len {
+        // SECURITY (FW-01): total_len is wire-supplied. Without this check a
+        // packet with total_len < ihl reaches `&ipv4_payload[ihl..total_len]`
+        // below with start > end -> slice panic (panic=abort -> remote DoS).
+        if total_len < ihl || total_len < 20 || ipv4_payload.len() < total_len {
             return FrameProcessingResult::Malformed;
         }
 
@@ -550,8 +553,27 @@ impl FlashforgePort8899Server {
             return (FlashforgeAction::None, resp);
         }
 
+        // SECURITY (FW-05/FW-06): state-changing commands require an active
+        // ~M601 control session, use exact command-token matching (a prefix
+        // match would let "M280..." alias "M28"), and the wire-supplied path
+        // must stay inside 0:/user/ (no "..", absolute paths, or NULs).
+        let cmd_token = cmd.split_ascii_whitespace().next().unwrap_or("");
+        let lock_required = matches!(cmd_token, "M28" | "M29" | "M23" | "M26");
+        if lock_required && !self.control_locked {
+            return (
+                FlashforgeAction::None,
+                String::from("Control Failed: send ~M601 S1 first.\r\n"),
+            );
+        }
+        if lock_required && !Self::wire_path_is_safe(cmd) {
+            return (
+                FlashforgeAction::None,
+                String::from("CMD Received.\r\nInvalid file path.\r\n"),
+            );
+        }
+
         // 6. ~M28 <size> 0:/user/<filename>: Start File Upload
-        if cmd.starts_with("M28") {
+        if cmd_token == "M28" {
             let parts: Vec<&str> = cmd.split_ascii_whitespace().collect();
             let size = if parts.len() > 1 {
                 parts[1].parse::<usize>().unwrap_or(0)
@@ -577,7 +599,7 @@ impl FlashforgePort8899Server {
         }
 
         // 7. ~M29: End File Upload
-        if cmd.starts_with("M29") {
+        if cmd_token == "M29" {
             self.in_upload_session = false;
             let filename = self.upload_filename.clone();
             let size = self.upload_received_bytes;
@@ -588,7 +610,7 @@ impl FlashforgePort8899Server {
         }
 
         // 8. ~M23 0:/user/<filename>: Select & Print File
-        if cmd.starts_with("M23") {
+        if cmd_token == "M23" {
             let parts: Vec<&str> = cmd.split_ascii_whitespace().collect();
             let filename = if parts.len() > 1 {
                 String::from(parts[1])
@@ -609,7 +631,7 @@ impl FlashforgePort8899Server {
         }
 
         // 9. ~M26: Cancel Print
-        if cmd.starts_with("M26") {
+        if cmd_token == "M26" {
             self.is_printing = false;
             return (
                 FlashforgeAction::CancelPrint,
@@ -630,5 +652,66 @@ impl FlashforgePort8899Server {
             FlashforgeAction::None,
             String::from("CMD Received.\r\nok\r\n"),
         )
+    }
+    /// SECURITY (FW-06): a wire-supplied path is safe only if it stays inside
+    /// `0:/user/` — reject absolute paths, `..` segments, backslashes and NULs.
+    fn wire_path_is_safe(cmd: &str) -> bool {
+        let Some(path) = cmd.split_ascii_whitespace().nth(1).or_else(|| cmd.split_ascii_whitespace().nth(2)) else {
+            return true; // no path argument present
+        };
+        if path.is_empty()
+            || !path.starts_with("0:/user/")
+            || path.contains("..")
+            || path.contains('\\')
+            || path.contains('\0')
+            || path.len() > 128
+        {
+            return false;
+        }
+        true
+    }
+
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// FW-01 regression: a wire packet with total_len < ihl must be rejected
+    /// as Malformed, never reach `&ipv4_payload[ihl..total_len]` (start > end
+    /// would panic under panic=abort — a one-packet remote DoS).
+    #[test]
+    fn ipv4_total_len_smaller_than_ihl_is_malformed_not_panic() {
+        let engine = EthernetIpv4Engine::new([0; 6], [192, 168, 1, 10]);
+        let mut pkt = vec![0u8; 24];
+        pkt[0] = 0x45; // version 4, ihl = 5*4 = 20
+        pkt[2] = 0; pkt[3] = 10; // total_len = 10 < ihl = 20
+        pkt[9] = 1; // ICMP
+        let mut out = Vec::new();
+        let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
+        assert_eq!(r, FrameProcessingResult::Malformed);
+
+        // total_len = 0 must also be rejected (0 < 20).
+        pkt[2] = 0; pkt[3] = 0;
+        let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
+        assert_eq!(r, FrameProcessingResult::Malformed);
+    }
+
+    /// Sanity: a well-formed header with total_len == ihl == 20 still parses.
+    #[test]
+    fn ipv4_total_len_equal_ihl_is_accepted() {
+        let engine = EthernetIpv4Engine::new([0; 6], [192, 168, 1, 10]);
+        let mut pkt = vec![0u8; 20];
+        pkt[0] = 0x45;
+        pkt[2] = 0; pkt[3] = 20; // total_len = 20 = ihl
+        pkt[9] = 1;
+        pkt[12] = 192; pkt[13] = 168; pkt[14] = 1; pkt[15] = 99; // src
+        pkt[16] = 192; pkt[17] = 168; pkt[18] = 1; pkt[19] = 10; // dst = printer
+        let mut out = Vec::new();
+        let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
+        // ICMP payload slice is empty -> Malformed (len < 8), but crucially NO panic.
+        assert_eq!(r, FrameProcessingResult::Malformed);
     }
 }

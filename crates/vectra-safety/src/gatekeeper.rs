@@ -103,6 +103,24 @@ impl DeterministicSafetyGatekeeper {
         hotend_temp_c: f32,
         bed_temp_c: f32,
     ) -> SafetyGateVerdict {
+        // SECURITY (FW-04): NaN fails every `<`/`>` comparison, so a NaN
+        // coordinate/flow/temp would pass all range checks below and reach the
+        // motion executive (NaN as i64 == 0 -> commanded to origin). Reject
+        // any non-finite scalar up front.
+        for v in p0.iter().chain(p1.iter()) {
+            if !v.is_finite() {
+                return SafetyGateVerdict::Rejected {
+                    fault_code: 0x100,
+                    reason: "Non-finite toolpath vertex rejected",
+                };
+            }
+        }
+        if !volumetric_flow.is_finite() || !hotend_temp_c.is_finite() || !bed_temp_c.is_finite() {
+            return SafetyGateVerdict::Rejected {
+                fault_code: 0x200,
+                reason: "Non-finite thermal/flow parameter rejected",
+            };
+        }
         // 1. Workspace bounds check
         for axis in 0..3 {
             if p0[axis] < 0.0
@@ -228,6 +246,20 @@ impl DeterministicSafetyGatekeeper {
         }
 
         // 2. Thermal Limits Checking
+        // SECURITY (FW-04): non-finite scalars must be rejected too (NaN
+        // comparisons are false, so NaN would otherwise pass this ceiling).
+        if !hotend_temp_c.is_finite()
+            || !volumetric_flow_mm3_s.is_finite()
+            || !commanded_vel_mm_s.is_finite()
+            || !commanded_accel_mm_s2.is_finite()
+            || !material_min_extrude_temp_c.is_finite()
+            || !material_max_melt_rate_mm3_s.is_finite()
+        {
+            return SafetyGateVerdict::Rejected {
+                fault_code: 0x200,
+                reason: "Non-finite motion/thermal parameter rejected",
+            };
+        }
         if hotend_temp_c > self.envelope.max_hotend_temp_c {
             return SafetyGateVerdict::Rejected {
                 fault_code: 0x201,

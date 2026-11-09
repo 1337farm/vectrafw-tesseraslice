@@ -87,7 +87,15 @@ impl<'a> OtaBundle<'a> {
         let main_len = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
         let tool_len = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]) as usize;
 
-        let total_expected_len = OTA_MANIFEST_HEADER_SIZE + host_len + main_len + tool_len;
+        // SECURITY (FW-02): lengths are wire-supplied. On 32-bit targets
+        // `usize` is u32, so plain `+` can wrap and defeat the bounds check
+        // below, leading to `&raw[start..end]` with end < start (panic).
+        // Compute with checked arithmetic and reject on overflow.
+        let total_expected_len = OTA_MANIFEST_HEADER_SIZE
+            .checked_add(host_len)
+            .and_then(|v| v.checked_add(main_len))
+            .and_then(|v| v.checked_add(tool_len))
+            .ok_or(OtaError::BundleTooShort)?;
         if raw.len() < total_expected_len {
             return Err(OtaError::BundleTooShort);
         }
@@ -125,13 +133,16 @@ impl<'a> OtaBundle<'a> {
             });
         }
 
-        // 7. Slices for components
+        // 7. Slices for components (checked: FW-02 overflow defence)
         let host_start = OTA_MANIFEST_HEADER_SIZE;
-        let host_end = host_start + host_len;
+        let host_end = host_start.checked_add(host_len).ok_or(OtaError::BundleTooShort)?;
         let main_start = host_end;
-        let main_end = main_start + main_len;
+        let main_end = main_start.checked_add(main_len).ok_or(OtaError::BundleTooShort)?;
         let tool_start = main_end;
-        let tool_end = tool_start + tool_len;
+        let tool_end = tool_start.checked_add(tool_len).ok_or(OtaError::BundleTooShort)?;
+        if tool_end > raw.len() {
+            return Err(OtaError::BundleTooShort);
+        }
 
         let host_image = &raw[host_start..host_end];
         let main_mcu_image = &raw[main_start..main_end];
@@ -365,5 +376,39 @@ impl<S: OtaStorage> OtaSlotManager<S> {
         self.state.boot_attempts = 0;
         self.state.rollback_flag = false;
         self.storage.save_state(&self.state)
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// FW-02 regression: wire-supplied component lengths must not overflow the
+    /// total-length computation on 32-bit targets (usize = u32). host_len =
+    /// u32::MAX must yield Err(BundleTooShort), never a wrapped length and a
+    /// slice panic.
+    #[test]
+    fn bundle_huge_component_length_is_rejected_not_panic() {
+        let mut raw = vec![0u8; 64];
+        raw[0..4].copy_from_slice(&OTA_BUNDLE_MAGIC);
+        raw[4..8].copy_from_slice(&OTA_FORMAT_VERSION.to_le_bytes());
+        raw[8..12].copy_from_slice(&u32::MAX.to_le_bytes()); // host_len
+        raw[12..16].copy_from_slice(&0u32.to_le_bytes());
+        raw[16..20].copy_from_slice(&0u32.to_le_bytes());
+        let r = OtaBundle::parse(&raw);
+        assert!(matches!(r, Err(OtaError::BundleTooShort)), "got {:?}", r.map(|_| ()));
+    }
+
+    /// Sanity: a minimal well-formed manifest header passes the length math
+    /// (fails later on eGON magic, which is expected for this synthetic input).
+    #[test]
+    fn bundle_zero_lengths_pass_length_math() {
+        let mut raw = vec![0u8; 64];
+        raw[0..4].copy_from_slice(&OTA_BUNDLE_MAGIC);
+        raw[4..8].copy_from_slice(&OTA_FORMAT_VERSION.to_le_bytes());
+        let r = OtaBundle::parse(&raw);
+        assert!(matches!(r, Err(OtaError::EgonMagicMismatch)), "got {:?}", r.map(|_| ()));
     }
 }

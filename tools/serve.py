@@ -196,13 +196,42 @@ def start_job(stl_path, name):
     return job
 
 
+_cached_default_stl_info = None
+
+def get_default_stl_info():
+    global _cached_default_stl_info
+    if _cached_default_stl_info is not None:
+        return _cached_default_stl_info
+    if os.path.isfile(DEFAULT_STL):
+        try:
+            data = open(DEFAULT_STL, "rb").read()
+            zb = stl_z_bounds(data)
+            _cached_default_stl_info = {
+                "size_bytes": len(data),
+                "z_min_mm": zb[0] if zb else None, "z_max_mm": zb[1] if zb else None,
+                "height_mm": (zb[1] - zb[0]) if zb else None,
+                "est_layers": est_layers(*zb) if zb else None,
+            }
+        except Exception:
+            pass
+    return _cached_default_stl_info
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
 
     def end_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept-Encoding, Range")
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.end_headers()
 
     def log_message(self, fmt, *args):
         log("%s - %s" % (self.address_string(), fmt % args))
@@ -211,22 +240,24 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        if u.path in ("/", "/index.html"):
+            self.send_response(302)
+            self.send_header("Location", "/viewer/")
+            self.end_headers()
+            return
         if u.path == "/api/logs":
-            tail = int(q.get("tail", ["200"])[0] or 200)
+            try:
+                tail = int(q.get("tail", ["200"])[0] or 200)
+            except ValueError:
+                tail = 200
             return self._json(200, {"log": os.path.relpath(CLIENT_LOG, REPO), "entries": read_client_log(tail)})
         if u.path == "/api/slice/status":
             info = {"ok": os.path.isfile(CLI), "cli": os.path.relpath(CLI, REPO),
                     "default_stl": os.path.relpath(DEFAULT_STL, REPO), "intent": INTENT,
                     "layer_height_mm": LAYER_HEIGHT_MM}
-            if os.path.isfile(DEFAULT_STL):
-                data = open(DEFAULT_STL, "rb").read()
-                zb = stl_z_bounds(data)
-                info["default_stl_info"] = {
-                    "size_bytes": len(data),
-                    "z_min_mm": zb[0] if zb else None, "z_max_mm": zb[1] if zb else None,
-                    "height_mm": (zb[1] - zb[0]) if zb else None,
-                    "est_layers": est_layers(*zb) if zb else None,
-                }
+            stl_info = get_default_stl_info()
+            if stl_info:
+                info["default_stl_info"] = stl_info
             return self._json(200, info)
         if u.path == "/api/slice/progress":
             return self._sse_progress(q.get("job", [None])[0])
@@ -235,6 +266,9 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path.startswith("/api/slice"):
             return self._json(405, {"error": "unknown /api/slice GET; use /status, /progress?job=, /result?job="})
         return super().do_GET()
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def _sse_progress(self, job_id):
         with _jobs_lock:
@@ -290,7 +324,7 @@ class Handler(SimpleHTTPRequestHandler):
     # ------------------------------------------------------------ POST
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path == "/api/log":
+        if u.path in ("/api/log", "/api/log-error"):
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0 or length > 64 * 1024:
                 return self._json(400, {"error": "bad log body"})
