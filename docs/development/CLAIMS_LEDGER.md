@@ -2141,7 +2141,7 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-191, CLAIM-193
 **Parallel-with**: none
 
-### CLAIM-236: Task verification routine in work_intake::task_manager, invoked from main workflow after every task update
+### CLAIM-236-WI: Task verification routine in work_intake::task_manager, invoked from main workflow after every task update
 **Status**: VERIFIED
 **Date**: 2026-11-09
 **Author**: AUTO
@@ -2150,7 +2150,7 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
-### CLAIM-237: Local LLM testing report + Notes column added to all docs/testing tables
+### CLAIM-237-WI: Local LLM testing report + Notes column added to all docs/testing tables
 **Status**: VERIFIED
 **Date**: 2026-11-09
 **Author**: AUTO

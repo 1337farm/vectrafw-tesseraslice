@@ -358,7 +358,32 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - Side fix: work_items.id TEXT decode (row_to_work_item) — was a runtime decode error surfaced by the new integration test.
 - Gates: cargo test -p work_intake 10/10 (7 unit + 3 integration); validate.sh ALL GREEN.
 
-## 2026-11-09 — Local LLM testing report + Notes column in all testing-doc tables (CLAIM-237 VERIFIED)
+## 2026-11-09 — Local LLM testing report + Notes column in all testing-doc tables (CLAIM-237-WI VERIFIED)
 
 - `work_intake/tests/local_llm_testing.rs`: LLMAgent vs local stub of the Ollama chat contract — 5/5 PASS (happy path avg 54.2 ms incl. 50 ms stub delay; HTTP 500 / malformed JSON / missing content / endpoint-down all fail clean). Full crate 15/15. Report: docs/testing/LOCAL_LLM_TESTING_2026-11-09.md (issues LLM-1..4: no reqwest timeout, claims-summary stub, Ollama absent here, prompt VERIFIED wording).
 - docs/testing tables: Notes column added to TEST_READY tier table + TEST_INFRA F01-F24 matrix + all report tables; script-verified uniform columns with Notes header everywhere (ALL TABLES OK).
+
+## 2026-11-09 — PrusaSlicer 3.0.0 Baseline Upgrade & Head-to-Head Benchmark (CLAIM-238 VERIFIED)
+
+- `tools/prusaslicer/prusa-slicer-3x`: Standalone dynamic linker wrapper executing `PrusaSlicer-3.0.0-alpha12+flathub.org` on aarch64 with `--datadir` support.
+- `scripts/benchy_matched_prusa_3x.json`: JSON configuration profile matching intent parameters (0.228 mm layer height, 4 walls, 20% gyroid infill).
+- `scripts/bench_vs_prusa.py`: Upgraded default to PrusaSlicer 3.0.0; 5-run head-to-head demonstrates `vectra-cli` (6.18s wall / 32.6MB peak RSS) vs `PrusaSlicer 3.0` (16.92s wall / 861.6MB peak RSS) — 2.74× faster wall time, 7.98× less CPU time, 26.4× less memory, exact 211/211 layer tie.
+
+## 2026-11-09 — Parity-Correct Bridging, Roof Floor Thickness & Thermal Bridge Order (CLAIM-239 VERIFIED)
+
+- `crates/tessera-slicer/src/bridging.rs`: Subtracted inner island holes and evaluated even-odd parity against previous layer contours (`point_in_solid_parity`), eliminating 120 phantom bridge lines across open cabin air cavity on L149 (reduced to 7 doorway lintels). L160 underside bridging established at 60 bridge lines.
+- `crates/tessera-slicer/src/bridging.rs`: Partitioned bridge lines into 3 thermal groups (Side A -> Side B -> Center) ordered shortest-to-longest with serpentine alternating direction; sequence preserved through travel planner via order locking (`shares_order_lock`, `is_order_locked`).
+- `crates/tessera-slicer/src/pipeline.rs`: Contiguous 3-layer solid floor established across L160 (49), L161 (42), and L162 (54 `Skin::SolidBottom`). Layer 165 empty interior bug resolved by perimeter inset fallback, restoring 39 `Skin::SolidTop` and 12 `Infill::Gyroid` lines.
+- Tests: `crates/tessera-slicer/tests/roof_bridge_and_floor.rs` 4/4 passed.
+
+## 2026-11-09 — Anchored Full-Length Solid Skin Runs Across Role Boundaries (CLAIM-240 VERIFIED)
+
+- `crates/tessera-slicer/src/solid_layers.rs`: Merged adjacent collinear scanline segments across distinct skin roles (`SolidBottom` and `SolidTop`) with precedence `TopSurface > SolidBottom > SolidTop`, eliminating mid-air seam fragmentation over voids.
+- Dropped floating stubs < 1.0 mm with unsupported spans; guarded hole margin pull-back against retracting endpoints into air. L160 skin beads reduced from 63 fragments to 47 continuous wall-to-wall beads; 0 unsupported run violations.
+- Tests: `crates/tessera-slicer/tests/skin_anchoring.rs` 4/4 passed; `cargo test --release -p tessera-slicer --lib` 355/355 passed.
+
+## 2026-11-09 — Lean 4 Formal Verification (L6–L9), Playbar Layout Stabilization & Verify Suite Gate (CLAIM-241 VERIFIED)
+
+- `lean/TesseraSliceSpec.lean`: Formalized and proved 4 new invariant gaps (GAPs L6–L9: `anchored_skin_run_invariant`, `unmerged_role_boundary_leaves_hanging_endpoint`, `any_containment_unsound_bridges_cavity`, `even_odd_parity_excludes_hole_bridging`, `thermal_three_group_schedule_transitive`, and `floor_thickness_continuity`) in pure Lean 4 core (16 total theorems, 0 sorry, 0 admit).
+- `viewer/index.html`: Expanded `#playback-active-feature` to 184px (172px mobile) with 21ch monospace tabular-nums and `white-space: pre;` to prevent 3-line text wrapping and vertical layout jank. Verified `#btn-loop-toggle` presence, state reflection, and repeat playback. Bumped script cache-buster to `?v=241`.
+- `tools/verify_suite.rs`: Integrated `roof_bridge_and_floor`, `skin_anchoring`, and `lean_formal_specification` into the verification suite; 11/11 tests pass in 347s.
