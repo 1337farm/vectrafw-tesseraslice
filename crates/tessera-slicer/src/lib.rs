@@ -1631,8 +1631,8 @@ mod tests {
             .values()
             .find(|b| b.role_tag == "Perimeter::Outer")
             .unwrap();
-        // Untouched base perimeter loop (6 vertices with closure)
-        assert_eq!(layer0_outer.vertices.len(), 6);
+        // Untouched base perimeter loop (5 vertices with closure)
+        assert_eq!(layer0_outer.vertices.len(), 5);
 
         // Layer 1: upper layer -> outer wall MUST receive subdivision and jitter
         let _ = pipeline.execute_full_layer_with_infill_and_supports(

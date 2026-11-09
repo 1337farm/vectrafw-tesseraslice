@@ -265,50 +265,24 @@ const ROLE_NAMES = {
   solidSkin: 'Solid Skin',
   bridge: 'Bridge',
   overhang: 'Overhang Wall',
-  support: 'Support / Brim',
+  support: 'Support / Overhang',
+  skirt: 'Skirt / Adhesion',
   travel: 'Travel Move'
 };
 
-// Rest the nozzle at the topmost printable layer (highest layer with moves) —
-// the natural "finished" pose, matching the slider resting at max after load.
-function restNozzleAtTop() {
-  let top = -1;
-  for (let i = parsedLayers.length - 1; i >= 0; i--) {
-    const l = parsedLayers[i];
-    if (l && getLayerMoves(i).length > 0) { top = i; break; }
-  }
-  if (top >= 0) updateNozzlePosition(top, 1.0);
-  else if (nozzleAssembly) nozzleAssembly.position.set(110, 110, 0.2);
-}
-
-function updateNozzlePosition(layerIdx, intraRatio) {
+function updateNozzleFromDrawState(state) {
   if (!nozzleAssembly) return;
   const showNozzle = document.getElementById('chk-nozzle-indicator') ? document.getElementById('chk-nozzle-indicator').checked : true;
   nozzleAssembly.visible = showNozzle;
   if (!showNozzle) return;
 
-  if (layerIdx >= parsedLayers.length || !parsedLayers[layerIdx]) {
-    nozzleAssembly.position.set(110, 110, 0.2);
-    return;
-  }
-
-  const moves = getLayerMoves(layerIdx);
-  if (!moves || moves.length === 0) {
-    nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
-    return;
-  }
-
-  const count = moves.length;
-  const moveFloat = Math.min(count - 1, Math.max(0, intraRatio * (count - 1)));
-  const moveIdx = Math.floor(moveFloat);
-  const frac = moveFloat - moveIdx;
-  const m = moves[moveIdx];
-
-  const curX = m.x1 + (m.x2 - m.x1) * frac;
-  const curY = m.y1 + (m.y2 - m.y1) * frac;
-  const curZ = m.z1 + (m.z2 - m.z1) * frac;
-
+  const curX = state.x;
+  const curY = state.y;
+  const curZ = state.z;
   nozzleAssembly.position.set(curX, curY, curZ);
+
+  const m = state.move;
+  if (!m) return;
 
   // Active feature & line type display
   const roleKey = (!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall');
@@ -338,6 +312,110 @@ function updateNozzlePosition(layerIdx, intraRatio) {
   if (badge) {
     badge.textContent = `X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
   }
+}
+
+function computeLayerDrawState(topEntry, intraRatio) {
+  if (!topEntry || !topEntry.moves || topEntry.moves.length === 0) {
+    return { extVerts: 0, trvVerts: 0, x: 110, y: 110, z: 0.2, move: null, frac: 0 };
+  }
+  const moves = topEntry.moves;
+  const count = moves.length;
+  if (intraRatio >= 0.9999) {
+    const lastM = moves[count - 1];
+    return {
+      extVerts: topEntry.totalExtrusionVerts,
+      trvVerts: topEntry.totalTravelVerts,
+      x: lastM.x2, y: lastM.y2, z: lastM.z2,
+      move: lastM, frac: 1.0
+    };
+  }
+  if (intraRatio <= 0.0001) {
+    const firstM = moves[0];
+    return {
+      extVerts: 0,
+      trvVerts: 0,
+      x: firstM.x1, y: firstM.y1, z: firstM.z1,
+      move: firstM, frac: 0.0
+    };
+  }
+
+  const targetT = intraRatio * (topEntry.totalDuration || 1.0);
+  let low = 0, high = count - 1;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (topEntry.moveCumDuration[mid] < targetT) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  const mIdx = low;
+  const m = moves[mIdx];
+  const prevT = mIdx > 0 ? topEntry.moveCumDuration[mIdx - 1] : 0.0;
+  const moveDur = topEntry.moveCumDuration[mIdx] - prevT;
+  const frac = moveDur > 1e-6 ? Math.max(0, Math.min(1, (targetT - prevT) / moveDur)) : 1.0;
+
+  const prevExt = mIdx > 0 ? topEntry.moveCumExtrusionVerts[mIdx - 1] : 0;
+  const currExt = topEntry.moveCumExtrusionVerts[mIdx];
+  const extVerts = prevExt + Math.floor((currExt - prevExt) * frac);
+
+  const prevTrv = mIdx > 0 ? topEntry.moveCumTravelVerts[mIdx - 1] : 0;
+  const currTrv = topEntry.moveCumTravelVerts[mIdx];
+  const trvVerts = prevTrv + Math.floor((currTrv - prevTrv) * frac);
+
+  const curX = m.x1 + (m.x2 - m.x1) * frac;
+  const curY = m.y1 + (m.y2 - m.y1) * frac;
+  const curZ = m.z1 + (m.z2 - m.z1) * frac;
+
+  return { extVerts, trvVerts, x: curX, y: curY, z: curZ, move: m, frac };
+}
+
+// Rest the nozzle at the topmost printable layer (highest layer with moves) —
+// the natural "finished" pose, matching the slider resting at max after load.
+function restNozzleAtTop() {
+  let top = -1;
+  for (let i = parsedLayers.length - 1; i >= 0; i--) {
+    const l = parsedLayers[i];
+    if (l && getLayerMoves(i).length > 0) { top = i; break; }
+  }
+  if (top >= 0) updateNozzlePosition(top, 1.0);
+  else if (nozzleAssembly) nozzleAssembly.position.set(110, 110, 0.2);
+}
+
+function updateNozzlePosition(layerIdx, intraRatio) {
+  if (!nozzleAssembly) return;
+  const showNozzle = document.getElementById('chk-nozzle-indicator') ? document.getElementById('chk-nozzle-indicator').checked : true;
+  nozzleAssembly.visible = showNozzle;
+  if (!showNozzle) return;
+
+  if (layerIdx >= parsedLayers.length || !parsedLayers[layerIdx]) {
+    nozzleAssembly.position.set(110, 110, 0.2);
+    return;
+  }
+
+  if (cachedLayerMeshes[layerIdx] && cachedLayerMeshes[layerIdx].moves) {
+    const state = computeLayerDrawState(cachedLayerMeshes[layerIdx], intraRatio);
+    updateNozzleFromDrawState(state);
+    return;
+  }
+
+  const moves = getLayerMoves(layerIdx);
+  if (!moves || moves.length === 0) {
+    nozzleAssembly.position.set(110, 110, (parsedLayers[layerIdx] && parsedLayers[layerIdx].z) || 0.2);
+    return;
+  }
+
+  const count = moves.length;
+  const moveFloat = Math.min(count - 1, Math.max(0, intraRatio * (count - 1)));
+  const moveIdx = Math.floor(moveFloat);
+  const frac = moveFloat - moveIdx;
+  const m = moves[moveIdx];
+
+  const curX = m.x1 + (m.x2 - m.x1) * frac;
+  const curY = m.y1 + (m.y2 - m.y1) * frac;
+  const curZ = m.z1 + (m.z2 - m.z1) * frac;
+
+  updateNozzleFromDrawState({ x: curX, y: curY, z: curZ, move: m, frac });
 }
 
 // Any viewport size change (window resize, orientation, vp-min/normal/full tab
@@ -459,6 +537,7 @@ const Playback = {
         document.getElementById('current-layer-max').textContent = layerSlider.max;
         document.getElementById('layer-range-display').textContent = curLayer;
         updateLayerDisplay(curLayer);
+        buildToolpathMeshes(curLayer, 0);
       } else {
         curIntra = 1000;
         this.toggle();
@@ -716,6 +795,7 @@ const ROLE_COLORS = {
   infill:    new THREE.Color(0x98c379), // Bright Olive Green
   solidSkin: new THREE.Color(0xe5c07b), // Warm Gold
   support:   new THREE.Color(0xc678dd), // Purple
+  skirt:     new THREE.Color(0x50fa7b), // Bright Mint / Neon Green
   bridge:    new THREE.Color(0x56b6c2), // Teal
   overhang:  new THREE.Color(0xff9f43), // Vivid Amber Orange for Overhangs
   travel:    new THREE.Color(0x3e4452)  // Slate
@@ -1491,11 +1571,13 @@ function hornerQuintic(c, u) {
 function mapRoleFromPacket(pkt, isExtrude) {
   if (!isExtrude) return 'travel';
   if (pkt.roleCode === 1) return 'outerWall';
-  if (pkt.roleCode === 2) return 'innerWall';
+  if (pkt.roleCode === 2 || pkt.roleCode === 11 || pkt.roleCode === 12) return 'innerWall';
   if (pkt.roleCode === 3) return 'solidSkin';
   if (pkt.roleCode === 4) return 'infill';
   if (pkt.roleCode === 5) return 'bridge';
-  if (pkt.roleCode === 6) return 'support';
+  if (pkt.roleCode === 6 || pkt.roleCode === 10) return 'support';
+  if (pkt.roleCode === 7) return 'overhang';
+  if (pkt.roleCode === 8 || pkt.roleCode === 9) return 'skirt';
   if (pkt.ffFlags && (pkt.ffFlags & 0x08)) return 'innerWall'; // BRICK_STACKED_PERIMETER
   if (pkt.ffFlags && (pkt.ffFlags & 0x10)) return 'support';   // AERO_WINDBREAK_FIN
   return 'outerWall';
@@ -1756,7 +1838,7 @@ function getLayerMoves(layerIdx) {
         } else {
           role = 'outerWall';
         }
-      } else if (roleCode === 2) {
+      } else if (roleCode === 2 || roleCode === 11 || roleCode === 12) {
         role = 'innerWall';
       } else if (roleCode === 3) {
         role = 'solidSkin';
@@ -1764,8 +1846,12 @@ function getLayerMoves(layerIdx) {
         role = 'infill';
       } else if (roleCode === 5) {
         role = 'bridge';
-      } else if (roleCode === 6) {
+      } else if (roleCode === 6 || roleCode === 10) {
         role = 'support';
+      } else if (roleCode === 7) {
+        role = 'overhang';
+      } else if (roleCode === 8 || roleCode === 9) {
+        role = 'skirt';
       }
 
       moves.push({
@@ -1827,6 +1913,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
     bridge: document.getElementById('chk-bridge').checked,
     overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
     support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+    skirt: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
     travel: document.getElementById('chk-travel').checked
   };
 
@@ -1932,14 +2019,16 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
   if (cachedLayerMeshes[maxLayerIdx]) {
     const top = cachedLayerMeshes[maxLayerIdx];
     top.group.visible = true;
+    const state = computeLayerDrawState(top, intraLayerRatio);
     if (top.extrusionMesh) {
-      const v = Math.floor(top.totalExtrusionVerts * intraLayerRatio);
-      top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
+      const v = state.extVerts;
+      top.extrusionMesh.geometry.setDrawRange(0, isVol ? (v - (v % 3)) : (v - (v % 2)));
     }
     if (top.travelMesh) {
-      const v = Math.floor(top.totalTravelVerts * intraLayerRatio);
+      const v = state.trvVerts;
       top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
     }
+    updateNozzleFromDrawState(state);
   }
 
   // Hide higher layers
@@ -1949,25 +2038,26 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
     }
   }
 
-  updateNozzlePosition(maxLayerIdx, intraLayerRatio);
   requestRender();
 }
 
 function applyLayerProgress(curLayer, intraRatio) {
   if (cachedLayerMeshes[curLayer]) {
     const top = cachedLayerMeshes[curLayer];
+    const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
+    const state = computeLayerDrawState(top, intraRatio);
     if (top.extrusionMesh) {
-      const v = Math.floor(top.totalExtrusionVerts * intraRatio);
-      top.extrusionMesh.geometry.setDrawRange(0, v - (v % 3));
+      const v = state.extVerts;
+      top.extrusionMesh.geometry.setDrawRange(0, isVol ? (v - (v % 3)) : (v - (v % 2)));
     }
     if (top.travelMesh) {
-      const v = Math.floor(top.totalTravelVerts * intraRatio);
+      const v = state.trvVerts;
       top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
     }
+    updateNozzleFromDrawState(state);
   } else {
     buildToolpathMeshes(curLayer, intraRatio);
   }
-  updateNozzlePosition(curLayer, intraRatio);
   requestRender();
 
   if (window.Emulator && window.Emulator.stepHardwareInTheLoop) {
@@ -1989,193 +2079,211 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const extNorm = [];
   const extCol = [];
 
+  const moveCumExtrusionVerts = new Int32Array(moves.length);
+  const moveCumTravelVerts = new Int32Array(moves.length);
+  const moveCumDuration = new Float64Array(moves.length);
+  let cumDur = 0.0;
+
   for (let m = 0; m < moves.length; m++) {
     const move = moves[m];
-    if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
-      if (!vis.travel) continue;
-      travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-      travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
-      continue;
-    }
+    const dx0 = move.x2 - move.x1, dy0 = move.y2 - move.y1, dz0 = move.z2 - move.z1;
+    const len0 = Math.hypot(dx0, dy0, dz0);
+    const mDur = (move.durationS && move.durationS > 0) ? move.durationS : (len0 / Math.max(1.0, (move.f || 3000) / 60.0));
+    cumDur += mDur;
 
-    if (move.role === 'outerWall' && !vis.outerWall) continue;
-    if (move.role === 'innerWall' && !vis.innerWall) continue;
-    if (move.role === 'infill' && !vis.infill) continue;
-    if (move.role === 'solidSkin' && !vis.solidSkin) continue;
-    if (move.role === 'bridge' && !vis.bridge) continue;
-    if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) continue;
-    if (move.role === 'support' && vis.support !== undefined && !vis.support) continue;
-
-    let c = new THREE.Color();
-    switch (currentRenderMode) {
-      case 'speed':
-        c = getSpeedColor(move.f / 60.0, 300);
-        break;
-      case 'thermal':
-        c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp);
-        break;
-      case 'fan':
-        c = getFanColor(move.fanPwm || 0);
-        break;
-      case 'height':
-        c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
-        break;
-      case 'acceleration':
-        const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
-        c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
-        break;
-      case 'healing':
-        c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
-        break;
-      case 'pressure':
-        c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
-        break;
-      case 'role':
-      default:
-        c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
-        break;
-    }
-
-    if (!isVol) {
-      extPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-      extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
-      continue;
-    }
-
-    const dx = move.x2 - move.x1;
-    const dy = move.y2 - move.y1;
-    const dz = move.z2 - move.z1;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 0.0001) continue;
-
-    const ux = dx / len;
-    const uy = dy / len;
-    const nx = -uy;
-    const ny = ux;
-
-    const wNom = move.nominalWidthMm || 0.42;
-    const hNom = move.nominalHeightMm || 0.20;
-    const speed = Math.max(10.0, move.f / 60.0);
-
-    let wEff = wNom;
-    let hEff = hNom;
-
-    // Physical squish factor: compression under nozzle flat expands bead laterally
-    if (isSquishDroop && move.role !== 'bridge' && move.role !== 'overhang') {
-      const squish = Math.min(1.42, Math.max(1.04, 1.0 + 0.32 * Math.pow(42.0 / speed, 0.45)));
-      wEff = wNom * squish;
-      if (move.role === 'solidSkin' || move.role === 'infill') {
-        wEff *= 1.08; // 100% gapless fill-in
+    const processMove = () => {
+      if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
+        if (!vis.travel) return;
+        travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
+        travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
+        return;
       }
-      hEff = hNom / Math.sqrt(squish);
-    } else if (move.role === 'bridge') {
-      wEff = wNom * 0.88;
-      hEff = hNom * 0.95;
-    } else if (move.role === 'overhang') {
-      // Overhanging wall: reduced squish and slight droop under gravity
-      wEff = wNom * 0.94;
-      hEff = hNom * 0.98;
-    }
 
-    // Brick stacked perimeter radial offset: alternates radial offset across layers for interlocking keys
-    let staggerX = 0, staggerY = 0;
-    if (move.ffFlags && (move.ffFlags & 0x08)) {
-      const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
-      staggerX = stagger * nx;
-      staggerY = stagger * ny;
-    }
+      if (move.role === 'outerWall' && !vis.outerWall) return;
+      if (move.role === 'innerWall' && !vis.innerWall) return;
+      if (move.role === 'infill' && !vis.infill) return;
+      if (move.role === 'solidSkin' && !vis.solidSkin) return;
+      if (move.role === 'bridge' && !vis.bridge) return;
+      if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) return;
+      if (move.role === 'support' && vis.support !== undefined && !vis.support) return;
+      if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) return;
 
-    let subSegs = [];
-    if (isSquishDroop && (move.role === 'bridge' || move.role === 'overhang') && len > 1.2) {
-      // Bridge & overhang catenary sag: fast movement keeps it taut; slow extrusion sags down under gravity
-      const sagScale = (move.role === 'bridge') ? 1.0 : 0.45;
-      const sag = Math.min(hNom * 1.4, ((0.00045 * len * len) / Math.max(0.12, Math.pow(speed / 42.0, 1.35))) * sagScale);
-      const mx = (move.x1 + move.x2) * 0.5 + staggerX;
-      const my = (move.y1 + move.y2) * 0.5 + staggerY;
-      const mz = (move.z1 + move.z2) * 0.5 - sag;
-      subSegs.push(
-        { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: mx, y2: my, z2: mz },
-        { x1: mx, y1: my, z1: mz, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
-      );
-    } else if (isWave && (move.role === 'outerWall' || move.role === 'overhang') && (move.ffFlags && (move.ffFlags & 0x10)) && len > 1.0) {
-      // Wave overhang / mazing perimeter anchoring
-      const waveAmp = 0.07;
-      const m1x = move.x1 + dx * 0.33 + waveAmp * nx + staggerX;
-      const m1y = move.y1 + dy * 0.33 + waveAmp * ny + staggerY;
-      const m2x = move.x1 + dx * 0.67 - waveAmp * nx + staggerX;
-      const m2y = move.y1 + dy * 0.67 - waveAmp * ny + staggerY;
-      subSegs.push(
-        { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: m1x, y2: m1y, z2: move.z1 + dz * 0.33 },
-        { x1: m1x, y1: m1y, z1: move.z1 + dz * 0.33, x2: m2x, y2: m2y, z2: move.z1 + dz * 0.67 },
-        { x1: m2x, y1: m2y, z1: move.z1 + dz * 0.67, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
-      );
-    } else {
-      subSegs.push({
-        x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1,
-        x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2
-      });
-    }
+      let c = new THREE.Color();
+      switch (currentRenderMode) {
+        case 'speed':
+          c = getSpeedColor(move.f / 60.0, 300);
+          break;
+        case 'thermal':
+          c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp);
+          break;
+        case 'fan':
+          c = getFanColor(move.fanPwm || 0);
+          break;
+        case 'height':
+          c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
+          break;
+        case 'acceleration':
+          const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
+          c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+          break;
+        case 'healing':
+          c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
+          break;
+        case 'pressure':
+          c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0);
+          break;
+        case 'role':
+        default:
+          c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall;
+          break;
+      }
 
-    const w2 = wEff * 0.5;
-    const h2 = hEff * 0.5;
-    const wBot2 = w2 * 0.82;
+      if (!isVol) {
+        extPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
+        extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        return;
+      }
 
-    for (let s = 0; s < subSegs.length; s++) {
-      const seg = subSegs[s];
-      const sdx = seg.x2 - seg.x1;
-      const sdy = seg.y2 - seg.y1;
-      const slen = Math.hypot(sdx, sdy);
-      if (slen < 0.0001) continue;
-      const snx = -sdy / slen;
-      const sny = sdx / slen;
+      const dx = move.x2 - move.x1;
+      const dy = move.y2 - move.y1;
+      const dz = move.z2 - move.z1;
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 0.0001) return;
 
-      const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1 + h2;
-      const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1 + h2;
-      const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2 + h2;
-      const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2 + h2;
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
 
-      const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - h2;
-      const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - h2;
-      const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - h2;
-      const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - h2;
+      const wNom = move.nominalWidthMm || 0.42;
+      const hNom = move.nominalHeightMm || 0.20;
+      const speed = Math.max(10.0, move.f / 60.0);
 
-      const invL = 1.0 / Math.hypot(snx, sny, 0.25);
-      const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
-      const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
+      let wEff = wNom;
+      let hEff = hNom;
 
-      // Tri 1 & 2: Top Face (Flat Land)
-      extPos.push(
-        v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
-        v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
-      );
-      extNorm.push(
-        0, 0, 1,  0, 0, 1,  0, 0, 1,
-        0, 0, 1,  0, 0, 1,  0, 0, 1
-      );
-      for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+      // Physical squish factor: compression under nozzle flat expands bead laterally
+      if (isSquishDroop && move.role !== 'bridge' && move.role !== 'overhang') {
+        const squish = Math.min(1.42, Math.max(1.04, 1.0 + 0.32 * Math.pow(42.0 / speed, 0.45)));
+        wEff = wNom * squish;
+        if (move.role === 'solidSkin' || move.role === 'infill') {
+          wEff *= 1.08; // 100% gapless fill-in
+        }
+        hEff = hNom / Math.sqrt(squish);
+      } else if (move.role === 'bridge') {
+        wEff = wNom * 0.88;
+        hEff = hNom * 0.95;
+      } else if (move.role === 'overhang') {
+        // Overhanging wall: reduced squish and slight droop under gravity
+        wEff = wNom * 0.94;
+        hEff = hNom * 0.98;
+      }
 
-      // Tri 3 & 4: Left Side Wall
-      extPos.push(
-        v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
-        v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
-      );
-      extNorm.push(
-        lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
-        lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
-      );
-      for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+      // Brick stacked perimeter radial offset: alternates radial offset across layers for interlocking keys
+      let staggerX = 0, staggerY = 0;
+      if (move.ffFlags && (move.ffFlags & 0x08)) {
+        const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
+        staggerX = stagger * nx;
+        staggerY = stagger * ny;
+      }
 
-      // Tri 5 & 6: Right Side Wall
-      extPos.push(
-        v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
-        v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
-      );
-      extNorm.push(
-        rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
-        rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
-      );
-      for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
-    }
+      let subSegs = [];
+      if (isSquishDroop && (move.role === 'bridge' || move.role === 'overhang') && len > 1.2) {
+        // Bridge & overhang catenary sag: fast movement keeps it taut; slow extrusion sags down under gravity
+        const sagScale = (move.role === 'bridge') ? 1.0 : 0.45;
+        const sag = Math.min(hNom * 1.4, ((0.00045 * len * len) / Math.max(0.12, Math.pow(speed / 42.0, 1.35))) * sagScale);
+        const mx = (move.x1 + move.x2) * 0.5 + staggerX;
+        const my = (move.y1 + move.y2) * 0.5 + staggerY;
+        const mz = (move.z1 + move.z2) * 0.5 - sag;
+        subSegs.push(
+          { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: mx, y2: my, z2: mz },
+          { x1: mx, y1: my, z1: mz, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
+        );
+      } else if (isWave && (move.role === 'outerWall' || move.role === 'overhang') && (move.ffFlags && (move.ffFlags & 0x10)) && len > 1.0) {
+        // Wave overhang / mazing perimeter anchoring
+        const waveAmp = 0.07;
+        const m1x = move.x1 + dx * 0.33 + waveAmp * nx + staggerX;
+        const m1y = move.y1 + dy * 0.33 + waveAmp * ny + staggerY;
+        const m2x = move.x1 + dx * 0.67 - waveAmp * nx + staggerX;
+        const m2y = move.y1 + dy * 0.67 - waveAmp * ny + staggerY;
+        subSegs.push(
+          { x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1, x2: m1x, y2: m1y, z2: move.z1 + dz * 0.33 },
+          { x1: m1x, y1: m1y, z1: move.z1 + dz * 0.33, x2: m2x, y2: m2y, z2: move.z1 + dz * 0.67 },
+          { x1: m2x, y1: m2y, z1: move.z1 + dz * 0.67, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
+        );
+      } else {
+        subSegs.push({
+          x1: move.x1 + staggerX, y1: move.y1 + staggerY, z1: move.z1,
+          x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2
+        });
+      }
+
+      const w2 = wEff * 0.5;
+      const h2 = hEff * 0.5;
+      const wBot2 = w2 * 0.82;
+
+      for (let s = 0; s < subSegs.length; s++) {
+        const seg = subSegs[s];
+        const sdx = seg.x2 - seg.x1;
+        const sdy = seg.y2 - seg.y1;
+        const slen = Math.hypot(sdx, sdy);
+        if (slen < 0.0001) continue;
+        const snx = -sdy / slen;
+        const sny = sdx / slen;
+
+        const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1 + h2;
+        const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1 + h2;
+        const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2 + h2;
+        const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2 + h2;
+
+        const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - h2;
+        const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - h2;
+        const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - h2;
+        const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - h2;
+
+        const invL = 1.0 / Math.hypot(snx, sny, 0.25);
+        const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
+        const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
+
+        // Tri 1 & 2: Top Face (Flat Land)
+        extPos.push(
+          v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
+          v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
+        );
+        extNorm.push(
+          0, 0, 1,  0, 0, 1,  0, 0, 1,
+          0, 0, 1,  0, 0, 1,  0, 0, 1
+        );
+        for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+
+        // Tri 3 & 4: Left Side Wall
+        extPos.push(
+          v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
+          v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
+        );
+        extNorm.push(
+          lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
+          lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
+        );
+        for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+
+        // Tri 5 & 6: Right Side Wall
+        extPos.push(
+          v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
+          v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
+        );
+        extNorm.push(
+          rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
+          rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
+        );
+        for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+      }
+    };
+    processMove();
+
+    moveCumExtrusionVerts[m] = extPos.length / 3;
+    moveCumTravelVerts[m] = travelPos.length / 3;
+    moveCumDuration[m] = cumDur;
   }
 
   let extMesh = null;
@@ -2219,7 +2327,12 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     extrusionMesh: extMesh,
     travelMesh: trvMesh,
     totalExtrusionVerts: totalExtVerts,
-    totalTravelVerts: totalTrvVerts
+    totalTravelVerts: totalTrvVerts,
+    moves,
+    moveCumExtrusionVerts,
+    moveCumTravelVerts,
+    moveCumDuration,
+    totalDuration: Math.max(0.001, cumDur)
   };
 }
 
@@ -2428,6 +2541,11 @@ document.getElementById('cam-side').addEventListener('click', () => {
   requestRender();
 });
 
+function activeIntraRatio() {
+  const el = document.getElementById('intralayer-slider');
+  return Playback.isPlaying && el ? (parseFloat(el.value) / 1000.0) : 1.0;
+}
+
 // Mode buttons
 document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
   btn.addEventListener('click', (e) => {
@@ -2435,7 +2553,7 @@ document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
     e.target.classList.add('active');
     currentRenderMode = e.target.dataset.mode;
     updateLegendUI(currentRenderMode);
-    buildToolpathMeshes(parseInt(document.getElementById('layer-slider').value), parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+    buildToolpathMeshes(parseInt(document.getElementById('layer-slider').value), activeIntraRatio());
   });
 });
 
@@ -2447,7 +2565,7 @@ layerSlider.addEventListener('input', (e) => {
   if (vSlider) vSlider.value = val;
   document.getElementById('layer-range-display').textContent = val;
   updateLayerDisplay(val);
-  buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+  buildToolpathMeshes(val, activeIntraRatio());
 });
 
 // Vertical layer slider overlay on 3D view
@@ -2459,7 +2577,7 @@ if (vLayerSlider) {
     if (hSlider) hSlider.value = val;
     document.getElementById('layer-range-display').textContent = val;
     updateLayerDisplay(val);
-    buildToolpathMeshes(val, parseFloat(document.getElementById('intralayer-slider').value) / 1000.0);
+    buildToolpathMeshes(val, activeIntraRatio());
   });
 }
 
@@ -2508,7 +2626,7 @@ intraSlider.addEventListener('input', (e) => {
   if (el) {
     el.addEventListener('change', () => {
       invalidateLayerMeshCache();
-      buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+      buildToolpathMeshes(parseInt(layerSlider.value), activeIntraRatio());
       requestRender();
     });
   }
@@ -2522,11 +2640,13 @@ if (selOverhang) {
     if (policyBadge) {
       policyBadge.textContent = angle === '90' ? 'Disabled (90°)' : `${angle}° Threshold | [75, 50, 25]%`;
     }
-    for (let l = 0; l < parsedLayers.length; l++) {
-      parsedLayers[l].moves = null;
+    if (virContainerContext) {
+      for (let l = 0; l < parsedLayers.length; l++) {
+        parsedLayers[l].moves = null;
+      }
     }
     invalidateLayerMeshCache();
-    buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+    buildToolpathMeshes(parseInt(layerSlider.value), activeIntraRatio());
     requestRender();
     Telemetry.log('info', `Updated overhang policy threshold angle to ${angle}°`);
   });
@@ -2548,7 +2668,7 @@ document.getElementById('btn-recompute-thermal').addEventListener('click', () =>
   simulateThermalProfile(nozzle, bed, amb);
   updateLegendUI(currentRenderMode);
   invalidateLayerMeshCache();
-  buildToolpathMeshes(parseInt(layerSlider.value), parseFloat(intraSlider.value) / 1000.0);
+  buildToolpathMeshes(parseInt(layerSlider.value), activeIntraRatio());
   Telemetry.log('info', `Thermal profile recomputed: Nozzle=${nozzle}°C, Bed=${bed}°C, Ambient=${amb}°C`);
 });
 
@@ -2608,7 +2728,7 @@ document.getElementById('btn-step-next').addEventListener('click', () => {
     if (vSlider) vSlider.value = curLayer;
     document.getElementById('layer-range-display').textContent = curLayer;
     updateLayerDisplay(curLayer);
-    buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
+    buildToolpathMeshes(curLayer, activeIntraRatio());
   }
 });
 
@@ -2621,7 +2741,7 @@ document.getElementById('btn-step-prev').addEventListener('click', () => {
     if (vSlider) vSlider.value = curLayer;
     document.getElementById('layer-range-display').textContent = curLayer;
     updateLayerDisplay(curLayer);
-    buildToolpathMeshes(curLayer, parseFloat(intraSlider.value) / 1000.0);
+    buildToolpathMeshes(curLayer, activeIntraRatio());
   }
 });
 
@@ -2767,6 +2887,10 @@ function prepareForSlice(name, estLayers, layerHeight) {
     const maxEl = document.getElementById('current-layer-max');
     if (maxEl && estLayers) maxEl.textContent = String(Math.max(0, estLayers - 1)); // expected total, informational
   }
+  const intra = document.getElementById('intralayer-slider');
+  if (intra) intra.value = '1000';
+  const progDisp = document.getElementById('play-progress-display');
+  if (progDisp) progDisp.textContent = '100%';
   showLoading(sliceBadgeText(name));
 }
 
@@ -2789,10 +2913,12 @@ function streamRoleKey(code, isExt) {
   switch (code) {
     case 1: return 'outerWall';
     case 2: case 11: case 12: return 'innerWall';
-    case 3: case 8: case 9: case 10: return 'solidSkin';
+    case 3: return 'solidSkin';
     case 4: case 6: return 'infill';
     case 5: return 'bridge';
     case 7: return 'overhang';
+    case 8: case 9: return 'skirt';
+    case 10: return 'support';
     default: return 'outerWall';
   }
 }
@@ -2814,11 +2940,15 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
   slider.min = 0; slider.max = '0'; slider.value = 0; // grows per generated layer (see addStreamedLayer)
   const vSlider = document.getElementById('v-layer-slider');
   if (vSlider) { vSlider.min = 0; vSlider.max = '0'; vSlider.value = 0; }
+  const intra = document.getElementById('intralayer-slider');
+  if (intra) intra.value = '1000';
+  const progDisp = document.getElementById('play-progress-display');
+  if (progDisp) progDisp.textContent = '100%';
   document.getElementById('current-layer-max').textContent = slider.max;
   const hud = document.getElementById('hud-file-name');
   if (hud) hud.textContent = name + ' — live slice';
   updateLayerDisplay(0);
-  buildToolpathMeshes(0, 1.0); // empty bed first; layers stream in bottom-to-top
+  // Pre-cached empty group was removed to avoid blocking streamed layer 0 geometry
   setIsometricCamera(110, 110, Math.max(1, totalLayers * layerHeight / 2));
   requestRender();
 }
@@ -2873,6 +3003,12 @@ function addStreamedLayer(ev) {
   }
   for (const m of moves) allMoves.push(m);
   parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
+  if (cachedLayerMeshes[li]) {
+    if (cachedLayerMeshes[li].group && currentToolpathGroup) {
+      currentToolpathGroup.remove(cachedLayerMeshes[li].group);
+    }
+    cachedLayerMeshes[li] = null;
+  }
   streamState.received = Math.max(streamState.received, li + 1);
   // Keep the layer handle continuously synced while slicing streams in:
   // top bound = current generated layer (never higher), thumb value = that
@@ -2959,6 +3095,10 @@ async function sliceAndLoad(file) {
       if (vSlider) { vSlider.max = String(top); vSlider.value = String(top); }
       const rangeDisp = document.getElementById('layer-range-display');
       if (rangeDisp) rangeDisp.textContent = String(top);
+      const intra = document.getElementById('intralayer-slider');
+      if (intra) intra.value = '1000';
+      const progDisp = document.getElementById('play-progress-display');
+      if (progDisp) progDisp.textContent = '100%';
       updateLayerDisplay(top);
     }
     restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer

@@ -190,6 +190,37 @@ Gotchas:
 - Keep the model at z=0 when comparing (our slicer slices at the STL's own min-Z; Prusa drops
   to the bed — see scripts/diff_layer_toolpaths.py).
 
+## Slicer Audit & Diagnostic Tooling
+
+The repository provides automated diagnostics and comparison utilities for cross-verifying TesseraSlice against reference engines (PrusaSlicer) and checking geometric fidelity:
+
+### 1. Precision & Drift Gates (`tests/precision_comparison.rs` & `tools/vir_gcode_diff.rs`)
+- `tests/precision_comparison.rs`: Automated three-way bounding box and centroid check between Mesh ground truth, TesseraSlice VIR spline toolpaths, and PrusaSlicer G-code extrusion paths. Run with:
+  ```bash
+  cargo test --test precision_comparison -- --nocapture
+  ```
+- `tools/vir_gcode_diff.rs`: High-resolution per-layer bounding box delta extractor. Aligns G-code coordinates to mesh space and computes per-layer outer contour deviation between VIR and reference G-code (`tests/fixtures/3d_benchy_prusa_no_skirt.gcode`).
+
+### 2. Claims Ledger CLI (`tools/claims_cli.rs`)
+Tracks claims, requirements, and verification states across the slicer architecture in `docs/development/CLAIMS_LEDGER.md`:
+```bash
+tools/claims_cli list                 # display active claims
+tools/claims_cli claim <ID>           # mark claim as in progress
+tools/claims_cli verify <ID> [notes]  # record claim verification
+```
+
+### 3. Slicer File Server (`tools/slicer_files_server.rs`)
+Lightweight local HTTP review server for browsing slicer source modules with line-anchored syntax inspection.
+
+### 4. Continuous Service & Live Auto-Rebuild Watcher
+- `tools/serve.py`: Serves port `8081` with live SSE slicing progress (`/api/slice/progress`), blocking slicing fallback, STL telemetry, and client error aggregation (`/api/log`).
+- `tools/watch_rebuild.py`: Background watcher that detects stale binaries/VIR models and triggers incremental compilation + `.vir` export whenever code changes settle:
+  ```bash
+  python3 tools/watch_rebuild.py &
+  python3 tools/check_fresh.py --json
+  ```
+- `tools/validate.sh`: Comprehensive pre-push test harness covering Python compilation, viewer unit tests, HIL references, and headless browser smoke testing across multiple viewport layouts.
+
 ## Git hygiene
 
 `.gitignore` covers `tools/playwright/{node_modules,browsers,test-results,playwright-report}`,

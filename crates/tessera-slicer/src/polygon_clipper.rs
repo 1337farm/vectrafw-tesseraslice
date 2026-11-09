@@ -300,10 +300,45 @@ pub fn offset_polygon_contour(
     })
 }
 
+/// Checks if two 2D segments intersect strictly (excluding shared/touching endpoints).
+pub fn segments_intersect_proper(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) -> bool {
+    let a_min_x = a1[0].min(a2[0]);
+    let a_max_x = a1[0].max(a2[0]);
+    let a_min_y = a1[1].min(a2[1]);
+    let a_max_y = a1[1].max(a2[1]);
+    let b_min_x = b1[0].min(b2[0]);
+    let b_max_x = b1[0].max(b2[0]);
+    let b_min_y = b1[1].min(b2[1]);
+    let b_max_y = b1[1].max(b2[1]);
+
+    if a_max_x < b_min_x || b_max_x < a_min_x || a_max_y < b_min_y || b_max_y < a_min_y {
+        return false;
+    }
+
+    let dist_sq = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+    if dist_sq(a1, b1) < 1e-8
+        || dist_sq(a1, b2) < 1e-8
+        || dist_sq(a2, b1) < 1e-8
+        || dist_sq(a2, b2) < 1e-8
+    {
+        return false;
+    }
+
+    let cross = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+
+    let o1 = cross(a1, a2, b1);
+    let o2 = cross(a1, a2, b2);
+    let o3 = cross(b1, b2, a1);
+    let o4 = cross(b1, b2, a2);
+
+    (o1 * o2 < -1e-12) && (o3 * o4 < -1e-12)
+}
+
 /// Checks if a polygon self-intersects by testing all non-adjacent edge pairs.
 /// Returns `true` if any two non-adjacent edges intersect.
-#[allow(dead_code)]
-fn polygon_self_intersects(contour: &PolygonContour2D) -> bool {
+pub fn polygon_self_intersects(contour: &PolygonContour2D) -> bool {
     let pts = &contour.vertices;
     let n = pts.len();
     if n < 4 {
@@ -325,12 +360,53 @@ fn polygon_self_intersects(contour: &PolygonContour2D) -> bool {
             let b1 = pts[j];
             let b2 = pts[j_next];
 
-            if segments_intersect(a1, a2, b1, b2) {
+            if segments_intersect_proper(a1, a2, b1, b2) {
                 return true;
             }
         }
     }
     false
+}
+
+/// Removes acute miter hairpin fold-over spikes (acute backtracks with cos < -0.85).
+pub fn remove_miter_hairpin_spikes(vertices: &[[f64; 2]], max_spike_len_mm: f64) -> Vec<[f64; 2]> {
+    if vertices.len() < 4 {
+        return vertices.to_vec();
+    }
+    let max_len_sq = max_spike_len_mm * max_spike_len_mm;
+    let mut cur: Vec<[f64; 2]> = vertices.to_vec();
+    for _ in 0..4 {
+        if cur.len() < 4 {
+            break;
+        }
+        let n = cur.len();
+        let mut out: Vec<[f64; 2]> = Vec::with_capacity(n);
+        let mut removed = 0usize;
+        for i in 0..n {
+            let a = cur[if i == 0 { n - 1 } else { i - 1 }];
+            let b = cur[i];
+            let c = cur[if i + 1 == n { 0 } else { i + 1 }];
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let bc = [c[0] - b[0], c[1] - b[1]];
+            let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
+            let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
+            let dot = ab[0] * bc[0] + ab[1] * bc[1];
+            if dot < 0.0 && (lab2 < max_len_sq || lbc2 < max_len_sq) {
+                let denom = vectra_core::math::sqrt_f64(lab2 * lbc2).max(1e-9);
+                let cos_theta = dot / denom;
+                if cos_theta < -0.85 {
+                    removed += 1;
+                    continue; // drop acute miter fold-over spike
+                }
+            }
+            out.push(b);
+        }
+        cur = out;
+        if removed == 0 {
+            break;
+        }
+    }
+    cur
 }
 
 /// Tests if two line segments (a1-a2) and (b1-b2) intersect.
@@ -1065,6 +1141,45 @@ pub fn union_outer_hull_bbox_chain(
     }
 
     hull
+}
+
+/// Computes the 2D convex hull of a set of 2D points using Andrew's Monotone Chain algorithm.
+/// Returns vertices in CCW order without duplicating the first point at the end.
+pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut pts = points.to_vec();
+    if pts.len() <= 2 {
+        return pts;
+    }
+    pts.sort_by(|a, b| {
+        a[0].partial_cmp(&b[0])
+            .unwrap_or(core::cmp::Ordering::Equal)
+            .then_with(|| a[1].partial_cmp(&b[1]).unwrap_or(core::cmp::Ordering::Equal))
+    });
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+    if pts.len() <= 2 {
+        return pts;
+    }
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| -> f64 {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut lower: Vec<[f64; 2]> = Vec::new();
+    for &p in &pts {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 1e-9 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper: Vec<[f64; 2]> = Vec::new();
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 1e-9 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
 }
 
 #[cfg(test)]

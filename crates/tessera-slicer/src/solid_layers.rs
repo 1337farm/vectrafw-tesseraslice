@@ -745,6 +745,29 @@ impl SolidLayersPass {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
+        self.generate_classified_infill_multilayer_with_holes(
+            classifier,
+            contour_current,
+            &[],
+            z_mm,
+            layer_index,
+            layer_height_mm,
+            width_mm,
+        )
+    }
+
+    /// As [`Self::generate_classified_infill_multilayer_with`], but subtracting holes
+    /// from the active chords before running classification.
+    pub fn generate_classified_infill_multilayer_with_holes(
+        &self,
+        classifier: &SolidRegionClassifier<'_>,
+        contour_current: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
         let n_verts = contour_current.vertices.len();
         if n_verts < 3 || width_mm <= 0.05 {
             return Vec::new();
@@ -827,35 +850,156 @@ impl SolidLayersPass {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-            let mut line_segments = Vec::new();
+            let mut base_intervals: Vec<(f64, f64)> = Vec::new();
             for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
-                let chord_len = s1 - s0;
-                if chord_len <= 0.05 {
+                if s1 - s0 <= 0.05 {
                     continue;
                 }
-
-                // Check midpoint containment in contour
                 let mid_s = 0.5 * (s0 + s1);
                 let mid_pt = [c * nx + mid_s * ux, c * ny + mid_s * uy];
-                if !point_in_polygon(mid_pt, contour_current) {
-                    continue;
+                if point_in_polygon(mid_pt, contour_current) {
+                    base_intervals.push((s0, s1));
                 }
+            }
 
+            // Subtract all inner holes from the intervals
+            if !holes.is_empty() && !base_intervals.is_empty() {
+                for hole in holes {
+                    let h_verts = hole.vertices.len();
+                    if h_verts < 3 {
+                        continue;
+                    }
+                    let mut hole_s_hits = Vec::new();
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hdenom = hc1 - hc0;
+                        if abs_f64(hdenom) > 1e-9 {
+                            let ht = (c - hc0) / hdenom;
+                            if (0.0..=1.0).contains(&ht) {
+                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                let hs = hix * ux + hiy * uy;
+                                if !hole_s_hits
+                                    .iter()
+                                    .any(|&prev: &f64| abs_f64(prev - hs) < 1e-4)
+                                {
+                                    hole_s_hits.push(hs);
+                                }
+                            }
+                        }
+                    }
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+
+                    let mut next_intervals = Vec::new();
+                    for &(int_s0, int_s1) in &base_intervals {
+                        // Subtract hole chords from [int_s0, int_s1]
+                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        for h_pair in hole_s_hits.as_chunks::<2>().0 {
+                            let hs0 = h_pair[0];
+                            let hs1 = h_pair[1];
+                            let mut split = Vec::new();
+                            for &(cs0, cs1) in &current_sub {
+                                if hs1 <= cs0 || hs0 >= cs1 {
+                                    // Disjoint
+                                    split.push((cs0, cs1));
+                                } else {
+                                    // Overlaps hole
+                                    if hs0 > cs0 + 0.05 {
+                                        split.push((cs0, hs0));
+                                    }
+                                    if hs1 < cs1 - 0.05 {
+                                        split.push((hs1, cs1));
+                                    }
+                                }
+                            }
+                            current_sub = split;
+                        }
+                        next_intervals.extend(current_sub);
+                    }
+                    base_intervals = next_intervals;
+                }
+            }
+
+            let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
+            let mut surviving_chords = Vec::new();
+            for (s0, s1) in base_intervals {
+                let mut chord = s1 - s0;
+                if chord > 0.05 {
+                    let mid_s = 0.5 * (s0 + s1);
+                    let mid_pt = pt_at(mid_s);
+
+                    let inside_any_hole = holes.iter().any(|h| point_in_polygon(mid_pt, h));
+                    if !inside_any_hole {
+                        let mut lo = s0;
+                        let mut hi = s1;
+                        if holes.iter().any(|h| point_in_polygon(pt_at(lo), h)) {
+                            let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            lo = outside_s;
+                        }
+                        if holes.iter().any(|h| point_in_polygon(pt_at(hi), h)) {
+                            let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            hi = outside_s;
+                        }
+
+                        if !holes.is_empty() {
+                            let hole_margin_mm = width_mm * 0.75;
+                            let end_abuts_hole = |s: f64| {
+                                let p = pt_at(s);
+                                holes.iter().any(|h| point_in_polygon(p, h))
+                            };
+                            if end_abuts_hole(lo - 0.01) {
+                                lo += hole_margin_mm;
+                            }
+                            if end_abuts_hole(hi + 0.01) {
+                                hi -= hole_margin_mm;
+                            }
+                        }
+                        chord = hi - lo;
+                        let min_chord_mm = if holes.is_empty() { 0.05 } else { width_mm * 1.5 };
+                        if chord > min_chord_mm {
+                            surviving_chords.push((lo, hi));
+                        }
+                    }
+                }
+            }
+
+            let mut line_segments = Vec::new();
+            for (lo, hi) in surviving_chords {
                 // Exact solid intervals along the chord: split at every above/below
                 // contour edge (classifier.solid_intervals, the dual of the sparse
                 // mask's sparse_intervals) and classify each sub-interval midpoint.
                 // This emits skin only where kind_at says solid at EVERY point of
                 // the segment — sample-quantized emission overshot by up to one
                 // sample step into sparse bands at narrow hull edges (BROKEN-004 E1).
-                let a_pt = [c * nx + s0 * ux, c * ny + s0 * uy];
-                let b_pt = [c * nx + s1 * ux, c * ny + s1 * uy];
+                let a_pt = pt_at(lo);
+                let b_pt = pt_at(hi);
                 classifier.solid_intervals(a_pt, b_pt, &mut breakpoints, &mut intervals, &mut candidate_edges);
 
                 for &(t0, t1) in &intervals {
-                    let seg_start_s = s0 + (s1 - s0) * t0;
-                    let seg_end_s = s0 + (s1 - s0) * t1;
+                    let seg_start_s = lo + (hi - lo) * t0;
+                    let seg_end_s = lo + (hi - lo) * t1;
                     if seg_end_s - seg_start_s < 0.05 {
                         continue;
                     }

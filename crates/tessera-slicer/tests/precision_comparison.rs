@@ -52,6 +52,10 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
         let mut l_min_y = f64::INFINITY;
         let mut l_max_y = f64::NEG_INFINITY;
         for (_pi, pkt) in report.spline_packets[start..end].iter().enumerate() {
+            let role = pkt.reserved_pad;
+            if role == 6 || role == 8 || role == 9 || role == 10 {
+                continue;
+            }
             for i in 0..=8 {
                 let u = i as f32 / 8.0;
                 let p = pkt.eval_position(u);
@@ -152,6 +156,11 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
         let start = layer.first_packet as usize;
         let end = start + layer.packet_count as usize;
         for (pi, pkt) in report.spline_packets[start..end].iter().enumerate() {
+            // Skirt (role 9) and Brim (role 8) intentionally print outside the part mesh
+            let role = pkt.reserved_pad;
+            if role == 6 || role == 8 || role == 9 || role == 10 {
+                continue;
+            }
             for i in 0..=8 {
                 let u = i as f32 / 8.0;
                 let p = pkt.eval_position(u);

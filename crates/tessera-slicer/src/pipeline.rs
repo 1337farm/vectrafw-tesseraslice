@@ -1119,7 +1119,7 @@ impl TesseraStreamingPipeline {
         feedrate_mm_s: f32,
     ) -> Vec<VectraIrQuinticSplinePacket> {
         if self.profile.enable_brick_stacking {
-            BrickStackPerimeterPass::new(self.profile.brick_stagger_ratio)
+            BrickStackPerimeterPass::with_layer(self.profile.brick_stagger_ratio, layer_index)
                 .run_pass(&mut self.world);
         }
         ScarfJointSeamPass::new_default().run_pass(&mut self.world);
@@ -1297,11 +1297,20 @@ impl TesseraStreamingPipeline {
 
             let meta = self.world.perimeters.get(&id).cloned();
 
-            // Apply safety clamp to all pieces: ensure bead vertices stay within
+            // Adhesion and Support beads intentionally print outside the part boundary.
+            // Clamping them to the mesh cross-section collapses the skirt/brim standoff and
+            // attaches the skirt to the outer perimeter wall (BROKEN-002 / CLAIM-220).
+            if generating_pass_role_exempt(tag) {
+                if let Some(target) = self.world.beads.get_mut(&id) {
+                    *target = bead;
+                }
+                continue;
+            }
+
+            // Apply safety clamp to solid part pieces: ensure bead vertices stay within
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
             // This catches any wall offset drift or spline overshoot that slips
-            // through the SolidRegion clip, for ALL bead roles including
-            // Adhesion/Support (BROKEN-004 defence-in-depth).
+            // through the SolidRegion clip (BROKEN-004 defence-in-depth).
             let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
             for piece in pieces {
                 let mut clamped_vertices: Vec<BeadVertex> = Vec::new();
@@ -1429,6 +1438,8 @@ impl TesseraStreamingPipeline {
         // arcs instead of dropping them whole (wall_solid_bond Fix B); the
         // region matches the step-3 clip so spawn and clip agree.
         let wall_clip_region = SolidRegion::with_nesting(contours, &depths);
+
+
         // Main-wall rings attempted per island, so the bottom/top skin-wall
         // fallback (below) only emits rings the main pass never generated
         // instead of duplicating rings 0..1 at a half-pitch offset
@@ -1591,19 +1602,10 @@ impl TesseraStreamingPipeline {
                 }
             }
 
-            let effective_infill_poly = infill_boundary.or_else(|| {
-                if let Some(inner_p) = perimeters.last() {
-                    if inner_p.signed_area_mm2.abs() > 1.0 {
-                        Some(inner_p.clone())
-                    } else {
-                        None
-                    }
-                } else if contour.signed_area_mm2.abs() > 1.0 {
-                    Some(contour.clone())
-                } else {
-                    None
-                }
-            });
+            // Infill is strictly generated inside the inward-offset infill_boundary.
+            // Never fall back to outer perimeter or contour boundary (which causes solid skin
+            // scanlines to collide directly with perimeter walls in thin features) (CLAIM-221).
+            let effective_infill_poly = infill_boundary;
 
             let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
             let num_brick_specs =
@@ -1815,9 +1817,45 @@ impl TesseraStreamingPipeline {
                     fuzzy_pass.apply_fuzzy_skin_to_bead(&mut bead, layer_index);
                 }
 
+                // Collision gate for hole walls on layer 0 and upper layers: prevent overlapping adjacent letter boundaries or perimeter walls
+                if is_hole {
+                    let mut collides_with_prior_hole = false;
+                    for (id, m) in &self.world.perimeters {
+                        if m.layer_index == layer_index && m.concentric_ring_index < 128 {
+                            if let Some(existing) = self.world.beads.get(id) {
+                                if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
+                                    for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                        let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                                        let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                                        for bw in 0..bead.vertices.len().saturating_sub(1) {
+                                            let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
+                                            let b1 = [bead.vertices[bw + 1].x, bead.vertices[bw + 1].y];
+                                            if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                                collides_with_prior_hole = true;
+                                                break;
+                                            }
+                                        }
+                                        if collides_with_prior_hole {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if collides_with_prior_hole {
+                            break;
+                        }
+                    }
+                    if collides_with_prior_hole {
+                        continue;
+                    }
+                }
+
                 // BROKEN-005: veto fuzzy-jittered stray walls before they exist.
                 // Wall-preserving spawn: rings crossing voids clip to solid
                 // arcs (Fix B), so the wall next to the solid always exists.
+                // Inner walls (ring > 0) clip against inner_wall_clip_region to avoid
+                // colliding into hole perimeter walls.
                 Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
                     PerimeterLoopComponent {
                         island_id: island_idx as u32,
@@ -1846,13 +1884,26 @@ impl TesseraStreamingPipeline {
                     let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
                     let island_holes = &holes_for_contour[island_idx];
+                    // Outset hole keep-outs for bottom solid skin so scanlines do not collide
+                    // with or overwrite hole perimeter walls (CLAIM-221).
+                    let expanded_holes: Vec<PolygonContour2D> = island_holes
+                        .iter()
+                        .map(|h| {
+                            crate::polygon_clipper::offset_polygon_contour(
+                                h,
+                                self.profile.outer_wall_width_mm as f64 * 0.9,
+                                2.5,
+                            )
+                            .unwrap_or_else(|| h.clone())
+                        })
+                        .collect();
 
                     let mut infill_beads = if is_bottom_layer {
                         // Use adaptive skin width for bottom layer
                         let skin_width = self.effective_width_for_role("Skin::SolidBottom");
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
-                            island_holes,
+                            &expanded_holes,
                             z_mm,
                             layer_index,
                             h_mm,
@@ -1870,7 +1921,7 @@ impl TesseraStreamingPipeline {
                         let skin_width = self.effective_width_for_role("Skin::SolidTop");
                         MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
-                            island_holes,
+                            &expanded_holes,
                             z_mm,
                             layer_index,
                             h_mm,
@@ -1918,9 +1969,10 @@ impl TesseraStreamingPipeline {
                         };
                         let classifier =
                             solid_pass.build_classifier(above_stack, below_stack, layer_index);
-                        let classified = solid_pass.generate_classified_infill_multilayer_with(
+                        let classified = solid_pass.generate_classified_infill_multilayer_with_holes(
                             &classifier,
                             &infill_poly,
+                            &expanded_holes,
                             z_mm,
                             layer_index,
                             h_mm,
@@ -2046,6 +2098,8 @@ impl TesseraStreamingPipeline {
                         self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION,
                     );
 
+
+
                     for (b_idx, bead) in infill_beads.into_iter().enumerate() {
                         let meta = PerimeterLoopComponent {
                             island_id: 50_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
@@ -2106,6 +2160,33 @@ impl TesseraStreamingPipeline {
                         has_upper_neighbor: true,
                         has_lower_neighbor: layer_index > 0,
                     };
+                    // On Layer 0, verify support bead does not collide with skirt or prior supports
+                    if layer_index == 0 {
+                        let mut collides = false;
+                        for (id, m) in &self.world.perimeters {
+                            if m.layer_index == 0 && m.concentric_ring_index >= 250 {
+                                if let Some(existing) = self.world.beads.get(id) {
+                                    for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                        let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                                        let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                                        for bw in 0..bead.vertices.len().saturating_sub(1) {
+                                            let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
+                                            let b1 = [bead.vertices[bw + 1].x, bead.vertices[bw + 1].y];
+                                            if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                                collides = true;
+                                                break;
+                                            }
+                                        }
+                                        if collides { break; }
+                                    }
+                                }
+                            }
+                            if collides { break; }
+                        }
+                        if collides {
+                            continue;
+                        }
+                    }
                     // BROKEN-005 gate: `Support::` is exempt and passes through.
                     Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
                 }
@@ -2565,12 +2646,14 @@ impl TesseraStreamingPipeline {
         }
 
         // BROKEN-004 final gate: clamp quintic B-spline packet endpoints to the
-        // mesh cross-section bbox to prevent spline overshoot from pushing VIR
-        // positions outside the model geometry. This is a safety net, not a
-        // substitute for correct wall offsets — bead vertices are already clamped
-        // by clip_layer_beads_to_solid, but spline evaluation can exceed control
-        // vertex positions near sharp corners.
+        // mesh cross-section bbox for model-body packets (roles 1..=5, 7, 11, 12).
+        // Off-part packets (Skirt role 9, Brim role 8, Support role 6, Fin/Aero role 10)
+        // must NOT be clamped to the part bbox.
         for p in &mut packets {
+            let role = p.reserved_pad;
+            if role == 6 || role == 8 || role == 9 || role == 10 {
+                continue;
+            }
             // Clamp X at u=0 (c0 = poly_x[0])
             let x0 = p.poly_x[0] as f64;
             if x0 < bbox_min_x - BBOX_EPS_MM {
@@ -2605,7 +2688,180 @@ impl TesseraStreamingPipeline {
             p.crc32c = p.compute_crc32c();
         }
 
+        Self::sanitize_layer_packets_against_collisions(&mut packets);
+
         packets
+    }
+
+    fn sanitize_layer_packets_against_collisions(packets: &mut [VectraIrQuinticSplinePacket]) {
+        struct SegData {
+            idx: usize,
+            x0: f64,
+            y0: f64,
+            x1: f64,
+            y1: f64,
+            role: u8,
+        }
+
+        let mut segs = Vec::with_capacity(packets.len());
+        for (i, p) in packets.iter().enumerate() {
+            let role = p.reserved_pad;
+            let area0 = p.area_poly[0];
+            if area0 > 1e-6 && role != 0 {
+                let x0 = p.poly_x[0] as f64;
+                let y0 = p.poly_y[0] as f64;
+                let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+                let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+                segs.push(SegData {
+                    idx: i,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    role,
+                });
+            }
+        }
+
+        let line_intersection = |ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64| -> Option<(f64, f64, f64, f64)> {
+            let denom = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+            if denom.abs() < 1e-12 {
+                return None;
+            }
+            let t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom;
+            let u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / denom;
+            if t > 1e-5 && t < (1.0 - 1e-5) && u > 1e-5 && u < (1.0 - 1e-5) {
+                Some((ax + t * (bx - ax), ay + t * (by - ay), t, u))
+            } else {
+                None
+            }
+        };
+
+        for _ in 0..3 {
+            let outers: Vec<(f64, f64, f64, f64)> = segs
+                .iter()
+                .filter(|s| s.role == 1)
+                .map(|s| (s.x0, s.y0, s.x1, s.y1))
+                .collect();
+            let holes: Vec<(f64, f64, f64, f64)> = segs
+                .iter()
+                .filter(|s| s.role == 11)
+                .map(|s| (s.x0, s.y0, s.x1, s.y1))
+                .collect();
+
+            for s in &mut segs {
+                let trim_against = |s: &mut SegData, bounds: &[(f64, f64, f64, f64)]| {
+                    for &(bx0, by0, bx1, by1) in bounds {
+                        let dx = s.x1 - s.x0;
+                        let dy = s.y1 - s.y0;
+                        let dist = sqrt_f64(dx * dx + dy * dy);
+                        if dist < 1e-4 {
+                            break;
+                        }
+                        let ux = dx / dist;
+                        let uy = dy / dist;
+
+                        let b_dx = bx1 - bx0;
+                        let b_dy = by1 - by0;
+                        let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
+                        if b_dist < 1e-4 {
+                            continue;
+                        }
+                        let wx = b_dx / b_dist;
+                        let wy = b_dy / b_dist;
+
+                        // Check collinear overlap
+                        let cross = (ux * wy - uy * wx).abs();
+                        if cross < 1e-5 {
+                            let perp_c = ((bx0 - s.x0) * uy - (by0 - s.y0) * ux).abs();
+                            let perp_d = ((bx1 - s.x0) * uy - (by1 - s.y0) * ux).abs();
+                            if perp_c < 0.05 && perp_d < 0.05 {
+                                let tc = (bx0 - s.x0) * ux + (by0 - s.y0) * uy;
+                                let td = (bx1 - s.x0) * ux + (by1 - s.y0) * uy;
+                                let t_min = tc.min(td);
+                                let t_max = tc.max(td);
+
+                                let overlap_start = 0.0_f64.max(t_min);
+                                let overlap_end = dist.min(t_max);
+                                let overlap = overlap_end - overlap_start;
+
+                                if overlap > 0.05 {
+                                    if (overlap_start <= 0.05 && overlap_end >= dist - 0.05) || overlap >= dist * 0.75 {
+                                        s.x1 = s.x0;
+                                        s.y1 = s.y0;
+                                        break;
+                                    } else if overlap_start <= 0.05 {
+                                        s.x0 += ux * (overlap_end + 0.05);
+                                        s.y0 += uy * (overlap_end + 0.05);
+                                    } else if overlap_end >= dist - 0.05 {
+                                        s.x1 = s.x0 + ux * (overlap_start - 0.05);
+                                        s.y1 = s.y0 + uy * (overlap_start - 0.05);
+                                    } else {
+                                        if overlap_start >= dist - overlap_end {
+                                            s.x1 = s.x0 + ux * (overlap_start - 0.05);
+                                            s.y1 = s.y0 + uy * (overlap_start - 0.05);
+                                        } else {
+                                            s.x0 += ux * (overlap_end + 0.05);
+                                            s.y0 += uy * (overlap_end + 0.05);
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if let Some((px, py, t, _)) = line_intersection(s.x0, s.y0, s.x1, s.y1, bx0, by0, bx1, by1) {
+                            let cur_dx = s.x1 - s.x0;
+                            let cur_dy = s.y1 - s.y0;
+                            let cur_dist = sqrt_f64(cur_dx * cur_dx + cur_dy * cur_dy);
+                            if cur_dist > 1e-4 {
+                                let cur_ux = cur_dx / cur_dist;
+                                let cur_uy = cur_dy / cur_dist;
+                                if t > 0.5 {
+                                    s.x1 = px - cur_ux * 0.05;
+                                    s.y1 = py - cur_uy * 0.05;
+                                } else {
+                                    s.x0 = px + cur_ux * 0.05;
+                                    s.y0 = py + cur_uy * 0.05;
+                                }
+                            }
+                        }
+                    }
+                };
+
+                if s.role == 3 || s.role == 4 {
+                    trim_against(s, &outers);
+                    trim_against(s, &holes);
+                } else if s.role == 2 || s.role == 12 {
+                    trim_against(s, &holes);
+                    trim_against(s, &outers);
+                } else if s.role == 11 {
+                    trim_against(s, &outers);
+                }
+            }
+        }
+
+        for s in segs {
+            let dx = s.x1 - s.x0;
+            let dy = s.y1 - s.y0;
+            let dist = sqrt_f64(dx * dx + dy * dy);
+            let p = &mut packets[s.idx];
+            if dist < 0.05 {
+                p.area_poly = [0.0; 4];
+                p.reserved_pad = 0;
+            } else {
+                p.poly_x[0] = s.x0 as f32;
+                p.poly_y[0] = s.y0 as f32;
+                let curr_x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+                let diff_x = s.x1 - curr_x1;
+                p.poly_x[5] = (p.poly_x[5] as f64 + diff_x) as f32;
+
+                let curr_y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+                let diff_y = s.y1 - curr_y1;
+                p.poly_y[5] = (p.poly_y[5] as f64 + diff_y) as f32;
+            }
+            p.crc32c = p.compute_crc32c();
+        }
     }
 
     /// Evaluates adaptive layer allocations across `triangles` using `AdaptiveLayerPlanner`.

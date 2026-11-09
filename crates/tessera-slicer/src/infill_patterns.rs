@@ -294,7 +294,8 @@ impl MultiPatternInfillGenerator {
                             }
                         }
                         chord = hi - lo;
-                        if chord > 0.05 {
+                        let min_chord_mm = if holes.is_empty() { 0.05 } else { width_mm * 1.5 };
+                        if chord > min_chord_mm {
                             line_segs.push((lo, hi));
                         }
                     }

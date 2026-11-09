@@ -67,7 +67,9 @@ impl FirstLayerRheologyPass {
                 }
             }
 
-            if bead.is_closed_loop && bead.vertices.len() >= 2 {
+            // Guillotine shear wipe is strictly forbidden on layer 0: bed contact must not be disrupted
+            // by zero-lift wipes across delicate bottom features (such as engraved text) (CLAIM-221).
+            if meta.layer_index >= 1 && bead.is_closed_loop && bead.vertices.len() >= 2 {
                 // Total loop chord length (the closed loop duplicates its first vertex).
                 let mut loop_perimeter_mm = 0.0f64;
                 for w in 0..(bead.vertices.len() - 1) {
@@ -77,13 +79,17 @@ impl FirstLayerRheologyPass {
                     let dy = b.y - a.y;
                     loop_perimeter_mm += vectra_core::math::sqrt_f64(dx * dx + dy * dy);
                 }
-                let wipe_len_mm = self.guillotine_wipe_length_mm.min(0.25 * loop_perimeter_mm);
-
                 let first = bead.vertices[0];
                 let second = bead.vertices[1];
                 let dx = second.x - first.x;
                 let dy = second.y - first.y;
-                let norm = vectra_core::math::sqrt_f64(dx * dx + dy * dy).max(1e-6);
+                let first_seg_len = vectra_core::math::sqrt_f64(dx * dx + dy * dy);
+                let wipe_len_mm = self
+                    .guillotine_wipe_length_mm
+                    .min(0.25 * loop_perimeter_mm)
+                    .min(first_seg_len);
+
+                let norm = first_seg_len.max(1e-6);
                 let wipe_vertex = BeadVertex {
                     x: first.x + (dx / norm) * wipe_len_mm,
                     y: first.y + (dy / norm) * wipe_len_mm,

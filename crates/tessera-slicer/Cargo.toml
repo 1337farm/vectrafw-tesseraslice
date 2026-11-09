@@ -9,3 +9,7 @@ vectra-core = { path = "../vectra-core" }
 
 [dev-dependencies]
 vectra-cli = { path = "../vectra-cli" }
+
+[[bench]]
+name = "bench_holes"
+harness = false

@@ -104,8 +104,9 @@ impl AdhesionPass {
             return beads;
         }
 
-        // Steps 1+2: outermost depth-0 contours only, each offset once to its
-        // innermost skirt footprint at D + 0.5 * W.
+        // Steps 1+2: outermost depth-0 contours only.
+        // Convert contour vertices to a smooth rubber-band convex hull so the skirt
+        // does not trace concave crevices, then offset once to its innermost skirt footprint at D + 0.5 * W.
         let mut footprints = Vec::new();
         for contour in outermost_contours(contours) {
             if contour.vertices.len() < 3 {
@@ -117,17 +118,21 @@ impl AdhesionPass {
             if contour.signed_area_mm2 <= 0.0 {
                 continue;
             }
+            let hull_pts = crate::polygon_clipper::convex_hull_2d(&contour.vertices);
+            if hull_pts.len() < 3 {
+                continue;
+            }
+            let hull_area = PolygonContour2D::compute_signed_area(&hull_pts);
+            let hull_contour = PolygonContour2D {
+                vertices: hull_pts,
+                signed_area_mm2: hull_area,
+            };
             let base = offset_polygon_contour(
-                &contour,
+                &hull_contour,
                 self.config.skirt_distance_mm + 0.5 * width_mm,
                 2.0,
             );
             let Some(base) = base else {
-                // If the outward offset fails (e.g. miter collapse on concave
-                // corners), do not fall back to the un-offset contour — that
-                // would place skirt beads at the part boundary, outside the
-                // mesh cross-section and uncaught by clip_layer_beads_to_solid
-                // (BROKEN-004). Skip this contour instead.
                 continue;
             };
             footprints.push(base);

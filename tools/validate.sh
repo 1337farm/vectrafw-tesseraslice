@@ -20,6 +20,14 @@ done
 echo "[validate] hil refs test (deleted arch_visualizer.js)"
 node tools/hil/hil_refs_test.js
 
+echo "[validate] print guardian toolpath collision audit (all layers)"
+if [ ! -x "tools/print_guardian" ] || [ "tools/print_guardian.rs" -nt "tools/print_guardian" ]; then
+  rustc -O tools/print_guardian.rs -o tools/print_guardian
+fi
+if [ -f "target/benchy.vir" ]; then
+  tools/print_guardian target/benchy.vir --layer all
+fi
+
 echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
 node tools/smoke_viewer.cjs
 
