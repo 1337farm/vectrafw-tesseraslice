@@ -1,0 +1,26 @@
+#!/bin/sh
+# Repo-local PrusaSlicer 3.0.0 (flathub-beta 3.0.0-alpha12, aarch64) wrapper.
+# Runs directly via ld-linux-aarch64.so.1 in PRoot without flatpak/bwrap.
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+APP_DIR="$DIR/flatpak-data/flatpak/app/com.prusa3d.PrusaSlicer/aarch64/beta/active/files"
+RT_DIR="$DIR/flatpak-data/flatpak/runtime/org.gnome.Platform/aarch64/50/active/files"
+
+mkdir -p /tmp/prusa "$DIR/home"
+ln -sfn "$APP_DIR/share/PrusaSlicer" /tmp/prusa/PrusaSlicer
+
+if [ ! -x "$APP_DIR/bin/slic3r-app-launcher-local" ]; then
+    python3 -c "open('$APP_DIR/bin/slic3r-app-launcher-local', 'wb').write(open('$APP_DIR/bin/slic3r-app-launcher', 'rb').read().replace(b'/app/share/PrusaSlicer', b'/tmp/prusa/PrusaSlicer'))"
+    chmod +x "$APP_DIR/bin/slic3r-app-launcher-local"
+fi
+
+export LD_LIBRARY_PATH="$APP_DIR/lib:$APP_DIR/bin:$RT_DIR/lib/aarch64-linux-gnu:$RT_DIR/lib:$DIR/root/usr/lib/aarch64-linux-gnu"
+export HOME="$DIR/home"
+
+case "$1" in
+    --version|-v|--help|-h)
+        exec "$RT_DIR/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" "$APP_DIR/bin/slic3r-app-launcher-local" "$@"
+        ;;
+    *)
+        exec "$RT_DIR/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" "$APP_DIR/bin/slic3r-app-launcher-local" --datadir "$DIR/config" "$@"
+        ;;
+esac

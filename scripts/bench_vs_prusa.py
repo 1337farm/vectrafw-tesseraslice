@@ -94,8 +94,8 @@ def parse_our_stdout(path, vir_path):
 
 
 def parse_prusa_gcode(path):
-    """Layers (;LAYER_CHANGE / ;LAYER:N), extrusion mm (abs-E deltas), travel mm,
-    extrusion path mm, filament mm + time estimate from Prusa's own comments."""
+    """Layers (;LAYER_CHANGE / ;LAYER:N / ;BEFORE_LAYER_CHANGE), extrusion mm (abs-E deltas or
+    rel-E sums), travel mm, extrusion path mm, filament mm + time estimate from Prusa comments."""
     layers = set()
     cur_layer = -1
     ext_mm = 0.0
@@ -103,11 +103,24 @@ def parse_prusa_gcode(path):
     ext_path_mm = 0.0
     last_x = last_y = last_z = 0.0
     last_e = None
+    rel_e = False
     time_est = None
     filament_comment = None
     with open(path, errors="replace") as fh:
         for line in fh:
-            if line.startswith(";LAYER_CHANGE"):
+            stripped = line.strip()
+            if stripped == "M83" or stripped.startswith("M83 "):
+                rel_e = True
+            elif stripped == "M82" or stripped.startswith("M82 "):
+                rel_e = False
+            elif stripped.startswith("G92"):
+                for tok in stripped.split()[1:]:
+                    if tok.startswith("E"):
+                        try:
+                            last_e = float(tok[1:])
+                        except ValueError:
+                            last_e = 0.0
+            elif line.startswith(";LAYER_CHANGE"):
                 cur_layer += 1
                 layers.add(cur_layer)
             elif line.startswith(";LAYER:"):
@@ -138,13 +151,21 @@ def parse_prusa_gcode(path):
                 nz = z if z is not None else last_z
                 dist = math.sqrt((nx - last_x) ** 2 + (ny - last_y) ** 2 + (nz - last_z) ** 2)
                 if e is not None:
-                    de = e - (last_e if last_e is not None else e)
-                    if de > 0:
-                        ext_mm += de
-                        ext_path_mm += dist
-                    elif dist > 0:
-                        travel_mm += dist
-                    last_e = e
+                    if rel_e:
+                        de = e
+                        if de > 0:
+                            ext_mm += de
+                            ext_path_mm += dist
+                        elif dist > 0:
+                            travel_mm += dist
+                    else:
+                        de = e - (last_e if last_e is not None else e)
+                        if de > 0:
+                            ext_mm += de
+                            ext_path_mm += dist
+                        elif dist > 0:
+                            travel_mm += dist
+                        last_e = e
                 else:
                     travel_mm += dist
                 last_x, last_y, last_z = nx, ny, nz
@@ -225,6 +246,7 @@ RUN_KEYS = ["run", "wall_s", "user_s", "sys_s", "cpu_s", "cpu_pct_of_wall", "max
 
 
 def write_csv(path, results):
+    prusa_name = results.get("env", {}).get("prusa_label", "prusaslicer-3.0.0-alpha12")
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(CSV_HEADER)
@@ -233,7 +255,7 @@ def write_csv(path, results):
                        [r.get("layers"), round(r["filament_m"] * 1000, 1) if r.get("filament_m") else None,
                         None, r.get("vir_bytes"), r.get("total_time_s")])
         for r in results["prusa"]:
-            w.writerow(["prusaslicer-2.9.2"] + [r.get(k) for k in RUN_KEYS] +
+            w.writerow([prusa_name] + [r.get(k) for k in RUN_KEYS] +
                        [r.get("layers"), r.get("ext_filament_mm"), r.get("travel_mm"),
                         r.get("gcode_bytes"), r.get("time_est_str")])
 
@@ -250,6 +272,7 @@ def write_report_md(path, results, summary):
     date = env.get("run_date", time.strftime("%Y-%m-%d"))
     stl_name = os.path.basename(env.get("stl", "model.stl").split(" (")[0]) if env.get("stl") else "model.stl"
     runs = summary["runs_per_slicer"]
+    prusa_display = env.get("prusa_display", "PrusaSlicer 3.0.0-alpha12")
 
     def cmd_str(key):
         c = env.get("commands", {}).get(key)
@@ -278,17 +301,16 @@ def write_report_md(path, results, summary):
         return L
 
     L = []
-    L.append(f"# Slicer benchmark: TesseraSlice (vectra-cli) vs PrusaSlicer — {stl_name}, {runs} runs each")
+    L.append(f"# Slicer benchmark: TesseraSlice (vectra-cli) vs {prusa_display} — {stl_name}, {runs} runs each")
     L.append("")
     L.append(f"> **GENERATED FILE** — produced deterministically by `scripts/bench_vs_prusa.py` "
              f"(run date {date}); no LLM/agent interpretation step in the pipeline. Regenerate with:")
     L.append(f"> `python3 scripts/bench_vs_prusa.py --from <results.json> --out <dir> --report-md <this file>`")
-    L.append("> Ledger: CLAIM-173 (raw benchmark) / CLAIM-174 (tooling self-output). Raw per-run CSV committed at "
-             "`docs/audit/benchmark_vs_prusa_2026-11-04.csv`. Do not hand-edit; edit the generator instead.")
+    L.append("> Ledger: CLAIM-173 (raw benchmark) / CLAIM-174 (tooling self-output) / CLAIM-238 (PrusaSlicer 3.0.0 upgrade).")
     L.append("")
     L.append("## Headline (median of runs)")
     L.append("")
-    L.append("| Metric | vectra-cli (ours) | PrusaSlicer 2.9.2 | ours / prusa |")
+    L.append(f"| Metric | vectra-cli (ours) | {prusa_display} | ours / prusa |")
     L.append("|---|---|---|---|")
     def med(name, k):
         return s[name][k]["median"] if k in s.get(name, {}) else None
@@ -316,7 +338,7 @@ def write_report_md(path, results, summary):
         if ours_v < prusa_v:
             return "**vectra-cli**"
         if ours_v > prusa_v:
-            return "PrusaSlicer 2.9.2"
+            return prusa_display
         return "tie"
 
     L.append("## Verdict (deterministic, computed from medians — lower wins on resource metrics)")
@@ -360,15 +382,15 @@ def write_report_md(path, results, summary):
     L.append("")
     L += per_run_table("vectra-cli (ours) — `slice` → `.vir`", results["ours"])
     L.append("")
-    L += per_run_table("PrusaSlicer 2.9.2 — `--export-gcode` → `.gcode`", results["prusa"])
+    L += per_run_table(f"{prusa_display} — `--export-gcode` → `.gcode`", results["prusa"])
     L.append("")
     L += stats_table("ours", "vectra-cli (ours)")
     L.append("")
-    L += stats_table("prusa", "PrusaSlicer 2.9.2")
+    L += stats_table("prusa", prusa_display)
     L.append("")
     L.append("## Output metrics (identical across runs unless marked varies)")
     L.append("")
-    L.append("| key | vectra-cli (ours) | PrusaSlicer 2.9.2 |")
+    L.append(f"| key | vectra-cli (ours) | {prusa_display} |")
     L.append("|---|---|---|")
     for k in sorted(set(OURS_OUTPUT_KEYS) | set(PRUSA_OUTPUT_KEYS)):
         L.append(f"| {k} | {om.get(k, '—')} | {pm.get(k, '—')} |")
@@ -377,12 +399,11 @@ def write_report_md(path, results, summary):
     L.append("")
     L.append("- One host, sequential runs, no affinity pinning; run-to-run spread is small, so the deltas are far above noise.")
     L.append("- Memory is process peak RSS (`ru_maxrss`), not a cgroup limit.")
-    L.append("- PrusaSlicer reference is 2.9.2 (3.0.0-alpha12 flatpak unavailable in this container); profile "
-             "`scripts/benchy_matched_prusa.ini`, matched to our intent per `tests/test_benchy_prusa_comparison.rs`.")
+    L.append(f"- PrusaSlicer reference is {prusa_display}; profile "
+             f"`{env.get('prusa_ini', 'config')}`, matched to our intent per `tests/test_benchy_prusa_comparison.rs`.")
     L.append("- `.vir` (binary spline container) vs `.gcode` (text) byte sizes are not directly comparable; "
              "print-time estimates come from different estimators/speed profiles — indicative only.")
-    L.append("- Benchmark artifacts (per-run `.vir`/`.gcode`/logs, `results.json`) live in the `--out` dir (ephemeral); "
-             "the committed raw data is `docs/audit/benchmark_vs_prusa_2026-11-04.csv`.")
+    L.append("- Benchmark artifacts (per-run `.vir`/`.gcode`/logs, `results.json`) live in the `--out` dir (ephemeral).")
     L.append("")
     with open(path, "w") as fh:
         fh.write("\n".join(L))
@@ -393,22 +414,36 @@ def write_report_md(path, results, summary):
 def collect_env(args, stl):
     cpuinfo = open("/proc/cpuinfo").read()
     vectra = os.path.join(REPO, "target/release/vectra-cli")
-    prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
-    prusa_ini = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
+    prusa_ver = getattr(args, "prusa_version", "3.0")
+    if prusa_ver in ("2.9", "2.9.2", "2"):
+        prusa_bin = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
+        prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
+        prusa_label = "prusaslicer-2.9.2"
+        prusa_display = "PrusaSlicer 2.9.2"
+        prusa_desc = prusa_bin + " (PrusaSlicer-2.9.2+UNKNOWN, repo-local aarch64)"
+    else:
+        prusa_bin = os.path.join(REPO, "tools/prusaslicer/prusa-slicer-3x")
+        prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa_3x.json")
+        prusa_label = "prusaslicer-3.0.0-alpha12"
+        prusa_display = "PrusaSlicer 3.0.0-alpha12"
+        prusa_desc = prusa_bin + " (PrusaSlicer-3.0.0-alpha12, repo-local aarch64)"
+
     return {
         "uname": os.uname().release + " " + os.uname().machine,
         "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
         "cores": os.cpu_count(),
         "mem_total_gb": round(int([l for l in open("/proc/meminfo") if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1),
         "vectra_bin": vectra + " (release, " + time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(vectra))) + ")",
-        "prusa": prusa + " (PrusaSlicer-2.9.2+UNKNOWN, repo-local aarch64)",
+        "prusa": prusa_desc,
+        "prusa_label": prusa_label,
+        "prusa_display": prusa_display,
         "stl": stl + f" ({os.path.getsize(stl)} bytes)",
         "intent": args.intent,
-        "prusa_ini": prusa_ini.replace(REPO + "/", ""),
+        "prusa_ini": prusa_cfg.replace(REPO + "/", ""),
         "run_date": time.strftime("%Y-%m-%d"),
         "commands": {
             "ours": [vectra, "slice", stl, "<out>.vir", args.intent],
-            "prusa": [prusa, "--export-gcode", "--load", prusa_ini, "-o", "<out>.gcode", stl],
+            "prusa": [prusa_bin, "--export-gcode", "--load", prusa_cfg, "-o", "<out>.gcode", stl],
         },
     }
 
@@ -419,6 +454,8 @@ def main():
     ap.add_argument("--stl", default="tests/fixtures/3d_benchy.stl")
     ap.add_argument("--out", default="/tmp/opencode/bench_vs_prusa")
     ap.add_argument("--intent", default="supportless, fast prototype, structural")
+    ap.add_argument("--prusa-version", choices=["3.0", "2.9"], default="3.0",
+                    help="PrusaSlicer version to benchmark against (default: 3.0)")
     ap.add_argument("--from", dest="from_json", default=None, help="regenerate outputs from an existing results.json")
     ap.add_argument("--report-md", default=None, help="path for report.md (default <out>/report.md)")
     args = ap.parse_args()
@@ -443,15 +480,21 @@ def main():
         if not os.path.exists(stl):
             print(f"error: STL not found: {stl}", file=sys.stderr)
             return 2
+        env = collect_env(args, stl)
         vectra = os.path.join(REPO, "target/release/vectra-cli")
-        prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
-        prusa_ini = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
-        results = {"env": collect_env(args, stl), "ours": [], "prusa": []}
+        if args.prusa_version in ("2.9", "2.9.2", "2"):
+            prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
+            prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
+        else:
+            prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer-3x")
+            prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa_3x.json")
+
+        results = {"env": env, "ours": [], "prusa": []}
 
         print("warmup: vectra-cli slice ...", flush=True)
         run_once([vectra, "slice", stl, os.path.join(out, "warmup.vir"), args.intent], REPO, os.path.join(out, "warmup_ours.log"))
-        print("warmup: prusa-slicer ...", flush=True)
-        run_once([prusa, "--export-gcode", "--load", prusa_ini, "-o", os.path.join(out, "warmup.gcode"), stl], REPO, os.path.join(out, "warmup_prusa.log"))
+        print(f"warmup: {env['prusa_display']} ...", flush=True)
+        run_once([prusa, "--export-gcode", "--load", prusa_cfg, "-o", os.path.join(out, "warmup.gcode"), stl], REPO, os.path.join(out, "warmup_prusa.log"))
 
         for i in range(1, args.runs + 1):
             vir = os.path.join(out, f"ours_run{i}.vir")
@@ -466,8 +509,8 @@ def main():
         for i in range(1, args.runs + 1):
             gc = os.path.join(out, f"prusa_run{i}.gcode")
             log = os.path.join(out, f"prusa_run{i}.log")
-            print(f"[prusa {i}/{args.runs}] ...", flush=True)
-            r = run_once([prusa, "--export-gcode", "--load", prusa_ini, "-o", gc, stl], REPO, log)
+            print(f"[{env['prusa_display']} {i}/{args.runs}] ...", flush=True)
+            r = run_once([prusa, "--export-gcode", "--load", prusa_cfg, "-o", gc, stl], REPO, log)
             r["run"] = i
             r.update(parse_prusa_gcode(gc))
             results["prusa"].append(r)

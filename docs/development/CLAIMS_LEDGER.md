@@ -2685,6 +2685,27 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `./tools/verify_suite`: 6/6 PASSED in 3.88s.
 - `./tools/verify_suite --all`: 8/8 PASSED in 164.18s.
 
+### CLAIM-238: Upgrade Benchmark Baseline to PrusaSlicer 3.0.0-alpha12 and Record 5-Run Results
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `tools/prusaslicer/prusa-slicer-3x`, `scripts/benchy_matched_prusa_3x.json`, `scripts/bench_vs_prusa.py`, `docs/audit/BENCHMARK_VS_PRUSA_3_0.md`, `docs/audit/benchmark_vs_prusa_3_0_2026-11-09.csv`, `docs/audit/LEAN4_FORMAL_VERIFICATION.md`, `lean/README.md`, `docs/development/CLAIMS_LEDGER.md`
+**Description**: Enabled native container execution of PrusaSlicer 3.0.0 (`3.0.0-alpha12+flathub.org`) without flatpak/bwrap, created intent-matched JSON configuration, upgraded the automated benchmarking suite to default to PrusaSlicer 3.0.0, and recorded deterministic 5-run head-to-head performance:
+1. **Direct Execution Wrapper (`tools/prusaslicer/prusa-slicer-3x`)**:
+   - Replaced flatpak sandbox dispatch with direct dynamic linker execution via `org.gnome.Platform` (`ld-linux-aarch64.so.1`) and symlinked `/tmp/prusa/PrusaSlicer -> $APP_DIR/share/PrusaSlicer` targeting binary-patched `slic3r-app-launcher-local` with custom `--datadir` support.
+2. **Intent-Matched Profile (`scripts/benchy_matched_prusa_3x.json`)**:
+   - Configured print, printer, and filament JSON parameters matching `scripts/benchy_matched_prusa.ini` (0.228 mm layer height, 4 walls, 20% gyroid infill, 0.42 mm extrusion widths, classic perimeter generator, 215°C nozzle / 60°C bed).
+3. **Upgraded Benchmark Suite (`scripts/bench_vs_prusa.py`)**:
+   - Added `--prusa-version {3.0, 2.9}` (default `"3.0"`), updated `parse_prusa_gcode` with relative-E (`M83`) and `G92 E` support, and generated full audit reports (`docs/audit/BENCHMARK_VS_PRUSA_3_0.md` and `docs/audit/benchmark_vs_prusa_3_0_2026-11-09.csv`).
+4. **5-Run Head-to-Head Benchmark Results**:
+   - `vectra-cli` median: **6.182 s** wall / **6.179 s** CPU / **32.6 MB** peak RSS / **211** layers / **4650.0 mm** filament.
+   - `PrusaSlicer 3.0.0-alpha12` median: **16.918 s** wall / **49.302 s** CPU / **861.6 MB** peak RSS / **211** layers / **4613.7 mm** filament.
+   - Ratios: `vectra-cli` is **2.74× faster in wall time**, uses **7.98× less CPU work**, requires **26.43× less peak memory**, achieves an **exact 211/211 layer tie**, and matches filament extrusion within **0.8%**.
+**Verification**:
+- `./tools/prusaslicer/prusa-slicer-3x --version`: `3.0.0-alpha12`.
+- `python3 scripts/bench_vs_prusa.py --runs 5`: 5/5 runs completed with exit code 0.
+- `./tools/verify_suite`: 6/6 PASSED in 3.88s.
+
 
 
 

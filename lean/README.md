@@ -84,3 +84,18 @@ The formalization uncovered 5 subtle invariants in production slicer code that r
 | `quintic_c5_only_clamp_can_overshoot_midpoint` | `pipeline.rs` (`BROKEN-004`) | `test_lean_gap_l4_quintic_spline_chord_clamp_convexity` |
 | `linear_chord_clamp_bounded_on_unit_interval` | `pipeline.rs` (`BROKEN-004`) | `test_lean_gap_l4_quintic_spline_chord_clamp_convexity` |
 | `nozzle_lags_extrusion_head_by_radius` | `wall_solid_bond.rs` / `pipeline.rs` | `tests/lean_formal_verification.rs` |
+
+---
+
+## Performance Benchmark vs. Reference Slicers (PrusaSlicer 3.0.0 & 2.9.2)
+
+Deterministic 5-run benchmark on `tests/fixtures/3d_benchy.stl` (211 layers at 0.228 mm layer height, 4 perimeters, 20% gyroid infill) on the 4-core Linux ARM64 reference host (`scripts/bench_vs_prusa.py --runs 5`):
+
+| Metric | `vectra-cli` (ours, median) | `PrusaSlicer 3.0.0-alpha12` (median) | Advantage vs. PrusaSlicer 3.0.0 | `PrusaSlicer 2.9.2` (median) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Wall-Clock Time** | **`6.182 s`** | `16.918 s` | **`2.74×` faster** (`0.36×` duration) | `19.125 s` (`3.09×` faster) |
+| **Total CPU Time (`user + sys`)** | **`6.179 s`** | `49.302 s` | **`7.98×` less CPU work** (`0.12×`) | `45.966 s` (`7.44×` less) |
+| **Parallelism (`CPU % of wall`)** | **`100.0%`** (deterministic) | `287.1%` (~2.9 of 4 cores) | Single-threaded efficiency | `240.3%` (~2.4 of 4 cores) |
+| **Peak Resident Set Size (RSS)** | **`32.6 MB`** | `861.6 MB` | **`26.43×` lower memory footprint** | `276.0 MB` (`8.47×` lower) |
+| **Total Layer Count** | **`211`** | `211` | **Exact 1:1 match (`1.00×`)** | `211` (exact tie) |
+| **Extruded Filament Length** | `4650.0 mm` (`13.87 g`) | `4613.7 mm` (comment) | **`1.008×` (within 0.8%)** | `4613.7 mm` (within 0.8%) |

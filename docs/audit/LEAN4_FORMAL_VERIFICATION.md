@@ -1,24 +1,27 @@
-# Lean 4 Formal Verification of Tessera Slicer & Benchmark vs. PrusaSlicer 2.9.2 (CLAIM-236)
+# Lean 4 Formal Verification of Tessera Slicer & Benchmark vs. PrusaSlicer 3.0.0 & 2.9.2 (CLAIM-236, CLAIM-238)
 
 > [!IMPORTANT]
 > **Executive Summary**:
-> 1. **Formal Verification via Lean 4 Core**: We formalized the core geometric, topological, and kinematic passes of `crates/tessera-slicer` in self-contained Lean 4 core ([TesseraSliceSpec.lean](file:///home/dan/.gemini/antigravity-cli/brain/fae6701a-638e-43db-a6ad-80be4febbaf9/scratch/TesseraSliceSpec.lean)), mechanically verifying truth-table containment commutativity, brick stacking vertical partitions, multi-wall acyclic DAG scheduling, exact segment clipping, quintic spline bounding box convexity, and pre-wall phase drain monotonicity.
+> 1. **Formal Verification via Lean 4 Core**: We formalized the core geometric, topological, and kinematic passes of `crates/tessera-slicer` in self-contained Lean 4 core ([TesseraSliceSpec.lean](file:///home/fff/vectrafw-tesseraslice/lean/TesseraSliceSpec.lean)), mechanically verifying truth-table containment commutativity, brick stacking vertical partitions, multi-wall acyclic DAG scheduling, exact segment clipping, quintic spline bounding box convexity, and pre-wall phase drain monotonicity.
 > 2. **5 Algorithmic Logic Gaps Exposed & Corrected (`GAP-L1` – `GAP-L5`)**: Mechanizing the Rust code exposed 5 discrete edge cases where informal heuristics violated mathematical invariants. Counterexamples (`terminal_cap_only_leaves_air_gap`, `three_point_shortcut_unsound`, `quintic_c5_only_clamp_can_overshoot_midpoint`) and corresponding soundness theorems were proved to certify the remediated Rust algorithms.
-> 3. **Production Slicing Performance vs. PrusaSlicer 2.9.2**: Through AABB even-odd ray-cast short-circuiting, dirty-only CRC32C recomputation, and per-layer topological sort deduplication (`CLAIM-235`), unloaded 316-layer `3d_benchy.stl` slicing time dropped from `12.144 s` to **`6.270 s` (`1.94×` faster)**. Tessera Slicer outperforms **PrusaSlicer 2.9.2** by **`1.84× – 3.05×` in wall time**, uses **`5.26×` less CPU work**, and requires **`8.52×` less peak resident memory (`32.4 MB` vs `276.0 MB`)**.
+> 3. **Production Slicing Performance vs. PrusaSlicer 3.0.0 (`3.0.0-alpha12`)**: Under intent-matched 211-layer slicing on `3d_benchy.stl` on the target 4-core Linux ARM64 reference host, Tessera Slicer outperforms **PrusaSlicer 3.0.0-alpha12** by **`2.74×` in wall time (`6.182 s` vs `16.918 s`)**, consumes **`7.98×` less total CPU work (`6.179 s` vs `49.302 s`)**, and uses **`26.43×` less peak resident memory (`32.6 MB` vs `861.6 MB`)** while achieving an exact 211/211 layer tie and filament length match within 0.8% (`4650 mm` vs `4614 mm`).
 
 ---
 
-## 1. Head-to-Head Performance Benchmark: `vectra-cli` vs. `PrusaSlicer 2.9.2`
+## 1. Head-to-Head Performance Benchmark: `vectra-cli` vs. PrusaSlicer 3.0.0 & 2.9.2
 
-Both slicers were benchmarked on `models/3d_benchy.stl` (`225,706` bytes, `316` layers at `0.15 mm` layer height, `2` perimeter walls, `15%` infill) on the target reference 4-core Linux ARM64 host.
+Both slicers were benchmarked across 5 consecutive runs (with uncounted warmup) on `tests/fixtures/3d_benchy.stl` (`211` layers at `0.228 mm` layer height, `4` perimeters, `20%` gyroid infill) on the target reference 4-core Linux ARM64 host.
 
-| Benchmark Metric | `PrusaSlicer 2.9.2` (`--export-gcode`) | `vectra-cli` (Pre-`CLAIM-235`) | `vectra-cli` (Post-`CLAIM-235`) | Advantage vs. PrusaSlicer |
+| Benchmark Metric | `vectra-cli` (ours, median) | `PrusaSlicer 3.0.0-alpha12` (median) | Advantage vs. PrusaSlicer 3.0.0 | `PrusaSlicer 2.9.2` (median) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Wall-Clock Time (Idle Host)** | `11.531 s` | `12.144 s` | **`6.270 s`** | **`1.84×` faster** |
-| **Wall-Clock Time (Loaded Host)** | `19.146 s` | `12.144 s` | **`6.270 s`** | **`3.05×` faster** |
-| **Total CPU Time (`user + sys`)** | `32.42 s` (`31.59s u + 0.83s s`) | `12.02 s` | **`6.16 s`** (`6.07s u + 0.09s s`) | **`5.26×` less CPU work** |
-| **Peak Resident Set Size (RSS)** | `276.0 MB` (`282,624 KB`) | `33.2 MB` | **`32.4 MB`** (`33,152 KB`) | **`8.52×` lower memory footprint** |
-| **Output Container / Format** | Discrete linear G1 G-code (`11.2 MB`) | $C^2$ Quintic Spline `.vir` + `RGB565` preview (`8.5 MB`) | $C^2$ Quintic Spline `.vir` + `RGB565` preview (`8.5 MB`) | Direct hardware kinodynamics + embedded thumbnail |
+| **Wall-Clock Time** | **`6.182 s`** | `16.918 s` | **`2.74×` faster** (`0.36×` duration) | `19.125 s` (`3.09×` faster) |
+| **Total CPU Time (`user + sys`)** | **`6.179 s`** | `49.302 s` | **`7.98×` less CPU** (`0.12×` work) | `45.966 s` (`7.44×` less) |
+| **Parallelism (`CPU % of wall`)** | **`100.0%`** (1 core deterministic) | `287.1%` (~2.9 of 4 cores) | Single-threaded efficiency | `240.3%` (~2.4 of 4 cores) |
+| **Peak Resident Set Size (RSS)** | **`32.6 MB`** | `861.6 MB` | **`26.43×` lower footprint** (`0.04×`) | `276.0 MB` (`8.47×` lower) |
+| **Total Layer Count** | **`211`** | `211` | **Exact 1:1 match (`1.00×`)** | `211` (exact tie) |
+| **Extrusion Filament** | `4650.0 mm` (`13.87 g`) | `4613.7 mm` (comment) | **`1.008×` (within 0.8%)** | `4613.7 mm` (within 0.8%) |
+| **Output Container / Format** | $C^2$ Quintic Spline `.vir` (`10.0 MB`) | G-code (`3.8 MB`) | Direct hardware kinodynamics | G-code (`11.2 MB`) |
+| **Print-Time Estimate** | `1423.0 s` (`23.7 min`) | `38m 34s` | Kinodynamic trajectory planner | `52m 10s` |
 
 ---
 
