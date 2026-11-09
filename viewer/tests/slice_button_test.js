@@ -66,6 +66,9 @@ check('estLayerCount mirrors slicer formula ceil(max(zmax-zmin,h)/h), min 1',
   /Math\.max\(1, Math\.ceil\(Math\.max\(zMax - zMin, h\) \/ h\)\)/.test(js));
 
 // Live rendering while slicing
+check('beginLiveSlice clamps server-supplied totalLayers (WEB-09, max 100000) to prevent OOM',
+  /function beginLiveSlice[\s\S]*Math\.min\(Math\.floor\(totalLayers\)[\s\S]*MAX_LAYERS/.test(js) && /const MAX_LAYERS = 100000/.test(js));
+
 check('main.js has beginLiveSlice + addStreamedLayer + streamRoleKey (live render path)',
   /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js) && /function streamRoleKey\(/.test(js));
 check('beginLiveSlice pre-allocates parsedLayers to the exact total layer count',

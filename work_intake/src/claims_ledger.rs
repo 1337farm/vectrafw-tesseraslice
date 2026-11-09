@@ -44,7 +44,7 @@ impl ClaimsLedger {
 
         let claim_text = format!(
             r#"### CLAIM-{}: {}
-**Status**: VERIFIED
+**Status**: CLAIMED  // SECURITY (WEB-14): LLM output is never pre-verified; VERIFIED requires gate evidence
 **Date**: {}
 **Author**: AUTO
 **Files**: {}

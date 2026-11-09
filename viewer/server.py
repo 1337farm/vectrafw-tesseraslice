@@ -180,7 +180,10 @@ class ErrorReportingHandler(serve.Handler):
 if __name__ == "__main__":
     os.chdir(DIRECTORY)
     os.makedirs(os.path.join(REPO, "target", "tmp"), exist_ok=True)
-    server_address = ("", PORT)
+    # SECURITY (WEB-07): bind loopback by default; the error-log API has no auth.
+    import os as _os
+    bind_host = _os.environ.get("VIEWER_BIND", "127.0.0.1")
+    server_address = (bind_host, PORT)
     httpd = ThreadingHTTPServer(server_address, ErrorReportingHandler)
     logger.info(f"VectraFW Viewer Server running on http://0.0.0.0:{PORT} (Serving: {DIRECTORY} + {REPO})")
     logger.info(f"Slice API active (/api/slice/*) with streaming background jobs")

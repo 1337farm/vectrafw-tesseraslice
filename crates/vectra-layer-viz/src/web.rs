@@ -232,7 +232,9 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
         let m = load_file(&name, bytes).map_err(err)?;
         let n = m.layers.len();
         let dur = m.total_dur;
-        app.models[slot as usize] = Some(m);
+        // SECURITY (RND-04): slot comes from JS — clamp instead of OOB panic.
+        let slot = (slot as usize).min(app.models.len() - 1);
+        app.models[slot] = Some(m);
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;

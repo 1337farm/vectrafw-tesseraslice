@@ -56,6 +56,41 @@ NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _print_lock = threading.Lock()
 _jobs = {}
 _jobs_lock = threading.Lock()
+# SECURITY (WEB-01): bound concurrent slice jobs and reap stale ones so the
+# job dict / tmpdirs / subprocesses cannot grow without limit.
+JOB_SEMAPHORE = threading.BoundedSemaphore(2)
+JOB_TTL_S = 2 * 900 + 120  # created + 2x slice timeout + slack
+
+
+def _reap_stale_jobs():
+    now = time.time()
+    with _jobs_lock:
+        stale = [jid for jid, j in _jobs.items()
+                 if j["status"] != "running" and now - j["created"] > JOB_TTL_S]
+    for jid in stale:
+        with _jobs_lock:
+            job = _jobs.pop(jid, None)
+        if job:
+            shutil.rmtree(job["tmpdir"], ignore_errors=True)
+            JOB_SEMAPHORE.release()  # free the slot of the reaped job
+
+
+_DEFAULT_STL_INFO_CACHE = None
+
+
+def default_stl_info():
+    """Cached z-bounds/est_layers of the default STL (WEB-05: computed once)."""
+    global _DEFAULT_STL_INFO_CACHE
+    if _DEFAULT_STL_INFO_CACHE is None and os.path.isfile(DEFAULT_STL):
+        data = open(DEFAULT_STL, "rb").read()
+        zb = stl_z_bounds(data)
+        _DEFAULT_STL_INFO_CACHE = {
+            "size_bytes": len(data),
+            "z_min_mm": zb[0] if zb else None, "z_max_mm": zb[1] if zb else None,
+            "height_mm": (zb[1] - zb[0]) if zb else None,
+            "est_layers": est_layers(*zb) if zb else None,
+        }
+    return _DEFAULT_STL_INFO_CACHE
 
 
 def log(msg):
@@ -140,9 +175,12 @@ def run_slice(stl_path, vir_path, stream=False):
 def _run_job(job):
     """Background thread: run vectra-cli --stream, collect JSON line events."""
     try:
+        # SECURITY (WEB-02): stderr goes to a temp file, not a pipe — a full
+        # 64 KiB stderr pipe would deadlock `for line in proc.stdout` forever.
+        err_fh = tempfile.TemporaryFile(mode="w+")
         proc = subprocess.Popen(
             [CLI, "slice", job["stl_path"], job["vir_path"], INTENT, "--stream"],
-            cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            cwd=REPO, stdout=subprocess.PIPE, stderr=err_fh, text=True,
         )
         job["proc"] = proc
         for line in proc.stdout:
@@ -155,8 +193,15 @@ def _run_job(job):
                 ev = {"event": "log", "line": line[:500]}
             with _jobs_lock:
                 job["events"].append(ev)
-        rc = proc.wait(timeout=SLICE_TIMEOUT_S)
-        err_tail = (proc.stderr.read() or "")[-1500:]
+        try:
+            rc = proc.wait(timeout=SLICE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()  # never leave an orphaned slicer burning CPU
+            proc.wait()
+            raise
+        err_fh.seek(0)
+        err_tail = (err_fh.read() or "")[-1500:]
+        err_fh.close()
         with _jobs_lock:
             if rc == 0 and os.path.isfile(job["vir_path"]):
                 job["status"] = "done"
@@ -320,6 +365,7 @@ class Handler(SimpleHTTPRequestHandler):
             log("job %s done: %s (%d bytes vir)" % (job_id, job["out_name"], len(data)))
         finally:
             shutil.rmtree(job["tmpdir"], ignore_errors=True)  # only reached on terminal jobs
+            JOB_SEMAPHORE.release()  # WEB-01: free the concurrency slot
 
     # ------------------------------------------------------------ POST
     def do_POST(self):
@@ -354,23 +400,42 @@ class Handler(SimpleHTTPRequestHandler):
                 name = sanitize_name(q.get("name", [None])[0])
                 if not name:
                     return self._json(400, {"error": "bad or missing ?name= (must be a .stl basename)"})
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    return self._json(400, {"error": "bad Content-Length"})
                 if length <= 0:
                     return self._json(400, {"error": "empty body (send the STL bytes)"})
                 if length > MAX_UPLOAD:
                     return self._json(413, {"error": "upload too large (>256 MiB)"})
-                body = self.rfile.read(length)
-                if len(body) != length:
-                    return self._json(400, {"error": "truncated body"})
                 tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
                                           if os.path.isdir(os.path.join(REPO, "target")) else None)
                 stl_path = os.path.join(tmpdir, name)
+                # SECURITY (WEB-04): stream the body to disk in chunks with a
+                # hard cap — never buffer the whole upload in RAM.
+                received = 0
                 with open(stl_path, "wb") as fh:
-                    fh.write(body)
+                    while received < length:
+                        chunk = self.rfile.read(min(1024 * 1024, length - received))
+                        if not chunk:
+                            break
+                        received += len(chunk)
+                        if received > MAX_UPLOAD:
+                            return self._json(413, {"error": "upload too large (>256 MiB)"})
+                        fh.write(chunk)
+                if received != length:
+                    return self._json(400, {"error": "truncated body"})
             out_name = name[:-4] + ".vir"
 
             if streaming:
-                job = start_job(stl_path, name)  # copies the STL into the job's own tmpdir
+                _reap_stale_jobs()
+                if not JOB_SEMAPHORE.acquire(blocking=False):
+                    return self._json(429, {"error": "too many concurrent slice jobs (max 2)"})
+                try:
+                    job = start_job(stl_path, name)  # copies the STL into the job's own tmpdir
+                except Exception:
+                    JOB_SEMAPHORE.release()
+                    raise
                 if tmpdir is not None:
                     shutil.rmtree(tmpdir, ignore_errors=True)
                     tmpdir = None
@@ -398,7 +463,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(data)
             log("sliced ok: %s (%d bytes vir)" % (out_name, len(data)))
         finally:
-            if not streaming:
+            # WEB-03: tmpdir is None on early error returns — guard the cleanup.
+            if not streaming and tmpdir is not None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
     def _json(self, code, obj):

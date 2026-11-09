@@ -139,7 +139,8 @@ EOF
     log "fallback: prusa-slicer 2.9.2 arm64 deb"
     mkdir -p "$PSDIR/cache"
     cd "$PSDIR/cache"
-    [ -f prusa-slicer_2.9.2+dfsg-1_arm64.deb ] || curl -sS -m 300 -O "http://ftp.debian.org/debian/pool/main/p/prusa-slicer/prusa-slicer_2.9.2+dfsg-1_arm64.deb" || true
+    # SECURITY (WEB-11): always https — a plain-http .deb can be MITM-swapped.
+    [ -f prusa-slicer_2.9.2+dfsg-1_arm64.deb ] || curl -sS -m 300 -O "https://ftp.debian.org/debian/pool/main/p/prusa-slicer/prusa-slicer_2.9.2+dfsg-1_arm64.deb" || true
     cd "$REPO"
     if [ -f "$PSDIR/cache/prusa-slicer_2.9.2+dfsg-1_arm64.deb" ]; then
       dpkg -x "$PSDIR/cache/prusa-slicer_2.9.2+dfsg-1_arm64.deb" "$PSDIR/root-2x"

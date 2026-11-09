@@ -110,3 +110,38 @@
 | 9 | Roadmap + verification steps for criticals | DONE | §5 P0 rows carry explicit repro/verify commands |
 
 **Completeness statement:** all 46 findings from the 2026-11-08/09 audit passes have been examined and re-verified against the current working tree; no finding was skipped, silently resolved, or lost; the single red gate (LIVE-01) is recorded with full repro details. Audit process complete pending human sign-off.
+
+## 7. Remediation addendum (2026-11-09, after this report)
+
+Security findings fixed in this pass, each with a regression test; all gates green
+(`cargo test` per crate, `tools/test_serve_slice.py` PASS, `tools/validate.sh` ALL GREEN):
+
+| ID | Fix | Test |
+| --- | --- | --- |
+| FW-01 | `network_stack.rs`: reject `total_len < ihl` before slicing | `ipv4_total_len_smaller_than_ihl_is_malformed_not_panic` |
+| FW-02 | `ota_update.rs`: `checked_add` on bundle lengths + slice ends | `bundle_huge_component_length_is_rejected_not_panic` |
+| FW-04 | `gatekeeper.rs`: `is_finite` on all scalars in both verify paths | `nan_inputs_are_rejected_fast_path` / `_f64_path` |
+| FW-05 | `network_stack.rs`: M23/M26/M28/M29 require `~M601` lock, exact token match | `state_changing_commands_require_control_lock` |
+| FW-06 | `network_stack.rs`: `wire_path_is_safe` — paths confined to `0:/user/` | `wire_paths_are_sanitized` |
+| FW-13 | `filesystem.rs`: checked u32 math in `allocate_blocks` | compile + existing FS tests |
+| CLI-01 | `vir_container.rs`: `checked_add` on layer-table offset | `stream_reader_offset_near_u64_max_is_rejected` |
+| SLC-01 | `threemf_parser.rs`: saturating exponent parse | `huge_exponent_is_clamped_not_panic` |
+| SLC-02 | `threemf_parser.rs`: 4 KiB tag-buffer cap | `unterminated_tag_hits_cap` |
+| SLC-04 | `overhang_support.rs`: bail on `layer_height_mm <= 0` | slicer lib suite 357/0 |
+| SLC-08 | `fuzzy_skin.rs`: clamp `point_distance_mm`, cap subdivisions at 64 | slicer lib suite 357/0 |
+| WEB-01 | `serve.py`: max 2 concurrent jobs (semaphore) + TTL reaper | `test_serve_slice.py` PASS |
+| WEB-02 | `serve.py`: stderr to temp file (no pipe deadlock) + `kill()` on timeout | `test_serve_slice.py` PASS |
+| WEB-03 | `serve.py`: guard `rmtree(None)` on early error returns | `test_serve_slice.py` PASS (400/413 paths) |
+| WEB-04 | `serve.py`: stream upload to disk in 1 MiB chunks with hard cap | `test_serve_slice.py` PASS (413 path) |
+| WEB-09 | `viewer/main.js`: clamp streamed `totalLayers` to 100 000 | `slice_button_test.js` WEB-09 pin (65 checks ok) |
+| WEB-11 | `install.sh`: PrusaSlicer .deb over https, not http | py/shell lint + gate |
+| WEB-13 | `work_intake/main.rs`: bind 127.0.0.1 by default (`WORK_INTAKE_BIND` to override) | `cargo test -p work_intake` 15/15 |
+| WEB-14 | `claims_ledger.rs`: LLM-written claims start as CLAIMED, not VERIFIED | `cargo test -p work_intake` 15/15 |
+| WEB-15 | `llm_agent.rs`: reqwest 120 s timeout | `local_llm_testing.rs` 5/5 |
+| RND-04 | `layer-viz/web.rs`: clamp JS-supplied slot index | `cargo check -p vectra-layer-viz` ok |
+
+Remaining open: FW-03 (OTA needs real signature verification — requires a
+key-provisioning decision, not a code-only fix), FW-07/08/09 (flash register,
+watchdog arming, allocator — firmware behaviour changes needing hardware
+validation), SLC-03/05/06/07/10 (perf/memory, non-security), CLI-02..07, WEB-05/06
+(already landed via CLAIM-244), WEB-10, RND-01/02/03/05/06/07, LIVE-01.

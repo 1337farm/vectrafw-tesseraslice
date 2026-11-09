@@ -112,8 +112,10 @@ async fn main() -> anyhow::Result<()> {
         app = app.layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any));
     }
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", args.port)).await?;
-    info!("Server listening on http://0.0.0.0:{}", args.port);
+    // SECURITY (WEB-13): bind loopback by default; the queue API has no auth.
+    let bind_host = std::env::var("WORK_INTAKE_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind_host, args.port)).await?;
+    info!("Server listening on http://{}:{}", bind_host, args.port);
     
     serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
 

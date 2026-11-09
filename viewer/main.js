@@ -3218,6 +3218,10 @@ let streamState = null; // { name, totalLayers, layerHeight, received }
 // Pre-allocate the layer list (exact count known from the STL height) and
 // reset the scene so layers can be appended as they are sliced.
 function beginLiveSlice(name, totalLayers, layerHeight) {
+  // SECURITY (WEB-09): totalLayers comes from the server stream — clamp it so
+  // a hostile/buggy value can't make `new Array(...)` OOM the tab.
+  const MAX_LAYERS = 100000;
+  totalLayers = Math.max(0, Math.min(Math.floor(totalLayers) || 0, MAX_LAYERS));
   streamState = { name, totalLayers, layerHeight, received: 0, totalTimeS: 0, totalFilamentMm: 0 };
   document.body.classList.add('slicing-active'); // pulses slider thumb + badge while slicing
   window.__slicingActive = true;

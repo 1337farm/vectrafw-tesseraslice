@@ -16,7 +16,12 @@ pub struct LLMAgent {
 impl LLMAgent {
     pub fn new(endpoint: String, model: String) -> Self {
         Self {
-            client: Client::new(),
+            // SECURITY (WEB-15): without a timeout a hung LLM endpoint wedges
+            // the single queue processor forever.
+            client: Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_else(|_| Client::new()),
             endpoint: endpoint.trim_end_matches('/').to_string(),
             model,
         }

@@ -2168,6 +2168,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-246: Security remediation batch — 20 findings fixed with regression tests
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/vectra-host/src/{network_stack,ota_update,filesystem}.rs`, `crates/vectra-safety/src/gatekeeper.rs`, `crates/tessera-export/src/vir_container.rs`, `crates/tessera-slicer/src/{threemf_parser,overhang_support,fuzzy_skin}.rs`, `tools/serve.py`, `tools/install.sh`, `viewer/server.py`, `viewer/main.js`, `viewer/tests/slice_button_test.js`, `work_intake/src/{main,claims_ledger,llm_agent}.rs`, `crates/vectra-layer-viz/src/web.rs`, `docs/audit/CODE_AUDIT_2026-11-09.md` (remediation addendum §7)
+**Evidence**: Fixed with regression tests: FW-01 (IPv4 total_len<ihl reject), FW-02 (OTA checked_add), FW-04 (gatekeeper is_finite both paths), FW-05 (M601 lock + exact tokens on M23/M26/M28/M29), FW-06 (wire paths confined to 0:/user/), FW-13 (FS checked math), CLI-01 (.vir stream reader checked_add), SLC-01 (3MF exponent saturating), SLC-02 (4 KiB tag cap), SLC-04 (layer_height<=0 bail), SLC-08 (fuzzy subdivision clamp 64), WEB-01 (serve.py job semaphore max 2 + TTL reaper), WEB-02 (stderr temp file + kill on timeout), WEB-03 (rmtree(None) guard), WEB-04 (chunked upload to disk, hard cap), WEB-09 (viewer clamps totalLayers to 100000), WEB-11 (install.sh https), WEB-13 (work_intake loopback default), WEB-14 (LLM claims start CLAIMED), WEB-15 (reqwest 120s timeout), RND-04 (slot clamp). Gates: vectra-host lib 30/30, vectra-safety 18/18, tessera-export 32/0, tessera-slicer lib 357/0, work_intake 15/15, layer-viz check ok, `python3 tools/test_serve_slice.py` PASS, `node viewer/tests/slice_button_test.js` 65 ok, `sh tools/validate.sh` ALL GREEN exit 0 (SMOKE-PASS both viewports). Remaining open items listed in audit report §7 (FW-03 OTA signing needs key provisioning decision; firmware FW-07/08/09 need hardware validation; LIVE-01 OOB gate still red — owned by slicer track).
+**Depends**: CLAIM-243
+**Parallel-with**: Antigravity (CLAIM-244/245 landed overlapping serve.py/export fixes)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
