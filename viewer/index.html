@@ -729,11 +729,12 @@
       display: inline-block; /* so the gradient mask clips the text, not the widget */
       white-space: pre-line;
       text-align: center;
-      line-height: 1.25;
+      line-height: 1.15;
       width: 18ch;
       min-width: 18ch;
       max-width: 18ch;
-      min-height: 2.5em;
+      min-height: 2.3em;
+      max-height: 2.35em;
       font-variant-numeric: tabular-nums;
     }
     /* Pulsing glow while a slice is actively streaming (slider thumbs + badge). */
@@ -925,7 +926,7 @@
       get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
     });
   </script>
-  <script src="./main.js?v=229" defer></script>
+  <script src="./main.js?v=230" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are

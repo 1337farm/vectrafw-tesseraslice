@@ -2494,6 +2494,31 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `tools/smoke_viewer.cjs`: PASS (`barStable=true` on phone-portrait and tablet-landscape).
 - `./tools/verify_suite --all`: 7/7 PASSED in 167.27s.
 
+### CLAIM-230: Slicing Badge Multi-Line Prevention, Half-Brick Course Rendering, and Volumetric Nozzle Plane Alignment
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`
+**Description**: Remediated play bar slicing badge wrapping, half-brick layer height floor, and volumetric bead nozzle plane alignment:
+1. **Slicing Badge Wrapping & Vertical Fit (`viewer/main.js`, `viewer/index.html`)**:
+   - Updated `sliceBadgeText` in `viewer/main.js` to strip `\s*\(server default\)$` before `\.stl$` so default models and custom uploads strip all trailing meta suffixes into a clean 2-line `slicing\n<model>`.
+   - Updated `showLoading` in `viewer/main.js` to map spaces to non-breaking spaces `\u00A0` per line, preventing `white-space: pre-line` from wrapping model names across 3 lines.
+   - Called `updateOverflowFade` upon setting `#paf-text` content in `showLoading` and `updateNozzleFromDrawState`.
+   - Tuned `#paf-text` in `viewer/index.html` with `line-height: 1.15; max-height: 2.35em;` so 2 lines fit comfortably inside `#playback-active-feature` with no vertical clipping.
+   - Bumped `main.js` query version in `viewer/index.html` to `v=230`.
+2. **Half-Brick Layer Height & Centerline Alignment (`viewer/main.js`)**:
+   - Lowered the `nominalHeight` floor in `decodeVectraCoreQuinticPacket108` and `getLayerMoves` from `0.08` to `0.04` (`Math.max(0.04, area0 / 0.42)`), enabling authentic rendering of half-brick courses (`height = 0.075 mm`).
+   - Removed lateral centerline shift (`staggerX = stagger * nx; staggerY = stagger * ny;`) on `move.ffFlags & 0x08`, applying `wEff *= 1.04` to maintain interlocking wall volume without joint cracking or detaching the bead from the 3D nozzle orifice.
+   - Aligned volumetric bead top flat land with the nozzle plane (`v1z..v4z = seg_z1 / seg_z2`, and bottom `v5z..v8z = Math.max(0.0, seg_z1 - hEff) / Math.max(0.0, seg_z2 - hEff)`), seating Layer 0 flush on the build plate (`Z = 0`) and keeping the top face flush with the 3D nozzle orifice.
+3. **Automated Verification Harness Expansion (`viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`)**:
+   - Added unit test assertions verifying `sliceBadgeText` cleans `(server default)` suffixes.
+   - Expanded `tools/smoke_viewer.cjs` play-bar stability test to test `showLoading(sliceBadgeText(...))` on default and long model names, asserting no 3-line overflow (`scrollHeight <= clientHeight + 2`) and 0px layout shift.
+**Verification**:
+- `viewer/tests/slice_button_test.js`: 49 passed, 0 failed.
+- `node tools/smoke_viewer.cjs`: PASS (`barStable=true` on phone-portrait and tablet-landscape).
+- `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS on phone-portrait and tablet-landscape with 0 page/console errors.
+
+
 
 
 

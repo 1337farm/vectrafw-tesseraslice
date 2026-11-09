@@ -147,6 +147,9 @@ if (streamRoleKey) {
 const sbt = grab('sliceBadgeText');
 check('sliceBadgeText exists and returns "slicing\\n<name without .stl>"',
   !!sbt && sbt('benchy.stl') === 'slicing\nbenchy' && sbt('My Model.STL') === 'slicing\nMy Model');
+check('sliceBadgeText strips (server default) suffix cleanly',
+  !!sbt && sbt('benchy.stl (server default)') === 'slicing\nbenchy' &&
+  sbt('My Custom Model.stl (server default)') === 'slicing\nMy Custom Model');
 check('slicing badge used during streaming (no long progress string in badge)',
   /showLoading\(sliceBadgeText\(name\)\)/.test(js));
 

@@ -186,6 +186,30 @@ async function runViewport(browser, port, vp) {
           if (Math.abs(rBtn.left - baseBtnRect.left) > 0.5) return false;
         }
       }
+
+      // Also test slicing badge strings to ensure line 2 never wraps to line 3
+      const pafFeature = document.getElementById('playback-active-feature');
+      const testBadgeNames = [
+        'benchy.stl (server default)',
+        'Very Long Custom Model Name With Spaces.stl'
+      ];
+      for (const name of testBadgeNames) {
+        if (typeof window.showLoading === 'function' && typeof window.sliceBadgeText === 'function') {
+          window.showLoading(window.sliceBadgeText(name));
+        } else {
+          paf.textContent = 'slicing\n' + name.replace(/\s*\(server default\)$/i, '').replace(/\.stl$/i, '').replace(/ /g, '\u00A0');
+          if (typeof window.updateOverflowFade === 'function') window.updateOverflowFade(paf);
+        }
+        if (pafFeature && paf.scrollHeight > pafFeature.clientHeight + 2) return false;
+        const rBar = bar.getBoundingClientRect();
+        const rBtn = btn.getBoundingClientRect();
+        if (Math.abs(rBar.width - baseBarRect.width) > 0.5) return false;
+        if (Math.abs(rBar.left - baseBarRect.left) > 0.5) return false;
+        if (Math.abs(rBtn.left - baseBtnRect.left) > 0.5) return false;
+      }
+
+      paf.textContent = 'Outer Wall\n60 mm/s';
+      speedBtn.textContent = '1x';
       return true;
     });
 

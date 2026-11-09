@@ -299,6 +299,7 @@ function updateNozzleFromDrawState(state) {
     } else {
       pafText.textContent = `${roleName}\n${spd} mm/s`; // clean line break inside the badge
     }
+    updateOverflowFade(pafText);
     pafDot.style.background = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
   }
 
@@ -441,6 +442,9 @@ window.addEventListener('orientationchange', () => setTimeout(handleViewportResi
 function updateOverflowFade(el) {
   if (!el) return;
   el.classList.toggle('fade-overflow', el.scrollWidth > el.clientWidth + 1);
+}
+if (typeof window !== 'undefined') {
+  window.updateOverflowFade = updateOverflowFade;
 }
 function refreshOverflowFades() {
   updateOverflowFade(document.getElementById('paf-text'));
@@ -1562,7 +1566,7 @@ function decodeVectraCoreQuinticPacket108(view, offset) {
     endE: (area0 > 1e-6) ? 1.0 : 0.0,
     targetFeedrate: (speed > 0) ? speed : 50.0,
     nominalWidth: 0.42,
-    nominalHeight: area0 > 0 ? Math.max(0.08, area0 / 0.42) : 0.20,
+    nominalHeight: area0 > 0 ? Math.max(0.04, area0 / 0.42) : 0.20,
     nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
     partFanPwm,
     roleCode,
@@ -1872,7 +1876,7 @@ function getLayerMoves(layerIdx) {
         nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
         partFanPwm,
         nominalWidthMm: isExtrude ? 0.42 : 0,
-        nominalHeightMm: area0 > 0 ? Math.max(0.08, area0 / 0.42) : (isExtrude ? 0.20 : 0),
+        nominalHeightMm: area0 > 0 ? Math.max(0.04, area0 / 0.42) : (isExtrude ? 0.20 : 0),
         durationS,
         ffFlags
       });
@@ -2200,12 +2204,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         hEff = hNom * 0.98;
       }
 
-      // Brick stacked perimeter radial offset: alternates radial offset across layers for interlocking keys
+      // Brick stacked perimeter: slightly wider extrusion for interlocking bonding, zero centerline shift
       let staggerX = 0, staggerY = 0;
       if (move.ffFlags && (move.ffFlags & 0x08)) {
-        const stagger = (layerIdx % 2 === 0 ? 0.035 : -0.035);
-        staggerX = stagger * nx;
-        staggerY = stagger * ny;
+        wEff *= 1.04;
       }
 
       let subSegs = [];
@@ -2268,15 +2270,15 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           const seg_y2 = rawSeg.y1 + rawDy * f2;
           const seg_z2 = rawSeg.z1 + rawDz * f2;
 
-          const v1x = seg_x1 + w2 * snx, v1y = seg_y1 + w2 * sny, v1z = seg_z1 + h2;
-          const v2x = seg_x1 - w2 * snx, v2y = seg_y1 - w2 * sny, v2z = seg_z1 + h2;
-          const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2 + h2;
-          const v4x = seg_x2 - w2 * snx, v4y = seg_y2 - w2 * sny, v4z = seg_z2 + h2;
+          const v1x = seg_x1 + w2 * snx, v1y = seg_y1 + w2 * sny, v1z = seg_z1;
+          const v2x = seg_x1 - w2 * snx, v2y = seg_y1 - w2 * sny, v2z = seg_z1;
+          const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2;
+          const v4x = seg_x2 - w2 * snx, v4y = seg_y2 - w2 * sny, v4z = seg_z2;
 
-          const v5x = seg_x1 + wBot2 * snx, v5y = seg_y1 + wBot2 * sny, v5z = seg_z1 - h2;
-          const v6x = seg_x1 - wBot2 * snx, v6y = seg_y1 - wBot2 * sny, v6z = seg_z1 - h2;
-          const v7x = seg_x2 + wBot2 * snx, v7y = seg_y2 + wBot2 * sny, v7z = seg_z2 - h2;
-          const v8x = seg_x2 - wBot2 * snx, v8y = seg_y2 - wBot2 * sny, v8z = seg_z2 - h2;
+          const v5x = seg_x1 + wBot2 * snx, v5y = seg_y1 + wBot2 * sny, v5z = Math.max(0.0, seg_z1 - hEff);
+          const v6x = seg_x1 - wBot2 * snx, v6y = seg_y1 - wBot2 * sny, v6z = Math.max(0.0, seg_z1 - hEff);
+          const v7x = seg_x2 + wBot2 * snx, v7y = seg_y2 + wBot2 * sny, v7z = Math.max(0.0, seg_z2 - hEff);
+          const v8x = seg_x2 - wBot2 * snx, v8y = seg_y2 - wBot2 * sny, v8z = Math.max(0.0, seg_z2 - hEff);
 
           // Tri 1 & 2: Top Face (Flat Land)
           extPos.push(
@@ -2541,9 +2543,17 @@ function updateLayerDisplay(layerIdx) {
 // (#paf-text) — no centered overlay and no corner pill anymore; the 3D render
 // itself shows progress (layers appear live, slider thumb rides upward).
 function showLoading(msg) {
-  window.__statusOverride = msg;
+  const raw = msg || 'Loading...';
+  const formatted = String(raw).split('\n').map(l => l.replace(/ /g, '\u00A0')).join('\n');
+  window.__statusOverride = formatted;
   const el = document.getElementById('paf-text');
-  if (el) el.textContent = msg;
+  if (el) {
+    el.textContent = formatted;
+    updateOverflowFade(el);
+  }
+}
+if (typeof window !== 'undefined') {
+  window.showLoading = showLoading;
 }
 function hideLoading() {
   window.__statusOverride = null;
@@ -2908,7 +2918,10 @@ function estLayerCount(zMin, zMax, h) {
 // Slicing badge text: exactly two lines — "slicing" over the model name
 // (extension stripped; long names fade out via the CSS gradient mask).
 function sliceBadgeText(name) {
-  return 'slicing\n' + String(name).replace(/\.stl$/i, '');
+  return 'slicing\n' + String(name).replace(/\s*\(server default\)$/i, '').replace(/\.stl$/i, '');
+}
+if (typeof window !== 'undefined') {
+  window.sliceBadgeText = sliceBadgeText;
 }
 
 // Pre-size the viewer for the slice: layer slider max + HUD, before any .vir exists.
