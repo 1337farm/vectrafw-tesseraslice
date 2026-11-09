@@ -175,5 +175,59 @@ check('#paf-text has fixed 18ch width and tabular-nums',
 check('#btn-speed-toggle has fixed 44px width',
   /id="btn-speed-toggle"[\s\S]*?width:44px;\s*min-width:44px;\s*max-width:44px;/.test(html));
 
+// Playback Loop button & accelerated volumetric rendering (CLAIM-234)
+check('index.html has #btn-loop-toggle in playback-bar',
+  /<div id="playback-bar"[\s\S]*?id="btn-loop-toggle"[\s\S]*?<\/div>/.test(html));
+check('#btn-loop-toggle has class playback-btn and aria-label',
+  /id="btn-loop-toggle"[^>]*class="playback-btn"[^>]*aria-label="Loop Playback"/.test(html) ||
+  /class="playback-btn"[^>]*id="btn-loop-toggle"[^>]*aria-label="Loop Playback"/.test(html));
+check('Playback controller defines isLooping and toggleLoop',
+  /const Playback = \{[\s\S]*?isLooping:\s*false[\s\S]*?toggleLoop\(\)/.test(js));
+check('Playback.toggleLoop toggles isLooping and updates aria-pressed and active class',
+  /toggleLoop\(\)\s*\{[\s\S]*?this\.isLooping\s*=\s*!this\.isLooping[\s\S]*?classList\.toggle\('active',\s*this\.isLooping\)[\s\S]*?setAttribute\('aria-pressed',\s*this\.isLooping\s*\?\s*'true'\s*:\s*'false'\)/.test(js));
+
+(function () {
+  const playbackMatch = js.match(/const Playback = \{[\s\S]*?\n\};/);
+  if (playbackMatch) {
+    let mockAria = null;
+    let mockClass = null;
+    const mockDoc = {
+      getElementById(id) {
+        if (id === 'btn-loop-toggle') {
+          return {
+            classList: {
+              toggle(cls, val) { mockClass = val ? cls : null; }
+            },
+            setAttribute(name, val) {
+              if (name === 'aria-pressed') mockAria = val;
+            }
+          };
+        }
+        return null;
+      }
+    };
+    const fn = new Function('document', 'Telemetry', 'requestRender', playbackMatch[0] + '; return Playback;');
+    const pb = fn(mockDoc, { log() {} }, () => {});
+    check('Playback initial isLooping is false', pb.isLooping === false);
+    pb.toggleLoop();
+    check('Playback.toggleLoop sets isLooping true, aria-pressed true, active class',
+      pb.isLooping === true && mockAria === 'true' && mockClass === 'active');
+    pb.toggleLoop();
+    check('Playback.toggleLoop sets isLooping false, aria-pressed false',
+      pb.isLooping === false && mockAria === 'false' && mockClass === null);
+  } else {
+    check('Playback controller extracted', false);
+  }
+})();
+
+check('buildLayerVolumetricMesh accepts subdivide parameter and returns isSubdivided flag',
+  /function buildLayerVolumetricMesh\([^)]*subdivide\s*=\s*false\)[\s\S]*isSubdivided:\s*Boolean\(subdivide\)/.test(js));
+check('buildToolpathMeshes passes wantSubdiv based on layer 0 or intra ratio / playback',
+  /const wantSubdiv\s*=\s*\(l\s*===\s*0\)\s*\|\|\s*\(l\s*===\s*maxLayerIdx\s*&&\s*\(intraLayerRatio\s*<\s*0\.999\s*\|\|\s*Playback\.isPlaying\)\)/.test(js));
+check('applyLayerProgress on-demand rebuilds non-subdivided layer when scrubbing or playing',
+  /applyLayerProgress\(curLayer,\s*intraRatio\)[\s\S]*wantSubdiv[\s\S]*!cachedLayerMeshes\[curLayer\]\.isSubdivided[\s\S]*buildLayerVolumetricMesh\(curLayer,[\s\S]*true\)/.test(js));
+check('updatePeakSpeedHUD samples packets with step = totalP / 4000',
+  /updatePeakSpeedHUD\(\)[\s\S]*Math\.max\(1,\s*Math\.floor\(totalP\s*\/\s*4000\)\)/.test(js));
+
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
 console.log('PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact');

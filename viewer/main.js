@@ -470,7 +470,26 @@ function updatePlayPauseButton() {
 
 const Playback = {
   isPlaying: false,
+  isLooping: false,
   speedMultiplier: 1.0,
+
+  toggleLoop() {
+    this.isLooping = !this.isLooping;
+    const btn = typeof document !== 'undefined' ? document.getElementById('btn-loop-toggle') : null;
+    if (btn) {
+      btn.classList.toggle('active', this.isLooping);
+      btn.setAttribute('aria-pressed', this.isLooping ? 'true' : 'false');
+    }
+  },
+
+  init() {
+    if (typeof document === 'undefined') return;
+    const btn = document.getElementById('btn-loop-toggle');
+    if (btn && !btn.__loopWired) {
+      btn.__loopWired = true;
+      btn.addEventListener('click', () => this.toggleLoop());
+    }
+  },
 
   setSpeed(v) {
     this.speedMultiplier = Math.max(0.1, Math.min(10.0, v));
@@ -489,8 +508,12 @@ const Playback = {
       let curL = parseInt(layerSlider.value);
       let curI = parseFloat(intraSlider.value);
       const maxL = parseInt(layerSlider.max);
-      // Rewind to start if at the end of the entire print
-      if (curL >= maxL && curI >= 999) {
+      // Rewind to start if at the end of the entire print, or if looping and at end of layer
+      if (this.isLooping && curI >= 999) {
+        curI = 0;
+        intraSlider.value = 0;
+        applyLayerProgress(curL, 0);
+      } else if (curL >= maxL && curI >= 999) {
         curL = 0;
         curI = 0;
         layerSlider.value = 0;
@@ -511,6 +534,10 @@ const Playback = {
           document.getElementById('layer-range-display').textContent = curL;
           updateLayerDisplay(curL);
           buildToolpathMeshes(curL, 0);
+        } else {
+          curI = 0;
+          intraSlider.value = 0;
+          applyLayerProgress(curL, 0);
         }
       }
     }
@@ -534,6 +561,17 @@ const Playback = {
     curIntra += deltaIntra;
 
     if (curIntra >= 1000) {
+      if (this.isLooping) {
+        curIntra = 0;
+        intraSlider.value = 0;
+        document.getElementById('play-progress-display').textContent = '0%';
+        if (typeof window !== 'undefined' && window.applyLayerProgress) {
+          window.applyLayerProgress(curLayer, 0);
+        } else {
+          applyLayerProgress(curLayer, 0);
+        }
+        return;
+      }
       if (curLayer < parseInt(layerSlider.max)) {
         curLayer++;
         curIntra = 0;
@@ -555,6 +593,10 @@ const Playback = {
     applyLayerProgress(curLayer, curIntra / 1000.0);
   }
 };
+if (typeof window !== 'undefined') {
+  window.Playback = Playback;
+}
+Playback.init();
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -627,6 +669,20 @@ function invalidateLayerMeshCache() {
   currentToolpathGroup = new THREE.Group();
   if (scene) scene.add(currentToolpathGroup);
   cachedLayerMeshes = [];
+}
+
+function disposeLayerMeshEntry(entry) {
+  if (!entry) return;
+  if (entry.group) {
+    if (currentToolpathGroup) currentToolpathGroup.remove(entry.group);
+    entry.group.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+  }
 }
 let parsedLayers = [];
 let allMoves = [];
@@ -1950,11 +2006,21 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
   const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
   // Build top layer immediately
-  if (maxLayerIdx >= 0 && maxLayerIdx < parsedLayers.length && !cachedLayerMeshes[maxLayerIdx]) {
-    const entry = buildLayerVolumetricMesh(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
-    if (entry) {
-      currentToolpathGroup.add(entry.group);
-      cachedLayerMeshes[maxLayerIdx] = entry;
+  if (maxLayerIdx >= 0 && maxLayerIdx < parsedLayers.length) {
+    const wantSubdiv = (maxLayerIdx === 0) || (intraLayerRatio < 0.999 || Playback.isPlaying);
+    if (!cachedLayerMeshes[maxLayerIdx]) {
+      const entry = buildLayerVolumetricMesh(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
+      if (entry) {
+        currentToolpathGroup.add(entry.group);
+        cachedLayerMeshes[maxLayerIdx] = entry;
+      }
+    } else if (wantSubdiv && !cachedLayerMeshes[maxLayerIdx].isSubdivided) {
+      disposeLayerMeshEntry(cachedLayerMeshes[maxLayerIdx]);
+      const entry = buildLayerVolumetricMesh(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
+      if (entry) {
+        currentToolpathGroup.add(entry.group);
+        cachedLayerMeshes[maxLayerIdx] = entry;
+      }
     }
   }
 
@@ -1967,8 +2033,16 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
 
   for (let i = 0; i < buildOrder.length; i++) {
     const l = buildOrder[i];
+    const wantSubdiv = (l === 0) || (l === maxLayerIdx && (intraLayerRatio < 0.999 || Playback.isPlaying));
     if (!cachedLayerMeshes[l]) {
-      const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
+      const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
+      if (entry) {
+        currentToolpathGroup.add(entry.group);
+        cachedLayerMeshes[l] = entry;
+      }
+    } else if (wantSubdiv && !cachedLayerMeshes[l].isSubdivided) {
+      disposeLayerMeshEntry(cachedLayerMeshes[l]);
+      const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[l] = entry;
@@ -2001,8 +2075,16 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
       const t0 = performance.now();
       while (curI < buildOrder.length && performance.now() - t0 < 8.0) {
         const curL = buildOrder[curI];
+        const wantSubdiv = (curL === 0) || (curL === maxLayerIdx && (intraLayerRatio < 0.999 || Playback.isPlaying));
         if (!cachedLayerMeshes[curL]) {
-          const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp);
+          const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
+          if (entry) {
+            currentToolpathGroup.add(entry.group);
+            cachedLayerMeshes[curL] = entry;
+          }
+        } else if (wantSubdiv && !cachedLayerMeshes[curL].isSubdivided) {
+          disposeLayerMeshEntry(cachedLayerMeshes[curL]);
+          const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
           if (entry) {
             currentToolpathGroup.add(entry.group);
             cachedLayerMeshes[curL] = entry;
@@ -2059,6 +2141,32 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
 
 function applyLayerProgress(curLayer, intraRatio) {
   if (cachedLayerMeshes[curLayer]) {
+    const wantSubdiv = (intraRatio < 0.999 || Playback.isPlaying);
+    if (wantSubdiv && !cachedLayerMeshes[curLayer].isSubdivided) {
+      const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
+      const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
+      const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : true;
+      const vis = {
+        outerWall: document.getElementById('chk-outer-wall').checked,
+        innerWall: document.getElementById('chk-inner-wall').checked,
+        infill: document.getElementById('chk-infill').checked,
+        solidSkin: document.getElementById('chk-solid-skin').checked,
+        bridge: document.getElementById('chk-bridge').checked,
+        overhang: document.getElementById('chk-overhang') ? document.getElementById('chk-overhang').checked : true,
+        support: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+        skirt: document.getElementById('chk-support') ? document.getElementById('chk-support').checked : true,
+        travel: document.getElementById('chk-travel').checked
+      };
+      const nozzleTemp = parseFloat(document.getElementById('input-nozzle-temp').value) || 215;
+      const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
+
+      disposeLayerMeshEntry(cachedLayerMeshes[curLayer]);
+      const entry = buildLayerVolumetricMesh(curLayer, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
+      if (entry) {
+        currentToolpathGroup.add(entry.group);
+        cachedLayerMeshes[curLayer] = entry;
+      }
+    }
     const top = cachedLayerMeshes[curLayer];
     const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
     const state = computeLayerDrawState(top, intraRatio);
@@ -2080,11 +2188,17 @@ function applyLayerProgress(curLayer, intraRatio) {
     window.Emulator.stepHardwareInTheLoop(curLayer, intraRatio);
   }
 }
+if (typeof window !== 'undefined') {
+  window.applyLayerProgress = applyLayerProgress;
+}
 
-function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp) {
+function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, subdivide = false) {
   if (layerIdx >= parsedLayers.length) return null;
   const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) return null;
+
+  let MAX_SUBSEG_MM = 0.4;
+  if (!subdivide) MAX_SUBSEG_MM = 1e9;
 
   const layerGroup = new THREE.Group();
 
@@ -2100,6 +2214,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const moveCumDuration = new Float64Array(moves.length);
   let cumDur = 0.0;
 
+  const tmpColor = new THREE.Color();
   for (let m = 0; m < moves.length; m++) {
     const move = moves[m];
     const dx0 = move.x2 - move.x1, dy0 = move.y2 - move.y1, dz0 = move.z2 - move.z1;
@@ -2108,7 +2223,6 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     cumDur += mDur;
 
     const processMove = () => {
-      const MAX_SUBSEG_MM = 0.4;
       if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
         if (!vis.travel) return;
         const tSteps = Math.max(1, Math.ceil(len0 / MAX_SUBSEG_MM));
@@ -2133,7 +2247,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       if (move.role === 'support' && vis.support !== undefined && !vis.support) return;
       if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) return;
 
-      let c = new THREE.Color();
+      let c = tmpColor;
       switch (currentRenderMode) {
         case 'speed':
           c = getSpeedColor(move.f / 60.0, 300);
@@ -2145,11 +2259,13 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           c = getFanColor(move.fanPwm || 0);
           break;
         case 'height':
-          c.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
+          tmpColor.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
+          c = tmpColor;
           break;
         case 'acceleration':
           const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
-          c.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+          tmpColor.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+          c = tmpColor;
           break;
         case 'healing':
           c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85);
@@ -2376,7 +2492,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     moveCumExtrusionVerts,
     moveCumTravelVerts,
     moveCumDuration,
-    totalDuration: Math.max(0.001, cumDur)
+    totalDuration: Math.max(0.001, cumDur),
+    isSubdivided: Boolean(subdivide)
   };
 }
 
@@ -2456,7 +2573,8 @@ function updatePeakSpeedHUD() {
   if (virContainerContext) {
     const { dataView, bytes, packetStartOffset } = virContainerContext;
     const totalP = (virContainerContext.totalPackets !== undefined) ? virContainerContext.totalPackets : 0;
-    for (let p = 0; p < totalP; p++) {
+    const step = Math.max(1, Math.floor(totalP / 4000));
+    for (let p = 0; p < totalP; p += step) {
       const off = packetStartOffset + p * 132;
       if (off + 108 > bytes.length) break;
       const ticks = dataView.getUint16(off + 100, true);
@@ -2829,6 +2947,14 @@ const playBtn = document.getElementById('btn-play-pause');
 playBtn.addEventListener('click', () => {
   Playback.toggle();
 });
+
+const loopBtn = document.getElementById('btn-loop-toggle');
+if (loopBtn && !loopBtn.__loopWired) {
+  loopBtn.__loopWired = true;
+  loopBtn.addEventListener('click', () => {
+    Playback.toggleLoop();
+  });
+}
 
 const speedBtn = document.getElementById('btn-speed-toggle');
 const speedPanel = document.getElementById('speed-slider-panel');

@@ -50,9 +50,9 @@ function freePort() {
   });
 }
 
-function httpJSON(port, p) {
+function httpJSON(port, p, host = '127.0.0.1') {
   return new Promise((res, rej) => {
-    http.get({ host: '127.0.0.1', port, path: p, timeout: 10000 }, (r) => {
+    http.get({ host, port, path: p, timeout: 10000 }, (r) => {
       let b = '';
       r.on('data', (c) => (b += c));
       r.on('end', () => { try { res(JSON.parse(b)); } catch (e) { res(null); } });
@@ -60,7 +60,7 @@ function httpJSON(port, p) {
   });
 }
 
-async function runViewport(browser, port, vp) {
+async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = null) {
   const result = {
     viewport: vp.name, size: `${vp.width}x${vp.height}`,
     ready: false, layers: 0, sliderOk: false, stepOk: false,
@@ -78,7 +78,8 @@ async function runViewport(browser, port, vp) {
     if (r.status() >= 400 && !r.url().endsWith('favicon.ico')) result.failedRequests.push(r.url() + ' :: HTTP ' + r.status());
   });
   try {
-    await page.goto(`http://127.0.0.1:${port}/viewer/`, { waitUntil: 'load', timeout: 60000 });
+    const gotoUrl = targetUrl || `http://${host}:${port}/viewer/`;
+    await page.goto(gotoUrl, { waitUntil: 'load', timeout: 60000 });
     await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
     const ready = await page.evaluate(() => window.__viewerReady);
     result.ready = true;
@@ -208,8 +209,49 @@ async function runViewport(browser, port, vp) {
         if (Math.abs(rBtn.left - baseBtnRect.left) > 0.5) return false;
       }
 
+      // Also test loop toggle stability
+      const loopBtn = document.getElementById('btn-loop-toggle');
+      if (loopBtn) {
+        loopBtn.click();
+        const rBar1 = bar.getBoundingClientRect();
+        if (Math.abs(rBar1.width - baseBarRect.width) > 0.5) return false;
+        loopBtn.click();
+        const rBar2 = bar.getBoundingClientRect();
+        if (Math.abs(rBar2.width - baseBarRect.width) > 0.5) return false;
+      }
+
       paf.textContent = 'Outer Wall\n60 mm/s';
       speedBtn.textContent = '1x';
+      return true;
+    });
+
+    // Verify #btn-loop-toggle presence and toggle behavior
+    result.loopToggleWorking = await page.evaluate(() => {
+      const loopBtn = document.getElementById('btn-loop-toggle');
+      const bar = document.getElementById('playback-bar');
+      if (!loopBtn || !bar) return false;
+      const initialBarRect = bar.getBoundingClientRect();
+
+      // Check initial state
+      const initialPressed = loopBtn.getAttribute('aria-pressed');
+      if (initialPressed !== 'false') return false;
+
+      // Click to toggle on
+      loopBtn.click();
+      const pressedAfterClick = loopBtn.getAttribute('aria-pressed');
+      const hasActiveClass = loopBtn.classList.contains('active');
+      const barRectAfterOn = bar.getBoundingClientRect();
+      if (pressedAfterClick !== 'true' || !hasActiveClass) return false;
+      if (Math.abs(barRectAfterOn.width - initialBarRect.width) > 0.5) return false;
+
+      // Click to toggle off
+      loopBtn.click();
+      const pressedAfterSecondClick = loopBtn.getAttribute('aria-pressed');
+      const hasNoActiveClass = !loopBtn.classList.contains('active');
+      const barRectAfterOff = bar.getBoundingClientRect();
+      if (pressedAfterSecondClick !== 'false' || hasNoActiveClass === false) return false;
+      if (Math.abs(barRectAfterOff.width - initialBarRect.width) > 0.5) return false;
+
       return true;
     });
 
@@ -247,7 +289,7 @@ async function runViewport(browser, port, vp) {
   }
   await ctx.close();
   result.pass = result.ready && result.sliderOk && result.stepOk && result.probeLogged && result.reloadReady &&
-                result.playbackBarStable &&
+                result.playbackBarStable && result.loopToggleWorking &&
                 result.sweepClicks > 0 && result.sweepToggles >= 0 && result.sweepSliders > 0 &&
                 result.pageErrors.length === 0 && result.consoleErrors.length === 0 && result.failedRequests.length === 0 &&
                 (result.slicedClientErrors === undefined || result.slicedClientErrors === 0) &&
@@ -256,21 +298,34 @@ async function runViewport(browser, port, vp) {
 }
 
 (async () => {
-  const port = await freePort();
-  const server = spawn('python3', [path.join(ROOT, 'tools/serve.py'), '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
+  let port;
+  let server = null;
+  let host = '127.0.0.1';
+  let targetUrl = null;
+
+  if (process.argv[2] && process.argv[2].startsWith('http')) {
+    const parsed = new URL(process.argv[2]);
+    host = parsed.hostname;
+    port = parsed.port ? parseInt(parsed.port, 10) : (parsed.protocol === 'https:' ? 443 : 80);
+    targetUrl = parsed.href;
+  } else {
+    port = await freePort();
+    server = spawn('python3', [path.join(ROOT, 'tools/serve.py'), '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
+  }
+
   const summary = { ts: new Date().toISOString(), port, pass: false, viewports: [] };
   let browser = null;
   try {
     for (let i = 0; i < 60; i++) {
-      try { await httpJSON(port, '/api/slice/status'); break; } catch (e) { await new Promise((r) => setTimeout(r, 500)); }
+      try { await httpJSON(port, '/api/slice/status', host); break; } catch (e) { await new Promise((r) => setTimeout(r, 500)); }
     }
     browser = await chromium.launch({
       args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
     });
     for (const vp of VIEWPORTS) {
-      const r = await runViewport(browser, port, vp);
+      const r = await runViewport(browser, port, vp, host, targetUrl);
       summary.viewports.push(r);
-      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} reload=${r.reloadReady} layers=${r.layers} barStable=${r.playbackBarStable} sliderOk=${r.sliderOk} stepOk=${r.stepOk} sweep=${r.sweepClicks}c/${r.sweepToggles}t/${r.sweepSliders}s probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
+      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} reload=${r.reloadReady} layers=${r.layers} barStable=${r.playbackBarStable} loopOk=${r.loopToggleWorking} sliderOk=${r.sliderOk} stepOk=${r.stepOk} sweep=${r.sweepClicks}c/${r.sweepToggles}t/${r.sweepSliders}s probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
       if (!r.pass) {
         r.pageErrors.slice(0, 5).forEach((e) => console.log('  pageerror: ' + e));
         r.consoleErrors.slice(0, 5).forEach((e) => console.log('  console.error: ' + e));
@@ -283,7 +338,7 @@ async function runViewport(browser, port, vp) {
     summary.pass = false;
   } finally {
     if (browser) await browser.close();
-    server.kill();
+    if (server) server.kill();
   }
   const logDir = path.join(ROOT, 'target', 'logs');
   fs.mkdirSync(logDir, { recursive: true });

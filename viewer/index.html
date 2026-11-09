@@ -692,6 +692,16 @@
       display: block;
       fill: currentColor;
     }
+    .playback-btn.active {
+      background: rgba(0, 210, 106, 0.22);
+      border-color: var(--accent);
+      color: var(--accent);
+      box-shadow: 0 0 10px rgba(0, 210, 106, 0.28);
+    }
+    #btn-loop-toggle svg {
+      fill: none;
+      stroke: currentColor;
+    }
     .playback-btn:hover { background: var(--accent); color: #0c1a10; }
 
     #playback-active-feature {
@@ -794,7 +804,7 @@
         bottom: 10px;
         padding: 4px 8px;
         gap: 6px;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         justify-content: center;
         max-width: 96vw;
       }
@@ -805,9 +815,9 @@
         font-size: 0.78rem;
       }
       #playback-active-feature {
-        width: 150px;
-        min-width: 150px;
-        max-width: 150px;
+        width: 148px;
+        min-width: 148px;
+        max-width: 148px;
         height: 30px;
         min-height: 30px;
       }
@@ -926,7 +936,7 @@
       get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
     });
   </script>
-  <script src="./main.js?v=232" defer></script>
+  <script src="./main.js?v=234" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1344,6 +1354,9 @@
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
         <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:44px; min-width:44px; max-width:44px; padding:0 6px; border-radius:12px; font-size:0.7rem; font-weight:600; font-variant-numeric:tabular-nums;">1x</button>
+        <button class="playback-btn" id="btn-loop-toggle" title="Loop Playback" aria-label="Loop Playback" aria-pressed="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+        </button>
         <div id="playback-active-feature">
           <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
           <span id="paf-text">Outer Wall&#10;60 mm/s</span>
