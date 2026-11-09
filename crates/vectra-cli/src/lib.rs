@@ -896,7 +896,6 @@ where
         pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
 
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
-        let prev_layer_exit = pipeline.last_layer_exit_xy;
 
         let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
             contours,
@@ -928,60 +927,7 @@ where
             });
         }
 
-        let raw_layer_ids: Vec<tessera_slicer::ecs_world::EntityId> = pipeline
-            .world
-            .perimeters
-            .iter()
-            .filter(|(_, m)| m.layer_index == layer_idx)
-            .map(|(id, _)| *id)
-            .collect();
-        let sorted_layer_ids = pipeline.world.topological_sort_entities(&raw_layer_ids);
-
-        let mut unoptimized_beads = Vec::new();
-        for id in sorted_layer_ids {
-            if let Some(bead) = pipeline.world.beads.get(&id) {
-                unoptimized_beads.push(bead.clone());
-            }
-        }
-        let layer_beads_for_this_layer = if pipeline.profile.enable_travel_opt {
-            let planner = tessera_slicer::travel_planner::TravelPlanner::new(
-                tessera_slicer::travel_planner::TravelPlannerConfig::new_default(),
-            );
-            let mut groups: Vec<Vec<_>> =
-                vec![Vec::new(); tessera_slicer::pipeline::PRINT_ORDER_PHASES];
-            for bead in unoptimized_beads {
-                groups[tessera_slicer::pipeline::print_order_rank(bead.role_tag) as usize]
-                    .push(bead);
-            }
-
-            let mut ordered = Vec::new();
-            let mut current_exit = prev_layer_exit;
-            for group in groups {
-                if !group.is_empty() {
-                    let r = planner.plan_layer_travel_from(&group, contours, current_exit);
-                    if let Some(last_b) = r.ordered_beads.last() {
-                        if let Some(last_v) = last_b.vertices.last() {
-                            current_exit = Some([last_v.x, last_v.y]);
-                        }
-                    }
-                    ordered.extend(r.ordered_beads);
-                }
-            }
-            pipeline.last_layer_exit_xy = current_exit;
-            ordered
-        } else {
-            // Match the packet order used by the slicer: the phases in
-            // `print_order_rank` (purge/adhesion -> walls -> infill -> skin ->
-            // ironing -> support). Skin anchors into a wall that is already down,
-            // including the walls that bound engraved text.
-            let mut groups: Vec<Vec<_>> =
-                vec![Vec::new(); tessera_slicer::pipeline::PRINT_ORDER_PHASES];
-            for bead in unoptimized_beads {
-                groups[tessera_slicer::pipeline::print_order_rank(bead.role_tag) as usize]
-                    .push(bead);
-            }
-            groups.into_iter().flatten().collect()
-        };
+        let layer_beads_for_this_layer = core::mem::take(&mut pipeline.last_ordered_layer_beads);
 
         let current_layer = tessera_export::LayerBeads {
             layer_index: layer_idx,

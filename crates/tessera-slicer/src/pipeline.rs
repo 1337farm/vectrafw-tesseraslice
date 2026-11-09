@@ -139,9 +139,19 @@ fn polyline_intrudes_into(
     if n < 2 || other.vertices.len() < 3 {
         return false;
     }
+    let other_bounds = ContourBounds::of(other);
+    let poly_bounds = ContourBounds::of(poly);
+    if poly_bounds.max_x < other_bounds.min_x - clearance_mm
+        || poly_bounds.min_x > other_bounds.max_x + clearance_mm
+        || poly_bounds.max_y < other_bounds.min_y - clearance_mm
+        || poly_bounds.min_y > other_bounds.max_y + clearance_mm
+    {
+        return false;
+    }
     let limit_sq = clearance_mm * clearance_mm;
     let clearly_inside = |p: [f64; 2]| -> bool {
-        point_in_polygon_vertices(p[0], p[1], &other.vertices)
+        other_bounds.contains(p, 0.0)
+            && point_in_polygon_vertices(p[0], p[1], &other.vertices)
             && min_dist_sq_to_polygon_boundary(p[0], p[1], &other.vertices) > limit_sq
     };
     for i in 0..n {
@@ -168,8 +178,15 @@ fn polyline_leaves_contour(
     if n < 2 || container.vertices.len() < 3 {
         return false;
     }
+    let container_bounds = ContourBounds::of(container);
     let limit_sq = clearance_mm * clearance_mm;
     let clearly_outside = |p: [f64; 2]| -> bool {
+        if !container_bounds.contains(p, 0.0) {
+            if !container_bounds.contains(p, clearance_mm) {
+                return true;
+            }
+            return min_dist_sq_to_polygon_boundary(p[0], p[1], &container.vertices) > limit_sq;
+        }
         !point_in_polygon_vertices(p[0], p[1], &container.vertices)
             && min_dist_sq_to_polygon_boundary(p[0], p[1], &container.vertices) > limit_sq
     };
@@ -463,19 +480,38 @@ fn bead_inside_solid(
     if contours.is_empty() || bead.vertices.len() < 2 {
         return true;
     }
+    let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+    bead_inside_solid_with_bounds(bead, contours, &bounds, clearance_mm)
+}
+
+fn bead_inside_solid_with_bounds(
+    bead: &ExtrusionBeadComponent,
+    contours: &[PolygonContour2D],
+    bounds: &[ContourBounds],
+    clearance_mm: f64,
+) -> bool {
+    if generating_pass_role_exempt(bead.role_tag) {
+        return true;
+    }
+    if contours.is_empty() || bead.vertices.len() < 2 {
+        return true;
+    }
     let limit_sq = clearance_mm * clearance_mm;
     let clearly_outside_solid = |p: [f64; 2]| -> bool {
-        let near_boundary = contours
-            .iter()
-            .any(|c| min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) < limit_sq);
-        if near_boundary {
+        let mut depth = 0usize;
+        for (i, c) in contours.iter().enumerate() {
+            if bounds[i].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices) {
+                depth += 1;
+            }
+        }
+        if depth % 2 != 0 {
             return false;
         }
-        let depth = contours
-            .iter()
-            .filter(|c| point_in_polygon_vertices(p[0], p[1], &c.vertices))
-            .count();
-        depth % 2 == 0
+        let near_boundary = contours.iter().enumerate().any(|(i, c)| {
+            bounds[i].contains(p, clearance_mm)
+                && min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) < limit_sq
+        });
+        !near_boundary
     };
     for w in bead.vertices.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -814,6 +850,8 @@ pub struct TesseraStreamingPipeline {
     /// (vectra-cli examples) should surface this as a warning; it is a caller-fidelity signal,
     /// not a classifier bug. Reset at the start of each layer.
     pub fallback_lookahead_used: bool,
+    /// Ordered extrusion beads compiled into packets on the most recent layer.
+    pub last_ordered_layer_beads: Vec<ExtrusionBeadComponent>,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -843,6 +881,7 @@ impl TesseraStreamingPipeline {
             last_seam_xy: None,
             seam_policy: SeamPolicy::default(),
             fallback_lookahead_used: false,
+            last_ordered_layer_beads: Vec::new(),
         }
     }
 
@@ -977,6 +1016,21 @@ impl TesseraStreamingPipeline {
         contours: &[PolygonContour2D],
     ) -> bool {
         if bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
+            world.spawn_perimeter(meta, bead);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn spawn_bead_if_inside_solid_with_bounds(
+        world: &mut SliceWorld,
+        meta: PerimeterLoopComponent,
+        bead: ExtrusionBeadComponent,
+        contours: &[PolygonContour2D],
+        bounds: &[ContourBounds],
+    ) -> bool {
+        if bead_inside_solid_with_bounds(&bead, contours, bounds, GENERATING_PASS_CLEARANCE_MM) {
             world.spawn_perimeter(meta, bead);
             true
         } else {
@@ -1160,6 +1214,7 @@ impl TesseraStreamingPipeline {
         let layer_entities = self.world.topological_sort_entities(&raw_layer_entities);
 
         let mut packets = Vec::new();
+        self.last_ordered_layer_beads.clear();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
             let mut groups: [Vec<ExtrusionBeadComponent>; 12] = [const { Vec::new() }; 12];
@@ -1174,6 +1229,7 @@ impl TesseraStreamingPipeline {
                 }
                 let report = planner.plan_layer_travel_from(group.as_slice(), &[], self.last_layer_exit_xy);
                 for bead in &report.ordered_beads {
+                    self.last_ordered_layer_beads.push(bead.clone());
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
@@ -1196,6 +1252,7 @@ impl TesseraStreamingPipeline {
             }
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
+                    self.last_ordered_layer_beads.push(bead.clone());
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
@@ -1227,13 +1284,11 @@ impl TesseraStreamingPipeline {
         &mut self,
         layer_index: u32,
         contours: &[PolygonContour2D],
-        depths: &[usize],
+        region: &SolidRegion<'_>,
     ) {
         if contours.is_empty() {
             return;
         }
-
-        let region = SolidRegion::with_nesting(contours, depths);
 
         // Compute mesh cross-section bbox from contours for a final safety clamp.
         // This catches any wall offset drift that slips through the SolidRegion clip.
@@ -1275,7 +1330,7 @@ impl TesseraStreamingPipeline {
                 || tag.starts_with("Ironing::");
 
             let pieces: Vec<ExtrusionBeadComponent> = if solid_clip {
-                let p = clip_bead_with_region(&bead, &region);
+                let p = clip_bead_with_region(&bead, region);
                 if p.is_empty() {
                     let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                         + core::mem::size_of::<ExtrusionBeadComponent>()
@@ -1349,7 +1404,7 @@ impl TesseraStreamingPipeline {
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
                     if solid_clip {
-                        let re_pieces = clip_bead_with_region(&clamped, &region);
+                        let re_pieces = clip_bead_with_region(&clamped, region);
                         if !re_pieces.is_empty() {
                             final_pieces.extend(re_pieces);
                         }
@@ -1728,6 +1783,8 @@ impl TesseraStreamingPipeline {
                     && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0
                 {
                     if let Some(ref prev) = self.previous_contours {
+                        let prev_bounds: Vec<ContourBounds> =
+                            prev.iter().map(ContourBounds::of).collect();
                         let cfg = &self.profile.overhang_wall_config;
                         let threshold_angle = cfg.overhanging_wall_angle_deg;
                         let n_pts = poly.vertices.len();
@@ -1745,9 +1802,10 @@ impl TesseraStreamingPipeline {
                                     + (p1[1] - p0[1]) * (p1[1] - p0[1]),
                             ) as f32;
 
-                            let inside_prev = prev
-                                .iter()
-                                .any(|c| point_in_polygon_vertices(mx, my, &c.vertices));
+                            let inside_prev = prev.iter().enumerate().any(|(ci, c)| {
+                                prev_bounds[ci].contains([mx, my], 0.0)
+                                    && point_in_polygon_vertices(mx, my, &c.vertices)
+                            });
                             if inside_prev {
                                 consecutive_len = 0.0;
                                 continue;
@@ -2127,7 +2185,13 @@ impl TesseraStreamingPipeline {
                         };
                         // BROKEN-005: veto anchored-overshoot strays; the bead is
                         // kept whole or dropped (never trimmed here).
-                        Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
+                        Self::spawn_bead_if_inside_solid_with_bounds(
+                            &mut self.world,
+                            meta,
+                            bead,
+                            contours,
+                            &wall_clip_region.bounds,
+                        );
                     }
                 }
             }
@@ -2368,14 +2432,20 @@ impl TesseraStreamingPipeline {
                         has_lower_neighbor: true,
                     };
                     // BROKEN-005: veto ironing passes that leave the solid.
-                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
+                    Self::spawn_bead_if_inside_solid_with_bounds(
+                        &mut self.world,
+                        meta,
+                        bead,
+                        contours,
+                        &wall_clip_region.bounds,
+                    );
                 }
             }
         }
 
         // Clamp every extrusion path to the actual solid cross-section before DAG
         // ordering and spline encoding.
-        self.clip_layer_beads_to_solid(layer_index, contours, &depths);
+        self.clip_layer_beads_to_solid(layer_index, contours, &wall_clip_region);
 
         // Mesh cross-section bbox (from layer contours) for a final safety clamp
         // on spline packet evaluations, preventing quintic B-spline overshoot
@@ -2406,6 +2476,7 @@ impl TesseraStreamingPipeline {
         let layer_entities = self.world.topological_sort_entities(&raw_layer_entities);
 
         let mut packets = Vec::new();
+        self.last_ordered_layer_beads.clear();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
             // Island-major ordering: group by island_id, then by print-order phase.
@@ -2497,6 +2568,7 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy,
                     );
                     for bead in &report.ordered_beads {
+                        self.last_ordered_layer_beads.push(bead.clone());
                         if let Some(last_v) = bead.vertices.last() {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
@@ -2591,6 +2663,7 @@ impl TesseraStreamingPipeline {
                 if let Some(phases) = island_phase_groups.get(&island) {
                     for id in &phases[phase] {
                         if let Some(bead) = self.world.beads.get(id) {
+                            self.last_ordered_layer_beads.push(bead.clone());
                             if let Some(last_v) = bead.vertices.last() {
                                 self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                             }
@@ -2674,38 +2747,49 @@ impl TesseraStreamingPipeline {
             if role == 6 || role == 8 || role == 9 || role == 10 {
                 continue;
             }
+            let mut clamped = false;
             // Clamp X at u=0 (c0 = poly_x[0])
             let x0 = p.poly_x[0] as f64;
             if x0 < bbox_min_x - BBOX_EPS_MM {
                 p.poly_x[0] = (bbox_min_x - BBOX_EPS_MM) as f32;
+                clamped = true;
             } else if x0 > bbox_max_x + BBOX_EPS_MM {
                 p.poly_x[0] = (bbox_max_x + BBOX_EPS_MM) as f32;
+                clamped = true;
             }
             // Clamp X at u=1 (sum of all coeffs). Adjust poly_x[5] to bring P(1) in bounds.
             let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
             if x1 < bbox_min_x - BBOX_EPS_MM {
                 let deficit = (bbox_min_x - BBOX_EPS_MM) - x1;
                 p.poly_x[5] = (p.poly_x[5] as f64 + deficit) as f32;
+                clamped = true;
             } else if x1 > bbox_max_x + BBOX_EPS_MM {
                 let excess = x1 - (bbox_max_x + BBOX_EPS_MM);
                 p.poly_x[5] = (p.poly_x[5] as f64 - excess) as f32;
+                clamped = true;
             }
             // Same for Y
             let y0 = p.poly_y[0] as f64;
             if y0 < bbox_min_y - BBOX_EPS_MM {
                 p.poly_y[0] = (bbox_min_y - BBOX_EPS_MM) as f32;
+                clamped = true;
             } else if y0 > bbox_max_y + BBOX_EPS_MM {
                 p.poly_y[0] = (bbox_max_y + BBOX_EPS_MM) as f32;
+                clamped = true;
             }
             let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
             if y1 < bbox_min_y - BBOX_EPS_MM {
                 let deficit = (bbox_min_y - BBOX_EPS_MM) - y1;
                 p.poly_y[5] = (p.poly_y[5] as f64 + deficit) as f32;
+                clamped = true;
             } else if y1 > bbox_max_y + BBOX_EPS_MM {
                 let excess = y1 - (bbox_max_y + BBOX_EPS_MM);
                 p.poly_y[5] = (p.poly_y[5] as f64 - excess) as f32;
+                clamped = true;
             }
-            p.crc32c = p.compute_crc32c();
+            if clamped {
+                p.crc32c = p.compute_crc32c();
+            }
         }
 
         Self::sanitize_layer_packets_against_collisions(&mut packets);
@@ -2723,11 +2807,29 @@ impl TesseraStreamingPipeline {
             role: u8,
         }
 
+        struct WallSeg {
+            bx0: f64,
+            by0: f64,
+            bx1: f64,
+            by1: f64,
+            min_x: f64,
+            max_x: f64,
+            min_y: f64,
+            max_y: f64,
+            b_dist: f64,
+            wx: f64,
+            wy: f64,
+        }
+
+        let mut has_wall = false;
         let mut segs = Vec::with_capacity(packets.len());
         for (i, p) in packets.iter().enumerate() {
             let role = p.reserved_pad;
             let area0 = p.area_poly[0];
             if area0 > 1e-6 && role != 0 {
+                if role == 1 || role == 11 {
+                    has_wall = true;
+                }
                 let x0 = p.poly_x[0] as f64;
                 let y0 = p.poly_y[0] as f64;
                 let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
@@ -2741,6 +2843,10 @@ impl TesseraStreamingPipeline {
                     role,
                 });
             }
+        }
+
+        if !has_wall {
+            return;
         }
 
         let line_intersection = |ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64| -> Option<(f64, f64, f64, f64)> {
@@ -2757,21 +2863,62 @@ impl TesseraStreamingPipeline {
             }
         };
 
+        let make_wall_seg = |bx0: f64, by0: f64, bx1: f64, by1: f64| -> Option<WallSeg> {
+            let b_dx = bx1 - bx0;
+            let b_dy = by1 - by0;
+            let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
+            if b_dist < 1e-4 {
+                return None;
+            }
+            let wx = b_dx / b_dist;
+            let wy = b_dy / b_dist;
+            let margin = 0.06;
+            let min_x = bx0.min(bx1) - margin;
+            let max_x = bx0.max(bx1) + margin;
+            let min_y = by0.min(by1) - margin;
+            let max_y = by0.max(by1) + margin;
+            Some(WallSeg {
+                bx0,
+                by0,
+                bx1,
+                by1,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                b_dist,
+                wx,
+                wy,
+            })
+        };
+
         for _ in 0..3 {
-            let outers: Vec<(f64, f64, f64, f64)> = segs
+            let outers: Vec<WallSeg> = segs
                 .iter()
                 .filter(|s| s.role == 1)
-                .map(|s| (s.x0, s.y0, s.x1, s.y1))
+                .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
                 .collect();
-            let holes: Vec<(f64, f64, f64, f64)> = segs
+            let holes: Vec<WallSeg> = segs
                 .iter()
                 .filter(|s| s.role == 11)
-                .map(|s| (s.x0, s.y0, s.x1, s.y1))
+                .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
                 .collect();
 
+            if outers.is_empty() && holes.is_empty() {
+                break;
+            }
+
             for s in &mut segs {
-                let trim_against = |s: &mut SegData, bounds: &[(f64, f64, f64, f64)]| {
-                    for &(bx0, by0, bx1, by1) in bounds {
+                let trim_against = |s: &mut SegData, bounds: &[WallSeg]| {
+                    for b in bounds {
+                        let s_min_x = s.x0.min(s.x1);
+                        let s_max_x = s.x0.max(s.x1);
+                        let s_min_y = s.y0.min(s.y1);
+                        let s_max_y = s.y0.max(s.y1);
+                        if s_max_x < b.min_x || s_min_x > b.max_x || s_max_y < b.min_y || s_min_y > b.max_y {
+                            continue;
+                        }
+
                         let dx = s.x1 - s.x0;
                         let dy = s.y1 - s.y0;
                         let dist = sqrt_f64(dx * dx + dy * dy);
@@ -2781,14 +2928,13 @@ impl TesseraStreamingPipeline {
                         let ux = dx / dist;
                         let uy = dy / dist;
 
-                        let b_dx = bx1 - bx0;
-                        let b_dy = by1 - by0;
-                        let b_dist = sqrt_f64(b_dx * b_dx + b_dy * b_dy);
-                        if b_dist < 1e-4 {
-                            continue;
-                        }
-                        let wx = b_dx / b_dist;
-                        let wy = b_dy / b_dist;
+                        let _b_dist = b.b_dist;
+                        let wx = b.wx;
+                        let wy = b.wy;
+                        let bx0 = b.bx0;
+                        let by0 = b.by0;
+                        let bx1 = b.bx1;
+                        let by1 = b.by1;
 
                         // Check collinear overlap
                         let cross = (ux * wy - uy * wx).abs();
@@ -2869,18 +3015,29 @@ impl TesseraStreamingPipeline {
             if dist < 0.05 {
                 p.area_poly = [0.0; 4];
                 p.reserved_pad = 0;
+                p.crc32c = p.compute_crc32c();
             } else {
-                p.poly_x[0] = s.x0 as f32;
-                p.poly_y[0] = s.y0 as f32;
-                let curr_x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
-                let diff_x = s.x1 - curr_x1;
-                p.poly_x[5] = (p.poly_x[5] as f64 + diff_x) as f32;
+                let orig_x0 = p.poly_x[0] as f64;
+                let orig_y0 = p.poly_y[0] as f64;
+                let orig_x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+                let orig_y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+                if (s.x0 - orig_x0).abs() > 1e-5
+                    || (s.y0 - orig_y0).abs() > 1e-5
+                    || (s.x1 - orig_x1).abs() > 1e-5
+                    || (s.y1 - orig_y1).abs() > 1e-5
+                {
+                    p.poly_x[0] = s.x0 as f32;
+                    p.poly_y[0] = s.y0 as f32;
+                    let curr_x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+                    let diff_x = s.x1 - curr_x1;
+                    p.poly_x[5] = (p.poly_x[5] as f64 + diff_x) as f32;
 
-                let curr_y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
-                let diff_y = s.y1 - curr_y1;
-                p.poly_y[5] = (p.poly_y[5] as f64 + diff_y) as f32;
+                    let curr_y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+                    let diff_y = s.y1 - curr_y1;
+                    p.poly_y[5] = (p.poly_y[5] as f64 + diff_y) as f32;
+                    p.crc32c = p.compute_crc32c();
+                }
             }
-            p.crc32c = p.compute_crc32c();
         }
     }
 

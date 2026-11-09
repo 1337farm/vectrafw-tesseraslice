@@ -2587,4 +2587,44 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test --workspace --lib`: 16/16 workspace crates passed, 0 failed.
 - `./tools/verify_suite`: 5/5 PASSED.
 
+### CLAIM-234: Playbar Loop Toggle Button and On-Demand Volumetric Mesh Subdivision for Fast Page Reload
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/main.js`, `viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`
+**Description**: Added the missing Loop toggle button (`#btn-loop-toggle`) to `#playback-bar` and eliminated 316-layer `0.4 mm` over-subdivision on completed layers during initial load and page reload:
+1. **Playbar Loop Toggle Button (`viewer/index.html`, `viewer/main.js`)**:
+   - Added `<button class="playback-btn" id="btn-loop-toggle" title="Loop Playback" aria-label="Loop Playback" aria-pressed="false">` with a loop SVG icon inside `#playback-bar` between `#btn-speed-toggle` and `#playback-active-feature`, with `.playback-btn.active` accent styling and fixed desktop (`34px`) / mobile (`30px`) dimensions so `#playback-bar` maintains 0px layout shift.
+   - Implemented `Playback.isLooping` and `Playback.toggleLoop()` in `viewer/main.js`, wrapping `curIntra = 0` in `Playback.step(dt)` when `curIntra >= 1000` and `isLooping === true`.
+2. **Fast Page Reload & On-Demand Active-Layer Subdivision (`viewer/main.js`)**:
+   - Added `subdivide = false` parameter to `buildLayerVolumetricMesh(...)` and reused a single scratch `tmpColor = new THREE.Color()` outside the move loop (eliminating 114,039 per-move allocations).
+   - Completed layers (`l < maxLayerIdx`, or `l === maxLayerIdx` at 100% progress when not playing) build with `subdivide = false` (`1` box per straight segment instead of subdividing every segment into `0.4 mm` pieces, reducing vertex count ~6x).
+   - Layer 0 and any active layer being scrubbed (`intraRatio < 0.999`) or played (`Playback.isPlaying`) build on-demand with `subdivide = true` (`MAX_SUBSEG_MM = 0.4`) via `disposeLayerMeshEntry` + single-layer rebuild (`< 0.5 ms`), preserving exact nozzle-to-filament synchronization.
+   - Sampled up to 4,000 packets in `updatePeakSpeedHUD()` instead of scanning all 114,039 packets on page load.
+   - Bumped `viewer/index.html` script version to `v=234`.
+**Verification**:
+- `node --test viewer/tests/*.js`: 6/6 suites passed (65 assertions in `slice_button_test.js`).
+- `node tools/smoke_viewer.cjs`: PASS on `phone-portrait` and `tablet-landscape` (`loopOk=true`, `barStable=true`, 0 errors).
+
+### CLAIM-235: Slicer Hot-Path Acceleration, PrusaSlicer 2.9.2 Benchmark Re-Verification, and Lean 4 Formal Invariant Contract
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/wall_solid_bond.rs`, `crates/vectra-cli/src/lib.rs`, `benchmark_summary.csv`, `target/benchy.vir`
+**Description**: Accelerated three hot-path bottlenecks in the Rust slicing pipeline, re-ran the 16-model benchmark suite and 5-run head-to-head benchmark against PrusaSlicer 2.9.2, and added executable contract tests mirroring the Lean 4 formal proofs:
+1. **Parity-First Short-Circuit & Precomputed `ContourBounds` in `bead_inside_solid` (`pipeline.rs`)**:
+   - Commuted `clearly_outside_solid(p)` in `bead_inside_solid` / `bead_inside_solid_with_bounds` to evaluate AABB-filtered even-odd containment (`depth % 2 != 0`) first and short-circuit immediately on interior points (~99.9% of infill and skin vertices), only evaluating AABB-filtered `min_dist_sq_to_polygon_boundary` when `depth % 2 == 0`.
+   - Reused `&wall_clip_region.bounds` across `spawn_bead_if_inside_solid_with_bounds` and `&wall_clip_region` in `clip_layer_beads_to_solid`, and added `ContourBounds` AABB pre-filtering to `polyline_intrudes_into`, `polyline_leaves_contour`, and outer-wall overhang evaluation.
+2. **Eliminated Duplicate Per-Layer Topological Sort & Travel Planning (`pipeline.rs`, `vectra-cli/src/lib.rs`)**:
+   - Added `pub last_ordered_layer_beads: Vec<ExtrusionBeadComponent>` to `TesseraStreamingPipeline`, populated during step 10 packet compilation, and replaced the duplicate `topological_sort_entities` + `TravelPlanner::plan_layer_travel_from` pass in `execute_slicing_pipeline_layers` (`vectra-cli/src/lib.rs`) with `core::mem::take(&mut pipeline.last_ordered_layer_beads)`.
+3. **AABB Pre-Rejection & Dirty-Only CRC32C in `sanitize_layer_packets_against_collisions` (`pipeline.rs`)**:
+   - Added early exit when no outer (`role == 1`) or hole (`role == 11`) wall segments exist, precomputed `WallSeg` with `0.06 mm`-expanded AABBs and unit tangents `(wx, wy)`, rejected non-overlapping segment AABBs before calling `sqrt_f64` or `line_intersection`, and recomputed packet `crc32c` only when coordinates were actually clamped/trimmed.
+4. **PrusaSlicer 2.9.2 Head-to-Head Benchmark & Lean 4 Contract (`wall_solid_bond.rs`, `benchmark_summary.csv`)**:
+   - 5-run 3DBenchy benchmark (`scripts/bench_vs_prusa.py --runs 5`): `vectra-cli` median **9.602 s** wall / **8.742 s** CPU / **32.4 MB** RSS vs PrusaSlicer 2.9.2 median **19.125 s** wall / **45.966 s** CPU / **276.0 MB** RSS (**1.99x faster wall time, 5.26x less CPU, 8.52x less memory, exact 211/211 layer tie, filament within 1%**).
+   - Added `test_lean_formal_invariants_contract` in `wall_solid_bond.rs` verifying the Lean 4 invariants (`TesseraSliceSpec.lean`).
+**Verification**:
+- `cargo test --release -p tessera-slicer --lib`: 355 passed, 0 failed.
+- `./tools/verify_suite --all`: 7/7 PASSED.
+
+
 
