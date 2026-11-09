@@ -2870,26 +2870,43 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `tools/print_guardian target/benchy.vir --layer all`: 0 critical lines detected across 211 layers.
 - `tools/validate.sh`: ALL GREEN (python compile, 6 viewer unit tests, hil refs, print guardian, phone-portrait + tablet-landscape headless smoke pass).
 
-### CLAIM-248: Ground-Truth Differential Slicer Oracle & Semantic Headless Scene Assertions
+### CLAIM-249: Multi-Model Standard Benchmark Suite & Multi-Slicer Engine Selection Ingest
 **Status**: VERIFIED
 **Date**: 2026-11-09
 **Author**: AUTO
-**Files**: `tools/differential_oracle.rs`, `tools/validate.sh`, `tools/smoke_viewer.cjs`, `viewer/main.js`, `.gitignore`
-**Description**: Established autonomous semantic verification infrastructure to catch feature-level slicing and classification defects automatically without human intervention:
-1. **Differential Slicer Oracle (`tools/differential_oracle.rs`)**:
-   - Compares Tessera `.vir` output against PrusaSlicer ground-truth G-code (`tests/fixtures/3d_benchy_prusa.gcode`).
-   - Audits Layer 0 external perimeter packet counts: requires $\ge 200$ total outer wall packets and $\ge 150$ hole outer wall packets (code 11), ensuring all 8 debossed characters in `"CT3D.xyz"` retain their outer walls.
-   - Audits physical model height ($Z_{\max} = 48.0\text{ mm} \pm 1.0\text{ mm}$), total extruded filament, and bottom floor solid skin packets ($\ge 80$).
-   - Audits bridge overhang layers: strictly enforces phase-major precedence where all bridge lines (role 5) execute before solid skin/infill.
-   - Integrated as a mandatory step in `tools/validate.sh`.
-2. **Semantic Scene Assertions in Headless Smoke (`tools/smoke_viewer.cjs`)**:
-   - Upgraded headless browser smoke from simple health checks to deep scene-graph assertions.
-   - Exposed `window.getLayerMoves(layerIdx)` in `viewer/main.js`.
-   - In headless Chromium (phone-portrait and tablet-landscape), queries `getLayerMoves(0)`: verifies that debossed text bounding box ($X \in [70, 115], Y \in [90, 108]$) contains $\ge 10$ `outerWall` moves and that total Layer 0 outer walls $\ge 20$.
-   - Any omission or misclassification of text outer walls immediately fails the smoke test and blocks `git push`.
+**Files**: `tests/fixtures/benchmark_models/*.stl`, `tools/serve.py`, `tools/test_serve_slice.py`, `viewer/index.html`, `viewer/main.js`, `tools/smoke_viewer.cjs`, `tools/differential_oracle.rs`
+**Description**: Generalized benchmarking and auditing across diverse standard 3D printing geometries and multiple slicer engines:
+1. **11 Standard Benchmark Models Procured (`tests/fixtures/benchmark_models/`)**:
+   - `3d_benchy.stl`: Classic all-in-one test (hull, roof overhang, arches, debossed text).
+   - `dragon.stl`: Water / Stanford dragon with high-density organic curvature and fine scales (318k triangles, 213 layers).
+   - `autodesk_kickstarter_fdm.stl`: Standardized Autodesk & Kickstarter FDM test protocol (15°-70° overhangs, bridges, tolerance holes, spires).
+   - `all_in_one_torture.stl`: Torture benchmark with multi-span bridges, steep angles, debossed scale, and spikes.
+   - `print_in_place_flexi_rex.stl`: Articulated print-in-place flexi rex with 0.3mm–0.4mm joint clearances.
+   - `tolerance_gauge.stl`: Concentric tolerance gauge with 0.1mm–0.5mm clearance slots.
+   - `calibration_cube.stl`: 20mm XYZ calibration cube for dimensional accuracy and axis orientation.
+   - `stanford_bunny.stl`: Complex organic topology and curvature.
+   - `bridge_torture.stl`: Multi-span horizontal bridge test.
+   - `overhang_torture.stl`: Stepped cantilever overhang torture test.
+   - `thin_feature_stress.stl`: Thin wall single perimeter and fine pin extrusion test.
+2. **Multi-Slicer API & Engine Integration (`tools/serve.py`)**:
+   - Added `GET /api/slice/models` endpoint returning full JSON metadata for all 11 benchmark models and 3 slicer engines (`tessera`, `prusa29`, `prusa30`).
+   - Slicing API accepts `?model=<id>` and `?slicer=tessera|prusa29|prusa30`.
+   - Tessera Slicer runs native std-only Rust engine with live quintic spline packet streaming via SSE (`/api/slice/progress`).
+   - PrusaSlicer 2.9 and 3.0 wrappers run headlessly in PRoot, stream stage progress events via SSE, and output matched `.gcode` artifacts.
+   - Output download (`/api/slice/result`) serves `.vir` or `.gcode` with `X-Slice-Format` and `X-Slice-Engine` headers.
+3. **Interactive Slicer & Model Dropdowns in Viewer (`viewer/index.html`, `viewer/main.js`)**:
+   - Ingest card features `#sel-benchmark-model` and `#sel-slicer-engine` dropdowns, alongside `#btn-slice-benchmark`.
+   - Slicing Tessera streams production splines live into the Three.js viewport without reload.
+   - Slicing PrusaSlicer parses `.gcode` via `parseGCode(gcodeText)` and displays full toolpaths, layer slider bounds, kinodynamic stats, and RGB565 LCD thumbnail.
+4. **Generalized Differential Oracle (`tools/differential_oracle.rs`)**:
+   - Audits toolpaths across any model in the benchmark suite against ground-truth G-code.
+   - Enforces universal invariants: layer count match within tolerance, Layer 0 outer perimeter presence, and 100% bridge overhang precedence over solid skin/infill.
 **Verification**:
-- `tools/differential_oracle target/benchy.vir tests/fixtures/3d_benchy_prusa.gcode`: 0 semantic regressions vs PrusaSlicer ground truth.
-- `tools/validate.sh`: ALL GREEN across all static checks, unit tests, Print Guardian, Differential Oracle, and headless smoke with semantic scene assertions.
+- `tools/test_serve_slice.py`: 24 passed, 0 failed.
+- `viewer/tests/dom_refs_test.js`: 86/86 DOM refs present in markup (0 missing).
+- `tools/differential_oracle` on Benchy and Calibration Cube: 0 semantic regressions.
+- `tools/validate.sh`: ALL GREEN across all gates.
+
 
 
 

@@ -174,30 +174,9 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
     report.gcode_total_filament_mm = gcode_e_max;
 
     // 3. Differential Invariant Checks
+    let is_benchy = vir_path.to_string_lossy().to_lowercase().contains("benchy")
+        || gcode_path.to_string_lossy().to_lowercase().contains("benchy");
 
-    // Check A: Layer 0 Outer Wall Classification
-    // All 8 characters in "CT3D.xyz" + outer hull must have outer perimeter packets (codes 1 + 11)
-    let total_l0_outer = report.vir_l0_outer_packets + report.vir_l0_hole_packets;
-    if total_l0_outer < 200 {
-        report.violations.push(format!(
-            "Layer 0 has insufficient outer wall packets (got {}, expected >= 200). Debossed text outer perimeters are missing or misclassified!",
-            total_l0_outer
-        ));
-    }
-    if report.vir_l0_hole_packets < 150 {
-        report.violations.push(format!(
-            "Layer 0 has insufficient hole outer perimeter packets (code 11: got {}, expected >= 150). Engraved text boundaries omitted!",
-            report.vir_l0_hole_packets
-        ));
-    }
-    if report.vir_l0_skin_packets < 80 {
-        report.violations.push(format!(
-            "Layer 0 solid skin packets deficient (got {}, expected >= 80). Floor skin underextruded!",
-            report.vir_l0_skin_packets
-        ));
-    }
-
-    // Check B: Physical model height sanity vs PrusaSlicer (within 0.5 mm)
     let vir_z_max_mm = if layer_count > 0 {
         let last_entry_offset = 24 + (layer_count - 1) * 32;
         let z_nm = u64::from_le_bytes(vir_data[last_entry_offset + 16..last_entry_offset + 24].try_into().unwrap());
@@ -205,17 +184,63 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
     } else {
         0.0
     };
-    if (vir_z_max_mm - 48.0).abs() > 1.0 {
-        report.violations.push(format!(
-            "Total model Z height divergence (got {:.2} mm, expected ~48.0 mm for Benchy)",
-            vir_z_max_mm
-        ));
+
+    if is_benchy {
+        // Specific semantic checks for 3D Benchy benchmark
+        // All 8 characters in "CT3D.xyz" + outer hull must have outer perimeter packets (codes 1 + 11)
+        let total_l0_outer = report.vir_l0_outer_packets + report.vir_l0_hole_packets;
+        if total_l0_outer < 200 {
+            report.violations.push(format!(
+                "Layer 0 has insufficient outer wall packets (got {}, expected >= 200). Debossed text outer perimeters are missing or misclassified!",
+                total_l0_outer
+            ));
+        }
+        if report.vir_l0_hole_packets < 150 {
+            report.violations.push(format!(
+                "Layer 0 has insufficient hole outer perimeter packets (code 11: got {}, expected >= 150). Engraved text boundaries omitted!",
+                report.vir_l0_hole_packets
+            ));
+        }
+        if report.vir_l0_skin_packets < 80 {
+            report.violations.push(format!(
+                "Layer 0 solid skin packets deficient (got {}, expected >= 80). Floor skin underextruded!",
+                report.vir_l0_skin_packets
+            ));
+        }
+
+        // Physical model height sanity vs PrusaSlicer (within 1.0 mm of 48mm)
+        if (vir_z_max_mm - 48.0).abs() > 1.0 {
+            report.violations.push(format!(
+                "Total model Z height divergence (got {:.2} mm, expected ~48.0 mm for Benchy)",
+                vir_z_max_mm
+            ));
+        }
+
+        // Bridging existence
+        if report.bridge_layers_verified == 0 {
+            report.violations.push("Zero bridge layers detected! Overhang bridges missing from roof/arches.".to_string());
+        }
+    } else {
+        // Universal geometric invariants across arbitrary benchmark models (dragon, torture toaster, flexi rex, etc.)
+        if report.vir_layers == 0 {
+            report.violations.push("Zero layers generated in .vir candidate!".to_string());
+        }
+        if report.vir_l0_outer_packets == 0 {
+            report.violations.push("Layer 0 has 0 outer wall perimeter packets! Exterior boundary missing.".to_string());
+        }
+        if report.gcode_layers > 0 {
+            let diff = (report.vir_layers as isize - report.gcode_layers as isize).abs();
+            let max_diff = ((report.gcode_layers as f64 * 0.12) as isize).max(4);
+            if diff > max_diff {
+                report.violations.push(format!(
+                    "Layer count diverges significantly from PrusaSlicer ground truth: Tessera {}, PrusaSlicer {} (diff {} > max allowed {})",
+                    report.vir_layers, report.gcode_layers, diff, max_diff
+                ));
+            }
+        }
     }
 
-    // Check C: Bridging existence and precedence
-    if report.bridge_layers_verified == 0 {
-        report.violations.push("Zero bridge layers detected! Overhang bridges missing from roof/arches.".to_string());
-    }
+    // Universal across ALL models: bridge precedence over skin/infill
     if !bridge_precedes_skin_ok {
         report.violations.push("Phase violation: bridge overhang lines deposited after skin/infill on one or more layers.".to_string());
     }

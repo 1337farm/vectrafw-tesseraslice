@@ -120,7 +120,7 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
     result.sweepClicks = await page.evaluate(() => {
       let n = 0;
       for (const b of document.querySelectorAll('button')) {
-        if (b.id === 'btn-slice-benchy' || b.id === 'btn-save-vir') continue; // slow/artifact paths
+        if (b.id === 'btn-slice-benchy' || b.id === 'btn-save-vir' || b.id === 'btn-slice-benchmark') continue; // slow/artifact paths
         try { b.click(); n++; } catch (e) { throw new Error('click ' + b.id + ': ' + e.message); }
       }
       return n;

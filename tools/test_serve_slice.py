@@ -143,6 +143,23 @@ def main():
         data = r.read()
         check("POST /api/slice?default=benchy -> 200 VIRC", r.status == 200 and data[:4] == VIR_MAGIC)
 
+        # benchmark models list
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/api/slice/models")
+        r = c.getresponse()
+        m_json = json.loads(r.read())
+        check("GET /api/slice/models -> 200", r.status == 200)
+        check("models contains >= 10 standard benchmarks", len(m_json.get("models", [])) >= 10)
+        check("models contains 3d_benchy and dragon", any(m["id"] == "3d_benchy" for m in m_json.get("models", [])) and any(m["id"] == "dragon" for m in m_json.get("models", [])))
+        check("slicers contains tessera, prusa29, prusa30", len(m_json.get("slicers", [])) == 3)
+
+        # slice benchmark model via start endpoint
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request("POST", "/api/slice/start?model=calibration_cube&slicer=tessera")
+        r = c.getresponse()
+        start_j = json.loads(r.read())
+        check("POST /api/slice/start?model=calibration_cube -> 200 job", r.status == 200 and "job" in start_j)
+
         # error paths
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         c.request("POST", "/api/slice?name=../evil.stl", body=b"x")

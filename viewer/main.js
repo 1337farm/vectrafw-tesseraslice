@@ -3355,6 +3355,8 @@ function streamSliceProgress(job, name, layerHeight) {
         if (!streamState) beginLiveSlice(name, ev.total_layers, layerHeight || 0.228);
         addStreamedLayer(ev);
         showLoading(sliceBadgeText(name)); // badge stays "slicing" / name; thumb shows progress
+      } else if (ev.event === 'progress') {
+        showLoading('Slicing ' + name + '\n' + (ev.message || (ev.pct + '%')));
       } else if (ev.event === 'log') {
         showLoading(sliceBadgeText(name));
       } else if (ev.event === 'complete') {
@@ -3447,6 +3449,200 @@ document.getElementById('file-stl').addEventListener('change', (e) => {
   if (file) sliceAndLoad(file);
 });
 document.getElementById('btn-slice-benchy').addEventListener('click', () => sliceAndLoad(null));
+
+async function sliceBenchmark(modelId, slicerEngine) {
+  const modelSel = document.getElementById('sel-benchmark-model');
+  const modelText = modelSel && modelSel.options[modelSel.selectedIndex] ? modelSel.options[modelSel.selectedIndex].text : modelId;
+  const label = `${modelText} [${slicerEngine}]`;
+  const slicer = slicerEngine || 'tessera';
+
+  try {
+    const status = await fetch('/api/slice/status').then(r => r.json()).catch(() => ({}));
+    const h = status.layer_height_mm || 0.228;
+    prepareForSlice(label, 0, h);
+
+    const startRes = await fetch(`/api/slice/start?model=${encodeURIComponent(modelId)}&slicer=${encodeURIComponent(slicer)}`, { method: 'POST' });
+    if (!startRes.ok) {
+      let msg = 'HTTP ' + startRes.status;
+      try { const j = await startRes.json(); if (j.error) msg = j.error; } catch (_) {}
+      throw new Error(msg + ' — is tools/serve.py running on this port?');
+    }
+    const { job, out_name } = await startRes.json();
+    await streamSliceProgress(job, label, h);
+
+    const res = await fetch('/api/slice/result?job=' + encodeURIComponent(job));
+    if (!res.ok) {
+      throw new Error('Failed to retrieve slice result: HTTP ' + res.status);
+    }
+    const blob = await res.blob();
+    window.lastSliceVir = { name: out_name, blob };
+    const sb = document.getElementById('btn-save-vir');
+    if (sb) {
+      sb.disabled = false;
+      sb.title = 'Download ' + out_name;
+    }
+
+    if (slicer === 'tessera') {
+      document.body.classList.remove('slicing-active');
+      window.__slicingActive = false;
+      hideLoading();
+      if (streamState) {
+        const top = Math.max(0, streamState.totalLayers - 1);
+        const slider = document.getElementById('layer-slider');
+        const vSlider = document.getElementById('v-layer-slider');
+        if (slider) { slider.max = String(top); slider.value = String(top); }
+        if (vSlider) { vSlider.max = String(top); vSlider.value = String(top); }
+        const maxDisp = document.getElementById('current-layer-max');
+        if (maxDisp) maxDisp.textContent = String(top);
+        const metaLayers = document.getElementById('meta-layers');
+        if (metaLayers) metaLayers.textContent = String(streamState.totalLayers);
+        const rangeDisp = document.getElementById('layer-range-display');
+        if (rangeDisp) rangeDisp.textContent = String(top);
+        const intra = document.getElementById('intralayer-slider');
+        if (intra) intra.value = '1000';
+        const progDisp = document.getElementById('play-progress-display');
+        if (progDisp) progDisp.textContent = '100%';
+        updateLayerDisplay(top);
+        buildToolpathMeshes(top, 1.0, true);
+        const modelTitle = out_name;
+        const hud = document.getElementById('hud-file-name');
+        if (hud) hud.textContent = modelTitle;
+        const pill = document.getElementById('hud-file-name-pill');
+        if (pill) pill.textContent = modelTitle;
+        synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
+        updatePeakSpeedHUD();
+        refreshOverflowFades();
+      }
+      restNozzleAtTop();
+      Telemetry.log('info', 'Sliced benchmark ' + label + ' -> ' + out_name + ' (tessera vir, live rendered)');
+    } else {
+      const gcodeText = await blob.text();
+      const gcodeRes = parseGCode(gcodeText);
+      const layersCount = gcodeRes.layersCount;
+      const bounds = gcodeRes.bounds;
+
+      let totalTimeS = 0;
+      let totalFilMm = 0;
+      for (let l = 0; l < parsedLayers.length; l++) {
+        totalTimeS += parsedLayers[l].durationS || 0;
+        if (parsedLayers[l].moves) {
+          for (const m of parsedLayers[l].moves) {
+            if (m.isExtrude) {
+              const dist = Math.hypot(m.x2 - m.x1, m.y2 - m.y1, m.z2 - m.z1);
+              const crossSec = (m.nominalWidthMm || 0.42) * (m.nominalHeightMm || 0.20);
+              totalFilMm += dist * (crossSec / (Math.PI * 0.875 * 0.875));
+            }
+          }
+        }
+      }
+      const metaLayers = document.getElementById('meta-layers');
+      if (metaLayers) metaLayers.textContent = String(parsedLayers.length);
+      const metaTime = document.getElementById('meta-time');
+      if (metaTime) metaTime.textContent = (totalTimeS / 60).toFixed(1) + ' min';
+      const metaFil = document.getElementById('meta-filament');
+      if (metaFil) metaFil.textContent = (totalFilMm / 1000).toFixed(2) + ' m';
+      const metaTemps = document.getElementById('meta-temps');
+      if (metaTemps) metaTemps.textContent = '215°C / 60°C';
+      synthesizeRgb565Thumbnail(parsedLayers, bounds);
+      const cardMeta = document.getElementById('card-gx-meta');
+      if (cardMeta) cardMeta.style.display = 'block';
+
+      updatePeakSpeedHUD();
+      const hud = document.getElementById('hud-file-name');
+      if (hud) hud.textContent = out_name;
+      const pill = document.getElementById('hud-file-name-pill');
+      if (pill) pill.textContent = out_name;
+
+      const slider = document.getElementById('layer-slider');
+      slider.min = '0';
+      slider.max = String(Math.max(0, layersCount - 1));
+      slider.value = slider.max;
+      const vSlider = document.getElementById('v-layer-slider');
+      if (vSlider) {
+        vSlider.min = '0';
+        vSlider.max = slider.max;
+        vSlider.value = slider.max;
+      }
+      const curMax = document.getElementById('current-layer-max');
+      if (curMax) curMax.textContent = slider.max;
+      const rangeDisp = document.getElementById('layer-range-display');
+      if (rangeDisp) rangeDisp.textContent = slider.max;
+
+      const intra = document.getElementById('intralayer-slider');
+      if (intra) intra.value = '1000';
+      const playProg = document.getElementById('play-progress-display');
+      if (playProg) playProg.textContent = '100%';
+
+      updateLayerDisplay(parseInt(slider.value));
+      buildToolpathMeshes(parseInt(slider.value), 1.0, true);
+      if (bounds) setIsometricCamera(bounds.cx, bounds.cy, bounds.cz);
+
+      document.body.classList.remove('slicing-active');
+      window.__slicingActive = false;
+      hideLoading();
+      restNozzleAtTop();
+      refreshOverflowFades();
+      requestRender();
+      Telemetry.log('info', 'Sliced benchmark ' + label + ' -> ' + out_name + ' (gcode rendered)');
+    }
+  } catch (err) {
+    document.body.classList.remove('slicing-active');
+    window.__slicingActive = false;
+    hideLoading();
+    Telemetry.log('error', 'benchmark slice failed: ' + err.message);
+    alert('Slice failed: ' + err.message);
+  }
+}
+
+async function initBenchmarkSuite() {
+  try {
+    const res = await fetch('/api/slice/models');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.models && Array.isArray(data.models) && data.models.length > 0) {
+      const sel = document.getElementById('sel-benchmark-model');
+      if (sel) {
+        const curVal = sel.value;
+        sel.innerHTML = '';
+        for (const m of data.models) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.name;
+          opt.title = m.description || '';
+          sel.appendChild(opt);
+        }
+        if (curVal) sel.value = curVal;
+      }
+    }
+    if (data.slicers && Array.isArray(data.slicers) && data.slicers.length > 0) {
+      const sel = document.getElementById('sel-slicer-engine');
+      if (sel) {
+        const curVal = sel.value;
+        sel.innerHTML = '';
+        for (const s of data.slicers) {
+          const opt = document.createElement('option');
+          opt.value = s.id;
+          opt.textContent = s.name;
+          opt.title = s.description || '';
+          sel.appendChild(opt);
+        }
+        if (curVal) sel.value = curVal;
+      }
+    }
+  } catch (_) {}
+}
+
+const btnBenchmark = document.getElementById('btn-slice-benchmark');
+if (btnBenchmark) {
+  btnBenchmark.addEventListener('click', () => {
+    const modelSel = document.getElementById('sel-benchmark-model');
+    const slicerSel = document.getElementById('sel-slicer-engine');
+    const modelId = modelSel ? modelSel.value : '3d_benchy';
+    const slicer = slicerSel ? slicerSel.value : 'tessera';
+    sliceBenchmark(modelId, slicer);
+  });
+}
+initBenchmarkSuite();
 
 // Save the last sliced .vir (streamed geometry is already on screen; this only
 // downloads the artifact).

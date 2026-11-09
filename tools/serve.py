@@ -53,6 +53,102 @@ MAX_UPLOAD = 256 * 1024 * 1024
 SLICE_TIMEOUT_S = 900
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
+BENCHMARK_MODELS_DIR = os.path.join(REPO, "tests", "fixtures", "benchmark_models")
+BENCHMARK_MODELS = {
+    "3d_benchy": {
+        "id": "3d_benchy",
+        "name": "3D Benchy",
+        "description": "Classic all-in-one 3D print benchmark (overhangs, hull, roof, text)",
+        "file": "3d_benchy.stl",
+    },
+    "dragon": {
+        "id": "dragon",
+        "name": "Water / Stanford Dragon",
+        "description": "Organic curvature, high-density mesh, horns, wings & scales",
+        "file": "dragon.stl",
+    },
+    "autodesk_kickstarter_fdm": {
+        "id": "autodesk_kickstarter_fdm",
+        "name": "Autodesk & Kickstarter FDM Test",
+        "description": "Standardized protocol: 15°-70° overhangs, bridges, tolerance holes, spires",
+        "file": "autodesk_kickstarter_fdm.stl",
+    },
+    "all_in_one_torture": {
+        "id": "all_in_one_torture",
+        "name": "All-In-One Torture Test",
+        "description": "Bridges, overhang angles, debossed scale, spikes & stringing towers",
+        "file": "all_in_one_torture.stl",
+    },
+    "print_in_place_flexi_rex": {
+        "id": "print_in_place_flexi_rex",
+        "name": "Print-In-Place Flexi Rex",
+        "description": "Articulated print-in-place hinges with 0.3mm-0.4mm joint clearances",
+        "file": "print_in_place_flexi_rex.stl",
+    },
+    "tolerance_gauge": {
+        "id": "tolerance_gauge",
+        "name": "Concentric Tolerance Gauge",
+        "description": "Precision clearance test (0.1mm, 0.2mm, 0.3mm, 0.4mm, 0.5mm gaps)",
+        "file": "tolerance_gauge.stl",
+    },
+    "calibration_cube": {
+        "id": "calibration_cube",
+        "name": "20mm XYZ Calibration Cube",
+        "description": "Dimensional accuracy, sharp corners, axis orientation",
+        "file": "calibration_cube.stl",
+    },
+    "stanford_bunny": {
+        "id": "stanford_bunny",
+        "name": "Stanford Bunny",
+        "description": "Complex organic surfaces, freeform topology & curvature",
+        "file": "stanford_bunny.stl",
+    },
+    "bridge_torture": {
+        "id": "bridge_torture",
+        "name": "Horizontal Bridge Torture",
+        "description": "Multi-span bridging spans from 10mm to 50mm",
+        "file": "bridge_torture.stl",
+    },
+    "overhang_torture": {
+        "id": "overhang_torture",
+        "name": "Cantilever Overhang Torture",
+        "description": "Stepped overhang angles from 20° to 70°",
+        "file": "overhang_torture.stl",
+    },
+    "thin_feature_stress": {
+        "id": "thin_feature_stress",
+        "name": "Thin Walls & Feature Stress",
+        "description": "Single-perimeter thin walls and pin extrusions",
+        "file": "thin_feature_stress.stl",
+    },
+}
+
+SLICER_ENGINES = {
+    "tessera": {
+        "id": "tessera",
+        "name": "Tessera Slicer (Native VIR Stream)",
+        "format": "vir",
+        "description": "std-only Rust Tessera slicer with live per-layer streaming splines",
+    },
+    "prusa29": {
+        "id": "prusa29",
+        "name": "PrusaSlicer 2.9 (G-code)",
+        "format": "gcode",
+        "description": "PrusaSlicer 2.9.2 engine with matched FDM baseline profile",
+    },
+    "prusa30": {
+        "id": "prusa30",
+        "name": "PrusaSlicer 3.0 (G-code)",
+        "format": "gcode",
+        "description": "PrusaSlicer 3.0 alpha engine with matched profile",
+    },
+}
+
+PRUSA29_BIN = os.path.join(REPO, "tools", "prusaslicer", "prusa-slicer")
+PRUSA29_INI = os.path.join(REPO, "scripts", "benchy_matched_prusa.ini")
+PRUSA30_BIN = os.path.join(REPO, "tools", "prusaslicer", "prusa-slicer-3x")
+PRUSA30_JSON = os.path.join(REPO, "scripts", "benchy_matched_prusa_3x.json")
+
 _print_lock = threading.Lock()
 _jobs = {}
 _jobs_lock = threading.Lock()
@@ -172,44 +268,128 @@ def run_slice(stl_path, vir_path, stream=False):
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S)
 
 
+def run_slice_prusa(stl_path, out_gcode_path, slicer="prusa29"):
+    if slicer == "prusa30":
+        cmd = [PRUSA30_BIN, "--export-gcode", "--load", PRUSA30_JSON, "-o", out_gcode_path, stl_path]
+    else:
+        cmd = [PRUSA29_BIN, "--export-gcode", "--load", PRUSA29_INI, "-o", out_gcode_path, stl_path]
+    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S)
+
+
 def _run_job(job):
-    """Background thread: run vectra-cli --stream, collect JSON line events."""
+    """Background thread: run slicer (vectra-cli, prusa29, or prusa30), collect events."""
+    slicer = job.get("slicer", "tessera")
     try:
-        # SECURITY (WEB-02): stderr goes to a temp file, not a pipe — a full
-        # 64 KiB stderr pipe would deadlock `for line in proc.stdout` forever.
-        err_fh = tempfile.TemporaryFile(mode="w+")
-        proc = subprocess.Popen(
-            [CLI, "slice", job["stl_path"], job["vir_path"], INTENT, "--stream"],
-            cwd=REPO, stdout=subprocess.PIPE, stderr=err_fh, text=True,
-        )
-        job["proc"] = proc
-        for line in proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
+        if slicer == "tessera":
+            # SECURITY (WEB-02): stderr goes to a temp file, not a pipe — a full
+            # 64 KiB stderr pipe would deadlock `for line in proc.stdout` forever.
+            err_fh = tempfile.TemporaryFile(mode="w+")
+            proc = subprocess.Popen(
+                [CLI, "slice", job["stl_path"], job["vir_path"], INTENT, "--stream"],
+                cwd=REPO, stdout=subprocess.PIPE, stderr=err_fh, text=True,
+            )
+            job["proc"] = proc
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    ev = {"event": "log", "line": line[:500]}
+                with _jobs_lock:
+                    job["events"].append(ev)
             try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                ev = {"event": "log", "line": line[:500]}
+                rc = proc.wait(timeout=SLICE_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()  # never leave an orphaned slicer burning CPU
+                proc.wait()
+                raise
+            err_fh.seek(0)
+            err_tail = (err_fh.read() or "")[-1500:]
+            err_fh.close()
             with _jobs_lock:
-                job["events"].append(ev)
-        try:
-            rc = proc.wait(timeout=SLICE_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            proc.kill()  # never leave an orphaned slicer burning CPU
-            proc.wait()
-            raise
-        err_fh.seek(0)
-        err_tail = (err_fh.read() or "")[-1500:]
-        err_fh.close()
-        with _jobs_lock:
-            if rc == 0 and os.path.isfile(job["vir_path"]):
-                job["status"] = "done"
-                job["events"].append({"event": "complete", "name": job["out_name"],
-                                      "vir_bytes": os.path.getsize(job["vir_path"])})
-            else:
+                if rc == 0 and os.path.isfile(job["vir_path"]):
+                    job["status"] = "done"
+                    job["events"].append({"event": "complete", "name": job["out_name"],
+                                          "format": "vir",
+                                          "vir_bytes": os.path.getsize(job["vir_path"])})
+                else:
+                    job["status"] = "error"
+                    job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
+                    job["events"].append({"event": "error", "error": job["error"]})
+        elif slicer == "prusa29":
+            cmd = [PRUSA29_BIN, "--export-gcode", "--load", PRUSA29_INI, "-o", job["out_path"], job["stl_path"]]
+            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            job["proc"] = proc
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                m = re.match(r"^(\d+)\s*=>\s*(.*)", line)
+                if m:
+                    ev = {"event": "progress", "pct": int(m.group(1)), "message": m.group(2)}
+                else:
+                    ev = {"event": "log", "line": line[:500]}
+                with _jobs_lock:
+                    job["events"].append(ev)
+            try:
+                rc = proc.wait(timeout=SLICE_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            with _jobs_lock:
+                if rc == 0 and os.path.isfile(job["out_path"]):
+                    job["status"] = "done"
+                    job["events"].append({
+                        "event": "complete",
+                        "format": "gcode",
+                        "name": job["out_name"],
+                        "gcode_bytes": os.path.getsize(job["out_path"]),
+                    })
+                else:
+                    job["status"] = "error"
+                    job["error"] = "prusa-slicer (2.9) exited %d" % rc
+                    job["events"].append({"event": "error", "error": job["error"]})
+        elif slicer == "prusa30":
+            cmd = [PRUSA30_BIN, "--export-gcode", "--load", PRUSA30_JSON, "-o", job["out_path"], job["stl_path"]]
+            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            job["proc"] = proc
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                m = re.match(r"^(\d+)\s*=>\s*(.*)", line)
+                if m:
+                    ev = {"event": "progress", "pct": int(m.group(1)), "message": m.group(2)}
+                else:
+                    ev = {"event": "log", "line": line[:500]}
+                with _jobs_lock:
+                    job["events"].append(ev)
+            try:
+                rc = proc.wait(timeout=SLICE_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            with _jobs_lock:
+                if rc == 0 and os.path.isfile(job["out_path"]):
+                    job["status"] = "done"
+                    job["events"].append({
+                        "event": "complete",
+                        "format": "gcode",
+                        "name": job["out_name"],
+                        "gcode_bytes": os.path.getsize(job["out_path"]),
+                    })
+                else:
+                    job["status"] = "error"
+                    job["error"] = "prusa-slicer-3x exited %d" % rc
+                    job["events"].append({"event": "error", "error": job["error"]})
+        else:
+            with _jobs_lock:
                 job["status"] = "error"
-                job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
+                job["error"] = "unknown slicer engine: %s" % slicer
                 job["events"].append({"event": "error", "error": job["error"]})
     except subprocess.TimeoutExpired:
         with _jobs_lock:
@@ -223,18 +403,35 @@ def _run_job(job):
             job["events"].append({"event": "error", "error": str(e)})
 
 
-def start_job(stl_path, name):
+def start_job(stl_path, name, slicer="tessera"):
     tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
                               if os.path.isdir(os.path.join(REPO, "target")) else None)
-    out_name = (name[:-4] + ".vir") if name.lower().endswith(".stl") else name + ".vir"
+    base_name = name[:-4] if name.lower().endswith(".stl") else name
+    format_type = "gcode" if slicer in ("prusa29", "prusa30") else "vir"
+    ext = "." + format_type
+    out_name = (base_name + "_" + slicer + ext) if slicer != "tessera" else (base_name + ext)
+    out_path = os.path.join(tmpdir, out_name)
     # Copy the input STL into the job's own tmpdir so the caller may free its
     # temp dir immediately; the job cleans everything up on terminal result fetch.
     job_stl = os.path.join(tmpdir, os.path.basename(name))
     if os.path.abspath(stl_path) != os.path.abspath(job_stl):
         shutil.copyfile(stl_path, job_stl)
-    job = {"id": uuid.uuid4().hex[:12], "name": name, "out_name": out_name, "status": "running",
-           "events": [], "stl_path": job_stl, "vir_path": os.path.join(tmpdir, out_name),
-           "tmpdir": tmpdir, "error": None, "created": time.time()}
+    job = {
+        "id": uuid.uuid4().hex[:12],
+        "name": name,
+        "slicer": slicer,
+        "format": format_type,
+        "out_name": out_name,
+        "out_path": out_path,
+        "vir_path": out_path if format_type == "vir" else None,
+        "gcode_path": out_path if format_type == "gcode" else None,
+        "status": "running",
+        "events": [],
+        "stl_path": job_stl,
+        "tmpdir": tmpdir,
+        "error": None,
+        "created": time.time(),
+    }
     with _jobs_lock:
         _jobs[job["id"]] = job
     threading.Thread(target=_run_job, args=(job,), daemon=True).start()
@@ -296,6 +493,23 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 tail = 200
             return self._json(200, {"log": os.path.relpath(CLIENT_LOG, REPO), "entries": read_client_log(tail)})
+        if u.path == "/api/slice/models":
+            models_list = []
+            for mid, m in BENCHMARK_MODELS.items():
+                p = os.path.join(BENCHMARK_MODELS_DIR, m["file"])
+                sz = os.path.getsize(p) if os.path.isfile(p) else 0
+                models_list.append({
+                    "id": mid,
+                    "name": m["name"],
+                    "description": m["description"],
+                    "file": m["file"],
+                    "size_bytes": sz,
+                })
+            slicers_list = list(SLICER_ENGINES.values())
+            return self._json(200, {
+                "models": models_list,
+                "slicers": slicers_list,
+            })
         if u.path == "/api/slice/status":
             info = {"ok": os.path.isfile(CLI), "cli": os.path.relpath(CLI, REPO),
                     "default_stl": os.path.relpath(DEFAULT_STL, REPO), "intent": INTENT,
@@ -355,14 +569,21 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             if job["status"] == "error":
                 return self._json(500, {"error": job["error"]})
-            data = open(job["vir_path"], "rb").read()
+            out_file = job["out_path"]
+            data = open(out_file, "rb").read()
             self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
+            if job.get("format") == "gcode":
+                self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
+                self.send_header("X-Slice-Format", "gcode")
+            else:
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Slice-Format", "vir")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Slice-Name", job["out_name"])
+            self.send_header("X-Slice-Engine", job.get("slicer", "tessera"))
             self.end_headers()
             self.wfile.write(data)
-            log("job %s done: %s (%d bytes vir)" % (job_id, job["out_name"], len(data)))
+            log("job %s done: %s (%d bytes %s)" % (job_id, job["out_name"], len(data), job.get("format", "vir")))
         finally:
             shutil.rmtree(job["tmpdir"], ignore_errors=True)  # only reached on terminal jobs
             JOB_SEMAPHORE.release()  # WEB-01: free the concurrency slot
@@ -390,9 +611,22 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(u.query)
         streaming = u.path == "/api/slice/start"
 
+        slicer = q.get("slicer", ["tessera"])[0]
+        if slicer not in SLICER_ENGINES:
+            slicer = "tessera"
+
         tmpdir = None
         try:
-            if "default" in q:
+            if "model" in q:
+                model_id = q.get("model", [""])[0]
+                if model_id not in BENCHMARK_MODELS:
+                    return self._json(400, {"error": "unknown benchmark model: %s" % model_id})
+                m = BENCHMARK_MODELS[model_id]
+                stl_path = os.path.join(BENCHMARK_MODELS_DIR, m["file"])
+                if not os.path.isfile(stl_path):
+                    return self._json(404, {"error": "model STL missing: " + m["file"]})
+                name = m["file"]
+            elif "default" in q:
                 if not os.path.isfile(DEFAULT_STL):
                     return self._json(404, {"error": "default STL missing: " + os.path.relpath(DEFAULT_STL, REPO)})
                 stl_path, name = DEFAULT_STL, "benchy.stl"  # out_name -> benchy.vir (matches blocking API)
@@ -425,43 +659,63 @@ class Handler(SimpleHTTPRequestHandler):
                         fh.write(chunk)
                 if received != length:
                     return self._json(400, {"error": "truncated body"})
-            out_name = name[:-4] + ".vir"
+
+            base_name = name[:-4] if name.lower().endswith(".stl") else name
+            format_type = "gcode" if slicer in ("prusa29", "prusa30") else "vir"
+            ext = "." + format_type
+            out_name = (base_name + "_" + slicer + ext) if slicer != "tessera" else (base_name + ext)
 
             if streaming:
                 _reap_stale_jobs()
                 if not JOB_SEMAPHORE.acquire(blocking=False):
                     return self._json(429, {"error": "too many concurrent slice jobs (max 2)"})
                 try:
-                    job = start_job(stl_path, name)  # copies the STL into the job's own tmpdir
+                    job = start_job(stl_path, name, slicer=slicer)  # copies the STL into the job's own tmpdir
                 except Exception:
                     JOB_SEMAPHORE.release()
                     raise
                 if tmpdir is not None:
                     shutil.rmtree(tmpdir, ignore_errors=True)
                     tmpdir = None
-                log("job %s started: %s (%d bytes)" % (job["id"], name, os.path.getsize(stl_path)))
-                return self._json(200, {"job": job["id"], "name": name, "out_name": out_name})
+                log("job %s started: %s (%s, %d bytes)" % (job["id"], name, slicer, os.path.getsize(stl_path)))
+                return self._json(200, {"job": job["id"], "name": name, "out_name": out_name, "slicer": slicer, "format": format_type})
 
             if tmpdir is None:
                 tmpdir = tempfile.mkdtemp(prefix="slice-", dir=os.path.join(REPO, "target", "tmp")
                                           if os.path.isdir(os.path.join(REPO, "target")) else None)
-            vir_path = os.path.join(tmpdir, out_name)
-            log("slicing %s (%d bytes) -> %s" % (name, os.path.getsize(stl_path), out_name))
-            try:
-                res = run_slice(stl_path, vir_path)
-            except subprocess.TimeoutExpired:
-                return self._json(504, {"error": "slice timed out after %ds" % SLICE_TIMEOUT_S})
-            if res.returncode != 0 or not os.path.isfile(vir_path):
-                tail = (res.stderr or res.stdout or "")[-1500:]
-                return self._json(500, {"error": "vectra-cli slice failed (exit %d): %s" % (res.returncode, tail)})
-            data = open(vir_path, "rb").read()
+            out_path = os.path.join(tmpdir, out_name)
+            log("slicing %s (%d bytes) with %s -> %s" % (name, os.path.getsize(stl_path), slicer, out_name))
+            if slicer == "tessera":
+                try:
+                    res = run_slice(stl_path, out_path)
+                except subprocess.TimeoutExpired:
+                    return self._json(504, {"error": "slice timed out after %ds" % SLICE_TIMEOUT_S})
+                if res.returncode != 0 or not os.path.isfile(out_path):
+                    tail = (res.stderr or res.stdout or "")[-1500:]
+                    return self._json(500, {"error": "vectra-cli slice failed (exit %d): %s" % (res.returncode, tail)})
+            else:
+                try:
+                    res = run_slice_prusa(stl_path, out_path, slicer=slicer)
+                except subprocess.TimeoutExpired:
+                    return self._json(504, {"error": "slice timed out after %ds" % SLICE_TIMEOUT_S})
+                if res.returncode != 0 or not os.path.isfile(out_path):
+                    tail = (res.stderr or res.stdout or "")[-1500:]
+                    return self._json(500, {"error": "%s slice failed (exit %d): %s" % (slicer, res.returncode, tail)})
+
+            data = open(out_path, "rb").read()
             self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
+            if format_type == "gcode":
+                self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
+                self.send_header("X-Slice-Format", "gcode")
+            else:
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Slice-Format", "vir")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Slice-Name", out_name)
+            self.send_header("X-Slice-Engine", slicer)
             self.end_headers()
             self.wfile.write(data)
-            log("sliced ok: %s (%d bytes vir)" % (out_name, len(data)))
+            log("sliced ok: %s (%d bytes %s)" % (out_name, len(data), format_type))
         finally:
             # WEB-03: tmpdir is None on early error returns — guard the cleanup.
             if not streaming and tmpdir is not None:
