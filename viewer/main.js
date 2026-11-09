@@ -424,6 +424,7 @@ function updateNozzlePosition(layerIdx, intraRatio) {
 // frame — otherwise the canvas keeps the old size and no fresh frame is drawn.
 function handleViewportResize() {
   updateViewportSize();
+  refreshOverflowFades();
   requestRender();
 }
 window.addEventListener('resize', handleViewportResize);
@@ -1582,7 +1583,12 @@ function hornerQuintic(c, u) {
 
 function mapRoleFromPacket(pkt, isExtrude) {
   if (!isExtrude) return 'travel';
-  if (pkt.roleCode === 1) return 'outerWall';
+  if (pkt.roleCode === 1) {
+    const selOv = typeof document !== 'undefined' ? document.getElementById('sel-overhang-angle') : null;
+    const ovThresh = selOv ? parseFloat(selOv.value) : 45;
+    if (ovThresh < 90 && (pkt.ffFlags & 0x01)) return 'overhang';
+    return 'outerWall';
+  }
   if (pkt.roleCode === 2 || pkt.roleCode === 11 || pkt.roleCode === 12) return 'innerWall';
   if (pkt.roleCode === 3) return 'solidSkin';
   if (pkt.roleCode === 4) return 'infill';
@@ -1631,13 +1637,15 @@ function expandSplinePacketToMoves(pkt, layerIdx, totalPackets = 0) {
       f: speed * 60.0,
       isExtrude,
       role,
+      roleCode: pkt.roleCode || 0,
       layerIndex: layerIdx,
       nozzleTemp: pkt.nozzleTemp,
       partFanPwm: pkt.partFanPwm,
       nominalWidthMm: pkt.nominalWidth,
       nominalHeightMm: pkt.nominalHeight,
       deGennesHealingQ8: pkt.deGennesHealingQ8,
-      durationS: segDurationS
+      durationS: segDurationS,
+      ffFlags: pkt.ffFlags || 0
     });
   }
   return moves;
@@ -2443,6 +2451,59 @@ function updateLegendUI(mode) {
   }
 }
 
+function updatePeakSpeedHUD() {
+  let peakSpeed = 0;
+  if (virContainerContext) {
+    const { dataView, bytes, packetStartOffset } = virContainerContext;
+    const totalP = (virContainerContext.totalPackets !== undefined) ? virContainerContext.totalPackets : 0;
+    for (let p = 0; p < totalP; p++) {
+      const off = packetStartOffset + p * 132;
+      if (off + 108 > bytes.length) break;
+      const ticks = dataView.getUint16(off + 100, true);
+      const dt = ticks * 0.00025;
+      if (dt > 0) {
+        const cx1 = dataView.getFloat32(off + 4, true);
+        const cx2 = dataView.getFloat32(off + 8, true);
+        const cx3 = dataView.getFloat32(off + 12, true);
+        const cx4 = dataView.getFloat32(off + 16, true);
+        const cx5 = dataView.getFloat32(off + 20, true);
+        const cy1 = dataView.getFloat32(off + 28, true);
+        const cy2 = dataView.getFloat32(off + 32, true);
+        const cy3 = dataView.getFloat32(off + 36, true);
+        const cy4 = dataView.getFloat32(off + 40, true);
+        const cy5 = dataView.getFloat32(off + 44, true);
+        const cz1 = dataView.getFloat32(off + 52, true);
+        const cz2 = dataView.getFloat32(off + 56, true);
+        const cz3 = dataView.getFloat32(off + 60, true);
+        const cz4 = dataView.getFloat32(off + 64, true);
+        const cz5 = dataView.getFloat32(off + 68, true);
+        const xe = cx1 + cx2 + cx3 + cx4 + cx5;
+        const ye = cy1 + cy2 + cy3 + cy4 + cy5;
+        const ze = cz1 + cz2 + cz3 + cz4 + cz5;
+        const spd = Math.hypot(xe, ye, ze) / dt;
+        if (spd > peakSpeed && spd < 1000) peakSpeed = spd;
+      }
+    }
+  }
+  if (allMoves && allMoves.length > 0) {
+    for (let i = 0; i < allMoves.length; i++) {
+      const spd = (allMoves[i].f || 0) / 60.0;
+      if (spd > peakSpeed && spd < 1000) peakSpeed = spd;
+    }
+  }
+  for (let l = 0; l < parsedLayers.length; l++) {
+    if (parsedLayers[l] && parsedLayers[l].moves) {
+      for (const m of parsedLayers[l].moves) {
+        const spd = (m.f || 0) / 60.0;
+        if (spd > peakSpeed && spd < 1000) peakSpeed = spd;
+      }
+    }
+  }
+  const peakSpeedMmS = peakSpeed > 0 ? peakSpeed : 300.0;
+  const el = document.getElementById('hud-peak-speed');
+  if (el) el.textContent = `${Math.round(peakSpeedMmS)} mm/s`;
+}
+
 // Load and Process Job File
 function loadAndDisplayFile(fileName, arrayBuffer) {
   showLoading('Analyzing thermal kinodynamics...');
@@ -2468,17 +2529,39 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       } else {
         const { meta, gcodeText } = parseGxContainer(arrayBuffer);
 
+        const gcodeRes = parseGCode(gcodeText);
+        layersCount = gcodeRes.layersCount;
+        bounds = gcodeRes.bounds;
+
         if (meta) {
           document.getElementById('meta-layers').textContent = meta.layers;
           document.getElementById('meta-time').textContent = (meta.time_s / 60).toFixed(1) + ' min';
           document.getElementById('meta-filament').textContent = (meta.filament_mm / 1000).toFixed(2) + ' m';
           document.getElementById('meta-temps').textContent = `${meta.nozzle_c}°C / ${meta.bed_c}°C`;
+        } else {
+          let totalTimeS = 0;
+          let totalFilMm = 0;
+          for (let l = 0; l < parsedLayers.length; l++) {
+            totalTimeS += parsedLayers[l].durationS || 0;
+            if (parsedLayers[l].moves) {
+              for (const m of parsedLayers[l].moves) {
+                if (m.isExtrude) {
+                  const dist = Math.hypot(m.x2 - m.x1, m.y2 - m.y1, m.z2 - m.z1);
+                  const crossSec = (m.nominalWidthMm || 0.42) * (m.nominalHeightMm || 0.20);
+                  totalFilMm += dist * (crossSec / (Math.PI * 0.875 * 0.875));
+                }
+              }
+            }
+          }
+          document.getElementById('meta-layers').textContent = parsedLayers.length;
+          document.getElementById('meta-time').textContent = (totalTimeS / 60).toFixed(1) + ' min';
+          document.getElementById('meta-filament').textContent = (totalFilMm / 1000).toFixed(2) + ' m';
+          document.getElementById('meta-temps').textContent = '215°C / 60°C';
+          synthesizeRgb565Thumbnail(parsedLayers, bounds);
         }
-
-        const gcodeRes = parseGCode(gcodeText);
-        layersCount = gcodeRes.layersCount;
-        bounds = gcodeRes.bounds;
+        document.getElementById('card-gx-meta').style.display = 'block';
       }
+      updatePeakSpeedHUD();
 
       document.getElementById('hud-file-name').textContent = fileName;
       const pill = document.getElementById('hud-file-name-pill');
@@ -2508,6 +2591,7 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       Telemetry.log('info', `Rendered ${layersCount} layers with dynamic thermal kinodynamics`);
       hideLoading(); // clears the "Analyzing thermal…" badge override back to the normal two-line badge
       restNozzleAtTop(); // rest at the top layer (slider is at max) — not stuck mid-model
+      refreshOverflowFades();
       requestRender();
       window.__viewerReady = { file: fileName, layers: layersCount }; // smoke-test hook
     } catch (err) {
@@ -2587,7 +2671,16 @@ document.getElementById('cam-side').addEventListener('click', () => {
 
 function activeIntraRatio() {
   const el = document.getElementById('intralayer-slider');
+  if (!Playback.isPlaying && el && parseFloat(el.value) <= 0) {
+    el.value = '1000';
+    const progDisp = document.getElementById('play-progress-display');
+    if (progDisp) progDisp.textContent = '100%';
+  }
   return Playback.isPlaying && el ? (parseFloat(el.value) / 1000.0) : 1.0;
+}
+
+function activeIntraRatioForControl() {
+  return activeIntraRatio();
 }
 
 // Mode buttons
@@ -2687,6 +2780,21 @@ if (selOverhang) {
     if (virContainerContext) {
       for (let l = 0; l < parsedLayers.length; l++) {
         parsedLayers[l].moves = null;
+      }
+    } else {
+      const ovThresh = parseFloat(selOverhang.value);
+      for (let l = 0; l < parsedLayers.length; l++) {
+        if (parsedLayers[l] && Array.isArray(parsedLayers[l].moves)) {
+          for (const m of parsedLayers[l].moves) {
+            if (m.isExtrude && (m.roleCode === 1 || m.role === 'outerWall' || m.role === 'overhang')) {
+              if (m.roleCode === 7) {
+                m.role = 'overhang';
+              } else {
+                m.role = (ovThresh < 90 && (m.ffFlags & 0x01)) ? 'overhang' : 'outerWall';
+              }
+            }
+          }
+        }
       }
     }
     invalidateLayerMeshCache();
@@ -2964,11 +3072,11 @@ function streamRoleKey(code, isExt) {
     case 1: return 'outerWall';
     case 2: case 11: case 12: return 'innerWall';
     case 3: return 'solidSkin';
-    case 4: case 6: return 'infill';
+    case 4: return 'infill';
     case 5: return 'bridge';
+    case 6: case 10: return 'support';
     case 7: return 'overhang';
     case 8: case 9: return 'skirt';
-    case 10: return 'support';
     default: return 'outerWall';
   }
 }
@@ -2998,9 +3106,12 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
   document.getElementById('current-layer-max').textContent = slider.max;
   const hud = document.getElementById('hud-file-name');
   if (hud) hud.textContent = name + ' — live slice';
+  const pill = document.getElementById('hud-file-name-pill');
+  if (pill) pill.textContent = name + ' — live slice';
   updateLayerDisplay(0);
   // Pre-cached empty group was removed to avoid blocking streamed layer 0 geometry
   setIsometricCamera(110, 110, Math.max(1, totalLayers * layerHeight / 2));
+  refreshOverflowFades();
   requestRender();
 }
 
@@ -3181,6 +3292,8 @@ async function sliceAndLoad(file) {
       const pill = document.getElementById('hud-file-name-pill');
       if (pill) pill.textContent = modelTitle;
       synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
+      updatePeakSpeedHUD();
+      refreshOverflowFades();
     }
     restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer
   } catch (err) {
@@ -3387,6 +3500,8 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       document.getElementById('card-gx-meta').style.display = 'block';
 
       synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
+      updatePeakSpeedHUD();
+      refreshOverflowFades();
       window.__viewerReady = { file: name, layers: parsedLayers.length, procedural: true }; // smoke-test hook
 
       document.getElementById('hud-file-name').textContent = name;

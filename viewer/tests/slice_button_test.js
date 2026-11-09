@@ -104,9 +104,9 @@ if (parseStlZBounds && estLayerCount) {
 const streamRoleKey = grab('streamRoleKey');
 if (streamRoleKey) {
   const cases = [[0, 0, 'travel'], [0, 1, 'travel'], [1, 1, 'outerWall'], [2, 1, 'innerWall'],
-                 [3, 1, 'solidSkin'], [4, 1, 'infill'], [5, 1, 'bridge'], [6, 1, 'infill'],
-                 [7, 1, 'overhang'], [11, 1, 'innerWall'], [12, 1, 'innerWall']];
-  check('streamRoleKey maps vir role codes (0 travel, 1-7, 11/12)',
+                 [3, 1, 'solidSkin'], [4, 1, 'infill'], [5, 1, 'bridge'], [6, 1, 'support'],
+                 [7, 1, 'overhang'], [10, 1, 'support'], [11, 1, 'innerWall'], [12, 1, 'innerWall']];
+  check('streamRoleKey maps vir role codes (0 travel, 1-7, 10-12)',
     cases.every(([c, e, want]) => streamRoleKey(c, e) === want));
 } else {
   check('streamRoleKey extractable', false);
@@ -141,7 +141,11 @@ if (streamRoleKey) {
   check('streamed packet decodes (108B payload) and expands to moves', moves.length >= 1);
   check('expanded move ends at p(1) = (15, 20, 0.2)', Math.abs(last.x2 - 15) < 1e-4 && Math.abs(last.y2 - 20) < 1e-4 && Math.abs(last.z2 - 0.2) < 1e-4);
   check('expanded move is extrusion outerWall', last.isExtrude === true && last.role === 'outerWall');
+  check('expanded move preserves ffFlags and roleCode', last.ffFlags === 0 && last.roleCode === 1);
 })();
+
+check('main.js updates #hud-file-name-pill alongside #hud-file-name',
+  /beginLiveSlice[\s\S]*hud-file-name-pill[\s\S]*sliceAndLoad[\s\S]*hud-file-name-pill/.test(js));
 
 // Slicing badge: exactly two lines ("slicing" / model name)
 const sbt = grab('sliceBadgeText');

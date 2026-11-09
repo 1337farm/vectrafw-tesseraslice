@@ -926,7 +926,7 @@
       get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
     });
   </script>
-  <script src="./main.js?v=230" defer></script>
+  <script src="./main.js?v=232" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1055,11 +1055,12 @@
             <button class="btn-mini" data-mode="healing">Weld Healing (Dh)</button>
             <button class="btn-mini" data-mode="pressure">Backpressure / Swell</button>
           </div>
-          <div id="color-legend-bar"></div>
+          <div id="color-legend-bar" style="background: linear-gradient(to right, #e06c75, #61afef, #98c379, #e5c07b, #56b6c2);"></div>
           <div class="legend-labels">
-            <span id="legend-min">Min (0 mm/s)</span>
-            <span id="legend-mid">Mid</span>
-            <span id="legend-max">Max (300 mm/s)</span>
+            <span id="legend-min">Inner / Outer / Skin</span>
+            <span id="legend-mid">Extrusion Roles</span>
+            <span id="legend-title" style="display:none;">Extrusion Roles</span>
+            <span id="legend-max">Infill / Bridge / Support</span>
           </div>
         </div>
 

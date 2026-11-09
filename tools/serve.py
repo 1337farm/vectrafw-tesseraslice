@@ -85,8 +85,9 @@ def read_client_log(tail):
 
 
 def sanitize_name(name):
-    if not name or name != os.path.basename(name) or "/" in name or "\\" in name:
+    if not name or "/" in name or "\\" in name:
         return None
+    name = re.sub(r'[\s()]+', '_', os.path.basename(name or 'upload.stl'))
     if not NAME_RE.match(name) or not name.lower().endswith(".stl"):
         return None
     return name

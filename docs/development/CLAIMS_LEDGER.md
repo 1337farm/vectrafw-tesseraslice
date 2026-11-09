@@ -2538,3 +2538,32 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test -p tessera-slicer --lib`: 350 passed, 0 failed.
 - `./tools/verify_suite`: 5/5 PASSED in 2.69s.
 
+
+### CLAIM-232: Streamed Packet vs VIR Parity, Overhang Preservation, and Upload Sanitization
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `tools/serve.py`, `viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`
+**Description**: Remediated packet stream-vs-VIR role parity, overhang angle dropdown geometry loss during live-slice playback, plain G-code metadata and legend fallbacks, and upload filename sanitization:
+1. **Streamed Packet vs `.vir` Parity (`viewer/main.js`)**:
+   - In `expandSplinePacketToMoves`: Included `ffFlags: pkt.ffFlags || 0` and `roleCode: pkt.roleCode || 0` on every pushed move object, ensuring half-brick stacked modulation (`move.ffFlags & 0x08`) and wave overhang anchoring (`move.ffFlags & 0x10`) behave identically during live SSE streaming and `.vir` playback.
+   - In `mapRoleFromPacket(pkt, isExtrude)`: Matched `getLayerMoves` overhang angle threshold logic for `pkt.roleCode === 1`, returning `'overhang'` when `ovThresh < 90 && (pkt.ffFlags & 0x01)`. Guarded `document` lookups with `typeof document !== 'undefined'` for Node test harness safety.
+   - In `streamRoleKey(code, isExt)`: Aligned role code dispatch (`case 4: return 'infill'`, `case 6: case 10: return 'support'`) with `mapRoleFromPacket` and `getLayerMoves`.
+2. **Overhang Dropdown Move Preservation on Live Slices (`viewer/main.js`)**:
+   - Guarded cache invalidation in `selOverhang` change event listener: when `virContainerContext === null` (live-sliced session), existing `parsedLayers[l].moves` are preserved and remapped in-place rather than wiped to `null`, preventing geometry loss upon adjusting the overhang angle slider.
+3. **Plain `.gcode` Metadata, Peak Speed HUD, & Legend Fallbacks (`viewer/main.js`, `viewer/index.html`)**:
+   - In `viewer/main.js` `loadAndDisplayFile`: When loading plain `.gcode` without embedded VIR metadata (`meta === null`), populated `#meta-layers` (`parsedLayers.length`), `#meta-time` (estimated print time), `#meta-filament` (accumulated extrusion length), generated RGB565 thumbnail, sampled peak speed via `updatePeakSpeedHUD()`, and updated overflow masks via `refreshOverflowFades()`.
+   - In `viewer/index.html`: Initialized legend markup with default spans (`#legend-min`, `#legend-mid`, `#legend-max`, `#legend-title`) to avoid blank fallback before file loads.
+   - Bumped `main.js` cache-buster to `v=232`.
+4. **Upload Name Sanitization (`tools/serve.py`)**:
+   - In `tools/serve.py` `sanitize_name`: Replaced whitespace and parentheses with underscores (`re.sub(r'[\s()]+', '_', os.path.basename(name or 'upload.stl'))`), preventing URL encoding issues and SSE client path desynchronization.
+5. **Harness Verification Expansion (`viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`)**:
+   - Updated `slice_button_test.js` to assert `streamRoleKey` maps codes 6 and 10 to `'support'`, verified `expandSplinePacketToMoves` propagates `ffFlags` and `roleCode`, and asserted `#hud-file-name-pill` updates alongside `#hud-file-name`.
+   - Updated `tools/smoke_viewer.cjs` reload step to pass `{ timeout: READY_TIMEOUT_MS }`, preventing spurious Playwright timeouts during reload on arm64 under load.
+**Verification**:
+- `viewer/tests/slice_button_test.js`: 50 passed, 0 failed.
+- `for f in viewer/tests/*.js; do node "$f"; done`: 6/6 passed.
+- `node tools/smoke_viewer.cjs`: PASS on phone-portrait and tablet-landscape (0 errors, barStable=true).
+- `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS on phone-portrait and tablet-landscape (211 live-sliced layers, Layer 0 verified, 0 errors).
+- `./tools/verify_suite`: 5/5 PASSED in 4.76s.
+

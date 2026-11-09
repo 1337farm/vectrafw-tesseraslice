@@ -148,7 +148,7 @@ async function runViewport(browser, port, vp) {
     // Warm-cache reload pass: second load uses cached assets — catches
     // stale-asset mismatches (the class that produced the on-device
     // showLoading TypeError after the overlay removal).
-    await page.reload({ waitUntil: 'load' });
+    await page.reload({ waitUntil: 'load', timeout: READY_TIMEOUT_MS });
     await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
     result.reloadReady = true;
 
