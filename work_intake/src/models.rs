@@ -53,6 +53,16 @@ pub enum WorkStatus {
     Processing,
     Completed,
     Failed,
+    /// Archived tasks are treated as completed per business rules
+    /// (see task_manager::is_completed).
+    Archived,
+}
+
+impl WorkStatus {
+    /// Whether this status counts as completed for verification purposes.
+    pub fn is_completed(&self) -> bool {
+        matches!(self, WorkStatus::Completed | WorkStatus::Archived)
+    }
 }
 
 /// Request to submit new work

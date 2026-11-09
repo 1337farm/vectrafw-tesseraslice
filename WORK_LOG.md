@@ -351,3 +351,9 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - `sh tools/validate.sh` exit 0 ALL GREEN at HEAD; headless smoke SMOKE-PASS phone-portrait 390x844 + tablet-landscape 1024x768, 0 errors.
 - vpdebug repro at both viewports: vp-full sets class, direct Normal click clears it (full->split works without the min workaround), vertical layer slider rect fully on-screen in all modes (390x844: bottom 768 < vh 844; 1024x768: 694 < 768).
 - Live :8081 serves the fixed main.js (handleViewportResize present). Users with stale cached assets should hard-reload once.
+
+## 2026-11-09 — Task verification routine (CLAIM-236 VERIFIED)
+
+- `work_intake::task_manager::verify_all_completed` — returns Ok(true) only when every task is Completed/Archived; Err(VerificationError) lists each incomplete task ID. Null/missing status and unknown labels = incomplete. Invoked from `process_queue` after every mark_* via `check_in_tasks`.
+- Side fix: work_items.id TEXT decode (row_to_work_item) — was a runtime decode error surfaced by the new integration test.
+- Gates: cargo test -p work_intake 10/10 (7 unit + 3 integration); validate.sh ALL GREEN.

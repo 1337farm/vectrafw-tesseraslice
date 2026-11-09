@@ -11,6 +11,45 @@ pub struct WorkQueue {
     pool: SqlitePool,
 }
 
+/// Map a `work_items` row to a `WorkItem`. The `id` column is stored as TEXT
+/// (`Uuid::to_string`), so it is parsed explicitly — `query_as` with the
+/// binary uuid codec fails on the 36-char text form.
+fn row_to_work_item(row: &sqlx::sqlite::SqliteRow) -> Result<WorkItem> {
+    use sqlx::Row;
+    Ok(WorkItem {
+        id: Uuid::parse_str(row.try_get::<String, _>("id")?.as_str())?,
+        title: row.try_get("title")?,
+        description: row.try_get("description")?,
+        priority: match row.try_get::<i32, _>("priority")? {
+            0 => Priority::Low,
+            2 => Priority::High,
+            3 => Priority::Critical,
+            _ => Priority::Normal,
+        },
+        category: match row.try_get::<i32, _>("category")? {
+            1 => Category::Bug,
+            2 => Category::Research,
+            3 => Category::Refactor,
+            4 => Category::Documentation,
+            5 => Category::Infrastructure,
+            6 => Category::Performance,
+            7 => Category::Security,
+            _ => Category::Feature,
+        },
+        metadata: serde_json::from_str(row.try_get::<String, _>("metadata")?.as_str())?,
+        status: match row.try_get::<i32, _>("status")? {
+            1 => WorkStatus::Processing,
+            2 => WorkStatus::Completed,
+            3 => WorkStatus::Failed,
+            4 => WorkStatus::Archived,
+            _ => WorkStatus::Pending,
+        },
+        created_at: chrono::DateTime::parse_from_rfc3339(row.try_get::<String, _>("created_at")?.as_str())?.with_timezone(&Utc),
+        updated_at: chrono::DateTime::parse_from_rfc3339(row.try_get::<String, _>("updated_at")?.as_str())?.with_timezone(&Utc),
+        error_message: row.try_get("error_message")?,
+    })
+}
+
 impl WorkQueue {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -58,25 +97,25 @@ impl WorkQueue {
 
     /// Get all pending work items
     pub async fn get_pending(&self) -> Result<Vec<WorkItem>> {
-        let rows = sqlx::query_as(
+        let rows = sqlx::query(
             "SELECT * FROM work_items WHERE status = ? ORDER BY priority DESC, created_at ASC"
         )
         .bind(WorkStatus::Pending as i32)
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows)
+        rows.iter().map(row_to_work_item).collect()
     }
 
     /// Get all work items for status display
     pub async fn get_all(&self) -> Result<Vec<WorkItem>> {
-        let rows = sqlx::query_as(
+        let rows = sqlx::query(
             "SELECT * FROM work_items ORDER BY created_at DESC"
         )
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows)
+        rows.iter().map(row_to_work_item).collect()
     }
 
     /// Mark item as processing
@@ -120,6 +159,37 @@ impl WorkQueue {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Mark item as archived (archived counts as completed per business rules)
+    pub async fn mark_archived(&self, id: &Uuid) -> Result<()> {
+        let now = Utc::now();
+        sqlx::query(
+            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
+        )
+        .bind(WorkStatus::Archived as i32)
+        .bind(now.to_rfc3339())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Verification check-in: load all tasks and run the task_manager routine.
+    ///
+    /// Returns `Ok(true)` only when every stored task is completed
+    /// (`Completed` or `Archived`); otherwise `Err(VerificationError)` whose
+    /// message lists each incomplete task ID.
+    pub async fn verify_all_completed(
+        &self,
+    ) -> Result<bool, crate::task_manager::VerificationError> {
+        let items = self
+            .get_all()
+            .await
+            .map_err(|e| crate::task_manager::VerificationError {
+                incomplete: vec![format!("<queue read error: {}>", e)],
+            })?;
+        crate::task_manager::verify_all_completed(&items)
     }
 
     /// Get queue statistics

@@ -8,6 +8,7 @@ mod queue;
 mod llm_agent;
 mod claims_ledger;
 mod models;
+mod task_manager;
 
 use std::sync::Arc;
 use axum::{Router, routing::{get, post}, serve};
@@ -149,10 +150,11 @@ async fn process_queue(
     
     for item in items {
         info!("Processing work item: {} - {}", item.id, item.title);
-        
+
         // Mark as processing
         queue.mark_processing(&item.id).await?;
-        
+        check_in_tasks(&queue, &format!("mark_processing {}", item.id)).await;
+
         // Decompose with LLM
         match llm.decompose(&item).await {
             Ok(claims) => {
@@ -161,13 +163,27 @@ async fn process_queue(
                     ledger.append_claim(claim).await?;
                 }
                 queue.mark_completed(&item.id).await?;
+                check_in_tasks(&queue, &format!("mark_completed {}", item.id)).await;
                 info!("Successfully decomposed work item: {}", item.id);
             }
             Err(e) => {
                 error!("Failed to decompose {}: {}", item.id, e);
                 queue.mark_failed(&item.id, &e.to_string()).await?;
+                check_in_tasks(&queue, &format!("mark_failed {}", item.id)).await;
             }
         }
     }
     Ok(())
+}
+
+/// Check in on the task list after a task update: verify every stored task is
+/// completed. Logs the verification error (which enumerates the incomplete
+/// task IDs) when any task is still open — the workflow must not treat the
+/// batch as done in that case.
+async fn check_in_tasks(queue: &WorkQueue, context: &str) {
+    match queue.verify_all_completed().await {
+        Ok(true) => info!("Task check-in after {}: all tasks completed", context),
+        Ok(false) => unreachable!("verify_all_completed returns Ok(true) or Err"),
+        Err(e) => error!("Task check-in after {} failed: {}", context, e),
+    }
 }

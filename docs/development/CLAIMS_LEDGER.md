@@ -2141,6 +2141,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-191, CLAIM-193
 **Parallel-with**: none
 
+### CLAIM-236: Task verification routine in work_intake::task_manager, invoked from main workflow after every task update
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `work_intake/src/task_manager.rs` (new), `work_intake/src/models.rs` (+`Archived` variant, `WorkStatus::is_completed`), `work_intake/src/queue.rs` (+`mark_archived`, +`verify_all_completed`, +`row_to_work_item` TEXT-uuid decode fix), `work_intake/src/main.rs` (`check_in_tasks` after each mark_*), `work_intake/src/lib.rs`, `work_intake/tests/task_verification.rs` (new)
+**Evidence**: `verify_all_completed(&[WorkItem])` / `verify_statuses((id, Option<WorkStatus>))` return `Ok(true)` only when every task is `Completed` or `Archived` (business rule); otherwise `Err(VerificationError)` whose Display enumerates each incomplete task ID. Null/missing status (`None`) and unknown labels (`status_from_label` -> None) count as incomplete. `process_queue` now calls `check_in_tasks` after `mark_processing`/`mark_completed`/`mark_failed`, which logs the VerificationError with the incomplete IDs when the queue isn't fully done. Gates: `cargo test -p work_intake` — 7/7 unit (all status variants, empty, archived, null, mixed, label normalization) + 3/3 integration (in-memory sqlite queue: blocks progression with 3 pending, narrows list as tasks complete/archive, fails on Failed, Ok(true) when all done; archived-only = Ok(true); empty queue = Ok(true)) = 10/10 green; `sh tools/validate.sh` ALL GREEN exit 0 (SMOKE-PASS both viewports). Side fix required by the integration test: `work_items.id` is stored as TEXT but `query_as` decoded it as 16-byte binary uuid -> runtime decode error; `get_pending`/`get_all` now map rows via `row_to_work_item` with `Uuid::parse_str`.
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
