@@ -12,6 +12,9 @@
 //! shows up as a bulge on the surface.
 
 use crate::ecs_world::ExtrusionBeadComponent;
+pub use crate::solid_layers::{
+    unsupported_run_violations, ContourParityClassifier, LayerParityClassifier,
+};
 use vectra_core::math::sqrt_f64;
 
 /// Fraction of the wall width that an infill line overlaps into the wall.

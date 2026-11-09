@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
 use crate::mesh_slicer::PolygonContour2D;
-use vectra_core::math::{abs_f64, cos_f32, sin_f32};
+use vectra_core::math::{abs_f64, cos_f32, sin_f32, sqrt_f64};
 
 /// Classification of a subsegment along an infill scanline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +428,30 @@ impl<'a> SolidRegionClassifier<'a> {
         self.kind_at(pt) != InfillRegionKind::SparseInternal
     }
 
+    /// Returns true if `pt` is supported by solid material in the layer below
+    /// (or by the build plate if on layer 0).
+    pub fn is_supported(&self, pt: [f64; 2]) -> bool {
+        if self.is_bottom_zone && self.below.is_empty() {
+            return true;
+        }
+        if let Some(first_below) = self.below.first() {
+            if first_below.contains_solid(pt) {
+                return true;
+            }
+            let eps = 0.08;
+            first_below.contains_solid([pt[0] + eps, pt[1]])
+                || first_below.contains_solid([pt[0] - eps, pt[1]])
+                || first_below.contains_solid([pt[0], pt[1] + eps])
+                || first_below.contains_solid([pt[0], pt[1] - eps])
+                || first_below.contains_solid([pt[0] + eps, pt[1] + eps])
+                || first_below.contains_solid([pt[0] - eps, pt[1] - eps])
+                || first_below.contains_solid([pt[0] + eps, pt[1] - eps])
+                || first_below.contains_solid([pt[0] - eps, pt[1] + eps])
+        } else {
+            self.is_bottom_zone
+        }
+    }
+
     /// Appends the sparse intervals of a segment after splitting it at every
     /// relevant contour boundary. Classification is constant between consecutive
     /// edge intersections, so midpoint classification of those intervals cannot
@@ -494,6 +518,129 @@ impl<'a> SolidRegionClassifier<'a> {
             }
         }
     }
+}
+
+/// Trait for querying layer-underneath depth parity / support.
+pub trait LayerParityClassifier {
+    /// Returns true if the point (x, y) is supported by solid material in the layer below
+    /// (or by the build plate if on layer 0).
+    fn is_supported(&self, pt: [f64; 2]) -> bool;
+}
+
+impl<'a> LayerParityClassifier for SolidRegionClassifier<'a> {
+    fn is_supported(&self, pt: [f64; 2]) -> bool {
+        self.is_supported(pt)
+    }
+}
+
+impl<F: Fn([f64; 2]) -> bool> LayerParityClassifier for F {
+    fn is_supported(&self, pt: [f64; 2]) -> bool {
+        self(pt)
+    }
+}
+
+/// A classifier based on depth parity across a set of polygon contours (e.g. layer i-1).
+pub struct ContourParityClassifier<'a> {
+    pub contours: &'a [PolygonContour2D],
+}
+
+impl<'a> ContourParityClassifier<'a> {
+    pub fn new(contours: &'a [PolygonContour2D]) -> Self {
+        Self { contours }
+    }
+}
+
+impl<'a> LayerParityClassifier for ContourParityClassifier<'a> {
+    fn is_supported(&self, pt: [f64; 2]) -> bool {
+        let mut depth = 0usize;
+        for c in self.contours {
+            if point_in_polygon(pt, c) {
+                depth += 1;
+            }
+        }
+        if depth % 2 == 1 {
+            return true;
+        }
+        // Also check if pt is on or within tolerance of a solid contour boundary
+        let eps = 0.08;
+        let neighbors = [
+            [pt[0] + eps, pt[1]],
+            [pt[0] - eps, pt[1]],
+            [pt[0], pt[1] + eps],
+            [pt[0], pt[1] - eps],
+            [pt[0] + eps, pt[1] + eps],
+            [pt[0] - eps, pt[1] - eps],
+            [pt[0] + eps, pt[1] - eps],
+            [pt[0] - eps, pt[1] + eps],
+        ];
+        neighbors.iter().any(|&p| {
+            let mut d = 0usize;
+            for c in self.contours {
+                if point_in_polygon(p, c) {
+                    d += 1;
+                }
+            }
+            d % 2 == 1
+        })
+    }
+}
+
+/// Returns the number of beads that violate the Anchored-Span Invariant (Invariant L6):
+/// Any extrusion run containing an unsupported span over layer i-1 parity must lie
+/// strictly inside the run, meaning both endpoints must land in supported material
+/// (or on the inner wall boundary). Any floating stub (< 1.0 mm) with an unsupported
+/// endpoint is also a violation.
+pub fn unsupported_run_violations(
+    beads: &[ExtrusionBeadComponent],
+    classifier: &impl LayerParityClassifier,
+) -> usize {
+    let mut violations = 0usize;
+
+    for bead in beads {
+        if bead.is_closed_loop || bead.vertices.len() < 2 {
+            continue;
+        }
+
+        let n = bead.vertices.len();
+        let mut has_unsupported_span = false;
+
+        for w in bead.vertices.windows(2) {
+            let (p0, p1) = (&w[0], &w[1]);
+            let dx = p1.x - p0.x;
+            let dy = p1.y - p0.y;
+            let len = sqrt_f64(dx * dx + dy * dy);
+
+            // Sample interior points strictly between endpoints
+            let steps = ((len / 0.1) as usize).max(3);
+            for s in 1..steps {
+                let t = s as f64 / steps as f64;
+                let pt = [p0.x + t * dx, p0.y + t * dy];
+                if !classifier.is_supported(pt) {
+                    has_unsupported_span = true;
+                    break;
+                }
+            }
+            if has_unsupported_span {
+                break;
+            }
+        }
+
+        if !has_unsupported_span {
+            continue;
+        }
+
+        let start_pt = [bead.vertices[0].x, bead.vertices[0].y];
+        let end_pt = [bead.vertices[n - 1].x, bead.vertices[n - 1].y];
+
+        let start_ok = classifier.is_supported(start_pt);
+        let end_ok = classifier.is_supported(end_pt);
+
+        if !start_ok || !end_ok {
+            violations += 1;
+        }
+    }
+
+    violations
 }
 
 /// Removes the parts of `beads` that fall inside solid skin, splitting paths at
@@ -810,7 +957,7 @@ impl SolidLayersPass {
         let mut intervals: Vec<(f64, f64)> = Vec::new();
         let mut candidate_edges: Vec<u32> = Vec::new();
 
-        // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional)
+        // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional, chord_lo, chord_hi)
         #[derive(Clone, Copy, Debug)]
         struct SolidSegment {
             c: f64,
@@ -819,6 +966,8 @@ impl SolidLayersPass {
             kind: InfillRegionKind,
             tag: &'static str,
             is_unidirectional: bool,
+            chord_lo: f64,
+            chord_hi: f64,
         }
 
         let mut scanline_segments: Vec<Vec<SolidSegment>> = Vec::new();
@@ -970,10 +1119,16 @@ impl SolidLayersPass {
                                 holes.iter().any(|h| point_in_polygon(p, h))
                             };
                             if end_abuts_hole(lo - 0.01) {
-                                lo += hole_margin_mm;
+                                let cand = lo + hole_margin_mm;
+                                if classifier.is_supported(pt_at(cand)) || !classifier.is_supported(pt_at(lo)) {
+                                    lo = cand;
+                                }
                             }
                             if end_abuts_hole(hi + 0.01) {
-                                hi -= hole_margin_mm;
+                                let cand = hi - hole_margin_mm;
+                                if classifier.is_supported(pt_at(cand)) || !classifier.is_supported(pt_at(hi)) {
+                                    hi = cand;
+                                }
                             }
                         }
                         chord = hi - lo;
@@ -1000,7 +1155,7 @@ impl SolidLayersPass {
                 for &(t0, t1) in &intervals {
                     let seg_start_s = lo + (hi - lo) * t0;
                     let seg_end_s = lo + (hi - lo) * t1;
-                    if seg_end_s - seg_start_s < 0.05 {
+                    if seg_end_s - seg_start_s <= 1e-6 {
                         continue;
                     }
                     let mid_s = 0.5 * (seg_start_s + seg_end_s);
@@ -1022,6 +1177,8 @@ impl SolidLayersPass {
                             kind,
                             tag,
                             is_unidirectional,
+                            chord_lo: lo,
+                            chord_hi: hi,
                         });
                     }
                 }
@@ -1073,24 +1230,96 @@ impl SolidLayersPass {
         }
 
         for (line_idx, segments) in scanline_segments.into_iter().enumerate() {
-            // Merge adjacent segments of same kind on this scanline
+            // Merge adjacent solid segments on this scanline across kind boundaries into continuous runs
             let mut merged: Vec<SolidSegment> = Vec::new();
             for seg in segments {
                 if let Some(last) = merged.last_mut() {
-                    if last.kind == seg.kind && (seg.s_start - last.s_end).abs() < 1e-6 {
+                    // Contiguous if gap <= 1e-4
+                    if (seg.s_start - last.s_end).abs() <= 1e-4 {
                         last.s_end = seg.s_end;
+                        last.chord_hi = seg.chord_hi;
+                        // Unified role precedence:
+                        // 1. TopSurface (prints last on top shell)
+                        // 2. SolidBottom (if any portion is over air in layer below)
+                        // 3. Otherwise SolidTop
+                        if seg.kind == InfillRegionKind::TopSurface || last.kind == InfillRegionKind::TopSurface {
+                            last.kind = InfillRegionKind::TopSurface;
+                            last.tag = "Skin::TopSurface";
+                            last.is_unidirectional = true;
+                        } else if seg.kind == InfillRegionKind::SolidBottom || last.kind == InfillRegionKind::SolidBottom {
+                            last.kind = InfillRegionKind::SolidBottom;
+                            last.tag = "Skin::SolidBottom";
+                            last.is_unidirectional = false;
+                        } else {
+                            last.kind = InfillRegionKind::SolidTop;
+                            last.tag = "Skin::SolidTop";
+                            last.is_unidirectional = false;
+                        }
                         continue;
                     }
                 }
                 merged.push(seg);
             }
 
+            // Enforce Anchored-span Invariant (Invariant L6):
+            let mut anchored_segments: Vec<SolidSegment> = Vec::new();
+            for mut seg in merged {
+                let seg_len = seg.s_end - seg.s_start;
+                if seg_len < 0.05 {
+                    continue;
+                }
+
+                let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
+                let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
+
+                // Check whether this run contains any unsupported span over layer i-1
+                let has_unsupported = seg.kind == InfillRegionKind::SolidBottom
+                    || !classifier.is_supported(p_start)
+                    || !classifier.is_supported(p_end)
+                    || !classifier.is_supported([
+                        seg.c * nx + 0.5 * (seg.s_start + seg.s_end) * ux,
+                        seg.c * ny + 0.5 * (seg.s_start + seg.s_end) * uy,
+                    ]);
+
+                if has_unsupported {
+                    // First ensure the run spans end-to-end to the chord boundaries if ends were over air
+                    if !classifier.is_supported(p_start) && seg.s_start > seg.chord_lo {
+                        seg.s_start = seg.chord_lo;
+                    }
+                    if !classifier.is_supported(p_end) && seg.s_end < seg.chord_hi {
+                        seg.s_end = seg.chord_hi;
+                    }
+
+                    // If still over air, step into the wall boundary up to width_mm to reach solid support
+                    let max_ext = width_mm;
+                    let step = 0.05;
+                    while !classifier.is_supported([seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy])
+                        && seg.s_start >= seg.chord_lo - max_ext
+                    {
+                        seg.s_start -= step;
+                    }
+                    while !classifier.is_supported([seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy])
+                        && seg.s_end <= seg.chord_hi + max_ext
+                    {
+                        seg.s_end += step;
+                    }
+
+                    // If a floating stub (< 1.0 mm) has an unsupported span, drop it
+                    let new_len = seg.s_end - seg.s_start;
+                    if new_len < 1.0 {
+                        continue;
+                    }
+                }
+
+                anchored_segments.push(seg);
+            }
+
             // Determine serpentine direction: even lines forward, odd lines backward
             let forward = line_idx % 2 == 0;
             let ordered_segments: Vec<SolidSegment> = if forward {
-                merged
+                anchored_segments
             } else {
-                let mut rev = merged;
+                let mut rev = anchored_segments;
                 rev.reverse();
                 rev
             };
