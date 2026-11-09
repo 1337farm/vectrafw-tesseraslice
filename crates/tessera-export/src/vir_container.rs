@@ -835,6 +835,10 @@ mod cli01_security_tests {
         buf[4..6].copy_from_slice(&1u16.to_le_bytes());
         buf[8..12].copy_from_slice(&1u32.to_le_bytes());
         buf[16..24].copy_from_slice(&(u64::MAX - 10).to_le_bytes());
+        // header crc32c lives at [60..64] over bytes [0..60] — set it valid so
+        // the test reaches the (fixed) offset bounds check.
+        let crc = vectra_core::math::crc32c(&buf[0..60]);
+        buf[60..64].copy_from_slice(&crc.to_le_bytes());
         let r = VirStreamContainerReader::open(&buf);
         assert!(matches!(r, Err(VirError::Truncated)), "got {:?}", r.map(|_| ()));
     }
