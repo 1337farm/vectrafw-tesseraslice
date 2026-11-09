@@ -156,6 +156,30 @@ async function runViewport(browser, port, vp) {
       await page.click('#btn-slice-benchy');
       await page.waitForFunction(() => window.__clientErrors === 0 && window.__slicingActive === false, null, { timeout: 180000 }).catch(() => {});
       result.slicedClientErrors = await page.evaluate(() => window.__clientErrors);
+      const l0Check = await page.evaluate(() => {
+        const slider = document.getElementById('layer-slider');
+        if (!slider) return { ok: false, err: 'no layer-slider' };
+        slider.value = '0';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        const rangeText = document.getElementById('layer-range-display') ? document.getElementById('layer-range-display').textContent : '';
+        const maxText = document.getElementById('current-layer-max') ? document.getElementById('current-layer-max').textContent : '';
+        const maxVal = parseInt(maxText, 10);
+        const l0 = window.cachedLayerMeshes && window.cachedLayerMeshes[0];
+        const visible = !!(l0 && l0.group && l0.group.visible);
+        const count = (l0 && l0.extrusionMesh && l0.extrusionMesh.geometry && l0.extrusionMesh.geometry.drawRange)
+          ? l0.extrusionMesh.geometry.drawRange.count : 0;
+        return {
+          ok: rangeText === '0' && maxVal > 0 && visible && count > 0,
+          rangeText,
+          maxVal,
+          visible,
+          count
+        };
+      });
+      result.slicedLayer0Ok = l0Check.ok;
+      if (!l0Check.ok) {
+        result.pageErrors.push('Layer 0 scrub check failed: ' + JSON.stringify(l0Check));
+      }
     }
   } catch (e) {
     result.pageErrors.push('harness: ' + String(e).slice(0, 300));
@@ -164,7 +188,8 @@ async function runViewport(browser, port, vp) {
   result.pass = result.ready && result.sliderOk && result.stepOk && result.probeLogged && result.reloadReady &&
                 result.sweepClicks > 0 && result.sweepToggles >= 0 && result.sweepSliders > 0 &&
                 result.pageErrors.length === 0 && result.consoleErrors.length === 0 && result.failedRequests.length === 0 &&
-                (result.slicedClientErrors === undefined || result.slicedClientErrors === 0);
+                (result.slicedClientErrors === undefined || result.slicedClientErrors === 0) &&
+                (result.slicedLayer0Ok === undefined || result.slicedLayer0Ok === true);
   return result;
 }
 

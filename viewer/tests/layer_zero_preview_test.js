@@ -112,6 +112,28 @@ check('sliceAndLoad calls buildToolpathMeshes(top, 1.0, true)',
 check('buildToolpathMeshes never poisons cachedLayerMeshes with empty group placeholder',
   !/cachedLayerMeshes\[[^\]]+\]\s*=\s*\{\s*group:\s*new\s+THREE\.Group\(\)/.test(src));
 
+// Check 12: buildToolpathMeshes and invalidateLayerMeshCache cancel progressiveTimer
+check('invalidateLayerMeshCache cancels progressiveTimer',
+  /function invalidateLayerMeshCache\(\)\s*\{[\s\S]*?if\s*\(\s*progressiveTimer\s*\)\s*\{[\s\S]*?cancelAnimationFrame\(progressiveTimer\)/.test(src));
+check('buildToolpathMeshes cancels progressiveTimer on entry',
+  /function buildToolpathMeshes\([^)]*\)\s*\{[\s\S]*?if\s*\(\s*progressiveTimer\s*\)\s*\{[\s\S]*?cancelAnimationFrame\(progressiveTimer\)/.test(src));
+
+// Check 13: prepareForSlice resets streamState and activates slicingActive
+check('prepareForSlice resets streamState and marks slicingActive',
+  /function prepareForSlice\([^)]*\)\s*\{[\s\S]*?streamState\s*=\s*null;[\s\S]*?window\.__slicingActive\s*=\s*true;[\s\S]*?classList\.add\('slicing-active'\)/.test(src));
+
+// Check 14: fetchFileWithFallbacks uses no-store cache
+check('fetchFileWithFallbacks requests with cache: "no-store"',
+  /fetch\(\s*p\s*,\s*\{\s*cache:\s*['"]no-store['"]\s*\}\s*\)/.test(src));
+
+// Check 15: addStreamedLayer updates meta-time and meta-filament
+check('addStreamedLayer updates meta-time and meta-filament',
+  /function addStreamedLayer[\s\S]*?meta-time[\s\S]*?meta-filament/.test(src));
+
+// Check 16: sliceAndLoad updates hud-file-name and synthesizes RGB565 thumbnail
+check('sliceAndLoad updates hud-file-name and synthesizes RGB565 thumbnail',
+  /async function sliceAndLoad[\s\S]*?hud-file-name[\s\S]*?synthesizeRgb565Thumbnail\(parsedLayers,\s*globalBounds\)/.test(src));
+
 if (failures) {
   console.error(failures + ' check(s) failed');
   process.exit(1);

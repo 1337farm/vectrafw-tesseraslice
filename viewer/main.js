@@ -597,10 +597,18 @@ animate(performance.now());
 // --- Slicer & Physics Models ---
 let currentToolpathGroup = null;
 let cachedLayerMeshes = [];
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'cachedLayerMeshes', { get: () => cachedLayerMeshes, configurable: true });
+}
 let cachedRenderMode = null;
 let cachedVisHash = '';
+let progressiveTimer = null;
 
 function invalidateLayerMeshCache() {
+  if (progressiveTimer) {
+    cancelAnimationFrame(progressiveTimer);
+    progressiveTimer = null;
+  }
   if (currentToolpathGroup) {
     if (scene) scene.remove(currentToolpathGroup);
     currentToolpathGroup.traverse(obj => {
@@ -1881,8 +1889,6 @@ function getLayerMoves(layerIdx) {
   return moves;
 }
 
-let progressiveTimer = null;
-
 // Order in which layers are added to the view when they must be rendered one
 // at a time: always bottom-to-top (layer 0 = bed first), matching how the
 // print actually grows. Never top-to-bottom.
@@ -1896,6 +1902,10 @@ function layerBuildOrder(maxLayerIdx) {
 // layers in one synchronous pass, NO progressive layer-add animation. The
 // animated bottom-to-top build only runs while data is actively streaming.
 function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false) {
+  if (progressiveTimer) {
+    cancelAnimationFrame(progressiveTimer);
+    progressiveTimer = null;
+  }
   if (!currentToolpathGroup) {
     currentToolpathGroup = new THREE.Group();
     scene.add(currentToolpathGroup);
@@ -2903,6 +2913,9 @@ function sliceBadgeText(name) {
 
 // Pre-size the viewer for the slice: layer slider max + HUD, before any .vir exists.
 function prepareForSlice(name, estLayers, layerHeight) {
+  streamState = null;
+  window.__slicingActive = true;
+  document.body.classList.add('slicing-active');
   const slider = document.getElementById('layer-slider');
   // During slicing the top bound NEVER exceeds the currently generated layer:
   // slider.max starts at 0 and is raised per generated layer in addStreamedLayer.
@@ -2953,7 +2966,7 @@ let streamState = null; // { name, totalLayers, layerHeight, received }
 // Pre-allocate the layer list (exact count known from the STL height) and
 // reset the scene so layers can be appended as they are sliced.
 function beginLiveSlice(name, totalLayers, layerHeight) {
-  streamState = { name, totalLayers, layerHeight, received: 0 };
+  streamState = { name, totalLayers, layerHeight, received: 0, totalTimeS: 0, totalFilamentMm: 0 };
   document.body.classList.add('slicing-active'); // pulses slider thumb + badge while slicing
   window.__slicingActive = true;
   parsedLayers = new Array(totalLayers);
@@ -3035,6 +3048,21 @@ function addStreamedLayer(ev) {
     cachedLayerMeshes[li] = null;
   }
   streamState.received = Math.max(streamState.received, li + 1);
+  if (typeof ev.cumulative_time_s === 'number') {
+    streamState.totalTimeS = Math.max(streamState.totalTimeS || 0, ev.cumulative_time_s);
+  } else if (typeof ev.duration_s === 'number') {
+    streamState.totalTimeS = (streamState.totalTimeS || 0) + ev.duration_s;
+  }
+  if (typeof ev.filament_mm === 'number') {
+    streamState.totalFilamentMm = (streamState.totalFilamentMm || 0) + ev.filament_mm;
+  }
+  const metaTime = document.getElementById('meta-time');
+  if (metaTime && streamState.totalTimeS > 0) metaTime.textContent = (streamState.totalTimeS / 60).toFixed(1) + ' min';
+  const metaFil = document.getElementById('meta-filament');
+  if (metaFil && streamState.totalFilamentMm > 0) metaFil.textContent = (streamState.totalFilamentMm / 1000).toFixed(2) + ' m';
+  const cardMeta = document.getElementById('card-gx-meta');
+  if (cardMeta) cardMeta.style.display = 'block';
+
   // Keep the layer handle continuously synced while slicing streams in:
   // top bound = current generated layer (never higher), thumb value = that
   // layer on BOTH sliders, numeric readout updated — every single event.
@@ -3134,6 +3162,12 @@ async function sliceAndLoad(file) {
       if (progDisp) progDisp.textContent = '100%';
       updateLayerDisplay(top);
       buildToolpathMeshes(top, 1.0, true);
+      const modelTitle = out_name || name;
+      const hud = document.getElementById('hud-file-name');
+      if (hud) hud.textContent = modelTitle;
+      const pill = document.getElementById('hud-file-name-pill');
+      if (pill) pill.textContent = modelTitle;
+      synthesizeRgb565Thumbnail(parsedLayers, globalBounds);
     }
     restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer
   } catch (err) {
@@ -3171,7 +3205,7 @@ function fetchFileWithFallbacks(paths) {
         return reject(new Error('All fallback paths failed: ' + paths.join(', ')));
       }
       const p = paths[index++];
-      fetch(p)
+      fetch(p, { cache: 'no-store' })
         .then(res => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return res.arrayBuffer();

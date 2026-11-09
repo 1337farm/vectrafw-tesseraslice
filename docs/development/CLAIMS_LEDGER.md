@@ -2445,4 +2445,29 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS (phone-portrait + tablet-landscape).
 - Verified live HTTP response headers: `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` on port 8081.
 
+### CLAIM-228: Viewer Progressive Animation Race Resolution, Repeat-Slice Reset, and Explicit No-Store Fetch
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `viewer/tests/layer_zero_preview_test.js`, `tools/smoke_viewer.cjs`
+**Description**: Remediated async animation and repeat-slicing state synchronization in the 3D WebGL viewer:
+1. **`progressiveTimer` Race Condition Elimination (`viewer/main.js`)**:
+   - Hoisted `progressiveTimer` initialization to module scope and added explicit `cancelAnimationFrame(progressiveTimer); progressiveTimer = null;` guards at the entry of `buildToolpathMeshes` and inside `invalidateLayerMeshCache`.
+   - Resolves race condition where scrubbing downward to Layer 0 (`streamFrom = -1`) bypassed animation cancellation, allowing background frames from older higher-layer loops to unhide upper layer geometry.
+2. **Repeat Live-Slicing & Dynamic HUD Synchronization (`viewer/main.js`)**:
+   - Reset `streamState = null;`, `window.__slicingActive = true;`, and added `'slicing-active'` in `prepareForSlice`, ensuring second or third live slices (or custom `.stl` uploads) cleanly initialize streaming state on arrival of the first layer packet.
+   - Initialized `totalTimeS: 0` and `totalFilamentMm: 0` in `beginLiveSlice`, updating live time and filament estimates in `#meta-time` and `#meta-filament` on every streamed layer event.
+   - Updated `#hud-file-name` and `#hud-file-name-pill` to `out_name || name` and triggered RGB565 thumbnail generation via `synthesizeRgb565Thumbnail(parsedLayers, globalBounds)` upon slice completion in `sliceAndLoad`.
+3. **Explicit HTTP `no-store` Cache Enforcement & Asset Cache-Busting (`viewer/main.js`, `viewer/index.html`)**:
+   - Added `{ cache: 'no-store' }` to `fetchFileWithFallbacks` in `viewer/main.js` to guarantee fallback downloads always fetch the latest binary assets from the server.
+   - Bumped `main.js` script query version in `viewer/index.html` to `v=228`.
+4. **Automated Verification Harness Expansion (`tools/smoke_viewer.cjs`, `viewer/tests/layer_zero_preview_test.js`)**:
+   - Added 5 new structural and functional regression checks to `viewer/tests/layer_zero_preview_test.js` (31/31 passed).
+   - Expanded `tools/smoke_viewer.cjs` under `SMOKE_WITH_SLICE=1` to programmatically scrub the layer slider to 0 post-slice and verify `#layer-range-display === '0'`, `#current-layer-max > 0`, and `cachedLayerMeshes[0]` visibility with extrusion vertices > 0.
+**Verification**:
+- `viewer/tests/layer_zero_preview_test.js`: 31 passed, 0 failed.
+- `./tools/verify_suite --all`: 7/7 PASSED in 131.92s (Print Guardian, 6 viewer suites, HIL refs, Rust tests, `--lib`, headless smoke).
+- `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS on phone-portrait (390x844) and tablet-landscape (1024x768) with 0 errors and `slicedLayer0Ok=true`.
+
+
 
