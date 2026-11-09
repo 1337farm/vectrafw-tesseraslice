@@ -232,7 +232,10 @@ impl BrickStackPerimeterPass {
             }
 
             if let Some(bead) = world.beads.get_mut(id) {
-                if !bead.role_tag.starts_with("Perimeter::") || bead.vertices.len() < 2 {
+                if !bead.role_tag.starts_with("Perimeter::")
+                    || bead.role_tag.starts_with("Perimeter::Hole")
+                    || bead.vertices.len() < 2
+                {
                     continue;
                 }
 
@@ -580,6 +583,30 @@ mod tests {
                 role_tag: "Perimeter::Outer",
             },
         );
+        // Hole perimeter -> skipped
+        let e_hole = world.spawn_perimeter(
+            meta(1, 0, 0, false, false),
+            ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.2,
+                        width_mm: 0.4,
+                        height_mm: 0.2,
+                    },
+                ],
+                is_closed_loop: false,
+                role_tag: "Perimeter::HoleOuter",
+            },
+        );
 
         let modulated = pass.apply_radial_interlocking_keyways(&mut world);
         assert!(modulated >= 2);
@@ -596,6 +623,8 @@ mod tests {
         assert_eq!(world.beads[&e_nonperim].vertices[0].width_mm, 0.4);
         // Single untouched
         assert_eq!(world.beads[&e_single].vertices[0].width_mm, 0.4);
+        // Hole perimeter untouched
+        assert_eq!(world.beads[&e_hole].vertices[0].width_mm, 0.4);
     }
 
     #[test]

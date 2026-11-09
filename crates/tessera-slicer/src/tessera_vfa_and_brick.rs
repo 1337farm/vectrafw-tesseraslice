@@ -149,6 +149,18 @@ mod tests {
         let v = optimize_corexy_segment_speed(10.0, 0.0, 60.0, 0.4, &cfg);
         assert!(v.is_finite());
     }
+
+    #[test]
+    fn test_plan_interlocking_brick_layer_single_layer() {
+        let mut sched = [BrickPassSpec::default(); 4];
+        let count = plan_interlocking_brick_layer(0, 1, 0.20, 0.0, 3, &mut sched);
+        assert_eq!(count, 3);
+        for spec in &sched[..count] {
+            assert!((spec.layer_thickness_mm - 0.20).abs() < 1e-6);
+            assert!((spec.z_elevation_mm - 0.20).abs() < 1e-6);
+            assert!((spec.flow_multiplier - 1.0).abs() < 1e-6);
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -206,10 +218,13 @@ pub fn plan_interlocking_brick_layer<const MAX_PERIMS: usize>(
     }
 
     // Pass Group 2: Odd perimeters (1, 3...) printed SECOND at elevated Z = base_z + 0.5*h
+    // - On total_layers <= 1: single-layer print, keep unshifted base_z and nominal thickness
     // - On layer 0 (first layer): extrude at z = 1.5*h with 1.5*h thickness
     // - On final layer (top cap): extrude at z = total_layers * h with 0.5*h thickness to level top surface
     for p in (1..n).step_by(2) {
-        let (z_odd, h_odd, flow_mult) = if layer_idx == 0 {
+        let (z_odd, h_odd, flow_mult) = if total_layers <= 1 {
+            (base_z, h_mm, 1.0_f32)
+        } else if layer_idx == 0 {
             (1.5_f32 * h_mm, 1.5_f32 * h_mm, brick_flow_boost)
         } else if layer_idx + 1 == total_layers {
             (base_z, 0.5_f32 * h_mm, 1.02_f32)

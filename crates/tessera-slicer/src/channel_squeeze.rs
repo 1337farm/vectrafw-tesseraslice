@@ -93,18 +93,25 @@ impl SlicerPluginHook for NarrowChannelSqueezePlugin {
         &mut self,
         stage: SlicerHookStage,
         world: &mut SliceWorld,
-        _ctx: &mut HookExecutionContext,
+        ctx: &mut HookExecutionContext,
     ) {
         self.beads_squeezed = 0;
         self.vertices_boosted = 0;
         if !self.enabled || stage != SlicerHookStage::PostBrickStack {
             return;
         }
+        let has_ctx_layer = world.perimeters.values().any(|m| m.layer_index == ctx.layer_index);
         // Collect IDs first: `world.beads` is borrowed mutably below.
         let targets: Vec<_> = world
             .perimeters
             .iter()
-            .filter(|(_, meta)| meta.layer_index < u32::MAX)
+            .filter(|(_, meta)| {
+                if has_ctx_layer {
+                    meta.layer_index == ctx.layer_index
+                } else {
+                    meta.layer_index < u32::MAX
+                }
+            })
             .filter_map(|(id, _)| {
                 let bead = world.beads.get(id)?;
                 (bead.role_tag == VARIABLE_WIDTH_ROLE && bead.vertices.len() >= 2)
@@ -166,23 +173,45 @@ impl SlicerPluginHook for ExteriorCrispnessGuardPlugin {
         &mut self,
         stage: SlicerHookStage,
         world: &mut SliceWorld,
-        _ctx: &mut HookExecutionContext,
+        ctx: &mut HookExecutionContext,
     ) {
         self.checked = 0;
         self.violations = 0;
         if !self.enabled || stage != SlicerHookStage::PostBrickStack {
             return;
         }
-        for bead in world.beads.values() {
-            if bead.role_tag != OUTER_WALL_ROLE || bead.vertices.len() < 2 {
-                continue;
+        let has_ctx_layer = world.perimeters.values().any(|m| m.layer_index == ctx.layer_index);
+        if !world.perimeters.is_empty() {
+            for (id, meta) in &world.perimeters {
+                if has_ctx_layer && meta.layer_index != ctx.layer_index {
+                    continue;
+                }
+                let Some(bead) = world.beads.get(id) else {
+                    continue;
+                };
+                if bead.role_tag != OUTER_WALL_ROLE || bead.vertices.len() < 2 {
+                    continue;
+                }
+                self.checked += 1;
+                let bad = bead.vertices.iter().any(|v| {
+                    (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
+                });
+                if bad {
+                    self.violations += 1;
+                }
             }
-            self.checked += 1;
-            let bad = bead.vertices.iter().any(|v| {
-                (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
-            });
-            if bad {
-                self.violations += 1;
+        } else {
+            for bead in world.beads.values() {
+                if bead.role_tag != OUTER_WALL_ROLE || bead.vertices.len() < 2 {
+                    continue;
+                }
+                self.checked += 1;
+                let bad = bead.vertices.iter().any(|v| {
+                    (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
+                });
+                if bad {
+                    self.violations += 1;
+                }
             }
         }
     }
@@ -338,5 +367,50 @@ mod tests {
             "no_such_hook",
             Box::new(ExteriorCrispnessGuardPlugin::new(0.42)),
         ));
+    }
+
+    #[test]
+    fn test_squeeze_does_not_compound_across_layers() {
+        let mut world = SliceWorld::new();
+        let meta_l0 = PerimeterLoopComponent {
+            island_id: 0,
+            layer_index: 0,
+            concentric_ring_index: 1,
+            has_upper_neighbor: true,
+            has_lower_neighbor: false,
+        };
+        let meta_l1 = PerimeterLoopComponent {
+            island_id: 0,
+            layer_index: 1,
+            concentric_ring_index: 1,
+            has_upper_neighbor: true,
+            has_lower_neighbor: true,
+        };
+        let id0 = world.spawn_perimeter(meta_l0, bead(VARIABLE_WIDTH_ROLE, &[0.3, 0.3]));
+        let id1 = world.spawn_perimeter(meta_l1, bead(VARIABLE_WIDTH_ROLE, &[0.3, 0.3]));
+
+        let mut plugin = NarrowChannelSqueezePlugin::new(0.42);
+        let mut ctx0 = HookExecutionContext::new(0, 0.20, 215.0, 128);
+        plugin.on_stage(SlicerHookStage::PostBrickStack, &mut world, &mut ctx0);
+        assert_eq!(plugin.beads_squeezed, 1);
+        assert_eq!(plugin.vertices_boosted, 2);
+
+        // Layer 0 is boosted to 0.42, Layer 1 is still 0.30
+        let w0 = world.beads.get(&id0).unwrap().vertices[0].width_mm;
+        let w1 = world.beads.get(&id1).unwrap().vertices[0].width_mm;
+        assert!((w0 - 0.42).abs() < 1e-9);
+        assert!((w1 - 0.30).abs() < 1e-9);
+
+        // Now run on Layer 1
+        let mut ctx1 = HookExecutionContext::new(1, 0.40, 215.0, 128);
+        plugin.on_stage(SlicerHookStage::PostBrickStack, &mut world, &mut ctx1);
+        assert_eq!(plugin.beads_squeezed, 1);
+        assert_eq!(plugin.vertices_boosted, 2);
+
+        // Layer 0 must NOT have been compounded again
+        let w0_after = world.beads.get(&id0).unwrap().vertices[0].width_mm;
+        let w1_after = world.beads.get(&id1).unwrap().vertices[0].width_mm;
+        assert!((w0_after - 0.42).abs() < 1e-9);
+        assert!((w1_after - 0.42).abs() < 1e-9);
     }
 }

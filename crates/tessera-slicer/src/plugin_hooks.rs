@@ -161,11 +161,25 @@ impl SlicerPluginHook for MonotonicSurfaceFinishingPlugin {
     ) {
         if stage == SlicerHookStage::PrePurgeAndOoze {
             // Find all top surface beads and optimize their width/height ratios
-            for bead in world.beads.values_mut() {
-                if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
-                    self.top_surfaces_tuned += 1;
-                    // Slightly increase cooling fan to lock in monotonic sheen
-                    ctx.part_fan_pwm = ctx.part_fan_pwm.max(200);
+            if !world.perimeters.is_empty() {
+                for (id, meta) in &world.perimeters {
+                    if meta.layer_index == ctx.layer_index {
+                        if let Some(bead) = world.beads.get_mut(id) {
+                            if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
+                                self.top_surfaces_tuned += 1;
+                                // Slightly increase cooling fan to lock in monotonic sheen
+                                ctx.part_fan_pwm = ctx.part_fan_pwm.max(200);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for bead in world.beads.values_mut() {
+                    if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
+                        self.top_surfaces_tuned += 1;
+                        // Slightly increase cooling fan to lock in monotonic sheen
+                        ctx.part_fan_pwm = ctx.part_fan_pwm.max(200);
+                    }
                 }
             }
         }
@@ -299,5 +313,65 @@ mod tests {
             .unwrap();
         // can't easily downcast; just verify no panic
         let _ = audit_plugin;
+    }
+
+    #[test]
+    fn test_monotonic_surface_finishing_does_not_leak_fan_to_next_layer() {
+        let mut mono = MonotonicSurfaceFinishingPlugin::new();
+        let mut world = SliceWorld::new();
+
+        // Layer 0 has a Skin::TopSurface bead
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                }],
+                is_closed_loop: false,
+                role_tag: "Skin::TopSurface",
+            },
+        );
+
+        // Layer 1 has an ordinary sparse infill / inner wall bead
+        world.spawn_perimeter(
+            PerimeterLoopComponent {
+                island_id: 1,
+                layer_index: 1,
+                concentric_ring_index: 1,
+                has_upper_neighbor: false,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.4,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                }],
+                is_closed_loop: false,
+                role_tag: "Perimeter::Inner",
+            },
+        );
+
+        // Layer 0 stage: fan boosted to 200
+        let mut ctx0 = HookExecutionContext::new(0, 0.20, 215.0, 128);
+        mono.on_stage(SlicerHookStage::PrePurgeAndOoze, &mut world, &mut ctx0);
+        assert_eq!(ctx0.part_fan_pwm, 200);
+
+        // Layer 1 stage: fan stays at base 128 (does not leak 200)
+        let mut ctx1 = HookExecutionContext::new(1, 0.40, 215.0, 128);
+        mono.on_stage(SlicerHookStage::PrePurgeAndOoze, &mut world, &mut ctx1);
+        assert_eq!(ctx1.part_fan_pwm, 128);
     }
 }

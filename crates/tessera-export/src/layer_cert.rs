@@ -237,6 +237,8 @@ mod tests {
             "Perimeter::HoleOuter",
             "Perimeter::HoleInner",
             "Perimeter::BrickStaggeredFull",
+            "Perimeter::BrickBaseHalf",
+            "Perimeter::BrickTopFlushHalf",
             "Perimeter::Overhang::Severe",
             "Perimeter::VariableWidth",
         ] {

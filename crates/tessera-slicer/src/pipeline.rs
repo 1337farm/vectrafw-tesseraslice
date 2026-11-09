@@ -1626,7 +1626,7 @@ impl TesseraStreamingPipeline {
 
             let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
             let num_brick_specs =
-                if !is_hole && self.profile.enable_brick_stacking && perimeters.len() > 1 {
+                if !is_hole && self.profile.enable_brick_stacking && perimeters.len() > 1 && total_layers > 1 {
                     crate::tessera_vfa_and_brick::plan_interlocking_brick_layer(
                         layer_index,
                         total_layers,
@@ -2259,7 +2259,7 @@ impl TesseraStreamingPipeline {
         }
 
         // 4. Brick-stacking staggered perimeters & interlocking keyways
-        if self.profile.enable_brick_stacking {
+        if self.profile.enable_brick_stacking && total_layers > 1 {
             let brick_pass =
                 BrickStackTopologyPlugin::with_layer(self.profile.brick_stagger_ratio, layer_index);
             brick_pass.run_pass(&mut self.world);
@@ -2336,6 +2336,9 @@ impl TesseraStreamingPipeline {
             let ironing_cfg = IroningConfig::new_default();
             let ironing_pass = IroningPass::new(ironing_cfg);
             for (island_idx, contour) in contours.iter().enumerate() {
+                if contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1 {
+                    continue;
+                }
                 // Time-budget enforcement (docs/audit/IRONING_TIME_MODEL.md
                 // §2-§3): full-face estimate T = A/2.0 s vs cap·A with cap =
                 // 0.15 s/mm². The ratio is area-independent (0.50 > 0.15), so
@@ -3957,6 +3960,54 @@ mod tests {
             },
         );
         assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_single_layer_brick_stacking_preserves_full_height() {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.profile.enable_brick_stacking = true;
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let pkts = pipe.execute_full_layer_with_infill_and_supports(
+            &[square],
+            &[],
+            0,
+            1,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 200.0,
+            },
+        );
+        assert!(!pkts.is_empty());
+
+        let h_nominal = pipe.profile.layer_height_mm as f64;
+        let mut found_perim = false;
+        for bead in pipe.world.beads.values() {
+            if bead.role_tag.starts_with("Perimeter::") {
+                found_perim = true;
+                assert_ne!(
+                    bead.role_tag, "Perimeter::BrickBaseHalf",
+                    "Single-layer print must not stagger into BrickBaseHalf"
+                );
+                assert_ne!(
+                    bead.role_tag, "Perimeter::BrickTopFlushHalf",
+                    "Single-layer print must not flush half-height"
+                );
+                for v in &bead.vertices {
+                    assert!(
+                        (v.height_mm - h_nominal).abs() < 1e-6,
+                        "Height {} should match nominal {}",
+                        v.height_mm,
+                        h_nominal
+                    );
+                }
+            }
+        }
+        assert!(found_perim, "Must have generated perimeter beads");
     }
 
     #[test]

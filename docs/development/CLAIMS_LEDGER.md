@@ -2567,3 +2567,24 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS on phone-portrait and tablet-landscape (211 live-sliced layers, Layer 0 verified, 0 errors).
 - `./tools/verify_suite`: 5/5 PASSED in 4.76s.
 
+### CLAIM-233: Lifecycle Plugin Sliding-Window Guards, Single-Layer Brick Guard, Hole-Wall Protection, and Void Ironing Skip
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/channel_squeeze.rs`, `crates/tessera-slicer/src/plugin_hooks.rs`, `crates/tessera-slicer/src/brick_stack_plugin.rs`, `crates/tessera-slicer/src/tessera_vfa_and_brick.rs`, `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-export/src/layer_cert.rs`
+**Description**: Remediated remaining sliding-window re-mutation bugs across lifecycle plugins, guarded single-layer brick stacking and hole perimeters, skipped void contours during top-surface ironing, and expanded layer certification coverage:
+1. **Lifecycle Plugin Sliding-Window Layer Guards (`channel_squeeze.rs`, `plugin_hooks.rs`)**:
+   - Scoped `NarrowChannelSqueezePlugin::on_stage` and `ExteriorCrispnessGuardPlugin::on_stage` in `channel_squeeze.rs` to filter perimeters by `meta.layer_index == ctx.layer_index` when active-layer entities exist in `world.perimeters`, preventing exponential width-boost compounding and duplicate crispness violations across the 16-layer `SliceWorld` sliding window.
+   - Scoped `MonotonicSurfaceFinishingPlugin::on_stage` in `plugin_hooks.rs` to `meta.layer_index == ctx.layer_index` when `world.perimeters` is populated, preventing `Skin::TopSurface` beads on earlier stepped roof layers from leaking `part_fan_pwm = 200` onto subsequent internal sparse infill layers.
+2. **Single-Layer Brick Stacking Guard & Hole-Wall Keyway Exclusion (`pipeline.rs`, `tessera_vfa_and_brick.rs`, `brick_stack_plugin.rs`)**:
+   - Guarded brick stacking in `pipeline.rs` (`num_brick_specs` and `BrickStackTopologyPlugin::run_pass`) and `plan_interlocking_brick_layer` (`tessera_vfa_and_brick.rs`) with `total_layers > 1`, ensuring single-layer prints (`total_layers == 1`) retain full `1.0 * h` inner walls instead of half-height `BrickBaseHalf` trenches.
+   - Excluded `Perimeter::Hole*` from `apply_radial_interlocking_keyways` (`brick_stack_plugin.rs`) to preserve dimensional accuracy on engraved hole boundaries.
+3. **Top-Surface Ironing Void Skip & Layer Certification Schema Coverage (`pipeline.rs`, `layer_cert.rs`)**:
+   - Added `if contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1 { continue; }` to the `IroningPass` contour loop in `pipeline.rs` so ironing passes are never generated inside void/hole contours.
+   - Added `"Perimeter::BrickBaseHalf"` and `"Perimeter::BrickTopFlushHalf"` to `is_wall_role_covers_every_perimeter_variant` in `crates/tessera-export/src/layer_cert.rs`.
+**Verification**:
+- `cargo test -p tessera-slicer --lib`: 354 passed, 0 failed.
+- `cargo test --workspace --lib`: 16/16 workspace crates passed, 0 failed.
+- `./tools/verify_suite`: 5/5 PASSED.
+
+
