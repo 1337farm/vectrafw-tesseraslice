@@ -348,14 +348,15 @@ fn main() {
     let rust_tests = [
         ("skirt_convex_hull_and_distance", "rust_test: skirt_convex_hull_and_distance"),
         ("benchy_layer0_no_collisions", "rust_test: benchy_layer0_no_collisions"),
+        ("lean_formal_verification", "rust_test: lean_formal_verification"),
     ];
 
     for (test_bin, test_label) in rust_tests {
         let res = run_command(
             "cargo",
-            &["test", "-p", "tessera-slicer", "--test", test_bin],
+            &["test", "--release", "-p", "tessera-slicer", "--test", test_bin],
             &mut log_file,
-            &format!("cargo test -p tessera-slicer --test {}", test_bin),
+            &format!("cargo test --release -p tessera-slicer --test {}", test_bin),
         );
         match res {
             Ok(out) if out.success => {

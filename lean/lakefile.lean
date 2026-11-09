@@ -1,0 +1,9 @@
+import Lake
+open Lake DSL
+
+package tessera_slice_spec where
+  -- Package configuration options
+
+lean_lib TesseraSliceSpec where
+  srcDir := "."
+  roots := #[`TesseraSliceSpec]

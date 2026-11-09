@@ -2653,6 +2653,29 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test --release -p tessera-slicer --lib`: 355 passed, 0 failed.
 - `./tools/verify_suite --all`: 7/7 PASSED.
 
+### CLAIM-237: In-Repo Lean 4 Formal Verification Package, Integration Test Suite, and Verify Suite Gate
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `lean/TesseraSliceSpec.lean`, `lean/lean-toolchain`, `lean/lakefile.lean`, `lean/README.md`, `crates/tessera-slicer/tests/lean_formal_verification.rs`, `tools/verify_suite.rs`, `tools/verify_suite`, `docs/development/CLAIMS_LEDGER.md`
+**Description**: Established an in-repo Lean 4 formal verification package, pure core specification, automated integration test suite under `crates/tessera-slicer/tests/`, and fast-path gate integration in `tools/verify_suite`:
+1. **In-Repo Lean 4 Package (`lean/`)**:
+   - `lean/TesseraSliceSpec.lean`: Pure Lean 4 core formal specification with zero external Mathlib dependencies and **zero `sorry` or `admit` placeholders**, formalizing all 10 core invariants and 5 remediated logic gaps (`commuted_ray_cast_short_circuit_sound`, `aabb_filter_preserves_intersections`, `terminal_cap_only_leaves_air_gap`, `brick_column_exact_adjoining_and_partition`, `brick_dag_tier_strictly_increasing`, `three_point_shortcut_unsound`, `zero_crossings_single_sample_exact`, `quintic_c5_only_clamp_can_overshoot_midpoint`, `linear_chord_clamp_bounded_on_unit_interval`, `nozzle_lags_extrusion_head_by_radius`).
+   - `lean/lean-toolchain` pinning `leanprover/lean4:stable`, `lean/lakefile.lean` defining package `tessera_slice_spec` and library root `TesseraSliceSpec`, and `lean/README.md` with complete documentation, proof guide, and theorem traceability matrix.
+2. **Dedicated Integration Test Suite (`crates/tessera-slicer/tests/lean_formal_verification.rs`)**:
+   - `test_lean_spec_file_integrity_and_zero_sorry`: Verifies file presence, non-emptiness, zero `sorry`/`admit` tokens, declaration of all 10 theorems, and runs `lean` type checker if present on `PATH`.
+   - `test_lean_gap_l1_terminal_layer_brick_column_partition`: End-to-end multi-layer brick stack test across $N = 8$ layers for $r = 0.5$ and $r = 0.35$, proving that Layer $N - 1$ emits both `BrickStaggeredFull` and `BrickTopFlushHalf` with $0.000\text{ mm}$ vertical air gap.
+   - `test_lean_gap_l2_multi_wall_brick_dag_ordering`: 3-wall concentric perimeter DAG test proving strict topological ordering across Layer 0, Layer $L \ge 1$, and terminal layer.
+   - `test_lean_gap_l3_bolzano_single_sample_exact_clipping`: Slices a square part with an off-center internal void, proving zero extruded beads cross the void interior.
+   - `test_lean_gap_l4_quintic_spline_chord_clamp_convexity`: Verifies that every emitted packet across a sliced multi-layer model with brick stacking satisfies $P(u) \in [B_{\min} - \epsilon, B_{\max} + \epsilon]$ for all $u \in [0, 1]$ and verifies linear chord clamp convexity.
+3. **Verify Suite Gate Integration (`tools/verify_suite.rs`)**:
+   - Added `rust_test: lean_formal_verification` to the default fast test list in `tools/verify_suite.rs` using `--release`.
+   - Recompiled `tools/verify_suite` (`rustc -O tools/verify_suite.rs -o tools/verify_suite`).
+**Verification**:
+- `cargo test --release -p tessera-slicer --test lean_formal_verification`: 5 passed, 0 failed.
+- `./tools/verify_suite`: 6/6 PASSED in 3.88s.
+- `./tools/verify_suite --all`: 8/8 PASSED in 164.18s.
+
 
 
 

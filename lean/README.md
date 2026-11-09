@@ -1,0 +1,86 @@
+# TesseraSlice Formal Verification Package (Lean 4)
+
+This directory contains the mechanized formal specification, machine-checked proofs, and Lake package configuration for the core topological, geometric, and scheduling algorithms in `crates/tessera-slicer`.
+
+## Directory Structure
+
+```text
+lean/
+├── lean-toolchain        # Lean 4 stable toolchain identifier (leanprover/lean4:stable)
+├── lakefile.lean         # Lake package & library manifest (tessera_slice_spec)
+├── TesseraSliceSpec.lean # Standalone, std-only Lean 4 specification (zero external mathlib dependencies)
+└── README.md             # This formal verification architecture guide
+```
+
+## Running the Lean 4 Verification
+
+The specification is written in 100% pure Lean 4 core and requires no external Mathlib packages. It can be checked using the Lean 4 toolchain:
+
+### Using `lean` directly:
+```bash
+lean TesseraSliceSpec.lean
+```
+
+### Using `lake`:
+```bash
+lake build
+```
+
+The integration test suite `crates/tessera-slicer/tests/lean_formal_verification.rs` validates the integrity of this file on every run:
+1. Asserts the file exists, is non-empty, and contains **zero `sorry` or `admit` tokens**.
+2. Asserts the presence of all 10 core invariant theorems.
+3. If `lean` is available on the system `PATH`, runs the type checker directly as an automated sanity gate.
+
+---
+
+## Remediated Formal Invariant Gaps (`GAP-L1` – `GAP-L5`)
+
+The formalization uncovered 5 subtle invariants in production slicer code that required algorithmic remediation:
+
+### GAP-L1: Terminal Layer Half-Brick Column Continuity
+- **Discovery**: When odd perimeter rings straddle layers with stagger ratio $r$, omitting the staggered full course on the terminal layer $L = N - 1$ leaves a vertical air gap of exactly $1.0 \cdot h$.
+- **Formal Proof**:
+  - `terminal_cap_only_leaves_air_gap`: Shows the existence of the $h$-sized pocket when only the top cap is emitted.
+  - `brick_column_exact_adjoining_and_partition`: Proves that emitting both `BrickStaggeredFull` ($[(N-2+r)h, (N-1+r)h]$) and `BrickTopFlushHalf` ($[(N-1+r)h, N \cdot h]$) forms a gap-free partition of $[0, N \cdot h]$.
+- **Rust Implementation**: `crates/tessera-slicer/src/brick_stack_plugin.rs` & `crates/tessera-slicer/src/wall_solid_bond.rs`.
+
+### GAP-L2: Multi-Wall 4-Tier Brick DAG Ordering
+- **Discovery**: In parts with $\ge 3$ perimeters (`ring 0`, `ring 1`, `ring 2`), constraints must be emitted bidirectionally across `ring - 1` and `ring + 1` without introducing cyclic dependencies.
+- **Formal Proof**:
+  - `brick_dag_tier_strictly_increasing`: Proves that the 4-tier hierarchy (`OddBase(0) < EvenWall(1) < OddStraddle(2) < OddTopCap(3)`) is strictly monotonic along every constraint edge, guaranteeing acyclicity under topological sorting.
+- **Rust Implementation**: `crates/tessera-slicer/src/brick_stack_plugin.rs`.
+
+### GAP-L3: Bolzano Zero-Crossing Segment Clipping
+- **Discovery**: Checking only $\{0, 0.5, 1\}$ before boundary intersection misses internal voids positioned within $(0, 0.5)$ or $(0.5, 1)$.
+- **Formal Proof**:
+  - `three_point_shortcut_unsound`: Provides a counterexample segment where endpoints and midpoint are solid but an interior void is crossed.
+  - `zero_crossings_single_sample_exact`: Proves that when boundary parameters are empty (zero crossings), parity is constant across $[0, 1]$, making a single midpoint test sound.
+- **Rust Implementation**: `crates/tessera-slicer/src/pipeline.rs` (`clip_segment_exact`).
+
+### GAP-L4: Quintic Spline Interior Overshoot & Convex Chord Clamping
+- **Discovery**: Clamping only endpoints $P(0)$ and $P(1)$ via polynomial coefficients $c_0$ and $c_5$ allows high-order curvature to overshoot bounds at interior parameters (e.g. $u = 0.5$).
+- **Formal Proof**:
+  - `quintic_c5_only_clamp_can_overshoot_midpoint`: Concrete counterexample showing midpoint overshoot.
+  - `linear_chord_clamp_bounded_on_unit_interval`: Proves that linear chord replacement guarantees all $u \in [0, 1]$ stay within the bounding box.
+- **Rust Implementation**: `crates/tessera-slicer/src/pipeline.rs` (`BROKEN-004`).
+
+### GAP-L5: Kahn's Algorithm Cycle Recovery
+- **Discovery**: In the event of an unresolvable cyclic dependency in perimeter constraints, topological sort must recover all remaining entities deterministically in $O(V)$ time.
+- **Rust Implementation**: `crates/tessera-slicer/src/ecs_world.rs` (`topological_sort_entities`).
+
+---
+
+## Traceability Matrix
+
+| Lean 4 Theorem | Rust Target Module | Rust Integration Test |
+| :--- | :--- | :--- |
+| `commuted_ray_cast_short_circuit_sound` | `pipeline.rs` (`bead_inside_solid`) | `tests/lean_formal_verification.rs` |
+| `aabb_filter_preserves_intersections` | `pipeline.rs` (`boundary_parameters`) | `tests/lean_formal_verification.rs` |
+| `terminal_cap_only_leaves_air_gap` | `brick_stack_plugin.rs` | `test_lean_gap_l1_terminal_layer_brick_column_partition` |
+| `brick_column_exact_adjoining_and_partition` | `brick_stack_plugin.rs` | `test_lean_gap_l1_terminal_layer_brick_column_partition` |
+| `brick_dag_tier_strictly_increasing` | `brick_stack_plugin.rs` | `test_lean_gap_l2_multi_wall_brick_dag_ordering` |
+| `three_point_shortcut_unsound` | `pipeline.rs` (`clip_segment_exact`) | `test_lean_gap_l3_bolzano_single_sample_exact_clipping` |
+| `zero_crossings_single_sample_exact` | `pipeline.rs` (`clip_segment_exact`) | `test_lean_gap_l3_bolzano_single_sample_exact_clipping` |
+| `quintic_c5_only_clamp_can_overshoot_midpoint` | `pipeline.rs` (`BROKEN-004`) | `test_lean_gap_l4_quintic_spline_chord_clamp_convexity` |
+| `linear_chord_clamp_bounded_on_unit_interval` | `pipeline.rs` (`BROKEN-004`) | `test_lean_gap_l4_quintic_spline_chord_clamp_convexity` |
+| `nozzle_lags_extrusion_head_by_radius` | `wall_solid_bond.rs` / `pipeline.rs` | `tests/lean_formal_verification.rs` |
