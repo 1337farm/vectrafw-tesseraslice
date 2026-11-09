@@ -194,14 +194,46 @@ Gotchas:
 
 The repository provides automated diagnostics and comparison utilities for cross-verifying TesseraSlice against reference engines (PrusaSlicer) and checking geometric fidelity:
 
-### 1. Precision & Drift Gates (`tests/precision_comparison.rs` & `tools/vir_gcode_diff.rs`)
+### 0. Token-Minimal Local Verification Suite (`tools/verify_suite.rs`)
+**Primary verification tool for autonomous agents.**
+To prevent multi-turn token churn and costly repetitive build/test cycles, agents should run:
+```bash
+rustc -O tools/verify_suite.rs -o tools/verify_suite  # compile if binary missing or updated
+./tools/verify_suite                                 # default fast mode (~2-5s)
+```
+Default mode runs in ~2-5s, writing verbose output to `target/logs/verify_suite.log` while outputting a clean <25 line summary table:
+- **Print Guardian audit**: Audits all 316 layers of `target/benchy.vir` for collisions, collinear overlaps, and extrusion dropouts.
+- **Viewer unit tests**: Runs all suites in `viewer/tests/*.js` via Node.js.
+- **HIL reference test**: Runs `tools/hil/hil_refs_test.js`.
+- **Focused slicer tests**: Runs `cargo test -p tessera-slicer --test skirt_convex_hull_and_distance` and `--test benchy_layer0_no_collisions`.
+
+Additional CLI flags:
+- `./tools/verify_suite --lib`: Also runs `cargo test -p tessera-slicer --lib` (348+ unit tests).
+- `./tools/verify_suite --slice`: Re-slices `tests/fixtures/3d_benchy.stl` to `target/benchy.vir` before running Print Guardian.
+- `./tools/verify_suite --smoke`: Also runs headless browser smoke tests (`node tools/smoke_viewer.cjs`).
+- `./tools/verify_suite --all`: Runs `--lib` and `--smoke`.
+
+### 1. Print Guardian: Autonomous Slicer Toolpath Safety Audit (`tools/print_guardian.rs`)
+Zero-dependency `std`-only Rust tool for physical print safety invariant verification directly against `.vir` binary packet streams:
+```bash
+rustc -O tools/print_guardian.rs -o tools/print_guardian
+./tools/print_guardian target/benchy.vir --layer all     # audit all 316 layers
+./tools/print_guardian target/benchy.vir --layer 0       # inspect layer 0 only
+```
+Invariants audited:
+- **Segment Collisions**: Incompatible extrusion crossings (`HoleWall` vs `SolidSkin`/`InnerWall`/`OuterWall`, `Skirt` vs Part, `OuterWall` vs `SolidSkin`/`Infill`/`Support`).
+- **Collinear Overlaps**: Near-parallel extrusion beads with $<0.05\text{ mm}$ lateral distance and $>0.25\text{ mm}$ longitudinal overlap.
+- **Extrusion Completeness**: Flags empty layers (`pkt_cnt > 0 && extrude_count == 0`) or sudden $>85\%$ volume drops relative to both adjacent layers.
+- **Build Volume**: Strict containment in $[0, 220] \times [0, 220]\text{ mm}$.
+
+### 2. Precision & Drift Gates (`tests/precision_comparison.rs` & `tools/vir_gcode_diff.rs`)
 - `tests/precision_comparison.rs`: Automated three-way bounding box and centroid check between Mesh ground truth, TesseraSlice VIR spline toolpaths, and PrusaSlicer G-code extrusion paths. Run with:
   ```bash
   cargo test --test precision_comparison -- --nocapture
   ```
 - `tools/vir_gcode_diff.rs`: High-resolution per-layer bounding box delta extractor. Aligns G-code coordinates to mesh space and computes per-layer outer contour deviation between VIR and reference G-code (`tests/fixtures/3d_benchy_prusa_no_skirt.gcode`).
 
-### 2. Claims Ledger CLI (`tools/claims_cli.rs`)
+### 3. Claims Ledger CLI (`tools/claims_cli.rs`)
 Tracks claims, requirements, and verification states across the slicer architecture in `docs/development/CLAIMS_LEDGER.md`:
 ```bash
 tools/claims_cli list                 # display active claims
@@ -209,10 +241,10 @@ tools/claims_cli claim <ID>           # mark claim as in progress
 tools/claims_cli verify <ID> [notes]  # record claim verification
 ```
 
-### 3. Slicer File Server (`tools/slicer_files_server.rs`)
+### 4. Slicer File Server (`tools/slicer_files_server.rs`)
 Lightweight local HTTP review server for browsing slicer source modules with line-anchored syntax inspection.
 
-### 4. Continuous Service & Live Auto-Rebuild Watcher
+### 5. Continuous Service & Live Auto-Rebuild Watcher
 - `tools/serve.py`: Serves port `8081` with live SSE slicing progress (`/api/slice/progress`), blocking slicing fallback, STL telemetry, and client error aggregation (`/api/log`).
 - `tools/watch_rebuild.py`: Background watcher that detects stale binaries/VIR models and triggers incremental compilation + `.vir` export whenever code changes settle:
   ```bash

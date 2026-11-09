@@ -2390,3 +2390,32 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test -p tessera-slicer --test skirt_convex_hull_and_distance`: 2 passed, 0 failed.
 - `tools/print_guardian target/benchy.vir --layer all`: 316 layers, 114,038 packets, 0 OOB moves, 0 critical collisions, 0 underextruded layers (`PASSED`).
 - `sh tools/validate.sh`: ALL GREEN.
+
+### CLAIM-226: Token-Minimal Local Verification Suite & Diagnostic Aggregator (`tools/verify_suite.rs`)
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `tools/verify_suite.rs`, `tools/README.md`, `.gitignore`
+**Description**: Implemented a standalone, zero-dependency `std`-only Rust verification aggregator (`tools/verify_suite.rs`, compiled to `tools/verify_suite`) to eliminate multi-turn agent build/test/lint token churn in local pair programming.
+1. **Consolidated Single-Pass Execution**:
+   - Ensures `tools/print_guardian` is compiled and current.
+   - Audits all 316 layers of `target/benchy.vir` with `tools/print_guardian`.
+   - Runs all viewer JavaScript unit test suites (`viewer/tests/*.js`).
+   - Runs HIL reference verification (`tools/hil/hil_refs_test.js`).
+   - Runs focused regression integration tests (`skirt_convex_hull_and_distance`, `benchy_layer0_no_collisions`).
+2. **Token-Efficiency & Output Policy**:
+   - Directs all verbose stdout/stderr command output to `target/logs/verify_suite.log`.
+   - Emits an ultra-compact single-screen summary table (<25 lines) to stdout.
+   - On error, displays `[FAIL] <step_name>` and prints only the tail 25 lines of the failing step's output before exiting with code 1.
+3. **Modular CLI Flags**:
+   - Default: fast 2-5s mode covering Print Guardian, Viewer tests, HIL tests, and focused slicer tests.
+   - `--lib`: adds `cargo test -p tessera-slicer --lib` (348+ unit tests).
+   - `--slice`: re-slices `tests/fixtures/3d_benchy.stl` to `target/benchy.vir` before running Print Guardian.
+   - `--smoke`: runs headless browser smoke tests (`node tools/smoke_viewer.cjs`).
+   - `--all`: enables `--lib` and `--smoke`.
+**Verification**:
+- `rustc -O tools/verify_suite.rs -o tools/verify_suite`: compiled with zero external dependencies and zero warnings.
+- `./tools/verify_suite`: 5/5 PASSED in 2.23s.
+- `./tools/verify_suite --lib`: 6/6 PASSED in 2.71s (348 library tests green).
+- Full audit log verified in `target/logs/verify_suite.log`.
+
