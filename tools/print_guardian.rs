@@ -374,6 +374,51 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
             });
         }
 
+        // Half-brick invariant check
+        for seg in &segments {
+            if seg.is_extrude && seg.role_code == 12 {
+                if seg.z0 < -1e-4 || seg.z1 < -1e-4 {
+                    report.total_collisions += 1;
+                    if report.rogue_lines.len() < 50 {
+                        report.rogue_lines.push(format!(
+                            "L{}: Pkt {} (BrickWall) negative Z elevation: z0={:.3}, z1={:.3}",
+                            l_idx, seg.packet_index, seg.z0, seg.z1
+                        ));
+                    }
+                }
+                if l_idx == 0 {
+                    let (mx, my) = ((seg.x0 + seg.x1) * 0.5, (seg.y0 + seg.y1) * 0.5);
+                    for outer in &segments {
+                        if outer.is_extrude && outer.role_code == 1 {
+                            let (ox, oy) = ((outer.x0 + outer.x1) * 0.5, (outer.y0 + outer.y1) * 0.5);
+                            let dist_sq = (mx - ox) * (mx - ox) + (my - oy) * (my - oy);
+                            if dist_sq < 1.0 {
+                                let outer_z = outer.z0.max(outer.z1);
+                                if seg.z0 > outer_z + 1e-3 || seg.z1 > outer_z + 1e-3 {
+                                    report.total_collisions += 1;
+                                    if report.rogue_lines.len() < 50 {
+                                        report.rogue_lines.push(format!(
+                                            "L0: Pkt {} (BrickWall) z ({:.3},{:.3}) exceeds OuterWall plane ({:.3})",
+                                            seg.packet_index, seg.z0, seg.z1, outer_z
+                                        ));
+                                    }
+                                }
+                                if seg.packet_index >= outer.packet_index {
+                                    report.total_collisions += 1;
+                                    if report.rogue_lines.len() < 50 {
+                                        report.rogue_lines.push(format!(
+                                            "L0: Pkt {} (BrickWall) printed after concentric OuterWall Pkt {}",
+                                            seg.packet_index, outer.packet_index
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Test collisions across extrusion segments
         let mut layer_collisions = 0;
         let n = segments.len();

@@ -45,6 +45,7 @@ pub struct VariableWidthWallPass {
     pub min_width_mm: f64,
     pub max_width_mm: f64,
     pub nominal_width_mm: f64,
+    pub current_layer: Option<u32>,
 }
 
 impl VariableWidthWallPass {
@@ -53,6 +54,16 @@ impl VariableWidthWallPass {
             min_width_mm,
             max_width_mm,
             nominal_width_mm,
+            current_layer: None,
+        }
+    }
+
+    pub const fn with_layer(current_layer: u32) -> Self {
+        Self {
+            min_width_mm: DEFAULT_W_MIN_MM,
+            max_width_mm: DEFAULT_W_MAX_MM,
+            nominal_width_mm: DEFAULT_W_NOM_MM,
+            current_layer: Some(current_layer),
         }
     }
 
@@ -449,6 +460,13 @@ impl VariableWidthWallPass {
             world.perimeters.keys().copied().collect();
 
         for id in perimeter_ids {
+            if let Some(cur) = self.current_layer {
+                if let Some(meta) = world.perimeters.get(&id) {
+                    if meta.layer_index != cur {
+                        continue;
+                    }
+                }
+            }
             if let Some(bead) = world.beads.get_mut(&id) {
                 if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
                     let mut modified = false;

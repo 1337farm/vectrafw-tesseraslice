@@ -17,6 +17,8 @@ pub struct FirstLayerRheologyPass {
     pub layer_1_2_desquish_ratio: f64,
     /// Tangential guillotine wipe chord length (mm) appended at closed loop ends.
     pub guillotine_wipe_length_mm: f64,
+    /// Optional active layer index guard to prevent re-mutating entities in the sliding window.
+    pub current_layer: Option<u32>,
 }
 
 impl FirstLayerRheologyPass {
@@ -25,6 +27,16 @@ impl FirstLayerRheologyPass {
             first_layer_temp_boost_c: 12.0,
             layer_1_2_desquish_ratio: 0.94,
             guillotine_wipe_length_mm: 1.60,
+            current_layer: None,
+        }
+    }
+
+    pub const fn with_layer(current_layer: u32) -> Self {
+        Self {
+            first_layer_temp_boost_c: 12.0,
+            layer_1_2_desquish_ratio: 0.94,
+            guillotine_wipe_length_mm: 1.60,
+            current_layer: Some(current_layer),
         }
     }
 
@@ -57,6 +69,11 @@ impl FirstLayerRheologyPass {
     /// overshoots the feature boundary and drags the nozzle through unprinted space.
     pub fn run_pass(&self, world: &mut SliceWorld) {
         for (id, meta) in &world.perimeters {
+            if let Some(cur) = self.current_layer {
+                if meta.layer_index != cur {
+                    continue;
+                }
+            }
             let Some(bead) = world.beads.get_mut(id) else {
                 continue;
             };

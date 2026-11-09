@@ -1122,8 +1122,8 @@ impl TesseraStreamingPipeline {
             BrickStackPerimeterPass::with_layer(self.profile.brick_stagger_ratio, layer_index)
                 .run_pass(&mut self.world);
         }
-        ScarfJointSeamPass::new_default().run_pass(&mut self.world);
-        let rheo = FirstLayerRheologyPass::new_default();
+        ScarfJointSeamPass::with_layer(4.0, 4, 3.5, layer_index).run_pass(&mut self.world);
+        let rheo = FirstLayerRheologyPass::with_layer(layer_index);
         rheo.run_pass(&mut self.world);
 
         let (layer_temp_c, base_fan_pwm) = rheo.thermal_profile_for_layer(
@@ -1378,7 +1378,24 @@ impl TesseraStreamingPipeline {
             }
             if let Some(meta) = meta {
                 for piece in final_pieces.into_iter().skip(1) {
-                    self.world.spawn_perimeter(meta.clone(), piece);
+                    let new_id = self.world.spawn_perimeter(meta.clone(), piece);
+                    let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> = self
+                        .world
+                        .order_constraints
+                        .iter()
+                        .filter_map(|c| {
+                            if c.predecessor == id {
+                                Some((new_id, c.successor))
+                            } else if c.successor == id {
+                                Some((c.predecessor, new_id))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for (pred, succ) in related {
+                        self.world.add_constraint(pred, succ);
+                    }
                 }
             }
         }
@@ -2117,7 +2134,7 @@ impl TesseraStreamingPipeline {
         }
 
         // 2. Variable-width wall pass
-        let vw_pass = VariableWidthWallPass::new_default();
+        let vw_pass = VariableWidthWallPass::with_layer(layer_index);
         vw_pass.run_pass(&mut self.world);
         for (island_idx, contour) in contours.iter().enumerate() {
             // Medial-axis fill is for thin *solid* regions. Running it on a void
@@ -2278,7 +2295,7 @@ impl TesseraStreamingPipeline {
         scarf_pass.run_pass(&mut self.world);
 
         // 8. Rheology and layer thermal ramping
-        let rheo = FirstLayerRheologyPass::new_default();
+        let rheo = FirstLayerRheologyPass::with_layer(layer_index);
         rheo.run_pass(&mut self.world);
 
         let (layer_temp_c, base_fan_pwm) = rheo.thermal_profile_for_layer(

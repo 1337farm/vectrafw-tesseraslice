@@ -493,3 +493,130 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
         );
     }
 }
+
+#[test]
+fn test_brick_packet_order_preserved_under_travel_opt() {
+    for travel_opt in [true, false] {
+        for (is_holed, contours) in [(false, alloc::vec![plate()]), (true, holed_plate())] {
+            let mut pipe = strong_pipe();
+            pipe.profile.enable_travel_opt = travel_opt;
+
+            // Layer 0
+            let pkts_l0 = pipe.execute_full_layer_with_infill_and_supports(
+                &contours,
+                &[],
+                0,
+                10,
+                LayerInfillSpec {
+                    pattern: InfillPatternKind::Grid,
+                    density: 0.15,
+                    feedrate_mm_s: 200.0,
+                },
+            );
+            assert!(!pkts_l0.is_empty(), "L0 travel_opt={travel_opt} holed={is_holed}");
+            let last_brick_l0 = pkts_l0.iter().rposition(|p| p.reserved_pad == 12);
+            let first_outer_l0 = pkts_l0.iter().position(|p| p.reserved_pad == 1);
+            let first_inner_l0 = pkts_l0.iter().position(|p| p.reserved_pad == 2);
+            if let Some(lb) = last_brick_l0 {
+                if let Some(fo) = first_outer_l0 {
+                    assert!(
+                        lb < fo,
+                        "travel_opt={travel_opt} holed={is_holed} L0: last BrickWall @{lb} must precede first OuterWall @{fo}"
+                    );
+                }
+                if let Some(fi) = first_inner_l0 {
+                    assert!(
+                        lb < fi,
+                        "travel_opt={travel_opt} holed={is_holed} L0: last BrickWall @{lb} must precede first InnerWall @{fi}"
+                    );
+                }
+            }
+
+            // Layer 1
+            let pkts_l1 = pipe.execute_full_layer_with_infill_and_supports(
+                &contours,
+                &[],
+                1,
+                10,
+                LayerInfillSpec {
+                    pattern: InfillPatternKind::Grid,
+                    density: 0.15,
+                    feedrate_mm_s: 200.0,
+                },
+            );
+            assert!(!pkts_l1.is_empty(), "L1 travel_opt={travel_opt} holed={is_holed}");
+            let first_brick_l1 = pkts_l1.iter().position(|p| p.reserved_pad == 12);
+            let first_outer_l1 = pkts_l1.iter().position(|p| p.reserved_pad == 1);
+            if let (Some(fb), Some(fo)) = (first_brick_l1, first_outer_l1) {
+                assert!(
+                    fo < fb,
+                    "travel_opt={travel_opt} holed={is_holed} L1: first OuterWall @{fo} must precede first BrickWall @{fb}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_sliding_window_passes_do_not_reapply_to_lower_layers() {
+    let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.4, 0.5, 0.5), 215.0);
+    let contour = plate();
+    let mut initial_l1_widths: Vec<f64> = Vec::new();
+
+    for l in 0..=5 {
+        let _ = pipe.execute_full_layer_with_infill_and_supports(
+            core::slice::from_ref(&contour),
+            &[],
+            l,
+            10,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.15,
+                feedrate_mm_s: 200.0,
+            },
+        );
+        if l == 1 {
+            for (id, meta) in &pipe.world.perimeters {
+                if meta.layer_index == 1 {
+                    if let Some(bead) = pipe.world.beads.get(id) {
+                        if bead.role_tag.starts_with("Perimeter::Outer") {
+                            initial_l1_widths = bead.vertices.iter().map(|v| v.width_mm).collect();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(!initial_l1_widths.is_empty(), "must record Layer 1 outer perimeter widths");
+
+    let mut checked = 0usize;
+    for (id, meta) in &pipe.world.perimeters {
+        if meta.layer_index == 1 {
+            if let Some(bead) = pipe.world.beads.get(id) {
+                if bead.role_tag.starts_with("Perimeter::Outer") {
+                    checked += 1;
+                    let current_widths: Vec<f64> = bead.vertices.iter().map(|v| v.width_mm).collect();
+                    assert_eq!(
+                        current_widths, initial_l1_widths,
+                        "Layer 1 perimeter widths were mutated by subsequent layers in sliding window!"
+                    );
+                    let n = bead.vertices.len();
+                    // Nominal wall vertices (excluding scarf seam taper at the end and guillotine wipe)
+                    for v in &bead.vertices[..n.saturating_sub(2)] {
+                        assert!(
+                            v.width_mm > 0.35,
+                            "Layer 1 width_mm shrank too much ({:.4}), re-applied multiple times!",
+                            v.width_mm
+                        );
+                    }
+                    let zero_wipes = bead.vertices.iter().filter(|v| v.width_mm == 0.0).count();
+                    assert!(
+                        zero_wipes <= 1,
+                        "Layer 1 perimeter has {zero_wipes} zero-width wipe vertices (expected at most 1)"
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "must find Layer 1 outer perimeters in sliding window");
+}

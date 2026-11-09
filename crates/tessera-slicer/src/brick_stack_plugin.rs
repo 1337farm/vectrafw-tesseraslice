@@ -70,12 +70,12 @@ impl BrickStackPerimeterPass {
             .map(|(id, meta)| (*id, meta.clone()))
             .collect();
 
-        let mut ring_lookup: BTreeMap<(u32, u32, u32), EntityId> = BTreeMap::new();
+        let mut ring_lookup: BTreeMap<(u32, u32, u32), Vec<EntityId>> = BTreeMap::new();
         for (id, meta) in &world.perimeters {
-            ring_lookup.insert(
-                (meta.island_id, meta.layer_index, meta.concentric_ring_index),
-                *id,
-            );
+            ring_lookup
+                .entry((meta.island_id, meta.layer_index, meta.concentric_ring_index))
+                .or_default()
+                .push(*id);
         }
 
         for (entity_id, meta) in target_entities {
@@ -131,17 +131,46 @@ impl BrickStackPerimeterPass {
                 meta.layer_index,
                 meta.concentric_ring_index - 1,
             );
-            if let Some(&outer_id) = ring_lookup.get(&outer_key) {
-                if !meta.has_lower_neighbor {
-                    // Layer 0: gate-safe half-height first course (0 .. ratio*h)
-                    // prints before the full-height outer wall (0 .. h).
-                    world.add_constraint(entity_id, outer_id);
-                } else {
-                    // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints
-                    // before the lower-seam-straddling brick
-                    // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
-                    // wall's lower half and the odd course below.
-                    world.add_constraint(outer_id, entity_id);
+            let ring0_key = (
+                meta.island_id,
+                meta.layer_index,
+                0,
+            );
+            if !meta.has_lower_neighbor {
+                // Layer 0: gate-safe half-height first course (0 .. ratio*h)
+                // prints before the full-height outer wall (0 .. h) and preceding ring.
+                if let Some(outer_ids) = ring_lookup.get(&outer_key) {
+                    for &outer_id in outer_ids {
+                        if outer_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == entity_id && c.successor == outer_id) {
+                            world.add_constraint(entity_id, outer_id);
+                        }
+                    }
+                }
+                if let Some(ring0_ids) = ring_lookup.get(&ring0_key) {
+                    for &ring0_id in ring0_ids {
+                        if ring0_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == entity_id && c.successor == ring0_id) {
+                            world.add_constraint(entity_id, ring0_id);
+                        }
+                    }
+                }
+            } else {
+                // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints
+                // before the lower-seam-straddling brick
+                // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
+                // wall's lower half and the odd course below.
+                if let Some(outer_ids) = ring_lookup.get(&outer_key) {
+                    for &outer_id in outer_ids {
+                        if outer_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == outer_id && c.successor == entity_id) {
+                            world.add_constraint(outer_id, entity_id);
+                        }
+                    }
+                }
+                if let Some(ring0_ids) = ring_lookup.get(&ring0_key) {
+                    for &ring0_id in ring0_ids {
+                        if ring0_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == ring0_id && c.successor == entity_id) {
+                            world.add_constraint(ring0_id, entity_id);
+                        }
+                    }
                 }
             }
         }

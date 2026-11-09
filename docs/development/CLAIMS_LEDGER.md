@@ -2518,7 +2518,23 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `node tools/smoke_viewer.cjs`: PASS (`barStable=true` on phone-portrait and tablet-landscape).
 - `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS on phone-portrait and tablet-landscape with 0 page/console errors.
 
-
-
-
+### CLAIM-231: Half-Brick Intra-Island Topological Print Order Under Travel Optimization and Sliding-Window Pass Guards
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/travel_planner.rs`, `crates/tessera-slicer/src/brick_stack_plugin.rs`, `crates/tessera-slicer/src/first_layer_rheology.rs`, `crates/tessera-slicer/src/variable_width.rs`, `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/wall_solid_bond.rs`, `tools/print_guardian.rs`, `target/benchy.vir`
+**Description**: Stabilized specialized half-brick perimeter layers (`Perimeter::BrickBaseHalf`, `Perimeter::BrickStaggeredFull`, `Perimeter::BrickTopFlushHalf`) and sliding-window passes across the slicing pipeline:
+1. **Half-Brick Intra-Island Topological Print Order Preservation (`travel_planner.rs`, `brick_stack_plugin.rs`, `pipeline.rs`)**:
+   - Updated `TravelPlanner::is_order_locked` and `shares_order_lock` to lock consecutive `Perimeter::*` chains alongside `Skin::*`, and marked units containing `Perimeter::*` beads as non-reversible (`reversible = false`), preventing nearest-neighbour and 2-opt travel optimization from inverting topological `PrintOrderConstraint` edges (`BrickBaseHalf -> Outer` on Layer 0; `Outer -> BrickStaggeredFull` on Layers >= 1).
+   - Updated `BrickStackPerimeterPass::run_pass` to index `ring_lookup` as `BTreeMap<(u32, u32, u32), Vec<EntityId>>` and emit `PrintOrderConstraint` edges across all fragments of `ring - 1` and `ring 0`.
+   - Updated `TesseraStreamingPipeline::clip_layer_beads_to_solid` to clone existing `PrintOrderConstraint` edges onto newly-spawned split wall fragments.
+2. **Sliding-Window `current_layer` Guards (`first_layer_rheology.rs`, `variable_width.rs`, `pipeline.rs`)**:
+   - Added `current_layer: Option<u32>` and `with_layer(layer_index)` to `FirstLayerRheologyPass` and `VariableWidthWallPass` and wired them in `pipeline.rs` (`execute_passes_and_compile_layer` and `execute_full_layer_with_infill_and_supports`), preventing entities in the 16-layer `SliceWorld` sliding window from being mutated repeatedly across subsequent layers.
+3. **Half-Brick Unit Tests & Print Guardian Audit (`wall_solid_bond.rs`, `tools/print_guardian.rs`)**:
+   - Added `test_brick_packet_order_preserved_under_travel_opt` and `test_sliding_window_passes_do_not_reapply_to_lower_layers` in `wall_solid_bond.rs`.
+   - Extended `tools/print_guardian.rs` to audit `BrickWall` (`role_code == 12`) Z-elevation bounds and Layer 0 `BrickWall -> OuterWall` ordering.
+   - Re-sliced `target/benchy.vir` (316 layers, 114,039 packets, 0 collisions, 0 OOB, 0 underextruded layers).
+**Verification**:
+- `cargo test -p tessera-slicer --lib`: 350 passed, 0 failed.
+- `./tools/verify_suite`: 5/5 PASSED in 2.69s.
 
