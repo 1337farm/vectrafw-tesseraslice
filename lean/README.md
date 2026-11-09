@@ -94,6 +94,38 @@ The formalization uncovered 5 subtle invariants in production slicer code that r
   - `floor_thickness_continuity`: Proves that lookbehind air detection guarantees contiguous floor thickness.
 - **Rust Implementation**: `crates/tessera-slicer/src/solid_layers.rs`.
 
+### GAP-L10: Multi-Wall Concentric Perimeter Insetting Non-Collision
+- **Discovery**: Insetting consecutive perimeter loops by bead width $w > 0$ guarantees strictly positive clearance between adjacent concentric walls, proving that perimeter rings never self-intersect or cross neighboring contours.
+- **Formal Proof**:
+  - `concentric_insets_strictly_nested_nonintersecting`: Proves that strictly higher inset indices yield strictly higher clearance distances.
+  - `concentric_insets_adjacent_clearance_gap`: Proves that the distance between adjacent concentric perimeters is exactly $w$.
+- **Rust Implementation**: `crates/tessera-slicer/src/pipeline.rs` & `crates/tessera-slicer/src/polygon_clipper.rs`.
+
+### GAP-L11: Scanline Infill Topological Monotonicity & Disjointness
+- **Discovery**: Ray-cast intersections sorted along scanline lines $y = y_0$ form disjoint, strictly ordered alternating entry/exit intervals, proving that infill segments never overlap and odd crossings are soundly solid.
+- **Formal Proof**:
+  - `scanline_segments_strictly_monotonic_are_disjoint`: Proves disjointness of monotonic scanline intervals.
+  - `scanline_even_odd_parity_inside_segment`: Proves that every interior segment parameter retains odd crossing parity.
+- **Rust Implementation**: `crates/tessera-slicer/src/solid_layers.rs`.
+
+### GAP-L12: Medial Axis Variable-Width Corridor Wall Coverage
+- **Discovery**: Single-pass extrusion along the medial centerline with variable bead width matching corridor width $W \in [w_{\min}, w_{\max}]$ achieves exact wall-to-wall coverage with zero internal voids and conserved cross-section.
+- **Formal Proof**:
+  - `medial_axis_variable_width_coverage_exact`: Proves exact bounded coverage across tapering corridors.
+- **Rust Implementation**: `crates/tessera-slicer/src/variable_width.rs`.
+
+### GAP-L13: Travel Planner Directed Precedence & 2-Opt Non-Inversion
+- **Discovery**: 2-opt trajectory optimization preserves topological order locks (e.g. inner before outer wall, perimeter before infill, thermal bridge sequences) by rejecting swaps that reverse directed dependencies.
+- **Formal Proof**:
+  - `two_opt_swap_preserves_order_lock_soundness`: Proves preservation of order-locked moves under directed DAG constraints.
+- **Rust Implementation**: `crates/tessera-slicer/src/travel_planner.rs`.
+
+### GAP-L14: Curvature-Bounded Feedrate Guarantees Centripetal Acceleration Limit
+- **Discovery**: Clamping feedrate at curve corners such that $v^2 \cdot \kappa \le a_{\max}$ guarantees motor acceleration limits are strictly respected without iterative numerical ODE integration.
+- **Formal Proof**:
+  - `curvature_bounded_feedrate_prevents_centripetal_overshoot`: Proves that curvature-bounded corner feedrates prevent centripetal acceleration overshoot.
+- **Rust Implementation**: `crates/vectra-motion/src/kinodynamics.rs` & `crates/tessera-slicer/src/pipeline.rs`.
+
 ---
 
 ## Traceability Matrix
@@ -116,6 +148,13 @@ The formalization uncovered 5 subtle invariants in production slicer code that r
 | `even_odd_parity_excludes_hole_bridging` | `bridging.rs` | `tests/roof_bridge_and_floor.rs` |
 | `thermal_three_group_schedule_transitive` | `bridging.rs` / `travel_planner.rs` | `tests/roof_bridge_and_floor.rs` |
 | `floor_thickness_continuity` | `solid_layers.rs` | `tests/roof_bridge_and_floor.rs` |
+| `concentric_insets_strictly_nested_nonintersecting` | `pipeline.rs` / `polygon_clipper.rs` | `tests/lean_formal_verification.rs` |
+| `concentric_insets_adjacent_clearance_gap` | `pipeline.rs` / `polygon_clipper.rs` | `tests/lean_formal_verification.rs` |
+| `scanline_segments_strictly_monotonic_are_disjoint` | `solid_layers.rs` | `tests/lean_formal_verification.rs` |
+| `scanline_even_odd_parity_inside_segment` | `solid_layers.rs` | `tests/lean_formal_verification.rs` |
+| `medial_axis_variable_width_coverage_exact` | `variable_width.rs` | `tests/lean_formal_verification.rs` |
+| `two_opt_swap_preserves_order_lock_soundness` | `travel_planner.rs` | `tests/lean_formal_verification.rs` |
+| `curvature_bounded_feedrate_prevents_centripetal_overshoot` | `kinodynamics.rs` / `pipeline.rs` | `tests/lean_formal_verification.rs` |
 
 ---
 

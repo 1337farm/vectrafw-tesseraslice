@@ -376,6 +376,24 @@ impl<'a> SolidRegionClassifier<'a> {
         }
     }
 
+    /// Zero-allocation constructor borrowing lookahead slices directly from the
+    /// contour pipeline without cloning vectors of polygons.
+    pub fn new_from_slices(
+        layers_above: &[&'a [PolygonContour2D]],
+        layers_below: &[&'a [PolygonContour2D]],
+        solid_layers_top: usize,
+        solid_layers_bottom: usize,
+        layer_index: u32,
+    ) -> Self {
+        Self {
+            above: layers_above.iter().map(|&l| LayerCoverage::new(l)).collect(),
+            below: layers_below.iter().map(|&l| LayerCoverage::new(l)).collect(),
+            solid_layers_top,
+            solid_layers_bottom,
+            is_bottom_zone: layer_index < solid_layers_bottom as u32,
+        }
+    }
+
     /// Classifies a point with the same lookahead rules the scanline pass uses.
     pub fn kind_at(&self, pt: [f64; 2]) -> InfillRegionKind {
         // 1. Direct exposed top surface check (air at layer i+1). A roof point has
@@ -846,6 +864,22 @@ impl SolidLayersPass {
         layer_index: u32,
     ) -> SolidRegionClassifier<'a> {
         SolidRegionClassifier::new(
+            layers_above,
+            layers_below,
+            self.config.solid_layers_top,
+            self.config.solid_layers_bottom,
+            layer_index,
+        )
+    }
+
+    /// Builds the region classifier borrowing lookahead slices directly.
+    pub fn build_classifier_from_slices<'a>(
+        &self,
+        layers_above: &[&'a [PolygonContour2D]],
+        layers_below: &[&'a [PolygonContour2D]],
+        layer_index: u32,
+    ) -> SolidRegionClassifier<'a> {
+        SolidRegionClassifier::new_from_slices(
             layers_above,
             layers_below,
             self.config.solid_layers_top,

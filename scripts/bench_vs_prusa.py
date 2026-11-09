@@ -454,11 +454,16 @@ def main():
     ap.add_argument("--stl", default="tests/fixtures/3d_benchy.stl")
     ap.add_argument("--out", default="/tmp/opencode/bench_vs_prusa")
     ap.add_argument("--intent", default="supportless, fast prototype, structural")
-    ap.add_argument("--prusa-version", choices=["3.0", "2.9"], default="3.0",
-                    help="PrusaSlicer version to benchmark against (default: 3.0)")
+    ap.add_argument("--prusa-version", choices=["3.0", "2.9", "all"], default="3.0",
+                    help="PrusaSlicer version to benchmark against (3.0, 2.9, or 'all' for 3-way)")
+    ap.add_argument("--tri-slicer", action="store_true", help="Run 3-way benchmark (vectra vs 2.9 vs 3.0)")
     ap.add_argument("--from", dest="from_json", default=None, help="regenerate outputs from an existing results.json")
     ap.add_argument("--report-md", default=None, help="path for report.md (default <out>/report.md)")
     args = ap.parse_args()
+
+    if args.prusa_version == "all" or args.tri_slicer:
+        from bench_tri_slicer import main as tri_main
+        return tri_main()
 
     out = args.out
     os.makedirs(out, exist_ok=True)

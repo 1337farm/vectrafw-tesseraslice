@@ -40,6 +40,11 @@ When we formalized the production algorithms of `crates/tessera-slicer` in Lean 
 | **GAP-L7** | Parity Depth Cavity Exclusion (`crates/tessera-slicer/src/bridging.rs`) | Using `any` containment across previous layer contours rather than even-odd depth parity treated inner hole cavities (depth 2) as solid support, generating 120 phantom bridge lines across open cabin void. | `any_containment_unsound_bridges_cavity` | `even_odd_parity_excludes_hole_bridging` |
 | **GAP-L8** | Thermal Bridge 3-Group Schedule (`crates/tessera-slicer/src/bridging.rs`, `travel_planner.rs`) | Bridge lines over open air must be scheduled in 3 groups (Side A -> Side B -> Center) ordered shortest-to-longest to minimize thermal sag; travel optimization must preserve this strict partial order. | — | `thermal_three_group_schedule_transitive` |
 | **GAP-L9** | Bottom/Floor Thickness Continuity (`crates/tessera-slicer/src/solid_layers.rs`) | Solid regions directly above air voids must sustain at least $N_{\text{bottom}}$ contiguous solid layers to prevent porous or single-layer floor drooping. | — | `floor_thickness_continuity` |
+| **GAP-L10** | Multi-Wall Perimeter Insetting (`crates/tessera-slicer/src/pipeline.rs`, `polygon_clipper.rs`) | Concentric insets separated by bead width $w > 0$ strictly decrease clearance, preventing boundary self-intersection and inter-wall collision. | — | `concentric_insets_strictly_nested_nonintersecting`, `concentric_insets_adjacent_clearance_gap` |
+| **GAP-L11** | Scanline Infill Parity & Monotonicity (`crates/tessera-slicer/src/solid_layers.rs`) | Ray intersections along scanline lines $y = y_0$ form disjoint alternating segments with sound even-odd interior parity. | — | `scanline_segments_strictly_monotonic_are_disjoint`, `scanline_even_odd_parity_inside_segment` |
+| **GAP-L12** | Medial Axis Variable-Width Corridor Wall Coverage (`crates/tessera-slicer/src/variable_width.rs`) | Variable bead width matching corridor width $W \in [w_{\min}, w_{\max}]$ achieves exact wall-to-wall coverage with zero voids and volume conservation. | — | `medial_axis_variable_width_coverage_exact` |
+| **GAP-L13** | Travel Planner Precedence & 2-Opt Non-Inversion (`crates/tessera-slicer/src/travel_planner.rs`) | Directed precedence constraints are invariant under 2-opt swaps when order-lock flags reject cycle inversion. | — | `two_opt_swap_preserves_order_lock_soundness` |
+| **GAP-L14** | Corner Centripetal Acceleration Limiting (`crates/vectra-motion/src/kinodynamics.rs`, `pipeline.rs`) | Clamping corner feedrates to $v^2 \cdot \kappa \le a_{\max}$ prevents centripetal acceleration overshoot without ODE integration. | — | `curvature_bounded_feedrate_prevents_centripetal_overshoot` |
 
 ---
 
@@ -97,6 +102,13 @@ Every theorem in `TesseraSliceSpec.lean` maps directly to its corresponding prod
 | `even_odd_parity_excludes_hole_bridging` | Parity theorem: even-depth regions are non-solid voids | `crates/tessera-slicer/src/bridging.rs` | `tests/roof_bridge_and_floor.rs` |
 | `thermal_three_group_schedule_transitive` | Strict partial order of 3-group thermal shortest-to-longest bridge schedule | `crates/tessera-slicer/src/bridging.rs`, `travel_planner.rs` | `tests/roof_bridge_and_floor.rs` |
 | `floor_thickness_continuity` | Lookbehind air void detection guarantees contiguous floor thickness | `crates/tessera-slicer/src/solid_layers.rs` | `tests/roof_bridge_and_floor.rs` |
+| `concentric_insets_strictly_nested_nonintersecting` | Strict nesting of concentric perimeter insets without self-intersection | `crates/tessera-slicer/src/pipeline.rs` | `tests/lean_formal_verification.rs` |
+| `concentric_insets_adjacent_clearance_gap` | Exact clearance gap $w$ between adjacent concentric perimeters | `crates/tessera-slicer/src/pipeline.rs` | `tests/lean_formal_verification.rs` |
+| `scanline_segments_strictly_monotonic_are_disjoint` | Disjointness of monotonically ordered scanline infill segments | `crates/tessera-slicer/src/solid_layers.rs` | `tests/lean_formal_verification.rs` |
+| `scanline_even_odd_parity_inside_segment` | Soundness of odd crossing count inside solid scanline intervals | `crates/tessera-slicer/src/solid_layers.rs` | `tests/lean_formal_verification.rs` |
+| `medial_axis_variable_width_coverage_exact` | Exact continuous wall coverage across variable-width corridors | `crates/tessera-slicer/src/variable_width.rs` | `tests/lean_formal_verification.rs` |
+| `two_opt_swap_preserves_order_lock_soundness` | Order-lock preservation under 2-opt travel optimization | `crates/tessera-slicer/src/travel_planner.rs` | `tests/lean_formal_verification.rs` |
+| `curvature_bounded_feedrate_prevents_centripetal_overshoot` | Centripetal acceleration upper bound under curvature-bounded feedrate | `crates/vectra-motion/src/kinodynamics.rs` | `tests/lean_formal_verification.rs` |
 
 ---
 

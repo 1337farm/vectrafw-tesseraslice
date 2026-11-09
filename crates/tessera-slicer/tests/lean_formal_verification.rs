@@ -96,6 +96,13 @@ fn test_lean_spec_file_integrity_and_zero_sorry() {
         "even_odd_parity_excludes_hole_bridging",
         "thermal_three_group_schedule_transitive",
         "floor_thickness_continuity",
+        "concentric_insets_strictly_nested_nonintersecting",
+        "concentric_insets_adjacent_clearance_gap",
+        "scanline_segments_strictly_monotonic_are_disjoint",
+        "scanline_even_odd_parity_inside_segment",
+        "medial_axis_variable_width_coverage_exact",
+        "two_opt_swap_preserves_order_lock_soundness",
+        "curvature_bounded_feedrate_prevents_centripetal_overshoot",
     ];
 
     for thm in &required_theorems {

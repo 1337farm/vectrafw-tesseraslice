@@ -1483,6 +1483,28 @@ impl TesseraStreamingPipeline {
         total_layers: u32,
         spec: LayerInfillSpec,
     ) -> Vec<VectraIrQuinticSplinePacket> {
+        self.execute_full_layer_with_infill_supports_and_lookahead(
+            contours,
+            triangles,
+            layer_index,
+            total_layers,
+            spec,
+            None,
+            None,
+        )
+    }
+
+    /// Primary production slicing pipeline with zero-allocation lookahead slices.
+    pub fn execute_full_layer_with_infill_supports_and_lookahead<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+        below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+    ) -> Vec<VectraIrQuinticSplinePacket> {
         let LayerInfillSpec {
             pattern: infill_pattern,
             density: infill_density,
@@ -1596,13 +1618,12 @@ impl TesseraStreamingPipeline {
             // bulge narrows the void, so the printed wall must start wider). For a void
             // the compensation is folded into the single wall offset from the original
             // boundary, so a narrow letter stroke is never offset twice.
-            let eff_contour = if efc_shrink_mm > 1e-4 && !is_hole {
-                contour
-                    .offset_inward(efc_shrink_mm)
-                    .unwrap_or_else(|| contour.clone())
+            let eff_contour_shrunk = if efc_shrink_mm > 1e-4 && !is_hole {
+                contour.offset_inward(efc_shrink_mm)
             } else {
-                contour.clone()
+                None
             };
+            let eff_contour: &PolygonContour2D = eff_contour_shrunk.as_ref().unwrap_or(contour);
             let hole_outset_mm = if is_hole { efc_shrink_mm.max(0.0) } else { 0.0 };
 
             // Hole contours (post-stitcher CCW, interior = void) must offset OUTWARD
@@ -1628,7 +1649,7 @@ impl TesseraStreamingPipeline {
                         )
                     }
                 };
-            let (mut perimeters, mut infill_boundary) = gen_walls(&eff_contour);
+            let (mut perimeters, mut infill_boundary) = gen_walls(eff_contour);
             if perimeters.is_empty() && efc_shrink_mm > 1e-4 && !is_hole {
                 let fallback = gen_walls(contour);
                 perimeters = fallback.0;
@@ -1645,7 +1666,7 @@ impl TesseraStreamingPipeline {
             if is_hole {
                 let mut kept = Vec::with_capacity(perimeters.len());
                 for poly in perimeters.drain(..) {
-                    if polyline_intrudes_into(&poly, &eff_contour, 0.05) {
+                    if polyline_intrudes_into(&poly, eff_contour, 0.05) {
                         break;
                     }
                     if let Some(parent_idx) = parents[island_idx] {
@@ -1810,7 +1831,10 @@ impl TesseraStreamingPipeline {
                     && layer_index > 0
                     && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0
                 {
-                    if let Some(ref prev) = self.previous_contours {
+                    let prev_slice_opt: Option<&[PolygonContour2D]> = below_stack_slices
+                        .and_then(|s| s.first().copied())
+                        .or_else(|| self.previous_contours.as_deref());
+                    if let Some(prev) = prev_slice_opt {
                         let prev_bounds: Vec<ContourBounds> =
                             prev.iter().map(ContourBounds::of).collect();
                         let cfg = &self.profile.overhang_wall_config;
@@ -2036,42 +2060,46 @@ impl TesseraStreamingPipeline {
                             self.profile.solid_layers_top as usize,
                             self.profile.solid_layers_bottom as usize,
                         ));
-                        let default_above = [contours.to_vec()];
-                        let above_stack: &[Vec<PolygonContour2D>] =
-                            if !self.next_contours_stack.is_empty() {
-                                self.next_contours_stack.as_slice()
-                            } else {
-                                match self.next_contours {
-                                    Some(ref nc) => core::slice::from_ref(nc),
-                                    // No lookahead (direct unit-test calls): assume covered
-                                    // (same as current) so isolated layers classify sparse,
-                                    // preserving `test_pipeline_solid_skin_detection_cross_layer`.
-                                    // Production paths (lib.rs two-pass, automated two-pass)
-                                    // always provide indexed stacks (empties preserved), so
-                                    // this fallback never hides real roofs there.
-                                    None => {
-                                        // Loud-but-nonbreaking signal: on a non-terminal
-                                        // layer with N_top > 0 this means the deck classifier
-                                        // read "assume covered" — roofs render sparse by design.
-                                        if !is_top_layer && !is_bottom_layer
-                                            && self.profile.solid_layers_top > 0
-                                        {
-                                            self.fallback_lookahead_used = true;
+                        let default_above = if above_stack_slices.is_none()
+                            && self.next_contours_stack.is_empty()
+                            && self.next_contours.is_none()
+                        {
+                            Some([contours.to_vec()])
+                        } else {
+                            None
+                        };
+                        let classifier = if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
+                            if above_s.is_empty() && !is_top_layer && !is_bottom_layer && self.profile.solid_layers_top > 0 {
+                                self.fallback_lookahead_used = true;
+                            }
+                            solid_pass.build_classifier_from_slices(above_s, below_s, layer_index)
+                        } else {
+                            let above_stack: &[Vec<PolygonContour2D>] =
+                                if !self.next_contours_stack.is_empty() {
+                                    self.next_contours_stack.as_slice()
+                                } else {
+                                    match self.next_contours {
+                                        Some(ref nc) => core::slice::from_ref(nc),
+                                        None => {
+                                            if !is_top_layer && !is_bottom_layer
+                                                && self.profile.solid_layers_top > 0
+                                            {
+                                                self.fallback_lookahead_used = true;
+                                            }
+                                            default_above.as_ref().unwrap()
                                         }
-                                        &default_above
                                     }
+                                };
+                            let below_stack = if !self.previous_contours_stack.is_empty() {
+                                self.previous_contours_stack.as_slice()
+                            } else {
+                                match self.previous_contours {
+                                    Some(ref pc) => core::slice::from_ref(pc),
+                                    None => &[],
                                 }
                             };
-                        let below_stack = if !self.previous_contours_stack.is_empty() {
-                            self.previous_contours_stack.as_slice()
-                        } else {
-                            match self.previous_contours {
-                                Some(ref pc) => core::slice::from_ref(pc),
-                                None => &[],
-                            }
+                            solid_pass.build_classifier(above_stack, below_stack, layer_index)
                         };
-                        let classifier =
-                            solid_pass.build_classifier(above_stack, below_stack, layer_index);
                         let classified = solid_pass.generate_classified_infill_multilayer_with_holes(
                             &classifier,
                             &infill_poly,
@@ -2321,10 +2349,10 @@ impl TesseraStreamingPipeline {
         let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
         if self.profile.enable_bridging && layer_index > 0 && !is_bottom_layer {
             let bridge_pass = BridgingPass::new(BridgeConfig::new_default());
-            let prev_slice: &[PolygonContour2D] = match self.previous_contours {
-                Some(ref p) => p.as_slice(),
-                None => &[],
-            };
+            let prev_slice: &[PolygonContour2D] = below_stack_slices
+                .and_then(|s| s.first().copied())
+                .or_else(|| self.previous_contours.as_deref())
+                .unwrap_or(&[]);
             for (island_idx, contour) in contours.iter().enumerate() {
                 // Skip hole contours (interior = void)
                 if depths[island_idx] % 2 == 1 {
@@ -3439,35 +3467,31 @@ impl TesseraStreamingPipeline {
 
         let mut all_packets = Vec::new();
         for layer_idx in 0..total_layers {
-            let contours = all_contours[layer_idx as usize].clone();
+            let contours = &all_contours[layer_idx as usize];
             if contours.is_empty() {
                 continue;
             }
-            let mut next_stack = Vec::with_capacity(n_top.max(1));
+            let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top.max(1));
             for k in 1..=n_top.max(1) {
                 let ni = layer_idx as usize + k;
                 if ni < all_contours.len() {
-                    next_stack.push(all_contours[ni].clone());
+                    next_slices.push(all_contours[ni].as_slice());
                 } else {
-                    next_stack.push(Vec::new());
+                    next_slices.push(&[][..]);
                 }
             }
-            self.next_contours_stack = next_stack;
-            self.next_contours = self.next_contours_stack.first().cloned();
-            let mut prev_stack = Vec::with_capacity(n_bottom.max(1));
+            let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom.max(1));
             for k in 1..=n_bottom.max(1) {
                 if (layer_idx as usize) >= k {
                     let pi = layer_idx as usize - k;
-                    prev_stack.push(all_contours[pi].clone());
+                    prev_slices.push(all_contours[pi].as_slice());
                 } else {
-                    prev_stack.push(Vec::new());
+                    prev_slices.push(&[][..]);
                 }
             }
-            self.previous_contours_stack = prev_stack;
-            self.previous_contours = self.previous_contours_stack.first().cloned();
 
-            let layer_pkts = self.execute_full_layer_with_infill_and_supports(
-                &contours,
+            let layer_pkts = self.execute_full_layer_with_infill_supports_and_lookahead(
+                contours,
                 triangles,
                 layer_idx,
                 total_layers,
@@ -3476,6 +3500,8 @@ impl TesseraStreamingPipeline {
                     density: self.profile.infill_density,
                     feedrate_mm_s: 120.0,
                 },
+                Some(&next_slices),
+                Some(&prev_slices),
             );
             all_packets.extend(layer_pkts);
         }

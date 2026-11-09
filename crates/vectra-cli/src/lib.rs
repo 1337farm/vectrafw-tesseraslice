@@ -865,7 +865,7 @@ where
         let n_top = pipeline.profile.solid_layers_top as usize;
         let n_bottom = pipeline.profile.solid_layers_bottom as usize;
 
-        let mut next_stack = Vec::with_capacity(n_top);
+        let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top);
         for k in 1..=n_top {
             let next_idx = (layer_idx as usize) + k;
             if next_idx < all_contours.len() {
@@ -874,35 +874,31 @@ where
                 // longer corresponds to layer i+k, hiding air gaps under far
                 // future geometry (e.g. cabin roof over deck air) and turning
                 // true TopSurface into SparseInternal.
-                next_stack.push(all_contours[next_idx].clone());
+                next_slices.push(all_contours[next_idx].as_slice());
             } else {
                 // Past the top of the mesh: air.
-                next_stack.push(Vec::new());
+                next_slices.push(&[][..]);
             }
         }
-        pipeline.next_contours_stack = next_stack;
-        pipeline.next_contours = pipeline.next_contours_stack.first().cloned();
 
-        let mut prev_stack = Vec::with_capacity(n_bottom);
+        let mut prev_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_bottom);
         for k in 1..=n_bottom {
             if (layer_idx as usize) >= k {
                 let prev_idx = (layer_idx as usize) - k;
                 if prev_idx < all_contours.len() {
-                    prev_stack.push(all_contours[prev_idx].clone());
+                    prev_slices.push(all_contours[prev_idx].as_slice());
                 } else {
-                    prev_stack.push(Vec::new());
+                    prev_slices.push(&[][..]);
                 }
             } else {
                 // Below the bottom of the mesh: air (floor).
-                prev_stack.push(Vec::new());
+                prev_slices.push(&[][..]);
             }
         }
-        pipeline.previous_contours_stack = prev_stack;
-        pipeline.previous_contours = pipeline.previous_contours_stack.first().cloned();
 
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
 
-        let layer_packets = pipeline.execute_full_layer_with_infill_and_supports(
+        let layer_packets = pipeline.execute_full_layer_with_infill_supports_and_lookahead(
             contours,
             &triangles[b_start..b_end],
             layer_idx,
@@ -912,6 +908,8 @@ where
                 density: 0.20,
                 feedrate_mm_s: 120.0,
             },
+            Some(&next_slices),
+            Some(&prev_slices),
         );
 
         if !layer_packets.is_empty() {
