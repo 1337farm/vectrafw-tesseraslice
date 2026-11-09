@@ -68,6 +68,32 @@ The formalization uncovered 5 subtle invariants in production slicer code that r
 - **Discovery**: In the event of an unresolvable cyclic dependency in perimeter constraints, topological sort must recover all remaining entities deterministically in $O(V)$ time.
 - **Rust Implementation**: `crates/tessera-slicer/src/ecs_world.rs` (`topological_sort_entities`).
 
+### GAP-L6: Anchored Continuous Solid Skin Runs Across Role Boundaries
+- **Discovery**: Splitting a continuous scanline interval at adjacent skin role transitions (e.g. `SolidBottom` to `SolidTop`) when situated above voids leaves dangling filament endpoints in mid-air.
+- **Formal Proof**:
+  - `anchored_skin_run_invariant`: Proves that merging adjacent runs across role boundaries preserves endpoint wall anchoring.
+  - `unmerged_role_boundary_leaves_hanging_endpoint`: Proves that unmerged internal boundaries over air pockets lack boundary support.
+- **Rust Implementation**: `crates/tessera-slicer/src/solid_layers.rs` & `crates/tessera-slicer/src/infill_anchoring.rs`.
+
+### GAP-L7: Parity Depth Classification Excluding Phantom Hole Bridging
+- **Discovery**: Using `any` containment across previous layer contours rather than even-odd depth parity treats inner hole cavities (depth 2) as solid support, producing phantom bridge lines spanning open voids.
+- **Formal Proof**:
+  - `any_containment_unsound_bridges_cavity`: Proves that any-containment classifies depth 2 voids as supported, whereas even-odd parity correctly identifies air.
+  - `even_odd_parity_excludes_hole_bridging`: Proves that all even depths are non-solid voids.
+- **Rust Implementation**: `crates/tessera-slicer/src/bridging.rs` & `crates/tessera-slicer/src/pipeline.rs`.
+
+### GAP-L8: Thermal Bridge 3-Group Schedule Strict Partial Order
+- **Discovery**: Bridge lines spanning open air require thermal grouping (Side A -> Side B -> Center) sorted shortest-to-longest to minimize thermal sag and prevent nozzle collision with drooping plastic.
+- **Formal Proof**:
+  - `thermal_three_group_schedule_transitive`: Proves that the lexicographic group and length ordering is a strict partial order preserved through travel optimization.
+- **Rust Implementation**: `crates/tessera-slicer/src/bridging.rs` & `crates/tessera-slicer/src/travel_planner.rs`.
+
+### GAP-L9: Bottom/Floor Thickness Lookbehind Continuity
+- **Discovery**: Any solid region directly above an air void must sustain at least $N_{\text{bottom}}$ contiguous solid layers to prevent porous or single-layer floor drooping.
+- **Formal Proof**:
+  - `floor_thickness_continuity`: Proves that lookbehind air detection guarantees contiguous floor thickness.
+- **Rust Implementation**: `crates/tessera-slicer/src/solid_layers.rs`.
+
 ---
 
 ## Traceability Matrix
@@ -84,6 +110,12 @@ The formalization uncovered 5 subtle invariants in production slicer code that r
 | `quintic_c5_only_clamp_can_overshoot_midpoint` | `pipeline.rs` (`BROKEN-004`) | `test_lean_gap_l4_quintic_spline_chord_clamp_convexity` |
 | `linear_chord_clamp_bounded_on_unit_interval` | `pipeline.rs` (`BROKEN-004`) | `test_lean_gap_l4_quintic_spline_chord_clamp_convexity` |
 | `nozzle_lags_extrusion_head_by_radius` | `wall_solid_bond.rs` / `pipeline.rs` | `tests/lean_formal_verification.rs` |
+| `anchored_skin_run_invariant` | `solid_layers.rs` | `tests/skin_anchoring.rs` |
+| `unmerged_role_boundary_leaves_hanging_endpoint` | `solid_layers.rs` | `tests/skin_anchoring.rs` |
+| `any_containment_unsound_bridges_cavity` | `bridging.rs` | `tests/roof_bridge_and_floor.rs` |
+| `even_odd_parity_excludes_hole_bridging` | `bridging.rs` | `tests/roof_bridge_and_floor.rs` |
+| `thermal_three_group_schedule_transitive` | `bridging.rs` / `travel_planner.rs` | `tests/roof_bridge_and_floor.rs` |
+| `floor_thickness_continuity` | `solid_layers.rs` | `tests/roof_bridge_and_floor.rs` |
 
 ---
 

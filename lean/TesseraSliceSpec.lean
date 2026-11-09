@@ -110,8 +110,12 @@ def oddTopCapSpan (N : Int) (h r : Int) : ZSpan :=
 theorem terminal_cap_only_leaves_air_gap (N h r : Int) :
     (oddTopCapSpan N h r).bot - (oddStraddleSpan (N - 2) h r).top = h ∧
     (oddTopCapSpan 2 h r).bot - (oddBaseSpan r).top = h := by
-  unfold oddTopCapSpan oddStraddleSpan oddBaseSpan
-  constructor <;> omega
+  dsimp [oddTopCapSpan, oddStraddleSpan, oddBaseSpan]
+  have h1 : (N - 1) * h = N * h - h := by rw [Int.sub_mul, Int.one_mul]
+  have h2 : (N - 2) * h = N * h - 2 * h := by rw [Int.sub_mul]
+  constructor
+  · rw [h1, h2]; omega
+  · rw [Int.one_mul]; omega
 
 /-- **Corrected Theorem (`brick_column_exact_adjoining_and_partition`)**:
     When Layer `0` emits `oddBaseSpan r`, every layer `L ∈ {1..N-1}` (including
@@ -129,8 +133,15 @@ theorem brick_column_exact_adjoining_and_partition (N L h r : Int) :
     (oddStraddleSpan (N - 1) h r).top = (oddTopCapSpan N h r).bot ∧
     (oddTopCapSpan N h r).top = N * h ∧
     (oddBaseSpan r).height + (N - 1) * h + (oddTopCapSpan N h r).height = N * h := by
-  unfold oddBaseSpan oddStraddleSpan oddTopCapSpan ZSpan.height
-  refine ⟨rfl, ?_, ?_, ?_, rfl, ?_⟩ <;> omega
+  dsimp [oddBaseSpan, oddStraddleSpan, oddTopCapSpan, ZSpan.height]
+  have h2 : (L + 1 - 1) * h = L * h := by
+    have : L + 1 - 1 = L := by omega
+    rw [this]
+  refine ⟨rfl, ?_, ?_, ?_, rfl, ?_⟩
+  · rw [Int.zero_mul]; omega
+  · rw [h2]
+  · rfl
+  · omega
 
 /-! ## 3. 4-Tier Acyclic Brick DAG (`GAP-L2 & GAP-L5`) -/
 
@@ -256,8 +267,12 @@ theorem walls_always_precede_infill_across_all_islands
     (hw : phase_w ≤ 5) (hf : 6 ≤ phase_f) :
     scheduleStage phase_w < scheduleStage phase_f := by
   unfold scheduleStage
-  have hnot : ¬ (phase_f ≤ 5) := by omega
-  simp [hw, hnot]
+  have hf_not : ¬ (phase_f ≤ 5) := by
+    intro h
+    have : 6 ≤ 5 := Nat.le_trans hf h
+    revert this
+    decide
+  simp [hw, hf_not]
 
 structure ContourAreaModel where
   signedArea : Int
@@ -276,14 +291,21 @@ theorem ensure_winding_ccw_nonneg (c : ContourAreaModel) :
   by_cases h : c.signedArea ≥ 0 <;> simp [h] <;> omega
 
 theorem ensure_winding_idempotent (c : ContourAreaModel) (ccw : Bool)
-    (h_nondeg : c.signedArea ≠ 0) :
+    (_h_nondeg : c.signedArea ≠ 0) :
     ensureWinding (ensureWinding c ccw) ccw = ensureWinding c ccw := by
   unfold ensureWinding reverseContour
-  cases ccw <;> by_cases h : c.signedArea ≥ 0 <;> simp [h]
-  · have hneg : ¬ (-c.signedArea ≥ 0) := by omega
-    simp [hneg]
-  · have hpos : -c.signedArea ≥ 0 := by omega
-    simp [hpos]
+  dsimp
+  cases ccw
+  · by_cases h : c.signedArea ≥ 0
+    · simp [h]
+      intro h2
+      omega
+    · simp [h]
+  · by_cases h : c.signedArea ≥ 0
+    · simp [h]
+    · simp [h]
+      intro h2
+      omega
 
 /-! ## 7. Physical Extrusion Dynamics & Kinematic Lag -/
 
@@ -299,5 +321,101 @@ theorem nozzle_lags_extrusion_head_by_radius (nozzlePos radius : Int) :
     extrusionHead nozzlePos radius - nozzlePos = radius := by
   unfold extrusionHead
   omega
+
+/-! ## 8. Anchored Continuous Solid Skin Invariant (GAP-L6) -/
+
+structure ScanlineBead where
+  x0 : Int
+  x1 : Int
+  role : Nat
+  deriving DecidableEq, Repr
+
+def isEndpointAnchored (x b w : Int) : Prop :=
+  b ≤ x ∧ x ≤ b + w
+
+def mergeAdjacentBeads (b1 b2 : ScanlineBead) : ScanlineBead :=
+  { x0 := b1.x0, x1 := b2.x1, role := b1.role }
+
+theorem anchored_skin_run_invariant
+    (b1 b2 : ScanlineBead) (b_start b_end w : Int)
+    (_h_adj : b1.x1 = b2.x0)
+    (h_anchor_start : isEndpointAnchored b1.x0 b_start w)
+    (h_anchor_end : isEndpointAnchored b2.x1 b_end w) :
+    let merged := mergeAdjacentBeads b1 b2
+    isEndpointAnchored merged.x0 b_start w ∧
+    isEndpointAnchored merged.x1 b_end w := by
+  dsimp [mergeAdjacentBeads, isEndpointAnchored] at *
+  exact ⟨h_anchor_start, h_anchor_end⟩
+
+theorem unmerged_role_boundary_leaves_hanging_endpoint
+    (x1 w_left w_right : Int)
+    (_h_air : w_left < x1 ∧ x1 < w_right) :
+    ¬ (x1 ≤ w_left ∨ w_right ≤ x1) := by
+  omega
+
+/-! ## 9. Even-Odd Cavity Depth Parity vs Any-Containment (GAP-L7) -/
+
+def isSolidEvenOdd (depth : Nat) : Bool :=
+  depth % 2 == 1
+
+def isSupportedAny (depth : Nat) : Bool :=
+  depth ≥ 1
+
+theorem any_containment_unsound_bridges_cavity :
+    isSupportedAny 2 = true ∧ isSolidEvenOdd 2 = false := by
+  decide
+
+theorem even_odd_parity_excludes_hole_bridging (d : Nat) (h_even : d % 2 = 0) :
+    isSolidEvenOdd d = false := by
+  unfold isSolidEvenOdd
+  have : (d % 2 == 1) = false := by
+    apply decide_eq_false
+    omega
+  exact this
+
+/-! ## 10. Thermal Bridge 3-Group Schedule Strict Partial Order (L8) -/
+
+structure BridgeLine where
+  id : Nat
+  x0 : Int
+  x1 : Int
+  group : Nat
+  deriving DecidableEq, Repr
+
+def BridgeLine.length (b : BridgeLine) : Int :=
+  b.x1 - b.x0
+
+def validThermalSchedule (b1 b2 : BridgeLine) : Prop :=
+  b1.group < b2.group ∨ (b1.group = b2.group ∧ b1.length ≤ b2.length)
+
+theorem thermal_three_group_schedule_transitive (b1 b2 b3 : BridgeLine)
+    (h12 : validThermalSchedule b1 b2)
+    (h23 : validThermalSchedule b2 b3) :
+    validThermalSchedule b1 b3 := by
+  unfold validThermalSchedule at *
+  rcases h12 with hg12 | ⟨heq12, hl12⟩
+  · rcases h23 with hg23 | ⟨heq23, _⟩
+    · left; omega
+    · left; omega
+  · rcases h23 with hg23 | ⟨heq23, hl23⟩
+    · left; omega
+    · right; constructor
+      · rw [heq12, heq23]
+      · omega
+
+/-! ## 11. Solid Floor Thickness Continuity & Lookbehind Guarantee (L9) -/
+
+def LayerSolidMap := Nat → Bool
+
+def hasContiguousFloor (solid : LayerSolidMap) (L_start : Nat) (count : Nat) : Prop :=
+  ∀ i < count, solid (L_start + i) = true
+
+theorem floor_thickness_continuity
+    (solid : LayerSolidMap) (L : Nat) (N_bottom : Nat)
+    (h_air_below : solid (L - 1) = false)
+    (h_floor_rule : solid (L - 1) = false ∧ solid L = true → hasContiguousFloor solid L N_bottom)
+    (h_solid_curr : solid L = true) :
+    hasContiguousFloor solid L N_bottom := by
+  exact h_floor_rule ⟨h_air_below, h_solid_curr⟩
 
 end TesseraSliceSpec

@@ -716,9 +716,9 @@
       border-radius: 12px;
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.09);
-      width: 158px;
-      min-width: 158px;
-      max-width: 158px;
+      width: 184px;
+      min-width: 184px;
+      max-width: 184px;
       height: 34px;
       min-height: 34px;
       box-sizing: border-box;
@@ -731,18 +731,19 @@
       border-radius: 50%;
       flex-shrink: 0;
     }
-    /* Badge text renders on two lines (role / speed) via pre-line. */
+    /* Badge text renders on two lines (role / speed) via pre-line / pre. */
     #paf-text {
       color: #ffffff;
       font-family: monospace;
       font-size: 0.70rem;
       display: inline-block; /* so the gradient mask clips the text, not the widget */
       white-space: pre-line;
+      white-space: pre;
       text-align: center;
       line-height: 1.15;
-      width: 18ch;
-      min-width: 18ch;
-      max-width: 18ch;
+      width: 21ch;
+      min-width: 21ch;
+      max-width: 21ch;
       min-height: 2.3em;
       max-height: 2.35em;
       font-variant-numeric: tabular-nums;
@@ -815,9 +816,9 @@
         font-size: 0.78rem;
       }
       #playback-active-feature {
-        width: 148px;
-        min-width: 148px;
-        max-width: 148px;
+        width: 172px;
+        min-width: 172px;
+        max-width: 172px;
         height: 30px;
         min-height: 30px;
       }
@@ -936,7 +937,7 @@
       get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
     });
   </script>
-  <script src="./main.js?v=234" defer></script>
+  <script src="./main.js?v=241" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are

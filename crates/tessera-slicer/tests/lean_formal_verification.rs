@@ -90,6 +90,12 @@ fn test_lean_spec_file_integrity_and_zero_sorry() {
         "quintic_c5_only_clamp_can_overshoot_midpoint",
         "linear_chord_clamp_bounded_on_unit_interval",
         "nozzle_lags_extrusion_head_by_radius",
+        "anchored_skin_run_invariant",
+        "unmerged_role_boundary_leaves_hanging_endpoint",
+        "any_containment_unsound_bridges_cavity",
+        "even_odd_parity_excludes_hole_bridging",
+        "thermal_three_group_schedule_transitive",
+        "floor_thickness_continuity",
     ];
 
     for thm in &required_theorems {
@@ -101,20 +107,33 @@ fn test_lean_spec_file_integrity_and_zero_sorry() {
         );
     }
 
-    // If lean binary is installed on PATH, run it directly
-    if let Ok(output) = std::process::Command::new("lean")
-        .arg(&spec_path)
-        .output()
-    {
-        assert!(
-            output.status.success(),
-            "lean verification failed on {}:\nSTDOUT:\n{}\nSTDERR:\n{}",
-            spec_path.display(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    } else {
-        println!("Note: `lean` binary not installed on PATH; syntactic and token-level integrity verified.");
+    // Locate lean: on PATH or via ~/.elan/bin/lean
+    let lean_candidates = [
+        std::path::PathBuf::from("lean"),
+        std::env::var("HOME").map(|h| std::path::Path::new(&h).join(".elan/bin/lean")).unwrap_or_default(),
+        std::path::PathBuf::from("/home/dan/.elan/bin/lean"),
+    ];
+
+    let mut ran_lean = false;
+    for cand in &lean_candidates {
+        if cand.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(output) = std::process::Command::new(cand).arg(&spec_path).output() {
+            assert!(
+                output.status.success(),
+                "lean verification failed with {:?} on {}:\nSTDOUT:\n{}\nSTDERR:\n{}",
+                cand,
+                spec_path.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            ran_lean = true;
+            break;
+        }
+    }
+    if !ran_lean {
+        println!("Note: `lean` binary not found in standard paths; syntactic and token-level integrity verified.");
     }
 }
 

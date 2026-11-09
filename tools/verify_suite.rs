@@ -349,6 +349,8 @@ fn main() {
         ("skirt_convex_hull_and_distance", "rust_test: skirt_convex_hull_and_distance"),
         ("benchy_layer0_no_collisions", "rust_test: benchy_layer0_no_collisions"),
         ("lean_formal_verification", "rust_test: lean_formal_verification"),
+        ("roof_bridge_and_floor", "rust_test: roof_bridge_and_floor"),
+        ("skin_anchoring", "rust_test: skin_anchoring"),
     ];
 
     for (test_bin, test_label) in rust_tests {
@@ -366,6 +368,30 @@ fn main() {
             }
             Ok(out) => handle_failure(test_label, &out.stdout, &out.stderr),
             Err(e) => handle_failure(test_label, "", &e.to_string()),
+        }
+    }
+
+    // Step 4b: Lean 4 formal specification compilation gate
+    let lean_bin = if Path::new("/home/dan/.elan/bin/lean").exists() {
+        "/home/dan/.elan/bin/lean"
+    } else {
+        "lean"
+    };
+    let lean_res = run_command(
+        lean_bin,
+        &["lean/TesseraSliceSpec.lean"],
+        &mut log_file,
+        "lean lean/TesseraSliceSpec.lean",
+    );
+    match lean_res {
+        Ok(out) if out.success => {
+            let label = "[PASS] lean_formal_specification (16/16 theorems)".to_string();
+            println!("{:<50} ({:.2}s)", label, out.duration);
+            step_results.push(StepResult { label, duration: out.duration });
+        }
+        Ok(out) => handle_failure("lean_formal_specification", &out.stdout, &out.stderr),
+        Err(e) => {
+            println!("Note: `lean` not available ({}); skipping formal compilation step.", e);
         }
     }
 

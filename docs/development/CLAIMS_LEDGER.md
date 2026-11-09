@@ -2715,6 +2715,64 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `python3 scripts/bench_vs_prusa.py --runs 5`: 5/5 runs completed with exit code 0.
 - `./tools/verify_suite`: 6/6 PASSED in 3.88s.
 
+### CLAIM-239: Parity-Correct Bridging, Roof Floor Thickness, and Thermal Bridge Order
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/bridging.rs`, `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/travel_planner.rs`, `crates/tessera-slicer/tests/roof_bridge_and_floor.rs`
+**Description**: Remediated roof bridge floor generation, hole-subtraction parity, interior hole clipping, and thermal dynamics bridge ordering on 3D Benchy:
+1. **Parity Depth Bridging & Cavity Exclusion (GAP-L7)**:
+   - Subtracted inner island holes during scanline clipping and evaluated even-odd parity against previous layer contours (`point_in_solid_parity`), eliminating 120 phantom bridge lines across the open cabin air cavity on L149.
+   - Layer 160 (roof underside above cabin cavity) properly detects void and emits 60 `Bridge::Line` beads with verified anchor tabs into cabin walls.
+2. **Thermal 3-Group Bridge Ordering (GAP-L8)**:
+   - Partitioned bridge scanlines into 3 thermal groups (Side A -> Side B -> Center) ordered shortest-to-longest with serpentine alternating direction.
+   - Preserved bridge line sequence through travel optimization via order locking (`shares_order_lock`, `is_order_locked`) and non-reversibility.
+3. **Roof Floor Thickness & Infill Recovery**:
+   - Sustained contiguous 3-layer solid bottom skin across L160 (49), L161 (42), and L162 (54).
+   - Resolved Layer 165 empty interior bug by insetting infill boundary fallback from innermost perimeter when miter-spike convergence cancels base contour offset, restoring 39 `Skin::SolidTop` and 12 `Infill::Gyroid` beads.
+**Verification**:
+- `cargo test --release -p tessera-slicer --test roof_bridge_and_floor`: 4 passed, 0 failed.
+- L149 bridges reduced from 120 to 7 (window lintels only); L160 bridges established at 60.
+
+### CLAIM-240: Anchored Full-Length Solid Skin Runs Across Role Boundaries
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/solid_layers.rs`, `crates/tessera-slicer/src/infill_anchoring.rs`, `crates/tessera-slicer/tests/skin_anchoring.rs`
+**Description**: Eliminated fragmented solid top/bottom scanlines and hanging stubs over voids by merging adjacent runs across role boundaries:
+1. **Cross-Role Boundary Merging (GAP-L6)**:
+   - Collinear adjacent scanline segments across distinct solid skin roles (`SolidBottom` and `SolidTop`) are merged into continuous unbroken beads across role transitions with precedence `TopSurface > SolidBottom > SolidTop`.
+   - L160 skin bead count transitioned from 63 fragmented stubs into 47 full-length continuous beads spanning wall-to-wall.
+2. **Veto-Safe Hole Pull-Back & Floating Stub Rejection**:
+   - Prevented endpoint retraction when candidate boundary lands in air; dropped unsupported stubs < 1.0 mm.
+   - Verified 0 unsupported run violations and 0 hanging stubs across Layer 160.
+**Verification**:
+- `cargo test --release -p tessera-slicer --test skin_anchoring`: 4 passed, 0 failed.
+- `cargo test --release -p tessera-slicer --lib`: 355 passed, 0 failed.
+
+### CLAIM-241: Lean 4 Formal Verification Expansion (L6–L9), Playbar Layout Stabilization, and Verify Suite Gate
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `lean/TesseraSliceSpec.lean`, `lean/README.md`, `docs/audit/LEAN4_FORMAL_VERIFICATION.md`, `crates/tessera-slicer/tests/lean_formal_verification.rs`, `viewer/index.html`, `viewer/tests/slice_button_test.js`, `tools/verify_suite.rs`
+**Description**: Formalized slicer correctness properties in Lean 4 without Mathlib or `sorry`, hardened viewer playbar layout against variation-induced jank, and integrated full gate:
+1. **Lean 4 Pure Core Theorems (GAPs L6–L9)**:
+   - Formalized and proved `anchored_skin_run_invariant`, `unmerged_role_boundary_leaves_hanging_endpoint`, `any_containment_unsound_bridges_cavity`, `even_odd_parity_excludes_hole_bridging`, `thermal_three_group_schedule_transitive`, and `floor_thickness_continuity` (16 total theorems, 0 `sorry`, 0 `admit`).
+   - Clean compilation via Lean 4.35 with exit code 0.
+2. **Viewer Playbar Stabilization & Cache Busting**:
+   - Expanded `#playback-active-feature` to 184px (172px mobile) with 21ch monospace tabular-nums and `white-space: pre;` / `pre-line` to prevent 3-line text wrapping and vertical layout jank across all layer types and long filenames.
+   - Verified loop toggle `#btn-loop-toggle` presence, state reflection, and repeat playback.
+   - Bumped script cache-buster to `?v=241`.
+3. **Comprehensive Verify Suite Integration**:
+   - Integrated `roof_bridge_and_floor`, `skin_anchoring`, and `lean_formal_specification` into `tools/verify_suite.rs`.
+   - Full 11/11 suite execution passes 100% cleanly.
+**Verification**:
+- `~/.elan/bin/lean lean/TesseraSliceSpec.lean`: exit code 0, 0 errors, 0 warnings.
+- `cargo test --release -p tessera-slicer --test lean_formal_verification`: 5 passed, 0 failed.
+- `node viewer/tests/slice_button_test.js`: PASS.
+- `./tools/verify_suite --all`: 11/11 PASSED in 347.48s.
+
+
 
 
 
