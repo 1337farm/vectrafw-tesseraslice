@@ -153,6 +153,33 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
     await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
     result.reloadReady = true;
 
+    // Semantic Layer 0 Role Audit:
+    // Verify that the debossed text on Layer 0 contains outerWall moves.
+    const l0Semantic = await page.evaluate(() => {
+      if (typeof window.getLayerMoves !== 'function') return { ok: false, err: 'getLayerMoves not defined' };
+      const moves = window.getLayerMoves(0);
+      if (!moves || moves.length === 0) return { ok: false, err: 'Layer 0 moves empty' };
+      const outerMoves = moves.filter(m => m.role === 'outerWall');
+      const innerMoves = moves.filter(m => m.role === 'innerWall');
+      const skinMoves = moves.filter(m => m.role === 'solidSkin');
+      const textOuterMoves = outerMoves.filter(m => {
+        const x = m.x1 !== undefined ? m.x1 : (m.xEnd !== undefined ? m.xEnd : 0);
+        const y = m.y1 !== undefined ? m.y1 : (m.yEnd !== undefined ? m.yEnd : 0);
+        return x >= 70 && x <= 115 && y >= 90 && y <= 108;
+      });
+      if (textOuterMoves.length < 10) {
+        return { ok: false, err: `Layer 0 text outerWall moves missing or misclassified as innerWall (got ${textOuterMoves.length}, expected >= 10)` };
+      }
+      if (outerMoves.length < 20) {
+        return { ok: false, err: `Layer 0 total outerWall moves insufficient: got ${outerMoves.length}, expected >= 20` };
+      }
+      return { ok: true, outer: outerMoves.length, inner: innerMoves.length, skin: skinMoves.length, textOuter: textOuterMoves.length };
+    });
+    result.l0SemanticOk = l0Semantic.ok;
+    if (!l0Semantic.ok) {
+      result.pageErrors.push('Semantic error: ' + l0Semantic.err);
+    }
+
     // Playback bar stability: verify cycling through roles of different lengths
     // and speed multiplier labels produces 0px layout shift (< 0.5px) on #playback-bar and #btn-play-pause.
     result.playbackBarStable = await page.evaluate(() => {
@@ -293,6 +320,7 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
                 result.sweepClicks > 0 && result.sweepToggles >= 0 && result.sweepSliders > 0 &&
                 result.pageErrors.length === 0 && result.consoleErrors.length === 0 && result.failedRequests.length === 0 &&
                 (result.slicedClientErrors === undefined || result.slicedClientErrors === 0) &&
+                (result.l0SemanticOk === undefined || result.l0SemanticOk === true) &&
                 (result.slicedLayer0Ok === undefined || result.slicedLayer0Ok === true);
   return result;
 }

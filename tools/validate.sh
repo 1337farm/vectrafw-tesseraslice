@@ -28,6 +28,14 @@ if [ -f "target/benchy.vir" ]; then
   tools/print_guardian target/benchy.vir --layer all
 fi
 
+echo "[validate] differential slicer oracle (vs PrusaSlicer ground truth)"
+if [ ! -x "tools/differential_oracle" ] || [ "tools/differential_oracle.rs" -nt "tools/differential_oracle" ]; then
+  rustc -O tools/differential_oracle.rs -o tools/differential_oracle
+fi
+if [ -f "target/benchy.vir" ] && [ -f "tests/fixtures/3d_benchy_prusa.gcode" ]; then
+  tools/differential_oracle target/benchy.vir tests/fixtures/3d_benchy_prusa.gcode
+fi
+
 echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
 node tools/smoke_viewer.cjs
 

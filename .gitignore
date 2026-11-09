@@ -56,3 +56,4 @@ tools/.freshness.json
 crates/vectra-layer-viz/pkg/
 tools/print_guardian
 tools/verify_suite
+tools/differential_oracle

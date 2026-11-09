@@ -2190,6 +2190,8 @@ function applyLayerProgress(curLayer, intraRatio) {
 }
 if (typeof window !== 'undefined') {
   window.applyLayerProgress = applyLayerProgress;
+  window.getLayerMoves = getLayerMoves;
+  window.getParsedLayers = () => parsedLayers;
 }
 
 function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, subdivide = false) {

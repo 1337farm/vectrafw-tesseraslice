@@ -2870,6 +2870,28 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `tools/print_guardian target/benchy.vir --layer all`: 0 critical lines detected across 211 layers.
 - `tools/validate.sh`: ALL GREEN (python compile, 6 viewer unit tests, hil refs, print guardian, phone-portrait + tablet-landscape headless smoke pass).
 
+### CLAIM-248: Ground-Truth Differential Slicer Oracle & Semantic Headless Scene Assertions
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `tools/differential_oracle.rs`, `tools/validate.sh`, `tools/smoke_viewer.cjs`, `viewer/main.js`, `.gitignore`
+**Description**: Established autonomous semantic verification infrastructure to catch feature-level slicing and classification defects automatically without human intervention:
+1. **Differential Slicer Oracle (`tools/differential_oracle.rs`)**:
+   - Compares Tessera `.vir` output against PrusaSlicer ground-truth G-code (`tests/fixtures/3d_benchy_prusa.gcode`).
+   - Audits Layer 0 external perimeter packet counts: requires $\ge 200$ total outer wall packets and $\ge 150$ hole outer wall packets (code 11), ensuring all 8 debossed characters in `"CT3D.xyz"` retain their outer walls.
+   - Audits physical model height ($Z_{\max} = 48.0\text{ mm} \pm 1.0\text{ mm}$), total extruded filament, and bottom floor solid skin packets ($\ge 80$).
+   - Audits bridge overhang layers: strictly enforces phase-major precedence where all bridge lines (role 5) execute before solid skin/infill.
+   - Integrated as a mandatory step in `tools/validate.sh`.
+2. **Semantic Scene Assertions in Headless Smoke (`tools/smoke_viewer.cjs`)**:
+   - Upgraded headless browser smoke from simple health checks to deep scene-graph assertions.
+   - Exposed `window.getLayerMoves(layerIdx)` in `viewer/main.js`.
+   - In headless Chromium (phone-portrait and tablet-landscape), queries `getLayerMoves(0)`: verifies that debossed text bounding box ($X \in [70, 115], Y \in [90, 108]$) contains $\ge 10$ `outerWall` moves and that total Layer 0 outer walls $\ge 20$.
+   - Any omission or misclassification of text outer walls immediately fails the smoke test and blocks `git push`.
+**Verification**:
+- `tools/differential_oracle target/benchy.vir tests/fixtures/3d_benchy_prusa.gcode`: 0 semantic regressions vs PrusaSlicer ground truth.
+- `tools/validate.sh`: ALL GREEN across all static checks, unit tests, Print Guardian, Differential Oracle, and headless smoke with semantic scene assertions.
+
+
 
 
 
