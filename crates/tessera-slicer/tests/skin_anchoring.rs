@@ -255,3 +255,87 @@ fn test_benchy_layer160_anchored_solid_skin_runs() {
         "L160 must have 0 stubs < 1.0 mm ending in air, got {short_air_stubs}"
     );
 }
+
+/// (e) Layer 0 solid skin anchoring: every solid bottom skin line must connect
+///     end-to-end to an inner wall, outer wall, or hole perimeter wall.
+///     No solid skin line may stop in mid-air leaving filament hanging.
+#[test]
+fn test_benchy_layer0_solid_skin_connects_to_walls() {
+    let repo_root = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice/crates/tessera-slicer".to_string());
+    let stl_path = Path::new(&repo_root).join("../../tests/fixtures/3d_benchy.stl");
+    let stl_bytes = fs::read(&stl_path).expect("read benchy fixture");
+
+    let intent = "supportless, fast prototype, structural";
+    std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, None::<fn(&str)>)
+        .expect("slice benchy");
+
+    let l0_data = report
+        .layer_beads
+        .iter()
+        .find(|lb| lb.layer_index == 0)
+        .expect("layer 0 must exist in slice report");
+
+    // Collect all perimeter segments on layer 0
+    let mut wall_segments = Vec::new();
+    for bead in &l0_data.beads {
+        if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
+            let n = bead.vertices.len();
+            let seg_count = if bead.is_closed_loop { n } else { n - 1 };
+            for i in 0..seg_count {
+                let p0 = [bead.vertices[i].x, bead.vertices[i].y];
+                let p1 = [bead.vertices[if i + 1 == n { 0 } else { i + 1 }].x, bead.vertices[if i + 1 == n { 0 } else { i + 1 }].y];
+                wall_segments.push((p0, p1, bead.role_tag));
+            }
+        }
+    }
+    assert!(!wall_segments.is_empty(), "layer 0 must have wall segments");
+
+    let dist_to_segment = |p: [f64; 2], s0: [f64; 2], s1: [f64; 2]| -> f64 {
+        let dx = s1[0] - s0[0];
+        let dy = s1[1] - s0[1];
+        let len_sq = dx * dx + dy * dy;
+        if len_sq < 1e-9 {
+            return sqrt_f64((p[0] - s0[0]) * (p[0] - s0[0]) + (p[1] - s0[1]) * (p[1] - s0[1]));
+        }
+        let t = (((p[0] - s0[0]) * dx + (p[1] - s0[1]) * dy) / len_sq).clamp(0.0, 1.0);
+        let proj = [s0[0] + t * dx, s0[1] + t * dy];
+        sqrt_f64((p[0] - proj[0]) * (p[0] - proj[0]) + (p[1] - proj[1]) * (p[1] - proj[1]))
+    };
+
+    let mut unconnected_ends = 0usize;
+    let mut solid_skin_count = 0usize;
+    let mut max_dist = 0.0f64;
+    // Allow clearance up to 0.42 mm (within one 0.42 mm wall bead extrusion width)
+    let max_allowed_wall_dist = 0.42;
+
+    for bead in &l0_data.beads {
+        if bead.role_tag != "Skin::SolidBottom" || bead.is_closed_loop || bead.vertices.len() < 2 {
+            continue;
+        }
+        solid_skin_count += 1;
+        let p_start = [bead.vertices[0].x, bead.vertices[0].y];
+        let p_end = [bead.vertices[bead.vertices.len() - 1].x, bead.vertices[bead.vertices.len() - 1].y];
+
+        let min_d_start = wall_segments.iter().map(|&(s0, s1, _)| dist_to_segment(p_start, s0, s1)).fold(f64::MAX, f64::min);
+        let min_d_end = wall_segments.iter().map(|&(s0, s1, _)| dist_to_segment(p_end, s0, s1)).fold(f64::MAX, f64::min);
+
+        if min_d_start > max_dist { max_dist = min_d_start; }
+        if min_d_end > max_dist { max_dist = min_d_end; }
+
+        if min_d_start > max_allowed_wall_dist {
+            unconnected_ends += 1;
+            eprintln!("Solid bottom start at ({:.2},{:.2}) is {:.3} mm away from any wall!", p_start[0], p_start[1], min_d_start);
+        }
+        if min_d_end > max_allowed_wall_dist {
+            unconnected_ends += 1;
+            eprintln!("Solid bottom end at ({:.2},{:.2}) is {:.3} mm away from any wall!", p_end[0], p_end[1], min_d_end);
+        }
+    }
+    eprintln!("Layer 0 solid skin count: {}, max dist to wall: {:.3} mm, unconnected ends: {}", solid_skin_count, max_dist, unconnected_ends);
+    assert_eq!(
+        unconnected_ends, 0,
+        "Every solid bottom skin line must connect to a wall! Found {unconnected_ends} unconnected ends."
+    );
+}

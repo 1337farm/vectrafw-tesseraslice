@@ -18,7 +18,7 @@ pub use crate::solid_layers::{
 use vectra_core::math::sqrt_f64;
 
 /// Fraction of the wall width that an infill line overlaps into the wall.
-pub const ANCHOR_OVERLAP_FRACTION: f64 = 0.25;
+pub const ANCHOR_OVERLAP_FRACTION: f64 = 0.38;
 
 /// Roles that are clipped to the wall boundary and therefore need anchoring.
 ///

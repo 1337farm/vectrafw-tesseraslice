@@ -499,19 +499,22 @@ impl BridgingPass {
             (p_start, p_end)
         };
 
+        // Apply slight nozzle lift (+0.05 mm) along bridge lines to prevent filament droop
+        let z_lift = z_mm + 0.05;
+
         ExtrusionBeadComponent {
             vertices: vec![
                 BeadVertex {
                     x: v0[0],
                     y: v0[1],
-                    z: z_mm,
+                    z: z_lift,
                     width_mm: bridge_width,
                     height_mm: layer_height_mm,
                 },
                 BeadVertex {
                     x: v1[0],
                     y: v1[1],
-                    z: z_mm,
+                    z: z_lift,
                     width_mm: bridge_width,
                     height_mm: layer_height_mm,
                 },

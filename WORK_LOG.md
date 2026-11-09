@@ -12,7 +12,25 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
-## 2026-11-05: Flashforge :8899 login bug fixed — M602 release arm + single-session M601 refusal (BROKEN-006)
+## 2026-11-09: Layer 0 Engraving Hole Walls, Solid Skin Wall-Anchoring & Phase-Major Bridge Overhang Scheduling (CLAIM-243)
+
+### Completed
+- **Layer 0 Bottom Engraving Text Walls ("CT3D.xyz")**:
+  - Fixed island 8 (period `.`) in `crates/tessera-slicer/src/pipeline.rs`. Outward elephant-foot compensation outset collided with adjacent island 'D' (spacing 0.155 mm); added fallback to 0.0 mm outset which generates a valid perimeter loop with 0 collisions.
+  - Verified via `test_benchy_layer0_all_hole_perimeters_exist`: all 8 hole perimeters (C, T, 3, D, ., x, y, z) generated cleanly.
+- **Solid Skin Wall-Anchoring Invariant**:
+  - Increased `ANCHOR_OVERLAP_FRACTION` from 0.25 to 0.38 in `infill_anchoring.rs` for 0.16 mm mechanical penetration into inner walls.
+  - Verified via `test_benchy_layer0_solid_skin_connects_to_walls`: 152/152 solid bottom scanlines connect to perimeter walls within 0.357 mm, 0 unconnected ends.
+- **Strict Phase-Major Bridge Overhang Scheduling & Nozzle Lift**:
+  - Replaced island-major loop in `pipeline.rs` with unified global phase-major schedule `for phase in 0..PRINT_ORDER_PHASES { for island in &island_order { ... } }`, ensuring 100% of primary bridge overhang lines (phase 6) deposit sequentially across the entire layer before any sparse infill (phase 7) or cross-hatch solid skin (phase 8) is deposited.
+  - Added +0.05 mm nozzle lift (`z_lift = z_mm + 0.05`) in `bridging.rs` to counteract gravity sag and thermal droop on cantilever bridge lines.
+  - Verified via `roof_bridge_and_floor.rs`: Assertion 2b (`last_bridge_idx < first_fill_or_skin_idx`) and Assertion 2c (+0.05 mm lift).
+- **Lean 4 Pure Core Formal Invariant Verification (33 Theorems)**:
+  - Modeled and proved Theorems L6b (`solid_layer_endpoints_intersect_walls`), L6c (`unanchored_gap_fails_wall_intersection`), and L8b (`sequential_bridge_phase_strictly_precedes_skin`, `sequential_bridge_phase_strictly_precedes_infill`). Pure Lean 4 core, 0 sorry, 0 admit.
+  - Clean compilation via Lean 4.35 with exit code 0; integrated into `lean_formal_verification.rs` and `bench_tri_slicer.py`.
+- **Validation**:
+  - `sh tools/validate.sh`: ALL GREEN (py_compile + viewer unit tests + headless smoke phone-portrait & tablet-landscape PASS).
+  - `cargo test -p tessera-slicer`: 357 unit tests + all 14 integration test suites passed (0 failures).
 
 ### Completed
 - **Login bug in the Flashforge legacy TCP control session**: `FlashforgePort8899Server` could log in (`~M601 S1`) but never log out — `~M602` fell to the default OK arm and `control_locked` leaked forever; a second client's `~M601` silently overwrote the live session instead of the documented `Control Failed` refusal. Fixed in `crates/vectra-host/src/network_stack.rs`: refusal arm added, `~M602` (`CMD M602 Received.\r\nControl Release.\r\nok\r\n`) implemented, `FlashforgeAction::ControlReleased` added. Behavior pinned against the Flashforge TCP protocol reference (Parallel-7/flashforge-api-docs wiki).

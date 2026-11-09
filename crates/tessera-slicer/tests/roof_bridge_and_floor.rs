@@ -334,6 +334,32 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
         "L160 must have Bridge::Line over cabin cavity, got {l160_bridges}"
     );
 
+    // Assertion 2b: All Bridge::Line beads must strictly precede any Infill or Skin beads (Theorem L8b)
+    let last_bridge_idx = l160_beads
+        .iter()
+        .rposition(|b| b.role_tag == "Bridge::Line")
+        .expect("must have Bridge::Line");
+    let first_fill_or_skin_idx = l160_beads
+        .iter()
+        .position(|b| b.role_tag.starts_with("Skin::") || b.role_tag.starts_with("Infill::"))
+        .expect("must have Skin or Infill");
+    assert!(
+        last_bridge_idx < first_fill_or_skin_idx,
+        "All Bridge::Line beads (last at index {last_bridge_idx}) must precede all Infill/Skin beads (first at index {first_fill_or_skin_idx})! Zero interleaving."
+    );
+
+    // Assertion 2c: Bridge lines have slight nozzle lift (+0.05 mm) to prevent droop
+    let expected_bridge_z = (160.0 + 1.0) * h + 0.05;
+    for bead in l160_beads.iter().filter(|b| b.role_tag == "Bridge::Line") {
+        for v in &bead.vertices {
+            assert!(
+                (v.z - expected_bridge_z).abs() < 1e-4,
+                "Bridge line vertex z={:.3} must have +0.05 mm nozzle lift (expected {:.3})",
+                v.z, expected_bridge_z
+            );
+        }
+    }
+
     // Assertion 3: L160..L162 all have solid skin over cavity
     let l160_solid = l160_beads
         .iter()

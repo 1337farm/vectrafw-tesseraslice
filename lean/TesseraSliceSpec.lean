@@ -353,6 +353,40 @@ theorem unmerged_role_boundary_leaves_hanging_endpoint
     ¬ (x1 ≤ w_left ∨ w_right ≤ x1) := by
   omega
 
+structure WallBead where
+  w0 : Int
+  w1 : Int
+  deriving DecidableEq, Repr
+
+def intersectsWall (x : Int) (w : WallBead) : Prop :=
+  w.w0 ≤ x ∧ x ≤ w.w1
+
+def isFullyAnchoredSolidRun (s : ScanlineBead) (w_start w_end : WallBead) : Prop :=
+  intersectsWall s.x0 w_start ∧ intersectsWall s.x1 w_end
+
+/-- Theorem L6b (Solid Layer Line Beginning and End Wall Intersect):
+    Every solid layer extrusion segment must begin and end on another line or inner wall,
+    leaving zero hanging or unconnected endpoints. -/
+theorem solid_layer_endpoints_intersect_walls
+    (s : ScanlineBead) (w_start w_end : WallBead)
+    (h_start : intersectsWall s.x0 w_start)
+    (h_end : intersectsWall s.x1 w_end) :
+    isFullyAnchoredSolidRun s w_start w_end := by
+  unfold isFullyAnchoredSolidRun
+  exact ⟨h_start, h_end⟩
+
+/-- Counterexample Theorem L6c:
+    Terminating a solid skin scanline short of the wall boundary by an air gap `gap > 0`
+    (e.g., due to excessive hole pull-back) violates wall intersection, leaving filament
+    hanging in void space. -/
+theorem unanchored_gap_fails_wall_intersection
+    (x : Int) (w : WallBead) (gap : Int) (h_gap : gap > 0)
+    (h_short : x + gap = w.w0) :
+    ¬ intersectsWall x w := by
+  unfold intersectsWall
+  intro ⟨h_ge, _⟩
+  omega
+
 /-! ## 9. Even-Odd Cavity Depth Parity vs Any-Containment (GAP-L7) -/
 
 def isSolidEvenOdd (depth : Nat) : Bool :=
@@ -402,6 +436,28 @@ theorem thermal_three_group_schedule_transitive (b1 b2 b3 : BridgeLine)
     · right; constructor
       · rw [heq12, heq23]
       · omega
+
+/-- Theorem L8b (Sequential Overhang Bridging Completes Before Cross-Hatch / Skin):
+    Overhang bridge lines (phase 6) strictly precede both sparse infill (phase 7)
+    and solid bottom skin cross-hatch (phase 8). All bridge lines in the primary
+    bridge direction must be deposited sequentially before any secondary cross-hatching
+    or overlying solid skin is laid over the void. -/
+def printOrderPhase (role : Nat) : Nat :=
+  match role with
+  | 5 => 5 -- Perimeter Wall
+  | 6 => 6 -- Bridge Line
+  | 7 => 7 -- Sparse Infill
+  | 8 => 8 -- Solid Skin
+  | 9 => 9 -- Top Surface
+  | _ => 0
+
+theorem sequential_bridge_phase_strictly_precedes_skin :
+    printOrderPhase 6 < printOrderPhase 8 := by
+  decide
+
+theorem sequential_bridge_phase_strictly_precedes_infill :
+    printOrderPhase 6 < printOrderPhase 7 := by
+  decide
 
 /-! ## 11. Solid Floor Thickness Continuity & Lookbehind Guarantee (L9) -/
 

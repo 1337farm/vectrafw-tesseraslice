@@ -71,6 +71,124 @@ struct ExtrusionSegment {
 }
 
 #[test]
+fn test_benchy_layer0_all_hole_perimeters_exist() {
+    let repo_root = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice/crates/tessera-slicer".to_string());
+    let stl_path = Path::new(&repo_root).join("../../tests/fixtures/3d_benchy.stl");
+    let stl_bytes = std::fs::read(&stl_path).expect("read benchy fixture");
+
+    let intent = "supportless, fast prototype, structural";
+    let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(intent);
+    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf).expect("solve");
+
+    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");
+    triangles.sort_unstable_by_key(|t| t.z_min_um());
+    let h = profile.layer_height_mm as f64;
+    let mut horizon = tessera_slicer::mesh_slicer::ActiveSweepPlaneHorizon::new();
+    let z = h;
+    let segments = horizon.advance_and_slice(&triangles, z);
+    let contours = tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point(&segments);
+
+    let mut pipeline = TesseraStreamingPipeline::new(
+        IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+        215.0,
+    );
+    pipeline.profile = profile;
+
+    let (depths, _parents, _) = tessera_slicer::pipeline::classify_contour_nesting(&contours);
+    let efc_solver = tessera_slicer::adhesion::ElephantFootCompensator::new_robust_default();
+    let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(0);
+
+    for (i, c) in contours.iter().enumerate() {
+        if depths[i] % 2 == 1 {
+            let (rings, _) = tessera_slicer::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset(
+                c, 1, profile.outer_wall_width_mm as f64, efc_shrink_mm
+            );
+            eprintln!("Contour {i} (area={:.2}): {} rings generated", c.signed_area_mm2, rings.len());
+        }
+    }
+
+    let _pkts = pipeline.execute_full_layer_with_infill_and_supports(
+        &contours,
+        &triangles,
+        0,
+        211,
+        LayerInfillSpec {
+            pattern: InfillPatternKind::Gyroid,
+            density: 0.20,
+            feedrate_mm_s: 60.0,
+        },
+    );
+
+    // Test with 0 outset:
+    let (rings8_zero, _) = tessera_slicer::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset(
+        &contours[8], 1, profile.outer_wall_width_mm as f64, 0.0
+    );
+    if let Some(r8) = rings8_zero.first() {
+        let mut col_zero = 0;
+        for (id, meta) in &pipeline.world.perimeters {
+            if meta.layer_index == 0 {
+                if let Some(existing) = pipeline.world.beads.get(id) {
+                    if existing.role_tag.starts_with("Perimeter::Hole") {
+                        for sw in 0..existing.vertices.len().saturating_sub(1) {
+                            let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                            let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                            for bw in 0..r8.vertices.len().saturating_sub(1) {
+                                let b0 = r8.vertices[bw];
+                                let b1 = r8.vertices[bw + 1];
+                                if tessera_slicer::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                    col_zero += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("With outset 0.0: {} collisions", col_zero);
+    }
+
+    // Test with raw contour:
+    let mut col_raw = 0;
+    for (id, meta) in &pipeline.world.perimeters {
+        if meta.layer_index == 0 {
+            if let Some(existing) = pipeline.world.beads.get(id) {
+                if existing.role_tag.starts_with("Perimeter::Hole") {
+                    for sw in 0..existing.vertices.len().saturating_sub(1) {
+                        let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                        let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                        for bw in 0..contours[8].vertices.len().saturating_sub(1) {
+                            let b0 = contours[8].vertices[bw];
+                            let b1 = contours[8].vertices[bw + 1];
+                            if tessera_slicer::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                col_raw += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("With raw contour: {} collisions", col_raw);
+
+    let mut hole_beads = Vec::new();
+    for (id, meta) in &pipeline.world.perimeters {
+        if meta.layer_index == 0 {
+            if let Some(bead) = pipeline.world.beads.get(id) {
+                if bead.role_tag.starts_with("Perimeter::Hole") {
+                    hole_beads.push((meta.island_id, bead.role_tag, bead.vertices.len(), bead.vertices[0]));
+                }
+            }
+        }
+    }
+    eprintln!("Layer 0 hole beads: len={}", hole_beads.len());
+    for (island, tag, n, v0) in &hole_beads {
+        eprintln!("  island {}: tag={} n={} v0=({:.2},{:.2})", island, tag, n, v0.x, v0.y);
+    }
+    assert_eq!(hole_beads.len(), 8, "All 8 characters in 'CT3D.xyz' must have hole perimeters!");
+}
+
+#[test]
 fn layer0_benchy_hull_and_engraved_text_zero_collisions() {
     // Mimic the Benchy hull bottom: 60 x 30 mm outer hull with 6 engraved letter voids
     let outer_hull = ccw_rect(50.0, 50.0, 110.0, 80.0);

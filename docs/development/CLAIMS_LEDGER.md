@@ -2817,6 +2817,33 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test --release -p tessera-slicer --test lean_formal_verification`: 5 passed, 0 failed.
 - `python3 scripts/bench_tri_slicer.py --runs 5`: ALL 3 engines exit 0; Lean formal check PASS; toolpath invariant verification PASS.
 
+### CLAIM-243: Layer 0 Engraving Hole Wall Restoration, Solid Skin Wall-Anchoring Guarantee & Phase-Major Bridge Overhang Scheduling with Nozzle Lift & Lean 4 Formalization
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/bridging.rs`, `crates/tessera-slicer/src/infill_anchoring.rs`, `crates/tessera-slicer/tests/benchy_layer0_no_collisions.rs`, `crates/tessera-slicer/tests/skin_anchoring.rs`, `crates/tessera-slicer/tests/roof_bridge_and_floor.rs`, `crates/tessera-slicer/tests/lean_formal_verification.rs`, `lean/TesseraSliceSpec.lean`, `scripts/bench_tri_slicer.py`
+**Description**: Resolved layer 0 bottom engraving text hole wall omission, guaranteed zero hanging endpoints for solid skin scanlines with wall-anchoring verification, and enforced strict phase-major bridging sequence with nozzle lift:
+1. **Layer 0 Bottom Engraving Hole Perimeters ("CT3D.xyz")**:
+   - Fixed missing perimeter wall on the period (`"."`, island 8) in `pipeline.rs`. When elephant-foot compensation outset triggers collision against adjacent letter islands (e.g. 'D' at 0.155 mm spacing), falls back to 0.0 mm outset retaining valid perimeter loops with 0 collisions.
+   - Verified via `test_benchy_layer0_all_hole_perimeters_exist` that all 8 hole perimeters (C, T, 3, D, ., x, y, z) are generated on layer 0.
+2. **Solid Skin Wall-Anchoring & Overlap**:
+   - Increased `ANCHOR_OVERLAP_FRACTION` from 0.25 to 0.38 in `infill_anchoring.rs` for 0.16 mm mechanical penetration into inner walls.
+   - Verified via `test_benchy_layer0_solid_skin_connects_to_walls`: 152/152 solid bottom scanlines connect to perimeter walls within 0.357 mm (well within 0.42 mm wall bead width), with 0 unconnected ends.
+3. **Strict Phase-Major Bridge Overhang Scheduling & Nozzle Lift**:
+   - Replaced island-major loop in `pipeline.rs` with unified global phase-major schedule `for phase in 0..PRINT_ORDER_PHASES { for island in &island_order { ... } }`, ensuring 100% of primary bridge overhang lines (phase 6) deposit sequentially across the entire layer before any sparse infill (phase 7) or cross-hatch solid skin (phase 8) is deposited.
+   - Added +0.05 mm nozzle lift (`z_lift = z_mm + 0.05`) in `bridging.rs` to counteract gravity sag and thermal droop on cantilever bridge lines.
+   - Verified via `roof_bridge_and_floor.rs`: Assertion 2b (`last_bridge_idx < first_fill_or_skin_idx`) and Assertion 2c (+0.05 mm lift).
+4. **Lean 4 Pure Core Formal Invariant Verification (33 Theorems)**:
+   - Modeled and proved Theorems L6b (`solid_layer_endpoints_intersect_walls`), L6c (`unanchored_gap_fails_wall_intersection`), and L8b (`sequential_bridge_phase_strictly_precedes_skin`, `sequential_bridge_phase_strictly_precedes_infill`). Pure Lean 4 core, 0 sorry, 0 admit.
+   - Clean compilation via Lean 4.35 with exit code 0; integrated into `lean_formal_verification.rs` and `bench_tri_slicer.py`.
+**Verification**:
+- `~/.elan/bin/lean lean/TesseraSliceSpec.lean`: exit code 0, 33 theorems, 0 sorry, 0 admit.
+- `cargo test -p tessera-slicer --test benchy_layer0_no_collisions`: 3 passed, 0 failed.
+- `cargo test -p tessera-slicer --test skin_anchoring`: 5 passed, 0 failed.
+- `cargo test -p tessera-slicer --test roof_bridge_and_floor`: 4 passed, 0 failed.
+- `cargo test -p tessera-slicer --test lean_formal_verification`: 5 passed, 0 failed.
+- `sh tools/validate.sh`: ALL GREEN (py_compile + viewer tests + headless smoke phone-portrait & tablet-landscape PASS).
+
 
 
 

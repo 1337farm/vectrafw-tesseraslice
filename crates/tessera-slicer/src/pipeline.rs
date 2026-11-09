@@ -1974,6 +1974,62 @@ impl TesseraStreamingPipeline {
                         }
                     }
                     if collides_with_prior_hole {
+                        // If this hole perimeter collided due to outward compensation, retry
+                        // with 0.0 mm outset so closely spaced engravings (such as the period '.'
+                        // next to 'D' in "CT3D.xyz") retain their perimeter wall.
+                        let fallback_poly_opt = generate_multiwall_perimeters_around_hole_with_outset(
+                            contour,
+                            1,
+                            self.profile.outer_wall_width_mm as f64,
+                            0.0,
+                        )
+                        .0
+                        .into_iter()
+                        .next()
+                        .or_else(|| Some(contour.clone()));
+
+                        if let Some(fb_poly) = fallback_poly_opt {
+                            let mut fb_verts: Vec<BeadVertex> = fb_poly.vertices.iter().map(|p| BeadVertex {
+                                x: p[0],
+                                y: p[1],
+                                z: z_perim,
+                                width_mm: wall_w,
+                                height_mm: h_perim,
+                            }).collect();
+                            if let Some(&first) = fb_verts.first() {
+                                fb_verts.push(first);
+                            }
+
+                            let mut fb_collides = false;
+                            for (id, m) in &self.world.perimeters {
+                                if m.layer_index == layer_index && m.concentric_ring_index < 128 {
+                                    if let Some(existing) = self.world.beads.get(id) {
+                                        if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
+                                            for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                                let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                                                let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                                                for bw in 0..fb_verts.len().saturating_sub(1) {
+                                                    let b0 = [fb_verts[bw].x, fb_verts[bw].y];
+                                                    let b1 = [fb_verts[bw + 1].x, fb_verts[bw + 1].y];
+                                                    if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                                        fb_collides = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if fb_collides { break; }
+                                            }
+                                        }
+                                    }
+                                }
+                                if fb_collides { break; }
+                            }
+                            if !fb_collides {
+                                bead.vertices = fb_verts;
+                                collides_with_prior_hole = false;
+                            }
+                        }
+                    }
+                    if collides_with_prior_hole {
                         continue;
                     }
                 }
@@ -2600,25 +2656,23 @@ impl TesseraStreamingPipeline {
             // empty and only the global wall drain takes effect. Rank table:
             // `print_order_rank` above. Triage:
             // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
-            let wall_phase = print_order_rank("Perimeter::Outer") as usize;
-            let drain: Vec<usize> = (0..=wall_phase).collect();
+            // Enforce strict phase-major ordering across all islands/pseudo-islands:
+            // 0..4: Purge, skirt, raft, brim, pads
+            // 5: Perimeters (all walls)
+            // 6: Bridge lines (100% complete primary overhang bridging)
+            // 7: Sparse infill
+            // 8: Solid skin (cross-hatching over infill / bridge)
+            // 9: Top surface / monotonic
+            // 10: Ironing, 11: Support
+            // This ensures all bridge lines in phase 6 finish across the entire layer
+            // before any sparse infill or solid skin cross-hatch begins.
             let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for &phase in &drain {
+            for phase in 0..PRINT_ORDER_PHASES {
                 for island in &island_order {
                     if let Some(phases) = island_phase_groups.get(island) {
                         if !phases[phase].is_empty() {
                             schedule.push((*island, phase));
                         }
-                    }
-                }
-            }
-            for island in &island_order {
-                if let Some(phases) = island_phase_groups.get(island) {
-                    for phase in 0..PRINT_ORDER_PHASES {
-                        if drain.contains(&phase) || phases[phase].is_empty() {
-                            continue;
-                        }
-                        schedule.push((*island, phase));
                     }
                 }
             }
@@ -2703,25 +2757,23 @@ impl TesseraStreamingPipeline {
             // pre-wall drain entries are empty (no adhesion there), so only
             // the wall drain takes effect. Triage:
             // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
-            let wall_phase = print_order_rank("Perimeter::Outer") as usize;
-            let drain: Vec<usize> = (0..=wall_phase).collect();
+            // Enforce strict phase-major ordering across all islands/pseudo-islands:
+            // 0..4: Purge, skirt, raft, brim, pads
+            // 5: Perimeters (all walls)
+            // 6: Bridge lines (100% complete primary overhang bridging)
+            // 7: Sparse infill
+            // 8: Solid skin (cross-hatching over infill / bridge)
+            // 9: Top surface / monotonic
+            // 10: Ironing, 11: Support
+            // This ensures all bridge lines in phase 6 finish across the entire layer
+            // before any sparse infill or solid skin cross-hatch begins.
             let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for &phase in &drain {
+            for phase in 0..PRINT_ORDER_PHASES {
                 for island in &island_order {
                     if let Some(phases) = island_phase_groups.get(island) {
                         if !phases[phase].is_empty() {
                             schedule.push((*island, phase));
                         }
-                    }
-                }
-            }
-            for island in &island_order {
-                if let Some(phases) = island_phase_groups.get(island) {
-                    for phase in 0..PRINT_ORDER_PHASES {
-                        if drain.contains(&phase) || phases[phase].is_empty() {
-                            continue;
-                        }
-                        schedule.push((*island, phase));
                     }
                 }
             }
