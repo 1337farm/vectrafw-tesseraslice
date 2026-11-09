@@ -2469,5 +2469,31 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `./tools/verify_suite --all`: 7/7 PASSED in 131.92s (Print Guardian, 6 viewer suites, HIL refs, Rust tests, `--lib`, headless smoke).
 - `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS on phone-portrait (390x844) and tablet-landscape (1024x768) with 0 errors and `slicedLayer0Ok=true`.
 
+### CLAIM-229: Playback Bar and Layer Numeric Readout Layout Stabilization
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `viewer/index.html`, `viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`
+**Description**: Remediated horizontal layout jitter and width shift in `#playback-bar` and numeric inspection readouts:
+1. **Dimension Locking for `#playback-active-feature` and `#paf-text` (`viewer/index.html`)**:
+   - Cleaned up stray duplicate closing syntax in CSS rules.
+   - Fixed `#playback-active-feature` dimensions to `width: 158px; min-width: 158px; max-width: 158px; height: 34px; min-height: 34px; box-sizing: border-box; flex-shrink: 0; overflow: hidden;` (and `150px` width / `30px` height on mobile viewports `<= 840px`), eliminating horizontal resizing across all role strings (`Support / Overhang` down to `Bridge`).
+   - Fixed `#paf-text` to `width: 18ch; min-width: 18ch; max-width: 18ch; min-height: 2.5em; font-variant-numeric: tabular-nums;` while preserving `display: inline-block;` and `white-space: pre-line;`.
+   - Initialized `#paf-text` markup with two-line content (`Outer Wall&#10;60 mm/s`) to match runtime layout from first paint.
+2. **Dimension Locking for `#btn-speed-toggle` (`viewer/index.html`)**:
+   - Assigned fixed dimensions `width: 44px; min-width: 44px; max-width: 44px; padding: 0 6px; font-variant-numeric: tabular-nums;` to prevent width shifts across speed multipliers (`1x`, `0.5x`, `2.5x`, `10x`).
+3. **Tabular Numerals & Minimum Widths on Numeric Readouts (`viewer/index.html`)**:
+   - Added `font-variant-numeric: tabular-nums;` to `.stat-value`, `.slider-header`, `#stat-layer-time`, and `#v-layer-tooltip`.
+   - Added minimum character widths and alignment to `#layer-range-display` (`3ch`, right), `#current-layer-max` (`3ch`, left), `#current-layer-z` (`5ch`, right), `#stat-layer-time` (`6.5ch`, right), `#play-progress-display` (`4ch`, right), and `#v-layer-tooltip` (`14ch`, center).
+   - Bumped `main.js` query version in `viewer/index.html` to `v=229`.
+4. **Harness Verification Expansion (`viewer/tests/slice_button_test.js`, `tools/smoke_viewer.cjs`)**:
+   - Added structural unit tests verifying fixed dimensions on `#playback-active-feature`, `#paf-text`, and `#btn-speed-toggle`.
+   - Enhanced `tools/smoke_viewer.cjs` across all tested viewports (phone and tablet) to cycle `#paf-text` through every role name (`ROLE_NAMES`) and speed label, asserting `< 0.5px` variation on `getBoundingClientRect().width` and `.left` for both `#playback-bar` and `#btn-play-pause`.
+**Verification**:
+- `viewer/tests/slice_button_test.js`: 48 passed, 0 failed.
+- `tools/smoke_viewer.cjs`: PASS (`barStable=true` on phone-portrait and tablet-landscape).
+- `./tools/verify_suite --all`: 7/7 PASSED in 167.27s.
+
+
 
 

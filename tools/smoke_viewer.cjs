@@ -152,6 +152,43 @@ async function runViewport(browser, port, vp) {
     await page.waitForFunction(() => window.__viewerReady, null, { timeout: READY_TIMEOUT_MS });
     result.reloadReady = true;
 
+    // Playback bar stability: verify cycling through roles of different lengths
+    // and speed multiplier labels produces 0px layout shift (< 0.5px) on #playback-bar and #btn-play-pause.
+    result.playbackBarStable = await page.evaluate(() => {
+      const bar = document.getElementById('playback-bar');
+      const btn = document.getElementById('btn-play-pause');
+      const paf = document.getElementById('paf-text');
+      const speedBtn = document.getElementById('btn-speed-toggle');
+      if (!bar || !btn || !paf || !speedBtn) return false;
+
+      const baseBarRect = bar.getBoundingClientRect();
+      const baseBtnRect = btn.getBoundingClientRect();
+
+      const testRoles = [
+        'Bridge\n5 mm/s',
+        'Support / Overhang\n300 mm/s',
+        'Skirt / Adhesion\n120 mm/s',
+        'Outer Wall\n60 mm/s',
+        'Sparse Infill\n180 mm/s',
+        'Solid Skin\n80 mm/s',
+        'Travel Move\n500 mm/s'
+      ];
+      const testSpeeds = ['1x', '0.5x', '2.5x', '10x'];
+
+      for (const roleText of testRoles) {
+        for (const spd of testSpeeds) {
+          paf.textContent = roleText;
+          speedBtn.textContent = spd;
+          const rBar = bar.getBoundingClientRect();
+          const rBtn = btn.getBoundingClientRect();
+          if (Math.abs(rBar.width - baseBarRect.width) > 0.5) return false;
+          if (Math.abs(rBar.left - baseBarRect.left) > 0.5) return false;
+          if (Math.abs(rBtn.left - baseBtnRect.left) > 0.5) return false;
+        }
+      }
+      return true;
+    });
+
     if (process.env.SMOKE_WITH_SLICE === '1') {
       await page.click('#btn-slice-benchy');
       await page.waitForFunction(() => window.__clientErrors === 0 && window.__slicingActive === false, null, { timeout: 180000 }).catch(() => {});
@@ -186,6 +223,7 @@ async function runViewport(browser, port, vp) {
   }
   await ctx.close();
   result.pass = result.ready && result.sliderOk && result.stepOk && result.probeLogged && result.reloadReady &&
+                result.playbackBarStable &&
                 result.sweepClicks > 0 && result.sweepToggles >= 0 && result.sweepSliders > 0 &&
                 result.pageErrors.length === 0 && result.consoleErrors.length === 0 && result.failedRequests.length === 0 &&
                 (result.slicedClientErrors === undefined || result.slicedClientErrors === 0) &&
@@ -208,7 +246,7 @@ async function runViewport(browser, port, vp) {
     for (const vp of VIEWPORTS) {
       const r = await runViewport(browser, port, vp);
       summary.viewports.push(r);
-      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} reload=${r.reloadReady} layers=${r.layers} sliderOk=${r.sliderOk} stepOk=${r.stepOk} sweep=${r.sweepClicks}c/${r.sweepToggles}t/${r.sweepSliders}s probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
+      console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.viewport} (${r.size}) ready=${r.ready} reload=${r.reloadReady} layers=${r.layers} barStable=${r.playbackBarStable} sliderOk=${r.sliderOk} stepOk=${r.stepOk} sweep=${r.sweepClicks}c/${r.sweepToggles}t/${r.sweepSliders}s probeLogged=${r.probeLogged} pageErrors=${r.pageErrors.length} consoleErrors=${r.consoleErrors.length} failedReq=${r.failedRequests.length}`);
       if (!r.pass) {
         r.pageErrors.slice(0, 5).forEach((e) => console.log('  pageerror: ' + e));
         r.consoleErrors.slice(0, 5).forEach((e) => console.log('  console.error: ' + e));

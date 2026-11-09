@@ -160,5 +160,13 @@ check('#paf-text is inline-block so the mask clips text, not the widget',
 check('no text-overflow:ellipsis left on those elements',
   !/text-overflow:\s*ellipsis/.test(html));
 
+// Fixed dimensions for playback active feature & controls to eliminate layout jank
+check('#playback-active-feature has fixed width and flex-shrink: 0',
+  /#playback-active-feature \{[\s\S]*?width:\s*158px;[\s\S]*?min-width:\s*158px;[\s\S]*?max-width:\s*158px;[\s\S]*?flex-shrink:\s*0;/.test(html));
+check('#paf-text has fixed 18ch width and tabular-nums',
+  /#paf-text \{[\s\S]*?width:\s*18ch;[\s\S]*?min-width:\s*18ch;[\s\S]*?max-width:\s*18ch;[\s\S]*?font-variant-numeric:\s*tabular-nums;/.test(html));
+check('#btn-speed-toggle has fixed 44px width',
+  /id="btn-speed-toggle"[\s\S]*?width:44px;\s*min-width:44px;\s*max-width:44px;/.test(html));
+
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
 console.log('PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact');

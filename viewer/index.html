@@ -191,7 +191,7 @@
       border: 1px solid #1f2536;
     }
     .stat-label { color: var(--text-muted); font-size: 0.68rem; }
-    .stat-value { font-weight: 600; color: #fff; margin-top: 2px; }
+    .stat-value { font-weight: 600; color: #fff; margin-top: 2px; font-variant-numeric: tabular-nums; }
 
     .slider-group {
       display: flex;
@@ -203,6 +203,7 @@
       justify-content: space-between;
       font-size: 0.78rem;
       white-space: nowrap; /* layer details always on one line, never wrap */
+      font-variant-numeric: tabular-nums;
     }
     input[type=range] {
       width: 100%;
@@ -372,10 +373,33 @@
       overflow: hidden;
     }
     #hud-file-name { max-width: 180px; }
-    #layer-range-display, #current-layer-max {
+    #layer-range-display {
       display: inline-block;
       overflow: hidden;
-      max-width: 80px;
+      min-width: 3ch;
+      text-align: right;
+    }
+    #current-layer-max {
+      display: inline-block;
+      overflow: hidden;
+      min-width: 3ch;
+      text-align: left;
+    }
+    #current-layer-z {
+      display: inline-block;
+      min-width: 5ch;
+      text-align: right;
+    }
+    #stat-layer-time {
+      display: inline-block;
+      min-width: 6.5ch;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    #play-progress-display {
+      display: inline-block;
+      min-width: 4ch;
+      text-align: right;
     }
     .fade-overflow {
       -webkit-mask-image: linear-gradient(to right, #000 78%, transparent 98%);
@@ -525,6 +549,9 @@
       box-shadow: 0 4px 14px rgba(0,0,0,0.6);
       transition: opacity 0.15s ease, bottom 0.05s ease;
       opacity: 0;
+      font-variant-numeric: tabular-nums;
+      min-width: 14ch;
+      text-align: center;
     }
     #vertical-layer-slider-container:hover #v-layer-tooltip,
     #vertical-layer-slider-container:active #v-layer-tooltip {
@@ -670,20 +697,22 @@
     #playback-active-feature {
       display: flex;
       align-items: center;
-      gap: 4px;
+      justify-content: center;
+      gap: 6px;
       font-size: 0.68rem;
       white-space: nowrap;
       font-weight: 600;
-      padding: 2px 6px;
+      padding: 3px 10px;
       border-radius: 12px;
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.09);
-      white-space: nowrap;
-      max-width: 180px;
-      flex-shrink: 1;
-      min-width: 0;
-      overflow: hidden;
-    }
+      width: 158px;
+      min-width: 158px;
+      max-width: 158px;
+      height: 34px;
+      min-height: 34px;
+      box-sizing: border-box;
+      flex-shrink: 0;
       overflow: hidden;
     }
     #playback-active-feature .color-dot {
@@ -692,18 +721,20 @@
       border-radius: 50%;
       flex-shrink: 0;
     }
+    /* Badge text renders on two lines (role / speed) via pre-line. */
     #paf-text {
       color: #ffffff;
       font-family: monospace;
       font-size: 0.70rem;
-    }
-
-    /* Badge text renders on two lines (role / speed) via pre-line. */
-    #paf-text {
       display: inline-block; /* so the gradient mask clips the text, not the widget */
       white-space: pre-line;
       text-align: center;
       line-height: 1.25;
+      width: 18ch;
+      min-width: 18ch;
+      max-width: 18ch;
+      min-height: 2.5em;
+      font-variant-numeric: tabular-nums;
     }
     /* Pulsing glow while a slice is actively streaming (slider thumbs + badge). */
     @keyframes pulseGlow {
@@ -772,7 +803,13 @@
         max-width: 30px; max-height: 30px;
         font-size: 0.78rem;
       }
-      #playback-active-feature { max-width: 150px; }
+      #playback-active-feature {
+        width: 150px;
+        min-width: 150px;
+        max-width: 150px;
+        height: 30px;
+        min-height: 30px;
+      }
       #speed-slider:focus {
         outline: none;
         background: transparent;
@@ -888,7 +925,7 @@
       get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
     });
   </script>
-  <script src="./main.js?v=228" defer></script>
+  <script src="./main.js?v=229" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1304,10 +1341,10 @@
         <button class="playback-btn" id="btn-step-next" title="Next Layer">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 12,8 4,14"/><rect x="12" y="2" width="2" height="12" rx="0.5"/></svg>
         </button>
-        <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:auto; padding:0 8px; border-radius:12px; font-size:0.7rem; font-weight:600;">1x</button>
+        <button class="playback-btn" id="btn-speed-toggle" title="Playback Speed" style="width:44px; min-width:44px; max-width:44px; padding:0 6px; border-radius:12px; font-size:0.7rem; font-weight:600; font-variant-numeric:tabular-nums;">1x</button>
         <div id="playback-active-feature">
           <span id="paf-dot" class="color-dot" style="background:#50fa7b;"></span>
-          <span id="paf-text">Outer Wall · 60 mm/s</span>
+          <span id="paf-text">Outer Wall&#10;60 mm/s</span>
         </div>
       </div>
       <div id="speed-slider-panel" style="display:none; position:fixed; background:#0b0e14; border:1px solid #2a3340; border-radius:10px; padding:2px; width:48px; height:200px; z-index:100000; margin-bottom:4px;">
