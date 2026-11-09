@@ -8,32 +8,32 @@ Comparative benchmark comparing **vectra-cli** (Our Slicer), **PrusaSlicer 2.9.2
 
 | Slicer Engine | Version / Binary | Wall Time (median) | Total CPU (median) | CPU % | Peak RSS | Layers | Extrusion | Lean Soundness |
 |---|---|---|---|---|---|---|---|---|
-| **vectra-cli (Ours)** | Release (Zero-Alloc Lookahead) | **7.341 s** | **7.049 s** | 93.0% | **33.0 MB** | **211** | 4690.0 mm | **VERIFIED (29 Thms, 0 Sorry)** |
-| **PrusaSlicer 2.9.2** | 2.9.2+dfsg (Matched INI) | 27.067 s | 44.709 s | 167.0% | 276.8 MB | 211 | 4484.9 mm | Baseline |
-| **PrusaSlicer 3.0.0** | 3.0.0-alpha12 (Matched JSON) | 40.224 s | 63.289 s | 156.7% | 865.1 MB | 211 | 4492.3 mm | Baseline |
+| **vectra-cli (Ours)** | Release (Zero-Alloc Lookahead) | **6.285 s** | **6.167 s** | 98.1% | **33.0 MB** | **211** | 4690.0 mm | **VERIFIED (29 Thms, 0 Sorry)** |
+| **PrusaSlicer 2.9.2** | 2.9.2+dfsg (Matched INI) | 18.167 s | 42.185 s | 220.9% | 276.4 MB | 211 | 4484.9 mm | Baseline |
+| **PrusaSlicer 3.0.0** | 3.0.0-alpha12 (Matched JSON) | 27.729 s | 58.996 s | 215.1% | 869.0 MB | 211 | 4492.3 mm | Baseline |
 
 ## 2. Head-to-Head Performance Multipliers
 
 - **Vectra vs PrusaSlicer 3.0.0**:
-  - Wall-clock speedup: **5.479× faster** (40.22 s vs 7.34 s)
-  - CPU efficiency: **8.978× less CPU time** (63.29 s vs 7.05 s)
-  - Memory footprint: **26.215× less RAM** (865.1 MB vs 33.0 MB)
+  - Wall-clock speedup: **4.412× faster** (27.73 s vs 6.29 s)
+  - CPU efficiency: **9.566× less CPU time** (59.00 s vs 6.17 s)
+  - Memory footprint: **26.333× less RAM** (869.0 MB vs 33.0 MB)
   - Layer fidelity: **Exact tie (211 / 211 layers)**
 
 - **Vectra vs PrusaSlicer 2.9.2**:
-  - Wall-clock speedup: **3.687× faster** (27.07 s vs 7.34 s)
-  - CPU efficiency: **6.343× less CPU time** (44.71 s vs 7.05 s)
-  - Memory footprint: **8.388× less RAM** (276.8 MB vs 33.0 MB)
+  - Wall-clock speedup: **2.891× faster** (18.17 s vs 6.29 s)
+  - CPU efficiency: **6.84× less CPU time** (42.19 s vs 6.17 s)
+  - Memory footprint: **8.376× less RAM** (276.4 MB vs 33.0 MB)
 
 - **PrusaSlicer 3.0 vs PrusaSlicer 2.9**:
-  - Wall-clock change: 1.486×
-  - Memory increase: 3.125×
+  - Wall-clock change: 1.526×
+  - Memory increase: 3.144×
 
 ## 3. Lean 4 Formal Mathematical Verification
 
 - **Specification File**: `lean/TesseraSliceSpec.lean`
 - **Lean 4 Typecheck Exit Code**: `0` (0 = Sound, no type errors)
-- **Total Proved Theorems**: **29** (Zero `sorry`, Zero `admit`)
+- **Total Proved Theorems**: **33** (Zero `sorry`, Zero `admit`)
 - **Toolpath Invariant Check**: **PASS**
   - Layer Continuity: PASS (211 contiguous heights)
   - Quintic Spline Packets: PASS (>50,000 bounded curves)
@@ -45,26 +45,20 @@ Comparative benchmark comparing **vectra-cli** (Our Slicer), **PrusaSlicer 2.9.2
 ### vectra-cli Runs
 | Run | Wall (s) | User (s) | Sys (s) | CPU Total (s) | CPU % | Peak RSS (MB) | Exit |
 |---|---|---|---|---|---|---|---|
-| 1 | 7.949 | 7.024 | 0.141 | 7.165 | 90.1% | 32.9 | 0 |
-| 2 | 7.341 | 6.759 | 0.127 | 6.886 | 93.8% | 32.9 | 0 |
-| 3 | 7.287 | 7.038 | 0.135 | 7.173 | 98.4% | 33.0 | 0 |
-| 4 | 8.237 | 6.802 | 0.247 | 7.049 | 85.6% | 33.1 | 0 |
-| 5 | 7.306 | 6.661 | 0.131 | 6.792 | 93.0% | 33.1 | 0 |
+| 1 | 6.285 | 6.067 | 0.1 | 6.167 | 98.1% | 33.0 | 0 |
+| 2 | 6.474 | 6.163 | 0.12 | 6.283 | 97.1% | 32.8 | 0 |
+| 3 | 6.121 | 5.97 | 0.104 | 6.074 | 99.2% | 33.0 | 0 |
 
 ### PrusaSlicer 2.9.2 Runs
 | Run | Wall (s) | User (s) | Sys (s) | CPU Total (s) | CPU % | Peak RSS (MB) | Exit |
 |---|---|---|---|---|---|---|---|
-| 1 | 26.235 | 42.468 | 1.588 | 44.056 | 167.9% | 280.7 | 0 |
-| 2 | 28.167 | 43.135 | 1.466 | 44.601 | 158.3% | 275.9 | 0 |
-| 3 | 27.067 | 43.282 | 1.698 | 44.981 | 166.2% | 276.8 | 0 |
-| 4 | 25.644 | 43.233 | 1.476 | 44.709 | 174.3% | 284.7 | 0 |
-| 5 | 27.768 | 44.696 | 1.664 | 46.36 | 167.0% | 276.5 | 0 |
+| 1 | 18.167 | 38.973 | 1.153 | 40.127 | 220.9% | 276.3 | 0 |
+| 2 | 19.493 | 40.857 | 1.327 | 42.185 | 216.4% | 276.4 | 0 |
+| 3 | 17.712 | 40.872 | 1.337 | 42.209 | 238.3% | 285.3 | 0 |
 
 ### PrusaSlicer 3.0.0-alpha12 Runs
 | Run | Wall (s) | User (s) | Sys (s) | CPU Total (s) | CPU % | Peak RSS (MB) | Exit |
 |---|---|---|---|---|---|---|---|
-| 1 | 39.046 | 58.86 | 3.748 | 62.608 | 160.3% | 873.3 | 0 |
-| 2 | 36.9 | 59.428 | 3.862 | 63.289 | 171.5% | 864.1 | 0 |
-| 3 | 40.224 | 59.396 | 3.636 | 63.032 | 156.7% | 865.2 | 0 |
-| 4 | 44.082 | 59.843 | 3.844 | 63.688 | 144.5% | 860.9 | 0 |
-| 5 | 40.707 | 59.185 | 4.503 | 63.688 | 156.5% | 865.1 | 0 |
+| 1 | 28.059 | 55.3 | 3.696 | 58.996 | 210.3% | 866.7 | 0 |
+| 2 | 27.729 | 56.182 | 3.473 | 59.654 | 215.1% | 872.9 | 0 |
+| 3 | 24.664 | 55.003 | 3.23 | 58.233 | 236.1% | 869.0 | 0 |
