@@ -199,6 +199,10 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
 
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        super().end_headers()
+
     def log_message(self, fmt, *args):
         log("%s - %s" % (self.address_string(), fmt % args))
 
@@ -238,7 +242,6 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(404, {"error": "unknown job"})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         sent = 0
         deadline = time.time() + SLICE_TIMEOUT_S + 60

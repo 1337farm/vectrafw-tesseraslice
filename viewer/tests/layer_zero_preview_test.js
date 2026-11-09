@@ -94,6 +94,24 @@ check('mapRoleFromPacket maps code 9 to skirt',
 check('streamRoleKey maps code 9 to skirt',
   /function streamRoleKey\(code, isExt\) \{[\s\S]*?case\s+9:\s*return\s+['"]skirt['"]/.test(src));
 
+// Check 8: beginLiveSlice resets virContainerContext = null
+check('beginLiveSlice resets virContainerContext = null',
+  /function beginLiveSlice[\s\S]*?virContainerContext\s*=\s*null;/.test(src));
+
+// Check 9: addStreamedLayer and sliceAndLoad update current-layer-max and meta-layers
+check('addStreamedLayer updates current-layer-max',
+  /function addStreamedLayer[\s\S]*?current-layer-max[\s\S]*?textContent\s*=\s*String\(li\)/.test(src));
+check('sliceAndLoad updates current-layer-max',
+  /async function sliceAndLoad[\s\S]*?current-layer-max[\s\S]*?textContent\s*=\s*String\(top\)/.test(src));
+
+// Check 10: sliceAndLoad calls buildToolpathMeshes(top, 1.0, true)
+check('sliceAndLoad calls buildToolpathMeshes(top, 1.0, true)',
+  /async function sliceAndLoad[\s\S]*?buildToolpathMeshes\(\s*top,\s*1\.0,\s*true\s*\)/.test(src));
+
+// Check 11: buildToolpathMeshes never poisons cachedLayerMeshes with empty group placeholder
+check('buildToolpathMeshes never poisons cachedLayerMeshes with empty group placeholder',
+  !/cachedLayerMeshes\[[^\]]+\]\s*=\s*\{\s*group:\s*new\s+THREE\.Group\(\)/.test(src));
+
 if (failures) {
   console.error(failures + ' check(s) failed');
   process.exit(1);

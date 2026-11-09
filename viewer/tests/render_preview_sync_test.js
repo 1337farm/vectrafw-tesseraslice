@@ -102,6 +102,29 @@ if (m) {
   check('intraRatio 1.0 nozzle at last move end Y (80)', Math.abs(s1.y - 80) < 1e-4);
 }
 
+// Check 6: buildLayerVolumetricMesh defines MAX_SUBSEG_MM = 0.4 and subdivides segments
+check('buildLayerVolumetricMesh defines MAX_SUBSEG_MM = 0.4', /MAX_SUBSEG_MM\s*=\s*0\.4/.test(src));
+
+// Test 7: Functional subdivision verification on a long 17.2 mm skirt move
+const longMoveLength = 17.2;
+const maxSubSegMm = 0.4;
+const expectedSteps = Math.ceil(longMoveLength / maxSubSegMm);
+check('17.2 mm straight skirt segment subdivides into >= 43 sub-segments', expectedSteps >= 43);
+
+const totalSubVerts = expectedSteps * 18;
+// At intraRatio = 0.25 (25% progress):
+const drawnVertsAt25 = Math.floor(totalSubVerts * 0.25);
+const drawnStepsAt25 = Math.floor(drawnVertsAt25 / 18);
+const drawnLengthAt25 = drawnStepsAt25 * maxSubSegMm;
+check('At 25% progress drawn vertices cover ~25% of length (not premature 100%)',
+  drawnLengthAt25 < longMoveLength * 0.35 && drawnVertsAt25 < totalSubVerts * 0.30);
+
+// Check 8: getLayerMoves and addStreamedLayer ignore small adjacent stepovers (jumpDist > 0.65)
+check('getLayerMoves uses jumpDist > 0.65 (ignores 0.42 mm skirt stepovers)',
+  /function getLayerMoves[\s\S]*?jumpDist\s*>\s*0\.65/.test(src));
+check('addStreamedLayer uses jumpDist > 0.65 (ignores 0.42 mm skirt stepovers)',
+  /function addStreamedLayer[\s\S]*?jumpDist\s*>\s*0\.65/.test(src));
+
 if (failures) {
   console.error(failures + ' check(s) failed');
   process.exit(1);

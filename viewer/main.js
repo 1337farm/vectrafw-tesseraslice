@@ -1806,7 +1806,7 @@ function getLayerMoves(layerIdx) {
       // Travel rapid move between non-contiguous spline endpoints (thin line)
       if (lastX !== null) {
         const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
-        if (jumpDist > 0.05) {
+        if (jumpDist > 0.65) {
           const travelDurationS = jumpDist / 150.0;
           layerDuration += travelDurationS;
           moves.push({
@@ -1933,8 +1933,6 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
     if (entry) {
       currentToolpathGroup.add(entry.group);
       cachedLayerMeshes[maxLayerIdx] = entry;
-    } else {
-      cachedLayerMeshes[maxLayerIdx] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
     }
   }
 
@@ -1952,8 +1950,6 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[l] = entry;
-      } else {
-        cachedLayerMeshes[l] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
       }
     }
     if (cachedLayerMeshes[l]) {
@@ -1988,8 +1984,6 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
           if (entry) {
             currentToolpathGroup.add(entry.group);
             cachedLayerMeshes[curL] = entry;
-          } else {
-            cachedLayerMeshes[curL] = { group: new THREE.Group(), extrusionMesh: null, travelMesh: null, totalExtrusionVerts: 0, totalTravelVerts: 0 };
           }
         }
         if (cachedLayerMeshes[curL]) {
@@ -2092,10 +2086,19 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     cumDur += mDur;
 
     const processMove = () => {
+      const MAX_SUBSEG_MM = 0.4;
       if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
         if (!vis.travel) return;
-        travelPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-        travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
+        const tSteps = Math.max(1, Math.ceil(len0 / MAX_SUBSEG_MM));
+        for (let step = 0; step < tSteps; step++) {
+          const f1 = step / tSteps;
+          const f2 = (step + 1) / tSteps;
+          travelPos.push(
+            move.x1 + dx0 * f1, move.y1 + dy0 * f1, move.z1 + dz0 * f1,
+            move.x1 + dx0 * f2, move.y1 + dy0 * f2, move.z1 + dz0 * f2
+          );
+          travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
+        }
         return;
       }
 
@@ -2139,8 +2142,16 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       }
 
       if (!isVol) {
-        extPos.push(move.x1, move.y1, move.z1, move.x2, move.y2, move.z2);
-        extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        const eSteps = Math.max(1, Math.ceil(len0 / MAX_SUBSEG_MM));
+        for (let step = 0; step < eSteps; step++) {
+          const f1 = step / eSteps;
+          const f2 = (step + 1) / eSteps;
+          extPos.push(
+            move.x1 + dx0 * f1, move.y1 + dy0 * f1, move.z1 + dz0 * f1,
+            move.x1 + dx0 * f2, move.y1 + dy0 * f2, move.z1 + dz0 * f2
+          );
+          extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        }
         return;
       }
 
@@ -2223,60 +2234,73 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       const wBot2 = w2 * 0.82;
 
       for (let s = 0; s < subSegs.length; s++) {
-        const seg = subSegs[s];
-        const sdx = seg.x2 - seg.x1;
-        const sdy = seg.y2 - seg.y1;
-        const slen = Math.hypot(sdx, sdy);
-        if (slen < 0.0001) continue;
-        const snx = -sdy / slen;
-        const sny = sdx / slen;
-
-        const v1x = seg.x1 + w2 * snx, v1y = seg.y1 + w2 * sny, v1z = seg.z1 + h2;
-        const v2x = seg.x1 - w2 * snx, v2y = seg.y1 - w2 * sny, v2z = seg.z1 + h2;
-        const v3x = seg.x2 + w2 * snx, v3y = seg.y2 + w2 * sny, v3z = seg.z2 + h2;
-        const v4x = seg.x2 - w2 * snx, v4y = seg.y2 - w2 * sny, v4z = seg.z2 + h2;
-
-        const v5x = seg.x1 + wBot2 * snx, v5y = seg.y1 + wBot2 * sny, v5z = seg.z1 - h2;
-        const v6x = seg.x1 - wBot2 * snx, v6y = seg.y1 - wBot2 * sny, v6z = seg.z1 - h2;
-        const v7x = seg.x2 + wBot2 * snx, v7y = seg.y2 + wBot2 * sny, v7z = seg.z2 - h2;
-        const v8x = seg.x2 - wBot2 * snx, v8y = seg.y2 - wBot2 * sny, v8z = seg.z2 - h2;
+        const rawSeg = subSegs[s];
+        const rawDx = rawSeg.x2 - rawSeg.x1;
+        const rawDy = rawSeg.y2 - rawSeg.y1;
+        const rawDz = rawSeg.z2 - rawSeg.z1;
+        const rawLen = Math.hypot(rawDx, rawDy);
+        if (rawLen < 0.0001) continue;
+        const numSteps = Math.max(1, Math.ceil(rawLen / MAX_SUBSEG_MM));
+        const snx = -rawDy / rawLen;
+        const sny = rawDx / rawLen;
 
         const invL = 1.0 / Math.hypot(snx, sny, 0.25);
         const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
         const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
 
-        // Tri 1 & 2: Top Face (Flat Land)
-        extPos.push(
-          v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
-          v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
-        );
-        extNorm.push(
-          0, 0, 1,  0, 0, 1,  0, 0, 1,
-          0, 0, 1,  0, 0, 1,  0, 0, 1
-        );
-        for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+        for (let step = 0; step < numSteps; step++) {
+          const f1 = step / numSteps;
+          const f2 = (step + 1) / numSteps;
+          const seg_x1 = rawSeg.x1 + rawDx * f1;
+          const seg_y1 = rawSeg.y1 + rawDy * f1;
+          const seg_z1 = rawSeg.z1 + rawDz * f1;
+          const seg_x2 = rawSeg.x1 + rawDx * f2;
+          const seg_y2 = rawSeg.y1 + rawDy * f2;
+          const seg_z2 = rawSeg.z1 + rawDz * f2;
 
-        // Tri 3 & 4: Left Side Wall
-        extPos.push(
-          v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
-          v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
-        );
-        extNorm.push(
-          lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
-          lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
-        );
-        for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+          const v1x = seg_x1 + w2 * snx, v1y = seg_y1 + w2 * sny, v1z = seg_z1 + h2;
+          const v2x = seg_x1 - w2 * snx, v2y = seg_y1 - w2 * sny, v2z = seg_z1 + h2;
+          const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2 + h2;
+          const v4x = seg_x2 - w2 * snx, v4y = seg_y2 - w2 * sny, v4z = seg_z2 + h2;
 
-        // Tri 5 & 6: Right Side Wall
-        extPos.push(
-          v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
-          v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
-        );
-        extNorm.push(
-          rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
-          rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
-        );
-        for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+          const v5x = seg_x1 + wBot2 * snx, v5y = seg_y1 + wBot2 * sny, v5z = seg_z1 - h2;
+          const v6x = seg_x1 - wBot2 * snx, v6y = seg_y1 - wBot2 * sny, v6z = seg_z1 - h2;
+          const v7x = seg_x2 + wBot2 * snx, v7y = seg_y2 + wBot2 * sny, v7z = seg_z2 - h2;
+          const v8x = seg_x2 - wBot2 * snx, v8y = seg_y2 - wBot2 * sny, v8z = seg_z2 - h2;
+
+          // Tri 1 & 2: Top Face (Flat Land)
+          extPos.push(
+            v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
+            v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
+          );
+          extNorm.push(
+            0, 0, 1,  0, 0, 1,  0, 0, 1,
+            0, 0, 1,  0, 0, 1,  0, 0, 1
+          );
+          for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+
+          // Tri 3 & 4: Left Side Wall
+          extPos.push(
+            v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
+            v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
+          );
+          extNorm.push(
+            lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
+            lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
+          );
+          for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+
+          // Tri 5 & 6: Right Side Wall
+          extPos.push(
+            v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
+            v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
+          );
+          extNorm.push(
+            rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
+            rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
+          );
+          for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+        }
       }
     };
     processMove();
@@ -2935,6 +2959,7 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
   parsedLayers = new Array(totalLayers);
   for (let i = 0; i < totalLayers; i++) parsedLayers[i] = { z: (i + 1) * layerHeight, moves: [] };
   allMoves = [];
+  virContainerContext = null;
   invalidateLayerMeshCache();
   const slider = document.getElementById('layer-slider');
   slider.min = 0; slider.max = '0'; slider.value = 0; // grows per generated layer (see addStreamedLayer)
@@ -2969,7 +2994,7 @@ function addStreamedLayer(ev) {
       const x0 = pkt.cx[0], y0 = pkt.cy[0], z0 = pkt.cz[0];
       if (lastX !== null) {
         const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
-        if (jumpDist > 0.05) {
+        if (jumpDist > 0.65) {
           moves.push({
             x1: lastX, y1: lastY, z1: lastZ, x2: x0, y2: y0, z2: z0,
             f: 9000.0, isExtrude: false, role: 'travel', layerIndex: li,
@@ -3018,6 +3043,10 @@ function addStreamedLayer(ev) {
   slider.value = String(li);
   const vSlider = document.getElementById('v-layer-slider');
   if (vSlider) { vSlider.max = String(li); vSlider.value = String(li); }
+  const maxDisp = document.getElementById('current-layer-max');
+  if (maxDisp) maxDisp.textContent = String(li);
+  const metaLayers = document.getElementById('meta-layers');
+  if (metaLayers) metaLayers.textContent = String(streamState.totalLayers);
   const rangeDisp = document.getElementById('layer-range-display');
   if (rangeDisp) rangeDisp.textContent = String(li);
   updateLayerDisplay(li);
@@ -3093,6 +3122,10 @@ async function sliceAndLoad(file) {
       const vSlider = document.getElementById('v-layer-slider');
       if (slider) { slider.max = String(top); slider.value = String(top); }
       if (vSlider) { vSlider.max = String(top); vSlider.value = String(top); }
+      const maxDisp = document.getElementById('current-layer-max');
+      if (maxDisp) maxDisp.textContent = String(top);
+      const metaLayers = document.getElementById('meta-layers');
+      if (metaLayers) metaLayers.textContent = String(streamState.totalLayers);
       const rangeDisp = document.getElementById('layer-range-display');
       if (rangeDisp) rangeDisp.textContent = String(top);
       const intra = document.getElementById('intralayer-slider');
@@ -3100,6 +3133,7 @@ async function sliceAndLoad(file) {
       const progDisp = document.getElementById('play-progress-display');
       if (progDisp) progDisp.textContent = '100%';
       updateLayerDisplay(top);
+      buildToolpathMeshes(top, 1.0, true);
     }
     restNozzleAtTop(); // after a live slice, rest at the topmost sliced layer
   } catch (err) {

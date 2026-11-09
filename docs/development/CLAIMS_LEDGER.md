@@ -2419,3 +2419,30 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `./tools/verify_suite --lib`: 6/6 PASSED in 2.71s (348 library tests green).
 - Full audit log verified in `target/logs/verify_suite.log`.
 
+### CLAIM-227: Mobile Live-Slice Layer 0 Display, Nozzle Sync Sub-Segmentation, and Cache-Control Invalidation
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/index.html`, `tools/serve.py`, `viewer/tests/layer_zero_preview_test.js`, `viewer/tests/render_preview_sync_test.js`
+**Description**: Remediated mobile browser issues observed in user testing across live slicing, toolpath scrubbing, and nozzle position tracking:
+1. **Layer 0 Post-Slice Display & Header Synchronization (`viewer/main.js`)**:
+   - Fixed `Layer: 0 / 0` display on live slice completion by updating `#current-layer-max` to `String(top)` and `#meta-layers` to `String(streamState.totalLayers)` in `sliceAndLoad` and on every layer arrival in `addStreamedLayer`.
+   - Cleared `virContainerContext = null` in `beginLiveSlice` to prevent stale context from prior `.vir` file loads from suppressing streamed Layer 0 rendering.
+   - Eliminated empty placeholder caching (`cachedLayerMeshes[...] = { group: new THREE.Group() ... }`) in `buildToolpathMeshes` so unbuilt layers are never permanently poisoned with empty meshes.
+   - Forced an explicit `buildToolpathMeshes(top, 1.0, true)` on slice completion in `sliceAndLoad` to guarantee complete generation of all layers 0..top.
+2. **Filament Tip to 3D Nozzle Synchronization (`viewer/main.js`)**:
+   - Introduced `MAX_SUBSEG_MM = 0.4` in `buildLayerVolumetricMesh` to subdivide long straight extrusion and travel moves (e.g. 17.2 mm convex-hull skirt beads) into uniform `<= 0.4 mm` sub-segments.
+   - Prevents premature 100% top-face polygon drawing during partial `intraRatio` playback, locking the filament bead tip directly under the nozzle orifice.
+3. **Skirt Travel Move Minimization (`viewer/main.js`)**:
+   - Raised synthetic rapid move detection threshold from `jumpDist > 0.05 mm` to `jumpDist > 0.65 mm` in `getLayerMoves` and `addStreamedLayer` to eliminate spurious travel moves across 0.42 mm concentric skirt loop stepovers.
+4. **HTTP Cache-Control & Asset Versioning (`tools/serve.py` & `viewer/index.html`)**:
+   - Overrode `end_headers` in `tools/serve.py` to send `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` across all HTTP responses.
+   - Version-stamped the viewer entry script in `viewer/index.html`: `<script src="./main.js?v=227" defer></script>`.
+**Verification**:
+- `viewer/tests/layer_zero_preview_test.js`: 26 passed, 0 failed.
+- `viewer/tests/render_preview_sync_test.js`: 20 passed, 0 failed.
+- `./tools/verify_suite --all`: 7/7 PASSED (Print Guardian, 6 viewer suites, HIL refs, Rust tests, `--lib`, headless smoke).
+- `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs`: PASS (phone-portrait + tablet-landscape).
+- Verified live HTTP response headers: `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` on port 8081.
+
+
