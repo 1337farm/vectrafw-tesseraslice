@@ -656,17 +656,22 @@ impl FlashforgePort8899Server {
     /// SECURITY (FW-06): a wire-supplied path is safe only if it stays inside
     /// `0:/user/` — reject absolute paths, `..` segments, backslashes and NULs.
     fn wire_path_is_safe(cmd: &str) -> bool {
-        let Some(path) = cmd.split_ascii_whitespace().nth(1).or_else(|| cmd.split_ascii_whitespace().nth(2)) else {
-            return true; // no path argument present
-        };
-        if path.is_empty()
-            || !path.starts_with("0:/user/")
-            || path.contains("..")
-            || path.contains('\\')
-            || path.contains('\0')
-            || path.len() > 128
-        {
-            return false;
+        // Validate every argument that looks like a path (M28 carries a size
+        // first, M23 carries the path first) — anything containing '/' must
+        // stay inside 0:/user/ (no "..", absolute paths, backslashes, NULs).
+        for tok in cmd.split_ascii_whitespace().skip(1) {
+            if !tok.contains('/') {
+                continue;
+            }
+            if tok.is_empty()
+                || !tok.starts_with("0:/user/")
+                || tok.contains("..")
+                || tok.contains('\\')
+                || tok.contains('\0')
+                || tok.len() > 128
+            {
+                return false;
+            }
         }
         true
     }
@@ -713,5 +718,66 @@ mod security_tests {
         let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
         // ICMP payload slice is empty -> Malformed (len < 8), but crucially NO panic.
         assert_eq!(r, FrameProcessingResult::Malformed);
+    }
+}
+
+#[cfg(test)]
+mod lock_and_path_tests {
+    use super::*;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    fn engine() -> FlashforgePort8899Server {
+        FlashforgePort8899Server::new()
+    }
+
+    /// FW-05: state-changing commands without an active ~M601 session must be
+    /// refused, and exact-token matching must not let "M280..." alias "M28".
+    #[test]
+    fn state_changing_commands_require_control_lock() {
+        let mut srv = engine();
+        let (action, resp) = srv.handle_command("M23 0:/user/print.vir");
+        assert!(matches!(action, FlashforgeAction::None));
+        assert!(resp.contains("Control Failed"), "resp: {resp}");
+        assert!(!srv.is_printing);
+
+        let (action, _) = srv.handle_command("M28 100 0:/user/x.vir");
+        assert!(matches!(action, FlashforgeAction::None));
+        assert!(!srv.in_upload_session);
+
+        // Prefix collision: "M280" must NOT trigger the M28 upload path.
+        srv.handle_command("M601 S1");
+        assert!(srv.control_locked);
+        let (action, _) = srv.handle_command("M280 5 0:/user/x.vir");
+        assert!(matches!(action, FlashforgeAction::None), "M280 aliased M28");
+        assert!(!srv.in_upload_session);
+
+        // After M601, M28/M23 work again.
+        let (action, _) = srv.handle_command("M28 100 0:/user/x.vir");
+        assert!(matches!(action, FlashforgeAction::UploadStarted { .. }));
+        let (action, _) = srv.handle_command("M23 0:/user/x.vir");
+        assert!(matches!(action, FlashforgeAction::StartPrint { .. }));
+    }
+
+    /// FW-06: wire paths must stay inside 0:/user/ — traversal rejected.
+    #[test]
+    fn wire_paths_are_sanitized() {
+        let mut srv = engine();
+        srv.handle_command("M601 S1");
+        for bad in [
+            "M28 10 0:/../../etc/passwd",
+            "M28 10 /etc/passwd",
+            "M28 10 0:/user/../../boot",
+            "M23 0:/user/..\\..\\x",
+            "M23 0:/user/\0evil",
+        ] {
+            let (action, resp) = srv.handle_command(bad);
+            assert!(matches!(action, FlashforgeAction::None), "accepted {bad}");
+            assert!(resp.contains("Invalid file path"), "resp for {bad}: {resp}");
+        }
+        assert!(!srv.in_upload_session && !srv.is_printing);
+        // A clean path is accepted.
+        let (action, _) = srv.handle_command("M28 10 0:/user/ok.vir");
+        assert!(matches!(action, FlashforgeAction::UploadStarted { .. }));
     }
 }
