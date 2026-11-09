@@ -357,3 +357,8 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - `work_intake::task_manager::verify_all_completed` — returns Ok(true) only when every task is Completed/Archived; Err(VerificationError) lists each incomplete task ID. Null/missing status and unknown labels = incomplete. Invoked from `process_queue` after every mark_* via `check_in_tasks`.
 - Side fix: work_items.id TEXT decode (row_to_work_item) — was a runtime decode error surfaced by the new integration test.
 - Gates: cargo test -p work_intake 10/10 (7 unit + 3 integration); validate.sh ALL GREEN.
+
+## 2026-11-09 — Local LLM testing report + Notes column in all testing-doc tables (CLAIM-237 VERIFIED)
+
+- `work_intake/tests/local_llm_testing.rs`: LLMAgent vs local stub of the Ollama chat contract — 5/5 PASS (happy path avg 54.2 ms incl. 50 ms stub delay; HTTP 500 / malformed JSON / missing content / endpoint-down all fail clean). Full crate 15/15. Report: docs/testing/LOCAL_LLM_TESTING_2026-11-09.md (issues LLM-1..4: no reqwest timeout, claims-summary stub, Ollama absent here, prompt VERIFIED wording).
+- docs/testing tables: Notes column added to TEST_READY tier table + TEST_INFRA F01-F24 matrix + all report tables; script-verified uniform columns with Notes header everywhere (ALL TABLES OK).

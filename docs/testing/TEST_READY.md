@@ -31,13 +31,13 @@ All 41 failing tests represent authentic baseline expectations for features assi
 
 ## 2. 4-Tier Coverage Breakdown
 
-| Tier | Module | Test Cases | Passed | Baseline Failed | Coverage Target |
-|---|---|:---:|:---:|:---:|:---:|
-| **Tier 1: Feature Coverage** | `tests/test_tier1_features.rs` | 120 | 86 | 34 | Features 1–24 isolated contracts (>=5 tests/feat) |
-| **Tier 2: Boundary & Corner Cases** | `tests/test_tier2_boundaries.rs` | 120 | 116 | 4 | Limits, overflow, underflow, zero-lengths (>=5 tests/feat) |
-| **Tier 3: Cross-Feature Interactions** | `tests/test_tier3_cross_features.rs` | 12 | 10 | 2 | Pairwise state, control & data flow interactions |
-| **Tier 4: Real-World Scenarios** | `tests/test_tier4_real_world.rs` | 8 | 7 | 1 | End-to-end slicing, export, HIL & power governing |
-| **Total** | | **260** | **219** | **41** | **All 24 Features covered across all 4 tiers** |
+| Tier | Module | Test Cases | Passed | Baseline Failed | Coverage Target | Notes |
+| --- | --- | :---: | :---: | :---: | :---: | --- |
+| **Tier 1: Feature Coverage** | `tests/test_tier1_features.rs` | 120 | 86 | 34 | Features 1–24 isolated contracts (>=5 tests/feat) | 34 failures are milestone-gated feature contracts, not regressions |
+| **Tier 2: Boundary & Corner Cases** | `tests/test_tier2_boundaries.rs` | 120 | 116 | 4 | Limits, overflow, underflow, zero-lengths (>=5 tests/feat) | 4 boundary defects tracked as BROKEN-* ledger entries |
+| **Tier 3: Cross-Feature Interactions** | `tests/test_tier3_cross_features.rs` | 12 | 10 | 2 | Pairwise state, control & data flow interactions | 2 pairwise interactions pending M3/M4 milestones |
+| **Tier 4: Real-World Scenarios** | `tests/test_tier4_real_world.rs` | 8 | 7 | 1 | End-to-end slicing, export, HIL & power governing | 1 end-to-end scenario pending; suite itself runs in ~0.8 s |
+| **Total** |  | **260** | **219** | **41** | **All 24 Features covered across all 4 tiers** | 219/260 (84.2%) pass at baseline; no facade tests written |
 
 ---
 

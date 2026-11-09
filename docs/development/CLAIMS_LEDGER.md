@@ -2150,6 +2150,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-237: Local LLM testing report + Notes column added to all docs/testing tables
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `work_intake/tests/local_llm_testing.rs` (new), `docs/testing/LOCAL_LLM_TESTING_2026-11-09.md` (new), `docs/testing/TEST_INFRA.md`, `docs/testing/TEST_READY.md`, `docs/README.md`
+**Evidence**: Local LLM integration of `work_intake::llm_agent::LLMAgent` tested end-to-end against an in-test local stub implementing the Ollama/OpenAI `/v1/chat/completions` contract (no external network): happy path parses 2 structured claims with agent overhead ~4 ms avg over a 50 ms stub delay (min 52 / avg 54.2 / max 57 ms, n=5); HTTP 500 surfaces `LLM API error` + body; malformed content -> `Failed to parse LLM response`; missing content -> `No content in response`; endpoint down -> connection error in 0 ms. `cargo test -p work_intake --test local_llm_testing` 5/5 PASS; full `cargo test -p work_intake` 15/15 PASS (7 task_manager unit + 5 LLM + 3 task verification). Report with Introduction/Environment/Methodology/Test cases/Results/Observations/Issues (LLM-1 no reqwest timeout, LLM-2 claims-summary stub, LLM-3 Ollama not installed here, LLM-4 prompt says VERIFIED)/Conclusions written to docs/testing/LOCAL_LLM_TESTING_2026-11-09.md and indexed in docs/README.md. Tables: every markdown data table in docs/testing/*.md now has a `Notes` text column with per-row content — TEST_READY tier table (7 cols), TEST_INFRA feature matrix F01–F24 (6 cols), all 4 report tables; verified by script: header contains Notes and all rows uniform column count (escaped `\|` in math cells accounted) -> ALL TABLES OK. `sh tools/validate.sh` ALL GREEN exit 0 (SMOKE-PASS both viewports).
+**Depends**: CLAIM-236
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

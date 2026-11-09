@@ -27,6 +27,7 @@
 ### Testing
 - [Test Infrastructure](testing/TEST_INFRA.md) - Test suite organization
 - [Test Ready](testing/TEST_READY.md) - Test suite readiness checklist
+- [Local LLM Testing](testing/LOCAL_LLM_TESTING_2026-11-09.md) - work_intake LLMAgent local-endpoint test report (2026-11-09)
 
 ### Guides
 - [Air.md](guides/air.md) - Air reference
