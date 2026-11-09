@@ -121,16 +121,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     N = normalize(N + drag_axis * (drag * 0.06));
 
     // 2. Dynamic Roughness per Slicer Bucket (derived from role code).
-    // Role code -> bucket: 1/3/8/9/10 outer (glossy), 2/11/12 inner (smooth),
+    // Role code -> bucket: 1/3/8/9/10/11 outer (glossy), 2/12 inner (smooth),
     // 4/6 infill (matte), 5/7 bridge (dull). Unknown (0) uses infill/matte default.
     var bucket: u32 = 2u; // default infill/matte (unknown role 0)
-    if (in.line_type == 1u || in.line_type == 3u || in.line_type == 8u || in.line_type == 9u || in.line_type == 10u) {
+    if (in.line_type == 1u || in.line_type == 3u || in.line_type == 8u || in.line_type == 9u || in.line_type == 10u || in.line_type == 11u) {
         bucket = 0u; // outer wall: glossy
     } else if (in.line_type == 4u || in.line_type == 6u) {
         bucket = 2u; // infill: matte
     } else if (in.line_type == 5u || in.line_type == 7u) {
         bucket = 3u; // bridge/overhang: dull
-    } else if (in.line_type == 2u || in.line_type == 11u || in.line_type == 12u) {
+    } else if (in.line_type == 2u || in.line_type == 12u) {
         bucket = 1u; // inner wall: smooth
     }
     var roughness: f32 = 0.35;

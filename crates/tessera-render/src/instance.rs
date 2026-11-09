@@ -85,8 +85,8 @@ impl ToolpathSegmentInstance {
 ///
 /// Prefix rules, in order:
 /// - `Perimeter::Overhang` → BridgeOrOverhang (3)
-/// - `Perimeter::Outer` → OuterWall (0)
-/// - `Perimeter::*` (Inner, Hole, Brick) → InnerWall (1)
+/// - `Perimeter::Outer`, `Perimeter::HoleOuter` → OuterWall (0)
+/// - `Perimeter::*` (Inner, HoleInner, Brick) → InnerWall (1)
 /// - `Skin::*, Infill::Solid*, Ironing::*` → OuterWall (0, glossy top surfaces)
 /// - `Infill::*` (rest) → Infill (2)
 /// - `Bridge::*` → BridgeOrOverhang (3)
@@ -96,7 +96,7 @@ impl ToolpathSegmentInstance {
 pub fn line_type_for_role_tag(tag: &str) -> u32 {
     if tag.starts_with("Perimeter::Overhang") {
         LineType::BridgeOrOverhang as u32
-    } else if tag.starts_with("Perimeter::Outer") {
+    } else if tag.starts_with("Perimeter::Outer") || tag == "Perimeter::HoleOuter" {
         LineType::OuterWall as u32
     } else if tag.starts_with("Perimeter::") {
         LineType::InnerWall as u32
@@ -125,8 +125,8 @@ pub fn line_type_for_role_tag(tag: &str) -> u32 {
 /// shader line type. Code 0 (unknown) and anything unassigned → Infill (2).
 pub fn line_type_for_role_code(code: u8) -> u32 {
     match code {
-        1 => LineType::OuterWall as u32,
-        2 | 11 | 12 => LineType::InnerWall as u32,
+        1 | 11 => LineType::OuterWall as u32,
+        2 | 12 => LineType::InnerWall as u32,
         3 | 8 | 9 | 10 => LineType::OuterWall as u32,
         4 | 6 => LineType::Infill as u32,
         5 | 7 => LineType::BridgeOrOverhang as u32,
@@ -274,7 +274,7 @@ mod tests {
         let cases: &[(&str, u32)] = &[
             ("Perimeter::Outer", 0),
             ("Perimeter::Inner", 1),
-            ("Perimeter::HoleOuter", 1),
+            ("Perimeter::HoleOuter", 0),
             ("Perimeter::HoleInner", 1),
             ("Perimeter::BrickStaggeredFull", 1),
             ("Perimeter::Overhang::Severe", 3),
@@ -307,7 +307,7 @@ mod tests {
         let cases: &[(u8, u32)] = &[
             (0, 2), // unknown
             (1, 0), (2, 1), (3, 0), (4, 2), (5, 3), (6, 2),
-            (7, 3), (8, 0), (9, 0), (10, 0), (11, 1), (12, 1),
+            (7, 3), (8, 0), (9, 0), (10, 0), (11, 0), (12, 1),
             (13, 2), (255, 2), // unassigned -> matte fallback
         ];
         for (code, want) in cases {

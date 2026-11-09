@@ -1639,13 +1639,13 @@ function hornerQuintic(c, u) {
 
 function mapRoleFromPacket(pkt, isExtrude) {
   if (!isExtrude) return 'travel';
-  if (pkt.roleCode === 1) {
+  if (pkt.roleCode === 1 || pkt.roleCode === 11) {
     const selOv = typeof document !== 'undefined' ? document.getElementById('sel-overhang-angle') : null;
     const ovThresh = selOv ? parseFloat(selOv.value) : 45;
     if (ovThresh < 90 && (pkt.ffFlags & 0x01)) return 'overhang';
     return 'outerWall';
   }
-  if (pkt.roleCode === 2 || pkt.roleCode === 11 || pkt.roleCode === 12) return 'innerWall';
+  if (pkt.roleCode === 2 || pkt.roleCode === 12) return 'innerWall';
   if (pkt.roleCode === 3) return 'solidSkin';
   if (pkt.roleCode === 4) return 'infill';
   if (pkt.roleCode === 5) return 'bridge';
@@ -1908,13 +1908,13 @@ function getLayerMoves(layerIdx) {
       let role = 'outerWall';
       if (!isExtrude) {
         role = 'travel';
-      } else if (roleCode === 1) {
+      } else if (roleCode === 1 || roleCode === 11) {
         if (overhangAngleThresh < 90 && (ffFlags & 0x01)) {
           role = 'overhang';
         } else {
           role = 'outerWall';
         }
-      } else if (roleCode === 2 || roleCode === 11 || roleCode === 12) {
+      } else if (roleCode === 2 || roleCode === 12) {
         role = 'innerWall';
       } else if (roleCode === 3) {
         role = 'solidSkin';
@@ -3200,8 +3200,8 @@ function streamPacketToPkt(hex) {
 function streamRoleKey(code, isExt) {
   if (!isExt || !code) return 'travel';
   switch (code) {
-    case 1: return 'outerWall';
-    case 2: case 11: case 12: return 'innerWall';
+    case 1: case 11: return 'outerWall';
+    case 2: case 12: return 'innerWall';
     case 3: return 'solidSkin';
     case 4: return 'infill';
     case 5: return 'bridge';

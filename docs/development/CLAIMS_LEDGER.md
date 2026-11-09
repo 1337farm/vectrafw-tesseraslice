@@ -2844,6 +2844,33 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test -p tessera-slicer --test lean_formal_verification`: 5 passed, 0 failed.
 - `sh tools/validate.sh`: ALL GREEN (py_compile + viewer tests + headless smoke phone-portrait & tablet-landscape PASS).
 
+### CLAIM-247: Hole Outer Perimeter Wall Classification & Rendering Remediation
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-render/src/instance.rs`, `crates/tessera-render/src/slicer_pbr.wgsl`, `crates/tessera-slicer/src/mesh_slicer.rs`, `viewer/main.js`, `viewer/tests/slice_button_test.js`, `target/benchy.vir`
+**Description**: Remediated asymmetric wall classification on Layer 0 bottom engraving text ("CT3D.xyz"):
+1. **Root Cause Analysis**:
+   - The solid island inside the letter 'D' counter has even nesting depth (`depth = 2`), so it was tagged `"Perimeter::Outer"` (`role_code = 1`) and correctly rendered in Coral Red as `'outerWall'`.
+   - The exterior boundary loops of all debossed letters (`C`, `T`, `3`, `.`, `x`, `y`, `z`) and the outer loop of `D` have odd nesting depth (`depth = 1`), so `pipeline.rs` tagged them `"Perimeter::HoleOuter"`.
+   - `mesh_slicer.rs` assigned `role_code = 11` to all `Perimeter::Hole*`.
+   - `crates/tessera-render/src/instance.rs` and `viewer/main.js` hardcoded `role_code = 11` to `LineType::InnerWall` / `'innerWall'` (Cyan Blue).
+   - Consequently, in the viewer HUD and 3D preview, only the center island of 'D' was displayed as an Outer Wall, while all other letters in "CT3D.xyz" and the outer boundary of 'D' were displayed as "Inner Wall only" with no outer walls.
+2. **Remediation**:
+   - In `mesh_slicer.rs`: Explicitly distinguished `"Perimeter::HoleOuter"` (`role_code = 11`) from `"Perimeter::HoleInner"` (`role_code = 2`, `Perimeter::Inner`).
+   - In `crates/tessera-render/src/instance.rs`: Updated `line_type_for_role_tag` to map `Perimeter::HoleOuter` to `LineType::OuterWall` (0). Updated `line_type_for_role_code` so code `11` maps to `LineType::OuterWall` (0). Updated unit test assertions.
+   - In `crates/tessera-render/src/slicer_pbr.wgsl`: Mapped `line_type = 11u` to `bucket = 0u` (`outer wall: glossy`).
+   - In `viewer/main.js`: Updated `mapRoleFromPacket`, `getLayerMoves`, and `streamRoleKey` to map `roleCode === 11` to `'outerWall'`.
+   - In `viewer/tests/slice_button_test.js`: Updated regression test case to verify `streamRoleKey(11, 1) === 'outerWall'`.
+   - Re-sliced `target/benchy.vir` (76,840 packets across 211 layers; 257 hole outer wall packets on Layer 0 correctly classified as outer wall with 0 collisions).
+**Verification**:
+- `cargo test -p tessera-render`: 26 passed, 0 failed.
+- `cargo test -p tessera-slicer --test benchy_layer0_no_collisions`: 3 passed, 0 failed.
+- `tools/print_guardian target/benchy.vir --layer 0`: 0 out-of-bounds, 0 collisions, 0 underextrusions.
+- `tools/print_guardian target/benchy.vir --layer all`: 0 critical lines detected across 211 layers.
+- `tools/validate.sh`: ALL GREEN (python compile, 6 viewer unit tests, hil refs, print guardian, phone-portrait + tablet-landscape headless smoke pass).
+
+
 
 
 

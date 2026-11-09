@@ -881,8 +881,10 @@ pub fn encode_bead_to_c4_multiphysics_splines(
         1
     } else if bead.role_tag.starts_with("Perimeter::Overhang") {
         7
-    } else if bead.role_tag.starts_with("Perimeter::Hole") {
+    } else if bead.role_tag == "Perimeter::HoleOuter" || bead.role_tag == "Perimeter::Hole" {
         11
+    } else if bead.role_tag == "Perimeter::HoleInner" {
+        2
     } else if bead.role_tag.starts_with("Perimeter::Brick") {
         12
     } else if bead.role_tag.starts_with("Perimeter::") {
@@ -1333,8 +1335,10 @@ pub fn encode_bead_to_vectra_ir_splines(
         1
     } else if bead.role_tag.starts_with("Perimeter::Overhang") {
         7
-    } else if bead.role_tag.starts_with("Perimeter::Hole") {
+    } else if bead.role_tag == "Perimeter::HoleOuter" || bead.role_tag == "Perimeter::Hole" {
         11
+    } else if bead.role_tag == "Perimeter::HoleInner" {
+        2
     } else if bead.role_tag.starts_with("Perimeter::Brick") {
         12
     } else if bead.role_tag.starts_with("Perimeter::") {
