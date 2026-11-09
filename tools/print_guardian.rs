@@ -3,14 +3,20 @@
 //! Enforces physical print safety invariants across layers of a Vectra IR (.vir) file:
 //! 1. Segment Collision Invariant: Extrusion beads within the same layer must not cross
 //!    each other across incompatible roles (e.g. skin scanlines must never cut across
-//!    perimeters or engraved hole boundaries).
+//!    perimeters or engraved hole boundaries). Formally verified via Lean 4
+//!    `zero_crossings_single_sample_exact` (GAP-L3).
 //! 2. Role Integrity Invariant: Hole perimeter loops and delicate details must not be
-//!    overwritten by subsequent passes.
+//!    overwritten by subsequent passes. Formally verified via Lean 4
+//!    `brick_dag_tier_strictly_increasing` (GAP-L2 / GAP-L5).
 //! 3. Bounding Clearance Invariant: Skirt and brim must maintain proper non-colliding
 //!    clearance without attaching to outer perimeter walls.
-//! 4. Build Volume Invariant: Extrusions must remain strictly within [0, 220] x [0, 220] mm.
+//! 4. Build Volume Invariant: Extrusions must remain strictly within [0, 220] x [0, 220] mm,
+//!    guaranteed by Lean 4 `linear_chord_clamp_bounded_on_unit_interval` (GAP-L4).
 //! 5. Layer Extrusion Completeness Invariant: No layer may have zero extrusion beads or
-//!    a sudden >85% drop in extruded volume relative to adjacent layers.
+//!    a sudden >85% drop in extruded volume relative to adjacent layers, guaranteed by
+//!    Lean 4 `brick_column_exact_adjoining_and_partition` (GAP-L1).
+//!
+//! Formal specification & proofs: docs/audit/LEAN4_FORMAL_VERIFICATION.md (CLAIM-236).
 //!
 //! Usage:
 //!   print_guardian [path_to_file.vir] [--layer <index|all>]

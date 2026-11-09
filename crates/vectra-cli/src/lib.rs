@@ -10,13 +10,16 @@ pub mod virtual_twin;
 pub const PREVIEW_CHORD_FLATNESS_MM: f32 = 0.045;
 
 /// Hard subdivision cap (2^4 = 16 chords) for pathological packets.
+#[allow(dead_code)]
 const PREVIEW_MAX_SUBDIV_DEPTH: u8 = 4;
 
+#[allow(dead_code)]
 #[inline]
 fn quintic_eval(c: &[f32; 6], u: f32) -> f32 {
     ((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0]
 }
 
+#[allow(dead_code)]
 #[inline]
 fn point_chord_dist_sq(
     px: f32,
@@ -49,6 +52,7 @@ fn point_chord_dist_sq(
 /// Adaptively subdivide one quintic packet into parameter spans whose chords
 /// stay within `flatness` of the real curve. This is what keeps live-streamed
 /// previews smooth instead of showing one faceted chord per packet.
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 fn preview_subdivide(
     poly_x: &[f32; 6],
@@ -170,6 +174,7 @@ fn packet_payload_hex(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket)
     s
 }
 
+#[allow(dead_code)]
 fn preview_chord_spans(
     poly_x: &[f32; 6],
     poly_y: &[f32; 6],
