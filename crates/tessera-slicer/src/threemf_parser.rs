@@ -19,6 +19,8 @@ pub enum ThreeMfParseError {
     Utf8Error,
     /// A translated vertex fell outside the $0 \dots 220\text{ mm}$ build envelope.
     CoordinateOutOfBounds,
+    /// An unterminated tag grew past the 4 KiB cap (SLC-02).
+    TagTooLong,
 }
 
 /// Standalone `#![no_std]` ASCII float parser.
@@ -68,7 +70,13 @@ pub fn parse_f32_no_std(s: &str) -> Option<f32> {
         }
         let mut exp = 0i32;
         while i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9' {
-            exp = exp * 10 + (bytes[i] - b'0') as i32;
+            // SECURITY (SLC-01): untrusted exponent digits overflow i32
+            // (panic in debug/wasm, silent wrap in release). Clamp instead.
+            exp = exp.saturating_mul(10).saturating_add((bytes[i] - b'0') as i32);
+            if exp > 1000 {
+                exp = 1000;
+                break;
+            }
             i += 1;
         }
         let mut factor = 1.0f32;
@@ -314,6 +322,11 @@ impl ThreeMfXmlStreamParser {
                     self.tag_buffer.clear();
                 }
             } else if self.inside_tag {
+                // SECURITY (SLC-02): cap the tag buffer — an unterminated "<"
+                // must not grow it to the size of the whole input (OOM).
+                if self.tag_buffer.len() >= 4096 {
+                    return Err(ThreeMfParseError::TagTooLong);
+                }
                 self.tag_buffer.push(b);
             }
         }
@@ -478,5 +491,31 @@ mod tests {
         let mut parser = ThreeMfXmlStreamParser::new();
         let count = parser.feed_chunk(xml.as_bytes(), |_| {}).unwrap();
         assert_eq!(count, 1);
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use alloc::vec;
+
+    /// SLC-01: a huge exponent must not overflow i32 (panic in debug/wasm).
+    #[test]
+    fn huge_exponent_is_clamped_not_panic() {
+        let v = parse_f32_no_std("1e99999999999").unwrap();
+        assert!(v.is_finite() && v > 1e37, "clamped to ~1e38, no overflow: {v}");
+        let v = parse_f32_no_std("1e-99999999999").unwrap();
+        assert!(v >= 0.0 && v < 1e-37, "clamped toward zero, no overflow: {v}");
+        assert_eq!(parse_f32_no_std("1.5e3"), Some(1500.0));
+    }
+
+    /// SLC-02: an unterminated tag must hit the 4 KiB cap, not grow unbounded.
+    #[test]
+    fn unterminated_tag_hits_cap() {
+        let mut p = ThreeMfXmlStreamParser::new();
+        let mut chunk = vec![b'<'];
+        chunk.extend_from_slice(&[b'a'; 8192]);
+        let r = p.feed_chunk(&chunk, |_| {});
+        assert!(matches!(r, Err(ThreeMfParseError::TagTooLong)), "got {:?}", r);
     }
 }

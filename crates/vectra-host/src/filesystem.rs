@@ -376,11 +376,20 @@ impl VslabDiskRing {
         if count == 0 {
             return Ok(self.base_lba + self.head_block_idx);
         }
-        if self.used_blocks + count > self.ring_capacity_blocks {
+        // SECURITY (FW-13): count is media/caller-supplied; wrapping u32 math
+        // here would bypass the capacity check and index out of bounds below.
+        let used_after = self
+            .used_blocks
+            .checked_add(count)
+            .ok_or(StorageError::ArenaOutOfSpace)?;
+        if used_after > self.ring_capacity_blocks {
             return Err(StorageError::ArenaOutOfSpace);
         }
 
-        let start_lba = self.base_lba + self.head_block_idx;
+        let start_lba = self
+            .base_lba
+            .checked_add(self.head_block_idx)
+            .ok_or(StorageError::ArenaOutOfSpace)?;
 
         for _ in 0..count {
             let idx = self.head_block_idx as usize;

@@ -133,6 +133,12 @@ impl OverhangSupportPass {
             let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
             let z_min_mm = (tri.z_min_um() as f64) * 0.001;
 
+            // SECURITY (SLC-04): layer_height_mm <= 0 makes z_min/layer_height
+            // inf, `as u32` saturates to u32::MAX and the loop below would spawn
+            // ~4e9 beads (hang/OOM). Bail out (spawn nothing) instead.
+            if !layer_height_mm.is_finite() || layer_height_mm <= 0.0 {
+                continue;
+            }
             let max_layer = ((z_min_mm / layer_height_mm) as u32).saturating_sub(1);
             if max_layer == 0 {
                 continue;

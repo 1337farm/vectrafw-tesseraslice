@@ -3152,7 +3152,12 @@ function estLayerCount(zMin, zMax, h) {
 // Slicing badge text: exactly two lines — "slicing" over the model name
 // (extension stripped; long names fade out via the CSS gradient mask).
 function sliceBadgeText(name) {
-  return 'slicing\n' + String(name).replace(/\s*\(server default\)$/i, '').replace(/\.stl$/i, '');
+  const clean = String(name || '')
+    .replace(/\s*\([^)]*\)$/i, '')
+    .replace(/\.stl$/i, '')
+    .replace(/\.vir$/i, '')
+    .trim();
+  return 'slicing\n' + (clean || 'model');
 }
 if (typeof window !== 'undefined') {
   window.sliceBadgeText = sliceBadgeText;

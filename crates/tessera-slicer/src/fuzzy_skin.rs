@@ -115,8 +115,16 @@ impl FuzzySkinPass {
             let nx = -dy / l;
             let ny = dx / l;
 
+            // SECURITY (SLC-08): point_distance_mm <= 0 gives inf/negative ->
+            // `as usize` saturates to a huge value and the loop below pushes
+            // billions of vertices (hang/OOM). Clamp to a sane bound.
+            let point_distance_mm = if self.config.point_distance_mm.is_finite() && self.config.point_distance_mm > 1e-3 {
+                self.config.point_distance_mm
+            } else {
+                1.0
+            };
             let sub_divisions =
-                ((l / self.config.point_distance_mm).round_ties_even_or_floor() as usize).max(1);
+                (((l / point_distance_mm).round_ties_even_or_floor() as usize).max(1)).min(64);
             let ds = 1.0 / (sub_divisions as f64);
 
             for k in 0..sub_divisions {

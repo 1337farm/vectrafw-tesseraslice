@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>VectraFW / TesseraSlice Next-Gen Slicer & Thermal Dynamics HIL Visualizer</title>
   <style>
@@ -739,6 +742,7 @@
       display: inline-block; /* so the gradient mask clips the text, not the widget */
       white-space: pre-line;
       white-space: pre;
+      word-break: keep-all;
       text-align: center;
       line-height: 1.15;
       width: 21ch;
@@ -747,6 +751,7 @@
       min-height: 2.3em;
       max-height: 2.35em;
       font-variant-numeric: tabular-nums;
+      overflow: hidden;
     }
     /* Pulsing glow while a slice is actively streaming (slider thumbs + badge). */
     @keyframes pulseGlow {
@@ -937,7 +942,7 @@
       get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
     });
   </script>
-  <script src="./main.js?v=241" defer></script>
+  <script src="./main.js?v=245" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are

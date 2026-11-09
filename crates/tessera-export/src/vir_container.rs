@@ -684,7 +684,13 @@ impl<'a> VirStreamContainerReader<'a> {
 
         let layer_table_offset = header.layer_index_offset as u64;
         let expected_table_bytes = header.layer_count as u64 * 64;
-        if (data.len() as u64) < layer_table_offset + expected_table_bytes {
+        // SECURITY (CLI-01): header fields are untrusted. `layer_table_offset +
+        // expected_table_bytes` in u64 can wrap (e.g. offset near u64::MAX),
+        // defeating the length gate and panicking on `data[start..start+64]`.
+        let table_end = layer_table_offset
+            .checked_add(expected_table_bytes)
+            .ok_or(VirError::Truncated)?;
+        if (data.len() as u64) < table_end {
             return Err(VirError::Truncated);
         }
 
@@ -811,5 +817,25 @@ mod tests {
         footer(&mut b);
         let reader = VirReader::open(&b).expect("container passes size gates");
         assert_eq!(reader.packets_from(0), Err(VirError::InvalidLayerIndex));
+    }
+}
+
+#[cfg(test)]
+mod cli01_security_tests {
+    use super::*;
+    use alloc::vec;
+
+    /// CLI-01: a stream-container header with layer_index_offset near
+    /// u64::MAX must be rejected (Truncated), not wrap the bounds check and
+    /// panic on `data[start..start+64]`.
+    #[test]
+    fn stream_reader_offset_near_u64_max_is_rejected() {
+        let mut buf = vec![0u8; 64];
+        buf[0..4].copy_from_slice(b"VIR\x01");
+        buf[4..6].copy_from_slice(&1u16.to_le_bytes());
+        buf[8..12].copy_from_slice(&1u32.to_le_bytes());
+        buf[16..24].copy_from_slice(&(u64::MAX - 10).to_le_bytes());
+        let r = VirStreamContainerReader::open(&buf);
+        assert!(matches!(r, Err(VirError::Truncated)), "got {:?}", r.map(|_| ()));
     }
 }

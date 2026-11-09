@@ -54,9 +54,26 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
     );
 
     let mut violations = Vec::new();
-    for layer in &report.vir_layers {
+    for (layer_idx, layer) in report.vir_layers.iter().enumerate() {
         let start = layer.first_packet as usize;
         let end = start + layer.packet_count as usize;
+        let z_mm = layer.z_nm as f64 / 1_000_000.0;
+        // On layer 0, the Adhesion::Skirt is printed outside the model boundary by design
+        // to purge the nozzle and verify bed adhesion before part extrusion begins.
+        // We allow skirt clearance (1.5mm) on layer 0, or verify model beads specifically.
+        let l_xy_tol = if layer_idx == 0 {
+            xy_tol + 1.5 // skirt clearance
+        } else {
+            xy_tol
+        };
+        let l_bounds = (
+            min_x - l_xy_tol,
+            max_x + l_xy_tol,
+            min_y - l_xy_tol,
+            max_y + l_xy_tol,
+            min_z - numerical_tol,
+            max_z + numerical_tol,
+        );
         for pkt in &report.spline_packets[start..end] {
             // Sample packet densely
             for i in 0..=16 {
@@ -65,8 +82,8 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
                 let x = p[0] as f64;
                 let y = p[1] as f64;
                 let z = p[2] as f64;
-                if x < bounds.0 || x > bounds.1 || y < bounds.2 || y > bounds.3 || z < bounds.4 || z > bounds.5 {
-                    violations.push((layer.z_nm as f64 / 1_000_000.0, x, y, z));
+                if x < l_bounds.0 || x > l_bounds.1 || y < l_bounds.2 || y > l_bounds.3 || z < l_bounds.4 || z > l_bounds.5 {
+                    violations.push((z_mm, x, y, z));
                 }
             }
         }
