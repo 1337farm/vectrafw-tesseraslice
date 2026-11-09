@@ -387,3 +387,14 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 - `lean/TesseraSliceSpec.lean`: Formalized and proved 4 new invariant gaps (GAPs L6–L9: `anchored_skin_run_invariant`, `unmerged_role_boundary_leaves_hanging_endpoint`, `any_containment_unsound_bridges_cavity`, `even_odd_parity_excludes_hole_bridging`, `thermal_three_group_schedule_transitive`, and `floor_thickness_continuity`) in pure Lean 4 core (16 total theorems, 0 sorry, 0 admit).
 - `viewer/index.html`: Expanded `#playback-active-feature` to 184px (172px mobile) with 21ch monospace tabular-nums and `white-space: pre;` to prevent 3-line text wrapping and vertical layout jank. Verified `#btn-loop-toggle` presence, state reflection, and repeat playback. Bumped script cache-buster to `?v=241`.
 - `tools/verify_suite.rs`: Integrated `roof_bridge_and_floor`, `skin_anchoring`, and `lean_formal_specification` into the verification suite; 11/11 tests pass in 347s.
+
+## 2026-11-09 — Lean 4 Slicer Invariants, Zero-Alloc Lookahead & 3-Way Benchmark Suite (CLAIM-242 VERIFIED)
+
+- `lean/TesseraSliceSpec.lean`: Formalized and proved 5 new invariant gap domains (GAPs L10–L14: `concentric_insets_strictly_nested_nonintersecting`, `concentric_insets_adjacent_clearance_gap`, `scanline_segments_strictly_monotonic_are_disjoint`, `scanline_even_odd_parity_inside_segment`, `medial_axis_variable_width_coverage_exact`, `two_opt_swap_preserves_order_lock_soundness`, and `curvature_bounded_feedrate_prevents_centripetal_overshoot`) in pure Lean 4 core (29 total theorems, 0 sorry, 0 admit).
+- `crates/tessera-slicer/src/solid_layers.rs`: Implemented zero-allocation `SolidRegionClassifier::new_from_slices` and `build_classifier_from_slices`.
+- `crates/tessera-slicer/src/pipeline.rs` & `crates/vectra-cli/src/lib.rs`: Added `execute_full_layer_with_infill_supports_and_lookahead` borrowing lookahead slices `&[&[PolygonContour2D]]` directly from `all_contours`, eliminating 1688 deep vector clones per slice job; lazy `eff_contour_shrunk` eliminated perimeter cloning above layer 0.
+- `scripts/bench_tri_slicer.py`: Unified standalone benchmarking suite comparing `vectra-cli` vs `PrusaSlicer 2.9.2` vs `PrusaSlicer 3.0.0-alpha12` with direct Lean 4 formal specification checking and toolpath invariant validation. Report generated at `docs/audit/BENCHMARK_TRI_SLICER_2026-11-09.md`.
+
+## 2026-11-09 — Audit findings verification + final audit report (CLAIM-243 VERIFIED)
+
+- All 46 audit findings re-verified against current tree: 32 at-line, 14 shifted-but-present, 0 lost; 7 regex-misses manually corrected. Report: docs/audit/CODE_AUDIT_2026-11-09.md (register + issues log AUD-1..4 + P0-P3 roadmap + 9-item sign-off checklist). Red gate LIVE-01 (OOB print paths, 76 pts) recorded with repro. Gates: cargo check workspace exit 0; slicer lib 355/0; validate.sh ALL GREEN.
