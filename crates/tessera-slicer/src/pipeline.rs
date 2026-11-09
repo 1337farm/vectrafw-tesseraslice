@@ -65,7 +65,7 @@ const OVERHANG_NORMAL_Z_THRESHOLD: f32 = -0.7071;
 /// inside the letter's void) is depth 2. `holes_for_contour[i]` contains only the
 /// immediate void children of contour `i`, so skin generation subtracts the right
 /// region without treating nested solid islands as more holes.
-fn classify_contour_nesting(
+pub fn classify_contour_nesting(
     contours: &[PolygonContour2D],
 ) -> (Vec<usize>, Vec<Option<usize>>, Vec<Vec<PolygonContour2D>>) {
     let n = contours.len();
@@ -1684,9 +1684,28 @@ impl TesseraStreamingPipeline {
             }
 
             // Infill is strictly generated inside the inward-offset infill_boundary.
-            // Never fall back to outer perimeter or contour boundary (which causes solid skin
-            // scanlines to collide directly with perimeter walls in thin features) (CLAIM-221).
-            let effective_infill_poly = infill_boundary;
+            // When direct global offset fails due to miter-spike/collapse, fall back to insetting
+            // from the innermost perimeter wall (CLAIM-239). Never fall back to outer perimeter
+            // or contour boundary (which causes solid skin scanlines to collide directly with
+            // perimeter walls in thin features) (CLAIM-221).
+            let effective_infill_poly = infill_boundary.or_else(|| {
+                if !is_hole && !perimeters.is_empty() {
+                    let last_perm = perimeters.last().unwrap();
+                    let inner_w = self.profile.inner_wall_width_mm as f64;
+                    last_perm
+                        .offset_inward(0.5 * inner_w)
+                        .or_else(|| last_perm.offset_inward(0.25 * inner_w))
+                        .or_else(|| {
+                            crate::polygon_clipper::offset_polygon_contour(
+                                last_perm,
+                                -0.5 * inner_w,
+                                2.5,
+                            )
+                        })
+                } else {
+                    None
+                }
+            });
 
             let mut brick_schedule = [crate::tessera_vfa_and_brick::BrickPassSpec::default(); 8];
             let num_brick_specs =
@@ -2307,26 +2326,37 @@ impl TesseraStreamingPipeline {
                 None => &[],
             };
             for (island_idx, contour) in contours.iter().enumerate() {
+                // Skip hole contours (interior = void)
+                if depths[island_idx] % 2 == 1 {
+                    continue;
+                }
+                let island_holes = &holes_for_contour[island_idx];
                 // Use adaptive bridge width multiplier for better cooling and sag resistance
                 let bridge_width = (self.profile.inner_wall_width_mm as f64)
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
-                let bridge_beads = bridge_pass.generate_bridge_lines(
+                let bridge_beads = bridge_pass.generate_bridge_lines_with_holes(
                     contour,
+                    island_holes,
                     prev_slice,
                     z_mm,
                     h_mm,
                     bridge_width,
                 );
-                for (b_idx, bead) in bridge_beads.into_iter().enumerate() {
+                let mut prev_bridge_id: Option<crate::ecs_world::EntityId> = None;
+                for bead in bridge_beads {
                     let meta = PerimeterLoopComponent {
-                        island_id: 60_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
+                        island_id: 60_000 + (island_idx as u32),
                         layer_index,
                         concentric_ring_index: 253,
                         has_upper_neighbor: (layer_index + 1) < total_layers,
                         has_lower_neighbor: true,
                     };
                     // BROKEN-005 gate: `Bridge::` spans voids by design (exempt).
-                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
+                    let id = self.world.spawn_perimeter(meta, bead);
+                    if let Some(prev) = prev_bridge_id {
+                        self.world.add_constraint(prev, id);
+                    }
+                    prev_bridge_id = Some(id);
                 }
             }
         }

@@ -15,6 +15,15 @@ use crate::gyroid_infill::point_in_polygon;
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::{abs_f64, cos_f32, sin_f32, sqrt_f64, PI};
 
+#[inline]
+pub fn point_in_solid_parity(pt: [f64; 2], contours: &[PolygonContour2D]) -> bool {
+    let count = contours
+        .iter()
+        .filter(|c| point_in_polygon(pt, c))
+        .count();
+    count % 2 == 1
+}
+
 /// Configuration parameters for bridging detection and path generation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BridgeConfig {
@@ -71,6 +80,64 @@ impl BridgingPass {
         Self { config }
     }
 
+    /// Sorts spans by the 3-group thermal schedule:
+    /// 1. Initial sort by perpendicular scanline coordinate `c` (and `s0` tiebreaker).
+    /// 2. Split into 3 contiguous groups by index in c-sorted order:
+    ///    G1 (side-A third: lines `0..N/3`)
+    ///    G2 (side-B third: lines `2N/3..N`)
+    ///    G3 (middle third: lines `N/3..2N/3`)
+    /// 3. Inside each group, sort lines from shortest span to longest span.
+    /// 4. Output permutation: G1, then G2, then G3.
+    pub fn order_spans_thermally(mut spans: Vec<BridgeSpanSegment>) -> Vec<BridgeSpanSegment> {
+        let n = spans.len();
+        if n <= 1 {
+            return spans;
+        }
+        spans.sort_by(|a, b| {
+            a.c.partial_cmp(&b.c)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| a.s0.partial_cmp(&b.s0).unwrap_or(core::cmp::Ordering::Equal))
+        });
+
+        if n <= 2 {
+            spans.sort_by(|a, b| {
+                let len_a = (a.s1 - a.s0).abs();
+                let len_b = (b.s1 - b.s0).abs();
+                len_a
+                    .partial_cmp(&len_b)
+                    .unwrap_or(core::cmp::Ordering::Equal)
+                    .then_with(|| a.c.partial_cmp(&b.c).unwrap_or(core::cmp::Ordering::Equal))
+            });
+            return spans;
+        }
+
+        let n1 = n / 3;
+        let n2 = (2 * n) / 3;
+
+        let mut g1 = spans[0..n1].to_vec();
+        let mut g3 = spans[n1..n2].to_vec();
+        let mut g2 = spans[n2..n].to_vec();
+
+        let by_len_then_c = |a: &BridgeSpanSegment, b: &BridgeSpanSegment| {
+            let len_a = (a.s1 - a.s0).abs();
+            let len_b = (b.s1 - b.s0).abs();
+            len_a
+                .partial_cmp(&len_b)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| a.c.partial_cmp(&b.c).unwrap_or(core::cmp::Ordering::Equal))
+        };
+
+        g1.sort_by(by_len_then_c);
+        g2.sort_by(by_len_then_c);
+        g3.sort_by(by_len_then_c);
+
+        let mut ordered = Vec::with_capacity(n);
+        ordered.extend(g1);
+        ordered.extend(g2);
+        ordered.extend(g3);
+        ordered
+    }
+
     /// Evaluates candidate raster angles across `current_contour` over `previous_contours`
     /// to determine the shortest span axis.
     pub fn select_optimal_bridge_direction(
@@ -79,13 +146,35 @@ impl BridgingPass {
         previous_contours: &[PolygonContour2D],
         width_mm: f64,
     ) -> Option<BridgeDirectionEvaluation> {
+        self.select_optimal_bridge_direction_with_holes(
+            current_contour,
+            &[],
+            previous_contours,
+            width_mm,
+        )
+    }
+
+    /// Evaluates candidate raster angles across `current_contour` (accounting for `holes`)
+    /// over `previous_contours` to determine the shortest span axis.
+    pub fn select_optimal_bridge_direction_with_holes(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        previous_contours: &[PolygonContour2D],
+        width_mm: f64,
+    ) -> Option<BridgeDirectionEvaluation> {
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
 
         let mut best_eval: Option<BridgeDirectionEvaluation> = None;
 
         for &angle in &candidate_angles {
-            let spans =
-                self.collect_bridge_spans(current_contour, previous_contours, angle, width_mm);
+            let spans = self.collect_bridge_spans(
+                current_contour,
+                holes,
+                previous_contours,
+                angle,
+                width_mm,
+            );
             if spans.is_empty() {
                 continue;
             }
@@ -119,10 +208,12 @@ impl BridgingPass {
         best_eval
     }
 
-    /// Scans chords at `angle_rad` across `current_contour` and returns all unsupported bridge spans.
-    fn collect_bridge_spans(
+    /// Scans chords at `angle_rad` across `current_contour` (subtracting `holes`) and returns all
+    /// unsupported bridge spans supported by `previous_contours` under even-odd depth parity.
+    pub fn collect_bridge_spans(
         &self,
         current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
         previous_contours: &[PolygonContour2D],
         angle_rad: f64,
         spacing_mm: f64,
@@ -181,11 +272,81 @@ impl BridgingPass {
                 }
             }
 
+            if s_hits.len() % 2 != 0 {
+                c += spacing_mm;
+                continue;
+            }
+
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
+            let mut base_intervals = Vec::with_capacity(s_hits.len() / 2);
             for pair in s_hits.as_chunks::<2>().0 {
-                let s0 = pair[0];
-                let s1 = pair[1];
+                base_intervals.push((pair[0], pair[1]));
+            }
+
+            // Subtract all inner holes from the base intervals
+            if !holes.is_empty() && !base_intervals.is_empty() {
+                for hole in holes {
+                    let h_verts = hole.vertices.len();
+                    if h_verts < 3 {
+                        continue;
+                    }
+                    let mut hole_s_hits = Vec::new();
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hdenom = hc1 - hc0;
+                        if abs_f64(hdenom) > 1e-9 {
+                            let ht = (c - hc0) / hdenom;
+                            if (0.0..=1.0).contains(&ht) {
+                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                let hs = hix * ux + hiy * uy;
+                                if !hole_s_hits
+                                    .iter()
+                                    .any(|&prev: &f64| abs_f64(prev - hs) < 1e-4)
+                                {
+                                    hole_s_hits.push(hs);
+                                }
+                            }
+                        }
+                    }
+                    if hole_s_hits.len() % 2 != 0 {
+                        continue;
+                    }
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+
+                    let mut next_intervals = Vec::new();
+                    for &(int_s0, int_s1) in &base_intervals {
+                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        for h_pair in hole_s_hits.as_chunks::<2>().0 {
+                            let hs0 = h_pair[0];
+                            let hs1 = h_pair[1];
+                            let mut split = Vec::new();
+                            for &(cs0, cs1) in &current_sub {
+                                if hs1 <= cs0 || hs0 >= cs1 {
+                                    split.push((cs0, cs1));
+                                } else {
+                                    if hs0 > cs0 + 0.05 {
+                                        split.push((cs0, hs0));
+                                    }
+                                    if hs1 < cs1 - 0.05 {
+                                        split.push((hs1, cs1));
+                                    }
+                                }
+                            }
+                            current_sub = split;
+                        }
+                        next_intervals.extend(current_sub);
+                    }
+                    base_intervals = next_intervals;
+                }
+            }
+
+            for &(s0, s1) in &base_intervals {
                 let chord_len = s1 - s0;
                 if chord_len < self.config.min_span_length_mm {
                     continue;
@@ -202,9 +363,7 @@ impl BridgingPass {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
                     let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
-                    let supported = previous_contours
-                        .iter()
-                        .any(|prev| point_in_polygon(pt, prev));
+                    let supported = point_in_solid_parity(pt, previous_contours);
 
                     if !supported && !in_void {
                         in_void = true;
@@ -212,7 +371,10 @@ impl BridgingPass {
                     } else if supported && in_void {
                         in_void = false;
                         let span_len = s_curr - void_start_s;
-                        if span_len >= self.config.min_span_length_mm {
+                        if span_len >= self.config.min_span_length_mm
+                            && void_start_s > s0 + 0.05
+                            && s_curr < s1 - 0.05
+                        {
                             let p_start = [c * nx + void_start_s * ux, c * ny + void_start_s * uy];
                             let p_end = [c * nx + s_curr * ux, c * ny + s_curr * uy];
                             spans.push(BridgeSpanSegment {
@@ -220,6 +382,8 @@ impl BridgingPass {
                                 p1: p_end,
                                 s0: void_start_s,
                                 s1: s_curr,
+                                chord_s0: s0,
+                                chord_s1: s1,
                                 c,
                                 ux,
                                 uy,
@@ -239,8 +403,6 @@ impl BridgingPass {
 
     /// Detects unsupported bridge spans, chooses the shortest span axis, and emits
     /// anchored bridge lines tagged `"Bridge::Line"`.
-    /// Supports multi-pass bridging: first pass deposits every-N lines for cooling,
-    /// second pass fills the gaps with interlocking lines.
     pub fn generate_bridge_lines(
         &self,
         current_contour: &PolygonContour2D,
@@ -249,50 +411,61 @@ impl BridgingPass {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
-        let Some(best_dir) =
-            self.select_optimal_bridge_direction(current_contour, previous_contours, width_mm)
-        else {
+        self.generate_bridge_lines_with_holes(
+            current_contour,
+            &[],
+            previous_contours,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+        )
+    }
+
+    /// Detects unsupported bridge spans subtracting `holes`, chooses the shortest span axis,
+    /// orders spans thermally (shortest-to-longest in 3 groups: Side A, Side B, Middle),
+    /// and emits anchored bridge lines tagged `"Bridge::Line"` with serpentine direction alternation.
+    pub fn generate_bridge_lines_with_holes(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        previous_contours: &[PolygonContour2D],
+        z_mm: f64,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let Some(best_dir) = self.select_optimal_bridge_direction_with_holes(
+            current_contour,
+            holes,
+            previous_contours,
+            width_mm,
+        ) else {
             return Vec::new();
         };
 
         let spans = self.collect_bridge_spans(
             current_contour,
+            holes,
             previous_contours,
             best_dir.angle_rad,
             width_mm,
         );
 
-        let mut beads = Vec::with_capacity(spans.len() * 2);
-        let anchor = self.config.anchor_length_mm;
+        let ordered_spans = Self::order_spans_thermally(spans);
 
-        // Calculate bridge line width (can be different from perimeter width)
+        let mut beads = Vec::with_capacity(ordered_spans.len());
+        let anchor = self.config.anchor_length_mm;
         let bridge_width = width_mm * (self.config.flow_ratio as f64);
 
-        // Multi-pass bridging: first pass deposits every-N lines for cooling
-        if self.config.multi_pass && self.config.first_pass_stride > 1 {
-            let stride = self.config.first_pass_stride as usize;
-            for (span_idx, span) in spans.iter().enumerate() {
-                if span_idx % stride != 0 {
-                    continue; // Skip this span on first pass
-                }
-                beads.push(self.create_bridge_bead(span, anchor, z_mm, layer_height_mm, bridge_width));
-            }
-        } else {
-            // Single pass or stride=1: generate all spans
-            for span in &spans {
-                beads.push(self.create_bridge_bead(span, anchor, z_mm, layer_height_mm, bridge_width));
-            }
-        }
-
-        // Second pass: fill in the gaps with interlocking lines
-        if self.config.multi_pass && self.config.second_pass && self.config.first_pass_stride > 1 {
-            let stride = self.config.first_pass_stride as usize;
-            for (span_idx, span) in spans.iter().enumerate() {
-                if span_idx % stride == 0 {
-                    continue; // Already printed in first pass
-                }
-                beads.push(self.create_bridge_bead(span, anchor, z_mm, layer_height_mm, bridge_width));
-            }
+        for (idx, span) in ordered_spans.iter().enumerate() {
+            let reversed = idx % 2 == 1; // Serpentine alternation
+            beads.push(self.create_bridge_bead(
+                span,
+                anchor,
+                z_mm,
+                layer_height_mm,
+                bridge_width,
+                reversed,
+            ));
         }
 
         beads
@@ -306,9 +479,10 @@ impl BridgingPass {
         z_mm: f64,
         layer_height_mm: f64,
         bridge_width: f64,
+        reversed: bool,
     ) -> ExtrusionBeadComponent {
-        let s_start_anchored = span.s0 - anchor;
-        let s_end_anchored = span.s1 + anchor;
+        let s_start_anchored = (span.s0 - anchor).max(span.chord_s0);
+        let s_end_anchored = (span.s1 + anchor).min(span.chord_s1);
 
         let p_start = [
             span.c * span.nx + s_start_anchored * span.ux,
@@ -319,18 +493,24 @@ impl BridgingPass {
             span.c * span.ny + s_end_anchored * span.uy,
         ];
 
+        let (v0, v1) = if reversed {
+            (p_end, p_start)
+        } else {
+            (p_start, p_end)
+        };
+
         ExtrusionBeadComponent {
             vertices: vec![
                 BeadVertex {
-                    x: p_start[0],
-                    y: p_start[1],
+                    x: v0[0],
+                    y: v0[1],
                     z: z_mm,
                     width_mm: bridge_width,
                     height_mm: layer_height_mm,
                 },
                 BeadVertex {
-                    x: p_end[0],
-                    y: p_end[1],
+                    x: v1[0],
+                    y: v1[1],
                     z: z_mm,
                     width_mm: bridge_width,
                     height_mm: layer_height_mm,
@@ -342,11 +522,14 @@ impl BridgingPass {
     }
 }
 
-struct BridgeSpanSegment {
+#[derive(Clone, Debug)]
+pub struct BridgeSpanSegment {
     pub p0: [f64; 2],
     pub p1: [f64; 2],
     pub s0: f64,
     pub s1: f64,
+    pub chord_s0: f64,
+    pub chord_s1: f64,
     pub c: f64,
     pub ux: f64,
     pub uy: f64,
@@ -399,12 +582,13 @@ mod tests {
         for line in &bridge_lines {
             assert_eq!(line.role_tag, "Bridge::Line");
             assert_eq!(line.vertices.len(), 2);
-            // Verify anchor: line start X is < 100.0 (anchored into pillar 1)
-            // and line end X is > 110.0 (anchored into pillar 2)
+            // Verify anchor: one endpoint is < 100.0 (anchored into pillar 1)
+            // and the other is > 110.0 (anchored into pillar 2), supporting serpentine direction
             let x0 = line.vertices[0].x;
             let x1 = line.vertices[1].x;
-            assert!(x0 < 100.0, "Start must be anchored into pillar 1");
-            assert!(x1 > 110.0, "End must be anchored into pillar 2");
+            let (min_x, max_x) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+            assert!(min_x < 100.0, "Endpoint must be anchored into pillar 1");
+            assert!(max_x > 110.0, "Endpoint must be anchored into pillar 2");
         }
     }
 }

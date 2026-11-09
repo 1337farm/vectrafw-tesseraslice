@@ -154,16 +154,17 @@ impl TravelPlanner {
         total
     }
 
-    /// Roles whose relative order is load-bearing (monotonic skin sweeps and perimeter loops).
+    /// Roles whose relative order is load-bearing (monotonic skin sweeps, perimeter loops, and thermal bridge passes).
     /// Consecutive beads of the same such role family are kept together as one chain that may only
     /// be traversed whole.
     fn is_order_locked(role: &str) -> bool {
-        role.starts_with("Skin::") || role.starts_with("Perimeter::")
+        role.starts_with("Skin::") || role.starts_with("Perimeter::") || role.starts_with("Bridge::")
     }
 
     fn shares_order_lock(role_a: &str, role_b: &str) -> bool {
         (role_a.starts_with("Skin::") && role_b.starts_with("Skin::"))
             || (role_a.starts_with("Perimeter::") && role_b.starts_with("Perimeter::"))
+            || (role_a.starts_with("Bridge::") && role_b.starts_with("Bridge::"))
     }
 
     /// A bead can have its travel direction flipped only if it is an open polyline.
@@ -186,7 +187,9 @@ impl TravelPlanner {
             }
             let chunk = &beads[i..j];
             let is_perim_chain = chunk.iter().any(|b| b.role_tag.starts_with("Perimeter::"));
-            let reversible = !is_perim_chain && chunk.iter().all(Self::bead_reversible);
+            let is_bridge_chain = chunk.iter().any(|b| b.role_tag.starts_with("Bridge::"));
+            let reversible =
+                !is_perim_chain && !is_bridge_chain && chunk.iter().all(Self::bead_reversible);
             units.push(Unit {
                 beads: chunk.to_vec(),
                 reversible,
