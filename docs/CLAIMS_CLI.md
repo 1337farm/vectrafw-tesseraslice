@@ -35,6 +35,34 @@ claims <command> [options]
   ./claims_cli show CLAIM-022
   ```
 
+* `add <CLAIM-ID> <TITLE> --status STATUS --date DATE [--author AUTHOR] [--files FILES]`
+  Append a new claim entry. This is the ONLY way to add a claim — agents must
+  never edit the ledger by hand. `CLAIM-ID` must be `CLAIM-<n>`; pick the next
+  unused number (see `list`). The append is validated and written atomically.
+
+  ```bash
+  ./claims_cli add CLAIM-999 'Short imperative title' \
+    --status CLAIMED --date 2026-11-06 --author AUTO \
+    --files 'crates/tessera-slicer/src/pipeline.rs,docs/README.md'
+  ```
+
+* `verify <CLAIM-ID> --date DATE [--note NOTE]`
+  Append a dated verification addendum beneath a `CLAIMED` claim (flips it to
+  `VERIFIED` in practice). Existing entries are never modified — the addendum
+  is appended underneath.
+
+  ```bash
+  ./claims_cli verify CLAIM-999 --date 2026-11-06 --note 'Tests pass, gate green'
+  ```
+
+* `check`
+  Validate ledger integrity: duplicate claim IDs and entries missing a
+  `**Status**` line. Exits non-zero on failure. Run this after any append.
+
+  ```bash
+  ./claims_cli check
+  ```
+
 * `stale <days>`
   List claims that are still `CLAIMED`. The `days` argument is parsed for future date comparison; current implementation lists all `CLAIMED` entries.
 

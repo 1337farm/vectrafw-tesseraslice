@@ -7,7 +7,6 @@
 - [VFA Architecture](architecture/vfa.md) - Vector Field Algorithm reference architecture
 - [System Architecture](architecture/System%20Architecture%20Specification_%20Bare-Metal%20Multi-Core%20Rust%20Control%20Stack%20&%20Out-of-Core%20Streaming%20Slicer%20(Flashforge%20Adventurer%205M%20Target).txt) - Bare-metal multi-core architecture
 - [Technical White Paper](architecture/Technical%20White%20Paper_%20VectraFW%20&%20TesseraSlice%20Control%20Stack%20Architecture.txt) - Control stack architecture
-- [VFA Architecture](architecture/vfa.md) - Vector Field Algorithm reference
 
 ### Audit & Compliance
 - [Layer Audit](audit/LAYER_AUDIT_VS_SLICERS.md) - Layer-by-layer comparison vs PrusaSlicer/OrcaSlicer
@@ -17,11 +16,10 @@
 - [Hardware Reference](audit/Flashforge%20Adventurer%205M%20(AD5M%20Non-Pro)%20Audited%20Hardware%20Reference%20Report.txt) - Hardware reference report
 
 ### Development
-- [Claims Ledger](development/CLAIMS_LEDGER.md) - Immutable work claims (20 claims)
-- [Work Log](development/WORK_LOG.md) - Detailed technical implementation log (589 lines)
+- [Claims Ledger](development/CLAIMS_LEDGER.md) - Append-only work claims (query/append via [claims_cli](CLAIMS_CLI.md))
+- [Work Log](development/WORK_LOG.md) - Team coordination / dated implementation log
 - [Implementation Plan](development/IMPLEMENTATION_PLAN.md) - Fix 10 high-impact defects
 - [Implementation Summary](development/IMPLEMENTATION_SUMMARY.md) - Implementation overview
-- [Implementation Plan](development/IMPLEMENTATION_PLAN.md) - Detailed implementation plan
 - [Roadmap](development/ROADMAP.md) - Prioritized engineering TODO list
 - [Kickoff](development/KICKOFF.md) - Kickoff document with task references
 - [Original Request](development/ORIGINAL_REQUEST.md) - Original request specification
@@ -39,8 +37,8 @@
 
 | Document | Purpose |
 |----------|---------|
-| [WORK_LOG.md](development/WORK_LOG.md) | Complete technical implementation log (589 lines) |
-| [CLAIMS_LEDGER.md](development/CLAIMS_LEDGER.md) | Immutable work claims (20 claims) |
+| [WORK_LOG.md](development/WORK_LOG.md) | Dated team-coordination implementation log |
+| [CLAIMS_LEDGER.md](development/CLAIMS_LEDGER.md) | Append-only work claims |
 | [FINAL_AUDIT_SUMMARY.md](audit/FINAL_AUDIT_SUMMARY.md) | High-level audit findings |
 | [IMPLEMENTATION_SUMMARY.md](development/IMPLEMENTATION_SUMMARY.md) | Implementation overview |
 | [LAYER_AUDIT_VS_SLICERS.md](audit/LAYER_AUDIT_VS_SLICERS.md) | Layer-by-layer comparison vs PrusaSlicer/OrcaSlicer |
@@ -54,7 +52,7 @@
 export PATH=/home/dan/.cargo/bin:$PATH
 cargo build -p tessera-slicer -p vectra-cli --release
 
-# Test (900+ tests)
+# Fast gate (slicer + CLI regression tests)
 cargo test -p tessera-slicer -p vectra-cli
 
 # Full audit on Benchy
@@ -112,7 +110,7 @@ AdaptiveWidthConfig {
 ## Test Commands
 
 ```bash
-# Full test suite (900+ tests)
+# Fast gate (slicer + CLI regression tests)
 export PATH=/home/dan/.cargo/bin:$PATH
 cargo test -p tessera-slicer -p vectra-cli
 
