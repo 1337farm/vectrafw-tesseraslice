@@ -2626,5 +2626,33 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 - `cargo test --release -p tessera-slicer --lib`: 355 passed, 0 failed.
 - `./tools/verify_suite --all`: 7/7 PASSED.
 
+### CLAIM-236: Lean 4 Formal Gap Analysis, 5-Point Invariant Remediation, and Contract Verification
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/brick_stack_plugin.rs`, `crates/tessera-slicer/src/ecs_world.rs`, `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/wall_solid_bond.rs`, `crates/vectra-cli/src/lib.rs`, `tools/print_guardian.rs`, `docs/audit/LEAN4_FORMAL_VERIFICATION.md`
+**Description**: Identified and remediated five concrete logic and edge-case gaps (`GAP-L1` through `GAP-L5`) exposed by modeling `tessera-slicer` in Lean 4 (`TesseraSliceSpec.lean` v2), expanded the mechanized Lean 4 counterexample and soundness proofs, added executable contract tests, and documented the complete verification specification:
+1. **`GAP-L1` — Terminal Layer (`L = N - 1`) Half-Brick Column Continuity & Stagger Ratio Height (`brick_stack_plugin.rs`)**:
+   - Proved in Lean 4 (`terminal_cap_only_leaves_air_gap` & `brick_column_exact_adjoining_and_partition`) that converting the terminal layer's odd ring in-place into `BrickTopFlushHalf` without spawning the lower-seam-straddling `BrickStaggeredFull` course left a `1.0 * h` vertical air gap `[(N - 2 + r)h, (N - 1 + r)h]` above layer `N - 2`.
+   - Updated `BrickStackPerimeterPass::run_pass` on `!meta.has_upper_neighbor && meta.has_lower_neighbor` to emit both the lower-seam-straddling `Perimeter::BrickStaggeredFull` course `[(N - 2 + r)h, (N - 1 + r)h]` and the flush top cap `Perimeter::BrickTopFlushHalf` `[(N - 1 + r)h, N*h]` with height `(1.0 - self.z_stagger_ratio) * h`, ordered by `PrintOrderConstraint` (`even_ring -> staggered_id -> cap_entity_id`), and updated `process_layer` to scale top-cap height by `1.0 - self.z_stagger_ratio`.
+2. **`GAP-L2` — Multi-Wall (`perimeter_count >= 3`) Adjacency Constraints (`ring - 1` & `ring + 1`) (`brick_stack_plugin.rs`)**:
+   - Proved in Lean 4 (`brick_dag_tier_strictly_increasing`) that the 4-tier hierarchy `oddBase(0) < evenWall(1) < oddStraddle(2) < oddTopCap(3)` strictly increases along every constraint edge.
+   - Wired `PrintOrderConstraint` edges between each odd `ring` and all adjacent even rings in `ring - 1` (`outer_key`), `ring + 1` (`inner_key`), and `0` (`ring0_key`) on both Layer 0 and Layers `L >= 1`.
+3. **`GAP-L3` — Sound Bolzano 1-Sample Segment Clipping & Edge AABB Pre-Filter (`pipeline.rs`)**:
+   - Proved in Lean 4 (`three_point_shortcut_unsound` & `zero_crossings_single_sample_exact`) that testing `contains(a) && contains(b) && contains(mid)` before `boundary_parameters` misses off-center internal voids (`t in (0, 0.5)` or `t in (0.5, 1)`), whereas once `boundary_parameters` returns empty, a single midpoint test `contains(mid)` is both necessary and sufficient.
+   - Added 4-comparison X/Y AABB edge pre-rejection to `SolidRegion::boundary_parameters` and updated `clip_segment_exact` to evaluate `boundary_parameters` first and perform a single midpoint containment check when `ts.is_empty()`.
+4. **`GAP-L4` — Quintic B-Spline Midpoint & Linear Chord Clamping (`BROKEN-004`, `pipeline.rs`)**:
+   - Proved in Lean 4 (`quintic_c5_only_clamp_can_overshoot_midpoint` & `linear_chord_clamp_bounded_on_unit_interval`) that adjusting only `c0` and `c5` allows `P(0.5)` to bow outside `[b_min - eps, b_max + eps]`, whereas linearizing clamped packets to `[x0_clamped, x1_clamped - x0_clamped, 0, 0, 0, 0]` guarantees `P(u) in [b_min - eps, b_max + eps]` for all `u in [0, 1]`.
+   - Updated the `BROKEN-004` final gate in `pipeline.rs` to check `P(0)`, `P(0.5)`, and `P(1)` on both X and Y and linearize any out-of-bounds axis to its clamped chord.
+5. **`GAP-L5` — Kahn's Topological Sort Deduplication & `O(V)` Cycle Recovery (`ecs_world.rs`)**:
+   - Updated `EcsWorld::topological_sort_entities` to check `ordered.len() < in_degree.len()` and collect remaining cycle nodes directly from `in_degree` entries with `deg > 0` in `O(V)`.
+6. **Contract Tests, Print Guardian Cross-Reference, & Warning-Free CLI (`wall_solid_bond.rs`, `LEAN4_FORMAL_VERIFICATION.md`, `vectra-cli/src/lib.rs`, `print_guardian.rs`)**:
+   - Extended `test_brick_columns_chain_vertically_with_no_pocket` across all 10 layers (`0..10`, including terminal layer `L = 9`) and expanded `test_lean_formal_invariants_contract` with unit tests for `GAP-L1` through `GAP-L4`.
+   - Documented the full Lean 4 formalization in `docs/audit/LEAN4_FORMAL_VERIFICATION.md` and silenced the 5 `dead_code` warnings in `crates/vectra-cli/src/lib.rs`.
+**Verification**:
+- `cargo test --release -p tessera-slicer --lib`: 355 passed, 0 failed.
+- `./tools/verify_suite --all`: 7/7 PASSED.
+
+
 
 

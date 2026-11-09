@@ -353,7 +353,7 @@ impl EdgeGrid {
 /// the dominant slicing cost. Bounds now reject most contours up front, and the
 /// boundary band is only evaluated for points the even-odd test already placed
 /// outside the solid.
-struct SolidRegion<'a> {
+pub(crate) struct SolidRegion<'a> {
     contours: &'a [PolygonContour2D],
     bounds: Vec<ContourBounds>,
     grid: EdgeGrid,
@@ -363,8 +363,8 @@ struct SolidRegion<'a> {
 }
 
 impl<'a> SolidRegion<'a> {
-    #[cfg(test)]
-    fn new(contours: &'a [PolygonContour2D]) -> Self {
+    #[allow(dead_code)]
+    pub(crate) fn new(contours: &'a [PolygonContour2D]) -> Self {
         let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
         Self {
             contours,
@@ -431,10 +431,21 @@ impl<'a> SolidRegion<'a> {
         if first > last {
             return Vec::new();
         }
+        let seg_min_x = a[0].min(b[0]) - 1e-6;
+        let seg_max_x = a[0].max(b[0]) + 1e-6;
+        let seg_min_y = a[1].min(b[1]) - 1e-6;
+        let seg_max_y = a[1].max(b[1]) + 1e-6;
         let mut ts = Vec::new();
         for band in first..=last {
             for &idx in &grid.bands[band as usize] {
                 let (p, q) = grid.edges[idx as usize];
+                if p[0].max(q[0]) < seg_min_x
+                    || p[0].min(q[0]) > seg_max_x
+                    || p[1].max(q[1]) < seg_min_y
+                    || p[1].min(q[1]) > seg_max_y
+                {
+                    continue;
+                }
                 if let Some(t) = segment_intersection_t(a, b, p, q) {
                     ts.push(t);
                 }
@@ -562,22 +573,20 @@ fn segment_intersection_t(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) ->
 /// Clips a segment by splitting it at contour crossings and keeping the solid
 /// intervals. This is exact (no fixed subdivision depth), so it neither walks a
 /// full 2^7 tree per segment nor misses features narrower than the sampling step.
-fn clip_segment_exact(
+pub(crate) fn clip_segment_exact(
     a: BeadVertex,
     b: BeadVertex,
     region: &SolidRegion<'_>,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
 ) {
-    let mid = interpolate_vertex(&a, &b, 0.5);
-    if region.contains([a.x, a.y], false)
-        && region.contains([b.x, b.y], false)
-        && region.contains([mid.x, mid.y], false)
-    {
-        out.push((a, b));
+    let mut ts = region.boundary_parameters([a.x, a.y], [b.x, b.y]);
+    if ts.is_empty() {
+        let mid = interpolate_vertex(&a, &b, 0.5);
+        if region.contains([mid.x, mid.y], false) {
+            out.push((a, b));
+        }
         return;
     }
-
-    let mut ts = region.boundary_parameters([a.x, a.y], [b.x, b.y]);
     ts.push(0.0);
     ts.push(1.0);
     ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
@@ -2748,43 +2757,54 @@ impl TesseraStreamingPipeline {
                 continue;
             }
             let mut clamped = false;
-            // Clamp X at u=0 (c0 = poly_x[0])
+            // Clamp X: check endpoints and midpoint against [bbox_min_x - BBOX_EPS_MM, bbox_max_x + BBOX_EPS_MM]
+            const POW_HALF: [f64; 6] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125];
             let x0 = p.poly_x[0] as f64;
-            if x0 < bbox_min_x - BBOX_EPS_MM {
-                p.poly_x[0] = (bbox_min_x - BBOX_EPS_MM) as f32;
-                clamped = true;
-            } else if x0 > bbox_max_x + BBOX_EPS_MM {
-                p.poly_x[0] = (bbox_max_x + BBOX_EPS_MM) as f32;
-                clamped = true;
-            }
-            // Clamp X at u=1 (sum of all coeffs). Adjust poly_x[5] to bring P(1) in bounds.
             let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
-            if x1 < bbox_min_x - BBOX_EPS_MM {
-                let deficit = (bbox_min_x - BBOX_EPS_MM) - x1;
-                p.poly_x[5] = (p.poly_x[5] as f64 + deficit) as f32;
-                clamped = true;
-            } else if x1 > bbox_max_x + BBOX_EPS_MM {
-                let excess = x1 - (bbox_max_x + BBOX_EPS_MM);
-                p.poly_x[5] = (p.poly_x[5] as f64 - excess) as f32;
+            let x_mid: f64 = p
+                .poly_x
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| (c as f64) * POW_HALF[i])
+                .sum();
+            let min_x = bbox_min_x - BBOX_EPS_MM;
+            let max_x = bbox_max_x + BBOX_EPS_MM;
+            if x0 < min_x || x0 > max_x || x1 < min_x || x1 > max_x || x_mid < min_x || x_mid > max_x {
+                let x0_clamped = x0.clamp(min_x, max_x);
+                let x1_clamped = x1.clamp(min_x, max_x);
+                p.poly_x = [
+                    x0_clamped as f32,
+                    (x1_clamped - x0_clamped) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ];
                 clamped = true;
             }
+
             // Same for Y
             let y0 = p.poly_y[0] as f64;
-            if y0 < bbox_min_y - BBOX_EPS_MM {
-                p.poly_y[0] = (bbox_min_y - BBOX_EPS_MM) as f32;
-                clamped = true;
-            } else if y0 > bbox_max_y + BBOX_EPS_MM {
-                p.poly_y[0] = (bbox_max_y + BBOX_EPS_MM) as f32;
-                clamped = true;
-            }
             let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
-            if y1 < bbox_min_y - BBOX_EPS_MM {
-                let deficit = (bbox_min_y - BBOX_EPS_MM) - y1;
-                p.poly_y[5] = (p.poly_y[5] as f64 + deficit) as f32;
-                clamped = true;
-            } else if y1 > bbox_max_y + BBOX_EPS_MM {
-                let excess = y1 - (bbox_max_y + BBOX_EPS_MM);
-                p.poly_y[5] = (p.poly_y[5] as f64 - excess) as f32;
+            let y_mid: f64 = p
+                .poly_y
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| (c as f64) * POW_HALF[i])
+                .sum();
+            let min_y = bbox_min_y - BBOX_EPS_MM;
+            let max_y = bbox_max_y + BBOX_EPS_MM;
+            if y0 < min_y || y0 > max_y || y1 < min_y || y1 > max_y || y_mid < min_y || y_mid > max_y {
+                let y0_clamped = y0.clamp(min_y, max_y);
+                let y1_clamped = y1.clamp(min_y, max_y);
+                p.poly_y = [
+                    y0_clamped as f32,
+                    (y1_clamped - y0_clamped) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ];
                 clamped = true;
             }
             if clamped {

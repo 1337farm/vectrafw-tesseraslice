@@ -79,78 +79,110 @@ impl BrickStackPerimeterPass {
         }
 
         for (entity_id, meta) in target_entities {
-            let Some(bead) = world.beads.get_mut(&entity_id) else {
-                continue;
-            };
+            let mut terminal_straddle_id: Option<EntityId> = None;
+            let mut straddle_bead: Option<ExtrusionBeadComponent> = None;
 
-            if bead.role_tag.starts_with("Perimeter::Brick")
-                || bead.role_tag.starts_with("Perimeter::Hole")
             {
-                continue;
+                let Some(bead) = world.beads.get_mut(&entity_id) else {
+                    continue;
+                };
+
+                if bead.role_tag.starts_with("Perimeter::Brick")
+                    || bead.role_tag.starts_with("Perimeter::Hole")
+                {
+                    continue;
+                }
+
+                if !meta.has_lower_neighbor {
+                    // Layer 0 base: gate-safe half-height course extruded upward from the
+                    // plate (spans [0, ratio*h]). Every same-layer bead stays at or below
+                    // the nominal layer plane so the nozzle-cone safety gate (fault 0x301)
+                    // never rejects subsequent passes sharing the same 1 mm horizon cell.
+                    for v in &mut bead.vertices {
+                        let h_orig = v.height_mm;
+                        let h_base = h_orig * self.z_stagger_ratio;
+                        v.z -= h_orig - h_base;
+                        v.height_mm = h_base;
+                    }
+                    bead.role_tag = "Perimeter::BrickBaseHalf";
+                } else if !meta.has_upper_neighbor {
+                    // Terminal top layer: an unraised half-height cap course flush with the
+                    // part's top surface. Also clone the bead to spawn the lower-seam-straddling
+                    // course [(N-2+r)*h, (N-1+r)*h] below it, closing the vertical air gap.
+                    straddle_bead = Some(bead.clone());
+                    for v in &mut bead.vertices {
+                        v.height_mm *= 1.0 - self.z_stagger_ratio;
+                    }
+                    bead.role_tag = "Perimeter::BrickTopFlushHalf";
+                } else {
+                    // Intermediate layer: drop the full-height ring by (1 - ratio) * h
+                    // to straddle the LOWER seam plane ([(L-1+ratio)h, (L+ratio)h]).
+                    // The course lands on the previous odd course (or L0's half
+                    // course), chaining the half-bond column with no unbonded
+                    // pocket — and never rises above its own layer plane, so the
+                    // nozzle-cone safety gate (fault 0x301) still passes. Raising
+                    // here (as before) double-staggered with the weaver and left
+                    // whole odd columns floating a slab too high.
+                    for v in &mut bead.vertices {
+                        v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
+                    }
+                    bead.role_tag = "Perimeter::BrickStaggeredFull";
+                }
             }
 
-            if !meta.has_lower_neighbor {
-                // Layer 0 base: gate-safe half-height course extruded upward from the
-                // plate (spans [0, ratio*h]). Every same-layer bead stays at or below
-                // the nominal layer plane so the nozzle-cone safety gate (fault 0x301)
-                // never rejects subsequent passes sharing the same 1 mm horizon cell.
-                for v in &mut bead.vertices {
-                    let h_orig = v.height_mm;
-                    let h_base = h_orig * self.z_stagger_ratio;
-                    v.z -= h_orig - h_base;
-                    v.height_mm = h_base;
-                }
-                bead.role_tag = "Perimeter::BrickBaseHalf";
-            } else if !meta.has_upper_neighbor {
-                // Terminal top layer: an unraised half-height cap course flush with the
-                // part's top surface, continuous with the odd column rising from below —
-                // matching `plan_interlocking_brick_layer`'s terminal rule
-                // (z = base_z, h = 0.5h). The bead shrinks downward from the unchanged
-                // nozzle plane, so the nozzle never dips below the printed surface.
-                for v in &mut bead.vertices {
-                    v.height_mm *= self.z_stagger_ratio;
-                }
-                bead.role_tag = "Perimeter::BrickTopFlushHalf";
-            } else {
-                // Intermediate layer: drop the full-height ring by (1 - ratio) * h
-                // to straddle the LOWER seam plane ([(L-1+ratio)h, (L+ratio)h]).
-                // The course lands on the previous odd course (or L0's half
-                // course), chaining the half-bond column with no unbonded
-                // pocket — and never rises above its own layer plane, so the
-                // nozzle-cone safety gate (fault 0x301) still passes. Raising
-                // here (as before) double-staggered with the weaver and left
-                // whole odd columns floating a slab too high.
-                for v in &mut bead.vertices {
+            if let Some(mut sb) = straddle_bead {
+                for v in &mut sb.vertices {
                     v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
                 }
-                bead.role_tag = "Perimeter::BrickStaggeredFull";
+                sb.role_tag = "Perimeter::BrickStaggeredFull";
+                let s_id = world.spawn_perimeter(meta.clone(), sb);
+                // Enforce that the lower-seam-straddling course prints BEFORE the flush top cap!
+                world.add_constraint(s_id, entity_id);
+                terminal_straddle_id = Some(s_id);
             }
 
-            let outer_key = (
+            // Collect all adjacent even ring entities (ring - 1, ring + 1, ring 0)
+            let mut adjacent_even_ids: Vec<EntityId> = Vec::new();
+            if meta.concentric_ring_index > 0 {
+                let outer_key = (
+                    meta.island_id,
+                    meta.layer_index,
+                    meta.concentric_ring_index - 1,
+                );
+                if let Some(ids) = ring_lookup.get(&outer_key) {
+                    adjacent_even_ids.extend(ids);
+                }
+            }
+            let inner_key = (
                 meta.island_id,
                 meta.layer_index,
-                meta.concentric_ring_index - 1,
+                meta.concentric_ring_index + 1,
             );
+            if let Some(ids) = ring_lookup.get(&inner_key) {
+                adjacent_even_ids.extend(ids);
+            }
             let ring0_key = (
                 meta.island_id,
                 meta.layer_index,
                 0,
             );
+            if let Some(ids) = ring_lookup.get(&ring0_key) {
+                adjacent_even_ids.extend(ids);
+            }
+
+            let mut deduped_even_ids: Vec<EntityId> = Vec::new();
+            for id in adjacent_even_ids {
+                if id != entity_id && !deduped_even_ids.contains(&id) {
+                    deduped_even_ids.push(id);
+                }
+            }
+
             if !meta.has_lower_neighbor {
                 // Layer 0: gate-safe half-height first course (0 .. ratio*h)
                 // prints before the full-height outer wall (0 .. h) and preceding ring.
-                if let Some(outer_ids) = ring_lookup.get(&outer_key) {
-                    for &outer_id in outer_ids {
-                        if outer_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == entity_id && c.successor == outer_id) {
-                            world.add_constraint(entity_id, outer_id);
-                        }
-                    }
-                }
-                if let Some(ring0_ids) = ring_lookup.get(&ring0_key) {
-                    for &ring0_id in ring0_ids {
-                        if ring0_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == entity_id && c.successor == ring0_id) {
-                            world.add_constraint(entity_id, ring0_id);
-                        }
+                for even_id in deduped_even_ids {
+                    if !world.order_constraints.iter().any(|c| c.predecessor == entity_id && c.successor == even_id) {
+                        world.add_constraint(entity_id, even_id);
                     }
                 }
             } else {
@@ -158,17 +190,13 @@ impl BrickStackPerimeterPass {
                 // before the lower-seam-straddling brick
                 // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
                 // wall's lower half and the odd course below.
-                if let Some(outer_ids) = ring_lookup.get(&outer_key) {
-                    for &outer_id in outer_ids {
-                        if outer_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == outer_id && c.successor == entity_id) {
-                            world.add_constraint(outer_id, entity_id);
-                        }
+                for even_id in deduped_even_ids {
+                    if !world.order_constraints.iter().any(|c| c.predecessor == even_id && c.successor == entity_id) {
+                        world.add_constraint(even_id, entity_id);
                     }
-                }
-                if let Some(ring0_ids) = ring_lookup.get(&ring0_key) {
-                    for &ring0_id in ring0_ids {
-                        if ring0_id != entity_id && !world.order_constraints.iter().any(|c| c.predecessor == ring0_id && c.successor == entity_id) {
-                            world.add_constraint(ring0_id, entity_id);
+                    if let Some(s_id) = terminal_straddle_id {
+                        if !world.order_constraints.iter().any(|c| c.predecessor == even_id && c.successor == s_id) {
+                            world.add_constraint(even_id, s_id);
                         }
                     }
                 }
@@ -200,7 +228,7 @@ impl BrickStackPerimeterPass {
             None
         } else if !meta.has_upper_neighbor {
             for v in &mut bead.vertices {
-                v.height_mm *= self.z_stagger_ratio;
+                v.height_mm *= 1.0 - self.z_stagger_ratio;
             }
             bead.role_tag = "Perimeter::BrickTopFlushHalf";
             None

@@ -234,11 +234,11 @@ impl SliceWorld {
         }
 
         // If any cycle existed, append remaining nodes sorted by ascending Z
-        if ordered.len() < candidates.len() {
-            let mut remaining: Vec<EntityId> = candidates
+        if ordered.len() < in_degree.len() {
+            let mut remaining: Vec<EntityId> = in_degree
                 .iter()
-                .copied()
-                .filter(|id| !ordered.contains(id))
+                .filter(|&(_, &deg)| deg > 0)
+                .map(|(&id, _)| id)
                 .collect();
             remaining.sort_by(|a, b| {
                 z_of(a)

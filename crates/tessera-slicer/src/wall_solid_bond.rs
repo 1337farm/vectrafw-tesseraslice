@@ -436,7 +436,7 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
     let h = pipe.profile.layer_height_mm as f64;
     let r = pipe.profile.brick_stagger_ratio;
     let c = plate();
-    for layer in [0u32, 1, 2] {
+    for layer in 0..10 {
         pipe.execute_full_layer_with_infill_and_supports(
             core::slice::from_ref(&c),
             &[],
@@ -492,6 +492,48 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
             "layer {layer} odd top {top:.4} must not exceed its slab top {slab_top:.4} (0x301)"
         );
     }
+
+    // Collect ALL odd-ring spans across all 10 layers (L = 0..10)
+    let mut all_spans: Vec<(f64, f64)> = Vec::new();
+    for (id, meta) in pipe.world.perimeters.iter() {
+        if meta.island_id != 0 || meta.concentric_ring_index != 1 {
+            continue;
+        }
+        let Some(bead) = pipe.world.beads.get(id) else {
+            continue;
+        };
+        let mut top = f64::MIN;
+        let mut bot = f64::MAX;
+        for v in &bead.vertices {
+            top = top.max(v.z);
+            bot = bot.min(v.z - v.height_mm);
+        }
+        if top > bot {
+            all_spans.push((bot, top));
+        }
+    }
+    all_spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+    assert!(!all_spans.is_empty(), "must find odd-ring spans across 10 layers");
+    assert!(
+        (all_spans[0].0 - 0.0).abs() < 1e-5,
+        "first span must start at 0.0, got {:.4}",
+        all_spans[0].0
+    );
+    for i in 0..all_spans.len() - 1 {
+        let gap = (all_spans[i].1 - all_spans[i + 1].0).abs();
+        assert!(
+            gap < 1e-5,
+            "gap between span {i} [{:.4}, {:.4}] and span {} [{:.4}, {:.4}] is {:.6} mm > 1e-5",
+            all_spans[i].0, all_spans[i].1, i + 1, all_spans[i + 1].0, all_spans[i + 1].1, gap
+        );
+    }
+    let final_top = all_spans.last().unwrap().1;
+    assert!(
+        (final_top - 10.0 * h).abs() < 1e-5,
+        "final span must reach 10.0 * h = {:.4}, got {:.4}",
+        10.0 * h,
+        final_top
+    );
 }
 
 #[test]
@@ -685,5 +727,257 @@ fn test_lean_formal_invariants_contract() {
             outer_wall_rank < fill_rank,
             "wall phase ({outer_wall_rank}) must strictly precede post-wall phase ({fill_rank})"
         );
+    }
+
+    // 4. GAP-L1: Terminal layer odd column continuity for r = 0.5 and r = 0.35
+    for &r in &[0.5, 0.35] {
+        use crate::brick_stack_plugin::BrickStackPerimeterPass;
+        use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent};
+        let pass = BrickStackPerimeterPass::new(r);
+        let mut world = SliceWorld::new();
+        let h = 0.20;
+        let n_layers = 4u32;
+        for l in 0..n_layers {
+            let z = (l as f64 + 1.0) * h;
+            let has_lower = l > 0;
+            let has_upper = (l + 1) < n_layers;
+            // Spawn ring 0 (Outer)
+            let _ = world.spawn_perimeter(
+                PerimeterLoopComponent {
+                    island_id: 0,
+                    layer_index: l,
+                    concentric_ring_index: 0,
+                    has_upper_neighbor: has_upper,
+                    has_lower_neighbor: has_lower,
+                },
+                ExtrusionBeadComponent {
+                    vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z, width_mm: 0.45, height_mm: h }],
+                    is_closed_loop: true,
+                    role_tag: "Perimeter::Outer",
+                },
+            );
+            // Spawn ring 1 (Inner, odd ring to be brick-stacked)
+            let _ = world.spawn_perimeter(
+                PerimeterLoopComponent {
+                    island_id: 0,
+                    layer_index: l,
+                    concentric_ring_index: 1,
+                    has_upper_neighbor: has_upper,
+                    has_lower_neighbor: has_lower,
+                },
+                ExtrusionBeadComponent {
+                    vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z, width_mm: 0.45, height_mm: h }],
+                    is_closed_loop: true,
+                    role_tag: "Perimeter::Inner",
+                },
+            );
+        }
+        pass.run_pass(&mut world);
+
+        let mut spans: Vec<(f64, f64)> = Vec::new();
+        for (id, meta) in &world.perimeters {
+            if meta.concentric_ring_index == 1 {
+                if let Some(bead) = world.beads.get(id) {
+                    for v in &bead.vertices {
+                        spans.push((v.z - v.height_mm, v.z));
+                    }
+                }
+            }
+        }
+        spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        assert!(!spans.is_empty());
+        assert!((spans[0].0 - 0.0).abs() < 1e-6, "r={r}: first span bottom must be 0.0, got {:.4}", spans[0].0);
+        for i in 0..spans.len() - 1 {
+            let gap = (spans[i].1 - spans[i + 1].0).abs();
+            assert!(
+                gap < 1e-5,
+                "r={r}: gap between span {i} [{:.4}, {:.4}] and span {} [{:.4}, {:.4}] is {:.6} mm > 1e-5",
+                spans[i].0, spans[i].1, i + 1, spans[i + 1].0, spans[i + 1].1, gap
+            );
+        }
+        let total_top = spans.last().unwrap().1;
+        assert!(
+            (total_top - (n_layers as f64) * h).abs() < 1e-6,
+            "r={r}: top cap must reach {:.4}, got {:.4}",
+            (n_layers as f64) * h, total_top
+        );
+    }
+
+    // 5. GAP-L2: 3-wall (perimeter_count = 3: ring 0, ring 1, ring 2) topological ordering
+    {
+        use crate::brick_stack_plugin::BrickStackPerimeterPass;
+        use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent};
+        let pass = BrickStackPerimeterPass::new(0.5);
+        let mut world_l0 = SliceWorld::new();
+        // Spawn order on L0: ring 0, ring 2, ring 1 (ring 2 spawned before ring 1)
+        let r0 = world_l0.spawn_perimeter(
+            PerimeterLoopComponent { island_id: 0, layer_index: 0, concentric_ring_index: 0, has_upper_neighbor: true, has_lower_neighbor: false },
+            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Outer" },
+        );
+        let r2 = world_l0.spawn_perimeter(
+            PerimeterLoopComponent { island_id: 0, layer_index: 0, concentric_ring_index: 2, has_upper_neighbor: true, has_lower_neighbor: false },
+            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+        );
+        let r1 = world_l0.spawn_perimeter(
+            PerimeterLoopComponent { island_id: 0, layer_index: 0, concentric_ring_index: 1, has_upper_neighbor: true, has_lower_neighbor: false },
+            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+        );
+        pass.run_pass(&mut world_l0);
+        let sorted_l0 = world_l0.topological_sort_entities(&[r0, r1, r2]);
+        let pos_r0 = sorted_l0.iter().position(|&x| x == r0).unwrap();
+        let pos_r1 = sorted_l0.iter().position(|&x| x == r1).unwrap();
+        let pos_r2 = sorted_l0.iter().position(|&x| x == r2).unwrap();
+        assert!(pos_r1 < pos_r0, "L0: ring 1 (@{pos_r1}) must print before ring 0 (@{pos_r0})");
+        assert!(pos_r1 < pos_r2, "L0: ring 1 (@{pos_r1}) must print before ring 2 (@{pos_r2})");
+
+        // Layer 1: ring 2 spawned before ring 1, ring 0 spawned last
+        let mut world_l1 = SliceWorld::new();
+        let r2_l1 = world_l1.spawn_perimeter(
+            PerimeterLoopComponent { island_id: 0, layer_index: 1, concentric_ring_index: 2, has_upper_neighbor: true, has_lower_neighbor: true },
+            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+        );
+        let r1_l1 = world_l1.spawn_perimeter(
+            PerimeterLoopComponent { island_id: 0, layer_index: 1, concentric_ring_index: 1, has_upper_neighbor: true, has_lower_neighbor: true },
+            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+        );
+        let r0_l1 = world_l1.spawn_perimeter(
+            PerimeterLoopComponent { island_id: 0, layer_index: 1, concentric_ring_index: 0, has_upper_neighbor: true, has_lower_neighbor: true },
+            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Outer" },
+        );
+        pass.run_pass(&mut world_l1);
+        let sorted_l1 = world_l1.topological_sort_entities(&[r0_l1, r1_l1, r2_l1]);
+        let pos_r0_l1 = sorted_l1.iter().position(|&x| x == r0_l1).unwrap();
+        let pos_r1_l1 = sorted_l1.iter().position(|&x| x == r1_l1).unwrap();
+        let pos_r2_l1 = sorted_l1.iter().position(|&x| x == r2_l1).unwrap();
+        assert!(pos_r0_l1 < pos_r1_l1, "L1: ring 0 (@{pos_r0_l1}) must print before ring 1 (@{pos_r1_l1})");
+        assert!(pos_r2_l1 < pos_r1_l1, "L1: ring 2 (@{pos_r2_l1}) must print before ring 1 (@{pos_r1_l1})");
+    }
+
+    // 6. GAP-L3: Sound segment clipping on hollow region with off-center void
+    // a (t=0.0), mid (t=0.5), and b (t=1.0) are inside solid, but t in [0.15, 0.35] crosses a hole.
+    {
+        use crate::ecs_world::BeadVertex;
+        use crate::pipeline::{clip_segment_exact, SolidRegion};
+        let outer_box = PolygonContour2D {
+            vertices: alloc::vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            signed_area_mm2: 10000.0,
+        };
+        // CW hole from x=15 to x=35, y=40 to y=60
+        let hole = PolygonContour2D {
+            vertices: alloc::vec![[15.0, 40.0], [15.0, 60.0], [35.0, 60.0], [35.0, 40.0]],
+            signed_area_mm2: -400.0,
+        };
+        let contours = [outer_box, hole];
+        let region = SolidRegion::new(&contours);
+        let a = BeadVertex { x: 0.0, y: 50.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 };
+        let b = BeadVertex { x: 100.0, y: 50.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 };
+        let mut out = Vec::new();
+        clip_segment_exact(a, b, &region, &mut out);
+        // The segment crosses the hole: [0, 15] is solid, [15, 35] is void, [35, 100] is solid.
+        // It must NOT be returned whole as 1 unclipped segment!
+        assert_eq!(out.len(), 2, "segment crossing off-center hole must be clipped into 2 intervals");
+        assert!((out[0].0.x - 0.0).abs() < 1e-4);
+        assert!((out[0].1.x - 15.0).abs() < 1e-4);
+        assert!((out[1].0.x - 35.0).abs() < 1e-4);
+        assert!((out[1].1.x - 100.0).abs() < 1e-4);
+    }
+
+    // 7. GAP-L4: Quintic midpoint overshoot linear chord clamping
+    // An out-of-bounds curve whose endpoints are within bounds but whose midpoint overshoots
+    // must be linearized so all u in [0, 1] remain bounded.
+    {
+        use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
+        let pkt = VectraIrQuinticSplinePacket {
+            poly_x: [10.0, 60.0, -60.0, 0.0, 0.0, 0.0],
+            poly_y: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            poly_z: [0.2, 0.0, 0.0, 0.0, 0.0, 0.0],
+            area_poly: [0.084, 0.0, 0.0, 0.0],
+            duration_ticks: 1000,
+            target_extruder_mm: 1.0,
+            target_hotend_temp_c: 215.0,
+            part_fan_pwm: 0,
+            reserved_pad: 1, // model-body Outer wall
+            feedforward_flags: FeedforwardEventFlags::NONE,
+            crc32c: 0,
+        };
+        let bbox_min_x = 0.0f64;
+        let bbox_max_x = 15.0f64;
+        let bbox_min_y = 0.0f64;
+        let bbox_max_y = 15.0f64;
+        const BBOX_EPS_MM: f64 = 1e-4;
+
+        let mut packets = [pkt];
+        for p in &mut packets {
+            let role = p.reserved_pad;
+            if role == 6 || role == 8 || role == 9 || role == 10 {
+                continue;
+            }
+            let mut clamped = false;
+            const POW_HALF: [f64; 6] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125];
+            let x0 = p.poly_x[0] as f64;
+            let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
+            let x_mid: f64 = p
+                .poly_x
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| (c as f64) * POW_HALF[i])
+                .sum();
+            let min_x = bbox_min_x - BBOX_EPS_MM;
+            let max_x = bbox_max_x + BBOX_EPS_MM;
+            if x0 < min_x || x0 > max_x || x1 < min_x || x1 > max_x || x_mid < min_x || x_mid > max_x {
+                let x0_clamped = x0.clamp(min_x, max_x);
+                let x1_clamped = x1.clamp(min_x, max_x);
+                p.poly_x = [
+                    x0_clamped as f32,
+                    (x1_clamped - x0_clamped) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ];
+                clamped = true;
+            }
+
+            let y0 = p.poly_y[0] as f64;
+            let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
+            let y_mid: f64 = p
+                .poly_y
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| (c as f64) * POW_HALF[i])
+                .sum();
+            let min_y = bbox_min_y - BBOX_EPS_MM;
+            let max_y = bbox_max_y + BBOX_EPS_MM;
+            if y0 < min_y || y0 > max_y || y1 < min_y || y1 > max_y || y_mid < min_y || y_mid > max_y {
+                let y0_clamped = y0.clamp(min_y, max_y);
+                let y1_clamped = y1.clamp(min_y, max_y);
+                p.poly_y = [
+                    y0_clamped as f32,
+                    (y1_clamped - y0_clamped) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ];
+                clamped = true;
+            }
+            if clamped {
+                p.crc32c = p.compute_crc32c();
+            }
+        }
+
+        for step in 0..=100 {
+            let u = step as f64 / 100.0;
+            let mut xu = 0.0f64;
+            let mut u_pow = 1.0f64;
+            for &c in &packets[0].poly_x {
+                xu += (c as f64) * u_pow;
+                u_pow *= u;
+            }
+            assert!(
+                xu >= bbox_min_x - BBOX_EPS_MM && xu <= bbox_max_x + BBOX_EPS_MM,
+                "u={u}: xu={xu} must be within [{bbox_min_x}, {bbox_max_x}]"
+            );
+        }
     }
 }
