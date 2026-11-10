@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 use crate::ecs_world::ExtrusionBeadComponent;
 use crate::gyroid_infill::point_in_polygon;
+use crate::island_schedule::QuantizedAabb;
 use crate::mesh_slicer::PolygonContour2D;
 use vectra_core::math::sqrt_f64;
 
@@ -173,29 +174,30 @@ impl TravelPlanner {
     }
 
     /// Groups beads into traversal units (single free beads or locked monotonic chains).
-    fn build_units(beads: &[ExtrusionBeadComponent]) -> Vec<Unit> {
+    /// Consumes `beads`; vertex buffers are moved into units, never copied.
+    fn build_units(beads: Vec<ExtrusionBeadComponent>) -> Vec<Unit> {
         let mut units: Vec<Unit> = Vec::new();
-        let mut i = 0usize;
-        while i < beads.len() {
-            let mut j = i + 1;
-            if Self::is_order_locked(beads[i].role_tag) {
-                while j < beads.len()
-                    && Self::shares_order_lock(beads[i].role_tag, beads[j].role_tag)
+        let mut it = beads.into_iter().peekable();
+        while let Some(first) = it.next() {
+            let locked = Self::is_order_locked(first.role_tag);
+            let lead_role = first.role_tag;
+            let mut chunk = alloc::vec![first];
+            if locked {
+                while let Some(next) =
+                    it.next_if(|b| Self::shares_order_lock(lead_role, b.role_tag))
                 {
-                    j += 1;
+                    chunk.push(next);
                 }
             }
-            let chunk = &beads[i..j];
             let is_perim_chain = chunk.iter().any(|b| b.role_tag.starts_with("Perimeter::"));
             let is_bridge_chain = chunk.iter().any(|b| b.role_tag.starts_with("Bridge::"));
             let reversible =
                 !is_perim_chain && !is_bridge_chain && chunk.iter().all(Self::bead_reversible);
             units.push(Unit {
-                beads: chunk.to_vec(),
+                beads: chunk,
                 reversible,
                 flipped: false,
             });
-            i = j;
         }
         units
     }
@@ -295,31 +297,34 @@ impl TravelPlanner {
     }
 
     /// Checks whether a straight line segment crosses outside all provided island perimeters.
+    ///
+    /// `boxes[i]` is the micron fixed-point AABB of `island_perimeters[i]`. A sample point
+    /// outside a box can't be inside that polygon (Lean §18
+    /// `bit_packed_disjoint_x_implies_no_containment`), so the O(V) point-in-polygon test
+    /// runs only on box hits. The result is identical to the unfiltered test.
     fn check_crosses_perimeter(
         p0: [f64; 2],
         p1: [f64; 2],
         island_perimeters: &[PolygonContour2D],
+        boxes: &[QuantizedAabb],
     ) -> bool {
         if island_perimeters.is_empty() {
             return false;
         }
 
-        // Test midpoint and quarter points for containment
+        let inside_any = |pt: [f64; 2]| {
+            island_perimeters
+                .iter()
+                .zip(boxes)
+                .any(|(poly, bb)| bb.may_contain(pt) && point_in_polygon(pt, poly))
+        };
+
+        // Test midpoint and quarter points for containment (short-circuit on first miss).
         let quarter1 = [p0[0] * 0.75 + p1[0] * 0.25, p0[1] * 0.75 + p1[1] * 0.25];
         let mid = [p0[0] * 0.50 + p1[0] * 0.50, p0[1] * 0.50 + p1[1] * 0.50];
         let quarter3 = [p0[0] * 0.25 + p1[0] * 0.75, p0[1] * 0.25 + p1[1] * 0.75];
 
-        let mid_inside = island_perimeters
-            .iter()
-            .any(|poly| point_in_polygon(mid, poly));
-        let q1_inside = island_perimeters
-            .iter()
-            .any(|poly| point_in_polygon(quarter1, poly));
-        let q3_inside = island_perimeters
-            .iter()
-            .any(|poly| point_in_polygon(quarter3, poly));
-
-        !mid_inside || !q1_inside || !q3_inside
+        !inside_any(mid) || !inside_any(quarter1) || !inside_any(quarter3)
     }
 
     /// Optimizes bead ordering and generates detailed travel moves with retractions,
@@ -340,7 +345,18 @@ impl TravelPlanner {
         island_perimeters: &[PolygonContour2D],
         start: Option<[f64; 2]>,
     ) -> TravelPlanReport {
-        let initial_travel = Self::eval_total_travel(beads);
+        self.plan_layer_travel_owned_from(beads.to_vec(), island_perimeters, start)
+    }
+
+    /// Owned variant of [`Self::plan_layer_travel_from`]. Bead vertex buffers move through
+    /// unit building, tour optimization, and into `ordered_beads` without being copied.
+    pub fn plan_layer_travel_owned_from(
+        &self,
+        beads: Vec<ExtrusionBeadComponent>,
+        island_perimeters: &[PolygonContour2D],
+        start: Option<[f64; 2]>,
+    ) -> TravelPlanReport {
+        let initial_travel = Self::eval_total_travel(&beads);
 
         let units = Self::build_units(beads);
         let greedy = Self::nearest_neighbour_units(units, start);
@@ -364,6 +380,10 @@ impl TravelPlanner {
         let mut travel_moves = Vec::new();
         let mut total_retractions = 0usize;
         let mut total_zhops = 0usize;
+        let boxes: Vec<QuantizedAabb> = island_perimeters
+            .iter()
+            .map(|c| QuantizedAabb::from_vertices(&c.vertices))
+            .collect();
 
         for i in 0..(optimized.len().saturating_sub(1)) {
             let Some(last_v) = optimized[i].vertices.last() else {
@@ -377,7 +397,8 @@ impl TravelPlanner {
             let p_to = [next_v.x, next_v.y];
             let dist = Self::dist_2d(p_from, p_to);
 
-            let crosses_perim = Self::check_crosses_perimeter(p_from, p_to, island_perimeters);
+            let crosses_perim =
+                Self::check_crosses_perimeter(p_from, p_to, island_perimeters, &boxes);
             let needs_retract = dist > self.config.retract_threshold_mm || crosses_perim;
 
             // 1. Wipe-on-retract: tangent move before unseating

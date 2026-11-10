@@ -29,6 +29,9 @@ use crate::infill_anchoring::{anchor_infill_ends, ANCHOR_OVERLAP_FRACTION};
 use crate::infill_patterns::{InfillPatternKind, MultiPatternInfillGenerator};
 use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
+use crate::island_schedule::{
+    build_island_schedule, is_pre_key, nearest_neighbour_order, schedule_key, IslandLocator,
+};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::mesh_slicer::{
     chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
@@ -904,6 +907,11 @@ pub struct TesseraStreamingPipeline {
     pub fallback_lookahead_used: bool,
     /// Ordered extrusion beads compiled into packets on the most recent layer.
     pub last_ordered_layer_beads: Vec<ExtrusionBeadComponent>,
+    /// Beads grouped into the island schedule on the most recent layer.
+    pub last_layer_grouped_beads: usize,
+    /// Beads emitted on the most recent layer; equals `last_layer_grouped_beads`
+    /// (conservation, Lean §19 `schedule_complete`).
+    pub last_layer_emitted_beads: usize,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -934,6 +942,8 @@ impl TesseraStreamingPipeline {
             seam_policy: SeamPolicy::default(),
             fallback_lookahead_used: false,
             last_ordered_layer_beads: Vec::new(),
+            last_layer_grouped_beads: 0,
+            last_layer_emitted_beads: 0,
         }
     }
 
@@ -1279,20 +1289,20 @@ impl TesseraStreamingPipeline {
                 if group.is_empty() {
                     continue;
                 }
-                let report = planner.plan_layer_travel_from(group.as_slice(), &[], self.last_layer_exit_xy);
-                for bead in &report.ordered_beads {
-                    self.last_ordered_layer_beads.push(bead.clone());
+                let report = planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy);
+                for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
                     let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                        bead,
+                        &bead,
                         feedrate_mm_s,
                         layer_temp_c,
                         layer_fan_pwm,
                         &mut self.cumulative_extruder_mm,
                     );
                     packets.append(&mut seg_pkts);
+                    self.last_ordered_layer_beads.push(bead);
                 }
             }
         } else {
@@ -2321,6 +2331,81 @@ impl TesseraStreamingPipeline {
                         }
                 }
 
+                    // ROOF ANCHOR + DOUBLE UNDER-ROOF (benchy L168 dangling roof ends):
+                    // On top solid layers, always emit two perimeter anchor rings around
+                    // the island contour (role "Perimeter::RoofAnchor") even when the main
+                    // wall pass emitted rings that were later vetoed, and print the solid
+                    // skin twice: once half a layer lower ("Skin::SolidTopUnder") so infill
+                    // ends grip a surface beneath the final top, then the normal top skin.
+                    // The 2 anchor rings + skin span ~2-3 layer widths.
+                    if is_top_layer {
+                        let skin_width = self.effective_width_for_role("Skin::SolidTop");
+                        let (anchor_rings, _) = generate_multiwall_perimeters(
+                            &eff_contour,
+                            2,
+                            self.profile.outer_wall_width_mm as f64,
+                        );
+                        for (ring, poly) in anchor_rings.iter().enumerate() {
+                            let mut vertices: Vec<BeadVertex> = poly
+                                .vertices
+                                .iter()
+                                .map(|p| BeadVertex {
+                                    x: p[0],
+                                    y: p[1],
+                                    z: z_mm,
+                                    width_mm: self.profile.outer_wall_width_mm as f64,
+                                    height_mm: h_mm,
+                                })
+                                .collect();
+                            if let Some(&first) = vertices.first() {
+                                vertices.push(first);
+                            }
+                            let bead = ExtrusionBeadComponent {
+                                vertices,
+                                is_closed_loop: true,
+                                role_tag: "Perimeter::RoofAnchor",
+                            };
+                            Self::spawn_wall_bead_clipped_to_solid(
+                                &mut self.world,
+                                PerimeterLoopComponent {
+                                    island_id: 50_000 + (island_idx as u32 * 1_000) + 900 + ring as u32,
+                                    layer_index,
+                                    concentric_ring_index: ring as u32,
+                                    has_upper_neighbor: (layer_index + 1) < total_layers,
+                                    has_lower_neighbor: layer_index > 0,
+                                },
+                                bead,
+                                &wall_clip_region,
+                            );
+                        }
+                        // Double under-roof: same solid skin half a layer lower.
+                        let under_beads = MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                            &infill_poly,
+                            &expanded_holes,
+                            z_mm - 0.5 * h_mm,
+                            layer_index,
+                            h_mm,
+                            skin_width,
+                            "Skin::SolidTopUnder",
+                        );
+                        for (u_idx, bead) in under_beads.into_iter().enumerate() {
+                            let meta = PerimeterLoopComponent {
+                                island_id: 50_000 + (island_idx as u32 * 1_000) + 800 + (u_idx as u32),
+                                layer_index,
+                                concentric_ring_index: 253,
+                                has_upper_neighbor: (layer_index + 1) < total_layers,
+                                has_lower_neighbor: layer_index > 0,
+                            };
+                            Self::spawn_bead_if_inside_solid_with_bounds(
+                                &mut self.world,
+                                meta,
+                                bead,
+                                contours,
+                                &wall_clip_region.bounds,
+                            );
+                        }
+                    }
+
                     // Anchor the infill into the innermost wall: two beads that only
                     // touch at an edge share no volume, so they never fuse.
                     anchor_infill_ends(
@@ -2643,116 +2728,92 @@ impl TesseraStreamingPipeline {
 
         let mut packets = Vec::new();
         self.last_ordered_layer_beads.clear();
-        if self.profile.enable_travel_opt {
-            let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            // Island-major ordering: group by canonical island_id, then by print-order phase.
-            use alloc::collections::BTreeMap;
-            let mut island_phase_groups: BTreeMap<u32, Vec<Vec<ExtrusionBeadComponent>>> = BTreeMap::new();
+        // Island-major schedule (island_schedule.rs; Lean §19 `schedule_complete`,
+        // `layer0_global_prewall_drain`, `island_major_changes_le_islands`). Groups hold
+        // EntityIds only; bead geometry is cloned once, and only when the travel planner
+        // needs an owned copy to flip.
+        let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
+        let mut grouped = 0usize;
+        {
+            let locator = IslandLocator::new(contours);
             for id in &layer_entities {
-                if let Some(bead) = self.world.beads.get(id) {
-                    if let Some(meta) = self.world.perimeters.get(id) {
-                        let island = canonical_island_id(meta.island_id);
-                        let phase = print_order_rank(bead.role_tag) as usize;
-                        let entry = island_phase_groups.entry(island).or_insert_with(|| {
-                            alloc::vec![Vec::new(); PRINT_ORDER_PHASES]
-                        });
-                        entry[phase].push(bead.clone());
-                    }
+                if let (Some(bead), Some(meta)) =
+                    (self.world.beads.get(id), self.world.perimeters.get(id))
+                {
+                    let phase = print_order_rank(bead.role_tag) as usize;
+                    let first = bead.vertices.first().map(|v| [v.x, v.y]);
+                    let key =
+                        schedule_key(phase, first, canonical_island_id(meta.island_id), &locator);
+                    island_phase_groups
+                        .entry(key)
+                        .or_insert_with(|| alloc::vec![Vec::new(); PRINT_ORDER_PHASES])[phase]
+                        .push(*id);
+                    grouped += 1;
                 }
             }
+        }
 
-            let island_centroid = |island: u32| -> [f64; 2] {
-                let mut centroid_x = 0.0f64;
-                let mut centroid_y = 0.0f64;
-                let mut count = 0usize;
-                if let Some(phases) = island_phase_groups.get(&island) {
-                    for phase_beads in phases {
-                        for bead in phase_beads {
-                            if let Some(v) = bead.vertices.first() {
-                                centroid_x += v.x;
-                                centroid_y += v.y;
-                                count += 1;
-                            }
-                        }
+        // Centroids computed once per key: the nearest-neighbour tour is O(K²), not O(K²·N).
+        let tour = {
+            let mut items = Vec::with_capacity(island_phase_groups.len());
+            for (&key, phases) in &island_phase_groups {
+                if is_pre_key(key) {
+                    continue;
+                }
+                let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0usize);
+                for id in phases.iter().flatten() {
+                    if let Some(v) = self.world.beads.get(id).and_then(|b| b.vertices.first()) {
+                        sx += v.x;
+                        sy += v.y;
+                        n += 1;
                     }
                 }
-                if count > 0 {
-                    [centroid_x / count as f64, centroid_y / count as f64]
+                let c = if n > 0 {
+                    [sx / n as f64, sy / n as f64]
                 } else {
                     [100.0, 100.0]
-                }
+                };
+                items.push((key, c));
+            }
+            nearest_neighbour_order(items, self.last_layer_exit_xy.unwrap_or([100.0, 100.0]))
+        };
+        let schedule = build_island_schedule(&island_phase_groups, &tour, PRINT_ORDER_PHASES);
+
+        let planner = self
+            .profile
+            .enable_travel_opt
+            .then(|| TravelPlanner::new(TravelPlannerConfig::new_default()));
+        let mut emitted = 0usize;
+        for (island, phase) in schedule {
+            let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
+                continue;
             };
-
-            let mut part_islands: Vec<u32> = island_phase_groups
-                .keys()
-                .copied()
-                .filter(|&id| id < 10_000 || id == 85_000)
-                .collect();
-            let mut pre_islands: Vec<u32> = island_phase_groups
-                .keys()
-                .copied()
-                .filter(|&id| id >= 10_000 && id != 85_000)
-                .collect();
-            pre_islands.sort();
-
-            let mut ordered_part_islands = Vec::with_capacity(part_islands.len());
-            let mut current_pos = self.last_layer_exit_xy.unwrap_or([100.0, 100.0]);
-            while !part_islands.is_empty() {
-                let mut best_idx = 0;
-                let mut best_dist_sq = f64::MAX;
-                for (idx, &isl) in part_islands.iter().enumerate() {
-                    let c = island_centroid(isl);
-                    let dx = c[0] - current_pos[0];
-                    let dy = c[1] - current_pos[1];
-                    let d_sq = dx * dx + dy * dy;
-                    if d_sq < best_dist_sq {
-                        best_dist_sq = d_sq;
-                        best_idx = idx;
+            if let Some(planner) = &planner {
+                let group: Vec<ExtrusionBeadComponent> = ids
+                    .iter()
+                    .filter_map(|id| self.world.beads.get(id).cloned())
+                    .collect();
+                let report =
+                    planner.plan_layer_travel_owned_from(group, contours, self.last_layer_exit_xy);
+                for bead in report.ordered_beads {
+                    if let Some(last_v) = bead.vertices.last() {
+                        self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                }
-                let chosen = part_islands.swap_remove(best_idx);
-                current_pos = island_centroid(chosen);
-                ordered_part_islands.push(chosen);
-            }
-
-            // Build schedule:
-            // Stage 0: Global Pre-Wall Drain (phases 0..=4: purge, skirt, raft, brim, aero pads)
-            // On layer 0, purge and adhesion beads drain globally across the entire bed first (BROKEN-001).
-            let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for phase in 0..=4 {
-                for &island in pre_islands.iter().chain(ordered_part_islands.iter()) {
-                    if let Some(phases) = island_phase_groups.get(&island) {
-                        if !phases[phase].is_empty() {
-                            schedule.push((island, phase));
-                        }
-                    }
-                }
-            }
-
-            // Stage 1: Island-Major Execution (phases 5..=11: walls -> bridges -> infill -> solid skin -> top -> ironing -> support)
-            // Finish each island completely before traveling across open air to the next island.
-            for &island in &ordered_part_islands {
-                if let Some(phases) = island_phase_groups.get(&island) {
-                    for phase in 5..PRINT_ORDER_PHASES {
-                        if !phases[phase].is_empty() {
-                            schedule.push((island, phase));
-                        }
-                    }
-                }
-            }
-
-            for (island, phase) in schedule {
-                if let Some(phases) = island_phase_groups.get(&island) {
-                    let group = &phases[phase];
-                    if group.is_empty() {
-                        continue;
-                    }
-                    let report = planner.plan_layer_travel_from(
-                        group.as_slice(),
-                        contours,
-                        self.last_layer_exit_xy,
+                    let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
+                    let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                        &bead,
+                        bead_speed,
+                        layer_temp_c,
+                        layer_fan_pwm,
+                        &mut self.cumulative_extruder_mm,
                     );
-                    for bead in &report.ordered_beads {
+                    packets.append(&mut seg_pkts);
+                    self.last_ordered_layer_beads.push(bead);
+                    emitted += 1;
+                }
+            } else {
+                for id in ids {
+                    if let Some(bead) = self.world.beads.get(id) {
                         self.last_ordered_layer_beads.push(bead.clone());
                         if let Some(last_v) = bead.vertices.last() {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -2766,124 +2827,15 @@ impl TesseraStreamingPipeline {
                             &mut self.cumulative_extruder_mm,
                         );
                         packets.append(&mut seg_pkts);
-                    }
-                }
-            }
-        } else {
-            use alloc::collections::BTreeMap;
-            let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
-            for id in layer_entities {
-                if let Some(bead) = self.world.beads.get(&id) {
-                    if let Some(meta) = self.world.perimeters.get(&id) {
-                        let island = canonical_island_id(meta.island_id);
-                        let phase = print_order_rank(bead.role_tag) as usize;
-                        let entry = island_phase_groups.entry(island).or_insert_with(|| {
-                            alloc::vec![Vec::new(); PRINT_ORDER_PHASES]
-                        });
-                        entry[phase].push(id);
-                    }
-                }
-            }
-
-            let island_centroid = |island: u32| -> [f64; 2] {
-                let mut centroid_x = 0.0f64;
-                let mut centroid_y = 0.0f64;
-                let mut count = 0usize;
-                if let Some(phases) = island_phase_groups.get(&island) {
-                    for phase_beads in phases {
-                        for &bid in phase_beads {
-                            if let Some(bead) = self.world.beads.get(&bid) {
-                                if let Some(v) = bead.vertices.first() {
-                                    centroid_x += v.x;
-                                    centroid_y += v.y;
-                                    count += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-                if count > 0 {
-                    [centroid_x / count as f64, centroid_y / count as f64]
-                } else {
-                    [100.0, 100.0]
-                }
-            };
-
-            let mut part_islands: Vec<u32> = island_phase_groups
-                .keys()
-                .copied()
-                .filter(|&id| id < 10_000 || id == 85_000)
-                .collect();
-            let mut pre_islands: Vec<u32> = island_phase_groups
-                .keys()
-                .copied()
-                .filter(|&id| id >= 10_000 && id != 85_000)
-                .collect();
-            pre_islands.sort();
-
-            let mut ordered_part_islands = Vec::with_capacity(part_islands.len());
-            let mut current_pos = self.last_layer_exit_xy.unwrap_or([100.0, 100.0]);
-            while !part_islands.is_empty() {
-                let mut best_idx = 0;
-                let mut best_dist_sq = f64::MAX;
-                for (idx, &isl) in part_islands.iter().enumerate() {
-                    let c = island_centroid(isl);
-                    let dx = c[0] - current_pos[0];
-                    let dy = c[1] - current_pos[1];
-                    let d_sq = dx * dx + dy * dy;
-                    if d_sq < best_dist_sq {
-                        best_dist_sq = d_sq;
-                        best_idx = idx;
-                    }
-                }
-                let chosen = part_islands.swap_remove(best_idx);
-                current_pos = island_centroid(chosen);
-                ordered_part_islands.push(chosen);
-            }
-
-            let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for phase in 0..=4 {
-                for &island in pre_islands.iter().chain(ordered_part_islands.iter()) {
-                    if let Some(phases) = island_phase_groups.get(&island) {
-                        if !phases[phase].is_empty() {
-                            schedule.push((island, phase));
-                        }
-                    }
-                }
-            }
-
-            for &island in &ordered_part_islands {
-                if let Some(phases) = island_phase_groups.get(&island) {
-                    for phase in 5..PRINT_ORDER_PHASES {
-                        if !phases[phase].is_empty() {
-                            schedule.push((island, phase));
-                        }
-                    }
-                }
-            }
-
-            for (island, phase) in schedule {
-                if let Some(phases) = island_phase_groups.get(&island) {
-                    for id in &phases[phase] {
-                        if let Some(bead) = self.world.beads.get(id) {
-                            self.last_ordered_layer_beads.push(bead.clone());
-                            if let Some(last_v) = bead.vertices.last() {
-                                self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
-                            }
-                            let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                            let mut seg_pkts = encode_bead_to_vectra_ir_splines(
-                                bead,
-                                bead_speed,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                            );
-                            packets.append(&mut seg_pkts);
-                        }
+                        emitted += 1;
                     }
                 }
             }
         }
+        // Conservation: every grouped bead is emitted exactly once.
+        debug_assert_eq!(emitted, grouped, "island schedule dropped or duplicated beads");
+        self.last_layer_emitted_beads = emitted;
+        self.last_layer_grouped_beads = grouped;
 
         // Enforce Global Minimum Layer Time for proper cooling on all layers
         if !packets.is_empty() {

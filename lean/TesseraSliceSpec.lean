@@ -623,5 +623,127 @@ theorem bit_packed_disjoint_x_implies_no_containment (x y : Int) (b : QuantizedB
   · omega
   · omega
 
-end TesseraSliceSpec
 
+/-! ## 19. Island Schedule Conservation, Pre-Wall Drain & Island Contiguity (GAP-L17)
+
+Models `build_island_schedule` in `crates/tessera-slicer/src/island_schedule.rs`.
+Stage 0 visits `pre ++ parts` for phases `0..5`. Stage 1 visits `parts ++ pre` for phases
+`5..P`. The Rust code keeps only non-empty groups, modeled by filtering with `ne`.
+
+Audit F1 (commit 3790675): stage 1 used to visit only `parts`, so support and infill whose
+synthetic IDs overflowed into `pre` keys were never emitted. `schedule_complete` rules this
+out: every non-empty `(key, phase)` group of every key is scheduled. -/
+
+/-- Pre-wall phase count: purge, skirt, raft, brim, pads (`PRE_WALL_LAST_PHASE + 1`). -/
+def preWallPhases : Nat := 5
+
+def schedStage0 (keys : List Nat) : List (Nat × Nat) :=
+  (List.range preWallPhases).flatMap (fun p => keys.map (fun k => (k, p)))
+
+def partPhases (P : Nat) : List Nat :=
+  (List.range P).filter (fun p => decide (preWallPhases ≤ p))
+
+def schedStage1 (keys : List Nat) (P : Nat) : List (Nat × Nat) :=
+  keys.flatMap (fun k => (partPhases P).map (fun p => (k, p)))
+
+def islandSchedule (pre parts : List Nat) (P : Nat) (ne : Nat → Nat → Bool) :
+    List (Nat × Nat) :=
+  (schedStage0 (pre ++ parts) ++ schedStage1 (parts ++ pre) P).filter (fun x => ne x.1 x.2)
+
+/-- Conservation: every non-empty group of every key, for every phase `< P`, is scheduled. -/
+theorem schedule_complete (pre parts : List Nat) (P : Nat) (ne : Nat → Nat → Bool)
+    (k p : Nat) (hk : k ∈ pre ++ parts) (hp : p < P) (hne : ne k p = true) :
+    (k, p) ∈ islandSchedule pre parts P ne := by
+  unfold islandSchedule
+  refine List.mem_filter.mpr ⟨?_, hne⟩
+  by_cases h : p < preWallPhases
+  · apply List.mem_append_left
+    exact List.mem_flatMap.mpr ⟨p, List.mem_range.mpr h, List.mem_map.mpr ⟨k, hk, rfl⟩⟩
+  · apply List.mem_append_right
+    have hk' : k ∈ parts ++ pre := by
+      rcases List.mem_append.mp hk with h1 | h1
+      · exact List.mem_append_right _ h1
+      · exact List.mem_append_left _ h1
+    refine List.mem_flatMap.mpr ⟨k, hk', List.mem_map.mpr ⟨p, ?_, rfl⟩⟩
+    unfold partPhases
+    refine List.mem_filter.mpr ⟨List.mem_range.mpr hp, ?_⟩
+    simp only [decide_eq_true_eq]
+    omega
+
+/-- Layer-0 pre-wall drain (BROKEN-001): the schedule splits into a prefix of pre-wall
+groups followed by a suffix of part groups, so no wall/infill/skin/support group runs
+before any purge/skirt/raft/brim/pad group. -/
+theorem layer0_global_prewall_drain (pre parts : List Nat) (P : Nat) (ne : Nat → Nat → Bool) :
+    ∃ a b, islandSchedule pre parts P ne = a ++ b ∧
+      (∀ x ∈ a, x.2 < preWallPhases) ∧ (∀ y ∈ b, preWallPhases ≤ y.2) := by
+  refine ⟨(schedStage0 (pre ++ parts)).filter (fun x => ne x.1 x.2),
+          (schedStage1 (parts ++ pre) P).filter (fun x => ne x.1 x.2), ?_, ?_, ?_⟩
+  · unfold islandSchedule
+    exact List.filter_append _ _
+  · intro x hx
+    have hx' := (List.mem_filter.mp hx).1
+    unfold schedStage0 at hx'
+    obtain ⟨p, hp, hmem⟩ := List.mem_flatMap.mp hx'
+    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hmem
+    exact List.mem_range.mp hp
+  · intro y hy
+    have hy' := (List.mem_filter.mp hy).1
+    unfold schedStage1 at hy'
+    obtain ⟨k, _, hmem⟩ := List.mem_flatMap.mp hy'
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hmem
+    unfold partPhases at hp
+    have h2 := (List.mem_filter.mp hp).2
+    simpa only [decide_eq_true_eq] using h2
+
+/-- Island changes between adjacent schedule entries (inter-island hops). -/
+def keyChanges : List (Nat × Nat) → Nat
+  | a :: b :: t => (if a.1 = b.1 then 0 else 1) + keyChanges (b :: t)
+  | _ => 0
+
+theorem keyChanges_block_append (k : Nat) (l : List Nat) (L : List (Nat × Nat)) :
+    keyChanges (l.map (fun p => (k, p)) ++ L) ≤ 1 + keyChanges L := by
+  induction l with
+  | nil => simp only [List.map_nil, List.nil_append]; omega
+  | cons p ps ih =>
+    cases ps with
+    | nil =>
+      cases L with
+      | nil => simp [keyChanges]
+      | cons b t =>
+        simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, keyChanges]
+        split <;> omega
+    | cons q qs =>
+      simp only [List.map_cons, List.cons_append] at ih ⊢
+      simp only [keyChanges, ↓reduceIte, Nat.zero_add]
+      exact ih
+
+/-- Island-major contiguity: a stage built as one block per key has at most `K` island
+changes, for any per-key phase list `f`. (Phase-major order costs up to `P·K`.) -/
+theorem island_major_changes_le_islands (keys : List Nat) (f : Nat → List Nat) :
+    keyChanges (keys.flatMap (fun k => (f k).map (fun p => (k, p)))) ≤ keys.length := by
+  induction keys with
+  | nil => simp [keyChanges]
+  | cons k ks ih =>
+    rw [List.flatMap_cons]
+    have h := keyChanges_block_append k (f k) (ks.flatMap (fun k => (f k).map (fun p => (k, p))))
+    simp only [List.length_cons]
+    omega
+
+/-- The Rust stage 1 after the non-empty filter is still one block per key. -/
+theorem stage1_filter_is_blockwise (keys : List Nat) (P : Nat) (ne : Nat → Nat → Bool) :
+    (schedStage1 keys P).filter (fun x => ne x.1 x.2) =
+      keys.flatMap (fun k => ((partPhases P).filter (ne k)).map (fun p => (k, p))) := by
+  unfold schedStage1
+  induction keys with
+  | nil => rfl
+  | cons k ks ih =>
+    rw [List.flatMap_cons, List.flatMap_cons, List.filter_append, ih, List.filter_map]
+    rfl
+
+/-- Corollary: the emitted stage 1 makes at most `K` inter-island hops. -/
+theorem emitted_stage1_hops_le_islands (keys : List Nat) (P : Nat) (ne : Nat → Nat → Bool) :
+    keyChanges ((schedStage1 keys P).filter (fun x => ne x.1 x.2)) ≤ keys.length := by
+  rw [stage1_filter_is_blockwise]
+  exact island_major_changes_le_islands keys (fun k => (partPhases P).filter (ne k))
+
+end TesseraSliceSpec
