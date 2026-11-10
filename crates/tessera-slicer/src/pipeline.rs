@@ -841,6 +841,38 @@ pub fn print_order_rank(role_tag: &str) -> u8 {
     }
 }
 
+/// Maps synthetic or sub-feature island IDs back to their canonical root island ID.
+///
+/// Sub-feature passes assign synthetic offset IDs to avoid collision during generation:
+/// - 90,000+: Adhesion (skirt, brim, raft)
+/// - 85,000+: Overhang support
+/// - 80,000+: Medial axis variable width (base island encoded in thousands)
+/// - 70,000+: Ironing passes (base island encoded in thousands)
+/// - 60,000+: Cooling fins
+/// - 50,000+: Infill & fallback skin walls (base island encoded in thousands)
+/// - 10,000+: Purge lines
+/// - < 10,000: Direct part islands
+#[inline]
+pub fn canonical_island_id(island_id: u32) -> u32 {
+    if island_id >= 90_000 {
+        90_000
+    } else if island_id >= 85_000 {
+        85_000
+    } else if island_id >= 80_000 {
+        (island_id - 80_000) / 1_000
+    } else if island_id >= 70_000 {
+        (island_id - 70_000) / 1_000
+    } else if island_id >= 60_000 {
+        island_id - 60_000
+    } else if island_id >= 50_000 {
+        (island_id - 50_000) / 1_000
+    } else if island_id >= 10_000 {
+        10_000
+    } else {
+        island_id
+    }
+}
+
 /// Alias for `BrickStackPerimeterPass` representing the Brick-Stacking Topology Plugin.
 pub type BrickStackTopologyPlugin = BrickStackPerimeterPass;
 
@@ -2613,13 +2645,13 @@ impl TesseraStreamingPipeline {
         self.last_ordered_layer_beads.clear();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            // Island-major ordering: group by island_id, then by print-order phase.
+            // Island-major ordering: group by canonical island_id, then by print-order phase.
             use alloc::collections::BTreeMap;
             let mut island_phase_groups: BTreeMap<u32, Vec<Vec<ExtrusionBeadComponent>>> = BTreeMap::new();
             for id in &layer_entities {
                 if let Some(bead) = self.world.beads.get(id) {
                     if let Some(meta) = self.world.perimeters.get(id) {
-                        let island = meta.island_id;
+                        let island = canonical_island_id(meta.island_id);
                         let phase = print_order_rank(bead.role_tag) as usize;
                         let entry = island_phase_groups.entry(island).or_insert_with(|| {
                             alloc::vec![Vec::new(); PRINT_ORDER_PHASES]
@@ -2628,8 +2660,8 @@ impl TesseraStreamingPipeline {
                     }
                 }
             }
-            let mut island_order: Vec<u32> = island_phase_groups.keys().copied().collect();
-            island_order.sort_by_key(|&island| {
+
+            let island_centroid = |island: u32| -> [f64; 2] {
                 let mut centroid_x = 0.0f64;
                 let mut centroid_y = 0.0f64;
                 let mut count = 0usize;
@@ -2645,44 +2677,65 @@ impl TesseraStreamingPipeline {
                     }
                 }
                 if count > 0 {
-                    centroid_x /= count as f64;
-                    centroid_y /= count as f64;
+                    [centroid_x / count as f64, centroid_y / count as f64]
+                } else {
+                    [100.0, 100.0]
                 }
-                ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
-            });
+            };
 
-            // BROKEN-001 (plan T5) + wall_solid_bond Fix C: the island-major loop
-            // below orders phases only *within* each island, so a part island
-            // whose centroid sorted first emitted walls/bridges/infill before
-            // adhesion beads (adhesion lives in the synthetic 90000+ island
-            // namespace, adhesion.rs run_pass; purge in 10000+/20000+).
-            // Phases drained GLOBALLY before the island-major loop: every
-            // pre-wall phase — purge (0), skirt (1), raft (2), brim (3),
-            // fin/aero pads (4) — plus the wall phase itself (5), so every
-            // layer opens purge -> skirt/brim/raft -> pads -> walls and only
-            // then per-island bridges -> infill -> skin, whatever the island
-            // centroid sort says. Fill in any island therefore always anchors
-            // into already-printed walls. Adhesion and purge beads only spawn
-            // on layer 0, so on later layers the pre-wall drain entries are
-            // empty and only the global wall drain takes effect. Rank table:
-            // `print_order_rank` above. Triage:
-            // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
-            // Enforce strict phase-major ordering across all islands/pseudo-islands:
-            // 0..4: Purge, skirt, raft, brim, pads
-            // 5: Perimeters (all walls)
-            // 6: Bridge lines (100% complete primary overhang bridging)
-            // 7: Sparse infill
-            // 8: Solid skin (cross-hatching over infill / bridge)
-            // 9: Top surface / monotonic
-            // 10: Ironing, 11: Support
-            // This ensures all bridge lines in phase 6 finish across the entire layer
-            // before any sparse infill or solid skin cross-hatch begins.
+            let mut part_islands: Vec<u32> = island_phase_groups
+                .keys()
+                .copied()
+                .filter(|&id| id < 10_000 || id == 85_000)
+                .collect();
+            let mut pre_islands: Vec<u32> = island_phase_groups
+                .keys()
+                .copied()
+                .filter(|&id| id >= 10_000 && id != 85_000)
+                .collect();
+            pre_islands.sort();
+
+            let mut ordered_part_islands = Vec::with_capacity(part_islands.len());
+            let mut current_pos = self.last_layer_exit_xy.unwrap_or([100.0, 100.0]);
+            while !part_islands.is_empty() {
+                let mut best_idx = 0;
+                let mut best_dist_sq = f64::MAX;
+                for (idx, &isl) in part_islands.iter().enumerate() {
+                    let c = island_centroid(isl);
+                    let dx = c[0] - current_pos[0];
+                    let dy = c[1] - current_pos[1];
+                    let d_sq = dx * dx + dy * dy;
+                    if d_sq < best_dist_sq {
+                        best_dist_sq = d_sq;
+                        best_idx = idx;
+                    }
+                }
+                let chosen = part_islands.swap_remove(best_idx);
+                current_pos = island_centroid(chosen);
+                ordered_part_islands.push(chosen);
+            }
+
+            // Build schedule:
+            // Stage 0: Global Pre-Wall Drain (phases 0..=4: purge, skirt, raft, brim, aero pads)
+            // On layer 0, purge and adhesion beads drain globally across the entire bed first (BROKEN-001).
             let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for phase in 0..PRINT_ORDER_PHASES {
-                for island in &island_order {
-                    if let Some(phases) = island_phase_groups.get(island) {
+            for phase in 0..=4 {
+                for &island in pre_islands.iter().chain(ordered_part_islands.iter()) {
+                    if let Some(phases) = island_phase_groups.get(&island) {
                         if !phases[phase].is_empty() {
-                            schedule.push((*island, phase));
+                            schedule.push((island, phase));
+                        }
+                    }
+                }
+            }
+
+            // Stage 1: Island-Major Execution (phases 5..=11: walls -> bridges -> infill -> solid skin -> top -> ironing -> support)
+            // Finish each island completely before traveling across open air to the next island.
+            for &island in &ordered_part_islands {
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for phase in 5..PRINT_ORDER_PHASES {
+                        if !phases[phase].is_empty() {
+                            schedule.push((island, phase));
                         }
                     }
                 }
@@ -2717,17 +2770,12 @@ impl TesseraStreamingPipeline {
                 }
             }
         } else {
-            // Without travel planning: the layer-0 pre-wall phases (purge +
-            // adhesion) drain globally first (BROKEN-001, see schedule below),
-            // otherwise island-major ordering: finish all phases of one island
-            // before moving to the next. This respects the print-order matrix
-            // within each island and reduces travel between islands.
             use alloc::collections::BTreeMap;
             let mut island_phase_groups: BTreeMap<u32, Vec<Vec<EntityId>>> = BTreeMap::new();
             for id in layer_entities {
                 if let Some(bead) = self.world.beads.get(&id) {
                     if let Some(meta) = self.world.perimeters.get(&id) {
-                        let island = meta.island_id;
+                        let island = canonical_island_id(meta.island_id);
                         let phase = print_order_rank(bead.role_tag) as usize;
                         let entry = island_phase_groups.entry(island).or_insert_with(|| {
                             alloc::vec![Vec::new(); PRINT_ORDER_PHASES]
@@ -2736,8 +2784,8 @@ impl TesseraStreamingPipeline {
                     }
                 }
             }
-            let mut island_order: Vec<u32> = island_phase_groups.keys().copied().collect();
-            island_order.sort_by_key(|&island| {
+
+            let island_centroid = |island: u32| -> [f64; 2] {
                 let mut centroid_x = 0.0f64;
                 let mut centroid_y = 0.0f64;
                 let mut count = 0usize;
@@ -2755,35 +2803,60 @@ impl TesseraStreamingPipeline {
                     }
                 }
                 if count > 0 {
-                    centroid_x /= count as f64;
-                    centroid_y /= count as f64;
+                    [centroid_x / count as f64, centroid_y / count as f64]
+                } else {
+                    [100.0, 100.0]
                 }
-                ((centroid_x * 1000.0) as i64, (centroid_y * 1000.0) as i64)
-            });
+            };
 
-            // BROKEN-001 (plan T5) + wall_solid_bond Fix C: same island-major
-            // defect as the travel-opt branch above — now with the wall phase
-            // (5) drained globally too, so fill in any island anchors into
-            // already-printed walls on every layer. On non-zero layers the
-            // pre-wall drain entries are empty (no adhesion there), so only
-            // the wall drain takes effect. Triage:
-            // docs/audit/BROKEN-001_SKIRT_TRIAGE.md section 2.
-            // Enforce strict phase-major ordering across all islands/pseudo-islands:
-            // 0..4: Purge, skirt, raft, brim, pads
-            // 5: Perimeters (all walls)
-            // 6: Bridge lines (100% complete primary overhang bridging)
-            // 7: Sparse infill
-            // 8: Solid skin (cross-hatching over infill / bridge)
-            // 9: Top surface / monotonic
-            // 10: Ironing, 11: Support
-            // This ensures all bridge lines in phase 6 finish across the entire layer
-            // before any sparse infill or solid skin cross-hatch begins.
+            let mut part_islands: Vec<u32> = island_phase_groups
+                .keys()
+                .copied()
+                .filter(|&id| id < 10_000 || id == 85_000)
+                .collect();
+            let mut pre_islands: Vec<u32> = island_phase_groups
+                .keys()
+                .copied()
+                .filter(|&id| id >= 10_000 && id != 85_000)
+                .collect();
+            pre_islands.sort();
+
+            let mut ordered_part_islands = Vec::with_capacity(part_islands.len());
+            let mut current_pos = self.last_layer_exit_xy.unwrap_or([100.0, 100.0]);
+            while !part_islands.is_empty() {
+                let mut best_idx = 0;
+                let mut best_dist_sq = f64::MAX;
+                for (idx, &isl) in part_islands.iter().enumerate() {
+                    let c = island_centroid(isl);
+                    let dx = c[0] - current_pos[0];
+                    let dy = c[1] - current_pos[1];
+                    let d_sq = dx * dx + dy * dy;
+                    if d_sq < best_dist_sq {
+                        best_dist_sq = d_sq;
+                        best_idx = idx;
+                    }
+                }
+                let chosen = part_islands.swap_remove(best_idx);
+                current_pos = island_centroid(chosen);
+                ordered_part_islands.push(chosen);
+            }
+
             let mut schedule: Vec<(u32, usize)> = Vec::new();
-            for phase in 0..PRINT_ORDER_PHASES {
-                for island in &island_order {
-                    if let Some(phases) = island_phase_groups.get(island) {
+            for phase in 0..=4 {
+                for &island in pre_islands.iter().chain(ordered_part_islands.iter()) {
+                    if let Some(phases) = island_phase_groups.get(&island) {
                         if !phases[phase].is_empty() {
-                            schedule.push((*island, phase));
+                            schedule.push((island, phase));
+                        }
+                    }
+                }
+            }
+
+            for &island in &ordered_part_islands {
+                if let Some(phases) = island_phase_groups.get(&island) {
+                    for phase in 5..PRINT_ORDER_PHASES {
+                        if !phases[phase].is_empty() {
+                            schedule.push((island, phase));
                         }
                     }
                 }

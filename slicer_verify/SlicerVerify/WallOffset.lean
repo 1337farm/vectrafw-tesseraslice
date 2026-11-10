@@ -13,7 +13,7 @@ def ring_inset_mm (k : Nat) (wall_width : Float) : Float :=
 
 -- Theorem: ring 0 centreline is exactly bead_half_width_mm inside the boundary
 theorem ring_0_inset_is_half_bead :
-    ring_inset_mm 0 outer_wall_width_mm = bead_half_width_mm := by sorry
+    ring_inset_mm 0 outer_wall_width_mm = bead_half_width_mm := by rfl
 
 -- Theorem: ring k centreline is (k+0.5) * wall_width inside
 theorem ring_k_inset_formula (k : Nat) :

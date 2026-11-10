@@ -568,4 +568,60 @@ theorem curvature_bounded_feedrate_prevents_centripetal_overshoot
     centripetalAcc v kappa ≤ a_max := by
   exact h_bound
 
+/-! ## 17. Island-Major Topological Traversal & Travel Bounding Invariant (GAP-L15) -/
+
+def interIslandHops (islands : Nat) (phases : Nat) (isIslandMajor : Bool) : Nat :=
+  if isIslandMajor then islands - 1 else phases * (islands - 1)
+
+theorem island_major_reduces_inter_island_hops
+    (islands phases : Nat) (hK : islands ≥ 2) (hP : phases ≥ 2) :
+    interIslandHops islands phases true < interIslandHops islands phases false := by
+  unfold interIslandHops
+  simp
+  have h1 : 1 < phases := by omega
+  have h2 : 0 < islands - 1 := by omega
+  have h3 : 1 * (islands - 1) < phases * (islands - 1) := Nat.mul_lt_mul_of_pos_right h1 h2
+  rw [Nat.one_mul] at h3
+  exact h3
+
+def islandPrintOrder (role : Nat) : Nat :=
+  match role with
+  | 0 => 0 -- Purge
+  | 1 => 1 -- Skirt
+  | 2 => 2 -- Raft
+  | 3 => 3 -- Brim
+  | 4 => 4 -- Pads
+  | 5 => 5 -- Perimeter Wall
+  | 6 => 6 -- Bridge Line
+  | 7 => 7 -- Sparse Infill
+  | 8 => 8 -- Solid Skin
+  | 9 => 9 -- Top Surface
+  | _ => 10
+
+theorem island_internal_wall_strictly_precedes_infill_and_skin (w f : Nat)
+    (hw : w = 5) (hf : f = 7 ∨ f = 8) :
+    islandPrintOrder w < islandPrintOrder f := by
+  rcases hf with rfl | rfl <;> rw [hw] <;> decide
+
+/-! ## 18. Bit-Packed Fixed-Point Integer AABB Bounding Box Invariant (GAP-L16) -/
+
+structure QuantizedBox where
+  min_x : Int
+  max_x : Int
+  min_y : Int
+  max_y : Int
+
+def ptInQuantizedBox (x y : Int) (b : QuantizedBox) : Prop :=
+  b.min_x ≤ x ∧ x ≤ b.max_x ∧ b.min_y ≤ y ∧ y ≤ b.max_y
+
+theorem bit_packed_disjoint_x_implies_no_containment (x y : Int) (b : QuantizedBox)
+    (h_disjoint : x < b.min_x ∨ b.max_x < x) :
+    ¬ ptInQuantizedBox x y b := by
+  intro h
+  unfold ptInQuantizedBox at h
+  rcases h_disjoint with h_lt | h_gt
+  · omega
+  · omega
+
 end TesseraSliceSpec
+

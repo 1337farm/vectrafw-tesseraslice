@@ -56,8 +56,20 @@ theorem retract_move_valid {mv : TravelMove} {islands : List Island} (h : mv.is_
   exact h₂
 
 -- Theorem: no unexplained travel moves if all valid
-theorem all_valid_no_unexplained {moves : List TravelMove} {islands : List Island} :
-    layer_travel_valid moves islands →
-    (moves.filter (fun mv => travel_move_valid mv islands = true)).length = moves.length := by sorry
+theorem all_valid_no_unexplained {moves : List TravelMove} {islands : List Island}
+    (h : layer_travel_valid moves islands) :
+    (moves.filter (fun mv => travel_move_valid mv islands = true)).length = moves.length := by
+  induction moves with
+  | nil => rfl
+  | cons m ms ih =>
+    have hm : travel_move_valid m islands = true := h m (List.Mem.head ms)
+    have hms : layer_travel_valid ms islands := by
+      intro x hx
+      exact h x (List.mem_cons_of_mem m hx)
+    rw [List.filter_cons]
+    have h_dec : (decide (travel_move_valid m islands = true)) = true := by simp [hm]
+    rw [h_dec]
+    dsimp
+    rw [ih hms]
 
 end SlicerVerify
