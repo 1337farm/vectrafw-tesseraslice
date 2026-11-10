@@ -276,6 +276,85 @@ def run_slice_prusa(stl_path, out_gcode_path, slicer="prusa29"):
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S)
 
 
+def run_benchmark_suite(stl_path, model_id=None):
+    """Run all 3 slicer engines on stl_path, measuring exact wall-clock time and output size."""
+    tmpdir = tempfile.mkdtemp(prefix="bench-", dir=os.path.join(REPO, "target", "tmp")
+                              if os.path.isdir(os.path.join(REPO, "target")) else None)
+    results = []
+    try:
+        # 1. Tessera Slicer (Native VIR)
+        tmp_vir = os.path.join(tmpdir, "out_tessera.vir")
+        t0 = time.perf_counter()
+        r_vir = run_slice(stl_path, tmp_vir)
+        t_vir = time.perf_counter() - t0
+        vir_ok = (r_vir.returncode == 0) and os.path.isfile(tmp_vir)
+        vir_sz = os.path.getsize(tmp_vir) if vir_ok else 0
+
+        # 2. PrusaSlicer 2.9 (G-code baseline)
+        tmp_p29 = os.path.join(tmpdir, "out_prusa29.gcode")
+        t0 = time.perf_counter()
+        r_p29 = run_slice_prusa(stl_path, tmp_p29, slicer="prusa29")
+        t_p29 = time.perf_counter() - t0
+        p29_ok = (r_p29.returncode == 0) and os.path.isfile(tmp_p29)
+        p29_sz = os.path.getsize(tmp_p29) if p29_ok else 0
+
+        # 3. PrusaSlicer 3.0 (G-code)
+        tmp_p30 = os.path.join(tmpdir, "out_prusa30.gcode")
+        t0 = time.perf_counter()
+        r_p30 = run_slice_prusa(stl_path, tmp_p30, slicer="prusa30")
+        t_p30 = time.perf_counter() - t0
+        p30_ok = (r_p30.returncode == 0) and os.path.isfile(tmp_p30)
+        p30_sz = os.path.getsize(tmp_p30) if p30_ok else 0
+
+        # Baseline time for speedup calculation: Prusa 2.9 (or Tessera if Prusa failed)
+        base_time = t_p29 if (p29_ok and t_p29 > 0) else (t_vir if t_vir > 0 else 1.0)
+
+        results.append({
+            "slicer": "tessera",
+            "name": SLICER_ENGINES["tessera"]["name"],
+            "format": "vir",
+            "time_s": round(t_vir, 3) if vir_ok else None,
+            "size_bytes": vir_sz,
+            "speedup": round(base_time / t_vir, 2) if (vir_ok and t_vir > 0) else None,
+            "status": "ok" if vir_ok else "error",
+            "error": None if vir_ok else ("vectra-cli exited %d: %s" % (r_vir.returncode, (r_vir.stderr or "")[-500:]))
+        })
+
+        results.append({
+            "slicer": "prusa29",
+            "name": SLICER_ENGINES["prusa29"]["name"],
+            "format": "gcode",
+            "time_s": round(t_p29, 3) if p29_ok else None,
+            "size_bytes": p29_sz,
+            "speedup": round(base_time / t_p29, 2) if (p29_ok and t_p29 > 0) else None,
+            "status": "ok" if p29_ok else "error",
+            "error": None if p29_ok else ("prusa-slicer 2.9 exited %d" % r_p29.returncode)
+        })
+
+        results.append({
+            "slicer": "prusa30",
+            "name": SLICER_ENGINES["prusa30"]["name"],
+            "format": "gcode",
+            "time_s": round(t_p30, 3) if p30_ok else None,
+            "size_bytes": p30_sz,
+            "speedup": round(base_time / t_p30, 2) if (p30_ok and t_p30 > 0) else None,
+            "status": "ok" if p30_ok else "error",
+            "error": None if p30_ok else ("prusa-slicer-3x exited %d" % r_p30.returncode)
+        })
+
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    model_meta = BENCHMARK_MODELS.get(model_id, {}) if model_id else {}
+    return {
+        "model_id": model_id,
+        "model_name": model_meta.get("name", os.path.basename(stl_path)),
+        "model_file": os.path.basename(stl_path),
+        "model_size_bytes": os.path.getsize(stl_path) if os.path.isfile(stl_path) else 0,
+        "results": results,
+    }
+
+
 def _run_job(job):
     """Background thread: run slicer (vectra-cli, prusa29, or prusa30), collect events."""
     slicer = job.get("slicer", "tessera")
@@ -522,8 +601,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self._sse_progress(q.get("job", [None])[0])
         if u.path == "/api/slice/result":
             return self._result(q.get("job", [None])[0])
+        if u.path == "/api/slice/benchmark":
+            return self._handle_benchmark(q)
         if u.path.startswith("/api/slice"):
-            return self._json(405, {"error": "unknown /api/slice GET; use /status, /progress?job=, /result?job="})
+            return self._json(405, {"error": "unknown /api/slice GET; use /status, /progress?job=, /result?job=, /benchmark"})
         return super().do_GET()
 
     def do_HEAD(self):
@@ -588,6 +669,28 @@ class Handler(SimpleHTTPRequestHandler):
             shutil.rmtree(job["tmpdir"], ignore_errors=True)  # only reached on terminal jobs
             JOB_SEMAPHORE.release()  # WEB-01: free the concurrency slot
 
+    def _handle_benchmark(self, q):
+        model_id = q.get("model", ["calibration_cube"])[0]
+        if "default" in q or model_id == "benchy":
+            if not os.path.isfile(DEFAULT_STL):
+                return self._json(404, {"error": "default STL missing"})
+            stl_path = DEFAULT_STL
+            model_id = "3d_benchy"
+        elif model_id in BENCHMARK_MODELS:
+            m = BENCHMARK_MODELS[model_id]
+            stl_path = os.path.join(BENCHMARK_MODELS_DIR, m["file"])
+            if not os.path.isfile(stl_path):
+                return self._json(404, {"error": "benchmark STL missing: " + m["file"]})
+        else:
+            return self._json(400, {"error": "unknown benchmark model: %s" % model_id})
+
+        try:
+            log("starting 3-engine benchmark for model: %s (%s)" % (model_id, stl_path))
+            res = run_benchmark_suite(stl_path, model_id)
+            return self._json(200, res)
+        except Exception as e:
+            return self._json(500, {"error": "benchmark failed: " + str(e)})
+
     # ------------------------------------------------------------ POST
     def do_POST(self):
         u = urlparse(self.path)
@@ -609,6 +712,8 @@ class Handler(SimpleHTTPRequestHandler):
         if not u.path.startswith("/api/slice"):
             return self._json(404, {"error": "not found"})
         q = parse_qs(u.query)
+        if u.path == "/api/slice/benchmark":
+            return self._handle_benchmark(q)
         streaming = u.path == "/api/slice/start"
 
         slicer = q.get("slicer", ["tessera"])[0]

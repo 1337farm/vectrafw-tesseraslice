@@ -160,6 +160,15 @@ def main():
         start_j = json.loads(r.read())
         check("POST /api/slice/start?model=calibration_cube -> 200 job", r.status == 200 and "job" in start_j)
 
+        # multi-slicer benchmark endpoint test
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        c.request("POST", "/api/slice/benchmark?model=calibration_cube")
+        r = c.getresponse()
+        bench_j = json.loads(r.read())
+        check("POST /api/slice/benchmark?model=calibration_cube -> 200", r.status == 200)
+        check("benchmark results has 3 slicer engines", len(bench_j.get("results", [])) == 3)
+        check("benchmark results has tessera speedup", any(res["slicer"] == "tessera" and res["speedup"] is not None for res in bench_j.get("results", [])))
+
         # error paths
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         c.request("POST", "/api/slice?name=../evil.stl", body=b"x")

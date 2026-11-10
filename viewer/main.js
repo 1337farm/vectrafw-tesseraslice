@@ -3371,8 +3371,25 @@ function streamSliceProgress(job, name, layerHeight) {
   });
 }
 
+function recordSliceDuration(durationS, engineLabel) {
+  const durVal = document.getElementById('meta-slice-duration-val');
+  if (durVal) durVal.textContent = `${durationS}s (${engineLabel || 'Tessera'})`;
+  const durCont = document.getElementById('meta-slice-duration-container');
+  if (durCont) durCont.style.display = 'flex';
+  const metaDur = document.getElementById('meta-slice-duration');
+  if (metaDur) metaDur.textContent = `${durationS} s`;
+  const hudDur = document.getElementById('hud-slice-duration');
+  if (hudDur) hudDur.textContent = `${durationS} s (${engineLabel || 'Tessera'})`;
+  const hudPill = document.getElementById('hud-slice-duration-pill');
+  if (hudPill) {
+    hudPill.textContent = `(${durationS}s)`;
+    hudPill.style.display = 'inline';
+  }
+}
+
 async function sliceAndLoad(file) {
   const label = file ? file.name : 'benchy.stl (server default)';
+  const sliceStartTime = performance.now();
   try {
     const status = await fetch('/api/slice/status').then(r => r.json()).catch(() => ({}));
     const h = status.layer_height_mm || 0.228;
@@ -3406,6 +3423,8 @@ async function sliceAndLoad(file) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
     hideLoading();
+    const sliceDurationS = ((performance.now() - sliceStartTime) / 1000).toFixed(2);
+    recordSliceDuration(sliceDurationS, 'Tessera Slicer');
     // Slice finished: open the top bound to the full layer count and rest at the top.
     if (streamState) {
       const top = Math.max(0, streamState.totalLayers - 1);
@@ -3439,6 +3458,8 @@ async function sliceAndLoad(file) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
     hideLoading();
+    const sliceDurationS = ((performance.now() - sliceStartTime) / 1000).toFixed(2);
+    recordSliceDuration(sliceDurationS, 'Tessera Slicer');
     Telemetry.log('error', 'slice failed: ' + err.message);
     alert('Slice failed: ' + err.message);
   }
@@ -3455,6 +3476,7 @@ async function sliceBenchmark(modelId, slicerEngine) {
   const modelText = modelSel && modelSel.options[modelSel.selectedIndex] ? modelSel.options[modelSel.selectedIndex].text : modelId;
   const label = `${modelText} [${slicerEngine}]`;
   const slicer = slicerEngine || 'tessera';
+  const sliceStartTime = performance.now();
 
   try {
     const status = await fetch('/api/slice/status').then(r => r.json()).catch(() => ({}));
@@ -3486,6 +3508,8 @@ async function sliceBenchmark(modelId, slicerEngine) {
       document.body.classList.remove('slicing-active');
       window.__slicingActive = false;
       hideLoading();
+      const sliceDurationS = ((performance.now() - sliceStartTime) / 1000).toFixed(2);
+      recordSliceDuration(sliceDurationS, 'Tessera Slicer');
       if (streamState) {
         const top = Math.max(0, streamState.totalLayers - 1);
         const slider = document.getElementById('layer-slider');
@@ -3580,6 +3604,9 @@ async function sliceBenchmark(modelId, slicerEngine) {
       document.body.classList.remove('slicing-active');
       window.__slicingActive = false;
       hideLoading();
+      const sliceDurationS = ((performance.now() - sliceStartTime) / 1000).toFixed(2);
+      const engineLabel = slicer === 'prusa30' ? 'PrusaSlicer 3.0' : 'PrusaSlicer 2.9';
+      recordSliceDuration(sliceDurationS, engineLabel);
       restNozzleAtTop();
       refreshOverflowFades();
       requestRender();
@@ -3641,6 +3668,116 @@ if (btnBenchmark) {
     const slicer = slicerSel ? slicerSel.value : 'tessera';
     sliceBenchmark(modelId, slicer);
   });
+}
+
+async function runSlicerBenchmark() {
+  const modelSel = document.getElementById('sel-benchmark-model');
+  const modelId = modelSel ? modelSel.value : 'calibration_cube';
+  const btn = document.getElementById('btn-benchmark-all-slicers');
+  const resCont = document.getElementById('benchmark-results-container');
+  const tbody = document.getElementById('benchmark-results-tbody');
+  const tag = document.getElementById('benchmark-model-tag');
+  const note = document.getElementById('benchmark-summary-note');
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏱️ Benchmarking 3 engines...';
+  }
+  if (resCont) resCont.style.display = 'block';
+  if (tbody) {
+    tbody.innerHTML = '<tr><td colspan="4" style="padding:10px; text-align:center; color:#89b4fa;">Running Tessera Slicer, PrusaSlicer 2.9, and PrusaSlicer 3.0...</td></tr>';
+  }
+  if (tag) tag.textContent = modelId;
+  if (note) note.textContent = 'Measuring server-side execution wall-time with high-resolution timers...';
+
+  try {
+    const res = await fetch(`/api/slice/benchmark?model=${encodeURIComponent(modelId)}`, { method: 'POST' });
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j.error) msg = j.error; } catch (_) {}
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    if (tag) tag.textContent = data.model_name || data.model_file || modelId;
+
+    if (tbody) {
+      tbody.innerHTML = '';
+      for (const r of data.results) {
+        const tr = document.createElement('tr');
+        tr.style.borderBottom = '1px solid #313244';
+
+        const isTessera = r.slicer === 'tessera';
+        if (isTessera) {
+          tr.style.background = 'rgba(80, 250, 123, 0.08)';
+        }
+
+        const nameTd = document.createElement('td');
+        nameTd.style.padding = '6px';
+        nameTd.innerHTML = `<strong>${r.name}</strong><br><span style="color:var(--text-muted); font-size:0.65rem;">${r.format.toUpperCase()}</span>`;
+        tr.appendChild(nameTd);
+
+        const timeTd = document.createElement('td');
+        timeTd.style.padding = '6px';
+        timeTd.style.textAlign = 'right';
+        timeTd.style.fontFamily = 'monospace';
+        timeTd.style.fontWeight = '600';
+        timeTd.style.color = isTessera ? '#50fa7b' : '#cdd6f4';
+        timeTd.textContent = r.time_s !== null ? (r.time_s.toFixed(3) + ' s') : 'Error';
+        tr.appendChild(timeTd);
+
+        const speedTd = document.createElement('td');
+        speedTd.style.padding = '6px';
+        speedTd.style.textAlign = 'right';
+        speedTd.style.fontWeight = '700';
+        if (r.speedup !== null) {
+          if (r.speedup >= 1.0) {
+            speedTd.style.color = isTessera ? '#50fa7b' : '#89b4fa';
+            speedTd.textContent = r.speedup.toFixed(2) + 'x';
+          } else {
+            speedTd.style.color = '#f38ba8';
+            speedTd.textContent = r.speedup.toFixed(2) + 'x';
+          }
+        } else {
+          speedTd.textContent = '-';
+        }
+        tr.appendChild(speedTd);
+
+        const sizeTd = document.createElement('td');
+        sizeTd.style.padding = '6px';
+        sizeTd.style.textAlign = 'right';
+        sizeTd.style.fontFamily = 'monospace';
+        sizeTd.style.color = 'var(--text-muted)';
+        const szKb = (r.size_bytes / 1024).toFixed(1) + ' KB';
+        sizeTd.textContent = szKb;
+        tr.appendChild(sizeTd);
+
+        tbody.appendChild(tr);
+      }
+    }
+
+    if (note) {
+      const tesseraRes = data.results.find(r => r.slicer === 'tessera');
+      const prusaRes = data.results.find(r => r.slicer === 'prusa29');
+      if (tesseraRes && prusaRes && tesseraRes.time_s && prusaRes.time_s) {
+        const speedup = (prusaRes.time_s / tesseraRes.time_s).toFixed(2);
+        note.innerHTML = `🚀 <strong style="color:#50fa7b;">Tessera Slicer is ${speedup}x faster</strong> than PrusaSlicer 2.9 on ${data.model_name} (${tesseraRes.time_s.toFixed(2)}s vs ${prusaRes.time_s.toFixed(2)}s) with live per-layer spline streaming.`;
+      }
+    }
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="4" style="padding:10px; text-align:center; color:#f38ba8;">Benchmark failed: ${err.message}</td></tr>`;
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '⏱️ Benchmark Slicing Speed (All 3 Slicers)';
+    }
+  }
+}
+
+const btnBenchmarkAll = document.getElementById('btn-benchmark-all-slicers');
+if (btnBenchmarkAll) {
+  btnBenchmarkAll.addEventListener('click', runSlicerBenchmark);
 }
 initBenchmarkSuite();
 

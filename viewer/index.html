@@ -1033,6 +1033,31 @@
             </select>
 
             <button class="btn btn-secondary" id="btn-slice-benchmark" style="width:100%; border-color:var(--accent); color:var(--accent); font-weight:600;">⚡ Slice Benchmark Model</button>
+            <button class="btn btn-secondary" id="btn-benchmark-all-slicers" style="width:100%; margin-top:6px; border-color:#bd93f9; color:#bd93f9; font-weight:600;" title="Benchmark each slicer version (Tessera vs Prusa 2.9 vs Prusa 3.0) and display a speed comparison table">⏱️ Benchmark Slicing Speed (All 3 Slicers)</button>
+            <div id="benchmark-results-container" style="display:none; margin-top:10px; background:#181825; border:1px solid #313244; border-radius:6px; padding:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <span style="font-size:0.75rem; font-weight:700; color:#cdd6f4; text-transform:uppercase; letter-spacing:0.04em;">⚡ Slicer Speed Comparison</span>
+                <span id="benchmark-model-tag" style="font-size:0.7rem; color:var(--accent); font-family:monospace;"></span>
+              </div>
+              <table id="benchmark-results-table" style="width:100%; border-collapse:collapse; font-size:0.72rem; text-align:left;">
+                <thead>
+                  <tr style="border-bottom:1px solid #45475a; color:var(--text-muted);">
+                    <th style="padding:4px 6px;">Slicer Version</th>
+                    <th style="padding:4px 6px; text-align:right;">Time</th>
+                    <th style="padding:4px 6px; text-align:right;">Speedup</th>
+                    <th style="padding:4px 6px; text-align:right;">Size</th>
+                  </tr>
+                </thead>
+                <tbody id="benchmark-results-tbody">
+                  <!-- Dynamically populated -->
+                </tbody>
+              </table>
+              <div id="benchmark-summary-note" style="margin-top:8px; font-size:0.7rem; color:#a6adc8; line-height:1.4;"></div>
+            </div>
+            <div id="meta-slice-duration-container" style="display:none; margin-top:8px; padding:6px 10px; background:rgba(80, 250, 123, 0.08); border:1px solid rgba(80, 250, 123, 0.25); border-radius:6px; font-size:0.75rem; color:#cdd6f4; justify-content:space-between; align-items:center;">
+              <span>⏱️ Last Slicing Duration:</span>
+              <strong id="meta-slice-duration-val" style="color:var(--accent); font-family:monospace; font-size:0.82rem;">-</strong>
+            </div>
           </div>
           <div style="margin-top:8px;">
             <button class="btn btn-secondary" id="btn-save-vir" style="width:100%;" disabled title="Download the .vir of the last slice (the render is already live — this only saves the file)">💾 Save last .vir</button>
@@ -1058,6 +1083,7 @@
               <div class="stat-item"><div class="stat-label">Estimated Time</div><div class="stat-value" id="meta-time">-</div></div>
               <div class="stat-item"><div class="stat-label">Filament Length</div><div class="stat-value" id="meta-filament">-</div></div>
               <div class="stat-item"><div class="stat-label">Hotend / Bed</div><div class="stat-value" id="meta-temps">-</div></div>
+              <div class="stat-item"><div class="stat-label">Slice Duration</div><div class="stat-value" id="meta-slice-duration">-</div></div>
             </div>
           </div>
         </div>
@@ -1330,11 +1356,13 @@
             <span class="hud-target-name">AD5M</span>
             <span class="hud-sep">·</span>
             <span id="hud-file-name-pill">benchy.vir</span>
+            <span id="hud-slice-duration-pill" style="color:var(--accent); font-size:0.7rem; margin-left:4px; display:none;"></span>
             <span id="btn-hud-toggle" class="hud-chevron">▾</span>
           </div>
           <div id="hud-details">
             <div>Target: <span>Flashforge AD5M (220×220×220mm)</span></div>
             <div>Current Job: <span id="hud-file-name">benchy.vir</span></div>
+            <div>Slice Duration: <span id="hud-slice-duration">-</span></div>
             <div>Render Mode: <span id="hud-render-mode">Feature Type</span></div>
             <div>Active Move: <span id="hud-active-feature" style="color:#50fa7b; font-weight:600;">Outer Wall · 60 mm/s</span></div>
             <div>Peak Speed: <span id="hud-peak-speed">300 mm/s</span></div>

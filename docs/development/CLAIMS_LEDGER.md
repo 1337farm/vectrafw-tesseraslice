@@ -2914,3 +2914,25 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 
 
 
+
+### CLAIM-250: Slicing Duration Display & Multi-Version Speed Benchmark Suite
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: DAN
+**Files**: `tools/serve.py`, `viewer/index.html`, `viewer/main.js`, `tools/test_serve_slice.py`, `tools/smoke_viewer.cjs`
+**Evidence**:
+1. **Live Slicing Duration Telemetry & Displays**:
+   - `viewer/main.js`: Tracks high-resolution `performance.now()` duration across all slices (`sliceAndLoad`, `sliceBenchmark`).
+   - `#meta-slice-duration-val`: Real-time pill in Ingest card showing duration and engine (e.g. `0.48s (Tessera Slicer)`).
+   - `#meta-slice-duration`: Slicing duration stat in Hardware Stats grid.
+   - `#hud-slice-duration` and `#hud-slice-duration-pill`: Viewport HUD overlay metrics.
+2. **Multi-Slicer Speed Benchmark Suite**:
+   - `tools/serve.py`: Added `/api/slice/benchmark?model=<id>` endpoint running Tessera Slicer, PrusaSlicer 2.9, and PrusaSlicer 3.0 sequentially with `time.perf_counter()` precision.
+   - Computes exact process wall-clock time, output file size (bytes / KB), and speedup ratio vs PrusaSlicer 2.9 baseline.
+   - `viewer/index.html` & `viewer/main.js`: Added `#btn-benchmark-all-slicers` and `#benchmark-results-table` rendering comparison table with speedup metrics and notes.
+3. **Verification**:
+   - `tools/test_serve_slice.py`: Passed (including new `/api/slice/benchmark` endpoint tests).
+   - `viewer/tests/dom_refs_test.js`: 96/96 DOM references verified.
+   - `tools/validate.sh`: ALL GREEN (differential oracle, print guardian, headless smoke on phone & tablet).
+**Depends**: CLAIM-249
+
