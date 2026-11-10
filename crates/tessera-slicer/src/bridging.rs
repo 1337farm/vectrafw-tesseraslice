@@ -24,6 +24,88 @@ pub fn point_in_solid_parity(pt: [f64; 2], contours: &[PolygonContour2D]) -> boo
     count % 2 == 1
 }
 
+/// Uniform-grid parity index over a contour set (lean hot path).
+///
+/// A point outside a contour's bounding box is necessarily outside the
+/// contour, so the O(verts) ray cast only runs on contours registered in the
+/// point's grid cell (each contour is registered in every cell its bbox
+/// overlaps). Behaviour is identical to [`point_in_solid_parity`]: the
+/// even-odd parity count is computed over exactly the same candidate set —
+/// the grid only skips contours whose bbox cannot contain the point.
+pub struct ContourParityIndex<'a> {
+    contours: &'a [PolygonContour2D],
+    /// Per-contour bbox: [min_x, max_x, min_y, max_y].
+    boxes: Vec<[f64; 4]>,
+    grid_min: [f64; 2],
+    inv_cell: f64,
+    nx: usize,
+    ny: usize,
+    /// Contour indices per grid cell.
+    cells: Vec<Vec<u32>>,
+}
+
+impl<'a> ContourParityIndex<'a> {
+    pub fn new(contours: &'a [PolygonContour2D]) -> Self {
+        let mut boxes = Vec::with_capacity(contours.len());
+        let mut umin = [f64::MAX; 2];
+        let mut umax = [f64::MIN; 2];
+        for c in contours {
+            let mut b = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+            for v in &c.vertices {
+                if v[0] < b[0] { b[0] = v[0]; }
+                if v[0] > b[1] { b[1] = v[0]; }
+                if v[1] < b[2] { b[2] = v[1]; }
+                if v[1] > b[3] { b[3] = v[1]; }
+            }
+            for a in 0..2 {
+                if b[a] < umin[a] { umin[a] = b[a]; }
+                if b[a + 2] > umax[a] { umax[a] = b[a + 2]; }
+            }
+            boxes.push(b);
+        }
+        // ~32x32 grid over the union bbox; degenerate (empty) sets get nx=ny=0.
+        let span_x = (umax[0] - umin[0]).max(0.0);
+        let span_y = (umax[1] - umin[1]).max(0.0);
+        let nx = if contours.is_empty() { 0 } else { 32 };
+        let ny = if contours.is_empty() { 0 } else { 32 };
+        let cell = (span_x.max(span_y) / 32.0).max(1e-6);
+        let inv_cell = 1.0 / cell;
+        let mut cells: Vec<Vec<u32>> = alloc::vec![Vec::new(); nx * ny];
+        for (i, b) in boxes.iter().enumerate() {
+            let cx0 = (((b[0] - umin[0]) * inv_cell) as usize).min(nx - 1);
+            let cx1 = (((b[1] - umin[0]) * inv_cell) as usize).min(nx - 1);
+            let cy0 = (((b[2] - umin[1]) * inv_cell) as usize).min(ny - 1);
+            let cy1 = (((b[3] - umin[1]) * inv_cell) as usize).min(ny - 1);
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    cells[cy * nx + cx].push(i as u32);
+                }
+            }
+        }
+        Self { contours, boxes, grid_min: umin, inv_cell, nx, ny, cells }
+    }
+
+    #[inline]
+    pub fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool {
+        if self.nx == 0 {
+            return false;
+        }
+        let cx = (((pt[0] - self.grid_min[0]) * self.inv_cell) as usize).min(self.nx - 1);
+        let cy = (((pt[1] - self.grid_min[1]) * self.inv_cell) as usize).min(self.ny - 1);
+        let mut count = 0usize;
+        for &i in &self.cells[cy * self.nx + cx] {
+            let b = &self.boxes[i as usize];
+            if pt[0] < b[0] || pt[0] > b[1] || pt[1] < b[2] || pt[1] > b[3] {
+                continue;
+            }
+            if point_in_polygon(pt, &self.contours[i as usize]) {
+                count += 1;
+            }
+        }
+        count % 2 == 1
+    }
+}
+
 /// Configuration parameters for bridging detection and path generation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BridgeConfig {
@@ -163,9 +245,23 @@ impl BridgingPass {
         previous_contours: &[PolygonContour2D],
         width_mm: f64,
     ) -> Option<BridgeDirectionEvaluation> {
+        self.select_optimal_with_spans(current_contour, holes, previous_contours, width_mm)
+            .map(|(eval, _spans)| eval)
+    }
+
+    /// LEAN: like `select_optimal_bridge_direction_with_holes` but also returns
+    /// the winning angle's spans, so `generate_bridge_lines_with_holes` does not
+    /// recompute them (saves one full chord-sampling pass per layer).
+    fn select_optimal_with_spans(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        previous_contours: &[PolygonContour2D],
+        width_mm: f64,
+    ) -> Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> {
         let candidate_angles = [0.0, PI as f64 * 0.25, PI as f64 * 0.50, PI as f64 * 0.75];
 
-        let mut best_eval: Option<BridgeDirectionEvaluation> = None;
+        let mut best: Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> = None;
 
         for &angle in &candidate_angles {
             let spans = self.collect_bridge_spans(
@@ -194,18 +290,18 @@ impl BridgingPass {
                 span_count: spans.len(),
             };
 
-            match best_eval {
-                None => best_eval = Some(current_eval),
-                Some(prev) => {
+            match &best {
+                None => best = Some((current_eval, spans)),
+                Some((prev, _)) => {
                     // Minimize average span length across the void
                     if current_eval.average_span_mm < prev.average_span_mm {
-                        best_eval = Some(current_eval);
+                        best = Some((current_eval, spans));
                     }
                 }
             }
         }
 
-        best_eval
+        best
     }
 
     /// Scans chords at `angle_rad` across `current_contour` (subtracting `holes`) and returns all
@@ -244,6 +340,61 @@ impl BridgingPass {
             return Vec::new();
         }
 
+        // LEAN: build the bbox-prefiltered parity index ONCE per call instead
+        // of ray-casting every previous-layer contour at every sample point.
+        let prev_parity = ContourParityIndex::new(previous_contours);
+
+        // LEAN: c-band edge index over the current contour — each scanline only
+        // tests edges whose [c0,c1] span covers c, instead of all n_verts edges.
+        // Band width = spacing_mm; an edge is registered in every band it overlaps.
+        let band_w = spacing_mm.max(1e-6);
+        let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
+        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
+        for i in 0..n_verts {
+            let p0 = current_contour.vertices[i];
+            let p1 = current_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
+            if abs_f64(c1 - c0) <= 1e-9 {
+                continue; // parallel to scanline: never crosses (same guard as before)
+            }
+            let lo = c0.min(c1);
+            let hi = c0.max(c1);
+            let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+            let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+            for b in b0..=b1 {
+                bands[b].push(i as u32);
+            }
+        }
+
+        // LEAN: per-hole c-band edge indices, built once (outside the scanline loop).
+        let hole_bands: Vec<Vec<Vec<u32>>> = holes
+            .iter()
+            .map(|hole| {
+                let h_verts = hole.vertices.len();
+                let mut hb: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
+                if h_verts >= 3 {
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        if abs_f64(hc1 - hc0) <= 1e-9 {
+                            continue;
+                        }
+                        let lo = hc0.min(hc1);
+                        let hi = hc0.max(hc1);
+                        let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                        let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                        for b in b0..=b1 {
+                            hb[b].push(i as u32);
+                        }
+                    }
+                }
+                hb
+            })
+            .collect();
+
         let mut spans = Vec::new();
         let mut c = min_c + 0.5 * spacing_mm;
         let sample_step = (spacing_mm * 0.5).max(0.10);
@@ -251,7 +402,9 @@ impl BridgingPass {
         while c < max_c {
             let mut s_hits = Vec::new();
 
-            for i in 0..n_verts {
+            let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
+            for &ei in &bands[band] {
+                let i = ei as usize;
                 let p0 = current_contour.vertices[i];
                 let p1 = current_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
 
@@ -264,20 +417,36 @@ impl BridgingPass {
                     if (0.0..=1.0).contains(&t) {
                         let ix = p0[0] + t * (p1[0] - p0[0]);
                         let iy = p0[1] + t * (p1[1] - p0[1]);
-                        let s = ix * ux + iy * uy;
-                        if !s_hits.iter().any(|&prev: &f64| abs_f64(prev - s) < 1e-4) {
-                            s_hits.push(s);
-                        }
+                        s_hits.push(ix * ux + iy * uy);
                     }
                 }
+            }
+
+            // LEAN: sort + O(k) sliding-window dedup. Exact same semantics as
+            // the old `s_hits.iter().any(|prev| (prev-s).abs() < 1e-4)` filter
+            // applied during collection (after sorting, prev <= s, so only
+            // kept hits in (s-1e-4, s) matter). Must run BEFORE the parity
+            // check, exactly like the original inline dedup did.
+            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            {
+                let mut kept: Vec<f64> = Vec::with_capacity(s_hits.len());
+                let mut w0 = 0usize;
+                for &s in &s_hits {
+                    while w0 < kept.len() && kept[w0] <= s - 1e-4 {
+                        w0 += 1;
+                    }
+                    if w0 < kept.len() {
+                        continue; // within 1e-4 of an earlier kept hit
+                    }
+                    kept.push(s);
+                }
+                s_hits = kept;
             }
 
             if s_hits.len() % 2 != 0 {
                 c += spacing_mm;
                 continue;
             }
-
-            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
             let mut base_intervals = Vec::with_capacity(s_hits.len() / 2);
             for pair in s_hits.as_chunks::<2>().0 {
@@ -286,13 +455,15 @@ impl BridgingPass {
 
             // Subtract all inner holes from the base intervals
             if !holes.is_empty() && !base_intervals.is_empty() {
-                for hole in holes {
+                for (hole, h_bands) in holes.iter().zip(&hole_bands) {
                     let h_verts = hole.vertices.len();
                     if h_verts < 3 {
                         continue;
                     }
                     let mut hole_s_hits = Vec::new();
-                    for i in 0..h_verts {
+                    let hband = (((c - min_c) / band_w) as usize).min(n_bands - 1);
+                    for &ei in &h_bands[hband] {
+                        let i = ei as usize;
                         let hp0 = hole.vertices[i];
                         let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
                         let hc0 = hp0[0] * nx + hp0[1] * ny;
@@ -303,21 +474,29 @@ impl BridgingPass {
                             if (0.0..=1.0).contains(&ht) {
                                 let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
                                 let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
-                                let hs = hix * ux + hiy * uy;
-                                if !hole_s_hits
-                                    .iter()
-                                    .any(|&prev: &f64| abs_f64(prev - hs) < 1e-4)
-                                {
-                                    hole_s_hits.push(hs);
-                                }
+                                hole_s_hits.push(hix * ux + hiy * uy);
                             }
                         }
+                    }
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    {
+                        let mut kept: Vec<f64> = Vec::with_capacity(hole_s_hits.len());
+                        let mut w0 = 0usize;
+                        for &s in &hole_s_hits {
+                            while w0 < kept.len() && kept[w0] <= s - 1e-4 {
+                                w0 += 1;
+                            }
+                            if w0 < kept.len() {
+                                continue;
+                            }
+                            kept.push(s);
+                        }
+                        hole_s_hits = kept;
                     }
                     if hole_s_hits.len() % 2 != 0 {
                         continue;
                     }
-                    hole_s_hits
-                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
                     let mut next_intervals = Vec::new();
                     for &(int_s0, int_s1) in &base_intervals {
@@ -363,7 +542,7 @@ impl BridgingPass {
                     let s_curr = (s0 + (step as f64) * ds).min(s1);
                     let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
 
-                    let supported = point_in_solid_parity(pt, previous_contours);
+                    let supported = prev_parity.point_in_solid_parity(pt);
 
                     if !supported && !in_void {
                         in_void = true;
@@ -433,7 +612,9 @@ impl BridgingPass {
         layer_height_mm: f64,
         width_mm: f64,
     ) -> Vec<ExtrusionBeadComponent> {
-        let Some(best_dir) = self.select_optimal_bridge_direction_with_holes(
+        // LEAN: reuse the winning angle's spans from the selection pass
+        // instead of recomputing them (identical spans, one less pass).
+        let Some((_best_dir, spans)) = self.select_optimal_with_spans(
             current_contour,
             holes,
             previous_contours,
@@ -441,14 +622,6 @@ impl BridgingPass {
         ) else {
             return Vec::new();
         };
-
-        let spans = self.collect_bridge_spans(
-            current_contour,
-            holes,
-            previous_contours,
-            best_dir.angle_rad,
-            width_mm,
-        );
 
         let ordered_spans = Self::order_spans_thermally(spans);
 
@@ -667,5 +840,44 @@ mod tests_extra {
         };
         let beads = pass.generate_bridge_lines(&contour, &[prev], 0.5, 0.2, 0.4);
         let _ = beads;
+    }
+}
+
+#[cfg(test)]
+mod parity_index_tests {
+    use super::*;
+    use alloc::vec;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PolygonContour2D {
+        PolygonContour2D {
+            vertices: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            signed_area_mm2: (x1 - x0) * (y1 - y0),
+        }
+    }
+
+    /// The indexed parity must equal the brute-force parity on a point grid,
+    /// including points on bbox edges and inside nested/hole contours.
+    #[test]
+    fn parity_index_matches_brute_force() {
+        let outer = rect(0.0, 0.0, 40.0, 40.0);
+        let hole = rect(10.0, 10.0, 20.0, 20.0);
+        let island = rect(12.0, 12.0, 18.0, 18.0);
+        let far = rect(100.0, 100.0, 110.0, 110.0);
+        let contours = [outer, hole, island, far];
+        let idx = ContourParityIndex::new(&contours);
+        let mut x = -2.0;
+        while x <= 115.0 {
+            let mut y = -2.0;
+            while y <= 115.0 {
+                let pt = [x, y];
+                assert_eq!(
+                    idx.point_in_solid_parity(pt),
+                    point_in_solid_parity(pt, &contours),
+                    "mismatch at {pt:?}"
+                );
+                y += 1.7;
+            }
+            x += 2.3;
+        }
     }
 }

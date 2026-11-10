@@ -2177,6 +2177,24 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-243
 **Parallel-with**: Antigravity (CLAIM-244/245 landed overlapping serve.py/export fixes)
 
+### CLAIM-251: PrusaSlicer 2.9.2 perimeter-mode benchmark: Arachne vs classic vs classic+speed-tweaks (benchy, matched profile, 5 runs each)
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `scripts/bench_prusa_perimeter_modes.py` (new), `docs/audit/PRUSA_PERIMETER_MODES_2026-11-09.md`, `docs/audit/prusa_perimeter_modes_2026-11-09.csv`
+**Evidence**: Same model (tests/fixtures/3d_benchy.stl), same matched ini (0.228 mm, 215 C PLA, 4 perimeters, 20% gyroid), same host; only listed keys differ. Results (min-of-5 wall, all 5/5 exit 0, no crashes): arachne 20.508 s (median 20.904, 283 MB, 3.39 MB gcode, 211 layers); classic 19.910 s (median 22.741, 277 MB, 2.84 MB gcode, 211 layers); classic+speed (layer 0.30, travel 300, accel 8000/4000, avoid_crossing_perimeters) 22.557 s (median 24.44, 264 MB, 2.47 MB gcode, 160 layers, est print 1h02m vs 1h19m). Verdict: **classic perimeter is fastest to slice** (classic/arachne min ratio 0.971, ~3% faster than Arachne); the experimental speed settings made slicing ~13% SLOWER despite fewer layers — avoid-crossing path planning outweighs layer reduction on benchy. Harness self-outputs results.json/csv/report.md to the out dir.
+**Depends**: CLAIM-173
+**Parallel-with**: none
+
+### CLAIM-252: Lean slicer pass — bridging grid/band indexes, sort-window dedup, span caching, bbox prefilters (byte-identical output)
+**Status**: VERIFIED
+**Date**: 2026-11-09
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/{bridging,pipeline,polygon_clipper}.rs`, `docs/audit/PERF_LEAN_SLICER_2026-11-09.md`
+**Evidence**: `bridging.rs`: new `ContourParityIndex` (32x32 uniform grid + per-contour bboxes; parity identical to brute force — pinned by `parity_index_matches_brute_force` grid test), c-band edge index in `collect_bridge_spans` (scanline tests only covering edges), sort+sliding-window dedup replacing O(k^2) `iter().any` (exact same keep-set, still before parity check), `select_optimal_with_spans` reuses winning angle's spans (public API unchanged). `pipeline.rs`/`polygon_clipper.rs`: bbox prefilters in `classify_contour_nesting`/`outermost_contours` (containment implies bbox overlap). Measurements (4-core Pi, min-of-N): dev benchy 6.561s -> 5.71s (1.15x), release 5.985s -> 5.452s (1.10x), maxrss 33 MB benchy / 8 MB cube; `.vir` byte-identical before/after (dev+release, `cmp`). Gates: `cargo test -p tessera-slicer --lib` 358/358, `sh tools/validate.sh` ALL GREEN exit 0 (SMOKE-PASS both viewports). Honest note: 10x not reached on benchy — per-layer cost is uniform (~23 ms x 211 layers), no single dominant hotspot remains; report lists next-step options (offset-ring caching, 2-angle bridging probe, per-layer parallelism).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

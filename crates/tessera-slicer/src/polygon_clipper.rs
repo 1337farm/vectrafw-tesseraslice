@@ -979,12 +979,16 @@ pub fn contour_bbox_mm(contour: &PolygonContour2D) -> Option<[f64; 4]> {
 pub fn outermost_contours(contours: &[PolygonContour2D]) -> Vec<PolygonContour2D> {
     let n = contours.len();
     let mut out = Vec::new();
+    // LEAN: precompute bboxes — a container of ci must bbox-overlap ci, so
+    // non-overlapping candidates are skipped without any ray casts.
+    let boxes: Vec<Option<[f64; 4]>> = contours.iter().map(contour_bbox_mm).collect();
     for i in 0..n {
         let ci = &contours[i];
         if ci.vertices.len() < 3 {
             continue;
         }
         let area_i = ci.signed_area_mm2.abs();
+        let bi = boxes[i];
         let mut contained = false;
         for j in 0..n {
             if i == j {
@@ -998,6 +1002,12 @@ pub fn outermost_contours(contours: &[PolygonContour2D]) -> Vec<PolygonContour2D
             // Container must be strictly larger (same rule as pipeline.rs).
             if area_j <= area_i + 1e-9 {
                 continue;
+            }
+            // LEAN bbox prefilter: no overlap -> ci cannot be inside cj.
+            if let (Some(a), Some(b)) = (bi, boxes[j]) {
+                if a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1] {
+                    continue;
+                }
             }
             if ci
                 .vertices

@@ -70,12 +70,17 @@ pub fn classify_contour_nesting(
 ) -> (Vec<usize>, Vec<Option<usize>>, Vec<Vec<PolygonContour2D>>) {
     let n = contours.len();
     let mut parents: Vec<Option<usize>> = alloc::vec![None; n];
+    // LEAN: precompute bboxes — a parent of i must bbox-overlap i, so
+    // non-overlapping candidates skip the O(verts) ray casts entirely.
+    let boxes: Vec<Option<[f64; 4]>> =
+        contours.iter().map(crate::polygon_clipper::contour_bbox_mm).collect();
 
     for i in 0..n {
         if contours[i].vertices.is_empty() {
             continue;
         }
         let area_i = contours[i].signed_area_mm2.abs();
+        let bi = boxes[i];
         let mut best_parent = None;
         let mut best_area = f64::MAX;
 
@@ -86,6 +91,12 @@ pub fn classify_contour_nesting(
             let area_j = contours[j].signed_area_mm2.abs();
             if area_j <= area_i + 1e-9 {
                 continue;
+            }
+            // LEAN bbox prefilter (behaviour-identical: containment implies overlap).
+            if let (Some(a), Some(b)) = (bi, boxes[j]) {
+                if a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1] {
+                    continue;
+                }
             }
             if contours[i]
                 .vertices
