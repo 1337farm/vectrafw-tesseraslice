@@ -416,3 +416,7 @@ Claims CLAIM-022..CLAIM-035 in `docs/development/CLAIMS_LEDGER.md`.
 ## 2026-11-09 — Audit findings verification + final audit report (CLAIM-243 VERIFIED)
 
 - All 46 audit findings re-verified against current tree: 32 at-line, 14 shifted-but-present, 0 lost; 7 regex-misses manually corrected. Report: docs/audit/CODE_AUDIT_2026-11-09.md (register + issues log AUD-1..4 + P0-P3 roadmap + 9-item sign-off checklist). Red gate LIVE-01 (OOB print paths, 76 pts) recorded with repro. Gates: cargo check workspace exit 0; slicer lib 355/0; validate.sh ALL GREEN.
+
+## 2026-11-09 — PrusaSlicer Arachne vs classic perimeter benchmark (CLAIM-247 VERIFIED)
+
+- `scripts/bench_prusa_perimeter_modes.py`: benchy, matched ini, 5 runs + warmup per config, repo-local PrusaSlicer 2.9.2. Results: classic 19.91s min (fastest), arachne 20.51s, classic+speed-tweaks 22.56s (slower — avoid-crossing + 0.30mm layers; 160 vs 211 layers). 0 errors all configs. Report: docs/audit/PRUSA_PERIMETER_MODES_2026-11-09.md + CSV.
