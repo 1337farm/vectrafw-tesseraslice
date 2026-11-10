@@ -245,6 +245,28 @@ CSV_HEADER = ["slicer", "run", "wall_s", "user_s", "sys_s", "cpu_s",
 RUN_KEYS = ["run", "wall_s", "user_s", "sys_s", "cpu_s", "cpu_pct_of_wall", "maxrss_mb", "exit"]
 
 
+def print_times_table(results):
+    """Print a plain, aligned table of measured benchmark times to stdout.
+
+    One row per recorded benchmark run: identifier + elapsed wall time in
+    milliseconds (two decimal places). No commentary beyond the table itself.
+    If no benchmarks are recorded, prints a no-data message instead.
+    """
+    rows = []
+    for r in results.get("ours", []):
+        rows.append((f"ours_run{r.get('run', '?')}", r["wall_s"]))
+    prusa_label = results.get("env", {}).get("prusa_label", "prusa")
+    for r in results.get("prusa", []):
+        rows.append((f"{prusa_label}_run{r.get('run', '?')}", r["wall_s"]))
+    if not rows:
+        print("No benchmark data available.")
+        return
+    id_w = max(len("BENCHMARK"), max(len(bid) for bid, _ in rows))
+    print(f"{'BENCHMARK':<{id_w}}  {'ELAPSED_MS':>12}")
+    for bid, wall_s in rows:
+        print(f"{bid:<{id_w}}  {wall_s * 1000.0:>12.2f}")
+
+
 def write_csv(path, results):
     prusa_name = results.get("env", {}).get("prusa_label", "prusaslicer-3.0.0-alpha12")
     with open(path, "w", newline="") as fh:
@@ -525,10 +547,18 @@ def main():
     with open(os.path.join(out, "results.json"), "w") as fh:
         json.dump(results, fh, indent=2)
     write_csv(os.path.join(out, "results.csv"), results)
+    if not results.get("ours") and not results.get("prusa"):
+        # no benchmarks recorded: say so plainly and skip the (undefined)
+        # summary/report math on empty series
+        print_times_table(results)
+        print(f"wrote: {out}/results.json {out}/results.csv", flush=True)
+        print("DONE", flush=True)
+        return 0
     summary = build_summary(results)
     with open(os.path.join(out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=2)
     write_report_md(report_md, results, summary)
+    print_times_table(results)
 
     print(f"wrote: {out}/results.json {out}/results.csv {out}/summary.json {report_md}", flush=True)
     if not summary["all_runs_exit0"]:
