@@ -170,3 +170,12 @@ Deterministic 5-run benchmark on `tests/fixtures/3d_benchy.stl` (211 layers at 0
 | **Peak Resident Set Size (RSS)** | **`32.6 MB`** | `861.6 MB` | **`26.43×` lower memory footprint** | `276.0 MB` (`8.47×` lower) |
 | **Total Layer Count** | **`211`** | `211` | **Exact 1:1 match (`1.00×`)** | `211` (exact tie) |
 | **Extruded Filament Length** | `4650.0 mm` (`13.87 g`) | `4613.7 mm` (comment) | **`1.008×` (within 0.8%)** | `4613.7 mm` (within 0.8%) |
+
+## Additional formal modules (2026-11-10)
+
+- `SlicerLayers.lean` — Z-layer schedule: `ceilDiv`, `layerCount` (exact
+  `vectra-cli` formula), `layerZ`, monotonicity, top-coverage, benchy/cube pins
+  (211 / 44 layers). Compiles clean (`lean SlicerLayers.lean`, `lake build`).
+- `SlicerSpline.lean` — quintic IR packet: Horner eval, `p(0)=c₀`, `p(1)=Σcᵢ`,
+  congruence, constant polynomials, bead width = area/height with clamp bounds,
+  travel-vs-extrusion split. Compiles clean.
