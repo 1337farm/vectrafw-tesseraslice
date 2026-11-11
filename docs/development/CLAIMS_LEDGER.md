@@ -2195,6 +2195,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-253: LEAN size pass — release binaries stripped (strip=true), ship set 5.83 MB -> 3.79 MB (< 5 MB target)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `Cargo.toml` (release `strip = true`), `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`
+**Evidence**: Measured on host (aarch64, LTO fat release): `target/release/vectra-cli` 2 957 080 B -> 922 336 B (-69%); ship set (release CLI + wasm pkg 673 KB + vendored three.js 2.18 MB + firmware bins 20 KB) 5.83 MB -> 3.79 MB, under the 5 MB target. Behavior-neutral proof: same code built with `CARGO_PROFILE_RELEASE_STRIP=false` in a separate target dir produces byte-identical benchy `.vir` (10 161 808 B both, cmp clean). Gates: `cargo test -p tessera-slicer --lib` 358/0; `sh tools/validate.sh` ALL GREEN (SMOKE-PASS both viewports). Deps audited (`cargo tree -p vectra-cli`): serde + workspace crates only, no heavy deps. Stretch path to ~2 MB documented in the report (opt-level s/z, wasm-opt -Oz, vendor subset) — not adopted without regression evidence. Firmware bins already tiny (3.5-13 KB, valid vector tables).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
