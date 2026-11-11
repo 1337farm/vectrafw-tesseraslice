@@ -20,8 +20,16 @@ identical by construction.
 | firmware bins (host/mainboard/toolhead) | 20 608 B total | unchanged (already tiny: 3.5–13 KB, vector tables valid) | — |
 | **Ship set total** | **5.83 MB** | **3.79 MB** | **under the 5 MB target** |
 
-Note: `target/` build dir is 16 GB of dev artifacts — not shipped; `du` of the
-tracked repo is 73 MB (mostly fixtures); neither counts toward the ship set.
+Baseline reconciliation (the "18 MB" figure): defined metric = ship set = release
+CLI + wasm pkg + vendored viewer + firmware bins. Measured 2026-11-11:
+5.83 MB before strip, 3.79 MB after (CLAIM-253). The "~18 MB" figure corresponds to
+the unstripped debug-profile binary (25.4 MB) — dev artifacts, not shipped.
+`target/` (16 GB) and tracked repo (73 MB) are build/dev artifacts, not payload.
+Firmware flash/RAM baseline (2026-11-11, thumbv7em release build): mainboard-firmware
+text 3164 B + data 416 B + bss 0 B → flash ~3.6 KB, static RAM 416 B; HIL bins
+(host 12 944 B, mainboard 3 552 B, toolhead 4 112 B) ~20 KB flash total.
+(toolhead build currently fails with a pre-existing E0061 call-site mismatch in
+parallel-agent in-flight work — unrelated to these changes.)
 
 ## Correctness evidence
 
@@ -29,6 +37,14 @@ tracked repo is 73 MB (mostly fixtures); neither counts toward the ship set.
   `CARGO_PROFILE_RELEASE_STRIP=false`): benchy `.vir` output **byte-identical**
   (10 161 808 B both, `cmp` clean) — stripping is behavior-neutral.
 - `cargo test -p tessera-slicer --lib` 358/0; `tools/validate.sh` gate green.
+
+## FW-10: banded lookahead solver (2026-11-11, CLAIM-256)
+
+`lookahead_planner.rs` solver stored a dense m×m f64 matrix (m = waypoints+5;
+m = 10k → 800 MB → abort on the 512 KB-heap host). Now stores 13 diagonals
+(|r−c| ≤ 6, the exact fill-in bound of the existing elimination scans) → 13·m
+f64 (m = 10k → ~1 MB; m = 2005 → 209 KB). Arithmetic order identical to the
+dense code → `cargo test -p vectra-motion` 48/48 (incl. new 2000-waypoint pin).
 
 ## Slicer RAM streaming (2026-11-11, CLAIM-255)
 

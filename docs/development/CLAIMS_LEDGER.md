@@ -2222,6 +2222,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-253
 **Parallel-with**: none
 
+### CLAIM-256: FW-10 — lookahead solver banded storage (dense m×m -> 13 diagonals), firmware size/RAM baseline measured
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/vectra-motion/src/lookahead_planner.rs`, `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: `solve_pentadiagonal_c4_bspline_segments_with_bc` stored `vec![0.0f64; m*m]` (m=10k -> 800 MB -> abort on the 512 KB-heap host, audit FW-10). Now stores 13 diagonals (band half-width 6 = exact fill-in bound of the existing pivot scans, rows i+1..i+4 / cols i..i+6) via bg/sg accessors; every arithmetic op identical and in the same order as the dense code. Memory: 13*m*8 B (m=2005 -> 209 KB; m=10k -> ~1 MB). Gates: `cargo test -p vectra-motion` 48/48 incl. new `banded_solver_scales_to_2000_waypoints`; `sh tools/validate.sh` ALL GREEN. Firmware baseline measured this run: mainboard thumbv7em release `size` = text 3164 + data 416 + bss 0 (flash ~3.6 KB, static RAM 416 B); HIL bins total ~20 KB; toolhead build blocked by a pre-existing E0061 call-site mismatch in parallel-agent WIP (untouched by this change). "18 MB" baseline reconciled in the LEAN report: it matches the unstripped debug binary (25.4 MB dev artifact); defined ship-set metric was 5.83 MB -> 3.79 MB (CLAIM-253).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

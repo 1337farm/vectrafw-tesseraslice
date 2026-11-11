@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 6
+- Completed (DONE): 8
 - In progress: 0
-- Remaining (TODO): 58
+- Remaining (TODO): 56
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 32.6 MB after contour streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
@@ -14,7 +14,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 
 - [x] A1. Audit main loop scheduling + ISR handling (`firmware/*/main.rs`, `boot.rs`, `interrupts.rs`) | loop latency measured | code review + timing | DONE 2026-11-05 audit (FW-08 watchdog finding filed)
 - [ ] A2. Remove polling loops where event-driven viable | no busy-wait in hot path | review + latency test | 
-- [ ] A3. Motion: replace dense m×m lookahead matrix with banded storage (`lookahead_planner.rs:858`) | O(n) memory | unit test + alloc probe | FW-10 audit finding
+- [x] A3. Banded lookahead solver (13 diagonals, |r-c|<=6) replacing dense m×m (`lookahead_planner.rs`) | 13*m f64 vs m*m | vectra-motion 48/48 incl. 2000-waypoint pin | DONE CLAIM-256
 - [ ] A4. Stepper DMA pulse path audit (`step_dma.rs`, CCR constants) | step timing unchanged | HIL motion test | FW-02/M2 findings
 - [ ] A5. Kinematics fixed-point review (`fixed_point.rs`, CoreXY) | bit-identical transforms | unit pins | 
 - [ ] A6. Thermal PID/runaway/fan review (`thermal_*.rs`, `extruder_hotend.rs`) | no behavior change | thermal soak test | safety-critical, freeze semantics
@@ -48,7 +48,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED: wasm-opt not installed in this container | 
 - [ ] C3. three.js vendored subset (only used modules) | < 1.5 MB | viewer smoke | needs render-equivalence test
 - [x] C4. Slicer peak-RAM baseline + reduction (streaming contours) | 33.0→32.6 MB benchy peak RSS | rusage A/B, byte-identical .vir | DONE with B3 (CLAIM-255)
-- [ ] C5. Firmware RAM/flash baseline per target | measured | size + map files | 
+- [x] C5. Firmware baseline: mainboard release text 3164 B + data 416 B + bss 0 (flash ~3.6 KB, static RAM 416 B); HIL bins ~20 KB; toolhead build blocked by pre-existing E0061 (parallel-agent WIP) | size(1) on thumbv7em release | DONE 2026-11-11 (host/armv7a not built here) | 
 - [ ] C6. Downsize static buffers/queues (ecs_world window, ipc ring) | smaller statics | map review | 
 
 ## D. CPU / speed

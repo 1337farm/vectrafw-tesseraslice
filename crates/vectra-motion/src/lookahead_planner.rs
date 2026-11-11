@@ -854,24 +854,38 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     let n_segs = n_pts - 1;
     let m = n_segs + 5; // Number of control points Q
 
-    // Flat MxM matrix and Mx3 RHS vector
-    let mut mat = alloc::vec![0.0f64; m * m];
+    // LEAN (FW-10): banded storage instead of a dense MxM matrix. The system is
+    // pentadiagonal with fill-in bounded by the elimination scans below
+    // (rows i+1..i+4, cols i..i+6), so |r - c| <= 6: 13 diagonals = 13*m f64
+    // instead of m*m (m = 10k: 130 KB vs 800 MB on the 512 KB-heap host).
+    // Arithmetic below is identical to the old dense code, same order.
+    const BW: usize = 13;
+    const OFF: usize = 6;
+    let mut mat = alloc::vec![0.0f64; m * BW];
+    #[inline(always)]
+    fn bg(mat: &[f64], r: usize, c: usize) -> f64 {
+        if c >= r && c - r <= 6 { mat[r * BW + (c - r)] } else if r > c && r - c <= 6 { mat[r * BW + OFF + (r - c)] } else { 0.0 }
+    }
+    #[inline(always)]
+    fn sg(mat: &mut [f64], r: usize, c: usize, v: f64) {
+        if c >= r && c - r <= 6 { mat[r * BW + (c - r)] = v; } else if r > c && r - c <= 6 { mat[r * BW + OFF + (r - c)] = v; }
+    }
     let mut rhs = alloc::vec![[0.0f64; 3]; m];
 
     // Row 0: Start Acceleration A_0 = (1/6) (Q_0 + 2 Q_1 - 6 Q_2 + 2 Q_3 + Q_4)
-    mat[0] = 1.0;
-    mat[1] = 2.0;
-    mat[2] = -6.0;
-    mat[3] = 2.0;
-    mat[4] = 1.0;
+    sg(&mut mat, 0, 0, 1.0);
+    sg(&mut mat, 0, 1, 2.0);
+    sg(&mut mat, 0, 2, -6.0);
+    sg(&mut mat, 0, 3, 2.0);
+    sg(&mut mat, 0, 4, 1.0);
     rhs[0] = [6.0 * a0[0] as f64, 6.0 * a0[1] as f64, 6.0 * a0[2] as f64];
 
     // Row 1: Start Velocity V_0 = (1/24) (-Q_0 - 10 Q_1 + 10 Q_3 + Q_4)
-    mat[m] = -1.0;
-    mat[m + 1] = -10.0;
-    mat[m + 2] = 0.0;
-    mat[m + 3] = 10.0;
-    mat[m + 4] = 1.0;
+    sg(&mut mat, 1, 0, -1.0);
+    sg(&mut mat, 1, 1, -10.0);
+    sg(&mut mat, 1, 2, 0.0);
+    sg(&mut mat, 1, 3, 10.0);
+    sg(&mut mat, 1, 4, 1.0);
     rhs[1] = [
         24.0 * v0[0] as f64,
         24.0 * v0[1] as f64,
@@ -881,11 +895,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     // Rows 2 ..= N+2: Waypoint Knot Interpolation W_k
     for k in 0..=n_segs {
         let r = k + 2;
-        mat[r * m + k] = 1.0;
-        mat[r * m + (k + 1)] = 26.0;
-        mat[r * m + (k + 2)] = 66.0;
-        mat[r * m + (k + 3)] = 26.0;
-        mat[r * m + (k + 4)] = 1.0;
+        sg(&mut mat, r, k, 1.0);
+        sg(&mut mat, r, (k + 1), 26.0);
+        sg(&mut mat, r, (k + 2), 66.0);
+        sg(&mut mat, r, (k + 3), 26.0);
+        sg(&mut mat, r, (k + 4), 1.0);
         rhs[r] = [
             120.0 * waypoints[k][0] as f64,
             120.0 * waypoints[k][1] as f64,
@@ -895,11 +909,11 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
 
     // Row N+3: End Velocity V_N = (1/24) (-Q_N - 10 Q_{N+1} + 10 Q_{N+3} + Q_{N+4})
     let r_vn = n_segs + 3;
-    mat[r_vn * m + n_segs] = -1.0;
-    mat[r_vn * m + (n_segs + 1)] = -10.0;
-    mat[r_vn * m + (n_segs + 2)] = 0.0;
-    mat[r_vn * m + (n_segs + 3)] = 10.0;
-    mat[r_vn * m + (n_segs + 4)] = 1.0;
+    sg(&mut mat, r_vn, n_segs, -1.0);
+    sg(&mut mat, r_vn, (n_segs + 1), -10.0);
+    sg(&mut mat, r_vn, (n_segs + 2), 0.0);
+    sg(&mut mat, r_vn, (n_segs + 3), 10.0);
+    sg(&mut mat, r_vn, (n_segs + 4), 1.0);
     rhs[r_vn] = [
         24.0 * vn[0] as f64,
         24.0 * vn[1] as f64,
@@ -908,20 +922,20 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
 
     // Row N+4: End Acceleration A_N = (1/6) (Q_N + 2 Q_{N+1} - 6 Q_{N+2} + 2 Q_{N+3} + Q_{N+4})
     let r_an = n_segs + 4;
-    mat[r_an * m + n_segs] = 1.0;
-    mat[r_an * m + (n_segs + 1)] = 2.0;
-    mat[r_an * m + (n_segs + 2)] = -6.0;
-    mat[r_an * m + (n_segs + 3)] = 2.0;
-    mat[r_an * m + (n_segs + 4)] = 1.0;
+    sg(&mut mat, r_an, n_segs, 1.0);
+    sg(&mut mat, r_an, (n_segs + 1), 2.0);
+    sg(&mut mat, r_an, (n_segs + 2), -6.0);
+    sg(&mut mat, r_an, (n_segs + 3), 2.0);
+    sg(&mut mat, r_an, (n_segs + 4), 1.0);
     rhs[r_an] = [6.0 * an[0] as f64, 6.0 * an[1] as f64, 6.0 * an[2] as f64];
 
     // Banded Gaussian elimination with partial pivoting in O(M) operations
     for i in 0..m {
         let mut max_r = i;
-        let mut max_val = abs_f64(mat[i * m + i]);
+        let mut max_val = abs_f64(bg(&mat, i, i));
         let r_max_scan = (i + 5).min(m);
         for r in (i + 1)..r_max_scan {
-            let val = abs_f64(mat[r * m + i]);
+            let val = abs_f64(bg(&mat, r, i));
             if val > max_val {
                 max_val = val;
                 max_r = r;
@@ -930,12 +944,12 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
 
         if max_r != i {
             for c in 0..m {
-                mat.swap(i * m + c, max_r * m + c);
+                { let t = bg(&mat, i, c); let u = bg(&mat, max_r, c); sg(&mut mat, i, c, u); sg(&mut mat, max_r, c, t); }
             }
             rhs.swap(i, max_r);
         }
 
-        let pivot = mat[i * m + i];
+        let pivot = bg(&mat, i, i);
         let inv_pivot = if abs_f64(pivot) > 1e-15 {
             1.0 / pivot
         } else {
@@ -943,18 +957,18 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         };
         let c_end = (i + 7).min(m);
         for c in i..c_end {
-            mat[i * m + c] *= inv_pivot;
+            { let v = bg(&mat, i, c) * inv_pivot; sg(&mut mat, i, c, v); }
         }
         for value in rhs[i].iter_mut() {
             *value *= inv_pivot;
         }
 
         for r in (i + 1)..r_max_scan {
-            let factor = mat[r * m + i];
+            let factor = bg(&mat, r, i);
             if abs_f64(factor) > 1e-15 {
                 for c in i..c_end {
-                    let sub = factor * mat[i * m + c];
-                    mat[r * m + c] -= sub;
+                    let sub = factor * bg(&mat, i, c);
+                    { let v = bg(&mat, r, c) - sub; sg(&mut mat, r, c, v); }
                 }
                 let pivot_row = rhs[i];
                 for (target, &source) in rhs[r].iter_mut().zip(pivot_row.iter()) {
@@ -970,7 +984,7 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         q[i] = rhs[i];
         let c_end = (i + 7).min(m);
         for c in (i + 1)..c_end {
-            let factor = mat[i * m + c];
+            let factor = bg(&mat, i, c);
             let tail_row = q[c];
             for (target, &source) in q[i].iter_mut().zip(tail_row.iter()) {
                 *target -= factor * source;
@@ -1014,4 +1028,19 @@ pub fn solve_pentadiagonal_c4_bspline_segments(
     solve_pentadiagonal_c4_bspline_segments_with_bc(
         waypoints, [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3],
     )
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+    /// FW-10 pin: banded solver handles a large waypoint set (m = 2005 would be
+    /// ~32 MB dense; banded is 13*2005*8 = 209 KB) and returns n-1 segments.
+    #[test]
+    fn banded_solver_scales_to_2000_waypoints() {
+        let wps: Vec<[f32; 3]> =
+            (0..2000).map(|k| [k as f32 * 0.01, (k as f32 * 0.01).sin(), 0.0]).collect();
+        let segs = solve_pentadiagonal_c4_bspline_segments(&wps);
+        assert_eq!(segs.len(), 1999);
+        assert!((segs[0].eval_pos(0.0)[0] - wps[0][0]).abs() < 1e-3);
+    }
 }
