@@ -1,0 +1,86 @@
+# Efficiency Overhaul — Checklist Ledger
+
+Summary counters (update on every pass):
+- Total items: 64
+- Completed (DONE): 6
+- In progress: 0
+- Remaining (TODO): 58
+- Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 32.6 MB after contour streaming (was 33.0 MB)
+- Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
+
+Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | Target/metric | Verify by | Notes.
+
+## A. Firmware subsystems
+
+- [x] A1. Audit main loop scheduling + ISR handling (`firmware/*/main.rs`, `boot.rs`, `interrupts.rs`) | loop latency measured | code review + timing | DONE 2026-11-05 audit (FW-08 watchdog finding filed)
+- [ ] A2. Remove polling loops where event-driven viable | no busy-wait in hot path | review + latency test | 
+- [ ] A3. Motion: replace dense m×m lookahead matrix with banded storage (`lookahead_planner.rs:858`) | O(n) memory | unit test + alloc probe | FW-10 audit finding
+- [ ] A4. Stepper DMA pulse path audit (`step_dma.rs`, CCR constants) | step timing unchanged | HIL motion test | FW-02/M2 findings
+- [ ] A5. Kinematics fixed-point review (`fixed_point.rs`, CoreXY) | bit-identical transforms | unit pins | 
+- [ ] A6. Thermal PID/runaway/fan review (`thermal_*.rs`, `extruder_hotend.rs`) | no behavior change | thermal soak test | safety-critical, freeze semantics
+- [ ] A7. Bed mesh + endstop + accel sensor paths (`bed_mesh.rs`, `lis2dw12.rs`, homing) | mesh identical | unit + HIL | 
+- [ ] A8. Display + storage peripherals (`ui_engine.rs`, `filesystem.rs`, eMMC init) | FS CRCs pass | FS tests | FW-11/13 findings
+- [ ] A9. Network stack + REST (`network_stack.rs`, `api_server.rs`) | protocol compat | integration tests | auth findings WEB-13/FW-05 fixed
+- [ ] A10. UART5 protocol executive + command parsing (`protocol_executive.rs`) | frame format same | protocol tests | 
+- [ ] A11. Error recovery + logging buffers (`plr_journal.rs`, panic handlers) | bounded log buffers | review | 
+- [ ] A12. Allocator policy: free-list or bounded bump arenas (`firmware/*/main.rs`, `ipc.rs`) | no arena exhaustion under load | stress test | FW-09 finding
+
+## B. Slicer subsystems
+
+- [x] B1. Spatial indexes for containment/parity (grid/band/bbox) in bridging, nesting, clipper | byte-identical .vir | cmp before/after | DONE CLAIM-252
+- [ ] B2. O(n²) loops: infill chaining, scanline dedup, travel 2-opt | complexity reduced | cargo bench + tests | SLC-05/07/10 audit
+- [x] B3. Stream all_contours through a ring window in vectra-cli (`execute_slicing_pipeline_layers`) | peak RSS 33.0→32.6 MB benchy, output byte-identical, wall 4.91 s unchanged | rusage A/B same-code build | DONE 2026-11-11 (CLAIM-255)
+- [ ] B4. Mesh ingest parsers bounded (3MF tag cap, exponent clamp) | no OOM/panic on hostile input | security tests | DONE CLAIM-246 (SLC-01/02)
+- [ ] B5. Offset/wall passes (`polygon_clipper.rs`) review | identical rings | golden tests | 
+- [ ] B6. Infill/solid skin generators (`infill_patterns.rs`, `solid_layers.rs`) | identical output | cmp | 
+- [ ] B7. Supports/bridging/adhesion passes | identical output | cmp | 
+- [ ] B8. Seam + scarf (`seam_placement.rs`, `scarf_seam.rs`) | seam positions stable | golden | 
+- [ ] B9. Travel planner NN + 2-opt (`travel_planner.rs`) | tour length non-worse | bench | 
+- [ ] B10. Thermal/speed/profile solver (`intent_solver.rs`, `aero_thermal.rs`) | same profiles | tests | 
+- [ ] B11. Export writers (.vir/.gcode) (`tessera-export`, cli writers) | byte-identical | cmp | 
+- [ ] B12. Viewer render path (`viewer/main.js`, `tessera-render`, layer-viz wasm) | smoke green | smoke_viewer.cjs | lazy raw .vir decode = WEB-10
+- [ ] B13. serve.py job caps + upload streaming | bounded jobs/RAM | test_serve_slice.py | DONE WEB-01/02/04 (CLAIM-246)
+- [ ] B14. UI/compute decoupling maintained | headless gates pass | validate.sh | 
+
+## C. Memory reduction (18 MB → <5 MB mandatory, ~2 MB stretch)
+
+- [x] C1. Release binaries stripped (`strip=true`) | 2.96→0.92 MB | ls -l binary | DONE CLAIM-253
+- [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED: wasm-opt not installed in this container | 
+- [ ] C3. three.js vendored subset (only used modules) | < 1.5 MB | viewer smoke | needs render-equivalence test
+- [x] C4. Slicer peak-RAM baseline + reduction (streaming contours) | 33.0→32.6 MB benchy peak RSS | rusage A/B, byte-identical .vir | DONE with B3 (CLAIM-255)
+- [ ] C5. Firmware RAM/flash baseline per target | measured | size + map files | 
+- [ ] C6. Downsize static buffers/queues (ecs_world window, ipc ring) | smaller statics | map review | 
+
+## D. CPU / speed
+
+- [~] D1. Slicer hot-path LEAN pass (indexes, dedup, span cache) | benchy dev 6.56→5.71 s min | timed runs min-of-N | IN PROGRESS CLAIM-252 done, more candidates in PERF report
+- [ ] D2. Release-profile slice time before/after | no regression | timed runs | 5.99→5.45 s measured
+- [ ] D3. Firmware main-loop + IRQ latency benchmark | numbers recorded | cycle count | 
+- [ ] D4. Planner throughput benchmark (lookahead) | numbers recorded | bench | 
+- [x] D5. opt-level="s" A/B: 791 264 B vs 922 336 B (-14%), benchy 4.87 s vs 5.45 s, but .vir NOT bit-identical -> REJECTED per fidelity rule | A/B release builds | DONE 2026-11-11, documented in LEAN report
+
+## E. Safety verification
+
+- [x] E1. Safety gatekeeper NaN/range rejection (FW-04) | tests green | cargo test -p vectra-safety 18/18 | DONE CLAIM-246
+- [ ] E2. Motion accuracy regression (steps/mm, junctions) | identical | motion tests/HIL | 
+- [ ] E3. Thermal stability soak (runaway, ceilings) | pass | soak test | 
+- [ ] E4. Watchdog + panic recovery (FW-08 arm watchdog) | reset on hang | fault injection | deferred to hardware
+- [ ] E5. No data race/deadlock under concurrent load | stress clean | stress test | 
+
+## F. Edge cases
+
+- [ ] F1. Huge mesh / high triangle count | bounded RAM, no crash | stress STL | 
+- [ ] F2. Degenerate/non-manifold mesh, thin walls, tiny gaps | graceful errors | adversarial fixtures | 
+- [ ] F3. Empty layers, ultra-thin features, ultra-low layer height, single-layer | handled | fixture tests | 
+- [ ] F4. Pause/resume/power-loss recovery | state consistent | PLR tests | 
+- [ ] F5. Comm dropout + malformed G-code | clear error, no crash | fuzz input | 
+- [ ] F6. OOM / buffer saturation under constraint | fallback, no corruption | constrained run | 
+- [ ] F7. Thermal anomaly + sensor noise | safe shutdown | fault injection | 
+- [ ] F8. Concurrent slice during preview | no corruption | smoke with slice | SMOKE_WITH_SLICE=1
+
+## G. Benchmarks & deliverables
+
+- [ ] G1. Before/after benchmark pack (RAM, loop latency, slice time, CPU, size, fidelity) | reproducible | scripts/bench_* | partial: bench_vs_prusa, prusa_perimeter_modes
+- [ ] G2. Subsystem changelog | complete | docs/ audit trail | CLAIMS_LEDGER.md append-only
+- [ ] G3. Regression suites (motion, thermal, determinism, memory bounds, soak) | all pass | cargo test + verify_suite 9/9 | verify_suite green 2026-11-11
+- [ ] G4. Methodology doc (models, configs, compiler, hardware) | reproducible | docs/audit/ | PERF + LEAN reports

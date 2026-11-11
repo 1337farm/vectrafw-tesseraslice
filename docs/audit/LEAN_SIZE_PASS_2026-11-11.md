@@ -30,6 +30,23 @@ tracked repo is 73 MB (mostly fixtures); neither counts toward the ship set.
   (10 161 808 B both, `cmp` clean) — stripping is behavior-neutral.
 - `cargo test -p tessera-slicer --lib` 358/0; `tools/validate.sh` gate green.
 
+## Slicer RAM streaming (2026-11-11, CLAIM-255)
+
+`execute_slicing_pipeline_layers` now streams per-layer contours through a
+`VecDeque` ring window `[layer - n_bottom .. layer + n_top]` instead of
+retaining all 211 layers (SLC-03). Same-code A/B (private target dirs):
+benchy dev peak RSS **33.0 → 32.6 MB**, wall **4.91 s → 4.91 s**, `.vir`
+**byte-identical** (`cmp`). Remaining peak is dominated by `spline_packets`
+(~10 MB, the .vir output itself) and the triangle array (~8 MB) — inherent to
+the indexed-container output format.
+
+## opt-level="s" experiment (rejected per fidelity rule)
+
+A/B release build with `CARGO_PROFILE_RELEASE_OPT_LEVEL=s`: 791 264 B vs
+922 336 B (−14%), benchy slice 4.87 s vs 5.45 s — but `.vir` output is NOT
+bit-identical (float codegen differs), so it violates the bit-equivalence
+constraint and is NOT adopted. Keep `opt-level = 3`.
+
 ## Path toward ~2 MB (stretch, documented not done)
 
 - `opt-level = "s"`/`"z"` on release (trades some speed for size; needs benchy

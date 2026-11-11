@@ -2213,6 +2213,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: Antigravity (island_schedule.rs was their uncommitted new file; committed here with the bottom-layer rule)
 
+### CLAIM-255: Slicer RAM streaming — contours through a sliding ring window (byte-identical output, no perf regression)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/vectra-cli/src/lib.rs`, `docs/efficiency_overhaul_checklist_ledger.md`, `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`
+**Evidence**: `execute_slicing_pipeline_layers` no longer retains `all_contours` (SLC-03): the sweep horizon advances inside the main loop and a `VecDeque` ring holds only `[layer-n_bottom .. layer+n_top]`; the all-empty early-return is derived from the mesh z-extent (`max_z_um < z_min_um + h_um`) instead of scanning all contours, preserving the exact "No printable layers" error (sub-layer-height test green). Same-code A/B (private target dirs, disk after /tmp tmpfs filled): benchy dev peak RSS 33.0 -> 32.6 MB, wall 4.91 -> 4.91 s, `.vir` byte-identical (cmp). `cargo test -p vectra-cli --lib` 16/0, `-p tessera-slicer --lib` 368/0. opt-level="s" experiment measured (791 264 B vs 922 336 B, 4.87 s vs 5.45 s) but REJECTED: output not bit-identical, violating the fidelity constraint. wasm-opt unavailable in container (C2 blocked). Remaining peak RAM is the .vir packet vec (~10 MB) + triangles (~8 MB), inherent to the indexed container format.
+**Depends**: CLAIM-253
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

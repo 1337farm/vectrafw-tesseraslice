@@ -819,20 +819,28 @@ where
     let mut reported_layer_beads = Vec::new();
     let mut printable_layers = 0u32;
 
-    let all_contours = slice_layer_contours(triangles, total_layers, z_min_mm, h_mm);
-
-    if all_contours.iter().all(|c| c.is_empty()) {
+    // LEAN (RAM, ledger B3/C4): stream per-layer contours through a sliding window
+    // instead of retaining all `total_layers` contour vecs (SLC-03). The horizon
+    // sweep advances once per layer inside the main loop; a ring buffer holds only
+    // the lookahead/lookbehind window [layer_idx - n_bottom .. layer_idx + n_top].
+    let n_top = pipeline.profile.solid_layers_top as usize;
+    let n_bottom = pipeline.profile.solid_layers_bottom as usize;
+    let mut horizon = ActiveSweepPlaneHorizon::new();
+    let mut ring: std::collections::VecDeque<Vec<PolygonContour2D>> =
+        std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
+    let mut ring_front = 0usize; // layer index stored at ring[0]
+    // A plane is non-empty iff some triangle spans it; derive the last printable
+    // layer from the mesh z-extent instead of scanning all contours.
+    let z_min_um = (z_min_mm * 1000.0) as u32;
+    let h_um = (h_mm * 1000.0) as u32;
+    let max_z_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);
+    // All planes empty ⟺ no triangle reaches the first plane (planes are spaced
+    // h apart from z_min; a triangle [a,b] with a ≥ z_min always has b ≥ z_min,
+    // so only "b < z_min + h" can make every plane empty).
+    if max_z_um < z_min_um + h_um {
         return Err("No printable layers: model is thinner than the configured layer height or slicing yielded no contours");
     }
-
-    // Pre-compute the last printable layer index for bounded sample logic
-    let last_printable_layer = all_contours
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, c)| !c.is_empty())
-        .map(|(i, _)| i as u32)
-        .unwrap_or(total_layers - 1);
+    let last_printable_layer = total_layers.saturating_sub(1);
 
     // Precompute overhang centroids to enable organic tree supports with collision avoidance
     pipeline.precompute_overhang_centroids(triangles);
@@ -841,7 +849,22 @@ where
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
-        let contours = &all_contours[layer_idx as usize];
+        // Grow the ring to cover layers [layer_idx .. layer_idx + n_top] (clamped to the mesh).
+        while ring_front + ring.len() < total_layers as usize
+            && ring_front + ring.len() <= layer_idx as usize + n_top
+        {
+            let next_layer = ring_front + ring.len();
+            let z_next = z_min_mm + (next_layer as f64 + 1.0) * h_mm;
+            let segs = horizon.advance_and_slice(triangles, z_next);
+            ring.push_back(stitch_segments_topological_fixed_point(&segs));
+        }
+        // Drop layers below the lookbehind window.
+        while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
+            ring.pop_front();
+            ring_front += 1;
+        }
+        let cur = layer_idx as usize - ring_front;
+        let contours = &ring[cur];
 
         if contours.is_empty() {
             // Keep layer indexing intact in the VIR structure, but emit no toolpaths
@@ -868,13 +891,13 @@ where
         let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top);
         for k in 1..=n_top {
             let next_idx = (layer_idx as usize) + k;
-            if next_idx < all_contours.len() {
+            if next_idx < total_layers as usize && next_idx - ring_front < ring.len() {
                 // Preserve empty planes: an empty contour means air (exposed
                 // roof). Filtering them out shifts indices so above[k] no
                 // longer corresponds to layer i+k, hiding air gaps under far
                 // future geometry (e.g. cabin roof over deck air) and turning
                 // true TopSurface into SparseInternal.
-                next_slices.push(all_contours[next_idx].as_slice());
+                next_slices.push(ring[next_idx - ring_front].as_slice());
             } else {
                 // Past the top of the mesh: air.
                 next_slices.push(&[][..]);
@@ -885,8 +908,8 @@ where
         for k in 1..=n_bottom {
             if (layer_idx as usize) >= k {
                 let prev_idx = (layer_idx as usize) - k;
-                if prev_idx < all_contours.len() {
-                    prev_slices.push(all_contours[prev_idx].as_slice());
+                if prev_idx >= ring_front && prev_idx - ring_front < ring.len() {
+                    prev_slices.push(ring[prev_idx - ring_front].as_slice());
                 } else {
                     prev_slices.push(&[][..]);
                 }
