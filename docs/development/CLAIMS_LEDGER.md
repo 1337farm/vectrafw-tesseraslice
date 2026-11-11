@@ -2204,6 +2204,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-254: Bottom layer prints ALL walls (incl. text walls) before any bottom solid fill
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/island_schedule.rs`, `crates/tessera-slicer/src/pipeline.rs`
+**Evidence**: Root cause: island-major schedule let a later-tour island's bottom solid (phase 8) print before an earlier-tour island's walls were finished — actually per-island order was walls-first, but a flat island's Skin::SolidBottom could precede a text island's Perimeter walls. Fix: new `build_island_schedule_for_layer(..., bottom_layer)` — on bottom layers (`layer_index < solid_layers_bottom`) the stage-1 bridge rule is extended so ALL phase-5 wall groups (every island, incl. text/fine-detail walls) and phase-6 bridges emit globally before any fill phase (7+). Non-bottom layers delegate with `bottom_layer=false` (byte-identical scheduling). pipeline.rs call site passes `is_bottom`. Tests: 3 new (all-walls-before-fill on bottom, empty-wall-groups-don't-block-fill, non-bottom island-major unchanged) + fixed a pre-existing broken expectation in the parallel agent's uncommitted `stage_one_is_island_contiguous_in_tour_order` (it included phase 6, which triggers the CLAIM-248 bridge globalization). `cargo test -p tessera-slicer --lib` 368/0 (private CARGO_TARGET_DIR; shared target/debug has recurring corrupted-artifact linker errors from concurrent builds). E2E proof: dump_layer benchy L0 role sequence = 12 Perimeter::* beads then 152 Skin::SolidBottom then supports — walls strictly before bottom fill. `sh tools/validate.sh` ALL GREEN. Upper layers unchanged (non-bottom test).
+**Depends**: none
+**Parallel-with**: Antigravity (island_schedule.rs was their uncommitted new file; committed here with the bottom-layer rule)
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

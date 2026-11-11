@@ -202,10 +202,25 @@ pub fn nearest_neighbour_order(mut items: Vec<(u32, [f64; 2])>, start: [f64; 2])
 /// are appended in key order, so a caller bug can't drop a group. Stage 0 visits pre
 /// keys first, then the tour. Stage 1 visits the tour, then pre keys. Only non-empty
 /// groups are emitted, each exactly once.
+/// Backwards-compatible entry point: non-bottom layers keep pure island-major order.
 pub fn build_island_schedule<T>(
     groups: &BTreeMap<u32, Vec<Vec<T>>>,
     tour: &[u32],
     phases: usize,
+) -> Vec<(u32, usize)> {
+    build_island_schedule_for_layer(groups, tour, phases, false)
+}
+
+/// Layer-aware schedule. On **bottom layers** (`bottom_layer = true`, i.e.
+/// `layer_index < solid_layers_bottom`), ALL wall loops (phase 5, every island —
+/// including small text/fine-detail wall islands) are emitted before ANY fill
+/// phase (6 bridge, 7 infill, 8 bottom solid skin, …) anywhere on the layer.
+/// Rule: walls before bottom solid fill. Non-bottom layers are unchanged.
+pub fn build_island_schedule_for_layer<T>(
+    groups: &BTreeMap<u32, Vec<Vec<T>>>,
+    tour: &[u32],
+    phases: usize,
+    bottom_layer: bool,
 ) -> Vec<(u32, usize)> {
     let mut part_order: Vec<u32> = Vec::with_capacity(groups.len());
     for &k in tour {
@@ -238,7 +253,10 @@ pub fn build_island_schedule<T>(
     // On layers without bridges (the vast majority), each island finishes all its phases
     // contiguously in pure island-major order.
     let layer_has_bridges = groups.values().any(|g| g.get(6).is_some_and(|v| !v.is_empty()));
-    if layer_has_bridges {
+    // Bottom layers: globalize walls (phase 5) — and bridges (6) — across all
+    // islands before any fill (7+), so every wall loop incl. text walls prints
+    // before any bottom solid fill (see build_island_schedule_for_layer doc).
+    if layer_has_bridges || bottom_layer {
         for &k in part_order.iter().chain(pre.iter()) {
             for p in (PRE_WALL_LAST_PHASE + 1)..=6.min(phases.saturating_sub(1)) {
                 if nonempty(k, p) {
@@ -380,7 +398,9 @@ mod tests {
         let phases = 12;
         let mut entries = Vec::new();
         for isl in [0u32, 1, 2, 3] {
-            for p in [5, 6, 7, 8, 9] {
+            // no phase 6 (bridges): pure island-major order is being tested here;
+            // with bridges present the schedule globalizes walls+bridges (CLAIM-248)
+            for p in [5, 7, 8, 9] {
                 entries.push((isl, p));
             }
         }
@@ -398,5 +418,51 @@ mod tests {
     fn nearest_neighbour_order_visits_closest_first() {
         let items = vec![(10, [100.0, 0.0]), (11, [1.0, 0.0]), (12, [50.0, 0.0])];
         assert_eq!(nearest_neighbour_order(items, [0.0, 0.0]), vec![11, 12, 10]);
+    }
+
+    /// Bottom-layer rule: ALL wall groups (phase 5, every island — e.g. a flat
+    /// plate island 0 and a small text-wall island 1) precede ANY fill group
+    /// (phases 6..=11, e.g. bottom solid skin = 8) in the schedule.
+    #[test]
+    fn bottom_layer_emits_all_walls_before_any_fill() {
+        let phases = 12;
+        // island 0: big flat plate with walls + bottom solid; island 1: text walls only.
+        let g = groups_from(&[(0, 5), (0, 8), (1, 5), (1, 8)], phases);
+        let tour = vec![1, 0]; // text island first in tour — must not matter
+        let s = build_island_schedule_for_layer(&g, &tour, phases, true);
+        let wall_pos: Vec<usize> = s.iter().enumerate()
+            .filter(|(_, &(_, p))| p == 5).map(|(i, _)| i).collect();
+        let fill_pos: Vec<usize> = s.iter().enumerate()
+            .filter(|(_, &(_, p))| p >= 6).map(|(i, _)| i).collect();
+        assert!(!wall_pos.is_empty() && !fill_pos.is_empty());
+        assert!(*wall_pos.iter().max().unwrap() < *fill_pos.iter().min().unwrap(),
+            "all walls before any fill on bottom layer: {s:?}");
+        // every group still present exactly once
+        let mut got = s.clone();
+        got.sort();
+        let mut expect = vec![(0, 5), (0, 8), (1, 5), (1, 8)];
+        expect.sort();
+        assert_eq!(got, expect);
+    }
+
+    /// Non-bottom layers keep pure island-major order (island 0 finishes all its
+    /// phases before island 1 starts) — no change from the bottom-layer rule.
+    #[test]
+    fn non_bottom_layer_keeps_island_major_order() {
+        let phases = 12;
+        let g = groups_from(&[(0, 5), (0, 8), (1, 5), (1, 8)], phases);
+        let s = build_island_schedule_for_layer(&g, &[0, 1], phases, false);
+        let keys: Vec<u32> = s.iter().map(|&(k, _)| k).collect();
+        assert_eq!(keys, vec![0, 0, 1, 1]);
+    }
+
+    /// Empty wall groups must not block fill: island with only fill still emits it.
+    #[test]
+    fn bottom_layer_empty_wall_groups_do_not_block_fill() {
+        let phases = 12;
+        let g = groups_from(&[(0, 8), (1, 8)], phases); // no walls at all
+        let s = build_island_schedule_for_layer(&g, &[0, 1], phases, true);
+        assert_eq!(s.len(), 2);
+        assert!(s.iter().all(|&(_, p)| p == 8));
     }
 }

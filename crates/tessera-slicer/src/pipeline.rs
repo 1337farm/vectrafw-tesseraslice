@@ -30,7 +30,8 @@ use crate::infill_patterns::{InfillPatternKind, MultiPatternInfillGenerator};
 use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
 use crate::island_schedule::{
-    build_island_schedule, is_pre_key, nearest_neighbour_order, schedule_key, IslandLocator,
+    build_island_schedule_for_layer, is_pre_key, nearest_neighbour_order, schedule_key,
+    IslandLocator,
 };
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::mesh_slicer::{
@@ -2777,7 +2778,10 @@ impl TesseraStreamingPipeline {
             }
             nearest_neighbour_order(items, self.last_layer_exit_xy.unwrap_or([100.0, 100.0]))
         };
-        let schedule = build_island_schedule(&island_phase_groups, &tour, PRINT_ORDER_PHASES);
+        // Bottom layers (layer_index < solid_layers_bottom): all walls (incl. text
+        // walls) before any bottom solid fill — see island_schedule doc.
+        let is_bottom = layer_index < self.profile.solid_layers_bottom as u32;
+        let schedule = build_island_schedule_for_layer(&island_phase_groups, &tour, PRINT_ORDER_PHASES, is_bottom);
 
         let planner = self
             .profile
