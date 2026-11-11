@@ -6,4 +6,4 @@ package tessera_slice_spec where
 
 lean_lib TesseraSliceSpec where
   srcDir := "."
-  roots := #[`TesseraSliceSpec, `SlicerLayers, `SlicerSpline, `SlicerInfill, `SlicerSupports, `SlicerAdhesion, `SlicerExport, `SlicerAdaptive]
+  roots := #[`TesseraSliceSpec, `SlicerLayers, `SlicerSpline, `SlicerInfill, `SlicerSupports, `SlicerAdhesion, `SlicerExport, `SlicerAdaptive, `SlicerIroning]
