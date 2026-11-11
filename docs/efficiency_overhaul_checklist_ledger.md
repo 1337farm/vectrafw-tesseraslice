@@ -2,10 +2,10 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 10
+- Completed (DONE): 11
 - In progress: 0
-- Remaining (TODO): 54
-- Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 32.6 MB after contour streaming (was 33.0 MB)
+- Remaining (TODO): 53
+- Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
 Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | Target/metric | Verify by | Notes.
@@ -47,7 +47,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] C1. Release binaries stripped (`strip=true`) | 2.96→0.92 MB | ls -l binary | DONE CLAIM-253
 - [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED: wasm-opt not installed in this container | 
 - [ ] C3. three.js vendored subset (only used modules) | < 1.5 MB | viewer smoke | needs render-equivalence test
-- [x] C4. Slicer peak-RAM baseline + reduction (streaming contours) | 33.0→32.6 MB benchy peak RSS | rusage A/B, byte-identical .vir | DONE with B3 (CLAIM-255)
+- [x] C4. Slicer peak-RAM reduction: contour ring window (33.0→32.6 MB) + incremental .vir file writes (→14.5 MB benchy peak RSS, -56%) | rusage A/B + byte-identity unit test | DONE CLAIM-255/258 | 
 - [x] C5. Firmware baseline: mainboard release text 3164 B + data 416 B + bss 0 (flash ~3.6 KB, static RAM 416 B); HIL bins ~20 KB; toolhead build blocked by pre-existing E0061 (parallel-agent WIP) | size(1) on thumbv7em release | DONE 2026-11-11 (host/armv7a not built here) | 
 - [ ] C6. Downsize static buffers/queues (ecs_world window, ipc ring) | smaller statics | map review | 
 

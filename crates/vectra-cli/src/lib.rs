@@ -376,6 +376,135 @@ impl SliceJobReport {
     }
 }
 
+/// Incremental CRC-32C (Castagnoli) update — matches `vectra_core::math::crc32c`
+/// (init 0xFFFFFFFF, final xor), but streamable byte-by-byte.
+fn crc32c_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+        }
+    }
+    crc
+}
+
+/// Incremental `.vir` container writer (LEAN RAM, ledger B3/C4): packets stream to
+/// disk as each layer finishes instead of accumulating the whole `spline_packets`
+/// vec in RAM. Layout and CRCs are byte-identical to
+/// `SliceJobReport::indexed_vir_container` (shared `tessera_export` encoders):
+/// 24 B header, 32 B × layer_count table, 132 B × packet_count records, 8 B footer.
+/// Header and table are reserved zero-filled and back-patched in `finish`.
+struct VirFileWriter {
+    file: std::fs::File,
+    packet_count: u32,
+    layers: Vec<tessera_export::vir_container::VirLayerEntry>,
+}
+
+impl VirFileWriter {
+    fn create(path: &std::path::Path, total_layers: u32) -> Result<Self, &'static str> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|_| "Failed to create .vir output file")?;
+        let reserved = vec![
+            0u8;
+            tessera_export::vir_container::VIR_HEADER_SIZE
+                + total_layers as usize * tessera_export::vir_container::VIR_LAYER_ENTRY_SIZE
+        ];
+        file.write_all(&reserved)
+            .map_err(|_| "Failed to reserve .vir header/table")?;
+        Ok(Self {
+            file,
+            packet_count: 0,
+            layers: Vec::with_capacity(total_layers as usize),
+        })
+    }
+
+    fn push_layer(
+        &mut self,
+        z_nm: u64,
+        cumulative_time_us: u64,
+        packets: &[VectraIrQuinticSplinePacket],
+    ) -> Result<(), &'static str> {
+        use std::io::Write;
+        let entry = tessera_export::vir_container::VirLayerEntry {
+            layer_index: self.layers.len() as u32,
+            first_packet_idx: self.packet_count,
+            packet_count: packets.len() as u32,
+            z_nm,
+            cumulative_time_us,
+        };
+        self.layers.push(entry);
+        for pkt in packets {
+            let rec = tessera_export::vir_container::encode_packet_record(pkt);
+            self.file
+                .write_all(&rec)
+                .map_err(|_| "Failed to write .vir packet record")?;
+        }
+        self.packet_count += packets.len() as u32;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), &'static str> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let layer_count = self.layers.len() as u32;
+        // Header back-patch at offset 0.
+        let header = tessera_export::vir_container::encode_header(layer_count, self.packet_count);
+        self.file
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| "Failed to seek .vir header")?;
+        self.file
+            .write_all(&header)
+            .map_err(|_| "Failed to back-patch .vir header")?;
+        // Layer table back-patch right after the header.
+        self.file
+            .seek(SeekFrom::Start(tessera_export::vir_container::VIR_HEADER_SIZE as u64))
+            .map_err(|_| "Failed to seek .vir table")?;
+        for entry in &self.layers {
+            let bytes = tessera_export::vir_container::encode_layer_entry(entry);
+            self.file
+                .write_all(&bytes)
+                .map_err(|_| "Failed to back-patch .vir table entry")?;
+        }
+        self.file.flush().map_err(|_| "Failed to flush .vir")?;
+        // Container CRC32C covers the whole file (header + table + packets) with the
+        // VEND magic included; stream the file back in bounded chunks so RAM stays flat.
+        let mut crc = 0xFFFF_FFFFu32;
+        self.file
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| "Failed to rewind .vir for crc")?;
+        let mut chunk = vec![0u8; 1024 * 1024];
+        loop {
+            let n = self
+                .file
+                .read(&mut chunk)
+                .map_err(|_| "Failed to read back .vir for crc")?;
+            if n == 0 {
+                break;
+            }
+            crc = crc32c_update(crc, &chunk[..n]);
+        }
+        crc = crc32c_update(crc, &tessera_export::vir_container::VIR_FOOTER_MAGIC);
+        self.file
+            .seek(SeekFrom::End(0))
+            .map_err(|_| "Failed to seek .vir end")?;
+        self.file
+            .write_all(&tessera_export::vir_container::VIR_FOOTER_MAGIC)
+            .map_err(|_| "Failed to write .vir footer")?;
+        let container_crc = !crc;
+        self.file
+            .write_all(&container_crc.to_le_bytes())
+            .map_err(|_| "Failed to write .vir footer crc")?;
+        self.file.flush().map_err(|_| "Failed to flush .vir")?;
+        Ok(())
+    }
+}
+
 /// Generates a valid binary STL buffer for a synthetic 3D calibration cube.
 pub fn generate_synthetic_calibration_cube_stl(size_mm: f32) -> Vec<u8> {
     let mut stl = Vec::with_capacity(84 + 12 * 50);
@@ -805,10 +934,17 @@ fn execute_slicing_pipeline_layers<F>(
     z_min_mm: f64,
     h_mm: f64,
     mut stage_callback: Option<F>,
+    vir_out: Option<&std::path::Path>,
 ) -> Result<SliceJobReport, &'static str>
 where
     F: FnMut(&str),
 {
+    // LEAN (RAM): when `vir_out` is given, packets stream to disk per layer via
+    // VirFileWriter and `spline_packets` stays empty (byte-identical container).
+    let mut writer = match vir_out {
+        Some(p) => Some(VirFileWriter::create(p, total_layers)?),
+        None => None,
+    };
     let mut spline_packets = Vec::new();
     let mut vir_layers = Vec::with_capacity(total_layers as usize);
     let mut cumulative_time_us = 0u64;
@@ -875,6 +1011,9 @@ where
                 first_packet: spline_packets.len(),
                 packet_count: 0,
             });
+            if let Some(w) = writer.as_mut() {
+                w.push_layer(z_um as u64 * 1000, cumulative_time_us, &[])?;
+            }
             if let Some(ref mut cb) = stage_callback {
                 let layer_event = format!(
                     "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"packets\":[]}}\n",
@@ -983,6 +1122,9 @@ where
             first_packet: spline_packets.len(),
             packet_count: layer_packets.len(),
         });
+        if let Some(w) = writer.as_mut() {
+            w.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets)?;
+        }
 
         if let Some(ref mut cb) = stage_callback {
             // Stream the authoritative packets (exact 108-byte payloads as hex),
@@ -1008,11 +1150,17 @@ where
             cb(&layer_event);
         }
 
-        spline_packets.extend(layer_packets);
+        if writer.is_none() {
+            spline_packets.extend(layer_packets);
+        }
     }
 
     if printable_layers == 0 {
         return Err("No printable toolpaths: slicing produced contours but no extrusion packets");
+    }
+
+    if let Some(w) = writer {
+        w.finish()?;
     }
 
     let estimate = estimator.estimate_from_totals(total_time_s, total_filament_mm, total_layers);
@@ -1048,6 +1196,7 @@ where
         natural_language_intent,
         || ingest_and_autocenter_mesh(stl_bytes),
         stage_callback,
+        None,
     )
 }
 
@@ -1073,10 +1222,26 @@ pub fn run_stl_to_vectra_ir_slice_job_from_path_streaming<F>(
 where
     F: FnMut(&str),
 {
+    run_stl_to_vectra_ir_slice_job_from_path_streaming_to(path, natural_language_intent, stage_callback, None)
+}
+
+/// Like [`run_stl_to_vectra_ir_slice_job_from_path_streaming`] but streams the `.vir`
+/// container incrementally to `vir_out` (LEAN RAM: packets go straight to disk).
+/// The written file is byte-identical to `SliceJobReport::indexed_vir_container`.
+pub fn run_stl_to_vectra_ir_slice_job_from_path_streaming_to<F>(
+    path: &std::path::Path,
+    natural_language_intent: &str,
+    stage_callback: Option<F>,
+    vir_out: Option<&std::path::Path>,
+) -> Result<SliceJobReport, &'static str>
+where
+    F: FnMut(&str),
+{
     slice_job_from_ingest(
         natural_language_intent,
         || ingest_and_autocenter_mesh_from_path(path),
         stage_callback,
+        vir_out,
     )
 }
 
@@ -1085,6 +1250,7 @@ fn slice_job_from_ingest<F, I>(
     natural_language_intent: &str,
     ingest: I,
     mut stage_callback: Option<F>,
+    vir_out: Option<&std::path::Path>,
 ) -> Result<SliceJobReport, &'static str>
 where
     F: FnMut(&str),
@@ -1126,6 +1292,7 @@ where
         z_min_mm,
         h_mm,
         stage_callback,
+        vir_out,
     )
 }
 
@@ -1244,6 +1411,7 @@ where
         z_min_mm,
         h_mm,
         stage_callback,
+        None,
     )?;
     Ok((report, telemetry))
 }
@@ -2781,5 +2949,37 @@ mod tests {
             stats.homing_completed,
             "Multi-MCU coordinated homing should complete"
         );
+    }
+}
+
+#[cfg(test)]
+mod vir_stream_tests {
+    use super::*;
+
+    /// Byte-identity gate: the incrementally written .vir file must equal the
+    /// in-memory `indexed_vir_container()` bytes exactly (header/table back-patch,
+    /// packet records, footer CRC all included), and must parse + self-verify.
+    #[test]
+    fn streaming_vir_file_matches_in_memory_container() {
+        let stl = generate_synthetic_calibration_cube_stl(10.0);
+        let report_mem = run_stl_to_vectra_ir_slice_job(&stl, "fast prototype, structural").unwrap();
+        let mem_bytes = report_mem.indexed_vir_container();
+
+        let dir = std::env::temp_dir();
+        let stl_path = dir.join("vir_stream_test.stl");
+        std::fs::write(&stl_path, &stl).unwrap();
+        let out_path = dir.join("vir_stream_test.vir");
+        let _ = std::fs::remove_file(&out_path);
+        let _report = run_stl_to_vectra_ir_slice_job_from_path_streaming_to(
+            &stl_path,
+            "fast prototype, structural",
+            None::<fn(&str)>,
+            Some(&out_path),
+        ).unwrap();
+        let stream_bytes = std::fs::read(&out_path).unwrap();
+        let reader = tessera_export::VirReader::open(&stream_bytes).expect("streamed .vir must parse");
+        assert!(reader.verify());
+        assert_eq!(reader.layer_count(), report_mem.layer_count);
+        assert_eq!(mem_bytes, stream_bytes, "streamed .vir must be byte-identical to in-memory container");
     }
 }

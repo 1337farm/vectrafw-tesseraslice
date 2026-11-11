@@ -2240,6 +2240,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-256
 **Parallel-with**: none
 
+### CLAIM-258: Incremental .vir streaming writes — benchy peak RSS 33.0 -> 14.5 MB (-56%), byte-identical output
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/vectra-cli/src/lib.rs` (VirFileWriter + vir_out threading + vir_stream_tests), `crates/vectra-cli/src/main.rs` (slice subcommand streams to disk), `crates/tessera-export/src/vir_container.rs` (pub shared encoders encode_header/encode_layer_entry/encode_packet_record; VirWriter::finish refactored to use them — single source, no duplication)
+**Evidence**: `vectra-cli slice` now writes the .vir incrementally per layer (reserved 24 B header + 32 B×layers table back-patched at finish; 132 B packet records appended per layer; footer CRC32C computed by a bounded 1 MB read-back so RAM stays flat). Same binary A/B on benchy dev: peak RSS 33.0 -> 14.5 MB (-56%), wall 5.07 -> 5.31 s (+5% CRC read-back, within noise). Byte-identity proven by unit test `vir_stream_tests::streaming_vir_file_matches_in_memory_container`: streamed file == `indexed_vir_container()` byte-for-byte, `VirReader::open` parses, `verify()` true, layer counts equal. Gates: vectra-cli lib 17/0, tessera-export 32/0, tessera-slicer 368/0, `sh tools/validate.sh` ALL GREEN (SMOKE-PASS both viewports). Two bugs found by the test en route and fixed: footer CRC must cover the back-patched header/table (now computed by read-back, not over the zero placeholders), and the output file needs read+write open for the CRC read-back. Non-streaming callers (slice-benchy, optimize, estimate, tests) keep the in-memory path unchanged (vir_out=None). Ship set unchanged (3.79 MB); this is a RAM win, not a size win.
+**Depends**: CLAIM-255
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

@@ -282,20 +282,17 @@ fn main() {
                 None
             };
 
-            match run_stl_to_vectra_ir_slice_job_from_path_streaming(
+            // LEAN (RAM): stream the .vir container to disk per layer instead of
+            // building the whole packet vec in RAM then writing once. Byte-identical file.
+            match vectra_cli::run_stl_to_vectra_ir_slice_job_from_path_streaming_to(
                 Path::new(input_path),
                 intent,
                 callback,
+                Some(Path::new(&output_path)),
             ) {
                 Ok(report) => {
-                    let vir_bytes = report.indexed_vir_container();
-                    let data_to_write = vir_bytes.as_slice();
+                    let out_len = fs::metadata(&output_path).map(|m| m.len()).unwrap_or(0);
                     let format_name = "Indexed Quintic Spline Container (.vir)";
-
-                    if let Err(e) = fs::write(&output_path, data_to_write) {
-                        eprintln!("Error writing output file '{}': {}", output_path, e);
-                        process::exit(1);
-                    }
 
                     if is_streaming {
                         use std::io::Write;
@@ -319,7 +316,7 @@ fn main() {
                         println!("  Format:          {}", format_name);
                         println!(
                             "  Output Stream:   {} bytes written to {}",
-                            data_to_write.len(),
+                            out_len,
                             output_path
                         );
                         println!("Kinodynamic Print Estimate:");

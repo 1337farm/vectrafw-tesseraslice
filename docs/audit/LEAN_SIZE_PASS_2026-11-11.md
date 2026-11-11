@@ -46,6 +46,21 @@ m = 10k → 800 MB → abort on the 512 KB-heap host). Now stores 13 diagonals
 f64 (m = 10k → ~1 MB; m = 2005 → 209 KB). Arithmetic order identical to the
 dense code → `cargo test -p vectra-motion` 48/48 (incl. new 2000-waypoint pin).
 
+## Incremental .vir writes (2026-11-11, CLAIM-258)
+
+`vectra-cli slice` now streams the `.vir` container to disk per layer
+(`VirFileWriter`: reserved header+table back-patched at finish, packet records
+appended per layer, footer CRC32C computed by a bounded 1 MB read-back) instead
+of accumulating the ~10 MB `spline_packets` vec in RAM. Encoders shared with the
+in-memory writer (`tessera_export::vir_container::{encode_header, encode_layer_entry,
+encode_packet_record}`, now pub) so both paths are byte-identical by construction.
+Measured on benchy (dev, same binary A/B): peak RSS **33.0 → 14.5 MB (−56%)**,
+wall 5.07 → 5.31 s (+5%, the CRC read-back; still within noise). Byte-identity
+proven by unit test `vir_stream_tests::streaming_vir_file_matches_in_memory_container`
+(streamed file == `indexed_vir_container()` bytes exactly + `VirReader::open` + `verify()`).
+Tests: vectra-cli 17/0 (incl. the new test), tessera-export 32/0, slicer 368/0,
+`tools/validate.sh` ALL GREEN.
+
 ## Slicer RAM streaming (2026-11-11, CLAIM-255)
 
 `execute_slicing_pipeline_layers` now streams per-layer contours through a

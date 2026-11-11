@@ -164,36 +164,17 @@ impl VirWriter {
 
         let mut out = Vec::with_capacity(total_size);
 
-        // 1. Header (24 bytes)
-        let mut header_buf = [0u8; 16];
-        header_buf[0..4].copy_from_slice(&VIR_MAGIC);
-        header_buf[4..6].copy_from_slice(&VIR_VERSION.to_le_bytes());
-        header_buf[6..8].copy_from_slice(&[0u8; 2]);
-        header_buf[8..12].copy_from_slice(&layer_count.to_le_bytes());
-        header_buf[12..16].copy_from_slice(&packet_count.to_le_bytes());
-
-        let header_crc = crc32c(&header_buf);
-
-        out.extend_from_slice(&header_buf);
-        out.extend_from_slice(&header_crc.to_le_bytes());
-        out.extend_from_slice(&[0u8; 4]); // reserved_pad
-
+        out.extend_from_slice(&encode_header(layer_count, packet_count));
         assert_eq!(out.len(), VIR_HEADER_SIZE);
 
         // 2. Per-layer table (layer_count * 32 bytes)
         for entry in &self.layers {
-            out.extend_from_slice(&entry.layer_index.to_le_bytes());
-            out.extend_from_slice(&entry.first_packet_idx.to_le_bytes());
-            out.extend_from_slice(&entry.packet_count.to_le_bytes());
-            out.extend_from_slice(&[0u8; 4]);
-            out.extend_from_slice(&entry.z_nm.to_le_bytes());
-            out.extend_from_slice(&entry.cumulative_time_us.to_le_bytes());
+            out.extend_from_slice(&encode_layer_entry(entry));
         }
 
         // 3. Packet area (packet_count * 132 bytes)
         for pkt in &self.packets {
-            let record = Self::encode_packet_record(pkt);
-            out.extend_from_slice(&record);
+            out.extend_from_slice(&encode_packet_record(pkt));
         }
 
         // 4. Footer (8 bytes)
@@ -203,9 +184,41 @@ impl VirWriter {
 
         out
     }
+}
 
-    /// Encodes a `VectraIrQuinticSplinePacket` into a 132-byte binary slot.
-    fn encode_packet_record(pkt: &VectraIrQuinticSplinePacket) -> [u8; VIR_PACKET_RECORD_SIZE] {
+/// Encodes the 24-byte container header (magic, version, counts, header CRC32C).
+/// Shared by the in-memory `VirWriter` and the streaming file writer so both
+/// produce byte-identical containers.
+pub fn encode_header(layer_count: u32, packet_count: u32) -> [u8; VIR_HEADER_SIZE] {
+    let mut out = [0u8; VIR_HEADER_SIZE];
+    let mut header_buf = [0u8; 16];
+    header_buf[0..4].copy_from_slice(&VIR_MAGIC);
+    header_buf[4..6].copy_from_slice(&VIR_VERSION.to_le_bytes());
+    header_buf[6..8].copy_from_slice(&[0u8; 2]);
+    header_buf[8..12].copy_from_slice(&layer_count.to_le_bytes());
+    header_buf[12..16].copy_from_slice(&packet_count.to_le_bytes());
+    let header_crc = crc32c(&header_buf);
+    out[0..16].copy_from_slice(&header_buf);
+    out[16..20].copy_from_slice(&header_crc.to_le_bytes());
+    out
+}
+
+/// Encodes one 32-byte per-layer offset-table entry.
+pub fn encode_layer_entry(entry: &VirLayerEntry) -> [u8; VIR_LAYER_ENTRY_SIZE] {
+    let mut out = [0u8; VIR_LAYER_ENTRY_SIZE];
+    out[0..4].copy_from_slice(&entry.layer_index.to_le_bytes());
+    out[4..8].copy_from_slice(&entry.first_packet_idx.to_le_bytes());
+    out[8..12].copy_from_slice(&entry.packet_count.to_le_bytes());
+    // [12..16] reserved
+    out[16..24].copy_from_slice(&entry.z_nm.to_le_bytes());
+    out[24..32].copy_from_slice(&entry.cumulative_time_us.to_le_bytes());
+    out
+}
+
+/// Encodes a `VectraIrQuinticSplinePacket` into a 132-byte binary slot
+/// (108-byte payload + 24-byte zero padding). Shared by `VirWriter` and the
+/// streaming file writer.
+pub fn encode_packet_record(pkt: &VectraIrQuinticSplinePacket) -> [u8; VIR_PACKET_RECORD_SIZE] {
         let mut buf = [0u8; VIR_PACKET_RECORD_SIZE];
         let mut offset = 0;
 
@@ -243,7 +256,6 @@ impl VirWriter {
         assert_eq!(offset, VIR_PACKET_PAYLOAD_SIZE);
         // Bytes 108..132 remain zero padding
         buf
-    }
 }
 
 /// Zero-copy reader and validator for indexed `.vir` binary containers.
