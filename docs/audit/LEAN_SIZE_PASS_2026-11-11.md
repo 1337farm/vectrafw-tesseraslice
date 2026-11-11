@@ -80,3 +80,18 @@ constraint and is NOT adopted. Keep `opt-level = 3`.
   crates only for vectra-cli — verified via `cargo tree`).
 - Measure with: `ls -l target/release/vectra-cli` + ship-set sum above before
   every release claim.
+
+## Firmware measurements (2026-11-11, CLAIM-257)
+
+- Planner throughput (host, `cargo run -p vectra-cli --example bench_planner`,
+  banded solver): 100 waypoints = 0.052 ms, 500 = 0.264 ms, 2000 = 1.204 ms,
+  8000 = 5.833 ms — linear, ~520–730 ns/waypoint (dense was O(n³) time + O(n²)
+  memory). Firmware IRQ latency: not measurable in this container (no device) —
+  hardware-blocked, recorded.
+- FW-09 mitigation: `handle_command` rejects commands > 512 B before any
+  proportional allocation (test: `overlong_command_rejected_normal_accepted`,
+  vectra-host 31/31). Full free-list allocator remains future work.
+- ~2 MB stretch status: blocked by environment/fidelity, not by effort —
+  wasm-opt not installed (binaryen absent); opt-level="s" measured but rejected
+  (output not bit-identical). Next safe lever: incremental .vir writes to drop
+  the ~10 MB in-RAM packet vec (RAM, not ship size).

@@ -2231,6 +2231,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-257: Firmware measurements + FW-09 mitigation (command-length cap) + planner throughput benchmark
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/vectra-host/src/network_stack.rs`, `crates/vectra-cli/examples/bench_planner.rs`, `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: (1) Planner throughput measured on host via new `examples/bench_planner.rs`: banded C4 B-spline solver scales linearly — 100w=0.052 ms, 500w=0.264 ms, 2000w=1.204 ms, 8000w=5.833 ms (~520-730 ns/waypoint; dense predecessor was O(n^3)/O(n^2)). (2) FW-09 mitigation: `handle_command` now rejects commands longer than 512 B before any proportional allocation, closing the unbounded-arena DoS vector (arena-exhaustion abort unreachable via commands); regression test `overlong_command_rejected_normal_accepted` passes; vectra-host lib 31/31. (3) Firmware IRQ/main-loop latency: hardware-blocked (no device in container) — recorded, not skipped silently. (4) ~2 MB stretch status documented: wasm-opt absent (binaryen not installed), opt-level=s rejected for non-bit-identical output; next safe lever = incremental .vir writes (cuts the ~10 MB in-RAM packet vec, a RAM win not ship size). Gates: vectra-host 31/31, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-256
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

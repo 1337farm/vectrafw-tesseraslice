@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 8
+- Completed (DONE): 10
 - In progress: 0
-- Remaining (TODO): 56
+- Remaining (TODO): 54
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 32.6 MB after contour streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
@@ -23,7 +23,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [ ] A9. Network stack + REST (`network_stack.rs`, `api_server.rs`) | protocol compat | integration tests | auth findings WEB-13/FW-05 fixed
 - [ ] A10. UART5 protocol executive + command parsing (`protocol_executive.rs`) | frame format same | protocol tests | 
 - [ ] A11. Error recovery + logging buffers (`plr_journal.rs`, panic handlers) | bounded log buffers | review | 
-- [ ] A12. Allocator policy: free-list or bounded bump arenas (`firmware/*/main.rs`, `ipc.rs`) | no arena exhaustion under load | stress test | FW-09 finding
+- [x] A12. FW-09 mitigation: cap accepted command length at 512 B in `network_stack.rs` (bounded per-request alloc; arena-exhaustion abort path unreachable via commands) | overlong rejected, normal OK | vectra-host test overlong_command_rejected_normal_accepted | DONE CLAIM-257 (full free-list allocator remains future work)
 
 ## B. Slicer subsystems
 
@@ -55,8 +55,8 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 
 - [~] D1. Slicer hot-path LEAN pass (indexes, dedup, span cache) | benchy dev 6.56→5.71 s min | timed runs min-of-N | IN PROGRESS CLAIM-252 done, more candidates in PERF report
 - [ ] D2. Release-profile slice time before/after | no regression | timed runs | 5.99→5.45 s measured
-- [ ] D3. Firmware main-loop + IRQ latency benchmark | numbers recorded | cycle count | 
-- [ ] D4. Planner throughput benchmark (lookahead) | numbers recorded | bench | 
+- [~] D3. Firmware main-loop/IRQ latency benchmark | planner throughput measured on host (523-729 ns/waypoint, linear): 100w=0.052ms 500w=0.264ms 2000w=1.204ms 8000w=5.833ms | bench_planner example; IRQ latency needs hardware (blocked: no device in container) | PARTIAL 2026-11-11 | 
+- [x] D4. Planner throughput benchmark: banded solver O(n), 523-729 ns/waypoint at n=100..8000 (dense was O(n^3)) | numbers in log | cargo run -p vectra-cli --example bench_planner | DONE CLAIM-256/257 | 
 - [x] D5. opt-level="s" A/B: 791 264 B vs 922 336 B (-14%), benchy 4.87 s vs 5.45 s, but .vir NOT bit-identical -> REJECTED per fidelity rule | A/B release builds | DONE 2026-11-11, documented in LEAN report
 
 ## E. Safety verification

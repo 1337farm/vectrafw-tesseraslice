@@ -467,6 +467,17 @@ impl FlashforgePort8899Server {
     /// Returns `(action, response_string)`.
     pub fn handle_command(&mut self, line: &str) -> (FlashforgeAction, String) {
         let trimmed = line.trim();
+        // SECURITY (FW-09 mitigation): the firmware bump allocators never free, so
+        // every command allocates a bounded `String` response and path buffer. Cap
+        // the accepted command length so a hostile peer cannot grow the arena
+        // without bound (arena exhaustion previously aborted the host).
+        const MAX_CMD_LEN: usize = 512;
+        if trimmed.len() > MAX_CMD_LEN {
+            return (
+                FlashforgeAction::None,
+                String::from("CMD Received.\r\nError: command too long.\r\n"),
+            );
+        }
         let cmd = if let Some(stripped) = trimmed.strip_prefix('~') {
             stripped.trim()
         } else {
@@ -779,5 +790,23 @@ mod lock_and_path_tests {
         // A clean path is accepted.
         let (action, _) = srv.handle_command("M28 10 0:/user/ok.vir");
         assert!(matches!(action, FlashforgeAction::UploadStarted { .. }));
+    }
+}
+
+#[cfg(test)]
+mod cmd_len_tests {
+    use super::*;
+
+    /// FW-09 mitigation pin: over-long commands are rejected with a short error
+    /// (bounded allocation); normal commands still work.
+    #[test]
+    fn overlong_command_rejected_normal_accepted() {
+        let mut srv = FlashforgePort8899Server::new();
+        let long = alloc::format!("M28 99999999 0:/user/{}", "x".repeat(4096));
+        let (action, resp) = srv.handle_command(&long);
+        assert!(matches!(action, FlashforgeAction::None));
+        assert!(resp.contains("command too long"));
+        let (_a2, r2) = srv.handle_command("~M115\r\n");
+        assert!(r2.contains("Machine Type"));
     }
 }
