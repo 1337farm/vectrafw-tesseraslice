@@ -1282,14 +1282,19 @@ impl TesseraStreamingPipeline {
 
         // Collect all entities on `layer_index` and order them via Kahn's DAG topological sort
         // over `PrintOrderConstraint` edges (with ascending Z elevation tie-breaking).
-        let raw_layer_entities: Vec<EntityId> = self
-            .world
-            .perimeters
-            .iter()
-            .filter(|(_, m)| m.layer_index == layer_index)
-            .map(|(id, _)| *id)
-            .collect();
-        let layer_entities = self.world.topological_sort_entities(&raw_layer_entities);
+        let layer_entities = crate::lean_profile::stage(
+            crate::lean_profile::Stage::PrintOrder,
+            || {
+                let raw_layer_entities: Vec<EntityId> = self
+                    .world
+                    .perimeters
+                    .iter()
+                    .filter(|(_, m)| m.layer_index == layer_index)
+                    .map(|(id, _)| *id)
+                    .collect();
+                self.world.topological_sort_entities(&raw_layer_entities)
+            },
+        );
 
         let mut packets = Vec::new();
         self.last_ordered_layer_beads.clear();
@@ -2489,7 +2494,9 @@ impl TesseraStreamingPipeline {
 
         // 2. Variable-width wall pass
         let vw_pass = VariableWidthWallPass::with_layer(layer_index);
-        vw_pass.run_pass(&mut self.world);
+        crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
+            vw_pass.run_pass(&mut self.world)
+        });
         for (island_idx, contour) in contours.iter().enumerate() {
             // Medial-axis fill is for thin *solid* regions. Running it on a void
             // contour (engraved text, holes) extrudes material inside the void and
@@ -2521,10 +2528,15 @@ impl TesseraStreamingPipeline {
         if !triangles.is_empty() && self.intent.support_free < 0.80 {
             let support_pass = OverhangSupportPass::new_default();
             if let Some(ref centroids) = self.overhang_centroids {
-                let beads = support_pass.generate_organic_tree_support_branches_from_seeds(
-                    centroids,
-                    z_mm as f32,
-                    contours,
+                let beads = crate::lean_profile::stage(
+                    crate::lean_profile::Stage::Support,
+                    || {
+                        support_pass.generate_organic_tree_support_branches_from_seeds(
+                            centroids,
+                            z_mm as f32,
+                            contours,
+                        )
+                    },
                 );
                 for (s_idx, bead) in beads.into_iter().enumerate() {
                     let meta = PerimeterLoopComponent {
@@ -2777,14 +2789,19 @@ impl TesseraStreamingPipeline {
         const BBOX_EPS_MM: f64 = 1e-4;
 
         // 10. DAG Topological Sort & Spline Encoding
-        let raw_layer_entities: Vec<EntityId> = self
-            .world
-            .perimeters
-            .iter()
-            .filter(|(_, m)| m.layer_index == layer_index)
-            .map(|(id, _)| *id)
-            .collect();
-        let layer_entities = self.world.topological_sort_entities(&raw_layer_entities);
+        let layer_entities = crate::lean_profile::stage(
+            crate::lean_profile::Stage::PrintOrder,
+            || {
+                let raw_layer_entities: Vec<EntityId> = self
+                    .world
+                    .perimeters
+                    .iter()
+                    .filter(|(_, m)| m.layer_index == layer_index)
+                    .map(|(id, _)| *id)
+                    .collect();
+                self.world.topological_sort_entities(&raw_layer_entities)
+            },
+        );
 
         let mut packets = Vec::new();
         self.last_ordered_layer_beads.clear();

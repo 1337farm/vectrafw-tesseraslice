@@ -91,21 +91,23 @@ fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> 
         return wall_s;
     }
 
-    let mut rows: Vec<(String, u64, u64)> = snap
+    let mut rows: Vec<(String, u64, u64, bool)> = snap
         .iter()
-        .map(|(st, ns, calls)| (st.name().to_string(), *ns, *calls))
+        .map(|(st, ns, calls)| (st.name().to_string(), *ns, *calls, st.is_parent()))
         .collect();
-    rows.sort_by_key(|(_, ns, _)| std::cmp::Reverse(*ns));
-    let total_ns: u64 = rows.iter().map(|(_, ns, _)| *ns).sum();
+    rows.sort_by_key(|(_, ns, _, _)| std::cmp::Reverse(*ns));
+    // Parent buckets contain their children, so counting them would double the total.
+    let total_ns: u64 = rows.iter().filter(|r| !r.3).map(|(_, ns, _, _)| *ns).sum();
 
-    for (name, ns, calls) in &rows {
+    for (name, ns, calls, parent) in &rows {
         let pct = if total_ns > 0 { 100.0 * *ns as f64 / total_ns as f64 } else { 0.0 };
         println!(
-            "LEAN-STAGE-ROW pass={:<22} calls={:<8} ms={:<9.2} share={:>5.1}%",
+            "LEAN-STAGE-ROW pass={:<22} calls={:<8} ms={:<9.2} share={:>5.1}%{}",
             name,
             calls,
             *ns as f64 / 1e6,
-            pct
+            pct,
+            if *parent { " [parent: excluded from total]" } else { "" }
         );
     }
     let unattributed_ms = (wall_s * 1e9 - total_ns as f64).max(0.0) / 1e6;
@@ -117,7 +119,7 @@ fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> 
 
     // Waste invariant: the ledger must actually attribute work on a real slice,
     // otherwise the instrumentation has rotted away from the call sites.
-    let instrumented_calls: u64 = rows.iter().map(|(_, _, c)| *c).sum();
+    let instrumented_calls: u64 = rows.iter().map(|(_, _, c, _)| *c).sum();
     if instrumented_calls == 0 {
         println!("LEAN-STAGE-FAIL no instrumented call ran during the slice");
         *failures += 1;

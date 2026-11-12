@@ -40,11 +40,20 @@ pub enum Stage {
     Estimate,
     /// Front end: per-layer `.vir` container write.
     Export,
+    /// Per-layer overhang support generation (organic tree branches).
+    Support,
+    /// Per-layer entity scan + Kahn DAG topological order.
+    PrintOrder,
+    /// Parent bucket: the whole per-layer pipeline call. Its children are the
+    /// pipeline stages above, so it is excluded from instrumented totals (it
+    /// would double-count) and only shows how much of the layer is *inside* the
+    /// pipeline at all.
+    LayerPass,
 }
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 15] = [
+    pub const ALL: [Stage; 18] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -60,8 +69,16 @@ impl Stage {
         Self::SupportSeeds,
         Self::Estimate,
         Self::Export,
+        Self::Support,
+        Self::PrintOrder,
+        Self::LayerPass,
     ];
     pub const COUNT: usize = Self::ALL.len();
+
+    /// True for buckets that contain other buckets: excluded from stage totals.
+    pub const fn is_parent(self) -> bool {
+        matches!(self, Self::LayerPass)
+    }
 
     pub const fn index(self) -> usize {
         self as usize
@@ -84,6 +101,9 @@ impl Stage {
             Self::SupportSeeds => "support seeds",
             Self::Estimate => "print estimate",
             Self::Export => "vir layer write",
+            Self::Support => "support generation",
+            Self::PrintOrder => "entity scan + DAG order",
+            Self::LayerPass => "layer pass (parent)",
         }
     }
 }

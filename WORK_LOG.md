@@ -26,6 +26,10 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer:** manual layer hold during progressive streaming, selector position authoritative (CLAIM-275).
 
 ## Active
+- **Cost model now has no blind spots except one**: release benchy is 903 ms wall, of which the per-layer
+  pipeline call is 657 ms (73%) and ~300 ms of that is inside the pass but outside every stage. Ruled out by
+  measurement: entity scan + DAG order (3.8 ms), variable-width wall pass (6 ms), supports (skipped on the
+  supportless intent). Next suspects: per-bead clones into print-order groups, `spawn_perimeter`, island hole map.
 - **BROKEN-005 closed by measurement**: `audit_layer all` passes on benchy/dragon/torture/cube — zero model-role midpoints in
   voids or outside the hull; the only outside geometry is skirt + organic supports, which are off-part by design. The audit is
   now `vectra_cli::layer_audit` with two regression tests in the fast gate, so it cannot silently regress.

@@ -3423,3 +3423,15 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 3. **Priority note from addendum 3/4 absorbed**: release stitching is 160.4 ms (30.6%) and owned by CLAIM-278; bridge spans remain the owner-picked target here (CLAIM-280), with release re-measurement of every bucket queued after D1.
 **Depends**: CLAIM-278, CLAIM-280
 **Parallel-with**: D1/Q5 implementation stays with CLAIM-278 (Buffy) or any gate-capable agent; claims_cli unavailable in this environment, so this entry follows the established direct-append workaround (append-only respected, format matched).
+
+#### CLAIM-278 addendum 5 (2026-11-12): residual closed to a single 300 ms block inside the layer pass
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (3 stages: `LayerPass` parent, `Support`, `PrintOrder`), `crates/tessera-slicer/src/pipeline.rs` (3 wraps incl. `VariableWidthWallPass::run_pass` under `Walls`), `crates/vectra-cli/src/lib.rs` (parent wrap at the layer call), `crates/vectra-cli/examples/audit_lean_algorithms.rs` (parent buckets excluded from the total, marked in the row)
+**Evidence** (release, `--features lean-profile`, benchy, 2 runs each):
+1. **Layer pass is the wall**: `layer pass (parent) 657.50 / 655.65 ms` of `wall 903.4 / 900.1 ms` — 73% of the slice is the per-layer pipeline call.
+2. **Measured and cheap**: `entity scan + DAG order 3.83 / 3.82 ms` (the per-layer `perimeters.iter().filter(layer_index)` scan plus Kahn sort is *not* a cost — it was the top guess, and it is wrong), `multi-wall offsetting 22.7 ms` of which `VariableWidthWallPass::run_pass` is ~6 ms.
+3. **Support generation shows 0 calls** on the `supportless` intent (`support_free >= 0.80` skips it); it is wired and will report when the intent enables supports.
+4. **Therefore ~300 ms lives inside `execute_full_layer_with_infill_supports_and_lookahead` and is still outside every stage**: children inside the pass sum to ~355 ms (535 total non-parent minus ~180 front end) against the 656 ms pass. Prime suspects, in order: the per-entity `bead.clone()` into the 12 print-order groups on the travel path (`pipeline.rs:1299-1303`), per-bead `spawn_perimeter` world insertion, and the per-layer island depth / hole-map build.
+5. **Byte-identity**: instrumentation only — benchy `24ca14d8…`, cube `8ae1d47b…` unchanged (md5).
+6. **Guard improvement**: parent buckets are now excluded from `instrumented_ms` (before, the nested total exceeded wall and tripped `LEAN-STAGE-FAIL`), so adding a parent can never silently inflate the accounting again.
+**Next step**: wrap the print-order group clone loop and `spawn_perimeter` as their own buckets; whichever reports the ~300 ms is the next optimization target, and it must be measured in `--release` (addendum 4).

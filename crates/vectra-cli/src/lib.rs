@@ -1064,19 +1064,21 @@ where
 
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
 
-        let layer_packets = pipeline.execute_full_layer_with_infill_supports_and_lookahead(
-            contours,
-            &triangles[b_start..b_end],
-            layer_idx,
-            total_layers,
-            LayerInfillSpec {
-                pattern: InfillPatternKind::Gyroid,
-                density: 0.20,
-                feedrate_mm_s: 120.0,
-            },
-            Some(&next_slices),
-            Some(&prev_slices),
-        );
+        let layer_packets = stage(Stage::LayerPass, || {
+            pipeline.execute_full_layer_with_infill_supports_and_lookahead(
+                contours,
+                &triangles[b_start..b_end],
+                layer_idx,
+                total_layers,
+                LayerInfillSpec {
+                    pattern: InfillPatternKind::Gyroid,
+                    density: 0.20,
+                    feedrate_mm_s: 120.0,
+                },
+                Some(&next_slices),
+                Some(&prev_slices),
+            )
+        });
 
         if !layer_packets.is_empty() {
             printable_layers += 1;
