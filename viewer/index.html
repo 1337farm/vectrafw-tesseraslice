@@ -931,17 +931,12 @@
     });
   </script>
 
-  <!-- Three.js r187 vendored locally (no CDN): ES modules via importmap -->
-  <script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/addons/"}}</script>
-  <script type="module">
-    import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-    // Expose as window.THREE for the classic main.js; OrbitControls rides along
-    // on the namespace via the Proxy (module namespaces are frozen).
-    window.THREE = new Proxy(THREE, {
-      get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
-    });
-  </script>
+  <!-- Three.js r187 vendored at viewer/vendor/ (no CDN); bundled + tree-shaken at
+       build time into viewer_bundle.js by scripts/build-viewer-bundle.sh (esbuild,
+       app-local). Render-equivalence proven pixel-identical vs the raw vendored
+       importmap path (tools/render_equiv.cjs, CLAIM-284). If the bundle is missing,
+       run: sh scripts/build-viewer-bundle.sh -->
+  <script type="module" src="./viewer_bundle.js"></script>
   <script src="./main.js?v=245" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and

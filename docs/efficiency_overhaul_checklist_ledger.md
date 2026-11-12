@@ -2,10 +2,10 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 52
+- Completed (DONE): 53
 - In progress: 0
 - Remaining (TODO): 3 (all hardware-blocked: E3/E4/F7 on-device)
-- Current peak memory reading: ship set 3.51 MB (strip=true + wasm-opt -Oz, CLAIM-281; was 3.79 MB at CLAIM-253); slicer benchy peak RSS 10.8 MB after drop-dead-raw + contour ring + incremental .vir streaming (was 33.0 MB, CLAIM-283)
+- Current peak memory reading: ship set 2.10 MB served (strip=true + wasm-opt -Oz + esbuild viewer bundle, CLAIM-281/284; was 5.83 MB at start); slicer benchy peak RSS 10.8 MB after drop-dead-raw + contour ring + incremental .vir streaming (was 33.0 MB, CLAIM-283)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
   re-measured on the merged tree before quoting.

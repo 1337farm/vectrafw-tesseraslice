@@ -237,5 +237,15 @@ else
   fi
 fi
 
+# app-local esbuild for the tree-shaken viewer bundle (scripts/build-viewer-bundle.sh)
+ESB="$TOOLS/esbuild"
+if [ -x "$ESB/node_modules/esbuild/bin/esbuild" ]; then
+  log "esbuild already installed at $ESB"
+else
+  log "installing app-local esbuild into $ESB"
+  mkdir -p "$ESB"
+  (cd "$ESB" && npm install esbuild --no-audit --no-fund --loglevel=error 2>/dev/null) || log "WARN: esbuild install failed — viewer bundle will not build"
+fi
+
 log "DONE. Validate any time with: sh tools/validate.sh (headless smoke: node tools/smoke_viewer.cjs)
 Layer-viz wasm build (optimized): sh scripts/build-layer-viz-wasm.sh  # wasm-bindgen + wasm-opt -Oz"

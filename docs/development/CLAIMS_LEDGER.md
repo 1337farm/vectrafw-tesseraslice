@@ -2518,6 +2518,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-282
 **Parallel-with**: none
 
+### CLAIM-284: viewer served as esbuild tree-shaken bundle — pixel-identical render, ship set 3.51 -> 2.10 MB (served bytes)
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `viewer/index.html`, `scripts/build-viewer-bundle.sh` (new), `tools/render_equiv.cjs` (new), `tools/install.sh` (step 8: app-local esbuild), `.gitignore`, `viewer/viewer_bundle.js` (gitignored build artifact, 769 516 B)
+**Evidence**: tools/render_equiv.cjs hashes the WebGL canvas pixels (634x768) after loading target/benchy.vir: vendored importmap path vs bundle BOTH = 58fdfdc5 (pixel-identical, non-blank); sensitivity proven (empty bundle -> harness FAIL/timeout). Bundle = esbuild minify of vendored three r187 + OrbitControls + main.js entry shim, built at build time from vendored inputs (policy-compliant; vendor/ kept as build source). `sh tools/validate.sh` ALL GREEN with the bundle served (SMOKE-PASS both viewports, layers=211, 0 errors). Served ship set: CLI 922 336 + wasm pkg 390 416 + viewer_bundle 769 516 + firmware 20 608 = **2 102 876 B = 2.10 MB** (was 3.51 MB; vendor/ files remain on disk as build inputs but are no longer served). ~2 MB stretch effectively reached (2.10 MB; remaining 0.1 MB = wasm pkg + firmware).
+**Depends**: CLAIM-281/282
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
