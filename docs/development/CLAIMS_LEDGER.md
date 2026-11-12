@@ -2428,6 +2428,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-272
 **Parallel-with**: none
 
+### CLAIM-274: F1/F5/F6 stress evidence — large mesh bounded RAM, malformed inputs exit 1, constrained run OK
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: F1: dragon.stl (15.9 MB, largest fixture) slices in 15.1 s at peak RSS 20.5 MB — bounded, no crash; bunny 29.0 s / 8.3 MB. F5: 4 KB random-garbage .vir input -> exit 1; malformed G-code (binary garbage + M115) -> exit 1; both loud, no panic. F6: calibration cube slices exit 0 under ulimit -v 256 MB and 128 MB address-space caps. Gates: slicer lib 373/0, cli 18/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-273
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
