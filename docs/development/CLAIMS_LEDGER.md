@@ -3337,3 +3337,13 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 3. **Plan queue updated**: Q2 is the top pick (front-end stage buckets, ~700 ms uninstrumented); Q3/Q4 unblocked (`pipeline.rs` free); Q5 blocked by the byte-identity bar pending an owner decision (a: documented output change, b: shelve for byte-identity-safe parallelism work).
 **Depends**: CLAIM-276, CLAIM-277, CLAIM-278
 **Parallel-with**: docs-only; Q2/Q3/Q4 remain UNCLAIMED for gate-capable agents
+
+#### BROKEN-005 addendum (2026-11-12, Buffy): no model-role midpoint escapes on any fixture — gate is now permanent
+**Status**: VERIFIED
+**Files**: `crates/vectra-cli/src/layer_audit.rs` (new), `crates/vectra-cli/examples/audit_layer.rs`, `crates/vectra-cli/src/lib.rs`
+**Evidence**:
+1. **Measured on every fixture, all layers**: `audit_layer <stl> all "fast prototype, structural"` -> benchy (210 layers), dragon (212), all_in_one_torture (219), calibration_cube (43) all print `BROKEN-005-AUDIT PASS`, i.e. **zero** model-role segment midpoints in a void and zero outside the hull. Benchy's only offenders are `Adhesion::Skirt` (102, layer 0) and `Support::OrganicTree` (354) — both off-part by design.
+2. **That reframes the user report**: "random extrusion lines that stick out of the model" is, on these models, the skirt loop and organic tree supports, which are *supposed* to be outside the part outline — the same exemption `pipeline.rs`'s BROKEN-004 clamp and the out-of-bounds gate already make for role codes 6/8/9/10. No model geometry leaves the silhouette.
+3. **Now a gate, not a one-off**: the audit moved out of the example into `vectra_cli::layer_audit` (`audit_stl`, `LayerAuditSummary::model_totals`, `is_off_part_role`), so the fast gate runs it: `cube_has_no_model_midpoints_in_void_or_outside_hull` and `single_layer_audit_is_a_subset_of_the_full_pass` in that module. CLI keeps the diagnostic form and `all` now exits 1 on a model-role violation.
+4. **Honest limit**: the original report carried no model file, so this closes the defect against the four fixtures we have with the default intent; a future report with a specific model can be run through the same command in one line.
+**Next step if it ever fails**: the printed first offenders name the layer, role and midpoint, which is enough to open the emitting pass directly.

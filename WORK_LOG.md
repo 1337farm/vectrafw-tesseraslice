@@ -26,6 +26,9 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer:** manual layer hold during progressive streaming, selector position authoritative (CLAIM-275).
 
 ## Active
+- **BROKEN-005 closed by measurement**: `audit_layer all` passes on benchy/dragon/torture/cube — zero model-role midpoints in
+  voids or outside the hull; the only outside geometry is skirt + organic supports, which are off-part by design. The audit is
+  now `vectra_cli::layer_audit` with two regression tests in the fast gate, so it cannot silently regress.
 - **CLAIM-278 autopilot plan** (`docs/development/AUTOPILOT_PLAN_2026-11-12.md` §6, measured snapshot alongside CLAIM-277's queue): audit at
   upstream `926b225` is green (lean gate 0 violations, cube + benchy, all complexity rows PASS); queue is
   P0 CLAIM-276 OOB emit → P1 bridge spans (53.2% of instrumented benchy) → P2 append-only reconciliation of
