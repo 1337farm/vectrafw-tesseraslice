@@ -3471,3 +3471,21 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 5. **Byte-identity**: instrumentation only — benchy `24ca14d8…`, cube `8ae1d47b…` unchanged (md5).
 6. **Guard improvement**: parent buckets are now excluded from `instrumented_ms` (before, the nested total exceeded wall and tripped `LEAN-STAGE-FAIL`), so adding a parent can never silently inflate the accounting again.
 **Next step**: wrap the print-order group clone loop and `spawn_perimeter` as their own buckets; whichever reports the ~300 ms is the next optimization target, and it must be measured in `--release` (addendum 4).
+
+#### CLAIM-278 addendum 6 (2026-11-12): five more guesses retired; the last 280 ms is diffuse inside the wall body
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+5 stages: `Spawn`, `PostWall`, `Coasting`, `Regions`, `OrderGroups`; `Spawn` excluded from totals because it is called from inside several passes), `crates/tessera-slicer/src/pipeline.rs`, `crates/tessera-slicer/src/ecs_world.rs` (`spawn_perimeter`), `crates/vectra-cli/examples/audit_lean_algorithms.rs`
+**Evidence** (release, `--features lean-profile`, benchy, 2 runs):
+| bucket | calls | ms |
+|---|---|---|
+| `spawn_perimeter` (all call sites) | 8721 | 1.45 / 1.59 |
+| print-order grouping | 0 (path not taken) | 0.00 |
+| brick + cooling fins + scarf | 210 | 26.30 / 23.79 |
+| coasting + anti-ooze | 210 | 1.49 / 0.75 |
+| solid-region build | 210 | 4.73 / 4.72 |
+| overhang cantilever scan (ablated, `min_d2 := 1e-6`) | 210 layers | layer pass 671.7 / 682.2 vs 676.6 / 701.9 baseline — **noise, not the cost** |
+2. **Layer pass 669.6 / 669.6 ms** against instrumented children inside it of ~390 ms, so **~280 ms remains inside `execute_full_layer_with_infill_supports_and_lookahead` distributed across the wall body** (`pipeline.rs:1701-2506`): per-contour wall generation beyond `gen_walls`, seam selection, per-vertex bead construction, and the bottom/top skin-wall fallback. There is no single hot call left to isolate by wrapping one expression — the next measurement needs the wall body itself wrapped, which means a scripted re-indent of ~800 lines and belongs in its own commit.
+3. **Byte-identity**: instrumentation only — benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: 24 suites green.
+**Negative results worth keeping**: per-entity `bead.clone()` grouping (never runs under this profile), `spawn_perimeter` (1.5 ms for 8721 entities), the DAG sort (3.8 ms), the overhang cantilever O(V×C) scan (noise) — four plausible hypotheses, four dead ends, each now closed by a number rather than an opinion.
+**Next step**: wrap the wall body (`pipeline.rs:1701-2506`) as two buckets (walls inner loop / skin fallback) in a standalone commit, then optimize whichever reports the 280 ms.
+

@@ -44,6 +44,16 @@ pub enum Stage {
     Support,
     /// Per-layer entity scan + Kahn DAG topological order.
     PrintOrder,
+    /// Every `spawn_perimeter` world insertion, wherever it is called from.
+    Spawn,
+    /// Solid-region build (`SolidRegion::with_nesting`) from slice contours.
+    Regions,
+    /// Post-wall sections: brick stacking, mouse-ear pads, cooling fins, scarf seams.
+    PostWall,
+    /// Viscoelastic coasting / anti-ooze taper pass.
+    Coasting,
+    /// Per-layer bead grouping into the 12 print-order phases.
+    OrderGroups,
     /// Parent bucket: the whole per-layer pipeline call. Its children are the
     /// pipeline stages above, so it is excluded from instrumented totals (it
     /// would double-count) and only shows how much of the layer is *inside* the
@@ -53,7 +63,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 18] = [
+    pub const ALL: [Stage; 23] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -71,13 +81,21 @@ impl Stage {
         Self::Export,
         Self::Support,
         Self::PrintOrder,
+        Self::Spawn,
+        Self::Regions,
+        Self::PostWall,
+        Self::Coasting,
+        Self::OrderGroups,
         Self::LayerPass,
     ];
     pub const COUNT: usize = Self::ALL.len();
 
-    /// True for buckets that contain other buckets: excluded from stage totals.
+    /// True for buckets that contain (or are nested inside) other buckets: their
+    /// time is reported but excluded from the stage total, so it is never double
+    /// counted. `Spawn` is called from inside several passes, which makes it
+    /// nested by construction.
     pub const fn is_parent(self) -> bool {
-        matches!(self, Self::LayerPass)
+        matches!(self, Self::LayerPass | Self::Spawn)
     }
 
     pub const fn index(self) -> usize {
@@ -103,6 +121,11 @@ impl Stage {
             Self::Export => "vir layer write",
             Self::Support => "support generation",
             Self::PrintOrder => "entity scan + DAG order",
+            Self::Spawn => "entity spawn (diagnostic)",
+            Self::Regions => "solid-region build",
+            Self::PostWall => "brick/fins/scarf",
+            Self::Coasting => "coasting + anti-ooze",
+            Self::OrderGroups => "print-order grouping",
             Self::LayerPass => "layer pass (parent)",
         }
     }

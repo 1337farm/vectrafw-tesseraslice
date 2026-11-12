@@ -147,15 +147,17 @@ impl SliceWorld {
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
     ) -> EntityId {
-        let id = EntityId(self.next_id);
-        self.next_id += 1;
-        let footprint = core::mem::size_of::<PerimeterLoopComponent>()
-            + core::mem::size_of::<ExtrusionBeadComponent>()
-            + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
-        let _ = self.arena_tracker.record_alloc(footprint);
-        self.perimeters.insert(id, meta);
-        self.beads.insert(id, bead);
-        id
+        crate::lean_profile::stage(crate::lean_profile::Stage::Spawn, || {
+            let id = EntityId(self.next_id);
+            self.next_id += 1;
+            let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                + core::mem::size_of::<ExtrusionBeadComponent>()
+                + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+            let _ = self.arena_tracker.record_alloc(footprint);
+            self.perimeters.insert(id, meta);
+            self.beads.insert(id, bead);
+            id
+        })
     }
 
     /// Adds a directed topological print-order constraint (`predecessor -> successor`).

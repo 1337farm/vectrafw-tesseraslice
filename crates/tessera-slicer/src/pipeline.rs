@@ -1300,12 +1300,18 @@ impl TesseraStreamingPipeline {
         self.last_ordered_layer_beads.clear();
         if self.profile.enable_travel_opt {
             let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let mut groups: [Vec<ExtrusionBeadComponent>; 12] = [const { Vec::new() }; 12];
-            for id in &layer_entities {
-                if let Some(bead) = self.world.beads.get(id) {
-                    groups[print_order_rank(bead.role_tag) as usize].push(bead.clone());
-                }
-            }
+            let groups: [Vec<ExtrusionBeadComponent>; 12] = crate::lean_profile::stage(
+                crate::lean_profile::Stage::OrderGroups,
+                || {
+                    let mut groups: [Vec<ExtrusionBeadComponent>; 12] = [const { Vec::new() }; 12];
+                    for id in &layer_entities {
+                        if let Some(bead) = self.world.beads.get(id) {
+                            groups[print_order_rank(bead.role_tag) as usize].push(bead.clone());
+                        }
+                    }
+                    groups
+                },
+            );
             for group in groups {
                 if group.is_empty() {
                     continue;
@@ -1329,12 +1335,18 @@ impl TesseraStreamingPipeline {
                 }
             }
         } else {
-            let mut groups: [Vec<EntityId>; 12] = [const { Vec::new() }; 12];
-            for id in layer_entities {
-                if let Some(bead) = self.world.beads.get(&id) {
-                    groups[print_order_rank(bead.role_tag) as usize].push(id);
-                }
-            }
+            let groups: [Vec<EntityId>; 12] = crate::lean_profile::stage(
+                crate::lean_profile::Stage::OrderGroups,
+                || {
+                    let mut groups: [Vec<EntityId>; 12] = [const { Vec::new() }; 12];
+                    for id in layer_entities {
+                        if let Some(bead) = self.world.beads.get(&id) {
+                            groups[print_order_rank(bead.role_tag) as usize].push(id);
+                        }
+                    }
+                    groups
+                },
+            );
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
                     self.last_ordered_layer_beads.push(bead.clone());
@@ -1619,7 +1631,10 @@ impl TesseraStreamingPipeline {
         // Wall-preserving spawn clips rings crossing voids to their solid
         // arcs instead of dropping them whole (wall_solid_bond Fix B); the
         // region matches the step-3 clip so spawn and clip agree.
-        let wall_clip_region = SolidRegion::with_nesting(contours, &depths);
+        let wall_clip_region = crate::lean_profile::stage(
+            crate::lean_profile::Stage::Regions,
+            || SolidRegion::with_nesting(contours, &depths),
+        );
 
 
         // Main-wall rings attempted per island, so the bottom/top skin-wall
@@ -2644,6 +2659,7 @@ impl TesseraStreamingPipeline {
         }
 
         // 4. Brick-stacking staggered perimeters & interlocking keyways
+        crate::lean_profile::stage(crate::lean_profile::Stage::PostWall, || {
         if self.profile.enable_brick_stacking && total_layers > 1 {
             let brick_pass =
                 BrickStackTopologyPlugin::with_layer(self.profile.brick_stagger_ratio, layer_index);
@@ -2678,6 +2694,7 @@ impl TesseraStreamingPipeline {
         let mut scarf_pass = ScarfSeamPass::new_default();
         scarf_pass.current_layer = Some(layer_index);
         scarf_pass.run_pass(&mut self.world);
+        });
 
         // 8. Rheology and layer thermal ramping
         let rheo = FirstLayerRheologyPass::with_layer(layer_index);
@@ -2714,7 +2731,9 @@ impl TesseraStreamingPipeline {
             &mut ctx,
         );
         let purge_pass = PurgeAndAntiOozePass::new_default();
-        purge_pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut self.world, layer_index);
+        crate::lean_profile::stage(crate::lean_profile::Stage::Coasting, || {
+            purge_pass.apply_viscoelastic_coasting_and_wipe_for_layer(&mut self.world, layer_index)
+        });
 
         // 9b. Top-surface micro-planarizing ironing
         if self.profile.enable_ironing && IroningPass::is_top_layer(layer_index, total_layers) {
