@@ -2304,6 +2304,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-262: contain_ring_vertices bbox prefilter (exact semantics, byte-identical .vir)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/polygon_clipper.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: contain_ring_vertices ran point_in_polygon + min_dist over base vertices for EVERY ring vertex (O(ring x base) per ring, in the measured-dominant per-layer offset/clip path). Added a bbox prefilter that is decision-equivalent: a vertex outside the base bbox by >10 um is outside the polygon and >10 um from its boundary, so want_inside=true drops it (as before) and want_inside=false keeps it (as before). First version only handled want_inside=true and changed hole-ring output (benchy .vir 10 161 808 -> 10 135 276 B) — caught by the byte-identity A/B and fixed; pinned by test_contain_ring_bbox_prefilter_exact (both arms). A/B same-vintage builds on benchy: .vir BYTE-IDENTICAL (10 161 808 B), wall 6.29 -> 5.90 s (~6%, shared-Pi noise), RSS 14.5 MB unchanged. Gates: tessera-slicer lib 371/0, `sh tools/validate.sh` ALL GREEN (smoke PASS both viewports).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

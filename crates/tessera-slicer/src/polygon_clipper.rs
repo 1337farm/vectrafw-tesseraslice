@@ -545,8 +545,23 @@ fn contain_ring_vertices(
     want_inside: bool,
 ) -> Option<PolygonContour2D> {
     const EPS_SQ: f64 = 0.01 * 0.01; // 10 µm: below printer resolution and the veto guard
+    const EPS: f64 = 0.01;
+    // LEAN: bbox prefilter. A vertex outside the base bbox by more than EPS is
+    // necessarily outside the polygon AND more than EPS from its boundary:
+    //  - want_inside=true  -> old code would drop it (not inside, too far) -> skip
+    //  - want_inside=false -> old code keeps it (not inside == want)      -> keep
+    // Both decisions are exactly equivalent (byte-identical output).
+    let bb = contour_bbox_mm(base);
     let mut kept: Vec<[f64; 2]> = Vec::with_capacity(poly.vertices.len());
     for v in &poly.vertices {
+        if let Some([min_x, min_y, max_x, max_y]) = bb {
+            if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS {
+                if !want_inside {
+                    kept.push(*v);
+                }
+                continue;
+            }
+        }
         let inside = point_in_polygon_vertices(v[0], v[1], &base.vertices);
         if inside == want_inside {
             kept.push(*v);
@@ -1327,6 +1342,29 @@ mod tests {
 
         // Inward offset with edge inversion (skip_next)
         let _ = offset_polygon_contour(&small_sq, -0.9, 2.0);
+    }
+
+    /// contain_ring_vertices bbox prefilter must keep the exact old semantics:
+    /// for want_inside=false (hole rings) a vertex outside the base bbox is KEPT
+    /// (not inside == want), for want_inside=true it is dropped.
+    #[test]
+    fn test_contain_ring_bbox_prefilter_exact() {
+        let base = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        };
+        // ring with one vertex far outside the base bbox and the rest outside-but-near
+        let ring_out = PolygonContour2D {
+            // far vertex outside bbox + three within 10 µm of the base boundary
+            vertices: vec![[50.0, 50.0], [10.005, 5.0], [5.0, 10.005], [0.0, -0.005]],
+            signed_area_mm2: 1.0,
+        };
+        // want_inside=true: the far vertex must be dropped (old code dropped it too)
+        let kept_in = contain_ring_vertices(&ring_out, &base, true).unwrap();
+        assert!(kept_in.vertices.iter().all(|v| v[0] < 20.0));
+        // want_inside=false: the far vertex must be KEPT (old code kept it)
+        let kept_out = contain_ring_vertices(&ring_out, &base, false).unwrap();
+        assert!(kept_out.vertices.iter().any(|v| v[0] > 20.0));
     }
 
     #[test]
