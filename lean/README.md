@@ -163,10 +163,9 @@ The formalization uncovered 14 subtle invariants in production slicer code; each
 
 ## Current benchmark status (2026-11-12)
 
-Benchy (`tests/fixtures/3d_benchy.stl`, 211 layers at 0.228 mm layer height, 4 perimeters, 20% gyroid infill) on the 4-core Linux ARM64 reference host: release wall 4.89 s, dev ≈5.00 s (CLAIM-268/270), peak RSS 14.5 MB (CLAIM-258), byte-identical `.vir` output at 10,161,808 bytes. Evidence: `docs/development/CLAIMS_LEDGER.md`.
+Benchy (`tests/fixtures/3d_benchy.stl`, 211 layers at 0.228 mm layer height, 4 perimeters, 20% gyroid infill): release wall 1.237 s (median of 5), dev 1.379 s (min of 3); dragon (318k tris) 3.627 s; byte-identical `.vir` output at 10,161,808 bytes. Benchmark runs record host fingerprints (`scripts/bench_vs_prusa.py`); numbers recorded before that are not comparable across hosts. Evidence: `docs/development/CLAIMS_LEDGER.md`.
 
-Head-to-head vs PrusaSlicer: re-run `scripts/bench_vs_prusa.py --runs 5` on the current binary to refresh the comparison; the last recorded run is archived in `docs/audit/BENCHMARK_VS_PRUSA_3_0.md` (2026-11-09 binary, before the lean/size/perf passes).
-
+Head-to-head vs PrusaSlicer 2.7.2 (distro build, same host, release, 5 runs each): 4.02× wall, 7.18× less CPU, 8.78× less RSS, layers 211 = 211. Re-run `scripts/bench_vs_prusa.py --runs 5` after slicer changes to keep the comparison current.
 ## Feature modules (all FDM areas green, 2026-11-11)
 
 `TesseraSliceSpec.lean` (standalone core spec) plus 14 feature modules covering every FDM area: `SlicerLayers`, `SlicerSpline`, `SlicerInfill`, `SlicerMotion`, `SlicerTravel`, `SlicerSupports`, `SlicerAdhesion`, `SlicerIroning`, `SlicerFuzzySkin`, `SlicerAdaptive`, `SlicerVariableWidth`, `SlicerGcode`, `SlicerSafety`, `SlicerExport`. All compile clean (`lake build`), pure Lean 4 core, no Mathlib, zero `sorry`/`admit` tokens.
