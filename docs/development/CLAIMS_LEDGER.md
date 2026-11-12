@@ -2437,6 +2437,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-273
 **Parallel-with**: none
 
+### CLAIM-275: viewer layer selector manual hold during progressive slice streaming (WEB fix)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `viewer/main.js`, `viewer/tests/stream_hold_test.js` (new), `viewer/tests/slice_button_test.js` (2 checks updated to the hold-aware contract)
+**Evidence**: Defect: addStreamedLayer set slider.value/vSlider.value = latest streamed layer on every layer event, stomping manual selector position mid-stream. Fix: `manualLayerHold` flag, set on any user-originated selector interaction (pointerdown/keydown/input on both horizontal + vertical sliders and the v-bar container drag), cleared on beginLiveSlice/prepareForSlice (new run / programmatic reset — no leak across successive runs). addStreamedLayer still grows slider.max per event but only moves the thumb when no hold is active; display/build use `held = clamp(slider.value, 0, latestStreamed)`. Tests: new stream_hold_test.js 14/14 (regex contract + functional gate sim: no-hold follows tip, hold keeps thumb while max grows, out-of-order tip clamps without freeze); slice_button_test updated and PASS; `sh tools/validate.sh` ALL GREEN (incl. SMOKE-PASS both viewports); SMOKE_WITH_SLICE=1 rerun in background. Slicing computation/order/final result untouched (render-path only).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

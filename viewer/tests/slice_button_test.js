@@ -30,10 +30,12 @@ check('slicing pulses the BADGE only — slider thumbs do NOT pulse',
 check('slicing-active class set on live-slice start and cleared on completion',
   /beginLiveSlice[\s\S]*classList\.add\('slicing-active'\)/.test(js) && /classList\.remove\('slicing-active'\)/.test(js));
 check('during slicing the top bound never exceeds the current generated layer (slider.max = li per event)',
-  /function addStreamedLayer[\s\S]*slider\.max = String\(li\)[\s\S]*slider\.value = String\(li\)/.test(js));
-check('thumb fully synced per streamed layer: both sliders max+value=li AND numeric readout updated',
-  /function addStreamedLayer[\s\S]*vSlider\.max = String\(li\); vSlider\.value = String\(li\)/.test(js) &&
-  /function addStreamedLayer[\s\S]*layer-range-display'\)\;?[\s\S]*textContent = String\(li\)/.test(js));
+  /function addStreamedLayer[\s\S]*slider\.max = String\(li\)/.test(js));
+check('thumb follows latest layer ONLY when no manual hold (gated auto-follow)',
+  /function addStreamedLayer[\s\S]*if \(!manualLayerHold\) \{\s*slider\.value = String\(li\);/.test(js) &&
+  /function addStreamedLayer[\s\S]*vSlider\.max = String\(li\);/.test(js));
+check('numeric readout uses held value (clamped to streamed range), not stream tip',
+  /function addStreamedLayer[\s\S]*const held = Math\.max\(0, Math\.min\(parseInt\(slider\.value\) \|\| 0, li\)\)[\s\S]*textContent = String\(held\)/.test(js));
 check('slice start sets slider bound to 0; completion opens it to the full layer count',
   /beginLiveSlice[\s\S]*slider\.max = '0'/.test(js) && /streamState\.totalLayers - 1/.test(js));
 check('playback bar compact: padding 6px 12px, gap 10px',
@@ -73,8 +75,8 @@ check('main.js has beginLiveSlice + addStreamedLayer + streamRoleKey (live rende
   /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js) && /function streamRoleKey\(/.test(js));
 check('beginLiveSlice pre-allocates parsedLayers to the exact total layer count',
   /function beginLiveSlice[\s\S]*new Array\(totalLayers\)/.test(js));
-check('addStreamedLayer renders the new layer immediately via buildToolpathMeshes',
-  /function addStreamedLayer[\s\S]*buildToolpathMeshes\(li/.test(js));
+check('addStreamedLayer renders immediately via buildToolpathMeshes on the held (clamped) layer',
+  /function addStreamedLayer[\s\S]*buildToolpathMeshes\(held, 1\.0\)/.test(js));
 check('progress stream feeds layer events into addStreamedLayer',
   /streamSliceProgress[\s\S]*addStreamedLayer\(ev\)/.test(js));
 check('streamed production packets: hexToBytes + streamPacketToPkt via decodeVectraCoreQuinticPacket108',

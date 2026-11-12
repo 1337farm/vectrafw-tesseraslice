@@ -2816,6 +2816,11 @@ document.querySelectorAll('.btn-group .btn-mini[data-mode]').forEach(btn => {
 
 // Layer slider (horizontal)
 const layerSlider = document.getElementById('layer-slider');
+// Any user-originated selector interaction (drag, touch, keyboard) claims the
+// manual hold so streaming appends stop moving the handle.
+for (const evName of ['pointerdown', 'keydown', 'input']) {
+  layerSlider.addEventListener(evName, () => { manualLayerHold = true; });
+}
 layerSlider.addEventListener('input', (e) => {
   const val = parseInt(e.target.value);
   const vSlider = document.getElementById('v-layer-slider');
@@ -2828,6 +2833,9 @@ layerSlider.addEventListener('input', (e) => {
 // Vertical layer slider overlay on 3D view
 const vLayerSlider = document.getElementById('v-layer-slider');
 if (vLayerSlider) {
+  for (const evName of ['pointerdown', 'keydown', 'input']) {
+    vLayerSlider.addEventListener(evName, () => { manualLayerHold = true; });
+  }
   vLayerSlider.addEventListener('input', (e) => {
     const val = parseInt(e.target.value);
     const hSlider = document.getElementById('layer-slider');
@@ -2861,6 +2869,7 @@ function vSliderValueFromY(clientY, rectTop, rectHeight, max) {
   }
   cont.addEventListener('pointerdown', (e) => {
     try { cont.setPointerCapture(e.pointerId); } catch (_) {}
+    manualLayerHold = true; // drag anywhere on the vertical bar claims the hold
     setFromY(e.clientY);
     e.preventDefault();
   });
@@ -3168,6 +3177,7 @@ if (typeof window !== 'undefined') {
 // Pre-size the viewer for the slice: layer slider max + HUD, before any .vir exists.
 function prepareForSlice(name, estLayers, layerHeight) {
   streamState = null;
+  manualLayerHold = false; // programmatic reset: restore bottom-up auto build
   window.__slicingActive = true;
   document.body.classList.add('slicing-active');
   const slider = document.getElementById('layer-slider');
@@ -3216,6 +3226,10 @@ function streamRoleKey(code, isExt) {
 
 // Live slice state while streaming layers into the viewer.
 let streamState = null; // { name, totalLayers, layerHeight, received }
+// Manual layer hold: set when the user grabs/drags/keys the layer selector while
+// layers stream in; while set, addStreamedLayer grows the range but never moves
+// the handle — the user's position is authoritative. Cleared on each new slice run.
+let manualLayerHold = false;
 
 // Pre-allocate the layer list (exact count known from the STL height) and
 // reset the scene so layers can be appended as they are sliced.
@@ -3224,6 +3238,7 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
   // a hostile/buggy value can't make `new Array(...)` OOM the tab.
   const MAX_LAYERS = 100000;
   totalLayers = Math.max(0, Math.min(Math.floor(totalLayers) || 0, MAX_LAYERS));
+  manualLayerHold = false; // new slicing run: prior hold must not leak into it
   streamState = { name, totalLayers, layerHeight, received: 0, totalTimeS: 0, totalFilamentMm: 0 };
   document.body.classList.add('slicing-active'); // pulses slider thumb + badge while slicing
   window.__slicingActive = true;
@@ -3325,21 +3340,29 @@ function addStreamedLayer(ev) {
   if (cardMeta) cardMeta.style.display = 'block';
 
   // Keep the layer handle continuously synced while slicing streams in:
-  // top bound = current generated layer (never higher), thumb value = that
-  // layer on BOTH sliders, numeric readout updated — every single event.
+  // top bound = current generated layer (never higher). The thumb value follows
+  // the latest layer ONLY when no manual hold is active — once the user has
+  // touched the selector, their position is authoritative and streamed layers
+  // only extend the available range in the background.
   const slider = document.getElementById('layer-slider');
   slider.max = String(li);
-  slider.value = String(li);
   const vSlider = document.getElementById('v-layer-slider');
-  if (vSlider) { vSlider.max = String(li); vSlider.value = String(li); }
+  if (vSlider) vSlider.max = String(li);
+  if (!manualLayerHold) {
+    slider.value = String(li);
+    if (vSlider) vSlider.value = String(li);
+  }
+  // Clamp displayed/built layer to the valid range [0, latest streamed]; while
+  // holding, that is the user's selection (never beyond it, never the stream tip).
+  const held = Math.max(0, Math.min(parseInt(slider.value) || 0, li));
   const maxDisp = document.getElementById('current-layer-max');
   if (maxDisp) maxDisp.textContent = String(li);
   const metaLayers = document.getElementById('meta-layers');
   if (metaLayers) metaLayers.textContent = String(streamState.totalLayers);
   const rangeDisp = document.getElementById('layer-range-display');
-  if (rangeDisp) rangeDisp.textContent = String(li);
-  updateLayerDisplay(li);
-  buildToolpathMeshes(li, 1.0); // animated bottom-to-top build — data IS actively streaming here
+  if (rangeDisp) rangeDisp.textContent = String(held);
+  updateLayerDisplay(held);
+  buildToolpathMeshes(held, 1.0); // animated bottom-to-top build — data IS actively streaming here
   requestRender();
 }
 
