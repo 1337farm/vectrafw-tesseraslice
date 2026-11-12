@@ -3538,3 +3538,13 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 6. **Axiom purity**: `#print axioms` on all 9 new SlicerWallWinding theorems → only `propext`/`Quot.sound` (one axiom-free); zero `sorryAx` anywhere.
 7. **Gates**: `lean` exit 0 on all 16 modules (15 on this branch + SlicerWallWinding on the PR #42 branch), 0 new warnings; `lake build` green (18 jobs on PR #42 branch, 17 jobs targeted here); `sh tools/validate.sh` exit 0 (headless-smoke step env-blocked on Playwright node_modules, offline host — pre-existing, unrelated).
 **Deferred** (plan §4): F4 executable Lean↔Rust contract tests (no crates.io network on this host); P2 items.
+
+### CLAIM-280: Lean P2 proof-strength round (stopDist rounding, local bridge-support hypothesis, pillar-below-overhang invariant)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `lean/SlicerMotion.lean`, `lean/SlicerInfill.lean`, `lean/SlicerSupports.lean`
+**Description**: Executes the three P2 items deferred from CLAIM-279: (Y1) `stopDistCeil` with the energy-coverage safety lemma — floor division in `stopDist` can under-cover `v*v` by up to `2*a - 1`; (Y2) local-interval bridge-support theorem replacing the global-hypothesis form; (Y3) `pillar_below_overhang_layer` geometric invariant + pillar-vs-solid collision gate. Pure core, no Mathlib; no Rust-gate-pinned names touched.
+**Verification**: pending — this entry reserves the work; VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-279 (audit findings F5-F7), CLAIM-271 (toolchain)
+**Plan**: `docs/development/PLAN_2026-11-12_LEAN_P2_ROUND.md`
