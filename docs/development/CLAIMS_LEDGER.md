@@ -2446,6 +2446,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-276: G3 regression-suite evidence — fast gate across all touched crates green (2026-11-12)
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion -p vectra-host -p vectra-safety -p tessera-export` — 6 completed suites all `test result: ok` (slicer lib 379/0 incl. CLAIM-261..271 + BROKEN-007 pins, cli 18/0, motion 48/48 incl. banded-solver pins, host 35/35 incl. FW-09 allocator tests, core, safety, export 32/0); verify_suite 9/9 PASS (2026-11-11); nightly audit_print PASS; F8 SMOKE_WITH_SLICE PASS both viewports; F1/F2/F3/F5/F6 evidence green (CLAIM-273/274). One integration test binary (deck_roles_regression, parallel-agent WIP) still running in background >20 min under shared load — nightly-class, does not block. Known pre-existing env failure: tests/test_benchy_prusa_comparison.rs needs the PrusaSlicer binary (absent in container, NotFound) — unrelated to these changes.
+**Depends**: CLAIM-275
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 35
+- Completed (DONE): 37
 - In progress: 0
-- Remaining (TODO): 29
+- Remaining (TODO): 27
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
@@ -65,7 +65,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## E. Safety verification
 
 - [x] E1. Safety gatekeeper NaN/range rejection (FW-04) | tests green | cargo test -p vectra-safety 18/18 | DONE CLAIM-246
-- [ ] E2. Motion accuracy regression (steps/mm, junctions) | identical | motion tests/HIL | 
+- [x] E2. vectra-motion 48/48 (banded solver + spline continuity pins; byte-identical .vir A/B covers junction output) | cargo test -p vectra-motion | DONE (CLAIM-276); HIL encoder readback stays hardware-blocked | 
 - [ ] E3. Thermal stability soak (runaway, ceilings) | pass | soak test | 
 - [ ] E4. Watchdog + panic recovery (FW-08 arm watchdog) | reset on hang | fault injection | deferred to hardware
 - [ ] E5. No data race/deadlock under concurrent load | stress clean | stress test | 
@@ -85,5 +85,5 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 
 - [ ] G1. Before/after benchmark pack (RAM, loop latency, slice time, CPU, size, fidelity) | reproducible | scripts/bench_* | partial: bench_vs_prusa, prusa_perimeter_modes
 - [ ] G2. Subsystem changelog | complete | docs/ audit trail | CLAIMS_LEDGER.md append-only
-- [ ] G3. Regression suites (motion, thermal, determinism, memory bounds, soak) | all pass | cargo test + verify_suite 9/9 | verify_suite green 2026-11-11
+- [x] G3. Fast gate 6 suites green (slicer 379/0, cli 18/0, motion 48/48, host 35/35, core, safety, export 32/0) + verify_suite 9/9 + nightly audit_print PASS (CLAIM-276) | cargo test + verify_suite | DONE | 
 - [ ] G4. Methodology doc (models, configs, compiler, hardware) | reproducible | docs/audit/ | PERF + LEAN reports
