@@ -2322,6 +2322,26 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-264: scanline-with-holes bbox prefilter (exact, byte-identical .vir)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/infill_patterns.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: generate_parallel_scanlines_with_holes ran `holes.iter().any(point_in_polygon)` per chord endpoint/midpoint/probe (O(holes x verts) each). Now precomputes hole bboxes once per call and skips the O(verts) test for bbox misses (outside bbox => not inside hole — exact). Benchy A/B (base = 6f1e9f9, min of 2 runs): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.02 -> 5.01 s, RSS 14.5 MB — no regression; win concentrates on hole-heavy (text) layers. Gates: tessera-slicer lib 372/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-263
+**Parallel-with**: none
+
+### HW-BLOCKED registry: on-target firmware runtime metrics (per-item, no device in this container)
+**Status**: BLOCKED (hardware) — triggers recorded per item
+**Date**: 2026-11-11
+**Author**: AUTO
+- D3 main-loop/IRQ latency on target: needs the Pi+N32G455 rig; trigger = HIL bench with cycle counter (DWT->CYCCNT) around the 4 kHz tick; host-side proxy measured instead (CLAIM-257 planner throughput 520-730 ns/waypoint).
+- Motion accuracy under load (steps/mm, junction deviation): needs HIL motion capture (tools/hil); trigger = hil run with encoder readback.
+- Thermal soak / runaway timing: needs device thermistors; trigger = hardware rig soak log.
+- verify_suite hil_refs_test (16/16) covers static firmware refs only, not runtime timing.
+**Depends**: hardware rig
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

@@ -147,6 +147,18 @@ impl MultiPatternInfillGenerator {
                 }
             }
 
+            // LEAN: precomputed hole bboxes; a point outside a hole's bbox is
+            // necessarily outside that hole, so the O(verts) point-in-polygon runs
+            // only on bbox hits — identical decisions, byte-identical output.
+            let hole_boxes: Vec<Option<[f64; 4]>> =
+                holes.iter().map(crate::polygon_clipper::contour_bbox_mm).collect();
+            let inside_any_hole = |pt: [f64; 2]| -> bool {
+                holes.iter().zip(hole_boxes.iter()).any(|(h, b)| {
+                    b.is_none_or(|[x0, y0, x1, y1]| {
+                        pt[0] >= x0 && pt[0] <= x1 && pt[1] >= y0 && pt[1] <= y1
+                    }) && point_in_polygon(pt, h)
+                })
+            };
             // Subtract all inner holes from the intervals
             if !holes.is_empty() && !intervals.is_empty() {
                 for hole in holes {
@@ -218,19 +230,19 @@ impl MultiPatternInfillGenerator {
                     let mid_x = c * nx + mid_s * ux;
                     let mid_y = c * ny + mid_s * uy;
 
-                    let inside_any_hole = holes.iter().any(|h| point_in_polygon([mid_x, mid_y], h));
-                    if !inside_any_hole {
+                    let in_hole = inside_any_hole([mid_x, mid_y]);
+                    if !in_hole {
                         // Hole chords are paired per scanline; a grazing crossing can pair
                         // wrongly and leave a sliver whose endpoint dips into a void. Trim
                         // each end back to the hole boundary so no bead prints inside the
                         // engraving.
                         let mut lo = s0;
                         let mut hi = s1;
-                        if holes.iter().any(|h| point_in_polygon(pt_at(lo), h)) {
+                        if inside_any_hole(pt_at(lo)) {
                             let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
                             for _ in 0..24 {
                                 let probe = 0.5 * (inside_s + outside_s);
-                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                if inside_any_hole(pt_at(probe)) {
                                     inside_s = probe;
                                 } else {
                                     outside_s = probe;
@@ -238,11 +250,11 @@ impl MultiPatternInfillGenerator {
                             }
                             lo = outside_s;
                         }
-                        if holes.iter().any(|h| point_in_polygon(pt_at(hi), h)) {
+                        if inside_any_hole(pt_at(hi)) {
                             let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
                             for _ in 0..24 {
                                 let probe = 0.5 * (inside_s + outside_s);
-                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                if inside_any_hole(pt_at(probe)) {
                                     inside_s = probe;
                                 } else {
                                     outside_s = probe;
@@ -284,7 +296,7 @@ impl MultiPatternInfillGenerator {
                             let hole_margin_mm = width_mm * 0.75;
                             let end_abuts_hole = |s: f64| {
                                 let p = pt_at(s);
-                                holes.iter().any(|h| point_in_polygon([p[0], p[1]], h))
+                                inside_any_hole([p[0], p[1]])
                             };
                             if end_abuts_hole(lo - 0.01) {
                                 lo += hole_margin_mm;
