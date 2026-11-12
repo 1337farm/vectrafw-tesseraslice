@@ -3582,3 +3582,15 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. **Toolchain discovery** (CLAIM-271 bootstrap): `$LEAN_BIN`, `~/.elan/bin`, `$HOME/lean-4.35.0-linux/bin`, then PATH — verified green with lean removed from PATH. Skip-with-loud-message on gate-less hosts; registered in `tools/verify_suite.rs` step 4b (runs in `--release`).
 5. **No shipped behavior touched** (new test + dump + golden + verify_suite registration only).
 **Next**: extend the dump to `SlicerWallWinding` pins after PR #42 merges; Rust-side pillar pass needs a public seam for a call-level (not formula-level) stitch.
+
+---
+
+### CLAIM-285: Call-level pillar stitch — public `support_max_layer` seam; bridge test upgraded from formula-mirror to real call
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/development/PLAN_2026-11-12_PILLAR_SEAM_STITCH.md`, `crates/tessera-slicer/src/overhang_support.rs`, `crates/vectra-cli/tests/lean_contract_bridge.rs`
+**Description**: CLAIM-284 stitched the Lean pillar pins against a formula mirror inside the test (the real expression is inline in `run_pass`). This claim extracts `pub fn support_max_layer(z_min_mm, layer_height_mm)` (exact current expression, behavior-identical) and switches the bridge test to the real call. Two model/code findings recorded while reading `run_pass`: (1) Rust's `0..max_layer` loop with `z=(l+1)·h` covers z-levels {h,…,(N−1)h} — equivalent to Lean's `pillarOnLayer l ⇔ l ≤ N−1` on every z>0 level; Lean's `l=0` bed pin is model-only (bed layer is solid by definition) — a convention, not a bug. (2) CLAIM-282's `pillarPlacementOK` solid-collision gate is **spec-only**: `run_pass` never consults previous-layer solidity; implementing it changes `.vir` output and needs owner sign-off (follow-up).
+**Verification**: pending — VERIFIED addendum to follow with test exit codes.
+**Depends**: CLAIM-284, CLAIM-282
+**Plan**: `docs/development/PLAN_2026-11-12_PILLAR_SEAM_STITCH.md`
