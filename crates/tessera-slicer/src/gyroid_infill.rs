@@ -105,13 +105,35 @@ impl GyroidLatticeInfillPass {
         let nx = (ceil_f64((max_x - min_x) / step) as usize + 1).clamp(2, 500);
         let ny = (ceil_f64((max_y - min_y) / step) as usize + 1).clamp(2, 500);
 
-        // Precompute field values on the 2D grid
+        // Precompute field values on the 2D grid.
+        // LEAN: the gyroid field f = sin(kx)cos(ky) + sin(ky)cos(kz) + sin(kz)cos(kx) - t
+        // is separable in x/y for fixed z, so per-column/per-row trig is precomputed
+        // once (2 trig per row+col instead of 6 per cell — up to 500x500 cells).
+        // Addition association ((t1+t2)+t3) is unchanged, so every grid value is
+        // bit-identical to `evaluate_field`.
+        let k = core::f64::consts::TAU / self.cell_size_mm;
+        let cz = cos_f32((k * z_mm) as f32);
+        let sz = sin_f32((k * z_mm) as f32);
+        let col_s: Vec<f32> = (0..nx)
+            .map(|i| sin_f32((k * (min_x + (i as f64) * step)) as f32))
+            .collect();
+        let col_c: Vec<f32> = (0..nx)
+            .map(|i| cos_f32((k * (min_x + (i as f64) * step)) as f32))
+            .collect();
+        let row_s: Vec<f32> = (0..ny)
+            .map(|j| sin_f32((k * (min_y + (j as f64) * step)) as f32))
+            .collect();
+        let row_c: Vec<f32> = (0..ny)
+            .map(|j| cos_f32((k * (min_y + (j as f64) * step)) as f32))
+            .collect();
+
         let mut grid = Vec::with_capacity(nx * ny);
         for j in 0..ny {
-            let y = min_y + (j as f64) * step;
             for i in 0..nx {
-                let x = min_x + (i as f64) * step;
-                grid.push(self.evaluate_field(x, y, z_mm));
+                let term1 = col_s[i] * row_c[j];
+                let term2 = row_s[j] * cz;
+                let term3 = sz * col_c[i];
+                grid.push((term1 + term2 + term3) as f64 - self.target_thickness_t);
             }
         }
 
@@ -439,6 +461,32 @@ impl GyroidLatticeInfillPass {
 
 #[cfg(test)]
 mod tests {
+    /// The separable grid evaluation must be bit-identical to evaluate_field.
+    #[test]
+    fn separable_grid_matches_evaluate_field() {
+        let g = GyroidLatticeInfillPass::new_default();
+        let z = 3.7f64;
+        let min_x = 12.3f64;
+        let min_y = -4.1f64;
+        let step = 1.7f64;
+        let k = core::f64::consts::TAU / g.cell_size_mm;
+        let cz = cos_f32((k * z) as f32);
+        let sz = sin_f32((k * z) as f32);
+        for j in 0..5usize {
+            for i in 0..5usize {
+                let x = min_x + (i as f64) * step;
+                let y = min_y + (j as f64) * step;
+                let direct = g.evaluate_field(x, y, z);
+                let sx = sin_f32((k * x) as f32);
+                let cx = cos_f32((k * x) as f32);
+                let sy = sin_f32((k * y) as f32);
+                let cy = cos_f32((k * y) as f32);
+                let sep = ((sx * cy + sy * cz + sz * cx) as f64) - g.target_thickness_t;
+                assert_eq!(direct.to_bits(), sep.to_bits(), "field mismatch at ({x},{y})");
+            }
+        }
+    }
+
     use super::*;
     use alloc::vec;
 

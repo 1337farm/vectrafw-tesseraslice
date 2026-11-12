@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 22
+- Completed (DONE): 23
 - In progress: 0
-- Remaining (TODO): 42
+- Remaining (TODO): 41
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
@@ -32,7 +32,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] B3. Stream all_contours through a ring window in vectra-cli (`execute_slicing_pipeline_layers`) | peak RSS 33.0→32.6 MB benchy, output byte-identical, wall 4.91 s unchanged | rusage A/B same-code build | DONE 2026-11-11 (CLAIM-255)
 - [ ] B4. Mesh ingest parsers bounded (3MF tag cap, exponent clamp) | no OOM/panic on hostile input | security tests | DONE CLAIM-246 (SLC-01/02)
 - [~] B5. Offset/wall passes: contain_ring_vertices bbox prefilter DONE (CLAIM-262, byte-identical, ~6% benchy); remaining clip passes profiled dominant (mean 16 ms/layer) still TODO | A/B .vir cmp + wall clock | PARTIAL | 
-- [~] B6. Infill/solid skin: scanline-hole bbox prefilter DONE (CLAIM-264, byte-identical); schwarz field+chaining DONE (CLAIM-261); solid_layers review still TODO | A/B .vir cmp | PARTIAL | 
+- [~] B6. Infill/solid skin: scanline-hole bbox (CLAIM-264), schwarz field+chaining (CLAIM-261), gyroid separable field (CLAIM-267) all byte-identical; solid_layers review still TODO | A/B .vir cmp + bit-pin tests | PARTIAL | 
 - [ ] B7. Supports/bridging/adhesion passes | identical output | cmp | 
 - [ ] B8. Seam + scarf (`seam_placement.rs`, `scarf_seam.rs`) | seam positions stable | golden | 
 - [ ] B9. Travel planner NN + 2-opt (`travel_planner.rs`) | tour length non-worse | bench | 

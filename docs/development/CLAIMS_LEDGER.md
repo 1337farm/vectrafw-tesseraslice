@@ -2360,6 +2360,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-265
 **Parallel-with**: none
 
+### CLAIM-267: gyroid field grid evaluated separably (bit-identical, byte-identical .vir)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/gyroid_infill.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: generate_infill_beads_for_contour evaluated the gyroid field per grid cell (6 trig/cell, up to 500x500). Now precomputes per-row/per-column sin/cos once (2 trig per row+col) with identical addition association ((t1+t2)+t3) — pinned bit-identical by test separable_grid_matches_evaluate_field (to_bits equality over a 5x5 sample). Benchy A/B (base 6f1e9f9): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.00 -> 5.01 s, RSS 14.4 MB (benchy sparse gyroid is small per island; win is asymptotic on large flat areas). Gates: tessera-slicer lib 373/0, `sh tools/validate.sh` ALL GREEN. Benchy nightly audit_print running in background (release) as cross-check.
+**Depends**: CLAIM-266
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
