@@ -2369,6 +2369,11 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-266
 **Parallel-with**: none
 
+### VERIFICATION: benchy nightly audit_print green with CLAIM-261..267 landed (2026-11-11)
+**Status**: VERIFIED
+**Evidence**: `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` EXIT=0 — outer-wall invariant PASS 6/6 layers, deck-solid invariant PASS 3/3 layers (log: /tmp/opencode/nightly_audit_print.log). No regression in benchy output invariants after the six bit-identical slicer LEAN passes + BROKEN-007.
+**Depends**: CLAIM-261..267
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
