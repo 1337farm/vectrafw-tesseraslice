@@ -2491,6 +2491,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-279
 **Parallel-with**: none
 
+### CLAIM-281: wasm-opt -Oz on layer-viz wasm — ship set 3.79 -> 3.51 MB (C2 trigger fired: network available 2026-11-12)
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `tools/install.sh` (step 8: app-local binaryen via arm64 debs), `scripts/build-layer-viz-wasm.sh` (new: wasm-bindgen + wasm-opt -Oz), `crates/vectra-layer-viz/pkg/` (gitignored artifact, regenerated at 314 KB), `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`
+**Evidence**: npm wasm-opt wrapper has no aarch64 binary ("platform not supported"); used Debian binaryen 120 arm64 debs unpacked app-local (tools/binaryen). wasm-opt -Oz: vectra_layer_viz_bg.wasm 597 031 -> 313 956 B (-47%), output valid (wasm-opt load-parse). Ship set recomputed: CLI 922 336 + pkg 390 416 + vendored three.js 2 177 349 + firmware 20 608 = **3.51 MB** (was 3.79 MB). Gate: `sh tools/validate.sh` ALL GREEN with optimized wasm served. Remaining ~2 MB gap = three.js subset only (needs render-equivalence tooling — trigger recorded).
+**Depends**: network access (now available)
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

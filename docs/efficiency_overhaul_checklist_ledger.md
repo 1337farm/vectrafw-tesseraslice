@@ -2,10 +2,10 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 50
+- Completed (DONE): 51
 - In progress: 0
-- Remaining (TODO): 4 (all blocked-with-trigger: C2 wasm-opt network, E3/E4/F7 on-device hardware)
-- Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
+- Remaining (TODO): 3 (all hardware-blocked: E3/E4/F7 on-device)
+- Current peak memory reading: ship set 3.51 MB (strip=true + wasm-opt -Oz, CLAIM-281; was 3.79 MB at CLAIM-253); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
   re-measured on the merged tree before quoting.
@@ -48,7 +48,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## C. Memory reduction (18 MB → <5 MB mandatory, ~2 MB stretch)
 
 - [x] C1. Release binaries stripped (`strip=true`) | 2.96→0.92 MB | ls -l binary | DONE CLAIM-253
-- [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED twice over: binaryen absent AND npm wasm-opt wrapper cannot fetch its native binary in this sandbox (spawn ENOENT, no CDN network). Trigger: app-local binaryen with network, then wasm-opt -Oz + wasm smoke | 
+- [x] C2. wasm-opt -Oz DONE (CLAIM-281): binaryen 120 arm64 app-local, pkg wasm 597->314 KB (-47%), ship set 3.79->3.51 MB, validate.sh ALL GREEN | size + smoke | DONE | 
 - [x] C3. Vendor audit DONE: viewer/vendor = three.core.js (1.47 MB) + three.module.js (0.64 MB) + single addon OrbitControls (48 KB) — already minimal; subsetting core is not render-bit-safe without pixel-equivalence tooling | du + importmap audit | DONE 2026-11-11, no change | 
 - [x] C4. Slicer peak-RAM reduction: contour ring window (33.0→32.6 MB) + incremental .vir file writes (→14.5 MB benchy peak RSS, -56%) | rusage A/B + byte-identity unit test | DONE CLAIM-255/258 | 
 - [x] C5. Firmware baselines ALL targets (release `size`): mainboard thumbv7em text 3164+data 416+bss 0 (flash ~3.6 KB, RAM 416 B); toolhead thumbv7em text 4052+data 104+bss 152 (flash ~4.2 KB, RAM 256 B); host armv7a text 12160+bss 360640 (flash 152 608 B, RAM ~352 KB). Total firmware flash ~160 KB | size(1) per target | DONE 2026-11-11 (toolhead E0061 call-site fixed to ThermalInputs API) | 

@@ -216,4 +216,26 @@ if [ ! -f "$HOOK" ]; then
   log "installed pre-push hook -> tools/validate.sh"
 fi
 
-log "DONE. Validate any time with: sh tools/validate.sh (headless smoke: node tools/smoke_viewer.cjs)"
+# ------------------------------------------------------- 8. app-local binaryen (wasm-opt)
+# wasm-opt shrinks the layer-viz wasm ~47% (597 KB -> 314 KB, measured 2026-11-12,
+# binaryen 120, -Oz). The npm wasm-opt wrapper ships no aarch64 binary, so fetch
+# Debian's binaryen arm64 debs and unpack them repo-locally under tools/binaryen/.
+BINDIR="$TOOLS/binaryen"
+if [ -x "$BINDIR/usr/bin/wasm-opt" ]; then
+  log "binaryen already installed at $BINDIR"
+else
+  log "installing app-local binaryen into $BINDIR (apt download, arm64 debs)"
+  TMPD="$(mktemp -d)"
+  (cd "$TMPD" && apt-get download binaryen libbinaryen 2>/dev/null || apt-get download binaryen)
+  mkdir -p "$BINDIR"
+  for d in "$TMPD"/*.deb; do dpkg -x "$d" "$BINDIR" 2>/dev/null || true; done
+  rm -rf "$TMPD"
+  if [ -x "$BINDIR/usr/bin/wasm-opt" ]; then
+    log "binaryen installed: $BINDIR/usr/bin/wasm-opt"
+  else
+    log "WARN: binaryen download failed — layer-viz wasm will build unoptimized"
+  fi
+fi
+
+log "DONE. Validate any time with: sh tools/validate.sh (headless smoke: node tools/smoke_viewer.cjs)
+Layer-viz wasm build (optimized): sh scripts/build-layer-viz-wasm.sh  # wasm-bindgen + wasm-opt -Oz"

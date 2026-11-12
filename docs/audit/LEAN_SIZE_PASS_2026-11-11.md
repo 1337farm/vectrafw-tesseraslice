@@ -78,6 +78,17 @@ A/B release build with `CARGO_PROFILE_RELEASE_OPT_LEVEL=s`: 791 264 B vs
 bit-identical (float codegen differs), so it violates the bit-equivalence
 constraint and is NOT adopted. Keep `opt-level = 3`.
 
+## wasm-opt -Oz DONE (2026-11-12, CLAIM-281) — network became available
+
+binaryen 120 (arm64 deb, app-local under tools/binaryen via tools/install.sh step 8;
+npm wasm-opt wrapper has no aarch64 build). `wasm-opt -Oz` on vectra_layer_viz_bg.wasm:
+**597 031 B -> 313 956 B (-47%)**, output re-parsed/validated by wasm-opt itself.
+Ship set: **3.79 MB -> 3.51 MB** (pkg 673 KB -> 390 KB; CLI 922 KB + vendored three.js
+2.18 MB + firmware 20 KB unchanged). Build path: scripts/build-layer-viz-wasm.sh.
+`sh tools/validate.sh` ALL GREEN with the optimized wasm in place.
+Remaining gap to ~2 MB: three.js vendored subset (needs render-equivalence tooling) —
+the only bit-safe lever left.
+
 ## Path toward ~2 MB (stretch, documented not done)
 
 - `opt-level = "s"`/`"z"` on release (trades some speed for size; needs benchy
