@@ -4,7 +4,7 @@ Summary counters (update on every pass):
 - Total items: 64
 - Completed (DONE): 50
 - In progress: 0
-- Remaining (TODO): 14
+- Remaining (TODO): 4 (all blocked-with-trigger: C2 wasm-opt network, E3/E4/F7 on-device hardware)
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
