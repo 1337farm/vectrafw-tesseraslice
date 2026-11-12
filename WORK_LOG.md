@@ -30,6 +30,9 @@ Centralized work tracking for team members who prefer async coordination over me
 - Bridge scan is still 52% of instrumented time: an "island fully supported" early-out must reproduce the exact chord-sample lattice to keep `.vir` identical.
 - ~700 ms of benchy wall time sits outside the instrumented passes (mesh slicing, DAG sort, support/brick/scarf/fins, `.vir` streaming): needs a slicer front-end bucket before it can be tuned.
 - B1 = cross-layer multiwall ring cache; B3 = consolidate the per-pass spatial indexes into one shared per-layer index; C2/C1 = deterministic parallelism (contour/geometry overlap, then frontier-scheduled per-island work over the print-order DAG).
+- CLAIM-276: `out_of_bounds_print_paths` is red at HEAD — benchy layer 1 emits a bead centre-line 0.548 mm
+  outside the mesh bbox (gate allows 0.41 mm); 360 points (76 in the 2026-11-08 audit), reproduces on base
+  `6c8327a`, tolerance verified correct, so it is an emit-path overflow, not a test threshold.
 
 ## Blocked
 

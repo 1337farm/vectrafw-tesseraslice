@@ -3236,3 +3236,17 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 3. **benchy, release, same host, 5 runs each**: before 1.860 s / 1.859 s CPU / 15.3 MB vs PrusaSlicer 2.7.2 4.723 s / 8.445 s CPU / 131.3 MB = 2.54x wall, 4.54x CPU, 8.58x mem; after 1.199 s / 1.198 s CPU / 15.2 MB vs 4.824 s / 8.596 s / 133.4 MB = **4.02x wall, 7.18x CPU, 8.78x mem**, layers 211 vs 211, filament ratio 1.019.
 4. **dragon (318k tris), 3 runs**: 3.562 s vs 6.607 s = 1.86x wall, 3.43x CPU, 8.15x mem, layers 213 vs 212, filament +15.5% (reported, not smoothed).
 5. Reports committed under `docs/audit/bench_2026-11-12/`; `python3 -m py_compile scripts/bench_vs_prusa.py` clean; harness exit 0 on all runs.
+
+### CLAIM-276: benchy layer 1 bead centre-line is 0.55 mm outside the model bbox (LIVE-01 / OOB gate)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: Buffy
+**Files**: `crates/tessera-slicer/tests/out_of_bounds_print_paths.rs` (gate), `crates/tessera-slicer/src/pipeline.rs` (suspected emit path)
+**Evidence**:
+1. **Reproduce**: `cargo test -p tessera-slicer --test out_of_bounds_print_paths` -> FAILED, `Found 360 out-of-bounds extrusion points`. First violation is layer_idx=1, `z_mm=0.456`, point `(79.4484, 119.7178, 0.4560)`, gate `l_bounds=(79.586, 140.41, 94.086, 125.91, -0.2, 48.2)`, only `x < xlo` fires: the centre-line is 0.138 mm past the 0.41 mm allowance (0.2 numerical + 0.21 half-bead), i.e. **0.548 mm outside the mesh bbox**.
+2. **The tolerance is not the bug**: an instrumented run (temporary `eprintln`, reverted) shows `l_bounds` already include the tolerance; the point is genuinely outside. So this is an emit-path geometry overflow, not a stale test threshold.
+3. **Pre-existing, not from CLAIM-259**: a detached worktree at base commit `6c8327a` fails identically (same 360 points, same first point), so CLAIM-259's banded containment left it untouched.
+4. **It is getting worse**: the 2026-11-08/09 audit entry recorded the same gate red as AUD-1 / LIVE-01 with 76 points (first `x=79.4337` vs bound `79.586`); today it is 360 points. Either the emit widening or the sampling density changed in between — worth knowing which before fixing.
+**Next step**: dump layer 1 and identify the role that emits it — `cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 1` — then check (a) outer-wall offset/seam at the bbox edge and (b) quintic overshoot between the `P(0)/P(0.5)/P(1)` sample points that the BROKEN-004 precision gate clamps. Fix at the generating pass, then add the regression pin and keep `.vir` byte-identical (benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`).
+**Depends**: none
+**Parallel-with**: none — edits the pipeline emit path; do not run concurrently with another `pipeline.rs` change.
