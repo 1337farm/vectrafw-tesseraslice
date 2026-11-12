@@ -3516,3 +3516,12 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Negative results worth keeping**: per-entity `bead.clone()` grouping (never runs under this profile), `spawn_perimeter` (1.5 ms for 8721 entities), the DAG sort (3.8 ms), the overhang cantilever O(V×C) scan (noise) — four plausible hypotheses, four dead ends, each now closed by a number rather than an opinion.
 **Next step**: wrap the wall body (`pipeline.rs:1701-2506`) as two buckets (walls inner loop / skin fallback) in a standalone commit, then optimize whichever reports the 280 ms.
 
+### CLAIM-281: Lean Proof-Strength Audit & Vacuous-Theorem Remediation (renumbered twice: CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/development/PLAN_2026-11-12_LEAN_PROOF_STRENGTH.md`, `lean/TesseraSliceSpec.lean`, `lean/SlicerMotion.lean`, `lean/SlicerWallWinding.lean`
+**Description**: Full proof-strength audit of all 16 Lean modules completed (method + findings in the plan file): axiom audit via `#print axioms` on every theorem — **zero `sorryAx`**, only `propext`/`Quot.sound`/`Classical.choice`; tautology sweep found 4 vacuous theorems (hypothesis ≡ conclusion), 1 dimensionally broken model (`peakSpeed` mixes speed with speed²), and 1 missing geometric link (vertex-order reversal ↔ signed-area sign). Remediation X1–X6 per the plan file; theorem names pinned by `lean_formal_verification.rs` are preserved (restated with strictly stronger statements).
+**Verification**: pending — this entry reserves the work; VERIFIED addendum to follow with `lean`/`lake build` exit codes.
+**Depends**: CLAIM-271 (toolchain bootstrap)
+**Plan**: `docs/development/PLAN_2026-11-12_LEAN_PROOF_STRENGTH.md`
