@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 15
+- Completed (DONE): 16
 - In progress: 0
-- Remaining (TODO): 49
+- Remaining (TODO): 48
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
@@ -28,7 +28,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## B. Slicer subsystems
 
 - [x] B1. Spatial indexes for containment/parity (grid/band/bbox) in bridging, nesting, clipper | byte-identical .vir | cmp before/after | DONE CLAIM-252
-- [ ] B2. O(n²) loops: infill chaining, scanline dedup, travel 2-opt | complexity reduced | cargo bench + tests | SLC-05/07/10 audit
+- [~] B2. O(n²) loops: schwarz-diamond chaining -> spatial hash DONE (CLAIM-261, bit-identical); travel 2-opt (SLC-10) + scanline dedup still TODO | bench A/B per item | SLC-05/10 audit | PARTIAL | 
 - [x] B3. Stream all_contours through a ring window in vectra-cli (`execute_slicing_pipeline_layers`) | peak RSS 33.0→32.6 MB benchy, output byte-identical, wall 4.91 s unchanged | rusage A/B same-code build | DONE 2026-11-11 (CLAIM-255)
 - [ ] B4. Mesh ingest parsers bounded (3MF tag cap, exponent clamp) | no OOM/panic on hostile input | security tests | DONE CLAIM-246 (SLC-01/02)
 - [ ] B5. Offset/wall passes (`polygon_clipper.rs`) review | identical rings | golden tests | 

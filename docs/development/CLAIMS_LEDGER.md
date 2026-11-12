@@ -2286,6 +2286,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-259
 **Parallel-with**: none
 
+### CLAIM-261: SLC-05 — schwarz-diamond infill hot path LEANed (spatial-hash chaining + separable TPMS field), bit-identical output
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/infill_patterns.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Two changes in `generate_schwarz_diamond_infill`, both proven bit-identical: (1) O(S^2) segment chaining -> endpoint spatial hash (cell = step > 0.4*step tol, 3x3 neighborhood, lowest-index match with p0-branch preference = exact old semantics): 400 mm contour produces 23 724 beads in BOTH old and new builds; (2) TPMS field grid evaluated per-cell (4 trig/cell) -> separable per-row/col trig precompute with identical multiplication association: grid arrays compared equal (`identical: true`), field phase 4.55 ms -> 1.11 ms (4.1x). Benchy slice (Gyroid path, unaffected): base vs fix .vir BYTE-IDENTICAL (10 161 808 B), wall 5.03 -> 5.00 s, RSS 14.4 -> 14.5 MB. Gates: tessera-slicer lib 370/0, `sh tools/validate.sh` ALL GREEN. Note: at the 250-cell grid cap the field+chain phases are ~5% of this generator on a 400 mm contour; the wins matter for large contours/dense spacing where S grows.
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

@@ -900,12 +900,34 @@ impl MultiPatternInfillGenerator {
         let nx = (ceil_f64((max_x - min_x) / step) as usize + 1).clamp(2, 250);
         let ny = (ceil_f64((max_y - min_y) / step) as usize + 1).clamp(2, 250);
 
+        // LEAN (SLC-05 field eval): the Schwarz Diamond field
+        // f = cos(kx)cos(ky)cos(kz) - sin(kx)sin(ky)sin(kz) - t is separable in
+        // x/y for fixed z, so per-column/per-row trig is precomputed once
+        // (4 trig per row+col instead of 4 per cell — 62.5k cells -> ~1k trig).
+        // Multiplication association is unchanged ((cx*cy)*cz etc.), so every
+        // grid value is bit-identical to `evaluate_schwarz_diamond`.
+        let k = core::f64::consts::TAU / spacing_mm;
+        let cz = cos_f32((k * z_mm) as f32);
+        let sz = sin_f32((k * z_mm) as f32);
+        let col_c: Vec<f32> = (0..nx)
+            .map(|i| cos_f32((k * (min_x + (i as f64) * step)) as f32))
+            .collect();
+        let col_s: Vec<f32> = (0..nx)
+            .map(|i| sin_f32((k * (min_x + (i as f64) * step)) as f32))
+            .collect();
+        let row_c: Vec<f32> = (0..ny)
+            .map(|j| cos_f32((k * (min_y + (j as f64) * step)) as f32))
+            .collect();
+        let row_s: Vec<f32> = (0..ny)
+            .map(|j| sin_f32((k * (min_y + (j as f64) * step)) as f32))
+            .collect();
+
         let mut grid = Vec::with_capacity(nx * ny);
         for j in 0..ny {
-            let y = min_y + (j as f64) * step;
             for i in 0..nx {
-                let x = min_x + (i as f64) * step;
-                grid.push(Self::evaluate_schwarz_diamond(x, y, z_mm, spacing_mm, 0.0));
+                let term1 = col_c[i] * row_c[j] * cz;
+                let term2 = col_s[i] * row_s[j] * sz;
+                grid.push((term1 - term2) as f64);
             }
         }
 
@@ -1037,13 +1059,35 @@ impl MultiPatternInfillGenerator {
             return beads;
         }
 
-        // Chain segments into beads
+        // Chain segments into beads.
+        // LEAN (SLC-05): the old chaining rescanned ALL segments per extension
+        // (O(S^2)). Segments are now bucketed by quantized endpoint into a
+        // spatial hash with cell = step; since the match tolerance is
+        // 0.4*step < step, any matching endpoint lies in the 3x3 cell
+        // neighborhood, and candidates are chosen by LOWEST segment index —
+        // exactly the old first-match semantics, so output is byte-identical.
         let tol_sq = (step * 0.4) * (step * 0.4);
         let dist_sq = |a: [f64; 2], b: [f64; 2]| -> f64 {
             let dx = a[0] - b[0];
             let dy = a[1] - b[1];
             dx * dx + dy * dy
         };
+        let cell = step; // > tol = 0.4*step
+        // floor without std f64::floor (core math has floor_f32 only)
+        let fl = |x: f64| -> i64 {
+            let t = x as i64;
+            if x < 0.0 && (t as f64) != x { t - 1 } else { t }
+        };
+        let quant = |p: [f64; 2]| -> (i64, i64) {
+            (fl(p[0] / cell), fl(p[1] / cell))
+        };
+        // endpoint bucket: (segment idx, true if p0)
+        let mut buckets: alloc::collections::BTreeMap<(i64, i64), Vec<(usize, bool)>> =
+            alloc::collections::BTreeMap::new();
+        for (j, seg) in segments.iter().enumerate() {
+            buckets.entry(quant(seg.p0)).or_default().push((j, true));
+            buckets.entry(quant(seg.p1)).or_default().push((j, false));
+        }
 
         let mut used = vec![false; segments.len()];
         let mut beads = Vec::new();
@@ -1059,21 +1103,35 @@ impl MultiPatternInfillGenerator {
             while extended {
                 extended = false;
                 let last = *poly.last().unwrap();
-                for j in 0..segments.len() {
-                    if used[j] {
-                        continue;
+                let (cx, cy) = quant(last);
+                // lowest-index match across the 3x3 neighborhood == old semantics
+                let mut best: Option<(usize, bool)> = None;
+                for dx in -1..=1i64 {
+                    for dy in -1..=1i64 {
+                        if let Some(list) = buckets.get(&(cx + dx, cy + dy)) {
+                            for &(j, is_p0) in list {
+                                if used[j] {
+                                    continue;
+                                }
+                                let ep = if is_p0 { segments[j].p0 } else { segments[j].p1 };
+                                if dist_sq(last, ep) <= tol_sq
+                                    && (best.is_none() || j < best.unwrap().0)
+                                {
+                                    best = Some((j, is_p0));
+                                }
+                            }
+                        }
                     }
+                }
+                if let Some((j, _)) = best {
+                    used[j] = true;
+                    // p0 branch preferred over p1 for the same j (old else-if order)
                     if dist_sq(last, segments[j].p0) <= tol_sq {
-                        used[j] = true;
                         poly.push(segments[j].p1);
-                        extended = true;
-                        break;
-                    } else if dist_sq(last, segments[j].p1) <= tol_sq {
-                        used[j] = true;
+                    } else {
                         poly.push(segments[j].p0);
-                        extended = true;
-                        break;
                     }
+                    extended = true;
                 }
             }
 
