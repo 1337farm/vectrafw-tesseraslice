@@ -1,0 +1,69 @@
+import SlicerMotion
+import SlicerSupports
+import SlicerInfill
+import TesseraSliceSpec
+
+open TesseraSliceSpec
+
+/-!
+# ContractDump — executable Lean↔Rust contract pins (CLAIM-284)
+
+Imports the real spec modules (no copies) and prints one `key=value` line per
+pinned contract. `crates/tessera-slicer/tests/lean_contract_bridge.rs` runs this
+via `lake env lean --run ContractDump.lean`, parses the lines, and asserts the
+Rust implementations reproduce every value on the same inputs. Editing any
+definition below (or in the imported modules) changes the dump and fails the
+Rust comparison — that is the drift alarm.
+
+Regenerate the golden file:
+  lake build && lake env lean --run ContractDump.lean > contract_pins.golden.txt
+-/
+def sampleSolid : Int → Bool := fun s => decide (0 ≤ s ∧ s < 10)
+
+def main : IO Unit := do
+  -- SlicerMotion: kinematic core (fixed point ×1000)
+  IO.println s!"speedSqAfter_0_4000_2000={speedSqAfter 0 4000 2000}"
+  IO.println s!"stopDist_4000_4000={stopDist 4000 4000}"
+  IO.println s!"stopDist_1000_3000={stopDist 1000 3000}"
+  IO.println s!"stopDistCeil_1000_3000={stopDistCeil 1000 3000}"
+  IO.println s!"stopDistCeil_4000_4000={stopDistCeil 4000 4000}"
+  IO.println s!"peakSpeedSq_0_4000_2000_5000={peakSpeedSq 0 4000 2000 5000}"
+  IO.println s!"peakSpeedSq_0_4000_2000_3000={peakSpeedSq 0 4000 2000 3000}"
+  IO.println s!"junctionFeasible_4000_0_4000_2000={junctionFeasible 4000 0 4000 2000}"
+  IO.println s!"junctionFeasible_4100_0_4000_2000={junctionFeasible 4100 0 4000 2000}"
+  IO.println s!"junctionFeasible_4000_0_4000_3000={junctionFeasible 4000 0 4000 3000}"
+  IO.println s!"junctionFeasible_5000_0_4000_3000={junctionFeasible 5000 0 4000 3000}"
+  -- SlicerSupports: pillar layering
+  IO.println s!"supportMaxLayer_5000_228={supportMaxLayer 5000 228}"
+  IO.println s!"supportMaxLayer_1000_4000={supportMaxLayer 1000 4000}"
+  IO.println s!"pillarOnLayer_5000_228_20={pillarOnLayer 5000 228 20}"
+  IO.println s!"pillarOnLayer_5000_228_21={pillarOnLayer 5000 228 21}"
+  IO.println s!"pillarPlacementOK_solid6000_10000_2000_3={pillarPlacementOK (fun z => decide (z = 6000)) 10000 2000 3}"
+  IO.println s!"pillarPlacementOK_solid6000_10000_2000_2={pillarPlacementOK (fun z => decide (z = 6000)) 10000 2000 2}"
+  -- SlicerInfill: scanline even-odd parity and bridge spans
+  IO.println s!"insideByParity_0_10_20_30_x-1={insideByParity [0, 10, 20, 30] (-1)}"
+  IO.println s!"insideByParity_0_10_20_30_x5={insideByParity [0, 10, 20, 30] 5}"
+  IO.println s!"insideByParity_0_10_20_30_x15={insideByParity [0, 10, 20, 30] 15}"
+  IO.println s!"insideByParity_0_10_20_30_x25={insideByParity [0, 10, 20, 30] 25}"
+  IO.println s!"insideByParity_0_10_20_30_x30={insideByParity [0, 10, 20, 30] 30}"
+  IO.println s!"isBridgeSpan_solid0to10_0_20_5={isBridgeSpan sampleSolid 0 20 5}"
+  IO.println s!"isBridgeSpan_solid0to10_0_20_10={isBridgeSpan sampleSolid 0 20 10}"
+  IO.println s!"isBridgeSpan_solid0to10_0_20_15={isBridgeSpan sampleSolid 0 20 15}"
+  IO.println s!"isBridgeSpan_solid0to10_0_20_-1={isBridgeSpan sampleSolid 0 20 (-1)}"
+  -- TesseraSliceSpec: clamp, nesting parity, extrusion head, print phases, winding
+  IO.println s!"clampVal_5_0_3={clampVal 5 0 3}"
+  IO.println s!"clampVal_-2_0_3={clampVal (-2) 0 3}"
+  IO.println s!"clampVal_1_0_3={clampVal 1 0 3}"
+  IO.println s!"isSolidEvenOdd_1={isSolidEvenOdd 1}"
+  IO.println s!"isSolidEvenOdd_2={isSolidEvenOdd 2}"
+  IO.println s!"extrusionHead_1000_50={extrusionHead 1000 50}"
+  IO.println s!"printOrderPhase_5={printOrderPhase 5}"
+  IO.println s!"printOrderPhase_6={printOrderPhase 6}"
+  IO.println s!"printOrderPhase_7={printOrderPhase 7}"
+  IO.println s!"printOrderPhase_8={printOrderPhase 8}"
+  IO.println s!"printOrderPhase_9={printOrderPhase 9}"
+  IO.println s!"printOrderPhase_11={printOrderPhase 11}"
+  IO.println s!"centripetalAcc_3_5={centripetalAcc 3 5}"
+  IO.println s!"ensureWinding_cw_ccw={(ensureWinding ⟨(-32)⟩ true).signedArea}"
+  IO.println s!"ensureWinding_ccw_ccw={(ensureWinding ⟨32⟩ true).signedArea}"
+  IO.println s!"reverseContour_ccw={(reverseContour ⟨32⟩).signedArea}"
