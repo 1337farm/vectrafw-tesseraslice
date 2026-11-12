@@ -3374,3 +3374,18 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 3. **Now a gate, not a one-off**: the audit moved out of the example into `vectra_cli::layer_audit` (`audit_stl`, `LayerAuditSummary::model_totals`, `is_off_part_role`), so the fast gate runs it: `cube_has_no_model_midpoints_in_void_or_outside_hull` and `single_layer_audit_is_a_subset_of_the_full_pass` in that module. CLI keeps the diagnostic form and `all` now exits 1 on a model-role violation.
 4. **Honest limit**: the original report carried no model file, so this closes the defect against the four fixtures we have with the default intent; a future report with a specific model can be run through the same command in one line.
 **Next step if it ever fails**: the printed first offenders name the layer, role and midpoint, which is enough to open the emitting pass directly.
+
+---
+
+### CLAIM-280: owner decision — bridge scan proceeds, parallelism dropped (single-core target); exact scanline-skip design contributed
+**Status**: VERIFIED (decision record + design contribution)
+**Date**: 2026-11-12
+**Author**: VIBE
+**Files**: `docs/development/AUTOPILOT_PLAN_2026-11-12.md`, `WORK_LOG.md`, `docs/development/CLAIMS_LEDGER.md`
+**Evidence**:
+1. **Owner decision (Dan, 2026-11-12)**: attack the bridge scan (213.89 ms, 53.2% of instrumented benchy time, CLAIM-278). Deterministic parallelism (C2/C1, plan Q7) is dropped: the deployment target exposes a single core.
+2. **Design contributed for Q5 (exact, byte-identical, untried by CLAIM-278's whole-island attempts)**: per-scanline zero-crossing skip. Before the fine sample loop in `collect_bridge_spans_indexed`, count previous-layer edges whose Y-band contains the scanline y and whose x-interval intersects the scanline's closed sample domain, via the Y-band edge index already inside the parity index. Zero crossings over the closed domain implies even-odd parity is constant there: evaluate `point_in_solid_parity` once at the first fine-lattice point and treat all ~17 fine samples as that value. Nonzero crossings: run the existing loop unchanged. Bridge candidates sit over air, so crossing-free scanlines should dominate the ~1.3 M queries per benchy slice. Pin exactness with a `debug_assert` full-lattice re-run plus a brute-force property test; `cmp` evidence must show the benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` unchanged.
+3. **Fallback (documented output change, only if the exact skip measures small)**: double `sample_step` on the chord lattice, re-pin the md5, paste a quality argument (span overestimate bounded by 2 x step; bridges stay anchored in solid; sag penalty delta ∝ L^4 bounded by the overestimate).
+4. Full sequence and constraints recorded in the plan file (Q5 section) and synced to WORK_LOG Active.
+**Depends**: CLAIM-278, CLAIM-279
+**Parallel-with**: Q5 implementation stays with CLAIM-278 (Buffy) or any gate-capable agent; this entry contributes the decision record and design, not code (no build environment here).
