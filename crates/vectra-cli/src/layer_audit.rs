@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 
-use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
 };

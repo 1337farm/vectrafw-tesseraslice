@@ -3400,4 +3400,13 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. **Gates**: `LEAN-ALGO-AUDIT PASS (0 violations)` on benchy after adding the buckets; no behaviour touched (instrumentation only), so `.vir` is unchanged.
 **Next step**: audit `stitch_segments_topological_fixed_point` for an endpoint-matching hot loop (candidate: spatial hash instead of repeated scans) and prove contour order/content identical before enabling.
 
->>>>>>> 18f8b48 (perf(audit): instrument the front end — contour stitching is 37% of the slice)
+
+#### CLAIM-278 addendum 4 (2026-11-12): contour stitching — release baseline measured, flat index rejected
+**Status**: VERIFIED (measurement; no shipped change)
+**Files**: none (two candidate edits applied, measured, reverted)
+**Evidence**:
+1. **Release baseline**: `audit_lean_algorithms` built `--release --features lean-profile`, benchy, 3 runs -> contour stitching **160.37 / 160.43 / 162.16 ms** (30.6%), instrumented total 524.5 ms. Dev-profile numbers from addendum 3 (246 ms) overstate this stage by ~1.5x, so release is the number that matters.
+2. **Rejected: squared-distance pre-filter** before the hand-rolled `sqrt` in both candidate scans. Dev 246/254/248 -> 248/244/243 ms — inside the +/-5 ms run-to-run noise. Reverted.
+3. **Rejected: flat `CellIndex`** (one `Vec` of `(cell, seg, end)` sorted by cell key with `partition_point` lookups, replacing both `BTreeMap<(i64,i64), Vec<(usize,u8)>>`). Chosen because it preserves iteration order exactly: `sort_by_key` is stable, so per-cell order is still insertion order, so the nearest-endpoint tie-break is unchanged — and it *is* byte-identical (benchy `24ca14d8…`, cube `8ae1d47b…`, `cmp`/md5 clean). But it is **slower in release**: stitch 181.1/181.2/183.4 ms vs 160.4 ms baseline, while dev-profiling *looked* 48 ms faster (246 -> 198 ms). Optimizer-sensitive dev numbers are not evidence. Reverted.
+4. **Conclusion**: the two grid indexes cost ~2/3 of this stage's 160 ms release time and the allocation shape is not the lever — `BTreeMap`'s node layout is already what the optimizer wants. Beating this needs a different algorithm (fewer candidate probes), not a different container, and any such change must be measured in `--release` only.
+**Next step if revisited**: measure candidate-probe counts per layer first; a probe-count reduction is the only remaining sound lever that stays byte-identical.
