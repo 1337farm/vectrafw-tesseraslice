@@ -2342,6 +2342,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: hardware rig
 **Parallel-with**: none
 
+### CLAIM-265: nesting classifier bbox prefilter strengthened to bbox-containment (exact, byte-identical)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (classify_contour_nesting), `crates/tessera-slicer/src/polygon_clipper.rs` (outermost_contours), `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: The O(n^2)-pairs containment test now skips any candidate whose bbox does not contain the candidate's bbox — containment implies bbox containment, so decisions are identical (strictly stronger than the old overlap test). Benchy A/B (base 6f1e9f9): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.01 -> 5.02 s (noise), RSS 14.5 MB. Benchy has few contours per layer so the win is asymptotic (multi-island layers). Gates: tessera-slicer lib 372/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-264
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

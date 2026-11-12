@@ -1034,9 +1034,10 @@ pub fn outermost_contours(contours: &[PolygonContour2D]) -> Vec<PolygonContour2D
             if area_j <= area_i + 1e-9 {
                 continue;
             }
-            // LEAN bbox prefilter: no overlap -> ci cannot be inside cj.
+            // LEAN bbox prefilter: containment implies bbox containment (stronger
+            // than overlap) -> non-contained pairs skip the ray casts. Same decisions.
             if let (Some(a), Some(b)) = (bi, boxes[j]) {
-                if a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1] {
+                if a[0] < b[0] || a[1] < b[1] || a[2] > b[2] || a[3] > b[3] {
                     continue;
                 }
             }

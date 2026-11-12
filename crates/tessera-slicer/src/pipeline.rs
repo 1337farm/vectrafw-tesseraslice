@@ -96,9 +96,10 @@ pub fn classify_contour_nesting(
             if area_j <= area_i + 1e-9 {
                 continue;
             }
-            // LEAN bbox prefilter (behaviour-identical: containment implies overlap).
+            // LEAN bbox prefilter (behaviour-identical: containment implies bbox
+            // containment, a strictly stronger test than overlap — same decisions).
             if let (Some(a), Some(b)) = (bi, boxes[j]) {
-                if a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1] {
+                if a[0] < b[0] || a[1] < b[1] || a[2] > b[2] || a[3] > b[3] {
                     continue;
                 }
             }
