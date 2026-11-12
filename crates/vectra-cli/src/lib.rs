@@ -1274,6 +1274,10 @@ where
 
     let (raw_triangles, _offset) = ingest()?;
     let (triangles, vault) = vault_and_sort_triangles(&raw_triangles);
+    // LEAN (server-side RAM): the unsorted raw vec is dead after the radix sort —
+    // drop it before the layer loop so peak RSS no longer carries both copies
+    // (benchy: 2 x 4.5 MB -> 1 x 4.5 MB). Output unchanged (sorted vec untouched).
+    drop(raw_triangles);
 
     let z_min_um = triangles.iter().map(|t| t.z_min_um()).min().unwrap_or(0);
     let z_max_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);

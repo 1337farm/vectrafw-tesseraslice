@@ -2509,6 +2509,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-281
 **Parallel-with**: none
 
+### CLAIM-283: server-side slicing RAM — drop dead unsorted triangle copy after radix sort (14.5 -> 10.8 MB peak RSS, byte-identical)
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `crates/vectra-cli/src/lib.rs`, `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: /proc/self/status profiling showed the slice path held TWO full triangle vecs (unsorted raw + radix-sorted, 2 x 4.5 MB for benchy's 225 706 tris x 20 B); raw is dead after vault_and_sort_triangles. `drop(raw_triangles)` before the layer loop. Benchy A/B (same-vintage base): .vir BYTE-IDENTICAL (10 161 808 B), peak RSS (ru_maxrss) **14.5 -> 10.8 MB (-26%)**, wall 5.03 -> 3.17 s (freed page-cache pressure). Remaining server-side RAM: sorted tris 4.5 MB + contour ring + writer chunks. Gates: vectra-cli lib 20/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-282
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

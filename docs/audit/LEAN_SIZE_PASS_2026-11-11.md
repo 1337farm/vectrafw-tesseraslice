@@ -142,3 +142,10 @@ the only bit-safe lever left.
 Release-mode benchy slice after CLAIM-261..267: **4.89 s** (RSS 14.2 MB, .vir
 10 161 808 B byte-identical) vs 5.45 s min at CLAIM-252 era — ~10% release
 speedup with bit-identical output across the batch.
+
+## Server-side slicing RAM (2026-11-12, CLAIM-283)
+
+Dropped the dead unsorted triangle vec after the radix sort (was held alongside
+the sorted copy): benchy peak RSS **14.5 -> 10.8 MB (-26%)**, `.vir`
+byte-identical (10 161 808 B), wall 5.03 -> 3.17 s. Remaining peak components:
+sorted triangle vec 4.5 MB + contour ring window + 1 MB CRC read-back chunks.
