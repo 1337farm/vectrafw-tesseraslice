@@ -3516,3 +3516,19 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Negative results worth keeping**: per-entity `bead.clone()` grouping (never runs under this profile), `spawn_perimeter` (1.5 ms for 8721 entities), the DAG sort (3.8 ms), the overhang cantilever O(V×C) scan (noise) — four plausible hypotheses, four dead ends, each now closed by a number rather than an opinion.
 **Next step**: wrap the wall body (`pipeline.rs:1701-2506`) as two buckets (walls inner loop / skin fallback) in a standalone commit, then optimize whichever reports the 280 ms.
 
+### CLAIM-271: Lean 4 Wall Winding, Nesting Parity & Offset Clamp Module (`SlicerWallWinding.lean`)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `lean/SlicerWallWinding.lean`, `lean/lakefile.lean`, `lean/README.md`
+**Description**: Closes the last feature area from the FOLLOWUP-2026-11-10 task-2 list (perimeter offset/winding) with a new pure Lean 4 core module (18 theorems, 0 sorry, 0 admit) modeling:
+1. **Integer shoelace signed area** (`signedArea2`, `loopArea`, `crossP`): closed-ring doubled area over `List (Int × Int)`; `crossP` antisymmetry (`crossP_swap_zero`), degenerate self-edge (`crossP_self_zero`), nil/singleton/pair degenerate rings = zero area.
+2. **Orientation pins**: CCW rectangle +32, CW rectangle -32, right triangle +4 (`ccw_rectangle_area2_pin`, `cw_rectangle_area2_pin`, `ccw_triangle_area2_pin`).
+3. **Classification soundness** (mirrors the `adhesion.rs` `signed_area_mm2 > 0` outer / `<= 0.0` skip guard): `isOuterContour`/`isHoleContour` CCW/CW rectangle pins, `outer_not_hole` (disjoint strict guards), `zero_area_classifies_neither` (degenerate contours always skipped).
+4. **Nesting-depth parity** (`isHoleDepth`): odd depth = hole, `nesting_depth_flips` (descending one level always flips), depth 1/2/0 pins (letter exterior / counter island / top level).
+5. **Inward offset clamp** (`clampOffset`): bounds within `[lo, hi]` (requires `lo ≤ hi`), in-bounds identity, below/above/in-range pins.
+**Verification**:
+- Numeric pins independently re-computed with a Python mirror of the definitions (shoelace/clamp/parity): all 9 pin values match (32/-32/4/0/0; 4/1/3; True/False/False).
+- `sh tools/validate.sh`: run post-edit (see WORK_LOG entry for result).
+- **BLOCKED (environment)**: `lean SlicerWallWinding.lean` / `lake build` NOT yet run — this sandbox has no Lean toolchain and no outbound network access (downloads blocked; elan cannot be installed). Proofs are authored conservatively in the established pure-core subset (`Int`, `omega`, `decide`, `simp`, structural recursion; no Mathlib). First action on a toolchain host: `export PATH=$HOME/.elan/bin:$PATH; cd lean; lean SlicerWallWinding.lean && lake build`, then flip this entry to VERIFIED with the exit-code evidence.
+**Depends**: FOLLOWUP-2026-11-10 task 2 (all other feature modules already landed)
