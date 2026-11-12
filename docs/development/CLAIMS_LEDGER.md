@@ -3264,3 +3264,16 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 3. Verdict-figure audit: CLAIM-173 CPU ratio is 4.53x (32.615/7.193 from medians; generated report and FOLLOWUP agree); the ledger CLAIM-173 line says 4.54x but the ledger is append-only, so 4.53x is authoritative everywhere else.
 **Depends**: CLAIM-276 (LIVE-01; pipeline.rs ownership respected, no code files touched)
 **Parallel-with**: docs-only; queued code items are unclaimed and safe for any agent to take
+
+### CLAIM-278: Measured audit snapshot + P0/Q5 ownership (CLAIM-276 emit fix, bridge early-out)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: Buffy
+**Files**: `docs/development/AUTOPILOT_PLAN_2026-11-12.md` §6 (measured snapshot), `docs/development/CLAIMS_LEDGER.md`, `WORK_LOG.md`
+**Evidence**:
+1. **Audit re-run at upstream `926b225`**: `cargo run -q -p vectra-cli --example audit_lean_algorithms --features lean-profile` on `calibration_cube.stl` and `3d_benchy.stl` both print `LEAN-ALGO-AUDIT PASS (0 violations)`; all ten complexity rows PASS (benchy nesting 1.67/2.35, multiwall 1.17/1.40, offset 1.00/1.40, scanlines 0.77/1.60, travel 1.81/2.40; cube nesting 2.01, travel 1.81); waste 0.564% (cube) / 0.602% (benchy) zero-length segments; benchy dev full slice 1107.8 ms with instrumented total 402 ms.
+2. **Queue derived from the audit, not from guesswork**: bridge spans 213.89 ms = **53.2%** of instrumented benchy time (next pass is multiwall at 18.99 ms / 4.7%); `out_of_bounds_print_paths` red (CLAIM-276, 360 points, 0.548 mm outside the bbox against a 0.41 mm allowance); CLAIM-210..218 stale `CLAIMED` with at least CLAIM-215/218 already landed.
+3. **Plan published before any fix** so parallel agents can see the claim/ownership map: `docs/development/AUTOPILOT_PLAN_2026-11-12.md` §6 (snapshot) + §4 Q5; CLAIM-277 §4 Q1/Q3/Q4/Q6/Q7 stay unclaimed; ownership: CLAIM-276 + Q5 taken here, `pipeline.rs` off-limits to others while CLAIM-276 is open; rules (upstream-first rebase, byte-identical `.vir` default bar, fast gate + cube lean audit before each push, one logical change per commit, do not touch viewer/firmware/vectra-host).
+**Next step**: P0 — dump benchy layer 1, classify the violating role, fix at the generating pass; then Q5 bridge early-out with a bit-exact span compare.
+**Depends**: CLAIM-276, CLAIM-277
+**Parallel-with**: none on `crates/tessera-slicer` — claim P0 before editing that crate's emit path.

@@ -63,3 +63,28 @@
 ## 5. Why this agent is not pushing code
 
 This agent has no execution environment (no cargo, no validate.sh, no cmp). Per AGENTS.md the fast gate and validate.sh must be green before any code push, and `pipeline.rs` is claimed by CLAIM-276, so code changes are published here as specs only. Doc-only changes (this plan, the ledger entry, the WORK_LOG sync) are gate-free and pushed directly.
+
+## 6. Measured audit snapshot (CLAIM-278, Buffy, 2026-11-12 at `926b225`)
+
+Re-run of the lean gate so the queue above is backed by numbers, not impressions:
+
+```bash
+cargo run -q -p vectra-cli --example audit_lean_algorithms --features lean-profile -- tests/fixtures/calibration_cube.stl   # PASS 0 violations
+cargo run -q -p vectra-cli --example audit_lean_algorithms --features lean-profile -- tests/fixtures/3d_benchy.stl          # PASS 0 violations
+```
+
+* Benchy (211 layers, 76 932 packets, dev 1107.8 ms full slice, 402 ms instrumented):
+  **bridge spans 213.89 ms = 53.2%** of instrumented time; next is multiwall 18.99 ms (4.7%)
+  and bridge parity index 4.00 ms (1.0%). Everything else instrumented is < 5 ms; ~706 ms sits
+  in the front end (mesh slice, DAG sort, support/brick/scarf/fins, `.vir` write) — that is the
+  case for Q2.
+* Complexity rows, benchy: nesting 1.67/2.35, multiwall 1.17/1.40, offset 1.00/1.40,
+  scanlines 0.77/1.60, travel 1.81/2.40 — all PASS. Cube: nesting 2.01/2.35, travel 1.81/2.40.
+* Waste: 0.602% (benchy) / 0.564% (cube) zero-length segments, top source `Perimeter::Outer`.
+* `out_of_bounds_print_paths` remains RED (CLAIM-276: 360 sampled points, first on layer 1 at
+  0.548 mm outside the bbox against a 0.41 mm allowance).
+
+Ownership taken by CLAIM-278: **CLAIM-276 (P0)** and **Q5 (bridge early-out)**, since Q5 is the
+measured 53% and the parity proof for it is the same work as the OOB classification on benchy
+layer 1. **Q1, Q3, Q4, Q6, Q7 stay unclaimed** — take them freely; do not edit `pipeline.rs`
+while CLAIM-276 is open.

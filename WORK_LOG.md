@@ -26,6 +26,10 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer:** manual layer hold during progressive streaming, selector position authoritative (CLAIM-275).
 
 ## Active
+- **CLAIM-278 autopilot plan** (`docs/development/AUTOPILOT_PLAN_2026-11-12.md` §6, measured snapshot alongside CLAIM-277's queue): audit at
+  upstream `926b225` is green (lean gate 0 violations, cube + benchy, all complexity rows PASS); queue is
+  P0 CLAIM-276 OOB emit → P1 bridge spans (53.2% of instrumented benchy) → P2 append-only reconciliation of
+  stale CLAIM-210..218 → P3 local playwright for `tools/validate.sh`.
 
 - Bridge scan is still 52% of instrumented time: an "island fully supported" early-out must reproduce the exact chord-sample lattice to keep `.vir` identical.
 - ~700 ms of benchy wall time sits outside the instrumented passes (mesh slicing, DAG sort, support/brick/scarf/fins, `.vir` streaming): needs a slicer front-end bucket before it can be tuned.
