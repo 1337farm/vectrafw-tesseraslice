@@ -15,17 +15,21 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ## Current status (2026-11-12)
 
-- **Slicer:** benchy 211 layers, release wall 4.89 s / dev ≈5.00 s (CLAIM-268/270), peak RSS 14.5 MB (CLAIM-258). Every perf change gates on `cmp`-identical `.vir` output (benchy: 10,161,808 bytes).
+- **Slicer:** benchy 211 layers: release 1.237 s (median of 5), dev 1.379 s (min of 3); calibration cube 34 ms; dragon (318k tris) 3.627 s. Every perf change gates on `cmp`-identical `.vir` output (benchy: 10,161,808 bytes). Benchmarks record host fingerprints since `d27ac67`; numbers recorded before that are not comparable across hosts.
 - **Ship set:** 3.79 MB, under the 5 MB target (CLAIM-253); release CLI 0.92 MB; firmware flash ≈160 KB total (baselines in `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`).
-- **Hot-path machinery:** uniform-grid parity index (bridging) plus bbox/grid prefilters on the multiwall, nesting, hole, collision-gate, support-seed, brim, travel and infill paths; spatial-hash schwarz-diamond infill; separable gyroid trig; BTreeSet brick constraints; linear `encode_bead` (CLAIM-215, 253..271; evidence in the claims ledger).
-- **Robustness:** stress and edge-case suite green (CLAIM-272..274): degenerate/flat/garbage inputs exit 1 with clear errors; dragon stress run RSS bounded at 20.5 MB; viewer smoke with slice PASS in both viewports; `vectra-cli` 18/0.
+- **Hot-path machinery:** bridging parity index built once per four-angle sweep with a Y-band edge index (`bridging.rs`); Y-band containment in `generate_multiwall_perimeters` (`polygon_clipper.rs`); bbox/grid prefilters on nesting, hole, collision-gate, support-seed, brim, travel and infill paths; spatial-hash schwarz-diamond infill; separable gyroid trig; BTreeSet brick constraints; linear `encode_bead`; per-layer streamed `.vir` writer (CLAIM-215, 253..271; evidence in the claims ledger).
+- **Instrumentation:** opt-in stage ledger (`lean_profile.rs`, feature `lean-profile`) and the `audit_lean_algorithms` regression gate: stage ledger, doubling-experiment complexity exponents, output-waste budget (`docs/audit/LEAN_ALGO_AUDIT_2026-11-12.md`).
+- **Scoreboard:** benchy vs PrusaSlicer 2.7.2 (same host, release, 5 runs each): 4.02× wall, 7.18× less CPU, 8.78× less RSS, layers 211 = 211; dragon: 1.86× / 3.43× / 8.15×.
+- **Robustness:** stress and edge-case suite green (CLAIM-272..274): degenerate/flat/garbage inputs exit 1 with clear errors; dragon stress run RSS bounded at 20.5 MB; viewer smoke with slice PASS in both viewports; slicer lib 374/0.
 - **Lean 4:** all FDM feature areas covered by 15 green modules, zero `sorry`/`admit`, `lake build` green (lean4 v4.35.0, pure core, no Mathlib); GAP-L1..L14 invariant program with Rust traceability (`lean/README.md`).
 - **Firmware:** FW-09 (512 B command cap, bounded free-list allocator) and FW-10 (banded lookahead solver) in.
+- **Viewer:** manual layer hold during progressive streaming, selector position authoritative (CLAIM-275).
 
 ## Active
 
-- Slicer performance: A = hoist the bridge parity index out of the 4-angle probe (`crates/tessera-slicer/src/bridging.rs`; the index is built per `collect_bridge_spans` call); B1 = cross-layer multiwall ring cache; B3 = consolidate the per-pass spatial indexes into one shared per-layer index; C2/C1 = deterministic parallelism (contour/geometry overlap, then frontier-scheduled per-island work over the print-order DAG).
-- Scoreboard: re-run `scripts/bench_vs_prusa.py` on the current binary; recorded comparisons predate the lean/size/perf passes.
+- Bridge scan is still 52% of instrumented time: an "island fully supported" early-out must reproduce the exact chord-sample lattice to keep `.vir` identical.
+- ~700 ms of benchy wall time sits outside the instrumented passes (mesh slicing, DAG sort, support/brick/scarf/fins, `.vir` streaming): needs a slicer front-end bucket before it can be tuned.
+- B1 = cross-layer multiwall ring cache; B3 = consolidate the per-pass spatial indexes into one shared per-layer index; C2/C1 = deterministic parallelism (contour/geometry overlap, then frontier-scheduled per-island work over the print-order DAG).
 
 ## Blocked
 
