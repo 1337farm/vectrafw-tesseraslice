@@ -3288,3 +3288,13 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 4. **Gates**: `cargo test -p tessera-slicer --test out_of_bounds_print_paths` -> `1 passed` (was `0 passed; 1 failed`, 360 points); fast gate `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` exit 0. No slicer source touched, so `.vir` is unchanged by construction (benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`).
 5. **Follow-up worth knowing**: if support drift is ever suspected of being the user-reported BROKEN-005 "lines sticking out of the model", the new role-attributed failure message is the tool that answers it in one run.
 
+#### CLAIM-278 addendum (2026-11-12): Q5 first attempt is a negative result (not shipped)
+**Status**: CLAIMED (Q5 still open)
+**Files**: `crates/tessera-slicer/src/bridging.rs` (reverted, working tree clean for it)
+**Evidence**:
+1. **What was tried**: the bridge span scan (`collect_bridge_spans_indexed`) allocated six vectors per scanline (`s_hits`, dedup `kept`, `base_intervals`, `next_intervals`, `hole_s_hits`, `current_sub`/`split`). They were hoisted into reused scratch buffers with `clear()`/`mem::swap` — no arithmetic or ordering change.
+2. **Correctness**: `cargo test -p tessera-slicer --lib` 379 passed; `cargo build --release` then benchy slice produced md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` and `cmp` reported byte-identical against the pre-change build (`/tmp/merged_benchy.vir`); the lean gate still printed `LEAN-ALGO-AUDIT PASS (0 violations)`.
+3. **But the win is not measurable on this host**: bridge stage 213.89 ms baseline vs 205.49 / 203.76 / 202.96 / 233.47 ms over four runs (instrumented totals 389.71 / 386.35 / 384.54 / 440.34 ms). The 200-233 ms spread on this 2-vCPU KVM guest is the same order as the ~10 ms delta, so no speedup can be claimed. **Reverted** rather than shipped on faith.
+4. **What Q5 actually needs**: an algorithmic early-out, not allocation tweaks — a per-island "previous layer fully supports this island" predicate evaluated once per island (before the four angle probes), proven bit-exact by comparing all 211 layers' span sets against the current build. Budget: bridge spans is 52.7% of instrumented benchy time (203-213 ms of 386-402 ms), so a correct early-out on supported islands is where the real time is.
+**Next step**: implement the predicate behind a temporary `--features` flag or a debug assert, compare span sets per layer, and only then make it the default.
+
