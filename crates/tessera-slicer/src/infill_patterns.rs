@@ -104,11 +104,32 @@ impl MultiPatternInfillGenerator {
         let mut line_idx = 0usize;
         let mut c = start_c;
 
+        // LEAN: per-scanline edge bands. Scanline k sits at c_k = start_c + k*spacing;
+        // edge i can be hit only by scanlines with c0 <= c_k <= c1, i.e. a contiguous
+        // k-range computable once per edge. Bucketing edges by that range makes each
+        // scanline O(edges in band) instead of O(V); the hit SET is identical and
+        // s_hits is sorted afterwards, so output is byte-identical.
+        let n_scan = ceil_f64((max_c - start_c) / spacing_mm).max(0.0) as usize + 1;
+        let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
+        for i in 0..n_verts {
+            let p0 = contour.vertices[i];
+            let p1 = contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
+            let clo = c0.min(c1);
+            let chi = c0.max(c1);
+            let k_lo = ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize;
+            let k_hi = { let t = ((chi - start_c) / spacing_mm) as i64; let f = if (chi - start_c) / spacing_mm < 0.0 && (t as f64) != (chi - start_c) / spacing_mm { t - 1 } else { t }; (f.min(n_scan as i64 - 1)).max(0) as usize };
+            for k in k_lo..=k_hi {
+                edge_bands[k].push(i);
+            }
+        }
+
         while c < max_c {
             // Find all intersections of line (x*nx + y*ny = c) with polygon edges
             let mut s_hits = Vec::new();
 
-            for i in 0..n_verts {
+            for &i in &edge_bands[line_idx.min(n_scan - 1)] {
                 let p0 = contour.vertices[i];
                 let p1 = contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
 

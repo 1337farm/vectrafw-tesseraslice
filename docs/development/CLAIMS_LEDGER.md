@@ -2383,6 +2383,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-267
 **Parallel-with**: none
 
+### CLAIM-269: scanline edge-band index (per-scanline O(band) instead of O(V)), byte-identical
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/infill_patterns.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: generate_parallel_scanlines_with_holes scanned all contour edges per scanline. Now each edge is bucketed once into the contiguous range of scanline indices it can hit (c0 <= c_k <= c1) — identical hit set, s_hits sorted after, output byte-identical. Benchy A/B (base 6f1e9f9): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.00 -> 5.01 s, RSS 14.6 MB (benchy islands are small; win is asymptotic on large flat layers). Gates: tessera-slicer lib 373/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-268
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
