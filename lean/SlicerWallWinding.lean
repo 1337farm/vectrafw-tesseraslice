@@ -177,4 +177,143 @@ theorem clampOffset_pin :
   unfold clampOffset
   decide
 
+/-! ## 6. Vertex-reversal sign flip (grounds `ensureWinding`) -/
+
+/-- Last vertex reached by the walk `prev → l`: the final element of `l`,
+    or `prev` itself when the walk is empty. -/
+def lastOf (prev : Int × Int) : List (Int × Int) → Int × Int
+  | [] => prev
+  | cur :: rest => lastOf cur rest
+
+/-- First vertex of a ring, falling back to `dflt` for the empty list.
+    With `dflt` set to the closing vertex this recovers the ring head. -/
+def headFallback (dflt : Int × Int) : List (Int × Int) → Int × Int
+  | [] => dflt
+  | h :: _ => h
+
+/-- Sum of `crossP` over the consecutive directed edges of the walk
+    `prev → l` (no wrap-around edge). -/
+def chainSum (prev : Int × Int) : List (Int × Int) → Int
+  | [] => 0
+  | cur :: rest => crossP prev cur + chainSum cur rest
+
+theorem lastOf_append (prev : Int × Int) (l r : List (Int × Int)) :
+    lastOf prev (l ++ r) = lastOf (lastOf prev l) r := by
+  induction l generalizing prev with
+  | nil => rfl
+  | cons cur rest ih =>
+    simp only [List.cons_append, lastOf]
+    exact ih cur
+
+theorem headFallback_append_single (dflt : Int × Int) (l : List (Int × Int))
+    (x : Int × Int) :
+    headFallback dflt (l ++ [x]) = headFallback x l := by
+  cases l with
+  | nil => rfl
+  | cons h t => simp only [List.cons_append, headFallback]
+
+theorem headFallback_reverse (l : List (Int × Int)) :
+    ∀ dflt : Int × Int, headFallback dflt l.reverse = lastOf dflt l := by
+  induction l with
+  | nil => intro dflt; rfl
+  | cons h t ih =>
+    intro dflt
+    rw [List.reverse_cons, headFallback_append_single, ih h]
+    simp only [lastOf]
+
+theorem chainSum_append (prev : Int × Int) (l r : List (Int × Int)) :
+    chainSum prev (l ++ r) = chainSum prev l + chainSum (lastOf prev l) r := by
+  induction l generalizing prev with
+  | nil => simp [lastOf, chainSum]
+  | cons cur rest ih =>
+    simp only [List.cons_append, chainSum, lastOf]
+    rw [ih cur]
+    omega
+
+theorem loopArea_eq_chainSum (first : Int × Int) (vs : List (Int × Int)) :
+    ∀ prev : Int × Int,
+      loopArea first prev vs =
+        chainSum prev vs + crossP (lastOf prev vs) first := by
+  induction vs with
+  | nil => intro prev; simp [loopArea, chainSum, lastOf]
+  | cons cur rest ih =>
+    intro prev
+    simp only [loopArea, chainSum, lastOf]
+    rw [ih cur]
+    omega
+
+/-- Appending one closing vertex `x` to a walk extends its shoelace sum by
+    the outgoing edge `last → x` and the wrap-back edge `x → first`, minus
+    the direct closing edge `last → first` it replaces. -/
+theorem loopArea_append_single (first prev : Int × Int) (l : List (Int × Int))
+    (x : Int × Int) :
+    loopArea first prev (l ++ [x]) =
+      loopArea first prev l + crossP (lastOf prev l) x
+        + crossP x first - crossP (lastOf prev l) first := by
+  induction l generalizing prev with
+  | nil => simp [loopArea, lastOf]; omega
+  | cons cur rest ih =>
+    simp only [List.cons_append, loopArea, lastOf]
+    rw [ih cur]
+    omega
+
+/-- Appending one closing vertex `x` to a ring extends the shoelace sum by
+    the two wrap-around edges (out along `lastOf x l → x`, back along
+    `x → head`), minus the previously-closing edge they replace. -/
+theorem signedArea2_append_single (l : List (Int × Int)) (x : Int × Int) :
+    signedArea2 (l ++ [x]) =
+      signedArea2 l + crossP (lastOf x l) x
+        + crossP x (headFallback x l) - crossP (lastOf x l) (headFallback x l) := by
+  cases l with
+  | nil =>
+    simp only [List.nil_append, signedArea2, loopArea, lastOf, headFallback,
+      crossP_self_zero]
+    omega
+  | cons v0 vs => exact loopArea_append_single v0 v0 vs x
+
+/-- Snoc form of the reversal invariant: closing the reversed walk
+    `l.reverse` back to `v` negates the area of the ring `v :: l`. -/
+theorem signedArea2_reverse_snoc (l : List (Int × Int)) :
+    ∀ v : Int × Int, signedArea2 (l.reverse ++ [v]) = -signedArea2 (v :: l) := by
+  induction l with
+  | nil => intro v; simp [signedArea2, loopArea, crossP_self_zero]
+  | cons h t ih =>
+    intro v
+    have hlast : lastOf v (t.reverse ++ [h]) = h := by
+      rw [lastOf_append]
+      simp [lastOf]
+    have hhead : headFallback v (t.reverse ++ [h]) = lastOf h t := by
+      rw [headFallback_append_single, headFallback_reverse]
+    have hz1 := crossP_swap_zero h v
+    have hz2 := crossP_swap_zero v (lastOf h t)
+    have hz3 := crossP_swap_zero h (lastOf h t)
+    have hdecomp : signedArea2 (v :: h :: t)
+        = crossP v h + chainSum h t + crossP (lastOf h t) v := by
+      simp only [signedArea2, loopArea]
+      rw [loopArea_eq_chainSum v t h]
+      omega
+    have hsig : signedArea2 (h :: t) = chainSum h t + crossP (lastOf h t) h := by
+      simp only [signedArea2]
+      exact loopArea_eq_chainSum h t h
+    rw [List.reverse_cons, signedArea2_append_single, hlast, hhead, ih h]
+    rw [hdecomp, hsig]
+    omega
+
+/-- Reversing a ring's vertex order flips the sign of its shoelace area —
+    the invariant `ensureWinding` relies on when forcing outer contours CCW
+    and holes CW. -/
+theorem signedArea2_reverse_flips (ring : List (Int × Int)) :
+    signedArea2 ring.reverse = -signedArea2 ring := by
+  cases ring with
+  | nil => rfl
+  | cons v0 vs => rw [List.reverse_cons, signedArea2_reverse_snoc]
+
+/-- Converse soundness: a contour classified hole is never classified
+    outer (the strict `< 0` / `> 0` guards are disjoint). -/
+theorem hole_not_outer (ring : List (Int × Int)) (h : isHoleContour ring = true) :
+    isOuterContour ring = false := by
+  simp only [isHoleContour, decide_eq_true_eq] at h
+  simp only [isOuterContour, decide_eq_false_iff_not]
+  omega
+
 end TesseraSliceSpec
