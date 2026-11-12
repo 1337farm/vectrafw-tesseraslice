@@ -2419,6 +2419,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-271
 **Parallel-with**: none
 
+### CLAIM-273: F2/F3 edge-case evidence — degenerate/zero-thickness inputs fail loudly with exit 1, no crash
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Synthetic degenerate STL (zero-area collinear triangle + coincident-point triangle + one valid 1 mm triangle): slice exits 1 with "No printable toolpaths: slicing produced contours but no extrusion packets" (no panic). Zero-thickness flat triangle STL: exit 1 with "No printable layers: model is thinner than the configured layer height or slicing yielded no contours". vectra-cli lib 18/0 (incl. sub-layer-height and empty-gap-layer regression tests). Gates: `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-272
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

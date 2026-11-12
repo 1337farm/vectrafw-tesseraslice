@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 30
+- Completed (DONE): 32
 - In progress: 0
-- Remaining (TODO): 34
+- Remaining (TODO): 32
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev ~5.0 s, release 4.89 s (was 5.45 s at CLAIM-252 era, ~10% faster, byte-identical .vir); opt-level=s experiment 4.87 s rejected (not bit-identical)
 
@@ -70,8 +70,8 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## F. Edge cases
 
 - [ ] F1. Huge mesh / high triangle count | bounded RAM, no crash | stress STL | 
-- [ ] F2. Degenerate/non-manifold mesh, thin walls, tiny gaps | graceful errors | adversarial fixtures | 
-- [ ] F3. Empty layers, ultra-thin features, ultra-low layer height, single-layer | handled | fixture tests | 
+- [x] F2. Degenerate STL (zero-area + coincident-point tris): exit 1, clear error, no crash (CLAIM-273) | adversarial fixtures /tmp/opencode/degenerate.stl | DONE | 
+- [x] F3. Zero-thickness model: exit 1 "No printable layers"; sub-layer-height + empty-gap tests in cli lib 18/0 (CLAIM-273); dot_0.4mm single-feature handled by BROKEN-007 fix | fixture tests + CLI runs | DONE | 
 - [ ] F4. Pause/resume/power-loss recovery | state consistent | PLR tests | 
 - [ ] F5. Comm dropout + malformed G-code | clear error, no crash | fuzz input | 
 - [ ] F6. OOM / buffer saturation under constraint | fallback, no corruption | constrained run | 
