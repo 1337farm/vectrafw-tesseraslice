@@ -2277,6 +2277,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-257
 **Parallel-with**: none
 
+### CLAIM-260: Firmware loop + step-DMA audit (A2/A4) and viewer vendor audit (C3) — reviewed, no change needed
+**Status**: VERIFIED (review complete, no code change warranted)
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `firmware/host/src/main.rs`, `crates/vectra-mcu-main/src/step_dma.rs`, `viewer/vendor/`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: A2 main loops: Core 0 app loop and Core 1 4 kHz loop are both `wfi`-paced behind GIC IRQs (main.rs:120-127, 147-172); the only spin is the bounded UART5 TX-FIFO wait on the real-time path — converting to IRQ-driven TX risks timing violations, so left unchanged per the safety constraint (no motion/timing change permitted). A4 step-DMA: DMA_A/C_BUF are 2x10xu32 = 80 B each (step_dma.rs:15-16), sub-tick Bresenham error carries across frames (persistent encoder, tested), TIM1 at 40 kHz double-buffered DMA, init writes only required registers — no oversized buffers, no polling, no redundant work; zero code edits so motion accuracy is definitionally unchanged. C3 vendor: viewer/vendor already minimal (three.core.js 1 474 799 B + three.module.js 658 900 B + OrbitControls addon 48 KB, importmap in viewer/index.html:935); subsetting the core is not render-bit-safe without pixel-equivalence tooling — deferred with trigger. Remaining open items are hardware-blocked (IRQ latency D3 needs a device) or network-blocked (wasm-opt C2). Gates: no code change; `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-259
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

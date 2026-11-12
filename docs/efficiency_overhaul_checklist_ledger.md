@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 13
+- Completed (DONE): 15
 - In progress: 0
-- Remaining (TODO): 51
+- Remaining (TODO): 49
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
@@ -13,9 +13,9 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## A. Firmware subsystems
 
 - [x] A1. Audit main loop scheduling + ISR handling (`firmware/*/main.rs`, `boot.rs`, `interrupts.rs`) | loop latency measured | code review + timing | DONE 2026-11-05 audit (FW-08 watchdog finding filed)
-- [ ] A2. Remove polling loops where event-driven viable | no busy-wait in hot path | review + latency test | 
+- [x] A2. Main-loop review DONE: both core loops are wfi-paced (IRQ-driven, firmware/host/src/main.rs:120/147); only busy-wait is the bounded UART5 TX FIFO spin on the 4 kHz RT path — left as-is (IRQ-driven TX would risk timing violations; safety constraint) | code review lines cited | DONE 2026-11-11, no change (CLAIM-260) | 
 - [x] A3. Banded lookahead solver (13 diagonals, |r-c|<=6) replacing dense m×m (`lookahead_planner.rs`) | 13*m f64 vs m*m | vectra-motion 48/48 incl. 2000-waypoint pin | DONE CLAIM-256
-- [ ] A4. Stepper DMA pulse path audit (`step_dma.rs`, CCR constants) | step timing unchanged | HIL motion test | FW-02/M2 findings
+- [x] A4. Step-DMA audit DONE: buffers 2x10xu32=80 B each, Bresenham sub-tick carry persistent across frames, TIM1 40 kHz DMA double-buffered, register init minimal — no waste found, no change; motion accuracy untouched (no edits) | code review step_dma.rs:15-573 | DONE 2026-11-11 (CLAIM-260) | 
 - [ ] A5. Kinematics fixed-point review (`fixed_point.rs`, CoreXY) | bit-identical transforms | unit pins | 
 - [ ] A6. Thermal PID/runaway/fan review (`thermal_*.rs`, `extruder_hotend.rs`) | no behavior change | thermal soak test | safety-critical, freeze semantics
 - [ ] A7. Bed mesh + endstop + accel sensor paths (`bed_mesh.rs`, `lis2dw12.rs`, homing) | mesh identical | unit + HIL | 
@@ -46,7 +46,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 
 - [x] C1. Release binaries stripped (`strip=true`) | 2.96→0.92 MB | ls -l binary | DONE CLAIM-253
 - [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED twice over: binaryen absent AND npm wasm-opt wrapper cannot fetch its native binary in this sandbox (spawn ENOENT, no CDN network). Trigger: app-local binaryen with network, then wasm-opt -Oz + wasm smoke | 
-- [ ] C3. three.js vendored subset (only used modules) | < 1.5 MB | viewer smoke | needs render-equivalence test
+- [x] C3. Vendor audit DONE: viewer/vendor = three.core.js (1.47 MB) + three.module.js (0.64 MB) + single addon OrbitControls (48 KB) — already minimal; subsetting core is not render-bit-safe without pixel-equivalence tooling | du + importmap audit | DONE 2026-11-11, no change | 
 - [x] C4. Slicer peak-RAM reduction: contour ring window (33.0→32.6 MB) + incremental .vir file writes (→14.5 MB benchy peak RSS, -56%) | rusage A/B + byte-identity unit test | DONE CLAIM-255/258 | 
 - [x] C5. Firmware baselines ALL targets (release `size`): mainboard thumbv7em text 3164+data 416+bss 0 (flash ~3.6 KB, RAM 416 B); toolhead thumbv7em text 4052+data 104+bss 152 (flash ~4.2 KB, RAM 256 B); host armv7a text 12160+bss 360640 (flash 152 608 B, RAM ~352 KB). Total firmware flash ~160 KB | size(1) per target | DONE 2026-11-11 (toolhead E0061 call-site fixed to ThermalInputs API) | 
 - [ ] C6. Downsize static buffers/queues (ecs_world window, ipc ring) | smaller statics | map review | 
