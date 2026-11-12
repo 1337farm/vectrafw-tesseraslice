@@ -2070,4 +2070,55 @@ mod tests {
         // Empty input.
         assert!(union_outer_hull_bbox_chain(&[], 1.0).is_empty());
     }
+
+    /// CLAIM-211 pin: on a concave (L-shaped) contour every wall ring must sit
+    /// *inside* the model and shrink monotonically. The offset sign is derived from
+    /// the orientation, so a concave vertex is where a wrong convention would show
+    /// up first — as a ring bulging outside the part or growing instead of shrinking.
+    #[test]
+    fn multiwall_rings_stay_inside_concave_contour() {
+        let pts = vec![
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [10.0, 10.0],
+            [10.0, 20.0],
+            [0.0, 20.0],
+        ];
+        let signed = polygon_signed_area_mm2(&PolygonContour2D {
+            vertices: pts.clone(),
+            signed_area_mm2: 0.0,
+        });
+        assert!(signed > 0.0, "fixture must be counter-clockwise, area={signed}");
+        let contour = PolygonContour2D { vertices: pts.clone(), signed_area_mm2: signed };
+
+        let wall_count = 3usize;
+        let wall_width = 0.45;
+        let (rings, _) = generate_multiwall_perimeters(&contour, wall_count, wall_width);
+        assert_eq!(rings.len(), wall_count, "one closed ring per requested wall");
+
+        let mut prev_area = signed.abs();
+        for (k, ring) in rings.iter().enumerate() {
+            let area = ring.signed_area_mm2.abs();
+            assert!(
+                area < prev_area,
+                "ring {k} must be strictly inside ring {} (area {area} vs {prev_area})",
+                k.saturating_sub(1)
+            );
+            prev_area = area;
+            for v in &ring.vertices {
+                assert!(
+                    point_in_polygon_vertices(v[0], v[1], &pts),
+                    "ring {k} vertex {v:?} escaped the concave contour"
+                );
+                // Centre-line must be at least k walls in from the boundary; corners
+                // miter outward, so only the lower bound is exact.
+                let d = min_dist_sq_to_polygon_boundary(v[0], v[1], &pts).sqrt();
+                assert!(
+                    d >= (k as f64) * wall_width - 1e-9,
+                    "ring {k} vertex {v:?} too close to the boundary: d={d}"
+                );
+            }
+        }
+    }
 }
