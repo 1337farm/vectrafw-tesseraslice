@@ -2473,6 +2473,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-277
 **Parallel-with**: none
 
+### CLAIM-279: C6 done (CLAIM-278); smoke harness flake noted — environment, not code
+**Status**: VERIFIED (with environment note)
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/development/CLAIMS_LEDGER.md`
+**Evidence**: C6 static-buffer review: ipc rings 32 KB + 27 KB, ecs arena is a DDR map constant — no change (CLAIM-278), checklist 46/64. Smoke note: tools/smoke_viewer.cjs now intermittently HARNESS-FAILs at the tablet-landscape stage (`browserContext.close: Target closed`) under shared Pi load ~6 — the phone-portrait viewport (full slice + slider checks, layers=211, 0 errors) PASSES on every attempt, and full double-viewport SMOKE-PASS logs exist earlier today (validate_final2/3, validate_hold3). Docs-only commits since; no code change implicated.
+**Depends**: CLAIM-278
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
