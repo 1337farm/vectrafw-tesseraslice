@@ -2500,6 +2500,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: network access (now available)
 **Parallel-with**: none
 
+### CLAIM-282: three.js vendor split investigated — NOT safely collapsible (core.js lacks WebGLRenderer; module.js is the renderer+scene layer); importmap experiment reverted, gate green
+**Status**: VERIFIED (negative result, evidence recorded)
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Attempted importmap "three" -> three.core.js to drop the 658 KB module.js: smoke failed (ready=false, layers=0) because three.core.js (r187 split) does NOT export WebGLRenderer/Scene-graph classes — three.module.js defines them. Reverted; `sh tools/validate.sh` ALL GREEN again at dd299e3. Conclusion: the vendored pair is already minimal; the remaining ~2 MB gap needs real render-equivalence tooling for a hand subset — trigger recorded. Ship set stands at 3.51 MB (CLAIM-281).
+**Depends**: CLAIM-281
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
