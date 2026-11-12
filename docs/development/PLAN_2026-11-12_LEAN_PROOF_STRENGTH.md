@@ -1,4 +1,4 @@
-# PLAN 2026-11-12 — Lean Proof-Strength Audit & Remediation (CLAIM-279; originally filed as CLAIM-276, renumbered after an ID collision with the OOB-gate claim)
+# PLAN 2026-11-12 — Lean Proof-Strength Audit & Remediation (CLAIM-281; renumbered twice — CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim)
 
 **Status**: CLAIMED → executed in this branch
 **Owner**: AUTO (this session)
@@ -46,7 +46,7 @@
 - **X3** `TesseraSliceSpec.lean` `curvature_bounded_feedrate_prevents_centripetal_overshoot` — restate as the real deceleration guarantee: `centripetalAcc v κ ≤ a_max → v' ≤ v → centripetalAcc v' κ ≤ a_max` (bound at the apex bounds every slower speed on the arc), plus a numeric pin.
 - **X4** `SlicerMotion.lean` — replace `peakSpeed` with `peakSpeedSq := min (vMax*vMax) (v0*v0 + 2*a*s)` (dimensional fix) + `peakSpeedSq_le_vMax_sq`; replace `exit_speed_bounded` with the lookahead **chain lemma** `lookahead_chain_feasible`: `v1² ≤ v0²+2as → v2² ≤ v1²+2at → v2² ≤ v0²+2a(s+t)` (energy feasibility composes across segments — the actual lookahead invariant).
 - **X5** `SlicerWallWinding.lean` — add `lastOf`/`chainSum` machinery and prove `signedArea2 ring.reverse = -signedArea2 ring` (the vertex-reversal ↔ sign-flip link that grounds `ensureWinding`), plus the converse `hole_not_outer`.
-- **X6** Gates: `lean <all 16 modules>` exit 0, `lake build` green from clean; `sh tools/validate.sh` (offline steps); ledger CLAIM-279 addendum VERIFIED; WORK_LOG sync; PR updated.
+- **X6** Gates: `lean <all 16 modules>` exit 0, `lake build` green from clean; `sh tools/validate.sh` (offline steps); ledger CLAIM-281 addendum VERIFIED; WORK_LOG sync; PR updated.
 
 ## 4. Explicit non-goals (this round)
 - No Rust source changes (offline sandbox: no crates.io). Executable contract-test bridge (F4) is the next round, on a networked host.
@@ -55,5 +55,5 @@
 ## Delivery note (2026-11-12, post-execution)
 
 - X1-X4 landed on `vibe/lean-proof-strength-1d74d0` (this PR).
-- X5 targets `lean/SlicerWallWinding.lean`, which lives on the CLAIM-271 branch `vibe/lean-wall-winding-1d74d0` (PR #42, not yet merged); it was therefore delivered in place on that branch (commit `106fada`) to avoid a conflicting duplicate when both PRs merge. Ledger: CLAIM-279 addendum.
+- X5 targets `lean/SlicerWallWinding.lean`, which lives on the CLAIM-271 branch `vibe/lean-wall-winding-1d74d0` (PR #42, not yet merged); it was therefore delivered in place on that branch (commit `106fada`) to avoid a conflicting duplicate when both PRs merge. Ledger: CLAIM-281 addendum.
 - X6 gates all green: 16/16 modules `lean` exit 0, `lake build` green, `validate.sh` exit 0 (headless smoke env-blocked offline, pre-existing).

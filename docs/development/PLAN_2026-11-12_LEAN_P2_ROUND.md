@@ -1,11 +1,11 @@
-# PLAN 2026-11-12 — Lean P2 Proof-Strength Round (CLAIM-280)
+# PLAN 2026-11-12 — Lean P2 Proof-Strength Round (CLAIM-282)
 
-Follow-up to CLAIM-279 (proof-strength audit, PR #43): executes the three P2
+Follow-up to CLAIM-281 (proof-strength audit, PR #43): executes the three P2
 items deferred from that plan (§ F4/P2 list). Same constraints: pure Lean 4
 core, no Mathlib, `Int`/`Nat` + `omega`/`decide`/`simp`, small diffs, one
 commit per logical change.
 
-## Findings being addressed (from the CLAIM-279 audit)
+## Findings being addressed (from the CLAIM-281 audit)
 
 - **F5** `lean/SlicerMotion.lean`: `stopDist v a = (v*v)/(2*a)` uses floor
   division. A deceleration budget must round **up** — a floored budget
