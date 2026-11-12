@@ -8,7 +8,10 @@ This directory contains the mechanized formal specification, machine-checked pro
 lean/
 ├── lean-toolchain        # Lean 4 stable toolchain identifier (leanprover/lean4:stable)
 ├── lakefile.lean         # Lake package & library manifest (tessera_slice_spec)
-├── TesseraSliceSpec.lean # Standalone, std-only Lean 4 specification (zero external mathlib dependencies)
+├── TesseraSliceSpec.lean # Standalone, std-only Lean 4 core specification (zero Mathlib)
+├── Slicer*.lean          # 14 feature modules covering every FDM area: Layers, Spline, Infill,
+│                         #   Motion, Travel, Supports, Adhesion, Ironing, FuzzySkin, Adaptive,
+│                         #   VariableWidth, Gcode, Safety, Export
 └── README.md             # This formal verification architecture guide
 ```
 
@@ -33,9 +36,9 @@ The integration test suite `crates/tessera-slicer/tests/lean_formal_verification
 
 ---
 
-## Remediated Formal Invariant Gaps (`GAP-L1` – `GAP-L5`)
+## Remediated Formal Invariant Gaps (`GAP-L1` – `GAP-L14`)
 
-The formalization uncovered 5 subtle invariants in production slicer code that required algorithmic remediation:
+The formalization uncovered 14 subtle invariants in production slicer code; each has a formal proof, an algorithmic remediation, and an integration test:
 
 ### GAP-L1: Terminal Layer Half-Brick Column Continuity
 - **Discovery**: When odd perimeter rings straddle layers with stagger ratio $r$, omitting the staggered full course on the terminal layer $L = N - 1$ leaves a vertical air gap of exactly $1.0 \cdot h$.
@@ -158,24 +161,12 @@ The formalization uncovered 5 subtle invariants in production slicer code that r
 
 ---
 
-## Performance Benchmark vs. Reference Slicers (PrusaSlicer 3.0.0 & 2.9.2)
+## Current benchmark status (2026-11-12)
 
-Deterministic 5-run benchmark on `tests/fixtures/3d_benchy.stl` (211 layers at 0.228 mm layer height, 4 perimeters, 20% gyroid infill) on the 4-core Linux ARM64 reference host (`scripts/bench_vs_prusa.py --runs 5`):
+Benchy (`tests/fixtures/3d_benchy.stl`, 211 layers at 0.228 mm layer height, 4 perimeters, 20% gyroid infill) on the 4-core Linux ARM64 reference host: release wall 4.89 s, dev ≈5.00 s (CLAIM-268/270), peak RSS 14.5 MB (CLAIM-258), byte-identical `.vir` output at 10,161,808 bytes. Evidence: `docs/development/CLAIMS_LEDGER.md`.
 
-| Metric | `vectra-cli` (ours, median) | `PrusaSlicer 3.0.0-alpha12` (median) | Advantage vs. PrusaSlicer 3.0.0 | `PrusaSlicer 2.9.2` (median) |
-| :--- | :---: | :---: | :---: | :---: |
-| **Wall-Clock Time** | **`6.182 s`** | `16.918 s` | **`2.74×` faster** (`0.36×` duration) | `19.125 s` (`3.09×` faster) |
-| **Total CPU Time (`user + sys`)** | **`6.179 s`** | `49.302 s` | **`7.98×` less CPU work** (`0.12×`) | `45.966 s` (`7.44×` less) |
-| **Parallelism (`CPU % of wall`)** | **`100.0%`** (deterministic) | `287.1%` (~2.9 of 4 cores) | Single-threaded efficiency | `240.3%` (~2.4 of 4 cores) |
-| **Peak Resident Set Size (RSS)** | **`32.6 MB`** | `861.6 MB` | **`26.43×` lower memory footprint** | `276.0 MB` (`8.47×` lower) |
-| **Total Layer Count** | **`211`** | `211` | **Exact 1:1 match (`1.00×`)** | `211` (exact tie) |
-| **Extruded Filament Length** | `4650.0 mm` (`13.87 g`) | `4613.7 mm` (comment) | **`1.008×` (within 0.8%)** | `4613.7 mm` (within 0.8%) |
+Head-to-head vs PrusaSlicer: re-run `scripts/bench_vs_prusa.py --runs 5` on the current binary to refresh the comparison; the last recorded run is archived in `docs/audit/BENCHMARK_VS_PRUSA_3_0.md` (2026-11-09 binary, before the lean/size/perf passes).
 
-## Additional formal modules (2026-11-10)
+## Feature modules (all FDM areas green, 2026-11-11)
 
-- `SlicerLayers.lean` — Z-layer schedule: `ceilDiv`, `layerCount` (exact
-  `vectra-cli` formula), `layerZ`, monotonicity, top-coverage, benchy/cube pins
-  (211 / 44 layers). Compiles clean (`lean SlicerLayers.lean`, `lake build`).
-- `SlicerSpline.lean` — quintic IR packet: Horner eval, `p(0)=c₀`, `p(1)=Σcᵢ`,
-  congruence, constant polynomials, bead width = area/height with clamp bounds,
-  travel-vs-extrusion split. Compiles clean.
+`TesseraSliceSpec.lean` (standalone core spec) plus 14 feature modules covering every FDM area: `SlicerLayers`, `SlicerSpline`, `SlicerInfill`, `SlicerMotion`, `SlicerTravel`, `SlicerSupports`, `SlicerAdhesion`, `SlicerIroning`, `SlicerFuzzySkin`, `SlicerAdaptive`, `SlicerVariableWidth`, `SlicerGcode`, `SlicerSafety`, `SlicerExport`. All compile clean (`lake build`), pure Lean 4 core, no Mathlib, zero `sorry`/`admit` tokens.
