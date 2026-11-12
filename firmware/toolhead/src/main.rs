@@ -124,7 +124,15 @@ pub extern "C" fn app_main() -> ! {
         lock_in.push_sample(0.0, cal_acc[0], 25_000.0);
 
         // Update 100 Hz Luenberger hotend melt observer
-        let heater_power_w = luenberger.update(hotend_temp_c, 215.0, 0.0, 0.0, 0.0, 25.0, 0.010);
+        let heater_power_w = luenberger.update(vectra_mcu_tool::luenberger_observer::ThermalInputs {
+            measured_thermistor_c: hotend_temp_c,
+            target_melt_c: 215.0,
+            applied_power_w: 0.0,
+            volumetric_flow_mm3s: 0.0,
+            fan_duty_0_to_1: 0.0,
+            t_ambient_c: 25.0,
+            dt_sec: 0.010,
+        });
 
         // Apply PWM duty cycle to TIM1_CH1 (PA8) and gate PB7
         let pwm_duty = ((heater_power_w / 50.0).clamp(0.0, 1.0) * 1000.0) as u16;

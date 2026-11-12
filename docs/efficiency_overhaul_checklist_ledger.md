@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 11
+- Completed (DONE): 13
 - In progress: 0
-- Remaining (TODO): 53
+- Remaining (TODO): 51
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev slice 4.91 s (streaming), release 5.45 s min, opt-level=s experiment 4.87 s (rejected: output not bit-identical)
 
@@ -23,7 +23,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [ ] A9. Network stack + REST (`network_stack.rs`, `api_server.rs`) | protocol compat | integration tests | auth findings WEB-13/FW-05 fixed
 - [ ] A10. UART5 protocol executive + command parsing (`protocol_executive.rs`) | frame format same | protocol tests | 
 - [ ] A11. Error recovery + logging buffers (`plr_journal.rs`, panic handlers) | bounded log buffers | review | 
-- [x] A12. FW-09 mitigation: cap accepted command length at 512 B in `network_stack.rs` (bounded per-request alloc; arena-exhaustion abort path unreachable via commands) | overlong rejected, normal OK | vectra-host test overlong_command_rejected_normal_accepted | DONE CLAIM-257 (full free-list allocator remains future work)
+- [x] A12. FW-09 fully fixed: bounded bump+best-fit free-list allocator (`vectra-host/src/bounded_alloc.rs`, 64-slot spinlock-guarded list, split-on-reuse, null-on-exhaustion fallback unchanged) + 512 B command cap; host firmware armv7a builds green | vectra-host 35/35 incl. 4 allocator tests | DONE CLAIM-259 | 
 
 ## B. Slicer subsystems
 
@@ -45,10 +45,10 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## C. Memory reduction (18 MB → <5 MB mandatory, ~2 MB stretch)
 
 - [x] C1. Release binaries stripped (`strip=true`) | 2.96→0.92 MB | ls -l binary | DONE CLAIM-253
-- [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED: wasm-opt not installed in this container | 
+- [ ] C2. wasm-opt -Oz on layer-viz pkg | < 0.5 MB | BLOCKED twice over: binaryen absent AND npm wasm-opt wrapper cannot fetch its native binary in this sandbox (spawn ENOENT, no CDN network). Trigger: app-local binaryen with network, then wasm-opt -Oz + wasm smoke | 
 - [ ] C3. three.js vendored subset (only used modules) | < 1.5 MB | viewer smoke | needs render-equivalence test
 - [x] C4. Slicer peak-RAM reduction: contour ring window (33.0→32.6 MB) + incremental .vir file writes (→14.5 MB benchy peak RSS, -56%) | rusage A/B + byte-identity unit test | DONE CLAIM-255/258 | 
-- [x] C5. Firmware baseline: mainboard release text 3164 B + data 416 B + bss 0 (flash ~3.6 KB, static RAM 416 B); HIL bins ~20 KB; toolhead build blocked by pre-existing E0061 (parallel-agent WIP) | size(1) on thumbv7em release | DONE 2026-11-11 (host/armv7a not built here) | 
+- [x] C5. Firmware baselines ALL targets (release `size`): mainboard thumbv7em text 3164+data 416+bss 0 (flash ~3.6 KB, RAM 416 B); toolhead thumbv7em text 4052+data 104+bss 152 (flash ~4.2 KB, RAM 256 B); host armv7a text 12160+bss 360640 (flash 152 608 B, RAM ~352 KB). Total firmware flash ~160 KB | size(1) per target | DONE 2026-11-11 (toolhead E0061 call-site fixed to ThermalInputs API) | 
 - [ ] C6. Downsize static buffers/queues (ecs_world window, ipc ring) | smaller statics | map review | 
 
 ## D. CPU / speed

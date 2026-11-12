@@ -110,3 +110,18 @@ constraint and is NOT adopted. Keep `opt-level = 3`.
   wasm-opt not installed (binaryen absent); opt-level="s" measured but rejected
   (output not bit-identical). Next safe lever: incremental .vir writes to drop
   the ~10 MB in-RAM packet vec (RAM, not ship size).
+
+## Firmware pass (2026-11-11, CLAIM-259)
+
+- FW-09 fixed: `vectra_host::bounded_alloc::BumpAllocator` — 512 KB static arena +
+  64-slot spinlock-guarded best-fit free list with split-on-reuse; exhaustion
+  still returns null (deterministic fallback unchanged). 4 unit tests green
+  (reuse, exhaustion-null, split-tail, full-list drop). Host armv7a release build
+  green, size unchanged (text 12 160 B, bss 360 640 B, flash 152 608 B).
+- Pre-existing toolhead E0061 fixed (call site migrated to `ThermalInputs` API) —
+  toolhead thumbv7em release now builds: text 4 052 + data 104 + bss 152.
+- Per-target firmware baselines (release `size`): mainboard flash ~3.6 KB / RAM
+  416 B; toolhead flash ~4.2 KB / RAM 256 B; host flash 152 608 B / RAM ~352 KB.
+  Total firmware flash ≈ 160 KB — negligible vs the 5 MB ship-set target.
+- wasm-opt stretch: blocked in this sandbox (binaryen absent; npm wasm-opt wrapper
+  cannot fetch its native binary — spawn ENOENT, no CDN network). Trigger recorded.

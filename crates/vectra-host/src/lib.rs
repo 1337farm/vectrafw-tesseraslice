@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod api_server;
+pub mod bounded_alloc;
 pub mod boot;
 pub mod ccu_uart;
 pub mod dsp_msgbox;

@@ -3,8 +3,7 @@
 
 extern crate alloc;
 
-use core::alloc::{GlobalAlloc, Layout};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 
 use vectra_host::boot::boot_core1;
 use vectra_host::executive::{Core1RealTimeExecutive, VectraHostExecutive};
@@ -20,43 +19,9 @@ use vectra_host::registers::{GicCpuInterfaceBlock, GicDistributorBlock, T113Uart
 /// Lockless 64-byte cacheline-aligned SPSC trajectory queue shared across Core 0 and Core 1.
 static mut SHARED_TRAJECTORY_QUEUE: SharedTrajectoryQueue = SharedTrajectoryQueue::new();
 
-/// Fixed 512 KB static heap bump allocator for Vectra host bare-metal runtime.
-struct BumpAllocator<const N: usize> {
-    arena: core::cell::UnsafeCell<[u8; N]>,
-    offset: AtomicUsize,
-}
-
-unsafe impl<const N: usize> Sync for BumpAllocator<N> {}
-
-unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let align = layout.align();
-        let size = layout.size();
-        let mut cur = self.offset.load(Ordering::Relaxed);
-        loop {
-            let aligned = (cur + align - 1) & !(align - 1);
-            let next = aligned + size;
-            if next > N {
-                return core::ptr::null_mut();
-            }
-            match self.offset.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed) {
-                Ok(_) => {
-                    let base = self.arena.get() as *mut u8;
-                    return base.add(aligned);
-                }
-                Err(actual) => cur = actual,
-            }
-        }
-    }
-
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
-}
-
 #[global_allocator]
-static ALLOCATOR: BumpAllocator<524288> = BumpAllocator {
-    arena: core::cell::UnsafeCell::new([0u8; 524288]),
-    offset: AtomicUsize::new(0),
-};
+static ALLOCATOR: vectra_host::bounded_alloc::BumpAllocator<524288> =
+    vectra_host::bounded_alloc::BumpAllocator::new();
 
 #[cfg(not(test))]
 #[panic_handler]
@@ -214,3 +179,4 @@ pub extern "C" fn rust_core1_entry() -> ! {
 pub extern "C" fn _start() -> ! {
     rust_core0_entry();
 }
+

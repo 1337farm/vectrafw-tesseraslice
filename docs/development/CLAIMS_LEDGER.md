@@ -2268,6 +2268,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-259: FW-09 bounded free-list allocator + full per-target firmware size/RAM baselines + toolhead build fix
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/vectra-host/src/bounded_alloc.rs` (new), `crates/vectra-host/src/lib.rs`, `firmware/host/src/main.rs`, `firmware/toolhead/src/main.rs`, `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: FW-09 root cause: `BumpAllocator<524288>` in firmware/host never freed -> monotonic arena growth -> null alloc -> abort. Fix moved to `vectra_host::bounded_alloc::BumpAllocator`: bump region + 64-slot best-fit free list under a spinlock, split on reuse (remainder >= 16 B), dealloc no-op when list full (bounded), alloc returns null on exhaustion exactly as before (deterministic fallback preserved). Tests: freed_block_is_reused, exhaustion_returns_null_not_abort, split_keeps_tail_for_smaller_alloc, free_list_full_drops_safely — vectra-host lib 35/35. Host armv7a release builds green, size unchanged (text 12 160, bss 360 640, flash 152 608 B). Also fixed pre-existing toolhead build break (E0061: call site migrated to ThermalInputs struct API) — toolhead thumbv7em release builds: text 4 052 + data 104 + bss 152. Baselines (release size(1)): mainboard thumbv7em text 3 164 + data 416 + bss 0; toolhead as above; host armv7a as above. Total firmware flash ~160 KB, static RAM ~353 KB. wasm-opt stretch attempt: npm wasm-opt wrapper installed app-local in /tmp but its postinstall cannot fetch the native binary in this sandbox (spawn ENOENT; no CDN network) — recorded BLOCKED with trigger. Gates: vectra-host 35/35, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-257
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
