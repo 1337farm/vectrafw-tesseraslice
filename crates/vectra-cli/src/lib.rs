@@ -217,6 +217,7 @@ use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use tessera_slicer::intent_solver::{
     IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile,
 };
+use tessera_slicer::lean_profile::{stage, Stage};
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
@@ -980,7 +981,7 @@ where
     let last_printable_layer = total_layers.saturating_sub(1);
 
     // Precompute overhang centroids to enable organic tree supports with collision avoidance
-    pipeline.precompute_overhang_centroids(triangles);
+    stage(Stage::SupportSeeds, || pipeline.precompute_overhang_centroids(triangles));
 
     for layer_idx in 0..total_layers {
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
@@ -992,8 +993,10 @@ where
         {
             let next_layer = ring_front + ring.len();
             let z_next = z_min_mm + (next_layer as f64 + 1.0) * h_mm;
-            let segs = horizon.advance_and_slice(triangles, z_next);
-            ring.push_back(stitch_segments_topological_fixed_point(&segs));
+            let segs = stage(Stage::MeshSlice, || horizon.advance_and_slice(triangles, z_next));
+            ring.push_back(stage(Stage::Stitch, || {
+                stitch_segments_topological_fixed_point(&segs)
+            }));
         }
         // Drop layers below the lookbehind window.
         while ring_front + n_bottom < layer_idx as usize && !ring.is_empty() {
@@ -1100,7 +1103,9 @@ where
             z_mm: z_layer,
             beads: layer_beads_for_this_layer,
         };
-        let layer_est = estimator.estimate_beads(core::slice::from_ref(&current_layer));
+        let layer_est = stage(Stage::Estimate, || {
+            estimator.estimate_beads(core::slice::from_ref(&current_layer))
+        });
         total_time_s += layer_est.total_time_s;
         total_filament_mm += layer_est.filament_length_mm;
 
@@ -1124,7 +1129,9 @@ where
             packet_count: layer_packets.len(),
         });
         if let Some(w) = writer.as_mut() {
-            w.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets)?;
+            stage(Stage::Export, || {
+                w.push_layer(z_um as u64 * 1000, cumulative_time_us, &layer_packets)
+            })?;
         }
 
         if let Some(ref mut cb) = stage_callback {

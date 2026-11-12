@@ -110,7 +110,7 @@ fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> 
     }
     let unattributed_ms = (wall_s * 1e9 - total_ns as f64).max(0.0) / 1e6;
     println!(
-        "LEAN-STAGE-TOTAL instrumented_ms={:.2} unattributed_ms={:.2} (mesh slice + export + drive)",
+        "LEAN-STAGE-TOTAL instrumented_ms={:.2} unattributed_ms={:.2} (DAG sort, supports, streaming drive)",
         total_ns as f64 / 1e6,
         unattributed_ms
     );

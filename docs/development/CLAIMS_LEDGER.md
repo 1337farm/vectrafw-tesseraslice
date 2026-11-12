@@ -3389,3 +3389,15 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. Full sequence and constraints recorded in the plan file (Q5 section) and synced to WORK_LOG Active.
 **Depends**: CLAIM-278, CLAIM-279
 **Parallel-with**: Q5 implementation stays with CLAIM-278 (Buffy) or any gate-capable agent; this entry contributes the decision record and design, not code (no build environment here).
+
+#### CLAIM-278 addendum 3 (2026-11-12): Q2 done — front-end buckets added, contour stitching is the real second cost
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (5 new stages), `crates/vectra-cli/src/lib.rs` (stage wraps)
+**Evidence**:
+1. **New buckets**: `MeshSlice` (`advance_and_slice`), `Stitch` (`stitch_segments_topological_fixed_point`), `SupportSeeds` (`precompute_overhang_centroids`), `Estimate` (`estimate_beads`), `Export` (`VirFileWriter::push_layer`) — all behind the existing `lean-profile` feature, so ship builds are untouched.
+2. **Benchy, dev, instrumented total 658.19 ms, unattributed 700 -> 448.65 ms**: `contour stitching 246.16 ms (37.4%)`, `bridge spans 207.45 ms (31.5%)`, `spline encoding 82.82 ms (12.6%)`, `infill + solid skin 30.96 (4.7%)`, `solid-region clip 30.76 (4.7%)`, `multi-wall 18.46 (2.8%)`, `medial 14.66 (2.2%)`, `mesh plane slice 12.33 (1.9%)`, `print estimate 9.31 (1.4%)`, `bridge parity index 3.79`, `nesting 0.95`, `support seeds 0.50`, `adhesion 0.06`.
+3. **This changes the priority**: contour stitching (211 calls, 1.17 ms/layer) was invisible before and is now the single largest pass — larger than the bridge scan that the plan had as `P1`. `Export` shows 0 calls because the audit example slices in-memory; it is only paid by CLI runs that write a `.vir`.
+4. **Gates**: `LEAN-ALGO-AUDIT PASS (0 violations)` on benchy after adding the buckets; no behaviour touched (instrumentation only), so `.vir` is unchanged.
+**Next step**: audit `stitch_segments_topological_fixed_point` for an endpoint-matching hot loop (candidate: spatial hash instead of repeated scans) and prove contour order/content identical before enabling.
+
+>>>>>>> 18f8b48 (perf(audit): instrument the front end — contour stitching is 37% of the slice)

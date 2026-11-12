@@ -30,11 +30,21 @@ pub enum Stage {
     Clip,
     Travel,
     Encode,
+    /// Front end: `ActiveSweepPlaneHorizon::advance_and_slice` (mesh plane intersection).
+    MeshSlice,
+    /// Front end: `stitch_segments_topological_fixed_point` (contour assembly).
+    Stitch,
+    /// Front end: `precompute_overhang_centroids` (support seeds over the whole mesh).
+    SupportSeeds,
+    /// Front end: per-layer `PrintEstimator::estimate_beads`.
+    Estimate,
+    /// Front end: per-layer `.vir` container write.
+    Export,
 }
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 10] = [
+    pub const ALL: [Stage; 15] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -45,6 +55,11 @@ impl Stage {
         Self::Clip,
         Self::Travel,
         Self::Encode,
+        Self::MeshSlice,
+        Self::Stitch,
+        Self::SupportSeeds,
+        Self::Estimate,
+        Self::Export,
     ];
     pub const COUNT: usize = Self::ALL.len();
 
@@ -64,6 +79,11 @@ impl Stage {
             Self::Clip => "solid-region clip",
             Self::Travel => "travel NN + 2-opt",
             Self::Encode => "spline encoding",
+            Self::MeshSlice => "mesh plane slice",
+            Self::Stitch => "contour stitching",
+            Self::SupportSeeds => "support seeds",
+            Self::Estimate => "print estimate",
+            Self::Export => "vir layer write",
         }
     }
 }
