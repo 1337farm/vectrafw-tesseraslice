@@ -51,3 +51,9 @@
 ## 4. Explicit non-goals (this round)
 - No Rust source changes (offline sandbox: no crates.io). Executable contract-test bridge (F4) is the next round, on a networked host.
 - No Mathlib: all proofs stay in the established pure-core subset (`Int`/`Nat`, `omega`, `decide`, `simp`, structural/well-founded recursion).
+
+## Delivery note (2026-11-12, post-execution)
+
+- X1-X4 landed on `vibe/lean-proof-strength-1d74d0` (this PR).
+- X5 targets `lean/SlicerWallWinding.lean`, which lives on the CLAIM-271 branch `vibe/lean-wall-winding-1d74d0` (PR #42, not yet merged); it was therefore delivered in place on that branch (commit `106fada`) to avoid a conflicting duplicate when both PRs merge. Ledger: CLAIM-276 addendum.
+- X6 gates all green: 16/16 modules `lean` exit 0, `lake build` green, `validate.sh` exit 0 (headless smoke env-blocked offline, pre-existing).

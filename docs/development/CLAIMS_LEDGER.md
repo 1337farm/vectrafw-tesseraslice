@@ -3525,3 +3525,16 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Verification**: pending — this entry reserves the work; VERIFIED addendum to follow with `lean`/`lake build` exit codes.
 **Depends**: CLAIM-271 (toolchain bootstrap)
 **Plan**: `docs/development/PLAN_2026-11-12_LEAN_PROOF_STRENGTH.md`
+
+#### CLAIM-276 addendum (2026-11-12): X1-X5 remediation executed and verified
+**Status**: VERIFIED
+**Files**: `lean/TesseraSliceSpec.lean`, `lean/SlicerMotion.lean`, `lean/SlicerWallWinding.lean` (X5 via PR #42 branch, commit `106fada`)
+**Evidence**:
+1. **X1 (`scanline_even_odd_parity_inside_segment`, was vacuous)**: restated hypothesis-free as the paired-crossing parity fact `(2*idx) % 2 = 0 ∧ (2*idx+1) % 2 = 1` (endpoints of the idx-th inside-window have opposite parities); proved by `constructor <;> omega`. Name pinned by `lean_formal_verification.rs:106` preserved.
+2. **X2 (`medial_axis_variable_width_coverage_exact`, was vacuous)**: `beadCoversCorridor` redefined as pointwise coverage `∀ p, 0 ≤ p ≤ width → |2p - width| ≤ bead_w` (doubled coords, no division); theorem upgraded to the exact iff `beadCoversCorridor c bead_w ↔ c.width ≤ bead_w` (⇐ bounds every corridor point from the axis; ⇒ shows an under-width bead leaves the wall `p = 0` uncovered). Pinned name at `lean_formal_verification.rs:107` preserved.
+3. **X3 (`curvature_bounded_feedrate_prevents_centripetal_overshoot`, was vacuous)**: restated monotone — bounding `v²κ ≤ a_max` at speed `v` bounds every slower speed `v' ≤ v` (`Nat.mul_le_mul` chain); added concrete pin `centripetal_pin : centripetalAcc 3 5 = 45`. Pinned name at `lean_formal_verification.rs:109` preserved.
+4. **X4 (`lean/SlicerMotion.lean`)**: vacuous `exit_speed_bounded` replaced by `lookahead_chain_feasible` (energy feasibility composes across consecutive segments — the backward-propagation invariant); dimensionally broken `peakSpeed` (speed vs speed² mix) replaced by `peakSpeedSq = min (vMax*vMax) (v0*v0 + 2*a*s)` with both bounds `peakSpeedSq_le_vMax_sq` and `peakSpeedSq_le_reachable`. Neither old name was pinned by the Rust gate (checked: only the three TesseraSliceSpec names above are pinned).
+5. **X5 (`lean/SlicerWallWinding.lean`, delivered on PR #42 head branch `vibe/lean-wall-winding-1d74d0`, commit `106fada`)**: new `lastOf`/`headFallback`/`chainSum` machinery (`lastOf_append`, `headFallback_append_single`, `headFallback_reverse`, `chainSum_append`, `loopArea_eq_chainSum`, `loopArea_append_single`, `signedArea2_append_single`, `signedArea2_reverse_snoc`) culminating in `signedArea2_reverse_flips : signedArea2 ring.reverse = -signedArea2 ring` (grounds `ensureWinding`), plus the converse classifier `hole_not_outer`.
+6. **Axiom purity**: `#print axioms` on all 9 new SlicerWallWinding theorems → only `propext`/`Quot.sound` (one axiom-free); zero `sorryAx` anywhere.
+7. **Gates**: `lean` exit 0 on all 16 modules (15 on this branch + SlicerWallWinding on the PR #42 branch), 0 new warnings; `lake build` green (18 jobs on PR #42 branch, 17 jobs targeted here); `sh tools/validate.sh` exit 0 (headless-smoke step env-blocked on Playwright node_modules, offline host — pre-existing, unrelated).
+**Deferred** (plan §4): F4 executable Lean↔Rust contract tests (no crates.io network on this host); P2 items.
