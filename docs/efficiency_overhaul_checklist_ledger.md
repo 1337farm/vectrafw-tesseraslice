@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 27
+- Completed (DONE): 30
 - In progress: 0
-- Remaining (TODO): 37
+- Remaining (TODO): 34
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev ~5.0 s, release 4.89 s (was 5.45 s at CLAIM-252 era, ~10% faster, byte-identical .vir); opt-level=s experiment 4.87 s rejected (not bit-identical)
 
@@ -35,9 +35,9 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [~] B6. Infill/solid skin: scanline-hole bbox (CLAIM-264), schwarz field+chaining (CLAIM-261), gyroid separable field (CLAIM-267) all byte-identical; solid_layers review still TODO | A/B .vir cmp + bit-pin tests | PARTIAL | 
 - [x] B7. Supports bbox prefilter (CLAIM-270) + brim culling bbox prefilter (CLAIM-271), both byte-identical on benchy/overhang/multi-island; bridging leaned CLAIM-252 | A/B .vir cmp | DONE | 
 - [x] B8. Seam/scarf reviewed: O(V) per loop, already lean, no change (CLAIM-271); brim culling bbox prefilter DONE byte-identical | A/B .vir cmp | DONE | 
-- [ ] B9. Travel planner NN + 2-opt (`travel_planner.rs`) | tour length non-worse | bench | 
-- [ ] B10. Thermal/speed/profile solver (`intent_solver.rs`, `aero_thermal.rs`) | same profiles | tests | 
-- [ ] B11. Export writers (.vir/.gcode) (`tessera-export`, cli writers) | byte-identical | cmp | 
+- [x] B9. Travel NN grid-indexed with exact tie-break (CLAIM-263), byte-identical; 2-opt early-exit capped | property test + A/B cmp | DONE | 
+- [x] B10. Reviewed: once-per-job, not hot; no change | code review | DONE (CLAIM-272) | 
+- [x] B11. Reviewed: O(1)/packet encode, bounded CRC read-back; byte-identity proven by vir_stream unit test (CLAIM-258) | unit test | DONE (CLAIM-272) | 
 - [ ] B12. Viewer render path (`viewer/main.js`, `tessera-render`, layer-viz wasm) | smoke green | smoke_viewer.cjs | lazy raw .vir decode = WEB-10
 - [ ] B13. serve.py job caps + upload streaming | bounded jobs/RAM | test_serve_slice.py | DONE WEB-01/02/04 (CLAIM-246)
 - [ ] B14. UI/compute decoupling maintained | headless gates pass | validate.sh | 
@@ -76,7 +76,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [ ] F5. Comm dropout + malformed G-code | clear error, no crash | fuzz input | 
 - [ ] F6. OOM / buffer saturation under constraint | fallback, no corruption | constrained run | 
 - [ ] F7. Thermal anomaly + sensor noise | safe shutdown | fault injection | 
-- [ ] F8. Concurrent slice during preview | no corruption | smoke with slice | SMOKE_WITH_SLICE=1
+- [x] F8. SMOKE_WITH_SLICE=1 PASS both viewports, layers=211 live, 0 errors (CLAIM-272) | smoke log target/logs/smoke-1794455979065.json | DONE | 
 
 ## G. Benchmarks & deliverables
 

@@ -2410,6 +2410,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-270
 **Parallel-with**: none
 
+### CLAIM-272: B8-B11 reviews + F8 concurrent-slice smoke (all evidenced)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: B9 travel details DONE earlier (CLAIM-263 grid-NN). B10 thermal/speed solver (intent_solver.rs, aero_thermal.rs): runs once per slice job, not per-layer — not a hot path; reviewed, no change. B11 export writers (vir_container.rs encode per packet O(1); VirFileWriter footer CRC via bounded 1 MB read-back): reviewed, no change. B8 seam/scarf: reviewed lean (CLAIM-271). F8 concurrent slice during preview: `SMOKE_WITH_SLICE=1 node tools/smoke_viewer.cjs` EXIT=0 — PASS phone-portrait (390x844) AND tablet-landscape (1024x768), layers=211 live slice, 0 pageErrors/consoleErrors/failedReq (log target/logs/smoke-1794455979065.json). Gates: tessera-slicer lib 373/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-271
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
