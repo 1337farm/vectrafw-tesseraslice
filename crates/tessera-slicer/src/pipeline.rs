@@ -2016,10 +2016,34 @@ impl TesseraStreamingPipeline {
                 // Collision gate for hole walls on layer 0 and upper layers: prevent overlapping adjacent letter boundaries or perimeter walls
                 if is_hole {
                     let mut collides_with_prior_hole = false;
+                    // LEAN: bead bboxes. Segments cannot properly intersect when their
+                    // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
+                    // bbox overlap — identical collision decisions (exact prefilter).
+                    let bead_bb = crate::polygon_clipper::contour_bbox_mm(&crate::mesh_slicer::PolygonContour2D {
+                        vertices: bead
+                            .vertices
+                            .iter()
+                            .map(|v| [v.x, v.y])
+                            .collect(),
+                        signed_area_mm2: 0.0,
+                    });
                     for (id, m) in &self.world.perimeters {
                         if m.layer_index == layer_index && m.concentric_ring_index < 128 {
                             if let Some(existing) = self.world.beads.get(id) {
                                 if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
+                                    let ex_bb = crate::polygon_clipper::contour_bbox_mm(&crate::mesh_slicer::PolygonContour2D {
+                                        vertices: existing
+                                            .vertices
+                                            .iter()
+                                            .map(|v| [v.x, v.y])
+                                            .collect(),
+                                        signed_area_mm2: 0.0,
+                                    });
+                                    if let (Some([ax0, ay0, ax1, ay1]), Some([bx0, by0, bx1, by1])) = (bead_bb, ex_bb) {
+                                        if ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0 {
+                                            continue;
+                                        }
+                                    }
                                     for sw in 0..existing.vertices.len().saturating_sub(1) {
                                         let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
                                         let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];

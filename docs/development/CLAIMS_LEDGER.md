@@ -2351,6 +2351,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-264
 **Parallel-with**: none
 
+### CLAIM-266: hole-wall collision gate bbox prefilter (exact, byte-identical .vir)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/pipeline.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: The layer-0 hole-wall collision gate compared every new hole bead against every prior hole bead segment-by-segment (O(H^2 x seg^2)). Now computes both beads' bboxes and skips the segment tests on disjoint bboxes — segments cannot properly intersect across disjoint bboxes, so collision decisions are identical. Benchy A/B (base 6f1e9f9): .vir BYTE-IDENTICAL (10 161 808 B), wall 4.99 -> 4.99 s, RSS 14.5 MB (benchy hole count per layer is small; win is asymptotic on text-heavy layers). Gates: tessera-slicer lib 372/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-265
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
