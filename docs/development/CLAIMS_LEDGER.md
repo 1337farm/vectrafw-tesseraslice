@@ -2464,6 +2464,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-276
 **Parallel-with**: none
 
+### CLAIM-278: C6 static-buffer map review — no oversized statics found, no change
+**Status**: VERIFIED (review complete)
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Measured struct sizes via a size probe: TrajectorySegment 128 B -> ipc ring 256 = 32 KB static; VectraIrQuinticSplinePacket 108 B -> packet ring 256 = 27 KB; SLIDING_WINDOW_LAYERS=16 is the behavioral eviction window (kept); TESSERA_ECS_ARENA_BASE/SIZE (0x4500_0000, 16 MB) is the T113 physical DDR map constant (hardware_map.rs:31-32), not a host static. Host-side slicer working set is heap and bounded by the contour-ring + incremental .vir streaming (benchy peak RSS 14.5 MB, CLAIM-255/258). Nothing to downsize without behavior change. Checklist 46/64 DONE.
+**Depends**: CLAIM-277
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

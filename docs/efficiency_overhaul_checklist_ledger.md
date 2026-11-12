@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 45
+- Completed (DONE): 46
 - In progress: 0
-- Remaining (TODO): 19
+- Remaining (TODO): 18
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
@@ -52,7 +52,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] C3. Vendor audit DONE: viewer/vendor = three.core.js (1.47 MB) + three.module.js (0.64 MB) + single addon OrbitControls (48 KB) — already minimal; subsetting core is not render-bit-safe without pixel-equivalence tooling | du + importmap audit | DONE 2026-11-11, no change | 
 - [x] C4. Slicer peak-RAM reduction: contour ring window (33.0→32.6 MB) + incremental .vir file writes (→14.5 MB benchy peak RSS, -56%) | rusage A/B + byte-identity unit test | DONE CLAIM-255/258 | 
 - [x] C5. Firmware baselines ALL targets (release `size`): mainboard thumbv7em text 3164+data 416+bss 0 (flash ~3.6 KB, RAM 416 B); toolhead thumbv7em text 4052+data 104+bss 152 (flash ~4.2 KB, RAM 256 B); host armv7a text 12160+bss 360640 (flash 152 608 B, RAM ~352 KB). Total firmware flash ~160 KB | size(1) per target | DONE 2026-11-11 (toolhead E0061 call-site fixed to ThermalInputs API) | 
-- [ ] C6. Downsize static buffers/queues (ecs_world window, ipc ring) | smaller statics | map review | 
+- [x] C6. Static-buffer map review DONE: ipc TrajectorySegment ring 256x128 B = 32 KB; packet ring 256x108 B = 27 KB; SLIDING_WINDOW_LAYERS=16 eviction window (behavioral, kept); TESSERA_ECS_ARENA 16 MB is a T113 physical DDR map constant, not a host static — host working set bounded by streaming (benchy RSS 14.5 MB measured). No oversized statics found; no change | size probe + hardware_map.rs | DONE (CLAIM-278) | 
 
 ## D. CPU / speed
 
