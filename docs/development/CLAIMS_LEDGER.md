@@ -2295,6 +2295,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-215 closure: encode_bead_to_vectra_ir_splines profiled — NOT a hotspot (measured, no change)
+**Status**: VERIFIED (measured; optimization premise disproven)
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: none (measurement only), `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Micro-bench of `encode_bead_to_vectra_ir_splines` (closed loop, n verts): 8v=0.011 ms, 32v=0.036, 128v=0.140, 512v=0.620, 2048v=3.956 — linear ~1.1-1.9 us/vert, ~3.6 us/packet. Benchy: 76 840 packets -> ~0.3 s of the 5.0 s dev slice, so encode is ~6% of slice time, not the hot path. Per-layer profile (VECTRA_PROFILE instrumentation, since reverted): 210 layers, mean 16 ms, peak 62 ms at dense mid-layers (L26-36), sum ~3.4 s — the cost is in the per-layer geometry passes (offset/clip/contain), not the encoder. No code change; instrumentation reverted (git checkout). Remaining slicer perf candidates: travel NN O(n^2) (SLC-10, needs exact tie-break replication for byte-identity) and per-layer clip passes.
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
