@@ -3323,3 +3323,17 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 5. **Where the remaining time really is**: 506 probes × ~150 scanlines × 17 samples ≈ 1.3 M `point_in_solid_parity` queries per benchy slice. Every sound lever left (fewer angle probes, coarser `sample_step`, fewer chord samples) changes the span set, i.e. changes `.vir`. **Q5 is therefore blocked by the byte-identity bar, not by cleverness.**
 **Options for whoever takes it**: (a) accept a documented output change and measure the quality/cost trade (fewer samples = different bridge geometry, needs a bead-coverage and strength argument, plus re-pinning the md5); (b) build an *exact* overhang classification at the caller so islands with no unsupported chord are never probed at all — but the classification is the same computation as one probe, so the win only comes from sharing it across the four angles, which `prev_parity` already does.
 
+
+---
+
+### CLAIM-279: Q1 incremental-CRC analysis (deprioritized with proof) + post-CLAIM-276 doc sync
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: VIBE
+**Files**: `docs/development/AUTOPILOT_PLAN_2026-11-12.md`, `WORK_LOG.md`, `docs/development/CLAIMS_LEDGER.md`
+**Evidence**:
+1. **Q1 analysis**: the container CRC covers header || table || packets || footer magic in file order, but the header (final packet_count) and layer table are only known at `VirFileWriter::finish`, after the packets were streamed (writer lives in `crates/vectra-cli/src/lib.rs`, not tessera-export). CRC-32C is order-dependent, so a running checksum folded in write order cannot be byte-identical; an exact incremental footer CRC requires GF(2) `crc32c_combine` (~70 lines, proven by `streaming_vir_file_matches_in_memory_container`). The read-back is page-cached sequential I/O over a bounded 1 MB buffer with flat RSS (14.5 MB, CLAIM-258), so the expected win is single-digit ms. Verdict recorded in the plan: deprioritized unless an owner wants the combine; effort goes to Q2/Q3 instead.
+2. **WORK_LOG synced**: LIVE-01 Next bullet now records the resolution (all 360 points were Support-role, off-part by design; role-aware gate green).
+3. **Plan queue updated**: Q2 is the top pick (front-end stage buckets, ~700 ms uninstrumented); Q3/Q4 unblocked (`pipeline.rs` free); Q5 blocked by the byte-identity bar pending an owner decision (a: documented output change, b: shelve for byte-identity-safe parallelism work).
+**Depends**: CLAIM-276, CLAIM-277, CLAIM-278
+**Parallel-with**: docs-only; Q2/Q3/Q4 remain UNCLAIMED for gate-capable agents
