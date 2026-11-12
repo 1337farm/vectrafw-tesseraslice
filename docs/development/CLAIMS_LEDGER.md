@@ -3526,7 +3526,7 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Depends**: CLAIM-271 (toolchain bootstrap)
 **Plan**: `docs/development/PLAN_2026-11-12_LEAN_PROOF_STRENGTH.md`
 
-#### CLAIM-276 addendum (2026-11-12): X1-X5 remediation executed and verified
+#### CLAIM-279 addendum (2026-11-12): X1-X5 remediation executed and verified
 **Status**: VERIFIED
 **Files**: `lean/TesseraSliceSpec.lean`, `lean/SlicerMotion.lean`, `lean/SlicerWallWinding.lean` (X5 via PR #42 branch, commit `106fada`)
 **Evidence**:
