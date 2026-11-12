@@ -34,9 +34,9 @@ Centralized work tracking for team members who prefer async coordination over me
   P0 CLAIM-276 OOB emit → P1 bridge spans (53.2% of instrumented benchy) → P2 append-only reconciliation of
   stale CLAIM-210..218 → P3 local playwright for `tools/validate.sh`.
 
-- Bridge scan is still 52% of instrumented time: an "island fully supported" early-out must reproduce the exact chord-sample lattice to keep `.vir` identical.
+- Bridge scan is 53% of instrumented time and is the owner-picked next target (Dan, 2026-11-12): first attempt an exact zero-crossing scanline skip on the parity index's Y-band edge index (byte-identical; design in the autopilot plan Q5), then a documented output change if the exact skip measures small (coarser `sample_step`, re-pinned md5, span-overestimate quality argument).
 - ~700 ms of benchy wall time sits outside the instrumented passes (mesh slicing, DAG sort, support/brick/scarf/fins, `.vir` streaming): needs a slicer front-end bucket before it can be tuned.
-- B1 = cross-layer multiwall ring cache; B3 = consolidate the per-pass spatial indexes into one shared per-layer index; C2/C1 = deterministic parallelism (contour/geometry overlap, then frontier-scheduled per-island work over the print-order DAG).
+- B1 = cross-layer multiwall ring cache; B3 = consolidate the per-pass spatial indexes into one shared per-layer index. Deterministic parallelism (C2/C1) is dropped: the deployment target exposes a single core (Dan, 2026-11-12).
 - CLAIM-276 FIXED (addendum in the ledger): the 360 "out-of-bounds" points were all `Support::OrganicTree`
   (12 beads, worst 1.911 mm) — `pipeline.rs:2961` deliberately leaves roles 6/8/9/10 unclamped because they are
   off-part by design, so the gate was wrong, not the slicer. Gate is now role-aware (0.41 mm for model roles,
