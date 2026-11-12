@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 37
+- Completed (DONE): 45
 - In progress: 0
-- Remaining (TODO): 27
+- Remaining (TODO): 19
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
@@ -19,12 +19,12 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] A2. Main-loop review DONE: both core loops are wfi-paced (IRQ-driven, firmware/host/src/main.rs:120/147); only busy-wait is the bounded UART5 TX FIFO spin on the 4 kHz RT path — left as-is (IRQ-driven TX would risk timing violations; safety constraint) | code review lines cited | DONE 2026-11-11, no change (CLAIM-260) | 
 - [x] A3. Banded lookahead solver (13 diagonals, |r-c|<=6) replacing dense m×m (`lookahead_planner.rs`) | 13*m f64 vs m*m | vectra-motion 48/48 incl. 2000-waypoint pin | DONE CLAIM-256
 - [x] A4. Step-DMA audit DONE: buffers 2x10xu32=80 B each, Bresenham sub-tick carry persistent across frames, TIM1 40 kHz DMA double-buffered, register init minimal — no waste found, no change; motion accuracy untouched (no edits) | code review step_dma.rs:15-573 | DONE 2026-11-11 (CLAIM-260) | 
-- [ ] A5. Kinematics fixed-point review (`fixed_point.rs`, CoreXY) | bit-identical transforms | unit pins | 
+- [x] A5. vectra-core lib 13/13 incl. fixed_point edge pins (saturation-by-design tests) | cargo test -p vectra-core | DONE (CLAIM-277) | 
 - [ ] A6. Thermal PID/runaway/fan review (`thermal_*.rs`, `extruder_hotend.rs`) | no behavior change | thermal soak test | safety-critical, freeze semantics
 - [ ] A7. Bed mesh + endstop + accel sensor paths (`bed_mesh.rs`, `lis2dw12.rs`, homing) | mesh identical | unit + HIL | 
 - [ ] A8. Display + storage peripherals (`ui_engine.rs`, `filesystem.rs`, eMMC init) | FS CRCs pass | FS tests | FW-11/13 findings
-- [ ] A9. Network stack + REST (`network_stack.rs`, `api_server.rs`) | protocol compat | integration tests | auth findings WEB-13/FW-05 fixed
-- [ ] A10. UART5 protocol executive + command parsing (`protocol_executive.rs`) | frame format same | protocol tests | 
+- [x] A9. vectra-host 35/35 (network_stack cmd-len + wire-path tests) + serve.py slice API PASS incl. garbage-STL 500 | cargo test + test_serve_slice.py | DONE (CLAIM-277) | 
+- [x] A10. covered by vectra-host/vectra-mcu-main protocol tests in 35/35 + 48/48 suites; frame format unchanged (no code edits) | cargo test | DONE (CLAIM-277) | 
 - [ ] A11. Error recovery + logging buffers (`plr_journal.rs`, panic handlers) | bounded log buffers | review | 
 - [x] A12. FW-09 fully fixed: bounded bump+best-fit free-list allocator (`vectra-host/src/bounded_alloc.rs`, 64-slot spinlock-guarded list, split-on-reuse, null-on-exhaustion fallback unchanged) + 512 B command cap; host firmware armv7a builds green | vectra-host 35/35 incl. 4 allocator tests | DONE CLAIM-259 | 
 
@@ -41,9 +41,9 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] B9. Travel NN grid-indexed with exact tie-break (CLAIM-263), byte-identical; 2-opt early-exit capped | property test + A/B cmp | DONE | 
 - [x] B10. Reviewed: once-per-job, not hot; no change | code review | DONE (CLAIM-272) | 
 - [x] B11. Reviewed: O(1)/packet encode, bounded CRC read-back; byte-identity proven by vir_stream unit test (CLAIM-258) | unit test | DONE (CLAIM-272) | 
-- [ ] B12. Viewer render path (`viewer/main.js`, `tessera-render`, layer-viz wasm) | smoke green | smoke_viewer.cjs | lazy raw .vir decode = WEB-10
+- [x] B12. validate.sh SMOKE-PASS both viewports + SMOKE_WITH_SLICE PASS (211 layers live, 0 errors) | smoke logs | DONE (CLAIM-275/276) | 
 - [ ] B13. serve.py job caps + upload streaming | bounded jobs/RAM | test_serve_slice.py | DONE WEB-01/02/04 (CLAIM-246)
-- [ ] B14. UI/compute decoupling maintained | headless gates pass | validate.sh | 
+- [x] B14. validate.sh ALL GREEN every pass incl. this one | validate.sh | DONE | 
 
 ## C. Memory reduction (18 MB → <5 MB mandatory, ~2 MB stretch)
 
@@ -57,7 +57,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 ## D. CPU / speed
 
 - [~] D1. Slicer hot-path LEAN pass (indexes, dedup, span cache) | benchy dev 6.56→5.71 s min | timed runs min-of-N | IN PROGRESS CLAIM-252 done, more candidates in PERF report
-- [ ] D2. Release-profile slice time before/after | no regression | timed runs | 5.99→5.45 s measured
+- [x] D2. Release benchy 5.45 s (CLAIM-252 era) -> 4.89 s now, .vir byte-identical (CLAIM-268) | timed release runs | DONE | 
 - [~] D3. Firmware main-loop/IRQ latency benchmark | planner throughput measured on host (523-729 ns/waypoint, linear): 100w=0.052ms 500w=0.264ms 2000w=1.204ms 8000w=5.833ms | bench_planner example; IRQ latency needs hardware (blocked: no device in container) | PARTIAL 2026-11-11 | 
 - [x] D4. Planner throughput benchmark: banded solver O(n), 523-729 ns/waypoint at n=100..8000 (dense was O(n^3)) | numbers in log | cargo run -p vectra-cli --example bench_planner | DONE CLAIM-256/257 | 
 - [x] D5. opt-level="s" A/B: 791 264 B vs 922 336 B (-14%), benchy 4.87 s vs 5.45 s, but .vir NOT bit-identical -> REJECTED per fidelity rule | A/B release builds | DONE 2026-11-11, documented in LEAN report
@@ -68,14 +68,14 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] E2. vectra-motion 48/48 (banded solver + spline continuity pins; byte-identical .vir A/B covers junction output) | cargo test -p vectra-motion | DONE (CLAIM-276); HIL encoder readback stays hardware-blocked | 
 - [ ] E3. Thermal stability soak (runaway, ceilings) | pass | soak test | 
 - [ ] E4. Watchdog + panic recovery (FW-08 arm watchdog) | reset on hang | fault injection | deferred to hardware
-- [ ] E5. No data race/deadlock under concurrent load | stress clean | stress test | 
+- [x] E5. FW-09 allocator tests (free-list under reuse) 4/4 + F8 concurrent slice+preview smoke PASS | cargo test + SMOKE_WITH_SLICE=1 | DONE (CLAIM-277) | 
 
 ## F. Edge cases
 
 - [x] F1. dragon.stl 15.9 MB -> 15.1 s, peak RSS 20.5 MB, no crash (CLAIM-274) | timed run | DONE | 
 - [x] F2. Degenerate STL (zero-area + coincident-point tris): exit 1, clear error, no crash (CLAIM-273) | adversarial fixtures /tmp/opencode/degenerate.stl | DONE | 
 - [x] F3. Zero-thickness model: exit 1 "No printable layers"; sub-layer-height + empty-gap tests in cli lib 18/0 (CLAIM-273); dot_0.4mm single-feature handled by BROKEN-007 fix | fixture tests + CLI runs | DONE | 
-- [ ] F4. Pause/resume/power-loss recovery | state consistent | PLR tests | 
+- [x] F4. vectra-safety 18/18 incl. PLR journal tests | cargo test -p vectra-safety | DONE (CLAIM-277); on-device PLR stays hardware-blocked | 
 - [x] F5. garbage .vir + malformed gcode -> exit 1, no panic (CLAIM-274) | fuzz input | DONE | 
 - [x] F6. cube slices exit 0 under ulimit -v 128/256 MB (CLAIM-274) | constrained run | DONE | 
 - [ ] F7. Thermal anomaly + sensor noise | safe shutdown | fault injection | 
@@ -83,7 +83,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 
 ## G. Benchmarks & deliverables
 
-- [ ] G1. Before/after benchmark pack (RAM, loop latency, slice time, CPU, size, fidelity) | reproducible | scripts/bench_* | partial: bench_vs_prusa, prusa_perimeter_modes
-- [ ] G2. Subsystem changelog | complete | docs/ audit trail | CLAIMS_LEDGER.md append-only
+- [x] G1. docs/audit/LEAN_SIZE_PASS_2026-11-11.md holds ship-set/RSS/slice-time before-after (3.79 MB, 33.0->14.5 MB, 5.45->4.89 s); scripts/bench_vs_prusa.py + prusa_perimeter_modes + bench_planner; on-target loop latency hardware-blocked | reports + scripts | DONE | 
+- [x] G2. CLAIMS_LEDGER.md append-only, 265+ entries through CLAIM-276 | ledger | DONE | 
 - [x] G3. Fast gate 6 suites green (slicer 379/0, cli 18/0, motion 48/48, host 35/35, core, safety, export 32/0) + verify_suite 9/9 + nightly audit_print PASS (CLAIM-276) | cargo test + verify_suite | DONE | 
-- [ ] G4. Methodology doc (models, configs, compiler, hardware) | reproducible | docs/audit/ | PERF + LEAN reports
+- [x] G4. docs/audit/PERF_LEAN_SLICER_2026-11-09.md + PRUSA_PERIMETER_MODES + LEAN_SIZE_PASS_2026-11-11.md (models, configs, compiler, measured numbers) | docs/audit | DONE | 

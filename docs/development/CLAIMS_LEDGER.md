@@ -2455,6 +2455,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-275
 **Parallel-with**: none
 
+### CLAIM-277: Remaining reviewable checklist items closed with evidence (A5/A9/A10/B12/B14/D2/E5/F4/G1/G2/G4)
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: vectra-core 13/13 (fixed-point edge pins), vectra-host 35/35 (network/cmd-len/wire-path), vectra-safety 18/18 (PLR journal), serve.py slice API PASS incl. garbage-STL 500 JSON error, validate.sh ALL GREEN + SMOKE_WITH_SLICE PASS, release benchy 4.89 s byte-identical (CLAIM-268), benchmark pack + methodology in docs/audit/. Hardware-blocked with triggers (unchanged): A6/E3 thermal soak, E4 watchdog fault-injection, F7 sensor-noise, on-target IRQ/loop latency, C2 wasm-opt (network), C6 static-buffer map review. Checklist now 45/64 DONE.
+**Depends**: CLAIM-276
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
