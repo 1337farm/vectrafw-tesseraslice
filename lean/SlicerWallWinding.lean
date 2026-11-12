@@ -104,9 +104,9 @@ theorem cw_rectangle_classifies :
     (the strict `> 0` / `< 0` guards are disjoint). -/
 theorem outer_not_hole (ring : List (Int × Int)) (h : isOuterContour ring = true) :
     isHoleContour ring = false := by
-  unfold isOuterContour isHoleContour at h ⊢
-  have hp : signedArea2 ring > 0 := decide_eq_true h
-  exact decide_eq_false (by omega)
+  simp only [isOuterContour, decide_eq_true_eq] at h
+  simp only [isHoleContour, decide_eq_false_iff_not]
+  omega
 
 /-- Zero-area contours (degenerate slivers) classify as neither outer nor
     hole — mirroring the `signed_area_mm2 <= 0.0` skip guard. -/

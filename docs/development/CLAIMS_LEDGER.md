@@ -3532,3 +3532,19 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 - `sh tools/validate.sh`: run post-edit (see WORK_LOG entry for result).
 - **BLOCKED (environment)**: `lean SlicerWallWinding.lean` / `lake build` NOT yet run — this sandbox has no Lean toolchain and no outbound network access (downloads blocked; elan cannot be installed). Proofs are authored conservatively in the established pure-core subset (`Int`, `omega`, `decide`, `simp`, structural recursion; no Mathlib). First action on a toolchain host: `export PATH=$HOME/.elan/bin:$PATH; cd lean; lean SlicerWallWinding.lean && lake build`, then flip this entry to VERIFIED with the exit-code evidence.
 **Depends**: FOLLOWUP-2026-11-10 task 2 (all other feature modules already landed)
+
+### CLAIM-271 ADDENDUM: VERIFIED — toolchain bootstrapped from GitHub releases, `lake build` green
+**Status**: VERIFIED (supersedes the CLAIMED status above; append-only addendum)
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `lean/SlicerWallWinding.lean`, `lean/lakefile.lean`, `lean/README.md`
+**Description**: Installed the pinned Lean toolchain directly from GitHub releases (no elan, no general network) and promoted the module:
+1. **Toolchain bootstrap** (method documented in `lean/README.md` § "Toolchain bootstrap from GitHub releases"): `gh release download v4.35.0 --repo leanprover/lean4 --pattern 'lean-4.35.0-linux.tar.zst'` (594,481,375 bytes), extracted to `~/lean-4.35.0-linux`, `bin` on PATH. `lean --version`: `Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)` — matches the `slicer_verify/lean-toolchain` pin exactly; `stable` resolves to v4.35.0 (tagged Latest).
+2. **Two proof fixes during first compile** (the expected value of a real type-check): `outer_not_hole` — `unfold ... at h ⊢` fails when a name is absent from one location (split the unfolds), and the `decide_eq_true`/`decide_eq_false` bridge was replaced with the core iff-lemmas `decide_eq_true_eq` / `decide_eq_false_iff_not` via `simp only`. Final: `lean SlicerWallWinding.lean` **exit 0, zero errors, zero warnings**.
+3. **`lakefile.lean`**: added `@[default_target]` to the spec lib so plain `lake build` works (previously "no targets specified and no default targets configured" warning, slated to become an error).
+**Verification**:
+- `lean SlicerWallWinding.lean`: exit 0, 0 sorry, 0 admit, 0 warnings.
+- All 16 modules (`TesseraSliceSpec` + 15 features incl. `SlicerWallWinding`): `lean <mod>.lean` exit 0 each (pre-existing linter warnings only in older modules).
+- `lake build` from clean `.lake/build`: **Build completed successfully (18 jobs)**, exit 0, `SlicerWallWinding` olean produced.
+- `gh api /rate_limit` diagnostic recorded: authenticated budget 15,000/hr (token valid); the intermittent 403s were the shared-IP unauthenticated 60/hr limit — root cause + fix (`export GH_TOKEN=$(gh auth token)` in the same shell) documented in `lean/README.md`.
+**Depends**: CLAIM-271
