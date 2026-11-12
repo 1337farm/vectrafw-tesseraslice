@@ -45,6 +45,19 @@ impl OverhangSupportPass {
         Self::new(CRITICAL_OVERHANG_NZ_THRESHOLD)
     }
 
+    /// Highest layer index that receives a support pillar for an overhang whose
+    /// lowest point sits at `z_min_mm`: `floor(z_min / h) - 1`, saturating at 0.
+    ///
+    /// Public seam for the Lean↔Rust contract bridge (`lean_contract_bridge.rs`):
+    /// the Lean model `SlicerSupports.supportMaxLayer` must reproduce this value
+    /// exactly. `run_pass` iterates `0..support_max_layer(..)` with pillar z-level
+    /// `(l + 1) * layer_height_mm`, so pillars occupy z-levels `{h, .., (N-1)·h}` —
+    /// every layer strictly below the overhang.
+    #[inline]
+    pub fn support_max_layer(z_min_mm: f64, layer_height_mm: f64) -> u32 {
+        ((z_min_mm / layer_height_mm) as u32).saturating_sub(1)
+    }
+
     /// Computes the normalized $Z$ component of the face normal vector for triangle $(p_0, p_1, p_2)$.
     #[inline(always)]
     pub fn compute_triangle_normal_nz(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> f32 {
@@ -139,7 +152,7 @@ impl OverhangSupportPass {
             if !layer_height_mm.is_finite() || layer_height_mm <= 0.0 {
                 continue;
             }
-            let max_layer = ((z_min_mm / layer_height_mm) as u32).saturating_sub(1);
+            let max_layer = Self::support_max_layer(z_min_mm, layer_height_mm);
             if max_layer == 0 {
                 continue;
             }

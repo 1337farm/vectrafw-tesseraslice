@@ -3594,3 +3594,12 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Verification**: pending — VERIFIED addendum to follow with test exit codes.
 **Depends**: CLAIM-284, CLAIM-282
 **Plan**: `docs/development/PLAN_2026-11-12_PILLAR_SEAM_STITCH.md`
+
+#### CLAIM-285 addendum (2026-11-12): seam executed and verified
+**Status**: VERIFIED
+**Evidence**:
+1. **Seam**: `OverhangSupportPass::support_max_layer(z_min_mm, layer_height_mm)` added (`crates/tessera-slicer/src/overhang_support.rs`) containing the exact previous inline expression; `run_pass` now calls it (behavior-identical by construction — same expression, same `as u32` saturation, SLC-04 guard untouched upstream).
+2. **Bridge upgraded**: `support_pillar_layers` in `crates/vectra-cli/tests/lean_contract_bridge.rs` now calls the real `support_max_layer` for both pins (`supportMaxLayer_5000_228=20`, `supportMaxLayer_1000_4000=0`) instead of the formula mirror — editing `run_pass`'s layer math now fails the gate.
+3. **Gates**: `cargo test -p vectra-cli --test lean_contract_bridge` ok (debug + release); `cargo build -p tessera-slicer` clean; slicer `--lib overhang` 9/9 and `--lib support` 5/5 green; `lean_formal_verification` 5/5.
+4. **Findings recorded** (see CLAIMED entry): layer-index convention equivalent for all z>0 (Lean `l` = z-level, Rust loop index with `z=(l+1)·h`; Lean's `l=0` bed pin is model-only); `pillarPlacementOK` solid-collision gate remains spec-only in Rust — implementing it is an output change requiring owner sign-off.
+**Next**: SlicerWallWinding pins in the ContractDump once PR #42 merges (merge is policy-blocked for this session — owner action required).

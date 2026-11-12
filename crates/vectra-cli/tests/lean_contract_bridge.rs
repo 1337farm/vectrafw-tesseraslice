@@ -18,6 +18,7 @@ use tessera_slicer::bridging::{
     BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
 };
 use tessera_slicer::mesh_slicer::PolygonContour2D;
+use tessera_slicer::overhang_support::OverhangSupportPass;
 use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank};
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
@@ -336,12 +337,12 @@ fn motion_stop_distance(pins: &BTreeMap<String, String>) {
 }
 
 /// `supportMaxLayer`/`pillarOnLayer`/`pillarPlacementOK` (SlicerSupports) ↔
-/// the pillar layer formula executed by `overhang_support.rs`
-/// (`((z_min / h) as u32).saturating_sub(1)`); the collision gate conjunct is
-/// the same `!isSolid(l·h)` the pass must respect.
+/// `OverhangSupportPass::support_max_layer` (overhang_support.rs) — the real
+/// call, not a formula mirror; the collision gate conjunct is the same
+/// `!isSolid(l·h)` the pass must respect.
 fn support_pillar_layers(pins: &BTreeMap<String, String>) {
     let support_max_layer = |z_min_mm: f64, layer_height_mm: f64| -> u32 {
-        ((z_min_mm / layer_height_mm) as u32).saturating_sub(1)
+        OverhangSupportPass::support_max_layer(z_min_mm, layer_height_mm)
     };
     assert_eq!(
         support_max_layer(5.0, 0.228) as i64,
