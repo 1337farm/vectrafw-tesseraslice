@@ -17,7 +17,7 @@
 
 - Fast gate on touched crates before commit; push gate `sh tools/validate.sh` green; never commit red (AGENTS.md).
 - Byte-identity: any slicer change pastes `cmp` evidence (benchy `.vir` md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`, 10,161,808 bytes) plus the cube; byte-identity is per-binary, record rustc version + target.
-- No `pipeline.rs` edits while CLAIM-276 is CLAIMED.
+- `pipeline.rs` is free (CLAIM-276 closed as a gate fix); coordinate large refactors through the ledger before starting.
 - Ledger: claim before taking an item; paste evidence on VERIFIED; sync root `WORK_LOG.md` Active/Blocked/Next per batch.
 - Benchmarks: state the statistic (median or min-of-N); host fingerprints are recorded automatically.
 
@@ -49,13 +49,16 @@
 ### Q5. Bridge "island fully supported" early-out
 - Files: `bridging.rs`, Lean `SlicerBridging`.
 - Bridge scan is 52% of instrumented time. Skip the chord-sample lattice only when provably safe: bbox-disjoint contours contribute no crossings; the early-out must reproduce the exact chord-sample lattice semantics. Ship a Lean sufficiency pin plus an equivalence test in the style of `parity_index_matches_brute_force` (bridging.rs).
-- Status (2026-11-12, CLAIM-278 evidence): BLOCKED by the byte-identity bar. Two sound attempts were measured and reverted (scratch buffers: noise-level on this host; containment predicate: fires on 1 of 126 islands). Every remaining lever changes the span set, i.e. changes `.vir`. Needs an owner decision: (a) accept a documented output change (fewer samples, new md5, quality argument), or (b) shelve and spend the effort on Q2/Q3/Q4 and C2/C1 parallelism, which are byte-identity-safe.
+- Status (2026-11-12, CLAIM-278 evidence): two sound whole-island attempts were measured and reverted (scratch buffers: noise-level on this host; containment predicate: fires on 1 of 126 islands).
+- OWNER DECISION (Dan, 2026-11-12): proceed with the bridge scan; deterministic parallelism (Q7) is dropped (the deployment target exposes a single core). Q5 is now the top pick. Sequence:
+  1. **First attempt, EXACT (byte-identical): zero-crossing scanline skip.** In `collect_bridge_spans_indexed`, before the fine sample loop on each scanline, count previous-layer edges whose Y-band contains the scanline y and whose x-interval intersects the scanline's closed sample domain, using the Y-band edge index already inside the parity index. If the count is zero, even-odd parity is provably constant on that domain: evaluate `point_in_solid_parity` once at the first fine-lattice point and treat every fine sample as that value, skipping the remaining ~16 queries. If nonzero, run the existing loop unchanged. Bridge candidates sit over air, so crossing-free scanlines should dominate the 1.3 M queries per benchy slice (506 probes x ~150 scanlines x 17 samples). Exactness condition: zero edge crossings over the closed sample domain implies constant parity; the band semantics must match `point_in_solid_parity` including on-edge degeneracy. Pin with a `debug_assert` full-lattice re-run (the pattern CLAIM-278 already used) plus a property test vs brute force, then paste `cmp` evidence with the benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` unchanged.
+  2. **Fallback, documented output change (only if the exact skip measures small):** double `sample_step` (or halve scanline density) on the chord lattice, re-pin the benchy md5, and paste a quality argument: coarser sampling detects the solid-to-air transition at most one step late per side, so spans overestimate by at most 2 x step; bridges stay anchored in solid and the sag penalty (delta proportional to L^4) is bounded by that overestimate. Record the new md5 in the ledger and sync WORK_LOG.
 
 ### Q6. B3: shared per-layer spatial index (after CLAIM-276)
 - Consolidate the per-pass index/prefilter structures (bridging parity grid + Y-band edges, multiwall `PolygonEdgeBands`, the CLAIM-261..271 prefilters) into one `LayerSpatialIndex` per layer; migrate one pass at a time, each step `cmp`-gated.
 
-### Q7. C2 then C1: deterministic parallelism (last; after a purity audit)
-- C2: overlap contour production (`slice_vslab_layer`) with the geometry passes via a bounded worker + fixed merge order. C1: frontier-scheduled per-island work over the print-order DAG. Both must be schedule-independent in output; Amdahl note: ~3x wall needs ~89% parallelizable.
+### Q7. C2/C1 deterministic parallelism — DROPPED (owner decision, Dan, 2026-11-12)
+- The deployment target exposes a single core, so deterministic parallelism is out of scope for this queue; the sequential pipeline is the correct shape for the hardware. Revisit only if the deployment target changes.
 
 ### Q8. Housekeeping
 - Re-pin the exact `vectra-cli` test count (17/17 vs 18/0 recorded in different entries) in the next ledger evidence paste.
