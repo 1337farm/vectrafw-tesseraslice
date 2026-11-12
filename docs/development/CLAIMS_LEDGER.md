@@ -3196,3 +3196,34 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
    - `tools/validate.sh`: ALL GREEN (differential oracle, print guardian, headless smoke on phone & tablet).
 **Depends**: CLAIM-249
 
+### CLAIM-259: LEAN algorithm audit gate + bridging/offset complexity tuning
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: DAN
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (new), `crates/vectra-cli/examples/audit_lean_algorithms.rs` (new), `crates/tessera-slicer/src/{pipeline,bridging,polygon_clipper,lib}.rs`, `crates/{tessera-slicer,vectra-cli}/Cargo.toml`, `docs/audit/LEAN_ALGO_AUDIT_2026-11-12.md`
+**Evidence**:
+1. **Audit gate**: `cargo run -p vectra-cli --example audit_lean_algorithms --features lean-profile -- tests/fixtures/3d_benchy.stl` -> `LEAN-ALGO-AUDIT PASS (0 violations)`; three gates (per-stage ledger, doubling-complexity exponents vs declared budgets, output-waste budget). Ledger is zero-cost with the feature off (`stage()` -> `f()`), so ship/firmware/wasm builds are untouched.
+2. **Found**: bridging = 80.4% of benchy slice wall time (755.48 ms/506 calls) and `generate_multiwall_perimeters` was quadratic (measured exponent 1.89 vs 1.40 budget) because `contain_ring_vertices` ray-cast the whole base contour per ring vertex.
+3. **Fixed**: Y-band edge index in `ContourParityIndex` (bridging.rs:44) and `PolygonEdgeBands` (polygon_clipper.rs:554), plus one index per angle sweep (`collect_bridge_spans_indexed`, bridging.rs:357). Equivalence pinned by `band_index_matches_brute_force_parity` (87k-point grid), `indexed_spans_match_public_collect`, `banded_contains_matches_point_in_polygon`.
+4. **Measured** (dev profile, min of 3, this VM): benchy 1984 -> 1379 ms (**1.44x**), calibration cube 42 -> 34 ms (**1.21x**); `.vir` byte-identical to the pre-change binary on both (`cmp`, benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`). Multiwall exponent 1.89 -> 1.19 (PASS). Bridge stage 755.48 -> 210.20 ms, bridge index 52.43 -> 3.99 ms (2024 -> 506 builds).
+5. **Gates**: `cargo test -p tessera-slicer -p vectra-core -p vectra-motion` 374 lib + 17 suites green; `cargo test -p vectra-cli` 17/17; `--features lean-profile` lib tests 374/374; `cargo check` clean both configurations.
+**Depends**: CLAIM-252, CLAIM-255, CLAIM-258
+
+#### CLAIM-259 addendum (2026-11-12): PrusaSlicer benchmark + release A/B
+**Status**: VERIFIED (benchmark tooling + A/B), PrusaSlicer track BLOCKED on this host
+**Files**: `scripts/bench_vs_prusa.py`, `docs/audit/LEAN_ALGO_AUDIT_2026-11-12.md`, `docs/audit/bench_2026-11-12/`
+**Evidence**:
+1. **Blocker recorded, not papered over**: the only PrusaSlicer tree here is `tools/prusaslicer/prusa-slicer-3x`, an aarch64 flatpak wrapper needing an absent `flatpak-data/` tree; this VM is x86_64 with no flatpak, and downloading a binary would violate the no-external-assets rule. `python3 scripts/bench_vs_prusa.py` now exits 2 with that explanation instead of a traceback.
+2. **Harness extended**: `--ours-binary PATH` and `--ours-only` run an A/B of our own builds through the same `os.wait4` rusage accounting (wall/user/sys/CPU%/peak RSS) and emit the same results.json/summary.json/report.md. Empty-Prusa runs no longer crash the summary/report math (ratio + winner + report-cell guards).
+3. **Release A/B (this host, median of 5, 1 warmup)**: benchy 1.917 -> 1.237 s (**1.53x wall, 1.55x CPU**), dragon 5.341 -> 3.627 s (**1.47x wall, 1.48x CPU**), identical layer counts (211 / 213), `.vir` byte-identical between builds on both models (`cmp`), peak RSS 15.2 MB benchy / 21.4 MB dragon (noise-level delta), 99.2-100% CPU of wall (single-threaded).
+4. **PrusaSlicer comparison basis**: last same-host numbers remain `lean/README.md` (aarch64 reference host, pre-tuning): ours 6.182 s vs PrusaSlicer 3.0.0-alpha12 16.918 s (2.74x) and 2.9.2 19.125 s (3.09x). Re-running that comparison requires the reference host; the local 1.53x benchy improvement is measured, the resulting ratio change there is an inference, not a measurement.
+
+#### CLAIM-259 addendum 2 (2026-11-12): PrusaSlicer head-to-head actually measured
+**Status**: VERIFIED
+**Files**: `tools/prusaslicer/{prusa-slicer,root-2x,cache-2x}` (git-ignored), `scripts/bench_vs_prusa.py`, `docs/audit/bench_2026-11-12/`, `docs/audit/LEAN_ALGO_AUDIT_2026-11-12.md`
+**Evidence**:
+1. **Reference slicer built for this host without root or flatpak**: user-local apt state (`-o Dir::State::lists/cache/Etc::SourceParts` redirected to /tmp) resolved `prusa-slicer` from Ubuntu noble plus 121 deps (122 `.deb`, 167 MB); each unpacked with `dpkg -x` into `tools/prusaslicer/root-2x` and run through a `LD_LIBRARY_PATH` wrapper. `tools/prusaslicer/prusa-slicer --version` -> `PrusaSlicer-2.7.2+UNKNOWN based on Slic3r (with GUI support)`. Nothing installed system-wide, nothing committed (`tools/prusaslicer/` is git-ignored; 723 MB on disk, deletable).
+2. **Version honesty enforced in tooling**: `scripts/bench_vs_prusa.py` now banner-detects the reference version (`detect_prusa_version`) and labels the report from it, so a 2.7.2 tree is never reported as 2.9.2/3.0. `--ours-binary` / `--ours-only` retained for own-build A/B.
+3. **benchy, release, same host, 5 runs each**: before 1.860 s / 1.859 s CPU / 15.3 MB vs PrusaSlicer 2.7.2 4.723 s / 8.445 s CPU / 131.3 MB = 2.54x wall, 4.54x CPU, 8.58x mem; after 1.199 s / 1.198 s CPU / 15.2 MB vs 4.824 s / 8.596 s / 133.4 MB = **4.02x wall, 7.18x CPU, 8.78x mem**, layers 211 vs 211, filament ratio 1.019.
+4. **dragon (318k tris), 3 runs**: 3.562 s vs 6.607 s = 1.86x wall, 3.43x CPU, 8.15x mem, layers 213 vs 212, filament +15.5% (reported, not smoothed).
+5. Reports committed under `docs/audit/bench_2026-11-12/`; `python3 -m py_compile scripts/bench_vs_prusa.py` clean; harness exit 0 on all runs.

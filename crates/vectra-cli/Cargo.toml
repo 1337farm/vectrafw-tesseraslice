@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Vectra standalone CLI, closed-loop HIL simulator, UI renderer, and firmware packager"
 
+[features]
+# Host-side LEAN stage ledger used by `examples/audit_lean_algorithms.rs`.
+lean-profile = ["tessera-slicer/lean-profile"]
+
 [lib]
 name = "vectra_cli"
 path = "src/lib.rs"

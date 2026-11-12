@@ -1,0 +1,142 @@
+{
+  "env": {
+    "uname": "6.1.102 x86_64",
+    "cpu": "n/a",
+    "cores": 2,
+    "mem_total_gb": 3.8,
+    "vectra_bin": "/tmp/vectra-release-before (2026-11-12 03:03)",
+    "prusa": "/workspace/chats/d9514f637ccb8347fd6dbf83/tools/prusaslicer/prusa-slicer (banner-detected 2.7.2+UNKNOWN)",
+    "prusa_label": "prusaslicer-2.7.2+UNKNOWN",
+    "prusa_display": "PrusaSlicer 2.7.2+UNKNOWN",
+    "stl": "/workspace/chats/d9514f637ccb8347fd6dbf83/tests/fixtures/3d_benchy.stl (11285384 bytes)",
+    "intent": "supportless, fast prototype, structural",
+    "prusa_ini": "scripts/benchy_matched_prusa.ini",
+    "run_date": "2026-11-12",
+    "commands": {
+      "ours": [
+        "/tmp/vectra-release-before",
+        "slice",
+        "/workspace/chats/d9514f637ccb8347fd6dbf83/tests/fixtures/3d_benchy.stl",
+        "<out>.vir",
+        "supportless, fast prototype, structural"
+      ],
+      "prusa": [
+        "/workspace/chats/d9514f637ccb8347fd6dbf83/tools/prusaslicer/prusa-slicer",
+        "--export-gcode",
+        "--load",
+        "/workspace/chats/d9514f637ccb8347fd6dbf83/scripts/benchy_matched_prusa.ini",
+        "-o",
+        "<out>.gcode",
+        "/workspace/chats/d9514f637ccb8347fd6dbf83/tests/fixtures/3d_benchy.stl"
+      ]
+    }
+  },
+  "runs_per_slicer": 5,
+  "stats": {
+    "ours": {
+      "wall_s": {
+        "min": 1.858,
+        "max": 1.88,
+        "mean": 1.864,
+        "median": 1.86
+      },
+      "user_s": {
+        "min": 1.598,
+        "max": 1.646,
+        "mean": 1.624,
+        "median": 1.631
+      },
+      "sys_s": {
+        "min": 0.212,
+        "max": 0.26,
+        "mean": 0.239,
+        "median": 0.248
+      },
+      "cpu_s": {
+        "min": 1.858,
+        "max": 1.879,
+        "mean": 1.863,
+        "median": 1.859
+      },
+      "cpu_pct_of_wall": {
+        "min": 99.9,
+        "max": 100.0,
+        "mean": 99.96,
+        "median": 100.0
+      },
+      "maxrss_mb": {
+        "min": 15.3,
+        "max": 15.3,
+        "mean": 15.3,
+        "median": 15.3
+      }
+    },
+    "prusa": {
+      "wall_s": {
+        "min": 4.701,
+        "max": 4.835,
+        "mean": 4.738,
+        "median": 4.723
+      },
+      "user_s": {
+        "min": 8.229,
+        "max": 8.446,
+        "mean": 8.302,
+        "median": 8.278
+      },
+      "sys_s": {
+        "min": 0.132,
+        "max": 0.205,
+        "mean": 0.177,
+        "median": 0.18
+      },
+      "cpu_s": {
+        "min": 8.418,
+        "max": 8.652,
+        "mean": 8.479,
+        "median": 8.445
+      },
+      "cpu_pct_of_wall": {
+        "min": 178.7,
+        "max": 179.2,
+        "mean": 178.98,
+        "median": 179.0
+      },
+      "maxrss_mb": {
+        "min": 128.6,
+        "max": 132.6,
+        "mean": 131.1,
+        "median": 131.3
+      }
+    }
+  },
+  "ours_output": {
+    "triangles": 225706,
+    "layers": 211,
+    "spline_packets": null,
+    "total_time_s": 1303.8,
+    "filament_m": 4.69,
+    "filament_g": 14.0,
+    "vir_bytes": 10161808
+  },
+  "prusa_output": {
+    "layers": 211,
+    "ext_filament_mm": 4604.7,
+    "extrusion_path_mm": 114810.0,
+    "travel_mm": 21341.9,
+    "filament_mm_comment": 4604.73,
+    "time_est_str": "1h 19m 9s",
+    "gcode_bytes": 2906313
+  },
+  "ratios": {
+    "wall_s_ours_over_prusa": 0.394,
+    "wall_s_prusa_over_ours": 2.539,
+    "cpu_s_ours_over_prusa": 0.22,
+    "cpu_s_prusa_over_ours": 4.543,
+    "maxrss_mb_ours_over_prusa": 0.117,
+    "maxrss_mb_prusa_over_ours": 8.582,
+    "layers_ours_over_prusa": 1.0,
+    "filament_mm_ours_over_prusa": 1.019
+  },
+  "all_runs_exit0": true
+}

@@ -1,0 +1,101 @@
+{
+  "env": {
+    "uname": "6.1.102 x86_64",
+    "cpu": "n/a",
+    "cores": 2,
+    "mem_total_gb": 3.8,
+    "vectra_bin": "/tmp/vectra-release-after (ours-only, 2026-11-12 03:03)",
+    "prusa": "not run (--ours-only: A/B of our own builds with identical rusage methodology)",
+    "prusa_label": "prusa-not-run",
+    "prusa_display": "PrusaSlicer (not run)",
+    "stl": "/workspace/chats/d9514f637ccb8347fd6dbf83/tests/fixtures/benchmark_models/dragon.stl (15923084 bytes)",
+    "intent": "supportless, fast prototype, structural",
+    "prusa_ini": "n/a (--ours-only)",
+    "run_date": "2026-11-12",
+    "commands": {
+      "ours": [
+        "/tmp/vectra-release-after",
+        "slice",
+        "/workspace/chats/d9514f637ccb8347fd6dbf83/tests/fixtures/benchmark_models/dragon.stl",
+        "<out>.vir",
+        "supportless, fast prototype, structural"
+      ]
+    }
+  },
+  "runs_per_slicer": 5,
+  "stats": {
+    "ours": {
+      "wall_s": {
+        "min": 3.654,
+        "max": 3.791,
+        "mean": 3.697,
+        "median": 3.682
+      },
+      "user_s": {
+        "min": 2.609,
+        "max": 2.692,
+        "mean": 2.651,
+        "median": 2.66
+      },
+      "sys_s": {
+        "min": 0.992,
+        "max": 1.033,
+        "mean": 1.008,
+        "median": 1.0
+      },
+      "cpu_s": {
+        "min": 3.625,
+        "max": 3.725,
+        "mean": 3.658,
+        "median": 3.652
+      },
+      "cpu_pct_of_wall": {
+        "min": 98.3,
+        "max": 99.2,
+        "mean": 98.98,
+        "median": 99.2
+      },
+      "maxrss_mb": {
+        "min": 21.3,
+        "max": 21.4,
+        "mean": 21.32,
+        "median": 21.3
+      }
+    },
+    "prusa": {}
+  },
+  "ours_output": {
+    "triangles": 318460,
+    "layers": 213,
+    "spline_packets": null,
+    "total_time_s": 2108.1,
+    "filament_m": 5.71,
+    "filament_g": 17.03,
+    "vir_bytes": 38593748
+  },
+  "prusa_output": {
+    "layers": {
+      "varies": []
+    },
+    "ext_filament_mm": {
+      "varies": []
+    },
+    "extrusion_path_mm": {
+      "varies": []
+    },
+    "travel_mm": {
+      "varies": []
+    },
+    "filament_mm_comment": {
+      "varies": []
+    },
+    "time_est_str": {
+      "varies": []
+    },
+    "gcode_bytes": {
+      "varies": []
+    }
+  },
+  "ratios": {},
+  "all_runs_exit0": true
+}

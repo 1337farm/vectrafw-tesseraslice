@@ -539,6 +539,80 @@ fn validate_offset_contour(
 /// (missing walls, user-reported for L25/45/47) whose only correct repair is at
 /// this generating pass (AGENTS.md: fix at the generating pass). Minimal,
 /// regression-tested below; veto semantics untouched.
+/// Y-band edge index for repeated point-in-polygon queries against one contour.
+///
+/// `contain_ring_vertices` asks "is this vertex inside the base contour?" for every
+/// vertex of every ring, which is O(ring verts x base verts) with the plain
+/// [`point_in_polygon_vertices`] call — measured at exponent 1.89 (quadratic) by
+/// `audit_lean_algorithms`. Bucketing edges by their Y span makes each query cost
+/// only the edges that span the query's Y.
+///
+/// The answer is identical to [`point_in_polygon_vertices`]: edges are stored in the
+/// same `(pts[i], pts[i - 1])` order and evaluated with the same predicate, so the
+/// crossing toggles — and hence the parity — match exactly.
+/// `banded_contains_matches_point_in_polygon` pins it.
+struct PolygonEdgeBands {
+    edges: Vec<([f64; 2], [f64; 2])>,
+    band_min_y: f64,
+    band_h: f64,
+    bands: Vec<Vec<u32>>,
+}
+
+impl PolygonEdgeBands {
+    fn new(pts: &[[f64; 2]]) -> Self {
+        let n = pts.len();
+        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(n);
+        if n >= 3 {
+            let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+            for i in 0..n {
+                let a = pts[i];
+                let b = pts[if i == 0 { n - 1 } else { i - 1 }];
+                if a[0] == b[0] && a[1] == b[1] {
+                    continue;
+                }
+                min_y = min_y.min(a[1]).min(b[1]);
+                max_y = max_y.max(a[1]).max(b[1]);
+                edges.push((a, b));
+            }
+            if !edges.is_empty() {
+                let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+                let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+                let mut bands: Vec<Vec<u32>> = vec![Vec::new(); band_count];
+                for (i, (a, b)) in edges.iter().enumerate() {
+                    let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
+                    let hi = (((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize;
+                    for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
+                        band.push(i as u32);
+                    }
+                }
+                return Self { edges, band_min_y: min_y, band_h, bands };
+            }
+        }
+        Self { edges, band_min_y: 0.0, band_h: 1.0, bands: Vec::new() }
+    }
+
+    #[inline]
+    fn contains(&self, px: f64, py: f64) -> bool {
+        if self.bands.is_empty() {
+            return false;
+        }
+        let band = ((py - self.band_min_y) / self.band_h) as isize;
+        if band < 0 || band as usize >= self.bands.len() {
+            return false;
+        }
+        let mut crossings = 0usize;
+        for &idx in &self.bands[band as usize] {
+            let (a, b) = self.edges[idx as usize];
+            let (xi, yi) = (a[0], a[1]);
+            let (xj, yj) = (b[0], b[1]);
+            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi) {
+                crossings += 1;
+            }
+        }
+        crossings % 2 == 1
+    }
+}
+
 fn contain_ring_vertices(
     poly: &PolygonContour2D,
     base: &PolygonContour2D,
@@ -553,6 +627,9 @@ fn contain_ring_vertices(
     // Both decisions are exactly equivalent (byte-identical output).
     let bb = contour_bbox_mm(base);
     let mut kept: Vec<[f64; 2]> = Vec::with_capacity(poly.vertices.len());
+    // LEAN: one Y-band index for the whole ring instead of O(base verts) ray casts
+    // per ring vertex (identical answers; see `PolygonEdgeBands`).
+    let base_bands = PolygonEdgeBands::new(&base.vertices);
     for v in &poly.vertices {
         if let Some([min_x, min_y, max_x, max_y]) = bb {
             if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS {
@@ -562,7 +639,7 @@ fn contain_ring_vertices(
                 continue;
             }
         }
-        let inside = point_in_polygon_vertices(v[0], v[1], &base.vertices);
+        let inside = base_bands.contains(v[0], v[1]);
         if inside == want_inside {
             kept.push(*v);
             continue;
@@ -1226,6 +1303,42 @@ pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 #[cfg(test)]
 mod tests {
+    /// LEAN pin: the Y-band containment index answers exactly like
+    /// `point_in_polygon_vertices` over a dense grid on a concave 64-vertex star,
+    /// so `contain_ring_vertices` keeps dropping/keeping the same ring vertices.
+    #[test]
+    fn banded_contains_matches_point_in_polygon() {
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        for i in 0..64 {
+            let a = core::f64::consts::TAU * i as f64 / 64.0;
+            let r = if i % 2 == 0 { 20.0 } else { 12.0 };
+            pts.push([r * a.cos(), r * a.sin()]);
+        }
+        let bands = PolygonEdgeBands::new(&pts);
+        let (mut inside, mut outside) = (0usize, 0usize);
+        for iy in 0..=400 {
+            for ix in 0..=400 {
+                let px = -22.0 + ix as f64 * 0.11;
+                let py = -22.0 + iy as f64 * 0.11;
+                let expect = point_in_polygon_vertices(px, py, &pts);
+                assert_eq!(bands.contains(px, py), expect, "mismatch at ({px}, {py})");
+                if expect {
+                    inside += 1;
+                } else {
+                    outside += 1;
+                }
+            }
+        }
+        assert!(
+            inside > 1_000 && outside > 1_000,
+            "grid must exercise both states: inside={inside} outside={outside}"
+        );
+
+        // Degenerate inputs contain nothing, matching the brute-force early return.
+        assert!(!PolygonEdgeBands::new(&[[0.0, 0.0], [1.0, 1.0]]).contains(0.5, 0.5));
+        assert!(!PolygonEdgeBands::new(&[]).contains(0.0, 0.0));
+    }
+
     use super::*;
     use alloc::vec;
 

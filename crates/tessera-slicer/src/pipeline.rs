@@ -1305,18 +1305,20 @@ impl TesseraStreamingPipeline {
                 if group.is_empty() {
                     continue;
                 }
-                let report = planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy);
+                let report = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
+                    planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy)
+                });
                 for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                    let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                    let mut seg_pkts = crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || encode_bead_to_vectra_ir_splines(
                         &bead,
                         feedrate_mm_s,
                         layer_temp_c,
                         layer_fan_pwm,
                         &mut self.cumulative_extruder_mm,
-                    );
+                    ));
                     packets.append(&mut seg_pkts);
                     self.last_ordered_layer_beads.push(bead);
                 }
@@ -1334,13 +1336,13 @@ impl TesseraStreamingPipeline {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                    let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                    let mut seg_pkts = crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || encode_bead_to_vectra_ir_splines(
                         bead,
                         feedrate_mm_s,
                         layer_temp_c,
                         layer_fan_pwm,
                         &mut self.cumulative_extruder_mm,
-                    );
+                    ));
                     packets.append(&mut seg_pkts);
                 }
             }
@@ -1604,7 +1606,10 @@ impl TesseraStreamingPipeline {
         // immediate child voids belong to an island's skin subtraction set.
         // (Hoisted above the adhesion block: BROKEN-002 needs the depths to feed
         // the skirt pass outer depth-0 contours only.)
-        let (depths, parents, holes_for_contour) = classify_contour_nesting(contours);
+        let (depths, parents, holes_for_contour) =
+            crate::lean_profile::stage(crate::lean_profile::Stage::Nesting, || {
+                classify_contour_nesting(contours)
+            });
 
         // Wall-preserving spawn clips rings crossing voids to their solid
         // arcs instead of dropping them whole (wall_solid_bond Fix B); the
@@ -1663,13 +1668,15 @@ impl TesseraStreamingPipeline {
                 } else {
                     contours
                 };
-            adhesion_pass.run_pass(
-                &mut self.world,
-                adhesion_contours,
-                z_mm,
-                h_mm,
-                self.profile.outer_wall_width_mm as f64,
-            );
+            crate::lean_profile::stage(crate::lean_profile::Stage::Adhesion, || {
+                adhesion_pass.run_pass(
+                    &mut self.world,
+                    adhesion_contours,
+                    z_mm,
+                    h_mm,
+                    self.profile.outer_wall_width_mm as f64,
+                );
+            });
         }
 
         let mut layer_has_qualifying_overhang = false;
@@ -1718,7 +1725,10 @@ impl TesseraStreamingPipeline {
                         )
                     }
                 };
-            let (mut perimeters, mut infill_boundary) = gen_walls(eff_contour);
+            let (mut perimeters, mut infill_boundary) =
+                crate::lean_profile::stage(crate::lean_profile::Stage::Walls, || {
+                    gen_walls(eff_contour)
+                });
             if perimeters.is_empty() && efc_shrink_mm > 1e-4 && !is_hole {
                 let fallback = gen_walls(contour);
                 perimeters = fallback.0;
@@ -2177,7 +2187,7 @@ impl TesseraStreamingPipeline {
                     let mut infill_beads = if is_bottom_layer {
                         // Use adaptive skin width for bottom layer
                         let skin_width = self.effective_width_for_role("Skin::SolidBottom");
-                        MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
                             &expanded_holes,
                             z_mm,
@@ -2185,7 +2195,7 @@ impl TesseraStreamingPipeline {
                             h_mm,
                             skin_width,
                             "Skin::SolidBottom",
-                        )
+                        ))
                     } else if is_top_layer {
                         let is_very_top = (layer_index + 1) >= total_layers;
                         let role = if is_very_top && self.profile.enable_monotonic_top_surface {
@@ -2195,7 +2205,7 @@ impl TesseraStreamingPipeline {
                         };
                         // Use adaptive skin width for top/bottom solid layers
                         let skin_width = self.effective_width_for_role("Skin::SolidTop");
-                        MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
                             &expanded_holes,
                             z_mm,
@@ -2203,7 +2213,7 @@ impl TesseraStreamingPipeline {
                             h_mm,
                             skin_width,
                             role,
-                        )
+                        ))
                     } else if self.profile.enable_solid_skin_detection {
                         let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
                             self.profile.solid_layers_top as usize,
@@ -2261,7 +2271,7 @@ impl TesseraStreamingPipeline {
                         // The pattern generator owns the sparse core; clip it to the
                         // classifier even if the skin scanline pass happened to miss a
                         // narrow solid patch and emitted no beads.
-                        let pattern_beads = MultiPatternInfillGenerator::generate_sparse_infill(
+                        let pattern_beads = crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
                             infill_pattern,
                             &infill_poly,
                             z_mm,
@@ -2269,10 +2279,10 @@ impl TesseraStreamingPipeline {
                             h_mm,
                             self.effective_width_for_role("Infill::Sparse"),
                             infill_density,
-                        );
+                        ));
                         combine_skin_and_sparse_infill(classified, pattern_beads, &classifier)
                     } else {
-                        MultiPatternInfillGenerator::generate_sparse_infill(
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
                             infill_pattern,
                             &infill_poly,
                             z_mm,
@@ -2280,7 +2290,7 @@ impl TesseraStreamingPipeline {
                             h_mm,
                             self.effective_width_for_role("Infill::Sparse"),
                             infill_density,
-                        )
+                        ))
                     };
 
                     // For top and bottom layers, generate outer perimeter walls around the
@@ -2419,7 +2429,7 @@ impl TesseraStreamingPipeline {
                             );
                         }
                         // Double under-roof: same solid skin half a layer lower.
-                        let under_beads = MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                        let under_beads = crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
                             &infill_poly,
                             &expanded_holes,
                             z_mm - 0.5 * h_mm,
@@ -2427,7 +2437,7 @@ impl TesseraStreamingPipeline {
                             h_mm,
                             skin_width,
                             "Skin::SolidTopUnder",
-                        );
+                        ));
                         for (u_idx, bead) in under_beads.into_iter().enumerate() {
                             let meta = PerimeterLoopComponent {
                                 island_id: 50_000 + (island_idx as u32 * 1_000) + 800 + (u_idx as u32),
@@ -2487,7 +2497,10 @@ impl TesseraStreamingPipeline {
             if contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1 {
                 continue;
             }
-            let medial_beads = vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm);
+            let medial_beads =
+                crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
+                    vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm)
+                });
             for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
                 let meta = PerimeterLoopComponent {
                     island_id: 80_000 + (island_idx as u32 * 1_000) + (m_idx as u32),
@@ -2586,13 +2599,18 @@ impl TesseraStreamingPipeline {
                 // Use adaptive bridge width multiplier for better cooling and sag resistance
                 let bridge_width = (self.profile.inner_wall_width_mm as f64)
                     * (self.profile.adaptive_width.bridge_width_multiplier as f64);
-                let bridge_beads = bridge_pass.generate_bridge_lines_with_holes(
-                    contour,
-                    island_holes,
-                    prev_slice,
-                    z_mm,
-                    h_mm,
-                    bridge_width,
+                let bridge_beads = crate::lean_profile::stage(
+                    crate::lean_profile::Stage::Bridging,
+                    || {
+                        bridge_pass.generate_bridge_lines_with_holes(
+                            contour,
+                            island_holes,
+                            prev_slice,
+                            z_mm,
+                            h_mm,
+                            bridge_width,
+                        )
+                    },
                 );
                 let mut prev_bridge_id: Option<crate::ecs_world::EntityId> = None;
                 for bead in bridge_beads {
@@ -2736,7 +2754,9 @@ impl TesseraStreamingPipeline {
 
         // Clamp every extrusion path to the actual solid cross-section before DAG
         // ordering and spline encoding.
-        self.clip_layer_beads_to_solid(layer_index, contours, &wall_clip_region);
+        crate::lean_profile::stage(crate::lean_profile::Stage::Clip, || {
+            self.clip_layer_beads_to_solid(layer_index, contours, &wall_clip_region);
+        });
 
         // Mesh cross-section bbox (from layer contours) for a final safety clamp
         // on spline packet evaluations, preventing quintic B-spline overshoot
@@ -2843,13 +2863,13 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                    let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                    let mut seg_pkts = crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || encode_bead_to_vectra_ir_splines(
                         &bead,
                         bead_speed,
                         layer_temp_c,
                         layer_fan_pwm,
                         &mut self.cumulative_extruder_mm,
-                    );
+                    ));
                     packets.append(&mut seg_pkts);
                     self.last_ordered_layer_beads.push(bead);
                     emitted += 1;
@@ -2862,13 +2882,13 @@ impl TesseraStreamingPipeline {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
                         let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                        let mut seg_pkts = encode_bead_to_vectra_ir_splines(
+                        let mut seg_pkts = crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || encode_bead_to_vectra_ir_splines(
                             bead,
                             bead_speed,
                             layer_temp_c,
                             layer_fan_pwm,
                             &mut self.cumulative_extruder_mm,
-                        );
+                        ));
                         packets.append(&mut seg_pkts);
                         emitted += 1;
                     }

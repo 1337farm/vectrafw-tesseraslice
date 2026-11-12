@@ -1,0 +1,189 @@
+//! LEAN stage ledger — opt-in per-stage accounting for the slicing pipeline.
+//!
+//! `stage()` is the only entry point. Without the `lean-profile` feature it is a
+//! bare call: no clock read, no atomics, and the wrapper compiles away, so ship
+//! builds (`no_std`, firmware, wasm) are unchanged. With the feature (host builds
+//! only — it links `std` for `Instant`) every wrapped pass adds its wall time and
+//! call count to a fixed-size table that the audit tool reads back:
+//!
+//! ```text
+//! cargo run -p vectra-cli --example audit_lean_algorithms --features lean-profile
+//! ```
+//!
+//! The table answers the LEAN question the checklist asks for: which pass of
+//! `execute_full_layer_with_infill_supports_and_lookahead` actually spends the
+//! slice's wall clock, and how much of it is repeated work (call count).
+
+use alloc::vec::Vec;
+
+/// One accounting bucket per pipeline stage. `ALL` order is the `as usize` index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Nesting,
+    Adhesion,
+    Walls,
+    Infill,
+    Bridging,
+    /// Previous-layer parity index rebuild inside `collect_bridge_spans`.
+    BridgeIndex,
+    MedialFill,
+    Clip,
+    Travel,
+    Encode,
+}
+
+impl Stage {
+    /// Every bucket, in table order.
+    pub const ALL: [Stage; 10] = [
+        Self::Nesting,
+        Self::Adhesion,
+        Self::Walls,
+        Self::Infill,
+        Self::Bridging,
+        Self::BridgeIndex,
+        Self::MedialFill,
+        Self::Clip,
+        Self::Travel,
+        Self::Encode,
+    ];
+    pub const COUNT: usize = Self::ALL.len();
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Nesting => "contour nesting",
+            Self::Adhesion => "adhesion skirt/brim",
+            Self::Walls => "multi-wall offsetting",
+            Self::Infill => "infill + solid skin",
+            Self::Bridging => "bridge spans",
+            Self::BridgeIndex => "bridge parity index",
+            Self::MedialFill => "medial-axis walls",
+            Self::Clip => "solid-region clip",
+            Self::Travel => "travel NN + 2-opt",
+            Self::Encode => "spline encoding",
+        }
+    }
+}
+
+#[cfg(feature = "lean-profile")]
+mod ledger {
+    extern crate std;
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    pub use std::time::Instant;
+
+    pub static NS: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static CALLS: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
+
+    #[inline]
+    pub fn record(index: usize, ns: u64) {
+        NS[index].fetch_add(ns, Ordering::Relaxed);
+        CALLS[index].fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn read(index: usize) -> (u64, u64) {
+        (
+            NS[index].load(Ordering::Relaxed),
+            CALLS[index].load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn clear() {
+        for i in 0..super::Stage::COUNT {
+            NS[i].store(0, Ordering::Relaxed);
+            CALLS[i].store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Times `f` into `st`'s bucket. Compiles to `f()` when `lean-profile` is off.
+#[cfg(feature = "lean-profile")]
+#[inline]
+pub fn stage<T>(st: Stage, f: impl FnOnce() -> T) -> T {
+    let start = ledger::Instant::now();
+    let out = f();
+    ledger::record(st.index(), start.elapsed().as_nanos() as u64);
+    out
+}
+
+/// Times `f` into `st`'s bucket. Compiles to `f()` when `lean-profile` is off.
+#[cfg(not(feature = "lean-profile"))]
+#[inline(always)]
+pub fn stage<T>(_st: Stage, f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+/// True when this build actually records stage timings.
+pub const fn enabled() -> bool {
+    cfg!(feature = "lean-profile")
+}
+
+/// Clears every bucket. No-op in ship builds.
+pub fn reset() {
+    #[cfg(feature = "lean-profile")]
+    ledger::clear();
+}
+
+/// `(stage, elapsed_ns, calls)` for every bucket. Empty in ship builds.
+pub fn snapshot() -> Vec<(Stage, u64, u64)> {
+    #[cfg(feature = "lean-profile")]
+    {
+        Stage::ALL
+            .iter()
+            .map(|s| {
+                let (ns, calls) = ledger::read(s.index());
+                (*s, ns, calls)
+            })
+            .collect()
+    }
+    #[cfg(not(feature = "lean-profile"))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_indices_are_dense_and_ordered() {
+        for (i, s) in Stage::ALL.iter().enumerate() {
+            assert_eq!(s.index(), i, "{} must sit at index {}", s.name(), i);
+        }
+        assert_eq!(Stage::COUNT, Stage::ALL.len());
+    }
+
+    #[test]
+    fn stage_forwards_the_closure_result_and_runs_it_once() {
+        let mut hits = 0;
+        let out = stage(Stage::Walls, || {
+            hits += 1;
+            41 + 1
+        });
+        assert_eq!(out, 42);
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn stage_table_is_consistent_with_the_feature() {
+        reset();
+        let _ = stage(Stage::Clip, || ());
+        let snap = snapshot();
+        if enabled() {
+            assert_eq!(snap.len(), Stage::COUNT);
+            let (_, ns, calls) = snap[Stage::Clip.index()];
+            assert_eq!(calls, 1);
+            // A single empty closure cannot plausibly take a second.
+            assert!(ns < 1_000_000_000, "clip bucket ns={ns}");
+        } else {
+            assert!(snap.is_empty());
+        }
+    }
+}

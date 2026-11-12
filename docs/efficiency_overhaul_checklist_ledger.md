@@ -6,6 +6,9 @@ Summary counters (update on every pass):
 - In progress: 0
 - Remaining (TODO): 29
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
+- Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
+  rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
+  re-measured on the merged tree before quoting.
 - Current slicer timing reading: benchy dev ~5.0 s, release 4.89 s (was 5.45 s at CLAIM-252 era, ~10% faster, byte-identical .vir); opt-level=s experiment 4.87 s rejected (not bit-identical)
 
 Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | Target/metric | Verify by | Notes.

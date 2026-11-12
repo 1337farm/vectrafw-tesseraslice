@@ -12,6 +12,33 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ---
 
+## 2026-11-12: LEAN Algorithm Audits & Bridging/Offset Bare-Metal Tuning (CLAIM-259)
+
+### Completed
+- **LEAN algorithm audit gate** (`crates/vectra-cli/examples/audit_lean_algorithms.rs`, `docs/audit/LEAN_ALGO_AUDIT_2026-11-12.md`): three measured gates — per-stage wall-clock ledger, doubling-experiment complexity exponents vs declared budgets, and an output-waste budget. Exit 1 on violation, so it works as a regression gate (`cargo run -p vectra-cli --example audit_lean_algorithms --features lean-profile -- tests/fixtures/3d_benchy.stl`).
+- **Opt-in stage ledger** (`crates/tessera-slicer/src/lean_profile.rs`): `stage()` is `f()` when `lean-profile` is off (ship/firmware/wasm unchanged), records 10 buckets when on. 16 pass call sites instrumented in `pipeline.rs`, 1 in `bridging.rs`.
+- **Bridging was 80.4% of benchy slice time** (755.48 ms / 506 calls): `ContourParityIndex` ray-cast the whole previous layer per chord sample. Replaced with a Y-band edge index (`bridging.rs:44`) and one index per four-angle sweep (`collect_bridge_spans_indexed`, `bridging.rs:357`) instead of one per probe (2024 → 506 builds). Stage time 755.48 → 210.20 ms.
+- **`generate_multiwall_perimeters` was quadratic** (audit exponent 1.89 vs 1.40 budget): `contain_ring_vertices` ran a full `point_in_polygon_vertices` per ring vertex. Now Y-band indexed (`PolygonEdgeBands`, `polygon_clipper.rs:554`); exponent 1.89 → 1.19.
+- **Safety**: `.vir` byte-identical to the pre-change binary on cube and benchy (`cmp`; benchy md5 `24ca14d8…b0b`). Equivalence is pinned by three new tests: `band_index_matches_brute_force_parity`, `indexed_spans_match_public_collect`, `banded_contains_matches_point_in_polygon`.
+
+### Speed
+- benchy 211 layers: 1984 → 1379 ms (**1.44×**); calibration cube: 42 → 34 ms (**1.21×**) — dev profile, min of 3, CLI wall clock.
+
+### Benchmark (release, median of 5, same host)
+- benchy: 1.917 → **1.237 s** (1.53× wall, 1.55× CPU); dragon 318k tris: 5.341 → **3.627 s** (1.47× wall, 1.48× CPU); identical layers, `.vir` byte-identical, RSS 15.2 / 21.4 MB, 100% CPU of wall.
+- **PrusaSlicer head-to-head, measured on this host**: assembled the x86_64 distro build (Ubuntu noble **2.7.2**, 122 debs) into the git-ignored `tools/prusaslicer/root-2x` via a user-local apt state + `dpkg -x` — no root, no flatpak, nothing installed system-wide. `scripts/bench_vs_prusa.py` banner-detects the version so nothing is mislabeled.
+- benchy, release, 5 runs each: ours 1.199 s vs PrusaSlicer 2.7.2 4.824 s = **4.02× wall, 7.18× less CPU, 8.78× less RSS**, layers 211 = 211 (before the tuning the same measurement was 2.54×). dragon (318k tris, 3 runs): 3.562 s vs 6.607 s = 1.86× / 3.43× / 8.15×, layers 213 vs 212, filament +15.5% (reported).
+
+### Gates
+- `cargo test -p tessera-slicer -p vectra-core -p vectra-motion`: 374 lib + 17 suites green.
+- `cargo test -p vectra-cli`: 17/17. `cargo test -p tessera-slicer --lib --features lean-profile`: 374/374. `cargo check` clean with and without the feature.
+
+### Next / blocked
+- Bridge scan is still 52% of instrumented time; an "island fully supported" early-out must reproduce the exact chord-sample lattice to keep `.vir` identical.
+- ~700 ms of benchy wall time is outside the instrumented passes (mesh slicing, DAG sort, support/brick/scarf/fins, `.vir` streaming) — needs a slicer front-end bucket before it can be tuned.
+
+---
+
 ## 2026-11-09: Layer 0 Engraving Hole Walls, Solid Skin Wall-Anchoring & Phase-Major Bridge Overhang Scheduling (CLAIM-243)
 
 ### Completed

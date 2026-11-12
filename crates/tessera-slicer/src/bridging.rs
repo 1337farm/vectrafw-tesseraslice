@@ -24,85 +24,109 @@ pub fn point_in_solid_parity(pt: [f64; 2], contours: &[PolygonContour2D]) -> boo
     count % 2 == 1
 }
 
-/// Uniform-grid parity index over a contour set (lean hot path).
+/// Y-band edge index over a previous layer's contours (lean hot path).
 ///
-/// A point outside a contour's bounding box is necessarily outside the
-/// contour, so the O(verts) ray cast only runs on contours registered in the
-/// point's grid cell (each contour is registered in every cell its bbox
-/// overlaps). Behaviour is identical to [`point_in_solid_parity`]: the
-/// even-odd parity count is computed over exactly the same candidate set —
-/// the grid only skips contours whose bbox cannot contain the point.
+/// [`point_in_solid_parity`] casts a +X ray and counts crossings, which costs
+/// O(sum of contour vertices) per query with the old bbox-grid filter. The
+/// bridging scan asks that question on every chord sample point (thousands per
+/// island), so that inner loop dominated the slice. Edges are bucketed by their
+/// Y span instead: a query only visits edges whose span covers its Y, which is
+/// the exact crossing candidate set.
+///
+/// Behaviour is identical to [`point_in_solid_parity`]: edges are stored in the
+/// same `(pts[i], pts[i-1])` order as
+/// [`crate::polygon_clipper::point_in_polygon_vertices`] and evaluated with the
+/// same predicate, so each contour toggles parity exactly when it would report
+/// "inside". Parity over all edges therefore equals the even-odd count over
+/// contours. Contours with fewer than three vertices contain no point (their
+/// early return), and zero-length edges never toggle, so both are skipped.
+/// `band_index_matches_brute_force_parity` pins the equivalence.
 pub struct ContourParityIndex<'a> {
     contours: &'a [PolygonContour2D],
-    /// Per-contour bbox: [min_x, max_x, min_y, max_y].
-    boxes: Vec<[f64; 4]>,
-    grid_min: [f64; 2],
-    inv_cell: f64,
-    nx: usize,
-    ny: usize,
-    /// Contour indices per grid cell.
-    cells: Vec<Vec<u32>>,
+    /// Edges as `(pts[i], pts[i - 1])`, matching the brute-force ray cast.
+    edges: Vec<([f64; 2], [f64; 2])>,
+    band_min_y: f64,
+    band_h: f64,
+    /// Edge indices per Y band.
+    bands: Vec<Vec<u32>>,
 }
 
 impl<'a> ContourParityIndex<'a> {
     pub fn new(contours: &'a [PolygonContour2D]) -> Self {
-        let mut boxes = Vec::with_capacity(contours.len());
-        let mut umin = [f64::MAX; 2];
-        let mut umax = [f64::MIN; 2];
+        let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for c in contours {
-            let mut b = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
-            for v in &c.vertices {
-                if v[0] < b[0] { b[0] = v[0]; }
-                if v[0] > b[1] { b[1] = v[0]; }
-                if v[1] < b[2] { b[2] = v[1]; }
-                if v[1] > b[3] { b[3] = v[1]; }
+            let n = c.vertices.len();
+            if n < 3 {
+                continue;
             }
-            for a in 0..2 {
-                if b[a] < umin[a] { umin[a] = b[a]; }
-                if b[a + 2] > umax[a] { umax[a] = b[a + 2]; }
-            }
-            boxes.push(b);
-        }
-        // ~32x32 grid over the union bbox; degenerate (empty) sets get nx=ny=0.
-        let span_x = (umax[0] - umin[0]).max(0.0);
-        let span_y = (umax[1] - umin[1]).max(0.0);
-        let nx = if contours.is_empty() { 0 } else { 32 };
-        let ny = if contours.is_empty() { 0 } else { 32 };
-        let cell = (span_x.max(span_y) / 32.0).max(1e-6);
-        let inv_cell = 1.0 / cell;
-        let mut cells: Vec<Vec<u32>> = alloc::vec![Vec::new(); nx * ny];
-        for (i, b) in boxes.iter().enumerate() {
-            let cx0 = (((b[0] - umin[0]) * inv_cell) as usize).min(nx - 1);
-            let cx1 = (((b[1] - umin[0]) * inv_cell) as usize).min(nx - 1);
-            let cy0 = (((b[2] - umin[1]) * inv_cell) as usize).min(ny - 1);
-            let cy1 = (((b[3] - umin[1]) * inv_cell) as usize).min(ny - 1);
-            for cy in cy0..=cy1 {
-                for cx in cx0..=cx1 {
-                    cells[cy * nx + cx].push(i as u32);
+            for i in 0..n {
+                let a = c.vertices[i];
+                let b = c.vertices[if i == 0 { n - 1 } else { i - 1 }];
+                if a[0] == b[0] && a[1] == b[1] {
+                    continue;
                 }
+                min_y = min_y.min(a[1]).min(b[1]);
+                max_y = max_y.max(a[1]).max(b[1]);
+                edges.push((a, b));
             }
         }
-        Self { contours, boxes, grid_min: umin, inv_cell, nx, ny, cells }
+        if edges.is_empty() {
+            return Self {
+                contours,
+                edges,
+                band_min_y: 0.0,
+                band_h: 1.0,
+                bands: Vec::new(),
+            };
+        }
+        let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+        let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
+        for (i, (a, b)) in edges.iter().enumerate() {
+            let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
+            let hi = (((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize;
+            for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
+                band.push(i as u32);
+            }
+        }
+        Self {
+            contours,
+            edges,
+            band_min_y: min_y,
+            band_h,
+            bands,
+        }
+    }
+
+    /// Contours this index was built over.
+    pub fn contours(&self) -> &'a [PolygonContour2D] {
+        self.contours
     }
 
     #[inline]
     pub fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool {
-        if self.nx == 0 {
+        if self.bands.is_empty() {
             return false;
         }
-        let cx = (((pt[0] - self.grid_min[0]) * self.inv_cell) as usize).min(self.nx - 1);
-        let cy = (((pt[1] - self.grid_min[1]) * self.inv_cell) as usize).min(self.ny - 1);
-        let mut count = 0usize;
-        for &i in &self.cells[cy * self.nx + cx] {
-            let b = &self.boxes[i as usize];
-            if pt[0] < b[0] || pt[0] > b[1] || pt[1] < b[2] || pt[1] > b[3] {
-                continue;
-            }
-            if point_in_polygon(pt, &self.contours[i as usize]) {
-                count += 1;
+        // Above the top band or below the bottom one no edge can cross the +X
+        // ray, so the point is outside (truncation toward zero is harmless here:
+        // a point below every edge sees `yi > py` on both ends, never a toggle).
+        let band = ((pt[1] - self.band_min_y) / self.band_h) as isize;
+        if band < 0 || band as usize >= self.bands.len() {
+            return false;
+        }
+        let (px, py) = (pt[0], pt[1]);
+        let mut crossings = 0usize;
+        for &idx in &self.bands[band as usize] {
+            let (a, b) = self.edges[idx as usize];
+            let (xi, yi) = (a[0], a[1]);
+            let (xj, yj) = (b[0], b[1]);
+            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi) {
+                crossings += 1;
             }
         }
-        count % 2 == 1
+        crossings % 2 == 1
     }
 }
 
@@ -263,11 +287,18 @@ impl BridgingPass {
 
         let mut best: Option<(BridgeDirectionEvaluation, Vec<BridgeSpanSegment>)> = None;
 
+        // LEAN: one Y-band parity index for all four probes. It only depends on
+        // the previous layer, so rebuilding it per probe was pure waste.
+        let prev_parity = crate::lean_profile::stage(
+            crate::lean_profile::Stage::BridgeIndex,
+            || ContourParityIndex::new(previous_contours),
+        );
+
         for &angle in &candidate_angles {
-            let spans = self.collect_bridge_spans(
+            let spans = self.collect_bridge_spans_indexed(
                 current_contour,
                 holes,
-                previous_contours,
+                &prev_parity,
                 angle,
                 width_mm,
             );
@@ -314,6 +345,23 @@ impl BridgingPass {
         angle_rad: f64,
         spacing_mm: f64,
     ) -> Vec<BridgeSpanSegment> {
+        let prev_parity = ContourParityIndex::new(previous_contours);
+        self.collect_bridge_spans_indexed(current_contour, holes, &prev_parity, angle_rad, spacing_mm)
+    }
+
+    /// [`Self::collect_bridge_spans`] with a caller-owned previous-layer index.
+    ///
+    /// The angle sweep probes four directions over the same previous layer, so
+    /// building the index once and reusing it removes three of four O(prev
+    /// vertices) builds per island. Same span set, same order.
+    pub fn collect_bridge_spans_indexed(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex<'_>,
+        angle_rad: f64,
+        spacing_mm: f64,
+    ) -> Vec<BridgeSpanSegment> {
         let n_verts = current_contour.vertices.len();
         if n_verts < 3 || spacing_mm <= 0.05 {
             return Vec::new();
@@ -340,10 +388,8 @@ impl BridgingPass {
             return Vec::new();
         }
 
-        // LEAN: build the bbox-prefiltered parity index ONCE per call instead
-        // of ray-casting every previous-layer contour at every sample point.
-        let prev_parity = ContourParityIndex::new(previous_contours);
-
+        // LEAN: the caller owns the parity index; it is built once per angle
+        // sweep (see `select_optimal_with_spans`) instead of per probe.
         // LEAN: c-band edge index over the current contour — each scanline only
         // tests edges whose [c0,c1] span covers c, instead of all n_verts edges.
         // Band width = spacing_mm; an edge is registered in every band it overlaps.
@@ -721,6 +767,68 @@ mod tests {
         PolygonContour2D {
             vertices: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
             signed_area_mm2: (x1 - x0) * (y1 - y0),
+        }
+    }
+
+    /// LEAN pin: the Y-band parity index answers exactly like the brute-force
+    /// even-odd ray cast on every sample point of a dense grid covering the
+    /// island, its inner void, a second island, and the empty margins.
+    #[test]
+    fn band_index_matches_brute_force_parity() {
+        let outer = make_rect(0.0, 0.0, 30.0, 20.0);
+        let hole = make_rect(8.0, 6.0, 22.0, 14.0);
+        let island2 = make_rect(40.0, 4.0, 48.0, 12.0);
+        let prev = alloc::vec![outer, hole, island2];
+        let index = ContourParityIndex::new(&prev);
+
+        let (mut inside, mut outside) = (0usize, 0usize);
+        for iy in 0..=240 {
+            for ix in 0..=360 {
+                let pt = [-2.0 + ix as f64 * 0.1, -2.0 + iy as f64 * 0.1];
+                let expect = point_in_solid_parity(pt, &prev);
+                assert_eq!(
+                    index.point_in_solid_parity(pt),
+                    expect,
+                    "parity mismatch at {pt:?}"
+                );
+                if expect {
+                    inside += 1;
+                } else {
+                    outside += 1;
+                }
+            }
+        }
+        assert!(
+            inside > 100 && outside > 100,
+            "grid must exercise both states: inside={inside} outside={outside}"
+        );
+
+        // Degenerate inputs answer "outside", like the brute force.
+        assert!(!ContourParityIndex::new(&[]).point_in_solid_parity([0.0, 0.0]));
+        let two_vert = PolygonContour2D {
+            vertices: alloc::vec![[0.0, 0.0], [1.0, 0.0]],
+            signed_area_mm2: 0.0,
+        };
+        assert!(!ContourParityIndex::new(&[two_vert]).point_in_solid_parity([0.5, 0.0]));
+    }
+
+    /// LEAN pin: reusing one index across the angle sweep yields the same spans,
+    /// in the same order, as the public per-call entry point.
+    #[test]
+    fn indexed_spans_match_public_collect() {
+        let pillar1 = make_rect(80.0, 80.0, 100.0, 120.0);
+        let pillar2 = make_rect(110.0, 80.0, 130.0, 120.0);
+        let roof = make_rect(80.0, 80.0, 130.0, 120.0);
+        let prev = alloc::vec![pillar1, pillar2];
+        let index = ContourParityIndex::new(&prev);
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+        for angle in [0.0, core::f64::consts::FRAC_PI_4, core::f64::consts::FRAC_PI_2] {
+            let direct = pass.collect_bridge_spans(&roof, &[], &prev, angle, 0.56);
+            let reused = pass.collect_bridge_spans_indexed(&roof, &[], &index, angle, 0.56);
+            assert_eq!(direct.len(), reused.len(), "span count at angle {angle}");
+            for (a, b) in direct.iter().zip(reused.iter()) {
+                assert_eq!((a.p0, a.p1, a.s0, a.s1, a.c), (b.p0, b.p1, b.s0, b.s1, b.c));
+            }
         }
     }
 
