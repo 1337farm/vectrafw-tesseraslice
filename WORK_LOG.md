@@ -48,6 +48,6 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ## Next
 
-- LIVE-01 is claimed as CLAIM-276: 360 OOB print points at benchy layer 1 (emit-path overflow, 0.548 mm outside the mesh bbox); fix at the generating pass with a regression pin, `.vir` byte-identical.
+- LIVE-01 resolved (CLAIM-276): all 360 OOB points were Support-role beads, off-part by design; the gate was wrong, not the slicer. `out_of_bounds_print_paths` is now role-aware (0.41 mm for model roles, 5.0 mm off-part drift pin) and green.
 - Roof anchor change (benchy layer 168): verify with a green slicer run in a private `CARGO_TARGET_DIR`.
 - Reviewer proposals (2026-11-12): incremental `.vir` footer CRC (replaces the 1 MB read-back); per-layer reuse of the parity index in `bead_inside_solid`.
