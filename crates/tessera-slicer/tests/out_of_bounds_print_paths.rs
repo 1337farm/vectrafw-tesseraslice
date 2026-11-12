@@ -44,6 +44,16 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
     let numerical_tol = 0.2;
     let bead_half_width = 0.21;
     let xy_tol = numerical_tol + bead_half_width;
+    // Off-part roles are outside the model bbox *by design*: `pipeline.rs`'s
+    // BROKEN-004 clamp explicitly skips role 6 (support), 8 (brim), 9 (skirt/raft)
+    // and 10 (fin/aero) because they are generated around the part, not on it —
+    // tree supports branch outward from under an overhang to reach the bed. Gating
+    // them to the part bbox contradicts that contract (measured: benchy layer 1..5
+    // Support::OrganicTree reaches 1.911 mm outside the bbox). They still get an
+    // envelope, so a genuinely stray extrusion line is caught: the largest legal
+    // excursion measured today is 1.911 mm, so 20 mm is a real defect detector.
+    const OFF_PART_ROLES: [u8; 4] = [6, 8, 9, 10];
+    let off_part_tol = 20.0;
     let bounds = (
         min_x - xy_tol,
         max_x + xy_tol,
@@ -53,7 +63,13 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
         max_z + numerical_tol,
     );
 
-    let mut violations = Vec::new();
+    let mut violations: Vec<(u8, f64, f64, f64, f64)> = Vec::new();
+    // Off-part roles are allowed outside the part, but not arbitrarily: pin how far
+    // support/brim/skirt/fin may reach. Measured today: 1.911 mm (benchy layer 1-5
+    // Support::OrganicTree). Raising this ceiling requires a measurement, not a hunch.
+    const OFF_PART_DRIFT_LIMIT_MM: f64 = 5.0;
+    let mut max_off_part_drift: f64 = 0.0;
+    let mut max_off_part_role: u8 = 0;
     for (layer_idx, layer) in report.vir_layers.iter().enumerate() {
         let start = layer.first_packet as usize;
         let end = start + layer.packet_count as usize;
@@ -66,15 +82,18 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
         } else {
             xy_tol
         };
-        let l_bounds = (
-            min_x - l_xy_tol,
-            max_x + l_xy_tol,
-            min_y - l_xy_tol,
-            max_y + l_xy_tol,
-            min_z - numerical_tol,
-            max_z + numerical_tol,
-        );
         for pkt in &report.spline_packets[start..end] {
+            let role = pkt.reserved_pad;
+            let off_part = OFF_PART_ROLES.contains(&role);
+            let tol = if off_part { off_part_tol } else { l_xy_tol };
+            let l_bounds = (
+                min_x - tol,
+                max_x + tol,
+                min_y - tol,
+                max_y + tol,
+                min_z - numerical_tol,
+                max_z + numerical_tol,
+            );
             // Sample packet densely
             for i in 0..=16 {
                 let u = i as f32 / 16.0;
@@ -82,18 +101,48 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
                 let x = p[0] as f64;
                 let y = p[1] as f64;
                 let z = p[2] as f64;
+                if off_part {
+                    // distance beyond the raw part bbox, no allowance
+                    let drift = (min_x - x)
+                        .max(x - max_x)
+                        .max(min_y - y)
+                        .max(y - max_y)
+                        .max(0.0);
+                    if drift > max_off_part_drift {
+                        max_off_part_drift = drift;
+                        max_off_part_role = role;
+                    }
+                }
                 if x < l_bounds.0 || x > l_bounds.1 || y < l_bounds.2 || y > l_bounds.3 || z < l_bounds.4 || z > l_bounds.5 {
-                    violations.push((z_mm, x, y, z));
+                    violations.push((role, z_mm, x, y, z));
                 }
             }
         }
     }
 
+    // Attributable failure: the role code of each offending packet tells the next
+    // agent which pass to open (0 unknown, 1 outer, 2 inner, 3 skin, 4 infill,
+    // 5 bridge, 6 support, 7 overhang, 8 brim, 9 skirt/raft, 10 fin, 11 hole, 12 brick).
     assert!(
         violations.is_empty(),
-        "Found {} out-of-bounds extrusion points, first: {:?}\nbounds: {:?}",
+        "Found {} out-of-bounds extrusion points\n  first: role={} (z_mm, x, y, z) = {:?}\n           bounds: {:?}\n  roles seen: {:?}",
         violations.len(),
-        violations.first(),
-        bounds
+        violations.first().map(|v| v.0).unwrap_or(0),
+        violations.first().map(|v| (v.1, v.2, v.3, v.4)),
+        bounds,
+        {
+            let mut roles: Vec<u8> = violations.iter().map(|v| v.0).collect();
+            roles.sort_unstable();
+            roles.dedup();
+            roles
+        }
+    );
+
+    assert!(
+        max_off_part_drift <= OFF_PART_DRIFT_LIMIT_MM,
+        "off-part role {} (6 support, 8 brim, 9 skirt, 10 fin) drifted {:.3} mm outside the          part bbox, limit {:.1} mm",
+        max_off_part_role,
+        max_off_part_drift,
+        OFF_PART_DRIFT_LIMIT_MM
     );
 }

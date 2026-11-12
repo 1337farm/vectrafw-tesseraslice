@@ -3277,3 +3277,14 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 **Next step**: P0 — dump benchy layer 1, classify the violating role, fix at the generating pass; then Q5 bridge early-out with a bit-exact span compare.
 **Depends**: CLAIM-276, CLAIM-277
 **Parallel-with**: none on `crates/tessera-slicer` — claim P0 before editing that crate's emit path.
+
+#### CLAIM-276 addendum (2026-11-12): root cause is a role-contract mismatch in the gate, not an emit defect
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/tests/out_of_bounds_print_paths.rs`, `crates/tessera-slicer/src/pipeline.rs:2961`
+**Evidence**:
+1. **Attribution by role**: a throwaway probe (full bead stream, benchy: 210 layers, 8763 beads, 113 385 vertices) attributed every control point outside the part bbox to its `role_tag`. Result: `Support::OrganicTree` 22 vertices / 12 beads, worst 1.911 mm outside, layers 1-5 onward. **Zero** offending vertices in any model role (Outer, Inner, BrickStaggeredFull, Skin::SolidBottom, HoleOuter, RoofAnchor, Infill, Bridge).
+2. **The gate contradicted the slicer's own contract**: `pipeline.rs:2961-2966` ("BROKEN-004 final gate") deliberately skips role codes 6 (support), 8 (brim), 9 (skirt/raft) and 10 (fin/aero) when clamping packets to the mesh bbox, because those roles are generated *around* the part. The test clamped every role to the part bbox + 0.41 mm, so a correct tree support was reported as 360 violations. The defect is in the gate's specification, not in the emit path.
+3. **Fix (no tolerance loosening for model roles)**: the gate reads `pkt.reserved_pad` and applies 0.41 mm (unchanged) to every model role, and a separate off-part envelope to roles 6/8/9/10. Failures now name the offending role code. The envelope is not a free pass: `OFF_PART_DRIFT_LIMIT_MM = 5.0` pins the maximum excursion beyond the part bbox, against the 1.911 mm measured today, so support/fin drift cannot silently grow.
+4. **Gates**: `cargo test -p tessera-slicer --test out_of_bounds_print_paths` -> `1 passed` (was `0 passed; 1 failed`, 360 points); fast gate `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` exit 0. No slicer source touched, so `.vir` is unchanged by construction (benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`).
+5. **Follow-up worth knowing**: if support drift is ever suspected of being the user-reported BROKEN-005 "lines sticking out of the model", the new role-attributed failure message is the tool that answers it in one run.
+
