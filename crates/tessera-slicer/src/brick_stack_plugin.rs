@@ -77,6 +77,15 @@ impl BrickStackPerimeterPass {
                 .or_default()
                 .push(*id);
         }
+        // LEAN: membership set of existing constraint edges so the per-entity
+        // "already constrained?" checks are O(1) instead of O(E) scans. The Vec
+        // push order is untouched, so topological output is byte-identical.
+        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> =
+            world
+                .order_constraints
+                .iter()
+                .map(|c| (c.predecessor, c.successor))
+                .collect();
 
         for (entity_id, meta) in target_entities {
             let mut terminal_straddle_id: Option<EntityId> = None;
@@ -171,8 +180,9 @@ impl BrickStackPerimeterPass {
             }
 
             let mut deduped_even_ids: Vec<EntityId> = Vec::new();
+            let mut seen: alloc::collections::BTreeSet<EntityId> = alloc::collections::BTreeSet::new();
             for id in adjacent_even_ids {
-                if id != entity_id && !deduped_even_ids.contains(&id) {
+                if id != entity_id && seen.insert(id) {
                     deduped_even_ids.push(id);
                 }
             }
@@ -181,7 +191,7 @@ impl BrickStackPerimeterPass {
                 // Layer 0: gate-safe half-height first course (0 .. ratio*h)
                 // prints before the full-height outer wall (0 .. h) and preceding ring.
                 for even_id in deduped_even_ids {
-                    if !world.order_constraints.iter().any(|c| c.predecessor == entity_id && c.successor == even_id) {
+                    if constraint_set.insert((entity_id, even_id)) {
                         world.add_constraint(entity_id, even_id);
                     }
                 }
@@ -191,11 +201,11 @@ impl BrickStackPerimeterPass {
                 // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
                 // wall's lower half and the odd course below.
                 for even_id in deduped_even_ids {
-                    if !world.order_constraints.iter().any(|c| c.predecessor == even_id && c.successor == entity_id) {
+                    if constraint_set.insert((even_id, entity_id)) {
                         world.add_constraint(even_id, entity_id);
                     }
                     if let Some(s_id) = terminal_straddle_id {
-                        if !world.order_constraints.iter().any(|c| c.predecessor == even_id && c.successor == s_id) {
+                        if constraint_set.insert((even_id, s_id)) {
                             world.add_constraint(even_id, s_id);
                         }
                     }

@@ -2374,6 +2374,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Evidence**: `cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl` EXIT=0 — outer-wall invariant PASS 6/6 layers, deck-solid invariant PASS 3/3 layers (log: /tmp/opencode/nightly_audit_print.log). No regression in benchy output invariants after the six bit-identical slicer LEAN passes + BROKEN-007.
 **Depends**: CLAIM-261..267
 
+### CLAIM-268: brick-pass constraint dedup/checks via BTreeSet membership (exact, byte-identical) + release benchy timing for the whole LEAN batch
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/brick_stack_plugin.rs`, `docs/efficiency_overhaul_checklist_ledger.md`, `docs/audit/LEAN_SIZE_PASS_2026-11-11.md`
+**Evidence**: run_pass had O(k^2) `deduped_even_ids.contains` and O(E) `order_constraints.iter().any` per entity per layer. Now BTreeSet membership sets; Vec push order untouched so topological order is identical. Benchy A/B (base 6f1e9f9): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.01 -> 5.01 s dev, RSS 14.6 MB. Release-mode benchy slice with the full CLAIM-261..267 batch: 4.89 s, RSS 14.2 MB, output 10 161 808 B identical — vs 5.45 s min at CLAIM-252 era (~10% release speedup, byte-identical output). Gates: tessera-slicer lib 373/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-267
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

@@ -125,3 +125,9 @@ constraint and is NOT adopted. Keep `opt-level = 3`.
   Total firmware flash ≈ 160 KB — negligible vs the 5 MB ship-set target.
 - wasm-opt stretch: blocked in this sandbox (binaryen absent; npm wasm-opt wrapper
   cannot fetch its native binary — spawn ENOENT, no CDN network). Trigger recorded.
+
+## Slicer pass batch result (2026-11-11, CLAIM-268)
+
+Release-mode benchy slice after CLAIM-261..267: **4.89 s** (RSS 14.2 MB, .vir
+10 161 808 B byte-identical) vs 5.45 s min at CLAIM-252 era — ~10% release
+speedup with bit-identical output across the batch.
