@@ -242,7 +242,24 @@ impl OverhangSupportPass {
             // Strict XY wall clearance to prevent lateral fusing to part perimeters:
             const XY_CLEARANCE_MM: f64 = 0.60;
             let mut min_dist_to_contour = f64::MAX;
-            for poly in layer_contours {
+            // LEAN: contour bboxes precomputed once per call; a seed outside a
+            // contour's bbox by > XY_CLEARANCE is necessarily outside the polygon
+            // and farther than the clearance, so both tests can be skipped —
+            // identical clearance decisions (byte-identical output).
+            let boxes: Vec<Option<[f64; 4]>> = layer_contours
+                .iter()
+                .map(crate::polygon_clipper::contour_bbox_mm)
+                .collect();
+            for (poly, bb) in layer_contours.iter().zip(boxes.iter()) {
+                if let Some([x0, y0, x1, y1]) = bb {
+                    if cx < x0 - XY_CLEARANCE_MM
+                        || cx > x1 + XY_CLEARANCE_MM
+                        || cy < y0 - XY_CLEARANCE_MM
+                        || cy > y1 + XY_CLEARANCE_MM
+                    {
+                        continue;
+                    }
+                }
                 let d_sq =
                     crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
                 let d = sqrt_f32(d_sq as f32) as f64;
@@ -392,7 +409,24 @@ impl OverhangSupportPass {
             // Strict XY wall clearance to prevent lateral fusing to part perimeters:
             const XY_CLEARANCE_MM: f64 = 0.60;
             let mut min_dist_to_contour = f64::MAX;
-            for poly in layer_contours {
+            // LEAN: contour bboxes precomputed once per call; a seed outside a
+            // contour's bbox by > XY_CLEARANCE is necessarily outside the polygon
+            // and farther than the clearance, so both tests can be skipped —
+            // identical clearance decisions (byte-identical output).
+            let boxes: Vec<Option<[f64; 4]>> = layer_contours
+                .iter()
+                .map(crate::polygon_clipper::contour_bbox_mm)
+                .collect();
+            for (poly, bb) in layer_contours.iter().zip(boxes.iter()) {
+                if let Some([x0, y0, x1, y1]) = bb {
+                    if cx < x0 - XY_CLEARANCE_MM
+                        || cx > x1 + XY_CLEARANCE_MM
+                        || cy < y0 - XY_CLEARANCE_MM
+                        || cy > y1 + XY_CLEARANCE_MM
+                    {
+                        continue;
+                    }
+                }
                 let d_sq =
                     crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
                 let d = sqrt_f32(d_sq as f32) as f64;

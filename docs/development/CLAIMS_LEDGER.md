@@ -2392,6 +2392,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-268
 **Parallel-with**: none
 
+### CLAIM-270: overhang-support seed loops bbox-prefiltered (exact, byte-identical .vir)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/overhang_support.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Both support seed loops (pillar + organic tree) ran min_dist_sq + point_in_polygon over every layer contour per seed. Now precompute contour bboxes per call and skip seeds outside bbox+0.6 mm (necessarily outside polygon and beyond the 0.6 mm clearance — identical decisions). Benchy A/B (base 6f1e9f9): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.04 -> 5.00 s. overhang_test.stl A/B: BYTE-IDENTICAL (268 636 B), 0.08 s both. Gates: tessera-slicer lib 373/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-269
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
