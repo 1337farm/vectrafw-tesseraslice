@@ -3560,3 +3560,15 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. **Axiom purity**: `#print axioms` on all 6 new theorems → only `propext`/`Quot.sound` (two axiom-free); zero `sorryAx`.
 5. **Gates**: `lean` exit 0 on all 15 modules, 0 new warnings; `lake build` green (17 jobs); `sh tools/validate.sh` exits 1 on this host — reproduced on a clean `origin/master` checkout (same Playwright `MODULE_NOT_FOUND`, offline sandbox), so pre-existing and unrelated; all non-smoke steps report pass.
 **Deferred**: executable Lean↔Rust contract bridge (F4) — still offline-blocked.
+
+---
+
+### CLAIM-284: Executable Lean↔Rust contract bridge (verbatim code-stitching: Lean evaluates its definitions, Rust must match)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/development/PLAN_2026-11-12_LEAN_RUST_CONTRACT_BRIDGE.md`, `lean/ContractDump.lean` (new), `lean/contract_pins.golden.txt` (new), `crates/tessera-slicer/tests/lean_contract_bridge.rs` (new), `tools/verify_suite.rs`
+**Description**: Closes the item CLAIM-283 deferred ("executable Lean↔Rust contract tests") — now unblocked because CLAIM-271 bootstrapped the Lean 4.35.0 toolchain onto this host. The existing suite pins theorem *names* as text; nothing executes the Lean *definitions* and compares evaluated values against Rust. Plan: a `--run`-able `lean/ContractDump.lean` that imports the real modules (no copies) and prints `key=value` pins (motion `speedSqAfter`/`stopDist`/`stopDistCeil`/`peakSpeedSq`/`junctionFeasible`, supports `supportMaxLayer`/`pillarOnLayer`/`pillarPlacementOK`, infill/bridge `insideByParity`/`isBridgeSpan`), a checked-in golden dump, and a Rust integration test that finds the toolchain (PATH/$LEAN_BIN/~/.elan, skip-with-message when absent), runs the dump via `lake env lean --run`, and asserts the real Rust functions (`polygon_signed_area_mm2`, `classify_contour_nesting`, `point_in_solid_parity`/`ContourParityIndex`, `compute_junction_speed`) reproduce every pin — drift in either direction fails the gate. Test/doc-only change; no shipped behavior touched.
+**Verification**: pending — VERIFIED addendum to follow with lake/cargo exit codes.
+**Depends**: CLAIM-271 (toolchain), CLAIM-283 (audit), CLAIM-282 (P2)
+**Plan**: `docs/development/PLAN_2026-11-12_LEAN_RUST_CONTRACT_BRIDGE.md`
