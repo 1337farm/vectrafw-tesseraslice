@@ -3548,3 +3548,14 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Verification**: pending — this entry reserves the work; VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-279 (audit findings F5-F7), CLAIM-271 (toolchain)
 **Plan**: `docs/development/PLAN_2026-11-12_LEAN_P2_ROUND.md`
+
+#### CLAIM-280 addendum (2026-11-12): Y1-Y3 executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerMotion.lean`, `lean/SlicerInfill.lean`, `lean/SlicerSupports.lean`
+**Evidence**:
+1. **Y1 (`SlicerMotion.lean`)**: added `stopDistCeil v a := (v*v + 2*a - 1)/(2*a)` with `stopDistCeil_covers_energy : 0 < a → v*v ≤ stopDistCeil v a * (2*a)` (the safety direction — the ceiling budget always covers the kinetic energy; proved via `Int.emod_add_mul_ediv` + mod bounds), `stopDist_le_stopDistCeil`, and pin `stopDist_rounding_pin` showing the floor budget under-covering (`stopDist 3 2 * 4 = 8 < 9`) while the ceiling covers (`3 * 4 = 12 ≥ 9`).
+2. **Y2 (`SlicerInfill.lean`)**: added `no_bridge_when_supported_on_interval` — support hypothesis only on the scanned interval `[a, b)`, strictly weaker than the old global `∀ s`; `no_bridge_when_fully_supported` kept with its own proof (points outside `[a, b)` are rejected by the interval conjunct alone, so it is not an instance).
+3. **Y3 (`SlicerSupports.lean`)**: added `pillar_below_overhang_layer` — for `h ≤ zMin`, every existing pillar layer satisfies `(l : Int) < zMin / h` (generalizes the `maxLayer + 1` pin to all pillar layers; via `Int.ediv_self`/`Int.ediv_le_ediv`); plus `pillarPlacementOK` pillar-vs-solid collision gate and `pillar_ok_never_solid`.
+4. **Axiom purity**: `#print axioms` on all 6 new theorems → only `propext`/`Quot.sound` (two axiom-free); zero `sorryAx`.
+5. **Gates**: `lean` exit 0 on all 15 modules, 0 new warnings; `lake build` green (17 jobs); `sh tools/validate.sh` exits 1 on this host — reproduced on a clean `origin/master` checkout (same Playwright `MODULE_NOT_FOUND`, offline sandbox), so pre-existing and unrelated; all non-smoke steps report pass.
+**Deferred**: executable Lean↔Rust contract bridge (F4) — still offline-blocked.

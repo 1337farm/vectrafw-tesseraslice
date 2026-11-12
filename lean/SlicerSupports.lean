@@ -67,6 +67,39 @@ theorem no_support_under_solid (isOverhang : Int → Bool) (z : Int) (h : ¬ isO
   unfold supportAllowed
   simp [h]
 
+/-- Geometric invariant: every pillar layer lies strictly below the
+    overhang's own layer index `zMin / h` — a pillar is never emitted on the
+    layer that contains the overhang it supports (generalizes the
+    `maxLayer + 1` pin above to every existing pillar layer). -/
+theorem pillar_below_overhang_layer (zMin h : Int) (hh : h > 0) (hzh : h ≤ zMin)
+    (l : Nat) (hl : pillarOnLayer zMin h l = true) :
+    (l : Int) < zMin / h := by
+  unfold pillarOnLayer at hl
+  have hl' : (l : Int) ≤ (supportMaxLayer zMin h : Int) := by simpa using hl
+  unfold supportMaxLayer at hl'
+  have hge : 1 ≤ zMin / h := by
+    have hself : h / h = 1 := Int.ediv_self (Int.ne_of_gt hh)
+    have hmono := Int.ediv_le_ediv hh hzh
+    omega
+  have hcast : (Int.toNat (max (zMin / h - 1) 0) : Int) = max (zMin / h - 1) 0 :=
+    Int.toNat_of_nonneg (by omega)
+  omega
+
+/-- Pillar-vs-solid collision gate: a pillar may occupy layer `l` only if
+    the pillar layer is scheduled (`pillarOnLayer`) **and** the material at
+    the pillar's z-span start `l * h` is not solid. -/
+def pillarPlacementOK (isSolid : Int → Bool) (zMin h : Int) (l : Nat) : Bool :=
+  pillarOnLayer zMin h l && !isSolid ((l : Int) * h)
+
+/-- A pillar admitted by the collision gate never intersects solid material
+    at its own z-span. -/
+theorem pillar_ok_never_solid (isSolid : Int → Bool) (zMin h : Int) (l : Nat)
+    (hok : pillarPlacementOK isSolid zMin h l = true) :
+    isSolid ((l : Int) * h) = false := by
+  unfold pillarPlacementOK at hok
+  simp at hok
+  exact hok.2
+
 /-- Pillar layer count is bounded by the model height in layers. -/
 theorem support_layers_bounded (zMin zMax h : Int) (hh : h > 0) (hbed : 0 ≤ zMin) (hle : zMin ≤ zMax) :
     (supportMaxLayer zMin h : Int) ≤ zMax / h := by

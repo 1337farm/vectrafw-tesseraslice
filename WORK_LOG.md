@@ -39,6 +39,7 @@ Centralized work tracking for team members who prefer async coordination over me
   stale CLAIM-210..218 → P3 local playwright for `tools/validate.sh`.
 
 - CLAIM-283 (Lean proof-strength remediation, then-renumbered) code-complete and VERIFIED in the ledger: X1-X4 on `vibe/lean-proof-strength-1d74d0`, X5 on PR #42 (`106fada`); awaiting review/merge. Deferred: executable Lean↔Rust contract tests (offline host, no crates.io).
+- CLAIM-282 (Lean P2 round) VERIFIED in the ledger: `stopDistCeil` energy-coverage safety lemma (floor `stopDist` can under-cover `v²` by up to `2a−1`), local-interval `no_bridge_when_supported_on_interval`, `pillar_below_overhang_layer` + pillar-vs-solid collision gate. 6 new theorems, 0 `sorryAx`, all modules + `lake build` green (`docs/development/PLAN_2026-11-12_LEAN_P2_ROUND.md`).
 - Bridge scan is 53% of instrumented time and is the owner-picked next target (Dan, 2026-11-12): first attempt an exact zero-crossing scanline skip on the parity index's Y-band edge index (byte-identical; design in the autopilot plan Q5), then a documented output change if the exact skip measures small (coarser `sample_step`, re-pinned md5, span-overestimate quality argument).
 - Bridge scan is still 52% of instrumented time: an "island fully supported" early-out must reproduce the exact chord-sample lattice to keep `.vir` identical.
 - ~700 ms of benchy wall time sits outside the instrumented passes (mesh slicing, DAG sort, support/brick/scarf/fins, `.vir` streaming): needs a slicer front-end bucket before it can be tuned.

@@ -99,7 +99,19 @@ theorem parity_flips_at_crossing_pin :
 def isBridgeSpan (prevSolid : Int → Bool) (a b : Int) (s : Int) : Bool :=
   decide (a ≤ s ∧ s < b) && !prevSolid s
 
-/-- If the previous layer is solid everywhere, no bridge spans exist. -/
+/-- If the previous layer is solid across the whole candidate interval
+    `[a, b)`, no point of that interval is a bridge span — the local form of
+    the support guarantee the bridge detector needs (only the interval it
+    actually scans must be supported, not the whole line). -/
+theorem no_bridge_when_supported_on_interval (prevSolid : Int → Bool) (a b : Int)
+    (h : ∀ s, a ≤ s → s < b → prevSolid s) (s : Int) (hs : a ≤ s ∧ s < b) :
+    isBridgeSpan prevSolid a b s = false := by
+  unfold isBridgeSpan
+  simp [h s hs.1 hs.2]
+
+/-- If the previous layer is solid everywhere, no bridge spans exist
+    (global-hypothesis corollary; points outside `[a, b)` are rejected by the
+    interval conjunct alone). -/
 theorem no_bridge_when_fully_supported (prevSolid : Int → Bool) (a b : Int)
     (h : ∀ s, prevSolid s) (s : Int) : isBridgeSpan prevSolid a b s = false := by
   unfold isBridgeSpan

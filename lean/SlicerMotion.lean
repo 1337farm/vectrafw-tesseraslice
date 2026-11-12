@@ -30,6 +30,40 @@ theorem stopDist_monotone (v w a : Int) (_ha : a > 0) (hvw : 0 ≤ v ∧ v ≤ w
     omega
   exact Int.ediv_le_ediv (by omega) h1
 
+/-- Stopping budget rounded **up** to the next integer distance:
+    `(v² + 2a − 1) / (2a)`. As a *required* budget this is the safe rounding
+    direction — the floored `stopDist` can under-cover the kinetic energy
+    `v²` by up to `2a − 1` fixed-point units. -/
+def stopDistCeil (v a : Int) : Int := (v * v + 2 * a - 1) / (2 * a)
+
+/-- Safety direction: the ceiling budget always covers the kinetic energy
+    `v²` — reserving `stopDistCeil v a` of distance is always enough to
+    decelerate from `v` to 0 at accel `a > 0`. -/
+theorem stopDistCeil_covers_energy (v a : Int) (ha : 0 < a) :
+    v * v ≤ stopDistCeil v a * (2 * a) := by
+  unfold stopDistCeil
+  have hmod : 0 ≤ (v * v + 2 * a - 1) % (2 * a) ∧
+      (v * v + 2 * a - 1) % (2 * a) < 2 * a :=
+    ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ (by omega)⟩
+  have key := Int.emod_add_mul_ediv (v * v + 2 * a - 1) (2 * a)
+  generalize hp : (v * v + 2 * a - 1) % (2 * a) = r at hmod key
+  generalize hq : (v * v + 2 * a - 1) / (2 * a) = q at key ⊢
+  rw [Int.mul_comm q (2 * a)]
+  omega
+
+/-- The ceiling budget never reserves less distance than the floored one. -/
+theorem stopDist_le_stopDistCeil (v a : Int) (ha : 0 < a) :
+    stopDist v a ≤ stopDistCeil v a := by
+  unfold stopDist stopDistCeil
+  exact Int.ediv_le_ediv (by omega) (by omega : v * v ≤ v * v + 2 * a - 1)
+
+/-- Pin: `v = 3`, `a = 2` — floor budget `9/4 = 2` under-covers the energy `9`
+    (`2 \u00b7 4 = 8 < 9`); the ceiling budget `3` covers it (`3 \u00b7 4 = 12 \u2265 9`). -/
+theorem stopDist_rounding_pin :
+    stopDist 3 2 = 2 ∧ stopDistCeil 3 2 = 3 ∧
+      stopDist 3 2 * (2 * 2) < 3 * 3 ∧ 3 * 3 ≤ stopDistCeil 3 2 * (2 * 2) := by
+  decide
+
 /-- A segment shorter than the stop distance cannot reach `vMax`. -/
 theorem short_segment_caps_speed (v0 s a vMax : Int) (ha : a > 0)
     (hstop : 2 * a * s < vMax * vMax - v0 * v0) :
