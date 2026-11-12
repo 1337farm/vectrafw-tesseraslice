@@ -1173,7 +1173,21 @@ impl TesseraStreamingPipeline {
                 } else {
                     ((ring as f64) + 0.5) * width_mm
                 };
-                let active_poly = contour.offset_inward(inset);
+                let mut active_poly = contour.offset_inward(inset);
+                // DOT-GEOMETRY FALLBACK (BROKEN-007): a solid island narrower than one
+                // wall width collapses its ring-0 miter loop (offset_inward -> None);
+                // retry with a halved inset so the outer wall always survives.
+                // Holes and inner rings keep the plain None -> skip.
+                if active_poly.is_none() && ring == 0 && !is_hole {
+                    let mut small = 0.5 * width_mm;
+                    while small > 0.005 {
+                        small *= 0.5;
+                        if let Some(p) = contour.offset_inward(small) {
+                            active_poly = Some(p);
+                            break;
+                        }
+                    }
+                }
 
                 if let Some(poly) = active_poly {
                     let mut vertices: Vec<BeadVertex> = poly

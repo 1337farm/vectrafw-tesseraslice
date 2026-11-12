@@ -661,11 +661,27 @@ pub fn generate_multiwall_perimeters(
 
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
-        if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
-            // Validate: stop if ring would self-intersect or collapse
-            if validate_offset_contour(&poly, orig_area, true).is_none() {
-                break;
+        let mut attempt = offset_polygon_contour(base_contour, offset, 2.5)
+            .filter(|p| validate_offset_contour(p, orig_area, true).is_some());
+        // DOT-GEOMETRY FALLBACK (BROKEN-007): when ring 0's nominal inset collapses
+        // the loop (island narrower than one wall width, e.g. a 0.4 mm dot with a
+        // 0.42 mm wall inverts the miter square), retry with a halved inset until a
+        // valid loop survives, so every solid island keeps at least its outer wall.
+        // Inner rings (k > 0) keep the plain break: they exist only where they
+        // geometrically fit. Behaviour for islands wider than one wall is unchanged.
+        if attempt.is_none() && k == 0 {
+            let mut inset = 0.5 * wall_width_mm;
+            while inset > 0.005 {
+                inset *= 0.5;
+                if let Some(p) = offset_polygon_contour(base_contour, -inset, 2.5) {
+                    if validate_offset_contour(&p, orig_area, true).is_some() {
+                        attempt = Some(p);
+                        break;
+                    }
+                }
             }
+        }
+        if let Some(poly) = attempt {
             // Containment: drop miter-spike vertices outside the base contour
             // (sub-resolution stitch zigzags fold the ring across the boundary
             // and trip the whole-bead veto downstream — benchy L25 lost all
@@ -1331,6 +1347,42 @@ mod tests {
         let (p3, b3) = generate_multiwall_perimeters(&square, 2, 0.5);
         assert!(!p3.is_empty());
         assert!(b3.is_some());
+    }
+
+    /// BROKEN-007 regression: a dot island narrower than one wall width must still
+    /// get its outer wall (ring 0) via the clamped-inset fallback.
+    #[test]
+    fn test_dot_island_keeps_outer_wall() {
+        // 0.4 mm dot, 0.42 mm wall: nominal ring-0 inset 0.21 > half-side 0.2 would
+        // invert the loop; the fallback must still emit exactly one valid ring.
+        let dot = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [0.4, 0.0], [0.4, 0.4], [0.0, 0.4]],
+            signed_area_mm2: 0.16,
+        };
+        let (rings, _) = generate_multiwall_perimeters(&dot, 2, 0.42);
+        assert_eq!(rings.len(), 1, "dot must keep its outer wall, got {:?}", rings.len());
+        let ring = &rings[0];
+        assert!(ring.vertices.len() >= 3);
+        // ring stays inside the dot contour
+        for v in &ring.vertices {
+            assert!(point_in_polygon_vertices(v[0], v[1], &dot.vertices));
+        }
+    }
+
+    /// BROKEN-007: a 2 mm island fits two 0.42 mm walls — inner wall must survive
+    /// (ring 1 inset 0.63 < half-side 1.0), unchanged by the fallback.
+    #[test]
+    fn test_two_mm_island_keeps_outer_and_inner_walls() {
+        let dot = PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+            signed_area_mm2: 4.0,
+        };
+        let (rings, _) = generate_multiwall_perimeters(&dot, 2, 0.42);
+        assert_eq!(rings.len(), 2, "2 mm island must keep outer+inner walls");
+        // outer ring closer to the boundary than the inner ring
+        let d0 = min_dist_sq_to_polygon_boundary(rings[0].vertices[0][0], rings[0].vertices[0][1], &dot.vertices);
+        let d1 = min_dist_sq_to_polygon_boundary(rings[1].vertices[0][0], rings[1].vertices[0][1], &dot.vertices);
+        assert!(d0 < d1);
     }
 
     /// Regression: EFC inward offset + wall ring offset must keep wall centerlines

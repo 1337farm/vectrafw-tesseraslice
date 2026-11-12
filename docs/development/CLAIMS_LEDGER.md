@@ -2249,6 +2249,25 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-255
 **Parallel-with**: none
 
+### BROKEN-007: layer 0 wall omission on dot-scale islands (island narrower than one wall width)
+**Status**: VERIFIED (fixed)
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/polygon_clipper.rs` (generate_multiwall_perimeters ring-0 clamped-inset fallback), `crates/tessera-slicer/src/pipeline.rs` (spawn_contour_perimeters same fallback), `crates/vectra-cli/examples/check_bottom_layer.rs`, `crates/vectra-cli/examples/audit_wall_connectivity.rs`, `tests/fixtures/generated/dot_{0.4mm,0.6mm,1mm,2mm,3mm}.stl`
+**Evidence**: Reproduced deterministically: dot_0.4mm layer 0 had ZERO Perimeter beads (dump_layer role histogram: only Adhesion::Skirt + Fin::AntiWarpMouseEar). Root cause at the generating pass: ring-0 miter inset (0.5*0.42=0.21 mm) exceeds the 0.4 mm dot's half-width, so `offset_polygon_contour`/`offset_inward` reject the loop (self-inversion/area prune) and the ring loop `break`s with zero perimeters. Fix: ring-0 fallback retries with halved inset until a valid loop survives (inner rings/holes unchanged). After: dump_layer dot_0.4mm L0 = Perimeter::Outer closed loop; probe_vir on the written .vir: layer 0 roles {1:4, 3:2, 9:8, 10:36, 0:4}. New lean checker `check_bottom_layer` (exit 0/1): OLD .vir -> FAIL (outer_walls=0, wall_len=0); NEW .vir -> PASS (outer_walls=1, open_loops=0, wall_len=0.57 mm, solid ends touching wall 4/4). Brute-force same-layer validator `audit_wall_connectivity` (tol default 0.25 mm): dot PASS (8/8 endpoints), benchy runs all 211 layers in 0.37 s and flags 2995/7362 solid endpoints >0.25 mm from any same-layer wall (the known dangling-ends family — reported, not masked). Tests: polygon_clipper unit tests test_dot_island_keeps_outer_wall + test_two_mm_island_keeps_outer_and_inner_walls; vectra-cli regression test_dot_island_layer0_has_closed_outer_wall (role-1 packets present + loop closed, gap<1e-3); 7 example-level tests across the two tools (incl. artificially-disconnected detection, cross-layer non-counting, tolerance boundary). Gates: tessera-slicer lib 370/0, vectra-cli lib green, examples tests 7/7, validate.sh ALL GREEN. headless layer-viz-headless render of the dot .vir is hardware-blocked in this container (wgpu: no adapter, Vulkan+GL NotFound) — geometric verification done via the two checkers on the same .vir instead.
+**Depends**: none
+**Parallel-with**: none
+
+### DEFERRED PROTOTYPE (no code, no behavior change, no tests): custom inner supports à la lightning infill for smoother solid-layer transitions
+**Status**: DEFERRED — prototype concept only, explicitly out of scope for implementation now
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: none (ledger entry only)
+**Concept**: add an extra connection point partway through a layer region so top-surface support material exists BEFORE walls are written and printed — the structure acts as a substitute wall / extra inner-layer wall bridging the gap between outer walls and solid fill. Design note: "deadly thick" configuration = two walls combined with thick material underneath; alternative = the structure serves as an extra special support. Intended benefit: smoother top solid layers, fewer dangling fill ends (relates to the dangling-ends counts the new audit_wall_connectivity reports, e.g. benchy 2995/7362 endpoints).
+**Trigger to implement**: user decision + a generating-pass design doc (like docs/audit/BROKEN-005_FIX_SKETCH.md) + regression tests. Until then: zero code, zero behavior change.
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

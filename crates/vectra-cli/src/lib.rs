@@ -2512,6 +2512,26 @@ mod tests {
         );
     }
 
+    /// BROKEN-007 regression: a dot island narrower than one wall width (0.4 mm
+    /// vs 0.42 mm wall) must still emit a CLOSED outer wall loop on layer 0 in
+    /// the compiled `.vir` packets (role code 1), not just in the bead world.
+    #[test]
+    fn test_dot_island_layer0_has_closed_outer_wall() {
+        let triangles = box_triangles([0.0, 0.0, 0.0], [0.4, 0.4, 0.5]);
+        let stl_bytes = binary_stl_from_triangles(&triangles);
+        let report = run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
+            .expect("dot slice must succeed");
+        let l0 = &report.vir_layers[0];
+        let pk = &report.spline_packets[l0.first_packet..l0.first_packet + l0.packet_count];
+        let walls: Vec<_> = pk.iter().filter(|p| p.reserved_pad == 1).collect();
+        assert!(!walls.is_empty(), "layer 0 must contain outer wall packets (role 1)");
+        // the wall packets chain into a closed loop: last end == first start
+        let first = walls.first().unwrap().eval_position(0.0);
+        let last = walls.last().unwrap().eval_position(1.0);
+        let gap = ((first[0] - last[0]) as f64).hypot((first[1] - last[1]) as f64);
+        assert!(gap < 1e-3, "outer wall loop must be closed, gap = {gap} mm");
+    }
+
     #[test]
     fn test_empty_gap_layers_are_not_filled_with_previous_contours() {
         let mut triangles = box_triangles([0.0, 0.0, 0.0], [10.0, 10.0, 1.0]);
