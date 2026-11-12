@@ -2313,6 +2313,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+### CLAIM-263: SLC-10 — travel nearest-neighbour via uniform grid with exact (dist, idx, flip) tie-break; byte-identical order
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/travel_planner.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: nearest_neighbour_units was O(n^2) per phase group. Now buckets unit entry endpoints into a 4 mm uniform grid and expands rings around the cursor, selecting by the exact old key (dist, idx, flip=false preferred) — order byte-identical. Property test grid_nn_matches_scan_reference_on_random_units: 200 random trials vs the reference scan, all identical. Benchy A/B (same-vintage builds, HEAD 7601f63 as base): .vir BYTE-IDENTICAL (10 161 808 B), wall 5.22 -> 5.29 s (within shared-Pi noise; NN is not the dominant cost at benchy group sizes ~150 — the win is asymptotic on very large layers). 2-opt left unchanged (already early-exit capped at 30 iters; touching it risks order changes). Gates: tessera-slicer lib 372/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

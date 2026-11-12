@@ -224,22 +224,72 @@ impl TravelPlanner {
             }
         };
 
-        while out.len() < n {
-            let mut best: Option<(usize, bool, f64)> = None;
-            for (idx, slot) in pool.iter().enumerate() {
-                let Some(u) = slot else { continue };
-                let d_fwd = Self::dist_2d(cursor, u.entry_if(false));
-                if best.is_none_or(|(_, _, bd)| d_fwd < bd) {
-                    best = Some((idx, false, d_fwd));
-                }
+        // LEAN (SLC-10): the old scan was O(n) per step -> O(n^2) per group. Bucket
+        // unit entry endpoints into a uniform grid (cell 4 mm) and expand rings
+        // around the cursor; candidates are selected by the exact old key
+        // (dist, idx, flip) lexicographic min, so the produced order is
+        // byte-identical to the scan. Rings expand while their lower distance
+        // bound is <= best (equality included: equal-dist lower-idx candidates win).
+        const CELL: f64 = 4.0;
+        let fl = |x: f64| -> i64 {
+            let t = x as i64;
+            if x < 0.0 && (t as f64) != x { t - 1 } else { t }
+        };
+        let mut buckets: alloc::collections::BTreeMap<(i64, i64), Vec<(usize, bool)>> =
+            alloc::collections::BTreeMap::new();
+        for (idx, slot) in pool.iter().enumerate() {
+            if let Some(u) = slot {
+                let e0 = u.entry_if(false);
+                buckets.entry((fl(e0[0] / CELL), fl(e0[1] / CELL))).or_default().push((idx, false));
                 if u.reversible {
-                    let d_rev = Self::dist_2d(cursor, u.entry_if(true));
-                    if best.is_none_or(|(_, _, bd)| d_rev < bd) {
-                        best = Some((idx, true, d_rev));
-                    }
+                    let e1 = u.entry_if(true);
+                    buckets.entry((fl(e1[0] / CELL), fl(e1[1] / CELL))).or_default().push((idx, true));
                 }
             }
-            let (idx, flip, _) = best.unwrap();
+        }
+
+        while out.len() < n {
+            let (cx, cy) = (fl(cursor[0] / CELL), fl(cursor[1] / CELL));
+            let mut best: Option<(f64, usize, bool)> = None;
+            let mut r = 0i64;
+            loop {
+                // lower bound of distance to any point in ring r+1 (conservative)
+                let lb = (r as f64 - 1.0).max(0.0) * CELL;
+                if r > 0 && lb > best.map(|b| b.0).unwrap_or(f64::MAX) {
+                    break;
+                }
+                for dx in -r..=r {
+                    for dy in -r..=r {
+                        if dx.abs() != r && dy.abs() != r {
+                            continue;
+                        }
+                        if let Some(list) = buckets.get(&(cx + dx, cy + dy)) {
+                            for &(idx, flip) in list {
+                                if pool[idx].is_none() {
+                                    continue;
+                                }
+                                let u = pool[idx].as_ref().unwrap();
+                                let e = u.entry_if(flip);
+                                let d = Self::dist_2d(cursor, e);
+                                let better = match best {
+                                    None => true,
+                                    Some((bd, bi, bf)) => {
+                                        d < bd || (d == bd && (idx < bi || (idx == bi && !flip && bf)))
+                                    }
+                                };
+                                if better {
+                                    best = Some((d, idx, flip));
+                                }
+                            }
+                        }
+                    }
+                }
+                r += 1;
+                if r > 1 << 20 {
+                    break; // safety bound; unreachable for real layers
+                }
+            }
+            let (_, idx, flip) = best.unwrap();
             let mut u = pool[idx].take().unwrap();
             if flip {
                 u.flip();
@@ -467,6 +517,104 @@ impl TravelPlanner {
 mod tests {
     use super::*;
     use crate::ecs_world::BeadVertex;
+
+    /// Reference O(n^2) NN scan (pre-SLC-10 implementation) — the grid version
+    /// must produce the identical order.
+    fn nn_scan_reference(units: Vec<Unit>, start: Option<[f64; 2]>) -> Vec<Unit> {
+        let n = units.len();
+        if n == 0 || (n == 1 && start.is_none()) {
+            return units;
+        }
+        let mut pool: Vec<Option<Unit>> = units.into_iter().map(Some).collect();
+        let mut out: Vec<Unit> = Vec::with_capacity(n);
+        let mut cursor = match start {
+            Some(p) => p,
+            None => {
+                let u = pool[0].take().unwrap();
+                let e = u.exit();
+                out.push(u);
+                e
+            }
+        };
+        while out.len() < n {
+            let mut best: Option<(usize, bool, f64)> = None;
+            for (idx, slot) in pool.iter().enumerate() {
+                let Some(u) = slot else { continue };
+                let d_fwd = TravelPlanner::dist_2d(cursor, u.entry_if(false));
+                if best.is_none_or(|(_, _, bd)| d_fwd < bd) {
+                    best = Some((idx, false, d_fwd));
+                }
+                if u.reversible {
+                    let d_rev = TravelPlanner::dist_2d(cursor, u.entry_if(true));
+                    if best.is_none_or(|(_, _, bd)| d_rev < bd) {
+                        best = Some((idx, true, d_rev));
+                    }
+                }
+            }
+            let (idx, flip, _) = best.unwrap();
+            let mut u = pool[idx].take().unwrap();
+            if flip {
+                u.flip();
+            }
+            cursor = u.exit();
+            out.push(u);
+        }
+        out
+    }
+
+    /// Deterministic xorshift so the property test is reproducible.
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn grid_nn_matches_scan_reference_on_random_units() {
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        for trial in 0..200 {
+            let n = 1 + (xorshift(&mut rng) % 40) as usize;
+            let units: Vec<Unit> = (0..n)
+                .map(|_| {
+                    let x0 = (xorshift(&mut rng) % 2000) as f64 * 0.1;
+                    let y0 = (xorshift(&mut rng) % 2000) as f64 * 0.1;
+                    let x1 = x0 + (xorshift(&mut rng) % 50) as f64 * 0.05;
+                    let y1 = y0 + (xorshift(&mut rng) % 50) as f64 * 0.05;
+                    Unit {
+                        beads: vec![ExtrusionBeadComponent {
+                            vertices: vec![
+                                BeadVertex { x: x0, y: y0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                                BeadVertex { x: x1, y: y1, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                            ],
+                            is_closed_loop: false,
+                            role_tag: "Infill::Test",
+                        }],
+                        reversible: xorshift(&mut rng) % 3 == 0,
+                        flipped: false,
+                    }
+                })
+                .collect();
+            let start = if trial % 2 == 0 {
+                Some([(xorshift(&mut rng) % 2000) as f64 * 0.1, (xorshift(&mut rng) % 2000) as f64 * 0.1])
+            } else {
+                None
+            };
+            let a = TravelPlanner::nearest_neighbour_units(units.clone(), start);
+            let b = nn_scan_reference(units, start);
+            let key = |us: &[Unit]| -> Vec<(u64, u64, u64, u64)> {
+                us.iter()
+                    .map(|u| {
+                        let v = &u.beads[0].vertices;
+                        (
+                            v[0].x.to_bits(), v[0].y.to_bits(), v[1].x.to_bits(), v[1].y.to_bits(),
+                        )
+                    })
+                    .collect()
+            };
+            assert_eq!(key(&a), key(&b), "trial {trial}");
+        }
+    }
 
     fn make_bead(x0: f64, y0: f64, x1: f64, y1: f64) -> ExtrusionBeadComponent {
         ExtrusionBeadComponent {
