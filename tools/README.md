@@ -86,7 +86,7 @@ export PLAYWRIGHT_BROWSERS_PATH=$PWD/tools/playwright/browsers
 | Playwright | **1.64.1** exactly | `tools/playwright/node_modules` (ignored), browsers in `tools/playwright/browsers` (ignored), npm cache `tools/npm-cache` (ignored) | `tools/playwright/package.json`, `package-lock.json` |
 | Chromium headless shell | bundled with playwright 1.64.1 (chromium_headless_shell-1248) | `tools/playwright/browsers` (ignored) | — |
 | Chromium system libs + fonts | Debian bookworm arm64 debs | `tools/chromium-libs/` (ignored) | apt list below |
-| PrusaSlicer CLI | **3.0.0-alpha12** via flathub-beta flatpak (`com.prusa3d.PrusaSlicer//beta`, aarch64) — GitHub has NO 3.0 linux-aarch64 asset; fallback **2.9.2** arm64 deb | `tools/prusaslicer/` (ignored) | wrapper scripts, `config/`, README |
+| PrusaSlicer CLI | **3.0.0-alpha12** via flathub-beta flatpak (`com.prusa3d.PrusaSlicer//beta`, aarch64) — GitHub has NO 3.0 linux-aarch64 asset; fallback **2.9.2** arm64 deb; on **x86_64** the distro build (Ubuntu noble **2.7.2**) assembled from debs into `root-2x/` | `tools/prusaslicer/` (ignored) | wrapper scripts, `config/`, `root-2x/`, `cache-2x/` |
 | Reference fixture | generated | `tests/fixtures/ref_cube.gcode` | the text fixture only |
 | wasm-bindgen CLI | **0.2.130** exactly (must match Cargo.lock wasm-bindgen lib) | `tools/wasm-bindgen/bin` (ignored) | step 6 in `install.sh` |
 
@@ -260,3 +260,36 @@ Lightweight local HTTP review server for browsing slicer source modules with lin
 `crates/vectra-layer-viz/pkg*/` (generated glue). Committed from `tools/`:
 `README.md`, `install.sh`, `regen_ref_cube.sh`, `playwright/package{,-lock}.json`,
 `prusaslicer/prusa-slicer{,-3x}` wrappers + `prusaslicer/config/`, `hil/hil.html`, `hil.wasm`, firmware `.bin`s.
+
+### x86_64 hosts (no flatpak, no root)
+
+PrusaSlicer 3.0 has no x86_64 GitHub asset (flatpak-only), so on x86_64 use the distro build.
+This needs no root and installs nothing system-wide — the same "unpack, point `LD_LIBRARY_PATH`
+at it" pattern as the arm64 deb wrapper:
+
+```bash
+# 1. user-local apt state (all Dir overrides land in /tmp)
+mkdir -p /tmp/apt/{lists,cache,etc/apt/sources.list.d}
+cp /etc/apt/sources.list.d/*.sources /tmp/apt/etc/apt/sources.list.d/
+APT="apt-get -o Dir::State::lists=/tmp/apt/lists -o Dir::Cache=/tmp/apt/cache \
+ -o Dir::Etc::SourceList=/tmp/apt/etc/apt/sources.list \
+ -o Dir::Etc::SourceParts=/tmp/apt/etc/apt/sources.list.d \
+ -o Dir::State::status=/var/lib/dpkg/status"
+$APT update
+
+# 2. fetch prusa-slicer + deps as .debs (Ubuntu noble: 2.7.2, 122 packages, 167 MB)
+mkdir -p tools/prusaslicer/cache-2x && cd tools/prusaslicer/cache-2x
+$APT install --print-uris -y prusa-slicer | grep -oE "'https?://[^']+\.deb'" | tr -d "'" > uris.txt
+xargs -P 6 -n 1 curl -sS -O -m 240 < uris.txt
+
+# 3. unpack into root-2x (never `apt install`) and wrap it
+cd .. && mkdir -p root-2x && for d in cache-2x/*.deb; do dpkg -x "$d" root-2x; done
+# wrapper: see tools/prusaslicer/prusa-slicer (LD_LIBRARY_PATH -> root-2x/usr/lib/x86_64-linux-gnu,
+# repo-local HOME). Measured: PrusaSlicer-2.7.2+UNKNOWN.
+tools/prusaslicer/prusa-slicer --version
+```
+
+`scripts/bench_vs_prusa.py` banner-detects the version, so reports say **2.7.2** — never label
+it 2.9 or 3.0. `--prusa-version 2.9` only selects the `tools/prusaslicer/prusa-slicer` +
+`scripts/benchy_matched_prusa.ini` pair. Note PrusaSlicer rejects `calibration_cube.stl`
+(all-zero facet normals); use `tools/regen_ref_cube.sh`'s normal-recomputed copy.

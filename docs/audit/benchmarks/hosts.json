@@ -1,0 +1,192 @@
+{
+  "schema": "tessera-bench-registry/1",
+  "hosts": [
+    {
+      "schema": "tessera-bench-host/1",
+      "collected_at": "2026-11-12T04:05:29Z",
+      "label": "freebuff-cloud-kvm",
+      "os": {
+        "pretty": "Ubuntu 24.04.5 LTS",
+        "id": "ubuntu",
+        "version_id": "24.04"
+      },
+      "kernel": "6.1.102",
+      "libc": "glibc 2.39",
+      "arch": "x86_64",
+      "cpu": {
+        "vendor": "AuthenticAMD",
+        "model_name": "19/01",
+        "family": "25",
+        "model": "1",
+        "stepping": "1",
+        "cores": 2,
+        "threads_per_core": "1",
+        "sockets": "1",
+        "bogo_mips": "3992.49",
+        "flags_sample": [
+          "fpu",
+          "vme",
+          "de",
+          "pse",
+          "tsc",
+          "msr",
+          "pae",
+          "mce",
+          "cx8",
+          "apic",
+          "sep",
+          "mtrr",
+          "pge",
+          "mca",
+          "cmov",
+          "pat",
+          "pse36",
+          "clflush",
+          "mmx",
+          "fxsr",
+          "sse",
+          "sse2",
+          "ht",
+          "syscall"
+        ],
+        "l1d": "32 KiB (1 instance)",
+        "l2": "512 KiB (1 instance)",
+        "l3": "32 MiB (1 instance)",
+        "identity_note": "model name is masked by the hypervisor (family/model digits only); compare same-fingerprint hosts, not by chip name"
+      },
+      "clock": {
+        "scaling_mhz": 1996,
+        "max_mhz": 1996
+      },
+      "governor": null,
+      "ram_total_bytes": 4105179136,
+      "ram_total_gib": 3.82,
+      "board": null,
+      "storage": {
+        "device": "/dev/root",
+        "rotational": null,
+        "model": null
+      },
+      "thermal": null,
+      "virtualization": {
+        "hypervisor_vendor": "KVM",
+        "type": "full",
+        "detect": "kvm"
+      },
+      "toolchain": {
+        "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "cargo": null,
+        "python": "3.12.3"
+      },
+      "fingerprint_id": "x86_64-authenticamd-1901-2c-vm-757939d5e9fe",
+      "first_seen": "2026-11-12T04:05:29Z",
+      "measurements": [
+        {
+          "metric": "slicer",
+          "stl": "3d_benchy.stl",
+          "slicer": "vectra-cli",
+          "version": null,
+          "binary": "/tmp/vectra-release-before (2026-11-12 03:03)",
+          "runs": 5,
+          "wall_s_median": 1.86,
+          "cpu_s_median": 1.859,
+          "maxrss_mb_median": 15.3,
+          "cpu_pct_of_wall": 100.0,
+          "layers": 211,
+          "source": "docs/audit/bench_2026-11-12/bench_prusa_benchy_before.summary.json",
+          "recorded_at": "2026-11-12"
+        },
+        {
+          "metric": "slicer",
+          "stl": "3d_benchy.stl",
+          "slicer": "prusaslicer",
+          "version": "2.7.2+UNKNOWN",
+          "binary": "/workspace/chats/d9514f637ccb8347fd6dbf83/tools/prusaslicer/prusa-slicer (banner-detected 2.7.2+UNKNOWN)",
+          "runs": 5,
+          "wall_s_median": 4.824,
+          "cpu_s_median": 8.596,
+          "maxrss_mb_median": 133.4,
+          "cpu_pct_of_wall": 177.8,
+          "layers": 211,
+          "source": "docs/audit/bench_2026-11-12/bench_prusa_benchy_after.summary.json",
+          "recorded_at": "2026-11-12"
+        },
+        {
+          "metric": "slicer",
+          "stl": "3d_benchy.stl",
+          "slicer": "vectra-cli",
+          "version": null,
+          "binary": "/workspace/chats/d9514f637ccb8347fd6dbf83/target/release/vectra-cli (2026-11-12 03:04)",
+          "runs": 5,
+          "wall_s_median": 1.199,
+          "cpu_s_median": 1.198,
+          "maxrss_mb_median": 15.2,
+          "cpu_pct_of_wall": 99.9,
+          "layers": 211,
+          "source": "docs/audit/bench_2026-11-12/bench_prusa_benchy_after.summary.json",
+          "recorded_at": "2026-11-12"
+        },
+        {
+          "metric": "slicer",
+          "stl": "dragon.stl",
+          "slicer": "vectra-cli",
+          "version": null,
+          "binary": "/workspace/chats/d9514f637ccb8347fd6dbf83/target/release/vectra-cli (2026-11-12 03:04)",
+          "runs": 3,
+          "wall_s_median": 3.562,
+          "cpu_s_median": 3.561,
+          "maxrss_mb_median": 21.4,
+          "cpu_pct_of_wall": 100.0,
+          "layers": 213,
+          "source": "docs/audit/bench_2026-11-12/bench_prusa_dragon_after.summary.json",
+          "recorded_at": "2026-11-12"
+        },
+        {
+          "metric": "slicer",
+          "stl": "dragon.stl",
+          "slicer": "prusaslicer",
+          "version": "2.7.2+UNKNOWN",
+          "binary": "/workspace/chats/d9514f637ccb8347fd6dbf83/tools/prusaslicer/prusa-slicer (banner-detected 2.7.2+UNKNOWN)",
+          "runs": 3,
+          "wall_s_median": 6.607,
+          "cpu_s_median": 12.228,
+          "maxrss_mb_median": 174.4,
+          "cpu_pct_of_wall": 185.3,
+          "layers": 212,
+          "source": "docs/audit/bench_2026-11-12/bench_prusa_dragon_after.summary.json",
+          "recorded_at": "2026-11-12"
+        },
+        {
+          "metric": "slicer",
+          "stl": "3d_benchy.stl",
+          "slicer": "vectra-cli",
+          "version": null,
+          "binary": "/tmp/vectra-release-after (ours-only, 2026-11-12 03:03)",
+          "runs": 5,
+          "wall_s_median": 1.237,
+          "cpu_s_median": 1.235,
+          "maxrss_mb_median": 15.2,
+          "cpu_pct_of_wall": 99.9,
+          "layers": 211,
+          "source": "docs/audit/bench_2026-11-12/3d_benchy_after.summary.json",
+          "recorded_at": "2026-11-12"
+        },
+        {
+          "metric": "slicer",
+          "stl": "3d_benchy.stl",
+          "slicer": "vectra-cli",
+          "version": null,
+          "binary": "/tmp/vectra-release-before (ours-only, 2026-11-12 03:03)",
+          "runs": 5,
+          "wall_s_median": 1.897,
+          "cpu_s_median": 1.892,
+          "maxrss_mb_median": 15.2,
+          "cpu_pct_of_wall": 99.8,
+          "layers": 211,
+          "source": "docs/audit/bench_2026-11-12/3d_benchy_before.summary.json",
+          "recorded_at": "2026-11-12"
+        }
+      ]
+    }
+  ]
+}

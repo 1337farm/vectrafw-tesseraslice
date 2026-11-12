@@ -224,7 +224,9 @@ def build_summary(results):
         ratios["layers_ours_over_prusa"] = round(om["layers"] / pm["layers"], 3)
     our_fil = om.get("filament_m") * 1000 if isinstance(om.get("filament_m"), (int, float)) else None
     pru_fil = pm.get("filament_mm_comment") or pm.get("ext_filament_mm")
-    if our_fil and pru_fil:
+    # With `--ours-only` (or any run set where a metric varies/absent) these can be
+    # {"varies": [...]} dicts; only numeric values form a ratio.
+    if our_fil and isinstance(pru_fil, (int, float)) and pru_fil:
         ratios["filament_mm_ours_over_prusa"] = round(our_fil / pru_fil, 3)
     return {
         "env": results.get("env", {}),
@@ -324,6 +326,15 @@ def write_report_md(path, results, summary):
 
     L = []
     L.append(f"# Slicer benchmark: TesseraSlice (vectra-cli) vs {prusa_display} — {stl_name}, {runs} runs each")
+    host_fp = env.get("host_fingerprint") or {}
+    if env.get("fingerprint_id"):
+        L.append("")
+        L.append(f"> Host `{env.get('fingerprint_id')}`"
+                 + (f" — {host_fp.get('label')}" if host_fp.get("label") else "")
+                 + f"; {host_fp.get('cpu', {}).get('cores')} cores, "
+                 f"{host_fp.get('ram_total_gib')} GiB, {host_fp.get('kernel')}. "
+                 f"Absolute times are comparable only within this `fingerprint_id` — "
+                 f"see docs/audit/benchmarks/README.md.")
     L.append("")
     L.append(f"> **GENERATED FILE** — produced deterministically by `scripts/bench_vs_prusa.py` "
              f"(run date {date}); no LLM/agent interpretation step in the pipeline. Regenerate with:")
@@ -336,26 +347,41 @@ def write_report_md(path, results, summary):
     L.append("|---|---|---|---|")
     def med(name, k):
         return s[name][k]["median"] if k in s.get(name, {}) else None
-    L.append(f"| **Wall clock** | **{med('ours','wall_s')} s** | {med('prusa','wall_s')} s | "
+
+    def pget(k):
+        """Prusa output metric, or n/a when that track did not run (--ours-only)."""
+        v = pm.get(k)
+        return v if isinstance(v, (int, float, str)) else "n/a"
+
+    def pmed(k):
+        v = med('prusa', k)
+        return v if v is not None else "—"
+
+    prusa_pct = med('prusa', 'cpu_pct_of_wall')
+    prusa_pct_txt = (f"{prusa_pct}% (~{round(prusa_pct / 100, 1)} of {env.get('cores')} cores)"
+                     if isinstance(prusa_pct, (int, float)) else "n/a (not run)")
+    L.append(f"| **Wall clock** | **{med('ours','wall_s')} s** | {pmed('wall_s')} s | "
              f"**{fmt_ratio(rat.get('wall_s_ours_over_prusa'))}** ({fmt_ratio(rat.get('wall_s_prusa_over_ours'))} faster) |")
-    L.append(f"| **CPU used, total** (user+sys) | **{med('ours','cpu_s')} s** | {med('prusa','cpu_s')} s | "
+    L.append(f"| **CPU used, total** (user+sys) | **{med('ours','cpu_s')} s** | {pmed('cpu_s')} s | "
              f"**{fmt_ratio(rat.get('cpu_s_ours_over_prusa'))}** ({fmt_ratio(rat.get('cpu_s_prusa_over_ours'))} less CPU) |")
     L.append(f"| CPU as % of wall (parallelism) | {med('ours','cpu_pct_of_wall')}% (single-threaded) | "
-             f"{med('prusa','cpu_pct_of_wall')}% (~{round(med('prusa','cpu_pct_of_wall')/100,1)} of {env.get('cores')} cores) | — |")
-    L.append(f"| **Peak memory** (RSS, VmHWM) | **{med('ours','maxrss_mb')} MB** | {med('prusa','maxrss_mb')} MB | "
+             f"{prusa_pct_txt} | — |")
+    L.append(f"| **Peak memory** (RSS, VmHWM) | **{med('ours','maxrss_mb')} MB** | {pmed('maxrss_mb')} MB | "
              f"**{fmt_ratio(rat.get('maxrss_mb_ours_over_prusa'))}** ({fmt_ratio(rat.get('maxrss_mb_prusa_over_ours'))} less) |")
-    L.append(f"| Layers | {om.get('layers')} | {pm.get('layers')} | {fmt_ratio(rat.get('layers_ours_over_prusa'))} |")
+    L.append(f"| Layers | {om.get('layers')} | {pget('layers')} | {fmt_ratio(rat.get('layers_ours_over_prusa'))} |")
     our_fil_mm = round(om["filament_m"] * 1000, 1) if isinstance(om.get("filament_m"), (int, float)) else "n/a"
-    L.append(f"| Filament | {our_fil_mm} mm ({om.get('filament_g')} g) | {pm.get('filament_mm_comment')} mm (Prusa comment) | "
+    L.append(f"| Filament | {our_fil_mm} mm ({om.get('filament_g')} g) | {pget('filament_mm_comment')} mm (Prusa comment) | "
              f"{fmt_ratio(rat.get('filament_mm_ours_over_prusa'))} |")
     L.append(f"| Output file | {om.get('vir_bytes')} B `.vir` ({om.get('spline_packets')} spline packets) | "
-             f"{pm.get('gcode_bytes')} B `.gcode` | different formats |")
+             f"{pget('gcode_bytes')} B `.gcode` | different formats |")
     our_t = f"{om.get('total_time_s')} s ({round(om.get('total_time_s',0)/60,1)} min, kinodynamic)" if isinstance(om.get("total_time_s"), (int, float)) else "n/a"
-    L.append(f"| Print-time estimate | {our_t} | {pm.get('time_est_str')} (Prusa normal mode) | different estimators |")
+    L.append(f"| Print-time estimate | {our_t} | {pget('time_est_str')} (Prusa normal mode) | different estimators |")
     L.append("")
 
     def winner(ours_v, prusa_v):
-        if ours_v is None or prusa_v is None:
+        # Non-numeric means "no comparable measurement" (e.g. --ours-only, or a
+        # metric that varied across runs) rather than a real value.
+        if not isinstance(ours_v, (int, float)) or not isinstance(prusa_v, (int, float)):
             return "n/a"
         if ours_v < prusa_v:
             return "**vectra-cli**"
@@ -433,29 +459,102 @@ def write_report_md(path, results, summary):
 
 # --------------------------------------------------------------------- main
 
+def ours_binary(args):
+    """Binary under test: --ours-binary overrides the default release build."""
+    override = getattr(args, "ours_binary", None)
+    return os.path.abspath(override) if override else os.path.join(REPO, "target/release/vectra-cli")
+
+
+def detect_prusa_version(binary):
+    """PrusaSlicer banner version, e.g. '2.7.2+UNKNOWN'. None when unreadable."""
+    if not os.path.exists(binary):
+        return None
+    try:
+        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = __import__("re").search(r"PrusaSlicer-([0-9][^\s]*)", out.stdout + out.stderr)
+    return m.group(1) if m else None
+
+
+def resolve_prusa(args, quiet=False):
+    """(binary, profile) for the requested reference, falling back to a runnable tree.
+
+    The repo-local reference may be the aarch64 3.0 flatpak wrapper (reference host),
+    the 2.9.2 arm64 deb tree, or an x86_64 distro build in tools/prusaslicer/prusa-slicer.
+    If the requested wrapper cannot run here but the x86_64 one can, use it — the report
+    label still comes from the binary's own banner, so the version stays honest.
+    """
+    if getattr(args, "prusa_version", "3.0") in ("2.9", "2.9.2", "2"):
+        prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
+        cfg = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
+    else:
+        prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer-3x")
+        cfg = os.path.join(REPO, "scripts/benchy_matched_prusa_3x.json")
+    alternative = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
+    if (prusa != alternative and os.path.exists(alternative)
+            and (not os.path.exists(prusa) or detect_prusa_version(prusa) is None)):
+        if not quiet:
+            print("note: " + os.path.basename(prusa) + " not runnable here; "
+                  "falling back to tools/prusaslicer/prusa-slicer", flush=True)
+        prusa = alternative
+        cfg = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
+    return prusa, cfg
+
+
 def collect_env(args, stl):
     cpuinfo = open("/proc/cpuinfo").read()
-    vectra = os.path.join(REPO, "target/release/vectra-cli")
+    vectra = ours_binary(args)
+    # Which machine produced these numbers: without this, a Pi number and a VM
+    # number look like the same measurement. See scripts/bench_fingerprint.py.
+    try:
+        import bench_fingerprint
+        fingerprint = bench_fingerprint.collect()
+    except Exception as exc:                       # never let the bench die for a probe
+        fingerprint = {"error": repr(exc), "fingerprint_id": "unknown"}
+
+    def mtime_label(path):
+        """Build timestamp for the env record; absent binaries say so instead of crashing."""
+        if not os.path.exists(path):
+            return "missing"
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path)))
+
     prusa_ver = getattr(args, "prusa_version", "3.0")
-    if prusa_ver in ("2.9", "2.9.2", "2"):
-        prusa_bin = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
-        prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
-        prusa_label = "prusaslicer-2.9.2"
-        prusa_display = "PrusaSlicer 2.9.2"
-        prusa_desc = prusa_bin + " (PrusaSlicer-2.9.2+UNKNOWN, repo-local aarch64)"
-    else:
-        prusa_bin = os.path.join(REPO, "tools/prusaslicer/prusa-slicer-3x")
-        prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa_3x.json")
-        prusa_label = "prusaslicer-3.0.0-alpha12"
-        prusa_display = "PrusaSlicer 3.0.0-alpha12"
-        prusa_desc = prusa_bin + " (PrusaSlicer-3.0.0-alpha12, repo-local aarch64)"
+    if getattr(args, "ours_only", False):
+        return {
+            "uname": os.uname().release + " " + os.uname().machine,
+            "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
+            "cores": os.cpu_count(),
+            "mem_total_gb": round(int([l for l in open("/proc/meminfo") if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1),
+            "vectra_bin": vectra + " (ours-only, " + mtime_label(vectra) + ")",
+            "prusa": "not run (--ours-only: A/B of our own builds with identical rusage methodology)",
+            "prusa_label": "prusa-not-run",
+            "prusa_display": "PrusaSlicer (not run)",
+            "stl": stl + f" ({os.path.getsize(stl)} bytes)",
+            "intent": args.intent,
+            "prusa_ini": "n/a (--ours-only)",
+            "host_fingerprint": fingerprint,
+            "fingerprint_id": fingerprint.get("fingerprint_id"),
+            "run_date": time.strftime("%Y-%m-%d"),
+            "commands": {"ours": [vectra, "slice", stl, "<out>.vir", args.intent]},
+        }
+    prusa_bin, prusa_cfg = resolve_prusa(args, quiet=True)
+    prusa_label = "prusaslicer-" + prusa_ver
+    prusa_display = "PrusaSlicer " + prusa_ver
+    prusa_desc = prusa_bin + " (repo-local " + prusa_ver + " tree)"
+
+    detected = detect_prusa_version(prusa_bin)
+    if detected:
+        prusa_label = "prusaslicer-" + detected
+        prusa_display = "PrusaSlicer " + detected
+        prusa_desc = prusa_bin + " (banner-detected " + detected + ")"
 
     return {
         "uname": os.uname().release + " " + os.uname().machine,
         "cpu": cpuinfo.split("Model\t\t:", 1)[1].splitlines()[0].strip() if "Model\t\t:" in cpuinfo else "n/a",
         "cores": os.cpu_count(),
         "mem_total_gb": round(int([l for l in open("/proc/meminfo") if l.startswith("MemTotal")][0].split()[1]) / 1024 / 1024, 1),
-        "vectra_bin": vectra + " (release, " + time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(vectra))) + ")",
+        "vectra_bin": vectra + " (" + mtime_label(vectra) + ")",
         "prusa": prusa_desc,
         "prusa_label": prusa_label,
         "prusa_display": prusa_display,
@@ -463,6 +562,8 @@ def collect_env(args, stl):
         "intent": args.intent,
         "prusa_ini": prusa_cfg.replace(REPO + "/", ""),
         "run_date": time.strftime("%Y-%m-%d"),
+        "host_fingerprint": fingerprint,
+        "fingerprint_id": fingerprint.get("fingerprint_id"),
         "commands": {
             "ours": [vectra, "slice", stl, "<out>.vir", args.intent],
             "prusa": [prusa_bin, "--export-gcode", "--load", prusa_cfg, "-o", "<out>.gcode", stl],
@@ -480,6 +581,12 @@ def main():
                     help="PrusaSlicer version to benchmark against (3.0, 2.9, or 'all' for 3-way)")
     ap.add_argument("--tri-slicer", action="store_true", help="Run 3-way benchmark (vectra vs 2.9 vs 3.0)")
     ap.add_argument("--from", dest="from_json", default=None, help="regenerate outputs from an existing results.json")
+    ap.add_argument("--ours-binary", default=None,
+                    help="vectra-cli binary to benchmark (default target/release/vectra-cli). "
+                         "Use it to A/B two builds through the same rusage methodology.")
+    ap.add_argument("--ours-only", action="store_true",
+                    help="skip PrusaSlicer runs (its aarch64 repo-local tree only runs on the "
+                         "reference host); emits ours metrics + CSV/JSON with identical math")
     ap.add_argument("--report-md", default=None, help="path for report.md (default <out>/report.md)")
     args = ap.parse_args()
 
@@ -489,6 +596,14 @@ def main():
 
     out = args.out
     os.makedirs(out, exist_ok=True)
+    # Archival copy of the host identity next to the results it produced.
+    try:
+        import bench_fingerprint
+        with open(os.path.join(out, "fingerprint.json"), "w") as fh:
+            json.dump(bench_fingerprint.collect(), fh, indent=2)
+            fh.write("\n")
+    except Exception:
+        pass
     report_md = args.report_md or os.path.join(out, "report.md")
 
     if args.from_json:
@@ -508,20 +623,26 @@ def main():
             print(f"error: STL not found: {stl}", file=sys.stderr)
             return 2
         env = collect_env(args, stl)
-        vectra = os.path.join(REPO, "target/release/vectra-cli")
-        if args.prusa_version in ("2.9", "2.9.2", "2"):
-            prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer")
-            prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa.ini")
-        else:
-            prusa = os.path.join(REPO, "tools/prusaslicer/prusa-slicer-3x")
-            prusa_cfg = os.path.join(REPO, "scripts/benchy_matched_prusa_3x.json")
+        vectra = ours_binary(args)
+        if not os.path.exists(vectra):
+            print(f"error: vectra-cli binary not found: {vectra} "
+                  f"(build it, or pass --ours-binary PATH)", file=sys.stderr)
+            return 2
+        prusa, prusa_cfg = resolve_prusa(args, quiet=args.ours_only)
+        if not args.ours_only and not os.path.exists(prusa):
+            print(f"error: PrusaSlicer wrapper not found: {prusa}\n"
+                  f"       the repo-local tree is aarch64/flatpak and only runs on the reference host.\n"
+                  f"       On other hosts benchmark our own builds with --ours-only --ours-binary PATH.",
+                  file=sys.stderr)
+            return 2
 
         results = {"env": env, "ours": [], "prusa": []}
 
         print("warmup: vectra-cli slice ...", flush=True)
         run_once([vectra, "slice", stl, os.path.join(out, "warmup.vir"), args.intent], REPO, os.path.join(out, "warmup_ours.log"))
-        print(f"warmup: {env['prusa_display']} ...", flush=True)
-        run_once([prusa, "--export-gcode", "--load", prusa_cfg, "-o", os.path.join(out, "warmup.gcode"), stl], REPO, os.path.join(out, "warmup_prusa.log"))
+        if not args.ours_only:
+            print(f"warmup: {env['prusa_display']} ...", flush=True)
+            run_once([prusa, "--export-gcode", "--load", prusa_cfg, "-o", os.path.join(out, "warmup.gcode"), stl], REPO, os.path.join(out, "warmup_prusa.log"))
 
         for i in range(1, args.runs + 1):
             vir = os.path.join(out, f"ours_run{i}.vir")
@@ -534,6 +655,8 @@ def main():
             print(f"  wall={r['wall_s']}s cpu={r['cpu_s']}s ({r['cpu_pct_of_wall']}%) maxrss={r['maxrss_mb']}MB exit={r['exit']}", flush=True)
 
         for i in range(1, args.runs + 1):
+            if args.ours_only:
+                break
             gc = os.path.join(out, f"prusa_run{i}.gcode")
             log = os.path.join(out, f"prusa_run{i}.log")
             print(f"[{env['prusa_display']} {i}/{args.runs}] ...", flush=True)
