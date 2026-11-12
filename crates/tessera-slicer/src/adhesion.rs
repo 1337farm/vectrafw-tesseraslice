@@ -277,12 +277,22 @@ impl AdhesionPass {
                 if let Some(poly) = offset_polygon_contour(contour, offset, 2.0) {
                     let mut vertices = Vec::new();
 
+                    // LEAN: contour bboxes precomputed once; a vertex outside a
+                    // contour's bbox is necessarily outside the polygon, so the
+                    // O(verts) ray cast is skipped — identical culling decisions.
+                    let boxes: Vec<Option<[f64; 4]>> = contours
+                        .iter()
+                        .map(crate::polygon_clipper::contour_bbox_mm)
+                        .collect();
                     for p in &poly.vertices {
                         let mut pt = *p;
 
                         // Cull vertices that accidentally overlap the model interior
-                        let inside_part = contours.iter().any(|c| {
+                        let inside_part = contours.iter().zip(boxes.iter()).any(|(c, b)| {
                             c.signed_area_mm2 > 0.0
+                                && b.is_none_or(|[x0, y0, x1, y1]| {
+                                    pt[0] >= x0 && pt[0] <= x1 && pt[1] >= y0 && pt[1] <= y1
+                                })
                                 && point_in_polygon_vertices(pt[0], pt[1], &c.vertices)
                         });
                         if inside_part {

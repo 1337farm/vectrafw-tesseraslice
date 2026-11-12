@@ -2401,6 +2401,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-269
 **Parallel-with**: none
 
+### CLAIM-271: brim vertex culling bbox prefilter (exact, byte-identical .vir); B8 seam/scarf reviewed lean (no change)
+**Status**: VERIFIED
+**Date**: 2026-11-11
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/adhesion.rs`, `crates/tessera-slicer/src/scarf_seam.rs`, `crates/tessera-slicer/src/seam_placement.rs`, `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: Brim loops culled vertices with point_in_polygon over ALL contours per vertex (O(verts x contours x V)); now contour bboxes precomputed per call, ray cast only on bbox hit — identical culling. A/B (base 6f1e9f9): benchy .vir BYTE-IDENTICAL (10 161 808 B), 5.10 -> 5.06 s; multi_island_test BYTE-IDENTICAL (4 134 404 B), 0.94 -> 0.95 s. B8 review: scarf_seam O(n x steps) per outer loop, seam_placement O(V) per loop — already lean, no change. Gates: tessera-slicer lib 373/0, `sh tools/validate.sh` ALL GREEN.
+**Depends**: CLAIM-270
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

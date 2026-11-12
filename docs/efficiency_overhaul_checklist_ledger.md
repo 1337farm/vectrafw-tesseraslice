@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 26
+- Completed (DONE): 27
 - In progress: 0
-- Remaining (TODO): 38
+- Remaining (TODO): 37
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Current slicer timing reading: benchy dev ~5.0 s, release 4.89 s (was 5.45 s at CLAIM-252 era, ~10% faster, byte-identical .vir); opt-level=s experiment 4.87 s rejected (not bit-identical)
 
@@ -33,8 +33,8 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [ ] B4. Mesh ingest parsers bounded (3MF tag cap, exponent clamp) | no OOM/panic on hostile input | security tests | DONE CLAIM-246 (SLC-01/02)
 - [~] B5. Offset/wall passes: contain_ring_vertices bbox prefilter DONE (CLAIM-262, byte-identical, ~6% benchy); remaining clip passes profiled dominant (mean 16 ms/layer) still TODO | A/B .vir cmp + wall clock | PARTIAL | 
 - [~] B6. Infill/solid skin: scanline-hole bbox (CLAIM-264), schwarz field+chaining (CLAIM-261), gyroid separable field (CLAIM-267) all byte-identical; solid_layers review still TODO | A/B .vir cmp + bit-pin tests | PARTIAL | 
-- [~] B7. Supports bbox prefilter DONE (CLAIM-270, byte-identical on benchy+overhang); bridging leaned CLAIM-252; adhesion review still TODO | A/B .vir cmp | PARTIAL | 
-- [ ] B8. Seam + scarf (`seam_placement.rs`, `scarf_seam.rs`) | seam positions stable | golden | 
+- [x] B7. Supports bbox prefilter (CLAIM-270) + brim culling bbox prefilter (CLAIM-271), both byte-identical on benchy/overhang/multi-island; bridging leaned CLAIM-252 | A/B .vir cmp | DONE | 
+- [x] B8. Seam/scarf reviewed: O(V) per loop, already lean, no change (CLAIM-271); brim culling bbox prefilter DONE byte-identical | A/B .vir cmp | DONE | 
 - [ ] B9. Travel planner NN + 2-opt (`travel_planner.rs`) | tour length non-worse | bench | 
 - [ ] B10. Thermal/speed/profile solver (`intent_solver.rs`, `aero_thermal.rs`) | same profiles | tests | 
 - [ ] B11. Export writers (.vir/.gcode) (`tessera-export`, cli writers) | byte-identical | cmp | 
