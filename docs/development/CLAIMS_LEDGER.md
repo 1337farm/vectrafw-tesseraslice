@@ -3250,3 +3250,17 @@ Total benchmark execution verifies sub-millisecond execution times across all fi
 **Next step**: dump layer 1 and identify the role that emits it — `cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 1` — then check (a) outer-wall offset/seam at the bbox edge and (b) quintic overshoot between the `P(0)/P(0.5)/P(1)` sample points that the BROKEN-004 precision gate clamps. Fix at the generating pass, then add the regression pin and keep `.vir` byte-identical (benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`).
 **Depends**: none
 **Parallel-with**: none — edits the pipeline emit path; do not run concurrently with another `pipeline.rs` change.
+
+---
+
+### CLAIM-277: Autopilot plan published; doc audit closeout + gate-free fixes
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: VIBE
+**Files**: `docs/development/AUTOPILOT_PLAN_2026-11-12.md`, `WORK_LOG.md`
+**Evidence**:
+1. Plan file committed with this claim: full audit closeout, constraints, and the queued code-fix specs Q1..Q8 (incremental .vir footer CRC, front-end stage buckets, parity-index reuse in bead_inside_solid, B1 ring cache, bridge fully-supported early-out, B3 shared per-layer index, C2/C1 parallelism, housekeeping). All code items left UNCLAIMED for gate-capable agents; this agent has no build environment.
+2. WORK_LOG "Next" LIVE-01 bullet synced to the CLAIM-276 evidence (360 OOB points, benchy layer 1, claimed by Buffy).
+3. Verdict-figure audit: CLAIM-173 CPU ratio is 4.53x (32.615/7.193 from medians; generated report and FOLLOWUP agree); the ledger CLAIM-173 line says 4.54x but the ledger is append-only, so 4.53x is authoritative everywhere else.
+**Depends**: CLAIM-276 (LIVE-01; pipeline.rs ownership respected, no code files touched)
+**Parallel-with**: docs-only; queued code items are unclaimed and safe for any agent to take
