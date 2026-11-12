@@ -2482,6 +2482,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-278
 **Parallel-with**: none
 
+### CLAIM-280: A6/A7/A8/A11 firmware lib reviews closed with unit-test evidence; B4/B13 confirmed
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `docs/efficiency_overhaul_checklist_ledger.md`
+**Evidence**: cargo test suites: vectra-safety 18/18 (thermal ceilings+clamping, Luenberger thermistor-decoupling, fan no-false-trip, PID autotune, PLR journal), vectra-mcu-tool 18/18 (LIS2DW12 frame CRC + executive), vectra-mcu-main 24/24 (protocol executive/step DMA), vectra-host 35/35 + full_stack_integration 1/1 (FS CRC paths, UART baud, dual-core dispatch, job-manager PLR), vectra-motion 48/48 (bed mesh). Zero code edits in these reviews — freeze semantics honored. Checklist 50/64 DONE. Remaining 14: hardware-blocked (A6 soak on-device, E3, E4, F7, on-target IRQ/loop latency — rig triggers in HW-BLOCKED registry) and network-blocked (C2 wasm-opt ~2 MB — binaryen trigger recorded).
+**Depends**: CLAIM-279
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

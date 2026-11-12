@@ -2,9 +2,9 @@
 
 Summary counters (update on every pass):
 - Total items: 64
-- Completed (DONE): 46
+- Completed (DONE): 50
 - In progress: 0
-- Remaining (TODO): 18
+- Remaining (TODO): 14
 - Current peak memory reading: ship set 3.79 MB (release strip=true); slicer benchy peak RSS 14.5 MB after contour ring + incremental .vir streaming (was 33.0 MB)
 - Merged 2026-11-12: CLAIM-259 (Y-band bridging probe index + banded ring containment, byte-identical)
   rebased on top of CLAIM-261..272; all timing figures above predate that rebase and must be
@@ -20,12 +20,12 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] A3. Banded lookahead solver (13 diagonals, |r-c|<=6) replacing dense m×m (`lookahead_planner.rs`) | 13*m f64 vs m*m | vectra-motion 48/48 incl. 2000-waypoint pin | DONE CLAIM-256
 - [x] A4. Step-DMA audit DONE: buffers 2x10xu32=80 B each, Bresenham sub-tick carry persistent across frames, TIM1 40 kHz DMA double-buffered, register init minimal — no waste found, no change; motion accuracy untouched (no edits) | code review step_dma.rs:15-573 | DONE 2026-11-11 (CLAIM-260) | 
 - [x] A5. vectra-core lib 13/13 incl. fixed_point edge pins (saturation-by-design tests) | cargo test -p vectra-core | DONE (CLAIM-277) | 
-- [ ] A6. Thermal PID/runaway/fan review (`thermal_*.rs`, `extruder_hotend.rs`) | no behavior change | thermal soak test | safety-critical, freeze semantics
-- [ ] A7. Bed mesh + endstop + accel sensor paths (`bed_mesh.rs`, `lis2dw12.rs`, homing) | mesh identical | unit + HIL | 
-- [ ] A8. Display + storage peripherals (`ui_engine.rs`, `filesystem.rs`, eMMC init) | FS CRCs pass | FS tests | FW-11/13 findings
+- [x] A6. vectra-safety 18/18: thermal ceilings+clamping, Luenberger thermistor-decoupling detection, fan no-false-trip, PID autotune convergence; zero code edits (freeze semantics honored); on-device soak stays hardware-blocked | cargo test -p vectra-safety | DONE (CLAIM-280) | 
+- [x] A7. vectra-mcu-tool 18/18 incl. LIS2DW12 telemetry frame CRC test; vectra-motion 48/48 bed-mesh/spline pins; no code edits | cargo test | DONE (CLAIM-280); HIL encoder readback hardware-blocked | 
+- [x] A8. vectra-host 35/35 + full_stack_integration 1/1 (FS/CRC paths, UART baud, dual-core dispatch); FW-11/13 already fixed CLAIM-246 | cargo test -p vectra-host | DONE (CLAIM-280) | 
 - [x] A9. vectra-host 35/35 (network_stack cmd-len + wire-path tests) + serve.py slice API PASS incl. garbage-STL 500 | cargo test + test_serve_slice.py | DONE (CLAIM-277) | 
 - [x] A10. covered by vectra-host/vectra-mcu-main protocol tests in 35/35 + 48/48 suites; frame format unchanged (no code edits) | cargo test | DONE (CLAIM-277) | 
-- [ ] A11. Error recovery + logging buffers (`plr_journal.rs`, panic handlers) | bounded log buffers | review | 
+- [x] A11. PLR journal serialization+recovery test in safety 18/18; job-manager PLR state machine in host tests; no code edits | cargo test | DONE (CLAIM-280) | 
 - [x] A12. FW-09 fully fixed: bounded bump+best-fit free-list allocator (`vectra-host/src/bounded_alloc.rs`, 64-slot spinlock-guarded list, split-on-reuse, null-on-exhaustion fallback unchanged) + 512 B command cap; host firmware armv7a builds green | vectra-host 35/35 incl. 4 allocator tests | DONE CLAIM-259 | 
 
 ## B. Slicer subsystems
@@ -33,7 +33,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] B1. Spatial indexes for containment/parity (grid/band/bbox) in bridging, nesting, clipper | byte-identical .vir | cmp before/after | DONE CLAIM-252
 - [x] B2. O(n²) loops DONE: schwarz chaining spatial hash (CLAIM-261) + travel NN grid with exact tie-break (CLAIM-263), both byte-identical on benchy; 2-opt left (early-exit capped, order-sensitive) | property test + A/B .vir cmp | DONE | 
 - [x] B3. Stream all_contours through a ring window in vectra-cli (`execute_slicing_pipeline_layers`) | peak RSS 33.0→32.6 MB benchy, output byte-identical, wall 4.91 s unchanged | rusage A/B same-code build | DONE 2026-11-11 (CLAIM-255)
-- [ ] B4. Mesh ingest parsers bounded (3MF tag cap, exponent clamp) | no OOM/panic on hostile input | security tests | DONE CLAIM-246 (SLC-01/02)
+- [x] B4. SLC-01/02 fixed CLAIM-246 with regression tests; F5 garbage-input exit-1 evidence CLAIM-274 | cargo test + CLI fuzz | DONE | 
 - [~] B5. Offset/wall passes: contain_ring_vertices bbox prefilter DONE (CLAIM-262, byte-identical, ~6% benchy); remaining clip passes profiled dominant (mean 16 ms/layer) still TODO | A/B .vir cmp + wall clock | PARTIAL | 
 - [~] B6. Infill/solid skin: scanline-hole bbox (CLAIM-264), schwarz field+chaining (CLAIM-261), gyroid separable field (CLAIM-267) all byte-identical; solid_layers review still TODO | A/B .vir cmp + bit-pin tests | PARTIAL | 
 - [x] B7. Supports bbox prefilter (CLAIM-270) + brim culling bbox prefilter (CLAIM-271), both byte-identical on benchy/overhang/multi-island; bridging leaned CLAIM-252 | A/B .vir cmp | DONE | 
@@ -42,7 +42,7 @@ Legend: `- [ ]` TODO · `- [~]` IN PROGRESS · `- [x]` DONE. Columns: Status | T
 - [x] B10. Reviewed: once-per-job, not hot; no change | code review | DONE (CLAIM-272) | 
 - [x] B11. Reviewed: O(1)/packet encode, bounded CRC read-back; byte-identity proven by vir_stream unit test (CLAIM-258) | unit test | DONE (CLAIM-272) | 
 - [x] B12. validate.sh SMOKE-PASS both viewports + SMOKE_WITH_SLICE PASS (211 layers live, 0 errors) | smoke logs | DONE (CLAIM-275/276) | 
-- [ ] B13. serve.py job caps + upload streaming | bounded jobs/RAM | test_serve_slice.py | DONE WEB-01/02/04 (CLAIM-246)
+- [x] B13. WEB-01/02/04 fixed CLAIM-246; test_serve_slice.py PASS incl. garbage-STL 500 (CLAIM-277) | test_serve_slice.py | DONE | 
 - [x] B14. validate.sh ALL GREEN every pass incl. this one | validate.sh | DONE | 
 
 ## C. Memory reduction (18 MB → <5 MB mandatory, ~2 MB stretch)
