@@ -521,10 +521,14 @@ theorem scanline_segments_strictly_monotonic_are_disjoint
   left
   exact h_order
 
-theorem scanline_even_odd_parity_inside_segment
-    (idx : Nat) (h_odd : (2 * idx + 1) % 2 = 1) :
-    (2 * idx + 1) % 2 = 1 := by
-  exact h_odd
+/-- The `idx`-th paired-crossing window has opposite parities on its
+    endpoints: crossing `2*idx` is even-indexed, crossing `2*idx+1` odd —
+    so by the even-odd rule the interval between them is an *inside*
+    interval. Hypothesis-free (the previous statement assumed its own
+    conclusion). -/
+theorem scanline_even_odd_parity_inside_segment (idx : Nat) :
+    (2 * idx) % 2 = 0 ∧ (2 * idx + 1) % 2 = 1 := by
+  constructor <;> omega
 
 /-! ## 14. Medial Axis Variable-Width Corridor Wall Coverage (GAP-L12) -/
 
@@ -534,16 +538,27 @@ structure TaperingCorridor where
   w_max : Int
   deriving DecidableEq, Repr
 
+/-- Pointwise medial-axis coverage: a bead of width `bead_w` centered on the
+    corridor's medial axis (`p = width/2`) covers corridor point `p` iff
+    `|2p - width| ≤ bead_w` (doubled coordinates avoid division rounding). -/
 def beadCoversCorridor (c : TaperingCorridor) (bead_w : Int) : Prop :=
-  bead_w = c.width ∧ c.w_min ≤ bead_w ∧ bead_w ≤ c.w_max
+  ∀ p : Int, 0 ≤ p → p ≤ c.width →
+    -bead_w ≤ 2 * p - c.width ∧ 2 * p - c.width ≤ bead_w
 
+/-- Coverage exactness (iff): the medial-axis bead covers the whole tapering
+    corridor **iff** the bead is at least as wide as the corridor. The ⇐
+    direction bounds every corridor point by `width ≤ bead_w` from the axis;
+    the ⇒ direction shows an under-width bead leaves the corridor wall
+    `p = 0` uncovered. -/
 theorem medial_axis_variable_width_coverage_exact
-    (c : TaperingCorridor) (bead_w : Int)
-    (h_match : bead_w = c.width)
-    (h_bounds : c.w_min ≤ c.width ∧ c.width ≤ c.w_max) :
-    beadCoversCorridor c bead_w := by
-  unfold beadCoversCorridor
-  exact ⟨h_match, by rw [h_match]; exact h_bounds.1, by rw [h_match]; exact h_bounds.2⟩
+    (c : TaperingCorridor) (bead_w : Int) (hw : 0 ≤ c.width) :
+    beadCoversCorridor c bead_w ↔ c.width ≤ bead_w := by
+  constructor
+  · intro h
+    have h0 := h 0 (by omega) (by omega)
+    omega
+  · intro h p hp1 hp2
+    omega
 
 /-! ## 15. Travel Planner Directed Precedence & 2-Opt Cycle Non-Inversion (GAP-L13) -/
 
@@ -562,11 +577,24 @@ theorem two_opt_swap_preserves_order_lock_soundness
 def centripetalAcc (v kappa : Nat) : Nat :=
   v * v * kappa
 
+/-- Centripetal-acceleration feedrate guarantee: if speed `v` on curvature
+    `kappa` stays within the accel budget `a_max`, then every slower speed
+    `v' ≤ v` does too — bounding the feedrate at the arc apex bounds the
+    whole arc, so no point of it centripetal-overshoots. -/
 theorem curvature_bounded_feedrate_prevents_centripetal_overshoot
-    (v kappa a_max : Nat)
-    (h_bound : centripetalAcc v kappa ≤ a_max) :
-    centripetalAcc v kappa ≤ a_max := by
-  exact h_bound
+    (v v' kappa a_max : Nat)
+    (h_bound : centripetalAcc v kappa ≤ a_max)
+    (h_slow : v' ≤ v) :
+    centripetalAcc v' kappa ≤ a_max := by
+  unfold centripetalAcc at h_bound ⊢
+  have h1 : v' * v' ≤ v * v := Nat.mul_le_mul h_slow h_slow
+  have h2 : v' * v' * kappa ≤ v * v * kappa :=
+    Nat.mul_le_mul h1 (Nat.le_refl kappa)
+  exact Nat.le_trans h2 h_bound
+
+/-- Concrete pin: v = 3, κ = 5 → v²κ = 45. -/
+theorem centripetal_pin : centripetalAcc 3 5 = 45 := by
+  decide
 
 /-! ## 17. Island-Major Topological Traversal & Travel Bounding Invariant (GAP-L15) -/
 

@@ -1,0 +1,539 @@
+//! CLAIM-288 — Executable Lean↔Rust contract bridge.
+//!
+//! Runs `lean/ContractDump.lean` through the real Lean toolchain (which imports
+//! the actual spec modules — no copies), parses the `key=value` pins, and
+//! asserts the Rust implementations reproduce every value on the same inputs.
+//! Editing a Lean definition or the mirrored Rust code on one side only fails
+//! here: that is the drift alarm. A checked-in golden dump additionally pins
+//! the Lean side itself.
+//!
+//! Skips with a loud message when no Lean toolchain is available (gate-less
+//! hosts stay green; the toolchain host runs this in `tools/verify_suite.rs`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tessera_slicer::bridging::{
+    BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
+};
+use tessera_slicer::mesh_slicer::PolygonContour2D;
+use tessera_slicer::overhang_support::OverhangSupportPass;
+use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank};
+use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
+use tessera_slicer::variable_width::VariableWidthWallPass;
+use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+fn find_lake() -> Option<PathBuf> {
+    if let Ok(bin) = std::env::var("LEAN_BIN") {
+        let p = PathBuf::from(bin).join("lake");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        for rel in [".elan/bin/lake", "lean-4.35.0-linux/bin/lake"] {
+            let p = PathBuf::from(&home).join(rel);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    if Command::new("lake").arg("--version").output().is_ok() {
+        return Some(PathBuf::from("lake"));
+    }
+    None
+}
+
+fn parse_pins(output: &str) -> BTreeMap<String, String> {
+    let mut pins = BTreeMap::new();
+    for line in output.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            pins.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    pins
+}
+
+fn run_lean_dump() -> BTreeMap<String, String> {
+    let lake = match find_lake() {
+        Some(l) => l,
+        None => {
+            eprintln!(
+                "SKIP: lean_contract_bridge — no Lean toolchain found (set LEAN_BIN or put lake on PATH); \
+                 the Lean↔Rust contract pins were NOT verified"
+            );
+            return BTreeMap::new();
+        }
+    };
+    let lean_dir = repo_root().join("lean");
+    let roots = ["TesseraSliceSpec", "SlicerMotion", "SlicerSupports", "SlicerInfill", "SlicerWallWinding"];
+    let build = Command::new(&lake)
+        .arg("build")
+        .args(roots)
+        .current_dir(&lean_dir)
+        .output()
+        .expect("failed to spawn lake build");
+    assert!(
+        build.status.success(),
+        "lake build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let dump = Command::new(&lake)
+        .arg("env")
+        .arg("lean")
+        .arg("--run")
+        .arg("ContractDump.lean")
+        .current_dir(&lean_dir)
+        .output()
+        .expect("failed to spawn lake env lean --run ContractDump.lean");
+    assert!(
+        dump.status.success(),
+        "ContractDump.lean failed:\n{}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+
+    let pins = parse_pins(&String::from_utf8_lossy(&dump.stdout));
+    assert!(
+        !pins.is_empty(),
+        "ContractDump produced no pins — the bridge is vacuous"
+    );
+
+    let golden_path = lean_dir.join("contract_pins.golden.txt");
+    let golden = parse_pins(
+        &std::fs::read_to_string(&golden_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", golden_path.display())),
+    );
+    assert_eq!(
+        pins, golden,
+        "live Lean dump diverged from lean/contract_pins.golden.txt — a Lean definition changed; \
+         re-run `lake env lean --run ContractDump.lean > contract_pins.golden.txt` and reconcile the Rust side"
+    );
+    pins
+}
+
+fn pin<'a>(pins: &'a BTreeMap<String, String>, key: &str) -> &'a str {
+    pins.get(key)
+        .unwrap_or_else(|| panic!("missing pin {key}"))
+}
+
+fn pin_int(pins: &BTreeMap<String, String>, key: &str) -> i64 {
+    pin(pins, key).parse().unwrap_or_else(|e| panic!("pin {key}={} is not an i64: {e}", pin(pins, key)))
+}
+
+fn pin_bool(pins: &BTreeMap<String, String>, key: &str) -> bool {
+    pin(pins, key) == "true"
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PolygonContour2D {
+    let mut c = PolygonContour2D {
+        vertices: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        signed_area_mm2: 0.0,
+    };
+    c.signed_area_mm2 = polygon_signed_area_mm2(&c);
+    c
+}
+
+#[test]
+fn test_lean_rust_contract_bridge() {
+    let pins = run_lean_dump();
+    if pins.is_empty() {
+        return;
+    }
+
+    scanline_parity_and_bridge_spans(&pins);
+    nesting_depth_parity(&pins);
+    motion_peak_and_junction(&pins);
+    motion_stop_distance(&pins);
+    support_pillar_layers(&pins);
+    winding_and_print_order(&pins);
+    winding_area_clamp_pins(&pins);
+    scalar_clamp_pins(&pins);
+}
+
+/// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
+/// `ContourParityIndex` and `BridgingPass::collect_bridge_spans` (bridging.rs).
+/// The 1-D scanline crossings `[0, 10, 20, 30]` lift to two unit-height
+/// rectangles; with an even total crossing count, Lean's "crossings ≤ x" parity
+/// and the +X ray cast agree (boundary queries included: x=30 is the right edge
+/// and both models report air).
+fn scanline_parity_and_bridge_spans(pins: &BTreeMap<String, String>) {
+    let contours = vec![rect(0.0, 0.0, 10.0, 1.0), rect(20.0, 0.0, 30.0, 1.0)];
+    let index = ContourParityIndex::new(&contours);
+
+    for (key, x) in [
+        ("insideByParity_0_10_20_30_x-1", -1.0),
+        ("insideByParity_0_10_20_30_x5", 5.0),
+        ("insideByParity_0_10_20_30_x15", 15.0),
+        ("insideByParity_0_10_20_30_x25", 25.0),
+        ("insideByParity_0_10_20_30_x30", 30.0),
+    ] {
+        let lean = pin_bool(pins, key);
+        let brute = point_in_solid_parity([x, 0.5], &contours);
+        let indexed = index.point_in_solid_parity([x, 0.5]);
+        assert_eq!(brute, indexed, "parity index diverges from brute force at x={x}");
+        assert_eq!(lean, brute, "Lean insideByParity disagrees with Rust parity at x={x}");
+    }
+
+    let prev = vec![rect(0.0, 0.0, 10.0, 1.0)];
+    let prev_index = ContourParityIndex::new(&prev);
+    for (key, s) in [
+        ("isBridgeSpan_solid0to10_0_20_-1", -1.0),
+        ("isBridgeSpan_solid0to10_0_20_5", 5.0),
+        ("isBridgeSpan_solid0to10_0_20_10", 10.0),
+        ("isBridgeSpan_solid0to10_0_20_15", 15.0),
+    ] {
+        let lean = pin_bool(pins, key);
+        let in_interval = 0.0 <= s && s < 20.0;
+        let rust_span = in_interval && !prev_index.point_in_solid_parity([s, 0.5]);
+        assert_eq!(lean, rust_span, "Lean isBridgeSpan disagrees with Rust parity+interval at s={s}");
+    }
+
+    let pass = BridgingPass::new(BridgeConfig::new_default());
+    let current = rect(0.0, 0.0, 20.0, 1.0);
+    let anchored_prev = vec![rect(0.0, 0.0, 10.0, 1.0), rect(15.0, 0.0, 20.0, 1.0)];
+    let spans = pass.collect_bridge_spans(&current, &[], &anchored_prev, 0.0, 1.0);
+    assert_eq!(spans.len(), 1, "expected exactly one bridge span over the air gap, got {spans:?}");
+    assert!(
+        (spans[0].s0 - 10.0).abs() < 1e-3 && (spans[0].s1 - 15.0).abs() < 1e-3,
+        "bridge span should cover [10, 15] over the air gap, got [{}, {}]",
+        spans[0].s0,
+        spans[0].s1
+    );
+}
+
+/// `isSolidEvenOdd` (TesseraSliceSpec) ↔ `classify_contour_nesting` +
+/// point parity (pipeline.rs / bridging.rs). A point inside the outer contour
+/// only sits at point-depth 1 (solid); inside the hole at depth 2 (air).
+fn nesting_depth_parity(pins: &BTreeMap<String, String>) {
+    let outer = rect(0.0, 0.0, 40.0, 40.0);
+    let inner = rect(10.0, 10.0, 30.0, 30.0);
+    let contours = vec![outer.clone(), inner.clone()];
+
+    let (depths, _parents, holes) = classify_contour_nesting(&contours);
+    assert_eq!(depths, vec![0, 1], "outer/inner contour depths");
+    assert_eq!(holes[0].len(), 1, "outer contour must own the inner hole");
+    assert_eq!(holes[1].len(), 0, "inner contour owns no holes");
+
+    assert_eq!(pin_bool(pins, "isSolidEvenOdd_1"), point_in_solid_parity([5.0, 5.0], &contours));
+    assert_eq!(pin_bool(pins, "isSolidEvenOdd_2"), point_in_solid_parity([20.0, 20.0], &contours));
+}
+
+/// `peakSpeedSq`/`junctionFeasible` (SlicerMotion, fixed point ×1000) ↔ the
+/// lookahead planner's backward/forward passes (lookahead_planner.rs). A single
+/// block from rest must exit at `sqrt(min(vMax², 2·a·s))/1000`; a follower
+/// block whose nominal speed exceeds the reachable entry energy gets clamped
+/// exactly to the feasibility boundary.
+fn motion_peak_and_junction(pins: &BTreeMap<String, String>) {
+    for (key, v_max, expected_exit) in [
+        ("peakSpeedSq_0_4000_2000_5000", 5.0f32, 4.0f32),
+        ("peakSpeedSq_0_4000_2000_3000", 3.0, 3.0),
+    ] {
+        let squared = pin_int(pins, key);
+        let mut planner = LookaheadMotionPlanner::with_default_deviation();
+        planner
+            .push_block(PlannerBlock::new(
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                0.0,
+                v_max,
+                4.0,
+            ))
+            .expect("blocks must fit the lookahead window");
+        planner
+            .push_block(PlannerBlock::new(
+                [2.0, 0.0, 0.0],
+                [12.0, 0.0, 0.0],
+                0.0,
+                5.0,
+                4.0,
+            ))
+            .expect("blocks must fit the lookahead window");
+        let block = planner.blocks[0].as_ref().unwrap();
+        assert_eq!(block.entry_speed_mms, 0.0, "block starts from rest");
+        assert_eq!(
+            block.exit_speed_mms, expected_exit,
+            "Lean {key}={squared} implies exit {expected_exit} mm/s"
+        );
+    }
+
+    for (key, v_nom, dist, clamps) in [
+        ("junctionFeasible_4000_0_4000_3000", 4.0f32, 3.0f32, false),
+        ("junctionFeasible_5000_0_4000_3000", 5.0, 3.0, true),
+        ("junctionFeasible_4000_0_4000_2000", 4.0, 2.0, false),
+        ("junctionFeasible_4100_0_4000_2000", 4.1, 2.0, true),
+    ] {
+        let lean_feasible = pin_bool(pins, key);
+        assert_eq!(
+            !clamps, lean_feasible,
+            "Lean {key} must match whether the planner clamps the junction"
+        );
+        let mut planner = LookaheadMotionPlanner::with_default_deviation();
+        planner
+            .push_block(PlannerBlock::new([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], 0.0, v_nom, 4.0))
+            .unwrap();
+        planner
+            .push_block(PlannerBlock::new([10.0, 0.0, 0.0], [10.0 + dist, 0.0, 0.0], 0.0, 10.0, 4.0))
+            .unwrap();
+        let exit0 = planner.blocks[0].as_ref().unwrap().exit_speed_mms;
+        if clamps {
+            let boundary = (2.0f32 * 4.0 * dist).sqrt();
+            assert!(
+                exit0 < v_nom && (exit0 - boundary).abs() < 1e-4,
+                "infeasible junction must clamp to the energy boundary {boundary}, got {exit0}"
+            );
+        } else {
+            assert_eq!(exit0, v_nom, "feasible junction must keep the nominal speed");
+        }
+    }
+}
+
+/// `stopDist`/`stopDistCeil` (SlicerMotion) ↔ the decel phase of
+/// `compile_block_to_quintic_packets` (lookahead_planner.rs). Exact division
+/// pins must match exactly; the inexact pin must land in `[floor, ceil]` and
+/// cover the kinetic energy (`2·a·l_dec ≥ v²`), the safety property
+/// `stopDistCeil_covers_energy` proves for the ceil form.
+fn motion_stop_distance(pins: &BTreeMap<String, String>) {
+    let decel_len = |entry: f32, exit: f32, nominal: f32, dist: f32, accel: f32| {
+        let mut block = PlannerBlock::new([0.0, 0.0, 0.0], [dist, 0.0, 0.0], 0.0, nominal, accel);
+        block.entry_speed_mms = entry;
+        block.exit_speed_mms = exit;
+        let planner = LookaheadMotionPlanner::with_default_deviation();
+        let packets = planner.compile_block_to_quintic_packets(&block, 0.0, &mut 0);
+        let phase_len = |p: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket| {
+            let end = |c: &[f32; 6]| c.iter().sum::<f32>();
+            let dx = end(&p.poly_x) - p.poly_x[0];
+            let dy = end(&p.poly_y) - p.poly_y[0];
+            let dz = end(&p.poly_z) - p.poly_z[0];
+            ((dx * dx + dy * dy + dz * dz) as f64).sqrt()
+        };
+        phase_len(&packets[2])
+    };
+
+    let exact = pin_int(pins, "stopDist_4000_4000");
+    assert_eq!(exact, pin_int(pins, "stopDistCeil_4000_4000"), "exact division: floor == ceil");
+    let l_dec = decel_len(4.0, 0.0, 4.0, 2.0, 4.0);
+    assert!(
+        (l_dec - exact as f64 / 1000.0).abs() < 1e-6,
+        "decel phase {l_dec} mm must equal stopDist {exact}/1000 mm"
+    );
+
+    let floor = pin_int(pins, "stopDist_1000_3000");
+    let ceil = pin_int(pins, "stopDistCeil_1000_3000");
+    assert_eq!(floor + 1, ceil, "inexact division: ceil == floor + 1");
+    let l_dec = decel_len(1.0, 0.0, 1.0, 1.0, 3.0);
+    assert!(
+        l_dec >= floor as f64 / 1000.0 && l_dec <= ceil as f64 / 1000.0,
+        "decel phase {l_dec} mm must lie in [{floor}, {ceil}]/1000 mm"
+    );
+    let covered = 2.0 * 3.0f64 * l_dec;
+    assert!(
+        covered + 1e-9 >= 1.0,
+        "energy coverage violated: 2·a·l_dec = {covered} < v² = 1.0"
+    );
+}
+
+/// `supportMaxLayer`/`pillarOnLayer`/`pillarPlacementOK` (SlicerSupports) ↔
+/// `OverhangSupportPass::support_max_layer` (overhang_support.rs) — the real
+/// call, not a formula mirror; the collision gate conjunct is the same
+/// `!isSolid(l·h)` the pass must respect.
+fn support_pillar_layers(pins: &BTreeMap<String, String>) {
+    let support_max_layer = |z_min_mm: f64, layer_height_mm: f64| -> u32 {
+        OverhangSupportPass::support_max_layer(z_min_mm, layer_height_mm)
+    };
+    assert_eq!(
+        support_max_layer(5.0, 0.228) as i64,
+        pin_int(pins, "supportMaxLayer_5000_228"),
+        "supportMaxLayer 5000 228 (z_min 5.0 mm, h 0.228 mm)"
+    );
+    assert_eq!(
+        support_max_layer(1.0, 4.0) as i64,
+        pin_int(pins, "supportMaxLayer_1000_4000"),
+        "supportMaxLayer saturates at 0 below one layer"
+    );
+
+    let max_layer = pin_int(pins, "supportMaxLayer_5000_228");
+    assert_eq!(pin_bool(pins, "pillarOnLayer_5000_228_20"), 20 <= max_layer);
+    assert_eq!(pin_bool(pins, "pillarOnLayer_5000_228_21"), 21 <= max_layer);
+
+    let is_solid = |z_mm: f64| (z_mm * 1000.0) as i64 == 6000;
+    let placement_ok = |l: u32| {
+        l <= max_layer as u32 && !is_solid(l as f64 * 2.0)
+    };
+    assert_eq!(
+        pin_bool(pins, "pillarPlacementOK_solid6000_10000_2000_3"),
+        placement_ok(3),
+        "pillar at l·h = 6.0 mm collides with solid material"
+    );
+    assert_eq!(
+        pin_bool(pins, "pillarPlacementOK_solid6000_10000_2000_2"),
+        placement_ok(2),
+        "pillar at l·h = 4.0 mm is in air"
+    );
+}
+
+/// `ensureWinding`/`reverseContour` (TesseraSliceSpec) ↔
+/// `ensure_winding_orientation` (polygon_clipper.rs); `printOrderPhase` ↔
+/// `print_order_rank` (pipeline.rs).
+fn winding_and_print_order(pins: &BTreeMap<String, String>) {
+    let mut cw = PolygonContour2D {
+        vertices: vec![[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]],
+        signed_area_mm2: -16.0,
+    };
+    ensure_winding_orientation(&mut cw, true);
+    assert!(
+        (cw.signed_area_mm2 * 2.0 - pin_int(pins, "ensureWinding_cw_ccw") as f64).abs() < 1e-9,
+        "Rust signed area is half the Lean doubled area"
+    );
+    let once = cw.signed_area_mm2;
+    ensure_winding_orientation(&mut cw, true);
+    assert_eq!(cw.signed_area_mm2, once, "winding normalization is idempotent");
+
+    let mut ccw = PolygonContour2D {
+        vertices: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
+        signed_area_mm2: 16.0,
+    };
+    ensure_winding_orientation(&mut ccw, true);
+    assert!(
+        (ccw.signed_area_mm2 * 2.0 - pin_int(pins, "ensureWinding_ccw_ccw") as f64).abs() < 1e-9,
+        "Rust signed area is half the Lean doubled area"
+    );
+    assert_eq!(
+        -(ccw.signed_area_mm2 * 2.0) as i64,
+        pin_int(pins, "reverseContour_ccw"),
+        "reversal negates the signed area"
+    );
+
+    for (key, role_tag) in [
+        ("printOrderPhase_5", "Perimeter::OuterWall"),
+        ("printOrderPhase_6", "Bridge::default"),
+        ("printOrderPhase_7", "Infill::Sparse"),
+        ("printOrderPhase_8", "Infill::Solid"),
+        ("printOrderPhase_9", "Skin::TopSurface"),
+        ("printOrderPhase_11", "Mystery::unmapped"),
+    ] {
+        assert_eq!(
+            print_order_rank(role_tag) as i64,
+            pin_int(pins, key),
+            "print order phase for {role_tag}"
+        );
+    }
+}
+
+/// `signedArea2`/`isOuterContour`/`isHoleContour`/`isHoleDepth`/`clampOffset`
+/// (SlicerWallWinding) ↔ `polygon_signed_area_mm2` /
+/// `ensure_winding_orientation` (polygon_clipper.rs),
+/// `classify_contour_nesting` (pipeline.rs) and the bead-width clamp envelope
+/// (variable_width.rs). Rust's f64 shoelace area is half Lean's doubled
+/// integer area (`signedArea2`); reversal negates it (grounds
+/// `signedArea2_reverse_flips`), and the bead-width clamp envelope is the
+/// exact production expression `target.clamp(min, max)` at
+/// variable_width.rs:178 with the real `VariableWidthWallPass` fields (a full
+/// `modulate_bead_widths` call cannot reach target 7 because
+/// `is_thin_region` gates modulation to `[2·w_min, 2·w_max]`).
+fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
+    let ccw_rect = rect(0.0, 0.0, 4.0, 4.0);
+    assert_eq!(
+        (polygon_signed_area_mm2(&ccw_rect) * 2.0) as i64,
+        pin_int(pins, "winding_ccwRect_area2"),
+        "CCW rect: Rust doubled area == Lean signedArea2"
+    );
+
+    let mut cw = PolygonContour2D {
+        vertices: vec![[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]],
+        signed_area_mm2: 0.0,
+    };
+    cw.signed_area_mm2 = polygon_signed_area_mm2(&cw);
+    assert_eq!(
+        (cw.signed_area_mm2 * 2.0) as i64,
+        pin_int(pins, "winding_cwRect_area2"),
+        "CW rect: Rust doubled area == Lean signedArea2"
+    );
+
+    let tri = PolygonContour2D {
+        vertices: vec![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]],
+        signed_area_mm2: 0.0,
+    };
+    assert_eq!(
+        (polygon_signed_area_mm2(&tri) * 2.0) as i64,
+        pin_int(pins, "winding_ccwTri_area2"),
+        "CCW triangle: Rust doubled area == Lean signedArea2"
+    );
+
+    assert_eq!(pin_bool(pins, "winding_ccwRect_isOuter"), ccw_rect.signed_area_mm2 > 0.0);
+    assert_eq!(pin_bool(pins, "winding_ccwRect_isHole"), ccw_rect.signed_area_mm2 < 0.0);
+    assert_eq!(pin_bool(pins, "winding_cwRect_isOuter"), cw.signed_area_mm2 > 0.0);
+    assert_eq!(pin_bool(pins, "winding_cwRect_isHole"), cw.signed_area_mm2 < 0.0);
+
+    let degenerate = PolygonContour2D {
+        vertices: vec![[1.0, 1.0], [3.0, 3.0]],
+        signed_area_mm2: 0.0,
+    };
+    assert_eq!(
+        polygon_signed_area_mm2(&degenerate),
+        0.0,
+        "two-vertex rings are degenerate (signedArea2_pair_zero)"
+    );
+
+    ensure_winding_orientation(&mut cw, true);
+    assert!(
+        (cw.signed_area_mm2 * 2.0 + pin_int(pins, "winding_reverseCcwRect_area2") as f64).abs() < 1e-9,
+        "reversed CW rect == reversed CCW rect area (signedArea2_reverse_flips)"
+    );
+
+    let outer = rect(0.0, 0.0, 40.0, 40.0);
+    let letter = rect(10.0, 10.0, 30.0, 30.0);
+    let counter = rect(15.0, 15.0, 25.0, 25.0);
+    let (depths, _parents, _holes) = classify_contour_nesting(&vec![outer, letter, counter]);
+    assert_eq!(depths, vec![0, 1, 2], "3-level nest: hull/letter/counter");
+    for (key, depth) in [
+        ("winding_depth0_isHole", 0usize),
+        ("winding_depth1_isHole", 1),
+        ("winding_depth2_isHole", 2),
+    ] {
+        assert_eq!(
+            pin_bool(pins, key),
+            depth % 2 == 1,
+            "isHoleDepth parity for depth {depth}"
+        );
+    }
+
+    let pass = VariableWidthWallPass::new(1.0, 4.0, 2.0);
+    for (key, target) in [
+        ("winding_clampOffset_7", 7.0f64),
+        ("winding_clampOffset_neg2", -2.0),
+        ("winding_clampOffset_3", 3.0),
+    ] {
+        let clamped = target.clamp(pass.min_width_mm, pass.max_width_mm);
+        assert_eq!(
+            clamped as i64,
+            pin_int(pins, key),
+            "clampOffset {target} in the [{}, {}] bead-width envelope",
+            pass.min_width_mm,
+            pass.max_width_mm
+        );
+    }
+}
+
+/// `clampVal` (TesseraSliceSpec) ↔ the f64 clamp semantics used at the
+/// scanline clamp sites (pipeline.rs); `extrusionHead`/`centripetalAcc` have
+/// no distinct Rust mirror (trivial identities) and are pinned by the golden
+/// file alone.
+fn scalar_clamp_pins(pins: &BTreeMap<String, String>) {
+    for (key, x, lo, hi) in [
+        ("clampVal_5_0_3", 5.0f64, 0.0f64, 3.0f64),
+        ("clampVal_-2_0_3", -2.0, 0.0, 3.0),
+        ("clampVal_1_0_3", 1.0, 0.0, 3.0),
+    ] {
+        let clamped = x.clamp(lo, hi);
+        assert_eq!(clamped as i64, pin_int(pins, key), "clampVal {x} [{lo}, {hi}]");
+    }
+    for key in ["extrusionHead_1000_50", "centripetalAcc_3_5"] {
+        assert!(!pin(pins, key).is_empty(), "golden pin {key} must exist");
+    }
+}

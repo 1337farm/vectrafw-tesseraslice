@@ -30,6 +30,40 @@ theorem stopDist_monotone (v w a : Int) (_ha : a > 0) (hvw : 0 ≤ v ∧ v ≤ w
     omega
   exact Int.ediv_le_ediv (by omega) h1
 
+/-- Stopping budget rounded **up** to the next integer distance:
+    `(v² + 2a − 1) / (2a)`. As a *required* budget this is the safe rounding
+    direction — the floored `stopDist` can under-cover the kinetic energy
+    `v²` by up to `2a − 1` fixed-point units. -/
+def stopDistCeil (v a : Int) : Int := (v * v + 2 * a - 1) / (2 * a)
+
+/-- Safety direction: the ceiling budget always covers the kinetic energy
+    `v²` — reserving `stopDistCeil v a` of distance is always enough to
+    decelerate from `v` to 0 at accel `a > 0`. -/
+theorem stopDistCeil_covers_energy (v a : Int) (ha : 0 < a) :
+    v * v ≤ stopDistCeil v a * (2 * a) := by
+  unfold stopDistCeil
+  have hmod : 0 ≤ (v * v + 2 * a - 1) % (2 * a) ∧
+      (v * v + 2 * a - 1) % (2 * a) < 2 * a :=
+    ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ (by omega)⟩
+  have key := Int.emod_add_mul_ediv (v * v + 2 * a - 1) (2 * a)
+  generalize hp : (v * v + 2 * a - 1) % (2 * a) = r at hmod key
+  generalize hq : (v * v + 2 * a - 1) / (2 * a) = q at key ⊢
+  rw [Int.mul_comm q (2 * a)]
+  omega
+
+/-- The ceiling budget never reserves less distance than the floored one. -/
+theorem stopDist_le_stopDistCeil (v a : Int) (ha : 0 < a) :
+    stopDist v a ≤ stopDistCeil v a := by
+  unfold stopDist stopDistCeil
+  exact Int.ediv_le_ediv (by omega) (by omega : v * v ≤ v * v + 2 * a - 1)
+
+/-- Pin: `v = 3`, `a = 2` — floor budget `9/4 = 2` under-covers the energy `9`
+    (`2 \u00b7 4 = 8 < 9`); the ceiling budget `3` covers it (`3 \u00b7 4 = 12 \u2265 9`). -/
+theorem stopDist_rounding_pin :
+    stopDist 3 2 = 2 ∧ stopDistCeil 3 2 = 3 ∧
+      stopDist 3 2 * (2 * 2) < 3 * 3 ∧ 3 * 3 ≤ stopDistCeil 3 2 * (2 * 2) := by
+  decide
+
 /-- A segment shorter than the stop distance cannot reach `vMax`. -/
 theorem short_segment_caps_speed (v0 s a vMax : Int) (ha : a > 0)
     (hstop : 2 * a * s < vMax * vMax - v0 * v0) :
@@ -50,22 +84,37 @@ theorem junction_feasible_sound (vEntry vExit a s : Int) (ha : a > 0)
   unfold junctionFeasible at h
   simpa using h
 
-/-- The reachable exit speed from `v0` over distance `s` is at most
-    `sqrt(v0² + 2as)`; in fixed point we keep the squared form to avoid roots:
-    any `v1` with `v1² > v0² + 2as` is infeasible. -/
-theorem exit_speed_bounded (v0 v1 a s : Int) (ha : a > 0) (hs : s ≥ 0)
-    (hfeas : v1 * v1 ≤ v0 * v0 + 2 * a * s) : v1 * v1 ≤ speedSqAfter v0 a s := by
-  unfold speedSqAfter
-  exact hfeas
+/-- Lookahead chain lemma: energy feasibility composes across consecutive
+    segments — if `v1` is reachable from `v0` over distance `s`, and `v2` is
+    reachable from `v1` over distance `t`, then `v2` is reachable from `v0`
+    over the combined distance `s + t`. This is the invariant the lookahead
+    planner relies on when propagating entry-speed limits backward. -/
+theorem lookahead_chain_feasible (v0 v1 v2 a s t : Int) (_ha : a > 0)
+    (h1 : v1 * v1 ≤ v0 * v0 + 2 * a * s)
+    (h2 : v2 * v2 ≤ v1 * v1 + 2 * a * t) :
+    v2 * v2 ≤ v0 * v0 + 2 * a * (s + t) := by
+  have hab : 2 * a * (s + t) = 2 * a * s + 2 * a * t := Int.mul_add (2 * a) s t
+  omega
 
 /-! ## 3. Cruise cap: peak speed never exceeds vMax -/
 
-/-- Peak of the trapezoid is `min(vMax, reachable)` — never above `vMax`. -/
-def peakSpeed (v0 a s vMax : Int) : Int :=
-  min vMax (v0 * v0 + 2 * a * s)
+/-- Peak speed² of the trapezoid over the segment: the smaller of the cruise
+    cap squared and the reachable energy `v0² + 2as`. Speeds are compared in
+    the squared domain throughout to stay in integer fixed point. -/
+def peakSpeedSq (v0 a s vMax : Int) : Int :=
+  min (vMax * vMax) (v0 * v0 + 2 * a * s)
 
-theorem peakSpeed_le_vMax (v0 a s vMax : Int) : peakSpeed v0 a s vMax ≤ vMax := by
-  unfold peakSpeed
+/-- The peak speed² never exceeds the cruise cap squared. -/
+theorem peakSpeedSq_le_vMax_sq (v0 a s vMax : Int) :
+    peakSpeedSq v0 a s vMax ≤ vMax * vMax := by
+  unfold peakSpeedSq
+  omega
+
+/-- The peak speed² never exceeds the physically reachable energy over the
+    segment. -/
+theorem peakSpeedSq_le_reachable (v0 a s vMax : Int) :
+    peakSpeedSq v0 a s vMax ≤ speedSqAfter v0 a s := by
+  unfold peakSpeedSq speedSqAfter
   omega
 
 /-! ## 4. Concrete pins (fixed point ×1000): v0=0, a=4000, s=2000 -> v²=16e6 -> v=4000 -/

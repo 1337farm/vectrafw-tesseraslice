@@ -371,9 +371,32 @@ fn main() {
         }
     }
 
-    // Step 4b: Lean 4 formal specification compilation gate
+    // Step 4b: Lean↔Rust executable contract bridge (CLAIM-288) — runs the Lean
+    // dump and asserts the Rust mirrors reproduce every pin; skips without a toolchain.
+    let bridge_res = run_command(
+        "cargo",
+        &["test", "--release", "-p", "vectra-cli", "--test", "lean_contract_bridge"],
+        &mut log_file,
+        "cargo test --release -p vectra-cli --test lean_contract_bridge",
+    );
+    match bridge_res {
+        Ok(out) if out.success => {
+            let label = "[PASS] lean_rust_contract_bridge (CLAIM-288 pins)".to_string();
+            println!("{:<50} ({:.2}s)", label, out.duration);
+            step_results.push(StepResult { label, duration: out.duration });
+        }
+        Ok(out) if out.stdout.contains("SKIP: lean_contract_bridge") || out.stderr.contains("SKIP: lean_contract_bridge") => {
+            println!("Note: lean_contract_bridge skipped (no Lean toolchain on this host).");
+        }
+        Ok(out) => handle_failure("lean_rust_contract_bridge", &out.stdout, &out.stderr),
+        Err(e) => handle_failure("lean_rust_contract_bridge", "", &e.to_string()),
+    }
+
+    // Step 4c: Lean 4 formal specification compilation gate
     let lean_bin = if Path::new("/home/dan/.elan/bin/lean").exists() {
         "/home/dan/.elan/bin/lean"
+    } else if Path::new("/home/appuser/lean-4.35.0-linux/bin/lean").exists() {
+        "/home/appuser/lean-4.35.0-linux/bin/lean"
     } else {
         "lean"
     };
