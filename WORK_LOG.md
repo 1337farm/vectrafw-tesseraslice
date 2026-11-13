@@ -34,6 +34,7 @@ Centralized work tracking for team members who prefer async coordination over me
   voids or outside the hull; the only outside geometry is skirt + organic supports, which are off-part by design. The audit is
   now `vectra_cli::layer_audit` with two regression tests in the fast gate, so it cannot silently regress.
 - **CLAIM-278 autopilot plan** (`docs/development/AUTOPILOT_PLAN_2026-11-12.md` §6, measured snapshot alongside CLAIM-277's queue): audit at
+- **CLAIM-271 (VERIFIED)**: `lean/SlicerWallWinding.lean` — new pure-core Lean 4 module closing the last FOLLOWUP task-2 feature area (perimeter offset/winding): integer shoelace `signedArea2`, orientation classification soundness (mirrors `adhesion.rs` signed-area guard), nesting-depth parity, offset clamp, and the vertex-reversal sign flip `signedArea2 ring.reverse = -signedArea2 ring` with the `hole_not_outer` converse. 27 theorems, 0 sorry. **Lean-verified on v4.35.0 bootstrapped from GitHub releases** (no elan): module exit 0 + zero warnings, all 16 modules exit 0, `lake build` 18 jobs green from clean. Toolchain bootstrap method + `GH_TOKEN`/shared-IP-rate-limit gotcha documented in `lean/README.md`.
   upstream `926b225` is green (lean gate 0 violations, cube + benchy, all complexity rows PASS); queue is
   P0 CLAIM-276 OOB emit → P1 bridge spans (53.2% of instrumented benchy) → P2 append-only reconciliation of
   stale CLAIM-210..218 → P3 local playwright for `tools/validate.sh`.

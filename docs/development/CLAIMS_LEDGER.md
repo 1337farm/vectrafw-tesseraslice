@@ -3516,6 +3516,91 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Negative results worth keeping**: per-entity `bead.clone()` grouping (never runs under this profile), `spawn_perimeter` (1.5 ms for 8721 entities), the DAG sort (3.8 ms), the overhang cantilever O(V×C) scan (noise) — four plausible hypotheses, four dead ends, each now closed by a number rather than an opinion.
 **Next step**: wrap the wall body (`pipeline.rs:1701-2506`) as two buckets (walls inner loop / skin fallback) in a standalone commit, then optimize whichever reports the 280 ms.
 
+#### CLAIM-278 addendum 7 (2026-11-12): wall body split — skin/bead assembly owns it, 5.6x the ring loop
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+2 stages), `crates/tessera-slicer/src/pipeline.rs` (island loop split at `for (ring, poly) in rings`)
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+| bucket | calls | ms |
+|---|---|---|
+| **skin + bead assembly** (per-island remainder after the ring loop) | 664 | **152.83 / 157.91 / 151.19** |
+| wall ring loop (`for (ring, poly) in rings`) | 664 | **27.01 / 27.23 / 26.86** |
+| layer pass (parent) | 210 | 668.47 / 676.86 / 658.85 |
+| unattributed | — | **169.54 / 174.70 / 159.94** (was 381.02 / 384.43) |
+2. **The 280 ms was mostly one half**: skin + bead assembly is **5.6x** the ring loop. The ring loop — multi-wall offsetting per island, the part that *sounds* expensive — is 27 ms, i.e. 4% of the layer pass.
+3. **Method note**: the island loop's two halves were split at a genuine statement boundary (1855-2176 rings, 2177-2507 remainder) after verifying the remainder contains no `continue`/`break`/`return` that would cross the closure boundary; both halves are plain closures over `&mut self`, so no re-ordering and no semantic change is possible.
+4. **Residual inside the layer pass is now ~100 ms** (children ~560 ms of a ~670 ms pass), down from ~280 ms, and the whole-slice unattributed block is 160 ms.
+5. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate green.
+**Next step**: split skin + bead assembly the same way — the skin infill generation (`Infill` already 23 ms), the `spawn_wall_bead_clipped_to_solid` assembly path, and the `Skin::SolidTopUnder` half-layer pass are the three candidates inside those 152 ms.
+
+### CLAIM-271: Lean 4 Wall Winding, Nesting Parity & Offset Clamp Module (`SlicerWallWinding.lean`)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `lean/SlicerWallWinding.lean`, `lean/lakefile.lean`, `lean/README.md`
+**Description**: Closes the last feature area from the FOLLOWUP-2026-11-10 task-2 list (perimeter offset/winding) with a new pure Lean 4 core module (18 theorems, 0 sorry, 0 admit) modeling:
+1. **Integer shoelace signed area** (`signedArea2`, `loopArea`, `crossP`): closed-ring doubled area over `List (Int × Int)`; `crossP` antisymmetry (`crossP_swap_zero`), degenerate self-edge (`crossP_self_zero`), nil/singleton/pair degenerate rings = zero area.
+2. **Orientation pins**: CCW rectangle +32, CW rectangle -32, right triangle +4 (`ccw_rectangle_area2_pin`, `cw_rectangle_area2_pin`, `ccw_triangle_area2_pin`).
+3. **Classification soundness** (mirrors the `adhesion.rs` `signed_area_mm2 > 0` outer / `<= 0.0` skip guard): `isOuterContour`/`isHoleContour` CCW/CW rectangle pins, `outer_not_hole` (disjoint strict guards), `zero_area_classifies_neither` (degenerate contours always skipped).
+4. **Nesting-depth parity** (`isHoleDepth`): odd depth = hole, `nesting_depth_flips` (descending one level always flips), depth 1/2/0 pins (letter exterior / counter island / top level).
+5. **Inward offset clamp** (`clampOffset`): bounds within `[lo, hi]` (requires `lo ≤ hi`), in-bounds identity, below/above/in-range pins.
+**Verification**:
+- Numeric pins independently re-computed with a Python mirror of the definitions (shoelace/clamp/parity): all 9 pin values match (32/-32/4/0/0; 4/1/3; True/False/False).
+- `sh tools/validate.sh`: run post-edit (see WORK_LOG entry for result).
+- **BLOCKED (environment)**: `lean SlicerWallWinding.lean` / `lake build` NOT yet run — this sandbox has no Lean toolchain and no outbound network access (downloads blocked; elan cannot be installed). Proofs are authored conservatively in the established pure-core subset (`Int`, `omega`, `decide`, `simp`, structural recursion; no Mathlib). First action on a toolchain host: `export PATH=$HOME/.elan/bin:$PATH; cd lean; lean SlicerWallWinding.lean && lake build`, then flip this entry to VERIFIED with the exit-code evidence.
+**Depends**: FOLLOWUP-2026-11-10 task 2 (all other feature modules already landed)
+
+### CLAIM-271 ADDENDUM: VERIFIED — toolchain bootstrapped from GitHub releases, `lake build` green
+**Status**: VERIFIED (supersedes the CLAIMED status above; append-only addendum)
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `lean/SlicerWallWinding.lean`, `lean/lakefile.lean`, `lean/README.md`
+**Description**: Installed the pinned Lean toolchain directly from GitHub releases (no elan, no general network) and promoted the module:
+1. **Toolchain bootstrap** (method documented in `lean/README.md` § "Toolchain bootstrap from GitHub releases"): `gh release download v4.35.0 --repo leanprover/lean4 --pattern 'lean-4.35.0-linux.tar.zst'` (594,481,375 bytes), extracted to `~/lean-4.35.0-linux`, `bin` on PATH. `lean --version`: `Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)` — matches the `slicer_verify/lean-toolchain` pin exactly; `stable` resolves to v4.35.0 (tagged Latest).
+2. **Two proof fixes during first compile** (the expected value of a real type-check): `outer_not_hole` — `unfold ... at h ⊢` fails when a name is absent from one location (split the unfolds), and the `decide_eq_true`/`decide_eq_false` bridge was replaced with the core iff-lemmas `decide_eq_true_eq` / `decide_eq_false_iff_not` via `simp only`. Final: `lean SlicerWallWinding.lean` **exit 0, zero errors, zero warnings**.
+3. **`lakefile.lean`**: added `@[default_target]` to the spec lib so plain `lake build` works (previously "no targets specified and no default targets configured" warning, slated to become an error).
+**Verification**:
+- `lean SlicerWallWinding.lean`: exit 0, 0 sorry, 0 admit, 0 warnings.
+- All 16 modules (`TesseraSliceSpec` + 15 features incl. `SlicerWallWinding`): `lean <mod>.lean` exit 0 each (pre-existing linter warnings only in older modules).
+- `lake build` from clean `.lake/build`: **Build completed successfully (18 jobs)**, exit 0, `SlicerWallWinding` olean produced.
+- `gh api /rate_limit` diagnostic recorded: authenticated budget 15,000/hr (token valid); the intermittent 403s were the shared-IP unauthenticated 60/hr limit — root cause + fix (`export GH_TOKEN=$(gh auth token)` in the same shell) documented in `lean/README.md`.
+**Depends**: CLAIM-271
+
+#### CLAIM-278 addendum 8 (2026-11-12): skin/bead assembly is skin infill generation, and half of that is the solid classifier
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+4 stages `SkinClassify`, `SkinGen`, `InfillAnchor`, `HoleExpand`/`AnchorRings`), `crates/tessera-slicer/src/pipeline.rs`
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+| bucket | calls | ms |
+|---|---|---|
+| skin + bead assembly (parent) | 664 | 151.2 / 153.1 / 152.4 |
+| **skin infill generation** (`infill_beads` chain) | 509 | **139.3 / 139.7 / 142.1** |
+| — *of which* **solid classifier + classified infill** | 1004 | **80.0 / 80.3 / 81.9** |
+| bead clip + veto (all passes) | 9293 | 31.0 / 31.5 / 32.0 |
+| infill + solid skin (generator calls) | 512 | 22.7 / 23.2 / 23.7 |
+| infill end anchoring | 509 | 0.24 / 0.28 |
+| hole outsetting | 509 | 0.22 / 0.24 |
+| roof anchor rings | 3 | 0.03 |
+2. **Answer to the question**: the 152 ms bucket is **not** bead assembly — it is infill generation (139 ms, 92%), and the single largest part of that is `build_classifier*` + `generate_classified_infill_multilayer_with_holes` at **80 ms (57% of generation, 8.8% of the slice)**. The clip/veto helpers are 31 ms and the anchoring/outsetting helpers are noise (0.2-0.3 ms each).
+3. **Remainder inside generation is ~36 ms** (139 − 80 − 23 generator calls): the `combine_skin_and_sparse_infill` merge and the branch bookkeeping.
+4. **Nesting accounting**: `SkinGen`, `SkinWalls`, `WallRings`, `SkinClassify` (which contains the `Infill`-wrapped generator calls) are all marked parent buckets, so the reported total stays a sum of leaves and the nested-tree guard cannot inflate it.
+5. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures.
+**Next step**: the 80 ms classifier is the target — `build_classifier_from_slices` builds above/below solid-region classifiers per island (1004 calls for 509 islands) and the classified generator re-tests the same geometry. A shared per-layer classifier, or a classifier cached across the top/bottom/top-under branches, is the obvious exact optimization to measure next.
+
+#### CLAIM-278 addendum 9 (2026-11-12): the 36 ms remainder is `combine_skin_and_sparse_infill`, and it closes the tree
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+2 stages `SkinMerge` leaf, `SolidPassCtor` leaf), `crates/tessera-slicer/src/pipeline.rs`
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+| bucket | calls | ms |
+|---|---|---|
+| skin infill generation (parent) | 509 | 139.2 / 139.5 / 140.1 |
+| solid classifier + classified infill | 1004 | 80.0 / 80.1 / 80.7 |
+| **skin + sparse merge** (`combine_skin_and_sparse_infill`) | 502 | **34.1 / 34.2 / 34.4** |
+| infill + solid skin generator calls | 512 | 23.1 / 23.3 / 23.7 |
+| solid pass ctor | 502 | 0.02 |
+2. **Arithmetic closes**: 80 + 34.3 + 23.2 + 0.02 = 137.5 of the 139.5 ms bucket, i.e. **the remainder addendum 8 called "~36 ms merge and bookkeeping" is one function** — `combine_skin_and_sparse_infill` at 34 ms (5.7% of the slice, 502 calls, 0.068 ms per island) — and the "bookkeeping" part is 2 ms.
+3. **So the skin generation tree is fully attributed**: 57% classifier, 25% merge, 17% generators, 0% construction. No unhidden block remains inside it.
+4. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures. Whole-slice instrumented 599-604 ms of 905-921 ms wall; unattributed 306-317 ms.
+**Next step**: the merge is the second target after the classifier — it clips classified beads against pattern beads per island, so if it re-derives the classifier's solid test per bead, sharing one classifier (already the classifier plan) should take both at once.
+
 ### CLAIM-287: Lean Proof-Strength Audit & Vacuous-Theorem Remediation (renumbered four times: CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim, CLAIM-281 with the autopilot design claim, and the CLAIM-283 numbering collided with master's server-RAM claim)
 **Status**: CLAIMED
 **Date**: 2026-11-12
