@@ -3516,6 +3516,22 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Negative results worth keeping**: per-entity `bead.clone()` grouping (never runs under this profile), `spawn_perimeter` (1.5 ms for 8721 entities), the DAG sort (3.8 ms), the overhang cantilever O(V×C) scan (noise) — four plausible hypotheses, four dead ends, each now closed by a number rather than an opinion.
 **Next step**: wrap the wall body (`pipeline.rs:1701-2506`) as two buckets (walls inner loop / skin fallback) in a standalone commit, then optimize whichever reports the 280 ms.
 
+#### CLAIM-278 addendum 7 (2026-11-12): wall body split — skin/bead assembly owns it, 5.6x the ring loop
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+2 stages), `crates/tessera-slicer/src/pipeline.rs` (island loop split at `for (ring, poly) in rings`)
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+| bucket | calls | ms |
+|---|---|---|
+| **skin + bead assembly** (per-island remainder after the ring loop) | 664 | **152.83 / 157.91 / 151.19** |
+| wall ring loop (`for (ring, poly) in rings`) | 664 | **27.01 / 27.23 / 26.86** |
+| layer pass (parent) | 210 | 668.47 / 676.86 / 658.85 |
+| unattributed | — | **169.54 / 174.70 / 159.94** (was 381.02 / 384.43) |
+2. **The 280 ms was mostly one half**: skin + bead assembly is **5.6x** the ring loop. The ring loop — multi-wall offsetting per island, the part that *sounds* expensive — is 27 ms, i.e. 4% of the layer pass.
+3. **Method note**: the island loop's two halves were split at a genuine statement boundary (1855-2176 rings, 2177-2507 remainder) after verifying the remainder contains no `continue`/`break`/`return` that would cross the closure boundary; both halves are plain closures over `&mut self`, so no re-ordering and no semantic change is possible.
+4. **Residual inside the layer pass is now ~100 ms** (children ~560 ms of a ~670 ms pass), down from ~280 ms, and the whole-slice unattributed block is 160 ms.
+5. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate green.
+**Next step**: split skin + bead assembly the same way — the skin infill generation (`Infill` already 23 ms), the `spawn_wall_bead_clipped_to_solid` assembly path, and the `Skin::SolidTopUnder` half-layer pass are the three candidates inside those 152 ms.
+
 ### CLAIM-271: Lean 4 Wall Winding, Nesting Parity & Offset Clamp Module (`SlicerWallWinding.lean`)
 **Status**: CLAIMED
 **Date**: 2026-11-12
