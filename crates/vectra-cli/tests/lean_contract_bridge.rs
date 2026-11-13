@@ -1,4 +1,4 @@
-//! CLAIM-284 — Executable Lean↔Rust contract bridge.
+//! CLAIM-288 — Executable Lean↔Rust contract bridge.
 //!
 //! Runs `lean/ContractDump.lean` through the real Lean toolchain (which imports
 //! the actual spec modules — no copies), parses the `key=value` pins, and

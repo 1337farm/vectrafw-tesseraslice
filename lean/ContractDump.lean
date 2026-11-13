@@ -6,7 +6,7 @@ import TesseraSliceSpec
 open TesseraSliceSpec
 
 /-!
-# ContractDump — executable Lean↔Rust contract pins (CLAIM-284)
+# ContractDump — executable Lean↔Rust contract pins (CLAIM-288)
 
 Imports the real spec modules (no copies) and prints one `key=value` line per
 pinned contract. `crates/tessera-slicer/tests/lean_contract_bridge.rs` runs this

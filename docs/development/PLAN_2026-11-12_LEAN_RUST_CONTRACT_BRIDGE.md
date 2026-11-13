@@ -1,18 +1,18 @@
-# CLAIM-284 — Executable Lean↔Rust Contract Bridge (verbatim code-stitching)
+# CLAIM-288 — Executable Lean↔Rust Contract Bridge (verbatim code-stitching)
 
 **Status**: CLAIMED
 **Date**: 2026-11-12
 **Author**: AUTO
 **Branch**: `vibe/lean-proof-strength-1d74d0` (PR #43)
-**Depends**: CLAIM-271 (toolchain bootstrap — Lean 4.35.0 now installed on this host), CLAIM-283 (proof-strength audit), CLAIM-282 (P2 round)
+**Depends**: CLAIM-271 (toolchain bootstrap — Lean 4.35.0 now installed on this host), CLAIM-287 (proof-strength audit), CLAIM-286 (P2 round)
 
 ## Problem
 
-The proof-strength audit (CLAIM-283) deferred one item: *executable Lean↔Rust contract tests*. The existing
+The proof-strength audit (CLAIM-287) deferred one item: *executable Lean↔Rust contract tests*. The existing
 `crates/tessera-slicer/tests/lean_formal_verification.rs` pins Lean **theorem names** as text and runs
 `lean TesseraSliceSpec.lean` for exit-code evidence, but nothing executes the Lean **definitions** and compares
 their evaluated values against what the Rust code actually computes. A Lean model can silently drift from the
-Rust implementation it models (the CLAIM-283 `peakSpeed` dimensional bug was exactly such a drift, caught only
+Rust implementation it models (the CLAIM-287 `peakSpeed` dimensional bug was exactly such a drift, caught only
 by reading). The bridge closes this: Lean evaluates its pinned definitions at build time; Rust must reproduce
 the same values on the same inputs, or the gate fails.
 
@@ -48,7 +48,7 @@ the same values on the same inputs, or the gate fails.
 - `lean/contract_pins.golden.txt` — checked-in golden dump (regenerate: `lake env lean --run ContractDump.lean`)
 - `crates/tessera-slicer/tests/lean_contract_bridge.rs` — the executable contract (see above)
 - `tools/verify_suite.rs` — register the new test beside `lean_formal_verification`
-- Ledger CLAIM-284 entry flipped to VERIFIED with exit codes; WORK_LOG Active line
+- Ledger CLAIM-288 entry flipped to VERIFIED with exit codes; WORK_LOG Active line
 
 ## Gates
 

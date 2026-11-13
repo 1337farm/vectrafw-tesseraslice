@@ -3516,8 +3516,7 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Negative results worth keeping**: per-entity `bead.clone()` grouping (never runs under this profile), `spawn_perimeter` (1.5 ms for 8721 entities), the DAG sort (3.8 ms), the overhang cantilever O(V×C) scan (noise) — four plausible hypotheses, four dead ends, each now closed by a number rather than an opinion.
 **Next step**: wrap the wall body (`pipeline.rs:1701-2506`) as two buckets (walls inner loop / skin fallback) in a standalone commit, then optimize whichever reports the 280 ms.
 
-### CLAIM-281: Lean Proof-Strength Audit & Vacuous-Theorem Remediation (renumbered twice: CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim)
-### CLAIM-283: Lean Proof-Strength Audit & Vacuous-Theorem Remediation (renumbered three times: CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim, CLAIM-281 with the autopilot design claim)
+### CLAIM-287: Lean Proof-Strength Audit & Vacuous-Theorem Remediation (renumbered four times: CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim, CLAIM-281 with the autopilot design claim, and the CLAIM-283 numbering collided with master's server-RAM claim)
 **Status**: CLAIMED
 **Date**: 2026-11-12
 **Author**: AUTO
@@ -3527,7 +3526,7 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Depends**: CLAIM-271 (toolchain bootstrap)
 **Plan**: `docs/development/PLAN_2026-11-12_LEAN_PROOF_STRENGTH.md`
 
-#### CLAIM-283 addendum (2026-11-12): X1-X5 remediation executed and verified
+#### CLAIM-287 addendum (2026-11-12): X1-X5 remediation executed and verified
 **Status**: VERIFIED
 **Files**: `lean/TesseraSliceSpec.lean`, `lean/SlicerMotion.lean`, `lean/SlicerWallWinding.lean` (X5 via PR #42 branch, commit `106fada`)
 **Evidence**:
@@ -3540,17 +3539,17 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 7. **Gates**: `lean` exit 0 on all 16 modules (15 on this branch + SlicerWallWinding on the PR #42 branch), 0 new warnings; `lake build` green (18 jobs on PR #42 branch, 17 jobs targeted here); `sh tools/validate.sh` exit 0 (headless-smoke step env-blocked on Playwright node_modules, offline host — pre-existing, unrelated).
 **Deferred** (plan §4): F4 executable Lean↔Rust contract tests (no crates.io network on this host); P2 items.
 
-### CLAIM-282: Lean P2 proof-strength round (stopDist rounding, local bridge-support hypothesis, pillar-below-overhang invariant) (renumbered from CLAIM-280 to stay adjacent to CLAIM-283)
+### CLAIM-286: Lean P2 proof-strength round (stopDist rounding, local bridge-support hypothesis, pillar-below-overhang invariant) (renumbered from CLAIM-280 to stay adjacent to CLAIM-287; renumbered again to CLAIM-286 after master took CLAIM-282 (three.js claim))
 **Status**: CLAIMED
 **Date**: 2026-11-12
 **Author**: AUTO
 **Files**: `lean/SlicerMotion.lean`, `lean/SlicerInfill.lean`, `lean/SlicerSupports.lean`
-**Description**: Executes the three P2 items deferred from CLAIM-283: (Y1) `stopDistCeil` with the energy-coverage safety lemma — floor division in `stopDist` can under-cover `v*v` by up to `2*a - 1`; (Y2) local-interval bridge-support theorem replacing the global-hypothesis form; (Y3) `pillar_below_overhang_layer` geometric invariant + pillar-vs-solid collision gate. Pure core, no Mathlib; no Rust-gate-pinned names touched.
+**Description**: Executes the three P2 items deferred from CLAIM-287: (Y1) `stopDistCeil` with the energy-coverage safety lemma — floor division in `stopDist` can under-cover `v*v` by up to `2*a - 1`; (Y2) local-interval bridge-support theorem replacing the global-hypothesis form; (Y3) `pillar_below_overhang_layer` geometric invariant + pillar-vs-solid collision gate. Pure core, no Mathlib; no Rust-gate-pinned names touched.
 **Verification**: pending — this entry reserves the work; VERIFIED addendum to follow with exit codes.
-**Depends**: CLAIM-283 (audit findings F5-F7), CLAIM-271 (toolchain)
+**Depends**: CLAIM-287 (audit findings F5-F7), CLAIM-271 (toolchain)
 **Plan**: `docs/development/PLAN_2026-11-12_LEAN_P2_ROUND.md`
 
-#### CLAIM-282 addendum (2026-11-12): Y1-Y3 executed and verified
+#### CLAIM-286 addendum (2026-11-12): Y1-Y3 executed and verified
 **Status**: VERIFIED
 **Files**: `lean/SlicerMotion.lean`, `lean/SlicerInfill.lean`, `lean/SlicerSupports.lean`
 **Evidence**:
@@ -3563,17 +3562,17 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 
 ---
 
-### CLAIM-284: Executable Lean↔Rust contract bridge (verbatim code-stitching: Lean evaluates its definitions, Rust must match)
+### CLAIM-288: Executable Lean↔Rust contract bridge (verbatim code-stitching: Lean evaluates its definitions, Rust must match)
 **Status**: CLAIMED
 **Date**: 2026-11-12
 **Author**: AUTO
 **Files**: `docs/development/PLAN_2026-11-12_LEAN_RUST_CONTRACT_BRIDGE.md`, `lean/ContractDump.lean` (new), `lean/contract_pins.golden.txt` (new), `crates/tessera-slicer/tests/lean_contract_bridge.rs` (new), `tools/verify_suite.rs`
-**Description**: Closes the item CLAIM-283 deferred ("executable Lean↔Rust contract tests") — now unblocked because CLAIM-271 bootstrapped the Lean 4.35.0 toolchain onto this host. The existing suite pins theorem *names* as text; nothing executes the Lean *definitions* and compares evaluated values against Rust. Plan: a `--run`-able `lean/ContractDump.lean` that imports the real modules (no copies) and prints `key=value` pins (motion `speedSqAfter`/`stopDist`/`stopDistCeil`/`peakSpeedSq`/`junctionFeasible`, supports `supportMaxLayer`/`pillarOnLayer`/`pillarPlacementOK`, infill/bridge `insideByParity`/`isBridgeSpan`), a checked-in golden dump, and a Rust integration test that finds the toolchain (PATH/$LEAN_BIN/~/.elan, skip-with-message when absent), runs the dump via `lake env lean --run`, and asserts the real Rust functions (`polygon_signed_area_mm2`, `classify_contour_nesting`, `point_in_solid_parity`/`ContourParityIndex`, `compute_junction_speed`) reproduce every pin — drift in either direction fails the gate. Test/doc-only change; no shipped behavior touched.
+**Description**: Closes the item CLAIM-287 deferred ("executable Lean↔Rust contract tests") — now unblocked because CLAIM-271 bootstrapped the Lean 4.35.0 toolchain onto this host. The existing suite pins theorem *names* as text; nothing executes the Lean *definitions* and compares evaluated values against Rust. Plan: a `--run`-able `lean/ContractDump.lean` that imports the real modules (no copies) and prints `key=value` pins (motion `speedSqAfter`/`stopDist`/`stopDistCeil`/`peakSpeedSq`/`junctionFeasible`, supports `supportMaxLayer`/`pillarOnLayer`/`pillarPlacementOK`, infill/bridge `insideByParity`/`isBridgeSpan`), a checked-in golden dump, and a Rust integration test that finds the toolchain (PATH/$LEAN_BIN/~/.elan, skip-with-message when absent), runs the dump via `lake env lean --run`, and asserts the real Rust functions (`polygon_signed_area_mm2`, `classify_contour_nesting`, `point_in_solid_parity`/`ContourParityIndex`, `compute_junction_speed`) reproduce every pin — drift in either direction fails the gate. Test/doc-only change; no shipped behavior touched.
 **Verification**: pending — VERIFIED addendum to follow with lake/cargo exit codes.
-**Depends**: CLAIM-271 (toolchain), CLAIM-283 (audit), CLAIM-282 (P2)
+**Depends**: CLAIM-271 (toolchain), CLAIM-287 (audit), CLAIM-286 (P2)
 **Plan**: `docs/development/PLAN_2026-11-12_LEAN_RUST_CONTRACT_BRIDGE.md`
 
-#### CLAIM-284 addendum (2026-11-12): bridge executed and verified
+#### CLAIM-288 addendum (2026-11-12): bridge executed and verified
 **Status**: VERIFIED
 **Evidence**:
 1. **Lean side**: `lake build TesseraSliceSpec SlicerMotion SlicerSupports SlicerInfill` exit 0; `lake env lean --run ContractDump.lean` exit 0, 42 `key=value` pins dumped from the imported real definitions (no copies; no def-name clashes across the four modules). Golden checked in at `lean/contract_pins.golden.txt`; the test re-evaluates live and fails on any divergence from the golden (Lean-side drift alarm) *and* on any Rust-side mismatch (implementation drift alarm).
@@ -3585,17 +3584,17 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 
 ---
 
-### CLAIM-285: Call-level pillar stitch — public `support_max_layer` seam; bridge test upgraded from formula-mirror to real call
+### CLAIM-289: Call-level pillar stitch — public `support_max_layer` seam; bridge test upgraded from formula-mirror to real call
 **Status**: CLAIMED
 **Date**: 2026-11-12
 **Author**: AUTO
 **Files**: `docs/development/PLAN_2026-11-12_PILLAR_SEAM_STITCH.md`, `crates/tessera-slicer/src/overhang_support.rs`, `crates/vectra-cli/tests/lean_contract_bridge.rs`
-**Description**: CLAIM-284 stitched the Lean pillar pins against a formula mirror inside the test (the real expression is inline in `run_pass`). This claim extracts `pub fn support_max_layer(z_min_mm, layer_height_mm)` (exact current expression, behavior-identical) and switches the bridge test to the real call. Two model/code findings recorded while reading `run_pass`: (1) Rust's `0..max_layer` loop with `z=(l+1)·h` covers z-levels {h,…,(N−1)h} — equivalent to Lean's `pillarOnLayer l ⇔ l ≤ N−1` on every z>0 level; Lean's `l=0` bed pin is model-only (bed layer is solid by definition) — a convention, not a bug. (2) CLAIM-282's `pillarPlacementOK` solid-collision gate is **spec-only**: `run_pass` never consults previous-layer solidity; implementing it changes `.vir` output and needs owner sign-off (follow-up).
+**Description**: CLAIM-288 stitched the Lean pillar pins against a formula mirror inside the test (the real expression is inline in `run_pass`). This claim extracts `pub fn support_max_layer(z_min_mm, layer_height_mm)` (exact current expression, behavior-identical) and switches the bridge test to the real call. Two model/code findings recorded while reading `run_pass`: (1) Rust's `0..max_layer` loop with `z=(l+1)·h` covers z-levels {h,…,(N−1)h} — equivalent to Lean's `pillarOnLayer l ⇔ l ≤ N−1` on every z>0 level; Lean's `l=0` bed pin is model-only (bed layer is solid by definition) — a convention, not a bug. (2) CLAIM-286's `pillarPlacementOK` solid-collision gate is **spec-only**: `run_pass` never consults previous-layer solidity; implementing it changes `.vir` output and needs owner sign-off (follow-up).
 **Verification**: pending — VERIFIED addendum to follow with test exit codes.
-**Depends**: CLAIM-284, CLAIM-282
+**Depends**: CLAIM-288, CLAIM-286
 **Plan**: `docs/development/PLAN_2026-11-12_PILLAR_SEAM_STITCH.md`
 
-#### CLAIM-285 addendum (2026-11-12): seam executed and verified
+#### CLAIM-289 addendum (2026-11-12): seam executed and verified
 **Status**: VERIFIED
 **Evidence**:
 1. **Seam**: `OverhangSupportPass::support_max_layer(z_min_mm, layer_height_mm)` added (`crates/tessera-slicer/src/overhang_support.rs`) containing the exact previous inline expression; `run_pass` now calls it (behavior-identical by construction — same expression, same `as u32` saturation, SLC-04 guard untouched upstream).

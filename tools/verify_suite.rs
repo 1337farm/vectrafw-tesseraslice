@@ -371,7 +371,7 @@ fn main() {
         }
     }
 
-    // Step 4b: Lean↔Rust executable contract bridge (CLAIM-284) — runs the Lean
+    // Step 4b: Lean↔Rust executable contract bridge (CLAIM-288) — runs the Lean
     // dump and asserts the Rust mirrors reproduce every pin; skips without a toolchain.
     let bridge_res = run_command(
         "cargo",
@@ -381,7 +381,7 @@ fn main() {
     );
     match bridge_res {
         Ok(out) if out.success => {
-            let label = "[PASS] lean_rust_contract_bridge (CLAIM-284 pins)".to_string();
+            let label = "[PASS] lean_rust_contract_bridge (CLAIM-288 pins)".to_string();
             println!("{:<50} ({:.2}s)", label, out.duration);
             step_results.push(StepResult { label, duration: out.duration });
         }
