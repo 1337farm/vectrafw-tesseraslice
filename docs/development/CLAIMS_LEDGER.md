@@ -3634,3 +3634,14 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 - `lake build` from clean `.lake/build`: **Build completed successfully (18 jobs)**, exit 0, `SlicerWallWinding` olean produced.
 - `gh api /rate_limit` diagnostic recorded: authenticated budget 15,000/hr (token valid); the intermittent 403s were the shared-IP unauthenticated 60/hr limit — root cause + fix (`export GH_TOKEN=$(gh auth token)` in the same shell) documented in `lean/README.md`.
 **Depends**: CLAIM-271
+
+### CLAIM-290: SlicerWallWinding executable contract pins (winding/nesting/clamp stitch into the CLAIM-288 bridge)
+**Status**: CLAIMED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `lean/ContractDump.lean`, `lean/contract_pins.golden.txt`, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `docs/development/PLAN_2026-11-12_WINDING_PINS.md`
+**Description**: PR #42's 18 SlicerWallWinding theorems (shoelace orientation, nesting-depth parity, offset clamp, vertex-reversal sign flip) predate the CLAIM-288 contract bridge — none are executable pins yet. This claim extends `ContractDump.lean` with a winding section (~13 pins from the real imported definitions: `signedArea2` CCW/CW rect +32/−32 and triangle +4, `isOuterContour`/`isHoleContour` classification, `isHoleDepth` 0/1/2 parity, `clampOffset 7/−2/3` in the [1,4] envelope, `signedArea2 ring.reverse = −32`), regenerates the golden dump, and stitches the Rust side: `polygon_signed_area_mm2` (Rust area = Lean doubled area / 2), `ensure_winding_orientation` reversal, 2-vertex degenerate → 0.0, `classify_contour_nesting` 3-level depths [0,1,2] with parity, and the bead-width clamp envelope `target.clamp(min,max)` (exact production expression at `variable_width.rs:178` with `VariableWidthWallPass::new(1.0, 4.0, 2.0)` fields — a full `modulate_bead_widths` call cannot reach target 7 because `is_thin_region` gates modulation to [2·w_min, 2·w_max]). Test/doc-only; no shipped behavior touched.
+**Branch**: `vibe/lean-winding-pins-1d74d0` (stacked: base PR #43 head, merged PR #42 head `origin/vibe/lean-wall-winding-1d74d0` — #42/#43 merges remain policy-blocked for this session)
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-271 (toolchain), PR #42's SlicerWallWinding
+**Plan**: `docs/development/PLAN_2026-11-12_WINDING_PINS.md`
