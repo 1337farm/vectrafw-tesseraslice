@@ -1852,620 +1852,652 @@ impl TesseraStreamingPipeline {
             // them to fragments, so no duplicate family appears.
             main_wall_rings.insert(island_idx as u32, rings.len());
 
-            for (ring, poly) in rings {
-                // The brick pass (step 4) is the single Z authority: it
-                // staggers plain slab beads from (z_mm, h_mm) into chained
-                // half-bond courses. The weaver contributes only its
-                // slant-compensating flow multiplier here — consuming its
-                // z/h as well staggered twice (benchy L1 odd rings landed a
-                // full slab too high, leaving unbonded odd columns).
-                let (_z_weaver, _h_weaver, flow_mult) = if num_brick_specs > 0 {
-                    if let Some(spec) = brick_schedule[..num_brick_specs]
-                        .iter()
-                        .find(|s| s.perimeter_index as usize == ring)
-                    {
-                        (
-                            spec.z_elevation_mm as f64,
-                            spec.layer_thickness_mm as f64,
-                            spec.flow_multiplier as f64,
-                        )
+            crate::lean_profile::stage(crate::lean_profile::Stage::WallRings, || {
+                for (ring, poly) in rings {
+                    // The brick pass (step 4) is the single Z authority: it
+                    // staggers plain slab beads from (z_mm, h_mm) into chained
+                    // half-bond courses. The weaver contributes only its
+                    // slant-compensating flow multiplier here — consuming its
+                    // z/h as well staggered twice (benchy L1 odd rings landed a
+                    // full slab too high, leaving unbonded odd columns).
+                    let (_z_weaver, _h_weaver, flow_mult) = if num_brick_specs > 0 {
+                        if let Some(spec) = brick_schedule[..num_brick_specs]
+                            .iter()
+                            .find(|s| s.perimeter_index as usize == ring)
+                        {
+                            (
+                                spec.z_elevation_mm as f64,
+                                spec.layer_thickness_mm as f64,
+                                spec.flow_multiplier as f64,
+                            )
+                        } else {
+                            (z_mm, h_mm, 1.0)
+                        }
                     } else {
                         (z_mm, h_mm, 1.0)
-                    }
-                } else {
-                    (z_mm, h_mm, 1.0)
-                };
-                let (z_perim, h_perim) = (z_mm, h_mm);
-
-                let wall_w = (if ring == 0 {
-                    self.profile.outer_wall_width_mm as f64
-                } else {
-                    // Use adaptive inner wall width multiplier for inner walls
-                    self.effective_width_for_role("Perimeter::Inner")
-                }) * flow_mult;
-
-                let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
-                // The seam is a policy choice, not a property of the contour:
-                // `seam_policy` decides which vertex the loop starts at.
-                let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
-                if seam_idx > 0 {
-                    vertices_2d.rotate_left(seam_idx);
-                }
-                if ring == 0 && !vertices_2d.is_empty() {
-                    self.last_seam_xy = Some(vertices_2d[0]);
-                }
-
-                let mut vertices: Vec<BeadVertex> = vertices_2d
-                    .iter()
-                    .map(|p| BeadVertex {
-                        x: p[0],
-                        y: p[1],
-                        z: z_perim,
-                        width_mm: wall_w,
-                        height_mm: h_perim,
-                    })
-                    .collect();
-                if let Some(&first) = vertices.first() {
-                    vertices.push(first);
-                }
-
-                let mut bead = ExtrusionBeadComponent {
-                    vertices,
-                    is_closed_loop: true,
-                    role_tag: if is_hole {
-                        if ring == 0 {
-                            "Perimeter::HoleOuter"
-                        } else {
-                            "Perimeter::HoleInner"
-                        }
-                    } else if ring == 0 {
-                        "Perimeter::Outer"
-                    } else {
-                        "Perimeter::Inner"
-                    },
-                };
-
-                // Evaluate overhang physics on outer perimeters
-                if ring == 0
-                    && layer_index > 0
-                    && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0
-                {
-                    let prev_slice_opt: Option<&[PolygonContour2D]> = below_stack_slices
-                        .and_then(|s| s.first().copied())
-                        .or_else(|| self.previous_contours.as_deref());
-                    if let Some(prev) = prev_slice_opt {
-                        let prev_bounds: Vec<ContourBounds> =
-                            prev.iter().map(ContourBounds::of).collect();
-                        let cfg = &self.profile.overhang_wall_config;
-                        let threshold_angle = cfg.overhanging_wall_angle_deg;
-                        let n_pts = poly.vertices.len();
-                        let mut max_overhang_tier = 0usize;
-                        let mut consecutive_len = 0.0f32;
-                        let mut max_consecutive_len = 0.0f32;
-
-                        for i in 0..n_pts {
-                            let p0 = poly.vertices[i];
-                            let p1 = poly.vertices[if i + 1 == n_pts { 0 } else { i + 1 }];
-                            let mx = 0.5 * (p0[0] + p1[0]);
-                            let my = 0.5 * (p0[1] + p1[1]);
-                            let seg_len = sqrt_f64(
-                                (p1[0] - p0[0]) * (p1[0] - p0[0])
-                                    + (p1[1] - p0[1]) * (p1[1] - p0[1]),
-                            ) as f32;
-
-                            let inside_prev = prev.iter().enumerate().any(|(ci, c)| {
-                                prev_bounds[ci].contains([mx, my], 0.0)
-                                    && point_in_polygon_vertices(mx, my, &c.vertices)
-                            });
-                            if inside_prev {
-                                consecutive_len = 0.0;
-                                continue;
-                            }
-
-                            let mut min_d2 = f64::MAX;
-                            for c in prev {
-                                let d2 = min_dist_sq_to_polygon_boundary(mx, my, &c.vertices);
-                                if d2 < min_d2 {
-                                    min_d2 = d2;
-                                }
-                            }
-                            let cantilever_d = sqrt_f64(min_d2);
-
-                            // Less than half overhanging is not treated as overhang
-                            if cantilever_d <= 0.5 * wall_w {
-                                consecutive_len = 0.0;
-                                continue;
-                            }
-
-                            // Supported by support pillar/tree is not treated as overhang
-                            let is_supported = if let Some(ref cents) = self.overhang_centroids {
-                                cents.iter().any(|c| {
-                                    let dx = c[0] as f64 - mx;
-                                    let dy = c[1] as f64 - my;
-                                    (dx * dx + dy * dy) < 4.0
-                                })
-                            } else {
-                                false
-                            };
-                            if is_supported {
-                                consecutive_len = 0.0;
-                                continue;
-                            }
-
-                            // Overhang angle relative to horizontal
-                            let theta_deg = atan2_f32(h_mm as f32, cantilever_d as f32)
-                                * (180.0 / core::f32::consts::PI);
-                            if theta_deg <= threshold_angle {
-                                let tier = if theta_deg > 45.0 {
-                                    1 // mild
-                                } else if theta_deg > 30.0 {
-                                    2 // medium
-                                } else {
-                                    3 // severe
-                                };
-                                if tier > max_overhang_tier {
-                                    max_overhang_tier = tier;
-                                }
-                                consecutive_len += seg_len;
-                                if consecutive_len > max_consecutive_len {
-                                    max_consecutive_len = consecutive_len;
-                                }
-                            } else {
-                                consecutive_len = 0.0;
-                            }
-                        }
-
-                        if max_overhang_tier > 0 {
-                            if max_consecutive_len >= cfg.min_overhang_segment_length_mm {
-                                layer_has_qualifying_overhang = true;
-                            }
-                            bead.role_tag = match max_overhang_tier {
-                                3 => "Perimeter::Overhang::Severe",
-                                2 => "Perimeter::Overhang::Medium",
-                                _ => "Perimeter::Overhang::Mild",
-                            };
-                            // Scale flow for overhanging wall
-                            for v in &mut bead.vertices {
-                                v.width_mm *= cfg.overhanging_flow_ratio as f64;
-                            }
-                        }
-                    }
-                }
-
-                if self.profile.enable_fuzzy_skin && ring == 0 {
-                    let fuzzy_cfg = FuzzySkinConfig {
-                        enabled: true,
-                        thickness_mm: self.profile.fuzzy_skin_thickness_mm as f64,
-                        point_distance_mm: self.profile.fuzzy_skin_point_distance_mm as f64,
-                        ..FuzzySkinConfig::new_default()
                     };
-                    let fuzzy_pass = FuzzySkinPass::new(fuzzy_cfg);
-                    fuzzy_pass.apply_fuzzy_skin_to_bead(&mut bead, layer_index);
-                }
+                    let (z_perim, h_perim) = (z_mm, h_mm);
 
-                // Collision gate for hole walls on layer 0 and upper layers: prevent overlapping adjacent letter boundaries or perimeter walls
-                if is_hole {
-                    let mut collides_with_prior_hole = false;
-                    // LEAN: bead bboxes. Segments cannot properly intersect when their
-                    // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
-                    // bbox overlap — identical collision decisions (exact prefilter).
-                    let bead_bb = crate::polygon_clipper::contour_bbox_mm(&crate::mesh_slicer::PolygonContour2D {
-                        vertices: bead
-                            .vertices
-                            .iter()
-                            .map(|v| [v.x, v.y])
-                            .collect(),
-                        signed_area_mm2: 0.0,
-                    });
-                    for (id, m) in &self.world.perimeters {
-                        if m.layer_index == layer_index && m.concentric_ring_index < 128 {
-                            if let Some(existing) = self.world.beads.get(id) {
-                                if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
-                                    let ex_bb = crate::polygon_clipper::contour_bbox_mm(&crate::mesh_slicer::PolygonContour2D {
-                                        vertices: existing
-                                            .vertices
-                                            .iter()
-                                            .map(|v| [v.x, v.y])
-                                            .collect(),
-                                        signed_area_mm2: 0.0,
-                                    });
-                                    if let (Some([ax0, ay0, ax1, ay1]), Some([bx0, by0, bx1, by1])) = (bead_bb, ex_bb) {
-                                        if ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0 {
-                                            continue;
-                                        }
+                    let wall_w = (if ring == 0 {
+                        self.profile.outer_wall_width_mm as f64
+                    } else {
+                        // Use adaptive inner wall width multiplier for inner walls
+                        self.effective_width_for_role("Perimeter::Inner")
+                    }) * flow_mult;
+
+                    let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
+                    // The seam is a policy choice, not a property of the contour:
+                    // `seam_policy` decides which vertex the loop starts at.
+                    let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
+                    if seam_idx > 0 {
+                        vertices_2d.rotate_left(seam_idx);
+                    }
+                    if ring == 0 && !vertices_2d.is_empty() {
+                        self.last_seam_xy = Some(vertices_2d[0]);
+                    }
+
+                    let mut vertices: Vec<BeadVertex> = vertices_2d
+                        .iter()
+                        .map(|p| BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: z_perim,
+                            width_mm: wall_w,
+                            height_mm: h_perim,
+                        })
+                        .collect();
+                    if let Some(&first) = vertices.first() {
+                        vertices.push(first);
+                    }
+
+                    let mut bead = ExtrusionBeadComponent {
+                        vertices,
+                        is_closed_loop: true,
+                        role_tag: if is_hole {
+                            if ring == 0 {
+                                "Perimeter::HoleOuter"
+                            } else {
+                                "Perimeter::HoleInner"
+                            }
+                        } else if ring == 0 {
+                            "Perimeter::Outer"
+                        } else {
+                            "Perimeter::Inner"
+                        },
+                    };
+
+                    // Evaluate overhang physics on outer perimeters
+                    if ring == 0
+                        && layer_index > 0
+                        && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0
+                    {
+                        let prev_slice_opt: Option<&[PolygonContour2D]> = below_stack_slices
+                            .and_then(|s| s.first().copied())
+                            .or_else(|| self.previous_contours.as_deref());
+                        if let Some(prev) = prev_slice_opt {
+                            let prev_bounds: Vec<ContourBounds> =
+                                prev.iter().map(ContourBounds::of).collect();
+                            let cfg = &self.profile.overhang_wall_config;
+                            let threshold_angle = cfg.overhanging_wall_angle_deg;
+                            let n_pts = poly.vertices.len();
+                            let mut max_overhang_tier = 0usize;
+                            let mut consecutive_len = 0.0f32;
+                            let mut max_consecutive_len = 0.0f32;
+
+                            for i in 0..n_pts {
+                                let p0 = poly.vertices[i];
+                                let p1 = poly.vertices[if i + 1 == n_pts { 0 } else { i + 1 }];
+                                let mx = 0.5 * (p0[0] + p1[0]);
+                                let my = 0.5 * (p0[1] + p1[1]);
+                                let seg_len = sqrt_f64(
+                                    (p1[0] - p0[0]) * (p1[0] - p0[0])
+                                        + (p1[1] - p0[1]) * (p1[1] - p0[1]),
+                                ) as f32;
+
+                                let inside_prev = prev.iter().enumerate().any(|(ci, c)| {
+                                    prev_bounds[ci].contains([mx, my], 0.0)
+                                        && point_in_polygon_vertices(mx, my, &c.vertices)
+                                });
+                                if inside_prev {
+                                    consecutive_len = 0.0;
+                                    continue;
+                                }
+
+                                let mut min_d2 = f64::MAX;
+                                for c in prev {
+                                    let d2 = min_dist_sq_to_polygon_boundary(mx, my, &c.vertices);
+                                    if d2 < min_d2 {
+                                        min_d2 = d2;
                                     }
-                                    for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                        let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
-                                        let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
-                                        for bw in 0..bead.vertices.len().saturating_sub(1) {
-                                            let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
-                                            let b1 = [bead.vertices[bw + 1].x, bead.vertices[bw + 1].y];
-                                            if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
-                                                collides_with_prior_hole = true;
+                                }
+                                let cantilever_d = sqrt_f64(min_d2);
+
+                                // Less than half overhanging is not treated as overhang
+                                if cantilever_d <= 0.5 * wall_w {
+                                    consecutive_len = 0.0;
+                                    continue;
+                                }
+
+                                // Supported by support pillar/tree is not treated as overhang
+                                let is_supported = if let Some(ref cents) = self.overhang_centroids {
+                                    cents.iter().any(|c| {
+                                        let dx = c[0] as f64 - mx;
+                                        let dy = c[1] as f64 - my;
+                                        (dx * dx + dy * dy) < 4.0
+                                    })
+                                } else {
+                                    false
+                                };
+                                if is_supported {
+                                    consecutive_len = 0.0;
+                                    continue;
+                                }
+
+                                // Overhang angle relative to horizontal
+                                let theta_deg = atan2_f32(h_mm as f32, cantilever_d as f32)
+                                    * (180.0 / core::f32::consts::PI);
+                                if theta_deg <= threshold_angle {
+                                    let tier = if theta_deg > 45.0 {
+                                        1 // mild
+                                    } else if theta_deg > 30.0 {
+                                        2 // medium
+                                    } else {
+                                        3 // severe
+                                    };
+                                    if tier > max_overhang_tier {
+                                        max_overhang_tier = tier;
+                                    }
+                                    consecutive_len += seg_len;
+                                    if consecutive_len > max_consecutive_len {
+                                        max_consecutive_len = consecutive_len;
+                                    }
+                                } else {
+                                    consecutive_len = 0.0;
+                                }
+                            }
+
+                            if max_overhang_tier > 0 {
+                                if max_consecutive_len >= cfg.min_overhang_segment_length_mm {
+                                    layer_has_qualifying_overhang = true;
+                                }
+                                bead.role_tag = match max_overhang_tier {
+                                    3 => "Perimeter::Overhang::Severe",
+                                    2 => "Perimeter::Overhang::Medium",
+                                    _ => "Perimeter::Overhang::Mild",
+                                };
+                                // Scale flow for overhanging wall
+                                for v in &mut bead.vertices {
+                                    v.width_mm *= cfg.overhanging_flow_ratio as f64;
+                                }
+                            }
+                        }
+                    }
+
+                    if self.profile.enable_fuzzy_skin && ring == 0 {
+                        let fuzzy_cfg = FuzzySkinConfig {
+                            enabled: true,
+                            thickness_mm: self.profile.fuzzy_skin_thickness_mm as f64,
+                            point_distance_mm: self.profile.fuzzy_skin_point_distance_mm as f64,
+                            ..FuzzySkinConfig::new_default()
+                        };
+                        let fuzzy_pass = FuzzySkinPass::new(fuzzy_cfg);
+                        fuzzy_pass.apply_fuzzy_skin_to_bead(&mut bead, layer_index);
+                    }
+
+                    // Collision gate for hole walls on layer 0 and upper layers: prevent overlapping adjacent letter boundaries or perimeter walls
+                    if is_hole {
+                        let mut collides_with_prior_hole = false;
+                        // LEAN: bead bboxes. Segments cannot properly intersect when their
+                        // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
+                        // bbox overlap — identical collision decisions (exact prefilter).
+                        let bead_bb = crate::polygon_clipper::contour_bbox_mm(&crate::mesh_slicer::PolygonContour2D {
+                            vertices: bead
+                                .vertices
+                                .iter()
+                                .map(|v| [v.x, v.y])
+                                .collect(),
+                            signed_area_mm2: 0.0,
+                        });
+                        for (id, m) in &self.world.perimeters {
+                            if m.layer_index == layer_index && m.concentric_ring_index < 128 {
+                                if let Some(existing) = self.world.beads.get(id) {
+                                    if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
+                                        let ex_bb = crate::polygon_clipper::contour_bbox_mm(&crate::mesh_slicer::PolygonContour2D {
+                                            vertices: existing
+                                                .vertices
+                                                .iter()
+                                                .map(|v| [v.x, v.y])
+                                                .collect(),
+                                            signed_area_mm2: 0.0,
+                                        });
+                                        if let (Some([ax0, ay0, ax1, ay1]), Some([bx0, by0, bx1, by1])) = (bead_bb, ex_bb) {
+                                            if ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0 {
+                                                continue;
+                                            }
+                                        }
+                                        for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                            let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                                            let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                                            for bw in 0..bead.vertices.len().saturating_sub(1) {
+                                                let b0 = [bead.vertices[bw].x, bead.vertices[bw].y];
+                                                let b1 = [bead.vertices[bw + 1].x, bead.vertices[bw + 1].y];
+                                                if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                                    collides_with_prior_hole = true;
+                                                    break;
+                                                }
+                                            }
+                                            if collides_with_prior_hole {
                                                 break;
                                             }
                                         }
-                                        if collides_with_prior_hole {
-                                            break;
+                                    }
+                                }
+                            }
+                            if collides_with_prior_hole {
+                                break;
+                            }
+                        }
+                        if collides_with_prior_hole {
+                            // If this hole perimeter collided due to outward compensation, retry
+                            // with 0.0 mm outset so closely spaced engravings (such as the period '.'
+                            // next to 'D' in "CT3D.xyz") retain their perimeter wall.
+                            let fallback_poly_opt = generate_multiwall_perimeters_around_hole_with_outset(
+                                contour,
+                                1,
+                                self.profile.outer_wall_width_mm as f64,
+                                0.0,
+                            )
+                            .0
+                            .into_iter()
+                            .next()
+                            .or_else(|| Some(contour.clone()));
+
+                            if let Some(fb_poly) = fallback_poly_opt {
+                                let mut fb_verts: Vec<BeadVertex> = fb_poly.vertices.iter().map(|p| BeadVertex {
+                                    x: p[0],
+                                    y: p[1],
+                                    z: z_perim,
+                                    width_mm: wall_w,
+                                    height_mm: h_perim,
+                                }).collect();
+                                if let Some(&first) = fb_verts.first() {
+                                    fb_verts.push(first);
+                                }
+
+                                let mut fb_collides = false;
+                                for (id, m) in &self.world.perimeters {
+                                    if m.layer_index == layer_index && m.concentric_ring_index < 128 {
+                                        if let Some(existing) = self.world.beads.get(id) {
+                                            if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
+                                                for sw in 0..existing.vertices.len().saturating_sub(1) {
+                                                    let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
+                                                    let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
+                                                    for bw in 0..fb_verts.len().saturating_sub(1) {
+                                                        let b0 = [fb_verts[bw].x, fb_verts[bw].y];
+                                                        let b1 = [fb_verts[bw + 1].x, fb_verts[bw + 1].y];
+                                                        if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                                            fb_collides = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if fb_collides { break; }
+                                                }
+                                            }
                                         }
                                     }
+                                    if fb_collides { break; }
+                                }
+                                if !fb_collides {
+                                    bead.vertices = fb_verts;
+                                    collides_with_prior_hole = false;
                                 }
                             }
                         }
                         if collides_with_prior_hole {
-                            break;
+                            continue;
                         }
                     }
-                    if collides_with_prior_hole {
-                        // If this hole perimeter collided due to outward compensation, retry
-                        // with 0.0 mm outset so closely spaced engravings (such as the period '.'
-                        // next to 'D' in "CT3D.xyz") retain their perimeter wall.
-                        let fallback_poly_opt = generate_multiwall_perimeters_around_hole_with_outset(
-                            contour,
-                            1,
-                            self.profile.outer_wall_width_mm as f64,
-                            0.0,
-                        )
-                        .0
-                        .into_iter()
-                        .next()
-                        .or_else(|| Some(contour.clone()));
 
-                        if let Some(fb_poly) = fallback_poly_opt {
-                            let mut fb_verts: Vec<BeadVertex> = fb_poly.vertices.iter().map(|p| BeadVertex {
-                                x: p[0],
-                                y: p[1],
-                                z: z_perim,
-                                width_mm: wall_w,
-                                height_mm: h_perim,
-                            }).collect();
-                            if let Some(&first) = fb_verts.first() {
-                                fb_verts.push(first);
-                            }
-
-                            let mut fb_collides = false;
-                            for (id, m) in &self.world.perimeters {
-                                if m.layer_index == layer_index && m.concentric_ring_index < 128 {
-                                    if let Some(existing) = self.world.beads.get(id) {
-                                        if existing.role_tag.starts_with("Perimeter::Hole") && m.island_id != island_idx as u32 {
-                                            for sw in 0..existing.vertices.len().saturating_sub(1) {
-                                                let s0 = [existing.vertices[sw].x, existing.vertices[sw].y];
-                                                let s1 = [existing.vertices[sw + 1].x, existing.vertices[sw + 1].y];
-                                                for bw in 0..fb_verts.len().saturating_sub(1) {
-                                                    let b0 = [fb_verts[bw].x, fb_verts[bw].y];
-                                                    let b1 = [fb_verts[bw + 1].x, fb_verts[bw + 1].y];
-                                                    if crate::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
-                                                        fb_collides = true;
-                                                        break;
-                                                    }
-                                                }
-                                                if fb_collides { break; }
-                                            }
-                                        }
-                                    }
-                                }
-                                if fb_collides { break; }
-                            }
-                            if !fb_collides {
-                                bead.vertices = fb_verts;
-                                collides_with_prior_hole = false;
-                            }
-                        }
-                    }
-                    if collides_with_prior_hole {
-                        continue;
-                    }
+                    // BROKEN-005: veto fuzzy-jittered stray walls before they exist.
+                    // Wall-preserving spawn: rings crossing voids clip to solid
+                    // arcs (Fix B), so the wall next to the solid always exists.
+                    // Inner walls (ring > 0) clip against inner_wall_clip_region to avoid
+                    // colliding into hole perimeter walls.
+                    Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
+                        PerimeterLoopComponent {
+                            island_id: island_idx as u32,
+                            layer_index,
+                            concentric_ring_index: ring as u32,
+                            has_upper_neighbor: (layer_index + 1) < total_layers,
+                            has_lower_neighbor: layer_index > 0,
+                        },
+                        bead,
+                        &wall_clip_region,
+                    );
                 }
+            });
+            crate::lean_profile::stage(crate::lean_profile::Stage::SkinWalls, || {
 
-                // BROKEN-005: veto fuzzy-jittered stray walls before they exist.
-                // Wall-preserving spawn: rings crossing voids clip to solid
-                // arcs (Fix B), so the wall next to the solid always exists.
-                // Inner walls (ring > 0) clip against inner_wall_clip_region to avoid
-                // colliding into hole perimeter walls.
-                Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
-                    PerimeterLoopComponent {
-                        island_id: island_idx as u32,
-                        layer_index,
-                        concentric_ring_index: ring as u32,
-                        has_upper_neighbor: (layer_index + 1) < total_layers,
-                        has_lower_neighbor: layer_index > 0,
-                    },
-                    bead,
-                    &wall_clip_region,
+                // PreInfill plugin hook
+                self.plugin_manager.execute_stage(
+                    SlicerHookStage::PreInfill,
+                    &mut self.world,
+                    &mut ctx,
                 );
-            }
 
-            // PreInfill plugin hook
-            self.plugin_manager.execute_stage(
-                SlicerHookStage::PreInfill,
-                &mut self.world,
-                &mut ctx,
-            );
+                // Infill generation (only for non-hole islands)
+                if !is_hole {
+                    if let Some(infill_poly) = effective_infill_poly {
+                        let is_top_layer =
+                            (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
+                        let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
 
-            // Infill generation (only for non-hole islands)
-            if !is_hole {
-                if let Some(infill_poly) = effective_infill_poly {
-                    let is_top_layer =
-                        (layer_index + self.profile.solid_layers_top as u32) >= total_layers;
-                    let is_bottom_layer = layer_index < self.profile.solid_layers_bottom as u32;
+                        let island_holes = &holes_for_contour[island_idx];
+                        // Outset hole keep-outs for bottom solid skin so scanlines do not collide
+                        // with or overwrite hole perimeter walls (CLAIM-221).
+                        let expanded_holes: Vec<PolygonContour2D> = island_holes
+                            .iter()
+                            .map(|h| {
+                                crate::polygon_clipper::offset_polygon_contour(
+                                    h,
+                                    self.profile.outer_wall_width_mm as f64 * 0.9,
+                                    2.5,
+                                )
+                                .unwrap_or_else(|| h.clone())
+                            })
+                            .collect();
 
-                    let island_holes = &holes_for_contour[island_idx];
-                    // Outset hole keep-outs for bottom solid skin so scanlines do not collide
-                    // with or overwrite hole perimeter walls (CLAIM-221).
-                    let expanded_holes: Vec<PolygonContour2D> = island_holes
-                        .iter()
-                        .map(|h| {
-                            crate::polygon_clipper::offset_polygon_contour(
-                                h,
-                                self.profile.outer_wall_width_mm as f64 * 0.9,
-                                2.5,
-                            )
-                            .unwrap_or_else(|| h.clone())
-                        })
-                        .collect();
-
-                    let mut infill_beads = if is_bottom_layer {
-                        // Use adaptive skin width for bottom layer
-                        let skin_width = self.effective_width_for_role("Skin::SolidBottom");
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
-                            &infill_poly,
-                            &expanded_holes,
-                            z_mm,
-                            layer_index,
-                            h_mm,
-                            skin_width,
-                            "Skin::SolidBottom",
-                        ))
-                    } else if is_top_layer {
-                        let is_very_top = (layer_index + 1) >= total_layers;
-                        let role = if is_very_top && self.profile.enable_monotonic_top_surface {
-                            "Skin::TopSurface"
-                        } else {
-                            "Skin::SolidTop"
-                        };
-                        // Use adaptive skin width for top/bottom solid layers
-                        let skin_width = self.effective_width_for_role("Skin::SolidTop");
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
-                            &infill_poly,
-                            &expanded_holes,
-                            z_mm,
-                            layer_index,
-                            h_mm,
-                            skin_width,
-                            role,
-                        ))
-                    } else if self.profile.enable_solid_skin_detection {
-                        let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
-                            self.profile.solid_layers_top as usize,
-                            self.profile.solid_layers_bottom as usize,
-                        ));
-                        let default_above = if above_stack_slices.is_none()
-                            && self.next_contours_stack.is_empty()
-                            && self.next_contours.is_none()
-                        {
-                            Some([contours.to_vec()])
-                        } else {
-                            None
-                        };
-                        let classifier = if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
-                            if above_s.is_empty() && !is_top_layer && !is_bottom_layer && self.profile.solid_layers_top > 0 {
-                                self.fallback_lookahead_used = true;
-                            }
-                            solid_pass.build_classifier_from_slices(above_s, below_s, layer_index)
-                        } else {
-                            let above_stack: &[Vec<PolygonContour2D>] =
-                                if !self.next_contours_stack.is_empty() {
-                                    self.next_contours_stack.as_slice()
-                                } else {
-                                    match self.next_contours {
-                                        Some(ref nc) => core::slice::from_ref(nc),
-                                        None => {
-                                            if !is_top_layer && !is_bottom_layer
-                                                && self.profile.solid_layers_top > 0
-                                            {
-                                                self.fallback_lookahead_used = true;
+                        let mut infill_beads = if is_bottom_layer {
+                            // Use adaptive skin width for bottom layer
+                            let skin_width = self.effective_width_for_role("Skin::SolidBottom");
+                            crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                                &infill_poly,
+                                &expanded_holes,
+                                z_mm,
+                                layer_index,
+                                h_mm,
+                                skin_width,
+                                "Skin::SolidBottom",
+                            ))
+                        } else if is_top_layer {
+                            let is_very_top = (layer_index + 1) >= total_layers;
+                            let role = if is_very_top && self.profile.enable_monotonic_top_surface {
+                                "Skin::TopSurface"
+                            } else {
+                                "Skin::SolidTop"
+                            };
+                            // Use adaptive skin width for top/bottom solid layers
+                            let skin_width = self.effective_width_for_role("Skin::SolidTop");
+                            crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                                &infill_poly,
+                                &expanded_holes,
+                                z_mm,
+                                layer_index,
+                                h_mm,
+                                skin_width,
+                                role,
+                            ))
+                        } else if self.profile.enable_solid_skin_detection {
+                            let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
+                                self.profile.solid_layers_top as usize,
+                                self.profile.solid_layers_bottom as usize,
+                            ));
+                            let default_above = if above_stack_slices.is_none()
+                                && self.next_contours_stack.is_empty()
+                                && self.next_contours.is_none()
+                            {
+                                Some([contours.to_vec()])
+                            } else {
+                                None
+                            };
+                            let classifier = if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
+                                if above_s.is_empty() && !is_top_layer && !is_bottom_layer && self.profile.solid_layers_top > 0 {
+                                    self.fallback_lookahead_used = true;
+                                }
+                                solid_pass.build_classifier_from_slices(above_s, below_s, layer_index)
+                            } else {
+                                let above_stack: &[Vec<PolygonContour2D>] =
+                                    if !self.next_contours_stack.is_empty() {
+                                        self.next_contours_stack.as_slice()
+                                    } else {
+                                        match self.next_contours {
+                                            Some(ref nc) => core::slice::from_ref(nc),
+                                            None => {
+                                                if !is_top_layer && !is_bottom_layer
+                                                    && self.profile.solid_layers_top > 0
+                                                {
+                                                    self.fallback_lookahead_used = true;
+                                                }
+                                                default_above.as_ref().unwrap()
                                             }
-                                            default_above.as_ref().unwrap()
                                         }
+                                    };
+                                let below_stack = if !self.previous_contours_stack.is_empty() {
+                                    self.previous_contours_stack.as_slice()
+                                } else {
+                                    match self.previous_contours {
+                                        Some(ref pc) => core::slice::from_ref(pc),
+                                        None => &[],
                                     }
                                 };
-                            let below_stack = if !self.previous_contours_stack.is_empty() {
-                                self.previous_contours_stack.as_slice()
-                            } else {
-                                match self.previous_contours {
-                                    Some(ref pc) => core::slice::from_ref(pc),
-                                    None => &[],
-                                }
+                                solid_pass.build_classifier(above_stack, below_stack, layer_index)
                             };
-                            solid_pass.build_classifier(above_stack, below_stack, layer_index)
-                        };
-                        let classified = solid_pass.generate_classified_infill_multilayer_with_holes(
-                            &classifier,
-                            &infill_poly,
-                            &expanded_holes,
-                            z_mm,
-                            layer_index,
-                            h_mm,
-                            self.effective_width_for_role("Skin::SolidTop"),
-                        );
-                        // The pattern generator owns the sparse core; clip it to the
-                        // classifier even if the skin scanline pass happened to miss a
-                        // narrow solid patch and emitted no beads.
-                        let pattern_beads = crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
-                            infill_pattern,
-                            &infill_poly,
-                            z_mm,
-                            layer_index,
-                            h_mm,
-                            self.effective_width_for_role("Infill::Sparse"),
-                            infill_density,
-                        ));
-                        combine_skin_and_sparse_infill(classified, pattern_beads, &classifier)
-                    } else {
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
-                            infill_pattern,
-                            &infill_poly,
-                            z_mm,
-                            layer_index,
-                            h_mm,
-                            self.effective_width_for_role("Infill::Sparse"),
-                            infill_density,
-                        ))
-                    };
-
-                    // For top and bottom layers, generate outer perimeter walls around the
-                    // solid skin to ensure the top/bottom surface has an outer wall boundary.
-                    // Fallback only: rings the main pass already attempted (even
-                    // when clipped to fragments) are skipped, so this never
-                    // duplicates the main family at a half-pitch offset (Fix A).
-                    // The base is the same EFC-shifted `eff_contour` the main
-                    // pass used, so a surviving fallback ring lands exactly on
-                    // the main pitch instead of overlapping its neighbours.
-                    if is_top_layer || is_bottom_layer {
-                        // Generate outer perimeter walls around the full island contour
-                        let island_id = 50_000 + (island_idx as u32 * 1_000);
-                        let main_count =
-                            main_wall_rings.get(&(island_idx as u32)).copied().unwrap_or(0);
-                        let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
-                        let (skin_perimeters, _) = generate_multiwall_perimeters(
-                            &eff_contour,
-                            skin_wall_count,
-                            self.profile.outer_wall_width_mm as f64,
-                        );
-                        let mut skin_spawned_any = false;
-                        for (skin_ring, skin_poly) in skin_perimeters.clone().into_iter().enumerate() {
-                            if skin_ring < main_count {
-                                continue;
-                            }
-                            let skin_wall_w = if skin_ring == 0 {
-                                self.profile.outer_wall_width_mm as f64
-                            } else {
-                                self.effective_width_for_role("Perimeter::Inner")
-                            };
-
-                            let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
-                            let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
-                            if seam_idx > 0 {
-                                vertices_2d.rotate_left(seam_idx);
-                            }
-
-                            let mut vertices: Vec<BeadVertex> = vertices_2d
-                                .iter()
-                                .map(|p| BeadVertex {
-                                    x: p[0],
-                                    y: p[1],
-                                    z: z_mm,
-                                    width_mm: skin_wall_w,
-                                    height_mm: h_mm,
-                                })
-                                .collect();
-                            if let Some(&first) = vertices.first() {
-                                vertices.push(first);
-                            }
-
-                            let bead = ExtrusionBeadComponent {
-                                vertices,
-                                is_closed_loop: true,
-                                role_tag: if skin_ring == 0 {
-                                    "Perimeter::Outer"
-                                } else {
-                                    "Perimeter::Inner"
-                                },
-                            };
-
-                            // BROKEN-005: veto stray skin walls before they exist.
-                            // Wall-preserving spawn (Fix B): fallback walls
-                            // crossing voids clip to solid arcs.
-                            if Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
-                                PerimeterLoopComponent {
-                                    island_id,
-                                    layer_index,
-                                    concentric_ring_index: skin_ring as u32,
-                                    has_upper_neighbor: (layer_index + 1) < total_layers,
-                                    has_lower_neighbor: layer_index > 0,
-                                },
-                                bead,
-                                &wall_clip_region,
-                            ) {
-                                skin_spawned_any = true;
-                            }
-                        }
-                        // Update last_seam_xy for the outer wall of the skin
-                        // (only when a fallback ring actually emitted).
-                        if skin_spawned_any {
-                            if let Some(first_skin_poly) = skin_perimeters.first() {
-                                if let Some(first_v) = first_skin_poly.vertices.first() {
-                                    self.last_seam_xy = Some([first_v[0], first_v[1]]);
-                                }
-                            }
-                        }
-                }
-
-                    // ROOF ANCHOR + DOUBLE UNDER-ROOF (benchy L168 dangling roof ends):
-                    // On top solid layers, always emit two perimeter anchor rings around
-                    // the island contour (role "Perimeter::RoofAnchor") even when the main
-                    // wall pass emitted rings that were later vetoed, and print the solid
-                    // skin twice: once half a layer lower ("Skin::SolidTopUnder") so infill
-                    // ends grip a surface beneath the final top, then the normal top skin.
-                    // The 2 anchor rings + skin span ~2-3 layer widths.
-                    if is_top_layer {
-                        let skin_width = self.effective_width_for_role("Skin::SolidTop");
-                        let (anchor_rings, _) = generate_multiwall_perimeters(
-                            &eff_contour,
-                            2,
-                            self.profile.outer_wall_width_mm as f64,
-                        );
-                        for (ring, poly) in anchor_rings.iter().enumerate() {
-                            let mut vertices: Vec<BeadVertex> = poly
-                                .vertices
-                                .iter()
-                                .map(|p| BeadVertex {
-                                    x: p[0],
-                                    y: p[1],
-                                    z: z_mm,
-                                    width_mm: self.profile.outer_wall_width_mm as f64,
-                                    height_mm: h_mm,
-                                })
-                                .collect();
-                            if let Some(&first) = vertices.first() {
-                                vertices.push(first);
-                            }
-                            let bead = ExtrusionBeadComponent {
-                                vertices,
-                                is_closed_loop: true,
-                                role_tag: "Perimeter::RoofAnchor",
-                            };
-                            Self::spawn_wall_bead_clipped_to_solid(
-                                &mut self.world,
-                                PerimeterLoopComponent {
-                                    island_id: 50_000 + (island_idx as u32 * 1_000) + 900 + ring as u32,
-                                    layer_index,
-                                    concentric_ring_index: ring as u32,
-                                    has_upper_neighbor: (layer_index + 1) < total_layers,
-                                    has_lower_neighbor: layer_index > 0,
-                                },
-                                bead,
-                                &wall_clip_region,
-                            );
-                        }
-                        // Double under-roof: same solid skin half a layer lower.
-                        let under_beads = crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
-                            &infill_poly,
-                            &expanded_holes,
-                            z_mm - 0.5 * h_mm,
-                            layer_index,
-                            h_mm,
-                            skin_width,
-                            "Skin::SolidTopUnder",
-                        ));
-                        for (u_idx, bead) in under_beads.into_iter().enumerate() {
-                            let meta = PerimeterLoopComponent {
-                                island_id: 50_000 + (island_idx as u32 * 1_000) + 800 + (u_idx as u32),
+                            let classified = solid_pass.generate_classified_infill_multilayer_with_holes(
+                                &classifier,
+                                &infill_poly,
+                                &expanded_holes,
+                                z_mm,
                                 layer_index,
-                                concentric_ring_index: 253,
+                                h_mm,
+                                self.effective_width_for_role("Skin::SolidTop"),
+                            );
+                            // The pattern generator owns the sparse core; clip it to the
+                            // classifier even if the skin scanline pass happened to miss a
+                            // narrow solid patch and emitted no beads.
+                            let pattern_beads = crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
+                                infill_pattern,
+                                &infill_poly,
+                                z_mm,
+                                layer_index,
+                                h_mm,
+                                self.effective_width_for_role("Infill::Sparse"),
+                                infill_density,
+                            ));
+                            combine_skin_and_sparse_infill(classified, pattern_beads, &classifier)
+                        } else {
+                            crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
+                                infill_pattern,
+                                &infill_poly,
+                                z_mm,
+                                layer_index,
+                                h_mm,
+                                self.effective_width_for_role("Infill::Sparse"),
+                                infill_density,
+                            ))
+                        };
+
+                        // For top and bottom layers, generate outer perimeter walls around the
+                        // solid skin to ensure the top/bottom surface has an outer wall boundary.
+                        // Fallback only: rings the main pass already attempted (even
+                        // when clipped to fragments) are skipped, so this never
+                        // duplicates the main family at a half-pitch offset (Fix A).
+                        // The base is the same EFC-shifted `eff_contour` the main
+                        // pass used, so a surviving fallback ring lands exactly on
+                        // the main pitch instead of overlapping its neighbours.
+                        if is_top_layer || is_bottom_layer {
+                            // Generate outer perimeter walls around the full island contour
+                            let island_id = 50_000 + (island_idx as u32 * 1_000);
+                            let main_count =
+                                main_wall_rings.get(&(island_idx as u32)).copied().unwrap_or(0);
+                            let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
+                            let (skin_perimeters, _) = generate_multiwall_perimeters(
+                                &eff_contour,
+                                skin_wall_count,
+                                self.profile.outer_wall_width_mm as f64,
+                            );
+                            let mut skin_spawned_any = false;
+                            for (skin_ring, skin_poly) in skin_perimeters.clone().into_iter().enumerate() {
+                                if skin_ring < main_count {
+                                    continue;
+                                }
+                                let skin_wall_w = if skin_ring == 0 {
+                                    self.profile.outer_wall_width_mm as f64
+                                } else {
+                                    self.effective_width_for_role("Perimeter::Inner")
+                                };
+
+                                let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
+                                let seam_idx = select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
+                                if seam_idx > 0 {
+                                    vertices_2d.rotate_left(seam_idx);
+                                }
+
+                                let mut vertices: Vec<BeadVertex> = vertices_2d
+                                    .iter()
+                                    .map(|p| BeadVertex {
+                                        x: p[0],
+                                        y: p[1],
+                                        z: z_mm,
+                                        width_mm: skin_wall_w,
+                                        height_mm: h_mm,
+                                    })
+                                    .collect();
+                                if let Some(&first) = vertices.first() {
+                                    vertices.push(first);
+                                }
+
+                                let bead = ExtrusionBeadComponent {
+                                    vertices,
+                                    is_closed_loop: true,
+                                    role_tag: if skin_ring == 0 {
+                                        "Perimeter::Outer"
+                                    } else {
+                                        "Perimeter::Inner"
+                                    },
+                                };
+
+                                // BROKEN-005: veto stray skin walls before they exist.
+                                // Wall-preserving spawn (Fix B): fallback walls
+                                // crossing voids clip to solid arcs.
+                                if Self::spawn_wall_bead_clipped_to_solid(&mut self.world,
+                                    PerimeterLoopComponent {
+                                        island_id,
+                                        layer_index,
+                                        concentric_ring_index: skin_ring as u32,
+                                        has_upper_neighbor: (layer_index + 1) < total_layers,
+                                        has_lower_neighbor: layer_index > 0,
+                                    },
+                                    bead,
+                                    &wall_clip_region,
+                                ) {
+                                    skin_spawned_any = true;
+                                }
+                            }
+                            // Update last_seam_xy for the outer wall of the skin
+                            // (only when a fallback ring actually emitted).
+                            if skin_spawned_any {
+                                if let Some(first_skin_poly) = skin_perimeters.first() {
+                                    if let Some(first_v) = first_skin_poly.vertices.first() {
+                                        self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                                    }
+                                }
+                            }
+                    }
+
+                        // ROOF ANCHOR + DOUBLE UNDER-ROOF (benchy L168 dangling roof ends):
+                        // On top solid layers, always emit two perimeter anchor rings around
+                        // the island contour (role "Perimeter::RoofAnchor") even when the main
+                        // wall pass emitted rings that were later vetoed, and print the solid
+                        // skin twice: once half a layer lower ("Skin::SolidTopUnder") so infill
+                        // ends grip a surface beneath the final top, then the normal top skin.
+                        // The 2 anchor rings + skin span ~2-3 layer widths.
+                        if is_top_layer {
+                            let skin_width = self.effective_width_for_role("Skin::SolidTop");
+                            let (anchor_rings, _) = generate_multiwall_perimeters(
+                                &eff_contour,
+                                2,
+                                self.profile.outer_wall_width_mm as f64,
+                            );
+                            for (ring, poly) in anchor_rings.iter().enumerate() {
+                                let mut vertices: Vec<BeadVertex> = poly
+                                    .vertices
+                                    .iter()
+                                    .map(|p| BeadVertex {
+                                        x: p[0],
+                                        y: p[1],
+                                        z: z_mm,
+                                        width_mm: self.profile.outer_wall_width_mm as f64,
+                                        height_mm: h_mm,
+                                    })
+                                    .collect();
+                                if let Some(&first) = vertices.first() {
+                                    vertices.push(first);
+                                }
+                                let bead = ExtrusionBeadComponent {
+                                    vertices,
+                                    is_closed_loop: true,
+                                    role_tag: "Perimeter::RoofAnchor",
+                                };
+                                Self::spawn_wall_bead_clipped_to_solid(
+                                    &mut self.world,
+                                    PerimeterLoopComponent {
+                                        island_id: 50_000 + (island_idx as u32 * 1_000) + 900 + ring as u32,
+                                        layer_index,
+                                        concentric_ring_index: ring as u32,
+                                        has_upper_neighbor: (layer_index + 1) < total_layers,
+                                        has_lower_neighbor: layer_index > 0,
+                                    },
+                                    bead,
+                                    &wall_clip_region,
+                                );
+                            }
+                            // Double under-roof: same solid skin half a layer lower.
+                            let under_beads = crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
+                                &infill_poly,
+                                &expanded_holes,
+                                z_mm - 0.5 * h_mm,
+                                layer_index,
+                                h_mm,
+                                skin_width,
+                                "Skin::SolidTopUnder",
+                            ));
+                            for (u_idx, bead) in under_beads.into_iter().enumerate() {
+                                let meta = PerimeterLoopComponent {
+                                    island_id: 50_000 + (island_idx as u32 * 1_000) + 800 + (u_idx as u32),
+                                    layer_index,
+                                    concentric_ring_index: 253,
+                                    has_upper_neighbor: (layer_index + 1) < total_layers,
+                                    has_lower_neighbor: layer_index > 0,
+                                };
+                                Self::spawn_bead_if_inside_solid_with_bounds(
+                                    &mut self.world,
+                                    meta,
+                                    bead,
+                                    contours,
+                                    &wall_clip_region.bounds,
+                                );
+                            }
+                        }
+
+                        // Anchor the infill into the innermost wall: two beads that only
+                        // touch at an edge share no volume, so they never fuse.
+                        anchor_infill_ends(
+                            &mut infill_beads,
+                            self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION,
+                        );
+
+
+
+                        for (b_idx, bead) in infill_beads.into_iter().enumerate() {
+                            let meta = PerimeterLoopComponent {
+                                island_id: 50_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
+                                layer_index,
+                                concentric_ring_index: 254,
                                 has_upper_neighbor: (layer_index + 1) < total_layers,
                                 has_lower_neighbor: layer_index > 0,
                             };
+                            // BROKEN-005: veto anchored-overshoot strays; the bead is
+                            // kept whole or dropped (never trimmed here).
                             Self::spawn_bead_if_inside_solid_with_bounds(
                                 &mut self.world,
                                 meta,
@@ -2475,36 +2507,8 @@ impl TesseraStreamingPipeline {
                             );
                         }
                     }
-
-                    // Anchor the infill into the innermost wall: two beads that only
-                    // touch at an edge share no volume, so they never fuse.
-                    anchor_infill_ends(
-                        &mut infill_beads,
-                        self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION,
-                    );
-
-
-
-                    for (b_idx, bead) in infill_beads.into_iter().enumerate() {
-                        let meta = PerimeterLoopComponent {
-                            island_id: 50_000 + (island_idx as u32 * 1_000) + (b_idx as u32),
-                            layer_index,
-                            concentric_ring_index: 254,
-                            has_upper_neighbor: (layer_index + 1) < total_layers,
-                            has_lower_neighbor: layer_index > 0,
-                        };
-                        // BROKEN-005: veto anchored-overshoot strays; the bead is
-                        // kept whole or dropped (never trimmed here).
-                        Self::spawn_bead_if_inside_solid_with_bounds(
-                            &mut self.world,
-                            meta,
-                            bead,
-                            contours,
-                            &wall_clip_region.bounds,
-                        );
-                    }
                 }
-            }
+            });
         }
 
         // 2. Variable-width wall pass

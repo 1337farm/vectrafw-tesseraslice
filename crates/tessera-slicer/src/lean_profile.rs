@@ -46,6 +46,10 @@ pub enum Stage {
     PrintOrder,
     /// Every `spawn_perimeter` world insertion, wherever it is called from.
     Spawn,
+    /// Per-island ring loop inside the wall body (`for (ring, poly) in rings`).
+    WallRings,
+    /// Per-island remainder after the ring loop: skin infill/walls and bead assembly.
+    SkinWalls,
     /// Solid-region build (`SolidRegion::with_nesting`) from slice contours.
     Regions,
     /// Post-wall sections: brick stacking, mouse-ear pads, cooling fins, scarf seams.
@@ -63,7 +67,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 23] = [
+    pub const ALL: [Stage; 25] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -82,6 +86,8 @@ impl Stage {
         Self::Support,
         Self::PrintOrder,
         Self::Spawn,
+        Self::WallRings,
+        Self::SkinWalls,
         Self::Regions,
         Self::PostWall,
         Self::Coasting,
@@ -122,6 +128,8 @@ impl Stage {
             Self::Support => "support generation",
             Self::PrintOrder => "entity scan + DAG order",
             Self::Spawn => "entity spawn (diagnostic)",
+            Self::WallRings => "wall ring loop",
+            Self::SkinWalls => "skin + bead assembly",
             Self::Regions => "solid-region build",
             Self::PostWall => "brick/fins/scarf",
             Self::Coasting => "coasting + anti-ooze",
