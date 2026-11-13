@@ -1094,12 +1094,14 @@ impl TesseraStreamingPipeline {
         contours: &[PolygonContour2D],
         bounds: &[ContourBounds],
     ) -> bool {
-        if bead_inside_solid_with_bounds(&bead, contours, bounds, GENERATING_PASS_CLEARANCE_MM) {
-            world.spawn_perimeter(meta, bead);
-            true
-        } else {
-            false
-        }
+        crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
+            if bead_inside_solid_with_bounds(&bead, contours, bounds, GENERATING_PASS_CLEARANCE_MM) {
+                world.spawn_perimeter(meta, bead);
+                true
+            } else {
+                false
+            }
+        })
     }
 
     /// Wall-preserving generating-pass spawn (wall_solid_bond Fix B).
@@ -1122,18 +1124,20 @@ impl TesseraStreamingPipeline {
         bead: ExtrusionBeadComponent,
         region: &SolidRegion<'_>,
     ) -> bool {
-        if generating_pass_role_exempt(bead.role_tag) {
-            world.spawn_perimeter(meta, bead);
-            return true;
-        }
-        let pieces = clip_bead_with_region(&bead, region);
-        if pieces.is_empty() {
-            return false;
-        }
-        for piece in pieces {
-            world.spawn_perimeter(meta.clone(), piece);
-        }
-        true
+        crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
+            if generating_pass_role_exempt(bead.role_tag) {
+                world.spawn_perimeter(meta, bead);
+                return true;
+            }
+            let pieces = clip_bead_with_region(&bead, region);
+            if pieces.is_empty() {
+                return false;
+            }
+            for piece in pieces {
+                world.spawn_perimeter(meta.clone(), piece);
+            }
+            true
+        })
     }
 
     /// Generates concentric perimeter rings (`0 .. profile.perimeter_count`) for a slice layer's
@@ -2195,19 +2199,26 @@ impl TesseraStreamingPipeline {
                         let island_holes = &holes_for_contour[island_idx];
                         // Outset hole keep-outs for bottom solid skin so scanlines do not collide
                         // with or overwrite hole perimeter walls (CLAIM-221).
-                        let expanded_holes: Vec<PolygonContour2D> = island_holes
-                            .iter()
-                            .map(|h| {
-                                crate::polygon_clipper::offset_polygon_contour(
-                                    h,
-                                    self.profile.outer_wall_width_mm as f64 * 0.9,
-                                    2.5,
-                                )
-                                .unwrap_or_else(|| h.clone())
-                            })
-                            .collect();
+                        let expanded_holes: Vec<PolygonContour2D> = crate::lean_profile::stage(
+                            crate::lean_profile::Stage::HoleExpand,
+                            || {
+                                island_holes
+                                    .iter()
+                                    .map(|h| {
+                                        crate::polygon_clipper::offset_polygon_contour(
+                                            h,
+                                            self.profile.outer_wall_width_mm as f64 * 0.9,
+                                            2.5,
+                                        )
+                                        .unwrap_or_else(|| h.clone())
+                                    })
+                                    .collect()
+                            },
+                        );
 
-                        let mut infill_beads = if is_bottom_layer {
+                        let mut infill_beads = crate::lean_profile::stage(
+                            crate::lean_profile::Stage::SkinGen,
+                            || if is_bottom_layer {
                             // Use adaptive skin width for bottom layer
                             let skin_width = self.effective_width_for_role("Skin::SolidBottom");
                             crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_monotonic_solid_skin_with_holes(
@@ -2250,7 +2261,9 @@ impl TesseraStreamingPipeline {
                             } else {
                                 None
                             };
-                            let classifier = if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
+                            let classifier = crate::lean_profile::stage(
+                                crate::lean_profile::Stage::SkinClassify,
+                                || if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
                                 if above_s.is_empty() && !is_top_layer && !is_bottom_layer && self.profile.solid_layers_top > 0 {
                                     self.fallback_lookahead_used = true;
                                 }
@@ -2281,15 +2294,21 @@ impl TesseraStreamingPipeline {
                                     }
                                 };
                                 solid_pass.build_classifier(above_stack, below_stack, layer_index)
-                            };
-                            let classified = solid_pass.generate_classified_infill_multilayer_with_holes(
-                                &classifier,
-                                &infill_poly,
-                                &expanded_holes,
-                                z_mm,
-                                layer_index,
-                                h_mm,
-                                self.effective_width_for_role("Skin::SolidTop"),
+                            }
+                            );
+                            let classified = crate::lean_profile::stage(
+                                crate::lean_profile::Stage::SkinClassify,
+                                || {
+                                    solid_pass.generate_classified_infill_multilayer_with_holes(
+                                        &classifier,
+                                        &infill_poly,
+                                        &expanded_holes,
+                                        z_mm,
+                                        layer_index,
+                                        h_mm,
+                                        self.effective_width_for_role("Skin::SolidTop"),
+                                    )
+                                },
                             );
                             // The pattern generator owns the sparse core; clip it to the
                             // classifier even if the skin scanline pass happened to miss a
@@ -2314,7 +2333,7 @@ impl TesseraStreamingPipeline {
                                 self.effective_width_for_role("Infill::Sparse"),
                                 infill_density,
                             ))
-                        };
+                        });
 
                         // For top and bottom layers, generate outer perimeter walls around the
                         // solid skin to ensure the top/bottom surface has an outer wall boundary.
@@ -2413,10 +2432,15 @@ impl TesseraStreamingPipeline {
                         // The 2 anchor rings + skin span ~2-3 layer widths.
                         if is_top_layer {
                             let skin_width = self.effective_width_for_role("Skin::SolidTop");
-                            let (anchor_rings, _) = generate_multiwall_perimeters(
-                                &eff_contour,
-                                2,
-                                self.profile.outer_wall_width_mm as f64,
+                            let (anchor_rings, _) = crate::lean_profile::stage(
+                                crate::lean_profile::Stage::AnchorRings,
+                                || {
+                                    generate_multiwall_perimeters(
+                                        &eff_contour,
+                                        2,
+                                        self.profile.outer_wall_width_mm as f64,
+                                    )
+                                },
                             );
                             for (ring, poly) in anchor_rings.iter().enumerate() {
                                 let mut vertices: Vec<BeadVertex> = poly
@@ -2481,10 +2505,10 @@ impl TesseraStreamingPipeline {
 
                         // Anchor the infill into the innermost wall: two beads that only
                         // touch at an edge share no volume, so they never fuse.
-                        anchor_infill_ends(
+                        crate::lean_profile::stage(crate::lean_profile::Stage::InfillAnchor, || anchor_infill_ends(
                             &mut infill_beads,
                             self.effective_width_for_role("Infill::Sparse") * ANCHOR_OVERLAP_FRACTION,
-                        );
+                        ));
 
 
 

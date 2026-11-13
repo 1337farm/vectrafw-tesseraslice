@@ -3564,3 +3564,23 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 - `lake build` from clean `.lake/build`: **Build completed successfully (18 jobs)**, exit 0, `SlicerWallWinding` olean produced.
 - `gh api /rate_limit` diagnostic recorded: authenticated budget 15,000/hr (token valid); the intermittent 403s were the shared-IP unauthenticated 60/hr limit — root cause + fix (`export GH_TOKEN=$(gh auth token)` in the same shell) documented in `lean/README.md`.
 **Depends**: CLAIM-271
+
+#### CLAIM-278 addendum 8 (2026-11-12): skin/bead assembly is skin infill generation, and half of that is the solid classifier
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+4 stages `SkinClassify`, `SkinGen`, `InfillAnchor`, `HoleExpand`/`AnchorRings`), `crates/tessera-slicer/src/pipeline.rs`
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+| bucket | calls | ms |
+|---|---|---|
+| skin + bead assembly (parent) | 664 | 151.2 / 153.1 / 152.4 |
+| **skin infill generation** (`infill_beads` chain) | 509 | **139.3 / 139.7 / 142.1** |
+| — *of which* **solid classifier + classified infill** | 1004 | **80.0 / 80.3 / 81.9** |
+| bead clip + veto (all passes) | 9293 | 31.0 / 31.5 / 32.0 |
+| infill + solid skin (generator calls) | 512 | 22.7 / 23.2 / 23.7 |
+| infill end anchoring | 509 | 0.24 / 0.28 |
+| hole outsetting | 509 | 0.22 / 0.24 |
+| roof anchor rings | 3 | 0.03 |
+2. **Answer to the question**: the 152 ms bucket is **not** bead assembly — it is infill generation (139 ms, 92%), and the single largest part of that is `build_classifier*` + `generate_classified_infill_multilayer_with_holes` at **80 ms (57% of generation, 8.8% of the slice)**. The clip/veto helpers are 31 ms and the anchoring/outsetting helpers are noise (0.2-0.3 ms each).
+3. **Remainder inside generation is ~36 ms** (139 − 80 − 23 generator calls): the `combine_skin_and_sparse_infill` merge and the branch bookkeeping.
+4. **Nesting accounting**: `SkinGen`, `SkinWalls`, `WallRings`, `SkinClassify` (which contains the `Infill`-wrapped generator calls) are all marked parent buckets, so the reported total stays a sum of leaves and the nested-tree guard cannot inflate it.
+5. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures.
+**Next step**: the 80 ms classifier is the target — `build_classifier_from_slices` builds above/below solid-region classifiers per island (1004 calls for 509 islands) and the classified generator re-tests the same geometry. A shared per-layer classifier, or a classifier cached across the top/bottom/top-under branches, is the obvious exact optimization to measure next.

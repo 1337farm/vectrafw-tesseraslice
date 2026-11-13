@@ -46,6 +46,19 @@ pub enum Stage {
     PrintOrder,
     /// Every `spawn_perimeter` world insertion, wherever it is called from.
     Spawn,
+    /// `SolidLayersPass` classifier build + classified infill generation.
+    SkinClassify,
+    /// Solid-skin / sparse infill generation for one island (`infill_beads` chain).
+    SkinGen,
+    /// `anchor_infill_ends` (infill end anchoring into the innermost wall).
+    InfillAnchor,
+    /// `expanded_holes` outsetting before solid skin generation.
+    HoleExpand,
+    /// Anchor-ring generation on top solid layers (`generate_multiwall_perimeters`).
+    AnchorRings,
+    /// Bead veto/clip helpers (`spawn_bead_if_inside_solid_with_bounds`,
+    /// `spawn_wall_bead_clipped_to_solid`), called from every generating pass.
+    BeadClip,
     /// Per-island ring loop inside the wall body (`for (ring, poly) in rings`).
     WallRings,
     /// Per-island remainder after the ring loop: skin infill/walls and bead assembly.
@@ -67,7 +80,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 25] = [
+    pub const ALL: [Stage; 31] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -86,6 +99,12 @@ impl Stage {
         Self::Support,
         Self::PrintOrder,
         Self::Spawn,
+        Self::SkinClassify,
+        Self::SkinGen,
+        Self::InfillAnchor,
+        Self::HoleExpand,
+        Self::AnchorRings,
+        Self::BeadClip,
         Self::WallRings,
         Self::SkinWalls,
         Self::Regions,
@@ -101,7 +120,17 @@ impl Stage {
     /// counted. `Spawn` is called from inside several passes, which makes it
     /// nested by construction.
     pub const fn is_parent(self) -> bool {
-        matches!(self, Self::LayerPass | Self::Spawn)
+        matches!(
+            self,
+            Self::LayerPass
+                | Self::Spawn
+                | Self::BeadClip
+                | Self::WallRings
+                | Self::SkinWalls
+                | Self::InfillAnchor
+                | Self::SkinGen
+                | Self::SkinClassify
+        )
     }
 
     pub const fn index(self) -> usize {
@@ -128,6 +157,12 @@ impl Stage {
             Self::Support => "support generation",
             Self::PrintOrder => "entity scan + DAG order",
             Self::Spawn => "entity spawn (diagnostic)",
+            Self::SkinClassify => "solid classifier + classified infill",
+            Self::SkinGen => "skin infill generation",
+            Self::InfillAnchor => "infill end anchoring",
+            Self::HoleExpand => "hole outsetting",
+            Self::AnchorRings => "roof anchor rings",
+            Self::BeadClip => "bead clip + veto (diagnostic)",
             Self::WallRings => "wall ring loop",
             Self::SkinWalls => "skin + bead assembly",
             Self::Regions => "solid-region build",
