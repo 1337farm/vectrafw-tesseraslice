@@ -3782,3 +3782,13 @@ The generator gains more than the merge because its scanline segments are longer
 5. **Gates**: fast gate `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` exit 0 (383 slicer lib + all integration suites green); `tools/verify_suite.rs` compiles standalone (`rustc --edition 2021` exit 0). No slicing code touched: `.vir` bytes are unchanged by construction (no diff under `crates/tessera-slicer`) — benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` therefore still holds.
 **Usage**: `cargo run --release -p vectra-cli --example audit_lean_algorithms --features lean-profile -- tests/fixtures/3d_benchy.stl "supportless, fast prototype, structural"`; re-baseline a deliberate speedup with `--write-baseline tests/perf_baselines/3d_benchy.perf_baseline.json` (and say so in the ledger, with the release measurement that justified it).
 **Depends**: CLAIM-292 (perf log), CLAIM-278 (stage table)
+
+### CLAIM-293: contract-bridge round 2 — SlicerLayers + SlicerSafety + SlicerFuzzySkin executable pins
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/ContractDump.lean`, `lean/contract_pins.golden.txt`, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `crates/tessera-slicer/src/pipeline.rs` (two behavior-identical seams), `docs/development/PLAN_2026-11-13_BRIDGE_ROUND2.md`
+**Description**: Round 2 of the CLAIM-288/290 executable Lean↔Rust bridge covers three more modules. (1) SlicerLayers: `layerCount`/`layerZ` are documented as the exact formulas at pipeline.rs:3674/3680 — extract behavior-identical pub seams `total_layers_for_span`/`layer_cut_plane_z` (CLAIM-289 precedent) and stitch real calls. (2) SlicerSafety: `ad5mEnvelope`/`scalarOk`/`verifySegment` (FW-04 NaN rejection + envelope ranges) ↔ `vectra-safety` `DeterministicSafetyGatekeeper::new_ad5m_default().verify_segment` real calls — NaN vertex Rejected, OOB 221 mm Rejected (0x101), in-envelope Approved. (3) SlicerFuzzySkin: `subDivCount` = max 1 (min 64 ((len+dist/2)/dist)) ↔ the exact production expression at fuzzy_skin.rs:126 (formula mirror; SLC-08 min-1/cap-64 pins). Findings recorded: SlicerIroning Rust uses a half-spacing line offset the Lean model lacks (convention, not a bug); SlicerTravel Lean `dist` is Manhattan while Rust `dist_2d` is Euclidean (structure matches, metric differs). Test/doc-only beyond the two identical seams.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-290 (winding pins), CLAIM-271 (toolchain)
+**Plan**: `docs/development/PLAN_2026-11-13_BRIDGE_ROUND2.md`
