@@ -3601,6 +3601,17 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures. Whole-slice instrumented 599-604 ms of 905-921 ms wall; unattributed 306-317 ms.
 **Next step**: the merge is the second target after the classifier — it clips classified beads against pattern beads per island, so if it re-derives the classifier's solid test per bead, sharing one classifier (already the classifier plan) should take both at once.
 
+#### CLAIM-278 addendum 10 (2026-11-12): classifier sharing measured — the 114 ms premise is false, the ceiling is 16 ms and it is not reachable
+**Status**: VERIFIED (measurement + attempted implementation, reverted)
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+2 stages `SolidClassifierBuild`, `SolidClassifiedGen`), `crates/tessera-slicer/src/pipeline.rs` (buckets split only)
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+1. **The 80 ms "classifier" bucket splits 20/80**: `classifier build 16.18 / 16.14 / 16.35 ms` (502 calls, 32 us each) versus `classified infill gen 63.41 / 64.85 / 64.20 ms` (502 calls). Only the **16 ms build** is island-independent and therefore shareable; the 64 ms generation takes the island's own contour and holes and cannot be shared by any classifier change. Addendum 9's "80 + 34 = 114 ms from one change" hypothesis is **withdrawn**.
+2. **Measured ceiling for sharing**: 502 builds per slice for 210 layers -> a per-layer classifier leaves 210 builds, i.e. `16.3 x (1 - 210/502) = 9.5 ms`, about **1% of a 913 ms slice**.
+3. **Implemented and rejected**: hoisting the build above the island loop (identical inputs: `above_stack_slices`/`below_stack_slices` + `layer_index`, no island geometry). It does not compile: `LayerCoverage` holds `polys: &'a [PolygonContour2D]` (`solid_layers.rs:274-278`), so a classifier built from `self`'s lookahead stacks holds an immutable borrow of `self` for the whole island loop, while the `WallRings`/`SkinWalls` closures need `&mut self` (`E0500` x2). Making the classifier borrow-free means cloning the per-layer contour stacks into owned coverage, and at ~2 layers x ~100 KB per layer x 210 layers that copy costs more than the 9.5 ms it would save. Reverted; instrumentation kept.
+4. **Therefore the honest target list inside the skin path is**: `classified infill gen 64.3 ms` (island geometry, algorithmic) and `skin + sparse merge 34.4 ms` (`mask_solid_regions` per bead against the classifier) — together 98.7 ms, neither addressable by sharing.
+5. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures.
+**Next step**: optimize inside `mask_solid_regions` (does it test every bead vertex when a bbox/endpoint test would decide?) or inside the classified generator's per-scanline work — and re-measure in `--release` only.
+
 ### CLAIM-287: Lean Proof-Strength Audit & Vacuous-Theorem Remediation (renumbered four times: CLAIM-276 collided with the OOB-gate claim, CLAIM-279 with the Q1 CRC claim, CLAIM-281 with the autopilot design claim, and the CLAIM-283 numbering collided with master's server-RAM claim)
 **Status**: CLAIMED
 **Date**: 2026-11-12
