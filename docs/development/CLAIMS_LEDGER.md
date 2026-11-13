@@ -2527,6 +2527,15 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: CLAIM-281/282
 **Parallel-with**: none
 
+### CLAIM-285: tools/clean_artifacts.py — stale build-artifact cleanup utility with docs
+**Status**: VERIFIED
+**Date**: 2026-11-12
+**Author**: AUTO
+**Files**: `tools/clean_artifacts.py` (new, executable), `docs/guides/CLEAN_BUILD_ARTIFACTS.md` (new), `AGENTS.md` (Layout link), `tools/validate.sh` (py_compile includes it)
+**Evidence**: Dry-run default; --force applies; --verbose; --path scoping; --max-age; --purge-target; exit 0/1/2. Staleness = age under target/, orphan *.rlib/*.rmeta/*.d/rust_out/librust_out.* outside target/ (gitignored only), manifest-vs-build-marker mismatch. Safety tested on a scratch git repo: tracked .rlib preserved, gitignored orphans + 30-day-old incremental removed, symlink-safe, idempotent second run (0 candidates), bad --path -> exit 2, missing target dir -> graceful. Real-repo dry run: 10 924 candidates / 8.0 GB (target/ cache). validate.sh ALL GREEN (py_compile + viewer tests + smoke).
+**Depends**: none
+**Parallel-with**: none
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip

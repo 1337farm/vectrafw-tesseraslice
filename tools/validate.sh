@@ -9,7 +9,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 echo "[validate] python compile checks"
-python3 -m py_compile tools/serve.py tools/test_serve_slice.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
+python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
 
 echo "[validate] viewer unit tests"
 for t in viewer/tests/*.js; do

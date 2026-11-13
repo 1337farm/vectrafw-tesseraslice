@@ -116,6 +116,7 @@ python3 -m http.server 8081                                   # then open /viewe
 - When adding a formula: write the derivation in a comment (see the `u2` tangential-correction proof in `spline_evaluator.rs` as the style), and add a unit test that pins it numerically BEFORE wiring it in.
 
 ## Layout
+- Build artifacts: reclaim space with `tools/clean_artifacts.py` (dry-run default, `--force` to apply) — see `docs/guides/CLEAN_BUILD_ARTIFACTS.md`. Never `cargo clean` while parallel agents build.
 - `crates/tessera-slicer` — slicing pipeline (mesh → contours → perimeters/infill/bridges → beads); `pipeline.rs` is the big one.
 - `crates/tessera-export` — `.vir` container writer + role-code doc table.
 - `crates/vectra-cli` — CLI; `examples/` are the audit/diagnostic tools listed above.
