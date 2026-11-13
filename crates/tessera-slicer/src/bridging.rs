@@ -128,6 +128,74 @@ impl<'a> ContourParityIndex<'a> {
         }
         crossings % 2 == 1
     }
+
+    /// D1 (CLAIM-293): constant-parity chord decision.
+    ///
+    /// Returns `Some(parity)` when the segment `p0 -> p1` provably never
+    /// crosses or touches any indexed edge, which means every point of the
+    /// chord (endpoints included) sees the same even-odd parity, namely the
+    /// midpoint's parity. Returns `None` when an edge crosses the chord or
+    /// comes numerically too close to it, so the caller must fall back to the
+    /// per-sample scan.
+    ///
+    /// Soundness: the even-odd parity is constant on each connected component
+    /// of the plane minus the union of contour edges (the half-open
+    /// `(yi > py) != (yj > py)` rule changes the crossing count exactly when
+    /// the query point crosses an edge). A chord that no edge crosses or
+    /// touches stays inside one component, so the midpoint's parity is the
+    /// whole chord's parity. `chord_skip_matches_brute_force` pins this
+    /// against dense sampling. Candidate edges come from the chord's Y bands
+    /// padded by one on each side, which is a superset of every edge a sample
+    /// point on the chord could see.
+    pub fn chord_parity_is_constant(&self, p0: [f64; 2], p1: [f64; 2]) -> Option<bool> {
+        if self.bands.is_empty() {
+            return Some(false);
+        }
+        const EPS_BRIDGE_CHORD: f64 = 1e-9;
+        let (ax, ay) = (p0[0], p0[1]);
+        let (bx, by) = (p1[0], p1[1]);
+        let band_lo = ((((ay.min(by) - self.band_min_y) / self.band_h) as isize) - 1).max(0);
+        let band_hi = ((((ay.max(by) - self.band_min_y) / self.band_h) as isize) + 1)
+            .min(self.bands.len() as isize - 1);
+        if band_lo > band_hi {
+            // The chord lies entirely outside the indexed Y range, where no
+            // edge exists: parity is false everywhere on it.
+            return Some(false);
+        }
+        let (cdx, cdy) = (bx - ax, by - ay);
+        let len2 = cdx * cdx + cdy * cdy;
+        let eps2 = EPS_BRIDGE_CHORD * EPS_BRIDGE_CHORD;
+        for band in band_lo..=band_hi {
+            for &idx in &self.bands[band as usize] {
+                let (e0, e1) = self.edges[idx as usize];
+                let (ex, ey) = (e1[0] - e0[0], e1[1] - e0[1]);
+                let e_len2 = ex * ex + ey * ey;
+                // Orientation of each endpoint against the other segment's line.
+                let d1 = cdx * (e0[1] - ay) - cdy * (e0[0] - ax);
+                let d2 = cdx * (e1[1] - ay) - cdy * (e1[0] - ax);
+                let d3 = ex * (ay - e0[1]) - ey * (ax - e0[0]);
+                let d4 = ex * (by - e0[1]) - ey * (bx - e0[0]);
+                let proper = ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+                    && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
+                if proper {
+                    return None;
+                }
+                // Near-degenerate contact (endpoint on the other segment,
+                // collinear overlap, grazing pass within EPS_BRIDGE_CHORD):
+                // bail to the sample scan rather than argue about the ray
+                // cast's behaviour there. |d| < eps * len is exactly
+                // endpoint-to-line distance < eps.
+                if d1 * d1 < eps2 * len2
+                    || d2 * d2 < eps2 * len2
+                    || d3 * d3 < eps2 * e_len2
+                    || d4 * d4 < eps2 * e_len2
+                {
+                    return None;
+                }
+            }
+        }
+        Some(self.point_in_solid_parity([(ax + bx) * 0.5, (ay + by) * 0.5]))
+    }
 }
 
 /// Configuration parameters for bridging detection and path generation.
@@ -577,6 +645,18 @@ impl BridgingPass {
                     continue;
                 }
 
+                // D1 (CLAIM-293): a chord that provably never crosses a
+                // previous-layer edge has constant supported parity, and the
+                // state machine below emits nothing for a constant chord
+                // (constant supported never enters a span; constant
+                // unsupported never leaves the void), so the whole per-sample
+                // lattice is skipped for it.
+                let chord_p0 = [c * nx + s0 * ux, c * ny + s0 * uy];
+                let chord_p1 = [c * nx + s1 * ux, c * ny + s1 * uy];
+                if prev_parity.chord_parity_is_constant(chord_p0, chord_p1).is_some() {
+                    continue;
+                }
+
                 // Sample chord to detect bridge intervals
                 let num_samples = (chord_len / sample_step).max(2.0) as usize;
                 let ds = chord_len / (num_samples as f64);
@@ -987,5 +1067,71 @@ mod parity_index_tests {
             }
             x += 2.3;
         }
+    }
+
+    /// D1 (CLAIM-293): the constant-parity chord decision must agree with
+    /// dense brute-force sampling: `Some(v)` only when every sample of the
+    /// chord has the same parity `v`; `None` (bail) is always safe.
+    #[test]
+    fn chord_skip_matches_brute_force() {
+        let outer = rect(0.0, 0.0, 40.0, 40.0);
+        let hole = rect(10.0, 10.0, 20.0, 20.0);
+        let island = rect(12.0, 12.0, 18.0, 18.0);
+        let far = rect(100.0, 100.0, 110.0, 110.0);
+        let contours = [outer, hole, island, far];
+        let idx = ContourParityIndex::new(&contours);
+        let chords: [([f64; 2], [f64; 2]); 10] = [
+            ([5.0, 5.0], [35.0, 5.0]),        // clean inside outer: the skip fires
+            ([5.0, 25.0], [35.0, 25.0]),      // clean inside outer
+            ([5.0, 15.0], [35.0, 15.0]),      // crosses the hole: must bail
+            ([15.0, 15.0], [17.0, 15.0]),     // inside the island (odd depth)
+            ([45.0, 5.0], [48.0, 8.0]),       // fully outside everything
+            ([-5.0, 25.0], [50.0, 25.0]),     // crosses outer's left and right walls
+            ([0.0, 40.0], [40.0, 40.0]),      // runs along the top edge: degenerate
+            ([5.0, 5.0], [5.0, 35.0]),        // vertical, clean inside
+            ([19.0, 9.0], [21.0, 11.0]),      // clips the hole corner: degenerate
+            ([-30.0, 200.0], [200.0, 200.0]), // outside the indexed Y range
+        ];
+        for &(p0, p1) in &chords {
+            let verdict = idx.chord_parity_is_constant(p0, p1);
+            let n = 64usize;
+            let mut first: Option<bool> = None;
+            let mut all_same = true;
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                let pt = [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+                let p = idx.point_in_solid_parity(pt);
+                match first {
+                    None => first = Some(p),
+                    Some(f) => {
+                        if f != p {
+                            all_same = false;
+                        }
+                    }
+                }
+            }
+            let first = first.unwrap();
+            if let Some(v) = verdict {
+                assert!(
+                    all_same,
+                    "claimed constant parity but samples disagree: {p0:?} -> {p1:?}"
+                );
+                assert_eq!(
+                    v, first,
+                    "constant value must equal the sampled parity: {p0:?} -> {p1:?}"
+                );
+            }
+        }
+        // Explicit expectations: the skip fires exactly on crossing-free chords.
+        assert_eq!(idx.chord_parity_is_constant([5.0, 5.0], [35.0, 5.0]), Some(true));
+        assert_eq!(idx.chord_parity_is_constant([15.0, 15.0], [17.0, 15.0]), Some(true));
+        assert_eq!(idx.chord_parity_is_constant([45.0, 5.0], [48.0, 8.0]), Some(false));
+        assert_eq!(
+            idx.chord_parity_is_constant([-30.0, 200.0], [200.0, 200.0]),
+            Some(false)
+        );
+        assert_eq!(idx.chord_parity_is_constant([5.0, 15.0], [35.0, 15.0]), None);
+        assert_eq!(idx.chord_parity_is_constant([0.0, 40.0], [40.0, 40.0]), None);
+        assert_eq!(idx.chord_parity_is_constant([19.0, 9.0], [21.0, 11.0]), None);
     }
 }
