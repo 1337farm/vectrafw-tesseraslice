@@ -21,6 +21,7 @@ use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::overhang_support::OverhangSupportPass;
 use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank};
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
+use tessera_slicer::variable_width::VariableWidthWallPass;
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
 
 fn repo_root() -> PathBuf {
@@ -70,7 +71,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         }
     };
     let lean_dir = repo_root().join("lean");
-    let roots = ["TesseraSliceSpec", "SlicerMotion", "SlicerSupports", "SlicerInfill"];
+    let roots = ["TesseraSliceSpec", "SlicerMotion", "SlicerSupports", "SlicerInfill", "SlicerWallWinding"];
     let build = Command::new(&lake)
         .arg("build")
         .args(roots)
@@ -151,6 +152,7 @@ fn test_lean_rust_contract_bridge() {
     motion_stop_distance(&pins);
     support_pillar_layers(&pins);
     winding_and_print_order(&pins);
+    winding_area_clamp_pins(&pins);
     scalar_clamp_pins(&pins);
 }
 
@@ -419,6 +421,101 @@ fn winding_and_print_order(pins: &BTreeMap<String, String>) {
             print_order_rank(role_tag) as i64,
             pin_int(pins, key),
             "print order phase for {role_tag}"
+        );
+    }
+}
+
+/// `signedArea2`/`isOuterContour`/`isHoleContour`/`isHoleDepth`/`clampOffset`
+/// (SlicerWallWinding) ↔ `polygon_signed_area_mm2` /
+/// `ensure_winding_orientation` (polygon_clipper.rs),
+/// `classify_contour_nesting` (pipeline.rs) and the bead-width clamp envelope
+/// (variable_width.rs). Rust's f64 shoelace area is half Lean's doubled
+/// integer area (`signedArea2`); reversal negates it (grounds
+/// `signedArea2_reverse_flips`), and the bead-width clamp envelope is the
+/// exact production expression `target.clamp(min, max)` at
+/// variable_width.rs:178 with the real `VariableWidthWallPass` fields (a full
+/// `modulate_bead_widths` call cannot reach target 7 because
+/// `is_thin_region` gates modulation to `[2·w_min, 2·w_max]`).
+fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
+    let ccw_rect = rect(0.0, 0.0, 4.0, 4.0);
+    assert_eq!(
+        (polygon_signed_area_mm2(&ccw_rect) * 2.0) as i64,
+        pin_int(pins, "winding_ccwRect_area2"),
+        "CCW rect: Rust doubled area == Lean signedArea2"
+    );
+
+    let mut cw = PolygonContour2D {
+        vertices: vec![[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]],
+        signed_area_mm2: 0.0,
+    };
+    cw.signed_area_mm2 = polygon_signed_area_mm2(&cw);
+    assert_eq!(
+        (cw.signed_area_mm2 * 2.0) as i64,
+        pin_int(pins, "winding_cwRect_area2"),
+        "CW rect: Rust doubled area == Lean signedArea2"
+    );
+
+    let tri = PolygonContour2D {
+        vertices: vec![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]],
+        signed_area_mm2: 0.0,
+    };
+    assert_eq!(
+        (polygon_signed_area_mm2(&tri) * 2.0) as i64,
+        pin_int(pins, "winding_ccwTri_area2"),
+        "CCW triangle: Rust doubled area == Lean signedArea2"
+    );
+
+    assert_eq!(pin_bool(pins, "winding_ccwRect_isOuter"), ccw_rect.signed_area_mm2 > 0.0);
+    assert_eq!(pin_bool(pins, "winding_ccwRect_isHole"), ccw_rect.signed_area_mm2 < 0.0);
+    assert_eq!(pin_bool(pins, "winding_cwRect_isOuter"), cw.signed_area_mm2 > 0.0);
+    assert_eq!(pin_bool(pins, "winding_cwRect_isHole"), cw.signed_area_mm2 < 0.0);
+
+    let degenerate = PolygonContour2D {
+        vertices: vec![[1.0, 1.0], [3.0, 3.0]],
+        signed_area_mm2: 0.0,
+    };
+    assert_eq!(
+        polygon_signed_area_mm2(&degenerate),
+        0.0,
+        "two-vertex rings are degenerate (signedArea2_pair_zero)"
+    );
+
+    ensure_winding_orientation(&mut cw, true);
+    assert!(
+        (cw.signed_area_mm2 * 2.0 + pin_int(pins, "winding_reverseCcwRect_area2") as f64).abs() < 1e-9,
+        "reversed CW rect == reversed CCW rect area (signedArea2_reverse_flips)"
+    );
+
+    let outer = rect(0.0, 0.0, 40.0, 40.0);
+    let letter = rect(10.0, 10.0, 30.0, 30.0);
+    let counter = rect(15.0, 15.0, 25.0, 25.0);
+    let (depths, _parents, _holes) = classify_contour_nesting(&vec![outer, letter, counter]);
+    assert_eq!(depths, vec![0, 1, 2], "3-level nest: hull/letter/counter");
+    for (key, depth) in [
+        ("winding_depth0_isHole", 0usize),
+        ("winding_depth1_isHole", 1),
+        ("winding_depth2_isHole", 2),
+    ] {
+        assert_eq!(
+            pin_bool(pins, key),
+            depth % 2 == 1,
+            "isHoleDepth parity for depth {depth}"
+        );
+    }
+
+    let pass = VariableWidthWallPass::new(1.0, 4.0, 2.0);
+    for (key, target) in [
+        ("winding_clampOffset_7", 7.0f64),
+        ("winding_clampOffset_neg2", -2.0),
+        ("winding_clampOffset_3", 3.0),
+    ] {
+        let clamped = target.clamp(pass.min_width_mm, pass.max_width_mm);
+        assert_eq!(
+            clamped as i64,
+            pin_int(pins, key),
+            "clampOffset {target} in the [{}, {}] bead-width envelope",
+            pass.min_width_mm,
+            pass.max_width_mm
         );
     }
 }

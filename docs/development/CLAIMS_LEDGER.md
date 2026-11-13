@@ -3645,3 +3645,13 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288 (bridge), CLAIM-271 (toolchain), PR #42's SlicerWallWinding
 **Plan**: `docs/development/PLAN_2026-11-12_WINDING_PINS.md`
+
+#### CLAIM-290 addendum (2026-11-12): winding pins executed and verified
+**Status**: VERIFIED
+**Files**: `lean/ContractDump.lean` (+`import SlicerWallWinding`, +14 winding pins), `lean/contract_pins.golden.txt` (56 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`winding_area_clamp_pins` stitch; roots now include `SlicerWallWinding`; docstring path fix), `tools/verify_suite.rs` (unchanged this claim)
+**Evidence**:
+1. `lake build` (default target, 18 jobs): exit 0.
+2. `lake env lean --run ContractDump.lean`: exit 0; regenerated golden diff empty (14 new pins: `winding_ccwRect_area2=32`, `winding_cwRect_area2=-32`, `winding_ccwTri_area2=4`, isOuter/isHole ×4, `winding_depth{0,1,2}_isHole=false,true,false`, `winding_clampOffset_{7,neg2,3}=4,1,3`, `winding_reverseCcwRect_area2=-32`).
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug + release both `1 passed; 0 failed` — Rust stitches: `polygon_signed_area_mm2` ×2-relation on rect/rect/tri (16/−16/2 mm²), `ensure_winding_orientation` CW→CCW reversal matches `signedArea2_reverse_flips`, 2-vertex degenerate → 0.0, `classify_contour_nesting` 3-level depths `[0,1,2]` with `isHoleDepth` parity, bead-width clamp envelope `target.clamp(1.0, 4.0)` = `clampOffset` pins.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5 (pinned theorem names untouched).
+**Depends**: CLAIM-288, CLAIM-271

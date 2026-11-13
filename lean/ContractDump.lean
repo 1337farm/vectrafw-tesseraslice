@@ -1,6 +1,7 @@
 import SlicerMotion
 import SlicerSupports
 import SlicerInfill
+import SlicerWallWinding
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -9,7 +10,7 @@ open TesseraSliceSpec
 # ContractDump — executable Lean↔Rust contract pins (CLAIM-288)
 
 Imports the real spec modules (no copies) and prints one `key=value` line per
-pinned contract. `crates/tessera-slicer/tests/lean_contract_bridge.rs` runs this
+pinned contract. `crates/vectra-cli/tests/lean_contract_bridge.rs` runs this
 via `lake env lean --run ContractDump.lean`, parses the lines, and asserts the
 Rust implementations reproduce every value on the same inputs. Editing any
 definition below (or in the imported modules) changes the dump and fails the
@@ -67,3 +68,18 @@ def main : IO Unit := do
   IO.println s!"ensureWinding_cw_ccw={(ensureWinding ⟨(-32)⟩ true).signedArea}"
   IO.println s!"ensureWinding_ccw_ccw={(ensureWinding ⟨32⟩ true).signedArea}"
   IO.println s!"reverseContour_ccw={(reverseContour ⟨32⟩).signedArea}"
+  -- SlicerWallWinding: ring orientation, nesting parity, offset clamp
+  IO.println s!"winding_ccwRect_area2={signedArea2 [(0, 0), (4, 0), (4, 4), (0, 4)]}"
+  IO.println s!"winding_cwRect_area2={signedArea2 [(0, 0), (0, 4), (4, 4), (4, 0)]}"
+  IO.println s!"winding_ccwTri_area2={signedArea2 [(0, 0), (2, 0), (0, 2)]}"
+  IO.println s!"winding_ccwRect_isOuter={isOuterContour [(0, 0), (4, 0), (4, 4), (0, 4)]}"
+  IO.println s!"winding_ccwRect_isHole={isHoleContour [(0, 0), (4, 0), (4, 4), (0, 4)]}"
+  IO.println s!"winding_cwRect_isOuter={isOuterContour [(0, 0), (0, 4), (4, 4), (4, 0)]}"
+  IO.println s!"winding_cwRect_isHole={isHoleContour [(0, 0), (0, 4), (4, 4), (4, 0)]}"
+  IO.println s!"winding_depth0_isHole={isHoleDepth 0}"
+  IO.println s!"winding_depth1_isHole={isHoleDepth 1}"
+  IO.println s!"winding_depth2_isHole={isHoleDepth 2}"
+  IO.println s!"winding_clampOffset_7={clampOffset 7 1 4}"
+  IO.println s!"winding_clampOffset_neg2={clampOffset (-2) 1 4}"
+  IO.println s!"winding_clampOffset_3={clampOffset 3 1 4}"
+  IO.println s!"winding_reverseCcwRect_area2={signedArea2 ([(0, 0), (4, 0), (4, 4), (0, 4)] : List (Int × Int)).reverse}"
