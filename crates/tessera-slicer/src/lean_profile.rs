@@ -46,6 +46,10 @@ pub enum Stage {
     PrintOrder,
     /// Every `spawn_perimeter` world insertion, wherever it is called from.
     Spawn,
+    /// `SolidLayersPass` construction per solid branch.
+    SolidPassCtor,
+    /// `combine_skin_and_sparse_infill` merge of classified + pattern beads.
+    SkinMerge,
     /// `SolidLayersPass` classifier build + classified infill generation.
     SkinClassify,
     /// Solid-skin / sparse infill generation for one island (`infill_beads` chain).
@@ -80,7 +84,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 31] = [
+    pub const ALL: [Stage; 33] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -99,6 +103,8 @@ impl Stage {
         Self::Support,
         Self::PrintOrder,
         Self::Spawn,
+        Self::SolidPassCtor,
+        Self::SkinMerge,
         Self::SkinClassify,
         Self::SkinGen,
         Self::InfillAnchor,
@@ -157,6 +163,8 @@ impl Stage {
             Self::Support => "support generation",
             Self::PrintOrder => "entity scan + DAG order",
             Self::Spawn => "entity spawn (diagnostic)",
+            Self::SolidPassCtor => "solid pass ctor",
+            Self::SkinMerge => "skin + sparse merge",
             Self::SkinClassify => "solid classifier + classified infill",
             Self::SkinGen => "skin infill generation",
             Self::InfillAnchor => "infill end anchoring",

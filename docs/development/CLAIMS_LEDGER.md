@@ -3584,3 +3584,20 @@ All seven VERIFIED entries are closed by evidence; CLAIM-214 is narrowed and sti
 4. **Nesting accounting**: `SkinGen`, `SkinWalls`, `WallRings`, `SkinClassify` (which contains the `Infill`-wrapped generator calls) are all marked parent buckets, so the reported total stays a sum of leaves and the nested-tree guard cannot inflate it.
 5. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures.
 **Next step**: the 80 ms classifier is the target — `build_classifier_from_slices` builds above/below solid-region classifiers per island (1004 calls for 509 islands) and the classified generator re-tests the same geometry. A shared per-layer classifier, or a classifier cached across the top/bottom/top-under branches, is the obvious exact optimization to measure next.
+
+#### CLAIM-278 addendum 9 (2026-11-12): the 36 ms remainder is `combine_skin_and_sparse_infill`, and it closes the tree
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (+2 stages `SkinMerge` leaf, `SolidPassCtor` leaf), `crates/tessera-slicer/src/pipeline.rs`
+**Evidence** (release, `--features lean-profile`, benchy, 3 runs):
+| bucket | calls | ms |
+|---|---|---|
+| skin infill generation (parent) | 509 | 139.2 / 139.5 / 140.1 |
+| solid classifier + classified infill | 1004 | 80.0 / 80.1 / 80.7 |
+| **skin + sparse merge** (`combine_skin_and_sparse_infill`) | 502 | **34.1 / 34.2 / 34.4** |
+| infill + solid skin generator calls | 512 | 23.1 / 23.3 / 23.7 |
+| solid pass ctor | 502 | 0.02 |
+2. **Arithmetic closes**: 80 + 34.3 + 23.2 + 0.02 = 137.5 of the 139.5 ms bucket, i.e. **the remainder addendum 8 called "~36 ms merge and bookkeeping" is one function** — `combine_skin_and_sparse_infill` at 34 ms (5.7% of the slice, 502 calls, 0.068 ms per island) — and the "bookkeeping" part is 2 ms.
+3. **So the skin generation tree is fully attributed**: 57% classifier, 25% merge, 17% generators, 0% construction. No unhidden block remains inside it.
+4. **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5). Fast gate: no failures. Whole-slice instrumented 599-604 ms of 905-921 ms wall; unattributed 306-317 ms.
+**Next step**: the merge is the second target after the classifier — it clips classified beads against pattern beads per island, so if it re-derives the classifier's solid test per bead, sharing one classifier (already the classifier plan) should take both at once.
+

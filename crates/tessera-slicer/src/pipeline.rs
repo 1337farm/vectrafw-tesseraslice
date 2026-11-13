@@ -2249,10 +2249,15 @@ impl TesseraStreamingPipeline {
                                 role,
                             ))
                         } else if self.profile.enable_solid_skin_detection {
-                            let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(
-                                self.profile.solid_layers_top as usize,
-                                self.profile.solid_layers_bottom as usize,
-                            ));
+                            let solid_pass = crate::lean_profile::stage(
+                                crate::lean_profile::Stage::SolidPassCtor,
+                                || {
+                                    SolidLayersPass::new(SolidLayersConfig::new(
+                                        self.profile.solid_layers_top as usize,
+                                        self.profile.solid_layers_bottom as usize,
+                                    ))
+                                },
+                            );
                             let default_above = if above_stack_slices.is_none()
                                 && self.next_contours_stack.is_empty()
                                 && self.next_contours.is_none()
@@ -2322,7 +2327,10 @@ impl TesseraStreamingPipeline {
                                 self.effective_width_for_role("Infill::Sparse"),
                                 infill_density,
                             ));
-                            combine_skin_and_sparse_infill(classified, pattern_beads, &classifier)
+                            crate::lean_profile::stage(
+                                crate::lean_profile::Stage::SkinMerge,
+                                || combine_skin_and_sparse_infill(classified, pattern_beads, &classifier),
+                            )
                         } else {
                             crate::lean_profile::stage(crate::lean_profile::Stage::Infill, || MultiPatternInfillGenerator::generate_sparse_infill(
                                 infill_pattern,
