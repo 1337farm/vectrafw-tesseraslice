@@ -29,6 +29,42 @@ lean TesseraSliceSpec.lean
 lake build
 ```
 
+### Toolchain bootstrap from GitHub releases (no `elan` / no general network needed)
+
+On hosts without `elan` (and without general outbound network, where the
+`elan-init.sh` installer fails), the exact pinned toolchain can be installed
+directly from the `leanprover/lean4` GitHub releases — `git`/`gh` reach GitHub
+even on locked-down hosts. Discovery chain that identified this path:
+
+1. **Version source**: `lean/lean-toolchain` pins `leanprover/lean4:stable`;
+   `slicer_verify/lean-toolchain` pins `leanprover/lean4:v4.35.0`.
+2. **Distribution format**: Lean binaries are **not** distributed via git —
+   they are release assets (`lean-<ver>-<os>[_<arch>].tar.zst` / `.zip`) on
+   `https://github.com/leanprover/lean4/releases`.
+3. **Resolving `stable`**: `gh release list --repo leanprover/lean4` shows the
+   newest non-pre-release tagged `Latest` — at the time of writing
+   `v4.35.0`, matching the `slicer_verify` pin exactly.
+4. **Download + install** (x86_64 Linux; use `*_aarch64` assets on ARM):
+   ```bash
+   export GH_TOKEN=$(gh auth token)   # REQUIRED — see gotcha below
+   gh release download v4.35.0 --repo leanprover/lean4 \
+     --pattern 'lean-4.35.0-linux.tar.zst'
+   tar --zstd -xf lean-4.35.0-linux.tar.zst -C "$HOME"
+   export PATH="$HOME/lean-4.35.0-linux/bin:$PATH"
+   lean --version   # Lean (version 4.35.0, x86_64-unknown-linux-gnu, ...)
+   ```
+   No `elan` needed: `lean`/`lake` locate the stdlib relative to the binary.
+5. **Gotcha — flaky 403s**: without `GH_TOKEN` exported in the *same shell*,
+   `gh` requests can egress **unauthenticated** and hit the shared-IP
+   60 req/hr API limit (already exhausted by other tenants), producing random
+   `API rate limit exceeded for <ip>` / misleading `release not found` errors
+   while other calls succeed. Diagnose with `gh api /rate_limit` (exempt from
+   counting): authenticated budget = 15,000/hr; the failing responses carry
+   `X-Ratelimit-Limit: 60`. Re-export `GH_TOKEN` and retry.
+6. **`lake build` target**: `lean/lakefile.lean` marks the spec lib with
+   `@[default_target]`, so plain `lake build` builds all 16 module roots
+   (verified from a clean `.lake/build` on v4.35.0: 18 jobs, exit 0).
+
 The integration test suite `crates/tessera-slicer/tests/lean_formal_verification.rs` validates the integrity of this file on every run:
 1. Asserts the file exists, is non-empty, and contains **zero `sorry` or `admit` tokens**.
 2. Asserts the presence of all 10 core invariant theorems.
@@ -168,4 +204,4 @@ Benchy (`tests/fixtures/3d_benchy.stl`, 211 layers at 0.228 mm layer height, 4 p
 Head-to-head vs PrusaSlicer 2.7.2 (distro build, same host, release, 5 runs each): 4.02× wall, 7.18× less CPU, 8.78× less RSS, layers 211 = 211. Re-run `scripts/bench_vs_prusa.py --runs 5` after slicer changes to keep the comparison current.
 ## Feature modules (all FDM areas green, 2026-11-11)
 
-`TesseraSliceSpec.lean` (standalone core spec) plus 14 feature modules covering every FDM area: `SlicerLayers`, `SlicerSpline`, `SlicerInfill`, `SlicerMotion`, `SlicerTravel`, `SlicerSupports`, `SlicerAdhesion`, `SlicerIroning`, `SlicerFuzzySkin`, `SlicerAdaptive`, `SlicerVariableWidth`, `SlicerGcode`, `SlicerSafety`, `SlicerExport`. All compile clean (`lake build`), pure Lean 4 core, no Mathlib, zero `sorry`/`admit` tokens.
+`TesseraSliceSpec.lean` (standalone core spec) plus 15 feature modules covering every FDM area: `SlicerLayers`, `SlicerSpline`, `SlicerInfill`, `SlicerMotion`, `SlicerTravel`, `SlicerSupports`, `SlicerAdhesion`, `SlicerIroning`, `SlicerFuzzySkin`, `SlicerAdaptive`, `SlicerVariableWidth`, `SlicerGcode`, `SlicerSafety`, `SlicerExport`, `SlicerWallWinding` (ring orientation: integer shoelace `signedArea2`, outer/hole classification soundness both directions, nesting-depth parity, offset clamp, vertex-reversal sign flip). All compile clean (`lake build`), pure Lean 4 core, no Mathlib, zero `sorry`/`admit` tokens.
