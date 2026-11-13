@@ -52,6 +52,10 @@ pub enum Stage {
     SkinMerge,
     /// `SolidLayersPass` classifier build + classified infill generation.
     SkinClassify,
+    /// The classifier build alone (`LayerCoverage::new` over the lookahead stacks).
+    SolidClassifierBuild,
+    /// The classified infill generation alone.
+    SolidClassifiedGen,
     /// Solid-skin / sparse infill generation for one island (`infill_beads` chain).
     SkinGen,
     /// `anchor_infill_ends` (infill end anchoring into the innermost wall).
@@ -84,7 +88,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 33] = [
+    pub const ALL: [Stage; 35] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -106,6 +110,8 @@ impl Stage {
         Self::SolidPassCtor,
         Self::SkinMerge,
         Self::SkinClassify,
+        Self::SolidClassifierBuild,
+        Self::SolidClassifiedGen,
         Self::SkinGen,
         Self::InfillAnchor,
         Self::HoleExpand,
@@ -136,6 +142,8 @@ impl Stage {
                 | Self::InfillAnchor
                 | Self::SkinGen
                 | Self::SkinClassify
+                | Self::SolidClassifierBuild
+                | Self::SolidClassifiedGen
         )
     }
 
@@ -166,6 +174,8 @@ impl Stage {
             Self::SolidPassCtor => "solid pass ctor",
             Self::SkinMerge => "skin + sparse merge",
             Self::SkinClassify => "solid classifier + classified infill",
+            Self::SolidClassifierBuild => "classifier build",
+            Self::SolidClassifiedGen => "classified infill gen",
             Self::SkinGen => "skin infill generation",
             Self::InfillAnchor => "infill end anchoring",
             Self::HoleExpand => "hole outsetting",

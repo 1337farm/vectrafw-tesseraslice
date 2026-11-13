@@ -2267,7 +2267,7 @@ impl TesseraStreamingPipeline {
                                 None
                             };
                             let classifier = crate::lean_profile::stage(
-                                crate::lean_profile::Stage::SkinClassify,
+                                crate::lean_profile::Stage::SolidClassifierBuild,
                                 || if let (Some(above_s), Some(below_s)) = (above_stack_slices, below_stack_slices) {
                                 if above_s.is_empty() && !is_top_layer && !is_bottom_layer && self.profile.solid_layers_top > 0 {
                                     self.fallback_lookahead_used = true;
@@ -2302,7 +2302,7 @@ impl TesseraStreamingPipeline {
                             }
                             );
                             let classified = crate::lean_profile::stage(
-                                crate::lean_profile::Stage::SkinClassify,
+                                crate::lean_profile::Stage::SolidClassifiedGen,
                                 || {
                                     solid_pass.generate_classified_infill_multilayer_with_holes(
                                         &classifier,
