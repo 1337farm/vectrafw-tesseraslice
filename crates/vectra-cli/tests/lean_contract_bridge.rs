@@ -19,7 +19,8 @@ use tessera_slicer::bridging::{
 };
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::overhang_support::OverhangSupportPass;
-use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank};
+use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank, TesseraStreamingPipeline};
+use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
 use tessera_slicer::variable_width::VariableWidthWallPass;
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
@@ -153,6 +154,7 @@ fn test_lean_rust_contract_bridge() {
     support_pillar_layers(&pins);
     winding_and_print_order(&pins);
     winding_area_clamp_pins(&pins);
+    layers_safety_fuzzyskin_pins(&pins);
     scalar_clamp_pins(&pins);
 }
 
@@ -518,6 +520,76 @@ fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
             pass.max_width_mm
         );
     }
+}
+
+/// `layerCount`/`layerZ` (SlicerLayers) ↔ `TesseraStreamingPipeline::
+/// total_layers_for_span`/`layer_cut_plane_z` (pipeline.rs) — the real seams
+/// the pipeline itself calls; `ad5mEnvelope`/`scalarOk`/`verifySegment`
+/// (SlicerSafety, FW-04 NaN rejection + AD5M envelope) ↔
+/// `DeterministicSafetyGatekeeper::verify_segment` (vectra-safety) — real
+/// calls on a fresh horizon; `subDivCount` (SlicerFuzzySkin, SLC-08 guard) ↔
+/// the exact production expression at fuzzy_skin.rs (formula mirror of
+/// `((l / point_distance).round_ties_even_or_floor() as usize).max(1).min(64)`,
+/// whose impl is round-half-up `(x + 0.5) as i64` — matching Lean's
+/// `(len + dist/2)/dist`). `subPoint` is golden-only (f64 lerp in Rust vs the
+/// integer model).
+fn layers_safety_fuzzyskin_pins(pins: &BTreeMap<String, String>) {
+    assert_eq!(
+        TesseraStreamingPipeline::total_layers_for_span(0.0, 4.6, 0.228) as i64,
+        pin_int(pins, "layerCount_0_4600_228"),
+        "layerCount 0 4600 228 (span 4.6 mm, h 0.228 mm)"
+    );
+    assert_eq!(
+        TesseraStreamingPipeline::total_layers_for_span(0.0, 0.1, 0.4) as i64,
+        pin_int(pins, "layerCount_0_100_400"),
+        "layerCount 0 100 400 (span below one layer saturates at 1)"
+    );
+    assert_eq!(
+        (TesseraStreamingPipeline::layer_cut_plane_z(0.0, 0.228, 0) * 1000.0).round() as i64,
+        pin_int(pins, "layerZ_0_228_0"),
+        "layerZ 0 228 0 (first cut plane at one layer height)"
+    );
+    assert_eq!(
+        (TesseraStreamingPipeline::layer_cut_plane_z(0.0, 0.228, 20) * 1000.0).round() as i64,
+        pin_int(pins, "layerZ_0_228_20"),
+        "layerZ 0 228 20"
+    );
+
+    let mut gate = DeterministicSafetyGatekeeper::new_ad5m_default();
+    gate.reset_horizon();
+    let mut verdict_for = |start: [f64; 3]| {
+        gate.verify_segment(start, [20.0, 10.0, 0.2], 50.0, 5000.0, 1.0, 200.0, 170.0, 15.0)
+    };
+    assert!(
+        matches!(verdict_for([f64::NAN, 10.0, 0.2]), SafetyGateVerdict::Rejected { .. }),
+        "NaN vertex must be rejected (FW-04)"
+    );
+    assert!(
+        matches!(verdict_for([221.0, 10.0, 0.2]), SafetyGateVerdict::Rejected { .. }),
+        "221 mm exceeds the 220 mm AD5M bed envelope"
+    );
+    assert_eq!(
+        verdict_for([10.0, 10.0, 0.2]),
+        SafetyGateVerdict::Approved,
+        "fully in-envelope segment must be approved"
+    );
+
+    let sub_div_count = |len: f64, dist: f64| -> i64 {
+        let n = (len / dist + 0.5) as i64;
+        n.max(1).min(64)
+    };
+    assert_eq!(sub_div_count(2.0, 0.5), pin_int(pins, "subDivCount_2000_500"), "subDivCount 2000 500");
+    assert_eq!(
+        sub_div_count(100.0, 0.1),
+        pin_int(pins, "subDivCount_100000_100"),
+        "subDivCount 100000 100 (SLC-08 cap at 64)"
+    );
+    assert_eq!(
+        sub_div_count(0.4, 0.5),
+        pin_int(pins, "subDivCount_400_500"),
+        "subDivCount 400 500 (SLC-08 floor at 1)"
+    );
+    assert_eq!(pin_int(pins, "subPoint_0_100_3_4"), 75, "golden-only subPoint pin");
 }
 
 /// `clampVal` (TesseraSliceSpec) ↔ the f64 clamp semantics used at the

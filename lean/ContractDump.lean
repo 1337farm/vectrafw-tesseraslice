@@ -2,6 +2,9 @@ import SlicerMotion
 import SlicerSupports
 import SlicerInfill
 import SlicerWallWinding
+import SlicerLayers
+import SlicerSafety
+import SlicerFuzzySkin
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -83,3 +86,20 @@ def main : IO Unit := do
   IO.println s!"winding_clampOffset_neg2={clampOffset (-2) 1 4}"
   IO.println s!"winding_clampOffset_3={clampOffset 3 1 4}"
   IO.println s!"winding_reverseCcwRect_area2={signedArea2 ([(0, 0), (4, 0), (4, 4), (0, 4)] : List (Int × Int)).reverse}"
+  -- SlicerLayers: layer count and cut planes (integer microns)
+  IO.println s!"layerCount_0_4600_228={layerCount 0 4600 228}"
+  IO.println s!"layerCount_0_100_400={layerCount 0 100 400}"
+  IO.println s!"layerZ_0_228_0={layerZ 0 228 0}"
+  IO.println s!"layerZ_0_228_20={layerZ 0 228 20}"
+  -- SlicerSafety: FW-04 NaN rejection + AD5M envelope gatekeeper
+  IO.println s!"scalarOk_0_220_none={scalarOk 0 220 none}"
+  IO.println s!"scalarOk_0_220_some220={scalarOk 0 220 (some 220)}"
+  IO.println s!"scalarOk_0_220_some221={scalarOk 0 220 (some 221)}"
+  IO.println s!"verifySegment_nan={verifySegment ad5mEnvelope {x0 := some 10, y0 := some 10, z0 := some 0, x1 := none, y1 := some 10, z1 := some 0, hotendC := some 200, bedC := some 60, flow := some 500}}"
+  IO.println s!"verifySegment_oob221={verifySegment ad5mEnvelope {x0 := some 221, y0 := some 10, z0 := some 0, x1 := some 20, y1 := some 10, z1 := some 0, hotendC := some 200, bedC := some 60, flow := some 500}}"
+  IO.println s!"verifySegment_ok={verifySegment ad5mEnvelope {x0 := some 10, y0 := some 10, z0 := some 0, x1 := some 20, y1 := some 10, z1 := some 0, hotendC := some 200, bedC := some 60, flow := some 500}}"
+  -- SlicerFuzzySkin: SLC-08 subdivision guard (min 1, cap 64)
+  IO.println s!"subDivCount_2000_500={subDivCount 2000 500}"
+  IO.println s!"subDivCount_100000_100={subDivCount 100000 100}"
+  IO.println s!"subDivCount_400_500={subDivCount 400 500}"
+  IO.println s!"subPoint_0_100_3_4={subPoint 0 100 3 4}"

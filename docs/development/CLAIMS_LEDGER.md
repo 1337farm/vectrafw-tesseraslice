@@ -3792,3 +3792,14 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288 (bridge), CLAIM-290 (winding pins), CLAIM-271 (toolchain)
 **Plan**: `docs/development/PLAN_2026-11-13_BRIDGE_ROUND2.md`
+
+#### CLAIM-293 addendum (2026-11-13): round-2 pins executed and verified
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (`total_layers_for_span`/`layer_cut_plane_z` seams; `run_automated_slice_to_packets` calls them — behavior-identical), `lean/ContractDump.lean` (+3 imports, +14 pins), `lean/contract_pins.golden.txt` (70 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`layers_safety_fuzzyskin_pins`)
+**Evidence**:
+1. `lake build` (default target, 18 jobs): exit 0.
+2. `lake env lean --run ContractDump.lean`: exit 0; golden diff empty. New pins: `layerCount_0_4600_228=21`, `layerCount_0_100_400=1`, `layerZ_0_228_0=228`, `layerZ_0_228_20=4788`, `scalarOk` ×3 (none/220/221 → false/true/false), `verifySegment_nan=false`, `verifySegment_oob221=false`, `verifySegment_ok=true`, `subDivCount_2000_500=4`, `subDivCount_100000_100=64`, `subDivCount_400_500=1`, `subPoint_0_100_3_4=75`.
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug + release `1 passed; 0 failed` — real seams (`total_layers_for_span`, `layer_cut_plane_z`), real gatekeeper calls (NaN → Rejected, 221 mm → Rejected, in-envelope → Approved on fresh horizon), exact-expression `subDivCount` mirror (round-half-up `(x+0.5) as i64` matches Lean `(len+dist/2)/dist`).
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5; `--lib pipeline`: 44/44 (seams behavior-identical).
+**Findings recorded** (plan §Findings): ironing half-spacing line offset (convention); travel Manhattan vs Euclidean metric.
+**Depends**: CLAIM-288, CLAIM-290, CLAIM-271

@@ -3659,6 +3659,19 @@ impl TesseraStreamingPipeline {
         }
     }
 
+    /// Total layer count for the z span `[z_min_mm, z_max_mm]` at layer height
+    /// `h_mm`: `max(1, ceil(max(z_max − z_min, h)/h))` — the Lean
+    /// `SlicerLayers.layerCount` contract (LEAN: bridge seam, CLAIM-293).
+    pub fn total_layers_for_span(z_min_mm: f64, z_max_mm: f64, h_mm: f64) -> u32 {
+        ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32
+    }
+
+    /// Z of the cut plane for 0-based `layer_idx`: `z_min + (idx + 1)·h` —
+    /// the Lean `SlicerLayers.layerZ` contract (LEAN: bridge seam, CLAIM-293).
+    pub fn layer_cut_plane_z(z_min_mm: f64, h_mm: f64, layer_idx: u32) -> f64 {
+        z_min_mm + (layer_idx as f64 + 1.0) * h_mm
+    }
+
     /// End-to-end zero-config automated pipeline execution.
     pub fn run_automated_slice_to_packets(
         &mut self,
@@ -3671,7 +3684,7 @@ impl TesseraStreamingPipeline {
         let z_min_mm = telemetry.min_bounds_mm[2] as f64;
         let z_max_mm = telemetry.max_bounds_mm[2] as f64;
         let h_mm = (self.profile.layer_height_mm as f64).max(0.1);
-        let total_layers = ceil_f64((z_max_mm - z_min_mm).max(h_mm) / h_mm).max(1.0) as u32;
+        let total_layers = Self::total_layers_for_span(z_min_mm, z_max_mm, h_mm);
 
         // Two-pass: first slice every plane (keeping empty planes as air) so
         // the solid classifier gets true i+k-indexed above/below stacks.
@@ -3680,7 +3693,7 @@ impl TesseraStreamingPipeline {
         let mut all_contours: Vec<Vec<PolygonContour2D>> =
             Vec::with_capacity(total_layers as usize);
         for layer_idx in 0..total_layers {
-            let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
+            let z_layer = Self::layer_cut_plane_z(z_min_mm, h_mm, layer_idx);
             let segments = horizon.advance_and_slice(triangles, z_layer);
             all_contours.push(stitch_segments_topological_fixed_point(&segments));
         }
