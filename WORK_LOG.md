@@ -1,6 +1,7 @@
 # Work Log - Tessera Slicer Project
 
 - CLAIM-294 CLAIMED (plan-first, owner signed off): implement the pillarPlacementOK solid-collision gate in run_pass — even-odd vertical ray-cast isSolid at the pillar column, pub seams vertical_surface_crossings_z/model_solid_at_z, Lean slab pins, bridge upgrade to real seams + end-to-end gate proof. Signed-off .vir output change: pillar counts can only shrink.
+- CLAIM-294 VERIFIED: pillarPlacementOK collision gate implemented in run_pass (even-odd vertical ray-cast isSolid at the pillar column; seams vertical_surface_crossings_z/model_solid_at_z; O(T) once + O(log T) per layer). Lean slab pins (half-open [6,8) mm) match the ray-cast boundary convention exactly; bridge stitches real geometry; end-to-end proof 8→6 pillars with a [2,4] collision box. Lib 384/384, bridge debug+release green, formal verification 5/5.
 - CLAIM-293 CLAIMED (plan-first): bridge round 2 — SlicerLayers (real seams total_layers_for_span/layer_cut_plane_z), SlicerSafety (real gatekeeper verify_segment calls), SlicerFuzzySkin (subDivCount exact-expression mirror). Findings: ironing half-spacing offset convention; travel Manhattan-vs-Euclidean metric.
 - CLAIM-293 VERIFIED: bridge round 2 landed — SlicerLayers (real seams total_layers_for_span/layer_cut_plane_z in pipeline.rs), SlicerSafety (real gatekeeper verify_segment: NaN/OOB Rejected, in-envelope Approved), SlicerFuzzySkin (subDivCount exact-expression mirror, SLC-08 min/cap). 14 new pins, golden 70 lines; bridge debug+release green, formal verification 5/5, pipeline lib 44/44.
 ## Purpose

@@ -44,6 +44,9 @@ def main : IO Unit := do
   IO.println s!"pillarOnLayer_5000_228_21={pillarOnLayer 5000 228 21}"
   IO.println s!"pillarPlacementOK_solid6000_10000_2000_3={pillarPlacementOK (fun z => decide (z = 6000)) 10000 2000 3}"
   IO.println s!"pillarPlacementOK_solid6000_10000_2000_2={pillarPlacementOK (fun z => decide (z = 6000)) 10000 2000 2}"
+  IO.println s!"pillarPlacementOK_slab6to8_10000_2000_3={pillarPlacementOK (fun z => decide (6000 ≤ z ∧ z < 8000)) 10000 2000 3}"
+  IO.println s!"pillarPlacementOK_slab6to8_10000_2000_2={pillarPlacementOK (fun z => decide (6000 ≤ z ∧ z < 8000)) 10000 2000 2}"
+  IO.println s!"pillarPlacementOK_slab6to8_10000_2000_4={pillarPlacementOK (fun z => decide (6000 ≤ z ∧ z < 8000)) 10000 2000 4}"
   -- SlicerInfill: scanline even-odd parity and bridge spans
   IO.println s!"insideByParity_0_10_20_30_x-1={insideByParity [0, 10, 20, 30] (-1)}"
   IO.println s!"insideByParity_0_10_20_30_x5={insideByParity [0, 10, 20, 30] 5}"

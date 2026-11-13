@@ -17,6 +17,7 @@ use std::process::Command;
 use tessera_slicer::bridging::{
     BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
 };
+use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::overhang_support::OverhangSupportPass;
 use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank, TesseraStreamingPipeline};
@@ -377,6 +378,67 @@ fn support_pillar_layers(pins: &BTreeMap<String, String>) {
         placement_ok(2),
         "pillar at l·h = 4.0 mm is in air"
     );
+
+    let slab = collision_box_mesh(6.0, 8.0, 0.0, 20.0, 0.0, 20.0);
+    let crossings = OverhangSupportPass::vertical_surface_crossings_z(&slab, 5.0, 3.0);
+    let solid_at = |z_mm: f64| OverhangSupportPass::model_solid_at_z(&crossings, z_mm);
+    assert!(!solid_at(4.0) && solid_at(6.0) && solid_at(7.0) && !solid_at(8.0),
+        "closed box z∈[6,8] must be solid exactly inside (boundary = air)");
+    let slab_ok = |l: u32| l <= max_layer as u32 && !solid_at(l as f64 * 2.0);
+    assert_eq!(
+        pin_bool(pins, "pillarPlacementOK_slab6to8_10000_2000_3"),
+        slab_ok(3),
+        "pillar z-span start 6.0 mm lies inside the [6,8] slab"
+    );
+    assert_eq!(
+        pin_bool(pins, "pillarPlacementOK_slab6to8_10000_2000_2"),
+        slab_ok(2),
+        "pillar z-span start 4.0 mm is below the slab"
+    );
+    assert_eq!(
+        pin_bool(pins, "pillarPlacementOK_slab6to8_10000_2000_4"),
+        slab_ok(4),
+        "pillar z-span start 8.0 mm sits on the slab top boundary (air)"
+    );
+}
+
+/// Closed axis-aligned box mesh (12 triangles) spanning the given mm bounds —
+/// the collision geometry for the `pillarPlacementOK` seam stitches.
+fn collision_box_mesh(
+    z_lo: f64,
+    z_hi: f64,
+    x_lo: f64,
+    x_hi: f64,
+    y_lo: f64,
+    y_hi: f64,
+) -> Vec<QuantizedTriangleMicron> {
+    let bottom = [
+        [x_lo, y_lo, z_lo],
+        [x_hi, y_lo, z_lo],
+        [x_hi, y_hi, z_lo],
+        [x_lo, y_hi, z_lo],
+    ];
+    let top = [
+        [x_lo, y_lo, z_hi],
+        [x_hi, y_lo, z_hi],
+        [x_hi, y_hi, z_hi],
+        [x_lo, y_hi, z_hi],
+    ];
+    let mut tris = Vec::new();
+    let mut push = |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
+        let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
+        out.push(QuantizedTriangleMicron::from_mm(q(a), q(b), q(c), 0));
+    };
+    push(bottom[0], bottom[1], bottom[2], &mut tris);
+    push(bottom[0], bottom[2], bottom[3], &mut tris);
+    push(top[0], top[2], top[1], &mut tris);
+    push(top[0], top[3], top[2], &mut tris);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        push(bottom[i], bottom[j], top[j], &mut tris);
+        push(bottom[i], top[j], top[i], &mut tris);
+    }
+    tris
 }
 
 /// `ensureWinding`/`reverseContour` (TesseraSliceSpec) ↔

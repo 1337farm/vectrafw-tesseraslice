@@ -3813,3 +3813,14 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-286 (spec gate), CLAIM-289 (seam precedent + layer convention), CLAIM-288 (bridge)
 **Plan**: `docs/development/PLAN_2026-11-13_PILLAR_COLLISION_GATE.md`
+
+#### CLAIM-294 addendum (2026-11-13): collision gate executed and verified
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/overhang_support.rs` (seams `vertical_surface_crossings_z`/`model_solid_at_z` + gate in `run_pass`), `lean/ContractDump.lean` (+3 slab pins), `lean/contract_pins.golden.txt` (73 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (real-seam stitches + `collision_box_mesh`), `crates/tessera-slicer/src/lib.rs` (`test_overhang_pillar_collision_gate_pillar_placement_ok`)
+**Evidence**:
+1. `lake build` (default target, 18 jobs): exit 0; `ContractDump` golden diff empty. New slab pins: `pillarPlacementOK_slab6to8_10000_2000_3=false`, `_2=true`, `_4=true` (half-open slab [6,8) mm, boundary = air — matches the strictly-above ray-cast convention exactly).
+2. `cargo test -p vectra-cli --test lean_contract_bridge`: debug + release `1 passed; 0 failed` — real seams: closed box z∈[6,8] is solid exactly inside (boundary air); `pillarPlacementOK` slab pins reproduced by real geometry; synthetic-pin composition retained.
+3. `cargo test -p tessera-slicer --lib`: **384/384** including the new end-to-end gate proof — floating box (bottom face overhang, h=2 mm) spawns 8 pillars; adding a closed collision box z∈[2,4] blocks exactly the two z=2.0 beads → 6; no bead starts strictly inside material.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5.
+**Perf note**: crossings computed once per overhang triangle (O(T)) and sorted; per-layer gate query is O(log T) (`partition_point`). No per-layer O(T) rescan.
+**Depends**: CLAIM-286, CLAIM-289, CLAIM-288
