@@ -3803,3 +3803,13 @@ The generator gains more than the merge because its scanline segments are longer
 4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5; `--lib pipeline`: 44/44 (seams behavior-identical).
 **Findings recorded** (plan §Findings): ironing half-spacing line offset (convention); travel Manhattan vs Euclidean metric.
 **Depends**: CLAIM-288, CLAIM-290, CLAIM-271
+
+### CLAIM-294: implement the pillarPlacementOK solid-collision gate in run_pass (owner signed off)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/overhang_support.rs` (gate + 2 seams), `lean/SlicerSupports.lean` (slab pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `docs/development/PLAN_2026-11-13_PILLAR_COLLISION_GATE.md`
+**Description**: Implements the CLAIM-286 spec gate `pillarPlacementOK = pillarOnLayer && !isSolid(l·h)` that run_pass never consulted. `isSolid` is instantiated as column solidity at the pillar's own (cx,cy): even-odd vertical ray-cast against the mesh (same parity family the bridge proved equivalent to Lean's scanline rule). New pub seams `vertical_surface_crossings_z` (sorted crossing z-values, near-vertical triangles skipped, edge-inclusive 2-D containment) and `model_solid_at_z` (count strictly above z+1e-9, odd = solid); run_pass computes crossings once per overhang triangle (O(T)) and skips layers whose bead z-span start (l+1)·h — the CLAIM-289 convention mapping of Lean's l·h — sits inside material (O(log T) per layer). Signed-off behavior change: pillar counts can only shrink; .vir output changes for overhang-above-solid models. Lean side gains pillarPlacementOK pins with a solid-interval isSolid (slab [6,8) mm) reproducible by a real mesh; the bridge test replaces the synthetic formula mirror with the real seams and adds an end-to-end run_pass gate proof (floating box 8 pillars → 6 with a collision box blocking exactly the z=2.0 beads).
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-286 (spec gate), CLAIM-289 (seam precedent + layer convention), CLAIM-288 (bridge)
+**Plan**: `docs/development/PLAN_2026-11-13_PILLAR_COLLISION_GATE.md`
