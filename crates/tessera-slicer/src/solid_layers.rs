@@ -200,7 +200,7 @@ impl EdgeIndex {
         b: [f64; 2],
         poly: &PolygonContour2D,
         out: &mut Vec<f64>,
-        candidates: &mut Vec<u32>,
+        _candidates: &mut Vec<u32>,
     ) {
         let n = poly.vertices.len();
         if n < 3 || self.buckets.is_empty() {
@@ -216,13 +216,6 @@ impl EdgeIndex {
             return;
         }
 
-        candidates.clear();
-        for bucket in &self.buckets[first_band..=last_band] {
-            candidates.extend_from_slice(bucket);
-        }
-        candidates.sort_unstable();
-        candidates.dedup();
-
         let rx = b[0] - a[0];
         let ry = b[1] - a[1];
         let path_min_x = a[0].min(b[0]);
@@ -232,36 +225,46 @@ impl EdgeIndex {
             return;
         }
 
-        for &edge in candidates.iter() {
-            let i = edge as usize;
-            let j = if i == 0 { n - 1 } else { i - 1 };
-            let p = poly.vertices[j];
-            let q = poly.vertices[i];
-            if p[0].min(q[0]) > path_max_x
-                || p[0].max(q[0]) < path_min_x
-                || p[1].min(q[1]) > path_max_y
-                || p[1].max(q[1]) < path_min_y
-            {
-                continue;
-            }
-
-            let sx = q[0] - p[0];
-            let sy = q[1] - p[1];
-            let pax = p[0] - a[0];
-            let pay = p[1] - a[1];
-            let denom = rx * sy - ry * sx;
-            if denom.abs() > 1e-12 {
-                let t = (pax * sy - pay * sx) / denom;
-                let u = (pax * ry - pay * rx) / denom;
-                if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
-                    out.push(t);
+        // Walk the buckets directly and reject each edge by its bounding box before
+        // any intersection math. The old path gathered every edge in the spanned
+        // y-bands, then sorted and deduped them (78 candidates per segment on
+        // benchy, of which almost none cross); x is the axis the y-bands cannot
+        // filter, so rejecting here is what makes the gather cheap. Candidate order
+        // is irrelevant — the caller sorts the resulting parameters — and an edge
+        // spanning several bands may be visited more than once, which only repeats
+        // an identical `t` that the caller's 1e-10 dedup already collapses.
+        for bucket in &self.buckets[first_band..=last_band] {
+            for &edge in bucket.iter() {
+                let i = edge as usize;
+                let j = if i == 0 { n - 1 } else { i - 1 };
+                let p = poly.vertices[j];
+                let q = poly.vertices[i];
+                if p[0].min(q[0]) > path_max_x
+                    || p[0].max(q[0]) < path_min_x
+                    || p[1].min(q[1]) > path_max_y
+                    || p[1].max(q[1]) < path_min_y
+                {
+                    continue;
                 }
-            } else if (pax * ry - pay * rx).abs() <= 1e-12 {
-                // Collinear overlap can begin or end at either polygon-edge endpoint.
-                for vertex in [p, q] {
-                    let t = ((vertex[0] - a[0]) * rx + (vertex[1] - a[1]) * ry) / path_len_sq;
-                    if t > 1e-12 && t < 1.0 - 1e-12 {
+
+                let sx = q[0] - p[0];
+                let sy = q[1] - p[1];
+                let pax = p[0] - a[0];
+                let pay = p[1] - a[1];
+                let denom = rx * sy - ry * sx;
+                if denom.abs() > 1e-12 {
+                    let t = (pax * sy - pay * sx) / denom;
+                    let u = (pax * ry - pay * rx) / denom;
+                    if t > 1e-12 && t < 1.0 - 1e-12 && (0.0..=1.0).contains(&u) {
                         out.push(t);
+                    }
+                } else if (pax * ry - pay * rx).abs() <= 1e-12 {
+                    // Collinear overlap can begin or end at either polygon-edge endpoint.
+                    for vertex in [p, q] {
+                        let t = ((vertex[0] - a[0]) * rx + (vertex[1] - a[1]) * ry) / path_len_sq;
+                        if t > 1e-12 && t < 1.0 - 1e-12 {
+                            out.push(t);
+                        }
                     }
                 }
             }
@@ -1586,6 +1589,51 @@ mod tests {
                     v.x
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_mask_solid_regions_single_split_across_many_bands() {
+        // A contour 60 mm tall puts each crossing edge into many 1 mm y-bands, so the
+        // edge index hands the same edge to a segment several times. The sparse run
+        // must still come out once, ordered, with no duplicated breakpoint.
+        let tall = PolygonContour2D {
+            vertices: vec![[95.0, 70.0], [105.0, 70.0], [105.0, 130.0], [95.0, 130.0]],
+            signed_area_mm2: 600.0,
+        };
+        let above = vec![vec![tall.clone()]];
+        let below = vec![vec![tall]];
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(1, 1));
+        let classifier = pass.build_classifier(&above, &below, 5);
+
+        let bead = ExtrusionBeadComponent {
+            vertices: (85..=115)
+                .step_by(2)
+                .map(|x| BeadVertex {
+                    x: x as f64,
+                    y: x as f64,
+                    z: 0.4,
+                    width_mm: 0.45,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: false,
+            role_tag: "Infill::Gyroid",
+        };
+
+        let kept = mask_solid_regions(vec![bead], &classifier);
+        assert_eq!(kept.len(), 1, "the sparse span must be one run, not several");
+        let xs: Vec<f64> = kept[0].vertices.iter().map(|v| v.x).collect();
+        assert_eq!(
+            xs,
+            vec![95.0, 97.0, 99.0, 101.0, 103.0, 105.0],
+            "run {xs:?} must be exactly the samples inside the contour"
+        );
+        for pair in kept[0].vertices.windows(2) {
+            assert!(
+                pair[1].x > pair[0].x,
+                "breakpoints must stay ordered and unique"
+            );
         }
     }
 
