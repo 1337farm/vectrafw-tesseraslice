@@ -13,7 +13,26 @@
 //! The table answers the LEAN question the checklist asks for: which pass of
 //! `execute_full_layer_with_infill_supports_and_lookahead` actually spends the
 //! slice's wall clock, and how much of it is repeated work (call count).
+//!
+//! # System-level performance log
+//!
+//! On top of the per-stage table this module is the slicer's durable perf log:
+//! a run is delimited by [`begin_run`]/[`finish_run`], each layer contributes one
+//! row of per-stage deltas, and `finish_run` renders a **size-capped** JSON
+//! artifact. Two guarantees are enforced by construction, not by convention:
+//!
+//! * **No cost when off.** The whole module is behind `lean-profile`; without it
+//!   `stage()` is `f()`, `begin_layer()` is a zero-sized no-op and `finish_run()`
+//!   returns `None`, so a ship build carries no clock read, no atomic and no
+//!   buffer.
+//! * **No unbounded artifact.** [`ARTIFACT_CAP_BYTES`] is a hard ceiling. Rows
+//!   are subsampled by a stride (and the `truncated`/`layer_stride` fields say
+//!   so) until the rendered text fits, so a 10 000-layer model cannot produce a
+//!   multi-megabyte file. The artifact also carries its own measured overhead
+//!   ([`overhead_pct`](RunArtifact)), which is what makes "this does not slow the
+//!   slicer" a number instead of a claim.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// One accounting bucket per pipeline stage. `ALL` order is the `as usize` index.
@@ -79,6 +98,9 @@ pub enum Stage {
     Coasting,
     /// Per-layer bead grouping into the 12 print-order phases.
     OrderGroups,
+    /// The self-measurement loop in [`finish_run`]: it times `stage()` against a
+    /// bare closure to price one span, so it is diagnostic only.
+    PerfProbe,
     /// Parent bucket: the whole per-layer pipeline call. Its children are the
     /// pipeline stages above, so it is excluded from instrumented totals (it
     /// would double-count) and only shows how much of the layer is *inside* the
@@ -88,7 +110,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 35] = [
+    pub const ALL: [Stage; 36] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -123,6 +145,7 @@ impl Stage {
         Self::PostWall,
         Self::Coasting,
         Self::OrderGroups,
+        Self::PerfProbe,
         Self::LayerPass,
     ];
     pub const COUNT: usize = Self::ALL.len();
@@ -144,6 +167,7 @@ impl Stage {
                 | Self::SkinClassify
                 | Self::SolidClassifierBuild
                 | Self::SolidClassifiedGen
+                | Self::PerfProbe
         )
     }
 
@@ -187,15 +211,87 @@ impl Stage {
             Self::PostWall => "brick/fins/scarf",
             Self::Coasting => "coasting + anti-ooze",
             Self::OrderGroups => "print-order grouping",
+            Self::PerfProbe => "perf probe (self-measure)",
             Self::LayerPass => "layer pass (parent)",
         }
     }
+}
+
+/// Hard ceiling for one rendered artifact. Rows are subsampled with a stride
+/// until the text fits, so the file size is a function of the cap, not of the
+/// model. 256 KiB holds every benchy-sized run with room to spare.
+pub const ARTIFACT_CAP_BYTES: usize = 256 * 1024;
+
+/// Per-layer rows retained. Past this the run is reported as truncated: RAM and
+/// artifact size stay bounded even for a 10 000-layer print.
+pub const MAX_LAYER_ROWS: usize = 8192;
+
+/// Instrumented-run overhead budget as a percent of slice wall time. The audit
+/// gate fails above it, so a regression in the metering path is caught by the
+/// same command that reads the numbers.
+pub const OVERHEAD_BUDGET_PCT: f64 = 1.0;
+
+/// Absolute overhead allowance in milliseconds. A span costs a fixed ~70 ns, so a
+/// 20 ms cube slice would otherwise "fail" a percentage budget at 1.7% while the
+/// absolute cost is 0.34 ms. The budget is whichever is larger: this floor or
+/// [`OVERHEAD_BUDGET_PCT`] of the measured wall time.
+pub const OVERHEAD_FLOOR_MS: f64 = 5.0;
+
+/// Spans timed when pricing one `stage()` call (2048 spans ~0.2 ms per run).
+#[cfg(feature = "lean-profile")]
+const PROBE_SPANS: u32 = 2048;
+
+/// One stage's totals for a run.
+#[derive(Clone, Copy, Debug)]
+pub struct StageRow {
+    pub stage: Stage,
+    pub ns: u64,
+    pub calls: u64,
+    pub max_ns: u64,
+}
+
+/// One layer's per-stage time deltas.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerRow {
+    pub layer: u32,
+    pub ns: [u64; Stage::COUNT],
+}
+
+#[cfg(feature = "lean-profile")]
+impl LayerRow {
+    #[inline]
+    fn total_ns(&self) -> u64 {
+        self.ns.iter().sum()
+    }
+}
+
+/// A finished run: the per-stage table, the per-layer split, the rendered
+/// artifact text and the measured overhead of having recorded it.
+#[derive(Clone, Debug)]
+pub struct RunArtifact {
+    pub label: String,
+    pub layers: u32,
+    pub wall_s: f64,
+    pub span_count: u64,
+    /// Measured cost of one `stage()` call in this process (instrumented minus bare).
+    pub ns_per_span: f64,
+    pub overhead_ms: f64,
+    pub overhead_pct: f64,
+    pub artifact_bytes: usize,
+    pub truncated: bool,
+    /// 1 = every retained layer present; 2, 4, ... = every nth layer.
+    pub layer_stride: u32,
+    pub stages: Vec<StageRow>,
+    pub layer_rows: Vec<LayerRow>,
+    /// The exact text the size gate measured and the CLI writes.
+    pub text: String,
 }
 
 #[cfg(feature = "lean-profile")]
 mod ledger {
     extern crate std;
     use core::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
 
     pub use std::time::Instant;
 
@@ -203,11 +299,29 @@ mod ledger {
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
     pub static CALLS: [AtomicU64; super::Stage::COUNT] =
         [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static MAX_NS: [AtomicU64; super::Stage::COUNT] =
+        [const { AtomicU64::new(0) }; super::Stage::COUNT];
+    pub static LAYERS: Mutex<alloc::vec::Vec<super::LayerRow>> = Mutex::new(alloc::vec::Vec::new());
+    pub static LABEL: Mutex<Option<alloc::string::String>> = Mutex::new(None);
 
+    /// Adds one span. Three relaxed atomics: the max is a load plus (rarely) a CAS,
+    /// so a span costs two clock reads and one uncontended atomic each.
     #[inline]
     pub fn record(index: usize, ns: u64) {
         NS[index].fetch_add(ns, Ordering::Relaxed);
         CALLS[index].fetch_add(1, Ordering::Relaxed);
+        let mut best = MAX_NS[index].load(Ordering::Relaxed);
+        while ns > best {
+            match MAX_NS[index].compare_exchange_weak(
+                best,
+                ns,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(current) => best = current,
+            }
+        }
     }
 
     #[inline]
@@ -218,11 +332,23 @@ mod ledger {
         )
     }
 
+    #[inline]
+    pub fn read_max(index: usize) -> u64 {
+        MAX_NS[index].load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn base_snapshot() -> [u64; super::Stage::COUNT] {
+        core::array::from_fn(|i| NS[i].load(Ordering::Relaxed))
+    }
+
     pub fn clear() {
         for i in 0..super::Stage::COUNT {
             NS[i].store(0, Ordering::Relaxed);
             CALLS[i].store(0, Ordering::Relaxed);
+            MAX_NS[i].store(0, Ordering::Relaxed);
         }
+        LAYERS.lock().expect("layer rows mutex").clear();
     }
 }
 
@@ -248,10 +374,13 @@ pub const fn enabled() -> bool {
     cfg!(feature = "lean-profile")
 }
 
-/// Clears every bucket. No-op in ship builds.
+/// Clears every bucket, the layer rows and the run label. No-op in ship builds.
 pub fn reset() {
     #[cfg(feature = "lean-profile")]
-    ledger::clear();
+    {
+        ledger::clear();
+        *ledger::LABEL.lock().expect("label mutex") = None;
+    }
 }
 
 /// `(stage, elapsed_ns, calls)` for every bucket. Empty in ship builds.
@@ -269,6 +398,322 @@ pub fn snapshot() -> Vec<(Stage, u64, u64)> {
     #[cfg(not(feature = "lean-profile"))]
     {
         Vec::new()
+    }
+}
+
+/// `(stage, elapsed_ns, calls, max_ns)` for every bucket. Empty in ship builds.
+pub fn stage_rows() -> Vec<StageRow> {
+    #[cfg(feature = "lean-profile")]
+    {
+        Stage::ALL
+            .iter()
+            .map(|s| {
+                let (ns, calls) = ledger::read(s.index());
+                StageRow {
+                    stage: *s,
+                    ns,
+                    calls,
+                    max_ns: ledger::read_max(s.index()),
+                }
+            })
+            .collect()
+    }
+    #[cfg(not(feature = "lean-profile"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Opens a run: clears the table and remembers the label for the artifact.
+pub fn begin_run(label: &str) {
+    reset();
+    #[cfg(feature = "lean-profile")]
+    {
+        // Sanitized at the boundary so `RunArtifact::label` is exactly what the
+        // JSON says: one value, no second escaping step that could disagree.
+        let clean: String = label
+            .chars()
+            .map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c })
+            .collect();
+        *ledger::LABEL.lock().expect("label mutex") = Some(clean);
+    }
+    #[cfg(not(feature = "lean-profile"))]
+    {
+        let _ = label;
+    }
+}
+
+/// Start-of-layer marker. Zero-sized when the feature is off.
+#[cfg(feature = "lean-profile")]
+pub struct LayerCursor {
+    layer: u32,
+    base: [u64; Stage::COUNT],
+}
+
+/// Start-of-layer marker. Zero-sized when the feature is off.
+#[cfg(not(feature = "lean-profile"))]
+pub struct LayerCursor;
+
+/// Snapshots the stage table so [`end_layer`] can attribute this layer's delta.
+/// 72 relaxed loads per layer — the whole per-layer split costs under a
+/// microsecond per layer, which is why it is always on in an instrumented build.
+#[cfg(feature = "lean-profile")]
+#[inline]
+pub fn begin_layer(layer_index: u32) -> LayerCursor {
+    LayerCursor {
+        layer: layer_index,
+        base: ledger::base_snapshot(),
+    }
+}
+
+/// Snapshots the stage table so [`end_layer`] can attribute this layer's delta.
+#[cfg(not(feature = "lean-profile"))]
+#[inline(always)]
+pub fn begin_layer(_layer_index: u32) -> LayerCursor {
+    LayerCursor
+}
+
+/// Records one layer row from the delta since its [`begin_layer`].
+#[cfg(feature = "lean-profile")]
+pub fn end_layer(cursor: LayerCursor) {
+    let mut rows = ledger::LAYERS.lock().expect("layer rows mutex");
+    if rows.len() >= MAX_LAYER_ROWS {
+        return;
+    }
+    let mut ns = [0u64; Stage::COUNT];
+    for (i, slot) in ns.iter_mut().enumerate() {
+        *slot = ledger::NS[i]
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(cursor.base[i]);
+    }
+    rows.push(LayerRow {
+        layer: cursor.layer,
+        ns,
+    });
+}
+
+/// Records one layer row from the delta since its [`begin_layer`].
+#[cfg(not(feature = "lean-profile"))]
+#[inline(always)]
+pub fn end_layer(_cursor: LayerCursor) {}
+
+/// Prices one `stage()` call in this process: the instrumented loop minus the
+/// identical bare loop, per span. Used to turn a span count into milliseconds.
+#[cfg(feature = "lean-profile")]
+fn price_one_span() -> f64 {
+    extern crate std;
+    use std::hint::black_box;
+    let mut acc = 0u64;
+    let started = ledger::Instant::now();
+    for i in 0..PROBE_SPANS {
+        acc = acc.wrapping_add(stage(Stage::PerfProbe, || black_box(i as u64)));
+    }
+    let instrumented_ns = started.elapsed().as_nanos() as u64;
+    let bare_started = ledger::Instant::now();
+    let mut bare = 0u64;
+    for i in 0..PROBE_SPANS {
+        bare = bare.wrapping_add(black_box(i as u64));
+    }
+    let bare_ns = bare_started.elapsed().as_nanos() as u64;
+    black_box((acc, bare));
+    instrumented_ns.saturating_sub(bare_ns) as f64 / PROBE_SPANS as f64
+}
+
+/// Closes the run and renders the size-capped artifact. `None` in ship builds,
+/// so no caller can accidentally produce a profile file from a release binary.
+pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
+    #[cfg(feature = "lean-profile")]
+    {
+        let stages = stage_rows();
+        let span_count: u64 = stages.iter().map(|r| r.calls).sum();
+        let ns_per_span = price_one_span();
+        let overhead_ms = span_count as f64 * ns_per_span / 1e6;
+        let overhead_pct = if wall_s > 0.0 {
+            overhead_ms / (wall_s * 1e3) * 100.0
+        } else {
+            0.0
+        };
+        let label = ledger::LABEL
+            .lock()
+            .expect("label mutex")
+            .clone()
+            .unwrap_or_default();
+        let rows = ledger::LAYERS.lock().expect("layer rows mutex").clone();
+        let (text, layer_stride, truncated) =
+            render_capped(&label, layers, wall_s, span_count, ns_per_span, &stages, &rows);
+        Some(RunArtifact {
+            label,
+            layers,
+            wall_s,
+            span_count,
+            ns_per_span,
+            overhead_ms,
+            overhead_pct,
+            artifact_bytes: text.len(),
+            truncated,
+            layer_stride,
+            stages,
+            layer_rows: rows,
+            text,
+        })
+    }
+    #[cfg(not(feature = "lean-profile"))]
+    {
+        let _ = (layers, wall_s);
+        None
+    }
+}
+
+/// Renders the artifact, doubling the layer stride until the text fits
+/// [`ARTIFACT_CAP_BYTES`]. Returns `(text, stride, truncated)`.
+#[cfg(feature = "lean-profile")]
+fn render_capped(
+    label: &str,
+    layers: u32,
+    wall_s: f64,
+    span_count: u64,
+    ns_per_span: f64,
+    stages: &[StageRow],
+    rows: &[LayerRow],
+) -> (String, u32, bool) {
+    let mut stride = 1u32;
+    loop {
+        let text = render(label, layers, wall_s, span_count, ns_per_span, stages, rows, stride);
+        let kept = rows.len().div_ceil(stride as usize);
+        if text.len() <= ARTIFACT_CAP_BYTES || kept <= 4 {
+            let truncated = stride > 1 || rows.len() >= MAX_LAYER_ROWS;
+            return (text, stride, truncated);
+        }
+        // Guard the halving loop: 2^20 rows still collapses in 18 steps.
+        if stride >= 1 << 20 {
+            let truncated = true;
+            return (text, stride, truncated);
+        }
+        stride *= 2;
+    }
+}
+
+/// Hand-rolled JSON: no serde dependency, and the exact bytes are what the size
+/// gate measures, so the cap cannot drift from what is written.
+#[cfg(feature = "lean-profile")]
+fn render(
+    label: &str,
+    layers: u32,
+    wall_s: f64,
+    span_count: u64,
+    ns_per_span: f64,
+    stages: &[StageRow],
+    rows: &[LayerRow],
+    stride: u32,
+) -> String {
+    use alloc::fmt::Write as _;
+    let mut out = String::with_capacity(32 * 1024);
+    let safe_label: String = label
+        .chars()
+        .map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c })
+        .collect();
+    let overhead_ms = span_count as f64 * ns_per_span / 1e6;
+    let overhead_pct = if wall_s > 0.0 {
+        overhead_ms / (wall_s * 1e3) * 100.0
+    } else {
+        0.0
+    };
+    let _ = write!(
+        out,
+        "{{\"schema\":1,\"label\":\"{}\",\"layers\":{},\"wall_ms\":{:.1},\"spans\":{},\"ns_per_span\":{:.1},\"overhead_ms\":{:.3},\"overhead_pct\":{:.3},\"overhead_floor_ms\":{},\"cap_bytes\":{},\"layer_stride\":{},\"layer_rows\":{},\"stages\":[",
+        safe_label,
+        layers,
+        wall_s * 1e3,
+        span_count,
+        ns_per_span,
+        overhead_ms,
+        overhead_pct,
+        OVERHEAD_FLOOR_MS,
+        ARTIFACT_CAP_BYTES,
+        stride,
+        rows.len().div_ceil(stride as usize)
+    );
+    let mut first = true;
+    for row in stages.iter().filter(|r| r.calls > 0) {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let _ = write!(
+            out,
+            "{{\"stage\":\"{}\",\"ns\":{},\"calls\":{},\"max_ns\":{}}}",
+            row.stage.name(),
+            row.ns,
+            row.calls,
+            row.max_ns
+        );
+    }
+    out.push_str("],\"layer_data\":[");
+    let mut first_row = true;
+    for row in rows.iter().step_by(stride as usize) {
+        if !first_row {
+            out.push(',');
+        }
+        first_row = false;
+        let _ = write!(
+            out,
+            "[{},{},",
+            row.layer,
+            row.total_ns()
+        );
+        // Cells are a JSON object keyed by the stage index: sparse (only stages
+        // that ran on this layer) and still valid JSON.
+        out.push('{');
+        let mut first_cell = true;
+        for (i, ns) in row.ns.iter().enumerate() {
+            if *ns == 0 {
+                continue;
+            }
+            if !first_cell {
+                out.push(',');
+            }
+            first_cell = false;
+            let _ = write!(out, "\"{}\":{}", i, ns);
+        }
+        out.push_str("}]");
+    }
+    out.push_str("]}\n");
+    out
+}
+
+/// Allowed metering overhead for a run of `wall_s` seconds, in milliseconds.
+#[inline]
+pub fn overhead_budget_ms(wall_s: f64) -> f64 {
+    (wall_s * 1e3 * OVERHEAD_BUDGET_PCT / 100.0).max(OVERHEAD_FLOOR_MS)
+}
+
+impl RunArtifact {
+    /// `true` when recording this run cost less than [`overhead_budget_ms`].
+    #[inline]
+    pub fn within_overhead_budget(&self) -> bool {
+        self.overhead_ms <= overhead_budget_ms(self.wall_s)
+    }
+}
+
+/// Artifact destination from `VECTRA_PERF_LOG`. `None` (no file written, ever)
+/// unless it is set, so an instrumented build is silent by default.
+pub fn artifact_target() -> Option<String> {
+    #[cfg(feature = "lean-profile")]
+    {
+        extern crate std;
+        use alloc::format;
+        let raw = std::env::var("VECTRA_PERF_LOG").ok()?;
+        if raw.is_empty() {
+            return None;
+        }
+        if raw.ends_with('/') || std::path::Path::new(&raw).is_dir() {
+            return Some(format!("{raw}perf-{}.json", std::process::id()));
+        }
+        Some(raw)
+    }
+    #[cfg(not(feature = "lean-profile"))]
+    {
+        None
     }
 }
 
@@ -293,6 +738,135 @@ mod tests {
         });
         assert_eq!(out, 42);
         assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn finish_run_is_none_without_the_feature() {
+        if enabled() {
+            return;
+        }
+        assert!(finish_run(210, 0.9).is_none());
+        assert!(stage_rows().is_empty());
+        assert!(artifact_target().is_none());
+    }
+
+    #[cfg(feature = "lean-profile")]
+    #[test]
+    fn layer_rows_attribute_exactly_the_stage_deltas() {
+        begin_run("unit");
+        for layer in 0..3u32 {
+            let cursor = begin_layer(layer);
+            let _ = stage(Stage::Walls, || 7u64);
+            let _ = stage(Stage::Clip, || 3u64);
+            end_layer(cursor);
+        }
+        let artifact = finish_run(3, 0.001).expect("feature on");
+        assert_eq!(artifact.layer_rows.len(), 3);
+        assert_eq!(artifact.label, "unit");
+        let walls = Stage::Walls.index();
+        let clip = Stage::Clip.index();
+        for (i, row) in artifact.layer_rows.iter().enumerate() {
+            assert_eq!(row.layer, i as u32);
+            assert!(row.ns[walls] > 0, "layer {i} walls delta must be recorded");
+            assert!(row.ns[clip] > 0, "layer {i} clip delta must be recorded");
+        }
+        let rows_walls: u64 = artifact.layer_rows.iter().map(|r| r.ns[walls]).sum();
+        let table_walls = artifact
+            .stages
+            .iter()
+            .find(|r| r.stage == Stage::Walls)
+            .expect("walls row")
+            .ns;
+        assert_eq!(rows_walls, table_walls, "rows must sum to the stage table");
+        // The probe is diagnostic and must never leak into the reported totals.
+        let probe = artifact
+            .stages
+            .iter()
+            .find(|r| r.stage == Stage::PerfProbe)
+            .expect("probe row");
+        assert!(probe.stage.is_parent());
+        assert!(artifact.ns_per_span.is_finite() && artifact.ns_per_span > 0.0);
+    }
+
+    #[cfg(feature = "lean-profile")]
+    #[test]
+    fn artifact_is_capped_and_sub_sampled_for_huge_prints() {
+        // 40k layers x 36 stages would be ~13 MB of rows; the cap must hold.
+        let rows: Vec<LayerRow> = (0..40_000u32)
+            .map(|layer| {
+                let mut ns = [0u64; Stage::COUNT];
+                for (i, slot) in ns.iter_mut().enumerate() {
+                    *slot = 1_000 + i as u64;
+                }
+                LayerRow { layer, ns }
+            })
+            .collect();
+        let stages = stage_rows();
+        let (text, stride, truncated) = render_capped("huge", 40_000, 60.0, 0, 40.0, &stages, &rows);
+        assert!(
+            text.len() <= ARTIFACT_CAP_BYTES,
+            "artifact {} bytes exceeds cap {}",
+            text.len(),
+            ARTIFACT_CAP_BYTES
+        );
+        assert!(stride > 1, "40k rows must be sub-sampled, got stride {stride}");
+        assert!(truncated, "sub-sampled artifact must self-report truncation");
+        let kept = rows.len().div_ceil(stride as usize);
+        assert_eq!(
+            text.matches("],[").count() + 1,
+            kept,
+            "one row per strided layer, got {} for stride {stride}",
+            text.matches("],[").count() + 1
+        );
+        // Row separator hygiene: one `}]` per row plus the object's own `]}`.
+        assert_eq!(text.matches("}]").count(), kept + 1);
+        assert!(text.starts_with('{') && text.trim_end().ends_with("]}"));
+    }
+
+    #[cfg(feature = "lean-profile")]
+    fn bare_black_box<T>(value: T) -> T {
+        extern crate std;
+        std::hint::black_box(value)
+    }
+
+    #[cfg(feature = "lean-profile")]
+    #[test]
+    fn max_span_is_the_single_slowest_span() {
+        begin_run("max");
+        let before = snapshot()[Stage::Clip.index()].1;
+        let heavy = stage(Stage::Clip, || {
+            let mut acc = 0u64;
+            for i in 0..50_000u64 {
+                acc = acc.wrapping_add(i);
+            }
+            acc
+        });
+        bare_black_box(heavy);
+        let rows = stage_rows();
+        let clip = rows.iter().find(|r| r.stage == Stage::Clip).expect("clip");
+        let (_, ns, calls) = snapshot()[Stage::Clip.index()];
+        assert!(ns > 0);
+        let _ = before;
+        assert_eq!(clip.max_ns, ns, "one span: max must equal the total");
+        assert_eq!(clip.calls, 1);
+    }
+
+    #[test]
+    fn overhead_budget_is_a_floor_on_small_slices() {
+        // 20 ms cube: 1% is 0.2 ms, but a fixed span cost must not fail the gate.
+        assert_eq!(overhead_budget_ms(0.020), OVERHEAD_FLOOR_MS);
+        // 2 s slice: the percentage dominates.
+        assert!((overhead_budget_ms(2.0) - 20.0).abs() < 1e-9);
+        assert_eq!(OVERHEAD_BUDGET_PCT, 1.0);
+    }
+
+    #[cfg(feature = "lean-profile")]
+    #[test]
+    fn labels_are_sanitized_in_the_artifact() {
+        begin_run("a\"b\nc");
+        let artifact = finish_run(1, 0.001).expect("feature on");
+        assert_eq!(artifact.label, "a_b_c");
+        assert!(artifact.text.contains("\"label\":\"a_b_c\""));
     }
 
     #[test]

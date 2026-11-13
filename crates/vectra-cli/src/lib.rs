@@ -217,7 +217,9 @@ use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use tessera_slicer::intent_solver::{
     IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile,
 };
-use tessera_slicer::lean_profile::{stage, Stage};
+use tessera_slicer::lean_profile::{
+    begin_layer, begin_run, end_layer, finish_run, stage, Stage,
+};
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
@@ -952,6 +954,10 @@ where
     let mut cumulative_time_us = 0u64;
 
     let estimator = tessera_export::PrintEstimator::new();
+    // Perf log run boundary: clears the stage table and remembers the label for
+    // the artifact. No-op (and no cost) in ship builds.
+    begin_run("slice");
+    let perf_run_started = std::time::Instant::now();
     let mut total_time_s = 0.0f64;
     let mut total_filament_mm = 0.0f64;
     let mut reported_layer_beads = Vec::new();
@@ -984,6 +990,7 @@ where
     stage(Stage::SupportSeeds, || pipeline.precompute_overhang_centroids(triangles));
 
     for layer_idx in 0..total_layers {
+        let perf_layer = begin_layer(layer_idx);
         let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
         let z_um = (z_layer * 1000.0) as u32;
 
@@ -1163,10 +1170,36 @@ where
         if writer.is_none() {
             spline_packets.extend(layer_packets);
         }
+
+        end_layer(perf_layer);
     }
 
     if printable_layers == 0 {
         return Err("No printable toolpaths: slicing produced contours but no extrusion packets");
+    }
+
+    // Perf log close-out. `finish_run` is `None` in ship builds, so a release
+    // binary prints nothing and writes nothing; the artifact only exists when
+    // VECTRA_PERF_LOG names a destination.
+    if let Some(artifact) = finish_run(total_layers, perf_run_started.elapsed().as_secs_f64()) {
+        if let Some(target) = tessera_slicer::lean_profile::artifact_target() {
+            match std::fs::write(&target, &artifact.text) {
+                Ok(()) => eprintln!(
+                    "perf: wrote {} ({} bytes, cap {}, truncated {})",
+                    target, artifact.artifact_bytes,
+                    tessera_slicer::lean_profile::ARTIFACT_CAP_BYTES, artifact.truncated
+                ),
+                Err(err) => eprintln!("perf: cannot write {target}: {err}"),
+            }
+        }
+        eprintln!(
+            "perf: {} spans, {:.1} ns/span, {:.2} ms overhead ({:.3}% of {:.1} ms)",
+            artifact.span_count,
+            artifact.ns_per_span,
+            artifact.overhead_ms,
+            artifact.overhead_pct,
+            artifact.wall_s * 1e3
+        );
     }
 
     if let Some(w) = writer {

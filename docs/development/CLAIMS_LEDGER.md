@@ -3744,3 +3744,22 @@ The generator gains more than the merge because its scanline segments are longer
 **Rejected in the same pass**: precomputing a per-layer union bbox to skip whole lookahead layers measured **flat-to-worse** (interleaved: `skin infill generation` 121.2 median with it vs 118.4 without; `merge` 28.2 vs 27.7). Reverted.
 **Byte-identity**: benchy `24ca14d8…`, cube `8ae1d47b…` (md5) — the `.vir` files are unchanged.
 **Next step**: classification is now ~13 ms of the 27.4 (its own ablation), and the generator's 46.5 ms is the largest remaining skin-path item; neither has an obvious exact lever yet.
+
+### CLAIM-292: system-level perf log — run boundary, per-layer stage split, capped artifact, self-measured overhead
+**Status**: VERIFIED
+**Date**: 2026-11-13
+**Author**: Buffy
+**Files**: `crates/tessera-slicer/src/lean_profile.rs` (engine), `crates/vectra-cli/src/lib.rs` (`begin_run`/`begin_layer`/`end_layer`/`finish_run` in `execute_slicing_pipeline_layers`), `crates/vectra-cli/examples/audit_lean_algorithms.rs` (gates), tests in the `lean_profile` module
+**Description**: Turns the ad-hoc stage table into a built-in perf log with two guarantees enforced by construction, not convention.
+1. **No cost when off.** Everything is behind `lean-profile`: `stage()` is `f()`, `begin_layer()` returns a zero-sized cursor, `end_layer()` and `begin_run()` are no-ops, `finish_run()` returns `None`, and no file can be written. `tessera-slicer` stays `#![no_std]` in ship builds (std only links inside `#[cfg(feature = "lean-profile")]` blocks).
+2. **No unbounded artifact.** A run is delimited by `begin_run(label)` / `finish_run(layers, wall_s)`; each layer contributes one row of per-stage deltas (`begin_layer` snapshots 36 atomics, `end_layer` stores the diff), and the renderer emits one JSON object with `stages[]`, `layer_data[]` (sparse `{stage_index: ns}` cells) and the run's own measured overhead. Rows are sub-sampled by a doubling `layer_stride` until the text fits `ARTIFACT_CAP_BYTES = 256 KiB`, with `truncated`/`layer_stride` recorded; `MAX_LAYER_ROWS = 8192` bounds RAM too. No serde: the exact bytes measured are the bytes written.
+**Evidence** (release, benchy, `VECTRA_PERF_LOG` set):
+1. **Ship vs instrumented A/B, interleaved 6x each**: wall median **1.013 s (off) vs 1.008 s (on)** — the metering delta is below run-to-run resolution, i.e. no measurable slowdown. `.vir` md5 identical in both builds: `24ca14d8638cfadb1bb98e6eb56f7b0b`.
+2. **The log prices itself**: `spans=36613 ns_per_span=69.5 overhead_ms=2.55 overhead_pct=0.313` of an 815 ms slice; the audit example printed `38 661 spans, 69.0 ns/span, 2.67 ms, 0.301%`. Cost per span = two `Instant::now()` + two relaxed `fetch_add` + a load/CAS max.
+3. **Artifact size**: benchy **66 264 B** (30 stage rows + 210 layer rows, stride 1, not truncated) against the 256 KiB cap; cube **13 901 B**. A synthetic 40 000-layer run is capped and reports `truncated=true` (test `artifact_is_capped_and_sub_sampled_for_huge_prints`).
+4. **Budget is a floor, not a percentage trap**: a 20 ms cube run is 0.34 ms of overhead = 1.76%, which would fail a bare 1% rule; the gate uses `max(OVERHEAD_FLOOR_MS = 5.0, 1% of wall)` (`overhead_budget_ms`), so cube PASSes at 0.34/5.00 ms and benchy at 2.67/8.85 ms.
+5. **Gates** (`cargo run --release -p vectra-cli --example audit_lean_algorithms --features lean-profile -- <fixture>`): `LEAN-PERF-LOG` / `LEAN-PERF-LAYERS` rows print every run; the audit fails on artifact > cap, layer rows > cap, overhead > `max(5 ms, 1%)`, or per-layer rows summing above the stage table (double counting). Both benchy and cube `LEAN-ALGO-AUDIT PASS (0 violations)`.
+6. **Tests**: `layer_rows_attribute_exactly_the_stage_deltas` (rows sum to the stage table), `artifact_is_capped_and_sub_sampled_for_huge_prints`, `max_span_is_the_single_slowest_span`, `labels_are_sanitized_in_the_artifact`, `overhead_budget_is_a_floor_on_small_slices`, `finish_run_is_none_without_the_feature`. Fast gate green (dev, 5 crates).
+**Usage**: `VECTRA_PERF_LOG=/tmp/perf.json cargo run --release -p vectra-cli --features lean-profile -- optimize tests/fixtures/3d_benchy.stl /tmp/out.vir "supportless, fast prototype, structural"` — stderr prints `perf: <spans> spans, <ns/span>, <ms> overhead (<pct>%)`, and the JSON is written only when the variable is set. A trailing `/` or a directory target names the file `perf-<pid>.json`.
+**Depends**: CLAIM-278 (stage table), CLAIM-278 addendum 11
+

@@ -27,6 +27,11 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer:** manual layer hold during progressive streaming, selector position authoritative (CLAIM-275).
 
 ## Active
+- **System-level perf log landed (CLAIM-292)**: the stage table is now a run-scoped log — `begin_run`/`begin_layer`/
+  `end_layer`/`finish_run` with one per-layer row of stage deltas, a size-capped JSON artifact (`ARTIFACT_CAP_BYTES`
+  256 KiB, rows sub-sampled, `MAX_LAYER_ROWS` 8192) and a self-measured overhead. benchy: 36 613 spans, 69.5 ns/span,
+  2.55 ms = **0.31%** of the slice; ship-vs-instrumented interleaved medians **1.008 s vs 1.013 s** (below noise);
+  artifact 66 KB; `.vir` md5 unchanged. Enable with `--features lean-profile` + `VECTRA_PERF_LOG=<path>`.
 - **Cost model now has no blind spots except one**: release benchy is 903 ms wall, of which the per-layer
   pipeline call is 657 ms (73%) and ~300 ms of that is inside the pass but outside every stage. Ruled out by
   measurement: entity scan + DAG order (3.8 ms), variable-width wall pass (6 ms), supports (skipped on the

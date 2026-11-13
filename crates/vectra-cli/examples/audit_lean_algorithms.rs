@@ -117,6 +117,73 @@ fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> 
         unattributed_ms
     );
 
+    // System perf log gates: the artifact must stay inside its byte cap and the
+    // metering itself inside its overhead budget. Both are printed, so a run that
+    // reports them is also the proof that produced them.
+    match lean_profile::finish_run(report.layer_count, wall_s) {
+        Some(artifact) => {
+            let layer_sum: u64 = artifact
+                .layer_rows
+                .iter()
+                .map(|row| row.ns.iter().sum::<u64>())
+                .sum();
+            let all_stage_ns: u64 = artifact.stages.iter().map(|row| row.ns).sum();
+            println!(
+                "LEAN-PERF-LOG spans={} ns_per_span={:.1} overhead_ms={:.2} overhead_budget_ms={:.2} overhead_pct={:.3} artifact_bytes={} cap_bytes={} layer_stride={} truncated={}",
+                artifact.span_count,
+                artifact.ns_per_span,
+                artifact.overhead_ms,
+                lean_profile::overhead_budget_ms(artifact.wall_s),
+                artifact.overhead_pct,
+                artifact.artifact_bytes,
+                lean_profile::ARTIFACT_CAP_BYTES,
+                artifact.layer_stride,
+                artifact.truncated
+            );
+            println!(
+                "LEAN-PERF-LAYERS rows={} max_rows={} covered_ms={:.2} all_stage_ms={:.2}",
+                artifact.layer_rows.len(),
+                lean_profile::MAX_LAYER_ROWS,
+                layer_sum as f64 / 1e6,
+                all_stage_ns as f64 / 1e6
+            );
+            if artifact.artifact_bytes > lean_profile::ARTIFACT_CAP_BYTES {
+                println!(
+                    "LEAN-PERF-FAIL artifact_bytes={} exceeds cap {}",
+                    artifact.artifact_bytes,
+                    lean_profile::ARTIFACT_CAP_BYTES
+                );
+                *failures += 1;
+            }
+            if artifact.layer_rows.len() > lean_profile::MAX_LAYER_ROWS {
+                println!(
+                    "LEAN-PERF-FAIL layer_rows={} exceeds cap {}",
+                    artifact.layer_rows.len(),
+                    lean_profile::MAX_LAYER_ROWS
+                );
+                *failures += 1;
+            }
+            // Budget = max(absolute floor, pct of wall) so a 20 ms cube is not
+            // judged by a percentage of a duration shorter than the process.
+            if !artifact.within_overhead_budget() {
+                println!(
+                    "LEAN-PERF-FAIL overhead_ms={:.2} exceeds budget {:.2} ms ({:.3}% of wall)",
+                    artifact.overhead_ms,
+                    lean_profile::overhead_budget_ms(artifact.wall_s),
+                    artifact.overhead_pct
+                );
+                *failures += 1;
+            }
+            if layer_sum > all_stage_ns {
+                println!(
+                    "LEAN-PERF-FAIL per-layer rows ({layer_sum} ns) exceed the stage table ({all_stage_ns} ns); the split is double counting"
+                );
+                *failures += 1;
+            }
+        }
+        None => println!("LEAN-PERF-LOG skipped reason=feature-off"),
+    }
+
     // Waste invariant: the ledger must actually attribute work on a real slice,
     // otherwise the instrumentation has rotted away from the call sites.
     let instrumented_calls: u64 = rows.iter().map(|(_, _, c, _)| *c).sum();
