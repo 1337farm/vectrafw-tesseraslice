@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "fixture": "tests/fixtures/calibration_cube.stl",
+  "intent": "supportless, fast prototype, structural",
+  "wall_ms": 18.444889,
+  "wall_slack_pct": 0.3,
+  "wall_slack_ms": 150.0,
+  "default_stage_slack_pct": 0.5,
+  "default_stage_slack_ms": 25.0,
+  "stages": {
+    "adhesion skirt/brim": {
+      "ns": 5200
+    },
+    "bead clip + veto (diagnostic)": {
+      "ns": 411866
+    },
+    "brick/fins/scarf": {
+      "ns": 928094
+    },
+    "bridge parity index": {
+      "ns": 25858
+    },
+    "bridge spans": {
+      "ns": 5231980
+    },
+    "classified infill gen": {
+      "ns": 542258
+    },
+    "classifier build": {
+      "ns": 146777
+    },
+    "coasting + anti-ooze": {
+      "ns": 40308
+    },
+    "contour nesting": {
+      "ns": 8295
+    },
+    "contour stitching": {
+      "ns": 146976
+    },
+    "entity scan + DAG order": {
+      "ns": 268042
+    },
+    "entity spawn (diagnostic)": {
+      "ns": 80792
+    },
+    "hole outsetting": {
+      "ns": 1371
+    },
+    "infill + solid skin": {
+      "ns": 705022
+    },
+    "infill end anchoring": {
+      "ns": 12280
+    },
+    "layer pass (parent)": {
+      "ns": 16786056
+    },
+    "medial-axis walls": {
+      "ns": 50895
+    },
+    "mesh plane slice": {
+      "ns": 17779
+    },
+    "multi-wall offsetting": {
+      "ns": 553127
+    },
+    "print estimate": {
+      "ns": 362049
+    },
+    "roof anchor rings": {
+      "ns": 8917
+    },
+    "skin + bead assembly": {
+      "ns": 2132964
+    },
+    "skin + sparse merge": {
+      "ns": 422639
+    },
+    "skin infill generation": {
+      "ns": 1833913
+    },
+    "solid pass ctor": {
+      "ns": 1160
+    },
+    "solid-region build": {
+      "ns": 34324
+    },
+    "solid-region clip": {
+      "ns": 689041
+    },
+    "spline encoding": {
+      "ns": 2716697
+    },
+    "support seeds": {
+      "ns": 1282
+    },
+    "wall ring loop": {
+      "ns": 322674
+    }
+  }
+}

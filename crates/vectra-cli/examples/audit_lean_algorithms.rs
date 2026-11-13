@@ -13,13 +13,21 @@
 //!    consecutive vertices (zero-length extrusion segments) and beads too short to be a
 //!    bead.
 //!
+//! 4. **Perf regression** (needs `lean-profile`) — the run's perf artifact is
+//!    compared against a committed baseline (`tests/perf_baselines/<fixture>.
+//!    perf_baseline.json`): the whole-slice wall time and every pinned stage must
+//!    stay inside `baseline + max(absolute_ms, baseline * pct)`. A stage or the
+//!    slice that exceeds its budget fails the audit. `--write-baseline <path>`
+//!    records a fresh baseline from the current run.
+//!
 //! Usage:
 //! ```text
 //! cargo run -p vectra-cli --example audit_lean_algorithms --features lean-profile -- \
-//!     [fixture.stl] [intent]
+//!     [fixture.stl] [intent] [--baseline <path>] [--write-baseline <path>] [--no-baseline]
 //! ```
 //! Exit code 1 when any gate fails.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -33,32 +41,72 @@ use tessera_slicer::polygon_clipper::{
     generate_multiwall_perimeters, offset_polygon_contour,
 };
 use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
+use vectra_cli::perf_baseline;
 
 const DEFAULT_INTENT: &str = "supportless, fast prototype, structural";
 const RUNS: usize = 3;
 /// Below this the timer resolution/startup noise dominates a doubling ratio.
 const NOISE_FLOOR_S: f64 = 2.0e-6;
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let fixture = PathBuf::from(
-        args.get(1)
+/// Parsed command line. Positional order is preserved (`fixture`, `intent`) so
+/// existing invocations keep working; perf-gate paths are explicit flags.
+struct Args {
+    fixture: PathBuf,
+    intent: String,
+    baseline: Option<PathBuf>,
+    write_baseline: Option<PathBuf>,
+    no_baseline: bool,
+}
+
+fn parse_args() -> Args {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut baseline = None;
+    let mut write_baseline = None;
+    let mut no_baseline = false;
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--baseline" => baseline = it.next().map(PathBuf::from),
+            "--write-baseline" => write_baseline = it.next().map(PathBuf::from),
+            "--no-baseline" => no_baseline = true,
+            _ if arg.starts_with("--") => {
+                eprintln!("unknown flag: {arg}");
+                std::process::exit(2);
+            }
+            _ => positionals.push(arg),
+        }
+    }
+    Args {
+        fixture: PathBuf::from(
+            positionals
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "tests/fixtures/calibration_cube.stl".to_string()),
+        ),
+        intent: positionals
+            .get(1)
             .cloned()
-            .unwrap_or_else(|| "tests/fixtures/calibration_cube.stl".to_string()),
-    );
-    let intent = args.get(2).map_or(DEFAULT_INTENT, |s| s.as_str());
+            .unwrap_or_else(|| DEFAULT_INTENT.to_string()),
+        baseline,
+        write_baseline,
+        no_baseline,
+    }
+}
+
+fn main() {
+    let args = parse_args();
 
     println!(
         "LEAN-ALGO-AUDIT fixture={} intent={:?} features::lean_profile={}",
-        fixture.display(),
-        intent,
+        args.fixture.display(),
+        args.intent,
         lean_profile::enabled()
     );
 
     let mut failures = 0usize;
-    let wall_s = audit_stage_ledger(&fixture, intent, &mut failures);
+    let wall_s = audit_stage_ledger(&args, &mut failures);
     audit_complexity(&mut failures);
-    audit_output_waste(&fixture, intent, wall_s, &mut failures);
+    audit_output_waste(&args.fixture, &args.intent, wall_s, &mut failures);
 
     if failures == 0 {
         println!("LEAN-ALGO-AUDIT PASS (0 violations)");
@@ -74,16 +122,20 @@ fn main() {
 
 /// Slices the fixture once with the ledger enabled and prints the per-stage share.
 /// Returns the measured end-to-end slice wall time in seconds.
-fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> f64 {
-    let bytes = fs::read(fixture).expect("read STL");
+fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
+    let bytes = fs::read(&args.fixture).expect("read STL");
     lean_profile::reset();
 
     let started = Instant::now();
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, intent).expect("slice");
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, &args.intent).expect("slice");
     let wall_s = started.elapsed().as_secs_f64();
 
     let snap = lean_profile::snapshot();
-    println!("LEAN-STAGE fixture={} wall_ms={:.1}", fixture.display(), wall_s * 1e3);
+    println!(
+        "LEAN-STAGE fixture={} wall_ms={:.1}",
+        args.fixture.display(),
+        wall_s * 1e3
+    );
     if snap.is_empty() {
         println!(
             "LEAN-STAGE-SKIPPED reason=feature-off (rerun with --features lean-profile)"
@@ -180,6 +232,8 @@ fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> 
                 );
                 *failures += 1;
             }
+
+            audit_perf_regression(args, &artifact, failures);
         }
         None => println!("LEAN-PERF-LOG skipped reason=feature-off"),
     }
@@ -209,6 +263,127 @@ fn audit_stage_ledger(fixture: &PathBuf, intent: &str, failures: &mut usize) -> 
         report.vir_layers.len()
     );
     wall_s
+}
+
+/// Compares the measured perf artifact against a committed baseline (and, when
+/// asked, writes one). Wall time and every pinned stage are checked, because a
+/// stage can regress while the noisy whole-slice total still looks flat.
+fn audit_perf_regression(
+    args: &Args,
+    artifact: &lean_profile::RunArtifact,
+    failures: &mut usize,
+) {
+    let actual_wall_ms = artifact.wall_s * 1e3;
+    let mut actual_stages: BTreeMap<String, u64> = BTreeMap::new();
+    let mut measured: Vec<(String, u64)> = Vec::new();
+    for row in &artifact.stages {
+        actual_stages.insert(row.stage.name().to_string(), row.ns);
+        // Only stages that ran are pinned: a zero-call bucket has no signal, and
+        // the perf probe is the meter measuring itself, not slice work.
+        if row.calls > 0 && row.stage != lean_profile::Stage::PerfProbe {
+            measured.push((row.stage.name().to_string(), row.ns));
+        }
+    }
+
+    if let Some(path) = &args.write_baseline {
+        let baseline = perf_baseline::PerfBaseline::from_measurement(
+            args.fixture.to_string_lossy().into_owned(),
+            args.intent.clone(),
+            actual_wall_ms,
+            measured,
+        );
+        match baseline.write_to(path) {
+            Ok(()) => println!(
+                "LEAN-PERF-BASELINE-WRITE path={} wall_ms={:.1} stages={}",
+                path.display(),
+                actual_wall_ms,
+                baseline.stages.len()
+            ),
+            Err(e) => {
+                println!("LEAN-PERF-BASELINE-FAIL {e}");
+                *failures += 1;
+            }
+        }
+    }
+
+    if args.no_baseline {
+        println!("LEAN-PERF-REGRESSION skipped reason=--no-baseline");
+        return;
+    }
+
+    // An explicitly named baseline is expected to exist (a typo must not silently
+    // disable the gate); the conventional path is optional so fixtures without a
+    // committed baseline still run the other three gates.
+    let explicit = args.baseline.is_some();
+    let baseline_path = args
+        .baseline
+        .clone()
+        .unwrap_or_else(|| perf_baseline::default_baseline_path(&args.fixture));
+    if !baseline_path.exists() {
+        if explicit {
+            println!(
+                "LEAN-PERF-REGRESSION-FAIL baseline={} missing",
+                baseline_path.display()
+            );
+            *failures += 1;
+        } else {
+            println!(
+                "LEAN-PERF-REGRESSION skipped reason=no-baseline path={} (record one with --write-baseline)",
+                baseline_path.display()
+            );
+        }
+        return;
+    }
+
+    let baseline = match perf_baseline::PerfBaseline::read_from(&baseline_path) {
+        Ok(b) => b,
+        Err(e) => {
+            println!("LEAN-PERF-REGRESSION-FAIL {e}");
+            *failures += 1;
+            return;
+        }
+    };
+
+    let cmp = perf_baseline::compare(&baseline, actual_wall_ms, &actual_stages);
+    println!(
+        "LEAN-PERF-REGRESSION wall actual_ms={:.1} baseline_ms={:.1} limit_ms={:.1} status={} baseline={}",
+        actual_wall_ms,
+        baseline.wall_ms,
+        baseline.wall_limit_ms(),
+        if cmp.wall_ok { "ok" } else { "REGRESSION" },
+        baseline_path.display()
+    );
+    for (name, stage_base) in &baseline.stages {
+        let actual_ms = actual_stages.get(name).copied().unwrap_or(0) as f64 / 1e6;
+        let limit_ms = baseline.stage_limit_ms(stage_base);
+        println!(
+            "LEAN-PERF-REGRESSION-STAGE pass={:<30} actual_ms={:<9.2} baseline_ms={:<9.2} limit_ms={:<9.2} status={}",
+            name,
+            actual_ms,
+            stage_base.ns as f64 / 1e6,
+            limit_ms,
+            if actual_ms <= limit_ms { "ok" } else { "REGRESSION" }
+        );
+    }
+    if cmp.is_ok() {
+        println!(
+            "LEAN-PERF-REGRESSION PASS checked_stages={} wall=ok",
+            cmp.checked_stages
+        );
+    } else {
+        for r in &cmp.regressions {
+            println!(
+                "LEAN-PERF-REGRESSION-FAIL kind={} name={} actual_ms={:.2} baseline_ms={:.2} limit_ms={:.2} over_ms={:.2}",
+                r.kind,
+                r.name,
+                r.actual_ms,
+                r.baseline_ms,
+                r.limit_ms,
+                r.over_by_ms()
+            );
+        }
+        *failures += cmp.regressions.len();
+    }
 }
 
 // ---------------------------------------------------------------------------

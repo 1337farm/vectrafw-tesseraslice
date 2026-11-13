@@ -2,6 +2,7 @@
 //! 7-Screen Touchscreen UI Renderer, and Multi-MCU Firmware Bundle Packager.
 
 pub mod layer_audit;
+pub mod perf_baseline;
 pub mod virtual_twin;
 
 /// Maximum chord-to-curve deviation (mm) allowed when emitting streaming preview

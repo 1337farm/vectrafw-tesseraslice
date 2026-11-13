@@ -27,6 +27,11 @@ Centralized work tracking for team members who prefer async coordination over me
 - **Viewer:** manual layer hold during progressive streaming, selector position authoritative (CLAIM-275).
 
 ## Active
+- **Perf regression gate landed (CLAIM-293)**: the perf artifact now feeds a committed baseline per fixture
+  (`tests/perf_baselines/<stem>.perf_baseline.json`) and the audit fails (exit 1) when the whole slice or any pinned
+  stage exceeds `baseline + max(absolute_ms, baseline * pct)`. benchy baseline 904.4 ms / 30 stages; 3 consecutive release
+  runs pass at 881-897 ms; a deliberately strict baseline fails with `LEAN-PERF-REGRESSION-FAIL` and exit 1. Record/refresh
+  with `--write-baseline <path>`; `tools/verify_suite.rs` step 4d runs it on benchy. No slicing code touched.
 - **System-level perf log landed (CLAIM-292)**: the stage table is now a run-scoped log — `begin_run`/`begin_layer`/
   `end_layer`/`finish_run` with one per-layer row of stage deltas, a size-capped JSON artifact (`ARTIFACT_CAP_BYTES`
   256 KiB, rows sub-sampled, `MAX_LAYER_ROWS` 8192) and a self-measured overhead. benchy: 36 613 spans, 69.5 ns/span,

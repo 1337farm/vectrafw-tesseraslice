@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "fixture": "tests/fixtures/3d_benchy.stl",
+  "intent": "supportless, fast prototype, structural",
+  "wall_ms": 904.386496,
+  "wall_slack_pct": 0.3,
+  "wall_slack_ms": 150.0,
+  "default_stage_slack_pct": 0.5,
+  "default_stage_slack_ms": 25.0,
+  "stages": {
+    "adhesion skirt/brim": {
+      "ns": 26850
+    },
+    "bead clip + veto (diagnostic)": {
+      "ns": 31616815
+    },
+    "brick/fins/scarf": {
+      "ns": 24749681
+    },
+    "bridge parity index": {
+      "ns": 3202510
+    },
+    "bridge spans": {
+      "ns": 190577881
+    },
+    "classified infill gen": {
+      "ns": 46286273
+    },
+    "classifier build": {
+      "ns": 16472915
+    },
+    "coasting + anti-ooze": {
+      "ns": 764369
+    },
+    "contour nesting": {
+      "ns": 859339
+    },
+    "contour stitching": {
+      "ns": 162619391
+    },
+    "entity scan + DAG order": {
+      "ns": 3980021
+    },
+    "entity spawn (diagnostic)": {
+      "ns": 1420437
+    },
+    "hole outsetting": {
+      "ns": 220635
+    },
+    "infill + solid skin": {
+      "ns": 22931114
+    },
+    "infill end anchoring": {
+      "ns": 245168
+    },
+    "layer pass (parent)": {
+      "ns": 642592557
+    },
+    "medial-axis walls": {
+      "ns": 12573021
+    },
+    "mesh plane slice": {
+      "ns": 9116070
+    },
+    "multi-wall offsetting": {
+      "ns": 23010418
+    },
+    "print estimate": {
+      "ns": 7170209
+    },
+    "roof anchor rings": {
+      "ns": 33112
+    },
+    "skin + bead assembly": {
+      "ns": 129149872
+    },
+    "skin + sparse merge": {
+      "ns": 27535535
+    },
+    "skin infill generation": {
+      "ns": 115274689
+    },
+    "solid pass ctor": {
+      "ns": 15892
+    },
+    "solid-region build": {
+      "ns": 4686710
+    },
+    "solid-region clip": {
+      "ns": 26996066
+    },
+    "spline encoding": {
+      "ns": 77134038
+    },
+    "support seeds": {
+      "ns": 429285
+    },
+    "wall ring loop": {
+      "ns": 27214321
+    }
+  }
+}

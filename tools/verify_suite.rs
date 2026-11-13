@@ -418,6 +418,43 @@ fn main() {
         }
     }
 
+    // Step 4d: perf regression gate (CLAIM-293) — the released audit re-slices the
+    // fixture with the stage ledger on and fails when the whole slice or any pinned
+    // stage exceeds its committed baseline (`tests/perf_baselines/*.json`).
+    let perf_fixture = "tests/fixtures/3d_benchy.stl";
+    if Path::new(perf_fixture).exists() {
+        let res = run_command(
+            "cargo",
+            &[
+                "run",
+                "--release",
+                "-q",
+                "-p",
+                "vectra-cli",
+                "--example",
+                "audit_lean_algorithms",
+                "--features",
+                "lean-profile",
+                "--",
+                perf_fixture,
+                "supportless, fast prototype, structural",
+            ],
+            &mut log_file,
+            "cargo run --release -p vectra-cli --example audit_lean_algorithms --features lean-profile (perf baseline gate)",
+        );
+        match res {
+            Ok(out) if out.success => {
+                let label = "[PASS] perf_regression_baseline (3d_benchy stages + wall)".to_string();
+                println!("{:<50} ({:.2}s)", label, out.duration);
+                step_results.push(StepResult { label, duration: out.duration });
+            }
+            Ok(out) => handle_failure("perf_regression_baseline", &out.stdout, &out.stderr),
+            Err(e) => handle_failure("perf_regression_baseline", "", &e.to_string()),
+        }
+    } else {
+        println!("Note: perf regression gate skipped ({} missing).", perf_fixture);
+    }
+
     // Step 5 (Optional): --lib cargo test
     if config.run_lib {
         let lib_res = run_command(
