@@ -531,7 +531,7 @@ fn bead_inside_solid_with_bounds(
                 depth += 1;
             }
         }
-        if depth % 2 != 0 {
+        if !depth.is_multiple_of(2) {
             return false;
         }
         let near_boundary = contours.iter().enumerate().any(|(i, c)| {
@@ -1937,7 +1937,7 @@ impl TesseraStreamingPipeline {
                     {
                         let prev_slice_opt: Option<&[PolygonContour2D]> = below_stack_slices
                             .and_then(|s| s.first().copied())
-                            .or_else(|| self.previous_contours.as_deref());
+                            .or(self.previous_contours.as_deref());
                         if let Some(prev) = prev_slice_opt {
                             let prev_bounds: Vec<ContourBounds> =
                                 prev.iter().map(ContourBounds::of).collect();
@@ -2358,7 +2358,7 @@ impl TesseraStreamingPipeline {
                                 main_wall_rings.get(&(island_idx as u32)).copied().unwrap_or(0);
                             let skin_wall_count = self.profile.perimeter_count.min(2) as usize;
                             let (skin_perimeters, _) = generate_multiwall_perimeters(
-                                &eff_contour,
+                                eff_contour,
                                 skin_wall_count,
                                 self.profile.outer_wall_width_mm as f64,
                             );
@@ -2444,7 +2444,7 @@ impl TesseraStreamingPipeline {
                                 crate::lean_profile::Stage::AnchorRings,
                                 || {
                                     generate_multiwall_perimeters(
-                                        &eff_contour,
+                                        eff_contour,
                                         2,
                                         self.profile.outer_wall_width_mm as f64,
                                     )
@@ -2651,7 +2651,7 @@ impl TesseraStreamingPipeline {
             let bridge_pass = BridgingPass::new(BridgeConfig::new_default());
             let prev_slice: &[PolygonContour2D] = below_stack_slices
                 .and_then(|s| s.first().copied())
-                .or_else(|| self.previous_contours.as_deref())
+                .or(self.previous_contours.as_deref())
                 .unwrap_or(&[]);
             for (island_idx, contour) in contours.iter().enumerate() {
                 // Skip hole contours (interior = void)

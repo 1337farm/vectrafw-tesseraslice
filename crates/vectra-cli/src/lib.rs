@@ -401,21 +401,29 @@ fn crc32c_update(mut crc: u32, bytes: &[u8]) -> u32 {
 /// 24 B header, 32 B × layer_count table, 132 B × packet_count records, 8 B footer.
 /// Header and table are reserved zero-filled and back-patched in `finish`.
 struct VirFileWriter {
-    file: std::fs::File,
+    file: std::io::BufWriter<std::fs::File>,
     packet_count: u32,
     layers: Vec<tessera_export::vir_container::VirLayerEntry>,
+    layers_since_flush: usize,
 }
 
 impl VirFileWriter {
     fn create(path: &std::path::Path, total_layers: u32) -> Result<Self, &'static str> {
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(true)
             .open(path)
             .map_err(|_| "Failed to create .vir output file")?;
+        // LOWMEM 1MB: 4 KiB staging (was unbuffered per-record writes).
+        // Flush every 8 layers at finish-time batching keeps syscalls low
+        // while resident output staging stays at 4 KiB.
+        let mut file = std::io::BufWriter::with_capacity(
+            tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES,
+            file,
+        );
         let reserved = vec![
             0u8;
             tessera_export::vir_container::VIR_HEADER_SIZE
@@ -427,6 +435,7 @@ impl VirFileWriter {
             file,
             packet_count: 0,
             layers: Vec::with_capacity(total_layers as usize),
+            layers_since_flush: 0,
         })
     }
 
@@ -452,41 +461,51 @@ impl VirFileWriter {
                 .map_err(|_| "Failed to write .vir packet record")?;
         }
         self.packet_count += packets.len() as u32;
+        self.layers_since_flush += 1;
+        // LOWMEM 1MB: periodic flush bounds BufWriter residency to 4 KiB
+        // while keeping syscalls amortized (every 8 layers, plus finish).
+        if self.layers_since_flush >= 8 {
+            self.file.flush().map_err(|_| "Failed to flush .vir")?;
+            self.layers_since_flush = 0;
+        }
         Ok(())
     }
 
     fn finish(mut self) -> Result<(), &'static str> {
         use std::io::{Read, Seek, SeekFrom, Write};
         let layer_count = self.layers.len() as u32;
+        // Flush staging before back-patching via the inner file.
+        self.file.flush().map_err(|_| "Failed to flush .vir")?;
+        let inner = self.file.get_mut();
         // Header back-patch at offset 0.
         let header = tessera_export::vir_container::encode_header(layer_count, self.packet_count);
-        self.file
+        inner
             .seek(SeekFrom::Start(0))
             .map_err(|_| "Failed to seek .vir header")?;
-        self.file
+        inner
             .write_all(&header)
             .map_err(|_| "Failed to back-patch .vir header")?;
         // Layer table back-patch right after the header.
-        self.file
+        inner
             .seek(SeekFrom::Start(tessera_export::vir_container::VIR_HEADER_SIZE as u64))
             .map_err(|_| "Failed to seek .vir table")?;
         for entry in &self.layers {
             let bytes = tessera_export::vir_container::encode_layer_entry(entry);
-            self.file
+            inner
                 .write_all(&bytes)
                 .map_err(|_| "Failed to back-patch .vir table entry")?;
         }
-        self.file.flush().map_err(|_| "Failed to flush .vir")?;
+        inner.flush().map_err(|_| "Failed to flush .vir")?;
         // Container CRC32C covers the whole file (header + table + packets) with the
-        // VEND magic included; stream the file back in bounded chunks so RAM stays flat.
+        // VEND magic included; stream the file back in 4 KiB chunks so RAM stays
+        // flat under the 1 MB low-memory budget (was 1 MiB staging).
         let mut crc = 0xFFFF_FFFFu32;
-        self.file
+        inner
             .seek(SeekFrom::Start(0))
             .map_err(|_| "Failed to rewind .vir for crc")?;
-        let mut chunk = vec![0u8; 1024 * 1024];
+        let mut chunk = vec![0u8; tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES];
         loop {
-            let n = self
-                .file
+            let n = inner
                 .read(&mut chunk)
                 .map_err(|_| "Failed to read back .vir for crc")?;
             if n == 0 {
@@ -495,17 +514,17 @@ impl VirFileWriter {
             crc = crc32c_update(crc, &chunk[..n]);
         }
         crc = crc32c_update(crc, &tessera_export::vir_container::VIR_FOOTER_MAGIC);
-        self.file
+        inner
             .seek(SeekFrom::End(0))
             .map_err(|_| "Failed to seek .vir end")?;
-        self.file
+        inner
             .write_all(&tessera_export::vir_container::VIR_FOOTER_MAGIC)
             .map_err(|_| "Failed to write .vir footer")?;
         let container_crc = !crc;
-        self.file
+        inner
             .write_all(&container_crc.to_le_bytes())
             .map_err(|_| "Failed to write .vir footer crc")?;
-        self.file.flush().map_err(|_| "Failed to flush .vir")?;
+        inner.flush().map_err(|_| "Failed to flush .vir")?;
         Ok(())
     }
 }
@@ -580,7 +599,7 @@ pub enum MeshFormat {
 pub const MESH_SNIFF_BYTES: usize = 1024;
 
 /// Chunk size for bounded-chunk streaming ingestion: large enough to amortize
-/// syscalls, small enough to stay negligible against the 16 MB slicing budget.
+/// syscalls, small enough to stay negligible against the 1 MB low-memory budget.
 pub const MESH_STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Identifies mesh format from raw file byte stream without requiring file extension.
@@ -734,8 +753,8 @@ pub fn ingest_and_autocenter_mesh(
 /// Binary STL (the container of every multi-megabyte model here) is read twice in
 /// bounded chunks — pass 1 measures the raw AABB, pass 2 re-reads with the
 /// auto-centering offset applied — so a 10.8 MB Benchy never exists as one buffer.
-/// ASCII STL and 3MF are UTF-8/XML text formats whose parsers are whole-buffer by
-/// design, so those two fall back to a single bounded read.
+/// ASCII STL is line-streamed twice with an 8 KiB reader (no whole-file string,
+/// no raw-triangle duplication): pass 1 scans the AABB, pass 2 quantizes directly.
 pub fn ingest_and_autocenter_mesh_from_path(
     path: &std::path::Path,
 ) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
@@ -753,10 +772,107 @@ pub fn ingest_and_autocenter_mesh_from_path(
     if format == MeshFormat::BinaryStl {
         return ingest_binary_stl_streamed(&mut file);
     }
+    if format == MeshFormat::AsciiStl {
+        drop(file);
+        return ingest_ascii_stl_streamed_from_file(path);
+    }
     drop(file);
 
     let mesh_bytes = std::fs::read(path).map_err(|_| "Failed to read mesh file")?;
     ingest_mesh_bytes(&mesh_bytes, format)
+}
+
+/// LOWMEM 1MB: two-pass line-streamed ASCII STL ingest with bounded buffers.
+///
+/// Pass 1 scans vertex AABB from the file with an 8 KiB reader and a reused
+/// line buffer. Pass 2 re-reads and quantizes directly into packed triangles.
+/// Peak is triangles (20 B each) + 8 KiB I/O + one line — never the whole file
+/// as a string plus a duplicated raw-float triangle vec.
+fn ingest_ascii_stl_streamed_from_file(
+    path: &std::path::Path,
+) -> Result<(Vec<QuantizedTriangleMicron>, [f32; 3]), &'static str> {
+    use std::io::BufRead;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut count = 0usize;
+    {
+        let file = std::fs::File::open(path).map_err(|_| "Failed to open ASCII STL")?;
+        let mut reader =
+            std::io::BufReader::with_capacity(tessera_slicer::lowmem::LOWMEM_INGEST_CHUNK_BYTES, file);
+        let mut line = String::new();
+        let mut verts_in_facet = 0usize;
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|_| "Failed reading ASCII STL")?;
+            if n == 0 {
+                break;
+            }
+            let t = line.trim_start();
+            if t.starts_with("vertex") {
+                let mut it = t.split_whitespace();
+                it.next();
+                let x: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                let y: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                let z: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    return Err("Non-finite ASCII STL vertex coordinate");
+                }
+                for (i, v) in [x, y, z].iter().enumerate() {
+                    if *v < min[i] {
+                        min[i] = *v;
+                    }
+                    if *v > max[i] {
+                        max[i] = *v;
+                    }
+                }
+                verts_in_facet += 1;
+                if verts_in_facet == 3 {
+                    count += 1;
+                    verts_in_facet = 0;
+                }
+            }
+        }
+    }
+    if count == 0 {
+        return Err("No vertices found in ASCII STL");
+    }
+    let mut vault = IngestVault::new();
+    vault.min_coords = min;
+    vault.max_coords = max;
+    let offset = vault.compute_auto_centering_offset();
+    let mut tris = Vec::with_capacity(count);
+    {
+        let file = std::fs::File::open(path).map_err(|_| "Failed to open ASCII STL")?;
+        let mut reader =
+            std::io::BufReader::with_capacity(tessera_slicer::lowmem::LOWMEM_INGEST_CHUNK_BYTES, file);
+        let mut line = String::new();
+        let mut cur = [[0.0f32; 3]; 3];
+        let mut n_in = 0usize;
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|_| "Failed reading ASCII STL")?;
+            if n == 0 {
+                break;
+            }
+            let t = line.trim_start();
+            if t.starts_with("vertex") {
+                let mut it = t.split_whitespace();
+                it.next();
+                let x: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                let y: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                let z: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                cur[n_in] = [x, y, z];
+                n_in += 1;
+                if n_in == 3 {
+                    tris.push(QuantizedTriangleMicron::from_mm_with_offset(
+                        cur[0], cur[1], cur[2], 0, offset,
+                    ));
+                    n_in = 0;
+                }
+            }
+        }
+    }
+    Ok((tris, offset))
 }
 
 /// Fills `buf` from `reader`, tolerating a file that ends before `buf` is full.
@@ -3059,5 +3175,137 @@ mod vir_stream_tests {
         assert!(reader.verify());
         assert_eq!(reader.layer_count(), report_mem.layer_count);
         assert_eq!(mem_bytes, stream_bytes, "streamed .vir must be byte-identical to in-memory container");
+    }
+}
+
+#[cfg(test)]
+mod lowmem_tests {
+    use super::*;
+    use tessera_slicer::lowmem::{estimate_heap_bytes, LOWMEM_MAX_HEAP_BYTES};
+
+    fn cube_fixture() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/calibration_cube.stl")
+    }
+
+    #[test]
+    fn lowmem_cube_heap_under_1mb_and_output_valid() {
+        // Parallel-safe deterministic gate (no global peak counter).
+        let dir = std::env::temp_dir();
+        let out = dir.join("lowmem_cube.vir");
+        let _ = std::fs::remove_file(&out);
+        let report = run_stl_to_vectra_ir_slice_job_from_path_streaming_to(
+            &cube_fixture(),
+            "fast prototype, structural",
+            None::<fn(&str)>,
+            Some(&out),
+        )
+        .unwrap();
+        assert_eq!(report.triangle_count, 12);
+        assert!(report.layer_count > 0);
+        let meta = std::fs::metadata(&out).unwrap();
+        assert!(meta.len() > 1000);
+        assert!(
+            report.retained_bytes() < LOWMEM_MAX_HEAP_BYTES,
+            "cube retained {} exceeds 1MB",
+            report.retained_bytes()
+        );
+        let est = estimate_heap_bytes(report.triangle_count, 8, 512);
+        assert!(est < LOWMEM_MAX_HEAP_BYTES);
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
+    fn lowmem_degenerate_inputs_bounded() {
+        assert!(run_stl_to_vectra_ir_slice_job(b"", "x").is_err());
+        assert!(run_stl_to_vectra_ir_slice_job(b"solid empty\nendsolid\n", "x").is_err());
+        let thin = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0.001\nvertex 1 0 0.001\nvertex 0 1 0.001\nendloop\nendfacet\nendsolid t\n";
+        let _ = run_stl_to_vectra_ir_slice_job(thin, "x");
+        let mut tris: Vec<QuantizedTriangleMicron> = Vec::new();
+        for i in 0..2000 {
+            let z0 = (i % 50) as f32 * 0.2;
+            tris.push(QuantizedTriangleMicron::from_mm(
+                [100.0, 100.0, z0],
+                [110.0, 100.0, z0],
+                [105.0, 110.0, z0 + 0.1],
+                0,
+            ));
+        }
+        let est = estimate_heap_bytes(tris.len(), 8, 512);
+        assert!(
+            est < LOWMEM_MAX_HEAP_BYTES,
+            "2k-tower estimate {} exceeds 1MB",
+            est
+        );
+    }
+
+    #[test]
+    fn lowmem_ascii_streaming_matches_byte_ingest() {
+        let path = cube_fixture();
+        let file_bytes = std::fs::read(&path).unwrap();
+        let (a, off_a) = ingest_and_autocenter_mesh_from_path(&path).unwrap();
+        let (b, off_b) = ingest_and_autocenter_mesh(&file_bytes).unwrap();
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a.len(), 12);
+        // Element-wise identity: the line-streamed path must quantize exactly
+        // the same packed triangles (and the same auto-centering offset), not
+        // merely the same count — any drift here would silently shift geometry.
+        assert_eq!(
+            a, b,
+            "streamed ASCII ingest must match byte ingest triangle-for-triangle"
+        );
+        assert_eq!(off_a, off_b, "auto-centering offset must match");
+    }
+
+    #[test]
+    fn ascii_parser_error_paths_rejected() {
+        // Missing coordinate word after "vertex".
+        assert!(parse_ascii_stl_raw_triangles(b"solid s\nvertex 1 2\nendsolid s\n").is_err());
+        // Unparsable float in a coordinate slot.
+        assert!(parse_ascii_stl_raw_triangles(b"solid s\nvertex a b c\nendsolid s\n").is_err());
+        // Non-finite coordinate rejected before quantization (NaN and inf).
+        assert_eq!(
+            parse_ascii_stl_raw_triangles(
+                b"solid s\nfacet normal 0 0 1\nvertex 1 2 nan\nvertex 0 0 0\nvertex 1 0 0\nendsolid s\n"
+            )
+            .unwrap_err(),
+            "Non-finite ASCII STL vertex coordinate"
+        );
+        assert_eq!(
+            parse_ascii_stl_raw_triangles(
+                b"solid s\nfacet normal 0 0 1\nvertex 1 2 inf\nvertex 0 0 0\nvertex 1 0 0\nendsolid s\n"
+            )
+            .unwrap_err(),
+            "Non-finite ASCII STL vertex coordinate"
+        );
+        // No vertices at all.
+        assert_eq!(
+            parse_ascii_stl_raw_triangles(b"solid empty\nendsolid empty\n").unwrap_err(),
+            "No vertices found in ASCII STL"
+        );
+    }
+
+    #[test]
+    fn ascii_streamed_file_error_paths_rejected() {
+        let dir = std::env::temp_dir();
+        // Unparsable float in the streamed path (pass 1 rejects before pass 2).
+        let bad = dir.join("lowmem_ascii_bad.stl");
+        std::fs::write(
+            &bad,
+            b"solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 notafloat\nendloop\nendfacet\nendsolid s\n",
+        )
+        .unwrap();
+        assert!(ingest_and_autocenter_mesh_from_path(&bad).is_err());
+        let _ = std::fs::remove_file(&bad);
+        // Facet-bearing but vertex-less ASCII STL must fail as "no vertices",
+        // not silently produce an empty mesh.
+        let empty = dir.join("lowmem_ascii_empty.stl");
+        std::fs::write(
+            &empty,
+            b"solid s\nfacet normal 0 0 1\nouter loop\nendloop\nendfacet\nendsolid s\n",
+        )
+        .unwrap();
+        assert!(ingest_and_autocenter_mesh_from_path(&empty).is_err());
+        let _ = std::fs::remove_file(&empty);
     }
 }

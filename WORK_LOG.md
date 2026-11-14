@@ -86,6 +86,13 @@ Centralized work tracking for team members who prefer async coordination over me
   (12 beads, worst 1.911 mm) — `pipeline.rs:2961` deliberately leaves roles 6/8/9/10 unclamped because they are
   off-part by design, so the gate was wrong, not the slicer. Gate is now role-aware (0.41 mm for model roles,
   unchanged) and pins off-part drift at 5.0 mm; `out_of_bounds_print_paths` is green.
+- CLAIM-296 (2026-11-13): 1 MB low-memory mode resumed from the freeze and integrated over the
+  PR #45 master (`932d36c`): streamed `.vir` output (4 KiB staging), line-streamed ASCII STL ingest,
+  heap budget + pooled buffers; `lowmem_tests` 5/5, `vir_stream` 1/1, slicer `lowmem` 3/3;
+  `SlicerLowMem.lean` green. Full fast gate + `validate.sh` + benchy md5 check still owed (see ledger).
+- CLAIM-297 (2026-11-13): `lean/SlicerRowPadding.lean` proof gap closed — the 8 broken proof
+  obligations (headless_gcode_renderer row-alignment model) re-derived, 0 sorry, `lake build`
+  20 jobs green, `#print axioms` clean; module registered in `lean/lakefile.lean`.
 
 ## Blocked
 
