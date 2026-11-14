@@ -4343,3 +4343,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-308 on 2026-11-14
 **Note**: AUDIT+REMEDIATION (independent reviewer agent): two critical bugs found via a two-agent sandbox harness with reject-once pre-push hooks, both fixed and re-verified: (1) FALSE-YIELD — check_competitor grepped the LOCAL working-tree ledger (always contains our own just-staked entry), so ANY push rejection falsely yielded exit 2 and silently rolled back the stake; harness: unrelated upstream commit mid-race -> false YIELD, stake dropped. Fix: competitor check reads git show origin/<branch>:LEDGER_REL. (2) LIVELOCK + FOREIGN-COMMIT REWRITE — after a ledger-conflict rebase the upstream-wins resolution can make our own stake commit EMPTY, the rebase drops it, HEAD becomes the competitor's upstream commit, and git commit --amend --no-edit rewrote that FOREIGN commit -> permanent divergence -> 20 futile attempts, exit 1; harness reproduced (our entry folded into a commit labeled 'unrelated upstream 9020'). Fix: re-append as a NEW commit. (3) Robustness: mktemp push-error file (+ set -u trap fix), sync_branch tolerates missing upstream branch, YIELD next-free-ID computed from origin. Full battery green: plain stake 0, record 0, unrelated-divergence race 0 (clean rebase + new re-append commit), same-ID race 2 (YIELD, rollback, upstream authored by competitor), stale stake 2, prospect correct. Docs + claims_cli.rs path resolution reviewed, no issues. bash -n clean.
 **Verified**: true
+
+### CLAIM-309: Ledger housekeeping - archive pre-2026-11-12 entries + format normalization
+**Status**: CLAIMED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: docs/development/CLAIMS_LEDGER.md,docs/development/CLAIMS_LEDGER_ARCHIVE.md
