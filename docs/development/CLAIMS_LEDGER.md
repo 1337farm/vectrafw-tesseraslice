@@ -4062,3 +4062,21 @@ Exit codes: bridge release green (all four freshness paths), suite 6/6 exit 0 ×
 
 Exit codes: rustc 0; cold suite 6/6 exit 0 (112.58s); warm 6/6 exit 0 ×2;
 PR #47 opened (draft).
+
+### CLAIM-302: raft 3-tier model restatement + executable bridge pins
+
+**Status: CLAIMED (plan-first, 2026-11-13)**
+
+Closes the CLAIM-297 documented gap: Lean's membership-only raft model
+(`raftLayer l := l < raftLayers`) vs the real 3-tier serpentine lattice in
+`AdhesionPass::generate_raft` (Base 800/300/2500 along X, Interface 500/250/1000
+along Y, Surface 400/200/380 along X, inclusive-bound lattice, z stack
+300/550/750, model offset 0.75 + air gap). Restate §3 of SlicerAdhesion.lean as
+the explicit tier model with count/monotonicity/span/serpentine theorems; pin
+the 10×10+5mm-margin case (8/20/53 lines, z 300/550/750, offset 900) and bridge
+it against real `generate_raft` calls. Also records: the CLAIM-296 gcode fixture
+finding is RESOLVED (bridge uses its own well-formed program; viz-local
+`cube_gcode()` zigzag-E is fine for its non-enforcing parser).
+
+Plan: `docs/development/PLAN_2026-11-13_RAFT_3TIER.md`. Direct-to-master push
+(owner approval, 2026-11-13).
