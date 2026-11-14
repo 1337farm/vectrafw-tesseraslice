@@ -4080,3 +4080,33 @@ finding is RESOLVED (bridge uses its own well-formed program; viz-local
 
 Plan: `docs/development/PLAN_2026-11-13_RAFT_3TIER.md`. Direct-to-master push
 (owner approval, 2026-11-13).
+
+#### CLAIM-302 addendum (2026-11-13): raft restatement executed and verified
+
+**Status: VERIFIED**
+
+- `lean/SlicerAdhesion.lean` §3 restated as the explicit 3-tier lattice:
+  `raftBaseDims/IfaceDims/SurfDims` (800/300/2500, 500/250/1000, 400/200/380 µm),
+  `raftLinePos minC half spacing i`, `raftLineCount` (INCLUSIVE bound —
+  `⌊(max−start)/spacing⌋ + 1`, unlike ironing's strict `<`), `raftSerpentineDir`,
+  z stack `raftZBase/ZIface/ZSurf` (300/550/750), `raftModelZOffset = 750 + airGap`.
+  Theorems: lines strictly increasing; counted lines within span; count maximality
+  (line past count exceeds span — via `Int.ediv_lt_iff_lt_mul` + `Int.self_le_toNat`);
+  serpentine alternation; model-offset composition; empty-contour zero;
+  `raft_tier_pins` (12 conjuncts, `decide`).
+- Bridge: `raft_pins` stitches the real `AdhesionPass::generate_raft` (default
+  config, 10×10 mm square): tier counts 8/20/53 by role_tag, per-tier z/width/
+  height (1e-9), serpentine directions, last-line positions 12900/14250/14960 µm,
+  model offset 0.90 (1e-9), empty-contour early return. Golden 160 → 181 pins.
+- The real generator MATCHES the model exactly — restatement, not a bug fix.
+- All gates: lake build 0 errors; bridge release 1/1 + debug 1/1;
+  lean_formal_verification 5/5; slicer lib 384/384; suite 6/6 (8/8 binaries).
+- Also recorded: the CLAIM-296 gcode fixture finding is RESOLVED (no code change
+  needed — the bridge generates its own well-formed program; the viz-local
+  `cube_gcode()` zigzag-E fixture never claimed to satisfy the invariant and its
+  parser does not enforce it).
+- Lean notes: `unfold` fails on constants absent from the goal (unfold at the
+  hypothesis instead); nonlinear products must be expanded (`Int.add_mul`,
+  `Int.one_mul`) before omega can chain them.
+
+Exit codes: lake build 0; bridge release+debug 0; formal 0; lib 0; suite 0.
