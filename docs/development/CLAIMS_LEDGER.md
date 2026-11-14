@@ -1089,3 +1089,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-14
 **Author**: AUTO
 **Files**: tools/claims_cli.rs,tools/claim.sh,claims/claims.jsonl,docs/CLAIMS_CLI.md
+
+### VERIFICATION: CLAIM-312 on 2026-11-14
+**Note**: Implemented + verified. Evidence: backfill 324 records/301 rows chain OK; tamper (modified line, deleted line) and write-refusal-on-tampered-store all exit 1; two-agent scratch harness green end-to-end (stake = one commit with ledger +5/jsonl +1; competitor yield exit 2; mid-push divergence -> upstream-wins conflict in BOTH stores -> re-append rev3 chained to rev2 hash -> push clean attempt 2; chain OK in agent clone and bare origin). Harness caught and fixed 3 bugs: jappend missing parent-dir creation; append_entry ordering (JSONL first so a mirror failure cannot half-stake the ledger); rebase resolver treated claims/claims.jsonl as non-registry (now upstream-wins + re-append in sync_branch and push_loop). Docs: CLAIMS_CLI.md JSONL chain-store section, CLAIM_PROTOCOL.md registry note, AGENTS.md mirror bullet.
+**Verified**: true
