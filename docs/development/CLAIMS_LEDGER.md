@@ -1093,3 +1093,25 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-312 on 2026-11-14
 **Note**: Implemented + verified. Evidence: backfill 324 records/301 rows chain OK; tamper (modified line, deleted line) and write-refusal-on-tampered-store all exit 1; two-agent scratch harness green end-to-end (stake = one commit with ledger +5/jsonl +1; competitor yield exit 2; mid-push divergence -> upstream-wins conflict in BOTH stores -> re-append rev3 chained to rev2 hash -> push clean attempt 2; chain OK in agent clone and bare origin). Harness caught and fixed 3 bugs: jappend missing parent-dir creation; append_entry ordering (JSONL first so a mirror failure cannot half-stake the ledger); rebase resolver treated claims/claims.jsonl as non-registry (now upstream-wins + re-append in sync_branch and push_loop). Docs: CLAIMS_CLI.md JSONL chain-store section, CLAIM_PROTOCOL.md registry note, AGENTS.md mirror bullet.
 **Verified**: true
+
+### CLAIM-313: Persistent recovery across Linux restarts for headless render jobs
+**Status**: CLAIMED (hgr complete+green; layer-viz wiring deferred — see Blocked)
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: `/home/fff/headless_gcode_renderer/src/recovery.rs` (new), `/home/fff/headless_gcode_renderer/src/main.rs` (resume flow + atomic PPM), `/home/fff/headless_gcode_renderer/tests/cli.rs` (6 resume tests), `/home/fff/headless_gcode_renderer/README.md` + `systemd/` (setup docs); `crates/vectra-layer-viz/src/recovery.rs` (new, mirrored+intent fingerprints; unit-validated standalone — NOT wired into main.rs yet)
+**Description**: Recovery module + hgr wiring verified (see CLAIM-307-equivalent evidence on pre-rebase tree: 24 unit + 12 integration green, clippy/fmt clean, live no-GPU exit-2 matrix). Layer-viz `src/main.rs` wiring was deferred to a separate commit (foreign-agent-wip-2 owned the file at the time).
+**Evidence**: PENDING re-verification on rebased tree — hgr gates + layer-viz lib gate to be re-run (prior evidence invalidated by rebase, not by code change).
+**Depends**: none new
+
+### CLAIM-314: perf(slicer): stitch_segments_topological_fixed_point BTreeMap -> open-addressing hash map, byte-identical .vir
+**Status**: SUPERSEDED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs
+**Note**: SUPERSEDED by upstream CLAIM-310 EndpointGrid stitch (origin c54db0c) — duplicate GridPointMap work withdrawn, never pushed. Test-fix commit cbefc61/3b52307 kept (pre-existing red coverage repairs).
+
+### CLAIM-317: lean proofs then baremetal fastest slicer reduction (encode + scanline hot paths)
+**Status**: CLAIMED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean,lean/SlicerSpline.lean
