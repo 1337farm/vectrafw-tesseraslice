@@ -857,3 +857,29 @@ non-frozen files; FROZEN_TREE.md history left as-is).
   owner gates pushes; PR #46 still pending owner gates).
 - Evidence artifacts: `/home/fff/.cache/benchy_pinned_intent.{vir,log}`, `benchy_de58666_recheck.{vir,log}`,
   `benchy_lowmem.{vir,log}`, `fastgate.log`, `validate.log`.
+
+## 2026-11-14 — Audit: main updates fetched (this turn)
+
+- Fetched main over SSH (`git fetch origin`; SSH auth to github works here: `ssh -T git@github.com` → "Hi 1337farm/vectrafw-tesseraslice!"; `git fetch origin` exit 0).
+- origin/main moved from `030bb44d32ef34ad0b8e46d3bc0189f5aef52c37` to `59b402c9681a3787440bd833defe99c949e3a6ba`. Our local HEAD (`030bb44`, branch `freebuff/d9653da077675d2e7195db8b`) is a clean ancestor of main (merge-base = our HEAD); 9 commits on main since our line, 0 of ours missing from main — straight line, no divergence, no force needed to rebase onto main. No local `refs/heads/main` branch here; current branch has no upstream set.
+- New commits on main (all Vibe Nuage Agent + Co-authored-by 1337farm, Sat 2026-11-14):
+  - `fdbd878` claim: stake CLAIM-309 — Ledger housekeeping - archive pre-2026-11-12 entries + format normalization (CLAIMED)
+  - `3d272c0` claim: assay CLAIM-309 — findings addendum
+  - `a87acc7` docs: ledger housekeeping (CLAIM-309) - add CLAIMS_LEDGER_ARCHIVE.md snapshot, docs index entry, single end-of-ledger marker
+  - `217e1f3` claim: stake CLAIM-310 — Delivery convention: land work via direct push to origin/main (PRs disabled); docs updated (CLAIMED)
+  - `5e78cb4` docs: delivery convention - land work via direct push to origin/main (PRs disabled); AGENTS.md + CLAIM_PROTOCOL.md updated (CLAIM-310)
+  - `a5eff18` claim: assay CLAIM-310 — findings addendum
+  - `960aaff` claim: stake CLAIM-311 — Claims storage architecture: audit + options (hardened MD vs hybrid JSONL index+shards vs DB) - plan-first (CLAIMED)
+  - `e8de4c0` docs: CLAIM-311 plan - claims storage architecture audit + options + phased roadmap
+  - `59b402c` claim: assay CLAIM-311 — findings addendum
+- Docs changed on main (git diff HEAD origin/main): `docs/CLAIM_PROTOCOL.md` (step 4 + "Delivery branch" note now say direct push to origin/main, PRs disabled), `AGENTS.md` (operating principles: "Deliver on main, upstream"), `docs/README.md` (index now lists Claims Ledger Archive), `docs/development/CLAIMS_LEDGER.md` (appended CLAIM-309/310/311 + format normalizations). Unchanged: `docs/development/TODO.md`, `docs/development/WORK_LOG.md`.
+- New docs on main: `docs/development/CLAIMS_LEDGER_ARCHIVE.md` (CLAIM-309; 3321-line frozen snapshot of CLAIM-001..275 + resolved BROKEN-001..007) and `docs/development/PLAN_2026-11-14_CLAIMS_STORAGE_ARCHITECTURE.md` (CLAIM-311 plan-first deliverable; owner decision ask = A/B/defer-P1).
+- Loop-authoritative reconciliation:
+  - Delivery convention now encoded in persistent docs AND matches mission.json: PRs disabled repo-wide; final delivery = direct push to origin/main (fast gate green + owner approval per batch; vibe/* task branches WIP/parallel-staking only; claim.sh from a main checkout pushes straight to upstream registry = the merge). mission.json `pr_policy.default = direct-to-main` — no conflict. Cite CLAIM-310 VERIFICATION entry (CLAIMS_LEDGER.md), CLAIM_PROTOCOL.md step 4 + "Delivery branch" note, AGENTS.md operating principles.
+  - CLAIM-308 push-loop remediation documented on main (CLAIMS_LEDGER.md CLAIM-308 VERIFICATION): independent reviewer agent found + fixed false-yield, livelock/foreign-commit-rewrite, and robustness bugs in a two-agent sandbox harness. Relevant to mission push/rebase rules (never force; stop-and-ask on non-fast-forward; fetch/rebase/re-append/retry). Cite CLAIMS_LEDGER.md CLAIM-308 + CLAIM_PROTOCOL.md step 4.
+  - mission.json `branch.base_commit` refreshed from `030bb44` to `59b402c` (current origin/main tip) after this fetch; our local line ancestry intact.
+  - mission.json `todo_explicit.maxFastAttempts` = 6 (default set this turn); `telemetry.wall_clock_budget_milliseconds` = null; `target_time_milliseconds` = null (bounded-search stop).
+  - mission.json `benchy_nightly_scope` = audit_print only (unchanged by main); `flows_to_time.d_perf_baseline_gate` = audit_lean_algorithms --features lean-profile (source-identified; AGENTS.md lists other audit examples but not audit_lean_algorithms by name; unchanged by main).
+- Baseline status: NOT captured. This host (freestyle-vm workspace) is NOT cargo-capable — no cargo/rustc/rustup anywhere (checked PATH + /home/dan/.cargo/bin + /usr/local/cargo/bin + /root/.cargo/bin + /home/*/.cargo/bin). The working GitHub SSH key and the cargo toolchain live on `/home/fff/vectrafw-tesseraslice` (the cargo host). Only non-cargo pieces + the git audit above could be done here.
+- perf_runs.csv run-003 STOP-REASON row annotated as partially stale: its "github SSH auth from here broken (exit 255)" claim was true at the time of that attempt but is no longer accurate — SSH auth works here now and `git fetch origin` works here now. Still-true part: this host has no cargo, so the first full baseline still cannot be captured here. The row was NOT deleted (append-only audit record); the correction is recorded here and in artifacts/audit/MAIN_UPDATES_FETCHED_2026-11-14.md.
+- Audit record file written: `artifacts/audit/MAIN_UPDATES_FETCHED_2026-11-14.md` (per-file REAL diff record + reconciliation + takeaways). No repo-tracked files modified; `artifacts/` untracked.
