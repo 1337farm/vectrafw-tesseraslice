@@ -58,6 +58,66 @@ impl OverhangSupportPass {
         ((z_min_mm / layer_height_mm) as u32).saturating_sub(1)
     }
 
+    /// Sorted z-values (mm) of the mesh-surface crossings of the vertical line
+    /// at `(x_mm, y_mm)` — the LEAN `isSolid` column oracle for the
+    /// `pillarPlacementOK` collision gate (CLAIM-294). Near-vertical triangles
+    /// (`|n_z| < 1e-9`, zero-area projection) are skipped; 2-D containment is
+    /// the edge-inclusive barycentric sign test.
+    pub fn vertical_surface_crossings_z(
+        triangles: &[QuantizedTriangleMicron],
+        x_mm: f64,
+        y_mm: f64,
+    ) -> alloc::vec::Vec<f64> {
+        let mut zs = alloc::vec::Vec::new();
+        for tri in triangles {
+            let p0 = [
+                tri.v0[0] as f64 * 0.004,
+                tri.v0[1] as f64 * 0.004,
+                tri.v0[2] as f64 * 0.004,
+            ];
+            let p1 = [
+                tri.v1[0] as f64 * 0.004,
+                tri.v1[1] as f64 * 0.004,
+                tri.v1[2] as f64 * 0.004,
+            ];
+            let p2 = [
+                tri.v2[0] as f64 * 0.004,
+                tri.v2[1] as f64 * 0.004,
+                tri.v2[2] as f64 * 0.004,
+            ];
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let nx = e1[1] * e2[2] - e1[2] * e2[1];
+            let ny = e1[2] * e2[0] - e1[0] * e2[2];
+            let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            if nz.abs() < 1e-9 {
+                continue;
+            }
+            let d0 = (p1[0] - p0[0]) * (y_mm - p0[1]) - (p1[1] - p0[1]) * (x_mm - p0[0]);
+            let d1 = (p2[0] - p1[0]) * (y_mm - p1[1]) - (p2[1] - p1[1]) * (x_mm - p1[0]);
+            let d2 = (p0[0] - p2[0]) * (y_mm - p2[1]) - (p0[1] - p2[1]) * (x_mm - p2[0]);
+            let has_neg = d0 < 0.0 || d1 < 0.0 || d2 < 0.0;
+            let has_pos = d0 > 0.0 || d1 > 0.0 || d2 > 0.0;
+            if has_neg && has_pos {
+                continue;
+            }
+            let z = p0[2] - (nx * (x_mm - p0[0]) + ny * (y_mm - p0[1])) / nz;
+            zs.push(z);
+        }
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+        zs
+    }
+
+    /// Even-odd solidity at `z_mm` given the sorted crossing column from
+    /// [`Self::vertical_surface_crossings_z`]: the model is solid at
+    /// `(x, y, z)` iff a `+z` ray crosses the surface an odd number of times
+    /// strictly above `z + 1e-9` (boundary z counts as air — the half-open
+    /// slab convention the LEAN slab pins use).
+    pub fn model_solid_at_z(crossings_sorted: &[f64], z_mm: f64) -> bool {
+        let at_or_below = crossings_sorted.partition_point(|&zc| zc <= z_mm + 1e-9);
+        (crossings_sorted.len() - at_or_below) % 2 == 1
+    }
+
     /// Computes the normalized $Z$ component of the face normal vector for triangle $(p_0, p_1, p_2)$.
     #[inline(always)]
     pub fn compute_triangle_normal_nz(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3]) -> f32 {
@@ -157,8 +217,18 @@ impl OverhangSupportPass {
                 continue;
             }
 
+            // LEAN (SlicerSupports.pillarPlacementOK, CLAIM-294): a pillar may
+            // occupy a layer only if its z-span start is not inside solid
+            // material. Column solidity at the pillar's own (cx, cy) via the
+            // even-odd vertical ray cast; crossings are computed once per
+            // overhang triangle and queried per layer in O(log T).
+            let crossings = Self::vertical_surface_crossings_z(triangles, cx, cy);
+
             for l in 0..max_layer {
                 let z_layer = (l as f64 + 1.0) * layer_height_mm;
+                if Self::model_solid_at_z(&crossings, z_layer) {
+                    continue;
+                }
                 let vertices = vec![
                     BeadVertex {
                         x: cx - r,

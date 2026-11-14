@@ -23,6 +23,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -34,6 +35,8 @@ struct Config {
 
 #[allow(dead_code)]
 struct StepResult {
+    /// Stable summary ordering key (suite step number).
+    order: usize,
     label: String,
     duration: f64,
 }
@@ -81,13 +84,24 @@ struct CommandOutput {
 fn run_command(
     program: &str,
     args: &[&str],
-    log: &mut File,
+    log: &Mutex<File>,
+    header: &str,
+) -> io::Result<CommandOutput> {
+    run_command_env(program, args, &[], log, header)
+}
+
+fn run_command_env(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    log: &Mutex<File>,
     header: &str,
 ) -> io::Result<CommandOutput> {
     let resolved = resolve_bin(program);
     let start = Instant::now();
     let res = Command::new(&resolved)
         .args(args)
+        .envs(envs.iter().copied())
         .output();
 
     let duration = start.elapsed().as_secs_f64();
@@ -97,6 +111,7 @@ fn run_command(
             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
+            let mut log = log.lock().unwrap();
             writeln!(log, "=== STEP: {} ===", header)?;
             writeln!(log, "Command: {} {}", resolved, args.join(" "))?;
             writeln!(log, "Exit status: {:?}", output.status.code())?;
@@ -118,6 +133,7 @@ fn run_command(
             })
         }
         Err(e) => {
+            let mut log = log.lock().unwrap();
             writeln!(log, "=== STEP: {} (SPAWN ERROR) ===", header)?;
             writeln!(log, "Command: {} {}", resolved, args.join(" "))?;
             writeln!(log, "Error: {}", e)?;
@@ -126,6 +142,10 @@ fn run_command(
             Err(e)
         }
     }
+}
+
+fn record_step(results: &Mutex<Vec<StepResult>>, order: usize, label: String, duration: f64) {
+    results.lock().unwrap().push(StepResult { order, label, duration });
 }
 
 fn handle_failure(step_name: &str, stdout: &str, stderr: &str) -> ! {
@@ -201,17 +221,75 @@ fn main() {
     }
 
     let log_path = log_dir.join("verify_suite.log");
-    let mut log_file = match File::create(&log_path) {
+    let log_file = match File::create(&log_path) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("Failed to create log file {}: {}", log_path.display(), e);
             std::process::exit(1);
         }
     };
+    let log: Arc<Mutex<File>> = Arc::new(Mutex::new(log_file));
+    let results: Arc<Mutex<Vec<StepResult>>> = Arc::new(Mutex::new(Vec::new()));
 
     println!("=== VECTRA TOKEN-MINIMAL VERIFICATION SUITE ===");
     let suite_start = Instant::now();
-    let mut step_results: Vec<StepResult> = Vec::new();
+
+    // Step 4d worker (CLAIM-301): the lean-profile perf-gate build runs in an
+    // ISOLATED cargo target dir (`target-perf/`) so its feature-unification graph
+    // never thrashes the plain-feature cache used by the test steps. It builds on
+    // its own cargo lock concurrently with everything below, then the audit binary
+    // is exec'd directly (no `cargo run` overhead on the critical path).
+    let perf_handle = {
+        let log = Arc::clone(&log);
+        let results = Arc::clone(&results);
+        std::thread::spawn(move || {
+            let perf_fixture = "tests/fixtures/3d_benchy.stl";
+            if !Path::new(perf_fixture).exists() {
+                println!("Note: perf regression gate skipped ({} missing).", perf_fixture);
+                return;
+            }
+            let build_res = run_command_env(
+                "cargo",
+                &[
+                    "build",
+                    "--release",
+                    "-q",
+                    "-p",
+                    "vectra-cli",
+                    "--example",
+                    "audit_lean_algorithms",
+                    "--features",
+                    "lean-profile",
+                ],
+                &[("CARGO_TARGET_DIR", "target-perf")],
+                &log,
+                "cargo build --release -p vectra-cli --example audit_lean_algorithms --features lean-profile (isolated target-perf dir, overlaps other steps)",
+            );
+            if let Ok(out) = &build_res {
+                if !out.success {
+                    handle_failure("perf_regression_baseline_build", &out.stdout, &out.stderr);
+                }
+            } else if let Err(e) = &build_res {
+                handle_failure("perf_regression_baseline_build", "", &e.to_string());
+            }
+            let audit_bin = "target-perf/release/examples/audit_lean_algorithms";
+            let run_res = run_command(
+                audit_bin,
+                &[perf_fixture, "supportless, fast prototype, structural"],
+                &log,
+                "target-perf/release/examples/audit_lean_algorithms (perf baseline gate exec)",
+            );
+            match run_res {
+                Ok(out) if out.success => {
+                    let label = "[PASS] perf_regression_baseline (3d_benchy stages + wall)".to_string();
+                    println!("{:<50} ({:.2}s)", label, out.duration);
+                    record_step(&results, 7, label, out.duration);
+                }
+                Ok(out) => handle_failure("perf_regression_baseline", &out.stdout, &out.stderr),
+                Err(e) => handle_failure("perf_regression_baseline", "", &e.to_string()),
+            }
+        })
+    };
 
     // Step 0 (Optional): Re-slice 3D Benchy if requested
     if config.run_slice {
@@ -220,7 +298,7 @@ fn main() {
             let build_res = run_command(
                 "cargo",
                 &["build", "--release", "-p", "vectra-cli"],
-                &mut log_file,
+                &log,
                 "cargo build --release -p vectra-cli",
             );
             match build_res {
@@ -239,7 +317,7 @@ fn main() {
                 "fast prototype, structural",
                 "--stream",
             ],
-            &mut log_file,
+            &log,
             "vectra-cli slice 3d_benchy.stl -> target/benchy.vir",
         );
 
@@ -247,7 +325,7 @@ fn main() {
             Ok(out) if out.success => {
                 let label = "[PASS] slice: 3d_benchy.stl -> target/benchy.vir".to_string();
                 println!("{:<50} ({:.2}s)", label, out.duration);
-                step_results.push(StepResult { label, duration: out.duration });
+                record_step(&results, 0, label, out.duration);
             }
             Ok(out) => handle_failure("slice: 3d_benchy.stl", &out.stdout, &out.stderr),
             Err(e) => handle_failure("slice: 3d_benchy.stl", "", &e.to_string()),
@@ -261,7 +339,7 @@ fn main() {
         let compile_res = run_command(
             "rustc",
             &["-O", "tools/print_guardian.rs", "-o", "tools/print_guardian"],
-            &mut log_file,
+            &log,
             "rustc -O tools/print_guardian.rs -o tools/print_guardian",
         );
         match compile_res {
@@ -276,7 +354,7 @@ fn main() {
         let pg_res = run_command(
             "tools/print_guardian",
             &["target/benchy.vir", "--layer", "all"],
-            &mut log_file,
+            &log,
             "tools/print_guardian target/benchy.vir --layer all",
         );
 
@@ -289,170 +367,152 @@ fn main() {
                 let desc = format!("({} layers, {} collisions)", layers.trim(), collisions.trim());
                 let label = format!("[PASS] print_guardian {}", desc);
                 println!("{:<50} ({:.2}s)", label, out.duration);
-                step_results.push(StepResult { label, duration: out.duration });
+                record_step(&results, 1, label, out.duration);
             }
             Ok(out) => handle_failure("print_guardian", &out.stdout, &out.stderr),
             Err(e) => handle_failure("print_guardian", "", &e.to_string()),
         }
     }
 
-    // Step 2: Viewer JS unit tests
-    let mut js_tests: Vec<PathBuf> = Vec::new();
-    if let Ok(entries) = fs::read_dir("viewer/tests") {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("js") {
-                js_tests.push(path);
+    // Steps 2/3/4c worker (CLAIM-301): the viewer JS suites, the HIL refs test,
+    // and the Lean spec compile are node/rustc/lean work with zero cargo
+    // involvement — they run on a worker thread concurrently with the main
+    // cargo batch below.
+    let small_handle = {
+        let log = Arc::clone(&log);
+        let results = Arc::clone(&results);
+        std::thread::spawn(move || {
+            // Step 2: Viewer JS unit tests
+            let mut js_tests: Vec<PathBuf> = Vec::new();
+            if let Ok(entries) = fs::read_dir("viewer/tests") {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|s| s.to_str()) == Some("js") {
+                        js_tests.push(path);
+                    }
+                }
             }
-        }
-    }
-    js_tests.sort();
+            js_tests.sort();
 
-    let mut viewer_dur = 0.0;
-    let total_viewer_tests = js_tests.len();
-    for test_path in &js_tests {
-        let test_name = test_path.to_string_lossy().to_string();
-        let res = run_command("node", &[&test_name], &mut log_file, &format!("node {}", test_name));
-        match res {
-            Ok(out) if out.success => {
-                viewer_dur += out.duration;
+            let mut viewer_dur = 0.0;
+            let total_viewer_tests = js_tests.len();
+            for test_path in &js_tests {
+                let test_name = test_path.to_string_lossy().to_string();
+                let res = run_command("node", &[&test_name], &log, &format!("node {}", test_name));
+                match res {
+                    Ok(out) if out.success => {
+                        viewer_dur += out.duration;
+                    }
+                    Ok(out) => handle_failure(&format!("viewer_unit_test: {}", test_name), &out.stdout, &out.stderr),
+                    Err(e) => handle_failure(&format!("viewer_unit_test: {}", test_name), "", &e.to_string()),
+                }
             }
-            Ok(out) => handle_failure(&format!("viewer_unit_test: {}", test_name), &out.stdout, &out.stderr),
-            Err(e) => handle_failure(&format!("viewer_unit_test: {}", test_name), "", &e.to_string()),
-        }
-    }
-    let label = format!("[PASS] viewer_unit_tests ({}/{} suites)", total_viewer_tests, total_viewer_tests);
-    println!("{:<50} ({:.2}s)", label, viewer_dur);
-    step_results.push(StepResult { label, duration: viewer_dur });
+            let label = format!("[PASS] viewer_unit_tests ({}/{} suites)", total_viewer_tests, total_viewer_tests);
+            println!("{:<50} ({:.2}s)", label, viewer_dur);
+            record_step(&results, 2, label, viewer_dur);
 
-    // Step 3: HIL reference test
-    let hil_res = run_command(
-        "node",
-        &["tools/hil/hil_refs_test.js"],
-        &mut log_file,
-        "node tools/hil/hil_refs_test.js",
-    );
-    match hil_res {
-        Ok(out) if out.success => {
-            let passed_count = extract_pattern(&out.stdout, "--- ", " passed")
-                .unwrap_or_else(|| "16".to_string());
-            let label = format!("[PASS] hil_refs_test ({}/{} checks)", passed_count.trim(), passed_count.trim());
-            println!("{:<50} ({:.2}s)", label, out.duration);
-            step_results.push(StepResult { label, duration: out.duration });
-        }
-        Ok(out) => handle_failure("hil_refs_test", &out.stdout, &out.stderr),
-        Err(e) => handle_failure("hil_refs_test", "", &e.to_string()),
-    }
-
-    // Step 4: Focused Rust slicer tests
-    let rust_tests = [
-        ("skirt_convex_hull_and_distance", "rust_test: skirt_convex_hull_and_distance"),
-        ("benchy_layer0_no_collisions", "rust_test: benchy_layer0_no_collisions"),
-        ("lean_formal_verification", "rust_test: lean_formal_verification"),
-        ("roof_bridge_and_floor", "rust_test: roof_bridge_and_floor"),
-        ("skin_anchoring", "rust_test: skin_anchoring"),
-    ];
-
-    for (test_bin, test_label) in rust_tests {
-        let res = run_command(
-            "cargo",
-            &["test", "--release", "-p", "tessera-slicer", "--test", test_bin],
-            &mut log_file,
-            &format!("cargo test --release -p tessera-slicer --test {}", test_bin),
-        );
-        match res {
-            Ok(out) if out.success => {
-                let label = format!("[PASS] {}", test_label);
-                println!("{:<50} ({:.2}s)", label, out.duration);
-                step_results.push(StepResult { label, duration: out.duration });
+            // Step 3: HIL reference test
+            let hil_res = run_command(
+                "node",
+                &["tools/hil/hil_refs_test.js"],
+                &log,
+                "node tools/hil/hil_refs_test.js",
+            );
+            match hil_res {
+                Ok(out) if out.success => {
+                    let passed_count = extract_pattern(&out.stdout, "--- ", " passed")
+                        .unwrap_or_else(|| "16".to_string());
+                    let label = format!("[PASS] hil_refs_test ({}/{} checks)", passed_count.trim(), passed_count.trim());
+                    println!("{:<50} ({:.2}s)", label, out.duration);
+                    record_step(&results, 3, label, out.duration);
+                }
+                Ok(out) => handle_failure("hil_refs_test", &out.stdout, &out.stderr),
+                Err(e) => handle_failure("hil_refs_test", "", &e.to_string()),
             }
-            Ok(out) => handle_failure(test_label, &out.stdout, &out.stderr),
-            Err(e) => handle_failure(test_label, "", &e.to_string()),
-        }
-    }
 
-    // Step 4b: Lean↔Rust executable contract bridge (CLAIM-288) — runs the Lean
-    // dump and asserts the Rust mirrors reproduce every pin; skips without a toolchain.
-    let bridge_res = run_command(
-        "cargo",
-        &["test", "--release", "-p", "vectra-cli", "--test", "lean_contract_bridge"],
-        &mut log_file,
-        "cargo test --release -p vectra-cli --test lean_contract_bridge",
-    );
-    match bridge_res {
-        Ok(out) if out.success => {
-            let label = "[PASS] lean_rust_contract_bridge (CLAIM-288 pins)".to_string();
-            println!("{:<50} ({:.2}s)", label, out.duration);
-            step_results.push(StepResult { label, duration: out.duration });
-        }
-        Ok(out) if out.stdout.contains("SKIP: lean_contract_bridge") || out.stderr.contains("SKIP: lean_contract_bridge") => {
-            println!("Note: lean_contract_bridge skipped (no Lean toolchain on this host).");
-        }
-        Ok(out) => handle_failure("lean_rust_contract_bridge", &out.stdout, &out.stderr),
-        Err(e) => handle_failure("lean_rust_contract_bridge", "", &e.to_string()),
-    }
-
-    // Step 4c: Lean 4 formal specification compilation gate
-    let lean_bin = if Path::new("/home/dan/.elan/bin/lean").exists() {
-        "/home/dan/.elan/bin/lean"
-    } else if Path::new("/home/appuser/lean-4.35.0-linux/bin/lean").exists() {
-        "/home/appuser/lean-4.35.0-linux/bin/lean"
-    } else {
-        "lean"
+            // Step 4c: Lean 4 formal specification compilation gate
+            let lean_bin = if Path::new("/home/dan/.elan/bin/lean").exists() {
+                "/home/dan/.elan/bin/lean"
+            } else if Path::new("/home/appuser/lean-4.35.0-linux/bin/lean").exists() {
+                "/home/appuser/lean-4.35.0-linux/bin/lean"
+            } else {
+                "lean"
+            };
+            let lean_res = run_command(
+                lean_bin,
+                &["lean/TesseraSliceSpec.lean"],
+                &log,
+                "lean lean/TesseraSliceSpec.lean",
+            );
+            match lean_res {
+                Ok(out) if out.success => {
+                    let label = "[PASS] lean_formal_specification (16/16 theorems)".to_string();
+                    println!("{:<50} ({:.2}s)", label, out.duration);
+                    record_step(&results, 6, label, out.duration);
+                }
+                Ok(out) => handle_failure("lean_formal_specification", &out.stdout, &out.stderr),
+                Err(e) => {
+                    println!("Note: `lean` not available ({}); skipping formal compilation step.", e);
+                }
+            }
+        })
     };
-    let lean_res = run_command(
-        lean_bin,
-        &["lean/TesseraSliceSpec.lean"],
-        &mut log_file,
-        "lean lean/TesseraSliceSpec.lean",
-    );
-    match lean_res {
-        Ok(out) if out.success => {
-            let label = "[PASS] lean_formal_specification (16/16 theorems)".to_string();
-            println!("{:<50} ({:.2}s)", label, out.duration);
-            step_results.push(StepResult { label, duration: out.duration });
-        }
-        Ok(out) => handle_failure("lean_formal_specification", &out.stdout, &out.stderr),
-        Err(e) => {
-            println!("Note: `lean` not available ({}); skipping formal compilation step.", e);
-        }
-    }
 
-    // Step 4d: perf regression gate (CLAIM-293) — the released audit re-slices the
-    // fixture with the stage ledger on and fails when the whole slice or any pinned
-    // stage exceeds its committed baseline (`tests/perf_baselines/*.json`).
-    let perf_fixture = "tests/fixtures/3d_benchy.stl";
-    if Path::new(perf_fixture).exists() {
-        let res = run_command(
-            "cargo",
-            &[
-                "run",
-                "--release",
-                "-q",
-                "-p",
-                "vectra-cli",
-                "--example",
-                "audit_lean_algorithms",
-                "--features",
-                "lean-profile",
-                "--",
-                perf_fixture,
-                "supportless, fast prototype, structural",
-            ],
-            &mut log_file,
-            "cargo run --release -p vectra-cli --example audit_lean_algorithms --features lean-profile (perf baseline gate)",
-        );
-        match res {
-            Ok(out) if out.success => {
-                let label = "[PASS] perf_regression_baseline (3d_benchy stages + wall)".to_string();
-                println!("{:<50} ({:.2}s)", label, out.duration);
-                step_results.push(StepResult { label, duration: out.duration });
+    // Steps 4 + 4b (CLAIM-301): batched into ONE cargo invocation — a single
+    // compile graph links all six release test binaries in parallel instead of
+    // paying full serial link time per `cargo test` process.
+    let rust_tests = [
+        "skirt_convex_hull_and_distance",
+        "benchy_layer0_no_collisions",
+        "lean_formal_verification",
+        "roof_bridge_and_floor",
+        "skin_anchoring",
+    ];
+    let mut batch_args: Vec<&str> = vec!["test", "--release", "-p", "tessera-slicer", "-p", "vectra-cli"];
+    for test_bin in rust_tests.iter() {
+        batch_args.push("--test");
+        batch_args.push(test_bin);
+    }
+    batch_args.push("--test");
+    batch_args.push("lean_contract_bridge");
+    let batch_res = run_command(
+        "cargo",
+        &batch_args,
+        &log,
+        "cargo test --release -p tessera-slicer -p vectra-cli --test <5 slicer bins> --test lean_contract_bridge (batched)",
+    );
+    match batch_res {
+        Ok(out) if out.success => {
+            let ok_bins = out.stdout.matches("test result: ok.").count();
+            let bridge_skipped = out.stdout.contains("SKIP: lean_contract_bridge")
+                || out.stderr.contains("SKIP: lean_contract_bridge");
+            let label = if bridge_skipped {
+                format!(
+                    "[PASS] rust_tests batch: 5 slicer bins + bridge SKIPPED (no lean toolchain) ({}/6 ok)",
+                    ok_bins
+                )
+            } else {
+                format!(
+                    "[PASS] rust_tests batch: 5 slicer bins + lean_contract_bridge ({}/6 ok)",
+                    ok_bins
+                )
+            };
+            println!("{:<50} ({:.2}s)", label, out.duration);
+            record_step(&results, 4, label, out.duration);
+            if bridge_skipped {
+                println!("Note: lean_contract_bridge skipped (no Lean toolchain on this host).");
             }
-            Ok(out) => handle_failure("perf_regression_baseline", &out.stdout, &out.stderr),
-            Err(e) => handle_failure("perf_regression_baseline", "", &e.to_string()),
         }
-    } else {
-        println!("Note: perf regression gate skipped ({} missing).", perf_fixture);
+        Ok(out) => handle_failure(
+            "rust_tests batch (5 slicer bins + lean_contract_bridge)",
+            &out.stdout,
+            &out.stderr,
+        ),
+        Err(e) => handle_failure(
+            "rust_tests batch (5 slicer bins + lean_contract_bridge)",
+            "",
+            &e.to_string(),
+        ),
     }
 
     // Step 5 (Optional): --lib cargo test
@@ -460,7 +520,7 @@ fn main() {
         let lib_res = run_command(
             "cargo",
             &["test", "-p", "tessera-slicer", "--lib"],
-            &mut log_file,
+            &log,
             "cargo test -p tessera-slicer --lib",
         );
         match lib_res {
@@ -469,7 +529,7 @@ fn main() {
                     .unwrap_or_else(|| "348".to_string());
                 let label = format!("[PASS] rust_test: tessera_slicer_lib ({} tests)", test_count.trim());
                 println!("{:<50} ({:.2}s)", label, out.duration);
-                step_results.push(StepResult { label, duration: out.duration });
+                record_step(&results, 8, label, out.duration);
             }
             Ok(out) => handle_failure("rust_test: tessera_slicer_lib", &out.stdout, &out.stderr),
             Err(e) => handle_failure("rust_test: tessera_slicer_lib", "", &e.to_string()),
@@ -481,20 +541,29 @@ fn main() {
         let smoke_res = run_command(
             "node",
             &["tools/smoke_viewer.cjs"],
-            &mut log_file,
+            &log,
             "node tools/smoke_viewer.cjs",
         );
         match smoke_res {
             Ok(out) if out.success => {
                 let label = "[PASS] headless_smoke: phone + tablet".to_string();
                 println!("{:<50} ({:.2}s)", label, out.duration);
-                step_results.push(StepResult { label, duration: out.duration });
+                record_step(&results, 9, label, out.duration);
             }
             Ok(out) => handle_failure("headless_smoke: phone + tablet", &out.stdout, &out.stderr),
             Err(e) => handle_failure("headless_smoke: phone + tablet", "", &e.to_string()),
         }
     }
 
+    // Join the worker threads (perf gate + viewer/hil/lean) before the summary.
+    if small_handle.join().is_err() {
+        handle_failure("worker: viewer/hil/lean", "", "worker thread panicked");
+    }
+    if perf_handle.join().is_err() {
+        handle_failure("worker: perf gate", "", "worker thread panicked");
+    }
+
+    let step_results = results.lock().unwrap();
     let total_elapsed = suite_start.elapsed().as_secs_f64();
     println!("-----------------------------------------------");
     println!(

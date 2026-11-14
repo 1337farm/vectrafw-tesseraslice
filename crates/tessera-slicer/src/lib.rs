@@ -780,6 +780,99 @@ mod tests {
     }
 
     #[test]
+    fn test_overhang_pillar_collision_gate_pillar_placement_ok() {
+        // LEAN (SlicerSupports.pillarPlacementOK, CLAIM-294): a pillar may not
+        // occupy a layer whose z-span start lies inside solid material.
+        let support = OverhangSupportPass::new_default();
+        let intent = IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.30);
+
+        // Closed floating box z ∈ [10, 12], x/y ∈ [0, 10]: its bottom face is
+        // an overhang (nz = −1); 2 bottom triangles × 4 layers (h = 2 mm,
+        // max_layer = floor(10/2) − 1 = 4, bead z = 2/4/6/8) = 8 pillars.
+        let mut box_mesh = Vec::new();
+        let z_lo = 10.0f64;
+        let z_hi = 12.0f64;
+        let corners: Vec<[f64; 3]> = vec![
+            [0.0, 0.0, z_lo],
+            [10.0, 0.0, z_lo],
+            [10.0, 10.0, z_lo],
+            [0.0, 10.0, z_lo],
+            [0.0, 0.0, z_hi],
+            [10.0, 0.0, z_hi],
+            [10.0, 10.0, z_hi],
+            [0.0, 10.0, z_hi],
+        ];
+        let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
+        let mut push = |a: usize, b: usize, c: usize, out: &mut Vec<QuantizedTriangleMicron>| {
+            out.push(QuantizedTriangleMicron::from_mm(
+                q(corners[a]),
+                q(corners[b]),
+                q(corners[c]),
+                0,
+            ));
+        };
+        // bottom (overhang), top, 4 sides
+        push(0, 2, 1, &mut box_mesh);
+        push(0, 3, 2, &mut box_mesh);
+        push(4, 5, 6, &mut box_mesh);
+        push(4, 6, 7, &mut box_mesh);
+        for (a, b) in [(0usize, 1usize), (1, 2), (2, 3), (3, 0)] {
+            push(a, b, 4 + b, &mut box_mesh);
+            push(a, 4 + b, 4 + a, &mut box_mesh);
+        }
+
+        let mut world_plain = SliceWorld::new();
+        let spawned_plain = support.run_pass(&mut world_plain, &box_mesh, intent, 2.0);
+        assert_eq!(spawned_plain, 8, "no collision: both bottom triangles spawn 4 layers");
+
+        // Closed collision box z ∈ [2, 4] under the pillar columns: blocks the
+        // two z = 2.0 beads (inside material). The collision box's own bottom
+        // face (z = 2, nz = −1) is an overhang but supportMaxLayer(2000, 2000)
+        // = 0, so it spawns nothing. Expected: 8 − 2 = 6.
+        let mut mesh_with_collision = box_mesh.clone();
+        let c2: Vec<[f64; 3]> = vec![
+            [0.0, 0.0, 2.0],
+            [10.0, 0.0, 2.0],
+            [10.0, 10.0, 2.0],
+            [0.0, 10.0, 2.0],
+            [0.0, 0.0, 4.0],
+            [10.0, 0.0, 4.0],
+            [10.0, 10.0, 4.0],
+            [0.0, 10.0, 4.0],
+        ];
+        let mut push2 = |a: usize, b: usize, c: usize, out: &mut Vec<QuantizedTriangleMicron>| {
+            out.push(QuantizedTriangleMicron::from_mm(
+                q(c2[a]),
+                q(c2[b]),
+                q(c2[c]),
+                0,
+            ));
+        };
+        push2(0, 2, 1, &mut mesh_with_collision);
+        push2(0, 3, 2, &mut mesh_with_collision);
+        push2(4, 5, 6, &mut mesh_with_collision);
+        push2(4, 6, 7, &mut mesh_with_collision);
+        for (a, b) in [(0usize, 1usize), (1, 2), (2, 3), (3, 0)] {
+            push2(a, b, 4 + b, &mut mesh_with_collision);
+            push2(a, 4 + b, 4 + a, &mut mesh_with_collision);
+        }
+
+        let mut world_gated = SliceWorld::new();
+        let spawned_gated = support.run_pass(&mut world_gated, &mesh_with_collision, intent, 2.0);
+        assert_eq!(
+            spawned_gated, 6,
+            "collision gate must block exactly the two z = 2.0 beads inside the [2,4] box"
+        );
+        for bead in world_gated.beads.values() {
+            let z = bead.vertices[0].z;
+            assert!(
+                !(z > 2.0 + 1e-9 && z < 4.0 - 1e-9),
+                "no pillar bead may start strictly inside the collision box, got z = {z}"
+            );
+        }
+    }
+
+    #[test]
     fn test_polygon_clipper_shoelace_winding_offset_and_douglas_peucker() {
         let mut square = PolygonContour2D {
             vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],

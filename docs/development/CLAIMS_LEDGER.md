@@ -3782,3 +3782,261 @@ The generator gains more than the merge because its scanline segments are longer
 5. **Gates**: fast gate `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` exit 0 (383 slicer lib + all integration suites green); `tools/verify_suite.rs` compiles standalone (`rustc --edition 2021` exit 0). No slicing code touched: `.vir` bytes are unchanged by construction (no diff under `crates/tessera-slicer`) — benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` therefore still holds.
 **Usage**: `cargo run --release -p vectra-cli --example audit_lean_algorithms --features lean-profile -- tests/fixtures/3d_benchy.stl "supportless, fast prototype, structural"`; re-baseline a deliberate speedup with `--write-baseline tests/perf_baselines/3d_benchy.perf_baseline.json` (and say so in the ledger, with the release measurement that justified it).
 **Depends**: CLAIM-292 (perf log), CLAIM-278 (stage table)
+
+### CLAIM-293: contract-bridge round 2 — SlicerLayers + SlicerSafety + SlicerFuzzySkin executable pins
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/ContractDump.lean`, `lean/contract_pins.golden.txt`, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `crates/tessera-slicer/src/pipeline.rs` (two behavior-identical seams), `docs/development/PLAN_2026-11-13_BRIDGE_ROUND2.md`
+**Description**: Round 2 of the CLAIM-288/290 executable Lean↔Rust bridge covers three more modules. (1) SlicerLayers: `layerCount`/`layerZ` are documented as the exact formulas at pipeline.rs:3674/3680 — extract behavior-identical pub seams `total_layers_for_span`/`layer_cut_plane_z` (CLAIM-289 precedent) and stitch real calls. (2) SlicerSafety: `ad5mEnvelope`/`scalarOk`/`verifySegment` (FW-04 NaN rejection + envelope ranges) ↔ `vectra-safety` `DeterministicSafetyGatekeeper::new_ad5m_default().verify_segment` real calls — NaN vertex Rejected, OOB 221 mm Rejected (0x101), in-envelope Approved. (3) SlicerFuzzySkin: `subDivCount` = max 1 (min 64 ((len+dist/2)/dist)) ↔ the exact production expression at fuzzy_skin.rs:126 (formula mirror; SLC-08 min-1/cap-64 pins). Findings recorded: SlicerIroning Rust uses a half-spacing line offset the Lean model lacks (convention, not a bug); SlicerTravel Lean `dist` is Manhattan while Rust `dist_2d` is Euclidean (structure matches, metric differs). Test/doc-only beyond the two identical seams.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-290 (winding pins), CLAIM-271 (toolchain)
+**Plan**: `docs/development/PLAN_2026-11-13_BRIDGE_ROUND2.md`
+
+#### CLAIM-293 addendum (2026-11-13): round-2 pins executed and verified
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/pipeline.rs` (`total_layers_for_span`/`layer_cut_plane_z` seams; `run_automated_slice_to_packets` calls them — behavior-identical), `lean/ContractDump.lean` (+3 imports, +14 pins), `lean/contract_pins.golden.txt` (70 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`layers_safety_fuzzyskin_pins`)
+**Evidence**:
+1. `lake build` (default target, 18 jobs): exit 0.
+2. `lake env lean --run ContractDump.lean`: exit 0; golden diff empty. New pins: `layerCount_0_4600_228=21`, `layerCount_0_100_400=1`, `layerZ_0_228_0=228`, `layerZ_0_228_20=4788`, `scalarOk` ×3 (none/220/221 → false/true/false), `verifySegment_nan=false`, `verifySegment_oob221=false`, `verifySegment_ok=true`, `subDivCount_2000_500=4`, `subDivCount_100000_100=64`, `subDivCount_400_500=1`, `subPoint_0_100_3_4=75`.
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug + release `1 passed; 0 failed` — real seams (`total_layers_for_span`, `layer_cut_plane_z`), real gatekeeper calls (NaN → Rejected, 221 mm → Rejected, in-envelope → Approved on fresh horizon), exact-expression `subDivCount` mirror (round-half-up `(x+0.5) as i64` matches Lean `(len+dist/2)/dist`).
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5; `--lib pipeline`: 44/44 (seams behavior-identical).
+**Findings recorded** (plan §Findings): ironing half-spacing line offset (convention); travel Manhattan vs Euclidean metric.
+**Depends**: CLAIM-288, CLAIM-290, CLAIM-271
+
+### CLAIM-294: implement the pillarPlacementOK solid-collision gate in run_pass (owner signed off)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `crates/tessera-slicer/src/overhang_support.rs` (gate + 2 seams), `lean/SlicerSupports.lean` (slab pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `docs/development/PLAN_2026-11-13_PILLAR_COLLISION_GATE.md`
+**Description**: Implements the CLAIM-286 spec gate `pillarPlacementOK = pillarOnLayer && !isSolid(l·h)` that run_pass never consulted. `isSolid` is instantiated as column solidity at the pillar's own (cx,cy): even-odd vertical ray-cast against the mesh (same parity family the bridge proved equivalent to Lean's scanline rule). New pub seams `vertical_surface_crossings_z` (sorted crossing z-values, near-vertical triangles skipped, edge-inclusive 2-D containment) and `model_solid_at_z` (count strictly above z+1e-9, odd = solid); run_pass computes crossings once per overhang triangle (O(T)) and skips layers whose bead z-span start (l+1)·h — the CLAIM-289 convention mapping of Lean's l·h — sits inside material (O(log T) per layer). Signed-off behavior change: pillar counts can only shrink; .vir output changes for overhang-above-solid models. Lean side gains pillarPlacementOK pins with a solid-interval isSolid (slab [6,8) mm) reproducible by a real mesh; the bridge test replaces the synthetic formula mirror with the real seams and adds an end-to-end run_pass gate proof (floating box 8 pillars → 6 with a collision box blocking exactly the z=2.0 beads).
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-286 (spec gate), CLAIM-289 (seam precedent + layer convention), CLAIM-288 (bridge)
+**Plan**: `docs/development/PLAN_2026-11-13_PILLAR_COLLISION_GATE.md`
+
+#### CLAIM-294 addendum (2026-11-13): collision gate executed and verified
+**Status**: VERIFIED
+**Files**: `crates/tessera-slicer/src/overhang_support.rs` (seams `vertical_surface_crossings_z`/`model_solid_at_z` + gate in `run_pass`), `lean/ContractDump.lean` (+3 slab pins), `lean/contract_pins.golden.txt` (73 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (real-seam stitches + `collision_box_mesh`), `crates/tessera-slicer/src/lib.rs` (`test_overhang_pillar_collision_gate_pillar_placement_ok`)
+**Evidence**:
+1. `lake build` (default target, 18 jobs): exit 0; `ContractDump` golden diff empty. New slab pins: `pillarPlacementOK_slab6to8_10000_2000_3=false`, `_2=true`, `_4=true` (half-open slab [6,8) mm, boundary = air — matches the strictly-above ray-cast convention exactly).
+2. `cargo test -p vectra-cli --test lean_contract_bridge`: debug + release `1 passed; 0 failed` — real seams: closed box z∈[6,8] is solid exactly inside (boundary air); `pillarPlacementOK` slab pins reproduced by real geometry; synthetic-pin composition retained.
+3. `cargo test -p tessera-slicer --lib`: **384/384** including the new end-to-end gate proof — floating box (bottom face overhang, h=2 mm) spawns 8 pillars; adding a closed collision box z∈[2,4] blocks exactly the two z=2.0 beads → 6; no bead starts strictly inside material.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5.
+**Perf note**: crossings computed once per overhang triangle (O(T)) and sorted; per-layer gate query is O(log T) (`partition_point`). No per-layer O(T) rescan.
+**Depends**: CLAIM-286, CLAIM-289, CLAIM-288
+
+### CLAIM-295: SlicerExport `.vir` model repair (two-format restatement) + bridge round 3 (Spline/Export/Adaptive)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerExport.lean` (restated), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `docs/development/PLAN_2026-11-13_VIR_MODEL_REPAIR.md`
+**Description**: Bridge round-3 survey found a genuine model bug: `SlicerExport.lean` is a chimera of the two coexisting `.vir` container formats in `vir_container.rs` and matches NEITHER end-to-end — it takes the stream format's 64-byte header (with `layer_index_offset`), 64-byte layer entries and packets-then-table order, but `VirWriter`'s 132-byte records and 8-byte footer. The CLI's actual export path (`vectra-cli/src/lib.rs:372`) uses `VirWriter` (header 24, entry 32, record 132, footer 8, table-then-packets); the stream format uses 128-byte packets and no footer. No Rust reader/writer produces the modeled shape. Fix: restate SlicerExport as two explicit formats — indexed (`containerSizeIndexed = 24 + L·32 + P·132 + 8`, benchy pin restated) and stream (`containerSizeStream = 64 + P·128 + L·64`, `layerIndexOffsetStream = 64 + P·128`) — and pin both against real Rust calls: the `VIR_*` consts, end-to-end `VirWriter::finish().len()` (2 layers + 3 packets = 492 B) and `VirStreamContainerWriter::finish().len()` (576 B) + `header.layer_index_offset` (448). Also pins `quinticEval` ↔ `eval_position`/`horner6` (real call, u = 0/1/2), `beadWidth` ↔ the exact flatten expression (`.clamp(0.05, 2.5)` mirror, incl. the 84000/228 → 368 case), and `clampHeight` ↔ `.clamp()`. Lean-model-only repair; no Rust container changes.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-293 (round 2), CLAIM-271 (toolchain)
+**Plan**: `docs/development/PLAN_2026-11-13_VIR_MODEL_REPAIR.md`
+
+#### CLAIM-295 addendum (2026-11-13): two-format model + bridge round 3 executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerExport.lean` (restated: indexed + stream formats), `lean/ContractDump.lean` (+3 imports, +24 pins), `lean/contract_pins.golden.txt` (97 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`export_spline_adaptive_pins` + roots +3), this ledger, `WORK_LOG.md`
+**Evidence** (all exit codes from this session):
+1. `lake build SlicerExport SlicerSpline SlicerAdaptive ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 24 new pin lines (73 → 97), no drift on existing pins.
+2. New Lean pins all match the Rust ground truth exactly: `virIndexedHeaderSize=24`, `virIndexedLayerEntrySize=32`, `virPacketPayloadSize=108`, `virPacketRecordSize=132`, `virFooterSize=8`, `virStreamHeaderSize=64`, `virStreamPacketSize=128`, `virStreamLayerEntrySize=64`, `containerSizeIndexed_2_3=492`, `containerSizeStream_2_3=576`, `layerIndexOffsetStream_3=448`, `acceptHeader_good=true`/`_badMagic=false`/`_badVersion=false`; `quinticEval_3_1_4_1_5_9` u=0→3, u=1→23, u=2→397; `beadWidth` 84000/228→368, 100000/228→438, 1000000/228→2500 (clamp), 1000/228→50 (clamp); `clampHeight` 368→368, 10→50, 5000→2500.
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. New stitches are real calls: `VIR_*` consts, end-to-end `VirWriter` (2 layers/3 packets → `finish().len()==492`, `VirReader::open` + `layer_count`/`packet_count`/`verify`), end-to-end `VirStreamContainerWriter` (→ 576 B, `VirStreamContainerReader::open`, `header().layer_index_offset==448`), `eval_position` (Horner p(0)/p(1)/p(2)), beadWidth and clampHeight mirrors. One test bug found and fixed during bring-up: hand-built `VectraIrQuinticSplinePacket`s need `seal()` before push or `VirReader::verify()` correctly rejects the CRCs.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-export --lib`: 32/32.
+**Finding (recorded)**: the old SlicerExport model was a chimera (stream header/entry/order + indexed record/footer) matching no real writer; both real formats are now separately modeled and pinned end-to-end. Lean-model-only repair — no Rust container code changed.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-271
+
+### CLAIM-296: SlicerGcode bridge round 4 — parser-invariant pins via real `load_gcode` (no gcode writer exists)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerGcode.lean` (docstring repair + 4 new pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (+ dev-dep on `vectra-layer-viz`), `docs/development/PLAN_2026-11-13_GCODE_BRIDGE.md`
+**Description**: Round-4 survey finding: SlicerGcode's docstring claims to model "the `.gcode` writer in `vectra-cli`" but **no gcode writer exists anywhere in the workspace** — the only Rust counterpart is the `vectra-layer-viz` `load_gcode` parser (layers created on Z change; `;LAYER_CHANGE`/`;Z:` markers ignored by the parser; E values not retained in `Seg`). Restate the docstring to parser invariants, add concrete pins reproducible by the real parser (Z marks [200,400,600] strictly increasing; duplicate-Z malformed; cumulative-E non-decreasing; decreasing-E rejected), and bridge them: real `load_gcode` call on a generated well-formed program, parsed Z sequence vs the Lean pin, layer-count parity (`;LAYER_CHANGE` count == parsed layers, the `filterMap_lineZ_count` analog), malformed duplicate-Z tolerance recorded as parser-merges/Lean-flags consistency.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-295 (round 3)
+**Plan**: `docs/development/PLAN_2026-11-13_GCODE_BRIDGE.md`
+
+#### CLAIM-296 addendum (2026-11-13): gcode parser-invariant bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerGcode.lean` (docstring repaired + 4 new pins), `lean/ContractDump.lean` (+1 import, +4 pins), `lean/contract_pins.golden.txt` (101 lines), `crates/vectra-cli/Cargo.toml` (dev-dep `vectra-layer-viz`), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`gcode_parser_invariant_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerGcode ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 4 new pin lines (97 → 101): `gcode_z_pin_cube=true`, `gcode_z_pin_dup=false`, `gcode_e_pin_bridge=true`, `gcode_e_pin_decreasing=false`.
+2. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real call: `load_gcode` on a generated well-formed program (3 layers z=0.2/0.4/0.6, cumulative E +0.05/move) → `layers.len()==3`, parsed Z (µm) == [200, 400, 600], `;LAYER_CHANGE` count == parsed layers (the `filterMap_lineZ_count` analog), mirrored `zStrictlyIncreasing`/`eNonDecreasing` match the Lean pins; duplicate-Z program parses to 2 layers (parser merges) while Lean flags the program malformed — documented tolerance, consistent.
+3. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p vectra-layer-viz --lib`: 19/19 (parser untouched).
+**Findings (recorded)**: (a) NO `.gcode` writer exists in the workspace — SlicerGcode's old docstring was wrong; the only counterpart is the `load_gcode` parser. (b) The parser's own `cube_gcode()` fixture violates `eNonDecreasing` (E drops across the closed loop) — fixture gap, not a parser bug. (c) Parser ignores the `;LAYER_CHANGE`/`;Z:` markers and creates layers on Z change; E values are not retained in `Seg`, so E-monotonicity is pinned as a generator contract (golden + mirror), not parser-observable.
+**Depends**: CLAIM-288, CLAIM-295
+
+### CLAIM-297: SlicerAdhesion bridge round 5 — skirt/brim offset conventions resolved (brim half-width restatement)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerAdhesion.lean` (brimOffset restated + 10 new pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`adhesion_offset_pins`), `docs/development/PLAN_2026-11-13_ADHESION_BRIDGE.md`
+**Description**: Resolves the recorded "SlicerAdhesion skirt/brim offset conventions not fully verified" open item. Survey: (1) skirt VERIFIED matching — `generate_skirt` places loop `i` at `D + 0.5·W + i·W`, exactly Lean's `skirtOffset (D+0.5·W) W i`; (2) brim genuine model bug — `generate_brim` places loop `i`'s centerline at `(i + 0.5)·W`, Lean modeled `i·W` (half-width offset, same family as the ironing half-spacing finding); restate `brimOffset line half i = i·line + half` with `half = W/2` and the width bound as the outer-edge bound (division-free); (3) print-order phases VERIFIED — `print_order_rank` gives Skirt=1/Raft=2/Brim=3/Perimeter=5, exactly `adhesionPhase`; (4) raft implemented as a 3-tier sacrificial raft, richer than the membership-only Lean model — documented abstraction gap. Bridge: real `generate_skirt`/`generate_brim` calls on a 100×100 rect with per-loop bbox expansion (µm) matched to the Lean pins, plus real `print_order_rank` calls for the phase pins.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-296, CLAIM-290
+**Plan**: `docs/development/PLAN_2026-11-13_ADHESION_BRIDGE.md`
+
+#### CLAIM-297 addendum (2026-11-13): adhesion offset bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerAdhesion.lean` (brimOffset restated + 10 new pins), `lean/ContractDump.lean` (+1 import, +10 pins), `lean/contract_pins.golden.txt` (111 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`adhesion_offset_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerAdhesion ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 10 new pin lines (101 → 111): skirt loops 4210/4630/5050, brim centerlines 210/630/1050, phases 1/2/3/5.
+2. Lean compile notes: no Mathlib in this Lakefile — `ring` unavailable; the outer-edge bound uses `Int.mul_le_mul_of_nonneg_right` + `Int.sub_mul`/`Int.one_mul` + omega.
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `generate_skirt` on a 100×100 rect (D=4.0, W=0.42, 3 loops) → per-loop bbox offsets exactly [4210, 4630, 5050] µm; `generate_brim` (3 loops) → centerlines exactly [210, 630, 1050] µm (the `(i+0.5)·W` convention); `print_order_rank("Adhesion::Skirt"/"Raft::Base"/"Adhesion::Brim"/"Perimeter::OuterWall")` = 1/2/3/5.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-slicer --lib`: 384/384.
+**Test bring-up finding (recorded)**: with the AD5M default `mouse_ear_radius_mm = 4.0`, the brim corner deflection swallows the entire corner region of a 100×100 rect (every offset-polygon corner vertex lies within the ear circle and is relocated onto the ear+offset circle), so loop bboxes are NOT clean offsets under the default config. The bridge config zeroes the radius to isolate the pure offset convention; the ear logic is CoolingFinPass territory and untested here. Skirt is unaffected (no ear logic in `generate_skirt`).
+**Depends**: CLAIM-288, CLAIM-296, CLAIM-290
+
+### CLAIM-298: SlicerVariableWidth bridge round 6 — thin-region gate, residual gap, full `modulate_bead_widths` call
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerVariableWidth.lean` (thinRegion/residualGap defs + 15 pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`variable_width_pins`), `docs/development/PLAN_2026-11-13_VARIABLE_WIDTH_BRIDGE.md`
+**Description**: Bridges the last three unbridged `variable_width.rs` seams. Ground truth: `is_thin_region(T) = T ∈ [2·w_min, 2·w_max]` (defaults [0.5, 1.3] mm); `residual_gap_width(T) = Some(T − 2·w_nom)` iff the gap ∈ [w_min, w_max]; `compute_local_thickness` = min distance to any contour edge; `modulate_bead_widths` modulates only thin vertices to `(min_dist·0.5).clamp(w_min, w_max)`. Correspondence: a slot of width S gives min_dist = S/2, so the modulated width is the corridor width (S/4) clamped — Lean's `modulate`. Bridge: real `is_thin_region`/`residual_gap_width` calls, and the FULL real `modulate_bead_widths` call on single-vertex beads in slots S = 1.2/2.0/2.4 mm (→ 300/500/600 µm, the last reproducing the existing corridor_pin value) plus S = 3.0 mm where the gate leaves the anomalous 999 width untouched.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-290, CLAIM-297
+**Plan**: `docs/development/PLAN_2026-11-13_VARIABLE_WIDTH_BRIDGE.md`
+
+#### CLAIM-298 addendum (2026-11-13): variable-width bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerVariableWidth.lean` (thinRegion/residualGap defs + 2 theorems + 15 pins), `lean/ContractDump.lean` (+1 import, +15 pins), `lean/contract_pins.golden.txt` (126 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`variable_width_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerVariableWidth ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 15 new pin lines (111 → 126).
+2. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `is_thin_region` at 0.5/0.499/1.3/1.301/1.5 (regime [0.5, 1.3] mm exact); `residual_gap_width` at 1.2→(some 300)/1.0→none/1.75→none/1.4→(some 500); FULL `modulate_bead_widths` on single-vertex beads in slots 1.2/2.0/2.4 mm → 300/500/600 µm (slot 2.4 reproduces the corridor_pin value 600), and slot 3.0 mm leaves the anomalous 999 µm width untouched (the gate is real); clamp envelope with the real pass fields at 100/800/400 µm → 250/650/400.
+3. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-slicer --lib`: 384/384.
+**Finding (recorded)**: f64 boundary hazard — at T = 1.15 mm the gap `1.15 − 0.9 = 0.24999999999999989` lands a hair below `w_min`, so the real `residual_gap_width` returns `None` while the exact µm-integer model says `some 250`. The Lean model is right in exact arithmetic; the discrepancy is pure f64 representation at the exact range boundary. Test values chosen off-boundary (T = 1.2), and the boundary behavior is documented here as the convention: exact-integer model defines intent, f64 implementation may differ by 1 ULP at boundaries.
+**Depends**: CLAIM-288, CLAIM-290, CLAIM-297
+
+### CLAIM-299: SlicerIroning bridge round 7 — half-spacing restatement, top-layer gate, serpentine, time budget
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerIroning.lean` (ironingLinePos/Count restated + isTopLayer/serpentineDir/ironingBeadHeight/budget defs + pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`ironing_pins`), `docs/development/PLAN_2026-11-13_IRONING_BRIDGE.md`
+**Description**: Resolves the CLAIM-293 recorded item "ironing half-spacing line offset (convention, skipped)" as a **genuine model bug**, same class as the CLAIM-297 brim fix. Ground truth `generate_ironing_passes` lays lines at `min_c + 0.5·s + i·s` while `c < max_c` (strict); the old Lean model had positions `i·s` and count `ceil(w/s)` — the count differs at half-multiple widths (w=150µm, s=100µm: real 1, old 2). Restated with the `(s, half)` signature; added the missing seams as real-call pins: `is_top_layer` (terminal-layer gate), serpentine direction alternation, flow-ratio bead height (`h·r/100`), and `apply_time_budget` (prefix within `L_budget = v·cap·A`; exact bridge pin 10×10 mm face → 30 of 100 beads kept at a 300 mm budget).
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-297
+**Plan**: `docs/development/PLAN_2026-11-13_IRONING_BRIDGE.md`
+
+#### CLAIM-299 addendum (2026-11-13): ironing bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerIroning.lean` (restated ironingLinePos/Count + isTopLayer/serpentineDir/ironingBeadHeight/budgetLen/keptCount + 6 theorems + 5 pin theorems), `lean/ContractDump.lean` (+1 import, +19 pins), `lean/contract_pins.golden.txt` (145 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`ironing_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerIroning` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 19 new pin lines (126 → 145): counts 400/100/1/1/0/0, positions 50/350, isTop false/false/true/true/false, serpentine 1/−1/1, beadHeight 20, budget 300, kept 30.
+2. Lean compile notes: `by_contra` is NOT available in core Lean 4 (Mathlib tactic) — the count-bound theorem was restructured as a direct `Int.ediv_lt_iff_lt_mul` rewrite (`rw [hiff]` on the negated goal) + omega; `Int.lt_toNat : m < n.toNat ↔ ↑m < n` is the clean toNat bridge (no hypothesis needed).
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `generate_ironing_passes` (raster_angle 0, 10×10 mm square) → exactly 100 lines at y ≈ 100+(0.5+i)·0.1 (half-offset lattice, tol 2e-3 mm for the cos_f32² scale), serpentine +x/−x verified, width 0.10 / height 0.02 / z 10.0; `apply_time_budget` → 30 of 100 beads kept at L = 303 mm; `is_top_layer` ×5; `estimate_time_s(400) = 200`.
+**Finding (recorded)**: the exact model predicts 30 beads kept at L = 300 mm (⌊300/10⌋), but the real call keeps **29** — each real segment is 10·cos_f32(0)² ≈ 10.000072 mm, so 30 segments exceed the 300 mm budget by 2.2 µm. Same exact-vs-float boundary class as the CLAIM-298 f64 hazard; the bridge pins the off-boundary budget (A = 101 mm² → 30 kept in both models) and asserts the A = 100 boundary behavior explicitly. This closes the last recorded CLAIM-293 "ironing half-spacing offset convention" item as a genuine model bug, now fixed.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-297
+
+### CLAIM-300: SlicerTravel bridge round 8 — squared-Euclidean metric restatement, order-lock, real planner pins
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerTravel.lean` (distSq restatement + orderLocked/sharesOrderLock + pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`travel_planner_pins`), `docs/development/PLAN_2026-11-13_TRAVEL_BRIDGE.md`
+**Description**: Resolves the last recorded CLAIM-293 item "travel Manhattan-vs-Euclidean metric (convention, skipped)" as a **genuine model bug**: `travel_planner.rs` `dist_2d` is Euclidean while the Lean model used Manhattan. Restated to the exact µm² **squared-Euclidean** metric `distSq` (no Real/sqrt without Mathlib): every argmin decision is invariant under squaring, so NN decisions pin exactly; the 2-opt sum comparison is the one non-equivalent construct (squared metric conservative) — recorded convention. Also restated §4 order-lock to the real prefix semantics (`is_order_locked`/`shares_order_lock`: Skin::/Perimeter::/Bridge::) and pinned the real planner end-to-end: NN serpentine orientations, retraction/wipe accounting, locked Skin chain traversed whole.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-299
+**Plan**: `docs/development/PLAN_2026-11-13_TRAVEL_BRIDGE.md`
+
+#### CLAIM-300 addendum (2026-11-13): travel bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerTravel.lean` (distSq restatement + orderLocked/sharesOrderLock + 6 theorems + 4 pin theorems), `lean/ContractDump.lean` (+1 import, +15 pins), `lean/contract_pins.golden.txt` (160 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`travel_planner_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerTravel` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 15 new pin lines (145 → 160): distSq 25/50/25, pathLen 300/1400, two-opt terms 1/1/10000/10000, order locks true/true/true/false, shares true/false.
+2. Lean compile notes: `String.take` does NOT kernel-reduce in core Lean 4 (Slice/memcmp internals) — `decide`/`rfl` both fail on string-prefix pins; modeled role tags as `List Char` prefixes (decides cleanly) and documented the bridge-side string behavior. `by_contra` unavailable (core); left-nested `Or` after `simp only [Bool.or_eq_true, ...]` breaks `rcases` with a dependent-elimination error — used `Or.imp` + inner `rcases` instead. `pathLen` unfolding via `show` (match on literal lists whnf-reduces).
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `plan_layer_travel_from` on a 4-bead 40 mm ladder from (5,−10) → exact NN order with nearest-endpoint orientations as-is/flipped/as-is/flipped (exact f64 tie at √125 resolved forward), optimized travel 120 mm vs initial 3·√1700 (real reduction), 3 retractions each with a wipe move (6 travel moves), 0 Z-hops, and the tour is 2-opt stable; 3 consecutive `Skin::Monotonic` beads form ONE chain unit preserving bead order and internal orientation (the real `is_order_locked`/`shares_order_lock` prefix semantics), followed by the free infill bead.
+**Finding (recorded)**: `eval_total_travel` counts every consecutive-bead gap INCLUDING chain-internal ones (2 × √125 inside the Skin chain) — the report's travel length is a bead-gap sum, not a unit-gap sum; retractions fire on chain-internal gaps too (3, not 1). Recorded as the report semantics. The 2-opt squared-metric conservatism (squared sum can miss Euclidean-accepted swaps) is documented in `SlicerTravel.lean` as the model convention. This closes the LAST recorded CLAIM-293 convention item — every Lean module now has either a verified bridge or an explicitly documented convention.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-299
+
+### CLAIM-301: verify-suite speed loop iteration 1 — batched cargo tests, isolated lean-profile target dir, step overlap
+
+**Status: CLAIMED (plan-first, 2026-11-13)**
+
+Owner directive: run the full scraping, time it, identify faster flows, test them,
+re-run until fastest, cycle on loop. Baseline measured: `./tools/verify_suite`
+default mode = 117.78s wall, 11/11 PASS.
+
+Root causes (measured):
+1. 5 slicer test bins linked SERIALLY (one cargo invocation each, 5.96–13.14s each
+   despite millisecond test bodies). Batch into one cargo invocation → parallel
+   linking (measured warm: 12.75s for all 5 + bridge).
+2. Perf gate `cargo run --features lean-profile` thrashes the shared cargo cache
+   (feature unification invalidates the plain-feature graph both ways; measured
+   49.73s in-suite vs 1.58s actual audit exec). Fix: isolated
+   `CARGO_TARGET_DIR=target/perf` + direct binary exec (warm rebuild 0.5s).
+3. Non-cargo steps (viewer 0.61s, HIL 0.07s, lean spec 2.25s) and the perf build
+   (separate cargo lock) can overlap the main cargo batch via threads.
+
+Plan: `docs/development/PLAN_2026-11-13_VERIFY_SUITE_SPEED.md`. Guards: no audited
+slicer code touched; gate semantics unchanged; --lib/--smoke/--slice preserved.
+
+#### CLAIM-301 addendum (2026-11-13): suite speed loop iters 1+2 executed and verified
+
+**Status: VERIFIED**
+
+Measured results (default mode, `./tools/verify_suite`, LEAN_BIN set):
+
+| config | wall | result |
+|---|---|---|
+| baseline (pre-change) | 117.78s | 11/11 PASS |
+| iter 1: batched cargo tests + isolated `target-perf` + thread overlap | 13.59s | 6/6 PASS |
+| iter 2: compiled `contractdump` exe + mtime freshness skip | **8.00s** | 6/6 PASS |
+
+14.7× faster. `--lib` mode verified: 7/7 PASS, 8.61s (lib 384 tests in 0.67s warm).
+
+Changes:
+- `tools/verify_suite.rs`: steps 4+4b batched into ONE cargo invocation (parallel
+  linking of 6 release test binaries; skip-marker detection preserved); step 4d
+  builds the lean-profile audit example into isolated `CARGO_TARGET_DIR=target-perf`
+  on a worker thread (separate cargo lock → true parallelism with the batch) and
+  execs `target-perf/release/examples/audit_lean_algorithms` directly; viewer/HIL/
+  lean-spec run on a second worker thread; log file shared via `Arc<Mutex<File>>`;
+  fail-fast semantics unchanged (`handle_failure` exits from any thread).
+- `lean/lakefile.lean`: new `@[default_target] lean_exe contractdump` (native dump
+  exe; output byte-identical to `lean --run`, verified by diff against golden).
+- `crates/vectra-cli/tests/lean_contract_bridge.rs`: execs the compiled dump exe
+  (20ms) instead of `lean --run` interpretation (5.4s); skips the ~2.9s warm
+  `lake build` sweep when the exe is newer than every `.lean` source + lakefile +
+  toolchain pin (`lean_sources_older_than`); falls back to build+interp otherwise.
+- `tools/README.md` §0 rewritten for the new flows; `.gitignore` gains `target-perf/`.
+
+Findings:
+- The old suite's 49.73s perf gate was ~48s of REPEATED feature-unification
+  rebuild: `cargo run --features lean-profile` in the shared `target/` invalidates
+  the plain-feature graph, so plain test steps rebuild afterwards too. The
+  isolated target dir eliminates the thrash in BOTH directions (warm perf rebuild
+  0.5s; audit exec 1.58–1.64s).
+- Test bodies are milliseconds (direct binary exec 13ms); serial per-test cargo
+  invocations paid 5.96–13.14s each in release linking. Batched warm: 7.82s for
+  all six bins including the bridge.
+- Bridge test body was 8.41s = lake build 2.9s + `lean --run` interpretation
+  5.4s; compiled exe execs in 20ms with byte-identical pins. Freshness-skip path
+  verified in both directions (0.02s fresh / 3.01s after `touch` of a source).
+
+Remaining critical path (next loop iterations, diminishing returns): ~4.3s of real
+test bodies (benchy_layer0 2.27s, roof 0.90s, lean_formal 0.69s) + ~3.5s cargo
+fingerprint overhead on the batch. Perf gate exec 1.6s and lean spec 2.5s are fully
+hidden under the batch.
+
+Exit codes: rustc compile 0; suite default 6/6 exit 0 (13.59s iter 1, 8.00s iter 2);
+suite --lib 7/7 exit 0; bridge release+debug exit 0; golden diff clean.
+
+#### CLAIM-301 addendum 2 (2026-11-13): loop iteration 3 — content-hash freshness fix
+
+The mtime-based freshness check had a real flaw: lake fingerprints by CONTENT, so
+a bare `touch` of a .lean source left the check permanently stale (2.9s lake sweep
+every run) while a content edit was correctly caught. Replaced with an FNV-1a
+content hash over all `.lean` sources + lakefile + toolchain pin, stored in a
+sidecar (`lean/.lake/build/bin/contractdump.sources-hash`, gitignored via
+`lean/.lake/`). Verified all four paths:
+- no sidecar → build path 3.01s, hash written
+- fresh → 0.02s
+- `touch` (content unchanged) → 0.02s (flaw fixed)
+- real content edit → rebuild 4.75s; revert → rebuild 4.76s; pins still == golden
+
+**Final warm wall: 5.12s / 6/6 PASS (repeat runs 4.95s, 5.23s) — 23× faster than
+the 117.78s baseline.** Batch = 4.98s (≈4.3s real test bodies + 0.65s cargo
+overhead); viewer/HIL/lean-spec/perf fully hidden under it. Loop converged for the
+warm state: the residual is genuine verification work (benchy_layer0 2.2s slicing,
+roof 0.9s, lean_formal 0.7s, skirt 0.4s) plus irreducible cargo fingerprint cost.
+
+Exit codes: bridge release green (all four freshness paths), suite 6/6 exit 0 ×3.

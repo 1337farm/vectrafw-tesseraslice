@@ -1007,7 +1007,6 @@ where
         {
             let next_layer = ring_front + ring.len();
             let z_next = z_min_mm + (next_layer as f64 + 1.0) * h_mm;
-            let mut segs = Vec::with_capacity(horizon.active_indices.len());
             let segs = stage(Stage::MeshSlice, || {
                 horizon.advance_and_slice_into(triangles, z_next, &mut plane_segs);
                 // swap: take the filled buffer, hand back an empty one for next plane

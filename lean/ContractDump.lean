@@ -2,6 +2,17 @@ import SlicerMotion
 import SlicerSupports
 import SlicerInfill
 import SlicerWallWinding
+import SlicerLayers
+import SlicerSafety
+import SlicerFuzzySkin
+import SlicerExport
+import SlicerSpline
+import SlicerAdaptive
+import SlicerGcode
+import SlicerAdhesion
+import SlicerVariableWidth
+import SlicerIroning
+import SlicerTravel
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -20,6 +31,10 @@ Regenerate the golden file:
   lake build && lake env lean --run ContractDump.lean > contract_pins.golden.txt
 -/
 def sampleSolid : Int → Bool := fun s => decide (0 ≤ s ∧ s < 10)
+
+def splinePin : Quintic :=
+  { c := fun i => match i with
+    | 0 => 3 | 1 => 1 | 2 => 4 | 3 => 1 | 4 => 5 | 5 => 9 | _ => 0 }
 
 def main : IO Unit := do
   -- SlicerMotion: kinematic core (fixed point ×1000)
@@ -41,6 +56,9 @@ def main : IO Unit := do
   IO.println s!"pillarOnLayer_5000_228_21={pillarOnLayer 5000 228 21}"
   IO.println s!"pillarPlacementOK_solid6000_10000_2000_3={pillarPlacementOK (fun z => decide (z = 6000)) 10000 2000 3}"
   IO.println s!"pillarPlacementOK_solid6000_10000_2000_2={pillarPlacementOK (fun z => decide (z = 6000)) 10000 2000 2}"
+  IO.println s!"pillarPlacementOK_slab6to8_10000_2000_3={pillarPlacementOK (fun z => decide (6000 ≤ z ∧ z < 8000)) 10000 2000 3}"
+  IO.println s!"pillarPlacementOK_slab6to8_10000_2000_2={pillarPlacementOK (fun z => decide (6000 ≤ z ∧ z < 8000)) 10000 2000 2}"
+  IO.println s!"pillarPlacementOK_slab6to8_10000_2000_4={pillarPlacementOK (fun z => decide (6000 ≤ z ∧ z < 8000)) 10000 2000 4}"
   -- SlicerInfill: scanline even-odd parity and bridge spans
   IO.println s!"insideByParity_0_10_20_30_x-1={insideByParity [0, 10, 20, 30] (-1)}"
   IO.println s!"insideByParity_0_10_20_30_x5={insideByParity [0, 10, 20, 30] 5}"
@@ -83,3 +101,115 @@ def main : IO Unit := do
   IO.println s!"winding_clampOffset_neg2={clampOffset (-2) 1 4}"
   IO.println s!"winding_clampOffset_3={clampOffset 3 1 4}"
   IO.println s!"winding_reverseCcwRect_area2={signedArea2 ([(0, 0), (4, 0), (4, 4), (0, 4)] : List (Int × Int)).reverse}"
+  -- SlicerLayers: layer count and cut planes (integer microns)
+  IO.println s!"layerCount_0_4600_228={layerCount 0 4600 228}"
+  IO.println s!"layerCount_0_100_400={layerCount 0 100 400}"
+  IO.println s!"layerZ_0_228_0={layerZ 0 228 0}"
+  IO.println s!"layerZ_0_228_20={layerZ 0 228 20}"
+  -- SlicerSafety: FW-04 NaN rejection + AD5M envelope gatekeeper
+  IO.println s!"scalarOk_0_220_none={scalarOk 0 220 none}"
+  IO.println s!"scalarOk_0_220_some220={scalarOk 0 220 (some 220)}"
+  IO.println s!"scalarOk_0_220_some221={scalarOk 0 220 (some 221)}"
+  IO.println s!"verifySegment_nan={verifySegment ad5mEnvelope {x0 := some 10, y0 := some 10, z0 := some 0, x1 := none, y1 := some 10, z1 := some 0, hotendC := some 200, bedC := some 60, flow := some 500}}"
+  IO.println s!"verifySegment_oob221={verifySegment ad5mEnvelope {x0 := some 221, y0 := some 10, z0 := some 0, x1 := some 20, y1 := some 10, z1 := some 0, hotendC := some 200, bedC := some 60, flow := some 500}}"
+  IO.println s!"verifySegment_ok={verifySegment ad5mEnvelope {x0 := some 10, y0 := some 10, z0 := some 0, x1 := some 20, y1 := some 10, z1 := some 0, hotendC := some 200, bedC := some 60, flow := some 500}}"
+  -- SlicerFuzzySkin: SLC-08 subdivision guard (min 1, cap 64)
+  IO.println s!"subDivCount_2000_500={subDivCount 2000 500}"
+  IO.println s!"subDivCount_100000_100={subDivCount 100000 100}"
+  IO.println s!"subDivCount_400_500={subDivCount 400 500}"
+  IO.println s!"subPoint_0_100_3_4={subPoint 0 100 3 4}"
+  -- SlicerExport: .vir container two-format layout (CLAIM-295)
+  IO.println s!"virIndexedHeaderSize={VIR_INDEXED_HEADER_SIZE}"
+  IO.println s!"virIndexedLayerEntrySize={VIR_INDEXED_LAYER_ENTRY_SIZE}"
+  IO.println s!"virPacketPayloadSize={VIR_PACKET_PAYLOAD_SIZE}"
+  IO.println s!"virPacketRecordSize={VIR_PACKET_RECORD_SIZE}"
+  IO.println s!"virFooterSize={VIR_FOOTER_SIZE}"
+  IO.println s!"virStreamHeaderSize={VIR_STREAM_HEADER_SIZE}"
+  IO.println s!"virStreamPacketSize={VIR_STREAM_PACKET_SIZE}"
+  IO.println s!"virStreamLayerEntrySize={VIR_STREAM_LAYER_ENTRY_SIZE}"
+  IO.println s!"containerSizeIndexed_2_3={containerSizeIndexed 2 3}"
+  IO.println s!"containerSizeStream_2_3={containerSizeStream 2 3}"
+  IO.println s!"layerIndexOffsetStream_3={layerIndexOffsetStream 3}"
+  IO.println s!"acceptHeader_good={acceptHeader VIR_MAGIC 1}"
+  IO.println s!"acceptHeader_badMagic={acceptHeader (VIR_MAGIC + 1) 1}"
+  IO.println s!"acceptHeader_badVersion={acceptHeader VIR_MAGIC 2}"
+  -- SlicerSpline: quintic Horner evaluation + bead-width clamp
+  IO.println s!"quinticEval_3_1_4_1_5_9_u0={quinticEval splinePin 0}"
+  IO.println s!"quinticEval_3_1_4_1_5_9_u1={quinticEval splinePin 1}"
+  IO.println s!"quinticEval_3_1_4_1_5_9_u2={quinticEval splinePin 2}"
+  IO.println s!"beadWidth_84000_228={beadWidth 84000 228 50 2500}"
+  IO.println s!"beadWidth_100000_228={beadWidth 100000 228 50 2500}"
+  IO.println s!"beadWidth_1000000_228={beadWidth 1000000 228 50 2500}"
+  IO.println s!"beadWidth_1000_228={beadWidth 1000 228 50 2500}"
+  -- SlicerAdaptive: adaptive layer-height clamp
+  IO.println s!"clampHeight_50_2500_368={clampHeight 50 2500 368}"
+  IO.println s!"clampHeight_50_2500_10={clampHeight 50 2500 10}"
+  IO.println s!"clampHeight_50_2500_5000={clampHeight 50 2500 5000}"
+  -- SlicerGcode: well-formed program invariants (CLAIM-296, load_gcode parser)
+  IO.println s!"gcode_z_pin_cube={zStrictlyIncreasing [200, 400, 600]}"
+  IO.println s!"gcode_z_pin_dup={zStrictlyIncreasing [200, 400, 400]}"
+  IO.println s!"gcode_e_pin_bridge={eNonDecreasing [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600]}"
+  IO.println s!"gcode_e_pin_decreasing={eNonDecreasing [12, 5]}"
+  -- SlicerAdhesion: skirt/brim offsets + print-order phases (CLAIM-297)
+  IO.println s!"skirtOffset_4210_420_0={skirtOffset 4210 420 0}"
+  IO.println s!"skirtOffset_4210_420_1={skirtOffset 4210 420 1}"
+  IO.println s!"skirtOffset_4210_420_2={skirtOffset 4210 420 2}"
+  IO.println s!"brimOffset_420_210_0={brimOffset 420 210 0}"
+  IO.println s!"brimOffset_420_210_1={brimOffset 420 210 1}"
+  IO.println s!"brimOffset_420_210_2={brimOffset 420 210 2}"
+  IO.println s!"adhesionPhase_skirt={adhesionPhase 1}"
+  IO.println s!"adhesionPhase_raft={adhesionPhase 2}"
+  IO.println s!"adhesionPhase_brim={adhesionPhase 3}"
+  IO.println s!"adhesionPhase_part={adhesionPhase 5}"
+  -- SlicerVariableWidth: thin gate + residual gap + modulate (CLAIM-298)
+  IO.println s!"thinRegion_250_650_500={thinRegion 250 650 500}"
+  IO.println s!"thinRegion_250_650_499={thinRegion 250 650 499}"
+  IO.println s!"thinRegion_250_650_1300={thinRegion 250 650 1300}"
+  IO.println s!"thinRegion_250_650_1301={thinRegion 250 650 1301}"
+  IO.println s!"thinRegion_250_650_1500={thinRegion 250 650 1500}"
+  IO.println s!"residualGap_1200={residualGap 450 250 650 1200}"
+  IO.println s!"residualGap_1000={residualGap 450 250 650 1000}"
+  IO.println s!"residualGap_1750={residualGap 450 250 650 1750}"
+  IO.println s!"residualGap_1400={residualGap 450 250 650 1400}"
+  IO.println s!"variableMod_slot1200={modulate { width := 300, wMin := 250, wMax := 650 }}"
+  IO.println s!"variableMod_slot2000={modulate { width := 500, wMin := 250, wMax := 650 }}"
+  IO.println s!"variableMod_slot2400={modulate { width := 600, wMin := 250, wMax := 650 }}"
+  IO.println s!"clampBead_250_650_100={clampBead { width := 400, wMin := 250, wMax := 650 } 100}"
+  IO.println s!"clampBead_250_650_800={clampBead { width := 400, wMin := 250, wMax := 650 } 800}"
+  IO.println s!"clampBead_250_650_400={clampBead { width := 400, wMin := 250, wMax := 650 } 400}"
+  -- SlicerIroning: half-spacing lattice + gates (CLAIM-299)
+  IO.println s!"ironingCount_40000_100_50={ironingLineCount 40000 100 50}"
+  IO.println s!"ironingCount_10000_100_50={ironingLineCount 10000 100 50}"
+  IO.println s!"ironingCount_150_100_50={ironingLineCount 150 100 50}"
+  IO.println s!"ironingCount_51_100_50={ironingLineCount 51 100 50}"
+  IO.println s!"ironingCount_50_100_50={ironingLineCount 50 100 50}"
+  IO.println s!"ironingCount_0_100_50={ironingLineCount 0 100 50}"
+  IO.println s!"ironingPos_100_50_0={ironingLinePos 100 50 0}"
+  IO.println s!"ironingPos_100_50_3={ironingLinePos 100 50 3}"
+  IO.println s!"isTop_0_10={isTopLayer 0 10}"
+  IO.println s!"isTop_8_10={isTopLayer 8 10}"
+  IO.println s!"isTop_9_10={isTopLayer 9 10}"
+  IO.println s!"isTop_0_1={isTopLayer 0 1}"
+  IO.println s!"isTop_0_0={isTopLayer 0 0}"
+  IO.println s!"serpentine_0={serpentineDir 0}"
+  IO.println s!"serpentine_1={serpentineDir 1}"
+  IO.println s!"serpentine_2={serpentineDir 2}"
+  IO.println s!"ironingBeadHeight_200_10={ironingBeadHeight 200 10}"
+  IO.println s!"ironingBudget_20_15={budgetLen 20 15}"
+  IO.println s!"ironingKept_300_10={keptCount 300 10}"
+  -- SlicerTravel: squared-Euclidean metric + order lock (CLAIM-300)
+  IO.println s!"distSq_0_0_3_4={distSq (0, 0) (3, 4)}"
+  IO.println s!"distSq_0_0_1_7={distSq (0, 0) (1, 7)}"
+  IO.println s!"distSq_0_0_5_0={distSq (0, 0) (5, 0)}"
+  IO.println s!"travelPathLen_line={pathLen (0, 0) [(10, 0), (20, 0), (30, 0)]}"
+  IO.println s!"travelPathLen_reversed={pathLen (0, 0) [(30, 0), (10, 0), (20, 0)]}"
+  IO.println s!"twoOptGain_ac={distSq (0, 0) (1, 0)}"
+  IO.println s!"twoOptGain_bd={distSq (100, 0) (101, 0)}"
+  IO.println s!"twoOptGain_ab={distSq (0, 0) (100, 0)}"
+  IO.println s!"twoOptGain_cd={distSq (1, 0) (101, 0)}"
+  IO.println s!"orderLocked_skin={orderLocked ['S', 'k', 'i', 'n', ':', ':', 'M', 'o', 'n']}"
+  IO.println s!"orderLocked_perimeter={orderLocked ['P', 'e', 'r', 'i', 'm', 'e', 't', 'e', 'r', ':', ':', 'O', 'u', 't']}"
+  IO.println s!"orderLocked_bridge={orderLocked ['B', 'r', 'i', 'd', 'g', 'e', ':', ':', 'S', 'p']}"
+  IO.println s!"orderLocked_infill={orderLocked ['I', 'n', 'f', 'i', 'l', 'l', ':', ':', 'G']}"
+  IO.println s!"sharesLock_skin_skin={sharesOrderLock skinTag skinTag}"
+  IO.println s!"sharesLock_skin_perimeter={sharesOrderLock skinTag perimeterTag}"
