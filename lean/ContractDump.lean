@@ -13,6 +13,7 @@ import SlicerAdhesion
 import SlicerVariableWidth
 import SlicerIroning
 import SlicerTravel
+import SlicerBridging
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -254,3 +255,13 @@ def main : IO Unit := do
   -- Exact radial deflection (3-4-5 → radius 10) and the 90° bisector sum.
   IO.println s!"deflect_345={deflectPt 3 4 0 0 5 10}"
   IO.println s!"earBisector_90={earBisectorSum (-1, 0) (0, -1)}"
+
+  -- SlicerBridging: bridge-scan chord lattice (CLAIM-304). The design-doc Q5
+  -- fallback doubles the sample step; the lattice model pins the effective
+  -- formulas that `bridging.rs::collect_bridge_spans_indexed` mirrors in f64.
+  IO.println s!"chordSampleStep_420={chordSampleStep 420}"
+  IO.println s!"chordSampleStep_100={chordSampleStep 100}"
+  IO.println s!"chordNumSamples_10000_420={chordNumSamples 10000 420}"
+  IO.println s!"chordNumSamples_840_420={chordNumSamples 840 420}"
+  IO.println s!"chordNumSamples_100_420={chordNumSamples 100 420}"
+  IO.println s!"chordDs_10000_420={chordDs 10000 420}"

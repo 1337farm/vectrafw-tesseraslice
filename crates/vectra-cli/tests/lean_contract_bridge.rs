@@ -111,6 +111,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerVariableWidth",
         "SlicerIroning",
         "SlicerTravel",
+        "SlicerBridging",
     ];
     // CLAIM-301: skip the ~2.9 s warm `lake build` fingerprint sweep entirely
     // when the compiled dump exe is newer than every Lean source (incl. the
@@ -262,6 +263,7 @@ fn test_lean_rust_contract_bridge() {
     adhesion_offset_pins(&pins);
     raft_pins(&pins);
     mouse_ear_pins(&pins);
+    bridging_lattice_pins(&pins);
     variable_width_pins(&pins);
     ironing_pins(&pins);
     travel_planner_pins(&pins);
@@ -1168,6 +1170,50 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
 /// `CoolingFinPass::ad5m_default()` while the deflection target radius comes
 /// from `AdhesionConfig.mouse_ear_radius_mm` — dual sources that happen to
 /// agree at the default 4.0 mm.
+/// Bridge-scan chord lattice (CLAIM-304): Lean `chordSampleStep` /
+/// `chordNumSamples` / `chordDs` (SlicerBridging) ↔ the f64 formulas in
+/// `bridging.rs::collect_bridge_spans_indexed`. The design-doc Q5 fallback
+/// doubles the base step `((spacing_mm * 0.5).max(0.10))`, the lattice count
+/// floors `chord_len / step` with a 2-sample floor, and the realized pitch is
+/// `chord_len / num_samples` (Lean floors to milli-mm; f64 truncation agrees).
+fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
+    // Effective step: base step doubled, 0.20 mm floor (milli-mm on the Lean side).
+    let effective_step =
+        |spacing_mm: f64| (spacing_mm * 0.5).max(0.10) * 2.0;
+    assert_eq!(
+        pin_int(pins, "chordSampleStep_420"),
+        420,
+        "spacing 0.42 mm → step 0.42 mm"
+    );
+    assert_eq!(
+        pin_int(pins, "chordSampleStep_100"),
+        200,
+        "0.10 mm floor doubled → 0.20 mm"
+    );
+    assert_eq!((effective_step(0.42) * 1000.0).round() as i64, 420);
+    assert_eq!((effective_step(0.1) * 1000.0).round() as i64, 200);
+
+    // Lattice count: floor(chord_len / step), at least 2 samples.
+    let num_samples =
+        |chord_len_mm: f64, spacing_mm: f64| {
+            (chord_len_mm / effective_step(spacing_mm)).max(2.0) as i64
+        };
+    assert_eq!(pin_int(pins, "chordNumSamples_10000_420"), 23);
+    assert_eq!(pin_int(pins, "chordNumSamples_840_420"), 2, "exact 2-step chord");
+    assert_eq!(pin_int(pins, "chordNumSamples_100_420"), 2, "2-sample floor");
+    assert_eq!(num_samples(10.0, 0.42), 23);
+    assert_eq!(num_samples(0.84, 0.42), 2);
+    assert_eq!(num_samples(0.1, 0.42), 2);
+
+    // Realized pitch ds = chord_len / num_samples.
+    assert_eq!(pin_int(pins, "chordDs_10000_420"), 434);
+    assert_eq!(
+        (10.0 / 23.0 * 1000.0) as i64,
+        434,
+        "f64 truncation matches the Int floor"
+    );
+}
+
 fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
     // Lean-side milli-threshold pins (earCorner / earDeflects / deflectPt /
     // earBisectorSum from contract_pins.golden.txt).

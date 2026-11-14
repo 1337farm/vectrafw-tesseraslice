@@ -4178,3 +4178,70 @@ constant even-odd parity ⇒ state machine emits nothing; core-only), and lands
 per the owner's direct-push approval.
 
 Plan: `docs/development/PLAN_2026-11-14_D1_CHORD_SKIP_LANDING.md`.
+
+**CLAIM-304 VERIFIED addendum (2026-11-14)**
+
+**Outcome: the exact chord skip is falsified by measurement; the design-doc's
+sanctioned step-2 fallback landed instead (with a CSR band index), via direct
+master push per owner approval. PR #46 is left open for the owner to close
+(merge blocked for this session); an evidence comment was posted.**
+
+1. **PR #46 review**: the soundness argument for `chord_parity_is_constant`
+   held (band superset ⊇ chord segment, strict orientation tests, state
+   machine emits nothing for a constant chord), but the PR's OWN property test
+   failed: `chord_parity_is_constant([45,5],[48,8])` expected `Some(false)`
+   and returned `None` — the rect edge endpoint (40,0) lies exactly on the
+   chord's infinite LINE (t = −5/3, outside the segment) and the near-contact
+   bail tested line-distance, not segment-distance. Fixed by slab-restricting
+   the d1/d2 bail (projection t ∈ [0,1]); all true-intersection cases still
+   bail. (Fix later removed with the feature; recorded for the PR author.)
+2. **Measured A/B kills the skip** (release-instrumented `audit_lean_algorithms`,
+   benchy): master bridge spans min 149.69 ms + index 2.59 ms ≈ 152.3 ms total;
+   branch with skip 157.8–158.9 ms — net-negative. Temporary `no_std` atomic
+   counters: chords = 204,330, skipped = 22,398 (**11% fire rate**), candidate
+   edge visits 6.2 M (× 4 orientation tests each) vs ~8.9 M saved 1-test
+   parity predicate evals. The design premise "crossing-free chords dominate"
+   is false: bridge chords are anchored in previous-layer walls and nearly
+   always cross edges. Third reverted exact attempt for this stage (design-doc
+   precedent).
+3. **CSR band index** (two-pass counting sort → `band_slices`/`band_edges`
+   flat arrays): index build 2.6 → 2.0 ms; band_h sweep 512/1024/2048/4096 all
+   converge to ~150–154 ms spans (the earlier 130 ms at 1024 was build/query
+   cost canceling). No exact index lever pays; CSR kept as a strict
+   improvement (cache-friendly, allocation-free queries).
+4. **Sanctioned fallback landed**: chord sample step doubled
+   (`sample_step * 2.0` inside the loop, 0.20 mm floor) — bridge spans
+   **150 → 96 ms min-of-3 (−36%)**, stage share 31% → 22.9%. Transitions are
+   detected ≤ 1 step late per side (Lean `transitionDetectedWithinOneCell`):
+   spans overestimate ≤ 2·step, sag ∝ L⁴ bounded; output change documented.
+5. **Lean artifact** `lean/SlicerBridging.lean` (new module, lakefile root 17):
+   `chordSampleStep`/`chordNumSamples`/`chordDs` + theorems `chord_step_ge_200`,
+   `chord_num_samples_ge_2`, `transitionDetectedWithinOneCell` (omega),
+   `chord_lattice_pins` (decide, 6 conjuncts), `chord_ds_mul_bound`
+   (`2·ds ≤ len`; core-only: `Int.ediv_mul_le` + `Int.ediv_nonneg` +
+   `Int.mul_le_mul_of_nonneg_right` + `Int.mul_comm` + omega — no
+   `Int.div_le_div_right` in core). Zero sorry.
+6. **Contract pins**: golden 192 → 198 (6 added lines: step 420→420,
+   step 100→200, numSamples 10000/420→23, 840/420→2, 100/420→2,
+   ds 10000/420→434); new `bridging_lattice_pins` stitch mirrors the exact
+   f64 formulas (`((spacing_mm * 0.5).max(0.10)) * 2.0`,
+   `(chord_len / step).max(2.0) as usize`, `chord_len / num_samples`) and the
+   f64↔Int truncation agreement; `SlicerBridging` added to the bridge roots.
+7. **Output delta**: benchy `.vir` 10,161,808 → 10,161,940 bytes (+132 B),
+   **filament identical (4.69 m / 14.00 g)**; new md5
+   `ea0a39af6b1a737944a750fa61df4703` (old `24ca14d8638cfadb1bb98e6eb56f7b0b`);
+   calibration cube byte-identical (re-verified after committing branch work —
+   an earlier invalid A/B was caught and redone).
+8. **Gates**: `lake build SlicerBridging` + full `lake build` exit 0 (zero
+   sorry); rebased onto master `2b36e24` (stale merge-base `35826cf` found and
+   fixed; PR #46's ledger entry collided with master's CLAIM-293 — resolved to
+   master's numbering, this work is CLAIM-304 per the plan commit); lib
+   384/384; bridge debug (3.01s) + release (0.02s) green;
+   `lean_formal_verification` 5/5; `verify_suite` 6/6;
+   `LEAN-PERF-REGRESSION PASS checked_stages=30` with `bridge spans`
+   actual 111.9–112.5 ms vs limit 285.87 ms; `LEAN-ALGO-AUDIT PASS
+   (0 violations)`.
+9. **Future candidate (not landed)**: sorted-crossing fast path for angle-0
+   horizontal chords (~25% of samples, est. ~12% stage gain) — noted for a
+   later claim; `contour stitching` (156 ms) is now the largest instrumented
+   pass.
