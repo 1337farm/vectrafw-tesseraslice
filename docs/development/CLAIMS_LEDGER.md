@@ -3886,3 +3886,13 @@ The generator gains more than the merge because its scanline segments are longer
 4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-slicer --lib`: 384/384.
 **Test bring-up finding (recorded)**: with the AD5M default `mouse_ear_radius_mm = 4.0`, the brim corner deflection swallows the entire corner region of a 100×100 rect (every offset-polygon corner vertex lies within the ear circle and is relocated onto the ear+offset circle), so loop bboxes are NOT clean offsets under the default config. The bridge config zeroes the radius to isolate the pure offset convention; the ear logic is CoolingFinPass territory and untested here. Skirt is unaffected (no ear logic in `generate_skirt`).
 **Depends**: CLAIM-288, CLAIM-296, CLAIM-290
+
+### CLAIM-298: SlicerVariableWidth bridge round 6 — thin-region gate, residual gap, full `modulate_bead_widths` call
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerVariableWidth.lean` (thinRegion/residualGap defs + 15 pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`variable_width_pins`), `docs/development/PLAN_2026-11-13_VARIABLE_WIDTH_BRIDGE.md`
+**Description**: Bridges the last three unbridged `variable_width.rs` seams. Ground truth: `is_thin_region(T) = T ∈ [2·w_min, 2·w_max]` (defaults [0.5, 1.3] mm); `residual_gap_width(T) = Some(T − 2·w_nom)` iff the gap ∈ [w_min, w_max]; `compute_local_thickness` = min distance to any contour edge; `modulate_bead_widths` modulates only thin vertices to `(min_dist·0.5).clamp(w_min, w_max)`. Correspondence: a slot of width S gives min_dist = S/2, so the modulated width is the corridor width (S/4) clamped — Lean's `modulate`. Bridge: real `is_thin_region`/`residual_gap_width` calls, and the FULL real `modulate_bead_widths` call on single-vertex beads in slots S = 1.2/2.0/2.4 mm (→ 300/500/600 µm, the last reproducing the existing corridor_pin value) plus S = 3.0 mm where the gate leaves the anomalous 999 width untouched.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-290, CLAIM-297
+**Plan**: `docs/development/PLAN_2026-11-13_VARIABLE_WIDTH_BRIDGE.md`
