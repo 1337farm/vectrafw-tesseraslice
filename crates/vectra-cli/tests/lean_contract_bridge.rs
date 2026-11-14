@@ -260,6 +260,7 @@ fn test_lean_rust_contract_bridge() {
     export_spline_adaptive_pins(&pins);
     gcode_parser_invariant_pins(&pins);
     adhesion_offset_pins(&pins);
+    raft_pins(&pins);
     variable_width_pins(&pins);
     ironing_pins(&pins);
     travel_planner_pins(&pins);
@@ -1075,6 +1076,83 @@ fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
         print_order_rank("Perimeter::OuterWall") as i64,
         pin_int(pins, "adhesionPhase_part")
     );
+}
+
+/// `SlicerAdhesion` raft (CLAIM-302) ↔ the real `AdhesionPass::generate_raft`
+/// (adhesion.rs:347): 3-tier serpentine lattice over the margin-expanded bbox —
+/// Base (along X, 800/300 µm, spacing 2500), Interface (along Y, 500/250,
+/// spacing 1000), Surface (along X, 400/200, spacing 380) — INCLUSIVE upper
+/// bound (`c ≤ max`, unlike ironing's strict `<`), z stack 300/550/750 µm,
+/// model offset 750 µm + air gap. Closes the CLAIM-297 "membership-only raft
+/// model" gap: the Lean §3 restatement now matches the real generator exactly.
+fn raft_pins(pins: &BTreeMap<String, String>) {
+    let pass = AdhesionPass::new(AdhesionConfig {
+        ..Default::default() // raft_margin_mm 5.0, raft_air_gap_mm 0.15
+    });
+    let square = rect(0.0, 0.0, 10.0, 10.0);
+    let (beads, model_offset) = pass.generate_raft(std::slice::from_ref(&square), 0.0);
+
+    // Tier counts (µm pins / lattice arithmetic: 8 / 20 / 53).
+    let count_tag = |tag: &str| beads.iter().filter(|b| b.role_tag == tag).count();
+    assert_eq!(count_tag("Raft::Base"), pin_int(pins, "raftBaseCount") as usize, "base tier line count");
+    assert_eq!(count_tag("Raft::Interface"), pin_int(pins, "raftIfaceCount") as usize, "interface tier line count");
+    assert_eq!(count_tag("Raft::Surface"), pin_int(pins, "raftSurfCount") as usize, "surface tier line count");
+
+    // Per-tier z, width, height (µm pins / 1000 → mm, 1e-9).
+    let um = |key: &str| pin_int(pins, key) as f64 / 1000.0;
+    for (tag, zk, wk, hk) in [
+        ("Raft::Base", "raftZBase", "raftBaseW", "raftBaseH"),
+        ("Raft::Interface", "raftZIface", "raftIfaceW", "raftIfaceH"),
+        ("Raft::Surface", "raftZSurf", "raftSurfW", "raftSurfH"),
+    ] {
+        let tier: Vec<_> = beads.iter().filter(|b| b.role_tag == tag).collect();
+        assert!(!tier.is_empty());
+        for b in &tier {
+            for v in &b.vertices {
+                assert!((v.z - um(zk)).abs() < 1e-9, "{tag} z {} vs {}", v.z, um(zk));
+                assert!((v.width_mm - um(wk)).abs() < 1e-9, "{tag} width");
+                assert!((v.height_mm - um(hk)).abs() < 1e-9, "{tag} height");
+            }
+        }
+    }
+
+    // Serpentine: base line 0 runs min→max (+x), line 1 max→min (−x).
+    let base: Vec<_> = beads.iter().filter(|b| b.role_tag == "Raft::Base").collect();
+    assert!(base[0].vertices[0].x < base[0].vertices[1].x, "base line 0 +x");
+    assert!(base[1].vertices[0].x > base[1].vertices[1].x, "base line 1 −x");
+    assert_eq!(pin_int(pins, "raftSerp0"), 1);
+    assert_eq!(pin_int(pins, "raftSerp1"), -1);
+
+    // Last counted line positions (inclusive bound: line 7 at 12900 µm; the
+    // next would be 15400 > 15000).
+    assert_eq!(
+        (base[7].vertices[0].y * 1000.0).round() as i64,
+        pin_int(pins, "raftBaseLast"),
+        "base last line y (µm)"
+    );
+    let iface: Vec<_> = beads.iter().filter(|b| b.role_tag == "Raft::Interface").collect();
+    assert_eq!(
+        (iface[19].vertices[0].x * 1000.0).round() as i64,
+        pin_int(pins, "raftIfaceLast"),
+        "interface last line x (µm)"
+    );
+    let surf: Vec<_> = beads.iter().filter(|b| b.role_tag == "Raft::Surface").collect();
+    assert_eq!(
+        (surf[52].vertices[0].y * 1000.0).round() as i64,
+        pin_int(pins, "raftSurfLast"),
+        "surface last line y (µm)"
+    );
+
+    // Model z-offset: 750 µm stack + 150 µm air gap = 900 µm.
+    assert!(
+        (model_offset - um("raftModelOffset")).abs() < 1e-9,
+        "model z offset {model_offset} vs {}",
+        um("raftModelOffset")
+    );
+
+    // Empty contours: no beads, zero offset (adhesion.rs early return).
+    let (empty, empty_offset) = pass.generate_raft(&[], 0.0);
+    assert!(empty.is_empty() && empty_offset == 0.0, "empty contour set");
 }
 
 /// `SlicerVariableWidth` (CLAIM-298) ↔ the real `VariableWidthWallPass` seams

@@ -66,24 +66,134 @@ theorem brim_width_bounded (line half brim : Int) (hline : line > 0)
     rw [Int.sub_mul, Int.one_mul]
   omega
 
-/-! ## 3. Raft -/
+/-! ## 3. Raft — explicit 3-tier serpentine lattice (CLAIM-302)
 
-/-- Raft layer `l` exists iff `l < raftLayers`. -/
-def raftLayer (raftLayers : Nat) (l : Nat) : Bool := decide (l < raftLayers)
+Restates the old membership-only model (`raftLayer l := l < raftLayers`) as the
+concrete lattice built by adhesion.rs `generate_raft`: three serpentine raster
+tiers over the margin-expanded bbox — Base (along X, w 800 µm, h 300 µm,
+spacing 2500 µm), Interface (along Y, 500/250/1000), Surface (along X,
+400/200/380). Lines sit at `min + half + i·spacing` with an INCLUSIVE upper
+bound (`while c ≤ max` — unlike ironing's strict `<`), and the model prints
+`0.75 mm + airGap` above the bed.
+-/
 
-/-- Raft layers are contiguous from the bed (layer 0). -/
-theorem raft_layers_contiguous_from_bed (raftLayers l : Nat) (hl : l < raftLayers) :
-    raftLayer raftLayers 0 = true := by
-  unfold raftLayer
-  simp
+/-- Tier dimensions (µm): (width, height, spacing) per tier. -/
+def raftBaseDims : Int × Int × Int := (800, 300, 2500)
+def raftIfaceDims : Int × Int × Int := (500, 250, 1000)
+def raftSurfDims : Int × Int × Int := (400, 200, 380)
+
+/-- Line coordinate of raster line `i` in a tier: half-width offset into the
+    span, then every `spacing` (µm fixed point). -/
+def raftLinePos (minC half spacing : Int) (i : Nat) : Int :=
+  minC + half + (i : Int) * spacing
+
+/-- Number of raster lines in a tier: `start + i·spacing ≤ max` (inclusive),
+    i.e. `⌊(max − start) / spacing⌋ + 1` when `max ≥ start`, else 0. -/
+def raftLineCount (minC maxC half spacing : Int) : Nat :=
+  Int.toNat (if maxC - (minC + half) < 0 then 0 else (maxC - (minC + half)) / spacing + 1)
+
+/-- Raster lines strictly increase with the index (positive spacing). -/
+theorem raft_lines_strictly_increasing (minC half spacing : Int) (hs : 0 < spacing)
+    {i j : Nat} (hij : i < j) :
+    raftLinePos minC half spacing i < raftLinePos minC half spacing j := by
+  unfold raftLinePos
+  have hij' : (i : Int) < (j : Int) := by omega
+  have h := Int.mul_lt_mul_of_pos_right hij' hs
   omega
 
-/-- No raft above the raft top. -/
-theorem no_raft_above_top (raftLayers l : Nat) (hl : raftLayers ≤ l) :
-    raftLayer raftLayers l = false := by
-  unfold raftLayer
-  simp
+/-- Every counted line stays within the (inclusive) span bound. -/
+theorem raft_line_within_span (minC maxC half spacing : Int) (hs : 0 < spacing)
+    (hspan : minC + half ≤ maxC) (i : Nat) (hi : i < raftLineCount minC maxC half spacing) :
+    raftLinePos minC half spacing i ≤ maxC := by
+  unfold raftLineCount at hi
+  rw [if_neg (by omega : ¬ (maxC - (minC + half) < 0))] at hi
+  have hi' : (i : Int) < (maxC - (minC + half)) / spacing + 1 := Int.lt_toNat.mp hi
+  unfold raftLinePos
+  have hle : ((maxC - (minC + half)) / spacing) * spacing ≤ maxC - (minC + half) :=
+    Int.ediv_mul_le _ (by omega)
+  have him : ((i : Int) + 1) * spacing
+      ≤ ((maxC - (minC + half)) / spacing + 1) * spacing :=
+    Int.mul_le_mul_of_nonneg_right (by omega) (by omega)
+  have hexpA : ((i : Int) + 1) * spacing = (i : Int) * spacing + spacing := by
+    rw [Int.add_mul, Int.one_mul]
+  have hexp : ((maxC - (minC + half)) / spacing + 1) * spacing
+      = ((maxC - (minC + half)) / spacing) * spacing + spacing := by
+    rw [Int.add_mul, Int.one_mul]
+  have h0 : 0 ≤ (i : Int) * spacing := Int.mul_nonneg (by omega) (by omega)
   omega
+
+/-- The line just past the count would exceed the span (count is maximal). -/
+theorem raft_line_below_count (minC maxC half spacing : Int) (hs : 0 < spacing)
+    (hspan : minC + half ≤ maxC) (i : Nat) (hi : raftLineCount minC maxC half spacing ≤ i) :
+    maxC < raftLinePos minC half spacing i := by
+  have hle : (raftLineCount minC maxC half spacing : Int) ≤ (i : Int) := by
+    exact_mod_cast hi
+  unfold raftLineCount at hle
+  rw [if_neg (by omega : ¬ (maxC - (minC + half) < 0))] at hle
+  have hself := Int.self_le_toNat ((maxC - (minC + half)) / spacing + 1)
+  have hq1 : ((maxC - (minC + half)) / spacing + 1 : Int) ≤ (i : Int) := by omega
+  have hlt : (maxC - (minC + half)) / spacing < (i : Int) := by omega
+  have hiff := Int.ediv_lt_iff_lt_mul (a := maxC - (minC + half)) (b := (i : Int))
+    (c := spacing) (by omega)
+  rw [hiff] at hlt
+  unfold raftLinePos
+  omega
+
+/-- Serpentine direction of raster line `i`: +1 rightward on even lines,
+    −1 (flipped) on odd lines (adhesion.rs `flip = !flip` per line). -/
+def raftSerpentineDir (i : Nat) : Int := if i % 2 = 0 then 1 else -1
+
+theorem raft_serpentine_alternates (i : Nat) :
+    raftSerpentineDir i + raftSerpentineDir (i + 1) = 0 := by
+  unfold raftSerpentineDir
+  by_cases h : i % 2 = 0
+  · have h1 : (i + 1) % 2 = 1 := by omega
+    simp [h, h1]
+  · have h0 : i % 2 = 1 := by omega
+    have h1 : (i + 1) % 2 = 0 := by omega
+    simp [h0, h1]
+
+/-- Z stack (µm above the bed): base top 300, interface 550, surface 750. -/
+def raftZBase (bed : Int) : Int := bed + 300
+def raftZIface (bed : Int) : Int := raftZBase bed + 250
+def raftZSurf (bed : Int) : Int := raftZIface bed + 200
+
+/-- The model lifts by the full raft stack plus the air gap (µm):
+    300 + 250 + 200 + airGap (adhesion.rs `model_z_offset_mm`). -/
+def raftModelZOffset (airGap : Int) (_bed : Int) : Int := 750 + airGap
+
+theorem raft_model_offset_composition (airGap bed : Int) :
+    raftModelZOffset airGap bed
+      = raftZSurf bed - bed + airGap := by
+  unfold raftModelZOffset raftZSurf raftZIface raftZBase
+  omega
+
+/-- Empty contour set: no raft, no offset (adhesion.rs early return). -/
+def raftEmptyContours (n : Nat) : Bool := decide (n = 0)
+
+theorem raft_empty_no_beads (n : Nat) (h : n = 0) :
+    raftEmptyContours n = true := by
+  unfold raftEmptyContours
+  simp [h]
+
+/-- Executable pins (CLAIM-302): 10×10 mm square at [0,10000]² µm, margin 5000
+    ⇒ bbox [−5000, 15000]. Base start −4600 count 8; interface start −4750
+    count 20; surface start −4800 count 53; z stack 300/550/750; model offset
+    900 with the default 150 µm air gap. -/
+theorem raft_tier_pins :
+    raftLineCount (-5000) 15000 400 2500 = 8
+    ∧ raftLineCount (-5000) 15000 250 1000 = 20
+    ∧ raftLineCount (-5000) 15000 200 380 = 53
+    ∧ raftZBase 0 = 300
+    ∧ raftZIface 0 = 550
+    ∧ raftZSurf 0 = 750
+    ∧ raftModelZOffset 150 0 = 900
+    ∧ raftSerpentineDir 0 = 1
+    ∧ raftSerpentineDir 1 = -1
+    ∧ raftLinePos (-5000) 400 2500 7 = 12900
+    ∧ raftLinePos (-5000) 250 1000 19 = 14250
+    ∧ raftLinePos (-5000) 200 380 52 = 14960 := by
+  decide
 
 /-! ## 4. Print order: adhesion precedes part walls -/
 
