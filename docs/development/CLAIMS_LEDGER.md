@@ -1069,3 +1069,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-14
 **Author**: AUTO
 **Files**: AGENTS.md,docs/CLAIM_PROTOCOL.md
+
+### VERIFICATION: CLAIM-310 on 2026-11-14
+**Note**: Convention encoded in persistent docs: AGENTS.md operating principles gains 'Deliver on main, upstream' (default branch main; pull requests DISABLED repo-wide; integration cannot open them; final delivery = direct push to origin/main with fast gate green + owner approval per batch; vibe/* task branches are WIP/parallel-staking only); docs/CLAIM_PROTOCOL.md step 4 and the automation reference now state the staking/record push lands directly on origin/main and that running claim.sh from a main checkout IS the merge. Proven this session: CLAIM-309 housekeeping branch was fast-forward-merged by direct push (030bb44..a87acc7) and CLAIM-310 itself was staked and recorded on main via tools/claim.sh with clean first-attempt pushes.
+**Verified**: true
