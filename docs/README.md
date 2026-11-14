@@ -17,6 +17,7 @@
 
 ### Development
 - [Claims Ledger](development/CLAIMS_LEDGER.md) - Append-only work claims (query/append via [claims_cli](CLAIMS_CLI.md))
+- [Claim Protocol](CLAIM_PROTOCOL.md) - Mandatory claim-staking ritual (stake/record/push, yield rules) + `tools/claim.sh` automation
 - [Work Log](development/WORK_LOG.md) - Team coordination / dated implementation log
 - [Implementation Plan](development/IMPLEMENTATION_PLAN.md) - Fix 10 high-impact defects
 - [Implementation Summary](development/IMPLEMENTATION_SUMMARY.md) - Implementation overview

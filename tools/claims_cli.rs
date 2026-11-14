@@ -1,8 +1,25 @@
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+const LEDGER_REL: &str = "docs/development/CLAIMS_LEDGER.md";
 const LEDGER_PATH: &str = "/home/fff/vectrafw-tesseraslice/docs/development/CLAIMS_LEDGER.md";
+
+fn ledger_path() -> PathBuf {
+    if let Ok(p) = env::var("CLAIMS_LEDGER") {
+        return PathBuf::from(p);
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut dir = Some(cwd.as_path());
+    while let Some(d) = dir {
+        let candidate = d.join(LEDGER_REL);
+        if candidate.exists() {
+            return candidate;
+        }
+        dir = d.parent();
+    }
+    PathBuf::from(LEDGER_PATH)
+}
 
 #[derive(Debug)]
 struct Claim {
@@ -110,7 +127,7 @@ fn main() {
         return;
     }
     let cmd = args[1].as_str();
-    let ledger_path = Path::new(LEDGER_PATH);
+    let ledger_path = ledger_path();
 
     match cmd {
         "add" => {
@@ -132,13 +149,13 @@ fn main() {
             let author = parse_kv(rest, "--author");
             let files = parse_kv(rest, "--files");
             // duplicate check
-            let existing = parse_ledger(ledger_path);
+            let existing = parse_ledger(&ledger_path);
             if existing.iter().any(|c| c.id.eq_ignore_ascii_case(&id)) {
                 eprintln!("Claim {} already exists – ledger is append-only, use a new ID", id);
                 return;
             }
             let claim = Claim { id, title, status, date, author, files };
-            if let Err(e) = append_claim(ledger_path, &claim) { eprintln!("Failed to append: {}", e); return; }
+            if let Err(e) = append_claim(&ledger_path, &claim) { eprintln!("Failed to append: {}", e); return; }
             println!("Appended claim {}", claim.id);
         }
         "verify" => {
@@ -147,12 +164,12 @@ fn main() {
             let date = parse_kv(&args[3..], "--date").unwrap_or_else(|| "1970-01-01".to_string());
             let note = parse_kv(&args[3..], "--note").unwrap_or_default();
             // ensure claim exists
-            let existing = parse_ledger(ledger_path);
+            let existing = parse_ledger(&ledger_path);
             if !existing.iter().any(|c| c.id.eq_ignore_ascii_case(&id)) {
                 eprintln!("Claim {} not found", id);
                 return;
             }
-            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(ledger_path).expect("open ledger");
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&ledger_path).expect("open ledger");
             use std::io::Write;
             writeln!(f, "").unwrap();
             writeln!(f, "### VERIFICATION: {} on {}", id, date).unwrap();
@@ -161,7 +178,7 @@ fn main() {
             println!("Appended verification for {}", id);
         }
         _ => {
-            let claims = parse_ledger(ledger_path);
+            let claims = parse_ledger(&ledger_path);
             match cmd {
                 "list" => {
                     let mut status_filter: Option<String> = None;

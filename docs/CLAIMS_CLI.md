@@ -4,6 +4,13 @@ A std-only Rust CLI for querying and appending to the append-only `CLAIMS_LEDGER
 
 **Policy:** Agents must not edit `docs/development/CLAIMS_LEDGER.md` directly. All appends must go through this CLI. The ledger is append-only; existing entries are never modified.
 
+**Mandatory workflow:** staking a claim and recording findings are not just
+appends — they require fetch-latest → append → commit → verified push, with
+iterative conflict resolution and yielding to a competitor who staked first.
+Use **`tools/claim.sh`** (see `docs/CLAIM_PROTOCOL.md`), which automates that
+ritual on top of this CLI. Use this CLI directly only for read-only queries
+(`list` / `show` / `stats` / `stale`).
+
 ## Build
 
 ```bash
@@ -82,11 +89,11 @@ claims <command> [options]
 
 ## Ledger location
 
-Hard-coded to:
+Resolved in order:
 
-```
-/home/fff/vectrafw-tesseraslice/docs/development/CLAIMS_LEDGER.md
-```
+1. `$CLAIMS_LEDGER` environment variable, if set;
+2. repo-relative discovery: nearest `docs/development/CLAIMS_LEDGER.md` walking up from the CWD;
+3. legacy fallback: `/home/fff/vectrafw-tesseraslice/docs/development/CLAIMS_LEDGER.md`.
 
 ## Format expectations
 

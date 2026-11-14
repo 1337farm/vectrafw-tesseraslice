@@ -4333,3 +4333,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
    sorry/admit; golden byte-unchanged (quantified theorems add no executable
    pins); no Rust code touched (benchy md5 holds by construction);
    `verify_suite` 6/6 (lib 384+29, bridge 8/8, formal 5/5 inside the batch).
+
+### CLAIM-308: Claim-staking protocol + tools/claim.sh automation (stake/record/prospect)
+**Status**: CLAIMED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: tools/claim.sh,tools/claims_cli.rs,docs/CLAIM_PROTOCOL.md,docs/CLAIMS_CLI.md,AGENTS.md,docs/README.md

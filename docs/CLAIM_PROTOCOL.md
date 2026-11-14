@@ -1,0 +1,148 @@
+# Claim Protocol — Staking, Working, and Assaying Gold in the TesseraSlice Goldfield
+
+> **The law of the goldfield:** no agent sinks a single shovel into the ground
+> until their claim is staked in the registry **and** recorded at the
+> recorder's office (pushed to GitHub). No agent walks away from a dig site
+> until their findings are recorded the same way. There are no exceptions.
+
+This document is the operational contract for the claims-based work queue.
+The ledger (`docs/development/CLAIMS_LEDGER.md`) is the **Claim Registry**
+at the recorder's office. Every task — coding, docs, tests, triage — is a
+**claim** on a piece of the goldfield. The registry is append-only; the
+recorder never rewrites history.
+
+The automation that enforces this protocol end-to-end is **`tools/claim.sh`**
+(shared ritual, ~2 commands instead of ~10 manual steps — spend tokens on
+evidence, not ceremony).
+
+---
+
+## 1. The staking ritual (before ANY work begins)
+
+Agents failing to stake first is the single largest source of claim jumping
+(duplicated work, conflicting claim IDs bound to divergent data, redundant
+notes on duplicate claim issues). The sequence below is **mandatory and
+ordered** — each step must complete before the next:
+
+1. **Prospect the latest survey.** Never trust a local copy of the registry.
+   Fetch the newest upstream version first:
+   `git fetch origin && git rebase origin/<branch>` (or let `claim.sh` do it).
+2. **Verify the ground is unclaimed.** Grep the registry for your topic and
+   your intended claim ID. If another prospector holds it, the ground is
+   **contested** — do not work it.
+3. **Stake the claim.** Append a `CLAIMED` entry at the end of the registry
+   (via `tools/claims_cli add` or `tools/claim.sh stake`) — never by hand.
+4. **Record it at the recorder's office.** Commit the registry change and
+   **push it to GitHub immediately**. A claim that exists only on your
+   machine does not exist. If the push is rejected or a merge conflict
+   arises, **resolve it iteratively** — fetch, rebase, re-append, retry —
+   until the push lands clean.
+5. **Yield to the fastest prospector.** If at any point during this routine a
+   competing agent records the identical claim before your push concludes,
+   you **yield**: step back immediately, abandon that patch of ground, and
+   prospect for a different open item to stake instead. Re-staking with a new
+   claim ID is the correct move — never fight for contested ground.
+6. **Only now sink the first shovel.** Implementation starts after the
+   staking push is verified clean.
+
+One-shot automation of steps 1–6:
+
+```bash
+tools/claim.sh stake CLAIM-308 "Span-bound theorem for chord sampling" \
+  --files crates/tessera-slicer/src/bridging.rs
+# exit 0  -> staked, pushed, yours to work
+# exit 2  -> YIELDED (a competitor staked it first) — prospect again:
+tools/claim.sh prospect
+```
+
+## 2. Recording findings (before a task counts as finished)
+
+Logging fresh findings — assay reports, gate output, benchmark numbers,
+triage notes — follows the **exact same ritual**:
+
+1. Fetch the newest upstream registry (never append onto a stale copy).
+2. Append the addendum beneath your claim (`tools/claims_cli verify` or
+   `tools/claim.sh record`) — the registry is append-only, existing entries
+   are never modified.
+3. Commit and push, resolving conflicts or operational failures iteratively
+   until the push is clean and verified.
+
+**A task is not officially finished until this push succeeds.** An unpushed
+finding is ore still sitting in the sluice — nobody downstream can see it,
+and the next prospector will re-dig the same ground.
+
+```bash
+tools/claim.sh record CLAIM-308 --note "Fast gate green: 471/0; audit OW=ok; exit 0"
+```
+
+## 3. Why the ritual is strict — failure modes it prevents
+
+| Sloppy practice | Hazard on the goldfield |
+| --- | --- |
+| Working before staking (or before the staking push lands) | **Claim jumping** — two agents dig the same ground; wasted tokens, conflicting diffs |
+| Appending onto a stale local registry | **Conflicting claim IDs bound to divergent information** — the same ID describes two different realities |
+| Skipping the verified push | Findings invisible upstream → duplicate claim issues populated with redundant notes and overlapping manual work |
+| Editing existing entries instead of appending | Registry tampering — the audit trail (assay history) is destroyed |
+| Fighting a contested claim instead of yielding | Escalating duplication; the loser's entry collides with the winner's |
+
+## 4. Goldfield glossary — mapping mining terms to the work queue
+
+| Mining term | Meaning on this goldfield | Maps to |
+| --- | --- | --- |
+| **The goldfield** | The repository | The project (Rust workspace, firmware, viewer) |
+| **Claim Registry / recorder's office** | `docs/development/CLAIMS_LEDGER.md`, pushed to GitHub | The shared work queue / audit trail |
+| **Prospecting** | Fetch the latest registry and scan for open ground | Triaging `docs/development/TODO.md` / `TODO_PHASE2.md` / `TODO_MASTER_750.md` backlog for unclaimed items |
+| **Staking a claim** | Append a `CLAIMED` entry and push it **before** starting work | Starting any standard coding task: bugfix, feature, perf, test, docs |
+| **Claim stakes** | The entry fields: Status / Date / Author / Files / Evidence / Depends | Task metadata (scope boundary of what you intend to dig) |
+| **Claim jumping** | Working ground another agent has staked | Duplicate PRs, parallel duplicate implementations, redundant notes |
+| **Yielding** | Competitor staked first → abandon, re-prospect, stake elsewhere | Losing a staking race → pick the next unclaimed backlog item |
+| **Working the claim / sinking a shaft** | Implementing the change | Writing the code/tests/docs for the claimed task |
+| **Pay dirt** | A working implementation | The change builds and behaves correctly locally |
+| **Assay** | Testing the ore's true value at the gates | Fast gate (`cargo test` on touched crates), `tools/validate.sh` push gate, cube-fixture audits |
+| **Assay report** | Appended addendum with gate output, pushed | Verification evidence: commands, counts, exit codes, `file:line` pins |
+| **Assayed & stamped (`VERIFIED`)** | Addendum appended + pushed | Task officially done; backlog checkbox may be ticked |
+| **Worked-out claim** | `VERIFIED` / `SUPERSEDED` entries | Completed backlog items — never re-opened, never edited |
+| **Mother lode** | A major multi-crate feature vein | Epics/phases (e.g. Phase 1–7 in `TODO.md`, `TODO_PHASE2.md`) |
+| **Lode claim** | Deep vein requiring tunnels | Cross-crate features spanning several modules |
+| **Placer claim** | Surface gold, shallow digging | Small bugfixes, doc tweaks, one-test additions |
+| **Tailings pile** | Leftovers from previous digs worth re-sifting | Tech-debt / cleanup / refactor backlog items |
+| **Fool's gold (pyrite)** | "Done" without assay evidence | Claims of completion with no gate output — rejected on sight |
+| **Abandoned claim** | Stale `CLAIMED` with no activity | Items surfaced by `claims_cli stale` / `claim.sh prospect` — re-stakeable if the prospector is gone |
+| **Dead work / quiescence** | Ending a turn with nothing staked and nothing recorded | Forbidden — see Autopilot in `AGENTS.md` |
+
+**Standard task → claim lifecycle:**
+
+```
+prospect (fetch + scan TODO backlog)
+  -> stake (CLAIMED entry pushed)          # claim.sh stake
+  -> work the claim (code + tests)
+  -> assay (fast gate, validate.sh)
+  -> record findings (addendum pushed)     # claim.sh record
+  -> VERIFIED                              # worked-out claim
+```
+
+## 5. Automation reference — `tools/claim.sh`
+
+| Command | Ritual automated | Exit codes |
+| --- | --- | --- |
+| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append → commit → push loop with ledger-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
+| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 3 sync failure |
+| `claim.sh prospect` | next free claim ID + tail of open ground (CLAIMED/BROKEN) | 0 |
+
+The push loop (`CLAIM_SYNC_ATTEMPTS`, default 20) fetches, rebases, resolves
+**ledger-only** conflicts by letting the upstream registry win, re-appends
+our entry on top, and retries until the push is clean. Conflicts outside the
+registry abort with exit 3 for manual resolution — the script never force-pushes
+and never rewrites others' work. When it reports `YIELD` (exit 2), run
+`claim.sh prospect` and stake different ground.
+
+`tools/claims_cli` remains the low-level registry reader/writer (its ledger
+path now resolves via `$CLAIMS_LEDGER`, then repo-relative discovery, then the
+legacy absolute path). `claim.sh` wraps it with the mandatory sync ritual —
+prefer `claim.sh` so the ritual cannot be skipped.
+
+## 6. Scope
+
+This protocol covers process/tooling and docs. Per repo convention, Lean
+proof obligations apply to slicer-math contracts (`lean/`), not to workflow
+automation — no slicer behavior, numerics, or output bytes are touched here.

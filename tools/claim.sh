@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# claim.sh — automated claim staking for the CLAIMS_LEDGER work queue.
+#
+# Implements the staking ritual from docs/CLAIM_PROTOCOL.md end-to-end:
+#   prospect -> stake -> record at the recorder's office (commit + push)
+# with iterative conflict resolution and automatic yielding to a
+# competitor who staked the same claim first.
+#
+# Commands:
+#   claim.sh stake  <CLAIM-ID> "<TITLE>" [--files f1,f2] [--author A]
+#   claim.sh record <CLAIM-ID> --note "..." [--date YYYY-MM-DD]   (alias: assay)
+#   claim.sh prospect                                            (next free ID + open ground)
+#   claim.sh help
+#
+# Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
+set -euo pipefail
+
+MAX_ATTEMPTS="${CLAIM_SYNC_ATTEMPTS:-20}"
+LEDGER_REL="docs/development/CLAIMS_LEDGER.md"
+
+die()  { echo "claim.sh: $*" >&2; exit 1; }
+info() { echo "claim.sh: $*" >&2; }
+
+need_repo() {
+  git rev-parse --show-toplevel >/dev/null 2>&1 || die "not inside a git repository"
+}
+
+need_cli() {
+  local root cli
+  root="$(git rev-parse --show-toplevel)"
+  cli="$root/tools/claims_cli"
+  if [ ! -x "$cli" ] || [ "$root/tools/claims_cli.rs" -nt "$cli" ]; then
+    info "building claims_cli (rustc, std-only)"
+    (cd "$root/tools" && rustc claims_cli.rs -o claims_cli --edition 2021) || die "failed to build tools/claims_cli"
+  fi
+  echo "$cli"
+}
+
+ledger_id_taken() {
+  local id="$1" root
+  root="$(git rev-parse --show-toplevel)"
+  grep -Eq "^### ${id}([: .]|$)" "$root/$LEDGER_REL"
+}
+
+next_free_id() {
+  local root last n
+  root="$(git rev-parse --show-toplevel)"
+  last=$(grep -Eo 'CLAIM-[0-9]+' "$root/$LEDGER_REL" | sort -V | tail -1 || true)
+  n=1
+  [ -n "$last" ] && n=$(( ${last#CLAIM-} + 1 ))
+  echo "CLAIM-$n"
+}
+
+# fetch upstream and rebase the local branch onto it, resolving ledger-only
+# conflicts by always taking the upstream registry (the caller re-appends).
+sync_branch() {
+  local branch root conflicts f reappended=0
+  root="$(git rev-parse --show-toplevel)"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  [ "$branch" != "HEAD" ] || die "detached HEAD — checkout a branch before staking claims"
+  git fetch origin "$branch" || die "git fetch origin $branch failed"
+
+  if git rev-parse --verify -q "origin/$branch" >/dev/null; then
+    if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
+      if git merge-base --is-ancestor HEAD "origin/$branch"; then
+        git merge --ff-only "origin/$branch" || die "fast-forward to origin/$branch failed"
+      else
+        info "local branch diverged from origin/$branch — rebasing"
+        if ! git rebase "origin/$branch"; then
+          conflicts=$(git diff --name-only --diff-filter=U || true)
+          [ -n "$conflicts" ] || die "rebase failed without conflicts — resolve manually"
+          for f in $conflicts; do
+            if [ "$f" = "$LEDGER_REL" ]; then
+              # ours = upstream during rebase; the registry always wins
+              git checkout --ours -- "$f"
+              git add -- "$f"
+              reappended=1
+            else
+              git rebase --abort || true
+              die "rebase conflict outside the registry ($f) — resolve manually, then re-run"
+            fi
+          done
+          GIT_EDITOR=true git rebase --continue || die "git rebase --continue failed"
+          if [ "$reappended" = 1 ]; then
+            info "upstream registry won the ledger conflict — caller must re-append"
+            return 10
+          fi
+        fi
+      fi
+    fi
+  fi
+  return 0
+}
+
+# push loop: push, and on failure fetch/rebase/resolve iteratively until clean.
+# Before every retry, check_competitor is run; a non-zero return means YIELD.
+push_loop() {
+  local branch root attempt check_fn
+  check_fn="$1"
+  root="$(git rev-parse --show-toplevel)"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+    if git push -u origin HEAD 2>/tmp/claim_push_err.txt; then
+      info "push clean on attempt $attempt — claim recorded at the recorder's office"
+      return 0
+    fi
+    if [ "$attempt" = "$MAX_ATTEMPTS" ]; then
+      cat /tmp/claim_push_err.txt >&2
+      die "push still failing after $MAX_ATTEMPTS attempts — resolve manually"
+    fi
+    info "push rejected (attempt $attempt) — syncing with origin and retrying"
+    git fetch origin "$branch" || die "git fetch failed mid-push-loop"
+    if ! git rev-parse --verify -q "origin/$branch" >/dev/null; then
+      cat /tmp/claim_push_err.txt >&2; die "origin/$branch missing — push error is not a sync conflict"
+    fi
+    if "$check_fn"; then
+      info "competitor staked this claim upstream first — yielding"
+      if git rev-parse --verify -q HEAD~1 >/dev/null; then
+        git reset --hard HEAD~1
+      else
+        git update-ref -d HEAD
+      fi
+      return 2
+    fi
+    if git merge-base --is-ancestor "origin/$branch" HEAD; then
+      cat /tmp/claim_push_err.txt >&2
+      die "push rejected but no upstream divergence — inspect /tmp/claim_push_err.txt"
+    fi
+    if ! git rebase "origin/$branch"; then
+      local conflicts f reappended=0
+      conflicts=$(git diff --name-only --diff-filter=U || true)
+      [ -n "$conflicts" ] || { cat /tmp/claim_push_err.txt >&2; die "rebase failed without conflicts"; }
+      for f in $conflicts; do
+        if [ "$f" = "$LEDGER_REL" ]; then
+          git checkout --ours -- "$f"
+          git add -- "$f"
+          reappended=1
+        else
+          git rebase --abort || true
+          cat /tmp/claim_push_err.txt >&2
+          die "rebase conflict outside the registry ($f) — resolve manually, then re-run"
+        fi
+      done
+      GIT_EDITOR=true git rebase --continue || die "git rebase --continue failed"
+      if [ "$reappended" = 1 ]; then
+        info "re-appending our entry on top of the upstream registry"
+        append_entry
+        git add -- "$root/$LEDGER_REL"
+        git commit --amend --no-edit
+      fi
+    fi
+  done
+}
+
+cmd_prospect() {
+  local root cli
+  need_repo
+  root="$(git rev-parse --show-toplevel)"
+  [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
+  echo "next free claim ID: $(next_free_id)"
+  echo "--- open ground (CLAIMED / BROKEN, tail of the registry) ---"
+  grep -nE "^### (CLAIM|BROKEN)-" "$root/$LEDGER_REL" | tail -20 || true
+}
+
+cmd_stake() {
+  local id="$1"; shift
+  local title="$1"; shift
+  local root cli branch date author="AUTO" files=""
+  need_repo
+  root="$(git rev-parse --show-toplevel)"
+  [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
+  cli="$(need_cli)"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  date="$(date +%F)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --files)  files="$2"; shift 2 ;;
+      --author) author="$2"; shift 2 ;;
+      *) die "unknown stake option: $1" ;;
+    esac
+  done
+
+  info "prospecting: pulling the latest registry from origin"
+  sync_branch || true
+  if ledger_id_taken "$id"; then
+    echo "claim.sh: YIELD — $id is already staked upstream. Prospect again; next free ID: $(next_free_id)" >&2
+    exit 2
+  fi
+
+  append_entry() {
+    "$cli" add "$id" "$title" --status CLAIMED --date "$date" --author "$author" ${files:+--files "$files"}
+  }
+  append_entry
+  git add -- "$root/$LEDGER_REL"
+  git commit -m "claim: stake $id — $title (CLAIMED)"
+
+  check_competitor() { ledger_id_taken "$id"; }
+  set +e
+  push_loop check_competitor
+  local rc=$?
+  set -e
+  if [ "$rc" = 2 ]; then
+    echo "claim.sh: YIELD — $id was staked by a competitor mid-push. Prospect again; next free ID: $(next_free_id)" >&2
+    exit 2
+  fi
+  [ "$rc" = 0 ] || exit "$rc"
+  info "$id staked, pushed, and yours to work. Sink the first shovel."
+}
+
+cmd_record() {
+  local id="$1"; shift
+  local root cli branch date note=""
+  need_repo
+  root="$(git rev-parse --show-toplevel)"
+  [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
+  cli="$(need_cli)"
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  date="$(date +%F)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --note) note="$2"; shift 2 ;;
+      --date) date="$2"; shift 2 ;;
+      *) die "unknown record option: $1" ;;
+    esac
+  done
+  [ -n "$note" ] || die "record requires --note \"...\" (the assay report: commands, counts, exit codes)"
+
+  info "prospecting: pulling the latest registry from origin"
+  sync_branch || true
+  if ! grep -q "^### ${id}" "$root/$LEDGER_REL"; then
+    die "$id is not in the registry — stake it first (claim.sh stake)"
+  fi
+
+  append_entry() {
+    "$cli" verify "$id" --date "$date" --note "$note"
+  }
+  append_entry
+  git add -- "$root/$LEDGER_REL"
+  git commit -m "claim: assay $id — findings addendum"
+
+  check_competitor() { return 1; }
+  set +e
+  push_loop check_competitor
+  local rc=$?
+  set -e
+  [ "$rc" = 0 ] || exit "$rc"
+  info "$id findings recorded and pushed. The claim stays open until the assay (gates) says VERIFIED."
+}
+
+usage() {
+  cat <<'EOF'
+claim.sh — stake and record claims in the CLAIMS_LEDGER work queue (docs/CLAIM_PROTOCOL.md)
+
+Usage:
+  claim.sh stake  <CLAIM-ID> "<TITLE>" [--files f1,f2] [--author A]
+      Full staking ritual: fetch the latest registry, verify the ground is
+      unclaimed, append the CLAIMED entry, commit, and push — resolving
+      conflicts iteratively until the push is clean. If a competitor staked
+      the same claim first, you YIELD (exit 2): prospect again and stake
+      elsewhere. Never start work before this succeeds.
+
+  claim.sh record <CLAIM-ID> --note "..." [--date YYYY-MM-DD]
+  claim.sh assay  <CLAIM-ID> --note "..."     (alias)
+      Same ritual for fresh findings / assay reports: fetch latest, append
+      the addendum, commit, push until clean. A task is not finished until
+      this push succeeds.
+
+  claim.sh prospect
+      Show the next free claim ID and the tail of open ground
+      (CLAIMED / BROKEN entries).
+
+  claim.sh help
+      This help.
+
+Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
+Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
+EOF
+}
+
+case "${1:-help}" in
+  stake)    shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_stake "$@" ;;
+  record)   shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_record "$@" ;;
+  assay)    shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_record "$@" ;;
+  prospect) cmd_prospect ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac
