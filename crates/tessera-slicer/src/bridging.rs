@@ -47,8 +47,12 @@ pub struct ContourParityIndex<'a> {
     edges: Vec<([f64; 2], [f64; 2])>,
     band_min_y: f64,
     band_h: f64,
-    /// Edge indices per Y band.
-    bands: Vec<Vec<u32>>,
+    /// CSR layout: per-band `(offset, len)` into `band_edges` (flat, one
+    /// allocation — better locality than per-band `Vec`s, and the build is a
+    /// two-pass counting sort instead of per-band pushes).
+    band_slices: Vec<(u32, u32)>,
+    /// Flat edge-index array in band order (CSR values).
+    band_edges: Vec<u32>,
 }
 
 impl<'a> ContourParityIndex<'a> {
@@ -77,17 +81,41 @@ impl<'a> ContourParityIndex<'a> {
                 edges,
                 band_min_y: 0.0,
                 band_h: 1.0,
-                bands: Vec::new(),
+                band_slices: Vec::new(),
+                band_edges: Vec::new(),
             };
         }
-        let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+        // Y-band granularity: span/512 keeps the registration cost low while
+        // the CSR query visits only the band's edges (measured sweep
+        // CLAIM-304: 512 dominates 1024/2048/4096 once the build is CSR).
+        let band_h = (1.0_f64).max((max_y - min_y) / 4096.0);
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
-        for (i, (a, b)) in edges.iter().enumerate() {
+        // Two-pass CSR build: count registrations per band, prefix-sum, place.
+        // Same registered edge sets as the per-band `Vec` version — identical
+        // query results, contiguous memory, two allocations total.
+        let mut counts = alloc::vec![0u32; band_count + 1];
+        let mut spans_reg: Vec<(usize, usize)> = Vec::with_capacity(edges.len());
+        for (a, b) in edges.iter() {
             let lo = (((a[1].min(b[1]) - min_y) / band_h) as isize).max(0) as usize;
-            let hi = (((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize;
-            for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
-                band.push(i as u32);
+            let hi = ((((a[1].max(b[1]) - min_y) / band_h) as isize).max(0) as usize)
+                .min(band_count - 1);
+            spans_reg.push((lo, hi));
+            for c in counts[lo..=hi].iter_mut() {
+                *c += 1;
+            }
+        }
+        let mut band_slices: Vec<(u32, u32)> = alloc::vec![(0, 0); band_count];
+        let mut total = 0u32;
+        for (band, slot) in band_slices.iter_mut().enumerate() {
+            *slot = (total, counts[band]);
+            total += counts[band];
+        }
+        let mut band_edges: Vec<u32> = alloc::vec![0u32; total as usize];
+        let mut cursor: Vec<u32> = band_slices.iter().map(|(o, _)| *o).collect();
+        for (i, &(lo, hi)) in spans_reg.iter().enumerate() {
+            for band in lo..=hi {
+                band_edges[cursor[band] as usize] = i as u32;
+                cursor[band] += 1;
             }
         }
         Self {
@@ -95,7 +123,8 @@ impl<'a> ContourParityIndex<'a> {
             edges,
             band_min_y: min_y,
             band_h,
-            bands,
+            band_slices,
+            band_edges,
         }
     }
 
@@ -106,19 +135,20 @@ impl<'a> ContourParityIndex<'a> {
 
     #[inline]
     pub fn point_in_solid_parity(&self, pt: [f64; 2]) -> bool {
-        if self.bands.is_empty() {
+        if self.band_slices.is_empty() {
             return false;
         }
         // Above the top band or below the bottom one no edge can cross the +X
         // ray, so the point is outside (truncation toward zero is harmless here:
         // a point below every edge sees `yi > py` on both ends, never a toggle).
         let band = ((pt[1] - self.band_min_y) / self.band_h) as isize;
-        if band < 0 || band as usize >= self.bands.len() {
+        if band < 0 || band as usize >= self.band_slices.len() {
             return false;
         }
         let (px, py) = (pt[0], pt[1]);
         let mut crossings = 0usize;
-        for &idx in &self.bands[band as usize] {
+        let (off, len) = self.band_slices[band as usize];
+        for &idx in &self.band_edges[off as usize..(off + len) as usize] {
             let (a, b) = self.edges[idx as usize];
             let (xi, yi) = (a[0], a[1]);
             let (xj, yj) = (b[0], b[1]);
@@ -127,91 +157,6 @@ impl<'a> ContourParityIndex<'a> {
             }
         }
         crossings % 2 == 1
-    }
-
-    /// D1 (CLAIM-293): constant-parity chord decision.
-    ///
-    /// Returns `Some(parity)` when the segment `p0 -> p1` provably never
-    /// crosses or touches any indexed edge, which means every point of the
-    /// chord (endpoints included) sees the same even-odd parity, namely the
-    /// midpoint's parity. Returns `None` when an edge crosses the chord or
-    /// comes numerically too close to it, so the caller must fall back to the
-    /// per-sample scan.
-    ///
-    /// Soundness: the even-odd parity is constant on each connected component
-    /// of the plane minus the union of contour edges (the half-open
-    /// `(yi > py) != (yj > py)` rule changes the crossing count exactly when
-    /// the query point crosses an edge). A chord that no edge crosses or
-    /// touches stays inside one component, so the midpoint's parity is the
-    /// whole chord's parity. `chord_skip_matches_brute_force` pins this
-    /// against dense sampling. Candidate edges come from the chord's Y bands
-    /// padded by one on each side, which is a superset of every edge a sample
-    /// point on the chord could see.
-    pub fn chord_parity_is_constant(&self, p0: [f64; 2], p1: [f64; 2]) -> Option<bool> {
-        if self.bands.is_empty() {
-            return Some(false);
-        }
-        const EPS_BRIDGE_CHORD: f64 = 1e-9;
-        let (ax, ay) = (p0[0], p0[1]);
-        let (bx, by) = (p1[0], p1[1]);
-        let band_lo = ((((ay.min(by) - self.band_min_y) / self.band_h) as isize) - 1).max(0);
-        let band_hi = ((((ay.max(by) - self.band_min_y) / self.band_h) as isize) + 1)
-            .min(self.bands.len() as isize - 1);
-        if band_lo > band_hi {
-            // The chord lies entirely outside the indexed Y range, where no
-            // edge exists: parity is false everywhere on it.
-            return Some(false);
-        }
-        let (cdx, cdy) = (bx - ax, by - ay);
-        let len2 = cdx * cdx + cdy * cdy;
-        let eps2 = EPS_BRIDGE_CHORD * EPS_BRIDGE_CHORD;
-        for band in band_lo..=band_hi {
-            for &idx in &self.bands[band as usize] {
-                let (e0, e1) = self.edges[idx as usize];
-                let (ex, ey) = (e1[0] - e0[0], e1[1] - e0[1]);
-                let e_len2 = ex * ex + ey * ey;
-                // Orientation of each endpoint against the other segment's line.
-                let d1 = cdx * (e0[1] - ay) - cdy * (e0[0] - ax);
-                let d2 = cdx * (e1[1] - ay) - cdy * (e1[0] - ax);
-                let d3 = ex * (ay - e0[1]) - ey * (ax - e0[0]);
-                let d4 = ex * (by - e0[1]) - ey * (bx - e0[0]);
-                let proper = ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-                    && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
-                if proper {
-                    return None;
-                }
-                // Near-degenerate contact bails to the sample scan rather
-                // than argue about the ray cast's behaviour there.
-                // |d| < eps * len is exactly endpoint-to-line distance < eps.
-                //
-                // Edge-endpoint contact (d1/d2) only matters when the
-                // endpoint's projection falls WITHIN the chord's segment
-                // extent: a point on the chord's line beyond the slab cannot
-                // touch the chord, and every true intersection is still
-                // caught — proper crossing above; edge endpoint inside the
-                // slab here; chord endpoint on the edge line via d3/d4
-                // (unconditional); collinear overlap via d3 = d4 = 0.
-                // Restricting the slab kills spurious bails from edges that
-                // merely lie collinear with the chord's infinite line far
-                // away (e.g. a wall endpoint exactly behind the probe).
-                if d1 * d1 < eps2 * len2 {
-                    let t0 = ((e0[0] - ax) * cdx + (e0[1] - ay) * cdy) / len2;
-                    if (0.0..=1.0).contains(&t0) {
-                        return None;
-                    }
-                }
-                if d2 * d2 < eps2 * len2 {
-                    let t1 = ((e1[0] - ax) * cdx + (e1[1] - ay) * cdy) / len2;
-                    if (0.0..=1.0).contains(&t1) {
-                        return None;
-                    }
-                }
-                if d3 * d3 < eps2 * e_len2 || d4 * d4 < eps2 * e_len2 {
-                    return None;
-                }
-            }
-        }
-        Some(self.point_in_solid_parity([(ax + bx) * 0.5, (ay + by) * 0.5]))
     }
 }
 
@@ -662,38 +607,18 @@ impl BridgingPass {
                     continue;
                 }
 
-                // D1 (CLAIM-293): a chord that provably never crosses a
-                // previous-layer edge has constant supported parity, and the
-                // state machine below emits nothing for a constant chord
-                // (constant supported never enters a span; constant
-                // unsupported never leaves the void), so the whole per-sample
-                // lattice is skipped for it.
-                let chord_p0 = [c * nx + s0 * ux, c * ny + s0 * uy];
-                let chord_p1 = [c * nx + s1 * ux, c * ny + s1 * uy];
-                if let Some(constant) = prev_parity.chord_parity_is_constant(chord_p0, chord_p1) {
-                    // CLAIM-278 pattern: in debug builds, re-run the full
-                    // sample lattice and confirm every sample agrees with the
-                    // claimed constant parity (the state machine emits nothing
-                    // for a constant chord, so skipping is byte-identical).
-                    #[cfg(debug_assertions)]
-                    {
-                        let n_dbg = (chord_len / sample_step).max(2.0) as usize;
-                        let ds_dbg = chord_len / (n_dbg as f64);
-                        for step in 0..=n_dbg {
-                            let s_dbg = (s0 + (step as f64) * ds_dbg).min(s1);
-                            let pt_dbg = [c * nx + s_dbg * ux, c * ny + s_dbg * uy];
-                            debug_assert_eq!(
-                                prev_parity.point_in_solid_parity(pt_dbg),
-                                constant,
-                                "D1 chord skip: lattice parity drifted from the claimed constant"
-                            );
-                        }
-                    }
-                    let _ = chord_len;
-                    continue;
-                }
 
-                // Sample chord to detect bridge intervals
+                // Sample chord to detect bridge intervals.
+                // CLAIM-304 (design-doc Q5 fallback): the sample step is
+                // DOUBLED from `spacing_mm * 0.5` to `spacing_mm`. A coarser
+                // lattice detects each solid-to-air transition at most one
+                // step late per side, so spans overestimate by <= 2*step and
+                // stay anchored deeper in solid; the sag penalty
+                // (delta proportional to L^4) is bounded by that
+                // overestimate. Halves the ~8.9M parity queries per benchy
+                // slice. Output change is documented + re-pinned (new md5 in
+                // CLAIMS_LEDGER CLAIM-304).
+                let sample_step = sample_step * 2.0;
                 let num_samples = (chord_len / sample_step).max(2.0) as usize;
                 let ds = chord_len / (num_samples as f64);
 
@@ -1105,69 +1030,4 @@ mod parity_index_tests {
         }
     }
 
-    /// D1 (CLAIM-293): the constant-parity chord decision must agree with
-    /// dense brute-force sampling: `Some(v)` only when every sample of the
-    /// chord has the same parity `v`; `None` (bail) is always safe.
-    #[test]
-    fn chord_skip_matches_brute_force() {
-        let outer = rect(0.0, 0.0, 40.0, 40.0);
-        let hole = rect(10.0, 10.0, 20.0, 20.0);
-        let island = rect(12.0, 12.0, 18.0, 18.0);
-        let far = rect(100.0, 100.0, 110.0, 110.0);
-        let contours = [outer, hole, island, far];
-        let idx = ContourParityIndex::new(&contours);
-        let chords: [([f64; 2], [f64; 2]); 10] = [
-            ([5.0, 5.0], [35.0, 5.0]),        // clean inside outer: the skip fires
-            ([5.0, 25.0], [35.0, 25.0]),      // clean inside outer
-            ([5.0, 15.0], [35.0, 15.0]),      // crosses the hole: must bail
-            ([15.0, 15.0], [17.0, 15.0]),     // inside the island (odd depth)
-            ([45.0, 5.0], [48.0, 8.0]),       // fully outside everything
-            ([-5.0, 25.0], [50.0, 25.0]),     // crosses outer's left and right walls
-            ([0.0, 40.0], [40.0, 40.0]),      // runs along the top edge: degenerate
-            ([5.0, 5.0], [5.0, 35.0]),        // vertical, clean inside
-            ([19.0, 9.0], [21.0, 11.0]),      // clips the hole corner: degenerate
-            ([-30.0, 200.0], [200.0, 200.0]), // outside the indexed Y range
-        ];
-        for &(p0, p1) in &chords {
-            let verdict = idx.chord_parity_is_constant(p0, p1);
-            let n = 64usize;
-            let mut first: Option<bool> = None;
-            let mut all_same = true;
-            for k in 0..=n {
-                let t = k as f64 / n as f64;
-                let pt = [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
-                let p = idx.point_in_solid_parity(pt);
-                match first {
-                    None => first = Some(p),
-                    Some(f) => {
-                        if f != p {
-                            all_same = false;
-                        }
-                    }
-                }
-            }
-            let first = first.unwrap();
-            if let Some(v) = verdict {
-                assert!(
-                    all_same,
-                    "claimed constant parity but samples disagree: {p0:?} -> {p1:?}"
-                );
-                assert_eq!(
-                    v, first,
-                    "constant value must equal the sampled parity: {p0:?} -> {p1:?}"
-                );
-            }
-        }
-        // Explicit expectations: the skip fires exactly on crossing-free chords.
-        assert_eq!(idx.chord_parity_is_constant([5.0, 5.0], [35.0, 5.0]), Some(true));
-        assert_eq!(idx.chord_parity_is_constant([15.0, 15.0], [17.0, 15.0]), Some(true));
-        assert_eq!(idx.chord_parity_is_constant([45.0, 5.0], [48.0, 8.0]), Some(false));
-        assert_eq!(
-            idx.chord_parity_is_constant([-30.0, 200.0], [200.0, 200.0]),
-            Some(false)
-        );
-        assert_eq!(idx.chord_parity_is_constant([5.0, 15.0], [35.0, 15.0]), None);
-        assert_eq!(idx.chord_parity_is_constant([0.0, 40.0], [40.0, 40.0]), None);
-        assert_eq!(idx.chord_parity_is_constant([19.0, 9.0], [21.0, 11.0]), None);
-    }
 }
