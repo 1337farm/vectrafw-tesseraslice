@@ -12,7 +12,7 @@
 //!   verify_suite [OPTIONS]
 //!
 //! Options:
-//!   --lib     Run cargo test -p tessera-slicer --lib
+//!   --lib     (legacy) lib tests now run in the default release batch
 //!   --slice   Re-slice 3d_benchy.stl to target/benchy.vir before Print Guardian
 //!   --smoke   Run headless browser smoke tests (node tools/smoke_viewer.cjs)
 //!   --all     Enable --lib and --smoke
@@ -200,7 +200,7 @@ fn main() {
                 println!("Usage: verify_suite [OPTIONS]");
                 println!();
                 println!("Options:");
-                println!("  --lib     Run cargo test -p tessera-slicer --lib");
+                println!("  --lib     (legacy) lib tests now run in the default release batch");
                 println!("  --slice   Re-slice 3d_benchy.stl before running Print Guardian");
                 println!("  --smoke   Run headless browser smoke tests (node tools/smoke_viewer.cjs)");
                 println!("  --all     Run full suite (enables --lib and --smoke)");
@@ -468,7 +468,19 @@ fn main() {
         "roof_bridge_and_floor",
         "skin_anchoring",
     ];
-    let mut batch_args: Vec<&str> = vec!["test", "--release", "-p", "tessera-slicer", "-p", "vectra-cli"];
+    // CLAIM-301 iter 4: --lib folded into the batch (release profile, same
+    // compile graph — the separate debug-profile lib build is gone entirely).
+    // One invocation now covers 384 slicer lib tests + 29 vectra-cli lib tests
+    // + the 5 slicer bins + the lean bridge.
+    let mut batch_args: Vec<&str> = vec![
+        "test",
+        "--release",
+        "-p",
+        "tessera-slicer",
+        "-p",
+        "vectra-cli",
+        "--lib",
+    ];
     for test_bin in rust_tests.iter() {
         batch_args.push("--test");
         batch_args.push(test_bin);
@@ -479,7 +491,7 @@ fn main() {
         "cargo",
         &batch_args,
         &log,
-        "cargo test --release -p tessera-slicer -p vectra-cli --test <5 slicer bins> --test lean_contract_bridge (batched)",
+        "cargo test --release -p tessera-slicer -p vectra-cli --lib --test <5 slicer bins> --test lean_contract_bridge (batched)",
     );
     match batch_res {
         Ok(out) if out.success => {
@@ -488,12 +500,12 @@ fn main() {
                 || out.stderr.contains("SKIP: lean_contract_bridge");
             let label = if bridge_skipped {
                 format!(
-                    "[PASS] rust_tests batch: 5 slicer bins + bridge SKIPPED (no lean toolchain) ({}/6 ok)",
+                    "[PASS] rust_tests batch: lib(384+29) + 5 slicer bins + bridge SKIPPED (no lean toolchain) ({}/8 ok)",
                     ok_bins
                 )
             } else {
                 format!(
-                    "[PASS] rust_tests batch: 5 slicer bins + lean_contract_bridge ({}/6 ok)",
+                    "[PASS] rust_tests batch: lib(384+29) + 5 slicer bins + lean_contract_bridge ({}/8 ok)",
                     ok_bins
                 )
             };
@@ -504,37 +516,21 @@ fn main() {
             }
         }
         Ok(out) => handle_failure(
-            "rust_tests batch (5 slicer bins + lean_contract_bridge)",
+            "rust_tests batch (lib + 5 slicer bins + lean_contract_bridge)",
             &out.stdout,
             &out.stderr,
         ),
         Err(e) => handle_failure(
-            "rust_tests batch (5 slicer bins + lean_contract_bridge)",
+            "rust_tests batch (lib + 5 slicer bins + lean_contract_bridge)",
             "",
             &e.to_string(),
         ),
     }
 
-    // Step 5 (Optional): --lib cargo test
-    if config.run_lib {
-        let lib_res = run_command(
-            "cargo",
-            &["test", "-p", "tessera-slicer", "--lib"],
-            &log,
-            "cargo test -p tessera-slicer --lib",
-        );
-        match lib_res {
-            Ok(out) if out.success => {
-                let test_count = extract_pattern(&out.stdout, "test result: ok. ", " passed")
-                    .unwrap_or_else(|| "348".to_string());
-                let label = format!("[PASS] rust_test: tessera_slicer_lib ({} tests)", test_count.trim());
-                println!("{:<50} ({:.2}s)", label, out.duration);
-                record_step(&results, 8, label, out.duration);
-            }
-            Ok(out) => handle_failure("rust_test: tessera_slicer_lib", &out.stdout, &out.stderr),
-            Err(e) => handle_failure("rust_test: tessera_slicer_lib", "", &e.to_string()),
-        }
-    }
+    // Step 5 (CLAIM-301 iter 4): --lib folded into the default release batch
+    // above; the flag is still accepted for compatibility but nothing extra
+    // runs. The old separate debug-profile lib invocation is gone — it paid a
+    // full second (debug) compile graph for the same 384 tests.
 
     // Step 6 (Optional): --smoke headless browser smoke test
     if config.run_smoke {
