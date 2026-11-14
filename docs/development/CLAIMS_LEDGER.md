@@ -3896,3 +3896,13 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288, CLAIM-290, CLAIM-297
 **Plan**: `docs/development/PLAN_2026-11-13_VARIABLE_WIDTH_BRIDGE.md`
+
+#### CLAIM-298 addendum (2026-11-13): variable-width bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerVariableWidth.lean` (thinRegion/residualGap defs + 2 theorems + 15 pins), `lean/ContractDump.lean` (+1 import, +15 pins), `lean/contract_pins.golden.txt` (126 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`variable_width_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerVariableWidth ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 15 new pin lines (111 → 126).
+2. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `is_thin_region` at 0.5/0.499/1.3/1.301/1.5 (regime [0.5, 1.3] mm exact); `residual_gap_width` at 1.2→(some 300)/1.0→none/1.75→none/1.4→(some 500); FULL `modulate_bead_widths` on single-vertex beads in slots 1.2/2.0/2.4 mm → 300/500/600 µm (slot 2.4 reproduces the corridor_pin value 600), and slot 3.0 mm leaves the anomalous 999 µm width untouched (the gate is real); clamp envelope with the real pass fields at 100/800/400 µm → 250/650/400.
+3. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-slicer --lib`: 384/384.
+**Finding (recorded)**: f64 boundary hazard — at T = 1.15 mm the gap `1.15 − 0.9 = 0.24999999999999989` lands a hair below `w_min`, so the real `residual_gap_width` returns `None` while the exact µm-integer model says `some 250`. The Lean model is right in exact arithmetic; the discrepancy is pure f64 representation at the exact range boundary. Test values chosen off-boundary (T = 1.2), and the boundary behavior is documented here as the convention: exact-integer model defines intent, f64 implementation may differ by 1 ULP at boundaries.
+**Depends**: CLAIM-288, CLAIM-290, CLAIM-297

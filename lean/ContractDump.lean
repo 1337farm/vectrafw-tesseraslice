@@ -10,6 +10,7 @@ import SlicerSpline
 import SlicerAdaptive
 import SlicerGcode
 import SlicerAdhesion
+import SlicerVariableWidth
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -158,3 +159,19 @@ def main : IO Unit := do
   IO.println s!"adhesionPhase_raft={adhesionPhase 2}"
   IO.println s!"adhesionPhase_brim={adhesionPhase 3}"
   IO.println s!"adhesionPhase_part={adhesionPhase 5}"
+  -- SlicerVariableWidth: thin gate + residual gap + modulate (CLAIM-298)
+  IO.println s!"thinRegion_250_650_500={thinRegion 250 650 500}"
+  IO.println s!"thinRegion_250_650_499={thinRegion 250 650 499}"
+  IO.println s!"thinRegion_250_650_1300={thinRegion 250 650 1300}"
+  IO.println s!"thinRegion_250_650_1301={thinRegion 250 650 1301}"
+  IO.println s!"thinRegion_250_650_1500={thinRegion 250 650 1500}"
+  IO.println s!"residualGap_1200={residualGap 450 250 650 1200}"
+  IO.println s!"residualGap_1000={residualGap 450 250 650 1000}"
+  IO.println s!"residualGap_1750={residualGap 450 250 650 1750}"
+  IO.println s!"residualGap_1400={residualGap 450 250 650 1400}"
+  IO.println s!"variableMod_slot1200={modulate { width := 300, wMin := 250, wMax := 650 }}"
+  IO.println s!"variableMod_slot2000={modulate { width := 500, wMin := 250, wMax := 650 }}"
+  IO.println s!"variableMod_slot2400={modulate { width := 600, wMin := 250, wMax := 650 }}"
+  IO.println s!"clampBead_250_650_100={clampBead { width := 400, wMin := 250, wMax := 650 } 100}"
+  IO.println s!"clampBead_250_650_800={clampBead { width := 400, wMin := 250, wMax := 650 } 800}"
+  IO.println s!"clampBead_250_650_400={clampBead { width := 400, wMin := 250, wMax := 650 } 400}"

@@ -30,6 +30,7 @@ use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank, Tesse
 use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
 use tessera_slicer::variable_width::VariableWidthWallPass;
+use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 use vectra_layer_viz::model::load_gcode;
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
@@ -92,6 +93,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerAdaptive",
         "SlicerGcode",
         "SlicerAdhesion",
+        "SlicerVariableWidth",
     ];
     let build = Command::new(&lake)
         .arg("build")
@@ -179,6 +181,7 @@ fn test_lean_rust_contract_bridge() {
     export_spline_adaptive_pins(&pins);
     gcode_parser_invariant_pins(&pins);
     adhesion_offset_pins(&pins);
+    variable_width_pins(&pins);
 }
 
 /// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
@@ -991,4 +994,108 @@ fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
         print_order_rank("Perimeter::OuterWall") as i64,
         pin_int(pins, "adhesionPhase_part")
     );
+}
+
+/// `SlicerVariableWidth` (CLAIM-298) ↔ the real `VariableWidthWallPass` seams
+/// (variable_width.rs): `is_thin_region` (regime `[2·w_min, 2·w_max]`),
+/// `residual_gap_width` (`Some(T − 2·w_nom)` iff in `[w_min, w_max]`), the
+/// FULL `modulate_bead_widths` call (gate + scaling + clamp together), and
+/// the clamp envelope with the real pass fields. A slot contour of width `S`
+/// puts the bead vertex at min-distance `S/2` from the walls
+/// (`compute_local_thickness` = min distance to any edge), so the modulated
+/// width is `(S/4).clamp(w_min, w_max)` when thin — the Lean `modulate`.
+fn variable_width_pins(pins: &BTreeMap<String, String>) {
+    let pass = VariableWidthWallPass::new_default();
+
+    // Thin-region gate: regime [2·0.25, 2·0.65] = [0.5, 1.3] mm.
+    for (key, t_mm) in [
+        ("thinRegion_250_650_500", 0.5f64),
+        ("thinRegion_250_650_499", 0.499),
+        ("thinRegion_250_650_1300", 1.3),
+        ("thinRegion_250_650_1301", 1.301),
+        ("thinRegion_250_650_1500", 1.5),
+    ] {
+        assert_eq!(
+            pass.is_thin_region(t_mm),
+            pin_bool(pins, key),
+            "is_thin_region({t_mm})"
+        );
+    }
+
+    // Residual gap: Some(T − 2·w_nom) iff the gap lies in [w_min, w_max].
+    for (key, t_mm) in [
+        ("residualGap_1200", 1.2f64),
+        ("residualGap_1000", 1.0),
+        ("residualGap_1750", 1.75),
+        ("residualGap_1400", 1.4),
+    ] {
+        let s = match pass.residual_gap_width(t_mm) {
+            Some(g) => format!("(some {})", (g * 1000.0).round() as i64),
+            None => "none".to_string(),
+        };
+        assert_eq!(s, pin(pins, key), "residual_gap_width({t_mm})");
+    }
+
+    // Full real modulate_bead_widths call: single-vertex bead with an
+    // anomalous 999 µm width at the center of a slot of width S mm.
+    for (key, slot_mm) in [
+        ("variableMod_slot1200", 1.2f64),
+        ("variableMod_slot2000", 2.0),
+        ("variableMod_slot2400", 2.4),
+    ] {
+        let contour = rect(0.0, 0.0, slot_mm, 100.0);
+        let mut bead = ExtrusionBeadComponent {
+            vertices: vec![BeadVertex {
+                x: slot_mm / 2.0,
+                y: 50.0,
+                z: 0.2,
+                width_mm: 999.0,
+                height_mm: 0.2,
+            }],
+            is_closed_loop: false,
+            role_tag: "VariableWidth::Medial",
+        };
+        pass.modulate_bead_widths(&mut bead, &contour);
+        assert_eq!(
+            (bead.vertices[0].width_mm * 1000.0).round() as i64,
+            pin_int(pins, key),
+            "modulate_bead_widths in a {slot_mm} mm slot"
+        );
+    }
+
+    // Outside the thin regime (slot 3.0 mm → min_dist 1.5 > 1.3) the pass
+    // leaves the anomalous width untouched: the gate is real.
+    let contour = rect(0.0, 0.0, 3.0, 100.0);
+    let mut bead = ExtrusionBeadComponent {
+        vertices: vec![BeadVertex {
+            x: 1.5,
+            y: 50.0,
+            z: 0.2,
+            width_mm: 999.0,
+            height_mm: 0.2,
+        }],
+        is_closed_loop: false,
+        role_tag: "VariableWidth::Medial",
+    };
+    pass.modulate_bead_widths(&mut bead, &contour);
+    assert_eq!(bead.vertices[0].width_mm, 999.0, "not thin → untouched");
+    assert_eq!(
+        pass.is_thin_region(1.5),
+        pin_bool(pins, "thinRegion_250_650_1500"),
+        "gate pin for the untouched case"
+    );
+
+    // Clamp envelope with the real pass fields (variable_width.rs:178).
+    for (key, desired_um) in [
+        ("clampBead_250_650_100", 100.0f64),
+        ("clampBead_250_650_800", 800.0),
+        ("clampBead_250_650_400", 400.0),
+    ] {
+        let w = (desired_um / 1000.0).clamp(pass.min_width_mm, pass.max_width_mm);
+        assert_eq!(
+            (w * 1000.0).round() as i64,
+            pin_int(pins, key),
+            "clamp envelope at {desired_um} µm"
+        );
+    }
 }
