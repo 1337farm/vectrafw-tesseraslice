@@ -1115,3 +1115,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-14
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean,lean/SlicerSpline.lean
+
+### CLAIM-318: perf(slicer): land contour-stitch EndpointGrid hash-grid + zero-distance early exit on main (verbatim port of master c54db0c, master CLAIM-310 VERIFIED; main CLAIM-312 is the unrelated JSONL store — yielding that ID); benchy .vir byte-identical md5 ea0a39af6b1a737944a750fa61df4703; stitch stage 365ms->~206ms on master profile
+**Status**: CLAIMED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs,lean/SlicerStitch.lean,lean/lakefile.lean
