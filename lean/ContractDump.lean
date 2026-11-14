@@ -12,6 +12,7 @@ import SlicerGcode
 import SlicerAdhesion
 import SlicerVariableWidth
 import SlicerIroning
+import SlicerTravel
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -196,3 +197,19 @@ def main : IO Unit := do
   IO.println s!"ironingBeadHeight_200_10={ironingBeadHeight 200 10}"
   IO.println s!"ironingBudget_20_15={budgetLen 20 15}"
   IO.println s!"ironingKept_300_10={keptCount 300 10}"
+  -- SlicerTravel: squared-Euclidean metric + order lock (CLAIM-300)
+  IO.println s!"distSq_0_0_3_4={distSq (0, 0) (3, 4)}"
+  IO.println s!"distSq_0_0_1_7={distSq (0, 0) (1, 7)}"
+  IO.println s!"distSq_0_0_5_0={distSq (0, 0) (5, 0)}"
+  IO.println s!"travelPathLen_line={pathLen (0, 0) [(10, 0), (20, 0), (30, 0)]}"
+  IO.println s!"travelPathLen_reversed={pathLen (0, 0) [(30, 0), (10, 0), (20, 0)]}"
+  IO.println s!"twoOptGain_ac={distSq (0, 0) (1, 0)}"
+  IO.println s!"twoOptGain_bd={distSq (100, 0) (101, 0)}"
+  IO.println s!"twoOptGain_ab={distSq (0, 0) (100, 0)}"
+  IO.println s!"twoOptGain_cd={distSq (1, 0) (101, 0)}"
+  IO.println s!"orderLocked_skin={orderLocked ['S', 'k', 'i', 'n', ':', ':', 'M', 'o', 'n']}"
+  IO.println s!"orderLocked_perimeter={orderLocked ['P', 'e', 'r', 'i', 'm', 'e', 't', 'e', 'r', ':', ':', 'O', 'u', 't']}"
+  IO.println s!"orderLocked_bridge={orderLocked ['B', 'r', 'i', 'd', 'g', 'e', ':', ':', 'S', 'p']}"
+  IO.println s!"orderLocked_infill={orderLocked ['I', 'n', 'f', 'i', 'l', 'l', ':', ':', 'G']}"
+  IO.println s!"sharesLock_skin_skin={sharesOrderLock skinTag skinTag}"
+  IO.println s!"sharesLock_skin_perimeter={sharesOrderLock skinTag perimeterTag}"

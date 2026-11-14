@@ -21,6 +21,7 @@ use tessera_export::{
 };
 use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
 use tessera_slicer::ironing::{IroningConfig, IroningPass};
+use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use tessera_slicer::bridging::{
     BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
 };
@@ -96,6 +97,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerAdhesion",
         "SlicerVariableWidth",
         "SlicerIroning",
+        "SlicerTravel",
     ];
     let build = Command::new(&lake)
         .arg("build")
@@ -185,6 +187,7 @@ fn test_lean_rust_contract_bridge() {
     adhesion_offset_pins(&pins);
     variable_width_pins(&pins);
     ironing_pins(&pins);
+    travel_planner_pins(&pins);
 }
 
 /// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
@@ -1207,4 +1210,113 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
         "0.50 s/mm² model > 0.15 s/mm² cap"
     );
     assert!(!cfg.exceeds_time_budget(0.0));
+}
+
+/// SlicerTravel (CLAIM-300) ↔ `travel_planner.rs`.
+///
+/// The Lean metric was restated from Manhattan to the exact µm² squared
+/// Euclidean `distSq` (the planner's `dist_2d` is Euclidean; argmin
+/// decisions are invariant under squaring). The order-lock model was
+/// restated to the real prefix families (`Skin::`/`Perimeter::`/`Bridge::`).
+fn travel_planner_pins(pins: &BTreeMap<String, String>) {
+    let bead = |x0: f64, y0: f64, x1: f64, y1: f64, tag: &'static str| ExtrusionBeadComponent {
+        vertices: vec![
+            BeadVertex { x: x0, y: y0, z: 1.0, width_mm: 0.42, height_mm: 0.2 },
+            BeadVertex { x: x1, y: y1, z: 1.0, width_mm: 0.42, height_mm: 0.2 },
+        ],
+        is_closed_loop: false,
+        role_tag: tag,
+    };
+    let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
+
+    // Metric pins: the squared µm² distances from (0,0) to (3,4)/(1,7)/(5,0)
+    // µm (0.003/0.004 mm etc. — the Lean model works in whole µm).
+    assert_eq!(dist_sq_um(&[0.0, 0.0], &[0.003, 0.004]), pin_int(pins, "distSq_0_0_3_4"));
+    assert_eq!(dist_sq_um(&[0.0, 0.0], &[0.001, 0.007]), pin_int(pins, "distSq_0_0_1_7"));
+    assert_eq!(dist_sq_um(&[0.0, 0.0], &[0.005, 0.0]), pin_int(pins, "distSq_0_0_5_0"));
+
+    // NN + serpentine + retraction accounting: four open Infill::Grid beads
+    // on a vertical ladder 40 mm apart, nozzle starting at (5, −10). Each
+    // unit is entered from its nearest end (exact f64 ties resolve to the
+    // forward orientation), giving orientations as-is/flipped/as-is/flipped;
+    // every inter-bead gap is 40 mm > 1.5 mm → 3 retractions (each with a
+    // wipe move), no Z-hops (no perimeter crossings); the 2-opt pass finds
+    // no improving swap (all candidates strictly worse) and the tour is
+    // left untouched.
+    let beads = vec![
+        bead(0.0, 0.0, 10.0, 0.0, "Infill::Grid"),
+        bead(0.0, 40.0, 10.0, 40.0, "Infill::Grid"),
+        bead(0.0, 80.0, 10.0, 80.0, "Infill::Grid"),
+        bead(0.0, 120.0, 10.0, 120.0, "Infill::Grid"),
+    ];
+    let report = planner.plan_layer_travel_from(&beads, &[], Some([5.0, -10.0]));
+    let expect = [
+        ([0.0, 0.0], [10.0, 0.0]),
+        ([10.0, 40.0], [0.0, 40.0]),
+        ([0.0, 80.0], [10.0, 80.0]),
+        ([10.0, 120.0], [0.0, 120.0]),
+    ];
+    for (i, ((ex0, ex1), b)) in expect.iter().zip(report.ordered_beads.iter()).enumerate() {
+        assert!(
+            (b.vertices[0].x - ex0[0]).abs() < 1e-9 && (b.vertices[0].y - ex0[1]).abs() < 1e-9,
+            "bead {i} entry at ({}, {}), expected {ex0:?}",
+            b.vertices[0].x,
+            b.vertices[0].y
+        );
+        assert!(
+            (b.vertices[1].x - ex1[0]).abs() < 1e-9 && (b.vertices[1].y - ex1[1]).abs() < 1e-9,
+            "bead {i} exit at ({}, {}), expected {ex1:?}",
+            b.vertices[1].x,
+            b.vertices[1].y
+        );
+    }
+    // Input order enters each subsequent bead from its far end (3 × √1700);
+    // NN re-enters each from the near end (3 × 40) — a real reduction.
+    let initial = 3.0 * (1700.0f64).sqrt();
+    assert!((report.initial_travel_length_mm - initial).abs() < 1e-9);
+    assert!((report.optimized_travel_length_mm - 120.0).abs() < 1e-9);
+    let red = (initial - 120.0) / initial * 100.0;
+    assert!((report.travel_reduction_percent - red).abs() < 1e-9);
+    assert_eq!(report.total_retractions, 3);
+    assert_eq!(report.total_zhops, 0);
+    assert_eq!(report.travel_moves.len(), 6, "3 wipe + 3 main travel moves");
+
+    // Locked chain traversed whole: three consecutive Skin::Monotonic beads
+    // form ONE chain unit (is_order_locked/shares_order_lock prefix
+    // families). Entered from its natural start, the chain keeps its bead
+    // order AND internal vertex orientation; the far infill bead follows.
+    let beads = vec![
+        bead(0.0, 0.0, 10.0, 0.0, "Skin::Monotonic"),
+        bead(0.0, 5.0, 10.0, 5.0, "Skin::Monotonic"),
+        bead(0.0, 10.0, 10.0, 10.0, "Skin::Monotonic"),
+        bead(50.0, 50.0, 60.0, 50.0, "Infill::Grid"),
+    ];
+    let report = planner.plan_layer_travel_from(&beads, &[], Some([0.0, -1.0]));
+    assert_eq!(report.ordered_beads.len(), 4);
+    for (i, y) in [0.0f64, 5.0, 10.0].iter().enumerate() {
+        let b = &report.ordered_beads[i];
+        assert_eq!(b.role_tag, "Skin::Monotonic");
+        assert!(
+            (b.vertices[0].x - 0.0).abs() < 1e-9 && (b.vertices[0].y - y).abs() < 1e-9,
+            "skin bead {i} keeps its internal orientation"
+        );
+    }
+    assert_eq!(report.ordered_beads[3].role_tag, "Infill::Grid");
+    // eval_total_travel counts every consecutive-bead gap, including the two
+    // chain-internal ones: 2 × √125 (inside the chain) + √3200 (chain exit
+    // (10,10) → infill entry (50,50)). Each exceeds the 1.5 mm threshold.
+    let optimized = 2.0 * (125.0f64).sqrt() + (3200.0f64).sqrt();
+    assert!((report.optimized_travel_length_mm - optimized).abs() < 1e-9);
+    assert!((report.initial_travel_length_mm - optimized).abs() < 1e-9);
+    assert!((report.travel_reduction_percent - 0.0).abs() < 1e-9);
+    assert_eq!(report.total_retractions, 3);
+    assert_eq!(report.total_zhops, 0);
+}
+
+/// Squared Euclidean distance in whole µm (the exact decision-equivalent of
+/// the planner's Euclidean compare, matching Lean's `distSq`).
+fn dist_sq_um(p0: &[f64; 2], p1: &[f64; 2]) -> i64 {
+    let dx = (p1[0] - p0[0]) * 1000.0;
+    let dy = (p1[1] - p0[1]) * 1000.0;
+    (dx * dx + dy * dy).round() as i64
 }
