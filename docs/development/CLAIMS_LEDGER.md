@@ -3875,3 +3875,14 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288, CLAIM-296, CLAIM-290
 **Plan**: `docs/development/PLAN_2026-11-13_ADHESION_BRIDGE.md`
+
+#### CLAIM-297 addendum (2026-11-13): adhesion offset bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerAdhesion.lean` (brimOffset restated + 10 new pins), `lean/ContractDump.lean` (+1 import, +10 pins), `lean/contract_pins.golden.txt` (111 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`adhesion_offset_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerAdhesion ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 10 new pin lines (101 → 111): skirt loops 4210/4630/5050, brim centerlines 210/630/1050, phases 1/2/3/5.
+2. Lean compile notes: no Mathlib in this Lakefile — `ring` unavailable; the outer-edge bound uses `Int.mul_le_mul_of_nonneg_right` + `Int.sub_mul`/`Int.one_mul` + omega.
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `generate_skirt` on a 100×100 rect (D=4.0, W=0.42, 3 loops) → per-loop bbox offsets exactly [4210, 4630, 5050] µm; `generate_brim` (3 loops) → centerlines exactly [210, 630, 1050] µm (the `(i+0.5)·W` convention); `print_order_rank("Adhesion::Skirt"/"Raft::Base"/"Adhesion::Brim"/"Perimeter::OuterWall")` = 1/2/3/5.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-slicer --lib`: 384/384.
+**Test bring-up finding (recorded)**: with the AD5M default `mouse_ear_radius_mm = 4.0`, the brim corner deflection swallows the entire corner region of a 100×100 rect (every offset-polygon corner vertex lies within the ear circle and is relocated onto the ear+offset circle), so loop bboxes are NOT clean offsets under the default config. The bridge config zeroes the radius to isolate the pure offset convention; the ear logic is CoolingFinPass territory and untested here. Skirt is unaffected (no ear logic in `generate_skirt`).
+**Depends**: CLAIM-288, CLAIM-296, CLAIM-290

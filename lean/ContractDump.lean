@@ -9,6 +9,7 @@ import SlicerExport
 import SlicerSpline
 import SlicerAdaptive
 import SlicerGcode
+import SlicerAdhesion
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -146,3 +147,14 @@ def main : IO Unit := do
   IO.println s!"gcode_z_pin_dup={zStrictlyIncreasing [200, 400, 400]}"
   IO.println s!"gcode_e_pin_bridge={eNonDecreasing [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600]}"
   IO.println s!"gcode_e_pin_decreasing={eNonDecreasing [12, 5]}"
+  -- SlicerAdhesion: skirt/brim offsets + print-order phases (CLAIM-297)
+  IO.println s!"skirtOffset_4210_420_0={skirtOffset 4210 420 0}"
+  IO.println s!"skirtOffset_4210_420_1={skirtOffset 4210 420 1}"
+  IO.println s!"skirtOffset_4210_420_2={skirtOffset 4210 420 2}"
+  IO.println s!"brimOffset_420_210_0={brimOffset 420 210 0}"
+  IO.println s!"brimOffset_420_210_1={brimOffset 420 210 1}"
+  IO.println s!"brimOffset_420_210_2={brimOffset 420 210 2}"
+  IO.println s!"adhesionPhase_skirt={adhesionPhase 1}"
+  IO.println s!"adhesionPhase_raft={adhesionPhase 2}"
+  IO.println s!"adhesionPhase_brim={adhesionPhase 3}"
+  IO.println s!"adhesionPhase_part={adhesionPhase 5}"

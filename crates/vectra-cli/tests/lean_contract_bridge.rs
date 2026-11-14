@@ -19,6 +19,7 @@ use tessera_export::{
     VirReader, VirSegmentPacket128, VirStreamContainerReader, VirStreamContainerWriter, VirWriter,
     VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_RECORD_SIZE,
 };
+use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
 use tessera_slicer::bridging::{
     BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
 };
@@ -90,6 +91,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerSpline",
         "SlicerAdaptive",
         "SlicerGcode",
+        "SlicerAdhesion",
     ];
     let build = Command::new(&lake)
         .arg("build")
@@ -176,6 +178,7 @@ fn test_lean_rust_contract_bridge() {
     scalar_clamp_pins(&pins);
     export_spline_adaptive_pins(&pins);
     gcode_parser_invariant_pins(&pins);
+    adhesion_offset_pins(&pins);
 }
 
 /// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
@@ -913,5 +916,79 @@ fn gcode_parser_invariant_pins(pins: &BTreeMap<String, String>) {
         z_strictly_increasing(&[200, 400, 400]),
         pin_bool(pins, "gcode_z_pin_dup"),
         "Lean flags duplicate-Z malformed; parser merges"
+    );
+}
+
+/// `SlicerAdhesion` (CLAIM-297) ↔ the real `AdhesionPass::generate_skirt` /
+/// `generate_brim` (adhesion.rs) and `print_order_rank` (pipeline.rs).
+/// Conventions resolved: skirt loop `i` sits at `D + 0.5·W + i·W` (Lean
+/// `skirtOffset (D+0.5·W) W i` — exact match), brim loop `i`'s centerline at
+/// `(i + 0.5)·W` (Lean `brimOffset W (W/2) i` — half-width restatement).
+/// Per-loop bbox expansion of the offset polygon equals the offset. The test
+/// config zeroes `mouse_ear_radius_mm`: with the AD5M default (r = 4 mm) the
+/// corner deflection swallows the entire corner region of a 100×100 rect and
+/// reshapes the loops; zeroing the radius isolates the pure offset convention
+/// (the ear logic itself is `CoolingFinPass` territory, not adhesion geometry).
+fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
+    let pass = AdhesionPass::new(AdhesionConfig {
+        skirt_loops: 3,
+        skirt_distance_mm: 4.0,
+        brim_loops: 3,
+        mouse_ear_radius_mm: 0.0,
+        ..Default::default()
+    });
+    let square = rect(0.0, 0.0, 100.0, 100.0);
+
+    // Skirt: loop i at D + 0.5·W + i·W = 4.21 / 4.63 / 5.05 mm.
+    let skirt = pass.generate_skirt(std::slice::from_ref(&square), 0.2, 0.2, 0.42);
+    assert_eq!(skirt.len(), 3, "skirt_loops = 3");
+    let expected_skirt_um = [
+        pin_int(pins, "skirtOffset_4210_420_0"),
+        pin_int(pins, "skirtOffset_4210_420_1"),
+        pin_int(pins, "skirtOffset_4210_420_2"),
+    ];
+    for (i, bead) in skirt.iter().enumerate() {
+        assert_eq!(bead.role_tag, "Adhesion::Skirt");
+        let xmin = bead.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert_eq!(
+            (-xmin * 1000.0).round() as i64,
+            expected_skirt_um[i],
+            "skirt loop {i} offset (µm)"
+        );
+    }
+
+    // Brim: loop i centerline at (i + 0.5)·W = 0.21 / 0.63 / 1.05 mm.
+    let brim = pass.generate_brim(std::slice::from_ref(&square), 0.2, 0.2, 0.42);
+    assert_eq!(brim.len(), 3, "brim_loops = 3");
+    let expected_brim_um = [
+        pin_int(pins, "brimOffset_420_210_0"),
+        pin_int(pins, "brimOffset_420_210_1"),
+        pin_int(pins, "brimOffset_420_210_2"),
+    ];
+    for (i, bead) in brim.iter().enumerate() {
+        let xmin = bead.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert_eq!(
+            (-xmin * 1000.0).round() as i64,
+            expected_brim_um[i],
+            "brim loop {i} centerline offset (µm)"
+        );
+    }
+
+    // Print-order phases: real print_order_rank matches adhesionPhase.
+    assert_eq!(
+        print_order_rank("Adhesion::Skirt") as i64,
+        pin_int(pins, "adhesionPhase_skirt")
+    );
+    assert_eq!(
+        print_order_rank("Raft::Base") as i64,
+        pin_int(pins, "adhesionPhase_raft")
+    );
+    assert_eq!(
+        print_order_rank("Adhesion::Brim") as i64,
+        pin_int(pins, "adhesionPhase_brim")
+    );
+    assert_eq!(
+        print_order_rank("Perimeter::OuterWall") as i64,
+        pin_int(pins, "adhesionPhase_part")
     );
 }
