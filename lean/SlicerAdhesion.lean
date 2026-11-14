@@ -233,4 +233,114 @@ theorem phase_pin_raft : adhesionPhase 2 = 2 := by decide
 theorem phase_pin_brim : adhesionPhase 3 = 3 := by decide
 theorem phase_pin_part : adhesionPhase 5 = 5 := by decide
 
+/-! ## 5. Mouse-ear deflection (CLAIM-303)
+
+Models adhesion.rs `collect_mouse_ear_centers` + the `generate_brim` radial
+deflection. A sharp convex corner (unit-edge cross > 0.05, dot < 0.35 —
+milli-units: > 50, < 350) gets an ear center at `corner + neckDist · bisector`
+(`neckDist = r + neckGap = 4.15 mm` from `CoolingFinPass::ad5m_default`).
+A brim vertex with `|p−c|² < r²` (r from `AdhesionConfig` — a second,
+independent radius source) is moved radially to distance `R = r + offset`:
+`t = c + (p−c)·R/d` with `d = |p−c|`.
+-/
+
+/-- Sharp convex corner predicate on milli-scaled unit-edge invariants
+    (adhesion.rs: `cross > 0.05 ∧ dot < 0.35`). -/
+def earCorner (crossM dotM : Int) : Bool := decide (crossM > 50 ∧ dotM < 350)
+
+theorem ear_corner_pins :
+    earCorner 1000 0 = true      -- 90° turn: cross = 1, dot = 0
+    ∧ earCorner 40 0 = false     -- cross below threshold
+    ∧ earCorner 1000 400 = false -- dot above threshold (shallow turn)
+    ∧ earCorner 0 (-500) = false -- reflex (non-convex) turn
+    ∧ earCorner 51 349 = true := by
+  decide
+
+/-- Deflection trigger: strict inequality — a vertex exactly ON the safe
+    circle is NOT deflected (adhesion.rs `d2 < safe_r2`). -/
+def earDeflects (d2 r2 : Int) : Bool := decide (d2 < r2)
+
+theorem ear_deflect_pins :
+    earDeflects 1484 1600 = true   -- loop-0 corner vertex: 3.8524² < 4²
+    ∧ earDeflects 1600 1600 = false -- exact boundary: not deflected
+    ∧ earDeflects 1601 1600 = false
+    ∧ earDeflects 7089 10000 = true := by
+  decide
+
+-- Core-only 4-term commutation (no Mathlib `Int.mul_mul_mul_comm`):
+--    a·b·(c·d) = a·c·(b·d)
+theorem mul4 (a b c d : Int) : a * b * (c * d) = a * c * (b * d) := by
+  rw [Int.mul_assoc, ← Int.mul_assoc b c d, Int.mul_comm b c, Int.mul_assoc c b d,
+      ← Int.mul_assoc]
+
+/-- Radial deflection: move `p` to distance `R` from the ear center `c`
+    along the `p−c` ray. Exact rational form; callers guarantee the
+    divisibility hypotheses (true whenever `d²` is a perfect square, e.g.
+    the 3-4-5 pin below). -/
+def deflectPt (px py cx cy d R : Int) : Int × Int :=
+  (cx + (px - cx) * R / d, cy + (py - cy) * R / d)
+
+/-- The deflected point lands exactly on the target radius: given
+    `|p−c|² = d²`, `0 < d`, and the exactness divisibilities, the deflected
+    point satisfies `|t−c|² = R²`. Core-only algebra (`mul4` +
+    `Int.ediv_mul_cancel` + `Int.eq_of_mul_eq_mul_right`). -/
+theorem deflect_lands_on_target_radius
+    (px py cx cy d R : Int) (hd : 0 < d)
+    (hp : (px - cx) * (px - cx) + (py - cy) * (py - cy) = d * d)
+    (hdx : d ∣ (px - cx) * R) (hdy : d ∣ (py - cy) * R) :
+    ((deflectPt px py cx cy d R).1 - cx) * ((deflectPt px py cx cy d R).1 - cx)
+      + ((deflectPt px py cx cy d R).2 - cy) * ((deflectPt px py cx cy d R).2 - cy)
+      = R * R := by
+  show ((cx + (px - cx) * R / d - cx) * (cx + (px - cx) * R / d - cx)
+      + (cy + (py - cy) * R / d - cy) * (cy + (py - cy) * R / d - cy)) = R * R
+  have r1 : cx + (px - cx) * R / d - cx = (px - cx) * R / d := by omega
+  have r2 : cy + (py - cy) * R / d - cy = (py - cy) * R / d := by omega
+  rw [r1, r2]
+  -- per-axis exactness: (t−c)·d = (p−c)·R
+  have h1 : ((px - cx) * R / d) * d = (px - cx) * R := Int.ediv_mul_cancel hdx
+  have h2 : ((py - cy) * R / d) * d = (py - cy) * R := Int.ediv_mul_cancel hdy
+  -- squaring identity per axis: (t−c)² · d² = (p−c)² · R²
+  have s1 : ((px - cx) * R / d) * ((px - cx) * R / d) * (d * d)
+      = (px - cx) * (px - cx) * (R * R) := by
+    have e1 : ((px - cx) * R / d) * ((px - cx) * R / d) * (d * d)
+        = ((px - cx) * R / d) * d * (((px - cx) * R / d) * d) :=
+      mul4 _ _ _ _
+    rw [e1, h1]
+    exact mul4 _ _ _ _
+  have s2 : ((py - cy) * R / d) * ((py - cy) * R / d) * (d * d)
+      = (py - cy) * (py - cy) * (R * R) := by
+    have e1 : ((py - cy) * R / d) * ((py - cy) * R / d) * (d * d)
+        = ((py - cy) * R / d) * d * (((py - cy) * R / d) * d) :=
+      mul4 _ _ _ _
+    rw [e1, h2]
+    exact mul4 _ _ _ _
+  -- sum and cancel d² (nonzero since d > 0)
+  have sum : (((px - cx) * R / d) * ((px - cx) * R / d)
+      + ((py - cy) * R / d) * ((py - cy) * R / d)) * (d * d)
+      = (d * d) * (R * R) := by
+    rw [Int.add_mul, s1, s2, ← Int.add_mul, hp]
+  have hd2 : d * d ≠ 0 := by
+    intro h
+    rw [Int.mul_eq_zero] at h
+    omega
+  rw [Int.mul_comm (d * d) (R * R)] at sum
+  exact Int.eq_of_mul_eq_mul_right hd2 sum
+
+/-- Executable pin: 3-4-5 triangle deflected from radius 5 to radius 10 →
+    exact point (6, 8). -/
+theorem deflect_pin_345 :
+    deflectPt 3 4 0 0 5 10 = (6, 8) := by
+  decide
+
+/-- Bisector at a 90° CCW corner: the sum of the two outward edge normals
+    (adhesion.rs `n1 + n2` before normalization) — for the (0,0) corner of an
+    axis-aligned square with incoming edge −y and outgoing +x, both normals
+    point (−1, 0) and (0, −1), sum (−1, −1): the outward diagonal. -/
+def earBisectorSum (n1 n2 : Int × Int) : Int × Int :=
+  (n1.1 + n2.1, n1.2 + n2.2)
+
+theorem ear_bisector_pin_90deg :
+    earBisectorSum (-1, 0) (0, -1) = (-1, -1) := by
+  decide
+
 end TesseraSliceSpec

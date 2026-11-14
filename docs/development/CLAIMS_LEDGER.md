@@ -4128,3 +4128,37 @@ of the CLAIM-297 finding, documented not changed); ear centers come from
 `AdhesionConfig` — two independent radius sources (config-coupling hazard).
 
 Plan: `docs/development/PLAN_2026-11-13_MOUSE_EAR.md`. Direct-to-master push.
+
+**Status: VERIFIED (2026-11-13, direct to master per owner approval)**
+
+Implementation:
+- `lean/SlicerAdhesion.lean` §5 complete: `earCorner` (milli thresholds
+  cross>50 ∧ dot<350), `ear_corner_pins` (5 conjuncts), `earDeflects` (strict
+  `d² < r²`), `ear_deflect_pins` (4 conjuncts incl. exact-boundary false),
+  `deflectPt`, `deflect_lands_on_target_radius` — **sorry-free** core-only
+  algebra. Proof notes: core has NO `Int.mul_mul_mul_comm`; added a local
+  `mul4 (a b c d) : a*b*(c*d) = a*c*(b*d)` via assoc/comm rewrites.
+  `simp only [deflectPt]` does NOT reduce `cx + q − cx` (unfolds the def but
+  leaves the arithmetic) — used an explicit `show` + `omega`-proved `r1/r2`
+  rewrites instead. Final step `Int.eq_of_mul_eq_mul_right hd2 sum` works once
+  the goal LHS is reduced to the `sum` shape.
+- `lean/ContractDump.lean`: 11 new pins (5 earCorner, 4 earDeflects,
+  deflect_345=`(6, 8)`, earBisector_90=`(-1, -1)`). Golden 181 → **192**.
+- `crates/vectra-cli/tests/lean_contract_bridge.rs`: new `mouse_ear_pins`
+  stitch (called after `raft_pins`): all Lean pins asserted; real
+  `generate_brim` on the 10×10 square with default 4 mm ears — every corner
+  vertex of every loop deflected to EXACTLY `4.0 + (i+0.5)·0.42` from its
+  nearest ear center (1e-9), collinear with the corner diagonal (|dx| = |dy|;
+  sign differs per corner — the (10,0) corner deflects along (−1,+1)/√2),
+  miter join keeps 4 vertices + closing repeat.
+- Quirk asserted explicitly: loop-0 (0,0)-corner vertex (−0.21,−0.21),
+  d = 3.852 < 4 → lands at (+0.0428, +0.0428) INSIDE the footprint [0,10]²;
+  loop-2 → (+0.6368, +0.6368), also inside. Cull-before-deflect ordering
+  documented, NOT changed (owner's call).
+
+Gates: lake build SlicerAdhesion + contractdump 0; golden diff = 11 added
+lines only; bridge debug+release 0; lean_formal_verification 5/5; lib 384/384;
+verify_suite 6/6 in 4.15s.
+
+This closes the last documented unfinished item from CLAIM-297 — every Lean
+module is now bridged or explicitly documented, all proofs sorry-free.

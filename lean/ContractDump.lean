@@ -237,3 +237,20 @@ def main : IO Unit := do
   IO.println s!"raftBaseLast={raftLinePos (-5000) 400 2500 7}"
   IO.println s!"raftIfaceLast={raftLinePos (-5000) 250 1000 19}"
   IO.println s!"raftSurfLast={raftLinePos (-5000) 200 380 52}"
+
+  -- SlicerAdhesion: mouse-ear corner + deflection model (CLAIM-303).
+  -- Corner predicate on milli-scaled invariants (adhesion.rs cross > 0.05 ∧
+  -- dot < 0.35 on unit edges).
+  IO.println s!"earCorner_1000_0={earCorner 1000 0}"
+  IO.println s!"earCorner_40_0={earCorner 40 0}"
+  IO.println s!"earCorner_1000_400={earCorner 1000 400}"
+  IO.println s!"earCorner_0_neg500={earCorner 0 (-500)}"
+  IO.println s!"earCorner_51_349={earCorner 51 349}"
+  -- Deflection trigger: strict d² < r² (boundary vertex untouched).
+  IO.println s!"earDeflects_1484_1600={earDeflects 1484 1600}"
+  IO.println s!"earDeflects_1600_1600={earDeflects 1600 1600}"
+  IO.println s!"earDeflects_1601_1600={earDeflects 1601 1600}"
+  IO.println s!"earDeflects_7089_10000={earDeflects 7089 10000}"
+  -- Exact radial deflection (3-4-5 → radius 10) and the 90° bisector sum.
+  IO.println s!"deflect_345={deflectPt 3 4 0 0 5 10}"
+  IO.println s!"earBisector_90={earBisectorSum (-1, 0) (0, -1)}"

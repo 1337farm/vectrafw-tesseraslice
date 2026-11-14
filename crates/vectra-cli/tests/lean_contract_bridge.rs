@@ -261,6 +261,7 @@ fn test_lean_rust_contract_bridge() {
     gcode_parser_invariant_pins(&pins);
     adhesion_offset_pins(&pins);
     raft_pins(&pins);
+    mouse_ear_pins(&pins);
     variable_width_pins(&pins);
     ironing_pins(&pins);
     travel_planner_pins(&pins);
@@ -1153,6 +1154,106 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
     // Empty contours: no beads, zero offset (adhesion.rs early return).
     let (empty, empty_offset) = pass.generate_raft(&[], 0.0);
     assert!(empty.is_empty() && empty_offset == 0.0, "empty contour set");
+}
+
+/// `SlicerAdhesion` §5 mouse-ear deflection (CLAIM-303) ↔ the real
+/// `AdhesionPass::generate_brim` (adhesion.rs:252) + `collect_mouse_ear_centers`
+/// (adhesion.rs:180): sharp convex corner = `cross > 0.05 ∧ dot < 0.35` on unit
+/// edges, center at `corner + (r + neck_gap)·bisector` with `r = 4.0` and
+/// `neck_gap = 0.15` hardcoded from `CoolingFinPass::ad5m_default()`; a brim
+/// vertex with `d² < r²` (STRICT — boundary untouched) is moved radially to
+/// `r + offset` from the ear center. Two documented quirks asserted here:
+/// (1) the deflection can land the vertex INSIDE the part footprint (the
+/// inside-part cull runs BEFORE deflection), and (2) the ear radius comes from
+/// `CoolingFinPass::ad5m_default()` while the deflection target radius comes
+/// from `AdhesionConfig.mouse_ear_radius_mm` — dual sources that happen to
+/// agree at the default 4.0 mm.
+fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
+    // Lean-side milli-threshold pins (earCorner / earDeflects / deflectPt /
+    // earBisectorSum from contract_pins.golden.txt).
+    assert!(pin_bool(pins, "earCorner_1000_0"), "90° turn is an ear corner");
+    assert!(!pin_bool(pins, "earCorner_40_0"), "cross below threshold");
+    assert!(!pin_bool(pins, "earCorner_1000_400"), "dot above threshold");
+    assert!(!pin_bool(pins, "earCorner_0_neg500"), "reflex turn");
+    assert!(pin_bool(pins, "earCorner_51_349"), "just inside both thresholds");
+    assert!(pin_bool(pins, "earDeflects_1484_1600"), "3.852² < 4² deflects");
+    assert!(!pin_bool(pins, "earDeflects_1600_1600"), "exact boundary: strict <");
+    assert!(!pin_bool(pins, "earDeflects_1601_1600"));
+    assert!(pin_bool(pins, "earDeflects_7089_10000"));
+    assert_eq!(pin(pins, "deflect_345"), "(6, 8)", "3-4-5 → radius 10");
+    assert_eq!(pin(pins, "earBisector_90"), "(-1, -1)", "90° bisector sum");
+
+    // Real Rust side: 10×10 mm square, default 4.0 mm ears, 3 brim loops of
+    // width 0.42 → offsets 0.21 / 0.63 / 1.05.
+    let pass = AdhesionPass::new(AdhesionConfig {
+        brim_loops: 3,
+        mouse_ear_radius_mm: 4.0,
+        ..Default::default()
+    });
+    let square = rect(0.0, 0.0, 10.0, 10.0);
+    let brim = pass.generate_brim(std::slice::from_ref(&square), 0.2, 0.2, 0.42);
+    assert_eq!(brim.len(), 3, "brim_loops = 3");
+
+    // Ear centers: corner + 4.15·(±1/√2, ±1/√2) outward diagonal (collector is
+    // private, so derive the expected centers here). k = 4.15/√2.
+    let k = 4.15 / std::f64::consts::SQRT_2;
+    let ear_centers = [
+        [-k, -k],       // (0, 0) corner
+        [10.0 + k, -k], // (10, 0)
+        [10.0 + k, 10.0 + k],
+        [-k, 10.0 + k],
+    ];
+
+    let width = 0.42f64;
+    for (loop_idx, bead) in brim.iter().enumerate() {
+        let offset = (loop_idx as f64 + 0.5) * width;
+        let outward_r = 4.0 + offset;
+        // Miter join on right angles: 4 corner vertices + closing repeat.
+        assert_eq!(bead.vertices.len(), 5, "loop {loop_idx} vertex count");
+        assert_eq!(bead.role_tag, "Adhesion::Brim");
+
+        for v in &bead.vertices[0..4] {
+            // Every corner vertex sits inside exactly one ear circle and was
+            // deflected radially to exactly `outward_r` from that center.
+            let near = ear_centers
+                .iter()
+                .copied()
+                .min_by(|a, b| {
+                    let da = (v.x - a[0]).powi(2) + (v.y - a[1]).powi(2);
+                    let db = (v.x - b[0]).powi(2) + (v.y - b[1]).powi(2);
+                    da.partial_cmp(&db).unwrap()
+                })
+                .unwrap();
+            let dr = ((v.x - near[0]).powi(2) + (v.y - near[1]).powi(2)).sqrt();
+            assert!(
+                (dr - outward_r).abs() < 1e-9,
+                "loop {loop_idx} vertex ({}, {}) at radius {dr} vs {outward_r}",
+                v.x,
+                v.y
+            );
+            // Deflection direction is collinear with the corner diagonal
+            // (|dx| == |dy| for the axis-aligned square's corners; the SIGN
+            // differs per corner — e.g. the (10,0) corner deflects along
+            // (−1,+1)/√2).
+            assert!(
+                ((v.x - near[0]).abs() - (v.y - near[1]).abs()).abs() < 1e-9,
+                "loop {loop_idx} deflection not on the corner diagonal"
+            );
+        }
+    }
+
+    // DOCUMENTED QUIRK (CLAIM-297/303): the loop-0 (0,0)-corner vertex starts at
+    // (−0.21, −0.21), d = 3.852 < 4 → deflected to radius 4.21 → lands at
+    // (+0.0428, +0.0428), i.e. INSIDE the part footprint [0,10]² — the
+    // inside-part cull runs BEFORE deflection, so the deflected vertex is kept.
+    let v00 = &brim[0].vertices[0];
+    assert!(v00.x > 0.0 && v00.y > 0.0, "quirk: deflected into footprint");
+    assert!((v00.x - 0.0428).abs() < 1e-3, "loop-0 corner at {}", v00.x);
+    // Loop 2 (offset 1.05): d = (2.9341 − 1.05)·√2 ≈ 2.664 < 4 → radius 5.05 →
+    // (+0.6368, +0.6368), also inside the footprint. Boundary stays strict:
+    // a vertex exactly ON r would be untouched (earDeflects_1600_1600 = false).
+    let v20 = &brim[2].vertices[0];
+    assert!((v20.x - 0.6368).abs() < 1e-3, "loop-2 corner at {}", v20.x);
 }
 
 /// `SlicerVariableWidth` (CLAIM-298) ↔ the real `VariableWidthWallPass` seams
