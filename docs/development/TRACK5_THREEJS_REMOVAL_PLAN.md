@@ -15,11 +15,19 @@
 
 ## Replacement strategy (incremental, gate at each step)
 
-### Step A: Add a wgpu-rendered 3D viewport behind a feature flag
+### Step A: Add a wgpu-rendered 3D viewport behind a feature flag — IN PROGRESS
 - The Rust WASM `web.rs` already owns a `<canvas>` via `viz_init_gpu(canvas_id, w, h)`.
-- Add a second canvas in `index.html` for the wgpu viewport, OR reuse `#webgl-canvas`.
-- Wire `main.js` to call `viz_load_slot(0, name, bytes)` instead of building the THREE.js scene
-  when a `#use-wgpu-viewer` flag is set.
+- Reuse `#webgl-canvas` (same canvas id) so the CSS layout/resize observers/HUD overlay
+  keep working; only the render backend switches.
+- Bridge module `viewer/wgpu_bridge.js` (loaded after main.js) interposes:
+  - `initWgpuViewer()` dynamically imports the Rust pkg glue and calls `viz_init_gpu`.
+  - `animate()` interposition: when wgpuActive, calls `viz_tick(dt)` instead of
+    `renderer.render(scene, camera)`.
+  - `loadAndDisplayFile` gateway: forwards .vir bytes to `viz_load_slot(0, name, bytes)`.
+  - Camera angle fns (`setIsometricCamera` etc.) forward to `viz_camera_fit` when active.
+  - HUD text updated from `viz_hud_text` return.
+- The THREE.js path stays fully initialized (needed for the wayland compositor bug)
+  and keeps serving the viewport when the wasm pkg is absent.
 - Gate: the existing JS tests check `main.js` patterns; add a parallel test file
   `viewer/tests/wgpu_viewer_test.js` that loads benchy.vir via the Rust WASM path and
   verifies layers > 0 + HUD text present. Keep both paths working until Step D.

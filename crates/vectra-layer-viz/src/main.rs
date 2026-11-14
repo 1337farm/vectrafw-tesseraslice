@@ -124,17 +124,17 @@ fn main() {
             let tint2 = if shared { [0.7, 0.3, 1.0] } else { [0.25, 0.45, 1.0] };
             if layout == "stack" {
                 vec![
-                    viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32, h as f32 / 2.0), tint1, bg_f),
-                    viz::panel_for(m2, layer_idx, t_frac, (0.0, h as f32 / 2.0, w as f32, h as f32 / 2.0), tint2, bg_f),
+                    viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32, h as f32 / 2.0), tint1, bg_f, &g.camera),
+                    viz::panel_for(m2, layer_idx, t_frac, (0.0, h as f32 / 2.0, w as f32, h as f32 / 2.0), tint2, bg_f, &g.camera),
                 ]
             } else {
                 vec![
-                    viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32 / 2.0, h as f32), tint1, bg_f),
-                    viz::panel_for(m2, layer_idx, t_frac, (w as f32 / 2.0, 0.0, w as f32 / 2.0, h as f32), tint2, bg_f),
+                    viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32 / 2.0, h as f32), tint1, bg_f, &g.camera),
+                    viz::panel_for(m2, layer_idx, t_frac, (w as f32 / 2.0, 0.0, w as f32 / 2.0, h as f32), tint2, bg_f, &g.camera),
                 ]
             }
         }
-        None => vec![viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32, h as f32), [0.7, 0.3, 1.0], bg_f)],
+        None => vec![viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32, h as f32), [0.7, 0.3, 1.0], bg_f, &g.camera)],
     };
 
     let mut panel_bufs = Vec::new();

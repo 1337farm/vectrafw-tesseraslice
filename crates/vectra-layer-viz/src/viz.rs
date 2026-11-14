@@ -45,6 +45,9 @@ pub struct VizGpu {
     pub tube_vb: wgpu::Buffer,
     pub tube_ib: wgpu::Buffer,
     pub tube_count: u32,
+    /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
+    /// pan/zoom/fit without THREE.OrbitControls.
+    pub camera: crate::camera::OrbitCamera,
 }
 
 pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
@@ -60,6 +63,7 @@ pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
 pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> VizGpu {
     let cfg = RenderConfig { samples: 1, hdr: false };
     let (tube_pipeline, tube_bgl) = create_render_pipeline(&device, format, &cfg);
+    let camera = crate::camera::OrbitCamera::default();
 
     let bg_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("bg-bgl"),
@@ -140,6 +144,29 @@ pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureForma
         tube_vb,
         tube_ib,
         tube_count: tube.indices.len() as u32,
+        camera,
+    }
+}
+
+impl VizGpu {
+    /// Mirror `OrbitCamera::drag` so the JS side can drive the viewport without THREE.
+    pub fn camera_drag(&mut self, dx: f32, dy: f32) {
+        self.camera.drag(dx, dy);
+    }
+
+    /// Mirror `OrbitCamera::zoom`.
+    pub fn camera_zoom(&mut self, delta: f32) {
+        self.camera.zoom(delta);
+    }
+
+    /// Mirror `OrbitCamera::pan`.
+    pub fn camera_pan(&mut self, dx_px: f32, dy_px: f32, vh_px: f32) {
+        self.camera.pan(dx_px, dy_px, vh_px);
+    }
+
+    /// Mirror `OrbitCamera::fit_to_bbox`.
+    pub fn camera_fit_to_bbox(&mut self, min: [f32; 3], max: [f32; 3]) {
+        self.camera.fit_to_bbox(min, max);
     }
 }
 
@@ -155,7 +182,9 @@ pub fn make_globals(p: &Panel) -> tessera_render::Globals {
 }
 
 /// Build a panel for `m` at `layer_idx`, progress `t_frac` within the layer.
-/// Nozzle marker appended as the last instance.
+/// Nozzle marker appended as the last instance. Uses `cam` for the view-projection
+/// matrix so the JS-side camera controls (drag/zoom/pan/fit) are reflected in the
+/// rendered output without THREE.OrbitControls.
 pub fn panel_for(
     m: &crate::model::Model,
     layer_idx: usize,
@@ -163,9 +192,9 @@ pub fn panel_for(
     vp: (f32, f32, f32, f32),
     tint: [f32; 3],
     bg_f: f32,
+    cam: &crate::camera::OrbitCamera,
 ) -> Panel {
     use crate::model::locate;
-    use crate::camera::OrbitCamera;
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
     let layer = &m.layers[li];
     let lt = t_frac * layer.dur();
@@ -204,16 +233,6 @@ pub fn panel_for(
         instances.extend(crate::nozzle::nozzle_instances(cur));
     }
     } // end !segs.is_empty()
-    let mut cam = OrbitCamera::default();
-    cam.yaw_rad = -0.7;
-    cam.pitch_rad = 0.9;
-    cam.target = [
-        0.5 * (m.bbox_min[0] + m.bbox_max[0]),
-        0.5 * (m.bbox_min[1] + m.bbox_max[1]),
-        z,
-    ];
-    let r = 0.5 * (m.bbox_max[0] - m.bbox_min[0]).max(m.bbox_max[1] - m.bbox_min[1]).max(1.0);
-    cam.dist_mm = (r / 0.4).max(5.0) * 1.1;
     let aspect = vp.2 / vp.3;
     let bg = [
         0.02 + tint[0] * bg_f,

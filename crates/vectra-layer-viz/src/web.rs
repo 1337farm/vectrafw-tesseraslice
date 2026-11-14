@@ -61,7 +61,7 @@ fn build_panels(app: &App) -> (Vec<Panel>, Vec<wgpu::Buffer>, Vec<wgpu::BindGrou
             (_, false, true) => [0.25, 0.45, 1.0],    // right: blue
             _ => [0.7, 0.3, 1.0],
         };
-        let p = viz::panel_for(m, app.layer_idx, app.t_frac, vp, tint, app.bg_f);
+        let p = viz::panel_for(m, app.layer_idx, app.t_frac, vp, tint, app.bg_f, &app.gpu.camera);
         let buf = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("panel-inst"),
             contents: bytemuck::cast_slice(&p.instances),
