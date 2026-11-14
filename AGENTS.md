@@ -32,6 +32,7 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
 - Parallel by default. Background everything slow. Never idle-wait on a build, a test suite, or a decision.
 - Proof over prose. Every claim cites `file:line` or measured output. No placeholders, no TODOs in code, no speculative constants, no unverified "probably".
 - Small diffs, always green. One logical change per commit; fast gate green before push.
+- Deliver on `main`, upstream. The default branch is `main`; pull requests are DISABLED for this repository and the integration cannot open them. Land work by pushing directly to `origin/main` (fast gate green first; owner approval per batch — user directive 2026-11-14). Task branches (`vibe/...`) are for WIP and parallel claim staking only; final delivery is always a direct push to `main`. `tools/claim.sh stake` / `record` run from a `main` checkout push straight to the upstream registry.
 
 ## First 60 seconds (low-token startup)
 1. `export PATH=/home/dan/.cargo/bin:$PATH` — cargo is NOT on the default PATH.

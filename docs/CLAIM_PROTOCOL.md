@@ -33,10 +33,12 @@ ordered** — each step must complete before the next:
 3. **Stake the claim.** Append a `CLAIMED` entry at the end of the registry
    (via `tools/claims_cli add` or `tools/claim.sh stake`) — never by hand.
 4. **Record it at the recorder's office.** Commit the registry change and
-   **push it to GitHub immediately**. A claim that exists only on your
-   machine does not exist. If the push is rejected or a merge conflict
-   arises, **resolve it iteratively** — fetch, rebase, re-append, retry —
-   until the push lands clean.
+   **push it to GitHub immediately** — directly to `origin/main` (the default
+   branch; pull requests are disabled for this repository, owner directive
+   2026-11-14). A claim that exists only on your machine does not exist. If
+   the push is rejected or a merge conflict arises, **resolve it
+   iteratively** — fetch, rebase, re-append, retry — until the push lands
+   clean.
 5. **Yield to the fastest prospector.** If at any point during this routine a
    competing agent records the identical claim before your push concludes,
    you **yield**: step back immediately, abandon that patch of ground, and
@@ -135,6 +137,12 @@ our entry on top, and retries until the push is clean. Conflicts outside the
 registry abort with exit 3 for manual resolution — the script never force-pushes
 and never rewrites others' work. When it reports `YIELD` (exit 2), run
 `claim.sh prospect` and stake different ground.
+
+**Delivery branch:** run `claim.sh` from a `main` checkout — `git push -u
+origin HEAD` then lands the stake/record directly on the upstream registry
+(`origin/main`). Task branches (`vibe/...`) are for WIP and parallel staking
+only; there are no PRs to open (disabled repo-wide), so the direct push to
+`main` IS the merge.
 
 `tools/claims_cli` remains the low-level registry reader/writer (its ledger
 path now resolves via `$CLAIMS_LEDGER`, then repo-relative discovery, then the
