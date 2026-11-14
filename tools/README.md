@@ -199,13 +199,19 @@ The repository provides automated diagnostics and comparison utilities for cross
 To prevent multi-turn token churn and costly repetitive build/test cycles, agents should run:
 ```bash
 rustc -O tools/verify_suite.rs -o tools/verify_suite  # compile if binary missing or updated
-./tools/verify_suite                                 # default fast mode (~2-5s)
+./tools/verify_suite                                 # default fast mode (~8s warm)
 ```
-Default mode runs in ~2-5s, writing verbose output to `target/logs/verify_suite.log` while outputting a clean <25 line summary table:
+Default mode runs in ~8s on a warm cache (first run on a cold cache pays one-time
+release builds; the lean-profile perf-gate graph lives in an isolated
+`target-perf/` dir so it is built exactly once and never thrashes the plain
+cache), writing verbose output to `target/logs/verify_suite.log` while
+outputting a clean <25 line summary table (CLAIM-301 flow):
 - **Print Guardian audit**: Audits all 316 layers of `target/benchy.vir` for collisions, collinear overlaps, and extrusion dropouts.
-- **Viewer unit tests**: Runs all suites in `viewer/tests/*.js` via Node.js.
-- **HIL reference test**: Runs `tools/hil/hil_refs_test.js`.
-- **Focused slicer tests**: Runs `cargo test -p tessera-slicer --test skirt_convex_hull_and_distance` and `--test benchy_layer0_no_collisions`.
+- **Viewer unit tests**: Runs all suites in `viewer/tests/*.js` via Node.js (overlapped on a worker thread).
+- **HIL reference test**: Runs `tools/hil/hil_refs_test.js` (overlapped).
+- **Lean spec gate**: `lean lean/TesseraSliceSpec.lean` (overlapped).
+- **Batched slicer + bridge tests**: ONE `cargo test --release -p tessera-slicer -p vectra-cli --test <5 slicer bins> --test lean_contract_bridge` invocation — cargo links all six binaries in parallel instead of serial per-test invocations.
+- **Perf regression gate**: builds `audit_lean_algorithms --features lean-profile` into the isolated `CARGO_TARGET_DIR=target-perf` (concurrent with the batch) and execs the binary directly, so the feature-unified build never invalidates the plain `target/` cache.
 
 Additional CLI flags:
 - `./tools/verify_suite --lib`: Also runs `cargo test -p tessera-slicer --lib` (348+ unit tests).

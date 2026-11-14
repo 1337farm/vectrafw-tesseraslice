@@ -84,6 +84,8 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         }
     };
     let lean_dir = repo_root().join("lean");
+    let dump_exe = lean_dir.join(".lake/build/bin/contractdump");
+    let dump_is_fresh = dump_exe.exists() && lean_sources_older_than(&dump_exe, &lean_dir);
     let roots = [
         "TesseraSliceSpec",
         "SlicerMotion",
@@ -99,29 +101,45 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerIroning",
         "SlicerTravel",
     ];
-    let build = Command::new(&lake)
-        .arg("build")
-        .args(roots)
-        .current_dir(&lean_dir)
-        .output()
-        .expect("failed to spawn lake build");
-    assert!(
-        build.status.success(),
-        "lake build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    // CLAIM-301: skip the ~2.9 s warm `lake build` fingerprint sweep entirely
+    // when the compiled dump exe is newer than every Lean source (incl. the
+    // lakefile + toolchain pin). Any source edit forces the rebuild.
+    if !dump_is_fresh {
+        let build = Command::new(&lake)
+            .arg("build")
+            .args(roots)
+            .arg("contractdump")
+            .current_dir(&lean_dir)
+            .output()
+            .expect("failed to spawn lake build");
+        assert!(
+            build.status.success(),
+            "lake build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
 
-    let dump = Command::new(&lake)
-        .arg("env")
-        .arg("lean")
-        .arg("--run")
-        .arg("ContractDump.lean")
-        .current_dir(&lean_dir)
-        .output()
-        .expect("failed to spawn lake env lean --run ContractDump.lean");
+    // CLAIM-301: prefer the compiled native dump exe (`lake build contractdump`
+    // is a default target; 20 ms exec) over `lean --run` interpretation (~5.4 s
+    // per bridge run). Fall back to interpretation when the exe is absent.
+    let dump = if dump_exe.exists() {
+        Command::new(&dump_exe)
+            .current_dir(&lean_dir)
+            .output()
+            .expect("failed to exec compiled contractdump")
+    } else {
+        Command::new(&lake)
+            .arg("env")
+            .arg("lean")
+            .arg("--run")
+            .arg("ContractDump.lean")
+            .current_dir(&lean_dir)
+            .output()
+            .expect("failed to spawn lake env lean --run ContractDump.lean")
+    };
     assert!(
         dump.status.success(),
-        "ContractDump.lean failed:\n{}",
+        "ContractDump failed:\n{}",
         String::from_utf8_lossy(&dump.stderr)
     );
 
@@ -142,6 +160,43 @@ fn run_lean_dump() -> BTreeMap<String, String> {
          re-run `lake env lean --run ContractDump.lean > contract_pins.golden.txt` and reconcile the Rust side"
     );
     pins
+}
+
+/// True when no `.lean` source (and neither the lakefile nor the toolchain pin)
+/// in `lean_dir` is newer than the compiled dump binary at `exe`.
+fn lean_sources_older_than(exe: &Path, lean_dir: &Path) -> bool {
+    let exe_mtime = match std::fs::metadata(exe).and_then(|m| m.modified()) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let mut sources: Vec<PathBuf> = Vec::new();
+    match std::fs::read_dir(lean_dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let keep = match path.extension().and_then(|s| s.to_str()) {
+                    Some("lean") => true,
+                    _ => matches!(
+                        path.file_name().and_then(|s| s.to_str()),
+                        Some("lakefile.lean") | Some("lean-toolchain")
+                    ),
+                };
+                if keep {
+                    sources.push(path);
+                }
+            }
+        }
+        Err(_) => return false,
+    }
+    if sources.is_empty() {
+        return false;
+    }
+    sources.iter().all(|src| {
+        std::fs::metadata(src)
+            .and_then(|m| m.modified())
+            .map(|t| t <= exe_mtime)
+            .unwrap_or(false)
+    })
 }
 
 fn pin<'a>(pins: &'a BTreeMap<String, String>, key: &str) -> &'a str {

@@ -3968,3 +3968,54 @@ Root causes (measured):
 
 Plan: `docs/development/PLAN_2026-11-13_VERIFY_SUITE_SPEED.md`. Guards: no audited
 slicer code touched; gate semantics unchanged; --lib/--smoke/--slice preserved.
+
+#### CLAIM-301 addendum (2026-11-13): suite speed loop iters 1+2 executed and verified
+
+**Status: VERIFIED**
+
+Measured results (default mode, `./tools/verify_suite`, LEAN_BIN set):
+
+| config | wall | result |
+|---|---|---|
+| baseline (pre-change) | 117.78s | 11/11 PASS |
+| iter 1: batched cargo tests + isolated `target-perf` + thread overlap | 13.59s | 6/6 PASS |
+| iter 2: compiled `contractdump` exe + mtime freshness skip | **8.00s** | 6/6 PASS |
+
+14.7× faster. `--lib` mode verified: 7/7 PASS, 8.61s (lib 384 tests in 0.67s warm).
+
+Changes:
+- `tools/verify_suite.rs`: steps 4+4b batched into ONE cargo invocation (parallel
+  linking of 6 release test binaries; skip-marker detection preserved); step 4d
+  builds the lean-profile audit example into isolated `CARGO_TARGET_DIR=target-perf`
+  on a worker thread (separate cargo lock → true parallelism with the batch) and
+  execs `target-perf/release/examples/audit_lean_algorithms` directly; viewer/HIL/
+  lean-spec run on a second worker thread; log file shared via `Arc<Mutex<File>>`;
+  fail-fast semantics unchanged (`handle_failure` exits from any thread).
+- `lean/lakefile.lean`: new `@[default_target] lean_exe contractdump` (native dump
+  exe; output byte-identical to `lean --run`, verified by diff against golden).
+- `crates/vectra-cli/tests/lean_contract_bridge.rs`: execs the compiled dump exe
+  (20ms) instead of `lean --run` interpretation (5.4s); skips the ~2.9s warm
+  `lake build` sweep when the exe is newer than every `.lean` source + lakefile +
+  toolchain pin (`lean_sources_older_than`); falls back to build+interp otherwise.
+- `tools/README.md` §0 rewritten for the new flows; `.gitignore` gains `target-perf/`.
+
+Findings:
+- The old suite's 49.73s perf gate was ~48s of REPEATED feature-unification
+  rebuild: `cargo run --features lean-profile` in the shared `target/` invalidates
+  the plain-feature graph, so plain test steps rebuild afterwards too. The
+  isolated target dir eliminates the thrash in BOTH directions (warm perf rebuild
+  0.5s; audit exec 1.58–1.64s).
+- Test bodies are milliseconds (direct binary exec 13ms); serial per-test cargo
+  invocations paid 5.96–13.14s each in release linking. Batched warm: 7.82s for
+  all six bins including the bridge.
+- Bridge test body was 8.41s = lake build 2.9s + `lean --run` interpretation
+  5.4s; compiled exe execs in 20ms with byte-identical pins. Freshness-skip path
+  verified in both directions (0.02s fresh / 3.01s after `touch` of a source).
+
+Remaining critical path (next loop iterations, diminishing returns): ~4.3s of real
+test bodies (benchy_layer0 2.27s, roof 0.90s, lean_formal 0.69s) + ~3.5s cargo
+fingerprint overhead on the batch. Perf gate exec 1.6s and lean spec 2.5s are fully
+hidden under the batch.
+
+Exit codes: rustc compile 0; suite default 6/6 exit 0 (13.59s iter 1, 8.00s iter 2);
+suite --lib 7/7 exit 0; bridge release+debug exit 0; golden diff clean.
