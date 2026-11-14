@@ -1,10 +1,14 @@
 /-!
-# SlicerGcode — G-code Export Formalization (TesseraSlice)
+# SlicerGcode — G-code Program Invariant Formalization (TesseraSlice)
 
-Models the `.gcode` writer in `vectra-cli`: a text file with a header, one
-`;LAYER_CHANGE` + `;Z:` marker per layer with strictly increasing Z, `G1` moves
-whose extrusion `E` is non-decreasing, and a footer. Pure Lean 4 core.
--/
+Models the invariants of a well-formed `.gcode` program as consumed by the
+`vectra-layer-viz` `load_gcode` parser (`crates/vectra-layer-viz/src/model.rs`):
+a text file with a header, one `;LAYER_CHANGE` + `;Z:` marker per layer with
+strictly increasing Z, and `G1` moves whose extrusion `E` is non-decreasing
+(absolute mode, G90/M82). Note: no `.gcode` *writer* exists in the workspace —
+the parser is the only counterpart; it creates layers on Z change (the marker
+lines themselves are ignored) and does not retain E values. Pure Lean 4 core.
+-/ 
 
 namespace TesseraSliceSpec
 
@@ -104,6 +108,29 @@ theorem gcode_layer_pin : zStrictlyIncreasing ((List.range 211).map (fun (i : Na
 
 /-- A monotone E sequence stays sorted. -/
 theorem gcode_e_pin : eNonDecreasing [0, 5, 5, 12, 40] = true := by
+  decide
+
+/-! ## 5. Bridge pins (reproducible by the real `load_gcode` parser) -/
+
+/-- The bridge program's Z marks (3 layers at 0.2 mm steps, µm-scaled) are
+    strictly increasing — and the real parser returns exactly these layers. -/
+theorem gcode_z_pin_cube : zStrictlyIncreasing [200, 400, 600] = true := by
+  decide
+
+/-- Duplicate Z marks are malformed (the parser silently merges such layers —
+    documented tolerance; the invariant flags the program). -/
+theorem gcode_z_pin_dup : zStrictlyIncreasing [200, 400, 400] = false := by
+  decide
+
+/-- The bridge program's cumulative-E sequence (+50 µm per move, absolute
+    mode) is non-decreasing. The parser does not retain E values, so this
+    pins the generator contract the well-formed program must satisfy. -/
+theorem gcode_e_pin_bridge :
+    eNonDecreasing [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600] = true := by
+  decide
+
+/-- A decreasing E sequence is rejected by the invariant. -/
+theorem gcode_e_pin_decreasing : eNonDecreasing [12, 5] = false := by
   decide
 
 end TesseraSliceSpec

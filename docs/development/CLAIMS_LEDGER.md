@@ -3855,3 +3855,13 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288 (bridge), CLAIM-295 (round 3)
 **Plan**: `docs/development/PLAN_2026-11-13_GCODE_BRIDGE.md`
+
+#### CLAIM-296 addendum (2026-11-13): gcode parser-invariant bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerGcode.lean` (docstring repaired + 4 new pins), `lean/ContractDump.lean` (+1 import, +4 pins), `lean/contract_pins.golden.txt` (101 lines), `crates/vectra-cli/Cargo.toml` (dev-dep `vectra-layer-viz`), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`gcode_parser_invariant_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerGcode ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 4 new pin lines (97 → 101): `gcode_z_pin_cube=true`, `gcode_z_pin_dup=false`, `gcode_e_pin_bridge=true`, `gcode_e_pin_decreasing=false`.
+2. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real call: `load_gcode` on a generated well-formed program (3 layers z=0.2/0.4/0.6, cumulative E +0.05/move) → `layers.len()==3`, parsed Z (µm) == [200, 400, 600], `;LAYER_CHANGE` count == parsed layers (the `filterMap_lineZ_count` analog), mirrored `zStrictlyIncreasing`/`eNonDecreasing` match the Lean pins; duplicate-Z program parses to 2 layers (parser merges) while Lean flags the program malformed — documented tolerance, consistent.
+3. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p vectra-layer-viz --lib`: 19/19 (parser untouched).
+**Findings (recorded)**: (a) NO `.gcode` writer exists in the workspace — SlicerGcode's old docstring was wrong; the only counterpart is the `load_gcode` parser. (b) The parser's own `cube_gcode()` fixture violates `eNonDecreasing` (E drops across the closed loop) — fixture gap, not a parser bug. (c) Parser ignores the `;LAYER_CHANGE`/`;Z:` markers and creates layers on Z change; E values are not retained in `Seg`, so E-monotonicity is pinned as a generator contract (golden + mirror), not parser-observable.
+**Depends**: CLAIM-288, CLAIM-295

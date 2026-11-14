@@ -95,3 +95,7 @@ beadWidth_1000_228=50
 clampHeight_50_2500_368=368
 clampHeight_50_2500_10=50
 clampHeight_50_2500_5000=2500
+gcode_z_pin_cube=true
+gcode_z_pin_dup=false
+gcode_e_pin_bridge=true
+gcode_e_pin_decreasing=false

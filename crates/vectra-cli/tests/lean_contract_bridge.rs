@@ -30,6 +30,7 @@ use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
 use tessera_slicer::variable_width::VariableWidthWallPass;
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
+use vectra_layer_viz::model::load_gcode;
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
 
 fn repo_root() -> PathBuf {
@@ -88,6 +89,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerExport",
         "SlicerSpline",
         "SlicerAdaptive",
+        "SlicerGcode",
     ];
     let build = Command::new(&lake)
         .arg("build")
@@ -173,6 +175,7 @@ fn test_lean_rust_contract_bridge() {
     layers_safety_fuzzyskin_pins(&pins);
     scalar_clamp_pins(&pins);
     export_spline_adaptive_pins(&pins);
+    gcode_parser_invariant_pins(&pins);
 }
 
 /// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
@@ -829,4 +832,86 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
             "clampHeight {h} [50, 2500]"
         );
     }
+}
+
+/// `SlicerGcode` (CLAIM-296) ↔ the real `vectra_layer_viz::model::load_gcode`
+/// parser. Survey finding: no `.gcode` writer exists in the workspace — the
+/// parser is the only counterpart (layers are created on Z change; the
+/// `;LAYER_CHANGE`/`;Z:` marker lines are ignored by the parser itself; E
+/// values are not retained in `Seg`). The Lean predicates are well-formedness
+/// invariants the parser does not enforce; the bridge runs the real parser on
+/// a generated well-formed program and checks its output satisfies them.
+fn gcode_parser_invariant_pins(pins: &BTreeMap<String, String>) {
+    fn z_strictly_increasing(zs: &[i64]) -> bool {
+        zs.windows(2).all(|w| w[0] < w[1])
+    }
+    fn e_non_decreasing(es: &[i64]) -> bool {
+        es.windows(2).all(|w| w[0] <= w[1])
+    }
+
+    // Well-formed program: 3 layers z = 0.2/0.4/0.6 mm, 4 G1 moves per layer
+    // with cumulative absolute E (+0.05 mm per move ⇒ non-decreasing).
+    let mut prog = String::from("G90\nM82\nG28\n;TYPE:External perimeter\n");
+    let mut e = 0.0f32;
+    let mut es_um = Vec::new();
+    for layer in 0..3u32 {
+        let z = (layer as f32 + 1.0) * 0.2;
+        prog.push_str(&format!(";LAYER_CHANGE\n;Z:{z}\nG1 Z{z} F1500\n"));
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+        for w in pts.windows(2) {
+            e += 0.05;
+            es_um.push((e * 1000.0).round() as i64);
+            prog.push_str(&format!(
+                "G1 X{:.2} Y{:.2} E{:.3} F1500\n",
+                w[1][0], w[1][1], e
+            ));
+        }
+    }
+
+    // Lean pins on the same integer-scaled sequences.
+    assert!(
+        e_non_decreasing(&es_um),
+        "generator must produce non-decreasing E"
+    );
+    assert_eq!(
+        e_non_decreasing(&es_um),
+        pin_bool(pins, "gcode_e_pin_bridge"),
+        "E monotonicity invariant on the bridge program"
+    );
+    assert_eq!(
+        e_non_decreasing(&[12, 5]),
+        pin_bool(pins, "gcode_e_pin_decreasing"),
+        "decreasing E is rejected by both sides"
+    );
+
+    // Real parser call — layer count parity (the `filterMap_lineZ_count`
+    // analog: marker count in the text == parsed layers).
+    let marker_count = prog.lines().filter(|l| l.trim() == ";LAYER_CHANGE").count();
+    let m = load_gcode("bridge.gcode", prog.as_bytes()).expect("well-formed program must parse");
+    assert_eq!(m.layers.len(), 3, "3 Z-changes => 3 layers");
+    assert_eq!(marker_count, m.layers.len(), ";LAYER_CHANGE count == parsed layers");
+
+    // Parsed Z sequence (µm) matches the Lean pin and the invariant holds.
+    let zs_um: Vec<i64> = m.layers.iter().map(|l| (l.z * 1000.0).round() as i64).collect();
+    assert_eq!(zs_um, vec![200, 400, 600], "parsed layer Z marks (µm)");
+    assert_eq!(
+        z_strictly_increasing(&zs_um),
+        pin_bool(pins, "gcode_z_pin_cube"),
+        "Z monotonicity invariant on the parsed layers"
+    );
+
+    // Malformed program (duplicate Z): Lean flags it; the real parser silently
+    // merges the duplicate into 2 layers — documented tolerance, consistent.
+    let dup_prog = "G90\nM82\n;LAYER_CHANGE\n;Z:0.2\nG1 Z0.2 F1500\n;LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1500\n;LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1500\n";
+    let dup = load_gcode("dup.gcode", dup_prog.as_bytes()).expect("duplicate-Z program must parse");
+    assert_eq!(
+        dup.layers.len(),
+        2,
+        "parser merges duplicate-Z layers (tolerance)"
+    );
+    assert_eq!(
+        z_strictly_increasing(&[200, 400, 400]),
+        pin_bool(pins, "gcode_z_pin_dup"),
+        "Lean flags duplicate-Z malformed; parser merges"
+    );
 }

@@ -8,6 +8,7 @@ import SlicerFuzzySkin
 import SlicerExport
 import SlicerSpline
 import SlicerAdaptive
+import SlicerGcode
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -140,3 +141,8 @@ def main : IO Unit := do
   IO.println s!"clampHeight_50_2500_368={clampHeight 50 2500 368}"
   IO.println s!"clampHeight_50_2500_10={clampHeight 50 2500 10}"
   IO.println s!"clampHeight_50_2500_5000={clampHeight 50 2500 5000}"
+  -- SlicerGcode: well-formed program invariants (CLAIM-296, load_gcode parser)
+  IO.println s!"gcode_z_pin_cube={zStrictlyIncreasing [200, 400, 600]}"
+  IO.println s!"gcode_z_pin_dup={zStrictlyIncreasing [200, 400, 400]}"
+  IO.println s!"gcode_e_pin_bridge={eNonDecreasing [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600]}"
+  IO.println s!"gcode_e_pin_decreasing={eNonDecreasing [12, 5]}"

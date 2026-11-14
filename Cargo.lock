@@ -3193,6 +3193,7 @@ dependencies = [
  "tessera-slicer",
  "vectra-core",
  "vectra-host",
+ "vectra-layer-viz",
  "vectra-mcu-main",
  "vectra-mcu-tool",
  "vectra-motion",
