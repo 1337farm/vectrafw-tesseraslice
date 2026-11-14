@@ -3834,3 +3834,14 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288 (bridge), CLAIM-293 (round 2), CLAIM-271 (toolchain)
 **Plan**: `docs/development/PLAN_2026-11-13_VIR_MODEL_REPAIR.md`
+
+#### CLAIM-295 addendum (2026-11-13): two-format model + bridge round 3 executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerExport.lean` (restated: indexed + stream formats), `lean/ContractDump.lean` (+3 imports, +24 pins), `lean/contract_pins.golden.txt` (97 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`export_spline_adaptive_pins` + roots +3), this ledger, `WORK_LOG.md`
+**Evidence** (all exit codes from this session):
+1. `lake build SlicerExport SlicerSpline SlicerAdaptive ContractDump` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 24 new pin lines (73 → 97), no drift on existing pins.
+2. New Lean pins all match the Rust ground truth exactly: `virIndexedHeaderSize=24`, `virIndexedLayerEntrySize=32`, `virPacketPayloadSize=108`, `virPacketRecordSize=132`, `virFooterSize=8`, `virStreamHeaderSize=64`, `virStreamPacketSize=128`, `virStreamLayerEntrySize=64`, `containerSizeIndexed_2_3=492`, `containerSizeStream_2_3=576`, `layerIndexOffsetStream_3=448`, `acceptHeader_good=true`/`_badMagic=false`/`_badVersion=false`; `quinticEval_3_1_4_1_5_9` u=0→3, u=1→23, u=2→397; `beadWidth` 84000/228→368, 100000/228→438, 1000000/228→2500 (clamp), 1000/228→50 (clamp); `clampHeight` 368→368, 10→50, 5000→2500.
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. New stitches are real calls: `VIR_*` consts, end-to-end `VirWriter` (2 layers/3 packets → `finish().len()==492`, `VirReader::open` + `layer_count`/`packet_count`/`verify`), end-to-end `VirStreamContainerWriter` (→ 576 B, `VirStreamContainerReader::open`, `header().layer_index_offset==448`), `eval_position` (Horner p(0)/p(1)/p(2)), beadWidth and clampHeight mirrors. One test bug found and fixed during bring-up: hand-built `VectraIrQuinticSplinePacket`s need `seal()` before push or `VirReader::verify()` correctly rejects the CRCs.
+4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-export --lib`: 32/32.
+**Finding (recorded)**: the old SlicerExport model was a chimera (stream header/entry/order + indexed record/footer) matching no real writer; both real formats are now separately modeled and pinned end-to-end. Lean-model-only repair — no Rust container code changed.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-271

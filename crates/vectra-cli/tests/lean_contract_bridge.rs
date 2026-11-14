@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tessera_export::vir_container::VIR_PACKET_PAYLOAD_SIZE;
+use tessera_export::{
+    VirReader, VirSegmentPacket128, VirStreamContainerReader, VirStreamContainerWriter, VirWriter,
+    VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_RECORD_SIZE,
+};
 use tessera_slicer::bridging::{
     BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
 };
@@ -24,6 +29,7 @@ use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank, Tesse
 use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
 use tessera_slicer::variable_width::VariableWidthWallPass;
+use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
 
 fn repo_root() -> PathBuf {
@@ -73,7 +79,16 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         }
     };
     let lean_dir = repo_root().join("lean");
-    let roots = ["TesseraSliceSpec", "SlicerMotion", "SlicerSupports", "SlicerInfill", "SlicerWallWinding"];
+    let roots = [
+        "TesseraSliceSpec",
+        "SlicerMotion",
+        "SlicerSupports",
+        "SlicerInfill",
+        "SlicerWallWinding",
+        "SlicerExport",
+        "SlicerSpline",
+        "SlicerAdaptive",
+    ];
     let build = Command::new(&lake)
         .arg("build")
         .args(roots)
@@ -157,6 +172,7 @@ fn test_lean_rust_contract_bridge() {
     winding_area_clamp_pins(&pins);
     layers_safety_fuzzyskin_pins(&pins);
     scalar_clamp_pins(&pins);
+    export_spline_adaptive_pins(&pins);
 }
 
 /// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
@@ -669,5 +685,148 @@ fn scalar_clamp_pins(pins: &BTreeMap<String, String>) {
     }
     for key in ["extrusionHead_1000_50", "centripetalAcc_3_5"] {
         assert!(!pin(pins, key).is_empty(), "golden pin {key} must exist");
+    }
+}
+
+/// `SlicerExport`/`SlicerSpline`/`SlicerAdaptive` (CLAIM-295) ↔ the real `.vir`
+/// container writers (vir_container.rs), `VectraIrQuinticSplinePacket::
+/// eval_position` (vectra_ir.rs) and the bead-width/layer-height clamps. Both
+/// container layouts are exercised end-to-end through the real writers and
+/// re-opened with the real readers, pinning the total sizes Lean computes
+/// (`24 + L·32 + P·132 + 8` indexed, `64 + P·128 + L·64` stream).
+fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
+    assert_eq!(
+        VIR_HEADER_SIZE as i64,
+        pin_int(pins, "virIndexedHeaderSize"),
+        "indexed .vir header size"
+    );
+    assert_eq!(
+        VIR_LAYER_ENTRY_SIZE as i64,
+        pin_int(pins, "virIndexedLayerEntrySize"),
+        "indexed .vir layer entry size"
+    );
+    assert_eq!(
+        VIR_PACKET_PAYLOAD_SIZE as i64,
+        pin_int(pins, "virPacketPayloadSize"),
+        "packet payload size"
+    );
+    assert_eq!(
+        VIR_PACKET_RECORD_SIZE as i64,
+        pin_int(pins, "virPacketRecordSize"),
+        "packet record size"
+    );
+    assert_eq!(
+        VIR_FOOTER_SIZE as i64,
+        pin_int(pins, "virFooterSize"),
+        "indexed .vir footer size"
+    );
+
+    let spline = |x: [f32; 6]| {
+        let mut p = VectraIrQuinticSplinePacket {
+            poly_x: x,
+            poly_y: [0.0; 6],
+            poly_z: [0.0; 6],
+            area_poly: [0.0; 4],
+            duration_ticks: 1,
+            target_extruder_mm: 0.0,
+            target_hotend_temp_c: 0.0,
+            part_fan_pwm: 0,
+            reserved_pad: 0,
+            feedforward_flags: FeedforwardEventFlags(0),
+            crc32c: 0,
+        };
+        p.seal();
+        p
+    };
+
+    // Indexed container end-to-end: 2 layers / 3 packets → 492 B.
+    let mut writer = VirWriter::new();
+    writer.push_layer(
+        200_000,
+        500_000,
+        &[spline([3.0, 1.0, 4.0, 1.0, 5.0, 9.0]), spline([0.0; 6])],
+    );
+    writer.push_layer(400_000, 1_000_000, &[spline([0.0; 6])]);
+    let indexed = writer.finish();
+    assert_eq!(
+        indexed.len(),
+        pin_int(pins, "containerSizeIndexed_2_3") as usize,
+        "indexed .vir total size"
+    );
+    let reader = VirReader::open(&indexed).expect("indexed .vir container must open");
+    assert_eq!(reader.layer_count(), 2);
+    assert_eq!(reader.packet_count(), 3);
+    assert!(reader.verify());
+
+    // Stream container end-to-end: 2 layers / 3 packets → 576 B, layer index
+    // table at 64 + 3·128 = 448.
+    let mut stream = VirStreamContainerWriter::new();
+    let mut pkts = Vec::new();
+    for seg in 0..3u32 {
+        let mut p = VirSegmentPacket128 {
+            segment_id: seg,
+            ..Default::default()
+        };
+        p.seal();
+        pkts.push(p);
+    }
+    stream.push_layer(0.2, 0.2, 15.0, 2.5, [0.0, 0.0, 220.0, 220.0], &pkts[..2]);
+    stream.push_layer(0.4, 0.4, 30.0, 5.0, [0.0, 0.0, 220.0, 220.0], &pkts[2..]);
+    let streamed = stream.finish();
+    assert_eq!(
+        streamed.len(),
+        pin_int(pins, "containerSizeStream_2_3") as usize,
+        "stream .vir total size"
+    );
+    let sreader = VirStreamContainerReader::open(&streamed).expect("stream .vir container must open");
+    assert_eq!(sreader.layer_count(), 2);
+    assert_eq!(sreader.total_segment_count(), 3);
+    assert_eq!(
+        sreader.header().layer_index_offset,
+        pin_int(pins, "layerIndexOffsetStream_3") as u64,
+        "stream .vir layer index offset"
+    );
+
+    // Quintic Horner: c0..c5 = 3,1,4,1,5,9 → p(0)=3, p(1)=23, p(2)=397.
+    let q = spline([3.0, 1.0, 4.0, 1.0, 5.0, 9.0]);
+    assert_eq!(
+        q.eval_position(0.0)[0] as i64,
+        pin_int(pins, "quinticEval_3_1_4_1_5_9_u0"),
+        "quintic p(0) = c0"
+    );
+    assert_eq!(
+        q.eval_position(1.0)[0] as i64,
+        pin_int(pins, "quinticEval_3_1_4_1_5_9_u1"),
+        "quintic p(1) = Σ cᵢ"
+    );
+    assert_eq!(
+        q.eval_position(2.0)[0] as i64,
+        pin_int(pins, "quinticEval_3_1_4_1_5_9_u2"),
+        "quintic Horner at u=2"
+    );
+
+    // Bead width = area/height clamped to [50, 2500] (µm-scaled mirror of the
+    // flatten.rs production expression `(area / h).clamp(0.05, 2.5)` mm).
+    for (key, area) in [
+        ("beadWidth_84000_228", 84000.0f64),
+        ("beadWidth_100000_228", 100000.0),
+        ("beadWidth_1000000_228", 1000000.0),
+        ("beadWidth_1000_228", 1000.0),
+    ] {
+        let w = (area / 228.0).clamp(50.0, 2500.0) as i64;
+        assert_eq!(w, pin_int(pins, key), "beadWidth {area}/228 clamp [50, 2500]");
+    }
+
+    // Adaptive layer-height clamp into [50, 2500].
+    for (key, h) in [
+        ("clampHeight_50_2500_368", 368i64),
+        ("clampHeight_50_2500_10", 10),
+        ("clampHeight_50_2500_5000", 5000),
+    ] {
+        assert_eq!(
+            h.clamp(50, 2500),
+            pin_int(pins, key),
+            "clampHeight {h} [50, 2500]"
+        );
     }
 }

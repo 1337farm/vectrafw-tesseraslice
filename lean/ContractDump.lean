@@ -5,6 +5,9 @@ import SlicerWallWinding
 import SlicerLayers
 import SlicerSafety
 import SlicerFuzzySkin
+import SlicerExport
+import SlicerSpline
+import SlicerAdaptive
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -23,6 +26,10 @@ Regenerate the golden file:
   lake build && lake env lean --run ContractDump.lean > contract_pins.golden.txt
 -/
 def sampleSolid : Int → Bool := fun s => decide (0 ≤ s ∧ s < 10)
+
+def splinePin : Quintic :=
+  { c := fun i => match i with
+    | 0 => 3 | 1 => 1 | 2 => 4 | 3 => 1 | 4 => 5 | 5 => 9 | _ => 0 }
 
 def main : IO Unit := do
   -- SlicerMotion: kinematic core (fixed point ×1000)
@@ -106,3 +113,30 @@ def main : IO Unit := do
   IO.println s!"subDivCount_100000_100={subDivCount 100000 100}"
   IO.println s!"subDivCount_400_500={subDivCount 400 500}"
   IO.println s!"subPoint_0_100_3_4={subPoint 0 100 3 4}"
+  -- SlicerExport: .vir container two-format layout (CLAIM-295)
+  IO.println s!"virIndexedHeaderSize={VIR_INDEXED_HEADER_SIZE}"
+  IO.println s!"virIndexedLayerEntrySize={VIR_INDEXED_LAYER_ENTRY_SIZE}"
+  IO.println s!"virPacketPayloadSize={VIR_PACKET_PAYLOAD_SIZE}"
+  IO.println s!"virPacketRecordSize={VIR_PACKET_RECORD_SIZE}"
+  IO.println s!"virFooterSize={VIR_FOOTER_SIZE}"
+  IO.println s!"virStreamHeaderSize={VIR_STREAM_HEADER_SIZE}"
+  IO.println s!"virStreamPacketSize={VIR_STREAM_PACKET_SIZE}"
+  IO.println s!"virStreamLayerEntrySize={VIR_STREAM_LAYER_ENTRY_SIZE}"
+  IO.println s!"containerSizeIndexed_2_3={containerSizeIndexed 2 3}"
+  IO.println s!"containerSizeStream_2_3={containerSizeStream 2 3}"
+  IO.println s!"layerIndexOffsetStream_3={layerIndexOffsetStream 3}"
+  IO.println s!"acceptHeader_good={acceptHeader VIR_MAGIC 1}"
+  IO.println s!"acceptHeader_badMagic={acceptHeader (VIR_MAGIC + 1) 1}"
+  IO.println s!"acceptHeader_badVersion={acceptHeader VIR_MAGIC 2}"
+  -- SlicerSpline: quintic Horner evaluation + bead-width clamp
+  IO.println s!"quinticEval_3_1_4_1_5_9_u0={quinticEval splinePin 0}"
+  IO.println s!"quinticEval_3_1_4_1_5_9_u1={quinticEval splinePin 1}"
+  IO.println s!"quinticEval_3_1_4_1_5_9_u2={quinticEval splinePin 2}"
+  IO.println s!"beadWidth_84000_228={beadWidth 84000 228 50 2500}"
+  IO.println s!"beadWidth_100000_228={beadWidth 100000 228 50 2500}"
+  IO.println s!"beadWidth_1000000_228={beadWidth 1000000 228 50 2500}"
+  IO.println s!"beadWidth_1000_228={beadWidth 1000 228 50 2500}"
+  -- SlicerAdaptive: adaptive layer-height clamp
+  IO.println s!"clampHeight_50_2500_368={clampHeight 50 2500 368}"
+  IO.println s!"clampHeight_50_2500_10={clampHeight 50 2500 10}"
+  IO.println s!"clampHeight_50_2500_5000={clampHeight 50 2500 5000}"
