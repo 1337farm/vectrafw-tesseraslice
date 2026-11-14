@@ -4162,3 +4162,19 @@ verify_suite 6/6 in 4.15s.
 
 This closes the last documented unfinished item from CLAIM-297 — every Lean
 module is now bridged or explicitly documented, all proofs sorry-free.
+
+### CLAIM-304: verify + land the D1 bridge chord skip (PR #46) + Lean sufficiency pin
+**Status: CLAIMED (plan-first, 2026-11-14)**
+
+Adopts PR #46 (`vibe/d1-chord-skip`, another agent) which implements the
+owner-picked Q5/D1 design (CLAIM-278/280): `ContourParityIndex::chord_parity_is_constant`
++ per-chord lattice skip in `collect_bridge_spans_indexed` +
+`chord_skip_matches_brute_force` property test. PR gates are PENDING (no build
+environment in the authoring session). This claim runs every pending gate
+(lib tests, benchy md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` byte-identical,
+LEAN-ALGO-AUDIT, release-only bridge-stage timing), adds the project-mandated
+Lean sufficiency artifact to `SlicerBridging.lean` (crossing-free chord ⇒
+constant even-odd parity ⇒ state machine emits nothing; core-only), and lands
+per the owner's direct-push approval.
+
+Plan: `docs/development/PLAN_2026-11-14_D1_CHORD_SKIP_LANDING.md`.
