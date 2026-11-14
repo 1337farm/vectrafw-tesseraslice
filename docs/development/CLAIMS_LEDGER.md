@@ -4040,3 +4040,25 @@ warm state: the residual is genuine verification work (benchy_layer0 2.2s slicin
 roof 0.9s, lean_formal 0.7s, skirt 0.4s) plus irreducible cargo fingerprint cost.
 
 Exit codes: bridge release green (all four freshness paths), suite 6/6 exit 0 ×3.
+
+#### CLAIM-301 addendum 3 (2026-11-13): loop iteration 4 — lib tests folded into the default batch; cold-cache benchmark
+
+- Default mode now runs ONE batched release invocation:
+  `cargo test --release -p tessera-slicer -p vectra-cli --lib --test <5 slicer bins>
+  --test lean_contract_bridge` — 384 + 29 lib tests + 5 slicer bins + bridge in a
+  single compile graph (8/8 test binaries ok). The old separate debug-profile
+  `--lib` step (a full second compile graph for the same tests) is deleted;
+  `--lib` remains accepted as a legacy no-op. Branch `vibe/suite-lib-batch-1d74d0`,
+  PR #47 (PR #45 was squash-merged by the owner as `144ad9a` with iters 1–3).
+- Cold-cache benchmark (both cargo caches moved aside, benchy.vir preserved):
+  **112.58s, 6/6 PASS** — dominated by ~107s of genuine one-time release
+  compilation; the 54s lean-profile perf build is FULLY hidden under the batch by
+  the worker-thread overlap (separate cargo lock). Cold vs old suite cold-ish
+  117.78s: comparable wall despite the new suite covering strictly more
+  (lib tests + no post-run cache thrash), and subsequent runs stay fast.
+- Final warm: **6.08s / 6.25s, 6/6 PASS** — now including 413 lib tests that the
+  5.12s iter-3 config did not run. Batch = ~5.3s real test bodies + ~0.7s cargo
+  overhead. Loop converged: every remaining second is genuine verification work.
+
+Exit codes: rustc 0; cold suite 6/6 exit 0 (112.58s); warm 6/6 exit 0 ×2;
+PR #47 opened (draft).
