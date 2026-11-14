@@ -1063,3 +1063,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified**: true
 
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
+
+### CLAIM-310: Delivery convention: land work via direct push to origin/main (PRs disabled); docs updated
+**Status**: CLAIMED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: AGENTS.md,docs/CLAIM_PROTOCOL.md
