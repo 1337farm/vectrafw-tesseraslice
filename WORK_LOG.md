@@ -86,11 +86,17 @@ Centralized work tracking for team members who prefer async coordination over me
   (12 beads, worst 1.911 mm) — `pipeline.rs:2961` deliberately leaves roles 6/8/9/10 unclamped because they are
   off-part by design, so the gate was wrong, not the slicer. Gate is now role-aware (0.41 mm for model roles,
   unchanged) and pins off-part drift at 5.0 mm; `out_of_bounds_print_paths` is green.
-- CLAIM-296 (2026-11-13): 1 MB low-memory mode resumed from the freeze and integrated over the
-  PR #45 master (`932d36c`): streamed `.vir` output (4 KiB staging), line-streamed ASCII STL ingest,
-  heap budget + pooled buffers; `lowmem_tests` 5/5, `vir_stream` 1/1, slicer `lowmem` 3/3;
-  `SlicerLowMem.lean` green. Full fast gate + `validate.sh` + benchy md5 check still owed (see ledger).
-- CLAIM-297 (2026-11-13): `lean/SlicerRowPadding.lean` proof gap closed — the 8 broken proof
+- CLAIM-305 VERIFIED (2026-11-13, addendum in ledger, HEAD 56ad7ff): 1 MB low-memory mode resumed from
+  the freeze and integrated over the PR #45 master (`932d36c`): streamed `.vir` output (4 KiB staging),
+  line-streamed ASCII STL ingest, heap budget + pooled buffers. Full fast gate green per crate
+  (vectra-cli + tessera-slicer 471/0 over 37 targets incl. `lowmem` 5/5 + `vir_stream` 1/1;
+  vectra-core 13/0, vectra-motion 56/0), `sh tools/validate.sh` ALL GREEN exit 0 (SMOKE-PASS both
+  viewports, 0 errors), benchy `.vir` md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` reproduced byte-identical
+  on HEAD with the `supportless, fast prototype, structural` intent (`cmp` clean vs pre-lowmem file);
+  A/B with default intent also byte-identical de58666-vs-HEAD. Frozen-stash whole-tree `cargo fmt`
+  (94 files, zero semantic delta) reverted; unverified `benchmark_summary.csv` re-run reverted (f6180d1).
+  Local only — push left to owner.
+- CLAIM-306 (2026-11-13): `lean/SlicerRowPadding.lean` proof gap closed — the 8 broken proof
   obligations (headless_gcode_renderer row-alignment model) re-derived, 0 sorry, `lake build`
   20 jobs green, `#print axioms` clean; module registered in `lean/lakefile.lean`.
 

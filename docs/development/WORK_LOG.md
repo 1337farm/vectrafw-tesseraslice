@@ -839,3 +839,21 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 
 - Durable record: docs/development/SELF_EVAL_2026-11-05.md — every 2026-11-04/05 directive checked off with evidence (commits, CLAIM-173..187, reports, smoke JSONs, gh PR comments), leftovers listed (Prusa 3.x unavailable here; benchy nightly not re-run; stale-cache hard-reload note). Cross-links: CLAIMS_LEDGER.md (CLAIM-188), WORK_LOG x2, TODO.md session checklist, AGENTS.md commands (bench/validate/smoke/serve/telemetry), target/logs/*.
 - Gate: sh tools/validate.sh ALL GREEN exit 0 (4 viewer tests + headless smoke SMOKE-PASS phone-portrait + tablet-landscape).
+
+## 2026-11-13 — Post-freeze resume: CLAIM-305 VERIFIED, tree cleaned (HEAD 56ad7ff)
+
+- Byte-identity resolved: the earlier `492b310c…` md5 was a truncated artifact of a harness-killed run
+  (EOF at 4,898,816 B). Clean re-run on HEAD with the pinned intent `supportless, fast prototype,
+  structural` reproduces md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` (10,161,808 B), `cmp`-identical to the
+  pre-lowmem `de58666` file; A/B with the default intent is also byte-identical de58666-vs-HEAD
+  (md5 `8d8a6d68…`). Lowmem changes zero output bytes.
+- Gates: `cargo test -p vectra-cli` + `-p tessera-slicer` exit 0 (471 passed / 0 failed, 37 targets);
+  `cargo test -p vectra-core -p vectra-motion` exit 0 (13 + 56 passed); `sh tools/validate.sh` ALL GREEN
+  exit 0 (differential oracle PASS; SMOKE-PASS 390x844 + 1024x768, 0 errors); `lean SlicerLowMem.lean`
+  and `lean SlicerRowPadding.lean` exit 0 on HEAD.
+- Hygiene: 94-file whole-tree `cargo fmt` from the frozen stash verified pure-formatting
+  (per-file == rustfmt(HEAD)) and reverted; unverified `benchmark_summary.csv` re-run reverted in
+  `f6180d1`. `git status --short` clean. Commits `838d3cd`, `ae7a83b`, `f6180d1` local-only (no push —
+  owner gates pushes; PR #46 still pending owner gates).
+- Evidence artifacts: `/home/fff/.cache/benchy_pinned_intent.{vir,log}`, `benchy_de58666_recheck.{vir,log}`,
+  `benchy_lowmem.{vir,log}`, `fastgate.log`, `validate.log`.

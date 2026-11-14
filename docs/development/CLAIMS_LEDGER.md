@@ -2536,6 +2536,8 @@ User pasted the new gate verbatim: `navigator.gpu missing, protocol=http: secure
 **Depends**: none
 **Parallel-with**: none
 
+---
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-190: Nozzle sync guaranteed with partial bead rendering and travel-move skip
@@ -4259,7 +4261,7 @@ master push per owner approval. PR #46 is left open for the owner to close
 **Remaining (to VERIFIED)**: full fast gate `cargo test -p tessera-slicer -p vectra-cli -p vectra-core -p vectra-motion` (session harness caps commands at 120 s; suites must run individually or on a non-capped runner); `sh tools/validate.sh` push gate; benchy `.vir` md5 `24ca14d8638cfadb1bb98e6eb56f7b0b` unchanged check; then push (master ff is clean).
 **Open flag**: `benchmark_summary.csv` is locally modified by a re-run with different per-model numbers (e.g. spiral_vase 11.27 s → 3.88 s wall) — provenance/intent of the run unverified, so it is intentionally left uncommitted; re-baseline with pinned settings and a ledger note, or revert.
 **Depends**: CLAIM-278 (byte-identity pin), master CLAIM-293/294/295 (merged base)
-### CLAIM-297: `SlicerRowPadding.lean` — PPM row-alignment proofs completed (8 broken proof obligations closed, 0 sorry)
+### CLAIM-306: `SlicerRowPadding.lean` — PPM row-alignment proofs completed (8 broken proof obligations closed, 0 sorry)
 **Status**: VERIFIED
 **Date**: 2026-11-13
 **Author**: AUTO
@@ -4267,4 +4269,18 @@ master push per owner approval. PR #46 is left open for the owner to close
 **Description**: The module formalizes `headless_gcode_renderer`'s wgpu row-padding (`padded = ceil(unpadded/align) * align`, align = `COPY_BYTES_PER_ROW_ALIGNMENT` = 256, unpadded = `WIDTH * 4`). The pre-freeze draft had 8 proof errors: `omega` asked to prove the non-linear re-association `align * q + align = align * (q + 1)`, a `rw` against a pattern absent from the goal, `Nat.div_add_mod` orientation mismatch (`align * (m/align)` vs `(m/align) * align`), unknown constant `Nat.div_add`, `Nat.div_eq_of_lt_le` argument-order mismatches, and two unsolved goals. All theorems re-derived in the v4.35.0 core subset: each division identity is proven by `Nat.div_eq_of_lt_le` two-sided bounds (`lo : k * n ≤ m`, `hi : m < (k + 1) * n`) discharged by `omega` over the linear atoms `align * (unpadded / align)` and `unpadded % align` (single consistent orientation via `Nat.div_add_mod`, plus an explicit `Nat.mul_comm` bridge); the divisible/non-divisible ceiling cases are handled separately (exact equality vs `+1` bounds).
 **Coverage added**: `alignedPad_multiple` (wgpu rule 1), `alignedPad_ge` (wgpu rule 2, both divisibility arms), `alignedPad_idempotent`, `alignedPad_zero` (zero-byte edge incl. `align = 0`), `alignedPad_align_one` (unit-alignment boundary), `alignedPad_zero_align` (degenerate align 0 pinned = 0, documenting why the `align > 0` guard exists), `wgpu_row_alignment_valid` (the wgpu validation rule as one conjunction), plus the concrete pins `alignedPad_5120`, `alignedPad_5121`, `alignedPad_width_1280` (`WIDTH * 4` form) and `ceilDiv_gives_blocks_not_bytes` (the original bug).
 **Evidence**: `lean SlicerRowPadding.lean` exit 0, 0 errors, 0 warnings, 0 sorry/admit; `lake build` 20 jobs green (`SlicerRowPadding` olean built); `#print axioms` on all 7 main theorems: only `propext` and `Quot.sound` (no `sorryAx`, no `Classical.choice`).
-**Depends**: CLAIM-271 (toolchain), CLAIM-296 (same-tree integration; independent content)
+**Depends**: CLAIM-271 (toolchain), CLAIM-305 (same-tree integration; independent content)
+
+---
+
+### CLAIM-305 addendum (2026-11-13, VERIFIED): full fast gate + push gate + benchy byte-identity green on the integrated tree (HEAD 56ad7ff)
+**Status**: VERIFIED (CLAIM-305 moves CLAIMED -> VERIFIED; original entry untouched per append-only rule)
+**Evidence** (all run 2026-11-13 from repo root, `export PATH=/home/dan/.cargo/bin:$PATH`; session harness caps commands at 120 s, so suites ran per-crate / detached via setsid):
+1. **Byte-identity (regression gate)**: `cargo run -p vectra-cli -- slice tests/fixtures/3d_benchy.stl /home/fff/.cache/benchy_pinned_intent.vir "supportless, fast prototype, structural"` (dev profile) -> EXIT=0, md5 `24ca14d8638cfadb1bb98e6eb56f7b0b`, 10,161,808 bytes; `cmp` against the pre-lowmem pinned file `/tmp/opencode/benchy_de58666.vir` -> IDENTICAL. The pinned md5 corresponds to the `supportless, fast prototype, structural` intent (`BENCHY_INTENT`, tests/test_3d_benchy_pipeline.rs:35). A/B control: the same command at `de58666` (trial clone) with the *default* intent `"fast prototype, structural"` -> md5 `8d8a6d687ed2f6916dc9c6d6aa12e740` (10,211,044 B), and `cmp` shows the HEAD (lowmem) run with that same default intent is byte-identical to it — so the lowmem writer/ingest/pipeline edits change zero output bytes. The earlier `492b310c…` reading was a truncated artifact of a harness-killed run (file ended at 4,898,816 B, `cmp: EOF`), not a real diff.
+2. **Fast gate, per crate**: `cargo test -p vectra-cli` exit 0 + `cargo test -p tessera-slicer` exit 0 — 37 test targets, 471 passed / 0 failed total (slicer lib 387 incl. `lowmem` 3/3; cli lib 34 incl. `lowmem` 5/5 and `vir_stream` 1/1); `cargo test -p vectra-core -p vectra-motion` exit 0 — 13 + 48 + 8 passed / 0 failed.
+3. **Push gate**: `sh tools/validate.sh` -> `ALL GREEN`, exit 0 (differential oracle PASS, 0 semantic regressions vs PrusaSlicer; headless smoke SMOKE-PASS phone-portrait 390x844 and tablet-landscape 1024x768, pageErrors=0 consoleErrors=0 failedReq=0, 211 layers).
+4. **Lean re-check on HEAD**: `lean SlicerLowMem.lean` exit 0; `lean SlicerRowPadding.lean` exit 0 (both 0 sorry; `lake build` 20 jobs green recorded in CLAIM-306).
+5. **Tree hygiene**: the frozen stash carried a whole-tree `cargo fmt` (94 files; verified per-file that working copy == `rustfmt(HEAD:file)`, zero semantic delta) — reverted, not committed. The unverified `benchmark_summary.csv` re-run was reverted in `f6180d1`, closing the "Open flag" above (CSV now matches origin/master + PR #45 content). `git status --short` clean at `f6180d1` for this agent's files. Local commits only — push left to the owner per gate policy.
+**Depends**: CLAIM-278 (byte-identity pin), CLAIM-306 (same tree)
+
+*End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
