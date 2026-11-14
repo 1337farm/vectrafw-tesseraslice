@@ -42,10 +42,17 @@ ledger_id_taken() {
   grep -Eq "^### ${id}([: .]|$)" "$root/$LEDGER_REL"
 }
 
+# next_free_id [git-ref] — next free ID from the working-tree ledger, or from
+# <git-ref>:LEDGER_REL when a ref is given (used after a fetch, when the
+# working tree may be stale relative to origin).
 next_free_id() {
-  local root last n
+  local root last n src="${1:-}"
   root="$(git rev-parse --show-toplevel)"
-  last=$(grep -Eo 'CLAIM-[0-9]+' "$root/$LEDGER_REL" | sort -V | tail -1 || true)
+  if [ -n "$src" ]; then
+    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
+  else
+    last=$(grep -Eo 'CLAIM-[0-9]+' "$root/$LEDGER_REL" | sort -V | tail -1 || true)
+  fi
   n=1
   [ -n "$last" ] && n=$(( ${last#CLAIM-} + 1 ))
   echo "CLAIM-$n"
@@ -58,7 +65,9 @@ sync_branch() {
   root="$(git rev-parse --show-toplevel)"
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [ "$branch" != "HEAD" ] || die "detached HEAD — checkout a branch before staking claims"
-  git fetch origin "$branch" || die "git fetch origin $branch failed"
+  # A missing upstream branch is fine (staking on a brand-new task branch);
+  # a genuine network failure surfaces at the push, which push_loop handles.
+  git fetch origin "$branch" 2>/dev/null || info "no upstream branch origin/$branch yet — nothing to sync"
 
   if git rev-parse --verify -q "origin/$branch" >/dev/null; then
     if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
@@ -95,23 +104,29 @@ sync_branch() {
 # push loop: push, and on failure fetch/rebase/resolve iteratively until clean.
 # Before every retry, check_competitor is run; a non-zero return means YIELD.
 push_loop() {
-  local branch root attempt check_fn
+  local branch root attempt check_fn err_file
   check_fn="$1"
   root="$(git rev-parse --show-toplevel)"
   branch="$(git rev-parse --abbrev-ref HEAD)"
+  # mktemp, not a fixed /tmp path — concurrent agents on one host must not
+  # clobber each other's diagnostics.
+  err_file="$(mktemp /tmp/claim_push_err.XXXXXX)"
+  # expand the path NOW: at RETURN time the local is out of scope and set -u
+  # would abort with "err_file: unbound variable"
+  trap "rm -f '$err_file'" RETURN
   for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-    if git push -u origin HEAD 2>/tmp/claim_push_err.txt; then
+    if git push -u origin HEAD 2>"$err_file"; then
       info "push clean on attempt $attempt — claim recorded at the recorder's office"
       return 0
     fi
     if [ "$attempt" = "$MAX_ATTEMPTS" ]; then
-      cat /tmp/claim_push_err.txt >&2
+      cat "$err_file" >&2
       die "push still failing after $MAX_ATTEMPTS attempts — resolve manually"
     fi
     info "push rejected (attempt $attempt) — syncing with origin and retrying"
     git fetch origin "$branch" || die "git fetch failed mid-push-loop"
     if ! git rev-parse --verify -q "origin/$branch" >/dev/null; then
-      cat /tmp/claim_push_err.txt >&2; die "origin/$branch missing — push error is not a sync conflict"
+      cat "$err_file" >&2; die "origin/$branch missing — push error is not a sync conflict"
     fi
     if "$check_fn"; then
       info "competitor staked this claim upstream first — yielding"
@@ -123,13 +138,13 @@ push_loop() {
       return 2
     fi
     if git merge-base --is-ancestor "origin/$branch" HEAD; then
-      cat /tmp/claim_push_err.txt >&2
-      die "push rejected but no upstream divergence — inspect /tmp/claim_push_err.txt"
+      cat "$err_file" >&2
+      die "push rejected but no upstream divergence — inspect $err_file"
     fi
     if ! git rebase "origin/$branch"; then
       local conflicts f reappended=0
       conflicts=$(git diff --name-only --diff-filter=U || true)
-      [ -n "$conflicts" ] || { cat /tmp/claim_push_err.txt >&2; die "rebase failed without conflicts"; }
+      [ -n "$conflicts" ] || { cat "$err_file" >&2; die "rebase failed without conflicts"; }
       for f in $conflicts; do
         if [ "$f" = "$LEDGER_REL" ]; then
           git checkout --ours -- "$f"
@@ -137,7 +152,7 @@ push_loop() {
           reappended=1
         else
           git rebase --abort || true
-          cat /tmp/claim_push_err.txt >&2
+          cat "$err_file" >&2
           die "rebase conflict outside the registry ($f) — resolve manually, then re-run"
         fi
       done
@@ -146,7 +161,11 @@ push_loop() {
         info "re-appending our entry on top of the upstream registry"
         append_entry
         git add -- "$root/$LEDGER_REL"
-        git commit --amend --no-edit
+        # NEW commit, never --amend: the upstream-wins resolution can make our
+        # own commit empty, in which case the rebase DROPS it and HEAD is the
+        # competitor's upstream commit — amending would rewrite a foreign
+        # commit, diverge from origin permanently, and livelock the loop.
+        git commit -m "claim: re-append ledger entry after upstream-wins conflict resolution"
       fi
     fi
   done
@@ -194,13 +213,19 @@ cmd_stake() {
   git add -- "$root/$LEDGER_REL"
   git commit -m "claim: stake $id — $title (CLAIMED)"
 
-  check_competitor() { ledger_id_taken "$id"; }
+  # Competitor check MUST run against the upstream registry (origin/$branch),
+  # never the working tree: after our own append the local ledger always
+  # contains $id, so a local grep would false-YIELD on ANY push rejection
+  # (network blip, unrelated upstream divergence) and roll back the stake.
+  check_competitor() {
+    git show "origin/$branch:$LEDGER_REL" 2>/dev/null | grep -Eq "^### ${id}([: .]|$)"
+  }
   set +e
   push_loop check_competitor
   local rc=$?
   set -e
   if [ "$rc" = 2 ]; then
-    echo "claim.sh: YIELD — $id was staked by a competitor mid-push. Prospect again; next free ID: $(next_free_id)" >&2
+    echo "claim.sh: YIELD — $id was staked by a competitor mid-push. Prospect again; next free ID: $(next_free_id "origin/$branch")" >&2
     exit 2
   fi
   [ "$rc" = 0 ] || exit "$rc"
