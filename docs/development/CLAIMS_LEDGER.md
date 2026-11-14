@@ -3845,3 +3845,13 @@ The generator gains more than the merge because its scanline segments are longer
 4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-export --lib`: 32/32.
 **Finding (recorded)**: the old SlicerExport model was a chimera (stream header/entry/order + indexed record/footer) matching no real writer; both real formats are now separately modeled and pinned end-to-end. Lean-model-only repair — no Rust container code changed.
 **Depends**: CLAIM-288, CLAIM-293, CLAIM-271
+
+### CLAIM-296: SlicerGcode bridge round 4 — parser-invariant pins via real `load_gcode` (no gcode writer exists)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerGcode.lean` (docstring repair + 4 new pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (+ dev-dep on `vectra-layer-viz`), `docs/development/PLAN_2026-11-13_GCODE_BRIDGE.md`
+**Description**: Round-4 survey finding: SlicerGcode's docstring claims to model "the `.gcode` writer in `vectra-cli`" but **no gcode writer exists anywhere in the workspace** — the only Rust counterpart is the `vectra-layer-viz` `load_gcode` parser (layers created on Z change; `;LAYER_CHANGE`/`;Z:` markers ignored by the parser; E values not retained in `Seg`). Restate the docstring to parser invariants, add concrete pins reproducible by the real parser (Z marks [200,400,600] strictly increasing; duplicate-Z malformed; cumulative-E non-decreasing; decreasing-E rejected), and bridge them: real `load_gcode` call on a generated well-formed program, parsed Z sequence vs the Lean pin, layer-count parity (`;LAYER_CHANGE` count == parsed layers, the `filterMap_lineZ_count` analog), malformed duplicate-Z tolerance recorded as parser-merges/Lean-flags consistency.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-295 (round 3)
+**Plan**: `docs/development/PLAN_2026-11-13_GCODE_BRIDGE.md`
