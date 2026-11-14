@@ -21,12 +21,25 @@ mkdir -p "$TOOLS"
 
 log() { echo "[install] $*"; }
 
-# ---------------------------------------------------------------- cargo PATH
+# ------------------------------------------------- 1. Rust toolchain (repo-local)
+# tools/validate.sh builds two std-only audit tools with rustc. Install a
+# pinned toolchain under tools/rust/ when there is no system Rust, and prefer it
+# on every run so the push gate is reproducible. The legacy dev-box path stays
+# as a fallback.
+if [ -x "$TOOLS/rust/cargo/bin/cargo" ]; then
+  export RUSTUP_HOME="$TOOLS/rust/rustup" CARGO_HOME="$TOOLS/rust/cargo"
+  export PATH="$TOOLS/rust/cargo/bin:$PATH"
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+  sh "$REPO/tools/install-rust.sh"
+  export RUSTUP_HOME="$TOOLS/rust/rustup" CARGO_HOME="$TOOLS/rust/cargo"
+  export PATH="$TOOLS/rust/cargo/bin:$PATH"
+fi
 if ! command -v cargo >/dev/null 2>&1; then
   export PATH="/home/dan/.cargo/bin:$PATH"
 fi
-command -v cargo >/dev/null 2>&1 || { echo "[install] cargo not found even at /home/dan/.cargo/bin" >&2; exit 1; }
-log "cargo $(cargo --version | awk '{print $2}')"
+command -v cargo >/dev/null 2>&1 || { echo "[install] cargo not found: tools/install-rust.sh failed and /home/dan/.cargo/bin is absent" >&2; exit 1; }
+log "cargo $(cargo --version | awk '{print $2}') rustc $(rustc --version | awk '{print $2}')"
 
 # ------------------------------------------------------- 2. Playwright (node)
 PW="$TOOLS/playwright"
@@ -57,28 +70,12 @@ else
   if command -v apt-get >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
     apt-get install -y $CHROMIUM_APT_PKGS
   else
-    # unprivileged: download .debs and extract locally
-    cd "$LIBDIR/debs"
-    apt-get install --print-uris -y $CHROMIUM_APT_PKGS 2>/dev/null \
-      | grep -oE "'https?://[^']+'" | tr -d "'" > uris.txt || true
-    while read -r u; do
-      f="$(basename "$u")"; [ -f "$f" ] || curl -sS -m 180 -O "$u" || echo "[install] WARN download failed: $u"
-    done < uris.txt
-    for d in *.deb; do [ -f "$d" ] && dpkg -x "$d" "$LIBDIR/root"; done
-    cd "$REPO"
-    # fontconfig config pointing at the extracted fonts
-    mkdir -p "$LIBDIR/root/etc/fonts" "$LIBDIR/fontcache"
-    if [ ! -f "$LIBDIR/root/etc/fonts/fonts.conf" ]; then
-      cat > "$LIBDIR/fonts.conf" <<EOF
-<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <dir>$LIBDIR/root/usr/share/fonts</dir>
-  <cachedir>$LIBDIR/fontcache</cachedir>
-</fontconfig>
-EOF
+    # Unprivileged or no apt lists: read the Ubuntu Packages index over HTTPS,
+    # resolve the closure, and unpack the .debs locally. No root, no apt state.
+    log "fetching chromium libs via tools/fetch_chromium_libs.py (no root/apt lists needed)"
+    if ! python3 "$REPO/tools/fetch_chromium_libs.py" --dest "$LIBDIR/root"; then
+      log "WARN: could not fetch chromium libs — headless smoke will fail until they are installed"
     fi
-    log "extracted $(ls "$LIBDIR/debs" | wc -l) debs into $LIBDIR/root (use via tools/run_ui_gate.sh)"
   fi
 fi
 
@@ -222,7 +219,10 @@ if [ -x "$BINDIR/usr/bin/wasm-opt" ]; then
 else
   log "installing app-local binaryen into $BINDIR (apt download, arm64 debs)"
   TMPD="$(mktemp -d)"
-  (cd "$TMPD" && apt-get download binaryen libbinaryen 2>/dev/null || apt-get download binaryen)
+  # apt-get download needs package lists; without them (unprivileged container/
+  # CI) wasm-opt is simply unavailable, which must not abort the whole install.
+  (cd "$TMPD" && (apt-get download binaryen libbinaryen 2>/dev/null || apt-get download binaryen)) \
+    || log "WARN: apt-get download failed for binaryen — continuing without wasm-opt"
   mkdir -p "$BINDIR"
   for d in "$TMPD"/*.deb; do dpkg -x "$d" "$BINDIR" 2>/dev/null || true; done
   rm -rf "$TMPD"
@@ -241,6 +241,13 @@ else
   log "installing app-local esbuild into $ESB"
   mkdir -p "$ESB"
   (cd "$ESB" && npm install esbuild --no-audit --no-fund --loglevel=error 2>/dev/null) || log "WARN: esbuild install failed — viewer bundle will not build"
+fi
+
+# The headless smoke loads the git-ignored viewer/viewer_bundle.js. Build it
+# here so a fresh checkout can pass tools/validate.sh.
+if [ -x "$ESB/node_modules/esbuild/bin/esbuild" ]; then
+  log "building viewer bundle for the headless smoke"
+  sh "$REPO/scripts/build-viewer-bundle.sh" || log "WARN: viewer bundle build failed — smoke will 404 on /viewer/viewer_bundle.js"
 fi
 
 log "DONE. Validate any time with: sh tools/validate.sh (headless smoke: node tools/smoke_viewer.cjs)

@@ -8,6 +8,15 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
+# Repo-local Rust toolchain from tools/install.sh step 1; lets the audit builds
+# run on a machine without a system Rust.
+if [ -x "$ROOT/tools/rust/cargo/bin/rustc" ]; then
+  RUSTUP_HOME="$ROOT/tools/rust/rustup"
+  CARGO_HOME="$ROOT/tools/rust/cargo"
+  PATH="$ROOT/tools/rust/cargo/bin:$PATH"
+  export RUSTUP_HOME CARGO_HOME PATH
+fi
+
 echo "[validate] python compile checks"
 python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
 

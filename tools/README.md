@@ -4,10 +4,17 @@ Everything installs under `tools/` and never touches `/tmp` or the system.
 One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
-bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen + git hooks
+bash tools/install.sh          # rust (app-local) + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen + hooks
 python3 tools/serve.py         # serve the repo root on :8081 + slice API for the viewer's Slice button
                                # (plain `python3 -m http.server 8081` also works, but then /api/slice is absent)
 ```
+
+The push gate's Rust dependency is app-local: `tools/install-rust.sh` installs a
+pinned toolchain (1.100.0, minimal profile) under `tools/rust/` when no system
+`cargo` exists, and `tools/validate.sh` picks it up automatically. Chromium's
+native libraries are fetched by `tools/fetch_chromium_libs.py` when `apt-get` is
+unavailable: it reads the Ubuntu Packages index directly and unpacks the `.debs`
+into `tools/chromium-libs/root/`, so no root or apt lists are required.
 
 Slice API (used by the viewer's ⚙️ Slice buttons), actively streamed:
 - `POST /api/slice/start?name=x.stl` (STL as raw body) or `?default=benchy` → `{"job": id}`
