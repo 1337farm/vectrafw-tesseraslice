@@ -3824,3 +3824,13 @@ The generator gains more than the merge because its scanline segments are longer
 4. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5.
 **Perf note**: crossings computed once per overhang triangle (O(T)) and sorted; per-layer gate query is O(log T) (`partition_point`). No per-layer O(T) rescan.
 **Depends**: CLAIM-286, CLAIM-289, CLAIM-288
+
+### CLAIM-295: SlicerExport `.vir` model repair (two-format restatement) + bridge round 3 (Spline/Export/Adaptive)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerExport.lean` (restated), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs`, `docs/development/PLAN_2026-11-13_VIR_MODEL_REPAIR.md`
+**Description**: Bridge round-3 survey found a genuine model bug: `SlicerExport.lean` is a chimera of the two coexisting `.vir` container formats in `vir_container.rs` and matches NEITHER end-to-end — it takes the stream format's 64-byte header (with `layer_index_offset`), 64-byte layer entries and packets-then-table order, but `VirWriter`'s 132-byte records and 8-byte footer. The CLI's actual export path (`vectra-cli/src/lib.rs:372`) uses `VirWriter` (header 24, entry 32, record 132, footer 8, table-then-packets); the stream format uses 128-byte packets and no footer. No Rust reader/writer produces the modeled shape. Fix: restate SlicerExport as two explicit formats — indexed (`containerSizeIndexed = 24 + L·32 + P·132 + 8`, benchy pin restated) and stream (`containerSizeStream = 64 + P·128 + L·64`, `layerIndexOffsetStream = 64 + P·128`) — and pin both against real Rust calls: the `VIR_*` consts, end-to-end `VirWriter::finish().len()` (2 layers + 3 packets = 492 B) and `VirStreamContainerWriter::finish().len()` (576 B) + `header.layer_index_offset` (448). Also pins `quinticEval` ↔ `eval_position`/`horner6` (real call, u = 0/1/2), `beadWidth` ↔ the exact flatten expression (`.clamp(0.05, 2.5)` mirror, incl. the 84000/228 → 368 case), and `clampHeight` ↔ `.clamp()`. Lean-model-only repair; no Rust container changes.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288 (bridge), CLAIM-293 (round 2), CLAIM-271 (toolchain)
+**Plan**: `docs/development/PLAN_2026-11-13_VIR_MODEL_REPAIR.md`
