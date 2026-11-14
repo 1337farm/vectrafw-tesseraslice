@@ -71,3 +71,4 @@ tools/binaryen/
 
 # Isolated cargo target dir for the lean-profile perf gate build (CLAIM-301)
 target-perf/
+target-perf/
