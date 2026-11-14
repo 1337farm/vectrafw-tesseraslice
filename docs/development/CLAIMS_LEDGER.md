@@ -4019,3 +4019,24 @@ hidden under the batch.
 
 Exit codes: rustc compile 0; suite default 6/6 exit 0 (13.59s iter 1, 8.00s iter 2);
 suite --lib 7/7 exit 0; bridge release+debug exit 0; golden diff clean.
+
+#### CLAIM-301 addendum 2 (2026-11-13): loop iteration 3 — content-hash freshness fix
+
+The mtime-based freshness check had a real flaw: lake fingerprints by CONTENT, so
+a bare `touch` of a .lean source left the check permanently stale (2.9s lake sweep
+every run) while a content edit was correctly caught. Replaced with an FNV-1a
+content hash over all `.lean` sources + lakefile + toolchain pin, stored in a
+sidecar (`lean/.lake/build/bin/contractdump.sources-hash`, gitignored via
+`lean/.lake/`). Verified all four paths:
+- no sidecar → build path 3.01s, hash written
+- fresh → 0.02s
+- `touch` (content unchanged) → 0.02s (flaw fixed)
+- real content edit → rebuild 4.75s; revert → rebuild 4.76s; pins still == golden
+
+**Final warm wall: 5.12s / 6/6 PASS (repeat runs 4.95s, 5.23s) — 23× faster than
+the 117.78s baseline.** Batch = 4.98s (≈4.3s real test bodies + 0.65s cargo
+overhead); viewer/HIL/lean-spec/perf fully hidden under it. Loop converged for the
+warm state: the residual is genuine verification work (benchy_layer0 2.2s slicing,
+roof 0.9s, lean_formal 0.7s, skirt 0.4s) plus irreducible cargo fingerprint cost.
+
+Exit codes: bridge release green (all four freshness paths), suite 6/6 exit 0 ×3.

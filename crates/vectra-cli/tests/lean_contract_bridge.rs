@@ -85,7 +85,18 @@ fn run_lean_dump() -> BTreeMap<String, String> {
     };
     let lean_dir = repo_root().join("lean");
     let dump_exe = lean_dir.join(".lake/build/bin/contractdump");
-    let dump_is_fresh = dump_exe.exists() && lean_sources_older_than(&dump_exe, &lean_dir);
+    let hash_file = lean_dir.join(".lake/build/bin/contractdump.sources-hash");
+    // CLAIM-301: content-hash freshness — lake fingerprints by content, so an
+    // mtime check alone goes permanently stale after a bare `touch`. Hash every
+    // .lean source + lakefile + toolchain pin; skip the ~2.9 s warm `lake build`
+    // sweep only when the stored hash matches AND the exe exists.
+    let sources_hash = hash_lean_sources(&lean_dir);
+    let dump_is_fresh = dump_exe.exists()
+        && sources_hash.is_some()
+        && std::fs::read_to_string(&hash_file)
+            .ok()
+            .map(|stored| stored.trim() == sources_hash.unwrap().to_string())
+            .unwrap_or(false);
     let roots = [
         "TesseraSliceSpec",
         "SlicerMotion",
@@ -117,6 +128,10 @@ fn run_lean_dump() -> BTreeMap<String, String> {
             "lake build failed:\n{}",
             String::from_utf8_lossy(&build.stderr)
         );
+        // Record the post-build source hash so the next run can skip the sweep.
+        if let Some(h) = sources_hash {
+            let _ = std::fs::write(&hash_file, h.to_string());
+        }
     }
 
     // CLAIM-301: prefer the compiled native dump exe (`lake build contractdump`
@@ -162,41 +177,46 @@ fn run_lean_dump() -> BTreeMap<String, String> {
     pins
 }
 
-/// True when no `.lean` source (and neither the lakefile nor the toolchain pin)
-/// in `lean_dir` is newer than the compiled dump binary at `exe`.
-fn lean_sources_older_than(exe: &Path, lean_dir: &Path) -> bool {
-    let exe_mtime = match std::fs::metadata(exe).and_then(|m| m.modified()) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
+/// FNV-1a 64-bit hash over every `.lean` source in `lean_dir` plus the lakefile
+/// and toolchain pin, in sorted path order (name bytes + content bytes).
+/// `None` when the directory is unreadable or holds no sources.
+fn hash_lean_sources(lean_dir: &Path) -> Option<u64> {
     let mut sources: Vec<PathBuf> = Vec::new();
-    match std::fs::read_dir(lean_dir) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let keep = match path.extension().and_then(|s| s.to_str()) {
-                    Some("lean") => true,
-                    _ => matches!(
-                        path.file_name().and_then(|s| s.to_str()),
-                        Some("lakefile.lean") | Some("lean-toolchain")
-                    ),
-                };
-                if keep {
-                    sources.push(path);
-                }
-            }
+    let entries = std::fs::read_dir(lean_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let keep = match path.extension().and_then(|s| s.to_str()) {
+            Some("lean") => true,
+            _ => matches!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some("lakefile.lean") | Some("lean-toolchain")
+            ),
+        };
+        if keep {
+            sources.push(path);
         }
-        Err(_) => return false,
     }
     if sources.is_empty() {
-        return false;
+        return None;
     }
-    sources.iter().all(|src| {
-        std::fs::metadata(src)
-            .and_then(|m| m.modified())
-            .map(|t| t <= exe_mtime)
-            .unwrap_or(false)
-    })
+    sources.sort();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for src in &sources {
+        for b in src.file_name().and_then(|s| s.to_str()).map(|s| s.as_bytes()).unwrap_or(&[]) {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+        let content = std::fs::read(src).ok()?;
+        for b in &content {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(hash)
 }
 
 fn pin<'a>(pins: &'a BTreeMap<String, String>, key: &str) -> &'a str {
