@@ -3906,3 +3906,13 @@ The generator gains more than the merge because its scanline segments are longer
 3. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p tessera-slicer --lib`: 384/384.
 **Finding (recorded)**: f64 boundary hazard — at T = 1.15 mm the gap `1.15 − 0.9 = 0.24999999999999989` lands a hair below `w_min`, so the real `residual_gap_width` returns `None` while the exact µm-integer model says `some 250`. The Lean model is right in exact arithmetic; the discrepancy is pure f64 representation at the exact range boundary. Test values chosen off-boundary (T = 1.2), and the boundary behavior is documented here as the convention: exact-integer model defines intent, f64 implementation may differ by 1 ULP at boundaries.
 **Depends**: CLAIM-288, CLAIM-290, CLAIM-297
+
+### CLAIM-299: SlicerIroning bridge round 7 — half-spacing restatement, top-layer gate, serpentine, time budget
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerIroning.lean` (ironingLinePos/Count restated + isTopLayer/serpentineDir/ironingBeadHeight/budget defs + pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`ironing_pins`), `docs/development/PLAN_2026-11-13_IRONING_BRIDGE.md`
+**Description**: Resolves the CLAIM-293 recorded item "ironing half-spacing line offset (convention, skipped)" as a **genuine model bug**, same class as the CLAIM-297 brim fix. Ground truth `generate_ironing_passes` lays lines at `min_c + 0.5·s + i·s` while `c < max_c` (strict); the old Lean model had positions `i·s` and count `ceil(w/s)` — the count differs at half-multiple widths (w=150µm, s=100µm: real 1, old 2). Restated with the `(s, half)` signature; added the missing seams as real-call pins: `is_top_layer` (terminal-layer gate), serpentine direction alternation, flow-ratio bead height (`h·r/100`), and `apply_time_budget` (prefix within `L_budget = v·cap·A`; exact bridge pin 10×10 mm face → 30 of 100 beads kept at a 300 mm budget).
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-297
+**Plan**: `docs/development/PLAN_2026-11-13_IRONING_BRIDGE.md`
