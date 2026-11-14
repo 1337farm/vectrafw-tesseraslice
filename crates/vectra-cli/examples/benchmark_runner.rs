@@ -1,17 +1,35 @@
-//! Benchmark Runner for TesseraSlice Slicer
+//! Slicing benchmark with a detailed per-stage timeline report.
 //!
-//! Runs the slicer on a suite of test models and collects comprehensive metrics:
-//! - Performance: slice time, memory usage, CPU time
-//! - Quality: layer coverage, travel distance, filament usage, travel ratio
-//! - Output: G-code size, layer count, packet count
+//! Runs the TesseraSlice slicer over a suite of test models (or a single
+//! model) through the production entry point and records, per model, an
+//! ordered timeline of discrete pipeline parts: input loading, model repair
+//! and validation, slicing into layers, toolpath generation, infill and
+//! support generation, container emission (native `.vir`; legacy G-code is
+//! retired), and file write. Each timeline row carries wall time, cumulative
+//! elapsed time, current and peak RSS snapshots, and allocation notes.
 //!
-//! Slicing goes through the production entry point
-//! (`run_stl_to_vectra_ir_slice_job_from_path` with the default intent), so the
-//! benchmarked toolpaths match the shipped `.vir`.
+//! Totals per model cover wall time plus unmeasured overhead, peak and final
+//! memory, and on-disk sizes of every generated artifact. A system and build
+//! context block (timestamp, OS, CPU/RAM, toolchain, profile, input, slicing
+//! parameters) is printed and stored with the machine-readable outputs.
 //!
-//! Results are saved as CSV for comparison with PrusaSlicer
+//! Instrumentation only wraps existing calls with timers and RSS reads, so
+//! sliced output is unchanged; rebuilding *without* `--features lean-profile`
+//! removes the in-pipeline stage ledger entirely (zero overhead), and
+//! `--no-stages` / `--no-mem` suppress stage rows and RSS reads at runtime.
+//!
+//! Usage:
+//!   cargo run -q -p vectra-cli --example benchmark_runner
+//!   cargo run -q -p vectra-cli --example benchmark_runner -- tests/fixtures/calibration_cube.stl
+//!   cargo run -q -p vectra-cli --example benchmark_runner --features lean-profile -- <model>
+//!   cargo run -q -p vectra-cli --example benchmark_runner -- --vir-dir ./tmp/bench-vir --no-stages
+//!
+//! Outputs (all paths relative to the invocation CWD unless overridden):
+//!   benchmark_summary.csv   per-model aggregates (legacy columns, unchanged)
+//!   benchmark_summary.json  context + per-model aggregates, timeline, and totals
+//!   benchmark_timeline.csv  one row per model per timeline stage
+//!   <vir-dir>/<model>.vir   sliced container per model (default ./tmp/bench-vir)
 
-extern crate alloc;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -19,10 +37,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use tessera_slicer::{
-    mesh_slicer::{
-        stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
-    },
     gyroid_infill::point_in_polygon,
+    lean_profile,
+    mesh_slicer::{stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon},
 };
 use vectra_cli::ingest_and_autocenter_mesh_from_path;
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
@@ -30,6 +47,57 @@ use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 /// Default intent used by the shipped CLI / audit tools; keeps the benchmark
 /// production-equivalent.
 const INTENT: &str = "fast prototype, structural";
+
+/// One timeline entry: a discrete, named, timed pipeline part.
+#[derive(Debug, Clone)]
+struct TimelineRow {
+    seq: usize,
+    stage: String,
+    wall_ms: f64,
+    cum_ms: f64,
+    rss_mb: Option<f64>,
+    peak_mb: Option<f64>,
+    detail: bool,
+    notes: String,
+}
+
+/// Portable RSS snapshot. Linux reads VmRSS (current) and VmHWM (peak) from
+/// /proc/self/status; anywhere else, or on any read/parse failure, returns
+/// `(None, None)` so the report degrades to `n/a` instead of failing.
+fn rss_snapshot_mb() -> (Option<f64>, Option<f64>) {
+    let text = std::fs::read_to_string("/proc/self/status").ok();
+    let mut rss = None;
+    let mut peak = None;
+    if let Some(text) = text {
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    rss = Some(kb / 1024.0);
+                }
+            } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+                if let Some(kb) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    peak = Some(kb / 1024.0);
+                }
+            }
+        }
+    }
+    (rss, peak)
+}
+
+/// Wall-clock helper: the timeline owner records rows; this just times `f`.
+fn timed<T, E: std::fmt::Display>(f: impl FnOnce() -> Result<T, E>) -> (Result<T, String>, f64) {
+    let t0 = Instant::now();
+    let out = f().map_err(|e| e.to_string());
+    (out, t0.elapsed().as_secs_f64() * 1000.0)
+}
 
 #[derive(Debug, Clone)]
 struct BenchmarkResult {
@@ -39,7 +107,6 @@ struct BenchmarkResult {
 
     // Performance metrics
     total_slice_time_ms: f64,
-    ingest_time_ms: f64,
     slice_time_ms: f64,
     peak_memory_mb: f64,
 
@@ -69,129 +136,497 @@ struct BenchmarkResult {
     support_len_mm: f64,
 }
 
+/// Per-model report: aggregate metrics plus the ordered stage timeline.
+struct ModelReport {
+    summary: BenchmarkResult,
+    timeline: Vec<TimelineRow>,
+    vir_bytes: u64,
+    vir_path: String,
+    overhead_ms: f64,
+    final_rss_mb: Option<f64>,
+}
+
+fn fmt_mb(v: Option<f64>) -> String {
+    v.map_or("n/a".to_string(), |m| format!("{m:.2}"))
+}
+
+fn print_timeline_table(model: &str, timeline: &[TimelineRow]) {
+    println!("  -- timeline: {model} --");
+    println!(
+        "  {:>3}  {:28}  {:>10}  {:>10}  {:>9}  {:>9}  notes",
+        "seq", "stage", "wall_ms", "cum_ms", "rss_MB", "peak_MB"
+    );
+    for r in timeline {
+        println!(
+            "  {:>3}  {:28}  {:>10.2}  {:>10.2}  {:>9}  {:>9}  {}",
+            r.seq,
+            r.stage,
+            r.wall_ms,
+            r.cum_ms,
+            fmt_mb(r.rss_mb),
+            fmt_mb(r.peak_mb),
+            r.notes
+        );
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let t_run_start = Instant::now();
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("usage: benchmark_runner [--vir-dir DIR] [--csv PATH] [--json PATH] [--timeline-csv PATH] [--no-stages] [--no-mem] [model.stl]");
+        println!("  no args: slice every tests/fixtures/generated/*.stl (sorted); one arg ending in .stl: slice just that model");
+        return Ok(());
+    }
+    let get_flag = |name: &str| -> Option<String> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1).cloned())
+    };
+    let vir_dir =
+        PathBuf::from(get_flag("--vir-dir").unwrap_or_else(|| "./tmp/bench-vir".to_string()));
+    let csv_path = get_flag("--csv").unwrap_or_else(|| "benchmark_summary.csv".to_string());
+    let json_path = get_flag("--json").unwrap_or_else(|| "benchmark_summary.json".to_string());
+    let timeline_csv_path =
+        get_flag("--timeline-csv").unwrap_or_else(|| "benchmark_timeline.csv".to_string());
+    let want_stages = !args.iter().any(|a| a == "--no-stages");
+    let want_mem = !args.iter().any(|a| a == "--no-mem");
+    let single = args.iter().find(|a| a.ends_with(".stl")).cloned();
+
     // Resolve fixtures relative to this crate so the benchmark can run from
     // any CWD (the summary CSV is written into the CWD).
-    let test_dir = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/generated"
-    ));
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(test_dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().map_or(false, |e| e == "stl"))
-        .collect();
-    entries.sort();
+    let entries: Vec<PathBuf> = if let Some(one) = single {
+        let p = PathBuf::from(&one);
+        if !p.is_file() {
+            eprintln!("error: missing input model: {}", p.display());
+            eprintln!("usage: benchmark_runner [--vir-dir DIR] [model.stl]");
+            std::process::exit(2);
+        }
+        vec![p]
+    } else {
+        let test_dir = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/generated"
+        ));
+        if !test_dir.is_dir() {
+            eprintln!("error: missing fixtures dir: {}", test_dir.display());
+            std::process::exit(2);
+        }
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(test_dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "stl"))
+            .collect();
+        entries.sort();
+        entries
+    };
+
+    std::fs::create_dir_all(&vir_dir)
+        .map_err(|e| format!("cannot create vir dir {}: {e}", vir_dir.display()))?;
 
     println!("Found {} test models", entries.len());
+    println!(
+        "intent={INTENT:?} stages_detail={} mem_snapshots={} vir_dir={}",
+        want_stages && lean_profile::enabled(),
+        want_mem,
+        vir_dir.display()
+    );
 
     let mut all_results = Vec::new();
+    let mut failures = 0usize;
 
     for stl_path in &entries {
-        let model_name = stl_path.file_stem().unwrap().to_string_lossy().to_string();
-        println!("\n=== Benchmarking: {} ===", model_name);
-
-        let metadata = std::fs::metadata(stl_path)?;
-        let stl_size = metadata.len();
-
-        // Measure ingest time (also produces the triangles used for the
-        // per-layer true cross-section areas below)
-        let ingest_start = Instant::now();
-        let (mut triangles, _offset) = ingest_and_autocenter_mesh_from_path(stl_path)?;
-        let ingest_time = ingest_start.elapsed().as_secs_f64() * 1000.0;
-        let triangle_count = triangles.len();
-
-        println!("  Triangles: {}, Ingest: {:.1}ms", triangle_count, ingest_time);
-
-        // Production-equivalent slicing: same entry point + intent as the
-        // shipped `.vir` path (audit_print uses the same call).
-        let slice_start = Instant::now();
-        let report =
-            vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(stl_path, INTENT)?;
-        let total_slice_time = slice_start.elapsed().as_secs_f64() * 1000.0;
-
-        // Layer height of the solved profile (bead width = area / layer height)
-        let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(INTENT);
-        let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf)?;
-        let h = profile.layer_height_mm as f64;
-
-        let total_layers = report.vir_layers.len() as u32;
-
-        triangles.sort_unstable_by_key(|t| t.z_min_um());
-        let mut horizon = ActiveSweepPlaneHorizon::new();
-
-        let mut layer_coverages = Vec::with_capacity(report.vir_layers.len());
-
-        for span in &report.vir_layers {
-            let z = span.z_nm as f64 / 1e6;
-            let segments = horizon.advance_and_slice(&triangles, z);
-            let contours = stitch_segments_topological_fixed_point(&segments);
-
-            // True cross-section area of the mesh at this layer's Z
-            // (nested hole loops subtracted).
-            let true_area: f64 = contours
-                .iter()
-                .enumerate()
-                .map(|(i, contour)| {
-                    let depth = contours
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, other)| {
-                            *j != i && contour.vertices.iter().all(|v| point_in_polygon(*v, other))
-                        })
-                        .count();
-                    let magnitude = contour.signed_area_mm2.abs();
-                    if depth.is_multiple_of(2) { magnitude } else { -magnitude }
-                })
-                .sum::<f64>()
-                .abs();
-
-            let end = span.first_packet + span.packet_count;
-            let layer_pkts = &report.spline_packets[span.first_packet..end];
-
-            // Analyze layer
-            let (_deposited, coverage, _roles) = analyze_packets(layer_pkts, h, true_area);
-            layer_coverages.push(coverage);
+        match bench_one(stl_path, &vir_dir, want_stages, want_mem) {
+            Ok(rep) => {
+                print_timeline_table(&rep.summary.model_name, &rep.timeline);
+                println!(
+                    "  Layers: {}, Packets: {}, Time: {:.1}ms (overhead {:.1}ms)",
+                    rep.summary.total_layers,
+                    rep.summary.total_packets,
+                    rep.summary.total_slice_time_ms,
+                    rep.overhead_ms
+                );
+                println!(
+                    "  Coverage: avg={:.1}% min={:.1}% max={:.1}%",
+                    rep.summary.avg_coverage * 100.0,
+                    rep.summary.min_coverage * 100.0,
+                    rep.summary.max_coverage * 100.0
+                );
+                println!(
+                    "  Extrusion: {:.1}mm, Travel: {:.1}mm, Ratio: {:.1}%",
+                    rep.summary.total_extrusion_mm,
+                    rep.summary.total_travel_mm,
+                    rep.summary.travel_ratio * 100.0
+                );
+                println!(
+                    "  Peak RSS: {:.2} MB, final RSS: {}, vir: {} bytes ({})",
+                    rep.summary.peak_memory_mb,
+                    fmt_mb(rep.final_rss_mb),
+                    rep.vir_bytes,
+                    rep.vir_path
+                );
+                all_results.push(rep);
+            }
+            Err((partial_timeline, err)) => {
+                failures += 1;
+                eprintln!("FAILED {}: {err}", stl_path.display());
+                if !partial_timeline.is_empty() {
+                    eprintln!("  partial timeline up to failure:");
+                    print_timeline_table(&stl_path.display().to_string(), &partial_timeline);
+                }
+            }
         }
-
-        // Peak resident memory of this process (VmHWM is the high-water mark,
-        // so it must be read only after the model has been fully processed).
-        let peak_memory_mb = peak_rss_mb();
-
-        // Compute aggregate metrics
-        let result = compute_benchmark_result(
-            model_name,
-            stl_size,
-            triangle_count,
-            ingest_time,
-            total_slice_time,
-            total_layers,
-            &report.spline_packets,
-            &layer_coverages,
-            peak_memory_mb,
-        );
-
-        println!("  Layers: {}, Packets: {}, Time: {:.1}ms",
-            result.total_layers, result.total_packets, result.total_slice_time_ms);
-        println!("  Coverage: avg={:.1}% min={:.1}% max={:.1}%",
-            result.avg_coverage * 100.0, result.min_coverage * 100.0, result.max_coverage * 100.0);
-        println!("  Extrusion: {:.1}mm, Travel: {:.1}mm, Ratio: {:.1}%",
-            result.total_extrusion_mm, result.total_travel_mm, result.travel_ratio * 100.0);
-
-        all_results.push(result);
     }
 
-    // Write CSV summary
-    write_csv_summary(&all_results)?;
+    // Write CSV summary (legacy columns, unchanged)
+    write_csv_summary(
+        &all_results.iter().map(|r| &r.summary).collect::<Vec<_>>(),
+        &csv_path,
+    )?;
+    write_timeline_csv(&all_results, &timeline_csv_path)?;
+    let (json_bytes, context) = write_json_summary(
+        &all_results,
+        &json_path,
+        t_run_start.elapsed().as_secs_f64() * 1000.0,
+    )?;
 
     println!("\n=== BENCHMARK SUMMARY ===");
     for r in &all_results {
+        let s = &r.summary;
         println!("{:25} | {:>6} tri | {:>5.1}ms | {:>3} lyr | {:>5} pkt | {:>5.1}% cov | {:>5.1}mm ext | {:>5.1}% travel",
-            r.model_name, r.triangle_count, r.total_slice_time_ms, r.total_layers, r.total_packets,
-            r.avg_coverage * 100.0, r.total_extrusion_mm, r.travel_ratio * 100.0);
+            s.model_name, s.triangle_count, s.total_slice_time_ms, s.total_layers, s.total_packets,
+            s.avg_coverage * 100.0, s.total_extrusion_mm, s.travel_ratio * 100.0);
+    }
+    let total_vir: u64 = all_results.iter().map(|r| r.vir_bytes).sum();
+    let total_models = all_results.len();
+    println!("models={total_models} failures={failures} vir_total={total_vir} bytes csv={csv_path} json={json_path} ({json_bytes} bytes) timeline={timeline_csv_path}");
+    println!("{context}");
+    if failures > 0 {
+        eprintln!("{failures} model(s) failed; see per-model errors above");
+        std::process::exit(1);
     }
 
     Ok(())
+}
+
+/// Append one timeline row; cumulative time runs from model start through
+/// the end of the stage. Plain function (not a closure) so each borrow of
+/// `timeline` ends with the call. Arity is inherent to the row schema.
+#[allow(clippy::too_many_arguments)]
+fn push_row(
+    timeline: &mut Vec<TimelineRow>,
+    seq: &mut usize,
+    t_start: &Instant,
+    stage: &str,
+    wall_ms: f64,
+    notes: String,
+    detail: bool,
+    want_mem: bool,
+) {
+    *seq += 1;
+    let cum_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    let (rss_mb, peak_mb) = if want_mem {
+        rss_snapshot_mb()
+    } else {
+        (None, None)
+    };
+    timeline.push(TimelineRow {
+        seq: *seq,
+        stage: stage.to_string(),
+        wall_ms,
+        cum_ms,
+        rss_mb,
+        peak_mb,
+        detail,
+        notes,
+    });
+}
+
+/// Slice one model with a per-stage timeline. On error the completed rows are
+/// returned alongside the message so the caller still emits a partial table.
+/// Arity is inherent to the benchmark record shape.
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
+fn bench_one(
+    stl_path: &Path,
+    vir_dir: &Path,
+    want_stages: bool,
+    want_mem: bool,
+) -> Result<ModelReport, (Vec<TimelineRow>, String)> {
+    let model_name = stl_path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let t_model_start = Instant::now();
+    let mut timeline: Vec<TimelineRow> = Vec::new();
+    let mut seq = 0usize;
+    let fail = |timeline: Vec<TimelineRow>,
+                msg: String|
+     -> Result<ModelReport, (Vec<TimelineRow>, String)> { Err((timeline, msg)) };
+
+    // 1. Input loading: raw bytes staged for parsing. The buffer is dropped
+    //    immediately after sizing so it never overlaps the slicing heaps.
+    let (loaded, wall_ms) = timed(|| -> Result<u64, String> {
+        let bytes =
+            std::fs::read(stl_path).map_err(|e| format!("read {}: {e}", stl_path.display()))?;
+        Ok(bytes.len() as u64)
+    });
+    let stl_size = match loaded {
+        Ok(v) => v,
+        Err(e) => return fail(timeline, format!("input_loading: {e}")),
+    };
+    push_row(
+        &mut timeline,
+        &mut seq,
+        &t_model_start,
+        "input_loading",
+        wall_ms,
+        format!("{stl_size} bytes staged"),
+        false,
+        want_mem,
+    );
+
+    // 2. Repair / validation: format detect, finite checks, auto-centering.
+    //    Triangles are packed quantized records (20 B each).
+    //    (Bare name: imported at the top of this file.)
+    let (ingested, wall_ms) = timed(|| -> Result<_, String> {
+        ingest_and_autocenter_mesh_from_path(stl_path).map_err(|e| e.to_string())
+    });
+    let (triangles, _offset) = match ingested {
+        Ok(v) => v,
+        Err(e) => return fail(timeline, format!("repair_validation: {e}")),
+    };
+    push_row(
+        &mut timeline,
+        &mut seq,
+        &t_model_start,
+        "repair_validation",
+        wall_ms,
+        format!(
+            "{} tris validated+centered ({} bytes resident)",
+            triangles.len(),
+            triangles.len() * 20
+        ),
+        false,
+        want_mem,
+    );
+    let triangle_count = triangles.len();
+    let ingest_time_ms = timeline.last().map(|r| r.wall_ms).unwrap_or(0.0);
+
+    // 3-5. Slicing + toolpath + infill/support + encoding: the production
+    //    entry point (packets retained in memory for the quality analysis
+    //    below; the shipped `.vir` path streams them to disk instead).
+    lean_profile::reset();
+    let (sliced, wall_ms) = timed(|| -> Result<_, String> {
+        vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(stl_path, INTENT)
+            .map_err(|e| e.to_string())
+    });
+    let report = match sliced {
+        Ok(v) => v,
+        Err(e) => return fail(timeline, format!("slicing_toolpath: {e}")),
+    };
+    let slice_time_ms = wall_ms;
+    push_row(
+        &mut timeline,
+        &mut seq,
+        &t_model_start,
+        "slicing_toolpath",
+        wall_ms,
+        format!(
+            "{} layers, {} packets in memory",
+            report.vir_layers.len(),
+            report.spline_packets.len()
+        ),
+        false,
+        want_mem,
+    );
+
+    // 3b. Fine-grained in-pipeline stages (only when built with the
+    //     `lean-profile` feature; otherwise this block records zero rows and
+    //     the outer slicing row above remains the authoritative timing).
+    if want_stages && lean_profile::enabled() {
+        let cum = t_model_start.elapsed().as_secs_f64() * 1000.0;
+        for (stage, ns, calls) in lean_profile::snapshot() {
+            if stage.is_parent() || calls == 0 {
+                continue;
+            }
+            seq += 1;
+            let (rss_mb, peak_mb) = if want_mem {
+                rss_snapshot_mb()
+            } else {
+                (None, None)
+            };
+            timeline.push(TimelineRow {
+                seq,
+                stage: format!("  stage: {}", stage.name()),
+                wall_ms: ns as f64 / 1e6,
+                cum_ms: cum,
+                rss_mb,
+                peak_mb,
+                detail: true,
+                notes: format!("{calls} calls (breakdown of slicing_toolpath, not additive)"),
+            });
+        }
+    }
+
+    // Layer height of the solved profile (bead width = area / layer height)
+    let gbnf = vectra_cli::SlmGbnfCompiler::compile_natural_language_to_json(INTENT);
+    let (_iv, profile) = vectra_cli::TwoStageIntentSolver::solve(&gbnf)
+        .map_err(|e| (timeline.clone(), e.to_string()))?;
+    let h = profile.layer_height_mm as f64;
+
+    let total_layers = report.vir_layers.len() as u32;
+
+    let mut sorted_tris = triangles;
+    sorted_tris.sort_unstable_by_key(|t| t.z_min_um());
+    let mut horizon = ActiveSweepPlaneHorizon::new();
+
+    let mut layer_coverages = Vec::with_capacity(report.vir_layers.len());
+
+    // 6. Quality analysis pass (second sweep over the same layers; kept out
+    //    of the production total, reported as its own row).
+    let t_analysis = Instant::now();
+    for span in &report.vir_layers {
+        let z = span.z_nm as f64 / 1e6;
+        let segments = horizon.advance_and_slice(&sorted_tris, z);
+        let contours = stitch_segments_topological_fixed_point(&segments);
+
+        // True cross-section area of the mesh at this layer's Z
+        // (nested hole loops subtracted).
+        let true_area: f64 = contours
+            .iter()
+            .enumerate()
+            .map(|(i, contour)| {
+                let depth = contours
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, other)| {
+                        *j != i && contour.vertices.iter().all(|v| point_in_polygon(*v, other))
+                    })
+                    .count();
+                let magnitude = contour.signed_area_mm2.abs();
+                if depth.is_multiple_of(2) {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .sum::<f64>()
+            .abs();
+
+        let end = span.first_packet + span.packet_count;
+        let layer_pkts = &report.spline_packets[span.first_packet..end];
+
+        // Analyze layer
+        let (_deposited, coverage, _roles) = analyze_packets(layer_pkts, h, true_area);
+        layer_coverages.push(coverage);
+    }
+    push_row(
+        &mut timeline,
+        &mut seq,
+        &t_model_start,
+        "quality_analysis",
+        t_analysis.elapsed().as_secs_f64() * 1000.0,
+        format!(
+            "coverage recomputed over {} layers (analysis-only second pass)",
+            layer_coverages.len()
+        ),
+        false,
+        want_mem,
+    );
+
+    // 4. Container emission: serialize the indexed `.vir` container
+    //    (native output format; legacy G-code emission is retired).
+    let (emission, wall_ms) = timed(|| -> Result<Vec<u8>, String> {
+        let bytes = report.indexed_vir_container();
+        if bytes.is_empty() {
+            return Err("emission produced zero bytes".to_string());
+        }
+        Ok(bytes)
+    });
+    let vir_bytes_vec = match emission {
+        Ok(v) => v,
+        Err(e) => return fail(timeline, format!("container_emission: {e}")),
+    };
+    push_row(
+        &mut timeline,
+        &mut seq,
+        &t_model_start,
+        "container_emission",
+        wall_ms,
+        format!("{} container bytes serialized", vir_bytes_vec.len()),
+        false,
+        want_mem,
+    );
+
+    // 5. File write: flush to disk and sync so the on-disk size is final.
+    let vir_path = vir_dir.join(format!("{model_name}.vir"));
+    let (written, wall_ms) = timed(|| -> Result<u64, String> {
+        std::fs::write(&vir_path, &vir_bytes_vec)
+            .map_err(|e| format!("write {}: {e}", vir_path.display()))?;
+        let f = File::open(&vir_path).map_err(|e| format!("reopen {}: {e}", vir_path.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("sync {}: {e}", vir_path.display()))?;
+        drop(f);
+        let size = std::fs::metadata(&vir_path)
+            .map_err(|e| format!("stat {}: {e}", vir_path.display()))?
+            .len();
+        Ok(size)
+    });
+    let vir_bytes = match written {
+        Ok(v) => v,
+        Err(e) => return fail(timeline, format!("file_write: {e}")),
+    };
+    push_row(
+        &mut timeline,
+        &mut seq,
+        &t_model_start,
+        "file_write",
+        wall_ms,
+        format!("{} bytes on disk at {}", vir_bytes, vir_path.display()),
+        false,
+        want_mem,
+    );
+
+    // Peak resident memory of this process (VmHWM is the high-water mark,
+    // so it must be read only after the model has been fully processed).
+    let (final_rss_mb, peak_memory_mb) = if want_mem {
+        let (rss, peak) = rss_snapshot_mb();
+        (rss, peak.unwrap_or(0.0))
+    } else {
+        (None, 0.0)
+    };
+
+    // Compute aggregate metrics
+    let result = compute_benchmark_result(
+        model_name,
+        stl_size,
+        triangle_count,
+        ingest_time_ms,
+        slice_time_ms,
+        total_layers,
+        &report.spline_packets,
+        &layer_coverages,
+        peak_memory_mb,
+    );
+
+    let total_wall_ms = t_model_start.elapsed().as_secs_f64() * 1000.0;
+    let measured_ms: f64 = timeline
+        .iter()
+        .filter(|r| !r.detail)
+        .map(|r| r.wall_ms)
+        .sum();
+    let overhead_ms = (total_wall_ms - measured_ms).max(0.0);
+
+    Ok(ModelReport {
+        summary: result,
+        timeline,
+        vir_bytes,
+        vir_path: vir_path.display().to_string(),
+        overhead_ms,
+        final_rss_mb,
+    })
 }
 
 /// Arc length of one quintic spline packet, approximated by summing the 8
@@ -208,28 +643,6 @@ fn packet_arc_length_mm(pkt: &VectraIrQuinticSplinePacket) -> f64 {
         prev = p;
     }
     len
-}
-
-/// Peak resident set size (VmHWM from /proc/self/status) in MB.
-fn peak_rss_mb() -> f64 {
-    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        for line in status.lines() {
-            if let Some(rest) = line.strip_prefix("VmHWM:") {
-                if let Some(kb_str) = rest.trim().split_whitespace().next() {
-                    if let Ok(kb) = kb_str.parse::<f64>() {
-                        return kb / 1024.0; // kB -> MB
-                    }
-                }
-            }
-        }
-    }
-    0.0
-}
-
-#[derive(Default)]
-struct RoleStats {
-    len_mm: f64,
-    count: usize,
 }
 
 /// Returns (deposited_area_mm2, coverage, per-role stats).
@@ -261,13 +674,26 @@ fn analyze_packets(
         stats.count += 1;
     }
 
-    let coverage = if true_area > 0.0 { deposited / true_area } else { 0.0 };
+    let coverage = if true_area > 0.0 {
+        deposited / true_area
+    } else {
+        0.0
+    };
     (deposited, coverage, roles)
 }
 
+#[derive(Default)]
+struct RoleStats {
+    len_mm: f64,
+    count: usize,
+}
+
+/// Aggregate per-role path lengths, travel ratio, filament use, and coverage
+/// bands from the retained packets. Arity is inherent to the record shape.
+#[allow(clippy::too_many_arguments)]
 fn compute_benchmark_result(
     model_name: String,
-    stl_size: u64,
+    stl_size_bytes: u64,
     triangle_count: usize,
     ingest_time_ms: f64,
     slice_time_ms: f64,
@@ -320,9 +746,17 @@ fn compute_benchmark_result(
 
     let avg_coverage = if !layer_coverages.is_empty() {
         layer_coverages.iter().sum::<f64>() / layer_coverages.len() as f64
-    } else { 0.0 };
-    let min_coverage = layer_coverages.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max_coverage = layer_coverages.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    } else {
+        0.0
+    };
+    let min_coverage = layer_coverages
+        .iter()
+        .cloned()
+        .fold(f64::INFINITY, f64::min);
+    let max_coverage = layer_coverages
+        .iter()
+        .cloned()
+        .fold(f64::NEG_INFINITY, f64::max);
 
     let outer_wall = roles_total.get(&1).map(|s| s.len_mm).unwrap_or(0.0);
     let inner_wall = roles_total.get(&2).map(|s| s.len_mm).unwrap_or(0.0);
@@ -333,10 +767,9 @@ fn compute_benchmark_result(
 
     BenchmarkResult {
         model_name,
-        stl_size_bytes: stl_size,
+        stl_size_bytes,
         triangle_count,
         total_slice_time_ms: slice_time_ms + ingest_time_ms,
-        ingest_time_ms,
         slice_time_ms,
         peak_memory_mb,
         total_layers,
@@ -361,8 +794,8 @@ fn compute_benchmark_result(
     }
 }
 
-fn write_csv_summary(results: &[BenchmarkResult]) -> std::io::Result<()> {
-    let file = File::create("benchmark_summary.csv")?;
+fn write_csv_summary(results: &[&BenchmarkResult], path: &str) -> std::io::Result<()> {
+    let file = File::create(path)?;
     let mut writer = BufWriter::new(file);
 
     writeln!(writer, "model,triangles,layers,packets,total_slice_ms,slice_ms,avg_coverage,min_coverage,max_coverage,under_extruded,over_extruded,severe_under,severe_over,ext_mm,travel_mm,travel_ratio,filament_mm,outer_wall,inner_wall,skin,infill,bridge,support")?;
@@ -380,6 +813,101 @@ fn write_csv_summary(results: &[BenchmarkResult]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_detailed_csv(_results: &[BenchmarkResult]) -> std::io::Result<()> {
+fn write_timeline_csv(reports: &[ModelReport], path: &str) -> std::io::Result<()> {
+    let file = File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    writeln!(
+        writer,
+        "model,seq,stage,detail,wall_ms,cum_ms,rss_mb,peak_mb,notes"
+    )?;
+    for r in reports {
+        for row in &r.timeline {
+            writeln!(
+                writer,
+                "{},{},{},{},{:.3},{:.3},{},{},\"{}\"",
+                r.summary.model_name,
+                row.seq,
+                row.stage,
+                row.detail,
+                row.wall_ms,
+                row.cum_ms,
+                fmt_mb(row.rss_mb),
+                fmt_mb(row.peak_mb),
+                row.notes.replace('"', "'")
+            )?;
+        }
+    }
     Ok(())
+}
+
+fn json_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// System and build context for the run. Every field degrades to
+/// `"unknown"`/`null` instead of failing when the platform cannot provide it.
+fn run_context(total_wall_ms: f64) -> String {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| format!("{}s", d.as_secs()))
+        .unwrap_or_else(|_| "unknown".to_string());
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let mem_kb: Option<u64> = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| {
+        t.lines().find_map(|l| {
+            l.strip_prefix("MemTotal:")
+                .and_then(|r| r.split_whitespace().next()?.parse().ok())
+        })
+    });
+    let toolchain = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let profile = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
+    format!("timestamp={timestamp} os={} arch={} family={} cpus={} mem_kb={} toolchain=\"{}\" profile={} intent={INTENT:?} total_wall_ms={total_wall_ms:.1}",
+        std::env::consts::OS, std::env::consts::ARCH, std::env::consts::FAMILY, cpus,
+        mem_kb.map_or("null".to_string(), |m| m.to_string()),
+        json_escape(&toolchain), profile)
+}
+
+fn write_json_summary(
+    reports: &[ModelReport],
+    path: &str,
+    total_wall_ms: f64,
+) -> std::io::Result<(u64, String)> {
+    let mut out = String::from("{\"models\":[");
+    for (i, r) in reports.iter().enumerate() {
+        let s = &r.summary;
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"model\":\"{}\",\"stl_bytes\":{},\"triangles\":{},\"layers\":{},\"packets\":{},\"slice_ms\":{:.3},\"vir_bytes\":{},\"vir_path\":\"{}\",\"overhead_ms\":{:.3},\"peak_mb\":{:.2},\"final_mb\":\"{}\",\"timeline\":[",
+            json_escape(&s.model_name), s.stl_size_bytes, s.triangle_count, s.total_layers,
+            s.total_packets, s.total_slice_time_ms, r.vir_bytes, json_escape(&r.vir_path),
+            r.overhead_ms, s.peak_memory_mb, fmt_mb(r.final_rss_mb)));
+        for (j, row) in r.timeline.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"seq\":{},\"stage\":\"{}\",\"detail\":{},\"wall_ms\":{:.3},\"cum_ms\":{:.3},\"rss_mb\":\"{}\",\"peak_mb\":\"{}\",\"notes\":\"{}\"}}",
+                row.seq, json_escape(&row.stage), row.detail, row.wall_ms, row.cum_ms,
+                fmt_mb(row.rss_mb), fmt_mb(row.peak_mb), json_escape(&row.notes)));
+        }
+        out.push_str("]}");
+    }
+    let context = run_context(total_wall_ms);
+    out.push_str(&format!("],\"context\":\"{}\"}}", json_escape(&context)));
+    std::fs::write(path, &out)?;
+    let bytes = std::fs::metadata(path)?.len();
+    Ok((bytes, context))
 }
