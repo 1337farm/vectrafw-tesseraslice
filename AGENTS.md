@@ -58,6 +58,7 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
 - Reserve before you build: file (or reuse) the CLAIMED entry with PENDING evidence *first*, so parallel agents see the topic taken. Status moves CLAIMED → VERIFIED only with gate/test output pasted as evidence.
 - `BROKEN-*` entries are the defect backlog (user-reported). Fixing one means: reproduce with a gate (test or audit exit code), fix at the generating pass (never clip/mask after the fact unless the design doc says so), prove it green, file the VERIFIED follow-up — never edit the original entry.
 - Verification is an appended addendum, never an edit. The ledger is append-only, end of file, `*End of Claims Ledger*` stays last.
+- The ledger has a machine-readable mirror: `claims/claims.jsonl`, a hash-chained JSONL store (one full-snapshot line per claim revision; `tools/claims_cli jcheck` verifies the chain). `tools/claim.sh stake`/`record` keep both stores in sync automatically — never edit either by hand; use the CLI.
 - Sync the human surface: root `WORK_LOG.md` (Active/Blocked/Next) on every batch; details in `docs/development/WORK_LOG.md`. Tasks live in `docs/development/TODO.md`.
 
 ## Quality bar (what "done" means — no exceptions)

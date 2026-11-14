@@ -109,6 +109,52 @@ Parser looks for:
 
 The ledger is append-only. Do not modify existing entries.
 
+## JSONL chain store (`claims/claims.jsonl`)
+
+A machine-readable mirror of the ledger: one JSON object per line, where each
+line is the **full state snapshot** of one claim at one revision (not a delta).
+Store location resolves in order: `$CLAIMS_JSONL`; nearest `claims/claims.jsonl`
+walking up from the CWD (or beside a discovered ledger); relative fallback.
+
+Line format:
+
+```
+{"seq":1,"id":"CLAIM-001","rev":1,"status":"VERIFIED","date":"2026-10-30",
+ "author":"AUTO","title":"...","files":"...","evidence":"...",
+ "depends":"","note":"","prev":"0000000000000000","hash":"13ecec46fb5860a4"}
+```
+
+* `seq` — globally monotonic, strictly +1; a gap means a line was deleted or
+  reordered (tamper).
+* `rev` — per-claim revision, strictly +1 from 1.
+* `prev` — hash of the previous revision **of the same claim ID**
+  (`0000000000000000` for rev 1). This is the chain: every update is verified
+  against the previous state of that row itself.
+* `hash` — FNV-1a 64-bit over the `\x1f`-joined canonical field string.
+  Drift detection, not cryptography; git is the authority.
+
+Commands (all failure paths exit 1):
+
+* `jimport <ledger.md> [more.md ...]` — backfill from Markdown ledgers
+  (two-pass: creates before updates, since files are not chronological).
+* `jadd <ID> <TITLE> --status S --date D [--author A] [--files F] [--evidence E] [--depends D] [--note N]` — append a claim as rev 1; refuses duplicate IDs.
+* `jupdate <ID> [--status S] [--note N] [--date D] [--author A]` — append a new
+  revision chained to the row's previous hash; unspecified fields carry forward.
+* `jshow <ID>` — all revisions of one claim. `jlist [--status=PREFIX]` — current
+  state of every row. `jnext` — next seq + next free claim ID.
+* `jcheck` — replay the whole chain: `seq` strictly +1, every `hash` recomputes,
+  every `rev`/`prev` link matches. Prints `JSONL chain OK: N records, M claim rows`.
+
+Every write (`jadd`/`jupdate`/`jimport`) runs full chain verification first and
+refuses to touch a tampered store.
+
+Minimal-change guarantees: one operation appends exactly one line; existing
+lines are never modified, reordered, or truncated; updates chain via hashes, not
+file positions (so later sharding is relocation-safe); the git diff per
+operation is exactly +1 line. `tools/claim.sh` mirrors every stake/record into
+both stores in a single commit, so the JSONL diff of a normal claim lifecycle
+is +1 line at stake and +1 line at record.
+
 ## Notes
 
 * Zero third-party dependencies, std-only.

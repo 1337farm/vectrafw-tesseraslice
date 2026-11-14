@@ -17,6 +17,11 @@ set -euo pipefail
 
 MAX_ATTEMPTS="${CLAIM_SYNC_ATTEMPTS:-20}"
 LEDGER_REL="docs/development/CLAIMS_LEDGER.md"
+JSONL_REL="claims/claims.jsonl"
+
+# Both stores are append-only registries: on a rebase conflict the upstream
+# version always wins and the caller re-appends its entry as a new commit.
+is_registry_file() { [ "$1" = "$LEDGER_REL" ] || [ "$1" = "$JSONL_REL" ]; }
 
 die()  { echo "claim.sh: $*" >&2; exit 1; }
 info() { echo "claim.sh: $*" >&2; }
@@ -79,7 +84,7 @@ sync_branch() {
           conflicts=$(git diff --name-only --diff-filter=U || true)
           [ -n "$conflicts" ] || die "rebase failed without conflicts — resolve manually"
           for f in $conflicts; do
-            if [ "$f" = "$LEDGER_REL" ]; then
+            if is_registry_file "$f"; then
               # ours = upstream during rebase; the registry always wins
               git checkout --ours -- "$f"
               git add -- "$f"
@@ -146,7 +151,7 @@ push_loop() {
       conflicts=$(git diff --name-only --diff-filter=U || true)
       [ -n "$conflicts" ] || { cat "$err_file" >&2; die "rebase failed without conflicts"; }
       for f in $conflicts; do
-        if [ "$f" = "$LEDGER_REL" ]; then
+        if is_registry_file "$f"; then
           git checkout --ours -- "$f"
           git add -- "$f"
           reappended=1
@@ -161,6 +166,7 @@ push_loop() {
         info "re-appending our entry on top of the upstream registry"
         append_entry
         git add -- "$root/$LEDGER_REL"
+        [ -f "$root/$JSONL_REL" ] && git add -- "$root/$JSONL_REL"
         # NEW commit, never --amend: the upstream-wins resolution can make our
         # own commit empty, in which case the rebase DROPS it and HEAD is the
         # competitor's upstream commit — amending would rewrite a foreign
@@ -206,11 +212,15 @@ cmd_stake() {
     exit 2
   fi
 
+  # JSONL row first: jadd can fail (fresh store, bad env) and must not leave
+  # a half-staked ledger entry behind.
   append_entry() {
+    "$cli" jadd "$id" "$title" --status CLAIMED --date "$date" --author "$author" ${files:+--files "$files"}
     "$cli" add "$id" "$title" --status CLAIMED --date "$date" --author "$author" ${files:+--files "$files"}
   }
   append_entry
   git add -- "$root/$LEDGER_REL"
+  [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: stake $id — $title (CLAIMED)"
 
   # Competitor check MUST run against the upstream registry (origin/$branch),
@@ -256,11 +266,14 @@ cmd_record() {
     die "$id is not in the registry — stake it first (claim.sh stake)"
   fi
 
+  # JSONL rev first: same ordering rule as cmd_stake.
   append_entry() {
+    "$cli" jupdate "$id" --status VERIFIED --note "$note" --date "$date"
     "$cli" verify "$id" --date "$date" --note "$note"
   }
   append_entry
   git add -- "$root/$LEDGER_REL"
+  [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: assay $id — findings addendum"
 
   check_competitor() { return 1; }

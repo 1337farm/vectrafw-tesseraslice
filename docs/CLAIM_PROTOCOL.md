@@ -127,15 +127,20 @@ prospect (fetch + scan TODO backlog)
 
 | Command | Ritual automated | Exit codes |
 | --- | --- | --- |
-| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append → commit → push loop with ledger-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
+| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
 | `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 3 sync failure |
 | `claim.sh prospect` | next free claim ID + tail of open ground (CLAIMED/BROKEN) | 0 |
 
+Every stake/record also appends to the hash-chained JSONL mirror
+`claims/claims.jsonl` (per-claim revision chains, verified on every write — see
+docs/CLAIMS_CLI.md, “JSONL chain store”); both files are registry files, so a
+rebase conflict in either is resolved upstream-wins + re-append.
+
 The push loop (`CLAIM_SYNC_ATTEMPTS`, default 20) fetches, rebases, resolves
-**ledger-only** conflicts by letting the upstream registry win, re-appends
-our entry on top, and retries until the push is clean. Conflicts outside the
-registry abort with exit 3 for manual resolution — the script never force-pushes
-and never rewrites others' work. When it reports `YIELD` (exit 2), run
+registry conflicts (ledger and JSONL store) by letting the upstream version
+win, re-appends our entry on top, and retries until the push is clean.
+Conflicts outside the registry abort with exit 3 for manual resolution — the
+script never force-pushes and never rewrites others' work. When it reports `YIELD` (exit 2), run
 `claim.sh prospect` and stake different ground.
 
 **Delivery branch:** run `claim.sh` from a `main` checkout — `git push -u

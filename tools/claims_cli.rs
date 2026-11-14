@@ -90,6 +90,15 @@ fn print_help() {
     println!("  stats                                         Summary counts per status");
     println!("  help                                          Show this help");
     println!();
+    println!("Chain-hashed JSONL store (claims/claims.jsonl — one full-snapshot line per claim revision, per-row prev-hash chain, verified on every write):");
+    println!("  jimport <ledger.md> [more.md ...]             Backfill store from Markdown ledger files");
+    println!("  jadd <ID> <TITLE> --status S --date D [opts]   Append claim as rev 1");
+    println!("  jupdate <ID> [--status S] [--note N] [--date D] Append a new chained revision");
+    println!("  jshow <ID>                                    All revisions of one claim");
+    println!("  jlist [--status=PREFIX]                       Current state of every claim row");
+    println!("  jcheck                                        Verify seq order + per-row hash chain");
+    println!("  jnext                                         Next seq + next free claim ID");
+    println!();
     println!("Examples:");
     println!("  claims add CLAIM-999 'New feature' --status CLAIMED --date 2026-11-04");
     println!("  claims verify CLAIM-022 --date 2026-11-04 --note 'Tests pass'");
@@ -118,6 +127,404 @@ fn append_claim(path: &Path, claim: &Claim) -> std::io::Result<()> {
     if let Some(a) = &claim.author { writeln!(f, "**Author**: {}", a)?; }
     if let Some(files) = &claim.files { writeln!(f, "**Files**: {}", files)?; }
     Ok(())
+}
+
+// ---- Chain-hashed JSONL store (claims/claims.jsonl) ----
+// Each line is a FULL state snapshot of one claim at one revision. An update
+// appends a new line whose `prev` is the previous revision's `hash` for that
+// same claim ID (per-row chain); `seq` is globally monotonic. Existing lines
+// are never modified, so every operation's diff is exactly one appended line.
+
+const GENESIS: &str = "0000000000000000";
+
+#[derive(Debug, Clone)]
+struct JRec {
+    seq: u64,
+    rev: u64,
+    id: String,
+    status: String,
+    date: String,
+    author: String,
+    title: String,
+    files: String,
+    evidence: String,
+    depends: String,
+    note: String,
+    prev: String,
+    hash: String,
+}
+
+fn jpath() -> PathBuf {
+    if let Ok(p) = env::var("CLAIMS_JSONL") {
+        return PathBuf::from(p);
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut dir = Some(cwd.as_path());
+    while let Some(d) = dir {
+        if d.join("claims/claims.jsonl").exists() {
+            return d.join("claims/claims.jsonl");
+        }
+        if d.join(LEDGER_REL).exists() {
+            return d.join("claims/claims.jsonl");
+        }
+        dir = d.parent();
+    }
+    PathBuf::from("claims/claims.jsonl")
+}
+
+fn fnv1a(data: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", h)
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn json_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('u') => {
+                let hex: String = (0..4).filter_map(|_| it.next()).collect();
+                if let Ok(v) = u32::from_str_radix(&hex, 16) {
+                    if let Some(ch) = char::from_u32(v) {
+                        out.push(ch);
+                    }
+                }
+            }
+            Some(c) => out.push(c),
+            None => {}
+        }
+    }
+    out
+}
+
+impl JRec {
+    fn canon(&self) -> String {
+        format!(
+            "\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
+            self.seq, self.id, self.rev, self.status, self.date, self.author,
+            self.title, self.files, self.evidence, self.depends, self.note, self.prev
+        )
+    }
+    fn seal(&mut self) {
+        self.hash = fnv1a(&self.canon());
+    }
+    fn to_json(&self) -> String {
+        format!(
+            "{{\"seq\":{},\"id\":\"{}\",\"rev\":{},\"status\":\"{}\",\"date\":\"{}\",\"author\":\"{}\",\"title\":\"{}\",\"files\":\"{}\",\"evidence\":\"{}\",\"depends\":\"{}\",\"note\":\"{}\",\"prev\":\"{}\",\"hash\":\"{}\"}}",
+            self.seq,
+            json_escape(&self.id),
+            self.rev,
+            json_escape(&self.status),
+            json_escape(&self.date),
+            json_escape(&self.author),
+            json_escape(&self.title),
+            json_escape(&self.files),
+            json_escape(&self.evidence),
+            json_escape(&self.depends),
+            json_escape(&self.note),
+            self.prev,
+            self.hash
+        )
+    }
+}
+
+fn jparse(line: &str) -> Option<JRec> {
+    let b: Vec<char> = line.chars().collect();
+    let mut fields = std::collections::HashMap::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != '"' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut k = String::new();
+        while i < b.len() && b[i] != '"' {
+            k.push(b[i]);
+            i += 1;
+        }
+        i += 1;
+        while i < b.len() && b[i] != ':' {
+            i += 1;
+        }
+        i += 1;
+        while i < b.len() && b[i] == ' ' {
+            i += 1;
+        }
+        if i < b.len() && b[i] == '"' {
+            i += 1;
+            let mut v = String::new();
+            while i < b.len() && b[i] != '"' {
+                if b[i] == '\\' && i + 1 < b.len() {
+                    v.push(b[i]);
+                    v.push(b[i + 1]);
+                    i += 2;
+                } else {
+                    v.push(b[i]);
+                    i += 1;
+                }
+            }
+            i += 1;
+            fields.insert(k, json_unescape(&v));
+        } else {
+            let mut v = String::new();
+            while i < b.len() && b[i] != ',' && b[i] != '}' {
+                v.push(b[i]);
+                i += 1;
+            }
+            fields.insert(k, v);
+        }
+    }
+    Some(JRec {
+        seq: fields.get("seq")?.parse().ok()?,
+        rev: fields.get("rev")?.parse().ok()?,
+        id: fields.get("id")?.clone(),
+        status: fields.get("status").cloned().unwrap_or_default(),
+        date: fields.get("date").cloned().unwrap_or_default(),
+        author: fields.get("author").cloned().unwrap_or_default(),
+        title: fields.get("title").cloned().unwrap_or_default(),
+        files: fields.get("files").cloned().unwrap_or_default(),
+        evidence: fields.get("evidence").cloned().unwrap_or_default(),
+        depends: fields.get("depends").cloned().unwrap_or_default(),
+        note: fields.get("note").cloned().unwrap_or_default(),
+        prev: fields.get("prev").cloned().unwrap_or_default(),
+        hash: fields.get("hash").cloned().unwrap_or_default(),
+    })
+}
+
+fn jload(path: &Path) -> Vec<JRec> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(jparse)
+        .collect()
+}
+
+fn jappend(path: &Path, r: &JRec) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    writeln!(f, "{}", r.to_json())
+}
+
+fn jverify_chain(recs: &[JRec]) -> Result<usize, String> {
+    let mut last_seq: u64 = 0;
+    let mut cur: std::collections::HashMap<String, JRec> = std::collections::HashMap::new();
+    for r in recs {
+        if r.seq != last_seq + 1 {
+            return Err(format!(
+                "seq {} follows {} at {} rev {} — chain gap or reorder",
+                r.seq, last_seq, r.id, r.rev
+            ));
+        }
+        last_seq = r.seq;
+        if r.hash != fnv1a(&r.canon()) {
+            return Err(format!(
+                "hash mismatch at {} rev {} (seq {}) — line was modified after write",
+                r.id, r.rev, r.seq
+            ));
+        }
+        match cur.get(&r.id) {
+            None => {
+                if r.rev != 1 {
+                    return Err(format!("{} first revision is rev {}, expected 1", r.id, r.rev));
+                }
+                if r.prev != GENESIS {
+                    return Err(format!("{} rev 1 has prev {} — expected genesis", r.id, r.prev));
+                }
+            }
+            Some(p) => {
+                if r.rev != p.rev + 1 {
+                    return Err(format!(
+                        "{} rev {} follows rev {} — revision gap",
+                        r.id, r.rev, p.rev
+                    ));
+                }
+                if r.prev != p.hash {
+                    return Err(format!(
+                        "{} rev {} prev {} does not match rev {} hash {} — broken row chain",
+                        r.id, r.rev, r.prev, p.rev, p.hash
+                    ));
+                }
+            }
+        }
+        cur.insert(r.id.clone(), r.clone());
+    }
+    Ok(recs.len())
+}
+
+fn jcheck_cmd(path: &Path) -> bool {
+    let recs = jload(path);
+    match jverify_chain(&recs) {
+        Ok(n) => {
+            println!("JSONL chain OK: {} records, {} claim rows", n, {
+                let mut s = std::collections::HashSet::new();
+                recs.iter().for_each(|r| {
+                    s.insert(r.id.clone());
+                });
+                s.len()
+            });
+            true
+        }
+        Err(e) => {
+            eprintln!("JSONL chain FAIL: {}", e);
+            false
+        }
+    }
+}
+
+// Parse a Markdown ledger file into import events: plain `### CLAIM-n:` (or
+// `### CLAIM-n [P]:`) headings are claim creations; every other `### ` heading
+// referencing a claim (addenda, VERIFICATION, COLLISION NOTE) is an update.
+fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String, String, String, String)> {
+    // (is_create, id, title, status, date, author, files, note, src_file)
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    let mut events = Vec::new();
+    let mut cur: Option<(bool, String, String)> = None; // (is_create, id, title)
+    let mut status = String::new();
+    let mut date = String::new();
+    let mut author = String::new();
+    let mut files = String::new();
+    let mut note = String::new();
+    let flush = |cur: &mut Option<(bool, String, String)>, events: &mut Vec<_>, status: &mut String, date: &mut String, author: &mut String, files: &mut String, note: &mut String| {
+        if let Some((is_create, id, title)) = cur.take() {
+            events.push((
+                is_create,
+                id,
+                title,
+                status.clone(),
+                date.clone(),
+                author.clone(),
+                files.clone(),
+                note.clone(),
+            ));
+        }
+        status.clear();
+        date.clear();
+        author.clear();
+        files.clear();
+        note.clear();
+    };
+    for line in text.lines() {
+        if line.starts_with("### ") {
+            flush(&mut cur, &mut events, &mut status, &mut date, &mut author, &mut files, &mut note);
+            let head = &line[4..];
+            // create iff the text between the numeric ID and the first ':' is
+            // only bracket tags ([P]) and/or a short alnum suffix (-WI, -VERIFY);
+            // anything else (addendum/VERIFICATION/COLLISION NOTE/prose) is an update
+            let plain = head.strip_prefix("CLAIM-").and_then(|rest| {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if digits.is_empty() {
+                    return None;
+                }
+                let after = &rest[digits.len()..];
+                let mid = match after.find(':') {
+                    Some(k) => &after[..k],
+                    None => return None,
+                };
+                let tag_ok = mid.is_empty()
+                    || mid.chars().all(|c| c == ' ' || c == '[' || c == ']' || c.is_ascii_uppercase())
+                        && !mid.contains("ADDENDUM")
+                        && !mid.contains("VERIFICATION")
+                        && !mid.contains("NOTE")
+                    || (mid.starts_with('-') && mid[1..].chars().all(|c| c.is_ascii_alphanumeric()));
+                if tag_ok {
+                    let suffix: String = mid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                    Some(format!("CLAIM-{}{}", digits, suffix))
+                } else {
+                    None
+                }
+            });
+            match plain {
+                Some(id) => {
+                    let title = head.splitn(2, ':').nth(1).unwrap_or("").trim();
+                    cur = Some((true, id, title.to_string()));
+                }
+                None => {
+                    let ids: Vec<&str> = head.match_indices("CLAIM-").map(|(i, _)| &head[i..]).collect();
+                    if let Some(seg) = ids.first() {
+                        let digits: String = seg[6..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if !digits.is_empty() {
+                            cur = Some((false, format!("CLAIM-{}", digits), String::new()));
+                        }
+                    } else if head.starts_with("BROKEN-") {
+                        let digits: String = head[7..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if !digits.is_empty() {
+                            let title = head.splitn(2, ':').nth(1).unwrap_or("").trim();
+                            cur = Some((true, format!("BROKEN-{}", digits), title.to_string()));
+                        }
+                    }
+                }
+            }
+        } else if cur.is_some() {
+            let t = line.trim_start();
+            if t.starts_with("**Status") && status.is_empty() {
+                if let Some(v) = extract_value(line) { status = v; }
+            } else if t.starts_with("**Verified") && status.is_empty() {
+                if t.contains("true") { status = "VERIFIED".to_string(); }
+            } else if t.starts_with("**Date") && date.is_empty() {
+                if let Some(v) = extract_value(line) { date = v; }
+            } else if t.starts_with("**Author") && author.is_empty() {
+                if let Some(v) = extract_value(line) { author = v; }
+            } else if t.starts_with("**Files") && files.is_empty() {
+                if let Some(v) = extract_value(line) { files = v; }
+            } else if t.starts_with("**Note") && note.is_empty() {
+                if let Some(v) = extract_value(line) { note = v; }
+            }
+        }
+    }
+    flush(&mut cur, &mut events, &mut status, &mut date, &mut author, &mut files, &mut note);
+    let src = path.display().to_string();
+    events
+        .into_iter()
+        .map(|(a, b, c, d, e, f, g, h)| (a, b, c, d, e, f, g, h, src.clone()))
+        .collect()
+}
+
+fn jnext_seq(recs: &[JRec]) -> u64 {
+    recs.iter().map(|r| r.seq).max().unwrap_or(0) + 1
+}
+
+fn jnext_claim_id(recs: &[JRec]) -> u64 {
+    recs.iter()
+        .filter_map(|r| r.id.strip_prefix("CLAIM-")?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 fn main() {
@@ -176,6 +583,161 @@ fn main() {
             if !note.is_empty() { writeln!(f, "**Note**: {}", note).unwrap(); }
             writeln!(f, "**Verified**: true").unwrap();
             println!("Appended verification for {}", id);
+        }
+        "jimport" => {
+            if args.len() < 3 { eprintln!("Usage: claims jimport <ledger.md> [more.md ...]"); return; }
+            let jp = jpath();
+            let mut recs = jload(&jp);
+            if let Err(e) = jverify_chain(&recs) { eprintln!("JSONL chain FAIL: {}", e); std::process::exit(1); }
+            let mut events = Vec::new();
+            for file in &args[2..] {
+                events.extend(jmd_events(Path::new(file)));
+            }
+            let mut imported = 0u32;
+            // pass 1: creations (files are not strictly chronological, so all
+            // rev-1 rows land before any update chains onto them)
+            for (is_create, id, title, status, date, author, files, _note, src) in &events {
+                if *is_create && !recs.iter().any(|r| r.id == *id) {
+                    let mut r = JRec {
+                        seq: jnext_seq(&recs), rev: 1, id: id.clone(),
+                        status: if status.is_empty() { "CLAIMED".into() } else { status.clone() },
+                        date: date.clone(), author: author.clone(), title: title.clone(),
+                        files: files.clone(), evidence: format!("{}#{}", src, id),
+                        depends: String::new(), note: String::new(),
+                        prev: GENESIS.to_string(), hash: String::new(),
+                    };
+                    r.seal();
+                    if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+                    recs.push(r);
+                    imported += 1;
+                }
+            }
+            // pass 2: updates in file order; a duplicate create (same ID twice
+            // in the historical ledger) chains as a revision of the first row
+            let mut seen_create: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for (is_create, id, title, status, date, author, _files, note, _src) in &events {
+                let duplicate_create = *is_create && !seen_create.insert(id.clone());
+                if (!*is_create || duplicate_create) && (!status.is_empty() || !note.is_empty()) {
+                    let prev = match recs.iter().filter(|r| r.id == *id).last() {
+                        Some(p) => p.clone(),
+                        None => { eprintln!("update for unknown claim {} — skipped", id); continue; }
+                    };
+                    let mut r = JRec {
+                        seq: jnext_seq(&recs), rev: prev.rev + 1, id: id.clone(),
+                        status: if status.is_empty() { prev.status.clone() } else { status.clone() },
+                        date: if date.is_empty() { prev.date.clone() } else { date.clone() },
+                        author: if author.is_empty() { prev.author.clone() } else { author.clone() },
+                        title: if title.is_empty() { prev.title.clone() } else { title.clone() },
+                        files: prev.files.clone(),
+                        evidence: prev.evidence.clone(), depends: prev.depends.clone(),
+                        note: if note.is_empty() { title.clone() } else { note.clone() },
+                        prev: prev.hash.clone(), hash: String::new(),
+                    };
+                    r.seal();
+                    if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+                    recs.push(r);
+                    imported += 1;
+                }
+            }
+            println!("Imported {} records into {}", imported, jp.display());
+            jcheck_cmd(&jp);
+        }
+        "jadd" => {
+            if args.len() < 4 { eprintln!("Usage: claims jadd <ID> <TITLE> --status STATUS --date DATE [--author A] [--files F] [--depends D]"); return; }
+            let jp = jpath();
+            let recs = jload(&jp);
+            if let Err(e) = jverify_chain(&recs) { eprintln!("refusing to write — JSONL chain FAIL: {}", e); std::process::exit(1); }
+            let id = args[2].to_uppercase();
+            if !id.starts_with("CLAIM-") && !id.starts_with("BROKEN-") { eprintln!("ID must start with CLAIM- or BROKEN-"); return; }
+            if recs.iter().any(|r| r.id == id) {
+                eprintln!("{} already exists in the store — duplicate IDs are structurally impossible; use jupdate", id);
+                return;
+            }
+            let mut title_parts = Vec::new();
+            let mut i = 3;
+            while i < args.len() && !args[i].starts_with("--") { title_parts.push(args[i].clone()); i += 1; }
+            let title = title_parts.join(" ");
+            if title.is_empty() { eprintln!("Title required"); return; }
+            let rest = &args[i..];
+            let status = parse_kv(rest, "--status").unwrap_or_else(|| "CLAIMED".to_string());
+            let date = parse_kv(rest, "--date").unwrap_or_else(|| "1970-01-01".to_string());
+            let mut r = JRec {
+                seq: jnext_seq(&recs), rev: 1, id,
+                status, date,
+                author: parse_kv(rest, "--author").unwrap_or_default(),
+                title, files: parse_kv(rest, "--files").unwrap_or_default(),
+                evidence: parse_kv(rest, "--evidence").unwrap_or_default(),
+                depends: parse_kv(rest, "--depends").unwrap_or_default(),
+                note: String::new(), prev: GENESIS.to_string(), hash: String::new(),
+            };
+            r.seal();
+            if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+            println!("Appended {} rev 1 (seq {}, hash {})", r.id, r.seq, r.hash);
+        }
+        "jupdate" => {
+            if args.len() < 3 { eprintln!("Usage: claims jupdate <ID> [--status S] [--note N] [--date D] [--author A]"); return; }
+            let jp = jpath();
+            let recs = jload(&jp);
+            if let Err(e) = jverify_chain(&recs) { eprintln!("refusing to write — JSONL chain FAIL: {}", e); std::process::exit(1); }
+            let id = args[2].to_uppercase();
+            let prev = match recs.iter().filter(|r| r.id == id).last() {
+                Some(p) => p.clone(),
+                None => { eprintln!("{} not found in store", id); return; }
+            };
+            let rest = &args[3..];
+            let mut r = JRec {
+                seq: jnext_seq(&recs),
+                rev: prev.rev + 1,
+                id: prev.id.clone(),
+                status: parse_kv(rest, "--status").unwrap_or_else(|| prev.status.clone()),
+                date: parse_kv(rest, "--date").unwrap_or_else(|| prev.date.clone()),
+                author: parse_kv(rest, "--author").unwrap_or_else(|| prev.author.clone()),
+                title: prev.title.clone(),
+                files: prev.files.clone(),
+                evidence: prev.evidence.clone(),
+                depends: prev.depends.clone(),
+                note: parse_kv(rest, "--note").unwrap_or_default(),
+                prev: prev.hash.clone(),
+                hash: String::new(),
+            };
+            r.seal();
+            if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+            println!("Appended {} rev {} (seq {}, prev {}, hash {})", r.id, r.rev, r.seq, r.prev, r.hash);
+        }
+        "jshow" => {
+            if args.len() < 3 { eprintln!("Usage: claims jshow <ID>"); return; }
+            let id = args[2].to_uppercase();
+            let recs = jload(&jpath());
+            let mut found = false;
+            for r in recs.iter().filter(|r| r.id == id) {
+                found = true;
+                println!("rev {} (seq {}) [{}] {} — {}", r.rev, r.seq, r.status, r.date, r.title);
+                if !r.note.is_empty() { println!("  note: {}", r.note); }
+                println!("  prev {} -> hash {}", r.prev, r.hash);
+            }
+            if !found { eprintln!("{} not found in store", id); }
+        }
+        "jlist" => {
+            let mut status_filter: Option<String> = None;
+            for a in args.iter().skip(2) {
+                if let Some(s) = a.strip_prefix("--status=") { status_filter = Some(s.to_string()); }
+                if a == "--status" { status_filter = Some("".to_string()); }
+            }
+            let recs = jload(&jpath());
+            let mut cur: std::collections::HashMap<String, &JRec> = std::collections::HashMap::new();
+            for r in &recs { cur.insert(r.id.clone(), r); }
+            let mut rows: Vec<&&JRec> = cur.values().collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.seq));
+            for r in rows {
+                if let Some(ref s) = status_filter { if !r.status.starts_with(s.as_str()) { continue; } }
+                println!("{}  rev{}  {}  {}  {}", r.id, r.rev, r.status, r.date, r.title);
+            }
+        }
+        "jcheck" => { if !jcheck_cmd(&jpath()) { std::process::exit(1); } }
+        "jnext" => {
+            let recs = jload(&jpath());
+            println!("next seq: {}", jnext_seq(&recs));
+            println!("next free claim ID: CLAIM-{}", jnext_claim_id(&recs));
         }
         _ => {
             let claims = parse_ledger(&ledger_path);
