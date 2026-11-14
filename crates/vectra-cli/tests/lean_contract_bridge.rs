@@ -20,6 +20,7 @@ use tessera_export::{
     VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_RECORD_SIZE,
 };
 use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
+use tessera_slicer::ironing::{IroningConfig, IroningPass};
 use tessera_slicer::bridging::{
     BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
 };
@@ -94,6 +95,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerGcode",
         "SlicerAdhesion",
         "SlicerVariableWidth",
+        "SlicerIroning",
     ];
     let build = Command::new(&lake)
         .arg("build")
@@ -182,6 +184,7 @@ fn test_lean_rust_contract_bridge() {
     gcode_parser_invariant_pins(&pins);
     adhesion_offset_pins(&pins);
     variable_width_pins(&pins);
+    ironing_pins(&pins);
 }
 
 /// `insideByParity`/`isBridgeSpan` (SlicerInfill) ↔ `point_in_solid_parity`,
@@ -1098,4 +1101,110 @@ fn variable_width_pins(pins: &BTreeMap<String, String>) {
             "clamp envelope at {desired_um} µm"
         );
     }
+}
+
+/// SlicerIroning (CLAIM-299) ↔ `ironing.rs`.
+///
+/// The Lean model was restated to the generator's real conventions: lines at
+/// the half-spacing offset `min_c + 0.5·s + i·s` with the strict `c < max_c`
+/// loop (the old `i·s` / `ceil(w/s)` model overcounts at half-multiple
+/// widths), the terminal-top-layer gate, the serpentine direction toggle, the
+/// flow-ratio bead height, and the `apply_time_budget` prefix truncation.
+fn ironing_pins(pins: &BTreeMap<String, String>) {
+    // 10×10 mm square at (100,100); raster angle 0 → normal = +y, isolating
+    // the 1-D lattice (y-coordinates only).
+    let contour = PolygonContour2D {
+        vertices: vec![[100.0, 100.0], [110.0, 100.0], [110.0, 110.0], [100.0, 110.0]],
+        signed_area_mm2: 100.0,
+    };
+    let mut cfg = IroningConfig::new_default();
+    cfg.raster_angle_rad = 0.0;
+    let pass = IroningPass::new(cfg);
+    let beads = pass.generate_ironing_passes(&contour, 10.0, 0.20);
+
+    // Count: 10 mm span at 0.1 mm spacing → 100 lines (ironingCount_10000_100_50).
+    assert_eq!(
+        beads.len() as i64,
+        pin_int(pins, "ironingCount_10000_100_50"),
+        "ironing line count on a 10 mm span"
+    );
+    assert_eq!(beads.len(), 100);
+
+    // Half-offset lattice: line i at y ≈ 100 + (0.5+i)·0.1. The deterministic
+    // cos_f32(0)=1.0000036 scale enters twice (normal projection and bead
+    // reconstruction), giving ≤ ~0.8 µm absolute error at the far edge — well
+    // inside the 2e-3 mm tolerance. Line 0 sits at +0.05 mm, NOT at the
+    // region edge: that is the half-spacing offset the old model missed.
+    for (i, bead) in beads.iter().enumerate() {
+        let expected = 100.0 + (0.5 + i as f64) * 0.1;
+        assert!(
+            (bead.vertices[0].y - expected).abs() < 2e-3,
+            "line {i} at y={} expected {expected}",
+            bead.vertices[0].y
+        );
+        assert_eq!(bead.vertices[0].z, 10.0, "ironing z is the layer z");
+        assert_eq!(bead.vertices[0].width_mm, 0.10, "bead width = spacing");
+        assert!(
+            (bead.vertices[0].height_mm - 0.02).abs() < 1e-9,
+            "bead height = layer_height · flow_ratio"
+        );
+        assert_eq!(bead.role_tag, "Ironing::Pass");
+    }
+
+    // Serpentine: line 0 runs +x, line 1 runs −x.
+    assert!(
+        beads[0].vertices[0].x < beads[0].vertices[1].x,
+        "line 0 runs +x"
+    );
+    assert!(
+        beads[1].vertices[0].x > beads[1].vertices[1].x,
+        "line 1 runs −x (flip)"
+    );
+
+    // Time budget: full raster = 100 lines × 10 mm = 1000 mm. With the exact
+    // model segment (10 mm) and budget L = v·cap·A = 20·15 = 300 mm, the kept
+    // prefix is ⌊300/10⌋ = 30 beads (keptCount_300_10). The real segments are
+    // 10·cos_f32(0)² ≈ 10.000072 mm, so 30 of them (300.00216 mm) are 2.2 µm
+    // over budget and the real call keeps 29 — the same exact-vs-float
+    // boundary class as the CLAIM-298 f64 hazard. We pin the off-boundary
+    // budget A = 101 mm² (L = 303 mm → 30 kept in both models) and assert the
+    // A = 100 boundary behavior explicitly.
+    let seg_len = |b: &ExtrusionBeadComponent| {
+        let dx = b.vertices[1].x - b.vertices[0].x;
+        let dy = b.vertices[1].y - b.vertices[0].y;
+        (dx * dx + dy * dy).sqrt()
+    };
+    let kept = pass.apply_time_budget(beads.clone(), 101.0);
+    assert_eq!(
+        kept.len() as i64,
+        pin_int(pins, "ironingKept_300_10"),
+        "budget prefix at L = 303 mm keeps 30 beads"
+    );
+    assert_eq!(kept.len(), 30);
+    let kept_len: f64 = kept.iter().map(seg_len).sum();
+    assert!(
+        kept_len <= 20.0 * cfg.time_budget_s(101.0) + 1e-9,
+        "kept prefix must fit L_budget"
+    );
+    // Boundary record: at A = 100 (L = 300 mm) the cos_f32²-inflated segments
+    // push the 30th bead 2.2 µm over budget → 29 kept, not the exact-model 30.
+    let kept100 = pass.apply_time_budget(beads.clone(), 100.0);
+    assert_eq!(kept100.len(), 29, "cos_f32² scale breaks the exact 30-bead tie");
+    assert!(kept100.len() < beads.len());
+
+    // Top-layer gate (real is_top_layer calls = the Rust unit-test values).
+    assert_eq!(IroningPass::is_top_layer(0, 10), pin_bool(pins, "isTop_0_10"));
+    assert_eq!(IroningPass::is_top_layer(8, 10), pin_bool(pins, "isTop_8_10"));
+    assert_eq!(IroningPass::is_top_layer(9, 10), pin_bool(pins, "isTop_9_10"));
+    assert_eq!(IroningPass::is_top_layer(0, 1), pin_bool(pins, "isTop_0_1"));
+    assert_eq!(IroningPass::is_top_layer(0, 0), pin_bool(pins, "isTop_0_0"));
+
+    // Time model anchors.
+    assert!((IroningConfig::estimate_time_s(400.0) - 200.0).abs() < 1e-9);
+    assert_eq!(
+        cfg.exceeds_time_budget(400.0),
+        true,
+        "0.50 s/mm² model > 0.15 s/mm² cap"
+    );
+    assert!(!cfg.exceeds_time_budget(0.0));
 }

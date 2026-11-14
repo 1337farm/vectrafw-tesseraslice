@@ -11,6 +11,7 @@ import SlicerAdaptive
 import SlicerGcode
 import SlicerAdhesion
 import SlicerVariableWidth
+import SlicerIroning
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -175,3 +176,23 @@ def main : IO Unit := do
   IO.println s!"clampBead_250_650_100={clampBead { width := 400, wMin := 250, wMax := 650 } 100}"
   IO.println s!"clampBead_250_650_800={clampBead { width := 400, wMin := 250, wMax := 650 } 800}"
   IO.println s!"clampBead_250_650_400={clampBead { width := 400, wMin := 250, wMax := 650 } 400}"
+  -- SlicerIroning: half-spacing lattice + gates (CLAIM-299)
+  IO.println s!"ironingCount_40000_100_50={ironingLineCount 40000 100 50}"
+  IO.println s!"ironingCount_10000_100_50={ironingLineCount 10000 100 50}"
+  IO.println s!"ironingCount_150_100_50={ironingLineCount 150 100 50}"
+  IO.println s!"ironingCount_51_100_50={ironingLineCount 51 100 50}"
+  IO.println s!"ironingCount_50_100_50={ironingLineCount 50 100 50}"
+  IO.println s!"ironingCount_0_100_50={ironingLineCount 0 100 50}"
+  IO.println s!"ironingPos_100_50_0={ironingLinePos 100 50 0}"
+  IO.println s!"ironingPos_100_50_3={ironingLinePos 100 50 3}"
+  IO.println s!"isTop_0_10={isTopLayer 0 10}"
+  IO.println s!"isTop_8_10={isTopLayer 8 10}"
+  IO.println s!"isTop_9_10={isTopLayer 9 10}"
+  IO.println s!"isTop_0_1={isTopLayer 0 1}"
+  IO.println s!"isTop_0_0={isTopLayer 0 0}"
+  IO.println s!"serpentine_0={serpentineDir 0}"
+  IO.println s!"serpentine_1={serpentineDir 1}"
+  IO.println s!"serpentine_2={serpentineDir 2}"
+  IO.println s!"ironingBeadHeight_200_10={ironingBeadHeight 200 10}"
+  IO.println s!"ironingBudget_20_15={budgetLen 20 15}"
+  IO.println s!"ironingKept_300_10={keptCount 300 10}"

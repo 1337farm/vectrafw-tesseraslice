@@ -3916,3 +3916,13 @@ The generator gains more than the merge because its scanline segments are longer
 **Verification**: pending — VERIFIED addendum to follow with exit codes.
 **Depends**: CLAIM-288, CLAIM-293, CLAIM-297
 **Plan**: `docs/development/PLAN_2026-11-13_IRONING_BRIDGE.md`
+
+#### CLAIM-299 addendum (2026-11-13): ironing bridge executed and verified
+**Status**: VERIFIED
+**Files**: `lean/SlicerIroning.lean` (restated ironingLinePos/Count + isTopLayer/serpentineDir/ironingBeadHeight/budgetLen/keptCount + 6 theorems + 5 pin theorems), `lean/ContractDump.lean` (+1 import, +19 pins), `lean/contract_pins.golden.txt` (145 lines), `crates/vectra-cli/tests/lean_contract_bridge.rs` (`ironing_pins` + roots +1)
+**Evidence** (exit codes from this session):
+1. `lake build SlicerIroning` then full `lake build`: exit 0 (18 jobs). Golden diff: only the 19 new pin lines (126 → 145): counts 400/100/1/1/0/0, positions 50/350, isTop false/false/true/true/false, serpentine 1/−1/1, beadHeight 20, budget 300, kept 30.
+2. Lean compile notes: `by_contra` is NOT available in core Lean 4 (Mathlib tactic) — the count-bound theorem was restructured as a direct `Int.ediv_lt_iff_lt_mul` rewrite (`rw [hiff]` on the negated goal) + omega; `Int.lt_toNat : m < n.toNat ↔ ↑m < n` is the clean toNat bridge (no hypothesis needed).
+3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `generate_ironing_passes` (raster_angle 0, 10×10 mm square) → exactly 100 lines at y ≈ 100+(0.5+i)·0.1 (half-offset lattice, tol 2e-3 mm for the cos_f32² scale), serpentine +x/−x verified, width 0.10 / height 0.02 / z 10.0; `apply_time_budget` → 30 of 100 beads kept at L = 303 mm; `is_top_layer` ×5; `estimate_time_s(400) = 200`.
+**Finding (recorded)**: the exact model predicts 30 beads kept at L = 300 mm (⌊300/10⌋), but the real call keeps **29** — each real segment is 10·cos_f32(0)² ≈ 10.000072 mm, so 30 segments exceed the 300 mm budget by 2.2 µm. Same exact-vs-float boundary class as the CLAIM-298 f64 hazard; the bridge pins the off-boundary budget (A = 101 mm² → 30 kept in both models) and asserts the A = 100 boundary behavior explicitly. This closes the last recorded CLAIM-293 "ironing half-spacing offset convention" item as a genuine model bug, now fixed.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-297
