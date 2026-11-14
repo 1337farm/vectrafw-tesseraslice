@@ -4110,3 +4110,21 @@ Plan: `docs/development/PLAN_2026-11-13_RAFT_3TIER.md`. Direct-to-master push
   `Int.one_mul`) before omega can chain them.
 
 Exit codes: lake build 0; bridge release+debug 0; formal 0; lib 0; suite 0.
+
+### CLAIM-303: mouse-ear deflection model + bridge pins (final unfinished item)
+
+**Status: CLAIMED (plan-first, 2026-11-13)**
+
+Closes the CLAIM-297 "mouse-ear deflection untested" item. Lean §5: corner
+predicate (milli cross>50/dot<350), deflection trigger d²<r² with exact-boundary
+pin, rational `deflectPt` with the `|t−c|² = R²` target-radius theorem (core-only
+algebra), 3-4-5 exact pin, bisector-outward pin. Bridge: real `generate_brim`
+with the default 4 mm ear radius — deflected corner vertices on the radial
+diagonal at r+offset, non-corner vertices untouched, ear centers at
+neck_dist 4.15 on the diagonals. Findings: deflection can push a brim vertex
+INSIDE the part footprint (inside-part cull precedes deflection — precise form
+of the CLAIM-297 finding, documented not changed); ear centers come from
+`CoolingFinPass::ad5m_default()` while the deflection radius comes from
+`AdhesionConfig` — two independent radius sources (config-coupling hazard).
+
+Plan: `docs/development/PLAN_2026-11-13_MOUSE_EAR.md`. Direct-to-master push.
