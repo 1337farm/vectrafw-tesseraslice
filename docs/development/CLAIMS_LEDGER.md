@@ -3865,3 +3865,13 @@ The generator gains more than the merge because its scanline segments are longer
 3. `cargo test -p tessera-slicer --test lean_formal_verification`: 5/5. `cargo test -p vectra-layer-viz --lib`: 19/19 (parser untouched).
 **Findings (recorded)**: (a) NO `.gcode` writer exists in the workspace — SlicerGcode's old docstring was wrong; the only counterpart is the `load_gcode` parser. (b) The parser's own `cube_gcode()` fixture violates `eNonDecreasing` (E drops across the closed loop) — fixture gap, not a parser bug. (c) Parser ignores the `;LAYER_CHANGE`/`;Z:` markers and creates layers on Z change; E values are not retained in `Seg`, so E-monotonicity is pinned as a generator contract (golden + mirror), not parser-observable.
 **Depends**: CLAIM-288, CLAIM-295
+
+### CLAIM-297: SlicerAdhesion bridge round 5 — skirt/brim offset conventions resolved (brim half-width restatement)
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerAdhesion.lean` (brimOffset restated + 10 new pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`adhesion_offset_pins`), `docs/development/PLAN_2026-11-13_ADHESION_BRIDGE.md`
+**Description**: Resolves the recorded "SlicerAdhesion skirt/brim offset conventions not fully verified" open item. Survey: (1) skirt VERIFIED matching — `generate_skirt` places loop `i` at `D + 0.5·W + i·W`, exactly Lean's `skirtOffset (D+0.5·W) W i`; (2) brim genuine model bug — `generate_brim` places loop `i`'s centerline at `(i + 0.5)·W`, Lean modeled `i·W` (half-width offset, same family as the ironing half-spacing finding); restate `brimOffset line half i = i·line + half` with `half = W/2` and the width bound as the outer-edge bound (division-free); (3) print-order phases VERIFIED — `print_order_rank` gives Skirt=1/Raft=2/Brim=3/Perimeter=5, exactly `adhesionPhase`; (4) raft implemented as a 3-tier sacrificial raft, richer than the membership-only Lean model — documented abstraction gap. Bridge: real `generate_skirt`/`generate_brim` calls on a 100×100 rect with per-loop bbox expansion (µm) matched to the Lean pins, plus real `print_order_rank` calls for the phase pins.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-296, CLAIM-290
+**Plan**: `docs/development/PLAN_2026-11-13_ADHESION_BRIDGE.md`
