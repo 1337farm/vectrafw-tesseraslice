@@ -43,10 +43,10 @@ impl LifecycleExtension for SliceExt {
 #[test]
 fn empty_tuple_has_no_hooks() {
     let empty: () = ();
-    assert!(!LifecycleExtension::HAS_4KHZ_TICK);
-    assert!(!LifecycleExtension::HAS_10KHZ_POLL);
-    assert!(!LifecycleExtension::HAS_100HZ_TELEMETRY);
-    assert!(!LifecycleExtension::HAS_SLICE_PASS);
+    assert!(!<() as LifecycleExtension>::HAS_4KHZ_TICK);
+    assert!(!<() as LifecycleExtension>::HAS_10KHZ_POLL);
+    assert!(!<() as LifecycleExtension>::HAS_100HZ_TELEMETRY);
+    assert!(!<() as LifecycleExtension>::HAS_SLICE_PASS);
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn cons_list_dispatch_calls_heads_that_have_the_hook() {
 #[test]
 fn cons_list_all_phases_dispatch() {
     type List = (TickExt, (PollExt, (TelmExt, SliceExt)));
-    let mut list = List;
+    let mut list = (TickExt, (PollExt, (TelmExt, SliceExt)));
     list.on_4khz_tick();
     list.on_10khz_poll();
     list.on_100hz_telemetry();
@@ -140,7 +140,7 @@ fn hook_phase_all_variants_constructible() {
     let _ = HookPhase::EmergencyFault;
     // equality and ordering
     assert!(HookPhase::BootInit != HookPhase::EmergencyFault);
-    assert!(HookPhase::PurgeCycle < HookPhase::EmergencyFault);
+    assert!((HookPhase::PurgeCycle as u8) < (HookPhase::EmergencyFault as u8));
 }
 
 // ---------------------------------------------------------------------------

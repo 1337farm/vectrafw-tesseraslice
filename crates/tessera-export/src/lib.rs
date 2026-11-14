@@ -7,6 +7,16 @@
 
 extern crate alloc;
 
+// Test-only shims: `estimator_coverage` addresses the crate by its public name
+// (`tessera_export::...`) and uses the `vec!` macro, which needs std's macros
+// linked for the test build. Firmware builds stay pure `no_std`.
+#[cfg(test)]
+#[macro_use]
+extern crate std;
+
+#[cfg(test)]
+extern crate self as tessera_export;
+
 pub mod estimator;
 pub mod layer_cert;
 pub mod layer_proof;

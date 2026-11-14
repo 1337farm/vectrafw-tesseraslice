@@ -28,7 +28,7 @@
 //! layer; by default that vec is bounded to first-16 + last. Set
 //! VECTRA_FULL_LAYER_BEADS=1 for the full per-layer trace, or accept that the
 //! per-layer retained column reflects the final report total (the same for
-every layer) while the per-layer RSS column is still meaningful.
+//! every layer) while the per-layer RSS column is still meaningful.
 
 use std::fs;
 use std::path::Path;

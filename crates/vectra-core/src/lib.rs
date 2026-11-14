@@ -3,6 +3,17 @@
 //! (AD5M Non-Pro) silicon and pinout maps, `VectraIR` binary quintic spline protocol,
 //! and compile-time `HList` lifecycle extensions.
 
+// Test-only shims: the `*_coverage` modules are written against the crate's
+// public name (`vectra_core::...`) and use std macros (`vec!`, `format!`).
+// Both resolve only when std is linked for the test build; firmware builds
+// stay pure `no_std`.
+#[cfg(test)]
+#[macro_use]
+extern crate std;
+
+#[cfg(test)]
+extern crate self as vectra_core;
+
 pub mod cobs_wire;
 pub mod fixed_point;
 pub mod hardware_map;

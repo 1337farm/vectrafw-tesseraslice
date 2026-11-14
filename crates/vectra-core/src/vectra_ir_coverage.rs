@@ -19,7 +19,19 @@ fn f32_approx(a: f32, b: f32, tol: f32) -> bool {
 
 #[test]
 fn packet_default_zeroes() {
-    let pkt = VectraIrQuinticSplinePacket::default();
+    let pkt = VectraIrQuinticSplinePacket {
+        poly_x: [0.0; 6],
+        poly_y: [0.0; 6],
+        poly_z: [0.0; 6],
+        area_poly: [0.0; 4],
+        duration_ticks: 0,
+        target_extruder_mm: 0.0,
+        target_hotend_temp_c: 0.0,
+        part_fan_pwm: 0,
+        reserved_pad: 0,
+        feedforward_flags: FeedforwardEventFlags::NONE,
+        crc32c: 0,
+    };
     assert!(pkt.poly_x.iter().all(|&v| v == 0.0));
     assert!(pkt.poly_y.iter().all(|&v| v == 0.0));
     assert!(pkt.poly_z.iter().all(|&v| v == 0.0));
@@ -256,7 +268,7 @@ fn derivative3_cubic_poly() {
 
 #[test]
 fn derivative4_quartic_poly() {
-    // p(u) = u^4 => p''''(u) = 24*u
+    // p(u) = u^4 => p''''(u) = 4! = 24 (constant; horner6_d4 = 120*c5*u + 24*c4)
     let pkt = VectraIrQuinticSplinePacket {
         poly_x: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
         poly_y: [0.0; 6],
@@ -270,8 +282,8 @@ fn derivative4_quartic_poly() {
         feedforward_flags: FeedforwardEventFlags::NONE,
         crc32c: 0,
     };
-    assert!((pkt.eval_derivative4(0.0)[0] - 0.0).abs() < 1e-5);
-    assert!((pkt.eval_derivative4(0.5)[0] - 12.0).abs() < 1e-5);
+    assert!((pkt.eval_derivative4(0.0)[0] - 24.0).abs() < 1e-5);
+    assert!((pkt.eval_derivative4(0.5)[0] - 24.0).abs() < 1e-5);
     assert!((pkt.eval_derivative4(1.0)[0] - 24.0).abs() < 1e-5);
 }
 

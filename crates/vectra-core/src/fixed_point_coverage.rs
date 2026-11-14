@@ -9,6 +9,10 @@ fn q16_approx(a: FixedQ16_16, b: f32, tol: f32) -> bool {
     (a.to_f32() - b).abs() <= tol.max(1e-6)
 }
 
+fn q32_approx(a: FixedQ32_32, b: f32, tol: f32) -> bool {
+    (a.to_f32() - b).abs() <= tol.max(1e-6)
+}
+
 // ---------------------------------------------------------------------------
 // Q16.16 construction / conversion
 // ---------------------------------------------------------------------------
@@ -280,7 +284,7 @@ fn q32_sqrt_zero_and_negative() {
 #[test]
 fn q32_sqrt_positive() {
     let v = FixedQ32_32::from_f32(9.0);
-    assert!(q16_approx(v.sqrt_fixed(), 3.0, 1e-2));
+    assert!(q32_approx(v.sqrt_fixed(), 3.0, 1e-2));
 }
 
 // ---------------------------------------------------------------------------
@@ -297,8 +301,8 @@ fn vec2_zero_default() {
 #[test]
 fn vec2_new_from_f32() {
     let v = FixedVec2Q32_32::from_f32(1.0, 2.0);
-    assert!(q16_approx(v.x, 1.0, 1e-5));
-    assert!(q16_approx(v.y, 2.0, 1e-5));
+    assert!(q32_approx(v.x, 1.0, 1e-5));
+    assert!(q32_approx(v.y, 2.0, 1e-5));
 }
 
 #[test]
@@ -306,21 +310,21 @@ fn vec2_dot() {
     let a = FixedVec2Q32_32::from_f32(1.0, 2.0);
     let b = FixedVec2Q32_32::from_f32(3.0, 4.0);
     let d = a.dot(b);
-    assert!(q16_approx(d, 1.0 * 3.0 + 2.0 * 4.0, 1e-3));
+    assert!(q32_approx(d, 1.0 * 3.0 + 2.0 * 4.0, 1e-3));
 }
 
 #[test]
 fn vec2_magnitude_squared() {
     let v = FixedVec2Q32_32::from_f32(3.0, 4.0);
     let m = v.magnitude_squared();
-    assert!(q16_approx(m, 25.0, 1e-3));
+    assert!(q32_approx(m, 25.0, 1e-3));
 }
 
 #[test]
 fn vec2_magnitude() {
     let v = FixedVec2Q32_32::from_f32(3.0, 4.0);
     let m = v.magnitude();
-    assert!(q16_approx(m, 5.0, 1e-2));
+    assert!(q32_approx(m, 5.0, 1e-2));
 }
 
 #[test]
@@ -328,8 +332,8 @@ fn vec2_scale() {
     let v = FixedVec2Q32_32::from_f32(1.0, 2.0);
     let s = FixedQ32_32::from_int(3);
     let r = v.scale(s);
-    assert!(q16_approx(r.x, 3.0, 1e-3));
-    assert!(q16_approx(r.y, 6.0, 1e-3));
+    assert!(q32_approx(r.x, 3.0, 1e-3));
+    assert!(q32_approx(r.y, 6.0, 1e-3));
 }
 
 #[test]
@@ -337,11 +341,11 @@ fn vec2_saturating_add_sub() {
     let a = FixedVec2Q32_32::from_f32(1.0, 2.0);
     let b = FixedVec2Q32_32::from_f32(3.0, 4.0);
     let sum = a.saturating_add(b);
-    assert!(q16_approx(sum.x, 4.0, 1e-5));
-    assert!(q16_approx(sum.y, 6.0, 1e-5));
+    assert!(q32_approx(sum.x, 4.0, 1e-5));
+    assert!(q32_approx(sum.y, 6.0, 1e-5));
     let diff = a.saturating_sub(b);
-    assert!(q16_approx(diff.x, -2.0, 1e-5));
-    assert!(q16_approx(diff.y, -2.0, 1e-5));
+    assert!(q32_approx(diff.x, -2.0, 1e-5));
+    assert!(q32_approx(diff.y, -2.0, 1e-5));
 }
 
 // ---------------------------------------------------------------------------
@@ -359,20 +363,20 @@ fn vec3_dot() {
     let a = FixedVec3Q32_32::from_f32(1.0, 2.0, 3.0);
     let b = FixedVec3Q32_32::from_f32(4.0, 5.0, 6.0);
     let d = a.dot(b);
-    assert!(q16_approx(d, 1.0 * 4.0 + 2.0 * 5.0 + 3.0 * 6.0, 1e-3));
+    assert!(q32_approx(d, 1.0 * 4.0 + 2.0 * 5.0 + 3.0 * 6.0, 1e-3));
 }
 
 #[test]
 fn vec3_magnitude() {
     let v = FixedVec3Q32_32::from_f32(1.0, 2.0, 2.0);
-    assert!(q16_approx(v.magnitude(), 3.0, 1e-2));
+    assert!(q32_approx(v.magnitude(), 3.0, 1e-2));
 }
 
 #[test]
 fn vec3_scale() {
     let v = FixedVec3Q32_32::from_f32(1.0, 1.0, 1.0);
     let r = v.scale(FixedQ32_32::from_int(2));
-    assert!(q16_approx(r.x, 2.0, 1e-5));
-    assert!(q16_approx(r.y, 2.0, 1e-5));
-    assert!(q16_approx(r.z, 2.0, 1e-5));
+    assert!(q32_approx(r.x, 2.0, 1e-5));
+    assert!(q32_approx(r.y, 2.0, 1e-5));
+    assert!(q32_approx(r.z, 2.0, 1e-5));
 }

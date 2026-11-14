@@ -8,7 +8,7 @@ use vectra_core::cobs_wire::{
     cobs_decode_slice, cobs_encode_slice, McuCommandEnvelope, McuTelemetryEnvelope,
     CubicSplineFrame24, PllClockSyncPacket, CompressedStepBatchFrame, AccelTelemetryBatch,
     WireError, CMD_SPLINE_SEGMENT_32, CMD_CUBIC_SPLINE_FRAME_24, CMD_STEP_BATCH,
-    CMD_PLL_CLOCK_SYNC, CMD_EMERGENCY_HALT,
+    CMD_PLL_CLOCK_SYNC, CMD_EMERGENCY_HALT, COMPRESSED_BATCH_FRAME_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -51,16 +51,18 @@ fn cobs_encode_no_zeros_is_prefix_code_one() {
 fn cobs_encode_zero_in_middle_splits_frame() {
     let mut out = [0u8; 6];
     let n = cobs_encode_slice(&[1, 2, 0, 3, 4], &mut out).expect("zero middle");
-    assert_eq!(n, 5);
-    assert_eq!(&out[..n], &[3, 1, 2, 1, 3]);
+    // block1: code 3 + [1,2]; zero flushes it; block2: code 3 + [3,4] => [3,1,2,3,3,4]
+    assert_eq!(n, 6);
+    assert_eq!(&out[..n], &[3, 1, 2, 3, 3, 4]);
 }
 
 #[test]
 fn cobs_encode_consecutive_zeros_each_get_code_one() {
     let mut out = [0u8; 6];
     let n = cobs_encode_slice(&[0, 0, 1], &mut out).expect("two zeros");
+    // two zeros flush two code-1 blocks; the trailing 1 is its own block: [1,1,2,1]
     assert_eq!(n, 4);
-    assert_eq!(&out[..n], &[1, 1, 1, 1]);
+    assert_eq!(&out[..n], &[1, 1, 2, 1]);
 }
 
 #[test]
@@ -72,24 +74,26 @@ fn cobs_encode_run_of_254_nonzeros_flushes_at_ff() {
     }
     let mut out = vec![0u8; 260];
     let n = cobs_encode_slice(&input, &mut out).expect("254 nonzeros");
-    // first block: 254 bytes + code (0xFF) written, then code byte 1 + nothing after
-    assert!(n >= 256);
-    // re-encode smaller run to pin the 0xFF flush precisely
+    // the 254th nonzero drives code to 0xFF, which flushes immediately:
+    // out[0] = 0xFF, 254 data bytes, then a final empty block code 1 => n = 256
+    assert_eq!(n, 256);
+    assert_eq!(out[0], 0xFF);
+    assert_eq!(out[255], 1);
+    // re-encode a 253-run to pin the boundary: code reaches only 254 (< 0xFF),
+    // no flush happens, single block => n = 254, code byte = 254
     let mut small = Vec::with_capacity(253);
-    for i in 0..253 {
+    for _ in 0..253 {
         small.push(1);
     }
     let mut out2 = vec![0u8; 300];
     let n2 = cobs_encode_slice(&small, &mut out2).expect("253 ones");
-    // first code = 0xFF at index 0, then 253 ones, then final code 1
-    assert_eq!(out2[0], 0xFF);
-    assert_eq!(n2, 253 + 2);
-    assert_eq!(out2[254], 1);
+    assert_eq!(out2[0], 254);
+    assert_eq!(n2, 254);
 }
 
 #[test]
 fn cobs_encode_preserves_no_zero_in_output() {
-    let input: Vec<u8> = (0..300).map(|i| i % 256).collect();
+    let input: Vec<u8> = (0..300u32).map(|i| (i % 256) as u8).collect();
     let mut out = vec![0u8; 600];
     let n = cobs_encode_slice(&input, &mut out).expect("long input");
     for b in &out[..n] {
@@ -162,16 +166,20 @@ fn cobs_decode_output_too_small_error() {
 fn cobs_decode_roundtrip_exact() {
     for input in &[&[] as &[u8], &[1], &[0], &[1, 2, 3], &[1, 0, 2, 0, 3], &[255u8; 10]] {
         let mut enc = vec![0u8; input.len() + input.len() / 253 + 10];
-        let _ = cobs_encode_slice(input, &mut enc);
+        let n_enc = cobs_encode_slice(input, &mut enc).expect("encode");
         let mut dec = vec![0u8; input.len() + 10];
-        let n = cobs_decode_slice(&enc, &mut dec).expect("roundtrip decode");
-        assert_eq!(&dec[..n], input, "roundtrip failed for input of len {}", input.len());
+        // decode exactly the encoded bytes; the zero-padded tail would read as
+        // an invalid code-0 byte
+        let n = cobs_decode_slice(&enc[..n_enc], &mut dec).expect("roundtrip decode");
+        assert_eq!(&dec[..n], &input[..], "roundtrip failed for input of len {}", input.len());
     }
 }
 
 #[test]
-fn cobs_decode_two_frames_in_stream_first_consumed() {
-    // COBS is self-synchronizing: decode consumes exactly one frame.
+fn cobs_decode_concatenated_frames_reinsert_block_zero() {
+    // decode consumes the WHOLE input slice (no frame boundaries): two
+    // concatenated frames decode as one stream with a zero re-inserted at
+    // the block boundary: [3,10,20, 2,30] => [10, 20, 0, 30]
     let frame1 = {
         let mut buf = [0u8; 5];
         let _ = cobs_encode_slice(&[10, 20], &mut buf);
@@ -185,10 +193,9 @@ fn cobs_decode_two_frames_in_stream_first_consumed() {
     // concatenated stream
     let mut out = [0u8; 10];
     let n = cobs_decode_slice(&[frame1[0], frame1[1], frame1[2], frame2[0], frame2[1]], &mut out)
-        .expect("first frame");
-    assert_eq!(n, 2);
-    assert_eq!(out[0], 10);
-    assert_eq!(out[1], 20);
+        .expect("decode");
+    assert_eq!(n, 4);
+    assert_eq!(&out[..n], &[10, 20, 0, 30]);
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +241,10 @@ fn envelope_serialize_deserialize_roundtrip() {
     assert_eq!(env2.ack_num, env.ack_num);
     assert_eq!(env2.cmd_type, env.cmd_type);
     assert_eq!(env2.payload_len, env.payload_len);
-    assert_eq!(&env2.payload[..env.payload_len], &env.payload[..env.payload_len]);
+    assert_eq!(
+        &env2.payload[..env.payload_len as usize],
+        &env.payload[..env.payload_len as usize]
+    );
 }
 
 #[test]
@@ -298,10 +308,11 @@ fn envelope_deserialize_truncated_payload() {
     let payload = vec![0x11, 0x22, 0x33];
     let env = McuCommandEnvelope::new(1, 2, CMD_SPLINE_SEGMENT_32, &payload).expect("ok");
     let mut buf = [0u8; 9 + 128];
-    let _ = env.serialize(&mut buf);
-    // drop last byte of payload+CRC so input is too short
+    let n = env.serialize(&mut buf).expect("serialize");
+    // drop the last CRC byte of the actual frame (buf is zero-padded, so
+    // truncating at buf.len()-1 would still satisfy the length check)
     assert_eq!(
-        McuCommandEnvelope::deserialize(&buf[..buf.len() - 1]),
+        McuCommandEnvelope::deserialize(&buf[..n - 1]),
         Err(WireError::TruncatedFrame)
     );
 }
@@ -464,9 +475,9 @@ fn compressed_batch_to_bytes_from_bytes_roundtrip() {
     frame.pack_subtick(0, 1, 2, 3, 4);
     frame.seal();
     let bytes = frame.to_bytes();
-    assert_eq!(bytes.len(), CompressedStepBatchFrame::size_of().unwrap_or(76));
+    assert_eq!(bytes.len(), COMPRESSED_BATCH_FRAME_SIZE);
     // from_bytes requires exactly the right size array; build it
-    let arr: [u8; 76] = match bytes.try_into() {
+    let arr: [u8; COMPRESSED_BATCH_FRAME_SIZE] = match bytes.try_into() {
         Ok(a) => a,
         Err(_) => {
             // if size differs, skip
@@ -486,12 +497,12 @@ fn compressed_batch_from_bytes_bad_crc_returns_none() {
     frame.pack_subtick(0, 1, 1, 1, 1);
     frame.seal();
     let bytes = frame.to_bytes();
-    let arr: [u8; 76] = match bytes.try_into() {
+    let arr: [u8; COMPRESSED_BATCH_FRAME_SIZE] = match bytes.try_into() {
         Ok(a) => a,
         Err(_) => return,
     };
     let mut bad = arr;
-    bad[73] ^= 0xFF;
+    bad[COMPRESSED_BATCH_FRAME_SIZE - 1] ^= 0xFF; // corrupt CRC-32C trailer
     assert!(CompressedStepBatchFrame::from_bytes(&bad).is_none());
 }
 
@@ -503,21 +514,21 @@ fn compressed_batch_from_bytes_bad_crc_returns_none() {
 fn accel_batch_seal_and_verify() {
     let samples = [[0i16; 3]; 16];
     let mut batch = AccelTelemetryBatch::new(5, 1000, samples);
-    assert!(batch.verify());
-    batch.crc32c = 0;
+    // new() leaves crc32c zeroed; the batch only verifies after seal()
     assert!(!batch.verify());
     batch.seal();
     assert!(batch.verify());
+    batch.crc32c = 0;
+    assert!(!batch.verify());
 }
 
 #[test]
 fn accel_batch_to_bytes_from_bytes_roundtrip() {
     let samples = [[1i16, 2, 3]; 16];
     let batch = AccelTelemetryBatch::new(7, 2000, samples);
-    let bytes = batch.to_bytes();
-    assert_eq!(bytes.len(), AccelTelemetryBatch::FRAME_SIZE);
-    // from_bytes is not provided for accel batch (only seal/verify), so test the
+    // no to_bytes/from_bytes on the accel batch (only seal/verify), so pin the
     // serialization contract via the constants
+    let _ = &batch;
     assert_eq!(AccelTelemetryBatch::SAMPLE_COUNT, 16);
     assert_eq!(AccelTelemetryBatch::PAYLOAD_BYTES, 96);
     assert_eq!(AccelTelemetryBatch::FRAME_SIZE, 106);

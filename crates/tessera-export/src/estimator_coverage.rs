@@ -8,7 +8,7 @@ use tessera_export::estimator::{
     LayerBeads, PrintEstimate, PrintEstimator, PrintEstimatorConfig,
 };
 use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
-use vectra_core::math::{abs_f64, sqrt_f64};
+use vectra_core::math::{abs_f64, sqrt_f64, PI};
 
 fn approx(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol.max(1e-9)
@@ -72,8 +72,9 @@ fn with_config_rejects_negative_density_by_math_not_panic() {
 fn filament_cross_section_for_1_75_mm_is_pla_nominal() {
     let e = PrintEstimator::new();
     let area = e.filament_cross_section_mm2();
-    // r = 0.875, area = pi * 0.875^2 = 2.40528...
-    assert!((area - std::f64::consts::PI * 0.875 * 0.875).abs() < 1e-9);
+    // r = 0.875, area = PI * 0.875^2 — the estimator uses vectra_core's f32 PI,
+    // so pin against that exact constant (std f64 PI differs by ~8.7e-8)
+    assert!((area - (PI as f64) * 0.875 * 0.875).abs() < 1e-12);
 }
 
 #[test]
@@ -83,8 +84,9 @@ fn filament_cross_section_scales_with_diameter() {
         ..Default::default()
     });
     let area = e.filament_cross_section_mm2();
-    assert!((area - std::f64::consts::PI * 1.425 * 1.425).abs() < 1e-9);
-    assert!(area > 3.0 && area < 4.0);
+    // r = 2.85/2 = 1.425, area = PI * 1.425^2 ~ 6.38 mm^2 (vectra_core f32 PI)
+    assert!((area - (PI as f64) * 1.425 * 1.425).abs() < 1e-12);
+    assert!(area > 6.0 && area < 7.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +186,7 @@ fn analytic_very_short_move_is_triangle_not_crash() {
 fn straight_bead(x0: f64, x1: f64, z: f64) -> ExtrusionBeadComponent {
     ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x, y: 0.0, z, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex { x: x0, y: 0.0, z, width_mm: 0.42, height_mm: 0.20 },
             BeadVertex { x: x1, y: 0.0, z, width_mm: 0.42, height_mm: 0.20 },
         ],
         is_closed_loop: false,
@@ -229,8 +231,11 @@ fn estimate_bead_components_zero_length_bead_is_dropped() {
         role_tag: "Perimeter::Outer",
     };
     let r = e.estimate_bead_components(&[bead]);
-    assert_eq!(r.total_time_s, 0.0);
+    // the zero-length span is dropped: no extrusion filament...
     assert_eq!(r.filament_length_mm, 0.0);
+    // ...but the travel move from the origin to the bead start still costs time
+    // (estimate_bead_components wraps beads in a z=0.20 layer)
+    assert!(r.total_time_s > 0.0);
 }
 
 #[test]
@@ -254,7 +259,10 @@ fn estimate_bead_components_single_vertex_is_skipped() {
         role_tag: "Perimeter::Outer",
     };
     let r = e.estimate_bead_components(&[bead]);
-    assert_eq!(r.total_time_s, 0.0);
+    // a single vertex yields no extrusion span: zero filament (only the Z travel
+    // to the z=0.20 layer start takes time)
+    assert_eq!(r.filament_length_mm, 0.0);
+    assert!(r.total_time_s > 0.0);
 }
 
 #[test]
@@ -271,9 +279,12 @@ fn estimate_bead_components_closed_loop_adds_closing_segment() {
         role_tag: "Perimeter::Outer",
     };
     let r = e.estimate_bead_components(&[bead]);
-    // 4 segments (3 open + 1 closing) of 10 mm each at 150 mm/s
+    // 4 segments (3 open + 1 closing) of 10 mm each; filament_length_mm is mm of
+    // 1.75 mm spool = bead volume / filament area, NOT path length:
+    // expected = 4 * 10 mm * 0.42*0.20 mm^2 / filament_cross_section_mm2()
     assert!(r.total_time_s > 0.0);
-    assert!(r.filament_length_mm > 30.0); // 4 * 10mm extrusion
+    let expected = 4.0 * 10.0 * 0.42 * 0.20 / e.filament_cross_section_mm2();
+    assert!(approx(r.filament_length_mm, expected, 1e-9));
 }
 
 #[test]
@@ -486,13 +497,13 @@ fn higher_accel_reduces_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(&[bead]).total_time_s;
+    let ts = slow.estimate_bead_components(&[bead.clone()]).total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf <= ts); // more accel => <= time
 }
 
 #[test]
-fn_higher_max_feedrate_reduces_time() {
+fn higher_max_feedrate_reduces_time() {
     let slow = PrintEstimator::with_config(PrintEstimatorConfig {
         max_feedrate_mms: 100.0,
         ..Default::default()
@@ -502,7 +513,7 @@ fn_higher_max_feedrate_reduces_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(&[bead]).total_time_s;
+    let ts = slow.estimate_bead_components(&[bead.clone()]).total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf < ts);
 }
@@ -519,11 +530,11 @@ fn travel_feedrate_affects_travel_time_not_extrusion() {
     });
     let a = straight_bead(0.0, 10.0, 0.2);
     let b = straight_bead(100.0, 110.0, 0.2); // 90 mm travel
-    let ts = slow_travel.estimate_bead_components(&[a, b]).total_time_s;
-    let tf = fast_travel.estimate_bead_components(&[a, b]).total_time_s;
+    let ts = slow_travel.estimate_bead_components(&[a.clone(), b.clone()]).total_time_s;
+    let tf = fast_travel.estimate_bead_components(&[a.clone(), b.clone()]).total_time_s;
     assert!(tf < ts);
     // filament should be identical (travel produces no filament)
-    let es = slow_travel.estimate_bead_components(&[a, b]).filament_length_mm;
+    let es = slow_travel.estimate_bead_components(&[a.clone(), b.clone()]).filament_length_mm;
     let ef = fast_travel.estimate_bead_components(&[a, b]).filament_length_mm;
     assert!(approx(es, ef, 1e-9));
 }
@@ -539,7 +550,7 @@ fn print_feedrate_affects_extrusion_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(&[bead]).total_time_s;
+    let ts = slow.estimate_bead_components(&[bead.clone()]).total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf < ts);
 }
@@ -596,7 +607,7 @@ fn estimate_wider_bead_consumes_more_filament() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn estimate_ignores_role_tag Material_only() {
+fn estimate_ignores_role_tag_material_only() {
     let e = PrintEstimator::new();
     let wall = straight_bead(0.0, 100.0, 0.2);
     let mut infill = straight_bead(0.0, 100.0, 0.2);
