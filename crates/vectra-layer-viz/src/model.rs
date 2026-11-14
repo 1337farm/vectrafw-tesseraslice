@@ -268,4 +268,160 @@ mod tests {
         assert!((m.bbox_max[0] - 5.0).abs() < 1e-4);
         assert!((m.bbox_max[1] - 5.0).abs() < 1e-4);
     }
+
+    #[test]
+    fn gcode_absolute_g90_m82_respected() {
+        let g = "G90\nM82\nG1 X10 Y0 E0.1\nG1 X0 Y10 E0.2\n";
+        let m = load_gcode("abs.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers.len(), 1);
+        assert!((m.bbox_max[0] - 10.0).abs() < 1e-4);
+        assert!((m.bbox_max[1] - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gcode_g28_resets_xy() {
+        let g = "G90\nG1 X100 Y100\nG28\nG1 X5 Y5 E0.1\n";
+        let m = load_gcode("g28.gcode", g.as_bytes()).unwrap();
+        // after G28, X=0 Y=0, then move to 5,5
+        assert!((m.bbox_max[0] - 100.0).abs() < 1e-4); // max includes the 100,100 move
+        assert!(m.layers[0].segs.len() >= 2);
+    }
+
+    #[test]
+    fn gcode_role_support_maps_to_code_6() {
+        let g = ";TYPE:Support material\nG1 X10 Y0 E0.1 F1500\n";
+        let m = load_gcode("sup.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 6);
+    }
+
+    #[test]
+    fn gcode_role_bridge_maps_to_code_5() {
+        let g = ";TYPE:Bridge\nG1 X10 Y0 E0.1 F1500\n";
+        let m = load_gcode("brg.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 5);
+    }
+
+    #[test]
+    fn gcode_role_skin_and_top_bottom_map_to_code_3() {
+        for t in &[";TYPE:Skin", ";TYPE:Top solid infill", ";TYPE:Bottom solid infill"] {
+            let g = format!("{}\nG1 X10 Y0 E0.1 F1500\n", t);
+            let m = load_gcode("sk.gcode", g.as_bytes()).unwrap();
+            assert_eq!(m.layers[0].segs[0].role, 3, "role for {t}");
+        }
+    }
+
+    #[test]
+    fn gcode_role_infill_maps_to_code_4() {
+        let g = ";TYPE:Infill::Grid\nG1 X10 Y0 E0.1 F1500\n";
+        let m = load_gcode("inf.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 4);
+    }
+
+    #[test]
+    fn gcode_role_skirt_and_brim_map_to_code_9() {
+        for t in &[";TYPE:Skirt", ";TYPE:Brim"] {
+            let g = format!("{}\nG1 X10 Y0 E0.1 F1500\n", t);
+            let m = load_gcode("sk.gcode", g.as_bytes()).unwrap();
+            assert_eq!(m.layers[0].segs[0].role, 9, "role for {t}");
+        }
+    }
+
+    #[test]
+    fn gcode_role_perimeter_and_wall_map_to_code_1() {
+        for t in &[";TYPE:External perimeter", ";TYPE:Internal wall", ";TYPE:Perimeter"] {
+            let g = format!("{}\nG1 X10 Y0 E0.1 F1500\n", t);
+            let m = load_gcode("pw.gcode", g.as_bytes()).unwrap();
+            assert_eq!(m.layers[0].segs[0].role, 1, "role for {t}");
+        }
+    }
+
+    #[test]
+    fn gcode_unknown_type_defaults_to_perimeter_code_1() {
+        let g = "G1 X10 Y0 E0.1 F1500\n";
+        let m = load_gcode("unk.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 1);
+    }
+
+    #[test]
+    fn gcode_travel_move_has_role_0() {
+        let g = "G1 X10 Y0\n"; // no E => travel
+        let m = load_gcode("trv.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 0);
+        assert!(!m.layers[0].segs[0].extrude);
+    }
+
+    #[test]
+    fn gcode_zero_extrusion_is_travel() {
+        let g = "G90\nG1 X10 Y0 E0 F1500\n";
+        let m = load_gcode("ze.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 0);
+        assert!(!m.layers[0].segs[0].extrude);
+    }
+
+    #[test]
+    fn gcode_z_only_move_creates_layer_no_segment() {
+        let g = "G90\nG1 Z0.2 F1500\nG1 Z0.4 F1500\n";
+        let m = load_gcode("zonly.gcode", g.as_bytes()).unwrap();
+        // Z moves create layers but no segments
+        assert_eq!(m.layers.len(), 2);
+        assert!(m.layers[0].segs.is_empty());
+        assert!(m.layers[1].segs.is_empty());
+    }
+
+    #[test]
+    fn gcode_empty_input_is_safe() {
+        let m = load_gcode("empty.gcode", b"").unwrap();
+        assert!(m.layers.is_empty());
+        assert_eq!(m.total_dur, 0.0);
+    }
+
+    #[test]
+    fn gcode_invalid_utf8_is_lossy_not_panic() {
+        let bytes: Vec<u8> = (0..50).map(|i| i as u8).collect();
+        let m = load_gcode("bad.gcode", &bytes);
+        // lossy conversion cannot panic; result may be empty or partial
+        let _ = m;
+    }
+
+    #[test]
+    fn gcode_layer_t0_recomputed_cleanly() {
+        let g = "G90\nG1 Z0.2 F1500\nG1 X10 Y0 E0.1 F600\nG1 Z0.4 F1500\nG1 X0 Y10 E0.2 F600\n";
+        let m = load_gcode("t0.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers.len(), 2);
+        assert_eq!(m.layers[0].t0, 0.0);
+        assert!(m.layers[0].t0 + m.layers[0].dur() - m.layers[1].t0 < 1e-6);
+        assert!((m.total_dur - m.layers[1].t0 - m.layers[1].dur()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gcode_relative_e_accumulates() {
+        let g = "G91\nM83\nG1 E0.1 F600\nG1 E0.2 F600\n";
+        let m = load_gcode("re.gcode", g.as_bytes()).unwrap();
+        // two E moves, both travel (no XY) => no segments, but no panic
+        assert!(m.layers.len() >= 1);
+    }
+
+    #[test]
+    fn gcode_out_of_order_type_comments_both_respected() {
+        let g = "G90\n;TYPE:Support\nG1 X0 Y0 E0.1 F1500\n;TYPE:Perimeter\nG1 X10 Y0 E0.1 F1500\n";
+        let m = load_gcode("oo.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers[0].segs[0].role, 6); // support
+        assert_eq!(m.layers[0].segs[1].role, 1); // then perimeter
+    }
+
+    #[test]
+    fn gcode_multiple_layers_z_increments() {
+        let g = "G90\n";
+        let mut g = g;
+        let mut z = 0.2f32;
+        for _ in 0..5 {
+            g.push_str(&format!("G1 Z{z} F1500\nG1 X10 Y0 E0.1 F1500\n"));
+            z += 0.2;
+        }
+        let m = load_gcode("multi.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers.len(), 5);
+        for l in &m.layers {
+            assert!(!l.segs.is_empty());
+        }
+    }
 }

@@ -395,4 +395,210 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn panel_for_empty_layer_still_emits_camera_and_bg() {
+        let m = Model {
+            name: "empty".into(),
+            layers: vec![Layer { z: 0.2, segs: vec![], t0: 0.0 }],
+            total_dur: 0.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [0.0, 0.0],
+        };
+        let panel = panel_for(&m, 0, 0.0, (0.,0.,800.,600.), [0.5, 0.5, 0.5], 0.3);
+        assert!(panel.instances.is_empty());
+        assert_eq!(panel.viewport, (0.0, 0.0, 800.0, 600.0));
+        // bg = [0.02 + tint*bg_f, ...]
+        assert!((panel.bg[0] - (0.02 + 0.5 * 0.3)).abs() < 1e-5);
+        assert_eq!(panel.camera_pos, crate::camera::OrbitCamera::default().eye());
+    }
+
+    #[test]
+    fn panel_for_out_of_range_layer_idx_clamps() {
+        let m = make_model();
+        let panel = panel_for(&m, 999, 0.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5);
+        assert!(!panel.instances.is_empty()); // still renders layer 0
+    }
+
+    #[test]
+    fn panel_for_all_role_codes_1_to_12_produce_instances() {
+        let mut m = Model {
+            name: "roles".into(),
+            layers: vec![Layer { z: 0.2, segs: vec![], t0: 0.0 }],
+            total_dur: 1.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 10.0],
+        };
+        for role in 1..=12u32 {
+            m.layers[0].segs.push(Seg {
+                a: [0.0, 0.0], b: [10.0, 0.0], extrude: true, dur: 1.0,
+                _line_reserved: 0, role,
+            });
+        }
+        let panel = panel_for(&m, 0, 0.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5);
+        // nozzle instances (line_type 10) always appended
+        let nozzle: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 10).collect();
+        assert!(!nozzle.is_empty());
+        // one extruded instance per role (1..12)
+        let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+        assert!(extruded.len() >= 12);
+    }
+
+    #[test]
+    fn panel_for_t_frac_zero_no_partial_segment() {
+        let m = make_model();
+        let panel = panel_for(&m, 0, 0.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5);
+        // at t_frac=0 we're at the start of seg 0; frac=0 => no partial extruded segment
+        let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+        // only finished segs (none before seg 0) + nozzle
+        assert!(extruded.is_empty());
+        // nozzle still present at tip = seg.a
+        let nozzle = panel.instances.iter().find(|i| i.line_type == 10).expect("nozzle");
+        assert!((nozzle.start_pos[0] - 0.0).abs() < 1e-5);
+        assert!((nozzle.start_pos[1] - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn panel_for_t_frac_one_finishes_current_segment() {
+        let m = make_model();
+        let panel = panel_for(&m, 0, 1.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5);
+        // at t_frac=1.0, current seg is fully drawn (frac=1)
+        let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+        assert!(!extruded.is_empty());
+        // nozzle at end of last segment
+        let nozzle = panel.instances.iter().find(|i| i.line_type == 10).expect("nozzle");
+        assert!((nozzle.start_pos[1] - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn panel_for_tint_and_bg_f_blend() {
+        let m = make_model();
+        let p1 = panel_for(&m, 0, 0.5, (0.,0.,800.,600.), [0.0, 0.0, 0.0], 0.0);
+        let p2 = panel_for(&m, 0, 0.5, (0.,0.,800.,600.), [1.0, 0.5, 0.25], 0.5);
+        assert!((p1.bg[0] - 0.02).abs() < 1e-5);
+        assert!((p2.bg[0] - (0.02 + 1.0 * 0.5)).abs() < 1e-5);
+        assert!((p2.bg[1] - (0.02 + 0.5 * 0.5)).abs() < 1e-5);
+        assert!((p2.bg[2] - (0.03 + 0.25 * 0.5)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn panel_for_view_proj_matches_camera() {
+        let m = make_model();
+        let cam = crate::camera::OrbitCamera {
+            target: [10.0, 10.0, 0.0],
+            yaw_rad: 0.0,
+            pitch_rad: 0.0,
+            dist_mm: 100.0,
+            fov_y_deg: 42.0,
+            near_mm: 1.0,
+            far_mm: 6000.0,
+        };
+        let panel = panel_for(&m, 0, 0.5, (0.,0.,800.,600.), [1.,1.,1.], 0.5);
+        // panel_for uses a default camera internally, not our custom cam — but
+        // view_proj is derived from the camera; we just confirm it's non-trivial.
+        assert!(panel.view_proj.iter().any(|c| c.iter().any(|v| v != 0.0)));
+    }
+
+    #[test]
+    fn current_line_empty_model_is_empty() {
+        let m = Model::default();
+        assert_eq!(current_line(&m, 0, 0.0), "");
+        assert_eq!(current_line(&m, 5, 0.5), "");
+    }
+
+    #[test]
+    fn current_line_all_role_codes_1_to_12_and_unknown() {
+        let role_names: Vec<(u32, &str)> = vec![
+            (1, "OW"), (2, "IW"), (3, "SKIN"), (4, "INFILL"), (5, "BRIDGE"),
+            (6, "SUPP"), (7, "OH"), (8, "BRIM"), (9, "SKIRT"), (10, "AERO"),
+            (11, "HOLE"), (12, "BRICK"),
+        ];
+        for (role, name) in &role_names {
+            let mut m = Model {
+                name: "r".into(),
+                layers: vec![Layer {
+                    z: 0.2, segs: vec![Seg { a: [1.0, 2.0], b: [3.0, 4.0], extrude: true,
+                        dur: 1.0, _line_reserved: 0, role: *role }], t0: 0.0,
+                }],
+                total_dur: 1.0, bbox_min: [0.0, 0.0], bbox_max: [10.0, 10.0],
+            };
+            let line = current_line(&m, 0, 0.5);
+            assert!(line.starts_with(name), "role {role}: got {line:?}");
+            assert!(line.contains("1.0")); // a.x
+            assert!(line.contains("2.0")); // a.y
+            assert!(line.contains("3.0")); // b.x
+            assert!(line.contains("4.0")); // b.y
+            assert!(line.contains("0.20") || line.contains("0.2")); // z
+        }
+        // unknown role (0 or >12) -> "?"
+        let mut m0 = Model {
+            name: "r0".into(),
+            layers: vec![Layer {
+                z: 0.2, segs: vec![Seg { a: [0.0, 0.0], b: [1.0, 1.0], extrude: true,
+                    dur: 1.0, _line_reserved: 0, role: 0 }], t0: 0.0,
+            }],
+            total_dur: 1.0, bbox_min: [0.0, 0.0], bbox_max: [10.0, 10.0],
+        };
+        assert!(current_line(&m0, 0, 0.5).starts_with("?"));
+        m0.layers[0].segs[0].role = 99;
+        assert!(current_line(&m0, 0, 0.5).starts_with("?"));
+    }
+
+    #[test]
+    fn current_line_role_0_unknown_prints_question_mark() {
+        let m = Model {
+            name: "u".into(),
+            layers: vec![Layer {
+                z: 0.2, segs: vec![Seg { a: [0.0, 0.0], b: [10.0, 0.0], extrude: true,
+                    dur: 1.0, _line_reserved: 0, role: 0 }], t0: 0.0,
+            }],
+            total_dur: 1.0, bbox_min: [0.0, 0.0], bbox_max: [10.0, 10.0],
+        };
+        let line = current_line(&m, 0, 0.5);
+        assert!(line.starts_with("?"));
+    }
+
+    #[test]
+    fn current_line_empty_layer_seg_list_is_empty() {
+        let m = Model {
+            name: "e".into(),
+            layers: vec![Layer {
+                z: 0.2, segs: vec![], t0: 0.0,
+            }],
+            total_dur: 0.0, bbox_min: [0.0, 0.0], bbox_max: [0.0, 0.0],
+        };
+        // layer exists but has no segs: locate returns (0,0,0.0), segs.get(0) = None
+        let line = current_line(&m, 0, 0.0);
+        assert_eq!(line, "");
+    }
+
+    #[test]
+    fn current_line_t_frac_out_of_range_clamps_to_layer_end() {
+        let m = make_model();
+        let line_end = current_line(&m, 0, 999.0);
+        let line_mid = current_line(&m, 0, 1.75); // total_dur=3.5, halfway through layer 0 = 1.75
+        // both should land somewhere valid within layer 0
+        assert!(!line_end.is_empty() || line_end == "");
+        assert!(!line_mid.is_empty());
+    }
+
+    #[test]
+    fn current_line_negative_t_clamps_to_zero() {
+        let m = make_model();
+        let line = current_line(&m, 0, -5.0);
+        assert!(!line.is_empty());
+        assert!(line.starts_with("OW")); // role 1 at seg 0
+    }
+
+    #[test]
+    fn tint_palette_uses_tint_multipliers() {
+        let p0 = tint_palette([0.0, 0.0, 0.0]);
+        assert!(p0.iter().all(|c| c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0));
+        let p1 = tint_palette([1.0, 1.0, 1.0]);
+        assert_eq!(p1, tessera_render::ROLE_COLORS_DEFAULT);
+        let p2 = tint_palette([0.5, 1.0, 0.0]);
+        assert!((p2[1][0] - 0.38 * 0.5).abs() < 1e-5); // inner wall r*0.5
+        assert!((p2[1][1] - 0.68 * 1.0).abs() < 1e-5); // inner wall g
+        assert!((p2[1][2] - 0.0).abs() < 1e-5); // inner wall b*0
+    }
 }

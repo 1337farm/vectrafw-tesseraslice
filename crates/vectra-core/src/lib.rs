@@ -9,6 +9,18 @@ pub mod hardware_map;
 pub mod lifecycle;
 pub mod math;
 pub mod mmio;
+
+#[cfg(test)]
+pub mod cobs_wire_coverage;
+
+#[cfg(test)]
+pub mod fixed_point_coverage;
+
+#[cfg(test)]
+pub mod vectra_ir_coverage;
+
+#[cfg(test)]
+pub mod lifecycle_coverage;
 pub mod vectra_ir;
 
 #[cfg(test)]

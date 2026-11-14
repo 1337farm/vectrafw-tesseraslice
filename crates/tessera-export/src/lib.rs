@@ -22,6 +22,9 @@ pub use vir_container::{
 };
 
 #[cfg(test)]
+mod estimator_coverage;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
