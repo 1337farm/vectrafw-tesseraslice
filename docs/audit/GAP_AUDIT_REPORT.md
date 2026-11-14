@@ -18,7 +18,7 @@ An exhaustive cross-document white-box and black-box audit of the VectraFW bare-
 
 The codebase demonstrates rigorous clean-room mathematical foundations: all 432 unit and integration tests pass with 0 warnings, bare-metal vector tables validate correctly, 4th-order derivative feedforward with dimensionless scaling operates with zero heap allocations, and the 16 MB DDR3 swap arena budget accommodates large models.
 
-However, the audit identified critical discrepancies and blockers that prevent end-to-end 3D Benchy slicing, export, and closed-loop kinodynamic simulation, as well as several hardware disconnection points. This report documents 100% specification alignment, the resolution roadmap, and exact implementation specifications.
+However, the audit identified critical discrepancies and blockers that prevent end-to-end 3D Benchy slicing, export, and closed-loop kinodynamic simulation, as well as several hardware disconnection points. Section 2 documents every discrepancy found (12 items, #1 resolved, #2-12 with exact resolution plans and milestone mapping); Section 3 verifies all strict negative hardware constraints. The report therefore documents the full specification/discrepancy register and the resolution roadmap with exact implementation specifications — not 100% resolved alignment.
 
 ---
 
