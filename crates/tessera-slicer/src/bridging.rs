@@ -180,16 +180,33 @@ impl<'a> ContourParityIndex<'a> {
                 if proper {
                     return None;
                 }
-                // Near-degenerate contact (endpoint on the other segment,
-                // collinear overlap, grazing pass within EPS_BRIDGE_CHORD):
-                // bail to the sample scan rather than argue about the ray
-                // cast's behaviour there. |d| < eps * len is exactly
-                // endpoint-to-line distance < eps.
-                if d1 * d1 < eps2 * len2
-                    || d2 * d2 < eps2 * len2
-                    || d3 * d3 < eps2 * e_len2
-                    || d4 * d4 < eps2 * e_len2
-                {
+                // Near-degenerate contact bails to the sample scan rather
+                // than argue about the ray cast's behaviour there.
+                // |d| < eps * len is exactly endpoint-to-line distance < eps.
+                //
+                // Edge-endpoint contact (d1/d2) only matters when the
+                // endpoint's projection falls WITHIN the chord's segment
+                // extent: a point on the chord's line beyond the slab cannot
+                // touch the chord, and every true intersection is still
+                // caught — proper crossing above; edge endpoint inside the
+                // slab here; chord endpoint on the edge line via d3/d4
+                // (unconditional); collinear overlap via d3 = d4 = 0.
+                // Restricting the slab kills spurious bails from edges that
+                // merely lie collinear with the chord's infinite line far
+                // away (e.g. a wall endpoint exactly behind the probe).
+                if d1 * d1 < eps2 * len2 {
+                    let t0 = ((e0[0] - ax) * cdx + (e0[1] - ay) * cdy) / len2;
+                    if (0.0..=1.0).contains(&t0) {
+                        return None;
+                    }
+                }
+                if d2 * d2 < eps2 * len2 {
+                    let t1 = ((e1[0] - ax) * cdx + (e1[1] - ay) * cdy) / len2;
+                    if (0.0..=1.0).contains(&t1) {
+                        return None;
+                    }
+                }
+                if d3 * d3 < eps2 * e_len2 || d4 * d4 < eps2 * e_len2 {
                     return None;
                 }
             }
@@ -653,7 +670,26 @@ impl BridgingPass {
                 // lattice is skipped for it.
                 let chord_p0 = [c * nx + s0 * ux, c * ny + s0 * uy];
                 let chord_p1 = [c * nx + s1 * ux, c * ny + s1 * uy];
-                if prev_parity.chord_parity_is_constant(chord_p0, chord_p1).is_some() {
+                if let Some(constant) = prev_parity.chord_parity_is_constant(chord_p0, chord_p1) {
+                    // CLAIM-278 pattern: in debug builds, re-run the full
+                    // sample lattice and confirm every sample agrees with the
+                    // claimed constant parity (the state machine emits nothing
+                    // for a constant chord, so skipping is byte-identical).
+                    #[cfg(debug_assertions)]
+                    {
+                        let n_dbg = (chord_len / sample_step).max(2.0) as usize;
+                        let ds_dbg = chord_len / (n_dbg as f64);
+                        for step in 0..=n_dbg {
+                            let s_dbg = (s0 + (step as f64) * ds_dbg).min(s1);
+                            let pt_dbg = [c * nx + s_dbg * ux, c * ny + s_dbg * uy];
+                            debug_assert_eq!(
+                                prev_parity.point_in_solid_parity(pt_dbg),
+                                constant,
+                                "D1 chord skip: lattice parity drifted from the claimed constant"
+                            );
+                        }
+                    }
+                    let _ = chord_len;
                     continue;
                 }
 
