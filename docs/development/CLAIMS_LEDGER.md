@@ -4284,3 +4284,19 @@ master push per owner approval. PR #46 is left open for the owner to close
 **Depends**: CLAIM-278 (byte-identity pin), CLAIM-306 (same tree)
 
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
+
+### CLAIM-307: Lean e2e gap analysis + span-bound proof completion
+**Status: CLAIMED (plan-first, 2026-11-14)**
+
+Owner follow-up to the CLAIM-304 honest-scope answer: write the root-cause
+analysis of WHY the contract is model-level + bridge-pinned rather than an
+end-to-end proved Lean implementation, and close the closable proof gap — the
+composed span-level bound existed only as prose ("overestimate ≤ 2·ds"), which
+on restatement is loose: both detected edges land within one cell to the RIGHT
+of the true boundaries, so the detected length errs by ≤ ds upward / < ds
+downward (a rightward shift, not a pure overestimate). Deliverables:
+`spanDetectedEdgesWithinOneCell` + `spanLengthErrorBounded` theorems (omega,
+core-only), corrected `SlicerBridging.lean` docstring, and
+`docs/development/LEAN_E2E_GAP_ANALYSIS.md`.
+
+Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
