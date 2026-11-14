@@ -990,7 +990,6 @@ master push per owner approval. PR #46 is left open for the owner to close
 5. **Tree hygiene**: the frozen stash carried a whole-tree `cargo fmt` (94 files; verified per-file that working copy == `rustfmt(HEAD:file)`, zero semantic delta) — reverted, not committed. The unverified `benchmark_summary.csv` re-run was reverted in `f6180d1`, closing the "Open flag" above (CSV now matches origin/master + PR #45 content). `git status --short` clean at `f6180d1` for this agent's files. Local commits only — push left to the owner per gate policy.
 **Depends**: CLAIM-278 (byte-identity pin), CLAIM-306 (same tree)
 
-*End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-307: Lean e2e gap analysis + span-bound proof completion
 **Status**: CLAIMED (plan-first, 2026-11-14)
@@ -1062,3 +1061,5 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-309 on 2026-11-14
 **Note**: Housekeeping executed: ledger 4345 -> 1060 lines. CLAIM-001..275 (incl. 2026-11-01 Verification Checklist, resolved BROKEN-001..007, all 2026-11-01..11 addendum sections) moved verbatim to docs/development/CLAIMS_LEDGER_ARCHIVE.md (3321 lines, frozen snapshot, git history preserves everything). Main ledger now starts at CLAIM-276 (2026-11-12 close-out era). Format normalization: duplicate mid-file 'End of Claims Ledger' markers removed (single marker at EOF); misplaced '**Status: X**' labels on CLAIM-301..304/307 plan-first entries normalized to '**Status**: X' with the embedded date extracted verbatim into a '**Date**:' line; addendum/verification headings (CLAIM-271 ADDENDUM, CLAIM-305 addendum, CLAIM-308 VERIFICATION) demoted ### -> #### so the parser no longer mistakes them for claims. claims_cli check now reports ONLY the documented CLAIM-293 duplicate ID (two distinct claims sharing one ID, renumbering collision per CLAIM-287 - preserved append-only, documented in the ledger header). No entry content altered; statuses, evidence, and bodies untouched.
 **Verified**: true
+
+*End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
