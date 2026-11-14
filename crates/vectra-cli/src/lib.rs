@@ -22,6 +22,7 @@ fn quintic_eval(c: &[f32; 6], u: f32) -> f32 {
 }
 
 #[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn point_chord_dist_sq(
     px: f32,
@@ -1012,6 +1013,7 @@ fn vault_and_sort_triangles(
 
 /// Slices every layer plane into contours. Empty layers stay empty; no synthetic
 /// or previous-layer geometry is substituted.
+#[allow(dead_code)] // used by the test module only
 fn slice_layer_contours(
     triangles: &[QuantizedTriangleMicron],
     total_layers: u32,
@@ -1047,6 +1049,7 @@ fn register_optional_plugins(pipeline: &mut TesseraStreamingPipeline) {
 
 /// Shared execution engine for out-of-core layer-by-layer slicing, quintic spline
 /// generation, native VIR stream indexing, and estimation.
+#[allow(clippy::too_many_arguments)]
 fn execute_slicing_pipeline_layers<F>(
     mut pipeline: TesseraStreamingPipeline,
     triangles: &[QuantizedTriangleMicron],

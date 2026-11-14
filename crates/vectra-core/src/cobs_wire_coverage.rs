@@ -5,10 +5,10 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use vectra_core::cobs_wire::{
-    cobs_decode_slice, cobs_encode_slice, McuCommandEnvelope, McuTelemetryEnvelope,
+    cobs_decode_slice, cobs_encode_slice, McuCommandEnvelope,
     CubicSplineFrame24, PllClockSyncPacket, CompressedStepBatchFrame, AccelTelemetryBatch,
     WireError, CMD_SPLINE_SEGMENT_32, CMD_CUBIC_SPLINE_FRAME_24, CMD_STEP_BATCH,
-    CMD_PLL_CLOCK_SYNC, CMD_EMERGENCY_HALT, COMPRESSED_BATCH_FRAME_SIZE,
+    CMD_EMERGENCY_HALT, COMPRESSED_BATCH_FRAME_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -82,9 +82,7 @@ fn cobs_encode_run_of_254_nonzeros_flushes_at_ff() {
     // re-encode a 253-run to pin the boundary: code reaches only 254 (< 0xFF),
     // no flush happens, single block => n = 254, code byte = 254
     let mut small = Vec::with_capacity(253);
-    for _ in 0..253 {
-        small.push(1);
-    }
+    small.resize(253, 1);
     let mut out2 = vec![0u8; 300];
     let n2 = cobs_encode_slice(&small, &mut out2).expect("253 ones");
     assert_eq!(out2[0], 254);
@@ -322,7 +320,7 @@ fn envelope_deserialize_wrong_frame_type() {
     // serialize a CMD_SPLINE_SEGMENT_32, decode as CMD_CUBIC_SPLINE_FRAME_24
     let env = McuCommandEnvelope::new(1, 2, CMD_SPLINE_SEGMENT_32, &[1]).expect("ok");
     let mut buf = [0u8; 9 + 128];
-    let n = env.serialize(&mut buf).expect("serialize");
+    let _n = env.serialize(&mut buf).expect("serialize");
     // the deserialize does not check type by itself; type check is in decode_cubic
 }
 
@@ -476,14 +474,8 @@ fn compressed_batch_to_bytes_from_bytes_roundtrip() {
     frame.seal();
     let bytes = frame.to_bytes();
     assert_eq!(bytes.len(), COMPRESSED_BATCH_FRAME_SIZE);
-    // from_bytes requires exactly the right size array; build it
-    let arr: [u8; COMPRESSED_BATCH_FRAME_SIZE] = match bytes.try_into() {
-        Ok(a) => a,
-        Err(_) => {
-            // if size differs, skip
-            return;
-        }
-    };
+    // to_bytes already returns exactly COMPRESSED_BATCH_FRAME_SIZE bytes
+    let arr: [u8; COMPRESSED_BATCH_FRAME_SIZE] = bytes;
     let frame2 = CompressedStepBatchFrame::from_bytes(&arr).expect("roundtrip");
     assert_eq!(frame2.batch_seq_num, 42);
     assert_eq!(frame2.base_timestamp_us, 9999);
@@ -497,10 +489,7 @@ fn compressed_batch_from_bytes_bad_crc_returns_none() {
     frame.pack_subtick(0, 1, 1, 1, 1);
     frame.seal();
     let bytes = frame.to_bytes();
-    let arr: [u8; COMPRESSED_BATCH_FRAME_SIZE] = match bytes.try_into() {
-        Ok(a) => a,
-        Err(_) => return,
-    };
+    let arr: [u8; COMPRESSED_BATCH_FRAME_SIZE] = bytes;
     let mut bad = arr;
     bad[COMPRESSED_BATCH_FRAME_SIZE - 1] ^= 0xFF; // corrupt CRC-32C trailer
     assert!(CompressedStepBatchFrame::from_bytes(&bad).is_none());

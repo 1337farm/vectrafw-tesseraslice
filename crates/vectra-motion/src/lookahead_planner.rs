@@ -893,27 +893,27 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     ];
 
     // Rows 2 ..= N+2: Waypoint Knot Interpolation W_k
-    for k in 0..=n_segs {
+    for (k, wp) in waypoints.iter().enumerate().take(n_segs + 1) {
         let r = k + 2;
         sg(&mut mat, r, k, 1.0);
-        sg(&mut mat, r, (k + 1), 26.0);
-        sg(&mut mat, r, (k + 2), 66.0);
-        sg(&mut mat, r, (k + 3), 26.0);
-        sg(&mut mat, r, (k + 4), 1.0);
+        sg(&mut mat, r, k + 1, 26.0);
+        sg(&mut mat, r, k + 2, 66.0);
+        sg(&mut mat, r, k + 3, 26.0);
+        sg(&mut mat, r, k + 4, 1.0);
         rhs[r] = [
-            120.0 * waypoints[k][0] as f64,
-            120.0 * waypoints[k][1] as f64,
-            120.0 * waypoints[k][2] as f64,
+            120.0 * wp[0] as f64,
+            120.0 * wp[1] as f64,
+            120.0 * wp[2] as f64,
         ];
     }
 
     // Row N+3: End Velocity V_N = (1/24) (-Q_N - 10 Q_{N+1} + 10 Q_{N+3} + Q_{N+4})
     let r_vn = n_segs + 3;
     sg(&mut mat, r_vn, n_segs, -1.0);
-    sg(&mut mat, r_vn, (n_segs + 1), -10.0);
-    sg(&mut mat, r_vn, (n_segs + 2), 0.0);
-    sg(&mut mat, r_vn, (n_segs + 3), 10.0);
-    sg(&mut mat, r_vn, (n_segs + 4), 1.0);
+    sg(&mut mat, r_vn, n_segs + 1, -10.0);
+    sg(&mut mat, r_vn, n_segs + 2, 0.0);
+    sg(&mut mat, r_vn, n_segs + 3, 10.0);
+    sg(&mut mat, r_vn, n_segs + 4, 1.0);
     rhs[r_vn] = [
         24.0 * vn[0] as f64,
         24.0 * vn[1] as f64,
@@ -923,10 +923,10 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     // Row N+4: End Acceleration A_N = (1/6) (Q_N + 2 Q_{N+1} - 6 Q_{N+2} + 2 Q_{N+3} + Q_{N+4})
     let r_an = n_segs + 4;
     sg(&mut mat, r_an, n_segs, 1.0);
-    sg(&mut mat, r_an, (n_segs + 1), 2.0);
-    sg(&mut mat, r_an, (n_segs + 2), -6.0);
-    sg(&mut mat, r_an, (n_segs + 3), 2.0);
-    sg(&mut mat, r_an, (n_segs + 4), 1.0);
+    sg(&mut mat, r_an, n_segs + 1, 2.0);
+    sg(&mut mat, r_an, n_segs + 2, -6.0);
+    sg(&mut mat, r_an, n_segs + 3, 2.0);
+    sg(&mut mat, r_an, n_segs + 4, 1.0);
     rhs[r_an] = [6.0 * an[0] as f64, 6.0 * an[1] as f64, 6.0 * an[2] as f64];
 
     // Banded Gaussian elimination with partial pivoting in O(M) operations

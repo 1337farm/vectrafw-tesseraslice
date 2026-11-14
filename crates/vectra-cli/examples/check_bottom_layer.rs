@@ -34,12 +34,14 @@ fn is_wall(role: u8) -> bool {
 struct WallLoop {
     role: u8,
     closed: bool,
+    #[allow(dead_code)] // recorded for diagnostics; not read by the summary printer
     length_mm: f64,
     start: [f32; 3],
     end: [f32; 3],
 }
 
 /// Arc length of one packet = 8x eval_position samples (analyzer convention).
+#[allow(dead_code)] // retained as the reference definition of bead arc length
 fn packet_len_mm(p: &VectraIrQuinticSplinePacket) -> f64 {
     let mut len = 0.0f64;
     let mut prev = p.eval_position(0.0);
@@ -62,7 +64,7 @@ fn pt_seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let dy = b[1] - a[1];
     let l2 = dx * dx + dy * dy;
     if l2 < 1e-12 {
-        return ((p[0] - a[0]).hypot(p[1] - a[1]));
+        return (p[0] - a[0]).hypot(p[1] - a[1]);
     }
     let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0);
     (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dy))
@@ -116,9 +118,7 @@ fn analyze(layer: u32, packets: &[VectraIrQuinticSplinePacket]) -> Verdict {
             continue;
         }
         used[i] = true;
-        let (mut start, mut end, role) = (wall_segs[i].0, wall_segs[i].1, wall_segs[i].2);
-        let mut len = packet_len_mm(&packets[0]); // placeholder replaced below
-        len = 0.0;
+        let (start, mut end, role) = (wall_segs[i].0, wall_segs[i].1, wall_segs[i].2);
         let mut chain_len = 0.0f64;
         // walk the chain
         loop {

@@ -735,8 +735,6 @@ mod security_tests {
 #[cfg(test)]
 mod lock_and_path_tests {
     use super::*;
-    use alloc::string::String;
-    use alloc::vec::Vec;
 
     fn engine() -> FlashforgePort8899Server {
         FlashforgePort8899Server::new()

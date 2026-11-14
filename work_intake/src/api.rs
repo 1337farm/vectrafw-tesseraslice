@@ -1,13 +1,10 @@
 //! HTTP API routes
 
-use super::models::{SubmitWorkRequest, SubmitWorkResponse, QueueStatusResponse, WorkStatus, WorkItem};
+use super::models::{SubmitWorkResponse, QueueStatusResponse};
 use super::queue::WorkQueue;
-use crate::claims_ledger::ClaimsLedger;
-use crate::llm_agent::LLMAgent;
 use axum::{
-    extract::{State, Json as ExtractJson, Path},
+    extract::State,
     http::StatusCode,
-    response::Json as ResponseJson,
     routing::{get, post},
     Router,
 };
@@ -16,7 +13,11 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub queue: Arc<WorkQueue>,
+    /// Held for the background processor; no route handler reads it.
+    #[allow(dead_code)]
     pub ledger: Arc<crate::claims_ledger::ClaimsLedger>,
+    /// Held for the background processor; no route handler reads it.
+    #[allow(dead_code)]
     pub llm_agent: Arc<crate::llm_agent::LLMAgent>,
 }
 

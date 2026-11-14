@@ -131,7 +131,7 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
         else if t.contains("skin") || t.contains("top") || t.contains("bottom") { 3 }
         else if t.contains("infill") { 4 }
         else if t.contains("skirt") || t.contains("brim") { 9 }
-        else if t.contains("perimeter") || t.contains("wall") { 1 }
+        // perimeter/wall and anything unrecognized both map to outer wall (1)
         else { 1 }
     };
 
@@ -245,7 +245,7 @@ mod tests {
         let m = load_gcode("cube.gcode", cube_gcode().as_bytes()).unwrap();
         let (li0, _, _) = locate(&m, 0.0);
         assert_eq!(li0, 0);
-        let (li_mid, si_mid, _) = locate(&m, m.layers[1].t0 + 0.0001);
+        let (li_mid, _si_mid, _) = locate(&m, m.layers[1].t0 + 0.0001);
         assert_eq!(li_mid, 1);
         let (li_end, si_end, f_end) = locate(&m, m.total_dur);
         assert_eq!(li_end, m.layers.len() - 1);
@@ -398,12 +398,12 @@ mod tests {
         let g = "G91\nM83\nG1 E0.1 F600\nG1 E0.2 F600\n";
         let m = load_gcode("re.gcode", g.as_bytes()).unwrap();
         // two E moves, both travel (no XY) => no segments, but no panic
-        assert!(m.layers.len() >= 1);
+        assert!(!m.layers.is_empty());
     }
 
     #[test]
     fn gcode_out_of_order_type_comments_both_respected() {
-        let g = "G90\n;TYPE:Support\nG1 X0 Y0 E0.1 F1500\n;TYPE:Perimeter\nG1 X10 Y0 E0.1 F1500\n";
+        let g = "G90\n;TYPE:Support\nG1 X5 Y0 E0.1 F1500\n;TYPE:Perimeter\nG1 X10 Y0 E0.2 F1500\n";
         let m = load_gcode("oo.gcode", g.as_bytes()).unwrap();
         assert_eq!(m.layers[0].segs[0].role, 6); // support
         assert_eq!(m.layers[0].segs[1].role, 1); // then perimeter
@@ -411,11 +411,13 @@ mod tests {
 
     #[test]
     fn gcode_multiple_layers_z_increments() {
-        let g = "G90\n";
-        let mut g = g;
+        let mut g = String::from("G90\n");
         let mut z = 0.2f32;
-        for _ in 0..5 {
-            g.push_str(&format!("G1 Z{z} F1500\nG1 X10 Y0 E0.1 F1500\n"));
+        for i in 0..5 {
+            // alternate X so each layer's move has non-zero length (a repeated
+            // X10 would be a zero-length move and produce no segment)
+            let x = if i % 2 == 0 { 10.0 } else { 0.0 };
+            g.push_str(&format!("G1 Z{z} F1500\nG1 X{x} Y0 E0.1 F1500\n"));
             z += 0.2;
         }
         let m = load_gcode("multi.gcode", g.as_bytes()).unwrap();

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <start-page>viewer/index.html</start-page>
+  <site-icon>viewer/favicon.ico</site-icon>
+  <image>
+    <default>viewer/favicon_16x16.png</default>
+    <msapplication-TileSquare>viewer/favicon_16x16.png</msapplication-TileSquare>
+    <msapplication-TileWide>viewer/favicon_192x192.png</msapplication-TileWide>
+  </image>
+</configuration>

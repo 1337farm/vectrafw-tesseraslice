@@ -7,8 +7,7 @@ use vectra_core::vectra_ir::{
     VectraIrQuinticSplinePacket, BeadChordSpec, FeedforwardEventFlags,
     SplitMcuHomingInterruptFrame, HomingSwitchId, VECTRA_IR_MAGIC,
 };
-use vectra_core::math::{abs_f32, abs_f64};
-
+#[allow(dead_code)] // helper reserved for float-assertion tests
 fn f32_approx(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol.max(1e-5)
 }
@@ -47,7 +46,7 @@ fn packet_default_zeroes() {
 
 #[test]
 fn packet_compute_crc_is_deterministic() {
-    let mut pkt = VectraIrQuinticSplinePacket {
+    let pkt = VectraIrQuinticSplinePacket {
         poly_x: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
         poly_y: [0.0; 6],
         poly_z: [0.0; 6],

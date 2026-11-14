@@ -4,8 +4,7 @@ use super::models::{WorkItem, DecomposedClaim, DecompositionRequest, Decompositi
 use anyhow::Result;
 use reqwest::Client;
 use serde_json::json;
-use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::info;
 
 pub struct LLMAgent {
     client: Client,
@@ -71,7 +70,7 @@ impl LLMAgent {
         });
 
         let response = self.client
-            .post(&format!("{}/chat/completions", self.endpoint))
+            .post(format!("{}/chat/completions", self.endpoint))
             .json(&request_body)
             .send()
             .await?;

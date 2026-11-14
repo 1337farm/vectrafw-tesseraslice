@@ -12,12 +12,11 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use serde_json;
 use tessera_slicer::{
     ingest_vault::QuantizedTriangleMicron,
     intent_solver::{IntentVector},
     mesh_slicer::{
-        intersect_triangle_at_z, stitch_segments_topological_fixed_point,
+        stitch_segments_topological_fixed_point,
         ActiveSweepPlaneHorizon, PolygonContour2D,
     },
     pipeline::{LayerInfillSpec, TesseraStreamingPipeline},
@@ -282,12 +281,10 @@ impl SliceAnalyzer {
             let our_analysis = self.analyze_layer_packets(&our_layer_pkts, z_layer, layer_idx, true_area);
             
             // Analyze Prusa output if available
-            let prusa_analysis = if let Some(ref data) = prusa_data {
-                Some(self.analyze_prusa_layer(data, layer_idx, z_layer, true_area))
-            } else {
-                None
-            };
-            
+            let prusa_analysis = prusa_data
+                .as_ref()
+                .map(|data| self.analyze_prusa_layer(data, layer_idx, z_layer, true_area));
+
             // Detect deviations and improvements
             let mut layer_result = LayerAnalysis {
                 layer_idx,
@@ -335,8 +332,8 @@ impl SliceAnalyzer {
     fn analyze_layer_packets(
         &self,
         packets: &[VectraIrQuinticSplinePacket],
-        z_mm: f64,
-        layer_idx: u32,
+        _z_mm: f64,
+        _layer_idx: u32,
         true_area: f64,
     ) -> PacketAnalysis {
         let mut deposited = 0.0;
@@ -518,7 +515,7 @@ impl SliceAnalyzer {
             let prusa_has_bridge = layer
                 .prusa_roles
                 .as_ref()
-                .map_or(false, |r| r.contains_key(&role::BRIDGE));
+                .is_some_and(|r| r.contains_key(&role::BRIDGE));
             if bridge_len > 10.0 && !prusa_has_bridge {
                 layer.improvements.push(DetectedImprovement {
                     improvement_type: ImprovementType::PrintableOverhang,
@@ -653,7 +650,7 @@ impl SliceAnalyzer {
                 }
             }
             
-            report.push_str("\n");
+            report.push('\n');
         }
         
         report

@@ -5,7 +5,6 @@ use anyhow::Result;
 use sqlx::{SqlitePool, Row};
 use uuid::Uuid;
 use chrono::Utc;
-use std::sync::Arc;
 
 pub struct WorkQueue {
     pool: SqlitePool,
@@ -162,6 +161,7 @@ impl WorkQueue {
     }
 
     /// Mark item as archived (archived counts as completed per business rules)
+    #[allow(dead_code)] // public queue API; no current caller
     pub async fn mark_archived(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
         sqlx::query(

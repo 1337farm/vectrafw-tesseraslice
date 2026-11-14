@@ -144,6 +144,7 @@ struct VizBead {
     role: String,
     pts: Vec<(f64, f64)>,
     avg_w: f64,
+    #[allow(dead_code)] // kept for per-bead stats symmetry with avg_w
     avg_h: f64,
     half: bool,
     owner: u32,

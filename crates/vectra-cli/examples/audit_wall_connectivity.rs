@@ -63,7 +63,8 @@ impl WallGrid {
         }
         if !min[0].is_finite() {
             min = [0.0; 2];
-            max = [0.0; 2];
+            // `max` is write-only after this point (buckets use f64::max on
+            // coordinates directly), so resetting it here is dead — omit.
         }
         let cell = cell.max(1e-6);
         let mut buckets = std::collections::HashMap::new();
@@ -158,7 +159,7 @@ fn chain_beads(segs: Vec<([f64; 2], [f64; 2])>) -> Vec<([f64; 2], [f64; 2])> {
             continue;
         }
         used[i] = true;
-        let (mut start, mut end) = segs[i];
+        let (start, mut end) = segs[i];
         loop {
             let mut extended = false;
             for j in 0..segs.len() {
@@ -225,7 +226,7 @@ fn main() {
                     eprintln!("error: --tol needs a positive f64");
                     exit(2);
                 });
-                if !(tol > 0.0) {
+                if tol.is_nan() || tol <= 0.0 {
                     eprintln!("error: --tol must be > 0");
                     exit(2);
                 }

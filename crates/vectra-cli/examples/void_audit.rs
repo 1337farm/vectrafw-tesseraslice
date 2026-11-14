@@ -30,8 +30,8 @@ fn main() {
         eprintln!("error: h_mm must be in (0, 2.0]");
         std::process::exit(2);
     }
-    if layers == 0 || layers > 64 {
-        eprintln!("error: layers must be in 1..=64");
+    if layers == 0 || layers > 512 {
+        eprintln!("error: layers must be in 1..=512");
         std::process::exit(2);
     }
 

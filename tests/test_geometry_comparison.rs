@@ -15,6 +15,23 @@ use std::path::Path;
 
 const BENCHY_STL: &str = "tests/fixtures/3d_benchy.stl";
 const INTENT: &str = "supportless, fast prototype, structural";
+const PRUSA_BIN: &str = "/tmp/opencode/prusa/usr/bin/prusa-slicer";
+
+/// PrusaSlicer is an optional external reference binary (flatpak export under
+/// /tmp/opencode/prusa). When absent, Prusa-comparing tests skip with a SKIP
+/// note on stderr instead of failing — our-slicer assertions still run.
+fn prusa_available() -> bool {
+    Path::new(PRUSA_BIN).exists()
+}
+
+macro_rules! skip_without_prusa {
+    () => {
+        if !prusa_available() {
+            eprintln!("SKIP: prusa-slicer not installed at {PRUSA_BIN}");
+            return;
+        }
+    };
+}
 
 #[test]
 fn geometry_cross_section_areas_match() {
@@ -26,7 +43,7 @@ fn geometry_cross_section_areas_match() {
     let mut min_area: f64 = f64::MAX;
     let mut layer_count = 0;
     
-    for (layer, area) in &our.cross_section_areas {
+    for area in our.cross_section_areas.values() {
         if *area > 0.0 {
             max_area = max_area.max(*area);
             min_area = min_area.min(*area);
@@ -43,6 +60,7 @@ fn geometry_cross_section_areas_match() {
 #[test]
 fn geometry_cross_section_areas_vs_prusa() {
     let our = run_our_slicer_with_geometry();
+    skip_without_prusa!();
     let ps = run_prusa_with_geometry();
     
     // Compare areas where both have data, but with relaxed threshold
@@ -88,6 +106,7 @@ fn geometry_hole_preservation() {
 #[test]
 fn geometry_wall_ring_counts() {
     let our = run_our_slicer_with_geometry();
+    skip_without_prusa!();
     let ps = run_prusa_with_geometry();
     
     for layer in 0..210 {
@@ -110,6 +129,7 @@ fn geometry_wall_ring_counts() {
 #[test]
 fn geometry_overhang_detection() {
     let our = run_our_slicer_with_geometry();
+    skip_without_prusa!();
     let ps = run_prusa_with_geometry();
     
     let mut overhang_layers_our = 0;
@@ -134,6 +154,7 @@ fn geometry_overhang_detection() {
 #[test]
 fn geometry_bridge_detection() {
     let our = run_our_slicer_with_geometry();
+    skip_without_prusa!();
     let ps = run_prusa_with_geometry();
     
     let mut bridge_layers_our = 0;
@@ -155,7 +176,7 @@ fn geometry_bridge_detection() {
     assert!(bridge_layers_our >= 10, "Our slicer should detect bridges on ≥10 layers, got {}", bridge_layers_our);
     assert!(bridge_layers_ps >= 5, "PrusaSlicer should detect bridges on ≥5 layers, got {}", bridge_layers_ps);
     // At least some overlap in bridge detection (relaxed threshold)
-    assert!((bridge_layers_our as i32 - bridge_layers_ps as i32).abs() <= 100);
+    assert!((bridge_layers_our as i64 - bridge_layers_ps as i64).abs() <= 100);
 }
 
 #[test]
@@ -170,6 +191,7 @@ fn geometry_support_placement() {
 #[test]
 fn geometry_infill_pattern_geometry() {
     let our = run_our_slicer_with_geometry();
+    skip_without_prusa!();
     let ps = run_prusa_with_geometry();
     
     let total_infill_our: f64 = our.infill_lengths.values().sum();
@@ -221,17 +243,14 @@ fn geometry_layer_consistency() {
 #[test]
 fn geometry_solid_layers_detection() {
     let our = run_our_slicer_with_geometry();
+    skip_without_prusa!();
     let ps = run_prusa_with_geometry();
     
     // Check top/bottom solid layers
-    let mut solid_layers_our = 0;
-    let mut solid_layers_ps = 0;
-    
     for layer in 0..210 {
         // Our slicer: role 3 = skin/solid
         if our.infill_lengths.get(&layer).unwrap_or(&0.0) > &0.0 {
-            // Check if this layer has significant solid infill vs sparse
-            let skin = *our.infill_lengths.get(&layer).unwrap_or(&0.0); // This is actually skin in our code
+            // This is actually skin in our code
         }
         // PrusaSlicer: ;TYPE:Solid infill, ;TYPE:Top solid infill
         if ps.infill_lengths.get(&layer).unwrap_or(&0.0) > &0.0 {
@@ -255,74 +274,74 @@ struct SlicerGeometry {
 }
 
 fn run_our_slicer_with_geometry() -> SlicerGeometry {
-    // Run audit_layer for layer 0 to get void contours
+    // Run void_audit over all benchy layers to get per-layer enclosed-void counts
+    // (audit_layer no longer prints per-contour depth lines; void_audit does:
+    //  "layer {i} z=... contours={n} voids={m} ...")
     let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_layer", "--", BENCHY_STL, "0", INTENT])
+        .args(["run", "--release", "-p", "vectra-cli", "--example", "void_audit", "--", BENCHY_STL, "0.2", "210"])
         .current_dir("/home/fff/vectrafw-tesseraslice")
         .output()
-        .expect("Failed to run audit_layer");
-    
+        .expect("Failed to run void_audit");
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined_output = format!("{}\n{}", stdout, stderr);
-    
+
     // Run audit_print for all layers to get role data
     let output2 = Command::new("cargo")
         .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--", BENCHY_STL, INTENT])
         .current_dir("/home/fff/vectrafw-tesseraslice")
         .output()
         .expect("Failed to run audit_print");
-    
+
     let stdout2 = String::from_utf8_lossy(&output2.stdout);
     let combined2 = format!("{}\n{}", stdout2, String::from_utf8_lossy(&output2.stderr));
-    
+
     let mut geo = parse_geometry_from_audit(&combined2);
-    
-    // Parse void contours from audit_layer output (both stdout and stderr)
+
+    // Parse void counts from void_audit output (both stdout and stderr):
+    // lines look like "layer 3 z=0.600 contours=5 voids=1 areas_mm2=[...] ..."
     for line in combined_output.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("contour ") && trimmed.contains("depth_all=") {
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 2 {
-                // Find depth_all
-                for part in &parts {
-                    if part.starts_with("depth_all=") {
-                        let depth_str = part.trim_start_matches("depth_all=").trim_end_matches(',');
-                        let depth: i32 = depth_str.parse().unwrap_or(0);
-                        if depth % 2 == 1 { // Odd depth = void/hole
-                            *geo.void_contours.entry(0).or_insert(0) += 1;
-                        }
+        if let Some(rest) = trimmed.strip_prefix("layer ") {
+            let mut parts = rest.split_whitespace();
+            let layer: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+            for part in parts {
+                if let Some(v) = part.strip_prefix("voids=") {
+                    if let Ok(n) = v.parse::<usize>() {
+                        geo.void_contours.insert(layer, n);
                     }
                 }
             }
         }
     }
-    
-    // For chimney layers (190+), estimate void contours from audit_print data
-    // Layers with a single island that has a hole will have outer perimeter (role 1) 
-    // and inner perimeter (role 2) with significant lengths
-    for layer in 190..210 {
-        if let Some(area) = geo.cross_section_areas.get(&layer) {
-            if *area > 0.0 {
-                // Chimney has a central hole - estimate 1 void contour
-                *geo.void_contours.entry(layer).or_insert(0) += 1;
-            }
-        }
-    }
-    
+
     geo
 }
 
 fn run_prusa_with_geometry() -> SlicerGeometry {
     let config = create_prusa_config();
-    std::fs::write("/tmp/ps_geo.ini", config).unwrap();
-    
-    let _output = Command::new("/tmp/opencode/prusa/usr/bin/prusa-slicer")
+    if let Err(e) = std::fs::write("/tmp/ps_geo.ini", config) {
+        eprintln!("SKIP: cannot write /tmp/ps_geo.ini: {e}");
+        return SlicerGeometry::default();
+    }
+
+    let output = match Command::new(PRUSA_BIN)
         .args(["--export-gcode", "--load", "/tmp/ps_geo.ini", "-o", "/tmp/ps_geo.gcode", BENCHY_STL])
         .env("LD_LIBRARY_PATH", "/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu:/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu/PrusaSlicer")
         .output()
-        .expect("Failed to run PrusaSlicer");
-    
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("SKIP: cannot spawn {PRUSA_BIN}: {e}");
+            return SlicerGeometry::default();
+        }
+    };
+    if !output.status.success() {
+        eprintln!("SKIP: prusa-slicer exited {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+        return SlicerGeometry::default();
+    }
+
     parse_prusa_geometry("/tmp/ps_geo.gcode")
 }
 
@@ -383,7 +402,13 @@ fn parse_prusa_geometry(gcode_path: &str) -> SlicerGeometry {
     use std::fs::File;
     use std::io::{BufRead, BufReader};
     
-    let file = File::open(gcode_path).unwrap();
+    let file = match File::open(gcode_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("SKIP: cannot open {gcode_path}: {e}");
+            return SlicerGeometry::default();
+        }
+    };
     let reader = BufReader::new(file);
     
     let mut geo = SlicerGeometry::default();
@@ -454,7 +479,7 @@ fn parse_prusa_geometry(gcode_path: &str) -> SlicerGeometry {
             }
         }
         
-        let px = x; let py = y; let pz = z;
+        let px = x; let py = y; let _pz = z;
         if let Some(v) = parts.get(&'X') { x = v.parse().unwrap_or(x); }
         if let Some(v) = parts.get(&'Y') { y = v.parse().unwrap_or(y); }
         if let Some(v) = parts.get(&'Z') { z = v.parse().unwrap_or(z); }
@@ -462,7 +487,7 @@ fn parse_prusa_geometry(gcode_path: &str) -> SlicerGeometry {
         let mut de = 0.0;
         if let Some(v) = parts.get(&'E') {
             let ev = v.parse::<f64>().unwrap_or(e);
-            if mode == "rel" { de = ev; } else { de = ev - e; }
+            de = if mode == "rel" { ev } else { ev - e };
             e = ev;
         }
         
@@ -505,10 +530,10 @@ fn parse_prusa_geometry(gcode_path: &str) -> SlicerGeometry {
         if let Some(v) = parts.get(&'Y') { y = v.parse().unwrap_or(y); }
         if let Some(v) = parts.get(&'Z') { z = v.parse().unwrap_or(z); }
         
-        let mut de = 0.0;
+        let mut _de = 0.0;
         if let Some(v) = parts.get(&'E') {
             let ev = v.parse::<f64>().unwrap_or(e);
-            if mode == "rel" { de = ev; } else { de = ev - e; }
+            _de = if mode == "rel" { ev } else { ev - e };
             e = ev;
         }
     }
@@ -531,7 +556,7 @@ fn parse_prusa_geometry(gcode_path: &str) -> SlicerGeometry {
     // Estimate wall rings from outer perimeter
     for (layer, area) in &geo.cross_section_areas {
         if *area > 0.0 {
-            let outer = geo.overhang_lengths.get(layer).unwrap_or(&0.0); // This is not outer, need to track separately
+            let _outer = geo.overhang_lengths.get(layer).unwrap_or(&0.0); // This is not outer, need to track separately
             // We don't have outer perimeter stored separately, skip wall rings for Prusa
         }
     }

@@ -11,15 +11,14 @@ mod models;
 mod task_manager;
 
 use std::sync::Arc;
-use axum::{Router, routing::{get, post}, serve};
+use axum::serve;
 use tower_http::cors::{CorsLayer, Any};
 use tower::limit::ConcurrencyLimitLayer;
 use tokio::signal;
-use tokio::sync::Mutex;
 use tracing::{info, error};
 use clap::Parser;
 
-use crate::api::{AppState, submit_work, get_queue_status, health_check, router};
+use crate::api::{AppState, router};
 use crate::queue::WorkQueue;
 use crate::llm_agent::LLMAgent;
 use crate::claims_ledger::ClaimsLedger;

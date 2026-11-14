@@ -7,7 +7,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 use wgpu::util::DeviceExt;
 
-use crate::model::{load_file, locate, Model};
+use crate::model::{load_file, Model};
 use crate::viz::{self, Panel, VizGpu};
 
 struct App {
@@ -22,8 +22,13 @@ struct App {
     speed: f32,
     layout_side: bool,
     bg_f: f32,
+    // Written during panel rebuild, read only by the render path via `encode_frame`
+    // arguments — kept as fields so the app struct owns the GPU resources.
+    #[allow(dead_code)]
     panel_bufs: [Option<wgpu::Buffer>; 2],
+    #[allow(dead_code)]
     globals_bgs: [Option<wgpu::BindGroup>; 2],
+    #[allow(dead_code)]
     bg_bgs: [Option<wgpu::BindGroup>; 2],
 }
 
@@ -171,7 +176,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             label: Some("layer-viz"),
             required_features: wgpu::Features::empty(),
             required_limits: adapter.limits(),
-            memory_hints: wgpu::MemoryHints::PERFORMANCE,
+            memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
             experimental_features: Default::default(),
         })

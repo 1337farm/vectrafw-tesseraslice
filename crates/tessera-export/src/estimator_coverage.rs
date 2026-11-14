@@ -3,12 +3,11 @@
 //! Pure `#![no_std]` math — no GPU, no std, no f64 beyond `vectra_core::math`.
 
 extern crate alloc;
-use alloc::vec::Vec;
 use tessera_export::estimator::{
-    LayerBeads, PrintEstimate, PrintEstimator, PrintEstimatorConfig,
+    LayerBeads, PrintEstimator, PrintEstimatorConfig,
 };
 use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
-use vectra_core::math::{abs_f64, sqrt_f64, PI};
+use vectra_core::math::{sqrt_f64, PI};
 
 fn approx(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol.max(1e-9)
@@ -497,7 +496,7 @@ fn higher_accel_reduces_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(&[bead.clone()]).total_time_s;
+    let ts = slow.estimate_bead_components(std::slice::from_ref(&bead)).total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf <= ts); // more accel => <= time
 }
@@ -513,7 +512,7 @@ fn higher_max_feedrate_reduces_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(&[bead.clone()]).total_time_s;
+    let ts = slow.estimate_bead_components(std::slice::from_ref(&bead)).total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf < ts);
 }
@@ -550,7 +549,7 @@ fn print_feedrate_affects_extrusion_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(&[bead.clone()]).total_time_s;
+    let ts = slow.estimate_bead_components(std::slice::from_ref(&bead)).total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf < ts);
 }

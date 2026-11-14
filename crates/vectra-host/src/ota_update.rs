@@ -383,7 +383,6 @@ impl<S: OtaStorage> OtaSlotManager<S> {
 mod security_tests {
     use super::*;
     use alloc::vec;
-    use alloc::vec::Vec;
 
     /// FW-02 regression: wire-supplied component lengths must not overflow the
     /// total-length computation on 32-bit targets (usize = u32). host_len =

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <start-page>crates/vectra-layer-viz/index.html</start-page>
+  <site-icon>crates/vectra-layer-viz/favicon.ico</site-icon>
+  <image>
+    <default>crates/vectra-layer-viz/favicon_16x16.png</default>
+    <msapplication-TileSquare>crates/vectra-layer-viz/favicon_16x16.png</msapplication-TileSquare>
+    <msapplication-TileWide>crates/vectra-layer-viz/favicon_192x192.png</msapplication-TileWide>
+  </image>
+</configuration>

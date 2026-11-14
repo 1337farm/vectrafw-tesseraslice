@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <start-page>tools/hil/hil.html</start-page>
+  <site-icon>tools/hil/favicon.ico</site-icon>
+  <image>
+    <default>tools/hil/favicon_16x16.png</default>
+    <msapplication-TileSquare>tools/hil/favicon_16x16.png</msapplication-TileSquare>
+    <msapplication-TileWide>tools/hil/favicon_192x192.png</msapplication-TileWide>
+  </image>
+</configuration>

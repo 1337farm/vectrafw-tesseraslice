@@ -302,7 +302,7 @@ fn scanline_parity_and_bridge_spans(pins: &BTreeMap<String, String>) {
         ("isBridgeSpan_solid0to10_0_20_15", 15.0),
     ] {
         let lean = pin_bool(pins, key);
-        let in_interval = 0.0 <= s && s < 20.0;
+        let in_interval = (0.0..20.0).contains(&s);
         let rust_span = in_interval && !prev_index.point_in_solid_parity([s, 0.5]);
         assert_eq!(lean, rust_span, "Lean isBridgeSpan disagrees with Rust parity+interval at s={s}");
     }
@@ -535,7 +535,7 @@ fn collision_box_mesh(
         [x_lo, y_hi, z_hi],
     ];
     let mut tris = Vec::new();
-    let mut push = |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
+    let push = |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
         let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
         out.push(QuantizedTriangleMicron::from_mm(q(a), q(b), q(c), 0));
     };
@@ -663,7 +663,7 @@ fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
     let outer = rect(0.0, 0.0, 40.0, 40.0);
     let letter = rect(10.0, 10.0, 30.0, 30.0);
     let counter = rect(15.0, 15.0, 25.0, 25.0);
-    let (depths, _parents, _holes) = classify_contour_nesting(&vec![outer, letter, counter]);
+    let (depths, _parents, _holes) = classify_contour_nesting(&[outer, letter, counter]);
     assert_eq!(depths, vec![0, 1, 2], "3-level nest: hull/letter/counter");
     for (key, depth) in [
         ("winding_depth0_isHole", 0usize),
@@ -747,8 +747,7 @@ fn layers_safety_fuzzyskin_pins(pins: &BTreeMap<String, String>) {
     );
 
     let sub_div_count = |len: f64, dist: f64| -> i64 {
-        let n = (len / dist + 0.5) as i64;
-        n.max(1).min(64)
+        ((len / dist + 0.5) as i64).clamp(1, 64)
     };
     assert_eq!(sub_div_count(2.0, 0.5), pin_int(pins, "subDivCount_2000_500"), "subDivCount 2000 500");
     assert_eq!(
@@ -1504,9 +1503,8 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
 
     // Time model anchors.
     assert!((IroningConfig::estimate_time_s(400.0) - 200.0).abs() < 1e-9);
-    assert_eq!(
+    assert!(
         cfg.exceeds_time_budget(400.0),
-        true,
         "0.50 s/mm² model > 0.15 s/mm² cap"
     );
     assert!(!cfg.exceeds_time_budget(0.0));

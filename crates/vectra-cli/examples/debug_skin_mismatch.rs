@@ -30,7 +30,7 @@ use tessera_slicer::mesh_slicer::{
 };
 use tessera_slicer::polygon_clipper::{generate_multiwall_perimeters, point_in_polygon_vertices};
 use tessera_slicer::solid_layers::{
-    ClassifiedInfillSpec, InfillRegionKind, SolidLayersConfig, SolidLayersPass,
+    InfillRegionKind, SolidLayersConfig, SolidLayersPass,
 };
 
 fn is_solid_skin_role(role: &str) -> bool {
@@ -109,12 +109,12 @@ fn main() -> ExitCode {
     }
     // Plane check: prod grid vs audit-pinned grid.
     let mut plane_diffs = 0usize;
-    for i in 0..total_layers {
+    for (i, &z_audit) in z_by_index.iter().enumerate().take(total_layers) {
         let zp = z_min_prod + (i as f64 + 1.0) * h_mm;
-        if (zp - z_by_index[i]).abs() > 1e-9 {
+        if (zp - z_audit).abs() > 1e-9 {
             plane_diffs += 1;
             if plane_diffs <= 5 {
-                println!("  PLANE DIFF layer {i}: prod z={zp:.6} audit z={:.6}", z_by_index[i]);
+                println!("  PLANE DIFF layer {i}: prod z={zp:.6} audit z={z_audit:.6}");
             }
         }
     }
@@ -123,8 +123,8 @@ fn main() -> ExitCode {
     // Top-plane contours (production classifier planes), sliced once, monotonic.
     let mut prod_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers);
     let mut horizon = ActiveSweepPlaneHorizon::new();
-    for i in 0..total_layers {
-        let segs = horizon.advance_and_slice(&triangles, z_by_index[i]);
+    for &z in z_by_index.iter().take(total_layers) {
+        let segs = horizon.advance_and_slice(&triangles, z);
         prod_contours.push(stitch_segments_topological_fixed_point(&segs));
     }
 
@@ -218,7 +218,7 @@ fn main() -> ExitCode {
                     // pipeline's own sample grid along this segment: step 0.20 mm from `a`
                     let ux = (b.x - a.x) / len;
                     let uy = (b.y - a.y) / len;
-                    let ds = (profile.outer_wall_width_mm as f64 * 0.5).min(0.20).max(0.05);
+                    let ds = (profile.outer_wall_width_mm as f64 * 0.5).clamp(0.05, 0.20);
                     let mut line = String::from("  samples@0.20mm: ");
                     let mut k = 0.0;
                     while k <= len + 1e-9 {

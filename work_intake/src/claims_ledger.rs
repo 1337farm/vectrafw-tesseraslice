@@ -1,12 +1,9 @@
 //! Claims Ledger - Append-only immutable record
 
-use super::models::{DecomposedClaim, Priority, Category};
-use anyhow::Result;
+use super::models::DecomposedClaim;
 use std::fs::{OpenOptions, File};
 use std::io::{BufWriter, Write, BufRead, BufReader};
 use std::path::Path;
-use chrono::Utc;
-use uuid::Uuid;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -97,6 +94,7 @@ impl ClaimsLedger {
     }
 
     /// Get all claims (for context)
+    #[allow(dead_code)] // public read API; exercised via the processor path
     pub async fn get_all_claims(&self) -> anyhow::Result<Vec<String>> {
         if !Path::new(&self.path).exists() {
             return Ok(vec![]);

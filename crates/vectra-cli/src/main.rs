@@ -9,7 +9,7 @@ use vectra_cli::{
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
     run_closed_loop_hil_simulation, run_full_featured_enterprise_pipeline_verification,
     run_stl_to_vectra_ir_slice_job, run_stl_to_vectra_ir_slice_job_from_path,
-    run_stl_to_vectra_ir_slice_job_from_path_streaming, run_userspace_bridge_daemon,
+    run_userspace_bridge_daemon,
     run_zero_config_auto_slice_job_from_path_streaming, DaemonConfig,
 };
 use vectra_host::ota_update::OtaBundle;

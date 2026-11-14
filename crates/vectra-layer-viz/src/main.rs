@@ -8,9 +8,8 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-use vectra_layer_viz::model::{load_file, locate, Model};
-use vectra_layer_viz::viz::{self, Panel, VizGpu};
-use vectra_layer_viz::camera::OrbitCamera;
+use vectra_layer_viz::model::load_file;
+use vectra_layer_viz::viz::{self, Panel};
 use wgpu::util::DeviceExt;
 
 fn dummy_raw_waker() -> RawWaker {
@@ -42,7 +41,14 @@ fn arg(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+const EXIT_IO: i32 = 1;
+const EXIT_NO_GPU: i32 = 2;
+
 fn main() {
+    std::process::exit(run());
+}
+
+fn run() -> i32 {
     let args: Vec<String> = std::env::args().collect();
     let positional: Vec<String> = {
         let mut v = Vec::new();
@@ -54,7 +60,7 @@ fn main() {
         }
         v
     };
-    let f1 = positional.get(0).cloned().unwrap_or_else(|| "/home/fff/vectrafw-tesseraslice/target/benchy.vir".into());
+    let f1 = positional.first().cloned().unwrap_or_else(|| "/home/fff/vectrafw-tesseraslice/target/benchy.vir".into());
     let f2 = positional.get(1).cloned();
     let layer_idx: usize = arg("--layer", "0").parse().unwrap_or(0);
     let t_frac: f32 = arg("--t", "0.5").parse().unwrap_or(0.5);
@@ -64,29 +70,71 @@ fn main() {
     let w: u32 = arg("--w", "1280").parse().unwrap_or(1280);
     let h: u32 = arg("--h", "720").parse().unwrap_or(720);
 
-    let m1 = load_file(&f1, &std::fs::read(&f1).expect("read f1")).expect("load f1");
+    let data1 = match std::fs::read(&f1) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("layer-viz-headless: cannot read {f1}: {e}");
+            return EXIT_IO;
+        }
+    };
+    let m1 = match load_file(&f1, &data1) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("layer-viz-headless: cannot parse {f1}: {e:?}");
+            return EXIT_IO;
+        }
+    };
     eprintln!("loaded {f1}: {} layers, total {:.1}s", m1.layers.len(), m1.total_dur);
-    let m2 = f2.as_ref().map(|p| load_file(p, &std::fs::read(p).expect("read f2")).expect("load f2"));
+    let m2 = match &f2 {
+        Some(p) => {
+            let data = match std::fs::read(p) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("layer-viz-headless: cannot read {p}: {e}");
+                    return EXIT_IO;
+                }
+            };
+            match load_file(p, &data) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    eprintln!("layer-viz-headless: cannot parse {p}: {e:?}");
+                    return EXIT_IO;
+                }
+            }
+        }
+        None => None,
+    };
 
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::VULKAN;
     let instance = wgpu::Instance::new(desc);
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = match block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
         force_fallback_adapter: true,
         apply_limit_buckets: false,
-    }))
-    .expect("no adapter");
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    })) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("layer-viz-headless: no GPU adapter available ({e})");
+            eprintln!("hint: install a Vulkan ICD (e.g. mesa-vulkan-drivers) or a GL loader, or run on a host with a GPU");
+            return EXIT_NO_GPU;
+        }
+    };
+    let (device, queue) = match block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("viz"),
         required_features: wgpu::Features::empty(),
         required_limits: adapter.limits(),
-        memory_hints: wgpu::MemoryHints::PERFORMANCE,
+        memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
         experimental_features: Default::default(),
-    }))
-    .expect("device");
+    })) {
+        Ok(dq) => dq,
+        Err(e) => {
+            eprintln!("layer-viz-headless: device request failed: {e:?}");
+            return EXIT_IO;
+        }
+    };
 
     let fmt = wgpu::TextureFormat::Rgba8Unorm;
     let g = viz::init(device, queue, fmt);
@@ -174,7 +222,7 @@ fn main() {
     let bpp = 4u32;
     let unpadded = w * bpp;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let padded = ((unpadded + align - 1) / align) * align;
+    let padded = unpadded.div_ceil(align) * align;
     let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size: (padded as u64) * h as u64,
@@ -193,9 +241,28 @@ fn main() {
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
-    g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-    rx.recv().unwrap().expect("map");
-    let mapped = slice.get_mapped_range().expect("range");
+    if let Err(e) = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }) {
+        eprintln!("layer-viz-headless: device poll failed: {e:?}");
+        return EXIT_IO;
+    }
+    match rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            eprintln!("layer-viz-headless: buffer map failed: {e:?}");
+            return EXIT_IO;
+        }
+        Err(_) => {
+            eprintln!("layer-viz-headless: map callback dropped without a result");
+            return EXIT_IO;
+        }
+    }
+    let mapped = match slice.get_mapped_range() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("layer-viz-headless: get_mapped_range failed: {e:?}");
+            return EXIT_IO;
+        }
+    };
     let mut ppm = Vec::new();
     ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
     for y in 0..h {
@@ -207,6 +274,10 @@ fn main() {
     }
     drop(mapped);
     buf.unmap();
-    std::fs::write(&out, &ppm).expect("write out");
+    if let Err(e) = std::fs::write(&out, &ppm) {
+        eprintln!("layer-viz-headless: cannot write {out}: {e}");
+        return EXIT_IO;
+    }
     eprintln!("wrote {out} ({} bytes, {} panels)", ppm.len(), panels.len());
+    0
 }

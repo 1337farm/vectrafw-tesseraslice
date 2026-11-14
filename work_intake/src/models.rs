@@ -60,6 +60,7 @@ pub enum WorkStatus {
 
 impl WorkStatus {
     /// Whether this status counts as completed for verification purposes.
+    #[allow(dead_code)] // used by task_manager tests only
     pub fn is_completed(&self) -> bool {
         matches!(self, WorkStatus::Completed | WorkStatus::Archived)
     }
@@ -126,13 +127,4 @@ pub struct ClaimSummary {
     title: String,
     status: String,
     files: Vec<String>,
-}
-
-/// Queue statistics
-#[derive(Debug, Serialize, Deserialize)]
-pub struct QueueStats {
-    pub pending: usize,
-    pub processing: usize,
-    pub completed_today: u64,
-    pub failed_today: u64,
 }

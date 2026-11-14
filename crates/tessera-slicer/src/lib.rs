@@ -804,7 +804,7 @@ mod tests {
             [0.0, 10.0, z_hi],
         ];
         let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
-        let mut push = |a: usize, b: usize, c: usize, out: &mut Vec<QuantizedTriangleMicron>| {
+        let push = |a: usize, b: usize, c: usize, out: &mut Vec<QuantizedTriangleMicron>| {
             out.push(QuantizedTriangleMicron::from_mm(
                 q(corners[a]),
                 q(corners[b]),
@@ -841,7 +841,7 @@ mod tests {
             [10.0, 10.0, 4.0],
             [0.0, 10.0, 4.0],
         ];
-        let mut push2 = |a: usize, b: usize, c: usize, out: &mut Vec<QuantizedTriangleMicron>| {
+        let push2 = |a: usize, b: usize, c: usize, out: &mut Vec<QuantizedTriangleMicron>| {
             out.push(QuantizedTriangleMicron::from_mm(
                 q(c2[a]),
                 q(c2[b]),

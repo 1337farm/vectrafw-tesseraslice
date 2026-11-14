@@ -6,7 +6,7 @@
 //! block (split when the remainder is ≥ 16 B) before bumping. Free list full →
 //! dealloc is a no-op (bounded, never corrupts). Arena exhausted → alloc returns
 //! null, same deterministic fallback as before.
-#![no_std]
+// (`no_std` is declared at the crate root; inner attributes are only valid there.)
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -31,6 +31,12 @@ pub struct BumpAllocator<const N: usize> {
 }
 
 unsafe impl<const N: usize> Sync for BumpAllocator<N> {}
+
+impl<const N: usize> Default for BumpAllocator<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl<const N: usize> BumpAllocator<N> {
     pub const fn new() -> Self {

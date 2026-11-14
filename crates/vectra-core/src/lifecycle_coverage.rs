@@ -1,5 +1,7 @@
 //! Lean coverage for `vectra-core::lifecycle`: `LifecycleExtension` HList const
 //! evaluation and hook dispatch, `FirmwarePluginHook` HNil/HCons dispatch.
+// The constant `assert!`s below intentionally pin compile-time const-eval results.
+#![allow(clippy::assertions_on_constants)]
 
 extern crate alloc;
 use vectra_core::lifecycle::{
@@ -42,7 +44,7 @@ impl LifecycleExtension for SliceExt {
 
 #[test]
 fn empty_tuple_has_no_hooks() {
-    let empty: () = ();
+    let _empty: () = ();
     assert!(!<() as LifecycleExtension>::HAS_4KHZ_TICK);
     assert!(!<() as LifecycleExtension>::HAS_10KHZ_POLL);
     assert!(!<() as LifecycleExtension>::HAS_100HZ_TELEMETRY);
@@ -107,6 +109,7 @@ fn empty_tuple_dispatch_is_no_op() {
 fn cons_list_dispatch_calls_heads_that_have_the_hook() {
     // We cannot observe the call statically, but we can confirm the method
     // exists and is callable for every combination without panic.
+    #[allow(dead_code)]
     type List = (TickExt, (PollExt, TelmExt));
     let mut list = (TickExt, (PollExt, TelmExt));
     list.on_4khz_tick(); // only head has it
@@ -117,6 +120,7 @@ fn cons_list_dispatch_calls_heads_that_have_the_hook() {
 
 #[test]
 fn cons_list_all_phases_dispatch() {
+    #[allow(dead_code)]
     type List = (TickExt, (PollExt, (TelmExt, SliceExt)));
     let mut list = (TickExt, (PollExt, (TelmExt, SliceExt)));
     list.on_4khz_tick();
