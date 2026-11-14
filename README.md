@@ -78,7 +78,7 @@ export PATH=/home/dan/.cargo/bin:$PATH
 cargo check --workspace --all-targets     # compile gate (dev profile)
 cargo test -p <crate>                      # focused tests; full: cargo test --workspace --no-fail-fast
 cargo test -p vectra-e2e-tests -- --nocapture
-sh tools/validate.sh                       # MANDATORY push gate (also runs as .git/hooks/pre-push)
+sh tools/validate.sh                       # MANDATORY push gate (also runs as .githooks/pre-push — see Git hooks)
 python3 tools/serve.py                     # repo root on :8081 + /api/slice/* + /viewer/
 ```
 
@@ -86,6 +86,41 @@ Rules: never `cargo clean`; never `--release` for iteration (release profile
 is `lto="fat", panic="abort"` — slow; release only for audit examples/benchy,
 in the background). One commit per logical change; push to `origin/main` only
 when the gate is green. Never force-push.
+
+## Set up a checkout
+
+```bash
+bash tools/install.sh            # repo-local toolchain: Playwright, PrusaSlicer, wasm-bindgen, ...
+```
+
+`tools/install.sh` is idempotent and finishes by activating the tracked Git
+hooks described below. To install only the hooks:
+
+```bash
+bash tools/install-git-hooks.sh
+```
+
+Outside a Git worktree (for example a Docker build from exported sources) that
+step skips cleanly, so it is safe to call from any install lifecycle.
+
+## Git hooks
+
+Hooks are versioned in [.githooks/](.githooks/) and activated by setting
+`core.hooksPath = .githooks`; nothing has to be copied into `.git/hooks`.
+Run the command above once per clone or worktree.
+
+`.githooks/pre-push` protects `main` (set `PROTECTED_BRANCH=<name>` to protect a
+different branch in a fork) and rejects any push that:
+
+1. **deletes the branch** — Git reports an all-zero local SHA;
+2. **rewrites published history** — the remote SHA is not an ancestor of the
+   local SHA, i.e. a force push, rebase or amend of commits already on `main`;
+3. **introduces merge commits** — `git rev-list --merges` over the pushed range
+   finds one. Rebase or squash instead of merging.
+
+When the checks pass, the hook runs the mandatory validation gate,
+`sh tools/validate.sh` (Python compile checks, viewer unit tests, and the
+headless smoke at phone-portrait and tablet-landscape viewports).
 
 ## Configuration / environment
 

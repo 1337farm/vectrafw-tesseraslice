@@ -4,7 +4,7 @@ Everything installs under `tools/` and never touches `/tmp` or the system.
 One command does it all (idempotent — re-running skips what already exists):
 
 ```bash
-bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen
+bash tools/install.sh          # cargo PATH + playwright + chromium libs/fonts + prusaslicer + fixture + wasm-bindgen + git hooks
 python3 tools/serve.py         # serve the repo root on :8081 + slice API for the viewer's Slice button
                                # (plain `python3 -m http.server 8081` also works, but then /api/slice is absent)
 ```
@@ -33,8 +33,11 @@ server, streams a benchy job end-to-end, checks 409/404/error paths).
   with `GET /api/logs?tail=N`. So any error a user sees while using the app is
   already in the log; if a report has no log entries, reproduce headlessly.
 - Push gate: `tools/validate.sh` (py_compile + `viewer/tests/*.js` +
-  `node tools/smoke_viewer.cjs`). Installed as `.git/hooks/pre-push` by
-  `tools/install.sh` step 7. The smoke spawns its own `serve.py` on a free
+  `node tools/smoke_viewer.cjs`). Run from the tracked `.githooks/pre-push`,
+  which `tools/install.sh` step 7 activates via `core.hooksPath = .githooks`
+  (`bash tools/install-git-hooks.sh` alone installs just the hooks). That hook
+  first blocks deletion, force pushes and merge commits on `main`, then runs
+  `tools/validate.sh`. The smoke spawns its own `serve.py` on a free
   port, loads `/viewer/` headless (SwiftShader WebGL) at phone-portrait
   390x844 and tablet-landscape 1024x768, waits for `window.__viewerReady`,
   exercises the layer slider + step button, fires a telemetry probe and

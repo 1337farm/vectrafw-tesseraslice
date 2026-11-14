@@ -203,18 +203,14 @@ else
   "$REPO/tools/regen_ref_cube.sh"
 fi
 
-# ------------------------------------------------------- 7. push validation hook
-# Mandatory automated validation on every push: .git/hooks/pre-push runs
-# tools/validate.sh (py_compile + viewer unit tests + headless smoke of the
-# web app at phone-portrait and tablet-landscape viewports; pass/fail from
-# runtime error logs only). Local hooks are not cloned — install.sh is the way.
-HOOK="$REPO/.git/hooks/pre-push"
-if [ ! -f "$HOOK" ]; then
-  mkdir -p "$REPO/.git/hooks"
-  printf '#!/bin/sh\n# Mandatory automated validation before any push (2026-11-05 directive).\nexec sh tools/validate.sh\n' > "$HOOK"
-  chmod +x "$HOOK"
-  log "installed pre-push hook -> tools/validate.sh"
-fi
+# ------------------------------------------------------- 7. git hooks (tracked)
+# Hooks are committed in .githooks/ (local hooks are never cloned, so running
+# the installer is the way). pre-push protects main — no branch deletion, no
+# force push, linear history only — and then runs the mandatory validation gate
+# tools/validate.sh (py_compile + viewer unit tests + headless smoke of the web
+# app at phone-portrait and tablet-landscape viewports; pass/fail from runtime
+# error logs only). Skips cleanly outside a Git worktree (CI/Docker builds).
+sh "$REPO/tools/install-git-hooks.sh"
 
 # ------------------------------------------------------- 8. app-local binaryen (wasm-opt)
 # wasm-opt shrinks the layer-viz wasm ~47% (597 KB -> 314 KB, measured 2026-11-12,
