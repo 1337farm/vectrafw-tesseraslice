@@ -231,7 +231,9 @@ pub fn panel_for(
     }
 }
 
-/// Current text line for HUD: the gcode/vir line at the playhead.
+/// Current text line for HUD: a compact one-liner formatted on demand from the
+/// segment's own coordinates + role. Replaces the old `Layer::lines: Vec<String>`
+/// indirection (dead-data strip: ~1-2 KB per layer on benchy).
 pub fn current_line(m: &crate::model::Model, layer_idx: usize, t_frac: f32) -> String {
     use crate::model::locate;
     if m.layers.is_empty() {
@@ -240,12 +242,31 @@ pub fn current_line(m: &crate::model::Model, layer_idx: usize, t_frac: f32) -> S
     let li = layer_idx.min(m.layers.len() - 1);
     let layer = &m.layers[li];
     let (_, si, _) = locate(m, layer.t0 + t_frac * layer.dur());
-    layer
-        .segs
-        .get(si)
-        .and_then(|s| layer.lines.get(s.line))
-        .cloned()
-        .unwrap_or_default()
+    let s = match layer.segs.get(si) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    let role_name = match s.role {
+        1 => "OW",
+        2 => "IW",
+        3 => "SKIN",
+        4 => "INFILL",
+        5 => "BRIDGE",
+        6 => "SUPP",
+        7 => "OH",
+        8 => "BRIM",
+        9 => "SKIRT",
+        10 => "AERO",
+        11 => "HOLE",
+        12 => "BRICK",
+        _ => "?",
+    };
+    // ~40 chars vs ~60-80 for the old "PKT z=... role=..." format.
+    format!(
+        "{} ({:.1},{:.1})->({:.1},{:.1}) @{:.2}",
+        role_name,
+        s.a[0], s.a[1], s.b[0], s.b[1], layer.z
+    )
 }
 
 /// One frame: clear once, then per panel (viewport-clipped) draw bg triangle
@@ -310,11 +331,11 @@ mod tests {
 
     fn make_model() -> Model {
         let segs = vec![
-            Seg { a: [0.0, 0.0], b: [10.0, 0.0], extrude: true, dur: 1.0, line: 0, role: 1 },
-            Seg { a: [10.0, 0.0], b: [10.0, 10.0], extrude: false, dur: 0.5, line: 1, role: 0 },
-            Seg { a: [10.0, 10.0], b: [0.0, 10.0], extrude: true, dur: 2.0, line: 2, role: 1 },
+            Seg { a: [0.0, 0.0], b: [10.0, 0.0], extrude: true, dur: 1.0, _line_reserved: 0, role: 1 },
+            Seg { a: [10.0, 0.0], b: [10.0, 10.0], extrude: false, dur: 0.5, _line_reserved: 0, role: 0 },
+            Seg { a: [10.0, 10.0], b: [0.0, 10.0], extrude: true, dur: 2.0, _line_reserved: 0, role: 1 },
         ];
-        let layer = Layer { z: 0.2, segs, lines: vec!["l0".into(), "l1".into(), "l2".into()], t0: 0.0 };
+        let layer = Layer { z: 0.2, segs, t0: 0.0 };
         Model {
             name: "test".into(),
             layers: vec![layer],

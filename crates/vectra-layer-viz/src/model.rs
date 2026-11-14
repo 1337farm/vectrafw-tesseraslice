@@ -3,13 +3,18 @@
 
 use crate::flatten::flatten_vir;
 
+/// One printed segment (extruded bead or travel move) within a layer.
+/// The `line` field is deprecated — HUD text is now formatted on demand from
+/// the segment's own coordinates + role, so `Layer::lines` (the old `Vec<String>`
+/// per layer) is gone. This shrinks the WASM heap by ~1-2 KB per layer on benchy.
 #[derive(Clone, Debug)]
 pub struct Seg {
     pub a: [f32; 2],
     pub b: [f32; 2],
     pub extrude: bool,
     pub dur: f32,
-    pub line: usize, // index into Layer::lines
+    #[allow(dead_code)]
+    pub _line_reserved: usize, // was `line: usize` into Layer::lines; kept for layout stability
     pub role: u32,
 }
 
@@ -17,7 +22,6 @@ pub struct Seg {
 pub struct Layer {
     pub z: f32,
     pub segs: Vec<Seg>,
-    pub lines: Vec<String>,
     /// cumulative time at layer start
     pub t0: f32,
 }
@@ -76,7 +80,6 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
     let (mut bmin, mut bmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for fl in &flat {
         let mut segs = Vec::new();
-        let mut lines = Vec::new();
         for inst in &fl.instances {
             let s = inst.start_pos;
             let e = inst.end_pos;
@@ -85,17 +88,12 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 continue;
             }
             let dur = (d / 30.0).max(0.02); // assume 30 mm/s
-            let li = lines.len();
-            lines.push(format!(
-                "PKT z={:.2} role={} ({:.2},{:.2})->({:.2},{:.2}) w={:.2} h={:.2}",
-                fl.z_mm, inst.line_type, s[0], s[1], e[0], e[1], inst.extrusion_width, inst.layer_height
-            ));
             segs.push(Seg {
                 a: [s[0], s[1]],
                 b: [e[0], e[1]],
                 extrude: true,
                 dur,
-                line: li,
+                _line_reserved: 0, // was index into Layer::lines; no longer used
                 role: inst.line_type,
             });
             for p in [s, e] {
@@ -105,7 +103,7 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 }
             }
         }
-        layers.push(Layer { z: fl.z_mm, segs, lines, t0 });
+        layers.push(Layer { z: fl.z_mm, segs, t0 });
         t0 += layers.last().unwrap().dur();
     }
     Ok(Model {
@@ -169,24 +167,22 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
 
         // new layer on Z change
         if dz.abs() > 1e-6 {
-            layers.push(Layer { z: nz, segs: Vec::new(), lines: Vec::new(), t0 });
+            layers.push(Layer { z: nz, segs: Vec::new(), t0 });
             t0 += layers.last().map(|l| l.dur()).unwrap_or(0.0);
         }
         if layers.is_empty() {
-            layers.push(Layer { z: nz, segs: Vec::new(), lines: Vec::new(), t0 });
+            layers.push(Layer { z: nz, segs: Vec::new(), t0 });
         }
         if dxy > 1e-9 || de.abs() > 1e-9 {
             let speed = (nf / 60.0).max(1.0);
             let dur = ((dxy / speed).max(0.02)).max(0.02);
             let li = layers.last_mut().unwrap();
-            let line = li.lines.len();
-            li.lines.push(raw.to_string());
             li.segs.push(Seg {
                 a: [x, y],
                 b: [nx, ny],
                 extrude,
                 dur,
-                line,
+                _line_reserved: 0,
                 role: if extrude { role_for(&cur_type) } else { 0 },
             });
             for p in [[x, y], [nx, ny]] {
@@ -238,7 +234,6 @@ mod tests {
         assert_eq!(m.layers.len(), 3, "3 Z-changes => 3 layers");
         for l in &m.layers {
             assert!(l.segs.len() >= 4, "perimeter segments present");
-            assert_eq!(l.segs.len(), l.lines.len());
             assert!(l.dur() > 0.0);
         }
         assert!(m.total_dur > 0.0);

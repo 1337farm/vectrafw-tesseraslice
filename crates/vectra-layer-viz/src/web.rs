@@ -171,7 +171,7 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             label: Some("layer-viz"),
             required_features: wgpu::Features::empty(),
             required_limits: adapter.limits(),
-            memory_hints: wgpu::MemoryHints::default(),
+            memory_hints: wgpu::MemoryHints::PERFORMANCE,
             trace: wgpu::Trace::Off,
             experimental_features: Default::default(),
         })

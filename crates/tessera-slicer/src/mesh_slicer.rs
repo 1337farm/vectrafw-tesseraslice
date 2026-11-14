@@ -262,12 +262,22 @@ impl ActiveSweepPlaneHorizon {
         }
     }
 
+    /// Pre-allocate the active-index buffer so the layer loop never reallocs.
+    /// Call once before the layer loop; the buffer grows to the mesh triangle
+    /// count and then reuses its backing store across every slice plane.
+    pub fn reserve(&mut self, triangles: usize) {
+        self.active_indices.clear();
+        self.active_indices.reserve(triangles);
+    }
+
     pub fn reset(&mut self) {
         self.cursor = 0;
         self.active_indices.clear();
     }
 
     /// Working memory in bytes consumed by the active horizon state.
+    /// Does not include caller-reused per-plane segment buffers (those are
+    /// owned by the layer loop and may be `mem::take`n to a different size).
     pub fn active_memory_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
             + self.active_indices.capacity() * core::mem::size_of::<usize>()
@@ -275,11 +285,29 @@ impl ActiveSweepPlaneHorizon {
 
     /// Advances the sweep-plane to $z_{\text{mm}}$, updating the active triangle table and
     /// computing 2D intersection segments.
+    ///
+    /// The returned `segments` vec is freshly allocated each call. For the hot
+    /// layer loop, prefer [`advance_and_slice_into`] which reuses a caller-owned
+    /// buffer and eliminates the per-layer allocation.
     pub fn advance_and_slice(
         &mut self,
         sorted_triangles: &[QuantizedTriangleMicron],
         z_mm: f64,
     ) -> Vec<LineSegment2D> {
+        let mut out = Vec::with_capacity(self.active_indices.len());
+        self.advance_and_slice_into(sorted_triangles, z_mm, &mut out);
+        out
+    }
+
+    /// Like [`advance_and_slice`] but writes into a reusable caller-owned buffer,
+    /// avoiding the per-layer `Vec` allocation in the hot slice loop.
+    /// The buffer is cleared (not deallocated) before each plane.
+    pub fn advance_and_slice_into(
+        &mut self,
+        sorted_triangles: &[QuantizedTriangleMicron],
+        z_mm: f64,
+        out: &mut Vec<LineSegment2D>,
+    ) {
         let z_um = (z_mm * 1000.0) as u32;
 
         // 1. Evict triangles whose Z_max is below current sweep plane
@@ -305,14 +333,13 @@ impl ActiveSweepPlaneHorizon {
         }
 
         // 3. Intersect active triangles against z_mm
-        let mut segments = Vec::with_capacity(self.active_indices.len());
+        out.clear();
+        out.reserve(self.active_indices.len());
         for &idx in &self.active_indices {
             if let Some(seg) = intersect_triangle_at_z(&sorted_triangles[idx], z_mm) {
-                segments.push(seg);
+                out.push(seg);
             }
         }
-
-        segments
     }
 
     /// Advances the sweep plane and chains closed polygon contours.

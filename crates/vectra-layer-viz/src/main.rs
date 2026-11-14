@@ -82,7 +82,7 @@ fn main() {
         label: Some("viz"),
         required_features: wgpu::Features::empty(),
         required_limits: adapter.limits(),
-        memory_hints: wgpu::MemoryHints::default(),
+        memory_hints: wgpu::MemoryHints::PERFORMANCE,
         trace: wgpu::Trace::Off,
         experimental_features: Default::default(),
     }))

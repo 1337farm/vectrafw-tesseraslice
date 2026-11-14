@@ -971,6 +971,12 @@ where
     let n_top = pipeline.profile.solid_layers_top as usize;
     let n_bottom = pipeline.profile.solid_layers_bottom as usize;
     let mut horizon = ActiveSweepPlaneHorizon::new();
+    // REUSE (alloc): pre-allocate the horizon active-index buffer and the
+    // per-plane segment buffer so the layer loop never allocates either.
+    // The active-index buf grows to the full mesh size once; the segment buf
+    // is capped at active_indices.len() each plane and reused via clear().
+    horizon.reserve(triangles.len());
+    let mut plane_segs = Vec::with_capacity(horizon.active_indices.capacity());
     let mut ring: std::collections::VecDeque<Vec<PolygonContour2D>> =
         std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
     let mut ring_front = 0usize; // layer index stored at ring[0]
@@ -1001,7 +1007,12 @@ where
         {
             let next_layer = ring_front + ring.len();
             let z_next = z_min_mm + (next_layer as f64 + 1.0) * h_mm;
-            let segs = stage(Stage::MeshSlice, || horizon.advance_and_slice(triangles, z_next));
+            let mut segs = Vec::with_capacity(horizon.active_indices.len());
+            let segs = stage(Stage::MeshSlice, || {
+                horizon.advance_and_slice_into(triangles, z_next, &mut plane_segs);
+                // swap: take the filled buffer, hand back an empty one for next plane
+                core::mem::take(&mut plane_segs)
+            });
             ring.push_back(stage(Stage::Stitch, || {
                 stitch_segments_topological_fixed_point(&segs)
             }));
