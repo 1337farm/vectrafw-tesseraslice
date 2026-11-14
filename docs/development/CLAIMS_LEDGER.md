@@ -3926,3 +3926,13 @@ The generator gains more than the merge because its scanline segments are longer
 3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `generate_ironing_passes` (raster_angle 0, 10×10 mm square) → exactly 100 lines at y ≈ 100+(0.5+i)·0.1 (half-offset lattice, tol 2e-3 mm for the cos_f32² scale), serpentine +x/−x verified, width 0.10 / height 0.02 / z 10.0; `apply_time_budget` → 30 of 100 beads kept at L = 303 mm; `is_top_layer` ×5; `estimate_time_s(400) = 200`.
 **Finding (recorded)**: the exact model predicts 30 beads kept at L = 300 mm (⌊300/10⌋), but the real call keeps **29** — each real segment is 10·cos_f32(0)² ≈ 10.000072 mm, so 30 segments exceed the 300 mm budget by 2.2 µm. Same exact-vs-float boundary class as the CLAIM-298 f64 hazard; the bridge pins the off-boundary budget (A = 101 mm² → 30 kept in both models) and asserts the A = 100 boundary behavior explicitly. This closes the last recorded CLAIM-293 "ironing half-spacing offset convention" item as a genuine model bug, now fixed.
 **Depends**: CLAIM-288, CLAIM-293, CLAIM-297
+
+### CLAIM-300: SlicerTravel bridge round 8 — squared-Euclidean metric restatement, order-lock, real planner pins
+**Status**: CLAIMED
+**Date**: 2026-11-13
+**Author**: AUTO
+**Files**: `lean/SlicerTravel.lean` (distSq restatement + orderLocked/sharesOrderLock + pins), `lean/ContractDump.lean` + golden, `crates/vectra-cli/tests/lean_contract_bridge.rs` (`travel_planner_pins`), `docs/development/PLAN_2026-11-13_TRAVEL_BRIDGE.md`
+**Description**: Resolves the last recorded CLAIM-293 item "travel Manhattan-vs-Euclidean metric (convention, skipped)" as a **genuine model bug**: `travel_planner.rs` `dist_2d` is Euclidean while the Lean model used Manhattan. Restated to the exact µm² **squared-Euclidean** metric `distSq` (no Real/sqrt without Mathlib): every argmin decision is invariant under squaring, so NN decisions pin exactly; the 2-opt sum comparison is the one non-equivalent construct (squared metric conservative) — recorded convention. Also restated §4 order-lock to the real prefix semantics (`is_order_locked`/`shares_order_lock`: Skin::/Perimeter::/Bridge::) and pinned the real planner end-to-end: NN serpentine orientations, retraction/wipe accounting, locked Skin chain traversed whole.
+**Verification**: pending — VERIFIED addendum to follow with exit codes.
+**Depends**: CLAIM-288, CLAIM-293, CLAIM-299
+**Plan**: `docs/development/PLAN_2026-11-13_TRAVEL_BRIDGE.md`
