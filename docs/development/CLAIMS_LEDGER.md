@@ -4300,3 +4300,36 @@ core-only), corrected `SlicerBridging.lean` docstring, and
 `docs/development/LEAN_E2E_GAP_ANALYSIS.md`.
 
 Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
+
+**CLAIM-307 VERIFIED addendum (2026-11-14)**
+
+1. **Proof gap closed** (`lean/SlicerBridging.lean`, core-only, sorry-free):
+   `spanDetectedEdgesWithinOneCell` (leading detected edge late by `[0, ds)`,
+   trailing by `(0, ds]`) and `spanLengthErrorBounded`
+   (`(detected − true) ≤ ds ∧ (true − detected) < ds`) — both omega
+   corollaries of the per-cell transition hypotheses, probed in /tmp first.
+   The prose bound "overestimate < 2·ds" in the module docstring was **loose
+   and imprecise** and is now replaced by the precise statement: the emitted
+   span is a rightward SHIFT of the true void (trailing edge always extends
+   into solid — the anchor-deeper direction; leading edge may start up to one
+   cell later, inside the void), not a pure overestimate.
+2. **Root-cause document written**:
+   `docs/development/LEAN_E2E_GAP_ANALYSIS.md` — six root causes (no Lean→Rust
+   extraction path; core-only toolchain removes real analysis; the f64/IEEE-754
+   gap incl. the deterministic `cos_f32` quirk; the epsilon/degeneracy gap;
+   pipeline-composition gap; why the drift-alarm bridge is the tractable
+   substitute with its residual risk + 3 mitigations), a ranked list of what
+   full e2e would take (Mathlib/float formalization → refinement layer →
+   extraction → composed pipeline theorem), and the honest statement that the
+   bridge is test-time equivalence enforcement, not proof of the
+   implementation.
+3. **Ledger-hygiene finding, empirically verified**: CLAIM-305's "benchy md5
+   `24ca14d8…` byte-identical on HEAD" was measured against a `de58666`
+   (pre-CLAIM-304) baseline. Re-sliced benchy on current master (dev profile,
+   `slice` command, same pinned intent): md5 `ea0a39af6b1a737944a750fa61df4703`
+   — the CLAIM-304 output. Stale cross-reference between agents' entries, not
+   a code regression; noted in the gap doc.
+4. **Gates**: full `lake build` 0 errors (17 roots), `SlicerBridging` zero
+   sorry/admit; golden byte-unchanged (quantified theorems add no executable
+   pins); no Rust code touched (benchy md5 holds by construction);
+   `verify_suite` 6/6 (lib 384+29, bridge 8/8, formal 5/5 inside the batch).

@@ -22,10 +22,16 @@ sample step is DOUBLED from `spacing_mm / 2` to `spacing_mm` (keeping the
   most `len / 2` (the `max 2` floor guarantees the lattice never degenerates).
 * `transitionDetectedWithinOneCell`: a true solid-to-air transition strictly
   between two lattice points is detected at the LATER point, so the detected
-  position overshoots the truth by strictly less than one cell `ds` per side
-  — a span overestimates its void crossing by `< 2·ds`. Bridges therefore stay
-  anchored deeper inside solid; the sag penalty (δ ∝ L⁴) is bounded by that
-  overestimate (design-doc quality argument).
+  position overshoots the truth by strictly less than one cell `ds` per side.
+* `spanDetectedEdgesWithinOneCell` + `spanLengthErrorBounded` (CLAIM-307): the
+  composed span-level consequence, stated precisely: BOTH detected span edges
+  land within one cell to the RIGHT of the true void boundaries, so the
+  emitted span is a rightward SHIFT of the true void — its length errs by
+  ≤ `ds` upward and < `ds` downward (NOT a pure ≤ 2·ds overestimate; the
+  earlier prose bound was loose). The trailing (high-s) edge always extends
+  into solid — the conservative, anchor-deeper direction; the leading edge
+  may start up to one cell later, inside the void. The sag penalty (δ ∝ L⁴)
+  is bounded by the length error (design-doc quality argument).
 
 All units are milli-mm (Int) so every statement kernel-decides; the Rust side
 mirrors the formulas in f64 and is pinned by `lean_contract_bridge`.
@@ -80,6 +86,28 @@ theorem chord_ds_mul_bound (len s : Int) (hlen : 0 ≤ len) :
     far endpoint: overshoot strictly less than one pitch `ds` per side. -/
 theorem transitionDetectedWithinOneCell (sk t ds : Int) (hgt : sk < t)
     (_hle : t ≤ sk + ds) : sk + ds - t < ds := by
+  omega
+
+/-- Composed span-level bound (CLAIM-307): with the true void `(bl, br)`
+    sampled on the lattice (left transition in the cell `(sl, sl+ds]`, right
+    transition in the cell `[sr-ds, sr)`), BOTH detected span edges
+    (`sl+ds` and `sr`) land within one cell to the RIGHT of the true
+    boundaries: the leading edge is late by `[0, ds)`, the trailing edge by
+    `(0, ds]`. -/
+theorem spanDetectedEdgesWithinOneCell (sl sr bl br ds : Int)
+    (hsl : sl < bl) (hbl : bl ≤ sl + ds)
+    (hbr : sr - ds ≤ br) (hsr : br < sr) :
+    0 ≤ sl + ds - bl ∧ sl + ds - bl < ds ∧ 0 < sr - br ∧ sr - br ≤ ds := by
+  omega
+
+/-- Composed span-level length bound (CLAIM-307): the detected span length
+    `sr - sl - ds` errs against the true void length `br - bl` by at most one
+    cell — ≤ `ds` upward and < `ds` downward. The emitted span is a
+    rightward shift of the true void, not a pure overestimate. -/
+theorem spanLengthErrorBounded (sl sr bl br ds : Int)
+    (hsl : sl < bl) (hbl : bl ≤ sl + ds)
+    (hbr : sr - ds ≤ br) (hsr : br < sr) :
+    (sr - sl - ds) - (br - bl) ≤ ds ∧ (br - bl) - (sr - sl - ds) < ds := by
   omega
 
 /-- Executable pins (milli-mm): step formula, count formula incl. the
