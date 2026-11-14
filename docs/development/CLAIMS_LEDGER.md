@@ -3946,3 +3946,25 @@ The generator gains more than the merge because its scanline segments are longer
 3. `cargo test -p vectra-cli --test lean_contract_bridge`: debug `1 passed; 0 failed` AND release `1 passed; 0 failed`. Real calls: `plan_layer_travel_from` on a 4-bead 40 mm ladder from (5,−10) → exact NN order with nearest-endpoint orientations as-is/flipped/as-is/flipped (exact f64 tie at √125 resolved forward), optimized travel 120 mm vs initial 3·√1700 (real reduction), 3 retractions each with a wipe move (6 travel moves), 0 Z-hops, and the tour is 2-opt stable; 3 consecutive `Skin::Monotonic` beads form ONE chain unit preserving bead order and internal orientation (the real `is_order_locked`/`shares_order_lock` prefix semantics), followed by the free infill bead.
 **Finding (recorded)**: `eval_total_travel` counts every consecutive-bead gap INCLUDING chain-internal ones (2 × √125 inside the Skin chain) — the report's travel length is a bead-gap sum, not a unit-gap sum; retractions fire on chain-internal gaps too (3, not 1). Recorded as the report semantics. The 2-opt squared-metric conservatism (squared sum can miss Euclidean-accepted swaps) is documented in `SlicerTravel.lean` as the model convention. This closes the LAST recorded CLAIM-293 convention item — every Lean module now has either a verified bridge or an explicitly documented convention.
 **Depends**: CLAIM-288, CLAIM-293, CLAIM-299
+
+### CLAIM-301: verify-suite speed loop iteration 1 — batched cargo tests, isolated lean-profile target dir, step overlap
+
+**Status: CLAIMED (plan-first, 2026-11-13)**
+
+Owner directive: run the full scraping, time it, identify faster flows, test them,
+re-run until fastest, cycle on loop. Baseline measured: `./tools/verify_suite`
+default mode = 117.78s wall, 11/11 PASS.
+
+Root causes (measured):
+1. 5 slicer test bins linked SERIALLY (one cargo invocation each, 5.96–13.14s each
+   despite millisecond test bodies). Batch into one cargo invocation → parallel
+   linking (measured warm: 12.75s for all 5 + bridge).
+2. Perf gate `cargo run --features lean-profile` thrashes the shared cargo cache
+   (feature unification invalidates the plain-feature graph both ways; measured
+   49.73s in-suite vs 1.58s actual audit exec). Fix: isolated
+   `CARGO_TARGET_DIR=target/perf` + direct binary exec (warm rebuild 0.5s).
+3. Non-cargo steps (viewer 0.61s, HIL 0.07s, lean spec 2.25s) and the perf build
+   (separate cargo lock) can overlap the main cargo batch via threads.
+
+Plan: `docs/development/PLAN_2026-11-13_VERIFY_SUITE_SPEED.md`. Guards: no audited
+slicer code touched; gate semantics unchanged; --lib/--smoke/--slice preserved.
