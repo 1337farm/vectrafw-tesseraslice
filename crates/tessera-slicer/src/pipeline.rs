@@ -292,7 +292,7 @@ struct EdgeGrid {
 }
 
 impl EdgeGrid {
-    fn build(contours: &[PolygonContour2D]) -> Self {
+    fn collect_edges(contours: &[PolygonContour2D]) -> (Vec<([f64; 2], [f64; 2])>, f64, f64) {
         let mut edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
         for c in contours {
@@ -310,6 +310,11 @@ impl EdgeGrid {
                 edges.push((a, b));
             }
         }
+        (edges, min_y, max_y)
+    }
+
+    fn build(contours: &[PolygonContour2D]) -> Self {
+        let (edges, min_y, max_y) = Self::collect_edges(contours);
         if edges.is_empty() {
             return Self {
                 edges,
@@ -318,8 +323,33 @@ impl EdgeGrid {
                 band_h: 1.0,
             };
         }
-        // At least 1 mm, and never more than ~512 bands so tall models stay cheap.
-        let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+        // CLAIM-326: the band height is FREE — any band_h > 0 is bit-identical,
+        // because the query band is a superset of the predicate-true edges
+        // (floor-division monotonicity; Lean `band_covers_near_edge` +
+        // `banded_parity_eq`) and every banded edge is re-tested with the exact
+        // per-edge predicate. So drop the old 1 mm floor and target ~1024
+        // bands, but cap registrations at ~16 per edge on average so contours
+        // with a few very long edges do not get copied into thousands of bands.
+        let span = max_y - min_y;
+        let total_span: f64 = edges
+            .iter()
+            .map(|(a, b)| a[1].max(b[1]) - a[1].min(b[1]))
+            .sum();
+        let reg_cap = if total_span > 0.0 {
+            total_span / (16.0 * edges.len() as f64)
+        } else {
+            f64::MAX
+        };
+        let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
+        Self::build_with_band_h(edges, min_y, max_y, band_h)
+    }
+
+    fn build_with_band_h(
+        edges: Vec<([f64; 2], [f64; 2])>,
+        min_y: f64,
+        max_y: f64,
+        band_h: f64,
+    ) -> Self {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
         let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
         for (i, (a, b)) in edges.iter().enumerate() {
@@ -366,6 +396,7 @@ impl EdgeGrid {
 
 /// One directed contour edge in `point_in_polygon_vertices` orientation
 /// (`(xi, yi) = pts[i]`, `(xj, yj) = pts[i-1]`, wrapping) plus its contour.
+#[derive(Clone, Copy)]
 struct ParityEdge {
     xi: f64,
     yi: f64,
@@ -418,7 +449,9 @@ struct ParityIndex {
 }
 
 impl ParityIndex {
-    fn build(contours: &[PolygonContour2D], pad: f64) -> Self {
+    fn collect(
+        contours: &[PolygonContour2D],
+    ) -> (Vec<ParityEdge>, Vec<ContourBounds>, f64, f64) {
         let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
         let mut edges: Vec<ParityEdge> = Vec::new();
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
@@ -447,6 +480,11 @@ impl ParityIndex {
                 });
             }
         }
+        (edges, bounds, min_y, max_y)
+    }
+
+    fn build(contours: &[PolygonContour2D], pad: f64) -> Self {
+        let (edges, bounds, min_y, max_y) = Self::collect(contours);
         if edges.is_empty() {
             return Self {
                 edges,
@@ -457,16 +495,41 @@ impl ParityIndex {
                 pad,
             };
         }
-        // Same band geometry as `EdgeGrid`: at least 1 mm, at most ~512 bands.
-        let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
-        debug_assert!(pad < band_h, "pad must stay below one band height");
+        // CLAIM-326: band height is free (any band_h > 0 is bit-identical —
+        // the pad-expanded insertion range plus the monotone clamped query
+        // index guarantee the query band contains every edge within `pad` in
+        // Y of the query, for ANY pad and band_h; Lean `band_covers_near_edge`).
+        // Target ~1024 bands, capped so registrations stay <= ~16 per edge
+        // (each edge is registered in (span + 2*pad)/band_h + 1 bands).
+        let span = max_y - min_y;
+        let total_span: f64 = edges
+            .iter()
+            .map(|e| e.yi.max(e.yj) - e.yi.min(e.yj) + 2.0 * pad)
+            .sum();
+        let reg_cap = if total_span > 0.0 {
+            total_span / (16.0 * edges.len() as f64)
+        } else {
+            f64::MAX
+        };
+        let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
+        Self::build_with_band_h(edges, bounds, min_y, max_y, band_h, pad)
+    }
+
+    fn build_with_band_h(
+        edges: Vec<ParityEdge>,
+        bounds: Vec<ContourBounds>,
+        min_y: f64,
+        max_y: f64,
+        band_h: f64,
+        pad: f64,
+    ) -> Self {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
         let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
         for (i, e) in edges.iter().enumerate() {
             // Pad-expanded Y span: any edge within `pad` in Y of a query point
             // lands in that point's band. Both the insertion range and the
             // query index clamp to [0, band_count-1] the same monotone way,
-            // so the invariant survives clamping (pad < band_h).
+            // so the invariant survives clamping for any pad, band_h > 0.
             let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
             for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
@@ -535,6 +598,59 @@ impl ParityIndex {
             return false;
         }
         !near_boundary
+    }
+
+    /// CLAIM-326: bit-identical to `SolidRegion::near_void_boundary`'s per-contour
+    /// scan (`c.vertices.len() >= 3 && bounds.contains(p, eps) &&
+    /// min_dist_sq_to_polygon_boundary(p, &c.vertices) <= eps*eps`), restricted to
+    /// the `voids` contours when given. Each edge's distance uses the identical
+    /// per-edge branch of `min_dist_sq_to_polygon_boundary` with the forward edge
+    /// `(pts[ci-1], pts[ci])` = `(xj, yj) -> (xi, yi)`; an edge outside the query
+    /// band is more than `pad` away in Y, hence its d2 > pad^2 >= eps^2, so it
+    /// cannot satisfy the `<= eps_sq` test (Lean `banded_any_eq`).
+    ///
+    /// Requires `eps <= self.pad`.
+    fn near_void_boundary(&self, p: [f64; 2], eps: f64, voids: Option<&[usize]>) -> bool {
+        if self.bands.is_empty() {
+            return false;
+        }
+        let (px, py) = (p[0], p[1]);
+        let last = self.bands.len() as isize - 1;
+        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let eps_sq = eps * eps;
+        for &idx in &self.bands[band] {
+            let e = &self.edges[idx as usize];
+            // `near_void_boundary` only considers contours with >= 3 vertices.
+            if !e.counted {
+                continue;
+            }
+            if let Some(vs) = voids {
+                if !vs.contains(&(e.ci as usize)) {
+                    continue;
+                }
+            }
+            let b = &self.bounds[e.ci as usize];
+            if !b.contains(p, eps) {
+                continue;
+            }
+            // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
+            // (polygon_clipper.rs:1029-1042) with p1 = (xj, yj), p2 = (xi, yi).
+            let dx = e.xi - e.xj;
+            let dy = e.yi - e.yj;
+            let len2 = dx * dx + dy * dy;
+            let d2 = if len2 < 1e-12 {
+                (px - e.xj) * (px - e.xj) + (py - e.yj) * (py - e.yj)
+            } else {
+                let t = (((px - e.xj) * dx + (py - e.yj) * dy) / len2).clamp(0.0, 1.0);
+                let qx = e.xj + t * dx;
+                let qy = e.yj + t * dy;
+                (px - qx) * (px - qx) + (py - qy) * (py - qy)
+            };
+            if d2 <= eps_sq {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -630,19 +746,14 @@ impl<'a> SolidRegion<'a> {
     }
 
     /// True when `p` lies within the boundary band of a void contour.
+    ///
+    /// CLAIM-326: routed through the banded `parity` index — bit-identical to the
+    /// old per-contour `min_dist_sq_to_polygon_boundary` scan (pinned by
+    /// `test_fine_bands_match_full_scan`), but O(edges in band) per query.
+    /// `SOLID_BOUNDARY_EPS_MM <= GENERATING_PASS_CLEARANCE_MM` (= `parity.pad`).
     fn near_void_boundary(&self, p: [f64; 2]) -> bool {
-        let eps_sq = SOLID_BOUNDARY_EPS_MM * SOLID_BOUNDARY_EPS_MM;
-        let mut check = |i: usize| -> bool {
-            let c = &self.contours[i];
-            let b = &self.bounds[i];
-            c.vertices.len() >= 3
-                && b.contains(p, SOLID_BOUNDARY_EPS_MM)
-                && min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) <= eps_sq
-        };
-        match &self.band {
-            Some(indices) => indices.iter().any(|&i| check(i)),
-            None => (0..self.contours.len()).any(&mut check),
-        }
+        self.parity
+            .near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, self.band.as_deref())
     }
 
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge.
@@ -5622,6 +5733,227 @@ mod tests {
                     want,
                     "2-vertex contour mismatch at {p:?}"
                 );
+            }
+        }
+    }
+
+    /// CLAIM-326 pin: band granularity is free. For ANY band_h > 0 the banded
+    /// indexes answer bit-identically, because the query band is a superset of
+    /// the predicate-true edges (monotone floor division + monotone clamping)
+    /// and every banded edge is re-tested with the exact per-edge predicate.
+    /// Pins: fine production bands vs the old 1 mm bands vs a single band vs
+    /// the un-banded full scan, for EdgeGrid::inside, ParityIndex parity +
+    /// distance, and the banded near_void_boundary vs the per-contour scan.
+    #[test]
+    fn test_fine_bands_match_full_scan() {
+        let mut star_pts: Vec<[f64; 2]> = Vec::new();
+        for i in 0..24 {
+            let a = core::f64::consts::TAU * i as f64 / 24.0;
+            let r = if i % 2 == 0 { 8.0 } else { 4.0 };
+            star_pts.push([30.0 + r * a.cos(), 30.0 + r * a.sin()]);
+        }
+        let star = PolygonContour2D {
+            signed_area_mm2: PolygonContour2D::compute_signed_area(&star_pts),
+            vertices: star_pts,
+        };
+        let degenerate = PolygonContour2D {
+            signed_area_mm2: 0.0,
+            vertices: vec![[100.0, 100.0], [101.0, 100.5]],
+        };
+        let contours: Vec<PolygonContour2D> = vec![
+            ccw_rect(0.0, 0.0, 40.0, 40.0),
+            ccw_rect(10.0, 10.0, 20.0, 20.0),
+            ccw_rect(12.0, 12.0, 18.0, 18.0),
+            star,
+            degenerate,
+        ];
+
+        // --- EdgeGrid: fine vs coarse (1 mm) vs single-band vs full scan. ---
+        let (edges, min_y, max_y) = EdgeGrid::collect_edges(&contours);
+        let fine = EdgeGrid::build(&contours);
+        let coarse = EdgeGrid::build_with_band_h(edges.clone(), min_y, max_y, 1.0);
+        let single = EdgeGrid::build_with_band_h(edges.clone(), min_y, max_y, max_y - min_y);
+        // Full scan replicating `inside`'s exact per-edge predicate over all edges.
+        let full = |p: [f64; 2]| -> bool {
+            let mut crossings = 0usize;
+            for &(a, b) in &edges {
+                if (a[1] > p[1]) != (b[1] > p[1]) {
+                    let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                    if x > p[0] {
+                        crossings += 1;
+                    }
+                }
+            }
+            crossings % 2 == 1
+        };
+        let mut in_cnt = 0usize;
+        for iy in 0..=120 {
+            for ix in 0..=120 {
+                let p = [-3.0 + ix as f64 * 0.37, -3.0 + iy as f64 * 0.37];
+                let want = full(p);
+                assert_eq!(fine.inside(p), want, "fine EdgeGrid mismatch at {p:?}");
+                assert_eq!(coarse.inside(p), want, "coarse EdgeGrid mismatch at {p:?}");
+                assert_eq!(single.inside(p), want, "single-band EdgeGrid mismatch at {p:?}");
+                if want {
+                    in_cnt += 1;
+                }
+            }
+        }
+        for &p in &[
+            [0.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 15.0],
+            [20.0, 20.0],
+            [15.0, 10.0],
+            [30.0, 30.0],
+            [38.0, 30.0],
+            [-3.0, -3.0],
+            [44.0, 44.0],
+        ] {
+            assert_eq!(fine.inside(p), full(p), "edge point {p:?}");
+            assert_eq!(coarse.inside(p), full(p), "edge point coarse {p:?}");
+            assert_eq!(single.inside(p), full(p), "edge point single {p:?}");
+        }
+        assert!(in_cnt > 2_000, "grid must exercise inside: {in_cnt}");
+
+        // --- ParityIndex: fine vs coarse vs single-band parity+distance. ---
+        let (pedges, pbounds, pmin_y, pmax_y) = ParityIndex::collect(&contours);
+        let pad = GENERATING_PASS_CLEARANCE_MM;
+        let fine_p = ParityIndex::build(&contours, pad);
+        let coarse_p = ParityIndex::build_with_band_h(pedges.clone(), pbounds.clone(), pmin_y, pmax_y, 1.0, pad);
+        let single_p =
+            ParityIndex::build_with_band_h(pedges.clone(), pbounds.clone(), pmin_y, pmax_y, pmax_y - pmin_y, pad);
+        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+        // Full-scan reference: the `clearly_outside_solid` closure body.
+        let full_ref = |p: [f64; 2], clearance_mm: f64| -> bool {
+            let limit_sq = clearance_mm * clearance_mm;
+            let mut depth = 0usize;
+            for (i, c) in contours.iter().enumerate() {
+                if bounds[i].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices) {
+                    depth += 1;
+                }
+            }
+            if depth % 2 == 1 {
+                return false;
+            }
+            let near = contours.iter().enumerate().any(|(i, c)| {
+                bounds[i].contains(p, clearance_mm)
+                    && min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) < limit_sq
+            });
+            !near
+        };
+        // Old per-contour near_void_boundary reference (len>=3, <= eps_sq).
+        let nv_ref = |p: [f64; 2], voids: Option<&[usize]>| -> bool {
+            let eps_sq = SOLID_BOUNDARY_EPS_MM * SOLID_BOUNDARY_EPS_MM;
+            let check = |i: usize| -> bool {
+                let c = &contours[i];
+                c.vertices.len() >= 3
+                    && bounds[i].contains(p, SOLID_BOUNDARY_EPS_MM)
+                    && min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) <= eps_sq
+            };
+            match voids {
+                Some(vs) => vs.iter().any(|&i| check(i)),
+                None => (0..contours.len()).any(check),
+            }
+        };
+        let voids: Vec<usize> = vec![1]; // the hole contour
+        let mut nv_cnt = 0usize;
+        for iy in 0..=120 {
+            for ix in 0..=120 {
+                let p = [-3.0 + ix as f64 * 0.37, -3.0 + iy as f64 * 0.37];
+                for &cl in &[0.0_f64, 0.05] {
+                    let want = full_ref(p, cl);
+                    assert_eq!(fine_p.clearly_outside_solid(p, cl), want, "fine parity {p:?} cl {cl}");
+                    assert_eq!(coarse_p.clearly_outside_solid(p, cl), want, "coarse parity {p:?} cl {cl}");
+                    assert_eq!(single_p.clearly_outside_solid(p, cl), want, "single parity {p:?} cl {cl}");
+                }
+                for vs in [None, Some(&voids[..])] {
+                    let want = nv_ref(p, vs);
+                    assert_eq!(
+                        fine_p.near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, vs),
+                        want,
+                        "fine near_void {p:?} voids {vs:?}"
+                    );
+                    assert_eq!(
+                        coarse_p.near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, vs),
+                        want,
+                        "coarse near_void {p:?} voids {vs:?}"
+                    );
+                    assert_eq!(
+                        single_p.near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, vs),
+                        want,
+                        "single near_void {p:?} voids {vs:?}"
+                    );
+                    if want {
+                        nv_cnt += 1;
+                    }
+                }
+            }
+        }
+        // Points at exactly eps = 0.02 from the hole boundary pin the `<=`
+        // comparison at d2 == eps_sq (d2 = 0.02^2 exactly on axis-aligned
+        // edges); points on the boundary pin d2 == 0.
+        let mut edge_pts: Vec<[f64; 2]> = vec![
+            [0.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 15.0],
+            [20.0, 20.0],
+            [10.0, 10.0],
+            [19.98, 15.0],
+            [20.02, 15.0],
+            [9.98, 15.0],
+            [10.02, 15.0],
+            [15.0, 9.98],
+            [15.0, 10.02],
+            [15.0, 19.98],
+            [15.0, 20.02],
+            [12.0, 15.0],
+            [18.0, 18.0],
+            [30.0, 30.0],
+            [100.0, 100.0],
+            [-3.0, 20.0],
+            [44.0, 44.0],
+        ];
+        // Dense ring around the hole at radius eps (exercises the `<=` at the
+        // exact eps boundary from many angles).
+        for k in 0..64 {
+            let a = core::f64::consts::TAU * k as f64 / 64.0;
+            edge_pts.push([15.0 + 5.0 * a.cos() + 0.02 * a.cos(), 15.0 + 5.0 * a.sin() + 0.02 * a.sin()]);
+            edge_pts.push([15.0 + 5.0 * a.cos() - 0.02 * a.cos(), 15.0 + 5.0 * a.sin() - 0.02 * a.sin()]);
+        }
+        for &p in &edge_pts {
+            for &cl in &[0.0_f64, 0.05] {
+                assert_eq!(fine_p.clearly_outside_solid(p, cl), full_ref(p, cl), "edge pt {p:?}");
+                assert_eq!(coarse_p.clearly_outside_solid(p, cl), full_ref(p, cl), "edge pt coarse {p:?}");
+                assert_eq!(single_p.clearly_outside_solid(p, cl), full_ref(p, cl), "edge pt single {p:?}");
+            }
+            for vs in [None, Some(&voids[..])] {
+                assert_eq!(
+                    fine_p.near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, vs),
+                    nv_ref(p, vs),
+                    "edge pt nv {p:?} {vs:?}"
+                );
+                assert_eq!(
+                    coarse_p.near_void_boundary(p, SOLID_BOUNDARY_EPS_MM, vs),
+                    nv_ref(p, vs),
+                    "edge pt nv coarse {p:?} {vs:?}"
+                );
+            }
+        }
+        assert!(nv_cnt + 64 > 50, "grid must exercise the void band: {nv_cnt}");
+
+        // SolidRegion end-to-end: contains() with the void band honoured
+        // (voids = odd-depth contours = [1], matching `voids` above).
+        let depths = [0usize, 1, 2, 0, 0];
+        let region = SolidRegion::with_nesting(&contours, &depths);
+        for iy in 0..=60 {
+            for ix in 0..=60 {
+                let p = [8.0 + ix as f64 * 0.21, 8.0 + iy as f64 * 0.21];
+                // Reference contains: EdgeGrid full-scan parity, else void band.
+                let parity = full(p);
+                let want = parity || nv_ref(p, Some(&[1]));
+                assert_eq!(region.contains(p, true), want, "contains {p:?}");
+                assert_eq!(region.contains(p, false), parity, "contains no-band {p:?}");
             }
         }
     }

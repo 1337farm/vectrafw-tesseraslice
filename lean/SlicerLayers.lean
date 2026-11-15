@@ -205,4 +205,42 @@ theorem banded_any_eq {α : Type} (xs : List α) (p band : α → Bool)
 theorem bandIdx_pin : bandIdx 4 100 108 = 2 := by
   decide
 
+/-! ### Band-granularity irrelevance (CLAIM-326)
+
+`EdgeGrid`/`ParityIndex` (`pipeline.rs`) now pick the band height freely
+(~1024 bands, registration-capped) instead of a fixed 1 mm floor. Any
+`band_h > 0` is bit-identical: both bandings are supersets of the
+predicate-true edges, and superset parity/any equals the full-scan answer
+(`banded_parity_eq`, `banded_any_eq`), so the two bandings agree with each
+other by transitivity.
+-/
+
+/-- Two different bandings of the same edge list give the same crossing
+parity — the veto's depth test is independent of the band height. -/
+theorem banded_parity_eq_two_bands {α : Type} (xs : List α) (p b1 b2 : α → Bool)
+    (h1 : ∀ x, p x → b1 x) (h2 : ∀ x, p x → b2 x) :
+    (xs.filter (fun x => b1 x && p x)).length % 2 =
+    (xs.filter (fun x => b2 x && p x)).length % 2 := by
+  rw [banded_parity_eq xs p b1 h1, banded_parity_eq xs p b2 h2]
+
+/-- Two different bandings give the same `any` — the boundary-distance test
+(`d2 <= eps_sq` / `d2 < limit_sq`) is independent of the band height. -/
+theorem banded_any_eq_two_bands {α : Type} (xs : List α) (p b1 b2 : α → Bool)
+    (h1 : ∀ x, p x → b1 x) (h2 : ∀ x, p x → b2 x) :
+    (xs.filter (fun x => b1 x && p x)).any p = (xs.filter (fun x => b2 x && p x)).any p := by
+  rw [banded_any_eq xs p b1 h1, banded_any_eq xs p b2 h2]
+
+/-- Y-gap squared inequality behind the pad expansion: an edge more than `pad`
+Y away from the query has `d2 ≥ dy² > pad² ≥ eps²` (dy, eps, pad in µm), so it
+cannot fire the distance test at clearance `eps ≤ pad`. -/
+theorem ygap_sq_gt {dy eps pad : Nat} (h1 : pad < dy) (h3 : eps ≤ pad) :
+    eps * eps < dy * dy := by
+  have hlt : eps < dy := Nat.lt_of_le_of_lt h3 h1
+  rw [Nat.mul_self_lt_mul_self_iff]
+  exact hlt
+
+/-- Numeric pin: eps = 20 µm, pad = 50 µm, dy = 51 µm → 400 < 2601. -/
+theorem ygap_sq_pin : ygap_sq_gt (dy := 51) (eps := 20) (pad := 50) (by decide) (by decide) =
+    (by decide : 20 * 20 < 51 * 51) := rfl
+
 end TesseraSliceSpec
