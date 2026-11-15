@@ -11,7 +11,10 @@ python3 tools/serve.py         # serve the repo root on :8081 + slice API for th
 
 The push gate's Rust dependency is app-local: `tools/install-rust.sh` installs a
 pinned toolchain (1.100.0, minimal profile) under `tools/rust/` when no system
-`cargo` exists, and `tools/validate.sh` picks it up automatically. Chromium's
+`cargo` exists, and `tools/validate.sh` picks it up automatically. Rust does not
+publish rustup/toolchain binaries on GitHub (its releases are source-only); to
+use a GitHub-hosted mirror, set `RUSTUP_INIT_URL` (+ `RUSTUP_INIT_SHA256`) and,
+if it serves toolchains too, `RUSTUP_DIST_SERVER`. Chromium's
 native libraries are fetched by `tools/fetch_chromium_libs.py` when `apt-get` is
 unavailable: it reads the Ubuntu Packages index directly and unpacks the `.debs`
 into `tools/chromium-libs/root/`, so no root or apt lists are required.
