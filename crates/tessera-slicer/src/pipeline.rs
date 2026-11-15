@@ -362,6 +362,159 @@ impl EdgeGrid {
     }
 }
 
+/// One directed contour edge in `point_in_polygon_vertices` orientation
+/// (`(xi, yi) = pts[i]`, `(xj, yj) = pts[i-1]`, wrapping) plus its contour.
+struct ParityEdge {
+    xi: f64,
+    yi: f64,
+    xj: f64,
+    yj: f64,
+    ci: u32,
+    /// `true` when the owning contour has >= 3 vertices — the only case where
+    /// `point_in_polygon_vertices` counts crossings at all.
+    counted: bool,
+}
+
+/// Y-banded exact-PNPOLY parity + boundary-distance index over all of a
+/// layer's contours (CLAIM-319).
+///
+/// `bead_inside_solid_with_bounds` re-scans every contour vertex for every
+/// bead sample point (a full PNPOLY scan plus a full boundary-distance scan).
+/// This index buckets edges by Y band so a query touches only the edges whose
+/// (pad-expanded) Y span covers the query, turning the veto from
+/// O(samples x total vertices) into O(samples x edges in band).
+///
+/// Bit-identity with the un-banded reference — pinned by
+/// `test_parity_index_matches_full_scan` — rests on:
+/// 1. Edges are stored in the exact `point_in_polygon_vertices` orientation
+///    and evaluated with the identical expression
+///    `(xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi`, so each edge
+///    contributes the same crossing as the full scan.
+/// 2. An edge can satisfy `(yi > py) != (yj > py)` only when
+///    `min(yi,yj) <= py <= max(yi,yj)`, i.e. it lies within `pad` (>= 0) of
+///    `py` in Y; bands are inserted with a `pad` expansion, so the query band
+///    always contains every predicate-true edge (floor-band monotonicity,
+///    Lean `band_covers_near_edge` + `banded_parity_eq` in
+///    `lean/SlicerLayers.lean`). Parity over a superset that re-tests the
+///    exact predicate equals parity over the full edge list.
+/// 3. The boundary-distance query uses the identical per-edge formula of
+///    `min_dist_sq_to_polygon_boundary` with `p1 = (xj, yj)`, `p2 = (xi, yi)`
+///    (the forward edge `(pts[i-1], pts[i])`). An edge outside the query band
+///    is more than `pad` away in Y, hence more than `clearance <= pad` away in
+///    2D, so its `d2 > limit_sq` and it cannot flip the strict `< limit_sq`
+///    comparison (Lean `banded_any_eq`).
+struct ParityIndex {
+    edges: Vec<ParityEdge>,
+    bounds: Vec<ContourBounds>,
+    bands: Vec<Vec<u32>>,
+    min_y: f64,
+    band_h: f64,
+    /// Y-expansion used at band-insertion time; queries with
+    /// `clearance_mm <= pad` are exact on the index (the caller falls back to
+    /// the full scan otherwise).
+    pad: f64,
+}
+
+impl ParityIndex {
+    fn build(contours: &[PolygonContour2D], pad: f64) -> Self {
+        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+        let mut edges: Vec<ParityEdge> = Vec::new();
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for (ci, c) in contours.iter().enumerate() {
+            let n = c.vertices.len();
+            if n < 2 {
+                // `min_dist_sq_to_polygon_boundary` returns MAX for n < 2 and
+                // `point_in_polygon_vertices` returns false for n < 3: such
+                // contours contribute nothing to a full scan, so store nothing.
+                continue;
+            }
+            let counted = n >= 3;
+            for i in 0..n {
+                let (xi, yi) = (c.vertices[i][0], c.vertices[i][1]);
+                let j = if i == 0 { n - 1 } else { i - 1 };
+                let (xj, yj) = (c.vertices[j][0], c.vertices[j][1]);
+                min_y = min_y.min(yi).min(yj);
+                max_y = max_y.max(yi).max(yj);
+                edges.push(ParityEdge { xi, yi, xj, yj, ci: ci as u32, counted });
+            }
+        }
+        if edges.is_empty() {
+            return Self { edges, bounds, bands: Vec::new(), min_y: 0.0, band_h: 1.0, pad };
+        }
+        // Same band geometry as `EdgeGrid`: at least 1 mm, at most ~512 bands.
+        let band_h = (1.0_f64).max((max_y - min_y) / 512.0);
+        debug_assert!(pad < band_h, "pad must stay below one band height");
+        let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
+        for (i, e) in edges.iter().enumerate() {
+            // Pad-expanded Y span: any edge within `pad` in Y of a query point
+            // lands in that point's band. Both the insertion range and the
+            // query index clamp to [0, band_count-1] the same monotone way,
+            // so the invariant survives clamping (pad < band_h).
+            let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
+            for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
+                band.push(i as u32);
+            }
+        }
+        Self { edges, bounds, bands, min_y, band_h, pad }
+    }
+
+    /// Bit-identical to the `clearly_outside_solid` closure of
+    /// `bead_inside_solid_with_bounds` on the same contours: odd crossing
+    /// parity => not outside; otherwise outside unless some contour edge lies
+    /// within `clearance_mm` of the point.
+    ///
+    /// Requires `clearance_mm <= self.pad`.
+    fn clearly_outside_solid(&self, p: [f64; 2], clearance_mm: f64) -> bool {
+        let (px, py) = (p[0], p[1]);
+        if self.bands.is_empty() {
+            // No stored edge: the full scan finds depth 0 (even) and min-dist
+            // MAX, i.e. clearly outside.
+            return true;
+        }
+        let last = self.bands.len() as isize - 1;
+        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        let limit_sq = clearance_mm * clearance_mm;
+        let mut crossings = 0usize;
+        let mut near_boundary = false;
+        for &idx in &self.bands[band] {
+            let e = &self.edges[idx as usize];
+            let b = &self.bounds[e.ci as usize];
+            if e.counted && b.contains(p, 0.0) {
+                // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
+                let intersect = ((e.yi > py) != (e.yj > py))
+                    && (px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi);
+                if intersect {
+                    crossings += 1;
+                }
+            }
+            if b.contains(p, clearance_mm) {
+                // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
+                // (polygon_clipper.rs:1029-1042) with p1 = (xj, yj), p2 = (xi, yi).
+                let dx = e.xi - e.xj;
+                let dy = e.yi - e.yj;
+                let len2 = dx * dx + dy * dy;
+                let d2 = if len2 < 1e-12 {
+                    (px - e.xj) * (px - e.xj) + (py - e.yj) * (py - e.yj)
+                } else {
+                    let t = (((px - e.xj) * dx + (py - e.yj) * dy) / len2).clamp(0.0, 1.0);
+                    let qx = e.xj + t * dx;
+                    let qy = e.yj + t * dy;
+                    (px - qx) * (px - qx) + (py - qy) * (py - qy)
+                };
+                if d2 < limit_sq {
+                    near_boundary = true;
+                }
+            }
+        }
+        if crossings % 2 == 1 {
+            return false;
+        }
+        !near_boundary
+    }
+}
+
 /// Precomputed point location for one slice plane's cross-section.
 ///
 /// Built once per layer. The original implementation re-scanned every contour
@@ -373,6 +526,9 @@ pub(crate) struct SolidRegion<'a> {
     contours: &'a [PolygonContour2D],
     bounds: Vec<ContourBounds>,
     grid: EdgeGrid,
+    /// Y-banded parity/boundary-distance index for the BROKEN-005 whole-bead
+    /// veto (CLAIM-319); built once per region.
+    parity: ParityIndex,
     /// Contours whose boundary band must be honoured (the voids). `None` means the
     /// nesting depth is unknown, so every contour is considered.
     band: Option<Vec<usize>>,
@@ -386,6 +542,7 @@ impl<'a> SolidRegion<'a> {
             contours,
             bounds,
             grid: EdgeGrid::build(contours),
+            parity: ParityIndex::build(contours, GENERATING_PASS_CLEARANCE_MM),
             band: None,
         }
     }
@@ -402,8 +559,40 @@ impl<'a> SolidRegion<'a> {
             contours,
             bounds,
             grid: EdgeGrid::build(contours),
+            parity: ParityIndex::build(contours, GENERATING_PASS_CLEARANCE_MM),
             band: Some(band),
         }
+    }
+
+    /// Whole-bead veto on the banded index (CLAIM-319). Bit-identical to the
+    /// free `bead_inside_solid_with_bounds` on the same contours: uses the
+    /// `parity` index when `clearance_mm <= pad`, else falls back to the full
+    /// scan (pinned by `test_parity_index_matches_full_scan`).
+    fn bead_inside_solid(&self, bead: &ExtrusionBeadComponent, clearance_mm: f64) -> bool {
+        if generating_pass_role_exempt(bead.role_tag) {
+            return true;
+        }
+        if self.contours.is_empty() || bead.vertices.len() < 2 {
+            return true;
+        }
+        if clearance_mm > self.parity.pad {
+            return bead_inside_solid_with_bounds(bead, self.contours, &self.bounds, clearance_mm);
+        }
+        for w in bead.vertices.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+                continue;
+            }
+            if self.parity.clearly_outside_solid([a.x, a.y], clearance_mm)
+                || self.parity.clearly_outside_solid([b.x, b.y], clearance_mm)
+                || self
+                    .parity
+                    .clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)], clearance_mm)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// Even-odd cross-section test: odd containment depth is solid, even is void.
@@ -1077,9 +1266,9 @@ impl TesseraStreamingPipeline {
         world: &mut SliceWorld,
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
-        contours: &[PolygonContour2D],
+        region: &SolidRegion<'_>,
     ) -> bool {
-        if bead_inside_solid(&bead, contours, GENERATING_PASS_CLEARANCE_MM) {
+        if region.bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM) {
             world.spawn_perimeter(meta, bead);
             true
         } else {
@@ -1087,15 +1276,17 @@ impl TesseraStreamingPipeline {
         }
     }
 
-    fn spawn_bead_if_inside_solid_with_bounds(
+    /// Same veto as `spawn_bead_if_inside_solid`, but routed through the
+    /// region's pre-built banded parity index (CLAIM-319) and counted under
+    /// the `BeadClip` profiling stage.
+    fn spawn_bead_if_inside_solid_in_region(
         world: &mut SliceWorld,
         meta: PerimeterLoopComponent,
         bead: ExtrusionBeadComponent,
-        contours: &[PolygonContour2D],
-        bounds: &[ContourBounds],
+        region: &SolidRegion<'_>,
     ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
-            if bead_inside_solid_with_bounds(&bead, contours, bounds, GENERATING_PASS_CLEARANCE_MM) {
+            if region.bead_inside_solid(&bead, GENERATING_PASS_CLEARANCE_MM) {
                 world.spawn_perimeter(meta, bead);
                 true
             } else {
@@ -2501,12 +2692,11 @@ impl TesseraStreamingPipeline {
                                     has_upper_neighbor: (layer_index + 1) < total_layers,
                                     has_lower_neighbor: layer_index > 0,
                                 };
-                                Self::spawn_bead_if_inside_solid_with_bounds(
+                                Self::spawn_bead_if_inside_solid_in_region(
                                     &mut self.world,
                                     meta,
                                     bead,
-                                    contours,
-                                    &wall_clip_region.bounds,
+                                    &wall_clip_region,
                                 );
                             }
                         }
@@ -2530,12 +2720,11 @@ impl TesseraStreamingPipeline {
                             };
                             // BROKEN-005: veto anchored-overshoot strays; the bead is
                             // kept whole or dropped (never trimmed here).
-                            Self::spawn_bead_if_inside_solid_with_bounds(
+                            Self::spawn_bead_if_inside_solid_in_region(
                                 &mut self.world,
                                 meta,
                                 bead,
-                                contours,
-                                &wall_clip_region.bounds,
+                                &wall_clip_region,
                             );
                         }
                     }
@@ -2625,7 +2814,7 @@ impl TesseraStreamingPipeline {
                         }
                     }
                     // BROKEN-005 gate: `Support::` is exempt and passes through.
-                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, contours);
+                    Self::spawn_bead_if_inside_solid(&mut self.world,meta, bead, &wall_clip_region);
                 }
             } else {
                 support_pass.generate_organic_tree_support_branches(
@@ -2808,12 +2997,11 @@ impl TesseraStreamingPipeline {
                         has_lower_neighbor: true,
                     };
                     // BROKEN-005: veto ironing passes that leave the solid.
-                    Self::spawn_bead_if_inside_solid_with_bounds(
+                    Self::spawn_bead_if_inside_solid_in_region(
                         &mut self.world,
                         meta,
                         bead,
-                        contours,
-                        &wall_clip_region.bounds,
+                        &wall_clip_region,
                     );
                 }
             }
@@ -5043,5 +5231,192 @@ mod tests {
             &contours,
             GENERATING_PASS_CLEARANCE_MM
         ));
+    }
+
+    /// CLAIM-319 pin: the banded `ParityIndex` answers the whole-bead veto
+    /// bit-identically to the full per-contour PNPOLY + boundary-distance scan
+    /// of `bead_inside_solid_with_bounds`, on nested contours (outer hull,
+    /// hole, counter-island), a concave star, a degenerate 2-vertex contour,
+    /// and points on band boundaries / exact contour edges.
+    #[test]
+    fn test_parity_index_matches_full_scan() {
+        // Concave 24-gon star centred at (30, 30): exercises many bands.
+        let mut star_pts: Vec<[f64; 2]> = Vec::new();
+        for i in 0..24 {
+            let a = core::f64::consts::TAU * i as f64 / 24.0;
+            let r = if i % 2 == 0 { 8.0 } else { 4.0 };
+            star_pts.push([30.0 + r * a.cos(), 30.0 + r * a.sin()]);
+        }
+        let star = PolygonContour2D {
+            signed_area_mm2: PolygonContour2D::compute_signed_area(&star_pts),
+            vertices: star_pts,
+        };
+        let degenerate = PolygonContour2D {
+            signed_area_mm2: 0.0,
+            vertices: vec![[100.0, 100.0], [101.0, 100.5]],
+        };
+        let contours: Vec<PolygonContour2D> = vec![
+            ccw_rect(0.0, 0.0, 40.0, 40.0),   // outer hull (depth 0)
+            ccw_rect(10.0, 10.0, 20.0, 20.0), // hole (depth 1)
+            ccw_rect(12.0, 12.0, 18.0, 18.0), // counter-island (depth 2)
+            star,                              // separate concave island
+            degenerate.clone(),                // 2 vertices: distance-only
+        ];
+        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+        let region = SolidRegion::new(&contours);
+        let idx = &region.parity;
+
+        // Reference: the exact `clearly_outside_solid` closure body of
+        // `bead_inside_solid_with_bounds` (pipeline.rs), un-banded.
+        let reference = |p: [f64; 2], clearance_mm: f64| -> bool {
+            let limit_sq = clearance_mm * clearance_mm;
+            let mut depth = 0usize;
+            for (i, c) in contours.iter().enumerate() {
+                if bounds[i].contains(p, 0.0)
+                    && point_in_polygon_vertices(p[0], p[1], &c.vertices)
+                {
+                    depth += 1;
+                }
+            }
+            if !depth.is_multiple_of(2) {
+                return false;
+            }
+            let near_boundary = contours.iter().enumerate().any(|(i, c)| {
+                bounds[i].contains(p, clearance_mm)
+                    && min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices) < limit_sq
+            });
+            !near_boundary
+        };
+
+        let mut inside = 0usize;
+        let mut outside = 0usize;
+        for iy in 0..=140 {
+            for ix in 0..=140 {
+                // 0.31 step: never aligned with 1 mm bands or integer edges.
+                let p = [-4.0 + ix as f64 * 0.31, -4.0 + iy as f64 * 0.31];
+                for &clearance in &[0.0_f64, 0.05, 0.049] {
+                    let got = idx.clearly_outside_solid(p, clearance);
+                    let want = reference(p, clearance);
+                    assert_eq!(
+                        got, want,
+                        "ParityIndex mismatch at ({:.3}, {:.3}) clearance {clearance}",
+                        p[0], p[1]
+                    );
+                    if want {
+                        outside += 1;
+                    } else {
+                        inside += 1;
+                    }
+                }
+            }
+        }
+        // Exact edge / corner / band-boundary points too.
+        for &p in &[
+            [0.0, 0.0],
+            [40.0, 40.0],
+            [10.0, 15.0],
+            [20.0, 20.0],
+            [15.0, 10.0],
+            [12.0, 15.0],
+            [18.0, 18.0],
+            [0.0, 20.0],
+            [40.0, 0.0],
+            [100.0, 100.0],
+            [100.5, 100.25],
+            [-4.0, -4.0],
+            [44.0, 44.0],
+            [30.0, 30.0],
+            [38.0, 30.0],
+        ] {
+            for &clearance in &[0.0_f64, 0.05] {
+                assert_eq!(
+                    idx.clearly_outside_solid(p, clearance),
+                    reference(p, clearance),
+                    "edge-point mismatch at {p:?} clearance {clearance}"
+                );
+            }
+        }
+        assert!(
+            inside > 5_000 && outside > 5_000,
+            "grid must exercise both veto states: inside={inside} outside={outside}"
+        );
+
+        // Full-bead equivalence, including the clearance > pad fallback.
+        let mk_bead = |pts: Vec<[f64; 2]>| ExtrusionBeadComponent {
+            vertices: pts
+                .into_iter()
+                .map(|p| BeadVertex {
+                    x: p[0],
+                    y: p[1],
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: false,
+            role_tag: "Infill::Sparse",
+        };
+        let beads = vec![
+            mk_bead(vec![[5.0, 5.0], [8.0, 8.0]]),          // deep inside hull
+            mk_bead(vec![[15.0, 15.0], [17.0, 17.0]]),      // inside counter-island
+            mk_bead(vec![[11.0, 15.0], [19.0, 15.0]]),      // crosses the hole
+            mk_bead(vec![[0.0, 5.0], [5.0, 5.0]]),          // on the hull edge
+            mk_bead(vec![[-1.0, 5.0], [5.0, 5.0]]),         // leaves the hull
+            mk_bead(vec![[50.0, 50.0], [60.0, 60.0]]),      // far outside
+            mk_bead(vec![[100.2, 100.2], [102.0, 100.0]]),  // near degenerate contour
+            mk_bead(vec![[30.0, 26.5], [30.0, 33.5]]),      // through the star
+            mk_bead(vec![[5.0, 5.0], [5.0, 5.0]]),          // zero-length segment
+        ];
+        for bead in &beads {
+            assert_eq!(
+                region.bead_inside_solid(bead, GENERATING_PASS_CLEARANCE_MM),
+                bead_inside_solid(bead, &contours, GENERATING_PASS_CLEARANCE_MM),
+                "indexed veto diverges from full scan on bead {:?}",
+                bead.vertices
+            );
+            // clearance > pad takes the full-scan fallback — must agree too.
+            assert_eq!(
+                region.bead_inside_solid(bead, 0.2),
+                bead_inside_solid(bead, &contours, 0.2),
+                "fallback veto diverges on bead {:?}",
+                bead.vertices
+            );
+        }
+
+        // Degenerate contour sets: empty and 2-vertex-only.
+        let empty: Vec<PolygonContour2D> = Vec::new();
+        let empty_region = SolidRegion::new(&empty);
+        assert!(empty_region
+            .parity
+            .clearly_outside_solid([0.0, 0.0], 0.05));
+        let only_two_arr = [degenerate.clone()];
+        let only_two = SolidRegion::new(&only_two_arr);
+        for iy in 0..=20 {
+            for ix in 0..=20 {
+                let p = [99.0 + ix as f64 * 0.17, 99.0 + iy as f64 * 0.17];
+                let bounds2: Vec<ContourBounds> = vec![ContourBounds::of(&degenerate)];
+                let want = {
+                    let mut depth = 0usize;
+                    if bounds2[0].contains(p, 0.0)
+                        && point_in_polygon_vertices(p[0], p[1], &degenerate.vertices)
+                    {
+                        depth += 1;
+                    }
+                    let near = bounds2[0].contains(p, 0.05)
+                        && min_dist_sq_to_polygon_boundary(p[0], p[1], &degenerate.vertices)
+                            < 0.05 * 0.05;
+                    if depth % 2 == 1 {
+                        false
+                    } else {
+                        !near
+                    }
+                };
+                assert_eq!(
+                    only_two.parity.clearly_outside_solid(p, 0.05),
+                    want,
+                    "2-vertex contour mismatch at {p:?}"
+                );
+            }
+        }
     }
 }

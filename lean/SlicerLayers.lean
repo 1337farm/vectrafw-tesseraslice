@@ -124,4 +124,85 @@ theorem benchy_layer_count_pin : layerCount 0 48000 228 = 211 := by
 theorem cube_layer_count_pin : layerCount 0 10000 228 = 44 := by
   decide
 
+/-! ## 4. Banded edge-index parity (CLAIM-319)
+
+`ParityIndex` (`crates/tessera-slicer/src/pipeline.rs`) buckets a layer's
+contour edges into Y bands and answers the BROKEN-005 whole-bead veto
+(`bead_inside_solid_with_bounds`) from the query's single band instead of a
+full scan of every contour vertex. Bit-identity with the full scan rests on
+two formal facts proved here:
+
+1. The query band is a *superset* of the predicate-true edges
+   (`band_covers_near_edge`): an edge whose Y span covers the query point
+   (the PNPOLY crossing `(yi > py) != (yj > py)`) or comes within `pad` of
+   it (the boundary-distance query) is inserted into the query's band,
+   because band insertion is floor-division monotone. The Rust code clamps
+   both the insertion range and the query index to `[0, band_count-1]` with
+   the same monotone `clamp`, and `pad < band_h`, so the invariant survives
+   clamping; the dense-grid pin `test_parity_index_matches_full_scan` covers
+   out-of-range query points.
+2. Filtering a superset by the exact predicate preserves parity and `any`
+   (`filter_band_and_eq`, `banded_parity_eq`, `banded_any_eq`).
+-/
+
+/-- Band index of a Y coordinate: floor division `(y - minY) / h` for `h > 0`
+(mirrors `floor_to_isize((y - min_y) / band_h)` in `pipeline.rs`). -/
+def bandIdx (h minY y : Int) : Int := (y - minY) / h
+
+/-- Floor division by a positive band height is monotone in the coordinate. -/
+theorem bandIdx_mono {h minY a b : Int} (hh : 0 < h) (hab : a ≤ b) :
+    bandIdx h minY a ≤ bandIdx h minY b := by
+  unfold bandIdx
+  exact Int.ediv_le_ediv hh (by omega)
+
+/-- An edge whose Y span, expanded by `pad`, covers the query Y is inserted
+into the query's band range. -/
+theorem band_covers_near_edge {h minY y1 y2 qy pad : Int} (hh : 0 < h) (_hp : 0 ≤ pad)
+    (hnear : min y1 y2 - pad ≤ qy ∧ qy ≤ max y1 y2 + pad) :
+    bandIdx h minY (min y1 y2 - pad) ≤ bandIdx h minY qy ∧
+    bandIdx h minY qy ≤ bandIdx h minY (max y1 y2 + pad) := by
+  rcases hnear with ⟨hl, hr⟩
+  exact ⟨bandIdx_mono hh hl, bandIdx_mono hh hr⟩
+
+/-- Filtering by `band x && p x` equals filtering by `p x` when every
+`p`-true element lies in the band (the band-superset property). -/
+theorem filter_band_and_eq {α : Type} (xs : List α) (p band : α → Bool)
+    (h : ∀ x, p x → band x) : xs.filter (fun x => band x && p x) = xs.filter p := by
+  refine List.filter_congr ?_
+  intro x _
+  cases hp : p x
+  · simp [hp]
+  · have hb : band x := h x hp
+    simp [hp, hb]
+
+/-- Banded crossing parity equals full-scan parity: the veto's depth test
+(`depth % 2 == 1`). -/
+theorem banded_parity_eq {α : Type} (xs : List α) (p band : α → Bool)
+    (h : ∀ x, p x → band x) :
+    (xs.filter (fun x => band x && p x)).length % 2 = (xs.filter p).length % 2 := by
+  rw [filter_band_and_eq xs p band h]
+
+/-- `any` over a `p`-filter equals `any` over the full list: filtering out
+the `p = false` elements cannot change the `any p` answer. -/
+theorem any_filter_eq_any {α : Type} (xs : List α) (p : α → Bool) :
+    (xs.filter p).any p = xs.any p := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases hp : p x
+    · simp [List.filter, List.any, hp, ih]
+    · simp [List.filter, List.any, hp, ih]
+
+/-- Banded `any` equals full `any`: the boundary-distance `< limit_sq` test —
+an edge outside the query band is more than `pad` away in Y, hence more than
+`clearance ≤ pad` away in 2D, so it cannot fire the strict `< limit_sq`. -/
+theorem banded_any_eq {α : Type} (xs : List α) (p band : α → Bool)
+    (h : ∀ x, p x → band x) :
+    (xs.filter (fun x => band x && p x)).any p = xs.any p := by
+  rw [filter_band_and_eq xs p band h, any_filter_eq_any xs p]
+
+/-- Numeric pin: band height 4 µm, minY 100 µm, query at 108 µm → band 2. -/
+theorem bandIdx_pin : bandIdx 4 100 108 = 2 := by
+  decide
+
 end TesseraSliceSpec
