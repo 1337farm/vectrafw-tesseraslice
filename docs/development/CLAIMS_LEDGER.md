@@ -1149,3 +1149,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-320 on 2026-11-14
 **Note**: VERIFIED: path defect fixed. cargo test -p vectra-e2e-tests --no-run green (8 targets); regression tests prusa_bin_resolution_defaults_to_repo_local_wrapper (both comparison files) + temp_file_writer_creates_parent_and_roundtrips green via cargo and via direct binary exec from /tmp (compile-time CARGO_MANIFEST_DIR); PRUSA_BIN=/nonexistent -> justified SKIP listing candidates + hint. Un-skipped Prusa suites: test_geometry_comparison 12/12 ok (112s); test_benchy_prusa_comparison 5/6 ok (extrusion ratio 1.05x, layer count + filament match). benchy_travel_optimization_reduces_travel red at 1.2x vs asserted 1.5-5x band — pre-existing stale band (assertion from 2b2931f; CLAIM-300 travel 2-opt landed 2026-11-13 and reduced our travel), unrelated to path resolution; follow-up: retune band or re-baseline expectation. Fix commit 670199d; docs tools/prusaslicer/README.md (acquisition/verify/placement/troubleshooting) linked from root README.
 **Verified**: true
+
+### CLAIM-321: perf(slicer): banded exact-predicate PNPOLY parity index for the pipeline.rs bead-clip veto (bead_inside_solid) — ParityIndex Y-band edge index carried by SolidRegion, exact point_in_polygon_vertices predicate + exact min_dist_sq edge formula => byte-identical .vir; targets bead clip + veto 119.8ms/9293 calls; md5 pin ea0a39af6b1a737944a750fa61df4703; avoids CLAIM-317 files (mesh_slicer.rs, infill_patterns.rs); CLAIM-319 yielded (taken by foreign claims_cli work)
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
