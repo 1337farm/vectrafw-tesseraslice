@@ -257,4 +257,72 @@ theorem parity_walk_pins :
     ∧ (([1, 3, 5, 7] : List Int).length - walkLe [1, 3, 5, 7] 5) % 2 == 1 := by
   decide
 
+/-! ## CLAIM-311: general-angle sorted-crossing scan (c-band soundness)
+
+CLAIM-309's fast path needed the query height to be constant along the chord
+(angle 0). For a general sweep angle the even-odd inside test is instead
+evaluated with the ray cast ALONG the chord direction `+u`: at a generic
+sample the ray-direction choice does not change the even-odd verdict, so
+
+  supported(s) = #{scanline crossings with s' > s} mod 2 == 1,
+
+the same `parityGt` shape on the s-parameterized crossing list of scanline
+`c`. That list is a per-scanline constant: the Rust fast path collects it
+from a c-band CSR index over the previous layer's edges (each edge rotated
+to (c, s) coordinates and registered in every c-band its c-span overlaps),
+sorts it, and answers every sample of every interval on the scanline with
+the SAME pointer walk already proven correct (`walkLe_count_gt`,
+`walk_parity_correct` — reused verbatim; no new parity proof).
+
+The one new proof obligation is the BAND-SUPERSET lemma: an edge whose
+c-span is `[lo, hi]` is registered in c-bands `[bandOf lo, bandOf hi]`, and
+a scanline that can toggle the edge satisfies `lo ≤ c < hi`, so its band
+`bandOf c` lies inside the registration range — the visited candidate set
+is a superset of the toggling set, hence the crossing list is complete.
+-/
+
+/-- The c-band of coordinate `y` under band height `h` anchored at `minY`.
+Rust: `((y - min_y) / band_h) as isize` on non-negatives = truncated (floor)
+division, exactly `Int.ediv` here. -/
+def bandOf (minY h y : Int) : Int := (y - minY) / h
+
+/-- Band index is monotone in the coordinate (band height positive): the
+cornerstone of the superset lemma. -/
+theorem bandOf_le : ∀ (minY h a b : Int), 0 < h → a ≤ b → bandOf minY h a ≤ bandOf minY h b := by
+  intro minY h a b hh hab
+  unfold bandOf
+  have hsub : a - minY ≤ b - minY := by omega
+  exact Int.ediv_le_ediv hh hsub
+
+/-- BAND-SUPERSET LEMMA: an edge with c-span `[lo, hi]` is registered in
+c-bands `[bandOf lo, bandOf hi]`; a scanline `c` that toggles the edge
+satisfies `lo ≤ c < hi` (the toggle predicate `(c0 > c) ≠ (c1 > c)` holds
+exactly when `c ∈ [min c0 c1, max c0 c1)`), so its band lies inside the
+registration range — the scanline's candidate visit set contains every
+edge it can toggle. -/
+theorem toggle_band_covered : ∀ (minY h lo hi c : Int), 0 < h → lo ≤ c → c < hi →
+    bandOf minY h lo ≤ bandOf minY h c ∧ bandOf minY h c ≤ bandOf minY h hi := by
+  intro minY h lo hi c hh hlo hhi
+  have h1 := bandOf_le minY h lo c hh hlo
+  have hle : c ≤ hi := by omega
+  have h2 := bandOf_le minY h c hi hh hle
+  exact ⟨h1, h2⟩
+
+/-- Executable pins for the general-angle model (plain `decide`, axiom-free):
+band containment on a concrete lattice, and the chord-direction parity walk
+on an s-parameterized crossing list — the same strict-greater parity the
+Rust `(m - ptr) % 2` decision computes for all four sweep angles. -/
+theorem general_angle_band_pins :
+    bandOf 0 10 15 = 1
+    ∧ bandOf 0 10 3 = 0
+    ∧ bandOf 0 10 26 = 2
+    ∧ (bandOf 0 10 3 ≤ bandOf 0 10 15 ∧ bandOf 0 10 15 ≤ bandOf 0 10 26)
+    ∧ (bandOf 5 7 40 = 5)
+    ∧ parityGt [1, 4, 9] 0 = true
+    ∧ parityGt [1, 4, 9] 4 = true
+    ∧ parityGt [1, 4, 9] 9 = false
+    ∧ walkLe [1, 4, 9] 4 = 2
+    ∧ (([1, 4, 9] : List Int).length - walkLe [1, 4, 9] 0) % 2 == 1 := by
+  decide
+
 end TesseraSliceSpec

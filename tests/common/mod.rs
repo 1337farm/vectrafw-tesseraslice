@@ -199,7 +199,9 @@ pub fn prusa_slicer_command() -> Option<Command> {
     } else if let Some(tree) = s.strip_suffix("/usr/bin/prusa-slicer") {
         cmd.env(
             "LD_LIBRARY_PATH",
-            format!("{tree}/usr/lib/aarch64-linux-gnu:{tree}/usr/lib/aarch64-linux-gnu/PrusaSlicer"),
+            format!(
+                "{tree}/usr/lib/aarch64-linux-gnu:{tree}/usr/lib/aarch64-linux-gnu/PrusaSlicer"
+            ),
         );
     }
     cmd.current_dir(workspace_root());

@@ -14,6 +14,7 @@ import SlicerVariableWidth
 import SlicerIroning
 import SlicerTravel
 import SlicerBridging
+import SlicerStitch
 import TesseraSliceSpec
 
 open TesseraSliceSpec
@@ -277,3 +278,36 @@ def main : IO Unit := do
   IO.println s!"walkLe_1357_s0={walkLe [1, 3, 5, 7] 0}"
   IO.println s!"walkLe_empty_s9={walkLe ([] : List Int) 9}"
   IO.println s!"walkParity_1357_s5={(([1, 3, 5, 7].length - walkLe [1, 3, 5, 7] 5) % 2 == 1)}"
+  -- SlicerStitch: contour-stitching argmin + zero-distance early exit
+  -- (CLAIM-310). `argminFold` models the Rust first-strict-min left fold over
+  -- the 3×3 grid-cell candidate stream; `argmin_zero_is_final` proves that a
+  -- zero-distance best cannot be beaten, licensing the Rust
+  -- `best_candidate.map_or(false, |b| b.2 == 0.0)` early exit. `Nat × Int`
+  -- tuples have no `ToString`, so dump the components (`.1` idx, `.2` distSq).
+  IO.println s!"argminBest_idx_543={(argminFold (9, 9) [(7, 3), (2, 1), (5, 4)]).1}"
+  IO.println s!"argminBest_dist_543={(argminFold (9, 9) [(7, 3), (2, 1), (5, 4)]).2}"
+  IO.println s!"argminZero_idx_7102454={(argminFold (9, 9) [(7, 1), (2, 0), (5, 4)]).1}"
+  IO.println s!"argminZero_dist_7102454={(argminFold (9, 9) [(7, 1), (2, 0), (5, 4)]).2}"
+  IO.println s!"argminEmpty_idx={(argminFold (3, 2) ([] : List (Nat × Int))).1}"
+  IO.println s!"argminEmpty_dist={(argminFold (3, 2) ([] : List (Nat × Int))).2}"
+  IO.println s!"argminTie_idx_73_23={(argminFold (9, 9) [(7, 3), (2, 3)]).1}"
+  IO.println s!"argminTie_dist_73_23={(argminFold (9, 9) [(7, 3), (2, 3)]).2}"
+  IO.println s!"stitchDistSq_3_4={stitchDistSq 3 4}"
+  IO.println s!"stitchDistSq_0_0={stitchDistSq 0 0}"
+  IO.println s!"stitchDistSq_neg3_4_nonneg={decide (0 ≤ stitchDistSq (-3) 4)}"
+  -- SlicerBridging: general-angle c-band soundness (CLAIM-311). `bandOf`
+  -- models the c-band index under the sweep-angle rotation; the Rust
+  -- ScanlineCrossingIndex registers each edge in every band its c-span
+  -- overlaps and the band-superset lemma (`toggle_band_covered`) guarantees
+  -- the per-scanline crossing list is complete. The chord-direction parity
+  -- walk is the same strict-greater parity the CLAIM-309 walk computes.
+  IO.println s!"bandOf_0_10_15={bandOf 0 10 15}"
+  IO.println s!"bandOf_0_10_3={bandOf 0 10 3}"
+  IO.println s!"bandOf_0_10_26={bandOf 0 10 26}"
+  IO.println s!"bandCovered_3_15_26={decide (bandOf 0 10 3 ≤ bandOf 0 10 15 ∧ bandOf 0 10 15 ≤ bandOf 0 10 26)}"
+  IO.println s!"bandOf_5_7_40={bandOf 5 7 40}"
+  IO.println s!"chordParity_149_s0={parityGt [1, 4, 9] 0}"
+  IO.println s!"chordParity_149_s4={parityGt [1, 4, 9] 4}"
+  IO.println s!"chordParity_149_s9={parityGt [1, 4, 9] 9}"
+  IO.println s!"chordWalk_149_s4={walkLe [1, 4, 9] 4}"
+  IO.println s!"chordWalkParity_149_s0={(([1, 4, 9].length - walkLe [1, 4, 9] 0) % 2 == 1)}"

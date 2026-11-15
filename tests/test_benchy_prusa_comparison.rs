@@ -110,7 +110,15 @@ fn benchy_filament_usage_comparison() {
 /// - support_material: false
 fn run_our_slicer() -> SlicerOutput {
     let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--"])
+        .args([
+            "run",
+            "--release",
+            "-p",
+            "vectra-cli",
+            "--example",
+            "audit_print",
+            "--",
+        ])
         .arg(common::benchy_fixture_path())
         .arg(INTENT)
         .current_dir(common::workspace_root())

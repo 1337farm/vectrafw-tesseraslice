@@ -397,9 +397,8 @@ fn test_3d_benchy_end_to_end_pipeline() {
         "support-free Benchy must not emit Support:: packets, got {support_packets}"
     );
 
-    let (mut audit_triangles, offset) =
-        ingest_and_autocenter_mesh_from_path(&benchy_path)
-            .expect("Benchy mesh must re-ingest for independent audits");
+    let (mut audit_triangles, offset) = ingest_and_autocenter_mesh_from_path(&benchy_path)
+        .expect("Benchy mesh must re-ingest for independent audits");
     audit_triangles.sort_unstable_by_key(|triangle| triangle.z_min_um());
     audit_layer_zero_production_voids(&report, &audit_triangles);
     audit_benchy_feature_clearances(&report, offset);
@@ -637,7 +636,9 @@ fn test_3d_benchy_end_to_end_pipeline() {
 
     // 4b. Verify Ad5mVirtualTwin::run_simulation_on_stl without fallback
     let stl_sim_result = twin.run_simulation_on_stl(
-        benchy_path.to_str().expect("benchy fixture path must be valid UTF-8"),
+        benchy_path
+            .to_str()
+            .expect("benchy fixture path must be valid UTF-8"),
     );
     assert!(
         stl_sim_result.attenuation_db > 20.0,
@@ -814,7 +815,15 @@ fn benchy_every_layer_has_walls() {
     const BENCHY_INTENT: &str = "supportless, fast prototype, structural";
 
     let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--"])
+        .args([
+            "run",
+            "--release",
+            "-p",
+            "vectra-cli",
+            "--example",
+            "audit_print",
+            "--",
+        ])
         .arg(common::benchy_fixture_path())
         .arg(BENCHY_INTENT)
         .current_dir(common::workspace_root())

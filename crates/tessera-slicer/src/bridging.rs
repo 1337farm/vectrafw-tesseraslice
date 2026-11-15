@@ -202,6 +202,142 @@ impl<'a> ContourParityIndex<'a> {
     }
 }
 
+/// CLAIM-311: per-angle c-band CSR index over a [`ContourParityIndex`]'s
+/// edges — the general-angle analogue of the angle-0 fast path.
+///
+/// Rotating the plane by the sweep angle maps each scanline `c` (a line
+/// `p = c·n + s·u`) to a constant-coordinate query: the edge crossings of
+/// that line, parameterized by `s`, are a per-scanline constant list. An
+/// edge with endpoints rotated to `c0`, `c1` crosses scanline `c` iff
+/// `c ∈ [min(c0,c1), max(c0,c1)]` with a non-degenerate span, so registering
+/// each edge in every c-band its c-span overlaps makes the per-band visit
+/// set a superset of the crossing set (Lean `toggle_band_covered` — band
+/// membership is monotone in the coordinate, so a scanline that toggles an
+/// edge always lands inside the edge's registration range).
+struct ScanlineCrossingIndex {
+    band_min_c: f64,
+    band_h: f64,
+    /// CSR layout, identical shape to the y-band build in
+    /// [`ContourParityIndex::new`]: per-band `(offset, len)` into
+    /// `band_edges`.
+    band_slices: Vec<(u32, u32)>,
+    /// Flat edge-index array in band order (CSR values).
+    band_edges: Vec<u32>,
+}
+
+impl ScanlineCrossingIndex {
+    /// Builds the c-band CSR over the parity index's edges for the sweep
+    /// angle whose scanline normal is `(nx, ny)` (unit). Edges parallel to
+    /// the scanline (`|c1 - c0| <= 1e-9`) are skipped — the same guard the
+    /// current-contour scan uses, and the same reason: they never cross a
+    /// scanline at a unique point.
+    fn build(prev_parity: &ContourParityIndex<'_>, nx: f64, ny: f64) -> Self {
+        let mut min_c = f64::MAX;
+        let mut max_c = f64::MIN;
+        for (a, b) in prev_parity.edges.iter() {
+            let c0 = a[0] * nx + a[1] * ny;
+            let c1 = b[0] * nx + b[1] * ny;
+            min_c = min_c.min(c0).min(c1);
+            max_c = max_c.max(c0).max(c1);
+        }
+        if prev_parity.edges.is_empty() || max_c <= min_c {
+            return Self {
+                band_min_c: 0.0,
+                band_h: 1.0,
+                band_slices: Vec::new(),
+                band_edges: Vec::new(),
+            };
+        }
+        // Band height: span/4096 with a 0.10 mm floor. The floor keeps the
+        // registration cost bounded for dense geometry while the CSR query
+        // visits only the band's edges (measured sweep CLAIM-304 for the
+        // y-band analogue; the c-band query is visited once per scanline,
+        // so a narrow floor is cheap here).
+        let band_h = (0.10_f64).max((max_c - min_c) / 4096.0);
+        let band_count = (((max_c - min_c) / band_h) as usize).saturating_add(2);
+        // Two-pass CSR build (counting sort), same as the y-band build.
+        let mut counts = alloc::vec![0u32; band_count + 1];
+        let mut spans_reg: Vec<(usize, usize)> = Vec::with_capacity(prev_parity.edges.len());
+        for (a, b) in prev_parity.edges.iter() {
+            let c0 = a[0] * nx + a[1] * ny;
+            let c1 = b[0] * nx + b[1] * ny;
+            if abs_f64(c1 - c0) <= 1e-9 {
+                spans_reg.push((usize::MAX, usize::MAX)); // skipped edge
+                continue;
+            }
+            let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
+            let hi = ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize)
+                .min(band_count - 1);
+            spans_reg.push((lo, hi));
+            for cnt in counts[lo..=hi].iter_mut() {
+                *cnt += 1;
+            }
+        }
+        let mut band_slices: Vec<(u32, u32)> = alloc::vec![(0, 0); band_count];
+        let mut total = 0u32;
+        for (band, slot) in band_slices.iter_mut().enumerate() {
+            *slot = (total, counts[band]);
+            total += counts[band];
+        }
+        let mut band_edges: Vec<u32> = alloc::vec![0u32; total as usize];
+        let mut cursor: Vec<u32> = band_slices.iter().map(|(o, _)| *o).collect();
+        for (i, &(lo, hi)) in spans_reg.iter().enumerate() {
+            if lo == usize::MAX {
+                continue; // parallel edge, never registered
+            }
+            for band in lo..=hi {
+                band_edges[cursor[band] as usize] = i as u32;
+                cursor[band] += 1;
+            }
+        }
+        Self {
+            band_min_c: min_c,
+            band_h,
+            band_slices,
+            band_edges,
+        }
+    }
+
+    /// Pushes the (unsorted) crossing s-values of scanline `c` with the
+    /// parity index's edges: for every band edge whose c-span covers `c`,
+    /// intersect and evaluate `s = ix·ux + iy·uy` — the same guarded linear
+    /// form the current-contour scan uses, so the crossing values are the
+    /// chord parameters of the exact line–edge intersections.
+    fn push_crossings_on_scanline(
+        &self,
+        prev_parity: &ContourParityIndex<'_>,
+        nx: f64,
+        ny: f64,
+        c: f64,
+        ux: f64,
+        uy: f64,
+        out: &mut Vec<f64>,
+    ) {
+        if self.band_slices.is_empty() {
+            return;
+        }
+        let band = ((c - self.band_min_c) / self.band_h) as isize;
+        if band < 0 || band as usize >= self.band_slices.len() {
+            return;
+        }
+        let (off, len) = self.band_slices[band as usize];
+        for &idx in &self.band_edges[off as usize..(off + len) as usize] {
+            let (p0, p1) = prev_parity.edges[idx as usize];
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
+            let denom = c1 - c0;
+            if abs_f64(denom) > 1e-9 {
+                let t = (c - c0) / denom;
+                if (0.0..=1.0).contains(&t) {
+                    let ix = p0[0] + t * (p1[0] - p0[0]);
+                    let iy = p0[1] + t * (p1[1] - p0[1]);
+                    out.push(ix * ux + iy * uy);
+                }
+            }
+        }
+    }
+}
+
 /// Configuration parameters for bridging detection and path generation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BridgeConfig {
@@ -540,6 +676,25 @@ impl BridgingPass {
             })
             .collect();
 
+        // CLAIM-311: general-angle sorted-crossing fast path. For non-zero
+        // sweep angles the +X-ray parity query set varies per sample, but the
+        // even-odd inside test is ray-direction-invariant at generic points:
+        // casting the ray along the chord direction +u makes the crossing set
+        // a per-scanline constant (the line c intersects each prev edge at a
+        // fixed s), collected once per scanline from a c-band CSR over the
+        // parity index's edges (Lean `toggle_band_covered` — the band visit
+        // set is a superset of the toggling set) and answered per sample with
+        // the SAME monotone pointer walk already proven correct for CLAIM-309
+        // (Lean `walkLe_count_gt` / `walk_parity_correct` — strict-greater
+        // parity is order-invariant, `parityGt_perm`). Angle 0 keeps its
+        // dedicated path (bit-exact pinned: different crossing arithmetic);
+        // `fast = false` keeps the legacy per-sample band scan verbatim.
+        let scan_xing = if fast && uy != 0.0 {
+            Some(ScanlineCrossingIndex::build(prev_parity, nx, ny))
+        } else {
+            None
+        };
+
         let mut spans = Vec::new();
         let mut c = min_c + 0.5 * spacing_mm;
         let sample_step = (spacing_mm * 0.5).max(0.10);
@@ -683,10 +838,19 @@ impl BridgingPass {
             // (Lean `walk_parity_correct`). Other angles keep the original
             // per-sample band scan (`py` varies along the chord there).
             let angle0 = fast && uy == 0.0 && !base_intervals.is_empty();
+            let general_fast = fast && uy != 0.0 && !base_intervals.is_empty();
             let mut crossings: Vec<f64> = Vec::new();
             let mut m_cross = 0usize;
             if angle0 {
                 prev_parity.push_crossings_at_y(c, &mut crossings);
+                crossings
+                    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                m_cross = crossings.len();
+            } else if general_fast {
+                scan_xing
+                    .as_ref()
+                    .expect("scan_xing built whenever fast && uy != 0")
+                    .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, &mut crossings);
                 crossings
                     .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
@@ -730,6 +894,15 @@ impl BridgingPass {
                         // built above at height c is the exact candidate set.
                         let px = pt[0];
                         while ptr < m_cross && crossings[ptr] <= px {
+                            ptr += 1;
+                        }
+                        (m_cross - ptr) % 2 == 1
+                    } else if general_fast {
+                        // CLAIM-311: ray along +u from the sample — crossings
+                        // of the scanline with s' > s_curr decide the even-odd
+                        // verdict (generic points; Lean `walk_parity_correct`
+                        // on the sorted s-parameterized list).
+                        while ptr < m_cross && crossings[ptr] <= s_curr {
                             ptr += 1;
                         }
                         (m_cross - ptr) % 2 == 1
@@ -1124,6 +1297,151 @@ mod tests {
             for (a, b) in fast_spans.iter().zip(slow_spans.iter()) {
                 assert_eq!(a.s0.to_bits(), b.s0.to_bits());
                 assert_eq!(a.s1.to_bits(), b.s1.to_bits());
+            }
+        }
+    }
+
+    /// CLAIM-311: general-angle sorted-crossing fast path. For the three
+    /// non-zero sweep angles the fast path casts the parity ray along the
+    /// chord direction (+u) instead of +X: the per-scanline crossing-s list
+    /// (collected from the c-band CSR over the parity index's edges, Lean
+    /// `toggle_band_covered`) is sorted once and answered per sample by the
+    /// monotone pointer walk (Lean `walkLe_count_gt` / `walk_parity_correct`,
+    /// reused from CLAIM-309). At generic points the ray-direction choice
+    /// cannot change the even-odd verdict, so spans must be bit-identical to
+    /// the legacy per-sample `point_in_solid_parity` band scan (`fast =
+    /// false`, kept verbatim behind the test seam). Angle 0.0 exercises the
+    /// CLAIM-309 path (unchanged); lattice-aligned samples that land exactly
+    /// on crossings and collinear-split rectangles pin the degenerate cases.
+    #[test]
+    fn general_angle_sorted_crossings_equivalence() {
+        // deterministic xorshift64 (different seed than the CLAIM-309 battery)
+        let mut seed: u64 = 0xC0FF_EE11_2233_4455;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+
+        let mut total_spans = 0usize;
+        for case in 0..96u64 {
+            let cx0 = (rnd() % 40) as f64 * 0.25;
+            let cy0 = (rnd() % 40) as f64 * 0.25;
+            let cx1 = cx0 + 8.0 + (rnd() % 80) as f64 * 0.25;
+            let cy1 = cy0 + 8.0 + (rnd() % 80) as f64 * 0.25;
+            let mut prev = Vec::new();
+            for _ in 0..(1 + rnd() % 3) {
+                let x0 = cx0 + (rnd() % 20) as f64 * 0.25;
+                let y0 = cy0 + (rnd() % 20) as f64 * 0.25;
+                let x1 = (x0 + 1.0 + (rnd() % 16) as f64 * 0.25).min(cx1 - 0.25);
+                let y1 = (y0 + 1.0 + (rnd() % 16) as f64 * 0.25).min(cy1 - 0.25);
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                prev.push(make_rect(x0, y0, x1, y1));
+                if rnd() % 2 == 0 {
+                    let xm = (x0 + x1) / 2.0;
+                    prev.push(PolygonContour2D {
+                        vertices: alloc::vec![[x0, y0], [xm, y0], [x1, y0], [x1, y1], [xm, y1], [x0, y1]],
+                        signed_area_mm2: (x1 - x0) * (y1 - y0),
+                    });
+                }
+            }
+            let cur = if rnd() % 2 == 0 {
+                make_rect(cx0, cy0, cx1, cy1)
+            } else {
+                PolygonContour2D {
+                    vertices: alloc::vec![
+                        [cx0, cy0],
+                        [cx1, cy0],
+                        [cx1, (cy0 + cy1) / 2.0],
+                        [(cx0 + cx1) / 2.0, (cy0 + cy1) / 2.0],
+                        [(cx0 + cx1) / 2.0, cy1],
+                        [cx0, cy1],
+                    ],
+                    signed_area_mm2: 0.0,
+                }
+            };
+            let holes = if rnd() % 3 == 0 {
+                alloc::vec![make_rect(cx0 + 1.0, cy0 + 1.0, cx0 + 2.0, cy0 + 2.0)]
+            } else {
+                Vec::new()
+            };
+            let index = ContourParityIndex::new(&prev);
+            let spacing = [0.4, 0.56, 0.75][(case % 3) as usize];
+            for &angle in &[core::f64::consts::FRAC_PI_4, core::f64::consts::FRAC_PI_2, core::f64::consts::PI * 0.75] {
+                let fast_spans = pass.collect_bridge_spans_inner(
+                    &cur,
+                    &holes,
+                    &index,
+                    angle,
+                    spacing,
+                    true,
+                );
+                let slow_spans = pass.collect_bridge_spans_inner(
+                    &cur,
+                    &holes,
+                    &index,
+                    angle,
+                    spacing,
+                    false,
+                );
+                assert_eq!(
+                    fast_spans.len(),
+                    slow_spans.len(),
+                    "case {case} angle {angle}: span count"
+                );
+                for (a, b) in fast_spans.iter().zip(slow_spans.iter()) {
+                    assert_eq!(
+                        (
+                            a.p0.map(|v| v.to_bits()),
+                            a.p1.map(|v| v.to_bits()),
+                            a.s0.to_bits(),
+                            a.s1.to_bits(),
+                            a.chord_s0.to_bits(),
+                            a.chord_s1.to_bits(),
+                            a.c.to_bits(),
+                        ),
+                        (
+                            b.p0.map(|v| v.to_bits()),
+                            b.p1.map(|v| v.to_bits()),
+                            b.s0.to_bits(),
+                            b.s1.to_bits(),
+                            b.chord_s0.to_bits(),
+                            b.chord_s1.to_bits(),
+                            b.c.to_bits(),
+                        ),
+                        "case {case} angle {angle}: span bits differ"
+                    );
+                }
+                total_spans += fast_spans.len();
+            }
+        }
+        assert!(
+            total_spans > 150,
+            "battery must exercise real spans: total_spans={total_spans}"
+        );
+
+        // Targeted 45° case: current contour 20×20, prev = two pillars
+        // leaving a diagonal-bridged void; the chord direction is not axis
+        // aligned, so every sample takes the c-band walk.
+        let prev = alloc::vec![
+            make_rect(0.0, 0.0, 5.0, 20.0),
+            make_rect(15.0, 0.0, 20.0, 20.0),
+        ];
+        let index = ContourParityIndex::new(&prev);
+        let cur = make_rect(0.0, 0.0, 20.0, 20.0);
+        for &angle in &[core::f64::consts::FRAC_PI_4, core::f64::consts::PI * 0.75, core::f64::consts::FRAC_PI_2] {
+            let fast_spans =
+                pass.collect_bridge_spans_inner(&cur, &[], &index, angle, 0.5, true);
+            let slow_spans =
+                pass.collect_bridge_spans_inner(&cur, &[], &index, angle, 0.5, false);
+            assert_eq!(fast_spans.len(), slow_spans.len(), "targeted angle {angle}");
+            for (a, b) in fast_spans.iter().zip(slow_spans.iter()) {
+                assert_eq!(a.s0.to_bits(), b.s0.to_bits(), "targeted angle {angle}: s0");
+                assert_eq!(a.s1.to_bits(), b.s1.to_bits(), "targeted angle {angle}: s1");
             }
         }
     }

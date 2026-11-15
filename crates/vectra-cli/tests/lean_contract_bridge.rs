@@ -112,6 +112,7 @@ fn run_lean_dump() -> BTreeMap<String, String> {
         "SlicerIroning",
         "SlicerTravel",
         "SlicerBridging",
+        "SlicerStitch",
     ];
     // CLAIM-301: skip the ~2.9 s warm `lake build` fingerprint sweep entirely
     // when the compiled dump exe is newer than every Lean source (incl. the
@@ -264,6 +265,8 @@ fn test_lean_rust_contract_bridge() {
     raft_pins(&pins);
     mouse_ear_pins(&pins);
     bridging_lattice_pins(&pins);
+    stitch_argmin_pins(&pins);
+    general_angle_band_pins(&pins);
     variable_width_pins(&pins);
     ironing_pins(&pins);
     travel_planner_pins(&pins);
@@ -302,7 +305,7 @@ fn scanline_parity_and_bridge_spans(pins: &BTreeMap<String, String>) {
         ("isBridgeSpan_solid0to10_0_20_15", 15.0),
     ] {
         let lean = pin_bool(pins, key);
-        let in_interval = (0.0..20.0).contains(&s);
+        let in_interval = 0.0 <= s && s < 20.0;
         let rust_span = in_interval && !prev_index.point_in_solid_parity([s, 0.5]);
         assert_eq!(lean, rust_span, "Lean isBridgeSpan disagrees with Rust parity+interval at s={s}");
     }
@@ -535,7 +538,7 @@ fn collision_box_mesh(
         [x_lo, y_hi, z_hi],
     ];
     let mut tris = Vec::new();
-    let push = |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
+    let mut push = |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
         let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
         out.push(QuantizedTriangleMicron::from_mm(q(a), q(b), q(c), 0));
     };
@@ -663,7 +666,7 @@ fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
     let outer = rect(0.0, 0.0, 40.0, 40.0);
     let letter = rect(10.0, 10.0, 30.0, 30.0);
     let counter = rect(15.0, 15.0, 25.0, 25.0);
-    let (depths, _parents, _holes) = classify_contour_nesting(&[outer, letter, counter]);
+    let (depths, _parents, _holes) = classify_contour_nesting(&vec![outer, letter, counter]);
     assert_eq!(depths, vec![0, 1, 2], "3-level nest: hull/letter/counter");
     for (key, depth) in [
         ("winding_depth0_isHole", 0usize),
@@ -747,7 +750,8 @@ fn layers_safety_fuzzyskin_pins(pins: &BTreeMap<String, String>) {
     );
 
     let sub_div_count = |len: f64, dist: f64| -> i64 {
-        ((len / dist + 0.5) as i64).clamp(1, 64)
+        let n = (len / dist + 0.5) as i64;
+        n.max(1).min(64)
     };
     assert_eq!(sub_div_count(2.0, 0.5), pin_int(pins, "subDivCount_2000_500"), "subDivCount 2000 500");
     assert_eq!(
@@ -1243,6 +1247,92 @@ fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
     assert_eq!((4usize - walk_le(&[1, 3, 5, 7], 5)) % 2, 1);
 }
 
+/// `argminFold`/`stitchDistSq` (SlicerStitch, CLAIM-310) ↔ the
+/// `best_candidate` first-strict-min update in
+/// `mesh_slicer.rs::stitch_segments_inner`. The Rust mirror is the same LEFT
+/// fold on the same candidate lists: replace only on a strictly smaller
+/// distSq (earlier candidates win ties), which is exactly the fold the Lean
+/// `argmin_zero_is_final` theorem proves cannot be beaten once a
+/// zero-distance candidate is seen — the license for the Rust early exit.
+fn stitch_argmin_pins(pins: &BTreeMap<String, String>) {
+    // Candidates are (endpoint_idx, distSq) pairs, mirroring the Lean
+    // `Nat × Int` stream.
+    let argmin = |best: (usize, i64), xs: &[(usize, i64)]| -> (usize, i64) {
+        xs.iter().fold(best, |b, &x| if x.1 < b.1 { x } else { b })
+    };
+
+    // First-strict-min selection: (2,1) beats (5,4); (7,3) wins as seed.
+    assert_eq!(
+        argmin((9, 9), &[(7, 3), (2, 1), (5, 4)]),
+        (2, 1),
+        "strict min over the candidate stream"
+    );
+    // Zero-distance candidate wins and is final (the early-exit case).
+    assert_eq!(
+        argmin((9, 9), &[(7, 1), (2, 0), (5, 4)]),
+        (2, 0),
+        "distSq 0 cannot be beaten"
+    );
+    assert_eq!(
+        argmin((9, 9), &[(2, 0), (5, 4), (1, 0)]),
+        (2, 0),
+        "earlier zero wins ties (strict < update)"
+    );
+    // Empty candidate stream: seed survives.
+    assert_eq!(argmin((3, 2), &[]), (3, 2), "no candidates -> seed");
+    // Tie: earlier candidate wins (strict <, not <=).
+    assert_eq!(argmin((9, 9), &[(7, 3), (2, 3)]), (7, 3), "tie -> earlier");
+
+    // distSq pins (µm² discipline).
+    assert_eq!(pin_int(pins, "argminBest_idx_543"), 2);
+    assert_eq!(pin_int(pins, "argminBest_dist_543"), 1);
+    assert_eq!(pin_int(pins, "argminZero_idx_7102454"), 2);
+    assert_eq!(pin_int(pins, "argminZero_dist_7102454"), 0);
+    assert_eq!(pin_int(pins, "argminEmpty_idx"), 3);
+    assert_eq!(pin_int(pins, "argminEmpty_dist"), 2);
+    assert_eq!(pin_int(pins, "argminTie_idx_73_23"), 7, "tie -> earlier wins");
+    assert_eq!(pin_int(pins, "argminTie_dist_73_23"), 3);
+    assert_eq!(pin_int(pins, "stitchDistSq_3_4"), 25);
+    assert_eq!(pin_int(pins, "stitchDistSq_0_0"), 0);
+    assert!(pin_bool(pins, "stitchDistSq_neg3_4_nonneg"), "distSq >= 0");
+}
+
+/// `bandOf`/`parityGt`/`walkLe` (SlicerBridging, CLAIM-311) ↔ the
+/// `ScanlineCrossingIndex` c-band registration + chord-direction pointer walk
+/// in `bridging.rs`. The Lean band-superset lemma (`toggle_band_covered`)
+/// guarantees the per-scanline crossing list is complete; the walk is the
+/// same strict-greater parity the CLAIM-309 mirror computes, here on the
+/// s-parameterized crossing list of a general-angle scanline.
+fn general_angle_band_pins(pins: &BTreeMap<String, String>) {
+    // Band model: bandOf y = (y - minY) / h (floor on non-negatives).
+    let band_of = |min_y: i64, h: i64, y: i64| (y - min_y) / h;
+    assert_eq!(pin_int(pins, "bandOf_0_10_15"), 1);
+    assert_eq!(pin_int(pins, "bandOf_0_10_3"), 0);
+    assert_eq!(pin_int(pins, "bandOf_0_10_26"), 2);
+    assert_eq!(pin_int(pins, "bandOf_5_7_40"), 5, "nonzero anchor");
+    // Superset lemma concretely: scanline 15's band lies inside [band(3), band(26)].
+    assert_eq!(pin_bool(pins, "bandCovered_3_15_26"), true);
+    assert!(
+        band_of(0, 10, 3) <= band_of(0, 10, 15) && band_of(0, 10, 15) <= band_of(0, 10, 26),
+        "Rust band arithmetic reproduces the Lean containment"
+    );
+
+    // Chord-direction parity walk on the s-parameterized crossing list
+    // [1, 4, 9]: inside at s=0 (3 crossings right), inside at s=4 (1 right),
+    // outside at s=9 (0 right). The Rust `(m - ptr) % 2 == 1` decision.
+    assert_eq!(pin_bool(pins, "chordParity_149_s0"), true);
+    assert_eq!(pin_bool(pins, "chordParity_149_s4"), true);
+    assert_eq!(pin_bool(pins, "chordParity_149_s9"), false);
+    assert_eq!(pin_int(pins, "chordWalk_149_s4"), 2, "walk consumes 1, 4");
+    assert_eq!(pin_bool(pins, "chordWalkParity_149_s0"), true);
+    // Rust-side mirror of the same walk on the same list.
+    let xs = [1_i64, 4, 9];
+    let walk_le = |s: i64| xs.iter().take_while(|&&x| x <= s).count();
+    assert_eq!((xs.len() - walk_le(0)) % 2, 1);
+    assert_eq!((xs.len() - walk_le(4)) % 2, 1);
+    assert_eq!((xs.len() - walk_le(9)) % 2, 0);
+}
+
 fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
     // Lean-side milli-threshold pins (earCorner / earDeflects / deflectPt /
     // earBisectorSum from contract_pins.golden.txt).
@@ -1533,8 +1623,9 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
 
     // Time model anchors.
     assert!((IroningConfig::estimate_time_s(400.0) - 200.0).abs() < 1e-9);
-    assert!(
+    assert_eq!(
         cfg.exceeds_time_budget(400.0),
+        true,
         "0.50 s/mm² model > 0.15 s/mm² cap"
     );
     assert!(!cfg.exceeds_time_budget(0.0));

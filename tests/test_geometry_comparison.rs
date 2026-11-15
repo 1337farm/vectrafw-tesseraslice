@@ -9,8 +9,8 @@
 //! - Infill pattern geometry
 //! - Support structure placement
 
-use std::process::Command;
 use std::collections::HashMap;
+use std::process::Command;
 
 #[allow(dead_code)]
 mod common;
