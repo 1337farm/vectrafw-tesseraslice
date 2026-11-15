@@ -1145,3 +1145,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-313 on 2026-11-15
 **Note**: VERIFIED on main 90fa28e. cargo test -p vectra-layer-viz 51+14 green, wasm32 check green, validate.sh ALL GREEN; live matrix exit 0/1/2 as contracted (help 0, no-GPU 2+hint, resume 2, no-resume 2, done-skip 0, corrupt-quarantine 2, live-lock 1), no panics. Files: crates/vectra-layer-viz/src/{main.rs,recovery.rs,RECOVERY.md}.
 **Verified**: true
+
+### VERIFICATION: CLAIM-320 on 2026-11-14
+**Note**: VERIFIED: path defect fixed. cargo test -p vectra-e2e-tests --no-run green (8 targets); regression tests prusa_bin_resolution_defaults_to_repo_local_wrapper (both comparison files) + temp_file_writer_creates_parent_and_roundtrips green via cargo and via direct binary exec from /tmp (compile-time CARGO_MANIFEST_DIR); PRUSA_BIN=/nonexistent -> justified SKIP listing candidates + hint. Un-skipped Prusa suites: test_geometry_comparison 12/12 ok (112s); test_benchy_prusa_comparison 5/6 ok (extrusion ratio 1.05x, layer count + filament match). benchy_travel_optimization_reduces_travel red at 1.2x vs asserted 1.5-5x band — pre-existing stale band (assertion from 2b2931f; CLAIM-300 travel 2-opt landed 2026-11-13 and reduced our travel), unrelated to path resolution; follow-up: retune band or re-baseline expectation. Fix commit 670199d; docs tools/prusaslicer/README.md (acquisition/verify/placement/troubleshooting) linked from root README.
+**Verified**: true
