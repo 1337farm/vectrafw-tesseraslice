@@ -4,6 +4,7 @@
 //!
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
 //!        [--t 0.5] [--layout side|stack] [--bg 0.8] [--out out.ppm]
+//!        [--w 1280] [--h 720] [--no-resume]
 
 use std::future::Future;
 use std::pin::Pin;
@@ -11,6 +12,8 @@ use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use vectra_layer_viz::model::load_file;
 use vectra_layer_viz::viz::{self, Panel};
 use wgpu::util::DeviceExt;
+
+mod recovery;
 
 fn dummy_raw_waker() -> RawWaker {
     fn no_op(_: *const ()) {}
@@ -41,6 +44,33 @@ fn arg(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+fn usage(program: &str) -> String {
+    format!(
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.8] [--out out.ppm] [--w 1280] [--h 720] [--no-resume]\n\
+         Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
+         exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (see stderr hint)\n\
+         resume: checkpoints in $LVH_STATE_DIR or ~/.local/state/layer-viz-headless\n\
+         (--no-resume ignores them; corrupt state is quarantined aside, never deleted)"
+    )
+}
+
+/// Size + mtime signature of an input file; `missing` when unreadable, so an
+/// edited or deleted input changes the job fingerprint.
+fn file_sig(p: &str) -> String {
+    match std::fs::metadata(p) {
+        Ok(m) => format!(
+            "{p}:{}:{}",
+            m.len(),
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        ),
+        Err(_) => format!("{p}:missing"),
+    }
+}
+
 const EXIT_IO: i32 = 1;
 const EXIT_NO_GPU: i32 = 2;
 
@@ -50,11 +80,19 @@ fn main() {
 
 fn run() -> i32 {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{}", usage(&args[0]));
+        return 0;
+    }
+    // Valueless flag: must not consume the next token (the old parser skipped
+    // the token after ANY `--x`, which would eat a positional after --no-resume).
+    let no_resume = args.iter().any(|a| a == "--no-resume");
     let positional: Vec<String> = {
         let mut v = Vec::new();
         let mut skip = false;
         for a in args.iter().skip(1) {
             if skip { skip = false; continue; }
+            if a == "--no-resume" || a == "-h" || a == "--help" { continue; }
             if a.starts_with("--") { skip = true; continue; }
             v.push(a.clone());
         }
@@ -103,6 +141,87 @@ fn run() -> i32 {
             }
         }
         None => None,
+    };
+
+    // --- Persistent recovery (CLAIM-313): survive a Linux restart mid-render.
+    // The checkpoint records the full render intent (input paths + sizes +
+    // mtimes + layer/t/layout/bg/dims) plus stage. A `done` checkpoint with a
+    // matching fingerprint and a valid output skips the GPU entirely; anything
+    // else re-renders idempotently via the atomic output write. A state dir we
+    // cannot use degrades to a plain run with a warning — persistence must
+    // never fail a render.
+    let intent = format!(
+        "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h}",
+        file_sig(&f1),
+        f2.as_deref().map(file_sig).unwrap_or_else(|| "-".to_string()),
+        t_frac.to_bits(),
+        bg_f.to_bits(),
+    );
+    let out_pb = std::path::PathBuf::from(&out);
+    let expected: u64 = format!("P6\n{w} {h}\n255\n").len() as u64 + (w as u64) * (h as u64) * 3;
+    let sdir = recovery::state_dir();
+    let job = recovery::job_name_for_intent("viz", &out_pb, w, h, &intent);
+    let usable = std::fs::create_dir_all(&sdir).is_ok();
+    if !usable {
+        eprintln!(
+            "layer-viz-headless: state dir {} unusable; continuing without persistence",
+            sdir.display()
+        );
+    }
+    let _lock = if usable && !no_resume {
+        match recovery::JobLock::acquire(&sdir, &job) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("layer-viz-headless: {e}");
+                return EXIT_IO;
+            }
+        }
+    } else {
+        None
+    };
+    let resume = if usable && !no_resume {
+        match recovery::load_checkpoint(&sdir, &job) {
+            Ok(Some(cp))
+                if cp.status == recovery::Stage::Done
+                    && cp.out == out_pb
+                    && cp.fingerprint == intent
+                    && recovery::output_valid(&cp.out, cp.expected_bytes) =>
+            {
+                eprintln!("wrote {out} ({expected} bytes, already complete; skipping GPU work)");
+                return 0;
+            }
+            Ok(Some(cp)) => {
+                eprintln!(
+                    "layer-viz-headless: resuming interrupted job {job:?} (stage: {:?})",
+                    cp.status
+                );
+            }
+            Ok(None) => {}
+            Err(recovery::Invalid::Corrupt(m)) => {
+                eprintln!(
+                    "layer-viz-headless: corrupt checkpoint quarantined aside ({m}); starting clean"
+                );
+            }
+            Err(recovery::Invalid::JobMismatch(m)) => {
+                eprintln!(
+                    "layer-viz-headless: foreign checkpoint quarantined aside ({m}); starting clean"
+                );
+            }
+        }
+        let cp = recovery::Checkpoint {
+            status: recovery::Stage::Rendering,
+            out: out_pb.clone(),
+            width: w,
+            height: h,
+            expected_bytes: expected,
+            fingerprint: intent.clone(),
+        };
+        if let Err(e) = recovery::save_checkpoint(&sdir, &job, &cp) {
+            eprintln!("layer-viz-headless: cannot save checkpoint ({e}); continuing without persistence");
+        }
+        Some((sdir, job))
+    } else {
+        None
     };
 
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -274,9 +393,22 @@ fn run() -> i32 {
     }
     drop(mapped);
     buf.unmap();
-    if let Err(e) = std::fs::write(&out, &ppm) {
+    if let Err(e) = recovery::atomic_write(&out_pb, &ppm) {
         eprintln!("layer-viz-headless: cannot write {out}: {e}");
         return EXIT_IO;
+    }
+    if let Some((sdir, job)) = &resume {
+        let cp = recovery::Checkpoint {
+            status: recovery::Stage::Done,
+            out: out_pb.clone(),
+            width: w,
+            height: h,
+            expected_bytes: expected,
+            fingerprint: intent.clone(),
+        };
+        if let Err(e) = recovery::save_checkpoint(sdir, job, &cp) {
+            eprintln!("layer-viz-headless: cannot save done checkpoint ({e})");
+        }
     }
     eprintln!("wrote {out} ({} bytes, {} panels)", ppm.len(), panels.len());
     0

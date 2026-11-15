@@ -280,11 +280,23 @@ pub fn parse_checkpoint(job: &str, body: &str) -> Result<Checkpoint, Invalid> {
         fingerprint,
     };
     // The checkpoint must describe THIS job; otherwise it is a stale file
-    // from a different output path/dims sharing the directory.
-    if job_name_for_output(&cp.out, cp.width, cp.height) != job {
+    // from a different output path/dims sharing the directory. Plain jobs
+    // are named `<base>.<w>x<h>`; intent jobs (job_name_for_intent) are named
+    // `<tag>-<base>.<fp8>` and are accepted only when the embedded fingerprint
+    // matches the checkpoint's own `fp`, so a checkpoint can never validate a
+    // skip for a different render intent.
+    let base = job_name_for_output(&cp.out, cp.width, cp.height);
+    let suffix = format!("-{base}.{}", &fnv1a_hex(&cp.fingerprint)[..8]);
+    let intent_tag = job.strip_suffix(&suffix);
+    let matches = job == base
+        || intent_tag.is_some_and(|t| {
+            !t.is_empty()
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        });
+    if !matches {
         return Err(Invalid::JobMismatch(format!(
-            "checkpoint is for job {:?}, not {job:?}",
-            job_name_for_output(&cp.out, cp.width, cp.height)
+            "checkpoint is for job {base:?}, not {job:?}"
         )));
     }
     Ok(cp)
@@ -603,6 +615,29 @@ mod tests {
         )
         .unwrap();
         let r = load_checkpoint(&d, "mine.ppm.1280x720");
+        assert!(matches!(r, Err(Invalid::JobMismatch(_))), "{r:?}");
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn intent_job_validates_only_when_fingerprint_matches() {
+        let d = tmpdir("intent-job");
+        let out = d.join("frame.ppm");
+        let cp = sample_cp(&out);
+        let body = serialize(&cp);
+        // Same intent -> same job name -> checkpoint validates.
+        let job = job_name_for_intent("viz", &out, cp.width, cp.height, &cp.fingerprint);
+        let parsed = parse_checkpoint(&job, &body).expect("intent job must validate");
+        assert_eq!(parsed.fingerprint, cp.fingerprint);
+        // Different intent -> different job name -> mismatch, never a skip.
+        let other = job_name_for_intent("viz", &out, cp.width, cp.height, "intent-b");
+        let r = parse_checkpoint(&other, &body);
+        assert!(matches!(r, Err(Invalid::JobMismatch(_))), "{r:?}");
+        // An intent-style name whose embedded fp does NOT match the body's
+        // `fp` must not validate either.
+        let wrong_fp =
+            format!("viz-{}.deadbeef", job_name_for_output(&out, cp.width, cp.height));
+        let r = parse_checkpoint(&wrong_fp, &body);
         assert!(matches!(r, Err(Invalid::JobMismatch(_))), "{r:?}");
         fs::remove_dir_all(&d).ok();
     }

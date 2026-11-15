@@ -2,19 +2,25 @@
 
 ## Status
 
-Partly landed. `src/recovery.rs` (mirrored from
+**Landed (CLAIM-313).** `src/recovery.rs` (mirrored from
 `/home/fff/headless_gcode_renderer/src/recovery.rs`, plus a `fingerprint`
-field) is present and fully unit-tested standalone
-(`rustc --test src/recovery.rs`: 12/12 green — save/load roundtrip, corrupt +
-non-UTF-8 quarantine, job mismatch, escaping, atomic write, size+magic
-validation, lock exclusivity + stale takeover, fingerprint gating).
+field) is wired into `src/main.rs` per the recipe below and unit-tested
+standalone (`rustc --test src/recovery.rs`: 14/14 green — save/load
+roundtrip, corrupt + non-UTF-8 quarantine, job mismatch incl. intent-name
+fingerprint gating, escaping, atomic write, size+magic validation, lock
+exclusivity + stale takeover, fingerprint gating). Live matrix on a no-GPU
+host: `--help` → 0; no-adapter run → exit 2 + ICD hint with the checkpoint
+left at `rendering`; re-run → resume note + exit 2; `--no-resume` → ignores
+state; `done` checkpoint + valid PPM → exit 0 skipping the GPU; corrupt
+state → quarantined aside (never deleted) + clean start. No panics on any
+path (exit 0/1/2 only).
 
-**Not yet wired into `src/main.rs`.** That file is under active foreign work
-(`git stash list` → `foreign-agent-wip-2`, 2026-11-14: exit-code/camera-API
-modernization of the same `main()`). Per the no-two-agents-same-file rule the
-wiring waits. Trigger to finish: the stash is popped/landed or confirmed
-abandoned. Do NOT pop someone else's stash — re-apply the recipe below
-cleanly against whatever `main()` shape lands.
+Job-name note: `parse_checkpoint` accepts both plain jobs
+(`<base>.<w>x<h>`, used by headless_gcode_renderer) and intent jobs
+(`<tag>-<base>.<fp8>`, used here via `job_name_for_intent`), but an intent
+job validates only when its embedded fingerprint matches the checkpoint's
+own `fp` — a checkpoint can never validate a skip for a different render
+intent.
 
 ## What the module persists
 
