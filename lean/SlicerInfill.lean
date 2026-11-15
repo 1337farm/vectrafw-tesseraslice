@@ -137,4 +137,65 @@ theorem bridge_monotone_in_support (p q : Int → Bool) (a b s : Int)
   | false => rfl
   | true => simp [h s hps] at hns
 
+/-! ## 4. Scanline dedup/set equivalence (CLAIM-317 baremetal infill cut)
+
+`generate_parallel_scanlines_with_holes` (`infill_patterns.rs`) dedups each
+scanline hit list with an O(k²) `any`-scan (`|prev - s| < 1e-4`) then sorts
+with `partial_cmp`. The hits feed only pairwise `as_chunks::<2>` interval
+formation, which depends on the hit SET, not insertion order: dedup-then-sort
+and sort-then-dedup yield the same sorted unique list. The Rust cut sorts
+first (O(k log k)) then dedups adjacent (O(k)) — same sorted unique list,
+no behavior change. These lemmas pin the set half: fold-dedup preserves
+membership exactly.
+-/
+
+/-- One dedup step preserves membership: `x` is in the stepped accumulator
+iff it was already there or equals the new element. -/
+theorem dedupStep_mem (acc : List Int) (y x : Int) :
+    x ∈ (if y ∈ acc then acc else acc ++ [y]) ↔ x ∈ acc ∨ y = x := by
+  by_cases h : y ∈ acc
+  · simp only [h, ite_true]
+    constructor
+    · intro hx; exact Or.inl hx
+    · intro hx
+      cases hx with
+      | inl hm => exact hm
+      | inr he => exact he.symm ▸ h
+  · simp only [h, ite_false, List.mem_append, List.mem_singleton]
+    constructor
+    · intro hx
+      cases hx with
+      | inl hm => exact Or.inl hm
+      | inr he => exact Or.inr he.symm
+    · intro hx
+      cases hx with
+      | inl hm => exact Or.inl hm
+      | inr he => exact Or.inr he.symm
+
+/-- Fold-dedup over a list preserves membership against the union:
+`x` survives iff it started in `acc` or appeared in `xs`. -/
+theorem dedup_fold_mem (xs acc : List Int) (x : Int) :
+    x ∈ xs.foldl (fun acc y => if y ∈ acc then acc else acc ++ [y]) acc ↔
+      x ∈ acc ∨ x ∈ xs := by
+  induction xs generalizing acc with
+  | nil => simp
+  | cons a t ih =>
+    simp only [List.foldl, dedupStep_mem, ih, List.mem_cons]
+    constructor
+    · intro hx
+      cases hx with
+      | inl hm =>
+        cases hm with
+        | inl ha => exact Or.inl ha
+        | inr he => exact Or.inr (Or.inl he.symm)
+      | inr hm => exact Or.inr (Or.inr hm)
+    · intro hx
+      cases hx with
+      | inl ha => exact Or.inl (Or.inl ha)
+      | inr hm =>
+        cases hm with
+        | inl he => exact Or.inl (Or.inr he.symm)
+        | inr ht => exact Or.inr ht
+
+
 end TesseraSliceSpec

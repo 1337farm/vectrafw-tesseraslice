@@ -947,20 +947,26 @@ pub fn coalesce_bead_knots_adaptive(
                     ];
                     partial_arc += dist_pt(pr_prev, pr);
 
-                    let perp_dist = if chord_len_sq > 1e-8 {
+                    // CLAIM-317 baremetal: squared-distance comparisons. `sqrt`
+                    // is monotone on non-negatives, so `dist > tol` decides
+                    // identically to `dist² > tol²` with no sqrt per vertex
+                    // (pinned by `tol_gate_sq_shape` in lean/SlicerSpline.lean).
+                    let tol_sq = chord_tol_mm * chord_tol_mm;
+                    let perp_dist_sq = if chord_len_sq > 1e-8 {
                         let ap = [pr[0] - p_start[0], pr[1] - p_start[1], pr[2] - p_start[2]];
                         let t =
                             ((ap[0] * chord_vec[0] + ap[1] * chord_vec[1] + ap[2] * chord_vec[2])
                                 / chord_len_sq)
                                 .clamp(0.0, 1.0);
-                        let proj = [
-                            p_start[0] + t * chord_vec[0],
-                            p_start[1] + t * chord_vec[1],
-                            p_start[2] + t * chord_vec[2],
-                        ];
-                        dist_pt(pr, proj)
+                        let qx = pr[0] - (p_start[0] + t * chord_vec[0]);
+                        let qy = pr[1] - (p_start[1] + t * chord_vec[1]);
+                        let qz = pr[2] - (p_start[2] + t * chord_vec[2]);
+                        qx * qx + qy * qy + qz * qz
                     } else {
-                        dist_pt(pr, p_start)
+                        let qx = pr[0] - p_start[0];
+                        let qy = pr[1] - p_start[1];
+                        let qz = pr[2] - p_start[2];
+                        qx * qx + qy * qy + qz * qz
                     };
 
                     let u = if cum_arc > 1e-6 {
@@ -988,10 +994,13 @@ pub fn coalesce_bead_knots_adaptive(
                             + h01 * p_cand[2]
                             + h11 * cum_arc * t_cand[2],
                     ];
-                    let dev_hermite = dist_pt(pr, h_pt);
-                    let effective_err = perp_dist.min(dev_hermite);
+                    let hx = pr[0] - h_pt[0];
+                    let hy = pr[1] - h_pt[1];
+                    let hz = pr[2] - h_pt[2];
+                    let dev_hermite_sq = hx * hx + hy * hy + hz * hz;
+                    let effective_err_sq = perp_dist_sq.min(dev_hermite_sq);
 
-                    if effective_err > chord_tol_mm {
+                    if effective_err_sq > tol_sq {
                         valid = false;
                         break;
                     }

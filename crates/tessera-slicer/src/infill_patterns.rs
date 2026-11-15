@@ -143,15 +143,27 @@ impl MultiPatternInfillGenerator {
                         let ix = p0[0] + t * (p1[0] - p0[0]);
                         let iy = p0[1] + t * (p1[1] - p0[1]);
                         let s = ix * ux + iy * uy;
-                        // Avoid duplicates from coincident vertices
-                        if !s_hits.iter().any(|&prev: &f64| (prev - s).abs() < 1e-4) {
-                            s_hits.push(s);
-                        }
+                        s_hits.push(s);
                     }
                 }
             }
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            // CLAIM-317 baremetal: sort-first dedup. Coincident-vertex hits
+            // arrive adjacent after the sort, so one adjacent pass removes
+            // them in O(k) instead of the O(k²) pre-sort `any`-scan. Same
+            // sorted unique list feeds `as_chunks::<2>` below (dedup set
+            // pinned by `dedup_fold_mem` in lean/SlicerInfill.lean).
+            {
+                let mut w = 0usize;
+                for r in 0..s_hits.len() {
+                    if w == 0 || (s_hits[r] - s_hits[w - 1]).abs() >= 1e-4 {
+                        s_hits[w] = s_hits[r];
+                        w += 1;
+                    }
+                }
+                s_hits.truncate(w);
+            }
 
             // Form base intervals from outer boundary
             let mut intervals = Vec::new();
@@ -200,17 +212,24 @@ impl MultiPatternInfillGenerator {
                                 let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
                                 let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
                                 let hs = hix * ux + hiy * uy;
-                                if !hole_s_hits
-                                    .iter()
-                                    .any(|&prev: &f64| (prev - hs).abs() < 1e-4)
-                                {
-                                    hole_s_hits.push(hs);
-                                }
+                                hole_s_hits.push(hs);
                             }
                         }
                     }
                     hole_s_hits
                         .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    // CLAIM-317 baremetal: same sort-first dedup as `s_hits`
+                    // above — adjacent pass, same sorted unique list.
+                    {
+                        let mut w = 0usize;
+                        for r in 0..hole_s_hits.len() {
+                            if w == 0 || (hole_s_hits[r] - hole_s_hits[w - 1]).abs() >= 1e-4 {
+                                hole_s_hits[w] = hole_s_hits[r];
+                                w += 1;
+                            }
+                        }
+                        hole_s_hits.truncate(w);
+                    }
 
                     let mut next_intervals = Vec::new();
                     for &(int_s0, int_s1) in &intervals {

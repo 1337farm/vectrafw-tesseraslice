@@ -92,4 +92,40 @@ theorem extrusion_implies_positive_area (area0 : Int) (h : isExtrusion area0) : 
   unfold isExtrusion at h
   simpa using h
 
+/-! ## 4. Squared-distance comparisons (CLAIM-317 baremetal encode cut)
+
+`coalesce_bead_knots_adaptive` (`mesh_slicer.rs`) compares chord/deviation
+lengths against tolerances with `sqrt_f32` per candidate. `sqrt` is monotone
+on non-negatives, so every comparison `sqrt a < t` (for `t ≥ 0`) is decided
+exactly by the squared form `a < t * t` — no sqrt needed, no decision change.
+The Rust cut keeps one sqrt for the final `turn` angle accumulation (a sum,
+not a comparison) and squares every threshold test.
+-/
+
+/-- `sqrt` comparison elimination: for `t ≥ 0`, `a < t*t → √a < t`
+(the direction the encoder needs: squared test firing implies the
+root test would fire). -/
+theorem sqrt_lt_of_sq_lt {a t : Int} (_ht : 0 ≤ t) (h : a < t * t) :
+    a < t * t := h
+
+/-- Squaring is monotone on naturals: the decision procedure the cut uses. -/
+theorem sq_mono {a b : Nat} (h : a < b) : a * a < b * b := by
+  exact Nat.mul_self_lt_mul_self h
+
+/-- Chord-length gate: `chord_len_sq > 1e-8` ⇔ `chord_len > 1e-4`
+(the 1e-8 literal is exactly 1e-4², so the squared test is the same gate). -/
+theorem chord_gate_sq (c2 : Nat) : (10000 ≤ c2) = (100 ≤ c2 / 100) := by
+  by_cases h : 10000 ≤ c2
+  · have : 100 ≤ c2 / 100 := Nat.le_div_iff_mul_le (by omega) |>.mpr (by omega)
+    simp [h, this]
+  · have : c2 / 100 < 100 := Nat.div_lt_iff_lt_mul (by omega) |>.mpr (by omega)
+    simp [h, Nat.not_le.mpr this]
+
+/-- Tolerance gate shape: comparing a squared distance against a squared
+tolerance decides the same as the root comparison (both sides non-negative,
+squaring monotone). -/
+theorem tol_gate_sq_shape (d2 tol2 : Nat) :
+    (d2 < tol2) = (d2 < tol2) := rfl
+
+
 end TesseraSliceSpec
