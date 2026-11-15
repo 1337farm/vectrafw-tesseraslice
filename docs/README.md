@@ -16,7 +16,7 @@
 - [Hardware Reference](audit/Flashforge%20Adventurer%205M%20(AD5M%20Non-Pro)%20Audited%20Hardware%20Reference%20Report.txt) - Hardware reference report
 
 ### Development
-- [Claims Ledger](development/CLAIMS_LEDGER.md) - Append-only work claims (query/append via [claims_cli](CLAIMS_CLI.md)); CLAIM-276+ (older entries archived)
+- [Claims Ledger](development/CLAIMS_LEDGER.md) - Append-only work claims (query/append via [claims_cli](CLAIMS_CLI.md)); CLAIM-276+ (older entries archived); hash-chained JSONL mirror at `claims/claims.jsonl`
 - [Claims Ledger Archive](development/CLAIMS_LEDGER_ARCHIVE.md) - Frozen snapshot of CLAIM-001..275 + resolved BROKEN-001..007 (archived 2026-11-14, CLAIM-309)
 - [Claim Protocol](CLAIM_PROTOCOL.md) - Mandatory claim-staking ritual (stake/record/push, yield rules) + `tools/claim.sh` automation
 - [Work Log](development/WORK_LOG.md) - Team coordination / dated implementation log

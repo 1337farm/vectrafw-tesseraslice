@@ -34,7 +34,10 @@ need_cli() {
   local root cli
   root="$(git rev-parse --show-toplevel)"
   cli="$root/tools/claims_cli"
-  if [ ! -x "$cli" ] || [ "$root/tools/claims_cli.rs" -nt "$cli" ]; then
+  # Rebuild when missing, older than the source, or built for another
+  # architecture (a binary pulled from a different host fails to exec — the
+  # binary is host-local; git carries only the source).
+  if [ ! -x "$cli" ] || [ "$root/tools/claims_cli.rs" -nt "$cli" ] || ! "$cli" help >/dev/null 2>&1; then
     info "building claims_cli (rustc, std-only)"
     (cd "$root/tools" && rustc claims_cli.rs -o claims_cli --edition 2021) || die "failed to build tools/claims_cli"
   fi

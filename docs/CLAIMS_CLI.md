@@ -1,17 +1,27 @@
 # Claims CLI
 
-A std-only Rust CLI for querying and appending to the append-only `CLAIMS_LEDGER.md`.
+A std-only Rust CLI for querying and appending to the append-only
+`CLAIMS_LEDGER.md` and its JSONL mirror `claims/claims.jsonl`.
 
-**Policy:** Agents must not edit `docs/development/CLAIMS_LEDGER.md` directly. All appends must go through this CLI. The ledger is append-only; existing entries are never modified.
+**Policy:** Agents must not edit `docs/development/CLAIMS_LEDGER.md` or
+`claims/claims.jsonl` directly. All appends must go through this CLI (or
+`tools/claim.sh`, which drives it). Both stores are append-only; existing
+entries are never modified.
 
 **Mandatory workflow:** staking a claim and recording findings are not just
 appends — they require fetch-latest → append → commit → verified push, with
 iterative conflict resolution and yielding to a competitor who staked first.
 Use **`tools/claim.sh`** (see `docs/CLAIM_PROTOCOL.md`), which automates that
 ritual on top of this CLI. Use this CLI directly only for read-only queries
-(`list` / `show` / `stats` / `stale`).
+(`list` / `show` / `stats` / `stale` / `jlist` / `jshow` / `jcheck` / `jnext`).
 
 ## Build
+
+The compiled binary is **host-local and not tracked in git** — agents on
+different architectures (x86_64, aarch64) would otherwise keep overwriting
+each other's executable. `tools/claim.sh` rebuilds it automatically whenever
+it is missing, older than the source, or not runnable on the current host;
+rustc is the only requirement.
 
 ```bash
 cd tools
@@ -43,9 +53,11 @@ claims <command> [options]
   ```
 
 * `add <CLAIM-ID> <TITLE> --status STATUS --date DATE [--author AUTHOR] [--files FILES]`
-  Append a new claim entry. This is the ONLY way to add a claim — agents must
-  never edit the ledger by hand. `CLAIM-ID` must be `CLAIM-<n>`; pick the next
-  unused number (see `list`). The append is validated and written atomically.
+  Append a new claim entry to the Markdown ledger. For staking, prefer
+  `tools/claim.sh stake` (it syncs, mirrors into the JSONL store, commits, and
+  pushes). `CLAIM-ID` must be `CLAIM-<n>`; pick the next unused number via
+  `jnext` or `claim.sh prospect` — allocating an ID from a stale local copy is
+  how duplicate claim IDs happen.
 
   ```bash
   ./claims_cli add CLAIM-999 'Short imperative title' \
@@ -158,10 +170,19 @@ operation is exactly +1 line. `tools/claim.sh` mirrors every stake/record into
 both stores in a single commit, so the JSONL diff of a normal claim lifecycle
 is +1 line at stake and +1 line at record.
 
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Failure: missing/typo'd store or ledger file, malformed or unknown arguments, not-found ID, failed write, tampered chain |
+| 101 | Unexpected panic (bug — report it) |
+| 141 | Downstream pipe closed early (`... \| head`) — normal pipeline behavior, not an error |
+
 ## Notes
 
 * Zero third-party dependencies, std-only.
-* Output is plain text for easy piping to grep/sort.
+* Output is plain text for easy piping to grep/sort; piping into `head` is safe.
 * For a full audit of stale claims, combine with `grep`:
   ```bash
   ./claims_cli list --status CLAIMED | sort

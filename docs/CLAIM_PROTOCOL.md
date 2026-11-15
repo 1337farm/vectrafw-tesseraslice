@@ -31,7 +31,8 @@ ordered** — each step must complete before the next:
    your intended claim ID. If another prospector holds it, the ground is
    **contested** — do not work it.
 3. **Stake the claim.** Append a `CLAIMED` entry at the end of the registry
-   (via `tools/claims_cli add` or `tools/claim.sh stake`) — never by hand.
+   via `tools/claim.sh stake` — never by hand, never with a bare
+   `claims_cli add` (which skips the sync, the JSONL mirror, and the push).
 4. **Record it at the recorder's office.** Commit the registry change and
    **push it to GitHub immediately** — directly to `origin/main` (the default
    branch; pull requests are disabled for this repository, owner directive
@@ -50,7 +51,7 @@ ordered** — each step must complete before the next:
 One-shot automation of steps 1–6:
 
 ```bash
-tools/claim.sh stake CLAIM-308 "Span-bound theorem for chord sampling" \
+tools/claim.sh stake CLAIM-<next> "Short imperative title" \
   --files crates/tessera-slicer/src/bridging.rs
 # exit 0  -> staked, pushed, yours to work
 # exit 2  -> YIELDED (a competitor staked it first) — prospect again:
@@ -128,7 +129,7 @@ prospect (fetch + scan TODO backlog)
 | Command | Ritual automated | Exit codes |
 | --- | --- | --- |
 | `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
-| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 3 sync failure |
+| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 1 write failure, 3 sync failure |
 | `claim.sh prospect` | next free claim ID + tail of open ground (CLAIMED/BROKEN) | 0 |
 
 Every stake/record also appends to the hash-chained JSONL mirror
@@ -149,10 +150,12 @@ origin HEAD` then lands the stake/record directly on the upstream registry
 only; there are no PRs to open (disabled repo-wide), so the direct push to
 `main` IS the merge.
 
-`tools/claims_cli` remains the low-level registry reader/writer (its ledger
-path now resolves via `$CLAIMS_LEDGER`, then repo-relative discovery, then the
-legacy absolute path). `claim.sh` wraps it with the mandatory sync ritual —
-prefer `claim.sh` so the ritual cannot be skipped.
+`tools/claims_cli` is the low-level registry reader/writer underneath (ledger
+path resolves via `$CLAIMS_LEDGER`, then repo-relative discovery, then the
+legacy absolute path). Its compiled binary is host-local and gitignored —
+`claim.sh` rebuilds it automatically (rustc, std-only) whenever it is missing
+or not runnable on the current host. `claim.sh` wraps the CLI with the
+mandatory sync ritual — prefer `claim.sh` so the ritual cannot be skipped.
 
 ## 6. Scope
 
