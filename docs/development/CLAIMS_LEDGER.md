@@ -1127,3 +1127,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: tools/claims_cli.rs,docs/CLAIMS_CLI.md
+
+### VERIFICATION: CLAIM-319 on 2026-11-15
+**Note**: Fixed + verified. Evidence: jlist|head-3 and jlist|head-100 exit 141 with no panic output (was: panic spam, exit 101); jlist|head-1 and full-pipe/plain paths exit 0; jcheck with extra args, jlist --bogus, jshow/jupdate not-found, jimport missing file, jlist outside repo (no store) all exit 1 with clear stderr; jcheck on real store still OK (328 records/303 rows). Root cause of the 101: &Box<dyn Any> deref-coercion unsizes the Box itself so downcast_ref::<String>() missed — &*p fixes extraction; plus piped stdout is block-buffered so EPIPE surfaced only at exit-time flush, now flushed inside catch_unwind scope. Note: jlist ordering was audited and is already deterministic (last-rev seq desc, seq unique) — no change needed there. Docs: CLAIMS_CLI.md failure-semantics paragraph.
+**Verified**: true
