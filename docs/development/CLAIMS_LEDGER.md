@@ -1214,3 +1214,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-326 on 2026-11-15
 **Note**: VERIFIED + landed on main as dc5c077 (rustfmt follow-up 7349bad). Gates: cargo test -p vectra-core -p tessera-export -p tessera-slicer -p vectra-motion -p vectra-cli TEST_EXIT=0 BUILD_EXIT=0 (gate_326d.log; tessera-slicer lib 392 passed incl. new test_fine_bands_match_full_scan, gate_326c.log); lake build exit 0 (lean_326b.log: banded_parity_eq_two_bands, banded_any_eq_two_bands, ygap_sq_gt in lean/SlicerLayers.lean); benchy slice SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical twice (benchy_326.vir, benchy_326p.vir). A/B min-of-3 wall vs base 846af9f (ab326.log): base 2.74s vs new 2.81s — within host noise; stage profile perf_326.json also noisy (contended host), so correctness is pinned by the equivalence tests + md5, not wall time.
 **Verified**: true
+
+### VERIFICATION: CLAIM-321 on 2026-11-15
+**Note**: VERIFIED + landed on main as 53ea724 (findings addendum was dropped by a rebase --ours ledger resolution; re-recorded here). Gates: full fast gate TEST_EXIT=0, tessera-slicer lib 389 passed (gate_rebase.log); benchy slice md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_rebase.vir); lake exit 0 (banded_parity_eq/banded_any_eq/any_filter_eq_any in lean/SlicerLayers.lean); A/B min-of-3 wall vs pre-321 base (ab_user3.log): base 9.20s -> new 2.95s.
+**Verified**: true
