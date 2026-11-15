@@ -1155,3 +1155,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### CLAIM-322: Docs audit + rewrite: CLAIM_PROTOCOL/CLAIMS_CLI/AGENTS/README reconciled with shipped tooling; claims_cli binary untracked (multi-arch hosts), need_cli self-heal
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: docs/CLAIM_PROTOCOL.md,docs/CLAIMS_CLI.md,AGENTS.md,docs/README.md,tools/claim.sh
