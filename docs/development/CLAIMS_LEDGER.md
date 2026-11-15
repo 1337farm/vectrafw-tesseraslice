@@ -1161,3 +1161,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: docs/CLAIM_PROTOCOL.md,docs/CLAIMS_CLI.md,AGENTS.md,docs/README.md,tools/claim.sh
+
+### VERIFICATION: CLAIM-322 on 2026-11-15
+**Note**: Docs audited + rewritten against shipped tooling. Evidence: all documented commands re-run (jcheck 335 records/307 rows chain OK; jnext; prospect; exit codes 0/1/141 re-verified live). Audit findings: (1) tracked compiled binary is unworkable for multi-arch team — aarch64 agent commit 0137b43 broke x86_64 hosts and vice versa; binary now gitignored + untracked, need_cli self-heals (rebuild on missing/stale/not-runnable — verified by corrupting binary to ASCII text and running claim.sh stake, which rebuilt and pushed clean); (2) CLAIM_PROTOCOL step 3 allowed bare claims_cli add which skips sync/mirror/push — now claim.sh only; (3) CLAIMS_CLI 'validated and written atomically' claim was false for Markdown add — rewritten; ID allocation now points to jnext/prospect; (4) exit codes documented in a table (0/1/101/141); (5) record exit codes corrected; (6) stale example ID genericized; (7) docs/README + AGENTS.md mirror/binary bullets updated. Operational note: two stake yields this session (CLAIM-320, then binary exec-format failure aborted a CLAIM-322 attempt before any write — JSONL-first ordering prevented a half-staked ledger).
+**Verified**: true
