@@ -1141,3 +1141,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-14
 **Author**: AUTO
 **Files**: tests/common/mod.rs,tests/test_benchy_prusa_comparison.rs,tests/test_geometry_comparison.rs,tests/test_3d_benchy_pipeline.rs,tools/prusaslicer/README.md,README.md
+
+### VERIFICATION: CLAIM-313 on 2026-11-15
+**Note**: VERIFIED on main 90fa28e. cargo test -p vectra-layer-viz 51+14 green, wasm32 check green, validate.sh ALL GREEN; live matrix exit 0/1/2 as contracted (help 0, no-GPU 2+hint, resume 2, no-resume 2, done-skip 0, corrupt-quarantine 2, live-lock 1), no panics. Files: crates/vectra-layer-viz/src/{main.rs,recovery.rs,RECOVERY.md}.
+**Verified**: true
