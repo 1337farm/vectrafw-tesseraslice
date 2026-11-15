@@ -799,8 +799,7 @@ pub fn step_quintic_arc_length_tick_gl3_newton(
         let s1_corr = dot3(&d1_corr, &d2_corr) / sig_corr;
         let sig2_corr = sig_corr * sig_corr;
         let u2_corr =
-            (kin.a_mms2 * sig2_corr - s1_corr * kin.v_mms * kin.v_mms)
-                / (sig2_corr * sig_corr);
+            (kin.a_mms2 * sig2_corr - s1_corr * kin.v_mms * kin.v_mms) / (sig2_corr * sig_corr);
 
         let mut a0 = state.area_c[5] as f64;
         let mut a1 = 0.0f64;

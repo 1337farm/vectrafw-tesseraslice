@@ -40,7 +40,7 @@ pub fn frustum_planes(view_proj: [[f32; 4]; 4]) -> [[f32; 4]; 6] {
         // clip z >= 0, i.e. row 2 itself. row3+row2 would be the looser
         // OpenGL near plane and under-cull geometry behind the camera.
         combine(r2, [0.0; 4], 0.0), // near = unit(r2)
-        combine(r3, r2, -1.0), // far
+        combine(r3, r2, -1.0),      // far
     ]
 }
 

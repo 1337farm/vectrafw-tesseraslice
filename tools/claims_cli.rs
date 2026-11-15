@@ -46,20 +46,37 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
             let id_num = parts.next().unwrap_or("").trim().to_string();
             let title = parts.next().unwrap_or("").trim().to_string();
             let id = format!("CLAIM-{}", id_num);
-            current = Some(Claim { id, title, status: String::new(), date: String::new(), author: None, files: None });
+            current = Some(Claim {
+                id,
+                title,
+                status: String::new(),
+                date: String::new(),
+                author: None,
+                files: None,
+            });
         } else if let Some(ref mut c) = current {
             if line.contains("**Status**") {
-                if let Some(v) = extract_value(line) { c.status = v; }
+                if let Some(v) = extract_value(line) {
+                    c.status = v;
+                }
             } else if line.contains("**Date**") {
-                if let Some(v) = extract_value(line) { c.date = v; }
+                if let Some(v) = extract_value(line) {
+                    c.date = v;
+                }
             } else if line.contains("**Author**") {
-                if let Some(v) = extract_value(line) { c.author = Some(v); }
+                if let Some(v) = extract_value(line) {
+                    c.author = Some(v);
+                }
             } else if line.contains("**Files**") {
-                if let Some(v) = extract_value(line) { c.files = Some(v); }
+                if let Some(v) = extract_value(line) {
+                    c.files = Some(v);
+                }
             }
         }
     }
-    if let Some(c) = current { claims.push(c); }
+    if let Some(c) = current {
+        claims.push(c);
+    }
     claims
 }
 
@@ -91,12 +108,16 @@ fn print_help() {
     println!("  help                                          Show this help");
     println!();
     println!("Chain-hashed JSONL store (claims/claims.jsonl — one full-snapshot line per claim revision, per-row prev-hash chain, verified on every write):");
-    println!("  jimport <ledger.md> [more.md ...]             Backfill store from Markdown ledger files");
+    println!(
+        "  jimport <ledger.md> [more.md ...]             Backfill store from Markdown ledger files"
+    );
     println!("  jadd <ID> <TITLE> --status S --date D [opts]   Append claim as rev 1");
     println!("  jupdate <ID> [--status S] [--note N] [--date D] Append a new chained revision");
     println!("  jshow <ID>                                    All revisions of one claim");
     println!("  jlist [--status=PREFIX]                       Current state of every claim row");
-    println!("  jcheck                                        Verify seq order + per-row hash chain");
+    println!(
+        "  jcheck                                        Verify seq order + per-row hash chain"
+    );
     println!("  jnext                                         Next seq + next free claim ID");
     println!();
     println!("Examples:");
@@ -107,25 +128,32 @@ fn print_help() {
 
 fn parse_kv(args: &[String], key: &str) -> Option<String> {
     for i in 0..args.len() {
-        if args[i] == key && i+1 < args.len() {
-            return Some(args[i+1].clone());
+        if args[i] == key && i + 1 < args.len() {
+            return Some(args[i + 1].clone());
         }
         if args[i].starts_with(&format!("{}=", key)) {
-            return Some(args[i][key.len()+1..].to_string());
+            return Some(args[i][key.len() + 1..].to_string());
         }
     }
     None
 }
 
 fn append_claim(path: &Path, claim: &Claim) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
     use std::io::Write;
     writeln!(f, "")?;
     writeln!(f, "### {}: {}", claim.id, claim.title)?;
     writeln!(f, "**Status**: {}", claim.status)?;
     writeln!(f, "**Date**: {}", claim.date)?;
-    if let Some(a) = &claim.author { writeln!(f, "**Author**: {}", a)?; }
-    if let Some(files) = &claim.files { writeln!(f, "**Files**: {}", files)?; }
+    if let Some(a) = &claim.author {
+        writeln!(f, "**Author**: {}", a)?;
+    }
+    if let Some(files) = &claim.files {
+        writeln!(f, "**Files**: {}", files)?;
+    }
     Ok(())
 }
 
@@ -228,8 +256,18 @@ impl JRec {
     fn canon(&self) -> String {
         format!(
             "\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
-            self.seq, self.id, self.rev, self.status, self.date, self.author,
-            self.title, self.files, self.evidence, self.depends, self.note, self.prev
+            self.seq,
+            self.id,
+            self.rev,
+            self.status,
+            self.date,
+            self.author,
+            self.title,
+            self.files,
+            self.evidence,
+            self.depends,
+            self.note,
+            self.prev
         )
     }
     fn seal(&mut self) {
@@ -334,7 +372,10 @@ fn jappend(path: &Path, r: &JRec) -> std::io::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
     writeln!(f, "{}", r.to_json())
 }
 
@@ -358,10 +399,16 @@ fn jverify_chain(recs: &[JRec]) -> Result<usize, String> {
         match cur.get(&r.id) {
             None => {
                 if r.rev != 1 {
-                    return Err(format!("{} first revision is rev {}, expected 1", r.id, r.rev));
+                    return Err(format!(
+                        "{} first revision is rev {}, expected 1",
+                        r.id, r.rev
+                    ));
                 }
                 if r.prev != GENESIS {
-                    return Err(format!("{} rev 1 has prev {} — expected genesis", r.id, r.prev));
+                    return Err(format!(
+                        "{} rev 1 has prev {} — expected genesis",
+                        r.id, r.prev
+                    ));
                 }
             }
             Some(p) => {
@@ -407,7 +454,19 @@ fn jcheck_cmd(path: &Path) -> bool {
 // Parse a Markdown ledger file into import events: plain `### CLAIM-n:` (or
 // `### CLAIM-n [P]:`) headings are claim creations; every other `### ` heading
 // referencing a claim (addenda, VERIFICATION, COLLISION NOTE) is an update.
-fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String, String, String, String)> {
+fn jmd_events(
+    path: &Path,
+) -> Vec<(
+    bool,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+)> {
     // (is_create, id, title, status, date, author, files, note, src_file)
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
@@ -420,7 +479,13 @@ fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String,
     let mut author = String::new();
     let mut files = String::new();
     let mut note = String::new();
-    let flush = |cur: &mut Option<(bool, String, String)>, events: &mut Vec<_>, status: &mut String, date: &mut String, author: &mut String, files: &mut String, note: &mut String| {
+    let flush = |cur: &mut Option<(bool, String, String)>,
+                 events: &mut Vec<_>,
+                 status: &mut String,
+                 date: &mut String,
+                 author: &mut String,
+                 files: &mut String,
+                 note: &mut String| {
         if let Some((is_create, id, title)) = cur.take() {
             events.push((
                 is_create,
@@ -441,7 +506,15 @@ fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String,
     };
     for line in text.lines() {
         if line.starts_with("### ") {
-            flush(&mut cur, &mut events, &mut status, &mut date, &mut author, &mut files, &mut note);
+            flush(
+                &mut cur,
+                &mut events,
+                &mut status,
+                &mut date,
+                &mut author,
+                &mut files,
+                &mut note,
+            );
             let head = &line[4..];
             // create iff the text between the numeric ID and the first ':' is
             // only bracket tags ([P]) and/or a short alnum suffix (-WI, -VERIFY);
@@ -457,13 +530,17 @@ fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String,
                     None => return None,
                 };
                 let tag_ok = mid.is_empty()
-                    || mid.chars().all(|c| c == ' ' || c == '[' || c == ']' || c.is_ascii_uppercase())
+                    || mid
+                        .chars()
+                        .all(|c| c == ' ' || c == '[' || c == ']' || c.is_ascii_uppercase())
                         && !mid.contains("ADDENDUM")
                         && !mid.contains("VERIFICATION")
                         && !mid.contains("NOTE")
-                    || (mid.starts_with('-') && mid[1..].chars().all(|c| c.is_ascii_alphanumeric()));
+                    || (mid.starts_with('-')
+                        && mid[1..].chars().all(|c| c.is_ascii_alphanumeric()));
                 if tag_ok {
-                    let suffix: String = mid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                    let suffix: String =
+                        mid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
                     Some(format!("CLAIM-{}{}", digits, suffix))
                 } else {
                     None
@@ -475,14 +552,23 @@ fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String,
                     cur = Some((true, id, title.to_string()));
                 }
                 None => {
-                    let ids: Vec<&str> = head.match_indices("CLAIM-").map(|(i, _)| &head[i..]).collect();
+                    let ids: Vec<&str> = head
+                        .match_indices("CLAIM-")
+                        .map(|(i, _)| &head[i..])
+                        .collect();
                     if let Some(seg) = ids.first() {
-                        let digits: String = seg[6..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                        let digits: String = seg[6..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect();
                         if !digits.is_empty() {
                             cur = Some((false, format!("CLAIM-{}", digits), String::new()));
                         }
                     } else if head.starts_with("BROKEN-") {
-                        let digits: String = head[7..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                        let digits: String = head[7..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect();
                         if !digits.is_empty() {
                             let title = head.splitn(2, ':').nth(1).unwrap_or("").trim();
                             cur = Some((true, format!("BROKEN-{}", digits), title.to_string()));
@@ -493,21 +579,41 @@ fn jmd_events(path: &Path) -> Vec<(bool, String, String, String, String, String,
         } else if cur.is_some() {
             let t = line.trim_start();
             if t.starts_with("**Status") && status.is_empty() {
-                if let Some(v) = extract_value(line) { status = v; }
+                if let Some(v) = extract_value(line) {
+                    status = v;
+                }
             } else if t.starts_with("**Verified") && status.is_empty() {
-                if t.contains("true") { status = "VERIFIED".to_string(); }
+                if t.contains("true") {
+                    status = "VERIFIED".to_string();
+                }
             } else if t.starts_with("**Date") && date.is_empty() {
-                if let Some(v) = extract_value(line) { date = v; }
+                if let Some(v) = extract_value(line) {
+                    date = v;
+                }
             } else if t.starts_with("**Author") && author.is_empty() {
-                if let Some(v) = extract_value(line) { author = v; }
+                if let Some(v) = extract_value(line) {
+                    author = v;
+                }
             } else if t.starts_with("**Files") && files.is_empty() {
-                if let Some(v) = extract_value(line) { files = v; }
+                if let Some(v) = extract_value(line) {
+                    files = v;
+                }
             } else if t.starts_with("**Note") && note.is_empty() {
-                if let Some(v) = extract_value(line) { note = v; }
+                if let Some(v) = extract_value(line) {
+                    note = v;
+                }
             }
         }
     }
-    flush(&mut cur, &mut events, &mut status, &mut date, &mut author, &mut files, &mut note);
+    flush(
+        &mut cur,
+        &mut events,
+        &mut status,
+        &mut date,
+        &mut author,
+        &mut files,
+        &mut note,
+    );
     let src = path.display().to_string();
     events
         .into_iter()
@@ -583,35 +689,69 @@ fn run() {
 
     match cmd {
         "add" => {
-            if args.len() < 4 { eprintln!("Usage: claims add <ID> <TITLE> --status STATUS --date DATE"); return; }
+            if args.len() < 4 {
+                eprintln!("Usage: claims add <ID> <TITLE> --status STATUS --date DATE");
+                return;
+            }
             let id = args[2].to_uppercase();
-            if !id.starts_with("CLAIM-") { eprintln!("ID must start with CLAIM-"); return; }
+            if !id.starts_with("CLAIM-") {
+                eprintln!("ID must start with CLAIM-");
+                return;
+            }
             // collect title tokens until first '--'
             let mut title_parts = Vec::new();
             let mut i = 3;
-            while i < args.len() && !args[i].starts_with("--") { title_parts.push(args[i].clone()); i += 1; }
+            while i < args.len() && !args[i].starts_with("--") {
+                title_parts.push(args[i].clone());
+                i += 1;
+            }
             let title = title_parts.join(" ");
-            if title.is_empty() { eprintln!("Title required"); return; }
+            if title.is_empty() {
+                eprintln!("Title required");
+                return;
+            }
             let rest = &args[i..];
             let status = parse_kv(rest, "--status").unwrap_or_else(|| "CLAIMED".to_string());
-            let allowed = ["CLAIMED","VERIFIED","DISPUTED","SUPERSEDED"];
-            if !allowed.contains(&status.as_str()) { eprintln!("Invalid status {}", status); return; }
+            let allowed = ["CLAIMED", "VERIFIED", "DISPUTED", "SUPERSEDED"];
+            if !allowed.contains(&status.as_str()) {
+                eprintln!("Invalid status {}", status);
+                return;
+            }
             let date = parse_kv(rest, "--date").unwrap_or_else(|| "1970-01-01".to_string());
-            if date.len()!=10 || !date[4..5].eq("-") { eprintln!("Date must be YYYY-MM-DD"); return; }
+            if date.len() != 10 || !date[4..5].eq("-") {
+                eprintln!("Date must be YYYY-MM-DD");
+                return;
+            }
             let author = parse_kv(rest, "--author");
             let files = parse_kv(rest, "--files");
             // duplicate check
             let existing = parse_ledger(&ledger_path);
             if existing.iter().any(|c| c.id.eq_ignore_ascii_case(&id)) {
-                eprintln!("Claim {} already exists – ledger is append-only, use a new ID", id);
+                eprintln!(
+                    "Claim {} already exists – ledger is append-only, use a new ID",
+                    id
+                );
                 return;
             }
-            let claim = Claim { id, title, status, date, author, files };
-            if let Err(e) = append_claim(&ledger_path, &claim) { eprintln!("Failed to append: {}", e); return; }
+            let claim = Claim {
+                id,
+                title,
+                status,
+                date,
+                author,
+                files,
+            };
+            if let Err(e) = append_claim(&ledger_path, &claim) {
+                eprintln!("Failed to append: {}", e);
+                return;
+            }
             println!("Appended claim {}", claim.id);
         }
         "verify" => {
-            if args.len() < 3 { eprintln!("Usage: claims verify <ID> --date DATE [--note NOTE]"); return; }
+            if args.len() < 3 {
+                eprintln!("Usage: claims verify <ID> --date DATE [--note NOTE]");
+                return;
+            }
             let id = args[2].to_uppercase();
             let date = parse_kv(&args[3..], "--date").unwrap_or_else(|| "1970-01-01".to_string());
             let note = parse_kv(&args[3..], "--note").unwrap_or_default();
@@ -621,19 +761,31 @@ fn run() {
                 eprintln!("Claim {} not found", id);
                 return;
             }
-            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&ledger_path).expect("open ledger");
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&ledger_path)
+                .expect("open ledger");
             use std::io::Write;
             writeln!(f, "").unwrap();
             writeln!(f, "### VERIFICATION: {} on {}", id, date).unwrap();
-            if !note.is_empty() { writeln!(f, "**Note**: {}", note).unwrap(); }
+            if !note.is_empty() {
+                writeln!(f, "**Note**: {}", note).unwrap();
+            }
             writeln!(f, "**Verified**: true").unwrap();
             println!("Appended verification for {}", id);
         }
         "jimport" => {
-            if args.len() < 3 { eprintln!("Usage: claims jimport <ledger.md> [more.md ...]"); return; }
+            if args.len() < 3 {
+                eprintln!("Usage: claims jimport <ledger.md> [more.md ...]");
+                return;
+            }
             let jp = jpath();
             let mut recs = jload(&jp);
-            if let Err(e) = jverify_chain(&recs) { eprintln!("JSONL chain FAIL: {}", e); std::process::exit(1); }
+            if let Err(e) = jverify_chain(&recs) {
+                eprintln!("JSONL chain FAIL: {}", e);
+                std::process::exit(1);
+            }
             let mut events = Vec::new();
             for file in &args[2..] {
                 let p = Path::new(file);
@@ -649,42 +801,87 @@ fn run() {
             for (is_create, id, title, status, date, author, files, _note, src) in &events {
                 if *is_create && !recs.iter().any(|r| r.id == *id) {
                     let mut r = JRec {
-                        seq: jnext_seq(&recs), rev: 1, id: id.clone(),
-                        status: if status.is_empty() { "CLAIMED".into() } else { status.clone() },
-                        date: date.clone(), author: author.clone(), title: title.clone(),
-                        files: files.clone(), evidence: format!("{}#{}", src, id),
-                        depends: String::new(), note: String::new(),
-                        prev: GENESIS.to_string(), hash: String::new(),
+                        seq: jnext_seq(&recs),
+                        rev: 1,
+                        id: id.clone(),
+                        status: if status.is_empty() {
+                            "CLAIMED".into()
+                        } else {
+                            status.clone()
+                        },
+                        date: date.clone(),
+                        author: author.clone(),
+                        title: title.clone(),
+                        files: files.clone(),
+                        evidence: format!("{}#{}", src, id),
+                        depends: String::new(),
+                        note: String::new(),
+                        prev: GENESIS.to_string(),
+                        hash: String::new(),
                     };
                     r.seal();
-                    if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+                    if let Err(e) = jappend(&jp, &r) {
+                        eprintln!("write failed: {}", e);
+                        std::process::exit(1);
+                    }
                     recs.push(r);
                     imported += 1;
                 }
             }
             // pass 2: updates in file order; a duplicate create (same ID twice
             // in the historical ledger) chains as a revision of the first row
-            let mut seen_create: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut seen_create: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             for (is_create, id, title, status, date, author, _files, note, _src) in &events {
                 let duplicate_create = *is_create && !seen_create.insert(id.clone());
                 if (!*is_create || duplicate_create) && (!status.is_empty() || !note.is_empty()) {
                     let prev = match recs.iter().filter(|r| r.id == *id).last() {
                         Some(p) => p.clone(),
-                        None => { eprintln!("update for unknown claim {} — skipped", id); continue; }
+                        None => {
+                            eprintln!("update for unknown claim {} — skipped", id);
+                            continue;
+                        }
                     };
                     let mut r = JRec {
-                        seq: jnext_seq(&recs), rev: prev.rev + 1, id: id.clone(),
-                        status: if status.is_empty() { prev.status.clone() } else { status.clone() },
-                        date: if date.is_empty() { prev.date.clone() } else { date.clone() },
-                        author: if author.is_empty() { prev.author.clone() } else { author.clone() },
-                        title: if title.is_empty() { prev.title.clone() } else { title.clone() },
+                        seq: jnext_seq(&recs),
+                        rev: prev.rev + 1,
+                        id: id.clone(),
+                        status: if status.is_empty() {
+                            prev.status.clone()
+                        } else {
+                            status.clone()
+                        },
+                        date: if date.is_empty() {
+                            prev.date.clone()
+                        } else {
+                            date.clone()
+                        },
+                        author: if author.is_empty() {
+                            prev.author.clone()
+                        } else {
+                            author.clone()
+                        },
+                        title: if title.is_empty() {
+                            prev.title.clone()
+                        } else {
+                            title.clone()
+                        },
                         files: prev.files.clone(),
-                        evidence: prev.evidence.clone(), depends: prev.depends.clone(),
-                        note: if note.is_empty() { title.clone() } else { note.clone() },
-                        prev: prev.hash.clone(), hash: String::new(),
+                        evidence: prev.evidence.clone(),
+                        depends: prev.depends.clone(),
+                        note: if note.is_empty() {
+                            title.clone()
+                        } else {
+                            note.clone()
+                        },
+                        prev: prev.hash.clone(),
+                        hash: String::new(),
                     };
                     r.seal();
-                    if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+                    if let Err(e) = jappend(&jp, &r) {
+                        eprintln!("write failed: {}", e);
+                        std::process::exit(1);
+                    }
                     recs.push(r);
                     imported += 1;
                 }
@@ -693,46 +890,81 @@ fn run() {
             jcheck_cmd(&jp);
         }
         "jadd" => {
-            if args.len() < 4 { eprintln!("Usage: claims jadd <ID> <TITLE> --status STATUS --date DATE [--author A] [--files F] [--depends D]"); return; }
+            if args.len() < 4 {
+                eprintln!("Usage: claims jadd <ID> <TITLE> --status STATUS --date DATE [--author A] [--files F] [--depends D]");
+                return;
+            }
             let jp = jpath();
             let recs = jload(&jp);
-            if let Err(e) = jverify_chain(&recs) { eprintln!("refusing to write — JSONL chain FAIL: {}", e); std::process::exit(1); }
+            if let Err(e) = jverify_chain(&recs) {
+                eprintln!("refusing to write — JSONL chain FAIL: {}", e);
+                std::process::exit(1);
+            }
             let id = args[2].to_uppercase();
-            if !id.starts_with("CLAIM-") && !id.starts_with("BROKEN-") { eprintln!("ID must start with CLAIM- or BROKEN-"); return; }
+            if !id.starts_with("CLAIM-") && !id.starts_with("BROKEN-") {
+                eprintln!("ID must start with CLAIM- or BROKEN-");
+                return;
+            }
             if recs.iter().any(|r| r.id == id) {
                 eprintln!("{} already exists in the store — duplicate IDs are structurally impossible; use jupdate", id);
                 return;
             }
             let mut title_parts = Vec::new();
             let mut i = 3;
-            while i < args.len() && !args[i].starts_with("--") { title_parts.push(args[i].clone()); i += 1; }
+            while i < args.len() && !args[i].starts_with("--") {
+                title_parts.push(args[i].clone());
+                i += 1;
+            }
             let title = title_parts.join(" ");
-            if title.is_empty() { eprintln!("Title required"); return; }
+            if title.is_empty() {
+                eprintln!("Title required");
+                return;
+            }
             let rest = &args[i..];
             let status = parse_kv(rest, "--status").unwrap_or_else(|| "CLAIMED".to_string());
             let date = parse_kv(rest, "--date").unwrap_or_else(|| "1970-01-01".to_string());
             let mut r = JRec {
-                seq: jnext_seq(&recs), rev: 1, id,
-                status, date,
+                seq: jnext_seq(&recs),
+                rev: 1,
+                id,
+                status,
+                date,
                 author: parse_kv(rest, "--author").unwrap_or_default(),
-                title, files: parse_kv(rest, "--files").unwrap_or_default(),
+                title,
+                files: parse_kv(rest, "--files").unwrap_or_default(),
                 evidence: parse_kv(rest, "--evidence").unwrap_or_default(),
                 depends: parse_kv(rest, "--depends").unwrap_or_default(),
-                note: String::new(), prev: GENESIS.to_string(), hash: String::new(),
+                note: String::new(),
+                prev: GENESIS.to_string(),
+                hash: String::new(),
             };
             r.seal();
-            if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
+            if let Err(e) = jappend(&jp, &r) {
+                eprintln!("write failed: {}", e);
+                std::process::exit(1);
+            }
             println!("Appended {} rev 1 (seq {}, hash {})", r.id, r.seq, r.hash);
         }
         "jupdate" => {
-            if args.len() < 3 { eprintln!("Usage: claims jupdate <ID> [--status S] [--note N] [--date D] [--author A]"); return; }
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: claims jupdate <ID> [--status S] [--note N] [--date D] [--author A]"
+                );
+                return;
+            }
             let jp = jpath();
             let recs = jload(&jp);
-            if let Err(e) = jverify_chain(&recs) { eprintln!("refusing to write — JSONL chain FAIL: {}", e); std::process::exit(1); }
+            if let Err(e) = jverify_chain(&recs) {
+                eprintln!("refusing to write — JSONL chain FAIL: {}", e);
+                std::process::exit(1);
+            }
             let id = args[2].to_uppercase();
             let prev = match recs.iter().filter(|r| r.id == id).last() {
                 Some(p) => p.clone(),
-                None => { eprintln!("{} not found in store", id); std::process::exit(1); }
+                None => {
+                    eprintln!("{} not found in store", id);
+                    std::process::exit(1);
+                }
             };
             let rest = &args[3..];
             let mut r = JRec {
@@ -751,11 +983,20 @@ fn run() {
                 hash: String::new(),
             };
             r.seal();
-            if let Err(e) = jappend(&jp, &r) { eprintln!("write failed: {}", e); std::process::exit(1); }
-            println!("Appended {} rev {} (seq {}, prev {}, hash {})", r.id, r.rev, r.seq, r.prev, r.hash);
+            if let Err(e) = jappend(&jp, &r) {
+                eprintln!("write failed: {}", e);
+                std::process::exit(1);
+            }
+            println!(
+                "Appended {} rev {} (seq {}, prev {}, hash {})",
+                r.id, r.rev, r.seq, r.prev, r.hash
+            );
         }
         "jshow" => {
-            if args.len() < 3 { eprintln!("Usage: claims jshow <ID>"); std::process::exit(1); }
+            if args.len() < 3 {
+                eprintln!("Usage: claims jshow <ID>");
+                std::process::exit(1);
+            }
             let id = args[2].to_uppercase();
             let jp = jpath();
             jrequire_store(&jp);
@@ -763,29 +1004,56 @@ fn run() {
             let mut found = false;
             for r in recs.iter().filter(|r| r.id == id) {
                 found = true;
-                println!("rev {} (seq {}) [{}] {} — {}", r.rev, r.seq, r.status, r.date, r.title);
-                if !r.note.is_empty() { println!("  note: {}", r.note); }
+                println!(
+                    "rev {} (seq {}) [{}] {} — {}",
+                    r.rev, r.seq, r.status, r.date, r.title
+                );
+                if !r.note.is_empty() {
+                    println!("  note: {}", r.note);
+                }
                 println!("  prev {} -> hash {}", r.prev, r.hash);
             }
-            if !found { eprintln!("{} not found in store", id); std::process::exit(1); }
+            if !found {
+                eprintln!("{} not found in store", id);
+                std::process::exit(1);
+            }
         }
         "jlist" => {
             let mut status_filter: Option<String> = None;
             for a in args.iter().skip(2) {
-                if let Some(s) = a.strip_prefix("--status=") { status_filter = Some(s.to_string()); }
-                else if a == "--status" { eprintln!("Usage: claims jlist [--status=PREFIX]"); std::process::exit(1); }
-                else { eprintln!("Unknown argument '{}' — Usage: claims jlist [--status=PREFIX]", a); std::process::exit(1); }
+                if let Some(s) = a.strip_prefix("--status=") {
+                    status_filter = Some(s.to_string());
+                } else if a == "--status" {
+                    eprintln!("Usage: claims jlist [--status=PREFIX]");
+                    std::process::exit(1);
+                } else {
+                    eprintln!(
+                        "Unknown argument '{}' — Usage: claims jlist [--status=PREFIX]",
+                        a
+                    );
+                    std::process::exit(1);
+                }
             }
             let jp = jpath();
             jrequire_store(&jp);
             let recs = jload(&jp);
-            let mut cur: std::collections::HashMap<String, &JRec> = std::collections::HashMap::new();
-            for r in &recs { cur.insert(r.id.clone(), r); }
+            let mut cur: std::collections::HashMap<String, &JRec> =
+                std::collections::HashMap::new();
+            for r in &recs {
+                cur.insert(r.id.clone(), r);
+            }
             let mut rows: Vec<&&JRec> = cur.values().collect();
             rows.sort_by_key(|r| std::cmp::Reverse(r.seq));
             for r in rows {
-                if let Some(ref s) = status_filter { if !r.status.starts_with(s.as_str()) { continue; } }
-                println!("{}  rev{}  {}  {}  {}", r.id, r.rev, r.status, r.date, r.title);
+                if let Some(ref s) = status_filter {
+                    if !r.status.starts_with(s.as_str()) {
+                        continue;
+                    }
+                }
+                println!(
+                    "{}  rev{}  {}  {}  {}",
+                    r.id, r.rev, r.status, r.date, r.title
+                );
             }
         }
         "jcheck" => {
@@ -795,7 +1063,9 @@ fn run() {
             }
             let jp = jpath();
             jrequire_store(&jp);
-            if !jcheck_cmd(&jp) { std::process::exit(1); }
+            if !jcheck_cmd(&jp) {
+                std::process::exit(1);
+            }
         }
         "jnext" => {
             let recs = jload(&jpath());
@@ -809,28 +1079,52 @@ fn run() {
                     let mut status_filter: Option<String> = None;
                     let mut since_filter: Option<String> = None;
                     for a in args.iter().skip(2) {
-                        if a.starts_with("--status=") { status_filter = Some(a["--status=".len()..].to_string()); }
-                        if a.starts_with("--since=") { since_filter = Some(a["--since=".len()..].to_string()); }
+                        if a.starts_with("--status=") {
+                            status_filter = Some(a["--status=".len()..].to_string());
+                        }
+                        if a.starts_with("--since=") {
+                            since_filter = Some(a["--since=".len()..].to_string());
+                        }
                     }
                     for c in &claims {
-                        if let Some(ref s) = status_filter { if !c.status.eq_ignore_ascii_case(s) { continue; } }
-                        if let Some(ref since) = since_filter { if c.date.as_str() < since.as_str() { continue; } }
+                        if let Some(ref s) = status_filter {
+                            if !c.status.eq_ignore_ascii_case(s) {
+                                continue;
+                            }
+                        }
+                        if let Some(ref since) = since_filter {
+                            if c.date.as_str() < since.as_str() {
+                                continue;
+                            }
+                        }
                         println!("{}  {}  {}  {}", c.id, c.status, c.date, c.title);
                     }
                 }
                 "show" => {
-                    if args.len() < 3 { eprintln!("Missing CLAIM-ID"); return; }
+                    if args.len() < 3 {
+                        eprintln!("Missing CLAIM-ID");
+                        return;
+                    }
                     let id = args[2].to_uppercase();
                     if let Some(c) = claims.iter().find(|c| c.id.eq_ignore_ascii_case(&id)) {
                         println!("{}: {}", c.id, c.title);
                         println!("Status: {}", c.status);
                         println!("Date: {}", c.date);
-                        if let Some(a) = &c.author { println!("Author: {}", a); }
-                        if let Some(f) = &c.files { println!("Files: {}", f); }
-                    } else { eprintln!("Claim {} not found", id); }
+                        if let Some(a) = &c.author {
+                            println!("Author: {}", a);
+                        }
+                        if let Some(f) = &c.files {
+                            println!("Files: {}", f);
+                        }
+                    } else {
+                        eprintln!("Claim {} not found", id);
+                    }
                 }
                 "stale" => {
-                    for c in claims.iter().filter(|c| c.status.eq_ignore_ascii_case("CLAIMED")) {
+                    for c in claims
+                        .iter()
+                        .filter(|c| c.status.eq_ignore_ascii_case("CLAIMED"))
+                    {
                         println!("{}  CLAIMED since {}  {}", c.id, c.date, c.title);
                     }
                 }
@@ -838,22 +1132,44 @@ fn run() {
                     let mut ok = true;
                     let mut seen = std::collections::HashSet::new();
                     for c in &claims {
-                        if !c.id.starts_with("CLAIM-") { eprintln!("Bad ID: {}", c.id); ok=false; }
-                        if c.status.is_empty() { eprintln!("Missing status for {}", c.id); ok=false; }
-                        if c.date.len()!=10 || !c.date.contains('-') { eprintln!("Bad date {} for {}", c.date, c.id); ok=false; }
-                        if !seen.insert(c.id.clone()) { eprintln!("Duplicate ID {}", c.id); ok=false; }
+                        if !c.id.starts_with("CLAIM-") {
+                            eprintln!("Bad ID: {}", c.id);
+                            ok = false;
+                        }
+                        if c.status.is_empty() {
+                            eprintln!("Missing status for {}", c.id);
+                            ok = false;
+                        }
+                        if c.date.len() != 10 || !c.date.contains('-') {
+                            eprintln!("Bad date {} for {}", c.date, c.id);
+                            ok = false;
+                        }
+                        if !seen.insert(c.id.clone()) {
+                            eprintln!("Duplicate ID {}", c.id);
+                            ok = false;
+                        }
                     }
-                    if ok { println!("Ledger integrity OK: {} claims", claims.len()); }
-                    else { std::process::exit(1); }
+                    if ok {
+                        println!("Ledger integrity OK: {} claims", claims.len());
+                    } else {
+                        std::process::exit(1);
+                    }
                 }
                 "stats" => {
                     use std::collections::HashMap;
                     let mut map = HashMap::new();
-                    for c in &claims { *map.entry(c.status.clone()).or_insert(0usize) += 1; }
-                    for (k,v) in map { println!("{}: {}", k, v); }
+                    for c in &claims {
+                        *map.entry(c.status.clone()).or_insert(0usize) += 1;
+                    }
+                    for (k, v) in map {
+                        println!("{}: {}", k, v);
+                    }
                 }
                 "help" => print_help(),
-                _ => { eprintln!("Unknown command"); print_help(); }
+                _ => {
+                    eprintln!("Unknown command");
+                    print_help();
+                }
             }
         }
     }

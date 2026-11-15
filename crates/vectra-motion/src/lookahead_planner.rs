@@ -864,11 +864,21 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
     let mut mat = alloc::vec![0.0f64; m * BW];
     #[inline(always)]
     fn bg(mat: &[f64], r: usize, c: usize) -> f64 {
-        if c >= r && c - r <= 6 { mat[r * BW + (c - r)] } else if r > c && r - c <= 6 { mat[r * BW + OFF + (r - c)] } else { 0.0 }
+        if c >= r && c - r <= 6 {
+            mat[r * BW + (c - r)]
+        } else if r > c && r - c <= 6 {
+            mat[r * BW + OFF + (r - c)]
+        } else {
+            0.0
+        }
     }
     #[inline(always)]
     fn sg(mat: &mut [f64], r: usize, c: usize, v: f64) {
-        if c >= r && c - r <= 6 { mat[r * BW + (c - r)] = v; } else if r > c && r - c <= 6 { mat[r * BW + OFF + (r - c)] = v; }
+        if c >= r && c - r <= 6 {
+            mat[r * BW + (c - r)] = v;
+        } else if r > c && r - c <= 6 {
+            mat[r * BW + OFF + (r - c)] = v;
+        }
     }
     let mut rhs = alloc::vec![[0.0f64; 3]; m];
 
@@ -944,7 +954,12 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
 
         if max_r != i {
             for c in 0..m {
-                { let t = bg(&mat, i, c); let u = bg(&mat, max_r, c); sg(&mut mat, i, c, u); sg(&mut mat, max_r, c, t); }
+                {
+                    let t = bg(&mat, i, c);
+                    let u = bg(&mat, max_r, c);
+                    sg(&mut mat, i, c, u);
+                    sg(&mut mat, max_r, c, t);
+                }
             }
             rhs.swap(i, max_r);
         }
@@ -957,7 +972,10 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
         };
         let c_end = (i + 7).min(m);
         for c in i..c_end {
-            { let v = bg(&mat, i, c) * inv_pivot; sg(&mut mat, i, c, v); }
+            {
+                let v = bg(&mat, i, c) * inv_pivot;
+                sg(&mut mat, i, c, v);
+            }
         }
         for value in rhs[i].iter_mut() {
             *value *= inv_pivot;
@@ -968,7 +986,10 @@ pub fn solve_pentadiagonal_c4_bspline_segments_with_bc(
             if abs_f64(factor) > 1e-15 {
                 for c in i..c_end {
                     let sub = factor * bg(&mat, i, c);
-                    { let v = bg(&mat, r, c) - sub; sg(&mut mat, r, c, v); }
+                    {
+                        let v = bg(&mat, r, c) - sub;
+                        sg(&mut mat, r, c, v);
+                    }
                 }
                 let pivot_row = rhs[i];
                 for (target, &source) in rhs[r].iter_mut().zip(pivot_row.iter()) {
@@ -1037,8 +1058,9 @@ mod band_tests {
     /// ~32 MB dense; banded is 13*2005*8 = 209 KB) and returns n-1 segments.
     #[test]
     fn banded_solver_scales_to_2000_waypoints() {
-        let wps: Vec<[f32; 3]> =
-            (0..2000).map(|k| [k as f32 * 0.01, (k as f32 * 0.01).sin(), 0.0]).collect();
+        let wps: Vec<[f32; 3]> = (0..2000)
+            .map(|k| [k as f32 * 0.01, (k as f32 * 0.01).sin(), 0.0])
+            .collect();
         let segs = solve_pentadiagonal_c4_bspline_segments(&wps);
         assert_eq!(segs.len(), 1999);
         assert!((segs[0].eval_pos(0.0)[0] - wps[0][0]).abs() < 1e-3);

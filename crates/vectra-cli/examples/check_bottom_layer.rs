@@ -25,7 +25,10 @@ const ROLE_HOLE_WALL: u8 = 11;
 const ROLE_BRICK: u8 = 12;
 
 fn is_wall(role: u8) -> bool {
-    matches!(role, ROLE_OUTER | ROLE_INNER | ROLE_OVERHANG_WALL | ROLE_HOLE_WALL | ROLE_BRICK)
+    matches!(
+        role,
+        ROLE_OUTER | ROLE_INNER | ROLE_OVERHANG_WALL | ROLE_HOLE_WALL | ROLE_BRICK
+    )
 }
 
 /// One wall loop reconstructed from the packet stream of a single bead:
@@ -150,7 +153,13 @@ fn analyze(layer: u32, packets: &[VectraIrQuinticSplinePacket]) -> Verdict {
             v.open_loops += 1;
         }
         v.wall_len_mm += chain_len;
-        v.wall_loops.push(WallLoop { role, closed, length_mm: chain_len, start, end });
+        v.wall_loops.push(WallLoop {
+            role,
+            closed,
+            length_mm: chain_len,
+            start,
+            end,
+        });
     }
     // Coverage: fraction of solid-segment endpoints within 0.25 mm of any wall segment.
     const TOUCH_TOL_MM: f64 = 0.25;
@@ -266,7 +275,11 @@ fn main() {
             if !w.closed {
                 println!(
                     "  GAP loop {k}: role={} start=({:.3},{:.3}) end=({:.3},{:.3}) gap={:.4} mm",
-                    w.role, w.start[0], w.start[1], w.end[0], w.end[1],
+                    w.role,
+                    w.start[0],
+                    w.start[1],
+                    w.end[0],
+                    w.end[1],
                     ((w.start[0] - w.end[0]) as f64).hypot((w.start[1] - w.end[1]) as f64)
                 );
             }

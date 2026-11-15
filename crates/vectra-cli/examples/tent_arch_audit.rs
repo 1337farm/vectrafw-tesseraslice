@@ -10,7 +10,7 @@
 //! Exit codes: 0 if both specs are valid; 2 on bad args or invalid specs
 //! (e.g. rise/span > 0.10).
 
-use tessera_slicer::bridge_futures::{ArchSpec, TentSpec, arch_point};
+use tessera_slicer::bridge_futures::{arch_point, ArchSpec, TentSpec};
 
 fn usage() -> ! {
     eprintln!("usage: tent_arch_audit <span_mm> <rise_mm> [jot_dia_mm]");

@@ -701,8 +701,7 @@ fn benchy_bottom_solid_consistency() {
     );
 
     let vir = report.indexed_vir_container();
-    let reader =
-        VirReader::open(&vir).expect("VIR container must open for the bottom-solid gate");
+    let reader = VirReader::open(&vir).expect("VIR container must open for the bottom-solid gate");
     let (r0, _) = layer_role_paths_mm(&reader, 0);
     let (r1, _) = layer_role_paths_mm(&reader, 1);
     let (r2, _) = layer_role_paths_mm(&reader, 2);
@@ -734,7 +733,9 @@ fn benchy_bottom_solid_consistency() {
     // (first 16 + last layer, so 0-2 are always present): count and mean
     // length of `Skin::SolidBottom` vertex polylines, closed loops including
     // the closing segment.
-    fn solid_bottom_stats(beads: &[tessera_slicer::ecs_world::ExtrusionBeadComponent]) -> (usize, f64) {
+    fn solid_bottom_stats(
+        beads: &[tessera_slicer::ecs_world::ExtrusionBeadComponent],
+    ) -> (usize, f64) {
         let mut n = 0usize;
         let mut len = 0.0f64;
         for b in beads {
@@ -829,9 +830,9 @@ fn benchy_every_layer_has_walls() {
         .current_dir(common::workspace_root())
         .output()
         .expect("Failed to run audit_print");
-    
+
     let stdout = String::from_utf8_lossy(&output.stdout);
-    
+
     for line in stdout.lines() {
         // Skip header lines; keep only data rows `layer\tz\tarea\t...`.
         if line.starts_with("layer\t") || line.starts_with("profile:") || line.starts_with("role") {
@@ -851,16 +852,16 @@ fn benchy_every_layer_has_walls() {
             Ok(v) => v,
             Err(_) => continue,
         };
-        
+
         // Skip layer 0 (first layer can be different) and final empty layer
         if layer_idx == 0 || parts[2].parse::<f64>().unwrap_or(0.0) == 0.0 {
             continue;
         }
-        
+
         let roles_str = parts[7];
         let mut has_outer = false;
         let mut has_inner = false;
-        
+
         for role_part in roles_str.split(',') {
             let role_parts: Vec<&str> = role_part.split(':').collect();
             if role_parts.len() == 2 {
@@ -883,8 +884,16 @@ fn benchy_every_layer_has_walls() {
                 }
             }
         }
-        
-        assert!(has_outer, "Layer {} (z={}) missing outer walls (role 1 or overhang role 7): {}", layer_idx, parts[1], roles_str);
-        assert!(has_inner, "Layer {} (z={}) missing inner walls (role 2): {}", layer_idx, parts[1], roles_str);
+
+        assert!(
+            has_outer,
+            "Layer {} (z={}) missing outer walls (role 1 or overhang role 7): {}",
+            layer_idx, parts[1], roles_str
+        );
+        assert!(
+            has_inner,
+            "Layer {} (z={}) missing inner walls (role 2): {}",
+            layer_idx, parts[1], roles_str
+        );
     }
 }

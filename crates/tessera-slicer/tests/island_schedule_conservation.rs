@@ -25,7 +25,12 @@ fn plate() -> Vec<PolygonContour2D> {
             let x0 = ORIGIN + c as f64 * PITCH;
             let y0 = ORIGIN + r as f64 * PITCH;
             v.push(PolygonContour2D {
-                vertices: vec![[x0, y0], [x0 + SIDE, y0], [x0 + SIDE, y0 + SIDE], [x0, y0 + SIDE]],
+                vertices: vec![
+                    [x0, y0],
+                    [x0 + SIDE, y0],
+                    [x0 + SIDE, y0 + SIDE],
+                    [x0, y0 + SIDE],
+                ],
                 signed_area_mm2: SIDE * SIDE,
             });
         }
@@ -46,7 +51,10 @@ fn island_of(x: f64, y: f64) -> Option<usize> {
 
 fn run(travel_opt: bool) {
     let contours = plate();
-    assert!(contours.len() >= 40, "plate must exceed the old 40-island overflow");
+    assert!(
+        contours.len() >= 40,
+        "plate must exceed the old 40-island overflow"
+    );
     let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.4, 0.5, 0.5), 215.0);
     pipe.profile.enable_travel_opt = travel_opt;
     pipe.profile.enable_ironing = false;
@@ -72,14 +80,21 @@ fn run(travel_opt: bool) {
             pipe.last_layer_emitted_beads, pipe.last_layer_grouped_beads,
             "layer {layer} (travel_opt={travel_opt}): schedule dropped or duplicated beads"
         );
-        assert_eq!(pipe.last_layer_emitted_beads, pipe.last_ordered_layer_beads.len());
+        assert_eq!(
+            pipe.last_layer_emitted_beads,
+            pipe.last_ordered_layer_beads.len()
+        );
 
         // Bottom layers are solid: every island needs walls *and* fill emitted.
         let mut has_wall = vec![false; contours.len()];
         let mut has_fill = vec![false; contours.len()];
         for b in &pipe.last_ordered_layer_beads {
-            let Some(v) = b.vertices.get(b.vertices.len() / 2) else { continue };
-            let Some(i) = island_of(v.x, v.y) else { continue };
+            let Some(v) = b.vertices.get(b.vertices.len() / 2) else {
+                continue;
+            };
+            let Some(i) = island_of(v.x, v.y) else {
+                continue;
+            };
             if b.role_tag.starts_with("Perimeter::") {
                 has_wall[i] = true;
             } else if b.role_tag.starts_with("Infill::") || b.role_tag.starts_with("Skin::") {
@@ -88,7 +103,10 @@ fn run(travel_opt: bool) {
         }
         let missing_wall: Vec<usize> = (0..contours.len()).filter(|&i| !has_wall[i]).collect();
         let missing_fill: Vec<usize> = (0..contours.len()).filter(|&i| !has_fill[i]).collect();
-        assert!(missing_wall.is_empty(), "layer {layer}: islands without walls: {missing_wall:?}");
+        assert!(
+            missing_wall.is_empty(),
+            "layer {layer}: islands without walls: {missing_wall:?}"
+        );
         assert!(
             missing_fill.is_empty(),
             "layer {layer} (travel_opt={travel_opt}): islands without fill: {missing_fill:?}"

@@ -168,12 +168,7 @@ mod tests {
 
     #[test]
     fn tetrahedron_is_closed() {
-        let tris = vec![
-            tri(A, B, C),
-            tri(A, B, D),
-            tri(A, C, D),
-            tri(B, C, D),
-        ];
+        let tris = vec![tri(A, B, C), tri(A, B, D), tri(A, C, D), tri(B, C, D)];
         let c = census_triangles(&tris);
         assert_eq!(
             c,

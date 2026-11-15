@@ -29,9 +29,7 @@ use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use tessera_slicer::polygon_clipper::{generate_multiwall_perimeters, point_in_polygon_vertices};
-use tessera_slicer::solid_layers::{
-    InfillRegionKind, SolidLayersConfig, SolidLayersPass,
-};
+use tessera_slicer::solid_layers::{InfillRegionKind, SolidLayersConfig, SolidLayersPass};
 
 fn is_solid_skin_role(role: &str) -> bool {
     role.starts_with("Skin::") || role.starts_with("Infill::Solid") || role.starts_with("Ironing")
@@ -83,20 +81,33 @@ fn main() -> ExitCode {
         report.layer_count
     );
 
-    let z_min_prod = triangles.iter().map(|t| t.z_min_um() as f64 / 1000.0).fold(f64::INFINITY, f64::min);
-    let z_max_prod = triangles.iter().map(|t| t.z_max_um() as f64 / 1000.0).fold(f64::NEG_INFINITY, f64::max);
+    let z_min_prod = triangles
+        .iter()
+        .map(|t| t.z_min_um() as f64 / 1000.0)
+        .fold(f64::INFINITY, f64::min);
+    let z_max_prod = triangles
+        .iter()
+        .map(|t| t.z_max_um() as f64 / 1000.0)
+        .fold(f64::NEG_INFINITY, f64::max);
     let total_prod = ((z_max_prod - z_min_prod).max(h_mm) / h_mm).ceil().max(1.0) as usize;
     println!(
         "production grid: z_min={z_min_prod:.6} z_max={z_max_prod:.6} total_layers(prod)={total_prod}"
     );
 
     let mut layers: Vec<&tessera_export::LayerBeads> = report.layer_beads.iter().collect();
-    layers.sort_by(|a, b| a.z_mm.partial_cmp(&b.z_mm).unwrap_or(std::cmp::Ordering::Equal));
+    layers.sort_by(|a, b| {
+        a.z_mm
+            .partial_cmp(&b.z_mm)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let total_layers = report.layer_count as usize;
     let z_min_audit = layers[0].z_mm - (layers[0].layer_index as f64 + 1.0) * h_mm;
     println!(
         "audit grid: layers[0] idx={} z={:.6} -> recovered z_min={:.6} (delta vs prod = {:.6} mm)",
-        layers[0].layer_index, layers[0].z_mm, z_min_audit, z_min_audit - z_min_prod
+        layers[0].layer_index,
+        layers[0].z_mm,
+        z_min_audit,
+        z_min_audit - z_min_prod
     );
     let mut z_by_index: Vec<f64> = (0..total_layers)
         .map(|i| z_min_audit + (i as f64 + 1.0) * h_mm)
@@ -118,7 +129,9 @@ fn main() -> ExitCode {
             }
         }
     }
-    println!("plane diffs (prod grid vs audit-pinned grid) over {total_layers} layers: {plane_diffs}");
+    println!(
+        "plane diffs (prod grid vs audit-pinned grid) over {total_layers} layers: {plane_diffs}"
+    );
 
     // Top-plane contours (production classifier planes), sliced once, monotonic.
     let mut prod_contours: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(total_layers);
@@ -130,24 +143,38 @@ fn main() -> ExitCode {
 
     let solid_pass = SolidLayersPass::new(SolidLayersConfig::new(n_top, n_bottom));
 
-    let Some(layer) = layers.iter().find(|l| l.layer_index == target && !l.beads.is_empty()) else {
+    let Some(layer) = layers
+        .iter()
+        .find(|l| l.layer_index == target && !l.beads.is_empty())
+    else {
         eprintln!("layer {target} not found / empty");
         return ExitCode::from(2);
     };
     let idx = target as usize;
     let z_top = layer.z_mm;
-    println!("\n=== layer {target} z_top={z_top:.4} beads={} contours={} ===",
-        layer.beads.len(), prod_contours[idx].len());
+    println!(
+        "\n=== layer {target} z_top={z_top:.4} beads={} contours={} ===",
+        layer.beads.len(),
+        prod_contours[idx].len()
+    );
 
     // Pipeline-style stacks (vectra-cli lib.rs:803-836): above[k]=layer i+1+k, air past top.
     let mut above_stack: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(n_top);
     for k in 1..=n_top.max(1) {
         let ni = idx + k;
-        above_stack.push(if ni < prod_contours.len() { prod_contours[ni].clone() } else { Vec::new() });
+        above_stack.push(if ni < prod_contours.len() {
+            prod_contours[ni].clone()
+        } else {
+            Vec::new()
+        });
     }
     let mut below_stack: Vec<Vec<PolygonContour2D>> = Vec::with_capacity(n_bottom);
     for k in 1..=n_bottom.max(1) {
-        below_stack.push(if idx >= k { prod_contours[idx - k].clone() } else { Vec::new() });
+        below_stack.push(if idx >= k {
+            prod_contours[idx - k].clone()
+        } else {
+            Vec::new()
+        });
     }
     let clf_pipe = solid_pass.build_classifier(&above_stack, &below_stack, target);
 
@@ -210,9 +237,13 @@ fn main() -> ExitCode {
                     println!(
                         "  kind_at: a={} q1={} MID={} q3={} b={}",
                         kind_str(clf_pipe.kind_at([a.x, a.y])),
-                        kind_str(clf_pipe.kind_at([a.x + 0.25 * (b.x - a.x), a.y + 0.25 * (b.y - a.y)])),
+                        kind_str(
+                            clf_pipe.kind_at([a.x + 0.25 * (b.x - a.x), a.y + 0.25 * (b.y - a.y)])
+                        ),
                         kind_str(ka),
-                        kind_str(clf_pipe.kind_at([a.x + 0.75 * (b.x - a.x), a.y + 0.75 * (b.y - a.y)])),
+                        kind_str(
+                            clf_pipe.kind_at([a.x + 0.75 * (b.x - a.x), a.y + 0.75 * (b.y - a.y)])
+                        ),
                         kind_str(clf_pipe.kind_at([b.x, b.y])),
                     );
                     // pipeline's own sample grid along this segment: step 0.20 mm from `a`
@@ -259,7 +290,10 @@ fn main() -> ExitCode {
                             .iter()
                             .filter(|c| point_in_polygon_vertices(mid[0], mid[1], &c.vertices))
                             .count();
-                        prof.push_str(&format!("k{k}={} ", if empty { false } else { depth % 2 == 1 }));
+                        prof.push_str(&format!(
+                            "k{k}={} ",
+                            if empty { false } else { depth % 2 == 1 }
+                        ));
                     }
                     println!("{prof}");
                 }
@@ -285,7 +319,9 @@ fn main() -> ExitCode {
         // crude depth-0 test: not contained in any strictly larger contour
         let inside_other = prod_contours[idx].iter().any(|o| {
             o.signed_area_mm2.abs() > c.signed_area_mm2.abs() + 1e-9
-                && c.vertices.iter().all(|v| point_in_polygon_vertices(v[0], v[1], &o.vertices))
+                && c.vertices
+                    .iter()
+                    .all(|v| point_in_polygon_vertices(v[0], v[1], &o.vertices))
         });
         if inside_other {
             continue;
@@ -299,12 +335,7 @@ fn main() -> ExitCode {
             generate_multiwall_perimeters(&eff, profile.perimeter_count as usize, width);
         let poly = infill_boundary.unwrap_or_else(|| eff.clone());
         let skin = solid_pass.generate_classified_infill_multilayer_with(
-            &clf_pipe,
-            &poly,
-            z_top,
-            target,
-            h_mm,
-            width,
+            &clf_pipe, &poly, z_top, target, h_mm, width,
         );
         for bead in &skin {
             emitted += 1;

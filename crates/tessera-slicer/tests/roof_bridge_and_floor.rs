@@ -42,14 +42,7 @@ fn test_case_a_synthetic_hole_no_bridge_in_hole_interior() {
     };
 
     let pass = BridgingPass::new(BridgeConfig::new_default());
-    let beads = pass.generate_bridge_lines_with_holes(
-        &outer,
-        &[hole],
-        &[c_wall],
-        1.0,
-        0.2,
-        0.42,
-    );
+    let beads = pass.generate_bridge_lines_with_holes(&outer, &[hole], &[c_wall], 1.0, 0.2, 0.42);
 
     // Any bridge bead emitted must NOT have vertices inside the hole interior (5.0..35.0 x 5.0..35.0)
     for bead in &beads {
@@ -77,16 +70,13 @@ fn test_case_b_synthetic_slab_over_cavity_bridged_and_anchored() {
     let slab = make_rect(0.0, 0.0, 40.0, 40.0);
 
     let pass = BridgingPass::new(BridgeConfig::new_default());
-    let beads = pass.generate_bridge_lines_with_holes(
-        &slab,
-        &[],
-        &[pillar1, pillar2],
-        1.0,
-        0.2,
-        0.42,
-    );
+    let beads =
+        pass.generate_bridge_lines_with_holes(&slab, &[], &[pillar1, pillar2], 1.0, 0.2, 0.42);
 
-    assert!(!beads.is_empty(), "Must emit bridge lines over the 20 mm gap");
+    assert!(
+        !beads.is_empty(),
+        "Must emit bridge lines over the 20 mm gap"
+    );
     for bead in &beads {
         assert_eq!(bead.role_tag, "Bridge::Line");
         assert_eq!(bead.vertices.len(), 2);
@@ -95,12 +85,24 @@ fn test_case_b_synthetic_slab_over_cavity_bridged_and_anchored() {
         let (min_x, max_x) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
 
         // One endpoint anchored in pillar 1 (X <= 10.0)
-        assert!(min_x <= 10.0, "Start must anchor in pillar 1, got min_x={min_x}");
+        assert!(
+            min_x <= 10.0,
+            "Start must anchor in pillar 1, got min_x={min_x}"
+        );
         // End anchored in pillar 2 (X >= 30.0)
-        assert!(max_x >= 30.0, "End must anchor in pillar 2, got max_x={max_x}");
+        assert!(
+            max_x >= 30.0,
+            "End must anchor in pillar 2, got max_x={max_x}"
+        );
         // Neither anchor extends outside the slab [0.0, 40.0]
-        assert!(min_x >= 0.0, "Start must not extend past slab edge (min_x={min_x})");
-        assert!(max_x <= 40.0, "End must not extend past slab edge (max_x={max_x})");
+        assert!(
+            min_x >= 0.0,
+            "Start must not extend past slab edge (min_x={min_x})"
+        );
+        assert!(
+            max_x <= 40.0,
+            "End must not extend past slab edge (max_x={max_x})"
+        );
     }
 }
 
@@ -273,7 +275,8 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
         pipe.next_contours_stack.clear();
         for k in 1..=above_count {
             if (l as usize + k) < all_contours.len() {
-                pipe.next_contours_stack.push(all_contours[l as usize + k].clone());
+                pipe.next_contours_stack
+                    .push(all_contours[l as usize + k].clone());
             }
         }
         pipe.next_contours = pipe.next_contours_stack.first().cloned();
@@ -281,7 +284,8 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
         pipe.previous_contours_stack.clear();
         for k in 1..=below_count {
             if (l as usize) >= k {
-                pipe.previous_contours_stack.push(all_contours[l as usize - k].clone());
+                pipe.previous_contours_stack
+                    .push(all_contours[l as usize - k].clone());
             }
         }
         pipe.previous_contours = pipe.previous_contours_stack.first().cloned();
@@ -355,7 +359,8 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
             assert!(
                 (v.z - expected_bridge_z).abs() < 1e-4,
                 "Bridge line vertex z={:.3} must have +0.05 mm nozzle lift (expected {:.3})",
-                v.z, expected_bridge_z
+                v.z,
+                expected_bridge_z
             );
         }
     }
@@ -374,9 +379,18 @@ fn test_case_d_benchy_roof_bridging_and_floor_thickness() {
         .filter(|b| b.role_tag.starts_with("Skin::Solid"))
         .count();
 
-    assert!(l160_solid >= 20, "L160 solid bottom skin count={l160_solid}");
-    assert!(l161_solid >= 20, "L161 solid bottom skin count={l161_solid}");
-    assert!(l162_solid >= 20, "L162 solid bottom skin count={l162_solid}");
+    assert!(
+        l160_solid >= 20,
+        "L160 solid bottom skin count={l160_solid}"
+    );
+    assert!(
+        l161_solid >= 20,
+        "L161 solid bottom skin count={l161_solid}"
+    );
+    assert!(
+        l162_solid >= 20,
+        "L162 solid bottom skin count={l162_solid}"
+    );
 
     // Assertion 4: L165 has non-empty skin or infill
     let l165_interior = l165_beads

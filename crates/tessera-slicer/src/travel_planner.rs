@@ -159,7 +159,9 @@ impl TravelPlanner {
     /// Consecutive beads of the same such role family are kept together as one chain that may only
     /// be traversed whole.
     fn is_order_locked(role: &str) -> bool {
-        role.starts_with("Skin::") || role.starts_with("Perimeter::") || role.starts_with("Bridge::")
+        role.starts_with("Skin::")
+            || role.starts_with("Perimeter::")
+            || role.starts_with("Bridge::")
     }
 
     fn shares_order_lock(role_a: &str, role_b: &str) -> bool {
@@ -233,17 +235,27 @@ impl TravelPlanner {
         const CELL: f64 = 4.0;
         let fl = |x: f64| -> i64 {
             let t = x as i64;
-            if x < 0.0 && (t as f64) != x { t - 1 } else { t }
+            if x < 0.0 && (t as f64) != x {
+                t - 1
+            } else {
+                t
+            }
         };
         let mut buckets: alloc::collections::BTreeMap<(i64, i64), Vec<(usize, bool)>> =
             alloc::collections::BTreeMap::new();
         for (idx, slot) in pool.iter().enumerate() {
             if let Some(u) = slot {
                 let e0 = u.entry_if(false);
-                buckets.entry((fl(e0[0] / CELL), fl(e0[1] / CELL))).or_default().push((idx, false));
+                buckets
+                    .entry((fl(e0[0] / CELL), fl(e0[1] / CELL)))
+                    .or_default()
+                    .push((idx, false));
                 if u.reversible {
                     let e1 = u.entry_if(true);
-                    buckets.entry((fl(e1[0] / CELL), fl(e1[1] / CELL))).or_default().push((idx, true));
+                    buckets
+                        .entry((fl(e1[0] / CELL), fl(e1[1] / CELL)))
+                        .or_default()
+                        .push((idx, true));
                 }
             }
         }
@@ -274,7 +286,8 @@ impl TravelPlanner {
                                 let better = match best {
                                     None => true,
                                     Some((bd, bi, bf)) => {
-                                        d < bd || (d == bd && (idx < bi || (idx == bi && !flip && bf)))
+                                        d < bd
+                                            || (d == bd && (idx < bi || (idx == bi && !flip && bf)))
                                     }
                                 };
                                 if better {
@@ -584,8 +597,20 @@ mod tests {
                     Unit {
                         beads: vec![ExtrusionBeadComponent {
                             vertices: vec![
-                                BeadVertex { x: x0, y: y0, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
-                                BeadVertex { x: x1, y: y1, z: 0.2, width_mm: 0.42, height_mm: 0.2 },
+                                BeadVertex {
+                                    x: x0,
+                                    y: y0,
+                                    z: 0.2,
+                                    width_mm: 0.42,
+                                    height_mm: 0.2,
+                                },
+                                BeadVertex {
+                                    x: x1,
+                                    y: y1,
+                                    z: 0.2,
+                                    width_mm: 0.42,
+                                    height_mm: 0.2,
+                                },
                             ],
                             is_closed_loop: false,
                             role_tag: "Infill::Test",
@@ -596,7 +621,10 @@ mod tests {
                 })
                 .collect();
             let start = if trial % 2 == 0 {
-                Some([(xorshift(&mut rng) % 2000) as f64 * 0.1, (xorshift(&mut rng) % 2000) as f64 * 0.1])
+                Some([
+                    (xorshift(&mut rng) % 2000) as f64 * 0.1,
+                    (xorshift(&mut rng) % 2000) as f64 * 0.1,
+                ])
             } else {
                 None
             };
@@ -607,7 +635,10 @@ mod tests {
                     .map(|u| {
                         let v = &u.beads[0].vertices;
                         (
-                            v[0].x.to_bits(), v[0].y.to_bits(), v[1].x.to_bits(), v[1].y.to_bits(),
+                            v[0].x.to_bits(),
+                            v[0].y.to_bits(),
+                            v[1].x.to_bits(),
+                            v[1].y.to_bits(),
                         )
                     })
                     .collect()

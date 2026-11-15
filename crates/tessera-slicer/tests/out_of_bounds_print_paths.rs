@@ -3,21 +3,22 @@ use std::path::Path;
 
 #[test]
 fn no_out_of_bounds_extrusion_beads_benchy() {
-    let repo_root = env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice".to_string());
+    let repo_root = env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice".to_string());
     let stl_path = Path::new(&repo_root).join("../../tests/fixtures/3d_benchy.stl");
     assert!(stl_path.exists(), "benchy fixture missing");
 
     let intent = "fast prototype, structural";
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(&stl_path, intent)
-        .expect("slice job");
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(&stl_path, intent).expect("slice job");
 
     // Compute model bounding box from mesh in mm.
     // QuantizedTriangleMicron vertices are stored with 0.004 mm per unit scale
     // as used by the slicer (see ingest_and_autocenter_mesh_from_path). We
     // recompute the bbox here to compare against spline points which are in mm.
-    let (triangles, _) = vectra_cli::ingest_and_autocenter_mesh_from_path(&stl_path)
-        .expect("ingest");
+    let (triangles, _) =
+        vectra_cli::ingest_and_autocenter_mesh_from_path(&stl_path).expect("ingest");
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut min_y = f64::INFINITY;
@@ -113,7 +114,13 @@ fn no_out_of_bounds_extrusion_beads_benchy() {
                         max_off_part_role = role;
                     }
                 }
-                if x < l_bounds.0 || x > l_bounds.1 || y < l_bounds.2 || y > l_bounds.3 || z < l_bounds.4 || z > l_bounds.5 {
+                if x < l_bounds.0
+                    || x > l_bounds.1
+                    || y < l_bounds.2
+                    || y > l_bounds.3
+                    || z < l_bounds.4
+                    || z > l_bounds.5
+                {
                     violations.push((role, z_mm, x, y, z));
                 }
             }

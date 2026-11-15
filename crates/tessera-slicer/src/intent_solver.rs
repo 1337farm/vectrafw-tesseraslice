@@ -205,29 +205,34 @@ impl Default for OverhangTierConfig {
 impl OverhangTierConfig {
     /// Returns tier index (0=mild, 1=medium, 2=severe, 3=wave) for given angle from horizontal.
     pub fn tier_for_angle_deg(&self, angle_from_horizontal: f32) -> u8 {
-        if angle_from_horizontal >= self.wave_threshold_deg { 3 }
-        else if angle_from_horizontal >= self.severe_max_deg { 2 }
-        else if angle_from_horizontal >= self.medium_max_deg { 1 }
-        else { 0 }
+        if angle_from_horizontal >= self.wave_threshold_deg {
+            3
+        } else if angle_from_horizontal >= self.severe_max_deg {
+            2
+        } else if angle_from_horizontal >= self.medium_max_deg {
+            1
+        } else {
+            0
+        }
     }
 
     /// Returns speed factor for tier (0=mild, 1=medium, 2=severe, 3=wave).
     pub fn speed_factor(&self, tier: u8) -> f32 {
         match tier {
-            0 => 0.75,  // Mild
-            1 => 0.50,  // Medium
-            2 => 0.25,  // Severe
-            _ => 0.15,  // Wave
+            0 => 0.75, // Mild
+            1 => 0.50, // Medium
+            2 => 0.25, // Severe
+            _ => 0.15, // Wave
         }
     }
 
     /// Returns flow ratio for tier.
     pub fn flow_ratio(&self, tier: u8) -> f32 {
         match tier {
-            0 => 0.92,  // Mild
-            1 => 0.90,  // Medium
-            2 => 0.88,  // Severe
-            _ => 0.85,  // Wave
+            0 => 0.92, // Mild
+            1 => 0.90, // Medium
+            2 => 0.88, // Severe
+            _ => 0.85, // Wave
         }
     }
 }
@@ -257,7 +262,8 @@ impl SynthesizedSliceProfile {
     /// overhang angle measured from horizontal (0° = flat/horizontal, 90° = vertical).
     #[inline]
     pub fn overhang_tier_for_angle(&self, angle_from_horizontal_deg: f32) -> u8 {
-        self.overhang_tiers.tier_for_angle_deg(angle_from_horizontal_deg)
+        self.overhang_tiers
+            .tier_for_angle_deg(angle_from_horizontal_deg)
     }
 
     /// Returns the speed scaling factor for a given overhang tier.
@@ -486,10 +492,10 @@ impl MultiObjectiveIntentSolver {
             infill_pattern: InfillPatternKind::Grid,
             infill_density: 0.15,
             enable_mouse_ear_brims: true,
-            enable_aero_cooling_fins: false,  // Disabled by default - geometry bugs
+            enable_aero_cooling_fins: false, // Disabled by default - geometry bugs
             enable_tree_supports: true,
             overhang_tiers: OverhangTierConfig::default(),
-            corner_radius_mm: 0.5,  // 0.5mm corner radius for momentum
+            corner_radius_mm: 0.5, // 0.5mm corner radius for momentum
             enable_hot_layer_bonding: w.quality > 0.5,
             hot_layer_target_temp_c: 80.0,
             adaptive_width: AdaptiveWidthConfig::default(),

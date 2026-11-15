@@ -31,10 +31,14 @@ fn benchy_layer_count_matches_prusa() {
     let our = run_our_slicer();
     skip_without_prusa!();
     let ps = run_prusa_slicer();
-    
+
     // Layer count should match within 1
-    assert!((our.layers as i32 - ps.layers as i32).abs() <= 1,
-        "Layer count mismatch: our={} ps={}", our.layers, ps.layers);
+    assert!(
+        (our.layers as i32 - ps.layers as i32).abs() <= 1,
+        "Layer count mismatch: our={} ps={}",
+        our.layers,
+        ps.layers
+    );
 }
 
 #[test]
@@ -42,7 +46,7 @@ fn benchy_travel_optimization_reduces_travel() {
     let our = run_our_slicer();
     skip_without_prusa!();
     let ps = run_prusa_slicer();
-    
+
     // With travel optimization enabled (speed > 0.5), our travel should be
     // higher than PrusaSlicer due to phase-major ordering, but not excessive.
     // Calibrated against the repo-local PrusaSlicer 2.9.2 reference
@@ -52,12 +56,18 @@ fn benchy_travel_optimization_reduces_travel() {
     // it was never exercised here; the <5x guard against travel blowups is
     // unchanged.
     let travel_ratio = our.travel_mm / ps.travel_mm;
-    assert!(travel_ratio > 1.0 && travel_ratio < 5.0,
-        "Travel ratio should be 1-5x PrusaSlicer (phase-major vs island-major), got {:.1}x", travel_ratio);
-    
+    assert!(
+        travel_ratio > 1.0 && travel_ratio < 5.0,
+        "Travel ratio should be 1-5x PrusaSlicer (phase-major vs island-major), got {:.1}x",
+        travel_ratio
+    );
+
     println!("Travel ratio (our/ps): {:.1}x", travel_ratio);
-    println!("Our travel: {:.1} m, PrusaSlicer travel: {:.1} m", 
-        our.travel_mm / 1000.0, ps.travel_mm / 1000.0);
+    println!(
+        "Our travel: {:.1} m, PrusaSlicer travel: {:.1} m",
+        our.travel_mm / 1000.0,
+        ps.travel_mm / 1000.0
+    );
 }
 
 #[test]
@@ -65,16 +75,22 @@ fn benchy_extrusion_comparison() {
     let our = run_our_slicer();
     skip_without_prusa!();
     let ps = run_prusa_slicer();
-    
+
     let ext_ratio = our.extrusion_path_mm / ps.extrusion_path_mm;
     println!("Extrusion ratio (our/ps): {:.2}x", ext_ratio);
-    println!("Our extrusion: {:.1} m, PrusaSlicer extrusion: {:.1} m", 
-        our.extrusion_path_mm / 1000.0, ps.extrusion_path_mm / 1000.0);
-    
+    println!(
+        "Our extrusion: {:.1} m, PrusaSlicer extrusion: {:.1} m",
+        our.extrusion_path_mm / 1000.0,
+        ps.extrusion_path_mm / 1000.0
+    );
+
     // Our extrusion should be within reasonable bounds
     // (Can be higher due to ring collapse, skin fragmentation, etc.)
-    assert!(ext_ratio > 0.5 && ext_ratio < 2.0,
-        "Extrusion ratio out of expected range: {:.2}", ext_ratio);
+    assert!(
+        ext_ratio > 0.5 && ext_ratio < 2.0,
+        "Extrusion ratio out of expected range: {:.2}",
+        ext_ratio
+    );
 }
 
 #[test]
@@ -82,16 +98,22 @@ fn benchy_filament_usage_comparison() {
     let our = run_our_slicer();
     skip_without_prusa!();
     let ps = run_prusa_slicer();
-    
+
     if our.filament_mm > 0.0 && ps.filament_mm > 0.0 {
         let fil_ratio = our.filament_mm / ps.filament_mm;
         println!("Filament ratio (our/ps): {:.2}x", fil_ratio);
-        println!("Our filament: {:.1} m, PrusaSlicer filament: {:.1} m", 
-            our.filament_mm / 1000.0, ps.filament_mm / 1000.0);
-        
+        println!(
+            "Our filament: {:.1} m, PrusaSlicer filament: {:.1} m",
+            our.filament_mm / 1000.0,
+            ps.filament_mm / 1000.0
+        );
+
         // Filament usage should be comparable (within 2x)
-        assert!(fil_ratio > 0.5 && fil_ratio < 2.0,
-            "Filament ratio out of expected range: {:.2}", fil_ratio);
+        assert!(
+            fil_ratio > 0.5 && fil_ratio < 2.0,
+            "Filament ratio out of expected range: {:.2}",
+            fil_ratio
+        );
     }
 }
 
@@ -124,7 +146,7 @@ fn run_our_slicer() -> SlicerOutput {
         .current_dir(common::workspace_root())
         .output()
         .expect("Failed to run our slicer");
-    
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("{}\n{}", stdout, stderr);
@@ -161,7 +183,11 @@ fn run_prusa_slicer() -> SlicerOutput {
         }
     };
     if !output.status.success() {
-        eprintln!("SKIP: prusa-slicer exited {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+        eprintln!(
+            "SKIP: prusa-slicer exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
         return SlicerOutput::default();
     }
 
@@ -228,7 +254,8 @@ avoid_crossing_perimeters = 0
 infill_every_layers = 1
 fill_overlap = 15%
 perimeter_overlap = 15%
-"#.to_string()
+"#
+    .to_string()
 }
 
 fn parse_audit_output(output: &str) -> SlicerOutput {
@@ -238,7 +265,7 @@ fn parse_audit_output(output: &str) -> SlicerOutput {
     let mut total_travel = 0.0;
     let mut layers = 0;
     let mut filament = 0.0;
-    
+
     for line in output.lines() {
         if line.starts_with("layer") || line.starts_with("profile:") || line.starts_with("role") {
             continue;
@@ -262,14 +289,18 @@ fn parse_audit_output(output: &str) -> SlicerOutput {
             }
         }
     }
-    
+
     SlicerOutput {
         layers,
         cross_section_area_mm2: total_area,
         deposited_area_mm2: total_dep,
         extrusion_path_mm: total_ext,
         travel_mm: total_travel,
-        coverage: if total_area > 0.0 { total_dep / total_area } else { 0.0 },
+        coverage: if total_area > 0.0 {
+            total_dep / total_area
+        } else {
+            0.0
+        },
         filament_mm: filament,
     }
 }
@@ -286,51 +317,75 @@ fn analyze_prusa_gcode(path: &std::path::Path) -> SlicerOutput {
         }
     };
     let reader = BufReader::new(file);
-    
+
     let mut layers = 0;
     let mut ext_path = 0.0;
     let mut travel = 0.0;
     let mut filament = 0.0;
     let mut mode = "abs";
-    let mut x = 0.0; let mut y = 0.0; let mut z = 0.0; let mut e = 0.0;
-    let mut last_pos: Option<(f64,f64,f64)> = None;
-    
+    let mut x = 0.0;
+    let mut y = 0.0;
+    let mut z = 0.0;
+    let mut e = 0.0;
+    let mut last_pos: Option<(f64, f64, f64)> = None;
+
     for line in reader.lines() {
         let line = line.unwrap();
         if line.starts_with(";LAYER_CHANGE") || line.starts_with(";LAYER:") {
             layers += 1;
         }
         let s = line.trim();
-        if s.starts_with("G90") || s.starts_with("M82") { mode = "abs"; }
-        else if s.starts_with("G91") || s.starts_with("M83") { mode = "rel"; }
-        if !s.starts_with("G1 ") && !s.starts_with("G0 ") { continue; }
-        
+        if s.starts_with("G90") || s.starts_with("M82") {
+            mode = "abs";
+        } else if s.starts_with("G91") || s.starts_with("M83") {
+            mode = "rel";
+        }
+        if !s.starts_with("G1 ") && !s.starts_with("G0 ") {
+            continue;
+        }
+
         let mut parts = std::collections::HashMap::new();
         for tok in s.split_whitespace().skip(1) {
             if !tok.is_empty() && tok.chars().next().unwrap().is_alphabetic() {
                 parts.insert(tok.chars().next().unwrap(), &tok[1..]);
             }
         }
-        
-        if let Some(v) = parts.get(&'X') { x = v.parse().unwrap_or(x); }
-        if let Some(v) = parts.get(&'Y') { y = v.parse().unwrap_or(y); }
-        if let Some(v) = parts.get(&'Z') { z = v.parse().unwrap_or(z); }
-        
+
+        if let Some(v) = parts.get(&'X') {
+            x = v.parse().unwrap_or(x);
+        }
+        if let Some(v) = parts.get(&'Y') {
+            y = v.parse().unwrap_or(y);
+        }
+        if let Some(v) = parts.get(&'Z') {
+            z = v.parse().unwrap_or(z);
+        }
+
         let mut de = 0.0;
         if let Some(v) = parts.get(&'E') {
             let ev = v.parse::<f64>().unwrap_or(e);
-            if mode == "rel" { de = ev; } else { de = ev - e; }
+            if mode == "rel" {
+                de = ev;
+            } else {
+                de = ev - e;
+            }
             e = ev;
         }
-        
+
         if let Some((lx, ly, lz)) = last_pos {
-            let d = ((x-lx).powi(2) + (y-ly).powi(2) + (z-lz).powi(2)).sqrt();
-            if de > 1e-9 { ext_path += d; } else { travel += d; }
+            let d = ((x - lx).powi(2) + (y - ly).powi(2) + (z - lz).powi(2)).sqrt();
+            if de > 1e-9 {
+                ext_path += d;
+            } else {
+                travel += d;
+            }
         }
-        if de > 1e-9 { filament += de; }
+        if de > 1e-9 {
+            filament += de;
+        }
         last_pos = Some((x, y, z));
     }
-    
+
     SlicerOutput {
         layers,
         cross_section_area_mm2: 0.0,
@@ -353,7 +408,11 @@ fn prusa_bin_resolution_defaults_to_repo_local_wrapper() {
     }
     let bin = common::prusa_slicer_bin()
         .expect("repo-local tools/prusaslicer/prusa-slicer must resolve on a provisioned host");
-    assert!(bin.is_absolute(), "resolved path must be absolute, got {}", bin.display());
+    assert!(
+        bin.is_absolute(),
+        "resolved path must be absolute, got {}",
+        bin.display()
+    );
     assert!(
         bin.ends_with("tools/prusaslicer/prusa-slicer"),
         "expected repo-local wrapper, got {}",

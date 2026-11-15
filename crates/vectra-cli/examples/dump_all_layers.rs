@@ -29,7 +29,11 @@ fn main() {
     );
     let r = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl, intent, None::<fn(&str)>)
         .expect("slice");
-    eprintln!("layers={} layer_beads={}", r.layer_count, r.layer_beads.len());
+    eprintln!(
+        "layers={} layer_beads={}",
+        r.layer_count,
+        r.layer_beads.len()
+    );
     for lb in &r.layer_beads {
         for (i, b) in lb.beads.iter().enumerate() {
             let pts: Vec<String> = b

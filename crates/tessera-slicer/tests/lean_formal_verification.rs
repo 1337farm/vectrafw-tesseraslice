@@ -121,7 +121,9 @@ fn test_lean_spec_file_integrity_and_zero_sorry() {
     // Locate lean: on PATH or via ~/.elan/bin/lean
     let lean_candidates = [
         std::path::PathBuf::from("lean"),
-        std::env::var("HOME").map(|h| std::path::Path::new(&h).join(".elan/bin/lean")).unwrap_or_default(),
+        std::env::var("HOME")
+            .map(|h| std::path::Path::new(&h).join(".elan/bin/lean"))
+            .unwrap_or_default(),
         std::path::PathBuf::from("/home/dan/.elan/bin/lean"),
     ];
 
@@ -513,15 +515,16 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
         .iter()
         .find(|&&id| {
             id != r1_term
-                && world_term.perimeters.get(&id).map(|p| p.concentric_ring_index) == Some(1)
+                && world_term
+                    .perimeters
+                    .get(&id)
+                    .map(|p| p.concentric_ring_index)
+                    == Some(1)
         })
         .copied()
         .expect("Terminal layer must spawn lower-seam straddle entity");
 
-    let pos_straddle = sorted_term
-        .iter()
-        .position(|&x| x == straddle_id)
-        .unwrap();
+    let pos_straddle = sorted_term.iter().position(|&x| x == straddle_id).unwrap();
 
     assert!(
         pos_r0 < pos_straddle,
@@ -545,28 +548,17 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
 #[test]
 fn test_lean_gap_l3_bolzano_single_sample_exact_clipping() {
     let outer_box = PolygonContour2D {
-        vertices: vec![
-            [0.0, 0.0],
-            [100.0, 0.0],
-            [100.0, 100.0],
-            [0.0, 100.0],
-        ],
+        vertices: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
         signed_area_mm2: 10000.0,
     };
     // CW hole from x=15 to x=35, y=40 to y=60
     let hole = PolygonContour2D {
-        vertices: vec![
-            [15.0, 40.0],
-            [15.0, 60.0],
-            [35.0, 60.0],
-            [35.0, 40.0],
-        ],
+        vertices: vec![[15.0, 40.0], [15.0, 60.0], [35.0, 60.0], [35.0, 40.0]],
         signed_area_mm2: -400.0,
     };
 
     let contours = [outer_box, hole];
-    let mut pipe =
-        TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+    let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
     let packets = pipe.execute_full_layer_with_infill_and_supports(
         &contours,
         &[],
@@ -608,10 +600,8 @@ fn test_lean_gap_l3_bolzano_single_sample_exact_clipping() {
                 u_pow *= u;
             }
 
-            let strictly_in_void = xu > void_x_min
-                && xu < void_x_max
-                && yu > void_y_min
-                && yu < void_y_max;
+            let strictly_in_void =
+                xu > void_x_min && xu < void_x_max && yu > void_y_min && yu < void_y_max;
             assert!(
                 !strictly_in_void,
                 "Extruded bead (role {}) crossed interior of void at ({:.2}, {:.2}) (u={:.3})",
@@ -628,17 +618,11 @@ fn test_lean_gap_l3_bolzano_single_sample_exact_clipping() {
 /// `u in {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0}`.
 #[test]
 fn test_lean_gap_l4_quintic_spline_chord_clamp_convexity() {
-    let mut pipe =
-        TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+    let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
     pipe.profile.enable_brick_stacking = true;
 
     let square = PolygonContour2D {
-        vertices: vec![
-            [50.0, 50.0],
-            [100.0, 50.0],
-            [100.0, 100.0],
-            [50.0, 100.0],
-        ],
+        vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
         signed_area_mm2: 2500.0,
     };
 
@@ -648,9 +632,7 @@ fn test_lean_gap_l4_quintic_spline_chord_clamp_convexity() {
     let bbox_max_y = 100.0;
     const EPS: f64 = 0.5; // tolerance for extrusion half-width & corner radius
 
-    let sample_us = [
-        0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0,
-    ];
+    let sample_us = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0];
 
     let total_layers = 4u32;
     for layer in 0..total_layers {
@@ -730,7 +712,13 @@ fn test_lean_gap_l4_quintic_spline_chord_clamp_convexity() {
             .map(|(i, &c)| (c as f64) * POW_HALF[i])
             .sum();
 
-        if x0 < bmin_x || x0 > bmax_x || x1 < bmin_x || x1 > bmax_x || x_mid < bmin_x || x_mid > bmax_x {
+        if x0 < bmin_x
+            || x0 > bmax_x
+            || x1 < bmin_x
+            || x1 > bmax_x
+            || x_mid < bmin_x
+            || x_mid > bmax_x
+        {
             let x0_clamped = x0.clamp(bmin_x, bmax_x);
             let x1_clamped = x1.clamp(bmin_x, bmax_x);
             pkt.poly_x = [

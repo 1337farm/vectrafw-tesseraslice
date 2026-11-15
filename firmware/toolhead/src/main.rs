@@ -37,7 +37,10 @@ unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
             if next > N {
                 return core::ptr::null_mut();
             }
-            match self.offset.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed) {
+            match self
+                .offset
+                .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed)
+            {
                 Ok(_) => {
                     let base = self.arena.get() as *mut u8;
                     return base.add(aligned);
@@ -63,8 +66,12 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     unsafe {
         let gpioa = ToolGpioRegisterBlock::gpioa();
         let gpiob = ToolGpioRegisterBlock::gpiob();
-        gpioa.pbsc.write(ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK);
-        gpiob.pbsc.write(ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK);
+        gpioa
+            .pbsc
+            .write(ToolheadWatchdog::GPIOA_HOTEND_PWM_CLEAR_MASK);
+        gpiob
+            .pbsc
+            .write(ToolheadWatchdog::GPIOB_HOTEND_GATE_CLEAR_MASK);
     }
 
     // 2. Safe low-power infinite spin
@@ -124,15 +131,16 @@ pub extern "C" fn app_main() -> ! {
         lock_in.push_sample(0.0, cal_acc[0], 25_000.0);
 
         // Update 100 Hz Luenberger hotend melt observer
-        let heater_power_w = luenberger.update(vectra_mcu_tool::luenberger_observer::ThermalInputs {
-            measured_thermistor_c: hotend_temp_c,
-            target_melt_c: 215.0,
-            applied_power_w: 0.0,
-            volumetric_flow_mm3s: 0.0,
-            fan_duty_0_to_1: 0.0,
-            t_ambient_c: 25.0,
-            dt_sec: 0.010,
-        });
+        let heater_power_w =
+            luenberger.update(vectra_mcu_tool::luenberger_observer::ThermalInputs {
+                measured_thermistor_c: hotend_temp_c,
+                target_melt_c: 215.0,
+                applied_power_w: 0.0,
+                volumetric_flow_mm3s: 0.0,
+                fan_duty_0_to_1: 0.0,
+                t_ambient_c: 25.0,
+                dt_sec: 0.010,
+            });
 
         // Apply PWM duty cycle to TIM1_CH1 (PA8) and gate PB7
         let pwm_duty = ((heater_power_w / 50.0).clamp(0.0, 1.0) * 1000.0) as u16;

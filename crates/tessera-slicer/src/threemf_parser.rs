@@ -72,7 +72,9 @@ pub fn parse_f32_no_std(s: &str) -> Option<f32> {
         while i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9' {
             // SECURITY (SLC-01): untrusted exponent digits overflow i32
             // (panic in debug/wasm, silent wrap in release). Clamp instead.
-            exp = exp.saturating_mul(10).saturating_add((bytes[i] - b'0') as i32);
+            exp = exp
+                .saturating_mul(10)
+                .saturating_add((bytes[i] - b'0') as i32);
             if exp > 1000 {
                 exp = 1000;
                 break;
@@ -503,9 +505,15 @@ mod security_tests {
     #[test]
     fn huge_exponent_is_clamped_not_panic() {
         let v = parse_f32_no_std("1e99999999999").unwrap();
-        assert!(v.is_finite() && v > 1e37, "clamped to ~1e38, no overflow: {v}");
+        assert!(
+            v.is_finite() && v > 1e37,
+            "clamped to ~1e38, no overflow: {v}"
+        );
         let v = parse_f32_no_std("1e-99999999999").unwrap();
-        assert!(v >= 0.0 && v < 1e-37, "clamped toward zero, no overflow: {v}");
+        assert!(
+            v >= 0.0 && v < 1e-37,
+            "clamped toward zero, no overflow: {v}"
+        );
         assert_eq!(parse_f32_no_std("1.5e3"), Some(1500.0));
     }
 
@@ -516,6 +524,10 @@ mod security_tests {
         let mut chunk = vec![b'<'];
         chunk.extend_from_slice(&[b'a'; 8192]);
         let r = p.feed_chunk(&chunk, |_| {});
-        assert!(matches!(r, Err(ThreeMfParseError::TagTooLong)), "got {:?}", r);
+        assert!(
+            matches!(r, Err(ThreeMfParseError::TagTooLong)),
+            "got {:?}",
+            r
+        );
     }
 }

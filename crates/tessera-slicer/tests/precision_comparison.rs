@@ -1,16 +1,19 @@
 use std::env;
-use std::path::Path;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 
 #[test]
 fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
-    let repo_root = env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice".to_string());
+    let repo_root = env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice".to_string());
     let stl_path = Path::new(&repo_root).join("../../tests/fixtures/3d_benchy.stl");
-    let gcode_path = Path::new(&repo_root).join("../../tests/fixtures/3d_benchy_prusa_no_skirt.gcode");
+    let gcode_path =
+        Path::new(&repo_root).join("../../tests/fixtures/3d_benchy_prusa_no_skirt.gcode");
 
     // Mesh bbox
-    let (triangles, _) = vectra_cli::ingest_and_autocenter_mesh_from_path(&stl_path).expect("ingest");
+    let (triangles, _) =
+        vectra_cli::ingest_and_autocenter_mesh_from_path(&stl_path).expect("ingest");
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut min_y = f64::INFINITY;
@@ -37,7 +40,8 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
     // VIR bbox
     let intent = "fast prototype, structural";
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(&stl_path, intent).expect("slice");
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(&stl_path, intent).expect("slice");
     let mut vir_min_x = f64::INFINITY;
     let mut vir_max_x = f64::NEG_INFINITY;
     let mut vir_min_y = f64::INFINITY;
@@ -74,7 +78,12 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
                 vir_max_z = vir_max_z.max(z);
             }
         }
-        if li < 5 || l_min_x < min_x - 0.1 || l_max_x > max_x + 0.1 || l_min_y < min_y - 0.1 || l_max_y > max_y + 0.1 {
+        if li < 5
+            || l_min_x < min_x - 0.1
+            || l_max_x > max_x + 0.1
+            || l_min_y < min_y - 0.1
+            || l_max_y > max_y + 0.1
+        {
             println!("Layer {}: VIR X [{:.3},{:.3}] Y [{:.3},{:.3}]  Mesh X [{:.3},{:.3}] Y [{:.3},{:.3}]  dXmin {:.3} dXmax {:.3} dYmin {:.3} dYmax {:.3}",
                 li, l_min_x, l_max_x, l_min_y, l_max_y, min_x, max_x, min_y, max_y,
                 l_min_x - min_x, max_x - l_max_x, l_min_y - min_y, max_y - l_max_y);
@@ -97,15 +106,25 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
         for line in reader.lines() {
             let l = line.unwrap();
             let l = l.trim();
-            if l.starts_with(';') || l.is_empty() { continue; }
+            if l.starts_with(';') || l.is_empty() {
+                continue;
+            }
             let parts: Vec<&str> = l.split_whitespace().collect();
             if parts[0] == "G1" {
                 let mut e_val: Option<f64> = None;
                 for p in &parts[1..] {
-                    if let Some(v) = p.strip_prefix('E') { e_val = v.parse().ok(); }
-                    if let Some(v) = p.strip_prefix('X') { cur_x = v.parse().unwrap_or(cur_x); }
-                    if let Some(v) = p.strip_prefix('Y') { cur_y = v.parse().unwrap_or(cur_y); }
-                    if let Some(v) = p.strip_prefix('Z') { cur_z = v.parse().unwrap_or(cur_z); }
+                    if let Some(v) = p.strip_prefix('E') {
+                        e_val = v.parse().ok();
+                    }
+                    if let Some(v) = p.strip_prefix('X') {
+                        cur_x = v.parse().unwrap_or(cur_x);
+                    }
+                    if let Some(v) = p.strip_prefix('Y') {
+                        cur_y = v.parse().unwrap_or(cur_y);
+                    }
+                    if let Some(v) = p.strip_prefix('Z') {
+                        cur_z = v.parse().unwrap_or(cur_z);
+                    }
                 }
                 if let Some(e) = e_val {
                     if e > 0.0 && cur_z >= 0.35 {
@@ -122,8 +141,14 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
     }
 
     // Print deltas
-    println!("Mesh bbox: X [{:.3},{:.3}] Y [{:.3},{:.3}] Z [{:.3},{:.3}]", min_x, max_x, min_y, max_y, min_z, max_z);
-    println!("VIR  bbox: X [{:.3},{:.3}] Y [{:.3},{:.3}] Z [{:.3},{:.3}]", vir_min_x, vir_max_x, vir_min_y, vir_max_y, vir_min_z, vir_max_z);
+    println!(
+        "Mesh bbox: X [{:.3},{:.3}] Y [{:.3},{:.3}] Z [{:.3},{:.3}]",
+        min_x, max_x, min_y, max_y, min_z, max_z
+    );
+    println!(
+        "VIR  bbox: X [{:.3},{:.3}] Y [{:.3},{:.3}] Z [{:.3},{:.3}]",
+        vir_min_x, vir_max_x, vir_min_y, vir_max_y, vir_min_z, vir_max_z
+    );
     if gcode_path.exists() {
         // Align G-code bbox to mesh origin by matching centers
         let mesh_cx = (min_x + max_x) / 2.0;
@@ -136,16 +161,30 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
         let gcode_max_x_aligned = gcode_max_x + dx;
         let gcode_min_y_aligned = gcode_min_y + dy;
         let gcode_max_y_aligned = gcode_max_y + dy;
-        println!("GCODE bbox: X [{:.3},{:.3}] Y [{:.3},{:.3}] Z [{:.3},{:.3}]", gcode_min_x, gcode_max_x, gcode_min_y, gcode_max_y, gcode_min_z, gcode_max_z);
-        println!("GCODE bbox aligned to mesh origin: X [{:.3},{:.3}] Y [{:.3},{:.3}]", gcode_min_x_aligned, gcode_max_x_aligned, gcode_min_y_aligned, gcode_max_y_aligned);
+        println!(
+            "GCODE bbox: X [{:.3},{:.3}] Y [{:.3},{:.3}] Z [{:.3},{:.3}]",
+            gcode_min_x, gcode_max_x, gcode_min_y, gcode_max_y, gcode_min_z, gcode_max_z
+        );
+        println!(
+            "GCODE bbox aligned to mesh origin: X [{:.3},{:.3}] Y [{:.3},{:.3}]",
+            gcode_min_x_aligned, gcode_max_x_aligned, gcode_min_y_aligned, gcode_max_y_aligned
+        );
         let mesh_w = max_x - min_x;
         let vir_w = vir_max_x - vir_min_x;
         let gcode_w = gcode_max_x - gcode_min_x;
-        println!("Width Mesh: {:.3} mm, VIR: {:.3} mm, GCODE: {:.3} mm", mesh_w, vir_w, gcode_w);
+        println!(
+            "Width Mesh: {:.3} mm, VIR: {:.3} mm, GCODE: {:.3} mm",
+            mesh_w, vir_w, gcode_w
+        );
         let vir_vs_mesh_x = (vir_min_x - min_x).abs().max((max_x - vir_max_x).abs());
-        let vir_vs_gcode_x = ((vir_min_x - gcode_min_x_aligned).abs() + (vir_max_x - gcode_max_x_aligned).abs()) / 2.0;
+        let vir_vs_gcode_x = ((vir_min_x - gcode_min_x_aligned).abs()
+            + (vir_max_x - gcode_max_x_aligned).abs())
+            / 2.0;
         println!("Delta VIR vs Mesh X edge: {:.3} mm", vir_vs_mesh_x);
-        println!("Delta VIR vs GCODE X edge aligned: {:.3} mm", vir_vs_gcode_x);
+        println!(
+            "Delta VIR vs GCODE X edge aligned: {:.3} mm",
+            vir_vs_gcode_x
+        );
     }
 
     // Collect ALL violations instead of panicking on first — gives a complete
@@ -175,7 +214,11 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
     }
 
     if !violations.is_empty() {
-        println!("\n=== {} VIR violations outside mesh +/- {:.1} mm tolerance ===", violations.len(), tol);
+        println!(
+            "\n=== {} VIR violations outside mesh +/- {:.1} mm tolerance ===",
+            violations.len(),
+            tol
+        );
         for (l, x, y, z, mnx, mxx, pi) in &violations {
             let dx_min = (mnx - x).abs();
             let dx_max = (mxx - x).abs();
@@ -185,8 +228,17 @@ fn vir_vs_mesh_prusa_vs_mesh_vir_vs_prusa_benchy() {
     }
 
     // Basic sanity: VIR should stay within mesh + 0.5 mm tolerance
-    assert!(violations.is_empty(),
-        "VIR out of mesh bounds: {} violations (see details above)", violations.len());
-    assert!(vir_min_x >= min_x - tol && vir_max_x <= max_x + tol, "VIR X out of mesh bounds");
-    assert!(vir_min_y >= min_y - tol && vir_max_y <= max_y + tol, "VIR Y out of mesh bounds");
+    assert!(
+        violations.is_empty(),
+        "VIR out of mesh bounds: {} violations (see details above)",
+        violations.len()
+    );
+    assert!(
+        vir_min_x >= min_x - tol && vir_max_x <= max_x + tol,
+        "VIR X out of mesh bounds"
+    );
+    assert!(
+        vir_min_y >= min_y - tol && vir_max_y <= max_y + tol,
+        "VIR Y out of mesh bounds"
+    );
 }

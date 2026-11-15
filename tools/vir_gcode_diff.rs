@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::collections::HashMap;
+use std::path::Path;
 
 fn main() {
     let repo = "/home/fff/vectrafw-tesseraslice";
@@ -9,7 +9,11 @@ fn main() {
     let gcode = format!("{}/tests/fixtures/3d_benchy_prusa_no_skirt.gcode", repo);
     // Run slicer
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(Path::new(&stl), "fast prototype, structural").unwrap();
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_from_path(
+        Path::new(&stl),
+        "fast prototype, structural",
+    )
+    .unwrap();
     // Load gcode points per Z (keyed by microns as i64 to avoid f32 Eq/Hash issues)
     let mut gcode_by_z: HashMap<i64, Vec<(f64, f64)>> = HashMap::new();
     let file = File::open(&gcode).unwrap();
@@ -43,7 +47,10 @@ fn main() {
             if let Some(e) = e_opt {
                 if e > 0.0 && cur_z >= 0.35 {
                     let z_key_microns = (cur_z * 1000.0).round() as i64;
-                    gcode_by_z.entry(z_key_microns).or_default().push((cur_x, cur_y));
+                    gcode_by_z
+                        .entry(z_key_microns)
+                        .or_default()
+                        .push((cur_x, cur_y));
                 }
             }
         }
@@ -97,7 +104,8 @@ fn main() {
                 let db = (*b as f64 - z_key_microns as f64).abs();
                 da.partial_cmp(&db).unwrap()
             })
-            .unwrap_or(z_key_microns);        if let Some(pts) = gcode_by_z.get(&gz) {
+            .unwrap_or(z_key_microns);
+        if let Some(pts) = gcode_by_z.get(&gz) {
             let start = layer.first_packet as usize;
             let end = start + layer.packet_count as usize;
             let mut vir_pts = Vec::new();

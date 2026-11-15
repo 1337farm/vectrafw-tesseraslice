@@ -20,25 +20,30 @@ use tessera_export::{
     VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_RECORD_SIZE,
 };
 use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
-use tessera_slicer::ironing::{IroningConfig, IroningPass};
-use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use tessera_slicer::bridging::{
-    BridgeConfig, BridgingPass, ContourParityIndex, point_in_solid_parity,
+    point_in_solid_parity, BridgeConfig, BridgingPass, ContourParityIndex,
 };
+use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
+use tessera_slicer::ironing::{IroningConfig, IroningPass};
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::overhang_support::OverhangSupportPass;
-use tessera_slicer::pipeline::{classify_contour_nesting, print_order_rank, TesseraStreamingPipeline};
-use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
+use tessera_slicer::pipeline::{
+    classify_contour_nesting, print_order_rank, TesseraStreamingPipeline,
+};
 use tessera_slicer::polygon_clipper::{ensure_winding_orientation, polygon_signed_area_mm2};
+use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use tessera_slicer::variable_width::VariableWidthWallPass;
-use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 use vectra_layer_viz::model::load_gcode;
 use vectra_motion::lookahead_planner::{LookaheadMotionPlanner, PlannerBlock};
+use vectra_safety::gatekeeper::{DeterministicSafetyGatekeeper, SafetyGateVerdict};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn find_lake() -> Option<PathBuf> {
@@ -204,7 +209,12 @@ fn hash_lean_sources(lean_dir: &Path) -> Option<u64> {
     sources.sort();
     let mut hash: u64 = 0xcbf29ce484222325;
     for src in &sources {
-        for b in src.file_name().and_then(|s| s.to_str()).map(|s| s.as_bytes()).unwrap_or(&[]) {
+        for b in src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.as_bytes())
+            .unwrap_or(&[])
+        {
             hash ^= *b as u64;
             hash = hash.wrapping_mul(0x100000001b3);
         }
@@ -222,12 +232,13 @@ fn hash_lean_sources(lean_dir: &Path) -> Option<u64> {
 }
 
 fn pin<'a>(pins: &'a BTreeMap<String, String>, key: &str) -> &'a str {
-    pins.get(key)
-        .unwrap_or_else(|| panic!("missing pin {key}"))
+    pins.get(key).unwrap_or_else(|| panic!("missing pin {key}"))
 }
 
 fn pin_int(pins: &BTreeMap<String, String>, key: &str) -> i64 {
-    pin(pins, key).parse().unwrap_or_else(|e| panic!("pin {key}={} is not an i64: {e}", pin(pins, key)))
+    pin(pins, key)
+        .parse()
+        .unwrap_or_else(|e| panic!("pin {key}={} is not an i64: {e}", pin(pins, key)))
 }
 
 fn pin_bool(pins: &BTreeMap<String, String>, key: &str) -> bool {
@@ -292,8 +303,14 @@ fn scanline_parity_and_bridge_spans(pins: &BTreeMap<String, String>) {
         let lean = pin_bool(pins, key);
         let brute = point_in_solid_parity([x, 0.5], &contours);
         let indexed = index.point_in_solid_parity([x, 0.5]);
-        assert_eq!(brute, indexed, "parity index diverges from brute force at x={x}");
-        assert_eq!(lean, brute, "Lean insideByParity disagrees with Rust parity at x={x}");
+        assert_eq!(
+            brute, indexed,
+            "parity index diverges from brute force at x={x}"
+        );
+        assert_eq!(
+            lean, brute,
+            "Lean insideByParity disagrees with Rust parity at x={x}"
+        );
     }
 
     let prev = vec![rect(0.0, 0.0, 10.0, 1.0)];
@@ -307,14 +324,21 @@ fn scanline_parity_and_bridge_spans(pins: &BTreeMap<String, String>) {
         let lean = pin_bool(pins, key);
         let in_interval = 0.0 <= s && s < 20.0;
         let rust_span = in_interval && !prev_index.point_in_solid_parity([s, 0.5]);
-        assert_eq!(lean, rust_span, "Lean isBridgeSpan disagrees with Rust parity+interval at s={s}");
+        assert_eq!(
+            lean, rust_span,
+            "Lean isBridgeSpan disagrees with Rust parity+interval at s={s}"
+        );
     }
 
     let pass = BridgingPass::new(BridgeConfig::new_default());
     let current = rect(0.0, 0.0, 20.0, 1.0);
     let anchored_prev = vec![rect(0.0, 0.0, 10.0, 1.0), rect(15.0, 0.0, 20.0, 1.0)];
     let spans = pass.collect_bridge_spans(&current, &[], &anchored_prev, 0.0, 1.0);
-    assert_eq!(spans.len(), 1, "expected exactly one bridge span over the air gap, got {spans:?}");
+    assert_eq!(
+        spans.len(),
+        1,
+        "expected exactly one bridge span over the air gap, got {spans:?}"
+    );
     assert!(
         (spans[0].s0 - 10.0).abs() < 1e-3 && (spans[0].s1 - 15.0).abs() < 1e-3,
         "bridge span should cover [10, 15] over the air gap, got [{}, {}]",
@@ -336,8 +360,14 @@ fn nesting_depth_parity(pins: &BTreeMap<String, String>) {
     assert_eq!(holes[0].len(), 1, "outer contour must own the inner hole");
     assert_eq!(holes[1].len(), 0, "inner contour owns no holes");
 
-    assert_eq!(pin_bool(pins, "isSolidEvenOdd_1"), point_in_solid_parity([5.0, 5.0], &contours));
-    assert_eq!(pin_bool(pins, "isSolidEvenOdd_2"), point_in_solid_parity([20.0, 20.0], &contours));
+    assert_eq!(
+        pin_bool(pins, "isSolidEvenOdd_1"),
+        point_in_solid_parity([5.0, 5.0], &contours)
+    );
+    assert_eq!(
+        pin_bool(pins, "isSolidEvenOdd_2"),
+        point_in_solid_parity([20.0, 20.0], &contours)
+    );
 }
 
 /// `peakSpeedSq`/`junctionFeasible` (SlicerMotion, fixed point ×1000) ↔ the
@@ -391,10 +421,22 @@ fn motion_peak_and_junction(pins: &BTreeMap<String, String>) {
         );
         let mut planner = LookaheadMotionPlanner::with_default_deviation();
         planner
-            .push_block(PlannerBlock::new([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], 0.0, v_nom, 4.0))
+            .push_block(PlannerBlock::new(
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                0.0,
+                v_nom,
+                4.0,
+            ))
             .unwrap();
         planner
-            .push_block(PlannerBlock::new([10.0, 0.0, 0.0], [10.0 + dist, 0.0, 0.0], 0.0, 10.0, 4.0))
+            .push_block(PlannerBlock::new(
+                [10.0, 0.0, 0.0],
+                [10.0 + dist, 0.0, 0.0],
+                0.0,
+                10.0,
+                4.0,
+            ))
             .unwrap();
         let exit0 = planner.blocks[0].as_ref().unwrap().exit_speed_mms;
         if clamps {
@@ -404,7 +446,10 @@ fn motion_peak_and_junction(pins: &BTreeMap<String, String>) {
                 "infeasible junction must clamp to the energy boundary {boundary}, got {exit0}"
             );
         } else {
-            assert_eq!(exit0, v_nom, "feasible junction must keep the nominal speed");
+            assert_eq!(
+                exit0, v_nom,
+                "feasible junction must keep the nominal speed"
+            );
         }
     }
 }
@@ -432,7 +477,11 @@ fn motion_stop_distance(pins: &BTreeMap<String, String>) {
     };
 
     let exact = pin_int(pins, "stopDist_4000_4000");
-    assert_eq!(exact, pin_int(pins, "stopDistCeil_4000_4000"), "exact division: floor == ceil");
+    assert_eq!(
+        exact,
+        pin_int(pins, "stopDistCeil_4000_4000"),
+        "exact division: floor == ceil"
+    );
     let l_dec = decel_len(4.0, 0.0, 4.0, 2.0, 4.0);
     assert!(
         (l_dec - exact as f64 / 1000.0).abs() < 1e-6,
@@ -478,9 +527,7 @@ fn support_pillar_layers(pins: &BTreeMap<String, String>) {
     assert_eq!(pin_bool(pins, "pillarOnLayer_5000_228_21"), 21 <= max_layer);
 
     let is_solid = |z_mm: f64| (z_mm * 1000.0) as i64 == 6000;
-    let placement_ok = |l: u32| {
-        l <= max_layer as u32 && !is_solid(l as f64 * 2.0)
-    };
+    let placement_ok = |l: u32| l <= max_layer as u32 && !is_solid(l as f64 * 2.0);
     assert_eq!(
         pin_bool(pins, "pillarPlacementOK_solid6000_10000_2000_3"),
         placement_ok(3),
@@ -495,8 +542,10 @@ fn support_pillar_layers(pins: &BTreeMap<String, String>) {
     let slab = collision_box_mesh(6.0, 8.0, 0.0, 20.0, 0.0, 20.0);
     let crossings = OverhangSupportPass::vertical_surface_crossings_z(&slab, 5.0, 3.0);
     let solid_at = |z_mm: f64| OverhangSupportPass::model_solid_at_z(&crossings, z_mm);
-    assert!(!solid_at(4.0) && solid_at(6.0) && solid_at(7.0) && !solid_at(8.0),
-        "closed box z∈[6,8] must be solid exactly inside (boundary = air)");
+    assert!(
+        !solid_at(4.0) && solid_at(6.0) && solid_at(7.0) && !solid_at(8.0),
+        "closed box z∈[6,8] must be solid exactly inside (boundary = air)"
+    );
     let slab_ok = |l: u32| l <= max_layer as u32 && !solid_at(l as f64 * 2.0);
     assert_eq!(
         pin_bool(pins, "pillarPlacementOK_slab6to8_10000_2000_3"),
@@ -538,10 +587,11 @@ fn collision_box_mesh(
         [x_lo, y_hi, z_hi],
     ];
     let mut tris = Vec::new();
-    let mut push = |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
-        let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
-        out.push(QuantizedTriangleMicron::from_mm(q(a), q(b), q(c), 0));
-    };
+    let mut push =
+        |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
+            let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
+            out.push(QuantizedTriangleMicron::from_mm(q(a), q(b), q(c), 0));
+        };
     push(bottom[0], bottom[1], bottom[2], &mut tris);
     push(bottom[0], bottom[2], bottom[3], &mut tris);
     push(top[0], top[2], top[1], &mut tris);
@@ -569,7 +619,10 @@ fn winding_and_print_order(pins: &BTreeMap<String, String>) {
     );
     let once = cw.signed_area_mm2;
     ensure_winding_orientation(&mut cw, true);
-    assert_eq!(cw.signed_area_mm2, once, "winding normalization is idempotent");
+    assert_eq!(
+        cw.signed_area_mm2, once,
+        "winding normalization is idempotent"
+    );
 
     let mut ccw = PolygonContour2D {
         vertices: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
@@ -642,10 +695,22 @@ fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
         "CCW triangle: Rust doubled area == Lean signedArea2"
     );
 
-    assert_eq!(pin_bool(pins, "winding_ccwRect_isOuter"), ccw_rect.signed_area_mm2 > 0.0);
-    assert_eq!(pin_bool(pins, "winding_ccwRect_isHole"), ccw_rect.signed_area_mm2 < 0.0);
-    assert_eq!(pin_bool(pins, "winding_cwRect_isOuter"), cw.signed_area_mm2 > 0.0);
-    assert_eq!(pin_bool(pins, "winding_cwRect_isHole"), cw.signed_area_mm2 < 0.0);
+    assert_eq!(
+        pin_bool(pins, "winding_ccwRect_isOuter"),
+        ccw_rect.signed_area_mm2 > 0.0
+    );
+    assert_eq!(
+        pin_bool(pins, "winding_ccwRect_isHole"),
+        ccw_rect.signed_area_mm2 < 0.0
+    );
+    assert_eq!(
+        pin_bool(pins, "winding_cwRect_isOuter"),
+        cw.signed_area_mm2 > 0.0
+    );
+    assert_eq!(
+        pin_bool(pins, "winding_cwRect_isHole"),
+        cw.signed_area_mm2 < 0.0
+    );
 
     let degenerate = PolygonContour2D {
         vertices: vec![[1.0, 1.0], [3.0, 3.0]],
@@ -659,7 +724,8 @@ fn winding_area_clamp_pins(pins: &BTreeMap<String, String>) {
 
     ensure_winding_orientation(&mut cw, true);
     assert!(
-        (cw.signed_area_mm2 * 2.0 + pin_int(pins, "winding_reverseCcwRect_area2") as f64).abs() < 1e-9,
+        (cw.signed_area_mm2 * 2.0 + pin_int(pins, "winding_reverseCcwRect_area2") as f64).abs()
+            < 1e-9,
         "reversed CW rect == reversed CCW rect area (signedArea2_reverse_flips)"
     );
 
@@ -733,14 +799,29 @@ fn layers_safety_fuzzyskin_pins(pins: &BTreeMap<String, String>) {
     let mut gate = DeterministicSafetyGatekeeper::new_ad5m_default();
     gate.reset_horizon();
     let mut verdict_for = |start: [f64; 3]| {
-        gate.verify_segment(start, [20.0, 10.0, 0.2], 50.0, 5000.0, 1.0, 200.0, 170.0, 15.0)
+        gate.verify_segment(
+            start,
+            [20.0, 10.0, 0.2],
+            50.0,
+            5000.0,
+            1.0,
+            200.0,
+            170.0,
+            15.0,
+        )
     };
     assert!(
-        matches!(verdict_for([f64::NAN, 10.0, 0.2]), SafetyGateVerdict::Rejected { .. }),
+        matches!(
+            verdict_for([f64::NAN, 10.0, 0.2]),
+            SafetyGateVerdict::Rejected { .. }
+        ),
         "NaN vertex must be rejected (FW-04)"
     );
     assert!(
-        matches!(verdict_for([221.0, 10.0, 0.2]), SafetyGateVerdict::Rejected { .. }),
+        matches!(
+            verdict_for([221.0, 10.0, 0.2]),
+            SafetyGateVerdict::Rejected { .. }
+        ),
         "221 mm exceeds the 220 mm AD5M bed envelope"
     );
     assert_eq!(
@@ -753,7 +834,11 @@ fn layers_safety_fuzzyskin_pins(pins: &BTreeMap<String, String>) {
         let n = (len / dist + 0.5) as i64;
         n.max(1).min(64)
     };
-    assert_eq!(sub_div_count(2.0, 0.5), pin_int(pins, "subDivCount_2000_500"), "subDivCount 2000 500");
+    assert_eq!(
+        sub_div_count(2.0, 0.5),
+        pin_int(pins, "subDivCount_2000_500"),
+        "subDivCount 2000 500"
+    );
     assert_eq!(
         sub_div_count(100.0, 0.1),
         pin_int(pins, "subDivCount_100000_100"),
@@ -764,7 +849,11 @@ fn layers_safety_fuzzyskin_pins(pins: &BTreeMap<String, String>) {
         pin_int(pins, "subDivCount_400_500"),
         "subDivCount 400 500 (SLC-08 floor at 1)"
     );
-    assert_eq!(pin_int(pins, "subPoint_0_100_3_4"), 75, "golden-only subPoint pin");
+    assert_eq!(
+        pin_int(pins, "subPoint_0_100_3_4"),
+        75,
+        "golden-only subPoint pin"
+    );
 }
 
 /// `clampVal` (TesseraSliceSpec) ↔ the f64 clamp semantics used at the
@@ -778,7 +867,11 @@ fn scalar_clamp_pins(pins: &BTreeMap<String, String>) {
         ("clampVal_1_0_3", 1.0, 0.0, 3.0),
     ] {
         let clamped = x.clamp(lo, hi);
-        assert_eq!(clamped as i64, pin_int(pins, key), "clampVal {x} [{lo}, {hi}]");
+        assert_eq!(
+            clamped as i64,
+            pin_int(pins, key),
+            "clampVal {x} [{lo}, {hi}]"
+        );
     }
     for key in ["extrusionHead_1000_50", "centripetalAcc_3_5"] {
         assert!(!pin(pins, key).is_empty(), "golden pin {key} must exist");
@@ -875,7 +968,8 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
         pin_int(pins, "containerSizeStream_2_3") as usize,
         "stream .vir total size"
     );
-    let sreader = VirStreamContainerReader::open(&streamed).expect("stream .vir container must open");
+    let sreader =
+        VirStreamContainerReader::open(&streamed).expect("stream .vir container must open");
     assert_eq!(sreader.layer_count(), 2);
     assert_eq!(sreader.total_segment_count(), 3);
     assert_eq!(
@@ -911,7 +1005,11 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
         ("beadWidth_1000_228", 1000.0),
     ] {
         let w = (area / 228.0).clamp(50.0, 2500.0) as i64;
-        assert_eq!(w, pin_int(pins, key), "beadWidth {area}/228 clamp [50, 2500]");
+        assert_eq!(
+            w,
+            pin_int(pins, key),
+            "beadWidth {area}/228 clamp [50, 2500]"
+        );
     }
 
     // Adaptive layer-height clamp into [50, 2500].
@@ -951,7 +1049,13 @@ fn gcode_parser_invariant_pins(pins: &BTreeMap<String, String>) {
     for layer in 0..3u32 {
         let z = (layer as f32 + 1.0) * 0.2;
         prog.push_str(&format!(";LAYER_CHANGE\n;Z:{z}\nG1 Z{z} F1500\n"));
-        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+        let pts = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 0.0],
+        ];
         for w in pts.windows(2) {
             e += 0.05;
             es_um.push((e * 1000.0).round() as i64);
@@ -983,10 +1087,18 @@ fn gcode_parser_invariant_pins(pins: &BTreeMap<String, String>) {
     let marker_count = prog.lines().filter(|l| l.trim() == ";LAYER_CHANGE").count();
     let m = load_gcode("bridge.gcode", prog.as_bytes()).expect("well-formed program must parse");
     assert_eq!(m.layers.len(), 3, "3 Z-changes => 3 layers");
-    assert_eq!(marker_count, m.layers.len(), ";LAYER_CHANGE count == parsed layers");
+    assert_eq!(
+        marker_count,
+        m.layers.len(),
+        ";LAYER_CHANGE count == parsed layers"
+    );
 
     // Parsed Z sequence (µm) matches the Lean pin and the invariant holds.
-    let zs_um: Vec<i64> = m.layers.iter().map(|l| (l.z * 1000.0).round() as i64).collect();
+    let zs_um: Vec<i64> = m
+        .layers
+        .iter()
+        .map(|l| (l.z * 1000.0).round() as i64)
+        .collect();
     assert_eq!(zs_um, vec![200, 400, 600], "parsed layer Z marks (µm)");
     assert_eq!(
         z_strictly_increasing(&zs_um),
@@ -1040,7 +1152,11 @@ fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
     ];
     for (i, bead) in skirt.iter().enumerate() {
         assert_eq!(bead.role_tag, "Adhesion::Skirt");
-        let xmin = bead.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        let xmin = bead
+            .vertices
+            .iter()
+            .map(|v| v.x)
+            .fold(f64::INFINITY, f64::min);
         assert_eq!(
             (-xmin * 1000.0).round() as i64,
             expected_skirt_um[i],
@@ -1057,7 +1173,11 @@ fn adhesion_offset_pins(pins: &BTreeMap<String, String>) {
         pin_int(pins, "brimOffset_420_210_2"),
     ];
     for (i, bead) in brim.iter().enumerate() {
-        let xmin = bead.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        let xmin = bead
+            .vertices
+            .iter()
+            .map(|v| v.x)
+            .fold(f64::INFINITY, f64::min);
         assert_eq!(
             (-xmin * 1000.0).round() as i64,
             expected_brim_um[i],
@@ -1100,9 +1220,21 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
 
     // Tier counts (µm pins / lattice arithmetic: 8 / 20 / 53).
     let count_tag = |tag: &str| beads.iter().filter(|b| b.role_tag == tag).count();
-    assert_eq!(count_tag("Raft::Base"), pin_int(pins, "raftBaseCount") as usize, "base tier line count");
-    assert_eq!(count_tag("Raft::Interface"), pin_int(pins, "raftIfaceCount") as usize, "interface tier line count");
-    assert_eq!(count_tag("Raft::Surface"), pin_int(pins, "raftSurfCount") as usize, "surface tier line count");
+    assert_eq!(
+        count_tag("Raft::Base"),
+        pin_int(pins, "raftBaseCount") as usize,
+        "base tier line count"
+    );
+    assert_eq!(
+        count_tag("Raft::Interface"),
+        pin_int(pins, "raftIfaceCount") as usize,
+        "interface tier line count"
+    );
+    assert_eq!(
+        count_tag("Raft::Surface"),
+        pin_int(pins, "raftSurfCount") as usize,
+        "surface tier line count"
+    );
 
     // Per-tier z, width, height (µm pins / 1000 → mm, 1e-9).
     let um = |key: &str| pin_int(pins, key) as f64 / 1000.0;
@@ -1123,9 +1255,18 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
     }
 
     // Serpentine: base line 0 runs min→max (+x), line 1 max→min (−x).
-    let base: Vec<_> = beads.iter().filter(|b| b.role_tag == "Raft::Base").collect();
-    assert!(base[0].vertices[0].x < base[0].vertices[1].x, "base line 0 +x");
-    assert!(base[1].vertices[0].x > base[1].vertices[1].x, "base line 1 −x");
+    let base: Vec<_> = beads
+        .iter()
+        .filter(|b| b.role_tag == "Raft::Base")
+        .collect();
+    assert!(
+        base[0].vertices[0].x < base[0].vertices[1].x,
+        "base line 0 +x"
+    );
+    assert!(
+        base[1].vertices[0].x > base[1].vertices[1].x,
+        "base line 1 −x"
+    );
     assert_eq!(pin_int(pins, "raftSerp0"), 1);
     assert_eq!(pin_int(pins, "raftSerp1"), -1);
 
@@ -1136,13 +1277,19 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
         pin_int(pins, "raftBaseLast"),
         "base last line y (µm)"
     );
-    let iface: Vec<_> = beads.iter().filter(|b| b.role_tag == "Raft::Interface").collect();
+    let iface: Vec<_> = beads
+        .iter()
+        .filter(|b| b.role_tag == "Raft::Interface")
+        .collect();
     assert_eq!(
         (iface[19].vertices[0].x * 1000.0).round() as i64,
         pin_int(pins, "raftIfaceLast"),
         "interface last line x (µm)"
     );
-    let surf: Vec<_> = beads.iter().filter(|b| b.role_tag == "Raft::Surface").collect();
+    let surf: Vec<_> = beads
+        .iter()
+        .filter(|b| b.role_tag == "Raft::Surface")
+        .collect();
     assert_eq!(
         (surf[52].vertices[0].y * 1000.0).round() as i64,
         pin_int(pins, "raftSurfLast"),
@@ -1181,8 +1328,7 @@ fn raft_pins(pins: &BTreeMap<String, String>) {
 /// `chord_len / num_samples` (Lean floors to milli-mm; f64 truncation agrees).
 fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
     // Effective step: base step doubled, 0.20 mm floor (milli-mm on the Lean side).
-    let effective_step =
-        |spacing_mm: f64| (spacing_mm * 0.5).max(0.10) * 2.0;
+    let effective_step = |spacing_mm: f64| (spacing_mm * 0.5).max(0.10) * 2.0;
     assert_eq!(
         pin_int(pins, "chordSampleStep_420"),
         420,
@@ -1197,13 +1343,20 @@ fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
     assert_eq!((effective_step(0.1) * 1000.0).round() as i64, 200);
 
     // Lattice count: floor(chord_len / step), at least 2 samples.
-    let num_samples =
-        |chord_len_mm: f64, spacing_mm: f64| {
-            (chord_len_mm / effective_step(spacing_mm)).max(2.0) as i64
-        };
+    let num_samples = |chord_len_mm: f64, spacing_mm: f64| {
+        (chord_len_mm / effective_step(spacing_mm)).max(2.0) as i64
+    };
     assert_eq!(pin_int(pins, "chordNumSamples_10000_420"), 23);
-    assert_eq!(pin_int(pins, "chordNumSamples_840_420"), 2, "exact 2-step chord");
-    assert_eq!(pin_int(pins, "chordNumSamples_100_420"), 2, "2-sample floor");
+    assert_eq!(
+        pin_int(pins, "chordNumSamples_840_420"),
+        2,
+        "exact 2-step chord"
+    );
+    assert_eq!(
+        pin_int(pins, "chordNumSamples_100_420"),
+        2,
+        "2-sample floor"
+    );
     assert_eq!(num_samples(10.0, 0.42), 23);
     assert_eq!(num_samples(0.84, 0.42), 2);
     assert_eq!(num_samples(0.1, 0.42), 2);
@@ -1222,14 +1375,26 @@ fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
     // model: inside(s) = parity of #{crossings > s}; on the ascending list the
     // walk consumes exactly the elements <= s, so (m - ptr) % 2 is that
     // parity. Stitch: same counts on the same lists.
-    assert_eq!(pin_bool(pins, "parityGt_514_s0"), true, "3 crossings right of 0 -> odd -> inside");
-    assert_eq!(pin_bool(pins, "parityGt_514_s2"), false, "2 crossings right of 2 -> even -> outside");
+    assert_eq!(
+        pin_bool(pins, "parityGt_514_s0"),
+        true,
+        "3 crossings right of 0 -> odd -> inside"
+    );
+    assert_eq!(
+        pin_bool(pins, "parityGt_514_s2"),
+        false,
+        "2 crossings right of 2 -> even -> outside"
+    );
     assert_eq!(
         pin_bool(pins, "parityGt_sorted_eq_unsorted"),
         true,
         "parity is order-invariant (sort soundness)"
     );
-    assert_eq!(pin_int(pins, "walkLe_1357_s4"), 2, "walk consumes 1,3 (<= 4)");
+    assert_eq!(
+        pin_int(pins, "walkLe_1357_s4"),
+        2,
+        "walk consumes 1,3 (<= 4)"
+    );
     assert_eq!(pin_int(pins, "walkLe_1357_s0"), 0, "walk consumes nothing");
     assert_eq!(pin_int(pins, "walkLe_empty_s9"), 0, "empty crossing list");
     assert_eq!(
@@ -1238,9 +1403,7 @@ fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
         "(4 - 3) % 2 == 1: the Rust (m - ptr) % 2 decision"
     );
     // Rust-side mirror of the walk on the same lists.
-    let walk_le = |xs: &[i64], s: i64| -> usize {
-        xs.iter().take_while(|&&x| x <= s).count()
-    };
+    let walk_le = |xs: &[i64], s: i64| -> usize { xs.iter().take_while(|&&x| x <= s).count() };
     assert_eq!(walk_le(&[1, 3, 5, 7], 4), 2);
     assert_eq!(walk_le(&[1, 3, 5, 7], 0), 0);
     assert_eq!(walk_le(&[], 9), 0);
@@ -1290,7 +1453,11 @@ fn stitch_argmin_pins(pins: &BTreeMap<String, String>) {
     assert_eq!(pin_int(pins, "argminZero_dist_7102454"), 0);
     assert_eq!(pin_int(pins, "argminEmpty_idx"), 3);
     assert_eq!(pin_int(pins, "argminEmpty_dist"), 2);
-    assert_eq!(pin_int(pins, "argminTie_idx_73_23"), 7, "tie -> earlier wins");
+    assert_eq!(
+        pin_int(pins, "argminTie_idx_73_23"),
+        7,
+        "tie -> earlier wins"
+    );
     assert_eq!(pin_int(pins, "argminTie_dist_73_23"), 3);
     assert_eq!(pin_int(pins, "stitchDistSq_3_4"), 25);
     assert_eq!(pin_int(pins, "stitchDistSq_0_0"), 0);
@@ -1336,13 +1503,25 @@ fn general_angle_band_pins(pins: &BTreeMap<String, String>) {
 fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
     // Lean-side milli-threshold pins (earCorner / earDeflects / deflectPt /
     // earBisectorSum from contract_pins.golden.txt).
-    assert!(pin_bool(pins, "earCorner_1000_0"), "90° turn is an ear corner");
+    assert!(
+        pin_bool(pins, "earCorner_1000_0"),
+        "90° turn is an ear corner"
+    );
     assert!(!pin_bool(pins, "earCorner_40_0"), "cross below threshold");
     assert!(!pin_bool(pins, "earCorner_1000_400"), "dot above threshold");
     assert!(!pin_bool(pins, "earCorner_0_neg500"), "reflex turn");
-    assert!(pin_bool(pins, "earCorner_51_349"), "just inside both thresholds");
-    assert!(pin_bool(pins, "earDeflects_1484_1600"), "3.852² < 4² deflects");
-    assert!(!pin_bool(pins, "earDeflects_1600_1600"), "exact boundary: strict <");
+    assert!(
+        pin_bool(pins, "earCorner_51_349"),
+        "just inside both thresholds"
+    );
+    assert!(
+        pin_bool(pins, "earDeflects_1484_1600"),
+        "3.852² < 4² deflects"
+    );
+    assert!(
+        !pin_bool(pins, "earDeflects_1600_1600"),
+        "exact boundary: strict <"
+    );
     assert!(!pin_bool(pins, "earDeflects_1601_1600"));
     assert!(pin_bool(pins, "earDeflects_7089_10000"));
     assert_eq!(pin(pins, "deflect_345"), "(6, 8)", "3-4-5 → radius 10");
@@ -1412,7 +1591,10 @@ fn mouse_ear_pins(pins: &BTreeMap<String, String>) {
     // (+0.0428, +0.0428), i.e. INSIDE the part footprint [0,10]² — the
     // inside-part cull runs BEFORE deflection, so the deflected vertex is kept.
     let v00 = &brim[0].vertices[0];
-    assert!(v00.x > 0.0 && v00.y > 0.0, "quirk: deflected into footprint");
+    assert!(
+        v00.x > 0.0 && v00.y > 0.0,
+        "quirk: deflected into footprint"
+    );
     assert!((v00.x - 0.0428).abs() < 1e-3, "loop-0 corner at {}", v00.x);
     // Loop 2 (offset 1.05): d = (2.9341 − 1.05)·√2 ≈ 2.664 < 4 → radius 5.05 →
     // (+0.6368, +0.6368), also inside the footprint. Boundary stays strict:
@@ -1536,7 +1718,12 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
     // 10×10 mm square at (100,100); raster angle 0 → normal = +y, isolating
     // the 1-D lattice (y-coordinates only).
     let contour = PolygonContour2D {
-        vertices: vec![[100.0, 100.0], [110.0, 100.0], [110.0, 110.0], [100.0, 110.0]],
+        vertices: vec![
+            [100.0, 100.0],
+            [110.0, 100.0],
+            [110.0, 110.0],
+            [100.0, 110.0],
+        ],
         signed_area_mm2: 100.0,
     };
     let mut cfg = IroningConfig::new_default();
@@ -1611,13 +1798,26 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
     // Boundary record: at A = 100 (L = 300 mm) the cos_f32²-inflated segments
     // push the 30th bead 2.2 µm over budget → 29 kept, not the exact-model 30.
     let kept100 = pass.apply_time_budget(beads.clone(), 100.0);
-    assert_eq!(kept100.len(), 29, "cos_f32² scale breaks the exact 30-bead tie");
+    assert_eq!(
+        kept100.len(),
+        29,
+        "cos_f32² scale breaks the exact 30-bead tie"
+    );
     assert!(kept100.len() < beads.len());
 
     // Top-layer gate (real is_top_layer calls = the Rust unit-test values).
-    assert_eq!(IroningPass::is_top_layer(0, 10), pin_bool(pins, "isTop_0_10"));
-    assert_eq!(IroningPass::is_top_layer(8, 10), pin_bool(pins, "isTop_8_10"));
-    assert_eq!(IroningPass::is_top_layer(9, 10), pin_bool(pins, "isTop_9_10"));
+    assert_eq!(
+        IroningPass::is_top_layer(0, 10),
+        pin_bool(pins, "isTop_0_10")
+    );
+    assert_eq!(
+        IroningPass::is_top_layer(8, 10),
+        pin_bool(pins, "isTop_8_10")
+    );
+    assert_eq!(
+        IroningPass::is_top_layer(9, 10),
+        pin_bool(pins, "isTop_9_10")
+    );
     assert_eq!(IroningPass::is_top_layer(0, 1), pin_bool(pins, "isTop_0_1"));
     assert_eq!(IroningPass::is_top_layer(0, 0), pin_bool(pins, "isTop_0_0"));
 
@@ -1640,8 +1840,20 @@ fn ironing_pins(pins: &BTreeMap<String, String>) {
 fn travel_planner_pins(pins: &BTreeMap<String, String>) {
     let bead = |x0: f64, y0: f64, x1: f64, y1: f64, tag: &'static str| ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: x0, y: y0, z: 1.0, width_mm: 0.42, height_mm: 0.2 },
-            BeadVertex { x: x1, y: y1, z: 1.0, width_mm: 0.42, height_mm: 0.2 },
+            BeadVertex {
+                x: x0,
+                y: y0,
+                z: 1.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: x1,
+                y: y1,
+                z: 1.0,
+                width_mm: 0.42,
+                height_mm: 0.2,
+            },
         ],
         is_closed_loop: false,
         role_tag: tag,
@@ -1650,9 +1862,18 @@ fn travel_planner_pins(pins: &BTreeMap<String, String>) {
 
     // Metric pins: the squared µm² distances from (0,0) to (3,4)/(1,7)/(5,0)
     // µm (0.003/0.004 mm etc. — the Lean model works in whole µm).
-    assert_eq!(dist_sq_um(&[0.0, 0.0], &[0.003, 0.004]), pin_int(pins, "distSq_0_0_3_4"));
-    assert_eq!(dist_sq_um(&[0.0, 0.0], &[0.001, 0.007]), pin_int(pins, "distSq_0_0_1_7"));
-    assert_eq!(dist_sq_um(&[0.0, 0.0], &[0.005, 0.0]), pin_int(pins, "distSq_0_0_5_0"));
+    assert_eq!(
+        dist_sq_um(&[0.0, 0.0], &[0.003, 0.004]),
+        pin_int(pins, "distSq_0_0_3_4")
+    );
+    assert_eq!(
+        dist_sq_um(&[0.0, 0.0], &[0.001, 0.007]),
+        pin_int(pins, "distSq_0_0_1_7")
+    );
+    assert_eq!(
+        dist_sq_um(&[0.0, 0.0], &[0.005, 0.0]),
+        pin_int(pins, "distSq_0_0_5_0")
+    );
 
     // NN + serpentine + retraction accounting: four open Infill::Grid beads
     // on a vertical ladder 40 mm apart, nozzle starting at (5, −10). Each

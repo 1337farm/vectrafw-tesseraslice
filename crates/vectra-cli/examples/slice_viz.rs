@@ -32,9 +32,7 @@ use std::fs;
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
 };
-use tessera_slicer::polygon_clipper::{
-    min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
-};
+use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 
 const OVERLAP_EPS: f64 = 1e-9;
 
@@ -90,7 +88,9 @@ fn role_color(role: &str) -> &'static str {
         || role.starts_with("Perimeter::BrickTopCapHalf")
     {
         "#9467bd"
-    } else if role.starts_with("Perimeter::BrickStaggeredFull") || role.starts_with("Perimeter::Brick") {
+    } else if role.starts_with("Perimeter::BrickStaggeredFull")
+        || role.starts_with("Perimeter::Brick")
+    {
         "#8c564b"
     } else if role.starts_with("Perimeter::Hole") {
         "#2ca02c"
@@ -164,17 +164,21 @@ fn main() {
         std::process::exit(2);
     });
     let out_path = &args[3];
-    let intent = args.get(4).map(|s| s.as_str()).unwrap_or("fast prototype, structural");
+    let intent = args
+        .get(4)
+        .map(|s| s.as_str())
+        .unwrap_or("fast prototype, structural");
 
     let stl_bytes = fs::read(stl_path).unwrap_or_else(|e| {
         eprintln!("error: cannot read {}: {}", stl_path, e);
         std::process::exit(2);
     });
 
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
-        eprintln!("error: slice failed: {}", e);
-        std::process::exit(2);
-    });
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
+            eprintln!("error: slice failed: {}", e);
+            std::process::exit(2);
+        });
     if want >= report.layer_count {
         eprintln!(
             "error: layer {} out of range (layer_count={})",
@@ -185,7 +189,11 @@ fn main() {
 
     // Uniform grid from vir_layers (includes empty planes).
     let total = report.layer_count;
-    let tops: Vec<f64> = report.vir_layers.iter().map(|s| s.z_nm as f64 / 1_000_000.0).collect();
+    let tops: Vec<f64> = report
+        .vir_layers
+        .iter()
+        .map(|s| s.z_nm as f64 / 1_000_000.0)
+        .collect();
     let h = if tops.len() >= 2 {
         let mut best = 0.0;
         for w in tops.windows(2) {
@@ -207,10 +215,11 @@ fn main() {
     let slab_lo = slab_hi - h;
 
     // Re-slice the mesh at the slab top for the outline.
-    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
-        eprintln!("error: ingest failed: {}", e);
-        std::process::exit(2);
-    });
+    let (mut triangles, _) =
+        vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
+            eprintln!("error: ingest failed: {}", e);
+            std::process::exit(2);
+        });
     triangles.sort_unstable_by_key(|t| t.z_min_um());
     let mut horizon = ActiveSweepPlaneHorizon::new();
     let segments = horizon.advance_and_slice(&triangles, slab_hi);
@@ -417,7 +426,11 @@ fn main() {
             continue;
         }
         let col = role_color(&vb.role);
-        let dash = if vb.half { " stroke-dasharray=\"5,3\"" } else { "" };
+        let dash = if vb.half {
+            " stroke-dasharray=\"5,3\""
+        } else {
+            ""
+        };
         let sw = (vb.avg_w * sc * 0.5).clamp(0.8, 6.0);
         let mut s = format!(
             "<polyline points=\"\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{}>",
@@ -430,7 +443,11 @@ fn main() {
             pts.push_str(&format!("{:.1},{:.1} ", qx, qy));
         }
         s = s.replace("points=\"\"", &format!("points=\"{}\"", pts.trim_end()));
-        s.push_str(&format!("<title>{} (owner {})</title>", html_escape(&vb.role), vb.owner));
+        s.push_str(&format!(
+            "<title>{} (owner {})</title>",
+            html_escape(&vb.role),
+            vb.owner
+        ));
         s.push_str("</polyline>\n");
         svg.push_str(&s);
     }
@@ -489,7 +506,14 @@ fn main() {
     });
     eprintln!(
         "layer {} slab=({:.3},{:.3}] beads={} contours={} void={} outside={} wrote {}",
-        want, slab_lo, slab_hi, viz.len(), contours.len(), in_void, outside, out_path
+        want,
+        slab_lo,
+        slab_hi,
+        viz.len(),
+        contours.len(),
+        in_void,
+        outside,
+        out_path
     );
 
     let _ = bead_span(&[(0.0, 0.0, 0.0, 0.0)]);

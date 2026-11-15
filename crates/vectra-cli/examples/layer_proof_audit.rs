@@ -152,7 +152,14 @@ impl SegGrid {
                 }
             }
         }
-        Self { min_x, min_y, cell, nx, ny, cells }
+        Self {
+            min_x,
+            min_y,
+            cell,
+            nx,
+            ny,
+            cells,
+        }
     }
 
     /// Number of envelopes covering `(px, py)`, saturating at 2 (all the
@@ -233,20 +240,24 @@ fn main() -> ExitCode {
     }
     let stl_path = &args[1];
     let out_path = &args[2];
-    let intent = args.get(3).map(|s| s.as_str()).unwrap_or("fast prototype, structural");
+    let intent = args
+        .get(3)
+        .map(|s| s.as_str())
+        .unwrap_or("fast prototype, structural");
 
     let stl_bytes = std::fs::read(stl_path).unwrap_or_else(|e| {
         eprintln!("error: cannot read {stl_path}: {e}");
         std::process::exit(2);
     });
 
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
-        eprintln!("error: slice job failed for {stl_path}: {e}");
-        std::process::exit(2);
-    });
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
+            eprintln!("error: slice job failed for {stl_path}: {e}");
+            std::process::exit(2);
+        });
 
-    let (mut triangles, _offset) =
-        vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
+    let (mut triangles, _offset) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes)
+        .unwrap_or_else(|e| {
             eprintln!("error: ingest failed for {stl_path}: {e}");
             std::process::exit(2);
         });
@@ -379,8 +390,7 @@ fn main() -> ExitCode {
         let above_stack = &above_planes[idx + 1..idx + 1 + n_top];
         let below_off = total_layers + n_bottom - idx;
         let below_stack = &below_planes[below_off..below_off + n_bottom];
-        let classifier =
-            solid_pass.build_classifier(above_stack, below_stack, layer.layer_index);
+        let classifier = solid_pass.build_classifier(above_stack, below_stack, layer.layer_index);
         let is_global_top = (layer.layer_index + n_top as u32) >= report.layer_count;
         let is_global_bottom = layer.layer_index < n_bottom as u32;
         let mut geometric_solid = false;
@@ -424,9 +434,12 @@ fn main() -> ExitCode {
                 for stack in [above_stack, below_stack] {
                     for plane in stack.iter() {
                         for c in plane.iter() {
-                            let d = tessera_slicer::polygon_clipper::min_dist_sq_to_polygon_boundary(
-                                mid[0], mid[1], &c.vertices,
-                            );
+                            let d =
+                                tessera_slicer::polygon_clipper::min_dist_sq_to_polygon_boundary(
+                                    mid[0],
+                                    mid[1],
+                                    &c.vertices,
+                                );
                             if d < d_sq {
                                 d_sq = d;
                             }
@@ -458,8 +471,12 @@ fn main() -> ExitCode {
 
         // Probe bbox: cross-section contours when present, else bead extents
         // (phantom-only audit over void).
-        let (mut min_x, mut min_y, mut max_x, mut max_y) =
-            (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
         if !contours.is_empty() {
             for c in contours {
                 for v in &c.vertices {
@@ -539,16 +556,24 @@ fn main() -> ExitCode {
             step = ((max_x - min_x) / MAX_SAMPLES_PER_AXIS as f64)
                 .max((max_y - min_y) / MAX_SAMPLES_PER_AXIS as f64)
                 .max(GRID_STEP_MM);
-            nx = (((max_x - min_x) / step).ceil() as usize).max(1).min(MAX_SAMPLES_PER_AXIS);
-            ny = (((max_y - min_y) / step).ceil() as usize).max(1).min(MAX_SAMPLES_PER_AXIS);
+            nx = (((max_x - min_x) / step).ceil() as usize)
+                .max(1)
+                .min(MAX_SAMPLES_PER_AXIS);
+            ny = (((max_y - min_y) / step).ceil() as usize)
+                .max(1)
+                .min(MAX_SAMPLES_PER_AXIS);
         }
 
         // Contour bboxes to skip the ray cast when the sample is outside.
         let contour_bboxes: Vec<(f64, f64, f64, f64)> = contours
             .iter()
             .map(|c| {
-                let (mut x0, mut y0, mut x1, mut y1) =
-                    (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                let (mut x0, mut y0, mut x1, mut y1) = (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                );
                 for v in &c.vertices {
                     x0 = x0.min(v[0]);
                     x1 = x1.max(v[0]);
@@ -792,7 +817,11 @@ fn main() -> ExitCode {
     // solid-marked flag and its source (model-global top/bottom vs geometric
     // roof/floor via kind_at).
     let solid_total = census_rows.iter().filter(|r| r.solid_marked).count();
-    println!("solid-marked layers={} (of {} printable)", solid_total, census_rows.len());
+    println!(
+        "solid-marked layers={} (of {} printable)",
+        solid_total,
+        census_rows.len()
+    );
     println!(" layer      z  solid src         n3   n4 role3_frac mism verdict");
     for r in &census_rows {
         let src = if r.global_top {

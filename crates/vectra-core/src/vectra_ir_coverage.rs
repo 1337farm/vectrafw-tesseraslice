@@ -4,8 +4,8 @@
 
 extern crate alloc;
 use vectra_core::vectra_ir::{
-    VectraIrQuinticSplinePacket, BeadChordSpec, FeedforwardEventFlags,
-    SplitMcuHomingInterruptFrame, HomingSwitchId, VECTRA_IR_MAGIC,
+    BeadChordSpec, FeedforwardEventFlags, HomingSwitchId, SplitMcuHomingInterruptFrame,
+    VectraIrQuinticSplinePacket, VECTRA_IR_MAGIC,
 };
 #[allow(dead_code)] // helper reserved for float-assertion tests
 fn f32_approx(a: f32, b: f32, tol: f32) -> bool {
@@ -364,7 +364,9 @@ fn from_bead_chord_continuous_preserves_fields() {
     assert_eq!(pkt.target_hotend_temp_c, 220.0);
     assert_eq!(pkt.part_fan_pwm, 100);
     assert_eq!(pkt.reserved_pad, 6);
-    assert!(pkt.feedforward_flags.contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN));
+    assert!(pkt
+        .feedforward_flags
+        .contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN));
 }
 
 // ---------------------------------------------------------------------------
@@ -383,13 +385,14 @@ fn flags_none_and_each_variant() {
 
 #[test]
 fn flags_contains() {
-    let a = FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN.union(
-        FeedforwardEventFlags::PRE_HEAT_VOLUMETRIC_SPIKE,
-    );
+    let a = FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN
+        .union(FeedforwardEventFlags::PRE_HEAT_VOLUMETRIC_SPIKE);
     assert!(a.contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN));
     assert!(a.contains(FeedforwardEventFlags::PRE_HEAT_VOLUMETRIC_SPIKE));
     assert!(!a.contains(FeedforwardEventFlags::GUILLOTINE_SHEAR_WIPE));
-    assert!(!FeedforwardEventFlags::NONE.contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN));
+    assert!(
+        !FeedforwardEventFlags::NONE.contains(FeedforwardEventFlags::PRE_BOOST_PART_COOLING_FAN)
+    );
 }
 
 #[test]

@@ -515,21 +515,81 @@ mod nan_security_tests {
     fn nan_inputs_are_rejected_fast_path() {
         let mut gk = DeterministicSafetyGatekeeper::new_ad5m_default();
         let nan = f32::NAN;
-        let v = gk.verify_and_rasterize_segment([nan, 10.0, 10.0], [10.0, 10.0, 10.0], 5.0, 215.0, 60.0);
-        assert!(matches!(v, SafetyGateVerdict::Rejected { fault_code: 0x100, .. }), "{v:?}");
-        let v = gk.verify_and_rasterize_segment([10.0, 10.0, 10.0], [20.0, 10.0, 10.0], nan, 215.0, 60.0);
-        assert!(matches!(v, SafetyGateVerdict::Rejected { fault_code: 0x200, .. }), "{v:?}");
-        let v = gk.verify_and_rasterize_segment([10.0, 10.0, 10.0], [20.0, 10.0, 10.0], 5.0, f32::INFINITY, 60.0);
-        assert!(matches!(v, SafetyGateVerdict::Rejected { fault_code: 0x200, .. }), "{v:?}");
+        let v = gk.verify_and_rasterize_segment(
+            [nan, 10.0, 10.0],
+            [10.0, 10.0, 10.0],
+            5.0,
+            215.0,
+            60.0,
+        );
+        assert!(
+            matches!(
+                v,
+                SafetyGateVerdict::Rejected {
+                    fault_code: 0x100,
+                    ..
+                }
+            ),
+            "{v:?}"
+        );
+        let v = gk.verify_and_rasterize_segment(
+            [10.0, 10.0, 10.0],
+            [20.0, 10.0, 10.0],
+            nan,
+            215.0,
+            60.0,
+        );
+        assert!(
+            matches!(
+                v,
+                SafetyGateVerdict::Rejected {
+                    fault_code: 0x200,
+                    ..
+                }
+            ),
+            "{v:?}"
+        );
+        let v = gk.verify_and_rasterize_segment(
+            [10.0, 10.0, 10.0],
+            [20.0, 10.0, 10.0],
+            5.0,
+            f32::INFINITY,
+            60.0,
+        );
+        assert!(
+            matches!(
+                v,
+                SafetyGateVerdict::Rejected {
+                    fault_code: 0x200,
+                    ..
+                }
+            ),
+            "{v:?}"
+        );
     }
 
     #[test]
     fn nan_inputs_are_rejected_f64_path() {
         let mut gk = DeterministicSafetyGatekeeper::new_ad5m_default();
         let v = gk.verify_segment(
-            [10.0, 10.0, 10.0], [20.0, 10.0, 10.0],
-            f64::NAN, 100.0, 5.0, 215.0, 180.0, 40.0,
+            [10.0, 10.0, 10.0],
+            [20.0, 10.0, 10.0],
+            f64::NAN,
+            100.0,
+            5.0,
+            215.0,
+            180.0,
+            40.0,
         );
-        assert!(matches!(v, SafetyGateVerdict::Rejected { fault_code: 0x200, .. }), "{v:?}");
+        assert!(
+            matches!(
+                v,
+                SafetyGateVerdict::Rejected {
+                    fault_code: 0x200,
+                    ..
+                }
+            ),
+            "{v:?}"
+        );
     }
 }

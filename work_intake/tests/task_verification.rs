@@ -44,10 +44,16 @@ async fn verification_blocks_progression_while_tasks_incomplete() {
     let err = queue.verify_all_completed().await.unwrap_err();
     assert_eq!(err.incomplete.len(), 3);
     for id in [a, b, c] {
-        assert!(err.incomplete.contains(&id.to_string()), "missing {id}: {err}");
+        assert!(
+            err.incomplete.contains(&id.to_string()),
+            "missing {id}: {err}"
+        );
         assert!(err.to_string().contains(&id.to_string()));
     }
-    assert!(gate_progression(&items).is_err(), "progression must be blocked");
+    assert!(
+        gate_progression(&items).is_err(),
+        "progression must be blocked"
+    );
 
     // Complete one -> still blocked, error lists only the remaining two.
     queue.mark_completed(&a).await.unwrap();
@@ -71,7 +77,10 @@ async fn verification_blocks_progression_while_tasks_incomplete() {
     assert_eq!(queue.verify_all_completed().await, Ok(true));
     let items = queue.get_all().await.unwrap();
     assert_eq!(verify_all_completed(&items), Ok(true));
-    assert!(gate_progression(&items).is_ok(), "progression must be allowed when all tasks completed");
+    assert!(
+        gate_progression(&items).is_ok(),
+        "progression must be allowed when all tasks completed"
+    );
 }
 
 #[tokio::test]
@@ -89,5 +98,8 @@ async fn archived_only_collection_is_completed() {
 async fn empty_queue_is_vacuously_completed() {
     let queue = fresh_queue().await;
     assert_eq!(queue.verify_all_completed().await, Ok(true));
-    assert_eq!(verify_all_completed(&queue.get_all().await.unwrap()), Ok(true));
+    assert_eq!(
+        verify_all_completed(&queue.get_all().await.unwrap()),
+        Ok(true)
+    );
 }

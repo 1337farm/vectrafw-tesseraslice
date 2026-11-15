@@ -122,7 +122,11 @@ async fn spawn_stub(mode: StubMode, delay: Duration) -> String {
                     })
                     .to_string(),
                 };
-                let status = if matches!(mode, StubMode::HttpError) { "500 Internal Server Error" } else { "200 OK" };
+                let status = if matches!(mode, StubMode::HttpError) {
+                    "500 Internal Server Error"
+                } else {
+                    "200 OK"
+                };
                 let resp = format!(
                     "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     status,
@@ -146,8 +150,14 @@ async fn happy_path_decomposes_into_claims_with_metrics() {
     let item = sample_work_item();
     let warm = agent.decompose(&item).await.expect("warm-up decompose");
     assert_eq!(warm.len(), 2, "stub returns 2 claims");
-    assert_eq!(warm[0].title, "Ring collapse guard - self-intersection detection");
-    assert_eq!(warm[0].files, vec!["crates/tessera-slicer/src/polygon_clipper.rs".to_string()]);
+    assert_eq!(
+        warm[0].title,
+        "Ring collapse guard - self-intersection detection"
+    );
+    assert_eq!(
+        warm[0].files,
+        vec!["crates/tessera-slicer/src/polygon_clipper.rs".to_string()]
+    );
     assert_eq!(warm[1].depends_on, vec!["Ring collapse guard".to_string()]);
 
     let mut lat = Vec::new();
@@ -165,7 +175,11 @@ async fn happy_path_decomposes_into_claims_with_metrics() {
         lat.iter().max().unwrap().as_millis()
     );
     // Stub delay is 50 ms; the agent must add only a small overhead.
-    assert!(avg < Duration::from_millis(500), "agent overhead too large: {:?}", avg);
+    assert!(
+        avg < Duration::from_millis(500),
+        "agent overhead too large: {:?}",
+        avg
+    );
 }
 
 #[tokio::test]
@@ -175,7 +189,10 @@ async fn http_error_is_surfaced_with_status_and_body() {
     let err = agent.decompose(&sample_work_item()).await.unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("LLM API error"), "unexpected error: {msg}");
-    assert!(msg.contains("model not loaded yet"), "body should be included: {msg}");
+    assert!(
+        msg.contains("model not loaded yet"),
+        "body should be included: {msg}"
+    );
 }
 
 #[tokio::test]
@@ -183,7 +200,10 @@ async fn malformed_json_content_fails_with_parse_error() {
     let endpoint = spawn_stub(StubMode::MalformedContent, Duration::ZERO).await;
     let agent = LLMAgent::new(endpoint, "llama3.1:8b".to_string());
     let err = agent.decompose(&sample_work_item()).await.unwrap_err();
-    assert!(err.to_string().contains("Failed to parse LLM response"), "err: {err}");
+    assert!(
+        err.to_string().contains("Failed to parse LLM response"),
+        "err: {err}"
+    );
 }
 
 #[tokio::test]
@@ -191,7 +211,10 @@ async fn missing_content_field_fails_cleanly() {
     let endpoint = spawn_stub(StubMode::MissingContent, Duration::ZERO).await;
     let agent = LLMAgent::new(endpoint, "llama3.1:8b".to_string());
     let err = agent.decompose(&sample_work_item()).await.unwrap_err();
-    assert!(err.to_string().contains("No content in response"), "err: {err}");
+    assert!(
+        err.to_string().contains("No content in response"),
+        "err: {err}"
+    );
 }
 
 #[tokio::test]
@@ -201,10 +224,20 @@ async fn endpoint_down_fails_fast_with_connection_error() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         l.local_addr().unwrap().port()
     };
-    let agent = LLMAgent::new(format!("http://127.0.0.1:{}/v1", port), "llama3.1:8b".to_string());
+    let agent = LLMAgent::new(
+        format!("http://127.0.0.1:{}/v1", port),
+        "llama3.1:8b".to_string(),
+    );
     let t0 = Instant::now();
     let err = agent.decompose(&sample_work_item()).await.unwrap_err();
     let dt = t0.elapsed();
-    println!("METRIC endpoint_down error_after_ms={} err={}", dt.as_millis(), err);
-    assert!(dt < Duration::from_secs(5), "connection refused should be immediate, took {dt:?}");
+    println!(
+        "METRIC endpoint_down error_after_ms={} err={}",
+        dt.as_millis(),
+        err
+    );
+    assert!(
+        dt < Duration::from_secs(5),
+        "connection refused should be immediate, took {dt:?}"
+    );
 }

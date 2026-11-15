@@ -66,8 +66,14 @@ pub fn ccw(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> bool {
 }
 
 pub fn segments_intersect(
-    ax: f64, ay: f64, bx: f64, by: f64,
-    cx: f64, cy: f64, dx: f64, dy: f64,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    cx: f64,
+    cy: f64,
+    dx: f64,
+    dy: f64,
 ) -> bool {
     let d_ab = (bx - ax).hypot(by - ay);
     let d_cd = (dx - cx).hypot(dy - cy);
@@ -76,7 +82,8 @@ pub fn segments_intersect(
     }
     // Check if they share an endpoint (connected consecutive segments do not count as rogue collisions)
     let eps = 1e-4;
-    let dist_sq = |x0: f64, y0: f64, x1: f64, y1: f64| (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
+    let dist_sq =
+        |x0: f64, y0: f64, x1: f64, y1: f64| (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
     if dist_sq(ax, ay, cx, cy) < eps
         || dist_sq(ax, ay, dx, dy) < eps
         || dist_sq(bx, by, cx, cy) < eps
@@ -92,8 +99,14 @@ pub fn segments_intersect(
 /// Detects collinear overlapping segments where the 2D cross product of directions is < 1e-6,
 /// the perpendicular distance is < 0.05 mm, and the overlapping projection length exceeds 0.25 mm.
 pub fn segments_collinear_overlap(
-    ax: f64, ay: f64, bx: f64, by: f64,
-    cx: f64, cy: f64, dx: f64, dy: f64,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    cx: f64,
+    cy: f64,
+    dx: f64,
+    dy: f64,
 ) -> bool {
     let d_ab = (bx - ax).hypot(by - ay);
     let d_cd = (dx - cx).hypot(dy - cy);
@@ -174,8 +187,10 @@ pub fn empty_or_underextruded_layers(layers: &[LayerExtrusionStat]) -> Vec<(u32,
             let prev = &layers[i - 1];
             let next = &layers[i + 1];
             if prev.extruded_volume > 0.0 && next.extruded_volume > 0.0 {
-                let drop_prev = (prev.extruded_volume - stat.extruded_volume) / prev.extruded_volume;
-                let drop_next = (next.extruded_volume - stat.extruded_volume) / next.extruded_volume;
+                let drop_prev =
+                    (prev.extruded_volume - stat.extruded_volume) / prev.extruded_volume;
+                let drop_next =
+                    (next.extruded_volume - stat.extruded_volume) / next.extruded_volume;
                 if drop_prev > 0.85 && drop_next > 0.85 {
                     flagged.push((
                         stat.layer_index,
@@ -276,13 +291,25 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
                 let mut cy_sum = 0.0f64;
                 let mut cz_sum = 0.0f64;
                 for k in 0..6 {
-                    cx_sum += f32::from_le_bytes(data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap()) as f64;
-                    cy_sum += f32::from_le_bytes(data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4].try_into().unwrap()) as f64;
-                    cz_sum += f32::from_le_bytes(data[p_off + 48 + k * 4..p_off + 48 + (k + 1) * 4].try_into().unwrap()) as f64;
+                    cx_sum += f32::from_le_bytes(
+                        data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap(),
+                    ) as f64;
+                    cy_sum += f32::from_le_bytes(
+                        data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
+                            .try_into()
+                            .unwrap(),
+                    ) as f64;
+                    cz_sum += f32::from_le_bytes(
+                        data[p_off + 48 + k * 4..p_off + 48 + (k + 1) * 4]
+                            .try_into()
+                            .unwrap(),
+                    ) as f64;
                 }
                 let x0 = f32::from_le_bytes(data[p_off..p_off + 4].try_into().unwrap()) as f64;
-                let y0 = f32::from_le_bytes(data[p_off + 24..p_off + 28].try_into().unwrap()) as f64;
-                let z0 = f32::from_le_bytes(data[p_off + 48..p_off + 52].try_into().unwrap()) as f64;
+                let y0 =
+                    f32::from_le_bytes(data[p_off + 24..p_off + 28].try_into().unwrap()) as f64;
+                let z0 =
+                    f32::from_le_bytes(data[p_off + 48..p_off + 52].try_into().unwrap()) as f64;
 
                 let dx = cx_sum - x0;
                 let dy = cy_sum - y0;
@@ -332,9 +359,19 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
             let mut cy = [0.0f32; 6];
             let mut cz = [0.0f32; 6];
             for k in 0..6 {
-                cx[k] = f32::from_le_bytes(data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap());
-                cy[k] = f32::from_le_bytes(data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4].try_into().unwrap());
-                cz[k] = f32::from_le_bytes(data[p_off + 48 + k * 4..p_off + 48 + (k + 1) * 4].try_into().unwrap());
+                cx[k] = f32::from_le_bytes(
+                    data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap(),
+                );
+                cy[k] = f32::from_le_bytes(
+                    data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
+                        .try_into()
+                        .unwrap(),
+                );
+                cz[k] = f32::from_le_bytes(
+                    data[p_off + 48 + k * 4..p_off + 48 + (k + 1) * 4]
+                        .try_into()
+                        .unwrap(),
+                );
             }
 
             let area0 = f32::from_le_bytes(data[p_off + 72..p_off + 76].try_into().unwrap());
@@ -352,14 +389,26 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
 
             // Check build volume bounds [0, 220] x [0, 220]
             if is_extrude {
-                if x0 < -0.1 || x0 > 220.1 || y0 < -0.1 || y0 > 220.1
-                    || x1 < -0.1 || x1 > 220.1 || y1 < -0.1 || y1 > 220.1
+                if x0 < -0.1
+                    || x0 > 220.1
+                    || y0 < -0.1
+                    || y0 > 220.1
+                    || x1 < -0.1
+                    || x1 > 220.1
+                    || y1 < -0.1
+                    || y1 > 220.1
                 {
                     report.oob_violations += 1;
                     if report.rogue_lines.len() < 50 {
                         report.rogue_lines.push(format!(
                             "L{}: Pkt {} ({}) out of bounds at ({:.2},{:.2}) -> ({:.2},{:.2})",
-                            l_idx, p_abs, role_name(role_code), x0, y0, x1, y1
+                            l_idx,
+                            p_abs,
+                            role_name(role_code),
+                            x0,
+                            y0,
+                            x1,
+                            y1
                         ));
                     }
                 }
@@ -396,7 +445,8 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
                     let (mx, my) = ((seg.x0 + seg.x1) * 0.5, (seg.y0 + seg.y1) * 0.5);
                     for outer in &segments {
                         if outer.is_extrude && outer.role_code == 1 {
-                            let (ox, oy) = ((outer.x0 + outer.x1) * 0.5, (outer.y0 + outer.y1) * 0.5);
+                            let (ox, oy) =
+                                ((outer.x0 + outer.x1) * 0.5, (outer.y0 + outer.y1) * 0.5);
                             let dist_sq = (mx - ox) * (mx - ox) + (my - oy) * (my - oy);
                             if dist_sq < 1.0 {
                                 let outer_z = outer.z0.max(outer.z1);
@@ -441,18 +491,22 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
 
                 if is_critical_pair(seg_a.role_code, seg_b.role_code) {
                     let crosses = segments_intersect(
-                        seg_a.x0, seg_a.y0, seg_a.x1, seg_a.y1,
-                        seg_b.x0, seg_b.y0, seg_b.x1, seg_b.y1,
+                        seg_a.x0, seg_a.y0, seg_a.x1, seg_a.y1, seg_b.x0, seg_b.y0, seg_b.x1,
+                        seg_b.y1,
                     );
                     let overlaps = segments_collinear_overlap(
-                        seg_a.x0, seg_a.y0, seg_a.x1, seg_a.y1,
-                        seg_b.x0, seg_b.y0, seg_b.x1, seg_b.y1,
+                        seg_a.x0, seg_a.y0, seg_a.x1, seg_a.y1, seg_b.x0, seg_b.y0, seg_b.x1,
+                        seg_b.y1,
                     );
 
                     if crosses || overlaps {
                         layer_collisions += 1;
                         if report.rogue_lines.len() < 50 {
-                            let action = if crosses { "crosses" } else { "collinear overlaps with" };
+                            let action = if crosses {
+                                "crosses"
+                            } else {
+                                "collinear overlaps with"
+                            };
                             report.rogue_lines.push(format!(
                                 "L{}: Pkt {} ({}) {} Pkt {} ({}) at ({:.2},{:.2})",
                                 l_idx,
@@ -471,7 +525,9 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
         }
 
         if layer_collisions > 0 {
-            report.layer_collision_counts.push((l_idx, layer_collisions));
+            report
+                .layer_collision_counts
+                .push((l_idx, layer_collisions));
             report.total_collisions += layer_collisions;
         }
     }
@@ -509,12 +565,25 @@ fn main() {
 
     match audit_vir_file(vir_path, filter_layer) {
         Ok(rep) => {
-            println!("Total Layers Audited:  {}", if filter_layer.is_some() { 1 } else { rep.total_layers });
+            println!(
+                "Total Layers Audited:  {}",
+                if filter_layer.is_some() {
+                    1
+                } else {
+                    rep.total_layers
+                }
+            );
             println!("Total Spline Packets:  {}", rep.total_packets);
             println!("Out-of-Bounds Moves:   {}", rep.oob_violations);
             println!("Critical Collisions:   {}", rep.total_collisions);
-            println!("Underextruded Layers:  {}", rep.empty_or_underextruded_layers.len());
-            if rep.total_collisions == 0 && rep.oob_violations == 0 && rep.empty_or_underextruded_layers.is_empty() {
+            println!(
+                "Underextruded Layers:  {}",
+                rep.empty_or_underextruded_layers.len()
+            );
+            if rep.total_collisions == 0
+                && rep.oob_violations == 0
+                && rep.empty_or_underextruded_layers.is_empty()
+            {
                 println!("\x1b[32;1m✓ PRINT GUARDIAN PASSED: 0 critical rogue lines detected. Toolpaths are verified safe to print.\x1b[0m");
             } else {
                 println!(
@@ -541,9 +610,13 @@ mod tests {
     #[test]
     fn test_segments_intersect() {
         // Crossing X pattern
-        assert!(segments_intersect(0.0, 0.0, 10.0, 10.0, 0.0, 10.0, 10.0, 0.0));
+        assert!(segments_intersect(
+            0.0, 0.0, 10.0, 10.0, 0.0, 10.0, 10.0, 0.0
+        ));
         // Parallel non-intersecting
-        assert!(!segments_intersect(0.0, 0.0, 10.0, 0.0, 0.0, 5.0, 10.0, 5.0));
+        assert!(!segments_intersect(
+            0.0, 0.0, 10.0, 0.0, 0.0, 5.0, 10.0, 5.0
+        ));
         // Shared endpoint should NOT be flagged as collision
         assert!(!segments_intersect(0.0, 0.0, 5.0, 5.0, 5.0, 5.0, 10.0, 5.0));
     }
@@ -551,17 +624,29 @@ mod tests {
     #[test]
     fn test_segments_collinear_overlap() {
         // Overlapping along X axis by 5mm (15 to 20): > 0.25mm
-        assert!(segments_collinear_overlap(10.0, 10.0, 20.0, 10.0, 15.0, 10.0, 25.0, 10.0));
+        assert!(segments_collinear_overlap(
+            10.0, 10.0, 20.0, 10.0, 15.0, 10.0, 25.0, 10.0
+        ));
         // Anti-parallel overlapping
-        assert!(segments_collinear_overlap(10.0, 10.0, 20.0, 10.0, 25.0, 10.0, 15.0, 10.0));
+        assert!(segments_collinear_overlap(
+            10.0, 10.0, 20.0, 10.0, 25.0, 10.0, 15.0, 10.0
+        ));
         // Parallel with small perpendicular offset < 0.05 mm
-        assert!(segments_collinear_overlap(10.0, 10.0, 20.0, 10.0, 15.0, 10.02, 25.0, 10.02));
+        assert!(segments_collinear_overlap(
+            10.0, 10.0, 20.0, 10.0, 15.0, 10.02, 25.0, 10.02
+        ));
         // Parallel with perpendicular offset >= 0.05 mm
-        assert!(!segments_collinear_overlap(10.0, 10.0, 20.0, 10.0, 15.0, 10.1, 25.0, 10.1));
+        assert!(!segments_collinear_overlap(
+            10.0, 10.0, 20.0, 10.0, 15.0, 10.1, 25.0, 10.1
+        ));
         // Shared endpoint only (overlap = 0.0 mm <= 0.25 mm)
-        assert!(!segments_collinear_overlap(10.0, 10.0, 20.0, 10.0, 20.0, 10.0, 30.0, 10.0));
+        assert!(!segments_collinear_overlap(
+            10.0, 10.0, 20.0, 10.0, 20.0, 10.0, 30.0, 10.0
+        ));
         // Small overlap <= 0.25 mm (e.g. 0.1 mm)
-        assert!(!segments_collinear_overlap(10.0, 10.0, 20.0, 10.0, 19.9, 10.0, 25.0, 10.0));
+        assert!(!segments_collinear_overlap(
+            10.0, 10.0, 20.0, 10.0, 19.9, 10.0, 25.0, 10.0
+        ));
     }
 
     #[test]
@@ -587,14 +672,44 @@ mod tests {
     #[test]
     fn test_empty_or_underextruded_layers() {
         let stats = vec![
-            LayerExtrusionStat { layer_index: 0, packet_count: 50, extrude_count: 50, extruded_volume: 100.0 },
-            LayerExtrusionStat { layer_index: 1, packet_count: 50, extrude_count: 50, extruded_volume: 100.0 },
+            LayerExtrusionStat {
+                layer_index: 0,
+                packet_count: 50,
+                extrude_count: 50,
+                extruded_volume: 100.0,
+            },
+            LayerExtrusionStat {
+                layer_index: 1,
+                packet_count: 50,
+                extrude_count: 50,
+                extruded_volume: 100.0,
+            },
             // Dropout layer 2: volume 5.0 is a 95% drop from L1 (100) and L3 (100)
-            LayerExtrusionStat { layer_index: 2, packet_count: 50, extrude_count: 10, extruded_volume: 5.0 },
-            LayerExtrusionStat { layer_index: 3, packet_count: 50, extrude_count: 50, extruded_volume: 100.0 },
+            LayerExtrusionStat {
+                layer_index: 2,
+                packet_count: 50,
+                extrude_count: 10,
+                extruded_volume: 5.0,
+            },
+            LayerExtrusionStat {
+                layer_index: 3,
+                packet_count: 50,
+                extrude_count: 50,
+                extruded_volume: 100.0,
+            },
             // Empty layer 4: packet_count > 0 but extrude_count == 0
-            LayerExtrusionStat { layer_index: 4, packet_count: 20, extrude_count: 0, extruded_volume: 0.0 },
-            LayerExtrusionStat { layer_index: 5, packet_count: 50, extrude_count: 50, extruded_volume: 80.0 },
+            LayerExtrusionStat {
+                layer_index: 4,
+                packet_count: 20,
+                extrude_count: 0,
+                extruded_volume: 0.0,
+            },
+            LayerExtrusionStat {
+                layer_index: 5,
+                packet_count: 50,
+                extrude_count: 50,
+                extruded_volume: 80.0,
+            },
         ];
 
         let violations = empty_or_underextruded_layers(&stats);

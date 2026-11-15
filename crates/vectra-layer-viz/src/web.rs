@@ -49,8 +49,18 @@ fn canvas_by_id(id: &str) -> Result<HtmlCanvasElement, JsValue> {
         .map_err(|_| err("not a canvas"))
 }
 
-fn build_panels(app: &App) -> (Vec<Panel>, Vec<wgpu::Buffer>, Vec<wgpu::BindGroup>, Vec<wgpu::BindGroup>) {
-    let (w, h) = (app.config.width.max(1) as f32, app.config.height.max(1) as f32);
+fn build_panels(
+    app: &App,
+) -> (
+    Vec<Panel>,
+    Vec<wgpu::Buffer>,
+    Vec<wgpu::BindGroup>,
+    Vec<wgpu::BindGroup>,
+) {
+    let (w, h) = (
+        app.config.width.max(1) as f32,
+        app.config.height.max(1) as f32,
+    );
     let shared = match (&app.models[0], &app.models[1]) {
         (Some(a), Some(b)) => a.name == b.name,
         _ => true,
@@ -61,37 +71,66 @@ fn build_panels(app: &App) -> (Vec<Panel>, Vec<wgpu::Buffer>, Vec<wgpu::BindGrou
     let mut bbs = Vec::new();
     let mut add = |m: &Model, slot: usize, vp: (f32, f32, f32, f32)| {
         let tint = match (slot, shared, app.models[1].is_some()) {
-            (0, true, _) => [0.7, 0.3, 1.0],          // shared/single: purple
-            (0, false, true) => [1.0, 0.25, 0.25],    // left: red
-            (_, false, true) => [0.25, 0.45, 1.0],    // right: blue
+            (0, true, _) => [0.7, 0.3, 1.0],       // shared/single: purple
+            (0, false, true) => [1.0, 0.25, 0.25], // left: red
+            (_, false, true) => [0.25, 0.45, 1.0], // right: blue
             _ => [0.7, 0.3, 1.0],
         };
-        let p = viz::panel_for(m, app.layer_idx, app.t_frac, vp, tint, app.bg_f, &app.gpu.camera);
-        let buf = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("panel-inst"),
-            contents: bytemuck::cast_slice(&p.instances),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let ub = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("globals"),
-            contents: bytemuck::cast_slice(&[viz::make_globals(&p)]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let gb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("g"),
-            layout: &app.gpu.tube_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }],
-        });
-        let cb = app.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("bgc"),
-            contents: bytemuck::cast_slice(&[p.bg]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let bb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg"),
-            layout: &app.gpu.bg_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: cb.as_entire_binding() }],
-        });
+        let p = viz::panel_for(
+            m,
+            app.layer_idx,
+            app.t_frac,
+            vp,
+            tint,
+            app.bg_f,
+            &app.gpu.camera,
+        );
+        let buf = app
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("panel-inst"),
+                contents: bytemuck::cast_slice(&p.instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let ub = app
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("globals"),
+                contents: bytemuck::cast_slice(&[viz::make_globals(&p)]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+        let gb = app
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("g"),
+                layout: &app.gpu.tube_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ub.as_entire_binding(),
+                }],
+            });
+        let cb = app
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("bgc"),
+                contents: bytemuck::cast_slice(&[p.bg]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+        let bb = app
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bg"),
+                layout: &app.gpu.bg_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: cb.as_entire_binding(),
+                }],
+            });
         panels.push(p);
         bufs.push(buf);
         gbs.push(gb);
@@ -117,20 +156,29 @@ fn render(app: &mut App) -> Result<(), JsValue> {
     let frame = match app.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(tex)
         | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
-        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            return Ok(())
+        }
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
             app.surface.configure(&app.gpu.device, &app.config);
             return Ok(());
         }
         wgpu::CurrentSurfaceTexture::Validation => return Err(err("surface validation")),
     };
-    let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
     let (panels, bufs, gbs, bbs) = build_panels(app);
     if panels.is_empty() {
         return Ok(());
     }
-    let mut enc = app.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
-    viz::encode_frame(&app.gpu, &mut enc, &view, &app.depth, &panels, &bufs, &gbs, &bbs);
+    let mut enc = app
+        .gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
+    viz::encode_frame(
+        &app.gpu, &mut enc, &view, &app.depth, &panels, &bufs, &gbs, &bbs,
+    );
     app.gpu.queue.submit(Some(enc.finish()));
     app.gpu.queue.present(frame);
     Ok(())
@@ -171,7 +219,8 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             apply_limit_buckets: false,
         })
         .await
-        .map_err(|e| err(format!("adapter: {e:?}")))?;    let (device, queue) = adapter
+        .map_err(|e| err(format!("adapter: {e:?}")))?;
+    let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("layer-viz"),
             required_features: wgpu::Features::empty(),
@@ -183,7 +232,12 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         .await
         .map_err(|e| err(format!("device: {e:?}")))?;
     let caps = surface.get_capabilities(&adapter);
-    let format = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
+    let format = caps
+        .formats
+        .iter()
+        .find(|f| f.is_srgb())
+        .copied()
+        .unwrap_or(caps.formats[0]);
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
@@ -198,7 +252,11 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     surface.configure(&device, &config);
     let depth = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth"),
-        size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -243,7 +301,10 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
-        Ok(format!("{{\"layers\":{n},\"total_dur\":{dur:.1},\"hud\":\"{}\"}}", hud(app)))
+        Ok(format!(
+            "{{\"layers\":{n},\"total_dur\":{dur:.1},\"hud\":\"{}\"}}",
+            hud(app)
+        ))
     })
 }
 
@@ -320,16 +381,24 @@ pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
         app.config.width = width.max(1);
         app.config.height = height.max(1);
         app.surface.configure(&app.gpu.device, &app.config);
-        app.depth = app.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth"),
-            size: wgpu::Extent3d { width: app.config.width, height: app.config.height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth24Plus,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        }).create_view(&wgpu::TextureViewDescriptor::default());
+        app.depth = app
+            .gpu
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("depth"),
+                size: wgpu::Extent3d {
+                    width: app.config.width,
+                    height: app.config.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth24Plus,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         render(app)?;
         Ok(hud(app))
     })
@@ -361,5 +430,10 @@ pub fn viz_tick(dt: f32) -> Result<String, JsValue> {
 
 #[wasm_bindgen]
 pub fn viz_hud_text() -> String {
-    APP.with(|c| c.borrow().as_ref().map(hud).unwrap_or_else(|| "no gpu".into()))
+    APP.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(hud)
+            .unwrap_or_else(|| "no gpu".into())
+    })
 }

@@ -7,12 +7,12 @@ use core::sync::atomic::Ordering;
 
 use vectra_host::boot::boot_core1;
 use vectra_host::executive::{Core1RealTimeExecutive, VectraHostExecutive};
-use vectra_host::ipc::SharedTrajectoryQueue;
 use vectra_host::interrupts::{
     IRQ_MSGBOX_HIFI4_DSP, IRQ_TCON_LCD_VBLANK, IRQ_UART1_TOOLHEAD, IRQ_UART5_MAINBOARD,
     PRIORITY_MSGBOX_HIFI4_DSP, PRIORITY_TCON_LCD_VBLANK, PRIORITY_UART1_TOOLHEAD,
     PRIORITY_UART5_MAINBOARD,
 };
+use vectra_host::ipc::SharedTrajectoryQueue;
 use vectra_host::mmu::init_mmu;
 use vectra_host::registers::{GicCpuInterfaceBlock, GicDistributorBlock, T113UartRegisterBlock};
 
@@ -59,10 +59,10 @@ unsafe fn init_gic_distributor() {
 
     // Set priority and route real-time IRQs to corresponding CPU interfaces
     let irqs = [
-        (IRQ_UART1_TOOLHEAD, PRIORITY_UART1_TOOLHEAD, 0x02),     // Core 1 (Motion Real-Time)
-        (IRQ_UART5_MAINBOARD, PRIORITY_UART5_MAINBOARD, 0x02),   // Core 1 (Motion Real-Time)
+        (IRQ_UART1_TOOLHEAD, PRIORITY_UART1_TOOLHEAD, 0x02), // Core 1 (Motion Real-Time)
+        (IRQ_UART5_MAINBOARD, PRIORITY_UART5_MAINBOARD, 0x02), // Core 1 (Motion Real-Time)
         (IRQ_MSGBOX_HIFI4_DSP, PRIORITY_MSGBOX_HIFI4_DSP, 0x01), // Core 0 (Slicer/Host App)
-        (IRQ_TCON_LCD_VBLANK, PRIORITY_TCON_LCD_VBLANK, 0x01),   // Core 0 (Display Engine UI)
+        (IRQ_TCON_LCD_VBLANK, PRIORITY_TCON_LCD_VBLANK, 0x01), // Core 0 (Display Engine UI)
     ];
 
     for (irq, prio, target_cpu) in irqs {
@@ -78,7 +78,8 @@ unsafe fn init_gic_distributor() {
         // Set target CPU
         let target_idx = (irq / 4) as usize;
         let cur_target = gicd.itargetsr[target_idx].read();
-        gicd.itargetsr[target_idx].write((cur_target & !(0xFF << shift)) | ((target_cpu as u32) << shift));
+        gicd.itargetsr[target_idx]
+            .write((cur_target & !(0xFF << shift)) | ((target_cpu as u32) << shift));
     }
 
     // Enable distributor Group 0 forwarding
@@ -179,4 +180,3 @@ pub extern "C" fn rust_core1_entry() -> ! {
 pub extern "C" fn _start() -> ! {
     rust_core0_entry();
 }
-

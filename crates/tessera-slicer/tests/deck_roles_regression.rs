@@ -1,5 +1,5 @@
-use std::process::Command;
 use std::env;
+use std::process::Command;
 
 #[test]
 fn deck_41_45_role4_frac_and_ds_ok() {
@@ -8,7 +8,10 @@ fn deck_41_45_role4_frac_and_ds_ok() {
         .unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice".to_string());
     let stl_path = format!("{}/../../tests/fixtures/3d_benchy.stl", repo_root);
     let stl_path = std::path::Path::new(&stl_path);
-    assert!(stl_path.exists(), "benchy fixture not found at {stl_path:?}");
+    assert!(
+        stl_path.exists(),
+        "benchy fixture not found at {stl_path:?}"
+    );
 
     // Run audit_print with full layer beads
     let output = Command::new("cargo")
@@ -30,9 +33,20 @@ fn deck_41_45_role4_frac_and_ds_ok() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     // The example must exit 0 for OW/DS to pass
-    assert!(output.status.success(), "audit_print failed\nstdout:\n{}\nstderr:\n{}", stdout, stderr);
+    assert!(
+        output.status.success(),
+        "audit_print failed\nstdout:\n{}\nstderr:\n{}",
+        stdout,
+        stderr
+    );
 
     // Ensure outer-wall and deck-solid invariants are reported as PASS
-    assert!(stderr.contains("outer-wall invariant: PASS"), "OW invariant not passed: {stderr}");
-    assert!(stderr.contains("deck-solid invariant: PASS"), "DS invariant not passed: {stderr}");
+    assert!(
+        stderr.contains("outer-wall invariant: PASS"),
+        "OW invariant not passed: {stderr}"
+    );
+    assert!(
+        stderr.contains("deck-solid invariant: PASS"),
+        "DS invariant not passed: {stderr}"
+    );
 }

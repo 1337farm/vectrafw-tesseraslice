@@ -84,8 +84,8 @@ impl TriAccel {
                 t.v2[2] as f64 * MM_PER_UNIT,
             ],
         ];
-        let area2 = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1])
-            - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+        let area2 =
+            (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
         if area2 < 0.0 {
             v.swap(1, 2);
         }
@@ -98,7 +98,12 @@ impl TriAccel {
             xy_max[0] = xy_max[0].max(p[0]);
             xy_max[1] = xy_max[1].max(p[1]);
         }
-        Self { v, area2, xy_min, xy_max }
+        Self {
+            v,
+            area2,
+            xy_min,
+            xy_max,
+        }
     }
 }
 
@@ -118,10 +123,14 @@ impl XyGrid {
         let ny = (((max[1] - min[1]) / CELL_MM).ceil() as usize).max(1);
         let mut cells: Vec<Vec<u32>> = (0..nx * ny).map(|_| Vec::new()).collect();
         for (i, t) in tris.iter().enumerate() {
-            let cx0 = (((t.xy_min[0] - min[0]) / CELL_MM).floor() as isize).clamp(0, nx as isize - 1);
-            let cx1 = (((t.xy_max[0] - min[0]) / CELL_MM).floor() as isize).clamp(0, nx as isize - 1);
-            let cy0 = (((t.xy_min[1] - min[1]) / CELL_MM).floor() as isize).clamp(0, ny as isize - 1);
-            let cy1 = (((t.xy_max[1] - min[1]) / CELL_MM).floor() as isize).clamp(0, ny as isize - 1);
+            let cx0 =
+                (((t.xy_min[0] - min[0]) / CELL_MM).floor() as isize).clamp(0, nx as isize - 1);
+            let cx1 =
+                (((t.xy_max[0] - min[0]) / CELL_MM).floor() as isize).clamp(0, nx as isize - 1);
+            let cy0 =
+                (((t.xy_min[1] - min[1]) / CELL_MM).floor() as isize).clamp(0, ny as isize - 1);
+            let cy1 =
+                (((t.xy_max[1] - min[1]) / CELL_MM).floor() as isize).clamp(0, ny as isize - 1);
             for cy in cy0..=cy1 {
                 for cx in cx0..=cx1 {
                     cells[cy as usize * nx + cx as usize].push(i as u32);
@@ -348,7 +357,8 @@ fn main() {
         .unwrap_or_else(|| "fast prototype, structural".to_string());
 
     let stl_bytes = std::fs::read(&stl_path).expect("read STL");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, &intent).expect("slice job");
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, &intent).expect("slice job");
     // SAME ingest entry point the slice job uses internally, so the auto-centering
     // offset baked into these quantized triangles matches the sliced world frame.
     let (triangles, offset) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).expect("ingest");
@@ -385,7 +395,11 @@ fn main() {
             }
         }
     }
-    let grid = XyGrid::build(&tris, [bbox_min[0], bbox_min[1]], [bbox_max[0], bbox_max[1]]);
+    let grid = XyGrid::build(
+        &tris,
+        [bbox_min[0], bbox_min[1]],
+        [bbox_max[0], bbox_max[1]],
+    );
 
     let bead_total: usize = report.layer_beads.iter().map(|l| l.beads.len()).sum();
     let seg_total: usize = report
@@ -541,10 +555,7 @@ fn main() {
                 .find(|l| l.layer_index == *layer)
                 .map(|l| l.z_mm)
                 .unwrap_or(f64::NAN);
-            let parts: Vec<String> = roles
-                .iter()
-                .map(|(r, c)| format!("{}={}", r, c))
-                .collect();
+            let parts: Vec<String> = roles.iter().map(|(r, c)| format!("{}={}", r, c)).collect();
             println!("  layer {} (z={:.3}): {}", layer, z, parts.join(", "));
         }
     }
@@ -553,7 +564,9 @@ fn main() {
         // Per-role aggregate: count + dist stats.
         let mut by_role: BTreeMap<&'static str, (usize, f64, f64, f64)> = BTreeMap::new();
         for viol in &violations {
-            let e = by_role.entry(viol.role).or_insert((0, f64::INFINITY, 0.0, 0.0));
+            let e = by_role
+                .entry(viol.role)
+                .or_insert((0, f64::INFINITY, 0.0, 0.0));
             e.0 += 1;
             e.1 = e.1.min(viol.dist);
             e.2 += viol.dist;

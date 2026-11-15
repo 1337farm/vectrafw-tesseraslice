@@ -450,7 +450,11 @@ pub fn step_spatial_modal_shaper_and_skyhook(
     let delay_idx = (idx + SPATIAL_FIR_TAPS - SPATIAL_FIR_HALF_DELAY) % SPATIAL_FIR_TAPS;
     let vz_sync = st.hist_vz[delay_idx];
     let ve_sync = st.hist_ve[delay_idx];
-    st.head_idx = if idx + 1 == SPATIAL_FIR_TAPS { 0 } else { idx + 1 };
+    st.head_idx = if idx + 1 == SPATIAL_FIR_TAPS {
+        0
+    } else {
+        idx + 1
+    };
 
     // 4 kHz Tustin Biquad Skyhook Band-Pass Velocity Observer (f_hp = 12 Hz)
     // H(z) coefficients for s / (s^2 + 2*zeta*w_hp*s + w_hp^2) at Fs = 4000 Hz:

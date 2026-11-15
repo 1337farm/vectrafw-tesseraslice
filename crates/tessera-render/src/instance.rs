@@ -111,9 +111,7 @@ pub fn line_type_for_role_tag(tag: &str) -> u32 {
         LineType::BridgeOrOverhang as u32
     } else if tag.starts_with("Support::") {
         LineType::Infill as u32
-    } else if tag.starts_with("Adhesion::")
-        || tag.starts_with("Aero::")
-        || tag.starts_with("Fin::")
+    } else if tag.starts_with("Adhesion::") || tag.starts_with("Aero::") || tag.starts_with("Fin::")
     {
         LineType::OuterWall as u32
     } else {
@@ -161,12 +159,7 @@ pub fn build_layer_instances(
     beads: &[BeadInput],
 ) -> (Vec<ToolpathSegmentInstance>, [std::ops::Range<usize>; 4]) {
     let mut out = Vec::new();
-    let mut ranges = [
-        0..0,
-        0..0,
-        0..0,
-        0..0,
-    ];
+    let mut ranges = [0..0, 0..0, 0..0, 0..0];
     for bucket in 0..4u32 {
         let start = out.len();
         for bead in beads {
@@ -203,7 +196,13 @@ pub fn build_instances_from_vertices(
     }
     let mut push_pair = |a: &ControlPoint, b: &ControlPoint| {
         let inst = ToolpathSegmentInstance::new(
-            a.pos, b.pos, line_type, a.width_mm, b.width_mm, a.height_mm, b.height_mm,
+            a.pos,
+            b.pos,
+            line_type,
+            a.width_mm,
+            b.width_mm,
+            a.height_mm,
+            b.height_mm,
         );
         if inst.len_sq() > 1e-12 {
             out.push(inst);
@@ -231,7 +230,11 @@ mod tests {
     use std::mem::{offset_of, size_of};
 
     fn cp(x: f32, y: f32, z: f32, w: f32, h: f32) -> ControlPoint {
-        ControlPoint { pos: [x, y, z], width_mm: w, height_mm: h }
+        ControlPoint {
+            pos: [x, y, z],
+            width_mm: w,
+            height_mm: h,
+        }
     }
 
     #[test]
@@ -247,15 +250,17 @@ mod tests {
         assert_eq!(offset_of!(ToolpathSegmentInstance, extrusion_width), 28);
         assert_eq!(offset_of!(ToolpathSegmentInstance, layer_height), 32);
         // WGSL vec3 start_pos occupies 16 bytes (12 data + 4 rounding).
-        assert_eq!(offset_of!(ToolpathSegmentInstance, end_pos)
-            - offset_of!(ToolpathSegmentInstance, start_pos), 16);
+        assert_eq!(
+            offset_of!(ToolpathSegmentInstance, end_pos)
+                - offset_of!(ToolpathSegmentInstance, start_pos),
+            16
+        );
     }
 
     #[test]
     fn pod_roundtrip_preserves_bytes() {
-        let inst = ToolpathSegmentInstance::new(
-            [1.0, 2.0, 0.2], [4.0, 6.0, 0.2], 0, 0.42, 0.42, 0.2, 0.2,
-        );
+        let inst =
+            ToolpathSegmentInstance::new([1.0, 2.0, 0.2], [4.0, 6.0, 0.2], 0, 0.42, 0.42, 0.2, 0.2);
         let bytes: &[u8] = bytemuck::bytes_of(&inst);
         assert_eq!(bytes.len(), 48);
         let back: ToolpathSegmentInstance = *bytemuck::from_bytes(bytes);
@@ -306,25 +311,43 @@ mod tests {
     fn role_codes_cover_vir_table_0_to_12_plus_unassigned() {
         let cases: &[(u8, u32)] = &[
             (0, 2), // unknown
-            (1, 0), (2, 1), (3, 0), (4, 2), (5, 3), (6, 2),
-            (7, 3), (8, 0), (9, 0), (10, 0), (11, 0), (12, 1),
-            (13, 2), (255, 2), // unassigned -> matte fallback
+            (1, 0),
+            (2, 1),
+            (3, 0),
+            (4, 2),
+            (5, 3),
+            (6, 2),
+            (7, 3),
+            (8, 0),
+            (9, 0),
+            (10, 0),
+            (11, 0),
+            (12, 1),
+            (13, 2),
+            (255, 2), // unassigned -> matte fallback
         ];
         for (code, want) in cases {
             assert_eq!(line_type_for_role_code(*code), *want, "code {code}");
         }
         // Tag/code mappings agree on every known role.
         let pairs: &[(&str, u8)] = &[
-            ("Perimeter::Outer", 1), ("Perimeter::Inner", 2),
-            ("Skin::SolidTop", 3), ("Infill::Gyroid", 4),
-            ("Bridge::Line", 5), ("Support::X", 6),
-            ("Perimeter::Overhang::Mild", 7), ("Adhesion::Brim", 8),
-            ("Adhesion::Skirt", 9), ("Aero::Fin", 10),
-            ("Perimeter::HoleOuter", 11), ("Perimeter::BrickFull", 12),
+            ("Perimeter::Outer", 1),
+            ("Perimeter::Inner", 2),
+            ("Skin::SolidTop", 3),
+            ("Infill::Gyroid", 4),
+            ("Bridge::Line", 5),
+            ("Support::X", 6),
+            ("Perimeter::Overhang::Mild", 7),
+            ("Adhesion::Brim", 8),
+            ("Adhesion::Skirt", 9),
+            ("Aero::Fin", 10),
+            ("Perimeter::HoleOuter", 11),
+            ("Perimeter::BrickFull", 12),
         ];
         for (tag, code) in pairs {
             assert_eq!(
-                line_type_for_role_tag(tag), line_type_for_role_code(*code),
+                line_type_for_role_tag(tag),
+                line_type_for_role_code(*code),
                 "tag {tag:?} vs code {code}"
             );
         }
@@ -350,28 +373,42 @@ mod tests {
             cp(0.0, 0.0, 0.2, 0.42, 0.2),
             cp(5.0, 0.0, 0.2, 0.42, 0.2),
         ];
-        assert_eq!(build_instances_from_vertices(&dup, "Infill::Gyroid", false).len(), 1);
+        assert_eq!(
+            build_instances_from_vertices(&dup, "Infill::Gyroid", false).len(),
+            1
+        );
     }
 
     #[test]
     fn builder_closed_loop_appends_closing_segment_once() {
         // Square without repeated first point, closed -> 4 instances.
         let sq = vec![
-            cp(0.0, 0.0, 0.2, 0.42, 0.2), cp(10.0, 0.0, 0.2, 0.42, 0.2),
-            cp(10.0, 10.0, 0.2, 0.42, 0.2), cp(0.0, 10.0, 0.2, 0.42, 0.2),
+            cp(0.0, 0.0, 0.2, 0.42, 0.2),
+            cp(10.0, 0.0, 0.2, 0.42, 0.2),
+            cp(10.0, 10.0, 0.2, 0.42, 0.2),
+            cp(0.0, 10.0, 0.2, 0.42, 0.2),
         ];
         let closed = build_instances_from_vertices(&sq, "Perimeter::Outer", true);
         assert_eq!(closed.len(), 4);
         assert_eq!(closed[3].end_pos, [0.0, 0.0, 0.2]);
         // Same square left open -> 3 instances.
-        assert_eq!(build_instances_from_vertices(&sq, "Perimeter::Outer", false).len(), 3);
+        assert_eq!(
+            build_instances_from_vertices(&sq, "Perimeter::Outer", false).len(),
+            3
+        );
         // Already-closed polyline (last == first) + closed flag: no double segment.
         let mut shut = sq.clone();
         shut.push(cp(0.0, 0.0, 0.2, 0.42, 0.2));
-        assert_eq!(build_instances_from_vertices(&shut, "Perimeter::Outer", true).len(), 4);
+        assert_eq!(
+            build_instances_from_vertices(&shut, "Perimeter::Outer", true).len(),
+            4
+        );
         // Degenerate inputs yield nothing, never panic.
         assert!(build_instances_from_vertices(&[], "Infill::X", false).is_empty());
-        assert!(build_instances_from_vertices(&[cp(0.0, 0.0, 0.2, 0.42, 0.2)], "Infill::X", true).is_empty());
+        assert!(
+            build_instances_from_vertices(&[cp(0.0, 0.0, 0.2, 0.42, 0.2)], "Infill::X", true)
+                .is_empty()
+        );
         let two_same = vec![cp(1.0, 1.0, 0.2, 0.42, 0.2), cp(1.0, 1.0, 0.2, 0.42, 0.2)];
         assert!(build_instances_from_vertices(&two_same, "Bridge::Line", false).is_empty());
     }
@@ -381,16 +418,33 @@ mod tests {
         let outer = vec![cp(0.0, 0.0, 0.2, 0.42, 0.2), cp(10.0, 0.0, 0.2, 0.42, 0.2)];
         let inner = vec![cp(0.0, 1.0, 0.2, 0.40, 0.2), cp(10.0, 1.0, 0.2, 0.40, 0.2)];
         let infill = vec![
-            cp(0.0, 2.0, 0.2, 0.45, 0.2), cp(5.0, 2.0, 0.2, 0.45, 0.2),
+            cp(0.0, 2.0, 0.2, 0.45, 0.2),
+            cp(5.0, 2.0, 0.2, 0.45, 0.2),
             cp(5.0, 7.0, 0.2, 0.45, 0.2),
         ];
         let bridge = vec![cp(0.0, 3.0, 5.0, 0.34, 0.2), cp(20.0, 3.0, 5.0, 0.34, 0.2)];
         // Deliberately shuffled input order: output must still be bucket-ordered.
         let beads = [
-            BeadInput { role_tag: "Infill::Gyroid", points: &infill, closed: false },
-            BeadInput { role_tag: "Bridge::Line", points: &bridge, closed: false },
-            BeadInput { role_tag: "Perimeter::Outer", points: &outer, closed: false },
-            BeadInput { role_tag: "Perimeter::Inner", points: &inner, closed: false },
+            BeadInput {
+                role_tag: "Infill::Gyroid",
+                points: &infill,
+                closed: false,
+            },
+            BeadInput {
+                role_tag: "Bridge::Line",
+                points: &bridge,
+                closed: false,
+            },
+            BeadInput {
+                role_tag: "Perimeter::Outer",
+                points: &outer,
+                closed: false,
+            },
+            BeadInput {
+                role_tag: "Perimeter::Inner",
+                points: &inner,
+                closed: false,
+            },
         ];
         let (insts, ranges) = build_layer_instances(&beads);
         assert_eq!(insts.len(), 1 + 1 + 2 + 1);

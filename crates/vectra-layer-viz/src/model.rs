@@ -57,7 +57,11 @@ pub fn locate(m: &Model, t: f32) -> (usize, usize, f32) {
     let mut acc = 0.0;
     for (i, s) in l.segs.iter().enumerate() {
         if acc + s.dur >= lt || i + 1 == l.segs.len() {
-            let f = if s.dur > 1e-9 { ((lt - acc) / s.dur).clamp(0.0, 1.0) } else { 1.0 };
+            let f = if s.dur > 1e-9 {
+                ((lt - acc) / s.dur).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             return (li, i, f);
         }
         acc += s.dur;
@@ -103,7 +107,11 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 }
             }
         }
-        layers.push(Layer { z: fl.z_mm, segs, t0 });
+        layers.push(Layer {
+            z: fl.z_mm,
+            segs,
+            t0,
+        });
         t0 += layers.last().unwrap().dur();
     }
     Ok(Model {
@@ -126,13 +134,21 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
 
     let role_for = |t: &str| -> u32 {
         let t = t.to_lowercase();
-        if t.contains("support") { 6 }
-        else if t.contains("bridge") { 5 }
-        else if t.contains("skin") || t.contains("top") || t.contains("bottom") { 3 }
-        else if t.contains("infill") { 4 }
-        else if t.contains("skirt") || t.contains("brim") { 9 }
+        if t.contains("support") {
+            6
+        } else if t.contains("bridge") {
+            5
+        } else if t.contains("skin") || t.contains("top") || t.contains("bottom") {
+            3
+        } else if t.contains("infill") {
+            4
+        } else if t.contains("skirt") || t.contains("brim") {
+            9
+        }
         // perimeter/wall and anything unrecognized both map to outer wall (1)
-        else { 1 }
+        else {
+            1
+        }
     };
 
     for raw in text.lines() {
@@ -141,13 +157,27 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
             cur_type = s.trim_start_matches(";TYPE:").trim().to_string();
             continue;
         }
-        if s.starts_with("G90") || s.starts_with("M82") { abs = true; continue; }
-        if s.starts_with("G91") || s.starts_with("M83") { abs = false; continue; }
-        if s.starts_with("G28") { x = 0.0; y = 0.0; continue; }
+        if s.starts_with("G90") || s.starts_with("M82") {
+            abs = true;
+            continue;
+        }
+        if s.starts_with("G91") || s.starts_with("M83") {
+            abs = false;
+            continue;
+        }
+        if s.starts_with("G28") {
+            x = 0.0;
+            y = 0.0;
+            continue;
+        }
         if !(s.starts_with("G0 ") || s.starts_with("G1 ") || s == "G0" || s == "G1") {
             continue;
         }
-        let mut nx = x; let mut ny = y; let mut nz = z; let mut ne = e; let mut nf = f;
+        let mut nx = x;
+        let mut ny = y;
+        let mut nz = z;
+        let mut ne = e;
+        let mut nf = f;
         for tok in s.split_whitespace().skip(1) {
             let (c, rest) = tok.split_at(1);
             let v: f32 = rest.parse().unwrap_or(0.0);
@@ -167,11 +197,19 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
 
         // new layer on Z change
         if dz.abs() > 1e-6 {
-            layers.push(Layer { z: nz, segs: Vec::new(), t0 });
+            layers.push(Layer {
+                z: nz,
+                segs: Vec::new(),
+                t0,
+            });
             t0 += layers.last().map(|l| l.dur()).unwrap_or(0.0);
         }
         if layers.is_empty() {
-            layers.push(Layer { z: nz, segs: Vec::new(), t0 });
+            layers.push(Layer {
+                z: nz,
+                segs: Vec::new(),
+                t0,
+            });
         }
         if dxy > 1e-9 || de.abs() > 1e-9 {
             let speed = (nf / 60.0).max(1.0);
@@ -186,11 +224,17 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
                 role: if extrude { role_for(&cur_type) } else { 0 },
             });
             for p in [[x, y], [nx, ny]] {
-                bmin[0] = bmin[0].min(p[0]); bmax[0] = bmax[0].max(p[0]);
-                bmin[1] = bmin[1].min(p[1]); bmax[1] = bmax[1].max(p[1]);
+                bmin[0] = bmin[0].min(p[0]);
+                bmax[0] = bmax[0].max(p[0]);
+                bmin[1] = bmin[1].min(p[1]);
+                bmax[1] = bmax[1].max(p[1]);
             }
         }
-        x = nx; y = ny; z = nz; e = ne; f = nf;
+        x = nx;
+        y = ny;
+        z = nz;
+        e = ne;
+        f = nf;
     }
     // recompute per-layer start times cleanly
     let mut acc = 0.0f32;
@@ -216,11 +260,19 @@ mod tests {
         let mut z = 0.2f32;
         for layer in 0..3 {
             s.push_str(&format!(";LAYER_CHANGE\n;Z:{z}\nG1 Z{z} F1500\n"));
-            let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+            let pts = [
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+            ];
             for w in pts.windows(2) {
                 s.push_str(&format!(
                     "G1 X{:.2} Y{:.2} E{:.3} F1500\n",
-                    w[1][0], w[1][1], 0.1 * (layer + 1) as f32 + w[1][0] * 0.01
+                    w[1][0],
+                    w[1][1],
+                    0.1 * (layer + 1) as f32 + w[1][0] * 0.01
                 ));
             }
             z += 0.2;
@@ -303,7 +355,11 @@ mod tests {
 
     #[test]
     fn gcode_role_skin_and_top_bottom_map_to_code_3() {
-        for t in &[";TYPE:Skin", ";TYPE:Top solid infill", ";TYPE:Bottom solid infill"] {
+        for t in &[
+            ";TYPE:Skin",
+            ";TYPE:Top solid infill",
+            ";TYPE:Bottom solid infill",
+        ] {
             let g = format!("{}\nG1 X10 Y0 E0.1 F1500\n", t);
             let m = load_gcode("sk.gcode", g.as_bytes()).unwrap();
             assert_eq!(m.layers[0].segs[0].role, 3, "role for {t}");
@@ -328,7 +384,11 @@ mod tests {
 
     #[test]
     fn gcode_role_perimeter_and_wall_map_to_code_1() {
-        for t in &[";TYPE:External perimeter", ";TYPE:Internal wall", ";TYPE:Perimeter"] {
+        for t in &[
+            ";TYPE:External perimeter",
+            ";TYPE:Internal wall",
+            ";TYPE:Perimeter",
+        ] {
             let g = format!("{}\nG1 X10 Y0 E0.1 F1500\n", t);
             let m = load_gcode("pw.gcode", g.as_bytes()).unwrap();
             assert_eq!(m.layers[0].segs[0].role, 1, "role for {t}");

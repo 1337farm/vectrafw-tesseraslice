@@ -100,7 +100,10 @@ impl SlicerPluginHook for NarrowChannelSqueezePlugin {
         if !self.enabled || stage != SlicerHookStage::PostBrickStack {
             return;
         }
-        let has_ctx_layer = world.perimeters.values().any(|m| m.layer_index == ctx.layer_index);
+        let has_ctx_layer = world
+            .perimeters
+            .values()
+            .any(|m| m.layer_index == ctx.layer_index);
         // Collect IDs first: `world.beads` is borrowed mutably below.
         let targets: Vec<_> = world
             .perimeters
@@ -114,8 +117,7 @@ impl SlicerPluginHook for NarrowChannelSqueezePlugin {
             })
             .filter_map(|(id, _)| {
                 let bead = world.beads.get(id)?;
-                (bead.role_tag == VARIABLE_WIDTH_ROLE && bead.vertices.len() >= 2)
-                    .then_some(*id)
+                (bead.role_tag == VARIABLE_WIDTH_ROLE && bead.vertices.len() >= 2).then_some(*id)
             })
             .collect();
         for id in targets {
@@ -180,7 +182,10 @@ impl SlicerPluginHook for ExteriorCrispnessGuardPlugin {
         if !self.enabled || stage != SlicerHookStage::PostBrickStack {
             return;
         }
-        let has_ctx_layer = world.perimeters.values().any(|m| m.layer_index == ctx.layer_index);
+        let has_ctx_layer = world
+            .perimeters
+            .values()
+            .any(|m| m.layer_index == ctx.layer_index);
         if !world.perimeters.is_empty() {
             for (id, meta) in &world.perimeters {
                 if has_ctx_layer && meta.layer_index != ctx.layer_index {
@@ -193,9 +198,10 @@ impl SlicerPluginHook for ExteriorCrispnessGuardPlugin {
                     continue;
                 }
                 self.checked += 1;
-                let bad = bead.vertices.iter().any(|v| {
-                    (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
-                });
+                let bad = bead
+                    .vertices
+                    .iter()
+                    .any(|v| (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm);
                 if bad {
                     self.violations += 1;
                 }
@@ -206,9 +212,10 @@ impl SlicerPluginHook for ExteriorCrispnessGuardPlugin {
                     continue;
                 }
                 self.checked += 1;
-                let bad = bead.vertices.iter().any(|v| {
-                    (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm
-                });
+                let bad = bead
+                    .vertices
+                    .iter()
+                    .any(|v| (v.width_mm - self.nominal_outer_width_mm).abs() > self.tolerance_mm);
                 if bad {
                     self.violations += 1;
                 }
@@ -279,7 +286,11 @@ mod tests {
         plugin.on_stage(SlicerHookStage::PostBrickStack, &mut world, &mut c);
         assert_eq!(plugin.beads_squeezed, 1);
         assert_eq!(plugin.vertices_boosted, 2);
-        let widths: Vec<f64> = world.beads.values().flat_map(|b| b.vertices.iter().map(|v| v.width_mm)).collect();
+        let widths: Vec<f64> = world
+            .beads
+            .values()
+            .flat_map(|b| b.vertices.iter().map(|v| v.width_mm))
+            .collect();
         // 0.42/0.30 = 1.4x under the 1.5 cap.
         for w in widths {
             assert!((w - 0.42).abs() < 1e-9, "w={w}");
@@ -295,7 +306,11 @@ mod tests {
         plugin.on_stage(SlicerHookStage::PostBrickStack, &mut world, &mut c);
         assert_eq!(plugin.beads_squeezed, 1);
         assert_eq!(plugin.vertices_boosted, 1);
-        let widths: Vec<f64> = world.beads.values().flat_map(|b| b.vertices.iter().map(|v| v.width_mm)).collect();
+        let widths: Vec<f64> = world
+            .beads
+            .values()
+            .flat_map(|b| b.vertices.iter().map(|v| v.width_mm))
+            .collect();
         // 0.2 -> capped 1.5x = 0.30; 0.42 and 0.50 untouched.
         assert!((widths[0] - 0.30).abs() < 1e-9);
         assert!((widths[1] - 0.42).abs() < 1e-9);

@@ -9,8 +9,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use vectra_mcu_main::protocol_executive::{ntc3950_adc12_to_celsius, MainboardMcuExecutive};
 use vectra_mcu_main::registers::{
     init_144mhz_clock_tree_and_gpio_pinmux, Adc1RegisterBlock, AfioRegisterBlock,
-    Dma1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, RccRegisterBlock,
-    Tim1RegisterBlock, UartRegisterBlock, GPIOD_BASE,
+    Dma1RegisterBlock, GpioRegisterBlock, IwdgRegisterBlock, RccRegisterBlock, Tim1RegisterBlock,
+    UartRegisterBlock, GPIOD_BASE,
 };
 use vectra_mcu_main::step_dma::PersistentStepDdsState;
 use vectra_mcu_main::thermal_fans::MainboardThermalFanController;
@@ -37,7 +37,10 @@ unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
             if next > N {
                 return core::ptr::null_mut();
             }
-            match self.offset.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed) {
+            match self
+                .offset
+                .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::Relaxed)
+            {
                 Ok(_) => {
                     let base = self.arena.get() as *mut u8;
                     return base.add(aligned);
@@ -63,8 +66,12 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     unsafe {
         let gpioa = GpioRegisterBlock::gpioa();
         let gpiob = GpioRegisterBlock::gpiob();
-        gpioa.pbsc.write(PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK);
-        gpiob.pbsc.write(PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK);
+        gpioa
+            .pbsc
+            .write(PvdBrownoutDetector::GPIOA_DISABLE_STEPPERS_MASK);
+        gpiob
+            .pbsc
+            .write(PvdBrownoutDetector::GPIOB_DISABLE_Z_CUT_BED_MASK);
     }
 
     // 2. Safe low-power infinite spin
@@ -124,11 +131,41 @@ pub extern "C" fn app_main() -> ! {
     let mut dds_state = PersistentStepDdsState::new();
     let vfa_motor_a = VfaAxisCompensator {
         harmonics: [
-            SpatialHarmonic { wavelength_mm: 2.0, amp_mm: 0.006, phase_0_rad: 0.0, phase_dir_rad: 0.12, is_motor_locked: false },
-            SpatialHarmonic { wavelength_mm: 1.0, amp_mm: 0.002, phase_0_rad: 0.0, phase_dir_rad: 0.08, is_motor_locked: false },
-            SpatialHarmonic { wavelength_mm: 0.8, amp_mm: 0.003, phase_0_rad: 0.0, phase_dir_rad: 0.15, is_motor_locked: true },
-            SpatialHarmonic { wavelength_mm: 0.4, amp_mm: 0.002, phase_0_rad: 0.0, phase_dir_rad: 0.18, is_motor_locked: true },
-            SpatialHarmonic { wavelength_mm: 0.2, amp_mm: 0.004, phase_0_rad: 0.0, phase_dir_rad: 0.22, is_motor_locked: true },
+            SpatialHarmonic {
+                wavelength_mm: 2.0,
+                amp_mm: 0.006,
+                phase_0_rad: 0.0,
+                phase_dir_rad: 0.12,
+                is_motor_locked: false,
+            },
+            SpatialHarmonic {
+                wavelength_mm: 1.0,
+                amp_mm: 0.002,
+                phase_0_rad: 0.0,
+                phase_dir_rad: 0.08,
+                is_motor_locked: false,
+            },
+            SpatialHarmonic {
+                wavelength_mm: 0.8,
+                amp_mm: 0.003,
+                phase_0_rad: 0.0,
+                phase_dir_rad: 0.15,
+                is_motor_locked: true,
+            },
+            SpatialHarmonic {
+                wavelength_mm: 0.4,
+                amp_mm: 0.002,
+                phase_0_rad: 0.0,
+                phase_dir_rad: 0.18,
+                is_motor_locked: true,
+            },
+            SpatialHarmonic {
+                wavelength_mm: 0.2,
+                amp_mm: 0.004,
+                phase_0_rad: 0.0,
+                phase_dir_rad: 0.22,
+                is_motor_locked: true,
+            },
         ],
         mscnt_zero_offset_mm: 0.0,
         v_dir_scale_mms: 2.0,

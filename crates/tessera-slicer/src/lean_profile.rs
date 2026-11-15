@@ -433,7 +433,13 @@ pub fn begin_run(label: &str) {
         // JSON says: one value, no second escaping step that could disagree.
         let clean: String = label
             .chars()
-            .map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c })
+            .map(|c| {
+                if c == '"' || c == '\\' || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
             .collect();
         *ledger::LABEL.lock().expect("label mutex") = Some(clean);
     }
@@ -539,8 +545,15 @@ pub fn finish_run(layers: u32, wall_s: f64) -> Option<RunArtifact> {
             .clone()
             .unwrap_or_default();
         let rows = ledger::LAYERS.lock().expect("layer rows mutex").clone();
-        let (text, layer_stride, truncated) =
-            render_capped(&label, layers, wall_s, span_count, ns_per_span, &stages, &rows);
+        let (text, layer_stride, truncated) = render_capped(
+            &label,
+            layers,
+            wall_s,
+            span_count,
+            ns_per_span,
+            &stages,
+            &rows,
+        );
         Some(RunArtifact {
             label,
             layers,
@@ -578,7 +591,16 @@ fn render_capped(
 ) -> (String, u32, bool) {
     let mut stride = 1u32;
     loop {
-        let text = render(label, layers, wall_s, span_count, ns_per_span, stages, rows, stride);
+        let text = render(
+            label,
+            layers,
+            wall_s,
+            span_count,
+            ns_per_span,
+            stages,
+            rows,
+            stride,
+        );
         let kept = rows.len().div_ceil(stride as usize);
         if text.len() <= ARTIFACT_CAP_BYTES || kept <= 4 {
             let truncated = stride > 1 || rows.len() >= MAX_LAYER_ROWS;
@@ -610,7 +632,13 @@ fn render(
     let mut out = String::with_capacity(32 * 1024);
     let safe_label: String = label
         .chars()
-        .map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if c == '"' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let overhead_ms = span_count as f64 * ns_per_span / 1e6;
     let overhead_pct = if wall_s > 0.0 {
@@ -655,12 +683,7 @@ fn render(
             out.push(',');
         }
         first_row = false;
-        let _ = write!(
-            out,
-            "[{},{},",
-            row.layer,
-            row.total_ns()
-        );
+        let _ = write!(out, "[{},{},", row.layer, row.total_ns());
         // Cells are a JSON object keyed by the stage index: sparse (only stages
         // that ran on this layer) and still valid JSON.
         out.push('{');
@@ -802,15 +825,22 @@ mod tests {
             })
             .collect();
         let stages = stage_rows();
-        let (text, stride, truncated) = render_capped("huge", 40_000, 60.0, 0, 40.0, &stages, &rows);
+        let (text, stride, truncated) =
+            render_capped("huge", 40_000, 60.0, 0, 40.0, &stages, &rows);
         assert!(
             text.len() <= ARTIFACT_CAP_BYTES,
             "artifact {} bytes exceeds cap {}",
             text.len(),
             ARTIFACT_CAP_BYTES
         );
-        assert!(stride > 1, "40k rows must be sub-sampled, got stride {stride}");
-        assert!(truncated, "sub-sampled artifact must self-report truncation");
+        assert!(
+            stride > 1,
+            "40k rows must be sub-sampled, got stride {stride}"
+        );
+        assert!(
+            truncated,
+            "sub-sampled artifact must self-report truncation"
+        );
         let kept = rows.len().div_ceil(stride as usize);
         assert_eq!(
             text.matches("],[").count() + 1,

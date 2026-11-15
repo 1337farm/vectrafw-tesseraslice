@@ -169,9 +169,8 @@ fn cube_slice_beads_obey_one_or_two_layer_projection() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
     let cube = std::path::PathBuf::from(manifest).join("fixtures/calibration_cube.stl");
     let bytes = std::fs::read(&cube).expect("read calibration_cube.stl");
-    let report =
-        vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, "fast prototype, structural")
-            .expect("slice cube");
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, "fast prototype, structural")
+        .expect("slice cube");
     assert!(report.layer_count > 0);
     assert!(!report.vir_layers.is_empty());
 

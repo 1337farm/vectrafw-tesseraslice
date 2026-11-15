@@ -79,7 +79,12 @@ impl WallGrid {
                 }
             }
         }
-        Self { cell, min, buckets, segs }
+        Self {
+            cell,
+            min,
+            buckets,
+            segs,
+        }
     }
 
     fn nearest_wall_dist(&self, p: [f64; 2], tol: f64) -> f64 {
@@ -208,7 +213,12 @@ fn audit_layer(layer: u32, packets: &[VectraIrQuinticSplinePacket], tol: f64) ->
             }
         }
     }
-    LayerReport { layer, solid_segments: solid.len(), endpoints, unconnected }
+    LayerReport {
+        layer,
+        solid_segments: solid.len(),
+        endpoints,
+        unconnected,
+    }
 }
 
 fn main() {
@@ -296,7 +306,10 @@ fn main() {
             if !r.unconnected.is_empty() {
                 per_layer.push_str(&format!(
                     "{{\"layer\":{},\"solid_segments\":{},\"endpoints\":{},\"unconnected\":{}}},",
-                    r.layer, r.solid_segments, r.endpoints, r.unconnected.len()
+                    r.layer,
+                    r.solid_segments,
+                    r.endpoints,
+                    r.unconnected.len()
                 ));
             }
         }
@@ -311,7 +324,10 @@ fn main() {
             if !r.unconnected.is_empty() {
                 println!(
                     "  layer {}: {} solid segments, {} endpoints, {} UNCONNECTED",
-                    r.layer, r.solid_segments, r.endpoints, r.unconnected.len()
+                    r.layer,
+                    r.solid_segments,
+                    r.endpoints,
+                    r.unconnected.len()
                 );
                 for (k, (si, e, d)) in r.unconnected.iter().take(max_report).enumerate() {
                     println!(
@@ -320,7 +336,10 @@ fn main() {
                     );
                 }
                 if r.unconnected.len() > max_report {
-                    println!("    ... {} more (raise --max-report)", r.unconnected.len() - max_report);
+                    println!(
+                        "    ... {} more (raise --max-report)",
+                        r.unconnected.len() - max_report
+                    );
                 }
             }
         }
@@ -388,7 +407,10 @@ mod tests {
         assert_eq!(r.unconnected.len(), 2);
         let wall_layer = vec![mk(1, 5.0, 5.0, 6.0, 5.0)];
         let r2 = audit_layer(0, &wall_layer, 0.25);
-        assert_eq!(r2.endpoints, 0, "walls alone have no solid endpoints to check");
+        assert_eq!(
+            r2.endpoints, 0,
+            "walls alone have no solid endpoints to check"
+        );
     }
 
     /// Tolerance boundary: endpoint exactly tol away counts as connected.

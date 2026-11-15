@@ -105,10 +105,7 @@ fn bead_path_length_mm(bead: &ExtrusionBeadComponent) -> f64 {
 /// stacking, so only the walls + skin under test are generated.
 fn make_pipeline() -> TesseraStreamingPipeline {
     // support_free = 1.0 -> the support pass is skipped entirely.
-    let mut pipe = TesseraStreamingPipeline::new(
-        IntentVector::new(0.5, 0.5, 0.5, 0.5, 1.0),
-        215.0,
-    );
+    let mut pipe = TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 1.0), 215.0);
     pipe.profile.layer_height_mm = LAYER_H_MM;
     pipe.profile.solid_layers_top = SOLID_TOP;
     pipe.profile.solid_layers_bottom = SOLID_BOTTOM;
@@ -153,7 +150,10 @@ fn outer_wall_on_solid_top_bottom_layers_follows_island_contour() {
     let z_max_mm = (BOX_MIN[2] + BOX_SIZE[2]) as f64;
     let h_mm = LAYER_H_MM as f64;
     let total_layers = ((z_max_mm - z_min_mm) / h_mm).ceil() as u32;
-    assert_eq!(total_layers, 24, "20x20x6 mm box at 0.25 mm layers = 24 layers");
+    assert_eq!(
+        total_layers, 24,
+        "20x20x6 mm box at 0.25 mm layers = 24 layers"
+    );
 
     let mut pipe = make_pipeline();
     let mut horizon = ActiveSweepPlaneHorizon::new();
@@ -200,7 +200,9 @@ fn outer_wall_on_solid_top_bottom_layers_follows_island_contour() {
     let solid_top_layers: Vec<u32> = (0..total_layers)
         .filter(|&l| (l + SOLID_TOP as u32) >= total_layers)
         .collect();
-    let solid_bottom_layers: Vec<u32> = (0..total_layers).filter(|&l| l < SOLID_BOTTOM as u32).collect();
+    let solid_bottom_layers: Vec<u32> = (0..total_layers)
+        .filter(|&l| l < SOLID_BOTTOM as u32)
+        .collect();
     assert_eq!(solid_top_layers.len(), SOLID_TOP as usize);
     assert_eq!(solid_bottom_layers.len(), SOLID_BOTTOM as usize);
 

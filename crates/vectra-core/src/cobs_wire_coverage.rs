@@ -5,10 +5,10 @@
 extern crate alloc;
 use alloc::vec::Vec;
 use vectra_core::cobs_wire::{
-    cobs_decode_slice, cobs_encode_slice, McuCommandEnvelope,
-    CubicSplineFrame24, PllClockSyncPacket, CompressedStepBatchFrame, AccelTelemetryBatch,
-    WireError, CMD_SPLINE_SEGMENT_32, CMD_CUBIC_SPLINE_FRAME_24, CMD_STEP_BATCH,
-    CMD_EMERGENCY_HALT, COMPRESSED_BATCH_FRAME_SIZE,
+    cobs_decode_slice, cobs_encode_slice, AccelTelemetryBatch, CompressedStepBatchFrame,
+    CubicSplineFrame24, McuCommandEnvelope, PllClockSyncPacket, WireError,
+    CMD_CUBIC_SPLINE_FRAME_24, CMD_EMERGENCY_HALT, CMD_SPLINE_SEGMENT_32, CMD_STEP_BATCH,
+    COMPRESSED_BATCH_FRAME_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -102,10 +102,16 @@ fn cobs_encode_preserves_no_zero_in_output() {
 #[test]
 fn cobs_encode_too_small_buffer_errors() {
     let mut out = [0u8; 0];
-    assert_eq!(cobs_encode_slice(&[1], &mut out), Err(WireError::BufferTooSmall));
+    assert_eq!(
+        cobs_encode_slice(&[1], &mut out),
+        Err(WireError::BufferTooSmall)
+    );
     let mut out2 = [0u8; 1];
     // input [1,2] needs at least 3 bytes (code + 2 data)
-    assert_eq!(cobs_encode_slice(&[1, 2], &mut out2), Err(WireError::BufferTooSmall));
+    assert_eq!(
+        cobs_encode_slice(&[1, 2], &mut out2),
+        Err(WireError::BufferTooSmall)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -162,14 +168,26 @@ fn cobs_decode_output_too_small_error() {
 
 #[test]
 fn cobs_decode_roundtrip_exact() {
-    for input in &[&[] as &[u8], &[1], &[0], &[1, 2, 3], &[1, 0, 2, 0, 3], &[255u8; 10]] {
+    for input in &[
+        &[] as &[u8],
+        &[1],
+        &[0],
+        &[1, 2, 3],
+        &[1, 0, 2, 0, 3],
+        &[255u8; 10],
+    ] {
         let mut enc = vec![0u8; input.len() + input.len() / 253 + 10];
         let n_enc = cobs_encode_slice(input, &mut enc).expect("encode");
         let mut dec = vec![0u8; input.len() + 10];
         // decode exactly the encoded bytes; the zero-padded tail would read as
         // an invalid code-0 byte
         let n = cobs_decode_slice(&enc[..n_enc], &mut dec).expect("roundtrip decode");
-        assert_eq!(&dec[..n], &input[..], "roundtrip failed for input of len {}", input.len());
+        assert_eq!(
+            &dec[..n],
+            &input[..],
+            "roundtrip failed for input of len {}",
+            input.len()
+        );
     }
 }
 
@@ -190,8 +208,11 @@ fn cobs_decode_concatenated_frames_reinsert_block_zero() {
     };
     // concatenated stream
     let mut out = [0u8; 10];
-    let n = cobs_decode_slice(&[frame1[0], frame1[1], frame1[2], frame2[0], frame2[1]], &mut out)
-        .expect("decode");
+    let n = cobs_decode_slice(
+        &[frame1[0], frame1[1], frame1[2], frame2[0], frame2[1]],
+        &mut out,
+    )
+    .expect("decode");
     assert_eq!(n, 4);
     assert_eq!(&out[..n], &[10, 20, 0, 30]);
 }
@@ -255,7 +276,10 @@ fn envelope_serialize_buffer_too_small() {
 #[test]
 fn envelope_deserialize_too_short() {
     let buf = [0u8; 8];
-    assert_eq!(McuCommandEnvelope::deserialize(&buf), Err(WireError::FrameTooShort));
+    assert_eq!(
+        McuCommandEnvelope::deserialize(&buf),
+        Err(WireError::FrameTooShort)
+    );
 }
 
 #[test]
@@ -292,7 +316,7 @@ fn envelope_deserialize_payload_crc_mismatch() {
     let mut buf = [0u8; 9 + 128];
     let _ = env.serialize(&mut buf);
     buf[5 + 2] ^= 0xFF; // corrupt payload byte
-    // recompute header CRC so we get past that check
+                        // recompute header CRC so we get past that check
     let crc8 = vectra_core::math::crc8_tmc2209(&buf[..4]);
     buf[4] = crc8;
     assert_eq!(
@@ -352,7 +376,15 @@ fn cubic_frame_new_and_serialize_roundtrip() {
 
 #[test]
 fn cubic_frame_decode_wrong_type_errors() {
-    let env = McuCommandEnvelope::new(1, 2, CMD_SPLINE_SEGMENT_32, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]).expect("ok");
+    let env = McuCommandEnvelope::new(
+        1,
+        2,
+        CMD_SPLINE_SEGMENT_32,
+        &[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        ],
+    )
+    .expect("ok");
     assert_eq!(
         env.decode_cubic_spline_frame_24(),
         Err(WireError::WrongFrameType)

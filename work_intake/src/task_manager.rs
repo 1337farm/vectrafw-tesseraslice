@@ -100,7 +100,11 @@ where
 /// `Ok(true)` iff every item is `Completed` or `Archived`; otherwise
 /// `Err(VerificationError)` enumerating the incomplete task IDs.
 pub fn verify_all_completed(tasks: &[WorkItem]) -> Result<bool, VerificationError> {
-    verify_statuses(tasks.iter().map(|item| (item.id.to_string(), Some(item.status))))
+    verify_statuses(
+        tasks
+            .iter()
+            .map(|item| (item.id.to_string(), Some(item.status))),
+    )
 }
 
 /// Verify a collection of labeled statuses, e.g. raw `(id, status_string)`
@@ -147,7 +151,10 @@ mod tests {
 
     #[test]
     fn empty_collection_is_vacuously_complete() {
-        assert_eq!(verify_statuses(Vec::<(String, Option<WorkStatus>)>::new()), Ok(true));
+        assert_eq!(
+            verify_statuses(Vec::<(String, Option<WorkStatus>)>::new()),
+            Ok(true)
+        );
         assert_eq!(verify_all_completed(&[]), Ok(true));
     }
 
@@ -162,11 +169,21 @@ mod tests {
 
     #[test]
     fn every_non_completed_status_is_reported() {
-        for status in [WorkStatus::Pending, WorkStatus::Processing, WorkStatus::Failed] {
-            let items = vec![work_item(ID_A, WorkStatus::Completed), work_item(ID_B, status)];
+        for status in [
+            WorkStatus::Pending,
+            WorkStatus::Processing,
+            WorkStatus::Failed,
+        ] {
+            let items = vec![
+                work_item(ID_A, WorkStatus::Completed),
+                work_item(ID_B, status),
+            ];
             let err = verify_all_completed(&items).unwrap_err();
             assert_eq!(err.incomplete, vec![ID_B.to_string()]);
-            assert!(err.to_string().contains(ID_B), "message must list the incomplete id: {err}");
+            assert!(
+                err.to_string().contains(ID_B),
+                "message must list the incomplete id: {err}"
+            );
         }
     }
 
@@ -212,13 +229,20 @@ mod tests {
     fn alternative_status_labels_are_normalized() {
         // Completed-ish labels
         for label in ["completed", "Done", "COMPLETE", "ok", "success"] {
-            assert_eq!(status_from_label(label), Some(WorkStatus::Completed), "label {label}");
+            assert_eq!(
+                status_from_label(label),
+                Some(WorkStatus::Completed),
+                "label {label}"
+            );
         }
         assert_eq!(status_from_label("archived"), Some(WorkStatus::Archived));
         assert_eq!(status_from_label("Closed"), Some(WorkStatus::Archived));
         // Non-completed labels
         assert_eq!(status_from_label("pending"), Some(WorkStatus::Pending));
-        assert_eq!(status_from_label("in_progress"), Some(WorkStatus::Processing));
+        assert_eq!(
+            status_from_label("in_progress"),
+            Some(WorkStatus::Processing)
+        );
         assert_eq!(status_from_label("failed"), Some(WorkStatus::Failed));
         // Unknown / empty / missing -> None (treated as incomplete)
         assert_eq!(status_from_label(""), None);

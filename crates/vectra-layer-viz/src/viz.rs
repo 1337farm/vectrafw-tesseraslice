@@ -61,7 +61,10 @@ pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
 }
 
 pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> VizGpu {
-    let cfg = RenderConfig { samples: 1, hdr: false };
+    let cfg = RenderConfig {
+        samples: 1,
+        hdr: false,
+    };
     let (tube_pipeline, tube_bgl) = create_render_pipeline(&device, format, &cfg);
     let camera = crate::camera::OrbitCamera::default();
 
@@ -121,8 +124,17 @@ pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureForma
 
     let tube = unit_tube_octagon();
     let mut verts = Vec::with_capacity(tube.positions.len());
-    for ((p, n), pr) in tube.positions.iter().zip(tube.normals.iter()).zip(tube.profiles.iter()) {
-        verts.push(TubeVertex { pos: *p, normal: *n, profile: *pr });
+    for ((p, n), pr) in tube
+        .positions
+        .iter()
+        .zip(tube.normals.iter())
+        .zip(tube.profiles.iter())
+    {
+        verts.push(TubeVertex {
+            pos: *p,
+            normal: *n,
+            profile: *pr,
+        });
     }
     let tube_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("tube-vb"),
@@ -204,34 +216,42 @@ pub fn panel_for(
     if layer.segs.is_empty() {
         // still emit camera/bg; no tubes
     } else {
-    // Render all finished extruded segments fully; travel moves drive nozzle but are not drawn
-    for s in &layer.segs[..si] {
-        if !s.extrude { continue; }
-        instances.push(tessera_render::ToolpathSegmentInstance::new(
-            [s.a[0], s.a[1], z],
-            [s.b[0], s.b[1], z],
-            s.role.max(1),
-            0.42, 0.42, 0.2, 0.2,
-        ));
-    }
-    // Render the current segment partially up to frac
-    if let Some(s) = layer.segs.get(si) {
-        let cur = [
-            s.a[0] + (s.b[0] - s.a[0]) * frac,
-            s.a[1] + (s.b[1] - s.a[1]) * frac,
-            z,
-        ];
-        if s.extrude && frac > 0.0 {
+        // Render all finished extruded segments fully; travel moves drive nozzle but are not drawn
+        for s in &layer.segs[..si] {
+            if !s.extrude {
+                continue;
+            }
             instances.push(tessera_render::ToolpathSegmentInstance::new(
                 [s.a[0], s.a[1], z],
-                [cur[0], cur[1], z],
+                [s.b[0], s.b[1], z],
                 s.role.max(1),
-                0.42, 0.42, 0.2, 0.2,
+                0.42,
+                0.42,
+                0.2,
+                0.2,
             ));
         }
-        // Nozzle always at the exact tip center
-        instances.extend(crate::nozzle::nozzle_instances(cur));
-    }
+        // Render the current segment partially up to frac
+        if let Some(s) = layer.segs.get(si) {
+            let cur = [
+                s.a[0] + (s.b[0] - s.a[0]) * frac,
+                s.a[1] + (s.b[1] - s.a[1]) * frac,
+                z,
+            ];
+            if s.extrude && frac > 0.0 {
+                instances.push(tessera_render::ToolpathSegmentInstance::new(
+                    [s.a[0], s.a[1], z],
+                    [cur[0], cur[1], z],
+                    s.role.max(1),
+                    0.42,
+                    0.42,
+                    0.2,
+                    0.2,
+                ));
+            }
+            // Nozzle always at the exact tip center
+            instances.extend(crate::nozzle::nozzle_instances(cur));
+        }
     } // end !segs.is_empty()
     let aspect = vp.2 / vp.3;
     let bg = [
@@ -283,8 +303,7 @@ pub fn current_line(m: &crate::model::Model, layer_idx: usize, t_frac: f32) -> S
     // ~40 chars vs ~60-80 for the old "PKT z=... role=..." format.
     format!(
         "{} ({:.1},{:.1})->({:.1},{:.1}) @{:.2}",
-        role_name,
-        s.a[0], s.a[1], s.b[0], s.b[1], layer.z
+        role_name, s.a[0], s.a[1], s.b[0], s.b[1], layer.z
     )
 }
 
@@ -308,14 +327,22 @@ pub fn encode_frame(
             view: target,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.02, b: 0.03, a: 1.0 }),
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.02,
+                    g: 0.02,
+                    b: 0.03,
+                    a: 1.0,
+                }),
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
             stencil_ops: None,
         }),
         timestamp_writes: None,
@@ -355,11 +382,36 @@ mod tests {
 
     fn make_model() -> Model {
         let segs = vec![
-            Seg { a: [0.0, 0.0], b: [10.0, 0.0], extrude: true, dur: 1.0, _line_reserved: 0, role: 1 },
-            Seg { a: [10.0, 0.0], b: [10.0, 10.0], extrude: false, dur: 0.5, _line_reserved: 0, role: 0 },
-            Seg { a: [10.0, 10.0], b: [0.0, 10.0], extrude: true, dur: 2.0, _line_reserved: 0, role: 1 },
+            Seg {
+                a: [0.0, 0.0],
+                b: [10.0, 0.0],
+                extrude: true,
+                dur: 1.0,
+                _line_reserved: 0,
+                role: 1,
+            },
+            Seg {
+                a: [10.0, 0.0],
+                b: [10.0, 10.0],
+                extrude: false,
+                dur: 0.5,
+                _line_reserved: 0,
+                role: 0,
+            },
+            Seg {
+                a: [10.0, 10.0],
+                b: [0.0, 10.0],
+                extrude: true,
+                dur: 2.0,
+                _line_reserved: 0,
+                role: 1,
+            },
         ];
-        let layer = Layer { z: 0.2, segs, t0: 0.0 };
+        let layer = Layer {
+            z: 0.2,
+            segs,
+            t0: 0.0,
+        };
         Model {
             name: "test".into(),
             layers: vec![layer],
@@ -373,9 +425,24 @@ mod tests {
     fn panel_for_nozzle_syncs_with_segment_interpolation() {
         let m = make_model();
         for t_frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let panel = panel_for(&m, 0, t_frac, (0.,0.,800.,600.), [1.,1.,1.], 0.5, &def_cam());
-            let nozzle_insts: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 10).collect();
-            assert!(!nozzle_insts.is_empty(), "nozzle missing at t_frac {t_frac}");
+            let panel = panel_for(
+                &m,
+                0,
+                t_frac,
+                (0., 0., 800., 600.),
+                [1., 1., 1.],
+                0.5,
+                &def_cam(),
+            );
+            let nozzle_insts: Vec<_> = panel
+                .instances
+                .iter()
+                .filter(|i| i.line_type == 10)
+                .collect();
+            assert!(
+                !nozzle_insts.is_empty(),
+                "nozzle missing at t_frac {t_frac}"
+            );
             let tip = nozzle_insts[0].start_pos;
             let layer = &m.layers[0];
             let lt = t_frac * layer.dur();
@@ -390,13 +457,20 @@ mod tests {
             assert!((tip[1] - expected[1]).abs() < 1e-5);
             assert!((tip[2] - expected[2]).abs() < 1e-5);
             if s.extrude && frac > 0.0 {
-                let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+                let extruded: Vec<_> = panel
+                    .instances
+                    .iter()
+                    .filter(|i| i.line_type != 10 && i.line_type != 0)
+                    .collect();
                 let last = extruded.last().expect("no extruded instances");
                 assert!((last.end_pos[0] - tip[0]).abs() < 1e-5);
                 assert!((last.end_pos[1] - tip[1]).abs() < 1e-5);
             }
             for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
-                assert!(inst.line_type != 0, "travel segment rendered at t_frac {t_frac}");
+                assert!(
+                    inst.line_type != 0,
+                    "travel segment rendered at t_frac {t_frac}"
+                );
             }
         }
     }
@@ -405,23 +479,46 @@ mod tests {
     fn panel_for_empty_layer_still_emits_camera_and_bg() {
         let m = Model {
             name: "empty".into(),
-            layers: vec![Layer { z: 0.2, segs: vec![], t0: 0.0 }],
+            layers: vec![Layer {
+                z: 0.2,
+                segs: vec![],
+                t0: 0.0,
+            }],
             total_dur: 0.0,
             bbox_min: [0.0, 0.0],
             bbox_max: [0.0, 0.0],
         };
-        let panel = panel_for(&m, 0, 0.0, (0.,0.,800.,600.), [0.5, 0.5, 0.5], 0.3, &def_cam());
+        let panel = panel_for(
+            &m,
+            0,
+            0.0,
+            (0., 0., 800., 600.),
+            [0.5, 0.5, 0.5],
+            0.3,
+            &def_cam(),
+        );
         assert!(panel.instances.is_empty());
         assert_eq!(panel.viewport, (0.0, 0.0, 800.0, 600.0));
         // bg = [0.02 + tint*bg_f, ...]
         assert!((panel.bg[0] - (0.02 + 0.5 * 0.3)).abs() < 1e-5);
-        assert_eq!(panel.camera_pos, crate::camera::OrbitCamera::default().eye());
+        assert_eq!(
+            panel.camera_pos,
+            crate::camera::OrbitCamera::default().eye()
+        );
     }
 
     #[test]
     fn panel_for_out_of_range_layer_idx_clamps() {
         let m = make_model();
-        let panel = panel_for(&m, 999, 0.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5, &def_cam());
+        let panel = panel_for(
+            &m,
+            999,
+            0.0,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
         assert!(!panel.instances.is_empty()); // still renders layer 0
     }
 
@@ -429,26 +526,49 @@ mod tests {
     fn panel_for_all_role_codes_1_to_12_produce_instances() {
         let mut m = Model {
             name: "roles".into(),
-            layers: vec![Layer { z: 0.2, segs: vec![], t0: 0.0 }],
+            layers: vec![Layer {
+                z: 0.2,
+                segs: vec![],
+                t0: 0.0,
+            }],
             total_dur: 12.0, // 12 segs x dur 1.0
             bbox_min: [0.0, 0.0],
             bbox_max: [10.0, 10.0],
         };
         for role in 1..=12u32 {
             m.layers[0].segs.push(Seg {
-                a: [0.0, 0.0], b: [10.0, 0.0], extrude: true, dur: 1.0,
-                _line_reserved: 0, role,
+                a: [0.0, 0.0],
+                b: [10.0, 0.0],
+                extrude: true,
+                dur: 1.0,
+                _line_reserved: 0,
+                role,
             });
         }
         // t_frac just under 1.0: all 12 segs rendered (11 finished + 1 partial)
-        let panel = panel_for(&m, 0, 0.999, (0.,0.,800.,600.), [1.,1.,1.], 0.5, &def_cam());
+        let panel = panel_for(
+            &m,
+            0,
+            0.999,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
         // nozzle instances (line_type 10) always appended
-        let nozzle: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 10).collect();
+        let nozzle: Vec<_> = panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type == 10)
+            .collect();
         assert!(!nozzle.is_empty());
         // one extruded instance per role (1..=12); role 10 shares line_type 10
         // with the nozzle marker, so assert per-role presence instead of count
         for role in 1..=12u32 {
-            assert!(panel.instances.iter().any(|i| i.line_type == role), "role {role} missing");
+            assert!(
+                panel.instances.iter().any(|i| i.line_type == role),
+                "role {role} missing"
+            );
         }
         let extruded: usize = panel.instances.iter().filter(|i| i.line_type != 0).count();
         assert!(extruded >= 12);
@@ -457,13 +577,29 @@ mod tests {
     #[test]
     fn panel_for_t_frac_zero_no_partial_segment() {
         let m = make_model();
-        let panel = panel_for(&m, 0, 0.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5, &def_cam());
+        let panel = panel_for(
+            &m,
+            0,
+            0.0,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
         // at t_frac=0 we're at the start of seg 0; frac=0 => no partial extruded segment
-        let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+        let extruded: Vec<_> = panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type != 10 && i.line_type != 0)
+            .collect();
         // only finished segs (none before seg 0) + nozzle
         assert!(extruded.is_empty());
         // nozzle still present at tip = seg.a
-        let nozzle = panel.instances.iter().find(|i| i.line_type == 10).expect("nozzle");
+        let nozzle = panel
+            .instances
+            .iter()
+            .find(|i| i.line_type == 10)
+            .expect("nozzle");
         assert!((nozzle.start_pos[0] - 0.0).abs() < 1e-5);
         assert!((nozzle.start_pos[1] - 0.0).abs() < 1e-5);
     }
@@ -471,20 +607,52 @@ mod tests {
     #[test]
     fn panel_for_t_frac_one_finishes_current_segment() {
         let m = make_model();
-        let panel = panel_for(&m, 0, 1.0, (0.,0.,800.,600.), [1.,1.,1.], 0.5, &def_cam());
+        let panel = panel_for(
+            &m,
+            0,
+            1.0,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
         // at t_frac=1.0, current seg is fully drawn (frac=1)
-        let extruded: Vec<_> = panel.instances.iter().filter(|i| i.line_type != 10 && i.line_type != 0).collect();
+        let extruded: Vec<_> = panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type != 10 && i.line_type != 0)
+            .collect();
         assert!(!extruded.is_empty());
         // nozzle at end of last segment
-        let nozzle = panel.instances.iter().find(|i| i.line_type == 10).expect("nozzle");
+        let nozzle = panel
+            .instances
+            .iter()
+            .find(|i| i.line_type == 10)
+            .expect("nozzle");
         assert!((nozzle.start_pos[1] - 10.0).abs() < 1e-5);
     }
 
     #[test]
     fn panel_for_tint_and_bg_f_blend() {
         let m = make_model();
-        let p1 = panel_for(&m, 0, 0.5, (0.,0.,800.,600.), [0.0, 0.0, 0.0], 0.0, &def_cam());
-        let p2 = panel_for(&m, 0, 0.5, (0.,0.,800.,600.), [1.0, 0.5, 0.25], 0.5, &def_cam());
+        let p1 = panel_for(
+            &m,
+            0,
+            0.5,
+            (0., 0., 800., 600.),
+            [0.0, 0.0, 0.0],
+            0.0,
+            &def_cam(),
+        );
+        let p2 = panel_for(
+            &m,
+            0,
+            0.5,
+            (0., 0., 800., 600.),
+            [1.0, 0.5, 0.25],
+            0.5,
+            &def_cam(),
+        );
         assert!((p1.bg[0] - 0.02).abs() < 1e-5);
         assert!((p2.bg[0] - (0.02 + 1.0 * 0.5)).abs() < 1e-5);
         assert!((p2.bg[1] - (0.02 + 0.5 * 0.5)).abs() < 1e-5);
@@ -503,7 +671,7 @@ mod tests {
             near_mm: 1.0,
             far_mm: 6000.0,
         };
-        let panel = panel_for(&m, 0, 0.5, (0.,0.,800.,600.), [1.,1.,1.], 0.5, &cam);
+        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &cam);
         // view_proj is derived from the passed camera; confirm it matches.
         assert_eq!(panel.camera_pos, cam.eye());
         assert!(panel.view_proj.iter().any(|c| c.iter().any(|v| *v != 0.0)));
@@ -519,18 +687,37 @@ mod tests {
     #[test]
     fn current_line_all_role_codes_1_to_12_and_unknown() {
         let role_names: Vec<(u32, &str)> = vec![
-            (1, "OW"), (2, "IW"), (3, "SKIN"), (4, "INFILL"), (5, "BRIDGE"),
-            (6, "SUPP"), (7, "OH"), (8, "BRIM"), (9, "SKIRT"), (10, "AERO"),
-            (11, "HOLE"), (12, "BRICK"),
+            (1, "OW"),
+            (2, "IW"),
+            (3, "SKIN"),
+            (4, "INFILL"),
+            (5, "BRIDGE"),
+            (6, "SUPP"),
+            (7, "OH"),
+            (8, "BRIM"),
+            (9, "SKIRT"),
+            (10, "AERO"),
+            (11, "HOLE"),
+            (12, "BRICK"),
         ];
         for (role, name) in &role_names {
             let m = Model {
                 name: "r".into(),
                 layers: vec![Layer {
-                    z: 0.2, segs: vec![Seg { a: [1.0, 2.0], b: [3.0, 4.0], extrude: true,
-                        dur: 1.0, _line_reserved: 0, role: *role }], t0: 0.0,
+                    z: 0.2,
+                    segs: vec![Seg {
+                        a: [1.0, 2.0],
+                        b: [3.0, 4.0],
+                        extrude: true,
+                        dur: 1.0,
+                        _line_reserved: 0,
+                        role: *role,
+                    }],
+                    t0: 0.0,
                 }],
-                total_dur: 1.0, bbox_min: [0.0, 0.0], bbox_max: [10.0, 10.0],
+                total_dur: 1.0,
+                bbox_min: [0.0, 0.0],
+                bbox_max: [10.0, 10.0],
             };
             let line = current_line(&m, 0, 0.5);
             assert!(line.starts_with(name), "role {role}: got {line:?}");
@@ -544,10 +731,20 @@ mod tests {
         let mut m0 = Model {
             name: "r0".into(),
             layers: vec![Layer {
-                z: 0.2, segs: vec![Seg { a: [0.0, 0.0], b: [1.0, 1.0], extrude: true,
-                    dur: 1.0, _line_reserved: 0, role: 0 }], t0: 0.0,
+                z: 0.2,
+                segs: vec![Seg {
+                    a: [0.0, 0.0],
+                    b: [1.0, 1.0],
+                    extrude: true,
+                    dur: 1.0,
+                    _line_reserved: 0,
+                    role: 0,
+                }],
+                t0: 0.0,
             }],
-            total_dur: 1.0, bbox_min: [0.0, 0.0], bbox_max: [10.0, 10.0],
+            total_dur: 1.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 10.0],
         };
         assert!(current_line(&m0, 0, 0.5).starts_with("?"));
         m0.layers[0].segs[0].role = 99;
@@ -559,10 +756,20 @@ mod tests {
         let m = Model {
             name: "u".into(),
             layers: vec![Layer {
-                z: 0.2, segs: vec![Seg { a: [0.0, 0.0], b: [10.0, 0.0], extrude: true,
-                    dur: 1.0, _line_reserved: 0, role: 0 }], t0: 0.0,
+                z: 0.2,
+                segs: vec![Seg {
+                    a: [0.0, 0.0],
+                    b: [10.0, 0.0],
+                    extrude: true,
+                    dur: 1.0,
+                    _line_reserved: 0,
+                    role: 0,
+                }],
+                t0: 0.0,
             }],
-            total_dur: 1.0, bbox_min: [0.0, 0.0], bbox_max: [10.0, 10.0],
+            total_dur: 1.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 10.0],
         };
         let line = current_line(&m, 0, 0.5);
         assert!(line.starts_with("?"));
@@ -573,9 +780,13 @@ mod tests {
         let m = Model {
             name: "e".into(),
             layers: vec![Layer {
-                z: 0.2, segs: vec![], t0: 0.0,
+                z: 0.2,
+                segs: vec![],
+                t0: 0.0,
             }],
-            total_dur: 0.0, bbox_min: [0.0, 0.0], bbox_max: [0.0, 0.0],
+            total_dur: 0.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [0.0, 0.0],
         };
         // layer exists but has no segs: locate returns (0,0,0.0), segs.get(0) = None
         let line = current_line(&m, 0, 0.0);
@@ -587,7 +798,7 @@ mod tests {
         let m = make_model();
         let line_end = current_line(&m, 0, 999.0);
         let line_mid = current_line(&m, 0, 1.75); // total_dur=3.5, halfway through layer 0 = 1.75
-        // both should land somewhere valid within layer 0
+                                                  // both should land somewhere valid within layer 0
         assert!(!line_end.is_empty());
         assert!(!line_mid.is_empty());
     }

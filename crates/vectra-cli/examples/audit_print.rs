@@ -30,7 +30,7 @@
 //! fields, classifier-verified legitimate), so `speck == 1` also scopes to
 //! `DS=n/a`, never FAIL. Any `DS=FAIL`
 //! prints a deck-solid summary to stderr and exits 1 (gate blocks),
- //! preserving the existing OW exit-1 behavior.
+//! preserving the existing OW exit-1 behavior.
 //!
 //! Usage: cargo run --release -p vectra-cli --example audit_print -- <stl> [intent]
 
@@ -166,7 +166,7 @@ fn main() {
                 len += ((p[0] as f64 - prev[0] as f64).powi(2)
                     + (p[1] as f64 - prev[1] as f64).powi(2)
                     + (p[2] as f64 - prev[2] as f64).powi(2))
-                    .sqrt();
+                .sqrt();
                 prev = p;
             }
             let p_end = pkt.eval_position(1.0);
@@ -307,7 +307,10 @@ fn main() {
         );
         std::process::exit(1);
     }
-    eprintln!("outer-wall invariant: PASS {}/{} layers", ow_checked, ow_checked);
+    eprintln!(
+        "outer-wall invariant: PASS {}/{} layers",
+        ow_checked, ow_checked
+    );
     if ds_fail > 0 {
         eprintln!(
             "deck-solid invariant: FAIL {}/{} solid layers",

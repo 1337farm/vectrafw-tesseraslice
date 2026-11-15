@@ -16,11 +16,13 @@ use std::fs;
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon,
 };
-use tessera_slicer::polygon_clipper::{
-    min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
-};
+use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 
-fn signed_distance(px: f64, py: f64, contours: &[tessera_slicer::mesh_slicer::PolygonContour2D]) -> f64 {
+fn signed_distance(
+    px: f64,
+    py: f64,
+    contours: &[tessera_slicer::mesh_slicer::PolygonContour2D],
+) -> f64 {
     // even-odd depth parity over all contours
     let mut depth = 0usize;
     let mut best_d2 = f64::MAX;
@@ -53,17 +55,22 @@ fn main() {
         eprintln!("error: cannot read {}: {}", args[1], e);
         std::process::exit(2);
     });
-    let intent = args.get(2).map(|s| s.as_str()).unwrap_or("fast prototype, structural");
+    let intent = args
+        .get(2)
+        .map(|s| s.as_str())
+        .unwrap_or("fast prototype, structural");
 
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
-        eprintln!("error: slice failed: {}", e);
-        std::process::exit(2);
-    });
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
+            eprintln!("error: slice failed: {}", e);
+            std::process::exit(2);
+        });
 
-    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
-        eprintln!("error: ingest failed: {}", e);
-        std::process::exit(2);
-    });
+    let (mut triangles, _) =
+        vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
+            eprintln!("error: ingest failed: {}", e);
+            std::process::exit(2);
+        });
     triangles.sort_unstable_by_key(|t| t.z_min_um());
 
     // Per-layer bead-mid silhouette: re-slice at bead-mid per layer is O(L^2) if

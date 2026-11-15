@@ -44,7 +44,9 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
     let mut layers = Vec::with_capacity(n as usize);
     let mut prev_z_mm = 0.0f32;
     for li in 0..n {
-        let entry = reader.layer_entry(li).ok_or_else(|| format!("vir: no entry for layer {li}"))?;
+        let entry = reader
+            .layer_entry(li)
+            .ok_or_else(|| format!("vir: no entry for layer {li}"))?;
         let z_mm = entry.z_nm as f32 / 1e6;
         // Layer height from elevation delta; first layer uses its own z.
         let mut h_mm = if li == 0 { z_mm } else { z_mm - prev_z_mm };
@@ -52,7 +54,9 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
         if !(h_mm > 0.05) {
             h_mm = 0.2; // degenerate elevation: fall back to nominal
         }
-        let packets = reader.packets_from(li).map_err(|e| format!("vir layer {li}: {e:?}"))?;
+        let packets = reader
+            .packets_from(li)
+            .map_err(|e| format!("vir layer {li}: {e:?}"))?;
         let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
             [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         let mut bbox_min = [f32::INFINITY; 3];
@@ -68,7 +72,8 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
             }
             let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
             let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
-            let inst = ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
+            let inst =
+                ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
             if inst.len_sq() <= 1e-12 {
                 continue;
             }
@@ -97,13 +102,23 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
             bbox_min = [0.0; 3];
             bbox_max = [0.0; 3];
         }
-        layers.push(FlatLayer { z_mm, instances, ranges, bbox_min, bbox_max });
+        layers.push(FlatLayer {
+            z_mm,
+            instances,
+            ranges,
+            bbox_min,
+            bbox_max,
+        });
     }
     // Render-order contract: index 0 = bottom layer (bed first). The slicer
     // writes layers in print order, but sort by elevation so the invariant
     // holds even for a container whose entries were not stored in order —
     // anything that renders layers one at a time iterates bottom-to-top.
-    layers.sort_by(|a, b| a.z_mm.partial_cmp(&b.z_mm).unwrap_or(std::cmp::Ordering::Equal));
+    layers.sort_by(|a, b| {
+        a.z_mm
+            .partial_cmp(&b.z_mm)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     Ok(layers)
 }
 
@@ -169,10 +184,7 @@ mod tests {
 
     #[test]
     fn flatten_straight_packet_endpoints_role_width() {
-        let bytes = container_with_layers(&[(
-            228000,
-            vec![straight_packet(0.0, 10.0, 1, 0.084)],
-        )]);
+        let bytes = container_with_layers(&[(228000, vec![straight_packet(0.0, 10.0, 1, 0.084)])]);
         let layers = flatten_vir(&bytes).expect("flatten");
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].instances.len(), 1);
@@ -180,7 +192,11 @@ mod tests {
         // role 1 (outer wall) → bucket 0; width = 0.084/0.228 ≈ 0.368.
         assert_eq!(layers[0].ranges[0].len(), 1);
         let w = 0.084 / 0.228;
-        assert!((inst.extrusion_width - w).abs() < 1e-4, "width = area/h, got {}", inst.extrusion_width);
+        assert!(
+            (inst.extrusion_width - w).abs() < 1e-4,
+            "width = area/h, got {}",
+            inst.extrusion_width
+        );
     }
 
     #[test]
@@ -188,7 +204,7 @@ mod tests {
         let bytes = container_with_layers(&[(
             200000,
             vec![
-                straight_packet(5.0, 5.0, 4, 0.084), // zero-length: dropped
+                straight_packet(5.0, 5.0, 4, 0.084),  // zero-length: dropped
                 straight_packet(0.0, 10.0, 4, 100.0), // huge area: clamped to 2.5
             ],
         )]);
@@ -227,7 +243,10 @@ mod tests {
         ]);
         let layers = flatten_vir(&bytes).expect("flatten");
         assert_eq!(layers.len(), 3);
-        assert!((layers[0].z_mm - 0.228).abs() < 1e-6, "layer 0 is the 0.228 mm bed layer");
+        assert!(
+            (layers[0].z_mm - 0.228).abs() < 1e-6,
+            "layer 0 is the 0.228 mm bed layer"
+        );
         for w in layers.windows(2) {
             assert!(w[0].z_mm < w[1].z_mm, "z strictly ascending bottom-to-top");
         }

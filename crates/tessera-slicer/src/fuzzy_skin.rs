@@ -118,7 +118,9 @@ impl FuzzySkinPass {
             // SECURITY (SLC-08): point_distance_mm <= 0 gives inf/negative ->
             // `as usize` saturates to a huge value and the loop below pushes
             // billions of vertices (hang/OOM). Clamp to a sane bound.
-            let point_distance_mm = if self.config.point_distance_mm.is_finite() && self.config.point_distance_mm > 1e-3 {
+            let point_distance_mm = if self.config.point_distance_mm.is_finite()
+                && self.config.point_distance_mm > 1e-3
+            {
                 self.config.point_distance_mm
             } else {
                 1.0

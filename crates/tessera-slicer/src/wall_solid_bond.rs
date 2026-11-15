@@ -26,8 +26,8 @@ use alloc::vec::Vec;
 use crate::ecs_world::SliceWorld;
 use crate::infill_patterns::InfillPatternKind;
 use crate::intent_solver::IntentVector;
-use crate::pipeline::{LayerInfillSpec, TesseraStreamingPipeline};
 use crate::mesh_slicer::PolygonContour2D;
+use crate::pipeline::{LayerInfillSpec, TesseraStreamingPipeline};
 use vectra_core::math::sqrt_f64;
 
 const PLATE: [f64; 4] = [80.0, 90.0, 120.0, 130.0];
@@ -254,7 +254,10 @@ fn pt_seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     sqrt_f64((px - qx) * (px - qx) + (py - qy) * (py - qy))
 }
 
-fn worst_open_end_gap(world: &SliceWorld, layer: u32) -> (usize, usize, f64, alloc::string::String) {
+fn worst_open_end_gap(
+    world: &SliceWorld,
+    layer: u32,
+) -> (usize, usize, f64, alloc::string::String) {
     let mut wall_segs: Vec<(f64, f64, f64, f64)> = Vec::new();
     for (id, meta) in world.perimeters.iter() {
         if meta.layer_index != layer {
@@ -475,15 +478,33 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
     let eps = 1e-6;
     // L0 odd: true half course resting on the plate.
     let (b0, t0) = span(0, 1);
-    assert!((b0 - 0.0).abs() < eps, "L0 odd bottom must sit on the plate, got {b0:.4}");
-    assert!((t0 - r * h).abs() < eps, "L0 odd top must be r*h, got {t0:.4}");
+    assert!(
+        (b0 - 0.0).abs() < eps,
+        "L0 odd bottom must sit on the plate, got {b0:.4}"
+    );
+    assert!(
+        (t0 - r * h).abs() < eps,
+        "L0 odd top must be r*h, got {t0:.4}"
+    );
     // L1/L2 odds: straddle the lower seam, each chained onto the last.
     let (b1, t1) = span(1, 1);
-    assert!((b1 - t0).abs() < eps, "L1 odd bottom must bond to L0 odd top ({t0:.4}), got {b1:.4}");
-    assert!((t1 - (1.0 + r) * h).abs() < eps, "L1 odd top must be (1+r)*h, got {t1:.4}");
+    assert!(
+        (b1 - t0).abs() < eps,
+        "L1 odd bottom must bond to L0 odd top ({t0:.4}), got {b1:.4}"
+    );
+    assert!(
+        (t1 - (1.0 + r) * h).abs() < eps,
+        "L1 odd top must be (1+r)*h, got {t1:.4}"
+    );
     let (b2, t2) = span(2, 1);
-    assert!((b2 - t1).abs() < eps, "L2 odd bottom must bond to L1 odd top ({t1:.4}), got {b2:.4}");
-    assert!((t2 - (2.0 + r) * h).abs() < eps, "L2 odd top must be (2+r)*h, got {t2:.4}");
+    assert!(
+        (b2 - t1).abs() < eps,
+        "L2 odd bottom must bond to L1 odd top ({t1:.4}), got {b2:.4}"
+    );
+    assert!(
+        (t2 - (2.0 + r) * h).abs() < eps,
+        "L2 odd top must be (2+r)*h, got {t2:.4}"
+    );
     // Gate-safe: no course rises above its own layer plane.
     for (layer, top) in [(0u32, t0), (1, t1), (2, t2)] {
         let slab_top = (layer as f64 + 1.0) * h;
@@ -513,7 +534,10 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
         }
     }
     all_spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
-    assert!(!all_spans.is_empty(), "must find odd-ring spans across 10 layers");
+    assert!(
+        !all_spans.is_empty(),
+        "must find odd-ring spans across 10 layers"
+    );
     assert!(
         (all_spans[0].0 - 0.0).abs() < 1e-5,
         "first span must start at 0.0, got {:.4}",
@@ -524,7 +548,12 @@ fn test_brick_columns_chain_vertically_with_no_pocket() {
         assert!(
             gap < 1e-5,
             "gap between span {i} [{:.4}, {:.4}] and span {} [{:.4}, {:.4}] is {:.6} mm > 1e-5",
-            all_spans[i].0, all_spans[i].1, i + 1, all_spans[i + 1].0, all_spans[i + 1].1, gap
+            all_spans[i].0,
+            all_spans[i].1,
+            i + 1,
+            all_spans[i + 1].0,
+            all_spans[i + 1].1,
+            gap
         );
     }
     let final_top = all_spans.last().unwrap().1;
@@ -555,7 +584,10 @@ fn test_brick_packet_order_preserved_under_travel_opt() {
                     feedrate_mm_s: 200.0,
                 },
             );
-            assert!(!pkts_l0.is_empty(), "L0 travel_opt={travel_opt} holed={is_holed}");
+            assert!(
+                !pkts_l0.is_empty(),
+                "L0 travel_opt={travel_opt} holed={is_holed}"
+            );
             let last_brick_l0 = pkts_l0.iter().rposition(|p| p.reserved_pad == 12);
             let first_outer_l0 = pkts_l0.iter().position(|p| p.reserved_pad == 1);
             let first_inner_l0 = pkts_l0.iter().position(|p| p.reserved_pad == 2);
@@ -586,7 +618,10 @@ fn test_brick_packet_order_preserved_under_travel_opt() {
                     feedrate_mm_s: 200.0,
                 },
             );
-            assert!(!pkts_l1.is_empty(), "L1 travel_opt={travel_opt} holed={is_holed}");
+            assert!(
+                !pkts_l1.is_empty(),
+                "L1 travel_opt={travel_opt} holed={is_holed}"
+            );
             let first_brick_l1 = pkts_l1.iter().position(|p| p.reserved_pad == 12);
             let first_outer_l1 = pkts_l1.iter().position(|p| p.reserved_pad == 1);
             if let (Some(fb), Some(fo)) = (first_brick_l1, first_outer_l1) {
@@ -629,7 +664,10 @@ fn test_sliding_window_passes_do_not_reapply_to_lower_layers() {
             }
         }
     }
-    assert!(!initial_l1_widths.is_empty(), "must record Layer 1 outer perimeter widths");
+    assert!(
+        !initial_l1_widths.is_empty(),
+        "must record Layer 1 outer perimeter widths"
+    );
 
     let mut checked = 0usize;
     for (id, meta) in &pipe.world.perimeters {
@@ -637,7 +675,8 @@ fn test_sliding_window_passes_do_not_reapply_to_lower_layers() {
             if let Some(bead) = pipe.world.beads.get(id) {
                 if bead.role_tag.starts_with("Perimeter::Outer") {
                     checked += 1;
-                    let current_widths: Vec<f64> = bead.vertices.iter().map(|v| v.width_mm).collect();
+                    let current_widths: Vec<f64> =
+                        bead.vertices.iter().map(|v| v.width_mm).collect();
                     assert_eq!(
                         current_widths, initial_l1_widths,
                         "Layer 1 perimeter widths were mutated by subsequent layers in sliding window!"
@@ -660,7 +699,10 @@ fn test_sliding_window_passes_do_not_reapply_to_lower_layers() {
             }
         }
     }
-    assert!(checked > 0, "must find Layer 1 outer perimeters in sliding window");
+    assert!(
+        checked > 0,
+        "must find Layer 1 outer perimeters in sliding window"
+    );
 }
 
 /// Executable contract mirroring the Lean 4 theorems in `TesseraSliceSpec.lean`:
@@ -751,7 +793,13 @@ fn test_lean_formal_invariants_contract() {
                     has_lower_neighbor: has_lower,
                 },
                 ExtrusionBeadComponent {
-                    vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z, width_mm: 0.45, height_mm: h }],
+                    vertices: alloc::vec![BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z,
+                        width_mm: 0.45,
+                        height_mm: h
+                    }],
                     is_closed_loop: true,
                     role_tag: "Perimeter::Outer",
                 },
@@ -766,7 +814,13 @@ fn test_lean_formal_invariants_contract() {
                     has_lower_neighbor: has_lower,
                 },
                 ExtrusionBeadComponent {
-                    vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z, width_mm: 0.45, height_mm: h }],
+                    vertices: alloc::vec![BeadVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z,
+                        width_mm: 0.45,
+                        height_mm: h
+                    }],
                     is_closed_loop: true,
                     role_tag: "Perimeter::Inner",
                 },
@@ -786,7 +840,11 @@ fn test_lean_formal_invariants_contract() {
         }
         spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
         assert!(!spans.is_empty());
-        assert!((spans[0].0 - 0.0).abs() < 1e-6, "r={r}: first span bottom must be 0.0, got {:.4}", spans[0].0);
+        assert!(
+            (spans[0].0 - 0.0).abs() < 1e-6,
+            "r={r}: first span bottom must be 0.0, got {:.4}",
+            spans[0].0
+        );
         for i in 0..spans.len() - 1 {
             let gap = (spans[i].1 - spans[i + 1].0).abs();
             assert!(
@@ -799,7 +857,8 @@ fn test_lean_formal_invariants_contract() {
         assert!(
             (total_top - (n_layers as f64) * h).abs() < 1e-6,
             "r={r}: top cap must reach {:.4}, got {:.4}",
-            (n_layers as f64) * h, total_top
+            (n_layers as f64) * h,
+            total_top
         );
     }
 
@@ -811,46 +870,154 @@ fn test_lean_formal_invariants_contract() {
         let mut world_l0 = SliceWorld::new();
         // Spawn order on L0: ring 0, ring 2, ring 1 (ring 2 spawned before ring 1)
         let r0 = world_l0.spawn_perimeter(
-            PerimeterLoopComponent { island_id: 0, layer_index: 0, concentric_ring_index: 0, has_upper_neighbor: true, has_lower_neighbor: false },
-            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Outer" },
+            PerimeterLoopComponent {
+                island_id: 0,
+                layer_index: 0,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: alloc::vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
         );
         let r2 = world_l0.spawn_perimeter(
-            PerimeterLoopComponent { island_id: 0, layer_index: 0, concentric_ring_index: 2, has_upper_neighbor: true, has_lower_neighbor: false },
-            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+            PerimeterLoopComponent {
+                island_id: 0,
+                layer_index: 0,
+                concentric_ring_index: 2,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: alloc::vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
         );
         let r1 = world_l0.spawn_perimeter(
-            PerimeterLoopComponent { island_id: 0, layer_index: 0, concentric_ring_index: 1, has_upper_neighbor: true, has_lower_neighbor: false },
-            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.20, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+            PerimeterLoopComponent {
+                island_id: 0,
+                layer_index: 0,
+                concentric_ring_index: 1,
+                has_upper_neighbor: true,
+                has_lower_neighbor: false,
+            },
+            ExtrusionBeadComponent {
+                vertices: alloc::vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.20,
+                    width_mm: 0.45,
+                    height_mm: 0.20
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
         );
         pass.run_pass(&mut world_l0);
         let sorted_l0 = world_l0.topological_sort_entities(&[r0, r1, r2]);
         let pos_r0 = sorted_l0.iter().position(|&x| x == r0).unwrap();
         let pos_r1 = sorted_l0.iter().position(|&x| x == r1).unwrap();
         let pos_r2 = sorted_l0.iter().position(|&x| x == r2).unwrap();
-        assert!(pos_r1 < pos_r0, "L0: ring 1 (@{pos_r1}) must print before ring 0 (@{pos_r0})");
-        assert!(pos_r1 < pos_r2, "L0: ring 1 (@{pos_r1}) must print before ring 2 (@{pos_r2})");
+        assert!(
+            pos_r1 < pos_r0,
+            "L0: ring 1 (@{pos_r1}) must print before ring 0 (@{pos_r0})"
+        );
+        assert!(
+            pos_r1 < pos_r2,
+            "L0: ring 1 (@{pos_r1}) must print before ring 2 (@{pos_r2})"
+        );
 
         // Layer 1: ring 2 spawned before ring 1, ring 0 spawned last
         let mut world_l1 = SliceWorld::new();
         let r2_l1 = world_l1.spawn_perimeter(
-            PerimeterLoopComponent { island_id: 0, layer_index: 1, concentric_ring_index: 2, has_upper_neighbor: true, has_lower_neighbor: true },
-            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+            PerimeterLoopComponent {
+                island_id: 0,
+                layer_index: 1,
+                concentric_ring_index: 2,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: alloc::vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
         );
         let r1_l1 = world_l1.spawn_perimeter(
-            PerimeterLoopComponent { island_id: 0, layer_index: 1, concentric_ring_index: 1, has_upper_neighbor: true, has_lower_neighbor: true },
-            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Inner" },
+            PerimeterLoopComponent {
+                island_id: 0,
+                layer_index: 1,
+                concentric_ring_index: 1,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: alloc::vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Inner",
+            },
         );
         let r0_l1 = world_l1.spawn_perimeter(
-            PerimeterLoopComponent { island_id: 0, layer_index: 1, concentric_ring_index: 0, has_upper_neighbor: true, has_lower_neighbor: true },
-            ExtrusionBeadComponent { vertices: alloc::vec![BeadVertex { x: 0.0, y: 0.0, z: 0.40, width_mm: 0.45, height_mm: 0.20 }], is_closed_loop: true, role_tag: "Perimeter::Outer" },
+            PerimeterLoopComponent {
+                island_id: 0,
+                layer_index: 1,
+                concentric_ring_index: 0,
+                has_upper_neighbor: true,
+                has_lower_neighbor: true,
+            },
+            ExtrusionBeadComponent {
+                vertices: alloc::vec![BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.40,
+                    width_mm: 0.45,
+                    height_mm: 0.20
+                }],
+                is_closed_loop: true,
+                role_tag: "Perimeter::Outer",
+            },
         );
         pass.run_pass(&mut world_l1);
         let sorted_l1 = world_l1.topological_sort_entities(&[r0_l1, r1_l1, r2_l1]);
         let pos_r0_l1 = sorted_l1.iter().position(|&x| x == r0_l1).unwrap();
         let pos_r1_l1 = sorted_l1.iter().position(|&x| x == r1_l1).unwrap();
         let pos_r2_l1 = sorted_l1.iter().position(|&x| x == r2_l1).unwrap();
-        assert!(pos_r0_l1 < pos_r1_l1, "L1: ring 0 (@{pos_r0_l1}) must print before ring 1 (@{pos_r1_l1})");
-        assert!(pos_r2_l1 < pos_r1_l1, "L1: ring 2 (@{pos_r2_l1}) must print before ring 1 (@{pos_r1_l1})");
+        assert!(
+            pos_r0_l1 < pos_r1_l1,
+            "L1: ring 0 (@{pos_r0_l1}) must print before ring 1 (@{pos_r1_l1})"
+        );
+        assert!(
+            pos_r2_l1 < pos_r1_l1,
+            "L1: ring 2 (@{pos_r2_l1}) must print before ring 1 (@{pos_r1_l1})"
+        );
     }
 
     // 6. GAP-L3: Sound segment clipping on hollow region with off-center void
@@ -869,13 +1036,29 @@ fn test_lean_formal_invariants_contract() {
         };
         let contours = [outer_box, hole];
         let region = SolidRegion::new(&contours);
-        let a = BeadVertex { x: 0.0, y: 50.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 };
-        let b = BeadVertex { x: 100.0, y: 50.0, z: 0.2, width_mm: 0.45, height_mm: 0.2 };
+        let a = BeadVertex {
+            x: 0.0,
+            y: 50.0,
+            z: 0.2,
+            width_mm: 0.45,
+            height_mm: 0.2,
+        };
+        let b = BeadVertex {
+            x: 100.0,
+            y: 50.0,
+            z: 0.2,
+            width_mm: 0.45,
+            height_mm: 0.2,
+        };
         let mut out = Vec::new();
         clip_segment_exact(a, b, &region, &mut out);
         // The segment crosses the hole: [0, 15] is solid, [15, 35] is void, [35, 100] is solid.
         // It must NOT be returned whole as 1 unclipped segment!
-        assert_eq!(out.len(), 2, "segment crossing off-center hole must be clipped into 2 intervals");
+        assert_eq!(
+            out.len(),
+            2,
+            "segment crossing off-center hole must be clipped into 2 intervals"
+        );
         assert!((out[0].0.x - 0.0).abs() < 1e-4);
         assert!((out[0].1.x - 15.0).abs() < 1e-4);
         assert!((out[1].0.x - 35.0).abs() < 1e-4);
@@ -924,7 +1107,13 @@ fn test_lean_formal_invariants_contract() {
                 .sum();
             let min_x = bbox_min_x - BBOX_EPS_MM;
             let max_x = bbox_max_x + BBOX_EPS_MM;
-            if x0 < min_x || x0 > max_x || x1 < min_x || x1 > max_x || x_mid < min_x || x_mid > max_x {
+            if x0 < min_x
+                || x0 > max_x
+                || x1 < min_x
+                || x1 > max_x
+                || x_mid < min_x
+                || x_mid > max_x
+            {
                 let x0_clamped = x0.clamp(min_x, max_x);
                 let x1_clamped = x1.clamp(min_x, max_x);
                 p.poly_x = [
@@ -948,7 +1137,13 @@ fn test_lean_formal_invariants_contract() {
                 .sum();
             let min_y = bbox_min_y - BBOX_EPS_MM;
             let max_y = bbox_max_y + BBOX_EPS_MM;
-            if y0 < min_y || y0 > max_y || y1 < min_y || y1 > max_y || y_mid < min_y || y_mid > max_y {
+            if y0 < min_y
+                || y0 > max_y
+                || y1 < min_y
+                || y1 > max_y
+                || y_mid < min_y
+                || y_mid > max_y
+            {
                 let y0_clamped = y0.clamp(min_y, max_y);
                 let y1_clamped = y1.clamp(min_y, max_y);
                 p.poly_y = [

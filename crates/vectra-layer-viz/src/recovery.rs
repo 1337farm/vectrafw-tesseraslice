@@ -199,7 +199,7 @@ fn unesc(s: &str) -> Result<String, String> {
 
 fn serialize(cp: &Checkpoint) -> String {
     format!(
-"v={}\nstatus={}\nout={}\nw={}\nh={}\nbytes={}\nfp={}\n",
+        "v={}\nstatus={}\nout={}\nw={}\nh={}\nbytes={}\nfp={}\n",
         STATE_VERSION,
         cp.status.as_str(),
         esc(&cp.out.to_string_lossy()),
@@ -460,9 +460,7 @@ impl JobLock {
                     .and_then(|s| s.trim().parse().ok())
                     .unwrap_or(u32::MAX);
                 if holder != me && !pid_alive(holder) {
-                    eprintln!(
-                        "layer-viz-headless: taking over stale lock from dead pid {holder}"
-                    );
+                    eprintln!("layer-viz-headless: taking over stale lock from dead pid {holder}");
                     fs::remove_file(&path).map_err(|e| format!("cannot clear stale lock: {e}"))?;
                     return JobLock::acquire(dir, job);
                 }
@@ -635,8 +633,10 @@ mod tests {
         assert!(matches!(r, Err(Invalid::JobMismatch(_))), "{r:?}");
         // An intent-style name whose embedded fp does NOT match the body's
         // `fp` must not validate either.
-        let wrong_fp =
-            format!("viz-{}.deadbeef", job_name_for_output(&out, cp.width, cp.height));
+        let wrong_fp = format!(
+            "viz-{}.deadbeef",
+            job_name_for_output(&out, cp.width, cp.height)
+        );
         let r = parse_checkpoint(&wrong_fp, &body);
         assert!(matches!(r, Err(Invalid::JobMismatch(_))), "{r:?}");
         fs::remove_dir_all(&d).ok();

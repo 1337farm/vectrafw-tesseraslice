@@ -13,9 +13,7 @@ use std::fs;
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
-use tessera_slicer::polygon_clipper::{
-    min_dist_sq_to_polygon_boundary, point_in_polygon_vertices,
-};
+use tessera_slicer::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 
 fn main() {
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
@@ -24,11 +22,11 @@ fn main() {
         eprintln!("usage: support_audit -- <stl> [bleed_mm] [intent] [min_void_area_mm2]");
         std::process::exit(2);
     }
-    let bleed: f64 = args
-        .get(2)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1.0);
-    let intent = args.get(3).map(|s| s.as_str()).unwrap_or("fast prototype, structural");
+    let bleed: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let intent = args
+        .get(3)
+        .map(|s| s.as_str())
+        .unwrap_or("fast prototype, structural");
     if !(bleed > 0.0 && bleed <= 10.0) {
         eprintln!("error: bleed_mm must be in (0, 10]");
         std::process::exit(2);
@@ -36,10 +34,7 @@ fn main() {
     // 4th arg: tiny enclosed voids below this area are self-bridging by design,
     // not support territory. Default 1.0mm² per void_audit recommendation
     // (smallest real void 3.136mm², hole 78.007mm²).
-    let min_void_area: f64 = args
-        .get(4)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1.0);
+    let min_void_area: f64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
     if !(min_void_area >= 0.0 && min_void_area <= 1000.0) {
         eprintln!("error: min_void_area_mm2 must be in [0, 1000]");
         std::process::exit(2);
@@ -49,14 +44,16 @@ fn main() {
         eprintln!("error: cannot read {}: {}", args[1], e);
         std::process::exit(2);
     });
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
-        eprintln!("error: slice failed: {}", e);
-        std::process::exit(2);
-    });
-    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
-        eprintln!("error: ingest failed: {}", e);
-        std::process::exit(2);
-    });
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job(&stl_bytes, intent).unwrap_or_else(|e| {
+            eprintln!("error: slice failed: {}", e);
+            std::process::exit(2);
+        });
+    let (mut triangles, _) =
+        vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
+            eprintln!("error: ingest failed: {}", e);
+            std::process::exit(2);
+        });
     triangles.sort_unstable_by_key(|t| t.z_min_um());
 
     let mut horizon = ActiveSweepPlaneHorizon::new();
@@ -110,7 +107,11 @@ fn main() {
             if n == 0 {
                 continue;
             }
-            let segs_n = if b.is_closed_loop { n } else { n.saturating_sub(1).max(1) };
+            let segs_n = if b.is_closed_loop {
+                n
+            } else {
+                n.saturating_sub(1).max(1)
+            };
             for i in 0..segs_n {
                 let a = &b.vertices[i];
                 let c = &b.vertices[if i + 1 == n { 0 } else { i + 1 }];

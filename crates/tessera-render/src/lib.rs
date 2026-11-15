@@ -40,7 +40,10 @@ pub struct RenderConfig {
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        Self { samples: 4, hdr: true }
+        Self {
+            samples: 4,
+            hdr: true,
+        }
     }
 }
 
@@ -127,9 +130,21 @@ pub fn unit_tube_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
     use wgpu::VertexFormat::{Float32, Float32x3};
     // 'static attribute storage: the layout borrows this table.
     static ATTRS: [wgpu::VertexAttribute; 3] = [
-        wgpu::VertexAttribute { format: Float32x3, offset: 0, shader_location: 0 },
-        wgpu::VertexAttribute { format: Float32x3, offset: 12, shader_location: 1 },
-        wgpu::VertexAttribute { format: Float32, offset: 24, shader_location: 2 },
+        wgpu::VertexAttribute {
+            format: Float32x3,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: Float32,
+            offset: 24,
+            shader_location: 2,
+        },
     ];
     wgpu::VertexBufferLayout {
         array_stride: VERTEX_STRIDE_BYTES as wgpu::BufferAddress,
@@ -144,11 +159,31 @@ pub fn unit_tube_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 pub fn instance_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
     use wgpu::VertexFormat::{Float32, Float32x3, Uint32};
     static ATTRS: [wgpu::VertexAttribute; 5] = [
-        wgpu::VertexAttribute { format: Float32x3, offset: 0, shader_location: 3 },
-        wgpu::VertexAttribute { format: Uint32, offset: 12, shader_location: 4 },
-        wgpu::VertexAttribute { format: Float32x3, offset: 16, shader_location: 5 },
-        wgpu::VertexAttribute { format: Float32, offset: 28, shader_location: 6 },
-        wgpu::VertexAttribute { format: Float32, offset: 32, shader_location: 7 },
+        wgpu::VertexAttribute {
+            format: Float32x3,
+            offset: 0,
+            shader_location: 3,
+        },
+        wgpu::VertexAttribute {
+            format: Uint32,
+            offset: 12,
+            shader_location: 4,
+        },
+        wgpu::VertexAttribute {
+            format: Float32x3,
+            offset: 16,
+            shader_location: 5,
+        },
+        wgpu::VertexAttribute {
+            format: Float32,
+            offset: 28,
+            shader_location: 6,
+        },
+        wgpu::VertexAttribute {
+            format: Float32,
+            offset: 32,
+            shader_location: 7,
+        },
     ];
     wgpu::VertexBufferLayout {
         array_stride: INSTANCE_STRIDE_BYTES as wgpu::BufferAddress,
@@ -178,9 +213,7 @@ pub fn create_render_pipeline(
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: std::num::NonZeroU64::new(
-                    std::mem::size_of::<Globals>() as u64,
-                ),
+                min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<Globals>() as u64),
             },
             count: None,
         }],
@@ -200,7 +233,10 @@ pub fn create_render_pipeline(
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
-            buffers: &[Some(unit_tube_buffer_layout()), Some(instance_buffer_layout())],
+            buffers: &[
+                Some(unit_tube_buffer_layout()),
+                Some(instance_buffer_layout()),
+            ],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -337,8 +373,7 @@ mod tests {
 
     #[test]
     fn shader_parses_with_both_entry_points() {
-        let module = naga::front::wgsl::parse_str(SHADER_WGSL)
-            .expect("slicer_pbr.wgsl must parse");
+        let module = naga::front::wgsl::parse_str(SHADER_WGSL).expect("slicer_pbr.wgsl must parse");
         assert_eq!(module.entry_points.len(), 2);
         let names: Vec<&str> = module
             .entry_points
@@ -351,8 +386,7 @@ mod tests {
 
     #[test]
     fn tonemap_shader_parses_with_both_entry_points() {
-        let module = naga::front::wgsl::parse_str(TONEMAP_WGSL)
-            .expect("tonemap.wgsl must parse");
+        let module = naga::front::wgsl::parse_str(TONEMAP_WGSL).expect("tonemap.wgsl must parse");
         assert_eq!(module.entry_points.len(), 2);
         let names: Vec<&str> = module
             .entry_points
@@ -364,16 +398,26 @@ mod tests {
     }
 
     #[test]
-    fn render_config_maps_to_valid_gpu_settings() {        let def = RenderConfig::default();
+    fn render_config_maps_to_valid_gpu_settings() {
+        let def = RenderConfig::default();
         assert_eq!(def.msaa_count(), 4, "default is 4x MSAA");
         assert!(def.hdr, "HDR pipeline by default");
-        assert!(!def.tonemap_direct(), "HDR emits linear for the resolve pass");
+        assert!(
+            !def.tonemap_direct(),
+            "HDR emits linear for the resolve pass"
+        );
         // Exotic counts fall back to 1 (unfiltered drivers reject them).
         for (ask, want) in [(0, 1), (1, 1), (2, 2), (3, 1), (4, 4), (8, 1), (16, 1)] {
-            let c = RenderConfig { samples: ask, hdr: true };
+            let c = RenderConfig {
+                samples: ask,
+                hdr: true,
+            };
             assert_eq!(c.msaa_count(), want, "samples={ask}");
         }
-        let ldr = RenderConfig { samples: 1, hdr: false };
+        let ldr = RenderConfig {
+            samples: 1,
+            hdr: false,
+        };
         assert!(ldr.tonemap_direct());
         assert_eq!(ldr.tonemap_override(), 1.0);
         assert_eq!(def.tonemap_override(), 0.0);
@@ -526,9 +570,21 @@ mod tests {
     fn role_palette_resolves_via_static_if_chain() {
         // No dynamic uniform-array indexing (rejected on some WGSL targets):
         // every role resolves through a literal index on the flat role_code.
-        for lit in ["role_color[0]", "role_color[1]", "role_color[2]", "role_color[3]",
-                    "role_color[4]", "role_color[5]", "role_color[6]", "role_color[7]",
-                    "role_color[8]", "role_color[9]", "role_color[10]", "role_color[11]", "role_color[12]"] {
+        for lit in [
+            "role_color[0]",
+            "role_color[1]",
+            "role_color[2]",
+            "role_color[3]",
+            "role_color[4]",
+            "role_color[5]",
+            "role_color[6]",
+            "role_color[7]",
+            "role_color[8]",
+            "role_color[9]",
+            "role_color[10]",
+            "role_color[11]",
+            "role_color[12]",
+        ] {
             assert!(SHADER_WGSL.contains(lit), "{lit} via literal index");
         }
         assert!(

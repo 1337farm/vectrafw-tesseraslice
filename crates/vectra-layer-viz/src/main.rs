@@ -91,19 +91,33 @@ fn run() -> i32 {
         let mut v = Vec::new();
         let mut skip = false;
         for a in args.iter().skip(1) {
-            if skip { skip = false; continue; }
-            if a == "--no-resume" || a == "-h" || a == "--help" { continue; }
-            if a.starts_with("--") { skip = true; continue; }
+            if skip {
+                skip = false;
+                continue;
+            }
+            if a == "--no-resume" || a == "-h" || a == "--help" {
+                continue;
+            }
+            if a.starts_with("--") {
+                skip = true;
+                continue;
+            }
             v.push(a.clone());
         }
         v
     };
-    let f1 = positional.first().cloned().unwrap_or_else(|| "/home/fff/vectrafw-tesseraslice/target/benchy.vir".into());
+    let f1 = positional
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "/home/fff/vectrafw-tesseraslice/target/benchy.vir".into());
     let f2 = positional.get(1).cloned();
     let layer_idx: usize = arg("--layer", "0").parse().unwrap_or(0);
     let t_frac: f32 = arg("--t", "0.5").parse().unwrap_or(0.5);
     let layout = arg("--layout", "side");
-    let bg_f: f32 = arg("--bg", "0.6").parse::<f32>().unwrap_or(0.6).clamp(0.0, 1.0);
+    let bg_f: f32 = arg("--bg", "0.6")
+        .parse::<f32>()
+        .unwrap_or(0.6)
+        .clamp(0.0, 1.0);
     let out = arg("--out", "/tmp/opencode/layer_viz.ppm");
     let w: u32 = arg("--w", "1280").parse().unwrap_or(1280);
     let h: u32 = arg("--h", "720").parse().unwrap_or(720);
@@ -122,7 +136,11 @@ fn run() -> i32 {
             return EXIT_IO;
         }
     };
-    eprintln!("loaded {f1}: {} layers, total {:.1}s", m1.layers.len(), m1.total_dur);
+    eprintln!(
+        "loaded {f1}: {} layers, total {:.1}s",
+        m1.layers.len(),
+        m1.total_dur
+    );
     let m2 = match &f2 {
         Some(p) => {
             let data = match std::fs::read(p) {
@@ -153,7 +171,9 @@ fn run() -> i32 {
     let intent = format!(
         "lvh1|{}|{}|L{layer_idx} t{:08x} {layout} bg{:08x} {w}x{h}",
         file_sig(&f1),
-        f2.as_deref().map(file_sig).unwrap_or_else(|| "-".to_string()),
+        f2.as_deref()
+            .map(file_sig)
+            .unwrap_or_else(|| "-".to_string()),
         t_frac.to_bits(),
         bg_f.to_bits(),
     );
@@ -217,7 +237,9 @@ fn run() -> i32 {
             fingerprint: intent.clone(),
         };
         if let Err(e) = recovery::save_checkpoint(&sdir, &job, &cp) {
-            eprintln!("layer-viz-headless: cannot save checkpoint ({e}); continuing without persistence");
+            eprintln!(
+                "layer-viz-headless: cannot save checkpoint ({e}); continuing without persistence"
+            );
         }
         Some((sdir, job))
     } else {
@@ -261,7 +283,11 @@ fn run() -> i32 {
     let (tex, view) = {
         let t = g.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("out"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -274,7 +300,11 @@ fn run() -> i32 {
     };
     let depth = g.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -287,56 +317,128 @@ fn run() -> i32 {
     let shared = m2.as_ref().map(|m| m.name == m1.name).unwrap_or(true);
     let panels: Vec<Panel> = match &m2 {
         Some(m2) => {
-            let tint1 = if shared { [0.7, 0.3, 1.0] } else { [1.0, 0.25, 0.25] };
-            let tint2 = if shared { [0.7, 0.3, 1.0] } else { [0.25, 0.45, 1.0] };
+            let tint1 = if shared {
+                [0.7, 0.3, 1.0]
+            } else {
+                [1.0, 0.25, 0.25]
+            };
+            let tint2 = if shared {
+                [0.7, 0.3, 1.0]
+            } else {
+                [0.25, 0.45, 1.0]
+            };
             if layout == "stack" {
                 vec![
-                    viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32, h as f32 / 2.0), tint1, bg_f, &g.camera),
-                    viz::panel_for(m2, layer_idx, t_frac, (0.0, h as f32 / 2.0, w as f32, h as f32 / 2.0), tint2, bg_f, &g.camera),
+                    viz::panel_for(
+                        &m1,
+                        layer_idx,
+                        t_frac,
+                        (0.0, 0.0, w as f32, h as f32 / 2.0),
+                        tint1,
+                        bg_f,
+                        &g.camera,
+                    ),
+                    viz::panel_for(
+                        m2,
+                        layer_idx,
+                        t_frac,
+                        (0.0, h as f32 / 2.0, w as f32, h as f32 / 2.0),
+                        tint2,
+                        bg_f,
+                        &g.camera,
+                    ),
                 ]
             } else {
                 vec![
-                    viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32 / 2.0, h as f32), tint1, bg_f, &g.camera),
-                    viz::panel_for(m2, layer_idx, t_frac, (w as f32 / 2.0, 0.0, w as f32 / 2.0, h as f32), tint2, bg_f, &g.camera),
+                    viz::panel_for(
+                        &m1,
+                        layer_idx,
+                        t_frac,
+                        (0.0, 0.0, w as f32 / 2.0, h as f32),
+                        tint1,
+                        bg_f,
+                        &g.camera,
+                    ),
+                    viz::panel_for(
+                        m2,
+                        layer_idx,
+                        t_frac,
+                        (w as f32 / 2.0, 0.0, w as f32 / 2.0, h as f32),
+                        tint2,
+                        bg_f,
+                        &g.camera,
+                    ),
                 ]
             }
         }
-        None => vec![viz::panel_for(&m1, layer_idx, t_frac, (0.0, 0.0, w as f32, h as f32), [0.7, 0.3, 1.0], bg_f, &g.camera)],
+        None => vec![viz::panel_for(
+            &m1,
+            layer_idx,
+            t_frac,
+            (0.0, 0.0, w as f32, h as f32),
+            [0.7, 0.3, 1.0],
+            bg_f,
+            &g.camera,
+        )],
     };
 
     let mut panel_bufs = Vec::new();
     let mut globals_bgs = Vec::new();
     let mut bg_bgs = Vec::new();
     for p in &panels {
-        panel_bufs.push(g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("panel-inst"),
-            contents: bytemuck::cast_slice(&p.instances),
-            usage: wgpu::BufferUsages::VERTEX,
-        }));
-        let ub = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("globals"),
-            contents: bytemuck::cast_slice(&[viz::make_globals(p)]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        panel_bufs.push(
+            g.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("panel-inst"),
+                    contents: bytemuck::cast_slice(&p.instances),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+        );
+        let ub = g
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("globals"),
+                contents: bytemuck::cast_slice(&[viz::make_globals(p)]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         globals_bgs.push(g.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("g"),
             layout: &g.tube_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ub.as_entire_binding(),
+            }],
         }));
-        let cb = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("bgc"),
-            contents: bytemuck::cast_slice(&[p.bg]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let cb = g
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("bgc"),
+                contents: bytemuck::cast_slice(&[p.bg]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         bg_bgs.push(g.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bg"),
             layout: &g.bg_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: cb.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cb.as_entire_binding(),
+            }],
         }));
     }
 
-    let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
-    viz::encode_frame(&g, &mut enc, &view, &depth_view, &panels, &panel_bufs, &globals_bgs, &bg_bgs);
+    let mut enc = g
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
+    viz::encode_frame(
+        &g,
+        &mut enc,
+        &view,
+        &depth_view,
+        &panels,
+        &panel_bufs,
+        &globals_bgs,
+        &bg_bgs,
+    );
 
     let bpp = 4u32;
     let unpadded = w * bpp;
@@ -349,18 +451,36 @@ fn run() -> i32 {
         mapped_at_creation: false,
     });
     enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         wgpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(h),
+            },
         },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
     );
     g.queue.submit(Some(enc.finish()));
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
-    if let Err(e) = g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }) {
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    if let Err(e) = g.device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    }) {
         eprintln!("layer-viz-headless: device poll failed: {e:?}");
         return EXIT_IO;
     }

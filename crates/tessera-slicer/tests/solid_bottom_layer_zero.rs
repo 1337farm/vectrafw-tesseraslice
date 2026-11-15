@@ -37,7 +37,10 @@ fn plate_with_engraving() -> Vec<PolygonContour2D> {
     contours
 }
 
-fn bead_len(world: &SliceWorld, role_prefix: &str) -> (usize, f64, f64, usize, BTreeMap<usize, usize>) {
+fn bead_len(
+    world: &SliceWorld,
+    role_prefix: &str,
+) -> (usize, f64, f64, usize, BTreeMap<usize, usize>) {
     let mut n = 0usize;
     let mut total = 0.0f64;
     let mut min = f64::MAX;
@@ -91,11 +94,16 @@ fn slice_layer(contours: &[PolygonContour2D], layer: u32, total: u32) -> SliceWo
 fn layer0_solid_bottom_survives_engraved_voids() {
     let world = slice_layer(&plate_with_engraving(), 0, 100);
     let (n, total, min, short2, hist) = bead_len(&world, "Skin::SolidBottom");
-    eprintln!("L0 holed SolidBottom: n={n} total={total:.1} min={min:.3} short2={short2} hist={hist:?}");
+    eprintln!(
+        "L0 holed SolidBottom: n={n} total={total:.1} min={min:.3} short2={short2} hist={hist:?}"
+    );
 
     // Measured post-fix: n=257, total=3047.5, min=0.672. Pre-fix (veto massacre):
     // n=63, total=834.9. Thresholds sit ~25% below fixed, ~2.4x above broken.
-    assert!(n >= 200, "hole-touching bottom skin must survive the anchor+veto, got {n}");
+    assert!(
+        n >= 200,
+        "hole-touching bottom skin must survive the anchor+veto, got {n}"
+    );
     assert!(
         total >= 2000.0,
         "layer-0 solid length must be >>48 mm benchy specks, got {total:.1}"
@@ -120,10 +128,17 @@ fn layer0_solid_bottom_survives_engraved_voids() {
 fn layer0_plain_plate_unchanged_no_hole_no_pullback() {
     // Control: with no holes the probe loop is a no-op, so output must be
     // byte-identical to the pre-fix generator (measured: n=139, total=3568.4).
-    let world = slice_layer(core::slice::from_ref(&rect(50.0, 50.0, 110.0, 80.0)), 0, 100);
+    let world = slice_layer(
+        core::slice::from_ref(&rect(50.0, 50.0, 110.0, 80.0)),
+        0,
+        100,
+    );
     let (n, total, min, _, _) = bead_len(&world, "Skin::SolidBottom");
     eprintln!("L0 plain SolidBottom: n={n} total={total:.1} min={min:.3}");
-    assert!((130..=150).contains(&n), "plain plate bead count drifted: {n}");
+    assert!(
+        (130..=150).contains(&n),
+        "plain plate bead count drifted: {n}"
+    );
     assert!(
         (3400.0..=3700.0).contains(&total),
         "plain plate skin length drifted: {total:.1}"

@@ -3,9 +3,7 @@
 //! Pure `#![no_std]` math — no GPU, no std, no f64 beyond `vectra_core::math`.
 
 extern crate alloc;
-use tessera_export::estimator::{
-    LayerBeads, PrintEstimator, PrintEstimatorConfig,
-};
+use tessera_export::estimator::{LayerBeads, PrintEstimator, PrintEstimatorConfig};
 use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use vectra_core::math::{sqrt_f64, PI};
 
@@ -51,8 +49,20 @@ fn with_config_rejects_negative_density_by_math_not_panic() {
     let est = PrintEstimator::with_config(c);
     let bead = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
-            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.4, height_mm: 0.2 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.4,
+                height_mm: 0.2,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.4,
+                height_mm: 0.2,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
@@ -185,8 +195,20 @@ fn analytic_very_short_move_is_triangle_not_crash() {
 fn straight_bead(x0: f64, x1: f64, z: f64) -> ExtrusionBeadComponent {
     ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: x0, y: 0.0, z, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: x1, y: 0.0, z, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: x0,
+                y: 0.0,
+                z,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: x1,
+                y: 0.0,
+                z,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
@@ -223,8 +245,20 @@ fn estimate_bead_components_zero_length_bead_is_dropped() {
     let e = PrintEstimator::new();
     let bead = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 5.0, y: 5.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 5.0, y: 5.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 5.0,
+                y: 5.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 5.0,
+                y: 5.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
@@ -253,7 +287,13 @@ fn estimate_bead_components_empty_vertices_is_skipped() {
 fn estimate_bead_components_single_vertex_is_skipped() {
     let e = PrintEstimator::new();
     let bead = ExtrusionBeadComponent {
-        vertices: vec![BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 }],
+        vertices: vec![BeadVertex {
+            x: 0.0,
+            y: 0.0,
+            z: 0.2,
+            width_mm: 0.42,
+            height_mm: 0.20,
+        }],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
     };
@@ -269,10 +309,34 @@ fn estimate_bead_components_closed_loop_adds_closing_segment() {
     let e = PrintEstimator::new();
     let bead = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 0.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 10.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 0.0,
+                y: 10.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: true,
         role_tag: "Perimeter::Outer",
@@ -292,9 +356,27 @@ fn estimate_bead_components_closed_loop_repeated_first_point_does_not_double() {
     // last == first: closing segment is zero-length, dropped
     let bead = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: true,
         role_tag: "Perimeter::Outer",
@@ -333,7 +415,11 @@ fn estimate_beads_empty_layers_returns_zero() {
 fn estimate_beads_single_layer_counts_layer() {
     let e = PrintEstimator::new();
     let bead = straight_bead(0.0, 10.0, 0.2);
-    let r = e.estimate_beads(&[LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![bead] }]);
+    let r = e.estimate_beads(&[LayerBeads {
+        layer_index: 0,
+        z_mm: 0.2,
+        beads: vec![bead],
+    }]);
     assert_eq!(r.layer_count, 1);
 }
 
@@ -342,9 +428,21 @@ fn estimate_beads_multi_layer_counts_layers() {
     let e = PrintEstimator::new();
     let bead = straight_bead(0.0, 10.0, 0.2);
     let layers = vec![
-        LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![bead.clone()] },
-        LayerBeads { layer_index: 1, z_mm: 0.4, beads: vec![bead.clone()] },
-        LayerBeads { layer_index: 2, z_mm: 0.6, beads: vec![] },
+        LayerBeads {
+            layer_index: 0,
+            z_mm: 0.2,
+            beads: vec![bead.clone()],
+        },
+        LayerBeads {
+            layer_index: 1,
+            z_mm: 0.4,
+            beads: vec![bead.clone()],
+        },
+        LayerBeads {
+            layer_index: 2,
+            z_mm: 0.6,
+            beads: vec![],
+        },
     ];
     let r = e.estimate_beads(&layers);
     assert_eq!(r.layer_count, 3);
@@ -355,8 +453,16 @@ fn estimate_beads_z_travel_between_layers_counts_in_time() {
     let e = PrintEstimator::new();
     let bead = straight_bead(0.0, 10.0, 0.2);
     let layers = vec![
-        LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![bead.clone()] },
-        LayerBeads { layer_index: 1, z_mm: 0.4, beads: vec![bead] },
+        LayerBeads {
+            layer_index: 0,
+            z_mm: 0.2,
+            beads: vec![bead.clone()],
+        },
+        LayerBeads {
+            layer_index: 1,
+            z_mm: 0.4,
+            beads: vec![bead],
+        },
     ];
     let r = e.estimate_beads(&layers);
     // second layer starts at z=0.4, first ended at z=0.2 — vertical travel
@@ -369,8 +475,16 @@ fn estimate_beads_zero_travel_between_layers_is_skipped() {
     let bead = straight_bead(0.0, 10.0, 0.2);
     // same z, same start position: no travel
     let layers = vec![
-        LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![bead.clone()] },
-        LayerBeads { layer_index: 1, z_mm: 0.2, beads: vec![bead] },
+        LayerBeads {
+            layer_index: 0,
+            z_mm: 0.2,
+            beads: vec![bead.clone()],
+        },
+        LayerBeads {
+            layer_index: 1,
+            z_mm: 0.2,
+            beads: vec![bead],
+        },
     ];
     let r = e.estimate_beads(&layers);
     assert!(r.total_time_s > 0.0); // still the extrusion time
@@ -389,7 +503,11 @@ fn estimate_from_totals_length_volume_mass_cost_chain() {
     let expected_vol = 1000.0 * e.filament_cross_section_mm2() / 1000.0;
     assert!(approx(r.filament_volume_cm3, expected_vol, 1e-9));
     assert!(approx(r.filament_mass_g, expected_vol * 1.24, 1e-9));
-    assert!(approx(r.filament_cost, (expected_vol * 1.24 / 1000.0) * 20.0, 1e-9));
+    assert!(approx(
+        r.filament_cost,
+        (expected_vol * 1.24 / 1000.0) * 20.0,
+        1e-9
+    ));
     assert_eq!(r.total_time_s, 100.0);
     assert_eq!(r.layer_count, 5);
 }
@@ -429,7 +547,11 @@ fn estimate_straight_line_two_beads_no_junction_loss() {
     let e = PrintEstimator::new();
     let a = straight_bead(0.0, 10.0, 0.2);
     let b = straight_bead(10.0, 20.0, 0.2);
-    let r = e.estimate_beads(&[LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![a, b] }]);
+    let r = e.estimate_beads(&[LayerBeads {
+        layer_index: 0,
+        z_mm: 0.2,
+        beads: vec![a, b],
+    }]);
     assert!(r.total_time_s > 0.0);
     // 20mm extrusion at 150 mm/s nominal, plus accel/decel
     assert!(r.total_time_s < 0.5);
@@ -442,13 +564,29 @@ fn estimate_90_degree_corner_reduces_junction_velocity() {
     let a = straight_bead(0.0, 10.0, 0.2); // +X
     let b = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 10.0, y: 10.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 10.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 10.0,
+                y: 10.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
     }; // +Y
-    let r = e.estimate_beads(&[LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![a, b] }]);
+    let r = e.estimate_beads(&[LayerBeads {
+        layer_index: 0,
+        z_mm: 0.2,
+        beads: vec![a, b],
+    }]);
     assert!(r.total_time_s > 0.0);
     // corner slows the second segment
     assert!(r.total_time_s > 10.0 / 150.0); // more than naive constant-speed
@@ -461,13 +599,29 @@ fn estimate_full_reversal_junction() {
     let a = straight_bead(0.0, 10.0, 0.2); // +X
     let b = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 10.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.42, height_mm: 0.20 },
+            BeadVertex {
+                x: 10.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.42,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
     }; // -X (backtrack)
-    let r = e.estimate_beads(&[LayerBeads { layer_index: 0, z_mm: 0.2, beads: vec![a, b] }]);
+    let r = e.estimate_beads(&[LayerBeads {
+        layer_index: 0,
+        z_mm: 0.2,
+        beads: vec![a, b],
+    }]);
     assert!(r.total_time_s > 0.0);
 }
 
@@ -476,9 +630,17 @@ fn estimate_beads_degenerate_input_never_panics() {
     // Empty, single-segment, zero-length, collinear, reversal — all safe.
     let e = PrintEstimator::new();
     let _ = e.estimate_beads(&[]);
-    let _ = e.estimate_beads(&[LayerBeads { layer_index: 0, z_mm: 0.0, beads: vec![] }]);
+    let _ = e.estimate_beads(&[LayerBeads {
+        layer_index: 0,
+        z_mm: 0.0,
+        beads: vec![],
+    }]);
     let bead = straight_bead(0.0, 0.0, 0.0);
-    let _ = e.estimate_beads(&[LayerBeads { layer_index: 0, z_mm: 0.0, beads: vec![bead] }]);
+    let _ = e.estimate_beads(&[LayerBeads {
+        layer_index: 0,
+        z_mm: 0.0,
+        beads: vec![bead],
+    }]);
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +658,9 @@ fn higher_accel_reduces_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(std::slice::from_ref(&bead)).total_time_s;
+    let ts = slow
+        .estimate_bead_components(std::slice::from_ref(&bead))
+        .total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf <= ts); // more accel => <= time
 }
@@ -512,7 +676,9 @@ fn higher_max_feedrate_reduces_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(std::slice::from_ref(&bead)).total_time_s;
+    let ts = slow
+        .estimate_bead_components(std::slice::from_ref(&bead))
+        .total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf < ts);
 }
@@ -529,12 +695,20 @@ fn travel_feedrate_affects_travel_time_not_extrusion() {
     });
     let a = straight_bead(0.0, 10.0, 0.2);
     let b = straight_bead(100.0, 110.0, 0.2); // 90 mm travel
-    let ts = slow_travel.estimate_bead_components(&[a.clone(), b.clone()]).total_time_s;
-    let tf = fast_travel.estimate_bead_components(&[a.clone(), b.clone()]).total_time_s;
+    let ts = slow_travel
+        .estimate_bead_components(&[a.clone(), b.clone()])
+        .total_time_s;
+    let tf = fast_travel
+        .estimate_bead_components(&[a.clone(), b.clone()])
+        .total_time_s;
     assert!(tf < ts);
     // filament should be identical (travel produces no filament)
-    let es = slow_travel.estimate_bead_components(&[a.clone(), b.clone()]).filament_length_mm;
-    let ef = fast_travel.estimate_bead_components(&[a, b]).filament_length_mm;
+    let es = slow_travel
+        .estimate_bead_components(&[a.clone(), b.clone()])
+        .filament_length_mm;
+    let ef = fast_travel
+        .estimate_bead_components(&[a, b])
+        .filament_length_mm;
     assert!(approx(es, ef, 1e-9));
 }
 
@@ -549,7 +723,9 @@ fn print_feedrate_affects_extrusion_time() {
         ..Default::default()
     });
     let bead = straight_bead(0.0, 100.0, 0.2);
-    let ts = slow.estimate_bead_components(std::slice::from_ref(&bead)).total_time_s;
+    let ts = slow
+        .estimate_bead_components(std::slice::from_ref(&bead))
+        .total_time_s;
     let tf = fast.estimate_bead_components(&[bead]).total_time_s;
     assert!(tf < ts);
 }
@@ -563,8 +739,20 @@ fn estimate_tapered_bead_uses_mean_cross_section() {
     let e = PrintEstimator::new();
     let bead = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.40, height_mm: 0.20 },
-            BeadVertex { x: 100.0, y: 0.0, z: 0.2, width_mm: 0.44, height_mm: 0.22 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.40,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 100.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.44,
+                height_mm: 0.22,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
@@ -582,16 +770,40 @@ fn estimate_wider_bead_consumes_more_filament() {
     let e = PrintEstimator::new();
     let thin = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.20, height_mm: 0.20 },
-            BeadVertex { x: 100.0, y: 0.0, z: 0.2, width_mm: 0.20, height_mm: 0.20 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.20,
+                height_mm: 0.20,
+            },
+            BeadVertex {
+                x: 100.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.20,
+                height_mm: 0.20,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",
     };
     let thick = ExtrusionBeadComponent {
         vertices: vec![
-            BeadVertex { x: 0.0, y: 0.0, z: 0.2, width_mm: 0.80, height_mm: 0.40 },
-            BeadVertex { x: 100.0, y: 0.0, z: 0.2, width_mm: 0.80, height_mm: 0.40 },
+            BeadVertex {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.80,
+                height_mm: 0.40,
+            },
+            BeadVertex {
+                x: 100.0,
+                y: 0.0,
+                z: 0.2,
+                width_mm: 0.80,
+                height_mm: 0.40,
+            },
         ],
         is_closed_loop: false,
         role_tag: "Perimeter::Outer",

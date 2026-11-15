@@ -1,6 +1,8 @@
 //! LLM Agent for task decomposition
 
-use super::models::{WorkItem, DecomposedClaim, DecompositionRequest, DecompositionResponse, ClaimSummary};
+use super::models::{
+    ClaimSummary, DecomposedClaim, DecompositionRequest, DecompositionResponse, WorkItem,
+};
 use anyhow::Result;
 use reqwest::Client;
 use serde_json::json;
@@ -30,16 +32,20 @@ impl LLMAgent {
     pub async fn decompose(&self, item: &WorkItem) -> Result<Vec<DecomposedClaim>> {
         // Get existing claims for context
         let existing_claims = self.get_existing_claims_summary().await?;
-        
+
         let request = DecompositionRequest {
             work_item: item.clone(),
             existing_claims,
         };
 
         let response = self.call_llm(&request).await?;
-        
-        info!("Decomposed work item {} into {} claims", request.work_item.id, response.claims.len());
-        
+
+        info!(
+            "Decomposed work item {} into {} claims",
+            request.work_item.id,
+            response.claims.len()
+        );
+
         Ok(response.claims)
     }
 
@@ -49,9 +55,12 @@ impl LLMAgent {
         Ok(vec![])
     }
 
-    async fn call_llm(&self, request: &crate::models::DecompositionRequest) -> Result<DecompositionResponse> {
+    async fn call_llm(
+        &self,
+        request: &crate::models::DecompositionRequest,
+    ) -> Result<DecompositionResponse> {
         let prompt = self.build_decomposition_prompt(request);
-        
+
         let request_body = json!({
             "model": self.model,
             "messages": [
@@ -69,7 +78,8 @@ impl LLMAgent {
             "format": "json"
         });
 
-        let response = self.client
+        let response = self
+            .client
             .post(format!("{}/chat/completions", self.endpoint))
             .json(&request_body)
             .send()
@@ -81,15 +91,16 @@ impl LLMAgent {
         }
 
         let json: serde_json::Value = response.json().await?;
-        
+
         // Parse response
         let content = json["choices"][0]["message"]["content"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("No content in response"))?;
 
         // Parse JSON from response
-        let decomposition: DecompositionResponse = serde_json::from_str(content)
-            .map_err(|e| anyhow::anyhow!("Failed to parse LLM response: {}\nContent: {}", e, content))?;
+        let decomposition: DecompositionResponse = serde_json::from_str(content).map_err(|e| {
+            anyhow::anyhow!("Failed to parse LLM response: {}\nContent: {}", e, content)
+        })?;
 
         Ok(decomposition)
     }
@@ -161,7 +172,8 @@ Output ONLY valid JSON. No markdown, no extra text.
         let item = &request.work_item;
         let existing = serde_json::to_string_pretty(&request.existing_claims).unwrap_or_default();
 
-        format!(r#"
+        format!(
+            r#"
 WORK ITEM TO DECOMPOSE:
 - ID: {}
 - Title: {}
@@ -175,8 +187,14 @@ EXISTING CLAIMS (for dependency context):
 
 Decompose this work item into atomic, verifiable claims following the exact format specified in the system prompt.
 Return ONLY valid JSON matching the DecompositionResponse schema.
-"#, 
-            item.id, item.title, item.description, item.priority, item.category, 
-            serde_json::to_string(&item.metadata).unwrap_or_default(), existing)
+"#,
+            item.id,
+            item.title,
+            item.description,
+            item.priority,
+            item.category,
+            serde_json::to_string(&item.metadata).unwrap_or_default(),
+            existing
+        )
     }
 }

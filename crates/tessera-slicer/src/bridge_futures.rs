@@ -171,10 +171,7 @@ mod tests {
 
     #[test]
     fn outside_in_five() {
-        assert_eq!(
-            order_outside_in(5).indices,
-            alloc::vec![0, 4, 1, 3, 2]
-        );
+        assert_eq!(order_outside_in(5).indices, alloc::vec![0, 4, 1, 3, 2]);
     }
 
     #[test]
@@ -266,7 +263,10 @@ mod tests {
     #[test]
     fn counterbore_pairs_empty() {
         let empty: alloc::vec::Vec<LipShelf> = alloc::vec::Vec::new();
-        assert_eq!(find_counterbore_pairs(&empty, 5.0, 0.05), alloc::vec::Vec::new());
+        assert_eq!(
+            find_counterbore_pairs(&empty, 5.0, 0.05),
+            alloc::vec::Vec::new()
+        );
     }
 
     #[test]

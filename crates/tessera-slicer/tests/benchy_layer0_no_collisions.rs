@@ -23,8 +23,14 @@ fn ccw(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> bool {
 }
 
 fn segments_intersect(
-    ax: f64, ay: f64, bx: f64, by: f64,
-    cx: f64, cy: f64, dx: f64, dy: f64,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    cx: f64,
+    cy: f64,
+    dx: f64,
+    dy: f64,
 ) -> bool {
     let d_ab = (bx - ax).hypot(by - ay);
     let d_cd = (dx - cx).hypot(dy - cy);
@@ -32,7 +38,8 @@ fn segments_intersect(
         return false;
     }
     let eps = 1e-4;
-    let dist_sq = |x0: f64, y0: f64, x1: f64, y1: f64| (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
+    let dist_sq =
+        |x0: f64, y0: f64, x1: f64, y1: f64| (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
     if dist_sq(ax, ay, cx, cy) < eps
         || dist_sq(ax, ay, dx, dy) < eps
         || dist_sq(bx, by, cx, cy) < eps
@@ -50,7 +57,10 @@ fn cw_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PolygonContour2D {
     let vertices = vec![[x0, y0], [x0, y1], [x1, y1], [x1, y0]];
     let signed_area_mm2 = PolygonContour2D::compute_signed_area(&vertices);
     assert!(signed_area_mm2 < 0.0);
-    PolygonContour2D { vertices, signed_area_mm2 }
+    PolygonContour2D {
+        vertices,
+        signed_area_mm2,
+    }
 }
 
 /// CCW axis-aligned rectangle (positive area = solid outer contour)
@@ -58,7 +68,10 @@ fn ccw_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PolygonContour2D {
     let vertices = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
     let signed_area_mm2 = PolygonContour2D::compute_signed_area(&vertices);
     assert!(signed_area_mm2 > 0.0);
-    PolygonContour2D { vertices, signed_area_mm2 }
+    PolygonContour2D {
+        vertices,
+        signed_area_mm2,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -89,10 +102,8 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
     let segments = horizon.advance_and_slice(&triangles, z);
     let contours = tessera_slicer::mesh_slicer::stitch_segments_topological_fixed_point(&segments);
 
-    let mut pipeline = TesseraStreamingPipeline::new(
-        IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-        215.0,
-    );
+    let mut pipeline =
+        TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
     pipeline.profile = profile;
 
     let (depths, _parents, _) = tessera_slicer::pipeline::classify_contour_nesting(&contours);
@@ -104,7 +115,11 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
             let (rings, _) = tessera_slicer::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset(
                 c, 1, profile.outer_wall_width_mm as f64, efc_shrink_mm
             );
-            eprintln!("Contour {i} (area={:.2}): {} rings generated", c.signed_area_mm2, rings.len());
+            eprintln!(
+                "Contour {i} (area={:.2}): {} rings generated",
+                c.signed_area_mm2,
+                rings.len()
+            );
         }
     }
 
@@ -121,9 +136,13 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
     );
 
     // Test with 0 outset:
-    let (rings8_zero, _) = tessera_slicer::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset(
-        &contours[8], 1, profile.outer_wall_width_mm as f64, 0.0
-    );
+    let (rings8_zero, _) =
+        tessera_slicer::polygon_clipper::generate_multiwall_perimeters_around_hole_with_outset(
+            &contours[8],
+            1,
+            profile.outer_wall_width_mm as f64,
+            0.0,
+        );
     if let Some(r8) = rings8_zero.first() {
         let mut col_zero = 0;
         for (id, meta) in &pipeline.world.perimeters {
@@ -136,7 +155,9 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
                             for bw in 0..r8.vertices.len().saturating_sub(1) {
                                 let b0 = r8.vertices[bw];
                                 let b1 = r8.vertices[bw + 1];
-                                if tessera_slicer::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                                if tessera_slicer::polygon_clipper::segments_intersect_proper(
+                                    s0, s1, b0, b1,
+                                ) {
                                     col_zero += 1;
                                 }
                             }
@@ -160,7 +181,9 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
                         for bw in 0..contours[8].vertices.len().saturating_sub(1) {
                             let b0 = contours[8].vertices[bw];
                             let b1 = contours[8].vertices[bw + 1];
-                            if tessera_slicer::polygon_clipper::segments_intersect_proper(s0, s1, b0, b1) {
+                            if tessera_slicer::polygon_clipper::segments_intersect_proper(
+                                s0, s1, b0, b1,
+                            ) {
                                 col_raw += 1;
                             }
                         }
@@ -176,16 +199,28 @@ fn test_benchy_layer0_all_hole_perimeters_exist() {
         if meta.layer_index == 0 {
             if let Some(bead) = pipeline.world.beads.get(id) {
                 if bead.role_tag.starts_with("Perimeter::Hole") {
-                    hole_beads.push((meta.island_id, bead.role_tag, bead.vertices.len(), bead.vertices[0]));
+                    hole_beads.push((
+                        meta.island_id,
+                        bead.role_tag,
+                        bead.vertices.len(),
+                        bead.vertices[0],
+                    ));
                 }
             }
         }
     }
     eprintln!("Layer 0 hole beads: len={}", hole_beads.len());
     for (island, tag, n, v0) in &hole_beads {
-        eprintln!("  island {}: tag={} n={} v0=({:.2},{:.2})", island, tag, n, v0.x, v0.y);
+        eprintln!(
+            "  island {}: tag={} n={} v0=({:.2},{:.2})",
+            island, tag, n, v0.x, v0.y
+        );
     }
-    assert_eq!(hole_beads.len(), 8, "All 8 characters in 'CT3D.xyz' must have hole perimeters!");
+    assert_eq!(
+        hole_beads.len(),
+        8,
+        "All 8 characters in 'CT3D.xyz' must have hole perimeters!"
+    );
 }
 
 #[test]
@@ -198,10 +233,8 @@ fn layer0_benchy_hull_and_engraved_text_zero_collisions() {
         contours.push(cw_rect(x, 58.0, x + 5.0, 72.0));
     }
 
-    let mut pipeline = TesseraStreamingPipeline::new(
-        IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
-        215.0,
-    );
+    let mut pipeline =
+        TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
     pipeline.profile.adhesion_kind = AdhesionKind::Skirt;
     pipeline.profile.skirt_loops = 2;
 
@@ -235,7 +268,10 @@ fn layer0_benchy_hull_and_engraved_text_zero_collisions() {
         }
     }
 
-    assert!(!segments.is_empty(), "pipeline must produce extrusion segments on layer 0");
+    assert!(
+        !segments.is_empty(),
+        "pipeline must produce extrusion segments on layer 0"
+    );
 
     let mut collisions = 0;
     let mut collision_log = Vec::new();
@@ -260,9 +296,12 @@ fn layer0_benchy_hull_and_engraved_text_zero_collisions() {
             // 2. Hole perimeter crossed by Outer Wall
             // 3. Solid Skin crossed by Outer Wall
             // 4. Skirt crossed by any model perimeters
-            let is_critical = (a_is_hole && b_is_skin) || (b_is_hole && a_is_skin)
-                || (a_is_hole && b_is_outer) || (b_is_hole && a_is_outer)
-                || (a_is_skin && b_is_outer) || (b_is_skin && a_is_outer)
+            let is_critical = (a_is_hole && b_is_skin)
+                || (b_is_hole && a_is_skin)
+                || (a_is_hole && b_is_outer)
+                || (b_is_hole && a_is_outer)
+                || (a_is_skin && b_is_outer)
+                || (b_is_skin && a_is_outer)
                 || (a_is_skirt && (b_is_outer || b_is_hole || b_is_skin))
                 || (b_is_skirt && (a_is_outer || a_is_hole || a_is_skin));
 
@@ -286,7 +325,10 @@ fn layer0_benchy_hull_and_engraved_text_zero_collisions() {
         }
     }
 
-    assert_eq!(collisions, 0, "Layer 0 must have ZERO colliding extrusion lines!");
+    assert_eq!(
+        collisions, 0,
+        "Layer 0 must have ZERO colliding extrusion lines!"
+    );
 }
 
 #[test]
@@ -324,8 +366,13 @@ fn vir_file_layer0_zero_collisions() {
         let mut cx = [0.0f32; 6];
         let mut cy = [0.0f32; 6];
         for k in 0..6 {
-            cx[k] = f32::from_le_bytes(data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap());
-            cy[k] = f32::from_le_bytes(data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4].try_into().unwrap());
+            cx[k] =
+                f32::from_le_bytes(data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap());
+            cy[k] = f32::from_le_bytes(
+                data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
+                    .try_into()
+                    .unwrap(),
+            );
         }
         let area0 = f32::from_le_bytes(data[p_off + 72..p_off + 76].try_into().unwrap());
         let role_code = data[p_off + 101];
@@ -361,5 +408,9 @@ fn vir_file_layer0_zero_collisions() {
         }
     }
 
-    assert_eq!(collisions, 0, "target/benchy.vir Layer 0 has {} critical collisions!", collisions);
+    assert_eq!(
+        collisions, 0,
+        "target/benchy.vir Layer 0 has {} critical collisions!",
+        collisions
+    );
 }

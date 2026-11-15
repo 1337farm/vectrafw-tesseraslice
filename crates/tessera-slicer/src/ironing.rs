@@ -41,7 +41,7 @@ impl IroningConfig {
             flow_ratio: 0.10,                   // 10% low-flow extrusion
             speed_mm_s: 20.0,                   // 20 mm/s ironing feedrate
             raster_angle_rad: PI as f64 * 0.25, // 45 degrees
-            max_time_s_per_mm2: 0.15,          // 0.15 s/mm² time-budget cap
+            max_time_s_per_mm2: 0.15,           // 0.15 s/mm² time-budget cap
         }
     }
 
@@ -219,8 +219,7 @@ impl IroningPass {
         beads: Vec<ExtrusionBeadComponent>,
         area_mm2: f64,
     ) -> Vec<ExtrusionBeadComponent> {
-        let length_budget_mm =
-            self.config.speed_mm_s as f64 * self.config.time_budget_s(area_mm2);
+        let length_budget_mm = self.config.speed_mm_s as f64 * self.config.time_budget_s(area_mm2);
         let mut kept = Vec::new();
         let mut acc_mm = 0.0;
         for bead in beads {

@@ -1,7 +1,7 @@
 //! CLI tool to submit work items to the intake service
 
 use clap::Parser;
-use work_intake::models::{Priority, Category};
+use work_intake::models::{Category, Priority};
 
 #[derive(Parser, Debug)]
 #[command(name = "work_submit", about = "Submit work to the intake queue")]
@@ -75,11 +75,7 @@ async fn main() -> anyhow::Result<()> {
 
     let url = format!("{}/work", args.endpoint.trim_end_matches('/'));
 
-    let response = reqwest::Client::new()
-        .post(&url)
-        .json(&req)
-        .send()
-        .await?;
+    let response = reqwest::Client::new().post(&url).json(&req).send().await?;
 
     if !response.status().is_success() {
         let error = response.text().await?;
@@ -91,7 +87,10 @@ async fn main() -> anyhow::Result<()> {
     if args.format == "json" {
         println!("{}", serde_json::to_string_pretty(&response)?);
     } else {
-        println!("Submitted work item: {} ({})", response.id, response.message);
+        println!(
+            "Submitted work item: {} ({})",
+            response.id, response.message
+        );
     }
 
     Ok(())

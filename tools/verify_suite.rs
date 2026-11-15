@@ -64,12 +64,10 @@ fn needs_compile(src: &Path, bin: &Path) -> bool {
         return true;
     }
     match (fs::metadata(src), fs::metadata(bin)) {
-        (Ok(s_meta), Ok(b_meta)) => {
-            match (s_meta.modified(), b_meta.modified()) {
-                (Ok(s_time), Ok(b_time)) => s_time > b_time,
-                _ => true,
-            }
-        }
+        (Ok(s_meta), Ok(b_meta)) => match (s_meta.modified(), b_meta.modified()) {
+            (Ok(s_time), Ok(b_time)) => s_time > b_time,
+            _ => true,
+        },
         _ => true,
     }
 }
@@ -145,7 +143,11 @@ fn run_command_env(
 }
 
 fn record_step(results: &Mutex<Vec<StepResult>>, order: usize, label: String, duration: f64) {
-    results.lock().unwrap().push(StepResult { order, label, duration });
+    results.lock().unwrap().push(StepResult {
+        order,
+        label,
+        duration,
+    });
 }
 
 fn handle_failure(step_name: &str, stdout: &str, stderr: &str) -> ! {
@@ -167,7 +169,10 @@ fn handle_failure(step_name: &str, stdout: &str, stderr: &str) -> ! {
         println!("  {}", line);
     }
     println!("-----------------------------------------------");
-    println!("RESULT: FAILED at step '{}' (see target/logs/verify_suite.log)", step_name);
+    println!(
+        "RESULT: FAILED at step '{}' (see target/logs/verify_suite.log)",
+        step_name
+    );
     std::process::exit(1);
 }
 
@@ -202,7 +207,9 @@ fn main() {
                 println!("Options:");
                 println!("  --lib     (legacy) lib tests now run in the default release batch");
                 println!("  --slice   Re-slice 3d_benchy.stl before running Print Guardian");
-                println!("  --smoke   Run headless browser smoke tests (node tools/smoke_viewer.cjs)");
+                println!(
+                    "  --smoke   Run headless browser smoke tests (node tools/smoke_viewer.cjs)"
+                );
                 println!("  --all     Run full suite (enables --lib and --smoke)");
                 println!("  -h, --help Display this help");
                 return;
@@ -245,7 +252,10 @@ fn main() {
         std::thread::spawn(move || {
             let perf_fixture = "tests/fixtures/3d_benchy.stl";
             if !Path::new(perf_fixture).exists() {
-                println!("Note: perf regression gate skipped ({} missing).", perf_fixture);
+                println!(
+                    "Note: perf regression gate skipped ({} missing).",
+                    perf_fixture
+                );
                 return;
             }
             let build_res = run_command_env(
@@ -281,7 +291,8 @@ fn main() {
             );
             match run_res {
                 Ok(out) if out.success => {
-                    let label = "[PASS] perf_regression_baseline (3d_benchy stages + wall)".to_string();
+                    let label =
+                        "[PASS] perf_regression_baseline (3d_benchy stages + wall)".to_string();
                     println!("{:<50} ({:.2}s)", label, out.duration);
                     record_step(&results, 7, label, out.duration);
                 }
@@ -303,7 +314,11 @@ fn main() {
             );
             match build_res {
                 Ok(out) if out.success => {}
-                Ok(out) => handle_failure("cargo build --release -p vectra-cli", &out.stdout, &out.stderr),
+                Ok(out) => handle_failure(
+                    "cargo build --release -p vectra-cli",
+                    &out.stdout,
+                    &out.stderr,
+                ),
                 Err(e) => handle_failure("cargo build --release -p vectra-cli", "", &e.to_string()),
             }
         }
@@ -338,7 +353,12 @@ fn main() {
     if needs_compile(pg_src, pg_bin) {
         let compile_res = run_command(
             "rustc",
-            &["-O", "tools/print_guardian.rs", "-o", "tools/print_guardian"],
+            &[
+                "-O",
+                "tools/print_guardian.rs",
+                "-o",
+                "tools/print_guardian",
+            ],
             &log,
             "rustc -O tools/print_guardian.rs -o tools/print_guardian",
         );
@@ -364,7 +384,11 @@ fn main() {
                     .unwrap_or_else(|| "316".to_string());
                 let collisions = extract_pattern(&out.stdout, "Critical Collisions:", "\n")
                     .unwrap_or_else(|| "0".to_string());
-                let desc = format!("({} layers, {} collisions)", layers.trim(), collisions.trim());
+                let desc = format!(
+                    "({} layers, {} collisions)",
+                    layers.trim(),
+                    collisions.trim()
+                );
                 let label = format!("[PASS] print_guardian {}", desc);
                 println!("{:<50} ({:.2}s)", label, out.duration);
                 record_step(&results, 1, label, out.duration);
@@ -403,11 +427,22 @@ fn main() {
                     Ok(out) if out.success => {
                         viewer_dur += out.duration;
                     }
-                    Ok(out) => handle_failure(&format!("viewer_unit_test: {}", test_name), &out.stdout, &out.stderr),
-                    Err(e) => handle_failure(&format!("viewer_unit_test: {}", test_name), "", &e.to_string()),
+                    Ok(out) => handle_failure(
+                        &format!("viewer_unit_test: {}", test_name),
+                        &out.stdout,
+                        &out.stderr,
+                    ),
+                    Err(e) => handle_failure(
+                        &format!("viewer_unit_test: {}", test_name),
+                        "",
+                        &e.to_string(),
+                    ),
                 }
             }
-            let label = format!("[PASS] viewer_unit_tests ({}/{} suites)", total_viewer_tests, total_viewer_tests);
+            let label = format!(
+                "[PASS] viewer_unit_tests ({}/{} suites)",
+                total_viewer_tests, total_viewer_tests
+            );
             println!("{:<50} ({:.2}s)", label, viewer_dur);
             record_step(&results, 2, label, viewer_dur);
 
@@ -422,7 +457,11 @@ fn main() {
                 Ok(out) if out.success => {
                     let passed_count = extract_pattern(&out.stdout, "--- ", " passed")
                         .unwrap_or_else(|| "16".to_string());
-                    let label = format!("[PASS] hil_refs_test ({}/{} checks)", passed_count.trim(), passed_count.trim());
+                    let label = format!(
+                        "[PASS] hil_refs_test ({}/{} checks)",
+                        passed_count.trim(),
+                        passed_count.trim()
+                    );
                     println!("{:<50} ({:.2}s)", label, out.duration);
                     record_step(&results, 3, label, out.duration);
                 }
@@ -452,7 +491,10 @@ fn main() {
                 }
                 Ok(out) => handle_failure("lean_formal_specification", &out.stdout, &out.stderr),
                 Err(e) => {
-                    println!("Note: `lean` not available ({}); skipping formal compilation step.", e);
+                    println!(
+                        "Note: `lean` not available ({}); skipping formal compilation step.",
+                        e
+                    );
                 }
             }
         })

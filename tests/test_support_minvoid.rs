@@ -171,10 +171,7 @@ fn workspace_root() -> PathBuf {
 /// Run a command with piped stdout/stderr drained on background threads
 /// (avoids pipe-buffer deadlock on chatty `cargo run` stderr) and a hard
 /// wall-clock timeout. Returns `(timed_out, exit_code_or_minus_1, stdout, stderr)`.
-fn run_with_timeout(
-    cmd: &mut Command,
-    timeout: Duration,
-) -> (bool, i64, String, String) {
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> (bool, i64, String, String) {
     use std::thread;
 
     let mut child = cmd
@@ -251,12 +248,19 @@ fn support_audit_cube_reports_no_inside_solid_with_min_void_filter() {
         .arg("1.0")
         .current_dir(&root);
 
-    let (timed_out, code, stdout, stderr) =
-        run_with_timeout(&mut cmd, Duration::from_secs(120));
+    let (timed_out, code, stdout, stderr) = run_with_timeout(&mut cmd, Duration::from_secs(120));
 
     // Always surface the audit line on failure / --nocapture.
     println!("--- support_audit stdout ---\n{stdout}");
-    let stderr_tail: String = stderr.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    let stderr_tail: String = stderr
+        .lines()
+        .rev()
+        .take(20)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
     println!("--- support_audit stderr (last 20 lines) ---\n{stderr_tail}");
 
     assert!(

@@ -14,18 +14,14 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tessera_slicer::{
     ingest_vault::QuantizedTriangleMicron,
-    intent_solver::{IntentVector},
+    intent_solver::IntentVector,
     mesh_slicer::{
-        stitch_segments_topological_fixed_point,
-        ActiveSweepPlaneHorizon, PolygonContour2D,
+        stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
     },
     pipeline::{LayerInfillSpec, TesseraStreamingPipeline},
     polygon_clipper::point_in_polygon_vertices,
 };
-use vectra_core::{
-    math::sqrt_f64,
-    vectra_ir::VectraIrQuinticSplinePacket,
-};
+use vectra_core::{math::sqrt_f64, vectra_ir::VectraIrQuinticSplinePacket};
 
 /// Role codes, mirroring the table in `crates/tessera-export/src/vir_container.rs`.
 #[allow(dead_code)]
@@ -116,13 +112,13 @@ pub enum Severity {
 /// A detected improvement where our slicer does something better than standard
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum ImprovementType {
-    PrintableOverhang,      // Wave overhangs without supports
-    OptimizedBridging,      // Better bridge path than standard
-    SupportFin,             // Anti-warp fins that help
-    BrickStacking,          // Interlocking perimeters (role 12)
-    AdaptiveLayer,          // Variable layer height
-    IroningQuality,         // Better top surface
-    CoolingOptimization,    // Dynamic fan control
+    PrintableOverhang,   // Wave overhangs without supports
+    OptimizedBridging,   // Better bridge path than standard
+    SupportFin,          // Anti-warp fins that help
+    BrickStacking,       // Interlocking perimeters (role 12)
+    AdaptiveLayer,       // Variable layer height
+    IroningQuality,      // Better top surface
+    CoolingOptimization, // Dynamic fan control
 }
 
 /// A detected improvement where our slicer does something better than standard
@@ -205,14 +201,20 @@ impl SliceAnalyzer {
     ) -> Self {
         let pipeline = TesseraStreamingPipeline::new(intent, base_nozzle_temp_c);
         triangles.sort_unstable_by_key(|t| t.z_min_um());
-        
-        let z_min = triangles.iter().map(|t| t.z_min_um() as f64 * 0.001).fold(f64::INFINITY, |a, b| a.min(b));
-        let z_max = triangles.iter().map(|t| t.z_max_um() as f64 * 0.001).fold(f64::NEG_INFINITY, |a, b| a.max(b));
+
+        let z_min = triangles
+            .iter()
+            .map(|t| t.z_min_um() as f64 * 0.001)
+            .fold(f64::INFINITY, |a, b| a.min(b));
+        let z_max = triangles
+            .iter()
+            .map(|t| t.z_max_um() as f64 * 0.001)
+            .fold(f64::NEG_INFINITY, |a, b| a.max(b));
         let h = pipeline.profile.layer_height_mm as f64;
         let total = ((z_max - z_min).max(h) / h).ceil().max(1.0) as u32;
-        
+
         let horizon = ActiveSweepPlaneHorizon::new();
-        
+
         Self {
             triangles,
             our_pipeline: pipeline,
@@ -225,7 +227,7 @@ impl SliceAnalyzer {
             horizon,
         }
     }
-    
+
     pub fn with_prusa_adapter(mut self, adapter: Box<dyn PrusaSlicerAdapter>) -> Self {
         self.prusa_adapter = Some(adapter);
         self
@@ -240,7 +242,7 @@ impl SliceAnalyzer {
     /// Run full analysis against ground truth mesh
     pub fn analyze(&mut self) -> Result<Vec<LayerAnalysis>, Box<dyn std::error::Error>> {
         let mut results = Vec::with_capacity(self.total_layers as usize);
-        
+
         // Load Prusa data if adapter available
         let prusa_data = if let Some(ref adapter) = self.prusa_adapter {
             let path = self
@@ -251,35 +253,37 @@ impl SliceAnalyzer {
         } else {
             None
         };
-        
+
         for layer_idx in 0..self.total_layers {
             let z_layer = self.z_min_mm + (layer_idx as f64 + 1.0) * self.layer_height_mm;
-            
+
             // Get true cross-section from mesh (GROUND TRUTH)
             let segments = self.horizon.advance_and_slice(&self.triangles, z_layer);
             let contours = stitch_segments_topological_fixed_point(&segments);
             let true_area = self.compute_true_area(&contours);
-            
+
             // Slice with our pipeline
             let our_layer_pkts = if !contours.is_empty() {
-                self.our_pipeline.execute_full_layer_with_infill_and_supports(
-                    &contours,
-                    &self.triangles,
-                    layer_idx,
-                    self.total_layers,
-                    LayerInfillSpec {
-                        pattern: self.our_pipeline.profile.infill_pattern,
-                        density: self.our_pipeline.profile.infill_density,
-                        feedrate_mm_s: 120.0,
-                    },
-                )
+                self.our_pipeline
+                    .execute_full_layer_with_infill_and_supports(
+                        &contours,
+                        &self.triangles,
+                        layer_idx,
+                        self.total_layers,
+                        LayerInfillSpec {
+                            pattern: self.our_pipeline.profile.infill_pattern,
+                            density: self.our_pipeline.profile.infill_density,
+                            feedrate_mm_s: 120.0,
+                        },
+                    )
             } else {
                 Vec::new()
             };
-            
+
             // Analyze our output
-            let our_analysis = self.analyze_layer_packets(&our_layer_pkts, z_layer, layer_idx, true_area);
-            
+            let our_analysis =
+                self.analyze_layer_packets(&our_layer_pkts, z_layer, layer_idx, true_area);
+
             // Analyze Prusa output if available
             let prusa_analysis = prusa_data
                 .as_ref()
@@ -299,17 +303,17 @@ impl SliceAnalyzer {
                 deviations: Vec::new(),
                 improvements: Vec::new(),
             };
-            
+
             // Cross-compare against GROUND TRUTH
             self.detect_deviations(&mut layer_result);
             self.detect_improvements(&mut layer_result);
-            
+
             results.push(layer_result);
         }
-        
+
         Ok(results)
     }
-    
+
     fn compute_true_area(&self, contours: &[PolygonContour2D]) -> f64 {
         contours
             .iter()
@@ -319,16 +323,24 @@ impl SliceAnalyzer {
                     .iter()
                     .enumerate()
                     .filter(|(j, other)| {
-                        *j != i && contour.vertices.iter().all(|v| point_in_polygon_vertices(v[0], v[1], &other.vertices))
+                        *j != i
+                            && contour
+                                .vertices
+                                .iter()
+                                .all(|v| point_in_polygon_vertices(v[0], v[1], &other.vertices))
                     })
                     .count();
                 let magnitude = contour.signed_area_mm2.abs();
-                if depth.is_multiple_of(2) { magnitude } else { -magnitude }
+                if depth.is_multiple_of(2) {
+                    magnitude
+                } else {
+                    -magnitude
+                }
             })
             .sum::<f64>()
             .abs()
     }
-    
+
     fn analyze_layer_packets(
         &self,
         packets: &[VectraIrQuinticSplinePacket],
@@ -338,7 +350,7 @@ impl SliceAnalyzer {
     ) -> PacketAnalysis {
         let mut deposited = 0.0;
         let mut roles: BTreeMap<u8, RoleStats> = BTreeMap::new();
-        
+
         for pkt in packets {
             let role = pkt.reserved_pad;
             // Arc length: sample the quintic at 8 segments (not the p(0)->p(1) chord).
@@ -352,15 +364,17 @@ impl SliceAnalyzer {
                 len += sqrt_f64(dx * dx + dy * dy + dz * dz);
                 prev = p;
             }
-            
+
             let area0 = pkt.area_poly[0] as f64;
             let area1 = area0 + pkt.area_poly[1] as f64;
             let bead_area = 0.5 * (area0 + area1);
-            if bead_area <= 1e-6 { continue; }
-            
+            if bead_area <= 1e-6 {
+                continue;
+            }
+
             let width = bead_area / self.layer_height_mm;
             deposited += len * width;
-            
+
             let stats = roles.entry(role).or_default();
             stats.total_length_mm += len;
             stats.bead_count += 1;
@@ -369,14 +383,18 @@ impl SliceAnalyzer {
             stats.min_width_mm = stats.min_width_mm.min(width);
             stats.max_width_mm = stats.max_width_mm.max(width);
         }
-        
+
         PacketAnalysis {
             deposited_area: deposited,
-            coverage: if true_area > 0.0 { deposited / true_area } else { 0.0 },
+            coverage: if true_area > 0.0 {
+                deposited / true_area
+            } else {
+                0.0
+            },
             roles,
         }
     }
-    
+
     fn analyze_prusa_layer(
         &self,
         prusa_data: &PrusaSliceData,
@@ -387,15 +405,16 @@ impl SliceAnalyzer {
         let prusa_layer = prusa_data.layers.iter().find(|l| l.layer_idx == layer_idx);
         let mut deposited = 0.0;
         let mut roles: BTreeMap<u8, RoleStats> = BTreeMap::new();
-        
+
         if let Some(layer) = prusa_layer {
             for ext in &layer.extrusions {
-                let len = ((ext.end[0] - ext.start[0]).powi(2) 
+                let len = ((ext.end[0] - ext.start[0]).powi(2)
                     + (ext.end[1] - ext.start[1]).powi(2)
-                    + (ext.end[2] - ext.start[2]).powi(2)).sqrt();
-                
+                    + (ext.end[2] - ext.start[2]).powi(2))
+                .sqrt();
+
                 deposited += len * ext.width_mm;
-                
+
                 let stats = roles.entry(ext.role).or_default();
                 stats.total_length_mm += len;
                 stats.bead_count += 1;
@@ -405,14 +424,18 @@ impl SliceAnalyzer {
                 stats.max_width_mm = stats.max_width_mm.max(ext.width_mm);
             }
         }
-        
+
         PacketAnalysis {
             deposited_area: deposited,
-            coverage: if true_area > 0.0 { deposited / true_area } else { 0.0 },
+            coverage: if true_area > 0.0 {
+                deposited / true_area
+            } else {
+                0.0
+            },
             roles,
         }
     }
-    
+
     fn detect_deviations(&self, layer: &mut LayerAnalysis) {
         // Over-extrusion vs GROUND TRUTH
         if layer.our_coverage > 1.2 {
@@ -420,7 +443,10 @@ impl SliceAnalyzer {
                 deviation_type: DeviationType::OverExtrusion,
                 severity: Severity::Critical,
                 location_mm: [0.0, 0.0, layer.z_mm],
-                description: format!("Layer coverage {:.1}% - severe over-extrusion vs ground truth", layer.our_coverage * 100.0),
+                description: format!(
+                    "Layer coverage {:.1}% - severe over-extrusion vs ground truth",
+                    layer.our_coverage * 100.0
+                ),
                 our_value: layer.our_coverage,
                 true_value: 1.0,
                 prusa_value: layer.prusa_coverage,
@@ -430,20 +456,26 @@ impl SliceAnalyzer {
                 deviation_type: DeviationType::OverExtrusion,
                 severity: Severity::Warning,
                 location_mm: [0.0, 0.0, layer.z_mm],
-                description: format!("Layer coverage {:.1}% - mild over-extrusion vs ground truth", layer.our_coverage * 100.0),
+                description: format!(
+                    "Layer coverage {:.1}% - mild over-extrusion vs ground truth",
+                    layer.our_coverage * 100.0
+                ),
                 our_value: layer.our_coverage,
                 true_value: 1.0,
                 prusa_value: layer.prusa_coverage,
             });
         }
-        
+
         // Under-extrusion vs GROUND TRUTH
         if layer.our_coverage < 0.85 {
             layer.deviations.push(GeometryDeviation {
                 deviation_type: DeviationType::UnderExtrusion,
                 severity: Severity::Critical,
                 location_mm: [0.0, 0.0, layer.z_mm],
-                description: format!("Layer coverage {:.1}% - severe under-extrusion vs ground truth", layer.our_coverage * 100.0),
+                description: format!(
+                    "Layer coverage {:.1}% - severe under-extrusion vs ground truth",
+                    layer.our_coverage * 100.0
+                ),
                 our_value: layer.our_coverage,
                 true_value: 1.0,
                 prusa_value: layer.prusa_coverage,
@@ -453,20 +485,27 @@ impl SliceAnalyzer {
                 deviation_type: DeviationType::UnderExtrusion,
                 severity: Severity::Warning,
                 location_mm: [0.0, 0.0, layer.z_mm],
-                description: format!("Layer coverage {:.1}% - mild under-extrusion vs ground truth", layer.our_coverage * 100.0),
+                description: format!(
+                    "Layer coverage {:.1}% - mild under-extrusion vs ground truth",
+                    layer.our_coverage * 100.0
+                ),
                 our_value: layer.our_coverage,
                 true_value: 1.0,
                 prusa_value: layer.prusa_coverage,
             });
         }
-        
+
         // Compare to Prusa if available (SECONDARY comparison)
         if let Some(prusa_cov) = layer.prusa_coverage {
             let diff = (layer.our_coverage - prusa_cov).abs();
             if diff > 0.15 {
                 layer.deviations.push(GeometryDeviation {
                     deviation_type: DeviationType::WallMisalignment,
-                    severity: if diff > 0.3 { Severity::Critical } else { Severity::Warning },
+                    severity: if diff > 0.3 {
+                        Severity::Critical
+                    } else {
+                        Severity::Warning
+                    },
                     location_mm: [0.0, 0.0, layer.z_mm],
                     description: format!("Coverage diff vs Prusa: {:.1}%", diff * 100.0),
                     our_value: layer.our_coverage,
@@ -475,12 +514,16 @@ impl SliceAnalyzer {
                 });
             }
         }
-        
+
         // Missing skin on solid layers. The old `skin_area > 0.0` guard excluded
         // exactly the missing-skin case, so flag any solid layer (bottom AND top)
         // whose skin covers less than 30% of the true layer area.
         if layer.true_area_mm2 > 0.0 {
-            let skin_area = layer.our_roles.get(&role::SKIN).map(|s| s.total_area_mm2).unwrap_or(0.0);
+            let skin_area = layer
+                .our_roles
+                .get(&role::SKIN)
+                .map(|s| s.total_area_mm2)
+                .unwrap_or(0.0);
             let skin_ratio = skin_area / layer.true_area_mm2;
             let solid_bottom = self.our_pipeline.profile.solid_layers_bottom as u32;
             let solid_top = self.our_pipeline.profile.solid_layers_top as u32;
@@ -496,8 +539,12 @@ impl SliceAnalyzer {
                     deviation_type: DeviationType::SkinGap,
                     severity: Severity::Warning,
                     location_mm: [0.0, 0.0, layer.z_mm],
-                    description: format!("{} solid layer (idx {}) skin only {:.0}% of layer area",
-                        zone, layer.layer_idx, skin_ratio * 100.0),
+                    description: format!(
+                        "{} solid layer (idx {}) skin only {:.0}% of layer area",
+                        zone,
+                        layer.layer_idx,
+                        skin_ratio * 100.0
+                    ),
                     our_value: skin_ratio,
                     true_value: 1.0,
                     prusa_value: None,
@@ -505,7 +552,7 @@ impl SliceAnalyzer {
             }
         }
     }
-    
+
     fn detect_improvements(&self, layer: &mut LayerAnalysis) {
         // 1. Printable Overhang Detection (bridge paths where Prusa uses supports).
         //    Only fires when we actually emit bridge beads (role 5) AND Prusa
@@ -522,7 +569,10 @@ impl SliceAnalyzer {
                     confidence: 0.85,
                     layer_idx: layer.layer_idx,
                     location_mm: [0.0, 0.0, layer.z_mm],
-                    description: format!("Our slicer generates {:.1}mm of bridge paths without supports", bridge_len),
+                    description: format!(
+                        "Our slicer generates {:.1}mm of bridge paths without supports",
+                        bridge_len
+                    ),
                     evidence: vec![
                         "Bridging enabled in profile".to_string(),
                         format!("Bridge length: {:.1}mm", bridge_len),
@@ -576,40 +626,58 @@ impl SliceAnalyzer {
             ],
         });
     }
-    
+
     /// Generate a comprehensive report
     pub fn generate_report(&self, results: &[LayerAnalysis]) -> String {
         let mut report = String::new();
-        
+
         report.push_str("# Statistical Slice Analysis Report (vs Ground Truth Mesh)\n\n");
         report.push_str(&format!("Total layers: {}\n", results.len()));
         report.push_str(&format!("Layer height: {:.3}mm\n", self.layer_height_mm));
-        report.push_str(&format!("Z range: {:.3} - {:.3}mm\n\n", self.z_min_mm, self.z_max_mm));
-        
+        report.push_str(&format!(
+            "Z range: {:.3} - {:.3}mm\n\n",
+            self.z_min_mm, self.z_max_mm
+        ));
+
         // Summary statistics
-        let avg_our_cov = results.iter().map(|l| l.our_coverage).sum::<f64>() / results.len() as f64;
-        let avg_prusa_cov = results.iter().filter_map(|l| l.prusa_coverage).sum::<f64>() 
-            / results.iter().filter(|l| l.prusa_coverage.is_some()).count().max(1) as f64;
-        
-        report.push_str(&format!("Average our coverage: {:.1}%\n", avg_our_cov * 100.0));
+        let avg_our_cov =
+            results.iter().map(|l| l.our_coverage).sum::<f64>() / results.len() as f64;
+        let avg_prusa_cov = results.iter().filter_map(|l| l.prusa_coverage).sum::<f64>()
+            / results
+                .iter()
+                .filter(|l| l.prusa_coverage.is_some())
+                .count()
+                .max(1) as f64;
+
+        report.push_str(&format!(
+            "Average our coverage: {:.1}%\n",
+            avg_our_cov * 100.0
+        ));
         if results.iter().any(|l| l.prusa_coverage.is_some()) {
-            report.push_str(&format!("Average Prusa coverage: {:.1}%\n", avg_prusa_cov * 100.0));
+            report.push_str(&format!(
+                "Average Prusa coverage: {:.1}%\n",
+                avg_prusa_cov * 100.0
+            ));
         }
-        
+
         // Deviation summary
         let total_devs: usize = results.iter().map(|l| l.deviations.len()).sum();
-        let critical_devs: usize = results.iter()
+        let critical_devs: usize = results
+            .iter()
             .flat_map(|l| &l.deviations)
             .filter(|d| d.severity == Severity::Critical)
             .count();
-        let warning_devs: usize = results.iter()
+        let warning_devs: usize = results
+            .iter()
             .flat_map(|l| &l.deviations)
             .filter(|d| d.severity == Severity::Warning)
             .count();
-        
-        report.push_str(&format!("\nTotal deviations from ground truth: {} (Critical: {}, Warning: {})\n", 
-            total_devs, critical_devs, warning_devs));
-        
+
+        report.push_str(&format!(
+            "\nTotal deviations from ground truth: {} (Critical: {}, Warning: {})\n",
+            total_devs, critical_devs, warning_devs
+        ));
+
         // Improvement summary
         let total_improvements: usize = results.iter().map(|l| l.improvements.len()).sum();
         let mut imp_by_type: BTreeMap<ImprovementType, usize> = BTreeMap::new();
@@ -618,53 +686,75 @@ impl SliceAnalyzer {
                 *imp_by_type.entry(imp.improvement_type.clone()).or_default() += 1;
             }
         }
-        
-        report.push_str(&format!("\nTotal improvements detected: {}\n", total_improvements));
+
+        report.push_str(&format!(
+            "\nTotal improvements detected: {}\n",
+            total_improvements
+        ));
         for (imp_type, count) in imp_by_type {
             report.push_str(&format!("  {:?}: {} layers\n", imp_type, count));
         }
-        
+
         // Per-layer detail
         report.push_str("\n## Per-Layer Detail (vs Ground Truth Mesh)\n\n");
         for layer in results {
-            report.push_str(&format!("### Layer {} (z={:.3}mm)\n", layer.layer_idx, layer.z_mm));
+            report.push_str(&format!(
+                "### Layer {} (z={:.3}mm)\n",
+                layer.layer_idx, layer.z_mm
+            ));
             report.push_str(&format!("- True area: {:.2} mm²\n", layer.true_area_mm2));
-            report.push_str(&format!("- Our deposited: {:.2} mm² (coverage: {:.1}%)\n", 
-                layer.our_deposited_mm2, layer.our_coverage * 100.0));
+            report.push_str(&format!(
+                "- Our deposited: {:.2} mm² (coverage: {:.1}%)\n",
+                layer.our_deposited_mm2,
+                layer.our_coverage * 100.0
+            ));
             if let Some(prusa_dep) = layer.prusa_deposited_mm2 {
-                report.push_str(&format!("- Prusa deposited: {:.2} mm² (coverage: {:.1}%)\n", 
-                    prusa_dep, layer.prusa_coverage.unwrap() * 100.0));
+                report.push_str(&format!(
+                    "- Prusa deposited: {:.2} mm² (coverage: {:.1}%)\n",
+                    prusa_dep,
+                    layer.prusa_coverage.unwrap() * 100.0
+                ));
             }
-            
+
             if !layer.deviations.is_empty() {
                 report.push_str("- **Deviations from ground truth**:\n");
                 for dev in &layer.deviations {
-                    report.push_str(&format!("  - [{:?}] {:?}: {}\n", dev.severity, dev.deviation_type, dev.description));
+                    report.push_str(&format!(
+                        "  - [{:?}] {:?}: {}\n",
+                        dev.severity, dev.deviation_type, dev.description
+                    ));
                 }
             }
-            
+
             if !layer.improvements.is_empty() {
                 report.push_str("- **Improvements over standard slicers**:\n");
                 for imp in &layer.improvements {
-                    report.push_str(&format!("  - [{:.0}%] {:?}: {}\n", imp.confidence * 100.0, imp.improvement_type, imp.description));
+                    report.push_str(&format!(
+                        "  - [{:.0}%] {:?}: {}\n",
+                        imp.confidence * 100.0,
+                        imp.improvement_type,
+                        imp.description
+                    ));
                 }
             }
-            
+
             report.push('\n');
         }
-        
+
         report
     }
-    
+
     /// Export to CSV for further analysis
     pub fn export_csv(&self, results: &[LayerAnalysis], path: &Path) -> std::io::Result<()> {
         let file = File::create(path)?;
         let mut writer = BufWriter::new(file);
-        
+
         writeln!(writer, "layer_idx,z_mm,true_area_mm2,our_deposited_mm2,our_coverage,prusa_deposited_mm2,prusa_coverage,deviations_count,improvements_count")?;
-        
+
         for layer in results {
-            writeln!(writer, "{},{:.3},{:.2},{:.2},{:.4},{:.2},{:.4},{},{}",
+            writeln!(
+                writer,
+                "{},{:.3},{:.2},{:.2},{:.4},{:.2},{:.4},{},{}",
                 layer.layer_idx,
                 layer.z_mm,
                 layer.true_area_mm2,
@@ -676,7 +766,7 @@ impl SliceAnalyzer {
                 layer.improvements.len()
             )?;
         }
-        
+
         Ok(())
     }
 }
@@ -696,7 +786,11 @@ impl GcodeAdapter {
             role::OUTER_WALL
         } else if t.contains("INNER") {
             role::INNER_WALL
-        } else if t.contains("SKIN") || t.contains("TOP") || t.contains("BOTTOM") || t.contains("SOLID") {
+        } else if t.contains("SKIN")
+            || t.contains("TOP")
+            || t.contains("BOTTOM")
+            || t.contains("SOLID")
+        {
             role::SKIN
         } else if t.contains("INFILL") || t.contains("FILL") {
             role::INFILL
@@ -847,7 +941,9 @@ impl PrusaSlicerAdapter for GcodeAdapter {
 }
 
 /// Load STL triangles using vectra_cli's STL parser
-fn load_stl_triangles_internal(path: &Path) -> Result<Vec<QuantizedTriangleMicron>, Box<dyn std::error::Error>> {
+fn load_stl_triangles_internal(
+    path: &Path,
+) -> Result<Vec<QuantizedTriangleMicron>, Box<dyn std::error::Error>> {
     let (triangles, _offset) = vectra_cli::ingest_and_autocenter_mesh_from_path(path)?;
     Ok(triangles)
 }
@@ -855,7 +951,7 @@ fn load_stl_triangles_internal(path: &Path) -> Result<Vec<QuantizedTriangleMicro
 /// CLI entry point
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    
+
     let stl_path = if args.len() > 1 {
         PathBuf::from(&args[1])
     } else {
@@ -891,21 +987,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Running statistical analysis against ground truth mesh...");
     let results = analyzer.analyze()?;
-    
+
     println!("Analysis complete. {} layers analyzed.", results.len());
-    
+
     // Generate report
     let report = analyzer.generate_report(&results);
     println!("\n{}", report);
-    
+
     // Save CSV
     analyzer.export_csv(&results, Path::new("slice_analysis.csv"))?;
     println!("\nCSV exported to slice_analysis.csv");
-    
+
     // Save JSON
     let json = serde_json::to_string_pretty(&results)?;
     std::fs::write("slice_analysis.json", json)?;
     println!("JSON exported to slice_analysis.json");
-    
+
     Ok(())
 }

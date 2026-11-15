@@ -219,43 +219,43 @@ pub fn encode_layer_entry(entry: &VirLayerEntry) -> [u8; VIR_LAYER_ENTRY_SIZE] {
 /// (108-byte payload + 24-byte zero padding). Shared by `VirWriter` and the
 /// streaming file writer.
 pub fn encode_packet_record(pkt: &VectraIrQuinticSplinePacket) -> [u8; VIR_PACKET_RECORD_SIZE] {
-        let mut buf = [0u8; VIR_PACKET_RECORD_SIZE];
-        let mut offset = 0;
+    let mut buf = [0u8; VIR_PACKET_RECORD_SIZE];
+    let mut offset = 0;
 
-        for &v in &pkt.poly_x {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
-            offset += 4;
-        }
-        for &v in &pkt.poly_y {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
-            offset += 4;
-        }
-        for &v in &pkt.poly_z {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
-            offset += 4;
-        }
-        for &v in &pkt.area_poly {
-            buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
-            offset += 4;
-        }
+    for &v in &pkt.poly_x {
+        buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+        offset += 4;
+    }
+    for &v in &pkt.poly_y {
+        buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+        offset += 4;
+    }
+    for &v in &pkt.poly_z {
+        buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+        offset += 4;
+    }
+    for &v in &pkt.area_poly {
+        buf[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+        offset += 4;
+    }
 
-        buf[offset..offset + 4].copy_from_slice(&pkt.duration_ticks.to_le_bytes());
-        offset += 4;
-        buf[offset..offset + 4].copy_from_slice(&pkt.target_extruder_mm.to_le_bytes());
-        offset += 4;
-        buf[offset..offset + 4].copy_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
-        offset += 4;
-        buf[offset] = pkt.part_fan_pwm;
-        buf[offset + 1] = pkt.reserved_pad;
-        offset += 2;
-        buf[offset..offset + 2].copy_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
-        offset += 2;
-        buf[offset..offset + 4].copy_from_slice(&pkt.crc32c.to_le_bytes());
-        offset += 4;
+    buf[offset..offset + 4].copy_from_slice(&pkt.duration_ticks.to_le_bytes());
+    offset += 4;
+    buf[offset..offset + 4].copy_from_slice(&pkt.target_extruder_mm.to_le_bytes());
+    offset += 4;
+    buf[offset..offset + 4].copy_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
+    offset += 4;
+    buf[offset] = pkt.part_fan_pwm;
+    buf[offset + 1] = pkt.reserved_pad;
+    offset += 2;
+    buf[offset..offset + 2].copy_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
+    offset += 2;
+    buf[offset..offset + 4].copy_from_slice(&pkt.crc32c.to_le_bytes());
+    offset += 4;
 
-        assert_eq!(offset, VIR_PACKET_PAYLOAD_SIZE);
-        // Bytes 108..132 remain zero padding
-        buf
+    assert_eq!(offset, VIR_PACKET_PAYLOAD_SIZE);
+    // Bytes 108..132 remain zero padding
+    buf
 }
 
 /// Zero-copy reader and validator for indexed `.vir` binary containers.
@@ -754,7 +754,11 @@ impl<'a> VirStreamContainerReader<'a> {
     ) -> Result<VirSegmentPacket128, VirError> {
         let entry = self.layer_entry(layer).ok_or(VirError::InvalidLayerIndex)?;
         let offset = entry.seek_segment_offset(segment_id, 128);
-        if offset.checked_add(128).map(|e| e > self.data.len() as u64).unwrap_or(true) {
+        if offset
+            .checked_add(128)
+            .map(|e| e > self.data.len() as u64)
+            .unwrap_or(true)
+        {
             return Err(VirError::PacketIndexOutOfBounds);
         }
         let offset = offset as usize;
@@ -852,6 +856,10 @@ mod cli01_security_tests {
         let crc = vectra_core::math::crc32c(&buf[0..60]);
         buf[60..64].copy_from_slice(&crc.to_le_bytes());
         let r = VirStreamContainerReader::open(&buf);
-        assert!(matches!(r, Err(VirError::Truncated)), "got {:?}", r.map(|_| ()));
+        assert!(
+            matches!(r, Err(VirError::Truncated)),
+            "got {:?}",
+            r.map(|_| ())
+        );
     }
 }

@@ -5,8 +5,8 @@
 extern crate alloc;
 
 pub mod api_server;
-pub mod bounded_alloc;
 pub mod boot;
+pub mod bounded_alloc;
 pub mod ccu_uart;
 pub mod dsp_msgbox;
 pub mod event_log;
@@ -819,10 +819,7 @@ mod tests {
         assert!(resp11.contains("Control Success"));
         let (act12, resp12) = server.handle_command("~M601 S1\r\n");
         assert_eq!(act12, FlashforgeAction::None);
-        assert_eq!(
-            resp12,
-            "CMD M601 Received.\r\nControl Failed.\r\n"
-        );
+        assert_eq!(resp12, "CMD M601 Received.\r\nControl Failed.\r\n");
         assert!(server.control_locked);
     }
 

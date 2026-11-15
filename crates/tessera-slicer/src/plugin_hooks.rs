@@ -165,7 +165,9 @@ impl SlicerPluginHook for MonotonicSurfaceFinishingPlugin {
                 for (id, meta) in &world.perimeters {
                     if meta.layer_index == ctx.layer_index {
                         if let Some(bead) = world.beads.get_mut(id) {
-                            if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
+                            if bead.role_tag == "Skin::TopSurface"
+                                || bead.role_tag == "Skin::MonotonicTop"
+                            {
                                 self.top_surfaces_tuned += 1;
                                 // Slightly increase cooling fan to lock in monotonic sheen
                                 ctx.part_fan_pwm = ctx.part_fan_pwm.max(200);
@@ -175,7 +177,8 @@ impl SlicerPluginHook for MonotonicSurfaceFinishingPlugin {
                 }
             } else {
                 for bead in world.beads.values_mut() {
-                    if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop" {
+                    if bead.role_tag == "Skin::TopSurface" || bead.role_tag == "Skin::MonotonicTop"
+                    {
                         self.top_surfaces_tuned += 1;
                         // Slightly increase cooling fan to lock in monotonic sheen
                         ctx.part_fan_pwm = ctx.part_fan_pwm.max(200);

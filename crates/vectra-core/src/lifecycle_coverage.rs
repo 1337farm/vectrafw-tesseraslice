@@ -4,9 +4,7 @@
 #![allow(clippy::assertions_on_constants)]
 
 extern crate alloc;
-use vectra_core::lifecycle::{
-    LifecycleExtension, FirmwarePluginHook, HookPhase, HNil, HCons,
-};
+use vectra_core::lifecycle::{FirmwarePluginHook, HCons, HNil, HookPhase, LifecycleExtension};
 
 // ---------------------------------------------------------------------------
 // LifecycleExtension — concrete extensions for testing

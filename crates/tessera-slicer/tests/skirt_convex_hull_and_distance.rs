@@ -27,8 +27,8 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
             [100.0, 0.0],
             [100.0, 100.0],
             [70.0, 100.0],
-            [70.0, 20.0],  // Deep concave corner
-            [30.0, 20.0],  // Deep concave corner
+            [70.0, 20.0], // Deep concave corner
+            [30.0, 20.0], // Deep concave corner
             [30.0, 100.0],
             [0.0, 100.0],
         ],
@@ -50,7 +50,10 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
         assert!(bead.is_closed_loop);
         assert_eq!(bead.role_tag, "Adhesion::Skirt");
         let n = bead.vertices.len();
-        assert!(n >= 4, "closed polygon needs at least 4 vertices (3 + closing)");
+        assert!(
+            n >= 4,
+            "closed polygon needs at least 4 vertices (3 + closing)"
+        );
 
         // Invariant 1: Smooth rubber band (strictly convex hull)
         // All adjacent edge turns must have non-negative 2D cross product.
@@ -62,7 +65,9 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
             assert!(
                 cp >= -1e-4,
                 "skirt loop {} is concave at vertex {}: cross product = {}",
-                loop_idx, i + 1, cp
+                loop_idx,
+                i + 1,
+                cp
             );
         }
 
@@ -73,7 +78,9 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
                 assert!(
                     v.y > 95.0 || v.y < -3.0,
                     "skirt loop {} dipped into the concave slot at ({:.2}, {:.2})",
-                    loop_idx, v.x, v.y
+                    loop_idx,
+                    v.x,
+                    v.y
                 );
             }
         }
@@ -85,7 +92,9 @@ fn skirt_smooth_rubber_band_ignores_concave_angles() {
             assert!(
                 dist >= 3.99,
                 "skirt vertex at ({:.2}, {:.2}) too close to part: {:.3} mm < 4.0 mm",
-                v.x, v.y, dist
+                v.x,
+                v.y,
+                dist
             );
         }
     }

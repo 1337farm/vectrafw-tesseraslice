@@ -1,6 +1,6 @@
 //! HTTP API routes
 
-use super::models::{SubmitWorkResponse, QueueStatusResponse};
+use super::models::{QueueStatusResponse, SubmitWorkResponse};
 use super::queue::WorkQueue;
 use axum::{
     extract::State,
@@ -45,9 +45,15 @@ pub async fn submit_work(
     }))
 }
 
-pub async fn get_queue_status(axum::extract::State(state): axum::extract::State<Arc<AppState>>) -> Result<axum::response::Json<QueueStatusResponse>, StatusCode> {
-    let stats = state.queue.get_stats().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    
+pub async fn get_queue_status(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+) -> Result<axum::response::Json<QueueStatusResponse>, StatusCode> {
+    let stats = state
+        .queue
+        .get_stats()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     Ok(axum::response::Json(QueueStatusResponse {
         pending: stats.pending,
         processing: stats.processing,

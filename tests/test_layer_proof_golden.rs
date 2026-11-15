@@ -27,12 +27,18 @@ fn single_proof_round_trips_with_exact_substrings() {
         census_mode: 0,
     }];
     let json = encode_proof_json(&proofs);
-    assert!(json.contains("\"layer\":0"), "missing layer substring: {json}");
+    assert!(
+        json.contains("\"layer\":0"),
+        "missing layer substring: {json}"
+    );
     assert!(
         json.contains("\"z_top\":0.200000"),
         "missing z_top substring: {json}"
     );
-    assert!(json.contains("\"mode\":0"), "missing mode substring: {json}");
+    assert!(
+        json.contains("\"mode\":0"),
+        "missing mode substring: {json}"
+    );
     assert_eq!(decode_proof_count(&json), 1);
 }
 

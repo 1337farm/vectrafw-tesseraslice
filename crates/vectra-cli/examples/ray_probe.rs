@@ -58,12 +58,30 @@ struct RayDir {
 impl RayDir {
     fn parse(s: &str) -> Option<Self> {
         match s {
-            "+x" => Some(RayDir { axis: Axis::X, sign: 1.0 }),
-            "-x" => Some(RayDir { axis: Axis::X, sign: -1.0 }),
-            "+y" => Some(RayDir { axis: Axis::Y, sign: 1.0 }),
-            "-y" => Some(RayDir { axis: Axis::Y, sign: -1.0 }),
-            "+z" => Some(RayDir { axis: Axis::Z, sign: 1.0 }),
-            "-z" => Some(RayDir { axis: Axis::Z, sign: -1.0 }),
+            "+x" => Some(RayDir {
+                axis: Axis::X,
+                sign: 1.0,
+            }),
+            "-x" => Some(RayDir {
+                axis: Axis::X,
+                sign: -1.0,
+            }),
+            "+y" => Some(RayDir {
+                axis: Axis::Y,
+                sign: 1.0,
+            }),
+            "-y" => Some(RayDir {
+                axis: Axis::Y,
+                sign: -1.0,
+            }),
+            "+z" => Some(RayDir {
+                axis: Axis::Z,
+                sign: 1.0,
+            }),
+            "-z" => Some(RayDir {
+                axis: Axis::Z,
+                sign: -1.0,
+            }),
             _ => None,
         }
     }
@@ -139,7 +157,12 @@ impl TriProj {
             pmax[0] = pmax[0].max(q[0]);
             pmax[1] = pmax[1].max(q[1]);
         }
-        Self { v, area2, pmin, pmax }
+        Self {
+            v,
+            area2,
+            pmin,
+            pmax,
+        }
     }
 }
 
@@ -362,11 +385,7 @@ fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
-        let q = [
-            a[0] + v * ab[0],
-            a[1] + v * ab[1],
-            a[2] + v * ab[2],
-        ];
+        let q = [a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2]];
         let dx = p[0] - q[0];
         let dy = p[1] - q[1];
         let dz = p[2] - q[2];
@@ -384,11 +403,7 @@ fn point_tri_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
-        let q = [
-            a[0] + w * ac[0],
-            a[1] + w * ac[1],
-            a[2] + w * ac[2],
-        ];
+        let q = [a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2]];
         let dx = p[0] - q[0];
         let dy = p[1] - q[1];
         let dz = p[2] - q[2];
@@ -450,8 +465,8 @@ fn mesh_dist(tris: &[TriProj], grid: &Grid3, p: [f64; 3]) -> f64 {
                     {
                         continue;
                     }
-                    for &ti in
-                        &grid.cells[(iz as usize * grid.n[1] + iy as usize) * grid.n[0] + ix as usize]
+                    for &ti in &grid.cells
+                        [(iz as usize * grid.n[1] + iy as usize) * grid.n[0] + ix as usize]
                     {
                         if seen[ti as usize] {
                             continue;
@@ -480,14 +495,18 @@ fn usage() -> &'static str {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut positional: Vec<String> = Vec::new();
-    let mut dir = RayDir { axis: Axis::Z, sign: 1.0 };
+    let mut dir = RayDir {
+        axis: Axis::Z,
+        sign: 1.0,
+    };
     let mut column = false;
     let mut dist = false;
     let mut dir_given = false;
     let mut stl_path: Option<String> = None;
     let mut pending_dir = false;
     for a in args.by_ref() {
-        if pending_dir {            dir = RayDir::parse(&a).unwrap_or_else(|| {
+        if pending_dir {
+            dir = RayDir::parse(&a).unwrap_or_else(|| {
                 eprintln!("{}", usage());
                 std::process::exit(2);
             });
@@ -538,7 +557,10 @@ fn main() {
         std::process::exit(2);
     }
     if column {
-        dir = RayDir { axis: Axis::Z, sign: -1.0 };
+        dir = RayDir {
+            axis: Axis::Z,
+            sign: -1.0,
+        };
     }
 
     let stl_bytes = std::fs::read(&stl_path).expect("read STL");
@@ -592,7 +614,11 @@ fn main() {
 
     let top_clear = bb_max[2] + 1.0;
     // 3D grid for --dist mode (built lazily: benchy-scale memory).
-    let grid3 = if dist { Some(Grid3::build(&tris)) } else { None };
+    let grid3 = if dist {
+        Some(Grid3::build(&tris))
+    } else {
+        None
+    };
     for line in &lines {
         let nums: Vec<f64> = line
             .split([',', ' ', '\t'])
@@ -604,7 +630,8 @@ fn main() {
                 })
             })
             .collect();
-        if column {            if nums.len() != 2 {
+        if column {
+            if nums.len() != 2 {
                 eprintln!("--column wants `x,y` per query, got {line:?}");
                 std::process::exit(2);
             }

@@ -315,7 +315,8 @@ pub fn segments_intersect_proper(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [
         return false;
     }
 
-    let dist_sq = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+    let dist_sq =
+        |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
     if dist_sq(a1, b1) < 1e-8
         || dist_sq(a1, b2) < 1e-8
         || dist_sq(a2, b1) < 1e-8
@@ -585,10 +586,20 @@ impl PolygonEdgeBands {
                         band.push(i as u32);
                     }
                 }
-                return Self { edges, band_min_y: min_y, band_h, bands };
+                return Self {
+                    edges,
+                    band_min_y: min_y,
+                    band_h,
+                    bands,
+                };
             }
         }
-        Self { edges, band_min_y: 0.0, band_h: 1.0, bands: Vec::new() }
+        Self {
+            edges,
+            band_min_y: 0.0,
+            band_h: 1.0,
+            bands: Vec::new(),
+        }
     }
 
     #[inline]
@@ -632,7 +643,8 @@ fn contain_ring_vertices(
     let base_bands = PolygonEdgeBands::new(&base.vertices);
     for v in &poly.vertices {
         if let Some([min_x, min_y, max_x, max_y]) = bb {
-            if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS {
+            if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS
+            {
                 if !want_inside {
                     kept.push(*v);
                 }
@@ -657,7 +669,10 @@ fn contain_ring_vertices(
         vertices: kept.clone(),
         signed_area_mm2: 0.0,
     });
-    Some(PolygonContour2D { vertices: kept, signed_area_mm2: area })
+    Some(PolygonContour2D {
+        vertices: kept,
+        signed_area_mm2: area,
+    })
 }
 
 /// Removes sub-resolution hairpin reversals from a closed contour: vertex B is
@@ -689,9 +704,7 @@ fn remove_hairpin_reversals(vertices: &[[f64; 2]]) -> Vec<[f64; 2]> {
             let bc = [c[0] - b[0], c[1] - b[1]];
             let lab2 = ab[0] * ab[0] + ab[1] * ab[1];
             let lbc2 = bc[0] * bc[0] + bc[1] * bc[1];
-            if lab2 < HAIRPIN_MAX_MM * HAIRPIN_MAX_MM
-                || lbc2 < HAIRPIN_MAX_MM * HAIRPIN_MAX_MM
-            {
+            if lab2 < HAIRPIN_MAX_MM * HAIRPIN_MAX_MM || lbc2 < HAIRPIN_MAX_MM * HAIRPIN_MAX_MM {
                 // At least one micro edge: check for doubling back.
                 if ab[0] * bc[0] + ab[1] * bc[1] < 0.0 {
                     removed += 1;
@@ -744,7 +757,10 @@ pub fn generate_multiwall_perimeters(
     let cleaned_base = {
         let v = remove_hairpin_reversals(&base_contour.vertices);
         if v.len() >= 3 {
-            PolygonContour2D { vertices: v, signed_area_mm2: base_contour.signed_area_mm2 }
+            PolygonContour2D {
+                vertices: v,
+                signed_area_mm2: base_contour.signed_area_mm2,
+            }
         } else {
             base_contour.clone()
         }
@@ -782,8 +798,6 @@ pub fn generate_multiwall_perimeters(
                 Some(clean) => perimeters.push(clean),
                 None => break,
             }
-
-
         } else {
             break;
         }
@@ -872,7 +886,9 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
             };
             // Heuristic: if next boundary would exceed 5x original area (void growing too large), stop
             let next_outermost_offset = ((k + 1) as f64) * wall_width_mm + outset;
-            if let Some(next_boundary) = offset_polygon_contour(base_contour, next_outermost_offset, 2.5) {
+            if let Some(next_boundary) =
+                offset_polygon_contour(base_contour, next_outermost_offset, 2.5)
+            {
                 let next_area = polygon_signed_area_mm2(&next_boundary).abs();
                 if next_area > orig_area * HOLE_MAX_AREA_RATIO {
                     perimeters.push(poly);
@@ -1272,7 +1288,10 @@ pub fn convex_hull_2d(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     pts.sort_by(|a, b| {
         a[0].partial_cmp(&b[0])
             .unwrap_or(core::cmp::Ordering::Equal)
-            .then_with(|| a[1].partial_cmp(&b[1]).unwrap_or(core::cmp::Ordering::Equal))
+            .then_with(|| {
+                a[1].partial_cmp(&b[1])
+                    .unwrap_or(core::cmp::Ordering::Equal)
+            })
     });
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
     if pts.len() <= 2 {
@@ -1512,7 +1531,12 @@ mod tests {
             signed_area_mm2: 0.16,
         };
         let (rings, _) = generate_multiwall_perimeters(&dot, 2, 0.42);
-        assert_eq!(rings.len(), 1, "dot must keep its outer wall, got {:?}", rings.len());
+        assert_eq!(
+            rings.len(),
+            1,
+            "dot must keep its outer wall, got {:?}",
+            rings.len()
+        );
         let ring = &rings[0];
         assert!(ring.vertices.len() >= 3);
         // ring stays inside the dot contour
@@ -1532,8 +1556,16 @@ mod tests {
         let (rings, _) = generate_multiwall_perimeters(&dot, 2, 0.42);
         assert_eq!(rings.len(), 2, "2 mm island must keep outer+inner walls");
         // outer ring closer to the boundary than the inner ring
-        let d0 = min_dist_sq_to_polygon_boundary(rings[0].vertices[0][0], rings[0].vertices[0][1], &dot.vertices);
-        let d1 = min_dist_sq_to_polygon_boundary(rings[1].vertices[0][0], rings[1].vertices[0][1], &dot.vertices);
+        let d0 = min_dist_sq_to_polygon_boundary(
+            rings[0].vertices[0][0],
+            rings[0].vertices[0][1],
+            &dot.vertices,
+        );
+        let d1 = min_dist_sq_to_polygon_boundary(
+            rings[1].vertices[0][0],
+            rings[1].vertices[0][1],
+            &dot.vertices,
+        );
         assert!(d0 < d1);
     }
 
@@ -1551,9 +1583,17 @@ mod tests {
         // Debug: print what offset generate_multiwall_perimeters uses
         let (rings, _) = generate_multiwall_perimeters(&square, 1, 0.42);
         if let Some(ring) = rings.first() {
-            let min_v = ring.vertices.iter().map(|v| v[0]).fold(f64::INFINITY, f64::min);
+            let min_v = ring
+                .vertices
+                .iter()
+                .map(|v| v[0])
+                .fold(f64::INFINITY, f64::min);
             // No EFC in this direct call: wall centerline at 0.5*0.42 = 0.21 inward from x=0
-            assert!((min_v - 0.21).abs() < 1e-6, "wall ring min_x = {:.4}, expected ~0.21", min_v);
+            assert!(
+                (min_v - 0.21).abs() < 1e-6,
+                "wall ring min_x = {:.4}, expected ~0.21",
+                min_v
+            );
         }
         let square = PolygonContour2D {
             vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
@@ -1567,7 +1607,8 @@ mod tests {
             assert!(
                 v[0] >= 0.0 && v[0] <= 10.0 && v[1] >= 0.0 && v[1] <= 10.0,
                 "EFC vertex ({:.4},{:.4}) outside original square",
-                v[0], v[1]
+                v[0],
+                v[1]
             );
         }
 
@@ -1583,14 +1624,19 @@ mod tests {
             assert!(
                 inside || d2 <= 1e-8,
                 "wall vertex ({:.4},{:.4}) outside original square (d={:.6})",
-                v[0], v[1], d2.sqrt()
+                v[0],
+                v[1],
+                d2.sqrt()
             );
         }
 
         // Wall centerline should be at least 0.15 mm inside (EFC) on all sides
         for v in &ring.vertices {
-            assert!(v[0] >= 0.14, "wall vertex x={:.4} < 0.14 (EFC+shrink+wall/2)",
-                v[0]);
+            assert!(
+                v[0] >= 0.14,
+                "wall vertex x={:.4} < 0.14 (EFC+shrink+wall/2)",
+                v[0]
+            );
             assert!(v[0] <= 9.86, "wall vertex x={:.4} > 9.86", v[0]);
             assert!(v[1] >= 0.14, "wall vertex y={:.4} < 0.14", v[1]);
             assert!(v[1] <= 9.86, "wall vertex y={:.4} > 9.86", v[1]);
@@ -1602,166 +1648,166 @@ mod tests {
     /// across the boundary. Using the full loop avoids artificial closures.
     fn l25_zigzag_loop() -> Vec<[f64; 2]> {
         vec![
-                    [82.8857, 100.4752],
-                    [83.1383, 100.4322],
-                    [83.7158, 100.3753],
-                    [85.2477, 100.2258],
-                    [85.9645, 100.1562],
-                    [87.3982, 100.0187],
-                    [89.0929, 99.8545],
-                    [89.9228, 99.7728],
-                    [92.2180, 99.5495],
-                    [93.0478, 99.4688],
-                    [95.3460, 99.2455],
-                    [97.6470, 99.0221],
-                    [98.4790, 98.9393],
-                    [100.7889, 98.7131],
-                    [101.6251, 98.6313],
-                    [103.9468, 98.4021],
-                    [104.7883, 98.3172],
-                    [105.9521, 98.1997],
-                    [107.2747, 98.0666],
-                    [108.7667, 97.9402],
-                    [110.2349, 97.9042],
-                    [111.6512, 97.9593],
-                    [113.0704, 98.1025],
-                    [114.4845, 98.3348],
-                    [115.8847, 98.6550],
-                    [117.2679, 99.0662],
-                    [118.6260, 99.5624],
-                    [119.9004, 100.1233],
-                    [121.2165, 100.7993],
-                    [122.4637, 101.5504],
-                    [123.6584, 102.3782],
-                    [124.8010, 103.2789],
-                    [125.8837, 104.2512],
-                    [126.9013, 105.2949],
-                    [127.8469, 106.3957],
-                    [128.7204, 107.5559],
-                    [129.5170, 108.7642],
-                    [129.8960, 109.4160],
-                    [130.0215, 109.8800],
-                    [129.9893, 110.2994],
-                    [129.8527, 110.6699],
-                    [129.0736, 111.9258],
-                    [128.2174, 113.1313],
-                    [127.2972, 114.2574],
-                    [126.3089, 115.3270],
-                    [125.2522, 116.3286],
-                    [124.1349, 117.2587],
-                    [122.9581, 118.1193],
-                    [121.7293, 118.8998],
-                    [120.4565, 119.6003],
-                    [119.1183, 120.2309],
-                    [117.7690, 120.7608],
-                    [116.3957, 121.2016],
-                    [114.9994, 121.5555],
-                    [113.5882, 121.8203],
-                    [112.1720, 121.9971],
-                    [110.7488, 122.0820],
-                    [109.3336, 122.0817],
-                    [107.8755, 121.9882],
-                    [106.3904, 121.8417],
-                    [105.2238, 121.7242],
-                    [104.8003, 121.6817],
-                    [102.4787, 121.4525],
-                    [101.6371, 121.3687],
-                    [99.3273, 121.1424],
-                    [98.4910, 121.0596],
-                    [96.1870, 120.8333],
-                    [95.3540, 120.7516],
-                    [94.5230, 120.6699],
-                    [92.2249, 120.4465],
-                    [91.3950, 120.3659],
-                    [89.0969, 120.1455],
-                    [87.4022, 119.9792],
-                    [85.9685, 119.8398],
-                    [85.2498, 119.7702],
-                    [83.7158, 119.6207],
-                    [83.0157, 119.5497],
-                    [82.6345, 119.4452],
-                    [82.1921, 119.1896],
-                    [81.8676, 118.8496],
-                    [81.6487, 118.4548],
-                    [81.5370, 118.0470],
-                    [81.5104, 117.7100],
-                    [81.5120, 117.0000],
-                    [81.4029, 117.0000],
-                    [81.4025, 116.3852],
-                    [81.4030, 114.8930],
-                    [81.4025, 114.6457],
-                    [81.4025, 114.6509],
-                    [81.4027, 114.5592],
-                    [81.4027, 114.5625],
-                    [81.4040, 114.4320],
-                    [81.5120, 114.4000],
-                    [81.5120, 113.7760],
-                    [81.4027, 113.6707],
-                    [81.4025, 113.6095],
-                    [81.4025, 113.6131],
-                    [81.4028, 113.3640],
-                    [81.4028, 113.3683],
-                    [81.4010, 113.2560],
-                    [81.4025, 113.2605],
-                    [81.4013, 113.2360],
-                    [81.4027, 113.2400],
-                    [81.4030, 113.0565],
-                    [81.4030, 113.0590],
-                    [81.4040, 112.9360],
-                    [81.5128, 112.8812],
-                    [81.5100, 112.0540],
-                    [81.4020, 111.9520],
-                    [81.4021, 111.5341],
-                    [81.4021, 111.5404],
-                    [81.4040, 111.2560],
-                    [81.5128, 111.2012],
-                    [81.5120, 110.5280],
-                    [81.4040, 110.3960],
-                    [81.4040, 109.6080],
-                    [81.5120, 109.5000],
-                    [81.5120, 108.8160],
-                    [81.4040, 108.7800],
-                    [81.4020, 108.4160],
-                    [81.5107, 108.3880],
-                    [81.5094, 108.3741],
-                    [81.5098, 108.3742],
-                    [81.5116, 108.3592],
-                    [81.5104, 108.3596],
-                    [81.5120, 108.2560],
-                    [81.4040, 108.2240],
-                    [81.4020, 107.6100],
-                    [81.5107, 107.5827],
-                    [81.5120, 107.4480],
-                    [81.4040, 107.4200],
-                    [81.4030, 107.3215],
-                    [81.4030, 107.3250],
-                    [81.4040, 106.8680],
-                    [81.5105, 106.7665],
-                    [81.5120, 106.2680],
-                    [81.4020, 106.2360],
-                    [81.4040, 105.9440],
-                    [81.5107, 105.9147],
-                    [81.5120, 105.7840],
-                    [81.4040, 105.7520],
-                    [81.4020, 105.1400],
-                    [81.5107, 105.1107],
-                    [81.5093, 105.0533],
-                    [81.5093, 105.0547],
-                    [81.5120, 104.9760],
-                    [81.4040, 104.9480],
-                    [81.4030, 104.3080],
-                    [81.5097, 104.3214],
-                    [81.5101, 104.1033],
-                    [81.4029, 104.0895],
-                    [81.4035, 103.0000],
-                    [81.5104, 103.0000],
-                    [81.5148, 102.1547],
-                    [81.5731, 101.7802],
-                    [81.7034, 101.4232],
-                    [81.9965, 100.9885],
-                    [82.3657, 100.6873],
-                    [82.6735, 100.5391],
-                    [82.8857, 100.4752],
+            [82.8857, 100.4752],
+            [83.1383, 100.4322],
+            [83.7158, 100.3753],
+            [85.2477, 100.2258],
+            [85.9645, 100.1562],
+            [87.3982, 100.0187],
+            [89.0929, 99.8545],
+            [89.9228, 99.7728],
+            [92.2180, 99.5495],
+            [93.0478, 99.4688],
+            [95.3460, 99.2455],
+            [97.6470, 99.0221],
+            [98.4790, 98.9393],
+            [100.7889, 98.7131],
+            [101.6251, 98.6313],
+            [103.9468, 98.4021],
+            [104.7883, 98.3172],
+            [105.9521, 98.1997],
+            [107.2747, 98.0666],
+            [108.7667, 97.9402],
+            [110.2349, 97.9042],
+            [111.6512, 97.9593],
+            [113.0704, 98.1025],
+            [114.4845, 98.3348],
+            [115.8847, 98.6550],
+            [117.2679, 99.0662],
+            [118.6260, 99.5624],
+            [119.9004, 100.1233],
+            [121.2165, 100.7993],
+            [122.4637, 101.5504],
+            [123.6584, 102.3782],
+            [124.8010, 103.2789],
+            [125.8837, 104.2512],
+            [126.9013, 105.2949],
+            [127.8469, 106.3957],
+            [128.7204, 107.5559],
+            [129.5170, 108.7642],
+            [129.8960, 109.4160],
+            [130.0215, 109.8800],
+            [129.9893, 110.2994],
+            [129.8527, 110.6699],
+            [129.0736, 111.9258],
+            [128.2174, 113.1313],
+            [127.2972, 114.2574],
+            [126.3089, 115.3270],
+            [125.2522, 116.3286],
+            [124.1349, 117.2587],
+            [122.9581, 118.1193],
+            [121.7293, 118.8998],
+            [120.4565, 119.6003],
+            [119.1183, 120.2309],
+            [117.7690, 120.7608],
+            [116.3957, 121.2016],
+            [114.9994, 121.5555],
+            [113.5882, 121.8203],
+            [112.1720, 121.9971],
+            [110.7488, 122.0820],
+            [109.3336, 122.0817],
+            [107.8755, 121.9882],
+            [106.3904, 121.8417],
+            [105.2238, 121.7242],
+            [104.8003, 121.6817],
+            [102.4787, 121.4525],
+            [101.6371, 121.3687],
+            [99.3273, 121.1424],
+            [98.4910, 121.0596],
+            [96.1870, 120.8333],
+            [95.3540, 120.7516],
+            [94.5230, 120.6699],
+            [92.2249, 120.4465],
+            [91.3950, 120.3659],
+            [89.0969, 120.1455],
+            [87.4022, 119.9792],
+            [85.9685, 119.8398],
+            [85.2498, 119.7702],
+            [83.7158, 119.6207],
+            [83.0157, 119.5497],
+            [82.6345, 119.4452],
+            [82.1921, 119.1896],
+            [81.8676, 118.8496],
+            [81.6487, 118.4548],
+            [81.5370, 118.0470],
+            [81.5104, 117.7100],
+            [81.5120, 117.0000],
+            [81.4029, 117.0000],
+            [81.4025, 116.3852],
+            [81.4030, 114.8930],
+            [81.4025, 114.6457],
+            [81.4025, 114.6509],
+            [81.4027, 114.5592],
+            [81.4027, 114.5625],
+            [81.4040, 114.4320],
+            [81.5120, 114.4000],
+            [81.5120, 113.7760],
+            [81.4027, 113.6707],
+            [81.4025, 113.6095],
+            [81.4025, 113.6131],
+            [81.4028, 113.3640],
+            [81.4028, 113.3683],
+            [81.4010, 113.2560],
+            [81.4025, 113.2605],
+            [81.4013, 113.2360],
+            [81.4027, 113.2400],
+            [81.4030, 113.0565],
+            [81.4030, 113.0590],
+            [81.4040, 112.9360],
+            [81.5128, 112.8812],
+            [81.5100, 112.0540],
+            [81.4020, 111.9520],
+            [81.4021, 111.5341],
+            [81.4021, 111.5404],
+            [81.4040, 111.2560],
+            [81.5128, 111.2012],
+            [81.5120, 110.5280],
+            [81.4040, 110.3960],
+            [81.4040, 109.6080],
+            [81.5120, 109.5000],
+            [81.5120, 108.8160],
+            [81.4040, 108.7800],
+            [81.4020, 108.4160],
+            [81.5107, 108.3880],
+            [81.5094, 108.3741],
+            [81.5098, 108.3742],
+            [81.5116, 108.3592],
+            [81.5104, 108.3596],
+            [81.5120, 108.2560],
+            [81.4040, 108.2240],
+            [81.4020, 107.6100],
+            [81.5107, 107.5827],
+            [81.5120, 107.4480],
+            [81.4040, 107.4200],
+            [81.4030, 107.3215],
+            [81.4030, 107.3250],
+            [81.4040, 106.8680],
+            [81.5105, 106.7665],
+            [81.5120, 106.2680],
+            [81.4020, 106.2360],
+            [81.4040, 105.9440],
+            [81.5107, 105.9147],
+            [81.5120, 105.7840],
+            [81.4040, 105.7520],
+            [81.4020, 105.1400],
+            [81.5107, 105.1107],
+            [81.5093, 105.0533],
+            [81.5093, 105.0547],
+            [81.5120, 104.9760],
+            [81.4040, 104.9480],
+            [81.4030, 104.3080],
+            [81.5097, 104.3214],
+            [81.5101, 104.1033],
+            [81.4029, 104.0895],
+            [81.4035, 103.0000],
+            [81.5104, 103.0000],
+            [81.5148, 102.1547],
+            [81.5731, 101.7802],
+            [81.7034, 101.4232],
+            [81.9965, 100.9885],
+            [82.3657, 100.6873],
+            [82.6735, 100.5391],
+            [82.8857, 100.4752],
         ]
     }
 
@@ -1809,7 +1855,10 @@ mod tests {
             vertices: verts.clone(),
             signed_area_mm2: 0.0,
         });
-        let hull = PolygonContour2D { vertices: verts, signed_area_mm2: area };
+        let hull = PolygonContour2D {
+            vertices: verts,
+            signed_area_mm2: area,
+        };
         assert!(area > 0.0, "test loop must be CCW like the stitcher output");
         let (rings, _) = generate_multiwall_perimeters(&hull, 4, 0.42);
         assert_eq!(rings.len(), 4, "zigzag must not cost wall rings");
@@ -1844,8 +1893,7 @@ mod tests {
             ],
             signed_area_mm2: 36.0,
         };
-        let (rings, _) =
-            generate_multiwall_perimeters_around_hole(&hole, 2, 0.5);
+        let (rings, _) = generate_multiwall_perimeters_around_hole(&hole, 2, 0.5);
         assert!(!rings.is_empty(), "hole keeps its wall");
         for (k, ring) in rings.iter().enumerate() {
             for v in &ring.vertices {
@@ -1881,7 +1929,10 @@ mod tests {
         assert!(clean.len() >= 4, "loop stays a loop");
         // Real corners survive: extremes preserved.
         let xs: Vec<f64> = clean.iter().map(|p| p[0]).collect();
-        assert!(xs.iter().any(|&x| (x - 10.0).abs() < 1e-9), "far corner kept");
+        assert!(
+            xs.iter().any(|&x| (x - 10.0).abs() < 1e-9),
+            "far corner kept"
+        );
         // A genuine 90° corner with long edges is never a hairpin.
         let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         assert_eq!(remove_hairpin_reversals(&square).len(), 4);
@@ -2012,12 +2063,7 @@ mod tests {
     }
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64, ccw: bool) -> PolygonContour2D {
-        let mut vertices = vec![
-            [x0, y0],
-            [x1, y0],
-            [x1, y1],
-            [x0, y1],
-        ];
+        let mut vertices = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
         if !ccw {
             vertices.reverse();
         }
@@ -2089,13 +2135,23 @@ mod tests {
             vertices: pts.clone(),
             signed_area_mm2: 0.0,
         });
-        assert!(signed > 0.0, "fixture must be counter-clockwise, area={signed}");
-        let contour = PolygonContour2D { vertices: pts.clone(), signed_area_mm2: signed };
+        assert!(
+            signed > 0.0,
+            "fixture must be counter-clockwise, area={signed}"
+        );
+        let contour = PolygonContour2D {
+            vertices: pts.clone(),
+            signed_area_mm2: signed,
+        };
 
         let wall_count = 3usize;
         let wall_width = 0.45;
         let (rings, _) = generate_multiwall_perimeters(&contour, wall_count, wall_width);
-        assert_eq!(rings.len(), wall_count, "one closed ring per requested wall");
+        assert_eq!(
+            rings.len(),
+            wall_count,
+            "one closed ring per requested wall"
+        );
 
         let mut prev_area = signed.abs();
         for (k, ring) in rings.iter().enumerate() {

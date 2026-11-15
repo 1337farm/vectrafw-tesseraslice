@@ -39,8 +39,8 @@ fn main() {
         eprintln!("error: cannot read {}: {}", args[1], e);
         std::process::exit(2);
     });
-    let (mut triangles, _) = vectra_cli::ingest_and_autocenter_mesh(&stl_bytes)
-        .unwrap_or_else(|e| {
+    let (mut triangles, _) =
+        vectra_cli::ingest_and_autocenter_mesh(&stl_bytes).unwrap_or_else(|e| {
             eprintln!("error: ingest failed: {}", e);
             std::process::exit(2);
         });
@@ -105,7 +105,10 @@ fn main() {
         );
     }
     if global_count == 0 {
-        println!("void_audit: no enclosed voids on {} layers (h={:.3})", layers, h);
+        println!(
+            "void_audit: no enclosed voids on {} layers (h={:.3})",
+            layers, h
+        );
     } else {
         println!(
             "void_audit: voids_total={} min_area={:.3} max_area={:.3} (h={:.3}, layers={})",

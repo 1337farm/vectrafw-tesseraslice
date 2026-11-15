@@ -31,8 +31,10 @@ pub fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
     let mut c = [[0.0f32; 4]; 4];
     for col in 0..4 {
         for row in 0..4 {
-            c[col][row] =
-                a[0][row] * b[col][0] + a[1][row] * b[col][1] + a[2][row] * b[col][2] + a[3][row] * b[col][3];
+            c[col][row] = a[0][row] * b[col][0]
+                + a[1][row] * b[col][1]
+                + a[2][row] * b[col][2]
+                + a[3][row] * b[col][3];
         }
     }
     c
@@ -52,11 +54,7 @@ pub fn mat4_transform_point(m: &Mat4, p: [f32; 3]) -> [f32; 4] {
 /// Right-handed look-at: camera at `eye` looking at `target`, `up` ~Z.
 /// Returns the view matrix (world → view, camera looks along `-Z`).
 pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Mat4 {
-    let mut z = [
-        eye[0] - target[0],
-        eye[1] - target[1],
-        eye[2] - target[2],
-    ];
+    let mut z = [eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]];
     let zl = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt().max(1e-12);
     z = [z[0] / zl, z[1] / zl, z[2] / zl];
     // x = up × z
@@ -190,10 +188,7 @@ impl OrbitCamera {
         let cy = 0.5 * (min[1] + max[1]);
         let cz = 0.5 * (min[2] + max[2]);
         self.target = [cx, cy, cz];
-        let r = 0.5
-            * ((max[0] - min[0])
-                .max(max[1] - min[1])
-                .max(max[2] - min[2]));
+        let r = 0.5 * ((max[0] - min[0]).max(max[1] - min[1]).max(max[2] - min[2]));
         let half_fov = (0.5 * self.fov_y_deg.to_radians()).tan().max(1e-6);
         self.dist_mm = ((r / half_fov) * 1.2).clamp(5.0, 20000.0);
         self.near_mm = (self.dist_mm * 0.01).clamp(0.1, 100.0);
@@ -303,7 +298,9 @@ mod tests {
     fn fit_to_bbox_centers_and_fits() {
         let mut c = OrbitCamera::default();
         c.fit_to_bbox([80.0, 100.0, 0.0], [140.0, 120.0, 48.0]);
-        assert!(approx(c.target[0], 110.0) && approx(c.target[1], 110.0) && approx(c.target[2], 24.0));
+        assert!(
+            approx(c.target[0], 110.0) && approx(c.target[1], 110.0) && approx(c.target[2], 24.0)
+        );
         let half = (0.5 * c.fov_y_deg.to_radians()).tan();
         assert!(c.dist_mm * half >= 30.0 * 1.19);
         assert!(c.near_mm < c.dist_mm && c.far_mm > c.dist_mm);

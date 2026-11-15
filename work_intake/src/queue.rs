@@ -1,10 +1,10 @@
 //! Work queue with SQLite persistence
 
-use super::models::{WorkItem, WorkStatus, Priority, Category, SubmitWorkRequest};
+use super::models::{Category, Priority, SubmitWorkRequest, WorkItem, WorkStatus};
 use anyhow::Result;
-use sqlx::{SqlitePool, Row};
-use uuid::Uuid;
 use chrono::Utc;
+use sqlx::{Row, SqlitePool};
+use uuid::Uuid;
 
 pub struct WorkQueue {
     pool: SqlitePool,
@@ -43,8 +43,14 @@ fn row_to_work_item(row: &sqlx::sqlite::SqliteRow) -> Result<WorkItem> {
             4 => WorkStatus::Archived,
             _ => WorkStatus::Pending,
         },
-        created_at: chrono::DateTime::parse_from_rfc3339(row.try_get::<String, _>("created_at")?.as_str())?.with_timezone(&Utc),
-        updated_at: chrono::DateTime::parse_from_rfc3339(row.try_get::<String, _>("updated_at")?.as_str())?.with_timezone(&Utc),
+        created_at: chrono::DateTime::parse_from_rfc3339(
+            row.try_get::<String, _>("created_at")?.as_str(),
+        )?
+        .with_timezone(&Utc),
+        updated_at: chrono::DateTime::parse_from_rfc3339(
+            row.try_get::<String, _>("updated_at")?.as_str(),
+        )?
+        .with_timezone(&Utc),
         error_message: row.try_get("error_message")?,
     })
 }
@@ -58,7 +64,7 @@ impl WorkQueue {
     pub async fn submit(&self, req: SubmitWorkRequest) -> Result<WorkItem> {
         let id = Uuid::new_v4();
         let now = Utc::now();
-        
+
         let item = WorkItem {
             id,
             title: req.title,
@@ -97,7 +103,7 @@ impl WorkQueue {
     /// Get all pending work items
     pub async fn get_pending(&self) -> Result<Vec<WorkItem>> {
         let rows = sqlx::query(
-            "SELECT * FROM work_items WHERE status = ? ORDER BY priority DESC, created_at ASC"
+            "SELECT * FROM work_items WHERE status = ? ORDER BY priority DESC, created_at ASC",
         )
         .bind(WorkStatus::Pending as i32)
         .fetch_all(&self.pool)
@@ -108,11 +114,9 @@ impl WorkQueue {
 
     /// Get all work items for status display
     pub async fn get_all(&self) -> Result<Vec<WorkItem>> {
-        let rows = sqlx::query(
-            "SELECT * FROM work_items ORDER BY created_at DESC"
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query("SELECT * FROM work_items ORDER BY created_at DESC")
+            .fetch_all(&self.pool)
+            .await?;
 
         rows.iter().map(row_to_work_item).collect()
     }
@@ -120,28 +124,24 @@ impl WorkQueue {
     /// Mark item as processing
     pub async fn mark_processing(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query(
-            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
-        )
-        .bind(WorkStatus::Processing as i32)
-        .bind(now.to_rfc3339())
-        .bind(id.to_string())
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?")
+            .bind(WorkStatus::Processing as i32)
+            .bind(now.to_rfc3339())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
     /// Mark item as completed
     pub async fn mark_completed(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query(
-            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
-        )
-        .bind(WorkStatus::Completed as i32)
-        .bind(now.to_rfc3339())
-        .bind(id.to_string())
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?")
+            .bind(WorkStatus::Completed as i32)
+            .bind(now.to_rfc3339())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -149,7 +149,7 @@ impl WorkQueue {
     pub async fn mark_failed(&self, id: &Uuid, error: &str) -> Result<()> {
         let now = Utc::now();
         sqlx::query(
-            "UPDATE work_items SET status = ?, updated_at = ?, error_message = ? WHERE id = ?"
+            "UPDATE work_items SET status = ?, updated_at = ?, error_message = ? WHERE id = ?",
         )
         .bind(WorkStatus::Failed as i32)
         .bind(now.to_rfc3339())
@@ -164,14 +164,12 @@ impl WorkQueue {
     #[allow(dead_code)] // public queue API; no current caller
     pub async fn mark_archived(&self, id: &Uuid) -> Result<()> {
         let now = Utc::now();
-        sqlx::query(
-            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
-        )
-        .bind(WorkStatus::Archived as i32)
-        .bind(now.to_rfc3339())
-        .bind(id.to_string())
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?")
+            .bind(WorkStatus::Archived as i32)
+            .bind(now.to_rfc3339())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

@@ -59,10 +59,18 @@ pub struct PerfBaseline {
     pub stages: BTreeMap<String, StageBaseline>,
 }
 
-fn default_wall_slack_pct() -> f64 { DEFAULT_WALL_SLACK_PCT }
-fn default_wall_slack_ms() -> f64 { DEFAULT_WALL_SLACK_MS }
-fn default_stage_slack_pct() -> f64 { DEFAULT_STAGE_SLACK_PCT }
-fn default_stage_slack_ms() -> f64 { DEFAULT_STAGE_SLACK_MS }
+fn default_wall_slack_pct() -> f64 {
+    DEFAULT_WALL_SLACK_PCT
+}
+fn default_wall_slack_ms() -> f64 {
+    DEFAULT_WALL_SLACK_MS
+}
+fn default_stage_slack_pct() -> f64 {
+    DEFAULT_STAGE_SLACK_PCT
+}
+fn default_stage_slack_ms() -> f64 {
+    DEFAULT_STAGE_SLACK_MS
+}
 
 impl PerfBaseline {
     /// Derives a baseline from one measured run. `stages` is `(name, ns)` for
@@ -77,7 +85,14 @@ impl PerfBaseline {
     ) -> Self {
         let mut map = BTreeMap::new();
         for (name, ns) in stages {
-            map.insert(name.into(), StageBaseline { ns, slack_ms: None, slack_pct: None });
+            map.insert(
+                name.into(),
+                StageBaseline {
+                    ns,
+                    slack_ms: None,
+                    slack_pct: None,
+                },
+            );
         }
         Self {
             schema: BASELINE_SCHEMA,
@@ -114,8 +129,7 @@ impl PerfBaseline {
     pub fn read_from(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("read baseline {}: {e}", path.display()))?;
-        Self::from_json_str(&text)
-            .map_err(|e| format!("parse baseline {}: {e}", path.display()))
+        Self::from_json_str(&text).map_err(|e| format!("parse baseline {}: {e}", path.display()))
     }
 
     pub fn write_to(&self, path: &Path) -> Result<(), String> {
@@ -224,7 +238,10 @@ mod tests {
             "tests/fixtures/3d_benchy.stl",
             "intent",
             900.0,
-            [("bridge spans".to_string(), 210_000_000u64), ("mesh plane slice".to_string(), 20_000_000u64)],
+            [
+                ("bridge spans".to_string(), 210_000_000u64),
+                ("mesh plane slice".to_string(), 20_000_000u64),
+            ],
         )
     }
 
@@ -271,7 +288,11 @@ mod tests {
         let b = sample_baseline();
         let actual = BTreeMap::new(); // stage vanished => 0 ms, never a regression
         let c = compare(&b, 900.0, &actual);
-        assert!(c.is_ok(), "missing stage must not regress: {:?}", c.regressions);
+        assert!(
+            c.is_ok(),
+            "missing stage must not regress: {:?}",
+            c.regressions
+        );
         assert_eq!(c.checked_stages, 2);
     }
 
@@ -315,7 +336,10 @@ mod tests {
     #[test]
     fn default_baseline_path_uses_fixture_stem() {
         let p = default_baseline_path(Path::new("tests/fixtures/3d_benchy.stl"));
-        assert_eq!(p, Path::new("tests/perf_baselines/3d_benchy.perf_baseline.json"));
+        assert_eq!(
+            p,
+            Path::new("tests/perf_baselines/3d_benchy.perf_baseline.json")
+        );
     }
 
     #[test]

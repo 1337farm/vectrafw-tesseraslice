@@ -119,7 +119,17 @@ impl MultiPatternInfillGenerator {
             let clo = c0.min(c1);
             let chi = c0.max(c1);
             let k_lo = ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize;
-            let k_hi = { let t = ((chi - start_c) / spacing_mm) as i64; let f = if (chi - start_c) / spacing_mm < 0.0 && (t as f64) != (chi - start_c) / spacing_mm { t - 1 } else { t }; (f.min(n_scan as i64 - 1)).max(0) as usize };
+            let k_hi = {
+                let t = ((chi - start_c) / spacing_mm) as i64;
+                let f = if (chi - start_c) / spacing_mm < 0.0
+                    && (t as f64) != (chi - start_c) / spacing_mm
+                {
+                    t - 1
+                } else {
+                    t
+                };
+                (f.min(n_scan as i64 - 1)).max(0) as usize
+            };
             for k in k_lo..=k_hi {
                 edge_bands[k].push(i);
             }
@@ -183,8 +193,10 @@ impl MultiPatternInfillGenerator {
             // LEAN: precomputed hole bboxes; a point outside a hole's bbox is
             // necessarily outside that hole, so the O(verts) point-in-polygon runs
             // only on bbox hits — identical decisions, byte-identical output.
-            let hole_boxes: Vec<Option<[f64; 4]>> =
-                holes.iter().map(crate::polygon_clipper::contour_bbox_mm).collect();
+            let hole_boxes: Vec<Option<[f64; 4]>> = holes
+                .iter()
+                .map(crate::polygon_clipper::contour_bbox_mm)
+                .collect();
             let inside_any_hole = |pt: [f64; 2]| -> bool {
                 holes.iter().zip(hole_boxes.iter()).any(|(h, b)| {
                     b.is_none_or(|[x0, y0, x1, y1]| {
@@ -346,7 +358,11 @@ impl MultiPatternInfillGenerator {
                             }
                         }
                         chord = hi - lo;
-                        let min_chord_mm = if holes.is_empty() { 0.05 } else { width_mm * 1.5 };
+                        let min_chord_mm = if holes.is_empty() {
+                            0.05
+                        } else {
+                            width_mm * 1.5
+                        };
                         if chord > min_chord_mm {
                             line_segs.push((lo, hi));
                         }
@@ -1125,14 +1141,16 @@ impl MultiPatternInfillGenerator {
             dx * dx + dy * dy
         };
         let cell = step; // > tol = 0.4*step
-        // floor without std f64::floor (core math has floor_f32 only)
+                         // floor without std f64::floor (core math has floor_f32 only)
         let fl = |x: f64| -> i64 {
             let t = x as i64;
-            if x < 0.0 && (t as f64) != x { t - 1 } else { t }
+            if x < 0.0 && (t as f64) != x {
+                t - 1
+            } else {
+                t
+            }
         };
-        let quant = |p: [f64; 2]| -> (i64, i64) {
-            (fl(p[0] / cell), fl(p[1] / cell))
-        };
+        let quant = |p: [f64; 2]| -> (i64, i64) { (fl(p[0] / cell), fl(p[1] / cell)) };
         // endpoint bucket: (segment idx, true if p0)
         let mut buckets: alloc::collections::BTreeMap<(i64, i64), Vec<(usize, bool)>> =
             alloc::collections::BTreeMap::new();
@@ -1165,7 +1183,11 @@ impl MultiPatternInfillGenerator {
                                 if used[j] {
                                     continue;
                                 }
-                                let ep = if is_p0 { segments[j].p0 } else { segments[j].p1 };
+                                let ep = if is_p0 {
+                                    segments[j].p0
+                                } else {
+                                    segments[j].p1
+                                };
                                 if dist_sq(last, ep) <= tol_sq
                                     && (best.is_none() || j < best.unwrap().0)
                                 {

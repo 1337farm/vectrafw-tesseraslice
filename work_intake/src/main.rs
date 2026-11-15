@@ -4,52 +4,55 @@
 //! to decompose into atomic claims for CLAIMS_LEDGER.md
 
 mod api;
-mod queue;
-mod llm_agent;
 mod claims_ledger;
+mod llm_agent;
 mod models;
+mod queue;
 mod task_manager;
 
-use std::sync::Arc;
 use axum::serve;
-use tower_http::cors::{CorsLayer, Any};
-use tower::limit::ConcurrencyLimitLayer;
-use tokio::signal;
-use tracing::{info, error};
 use clap::Parser;
+use std::sync::Arc;
+use tokio::signal;
+use tower::limit::ConcurrencyLimitLayer;
+use tower_http::cors::{Any, CorsLayer};
+use tracing::{error, info};
 
-use crate::api::{AppState, router};
-use crate::queue::WorkQueue;
-use crate::llm_agent::LLMAgent;
+use crate::api::{router, AppState};
 use crate::claims_ledger::ClaimsLedger;
+use crate::llm_agent::LLMAgent;
+use crate::queue::WorkQueue;
 
 #[derive(Parser, Debug)]
-#[command(name = "work_intake", about = "Work intake service with LLM task decomposition")]
+#[command(
+    name = "work_intake",
+    about = "Work intake service with LLM task decomposition"
+)]
 struct Args {
     /// HTTP server port
     #[arg(short, long, default_value = "8080")]
     port: u16,
-    
+
     /// Database path for queue persistence
     #[arg(long, default_value = "work_queue.db")]
     db_path: String,
-    
+
     /// Claims ledger path
     #[arg(long, default_value = "../docs/development/CLAIMS_LEDGER.md")]
     ledger_path: String,
-    
+
     /// LLM API endpoint (OpenAI-compatible)
     #[arg(long, default_value = "http://localhost:11434/v1")]
     llm_endpoint: String,
-    
+
     /// LLM model to use
     #[arg(long, default_value = "llama3.1:8b")]
     llm_model: String,
-    
+
     /// Polling interval for queue processing (seconds)
     #[arg(long, default_value = "10")]
     poll_interval: u64,
-    
+
     /// Enable CORS
     #[arg(long)]
     enable_cors: bool,
@@ -62,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
-    
+
     info!("Starting Work Intake Service");
     info!("Port: {}", args.port);
     info!("DB: {}", args.db_path);
@@ -77,10 +80,7 @@ async fn main() -> anyhow::Result<()> {
     // Initialize components
     let queue = Arc::new(WorkQueue::new(pool.clone()));
     let ledger = ClaimsLedger::new(args.ledger_path.clone());
-    let llm_agent = Arc::new(LLMAgent::new(
-        args.llm_endpoint,
-        args.llm_model,
-    ));
+    let llm_agent = Arc::new(LLMAgent::new(args.llm_endpoint, args.llm_model));
 
     let state = AppState {
         queue: queue.clone(),
@@ -93,10 +93,16 @@ async fn main() -> anyhow::Result<()> {
     let processor_ledger = ledger.clone();
     let processor_llm = llm_agent.clone();
     let poll_interval = args.poll_interval;
-    
+
     tokio::spawn(async move {
         loop {
-            if let Err(e) = process_queue(processor_queue.clone(), processor_ledger.clone(), processor_llm.clone()).await {
+            if let Err(e) = process_queue(
+                processor_queue.clone(),
+                processor_ledger.clone(),
+                processor_llm.clone(),
+            )
+            .await
+            {
                 error!("Queue processing error: {}", e);
             }
             tokio::time::sleep(tokio::time::Duration::from_secs(poll_interval)).await;
@@ -104,26 +110,34 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // Build router
-    let mut app = router(Arc::new(state.clone()))
-        .layer(ConcurrencyLimitLayer::new(100));
+    let mut app = router(Arc::new(state.clone())).layer(ConcurrencyLimitLayer::new(100));
 
     if args.enable_cors {
-        app = app.layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any));
+        app = app.layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        );
     }
 
     // SECURITY (WEB-13): bind loopback by default; the queue API has no auth.
     let bind_host = std::env::var("WORK_INTAKE_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
     let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind_host, args.port)).await?;
     info!("Server listening on http://{}:{}", bind_host, args.port);
-    
-    serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+
+    serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
 
     Ok(())
 }
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
+        signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
     };
     #[cfg(unix)]
     let terminate = async {
@@ -148,7 +162,7 @@ async fn process_queue(
 ) -> anyhow::Result<()> {
     // Get pending work items
     let items = queue.get_pending().await?;
-    
+
     for item in items {
         info!("Processing work item: {} - {}", item.id, item.title);
 

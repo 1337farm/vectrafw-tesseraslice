@@ -482,7 +482,11 @@ mod tests {
                 let sy = sin_f32((k * y) as f32);
                 let cy = cos_f32((k * y) as f32);
                 let sep = ((sx * cy + sy * cz + sz * cx) as f64) - g.target_thickness_t;
-                assert_eq!(direct.to_bits(), sep.to_bits(), "field mismatch at ({x},{y})");
+                assert_eq!(
+                    direct.to_bits(),
+                    sep.to_bits(),
+                    "field mismatch at ({x},{y})"
+                );
             }
         }
     }

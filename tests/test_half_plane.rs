@@ -66,7 +66,11 @@ fn full_bead_mid_lands_in_single_slab() {
     // Nominal full bead [1.0, 1.2], h = 0.2, z_min = 0: fills slab 5 = (1.0, 1.2].
     let (bot, top) = (1.0, 1.2);
     let mid = bead_mid(bot, top);
-    assert!((mid - 1.1).abs() < 1e-12, "mid of [1.0,1.2] is 1.1, got {}", mid);
+    assert!(
+        (mid - 1.1).abs() < 1e-12,
+        "mid of [1.0,1.2] is 1.1, got {}",
+        mid
+    );
     assert_eq!(slab_for_mid(mid, 0.0, 0.2), 5);
     // Span overlap agrees: exactly one slab, the same one the mid selects.
     assert_eq!(layers_for_span(bot, top, 0.0, 0.2, 20), vec![5]);
@@ -81,7 +85,11 @@ fn staggered_bead_mid_on_boundary_spans_two_slabs() {
     // and slab 6 (1.2,1.4]; its mid is exactly the shared boundary 1.2.
     let (bot, top) = (1.1, 1.3);
     let mid = bead_mid(bot, top);
-    assert!((mid - 1.2).abs() < 1e-12, "mid of [1.1,1.3] is 1.2, got {}", mid);
+    assert!(
+        (mid - 1.2).abs() < 1e-12,
+        "mid of [1.1,1.3] is 1.2, got {}",
+        mid
+    );
     // Span projection still maps to 2 slabs with positive area each.
     assert_eq!(layers_for_span(bot, top, 0.0, 0.2, 20), vec![5, 6]);
     // But the single-point owner is degenerate: 1.2 is on the interface, so
@@ -132,9 +140,8 @@ fn cube_half_brick_beads_obey_one_or_two_slab_projection() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
     let cube = std::path::PathBuf::from(manifest).join("fixtures/calibration_cube.stl");
     let bytes = std::fs::read(&cube).expect("read calibration_cube.stl");
-    let report =
-        vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, "fast prototype, structural")
-            .expect("slice cube");
+    let report = vectra_cli::run_stl_to_vectra_ir_slice_job(&bytes, "fast prototype, structural")
+        .expect("slice cube");
     assert!(report.layer_count > 0);
     assert!(!report.vir_layers.is_empty());
 

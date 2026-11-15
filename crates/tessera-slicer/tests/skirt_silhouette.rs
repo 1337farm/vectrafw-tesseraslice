@@ -139,8 +139,14 @@ fn two_separated_boxes_get_single_skirt_around_both() {
     // point (11, 5) — a per-island skirt could never contain it.
     for bead in &beads {
         let bb = bead_bbox(bead);
-        assert!(bb[0] < 0.0 && bb[2] > 22.0, "skirt bbox {bb:?} misses a box");
-        assert!(bb[1] < 0.0 && bb[3] > 10.0, "skirt bbox {bb:?} misses a box");
+        assert!(
+            bb[0] < 0.0 && bb[2] > 22.0,
+            "skirt bbox {bb:?} misses a box"
+        );
+        assert!(
+            bb[1] < 0.0 && bb[3] > 10.0,
+            "skirt bbox {bb:?} misses a box"
+        );
     }
     let innermost = &beads[0];
     let loop_pts: Vec<[f64; 2]> = innermost.vertices.iter().map(|v| [v.x, v.y]).collect();

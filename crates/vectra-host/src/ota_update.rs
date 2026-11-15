@@ -135,11 +135,17 @@ impl<'a> OtaBundle<'a> {
 
         // 7. Slices for components (checked: FW-02 overflow defence)
         let host_start = OTA_MANIFEST_HEADER_SIZE;
-        let host_end = host_start.checked_add(host_len).ok_or(OtaError::BundleTooShort)?;
+        let host_end = host_start
+            .checked_add(host_len)
+            .ok_or(OtaError::BundleTooShort)?;
         let main_start = host_end;
-        let main_end = main_start.checked_add(main_len).ok_or(OtaError::BundleTooShort)?;
+        let main_end = main_start
+            .checked_add(main_len)
+            .ok_or(OtaError::BundleTooShort)?;
         let tool_start = main_end;
-        let tool_end = tool_start.checked_add(tool_len).ok_or(OtaError::BundleTooShort)?;
+        let tool_end = tool_start
+            .checked_add(tool_len)
+            .ok_or(OtaError::BundleTooShort)?;
         if tool_end > raw.len() {
             return Err(OtaError::BundleTooShort);
         }
@@ -397,7 +403,11 @@ mod security_tests {
         raw[12..16].copy_from_slice(&0u32.to_le_bytes());
         raw[16..20].copy_from_slice(&0u32.to_le_bytes());
         let r = OtaBundle::parse(&raw);
-        assert!(matches!(r, Err(OtaError::BundleTooShort)), "got {:?}", r.map(|_| ()));
+        assert!(
+            matches!(r, Err(OtaError::BundleTooShort)),
+            "got {:?}",
+            r.map(|_| ())
+        );
     }
 
     /// Sanity: a minimal well-formed manifest header passes the length math
@@ -408,6 +418,10 @@ mod security_tests {
         raw[0..4].copy_from_slice(&OTA_BUNDLE_MAGIC);
         raw[4..8].copy_from_slice(&OTA_FORMAT_VERSION.to_le_bytes());
         let r = OtaBundle::parse(&raw);
-        assert!(matches!(r, Err(OtaError::EgonMagicMismatch)), "got {:?}", r.map(|_| ()));
+        assert!(
+            matches!(r, Err(OtaError::EgonMagicMismatch)),
+            "got {:?}",
+            r.map(|_| ())
+        );
     }
 }

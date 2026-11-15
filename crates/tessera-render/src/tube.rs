@@ -80,7 +80,12 @@ pub fn unit_tube_ngon(sides: usize) -> TubeMesh {
         let e = sides as u32 + (if i + 1 == sides { 0 } else { i + 1 }) as u32;
         indices.extend_from_slice(&[c1, d, e]);
     }
-    TubeMesh { positions, normals, profiles, indices }
+    TubeMesh {
+        positions,
+        normals,
+        profiles,
+        indices,
+    }
 }
 
 /// CPU-side unit tube: positions (`xy` in [-0.5, 0.5], `z` in {0, 1}),
@@ -121,7 +126,10 @@ mod tests {
             lo = lo.min(*p);
             hi = hi.max(*p);
         }
-        assert!((lo + 1.0).abs() < 1e-6, "profile reaches -1 at layer bottom");
+        assert!(
+            (lo + 1.0).abs() < 1e-6,
+            "profile reaches -1 at layer bottom"
+        );
         assert!((hi - 1.0).abs() < 1e-6, "profile reaches +1 at layer top");
     }
 
@@ -129,7 +137,12 @@ mod tests {
     fn tube_normals_radial_and_indices_valid() {
         let t = unit_tube_octagon();
         // Ring vertices: radial unit normals pointing outward.
-        for (p, n) in t.positions.iter().zip(t.normals.iter()).take(2 * TUBE_SIDES) {
+        for (p, n) in t
+            .positions
+            .iter()
+            .zip(t.normals.iter())
+            .take(2 * TUBE_SIDES)
+        {
             let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             assert!((l - 1.0).abs() < 1e-6, "unit normals");
             assert!(n[2].abs() < 1e-6, "normals lie in the ring plane");
@@ -226,7 +239,10 @@ mod tests {
             } else {
                 (std::f32::consts::FRAC_PI_2 - std::f32::consts::PI / sides as f32).sin()
             };
-            assert!((hi - want_top).abs() < 1e-5, "top profile for sides={sides}");
+            assert!(
+                (hi - want_top).abs() < 1e-5,
+                "top profile for sides={sides}"
+            );
         }
         assert_eq!(TUBE_SIDES_INFILL * 2 + 2, 14);
         assert_eq!(TUBE_SIDES_HERO * 2 + 2, 34);

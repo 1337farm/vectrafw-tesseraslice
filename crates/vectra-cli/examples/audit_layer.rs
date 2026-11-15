@@ -27,7 +27,10 @@ fn main() {
     let only = if want == "all" {
         None
     } else {
-        Some(want.parse::<u32>().expect("layer must be a number or 'all'"))
+        Some(
+            want.parse::<u32>()
+                .expect("layer must be a number or 'all'"),
+        )
     };
     let all = only.is_none();
 

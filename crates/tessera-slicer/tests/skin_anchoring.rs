@@ -88,11 +88,13 @@ fn test_synthetic_slab_with_hole_below_merges_across_role_boundaries() {
         if mid[0] > 15.0 && mid[0] < 35.0 && mid[1] > 15.0 && mid[1] < 35.0 {
             // It crosses over the void. Verify endpoints are supported or on infill boundary
             assert!(
-                parity.is_supported([p0.x, p0.y]) || (p0.x <= 10.01 || p0.x >= 39.99 || p0.y <= 10.01 || p0.y >= 39.99),
+                parity.is_supported([p0.x, p0.y])
+                    || (p0.x <= 10.01 || p0.x >= 39.99 || p0.y <= 10.01 || p0.y >= 39.99),
                 "start point {p0:?} must land in supported material or wall boundary"
             );
             assert!(
-                parity.is_supported([p1.x, p1.y]) || (p1.x <= 10.01 || p1.x >= 39.99 || p1.y <= 10.01 || p1.y >= 39.99),
+                parity.is_supported([p1.x, p1.y])
+                    || (p1.x <= 10.01 || p1.x >= 39.99 || p1.y <= 10.01 || p1.y >= 39.99),
                 "end point {p1:?} must land in supported material or wall boundary"
             );
             assert!(
@@ -189,7 +191,10 @@ fn test_benchy_layer160_anchored_solid_skin_runs() {
     let repo_root = std::env::var("CARGO_MANIFEST_DIR")
         .unwrap_or_else(|_| "/home/fff/vectrafw-tesseraslice/crates/tessera-slicer".to_string());
     let stl_path = Path::new(&repo_root).join("../../tests/fixtures/3d_benchy.stl");
-    assert!(stl_path.exists(), "3d_benchy.stl fixture missing at {stl_path:?}");
+    assert!(
+        stl_path.exists(),
+        "3d_benchy.stl fixture missing at {stl_path:?}"
+    );
     let stl_bytes = fs::read(&stl_path).expect("read benchy fixture");
 
     let intent = "supportless, fast prototype, structural";
@@ -216,8 +221,9 @@ fn test_benchy_layer160_anchored_solid_skin_runs() {
 
     // 2. Slice full job to get L160 emitted beads
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, None::<fn(&str)>)
-        .expect("slice benchy");
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, None::<fn(&str)>)
+            .expect("slice benchy");
 
     let l160_data = report
         .layer_beads
@@ -268,8 +274,9 @@ fn test_benchy_layer0_solid_skin_connects_to_walls() {
 
     let intent = "supportless, fast prototype, structural";
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
-    let report = vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, None::<fn(&str)>)
-        .expect("slice benchy");
+    let report =
+        vectra_cli::run_stl_to_vectra_ir_slice_job_streaming(&stl_bytes, intent, None::<fn(&str)>)
+            .expect("slice benchy");
 
     let l0_data = report
         .layer_beads
@@ -285,7 +292,10 @@ fn test_benchy_layer0_solid_skin_connects_to_walls() {
             let seg_count = if bead.is_closed_loop { n } else { n - 1 };
             for i in 0..seg_count {
                 let p0 = [bead.vertices[i].x, bead.vertices[i].y];
-                let p1 = [bead.vertices[if i + 1 == n { 0 } else { i + 1 }].x, bead.vertices[if i + 1 == n { 0 } else { i + 1 }].y];
+                let p1 = [
+                    bead.vertices[if i + 1 == n { 0 } else { i + 1 }].x,
+                    bead.vertices[if i + 1 == n { 0 } else { i + 1 }].y,
+                ];
                 wall_segments.push((p0, p1, bead.role_tag));
             }
         }
@@ -316,24 +326,46 @@ fn test_benchy_layer0_solid_skin_connects_to_walls() {
         }
         solid_skin_count += 1;
         let p_start = [bead.vertices[0].x, bead.vertices[0].y];
-        let p_end = [bead.vertices[bead.vertices.len() - 1].x, bead.vertices[bead.vertices.len() - 1].y];
+        let p_end = [
+            bead.vertices[bead.vertices.len() - 1].x,
+            bead.vertices[bead.vertices.len() - 1].y,
+        ];
 
-        let min_d_start = wall_segments.iter().map(|&(s0, s1, _)| dist_to_segment(p_start, s0, s1)).fold(f64::MAX, f64::min);
-        let min_d_end = wall_segments.iter().map(|&(s0, s1, _)| dist_to_segment(p_end, s0, s1)).fold(f64::MAX, f64::min);
+        let min_d_start = wall_segments
+            .iter()
+            .map(|&(s0, s1, _)| dist_to_segment(p_start, s0, s1))
+            .fold(f64::MAX, f64::min);
+        let min_d_end = wall_segments
+            .iter()
+            .map(|&(s0, s1, _)| dist_to_segment(p_end, s0, s1))
+            .fold(f64::MAX, f64::min);
 
-        if min_d_start > max_dist { max_dist = min_d_start; }
-        if min_d_end > max_dist { max_dist = min_d_end; }
+        if min_d_start > max_dist {
+            max_dist = min_d_start;
+        }
+        if min_d_end > max_dist {
+            max_dist = min_d_end;
+        }
 
         if min_d_start > max_allowed_wall_dist {
             unconnected_ends += 1;
-            eprintln!("Solid bottom start at ({:.2},{:.2}) is {:.3} mm away from any wall!", p_start[0], p_start[1], min_d_start);
+            eprintln!(
+                "Solid bottom start at ({:.2},{:.2}) is {:.3} mm away from any wall!",
+                p_start[0], p_start[1], min_d_start
+            );
         }
         if min_d_end > max_allowed_wall_dist {
             unconnected_ends += 1;
-            eprintln!("Solid bottom end at ({:.2},{:.2}) is {:.3} mm away from any wall!", p_end[0], p_end[1], min_d_end);
+            eprintln!(
+                "Solid bottom end at ({:.2},{:.2}) is {:.3} mm away from any wall!",
+                p_end[0], p_end[1], min_d_end
+            );
         }
     }
-    eprintln!("Layer 0 solid skin count: {}, max dist to wall: {:.3} mm, unconnected ends: {}", solid_skin_count, max_dist, unconnected_ends);
+    eprintln!(
+        "Layer 0 solid skin count: {}, max dist to wall: {:.3} mm, unconnected ends: {}",
+        solid_skin_count, max_dist, unconnected_ends
+    );
     assert_eq!(
         unconnected_ends, 0,
         "Every solid bottom skin line must connect to a wall! Found {unconnected_ends} unconnected ends."

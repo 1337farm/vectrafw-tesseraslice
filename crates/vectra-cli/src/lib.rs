@@ -210,6 +210,7 @@ use std::vec;
 use std::vec::Vec;
 
 use tessera_slicer::brick_stack_plugin::BrickStackPerimeterPass;
+use tessera_slicer::channel_squeeze::{ExteriorCrispnessGuardPlugin, NarrowChannelSqueezePlugin};
 use tessera_slicer::cooling_fins::CoolingFinPass;
 use tessera_slicer::ecs_world::{
     BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
@@ -219,17 +220,12 @@ use tessera_slicer::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use tessera_slicer::intent_solver::{
     IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile,
 };
-use tessera_slicer::lean_profile::{
-    begin_layer, begin_run, end_layer, finish_run, stage, Stage,
-};
+use tessera_slicer::lean_profile::{begin_layer, begin_run, end_layer, finish_run, stage, Stage};
 use tessera_slicer::mesh_slicer::{
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use tessera_slicer::overhang_support::OverhangSupportPass;
 use tessera_slicer::pipeline::{AutoMeshTelemetry, LayerInfillSpec, TesseraStreamingPipeline};
-use tessera_slicer::channel_squeeze::{
-    ExteriorCrispnessGuardPlugin, NarrowChannelSqueezePlugin,
-};
 use tessera_slicer::plugin_hooks::{
     HookExecutionContext, SlicerHookStage, SlicerPluginHook, SlicerPluginManager,
 };
@@ -421,14 +417,13 @@ impl VirFileWriter {
         // LOWMEM 1MB: 4 KiB staging (was unbuffered per-record writes).
         // Flush every 8 layers at finish-time batching keeps syscalls low
         // while resident output staging stays at 4 KiB.
-        let mut file = std::io::BufWriter::with_capacity(
-            tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES,
-            file,
-        );
+        let mut file =
+            std::io::BufWriter::with_capacity(tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES, file);
         let reserved = vec![
             0u8;
             tessera_export::vir_container::VIR_HEADER_SIZE
-                + total_layers as usize * tessera_export::vir_container::VIR_LAYER_ENTRY_SIZE
+                + total_layers as usize
+                    * tessera_export::vir_container::VIR_LAYER_ENTRY_SIZE
         ];
         file.write_all(&reserved)
             .map_err(|_| "Failed to reserve .vir header/table")?;
@@ -488,7 +483,9 @@ impl VirFileWriter {
             .map_err(|_| "Failed to back-patch .vir header")?;
         // Layer table back-patch right after the header.
         inner
-            .seek(SeekFrom::Start(tessera_export::vir_container::VIR_HEADER_SIZE as u64))
+            .seek(SeekFrom::Start(
+                tessera_export::vir_container::VIR_HEADER_SIZE as u64,
+            ))
             .map_err(|_| "Failed to seek .vir table")?;
         for entry in &self.layers {
             let bytes = tessera_export::vir_container::encode_layer_entry(entry);
@@ -798,13 +795,17 @@ fn ingest_ascii_stl_streamed_from_file(
     let mut count = 0usize;
     {
         let file = std::fs::File::open(path).map_err(|_| "Failed to open ASCII STL")?;
-        let mut reader =
-            std::io::BufReader::with_capacity(tessera_slicer::lowmem::LOWMEM_INGEST_CHUNK_BYTES, file);
+        let mut reader = std::io::BufReader::with_capacity(
+            tessera_slicer::lowmem::LOWMEM_INGEST_CHUNK_BYTES,
+            file,
+        );
         let mut line = String::new();
         let mut verts_in_facet = 0usize;
         loop {
             line.clear();
-            let n = reader.read_line(&mut line).map_err(|_| "Failed reading ASCII STL")?;
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|_| "Failed reading ASCII STL")?;
             if n == 0 {
                 break;
             }
@@ -812,9 +813,21 @@ fn ingest_ascii_stl_streamed_from_file(
             if t.starts_with("vertex") {
                 let mut it = t.split_whitespace();
                 it.next();
-                let x: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
-                let y: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
-                let z: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                let x: f32 = it
+                    .next()
+                    .ok_or("Malformed ASCII STL vertex")?
+                    .parse()
+                    .map_err(|_| "Invalid float")?;
+                let y: f32 = it
+                    .next()
+                    .ok_or("Malformed ASCII STL vertex")?
+                    .parse()
+                    .map_err(|_| "Invalid float")?;
+                let z: f32 = it
+                    .next()
+                    .ok_or("Malformed ASCII STL vertex")?
+                    .parse()
+                    .map_err(|_| "Invalid float")?;
                 if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                     return Err("Non-finite ASCII STL vertex coordinate");
                 }
@@ -844,14 +857,18 @@ fn ingest_ascii_stl_streamed_from_file(
     let mut tris = Vec::with_capacity(count);
     {
         let file = std::fs::File::open(path).map_err(|_| "Failed to open ASCII STL")?;
-        let mut reader =
-            std::io::BufReader::with_capacity(tessera_slicer::lowmem::LOWMEM_INGEST_CHUNK_BYTES, file);
+        let mut reader = std::io::BufReader::with_capacity(
+            tessera_slicer::lowmem::LOWMEM_INGEST_CHUNK_BYTES,
+            file,
+        );
         let mut line = String::new();
         let mut cur = [[0.0f32; 3]; 3];
         let mut n_in = 0usize;
         loop {
             line.clear();
-            let n = reader.read_line(&mut line).map_err(|_| "Failed reading ASCII STL")?;
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|_| "Failed reading ASCII STL")?;
             if n == 0 {
                 break;
             }
@@ -859,9 +876,21 @@ fn ingest_ascii_stl_streamed_from_file(
             if t.starts_with("vertex") {
                 let mut it = t.split_whitespace();
                 it.next();
-                let x: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
-                let y: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
-                let z: f32 = it.next().ok_or("Malformed ASCII STL vertex")?.parse().map_err(|_| "Invalid float")?;
+                let x: f32 = it
+                    .next()
+                    .ok_or("Malformed ASCII STL vertex")?
+                    .parse()
+                    .map_err(|_| "Invalid float")?;
+                let y: f32 = it
+                    .next()
+                    .ok_or("Malformed ASCII STL vertex")?
+                    .parse()
+                    .map_err(|_| "Invalid float")?;
+                let z: f32 = it
+                    .next()
+                    .ok_or("Malformed ASCII STL vertex")?
+                    .parse()
+                    .map_err(|_| "Invalid float")?;
                 cur[n_in] = [x, y, z];
                 n_in += 1;
                 if n_in == 3 {
@@ -1099,8 +1128,8 @@ where
     let mut ring: std::collections::VecDeque<Vec<PolygonContour2D>> =
         std::collections::VecDeque::with_capacity(n_top + n_bottom + 2);
     let mut ring_front = 0usize; // layer index stored at ring[0]
-    // A plane is non-empty iff some triangle spans it; derive the last printable
-    // layer from the mesh z-extent instead of scanning all contours.
+                                 // A plane is non-empty iff some triangle spans it; derive the last printable
+                                 // layer from the mesh z-extent instead of scanning all contours.
     let z_min_um = (z_min_mm * 1000.0) as u32;
     let h_um = (h_mm * 1000.0) as u32;
     let max_z_um = triangles.iter().map(|t| t.z_max_um()).max().unwrap_or(0);
@@ -1113,7 +1142,9 @@ where
     let last_printable_layer = total_layers.saturating_sub(1);
 
     // Precompute overhang centroids to enable organic tree supports with collision avoidance
-    stage(Stage::SupportSeeds, || pipeline.precompute_overhang_centroids(triangles));
+    stage(Stage::SupportSeeds, || {
+        pipeline.precompute_overhang_centroids(triangles)
+    });
 
     for layer_idx in 0..total_layers {
         let perf_layer = begin_layer(layer_idx);
@@ -1316,8 +1347,10 @@ where
             match std::fs::write(&target, &artifact.text) {
                 Ok(()) => eprintln!(
                     "perf: wrote {} ({} bytes, cap {}, truncated {})",
-                    target, artifact.artifact_bytes,
-                    tessera_slicer::lean_profile::ARTIFACT_CAP_BYTES, artifact.truncated
+                    target,
+                    artifact.artifact_bytes,
+                    tessera_slicer::lean_profile::ARTIFACT_CAP_BYTES,
+                    artifact.truncated
                 ),
                 Err(err) => eprintln!("perf: cannot write {target}: {err}"),
             }
@@ -1395,7 +1428,12 @@ pub fn run_stl_to_vectra_ir_slice_job_from_path_streaming<F>(
 where
     F: FnMut(&str),
 {
-    run_stl_to_vectra_ir_slice_job_from_path_streaming_to(path, natural_language_intent, stage_callback, None)
+    run_stl_to_vectra_ir_slice_job_from_path_streaming_to(
+        path,
+        natural_language_intent,
+        stage_callback,
+        None,
+    )
 }
 
 /// Like [`run_stl_to_vectra_ir_slice_job_from_path_streaming`] but streams the `.vir`
@@ -2701,7 +2739,10 @@ mod tests {
         let l0 = &report.vir_layers[0];
         let pk = &report.spline_packets[l0.first_packet..l0.first_packet + l0.packet_count];
         let walls: Vec<_> = pk.iter().filter(|p| p.reserved_pad == 1).collect();
-        assert!(!walls.is_empty(), "layer 0 must contain outer wall packets (role 1)");
+        assert!(
+            !walls.is_empty(),
+            "layer 0 must contain outer wall packets (role 1)"
+        );
         // the wall packets chain into a closed loop: last end == first start
         let first = walls.first().unwrap().eval_position(0.0);
         let last = walls.last().unwrap().eval_position(1.0);
@@ -3159,7 +3200,8 @@ mod vir_stream_tests {
     #[test]
     fn streaming_vir_file_matches_in_memory_container() {
         let stl = generate_synthetic_calibration_cube_stl(10.0);
-        let report_mem = run_stl_to_vectra_ir_slice_job(&stl, "fast prototype, structural").unwrap();
+        let report_mem =
+            run_stl_to_vectra_ir_slice_job(&stl, "fast prototype, structural").unwrap();
         let mem_bytes = report_mem.indexed_vir_container();
 
         let dir = std::env::temp_dir();
@@ -3172,12 +3214,17 @@ mod vir_stream_tests {
             "fast prototype, structural",
             None::<fn(&str)>,
             Some(&out_path),
-        ).unwrap();
+        )
+        .unwrap();
         let stream_bytes = std::fs::read(&out_path).unwrap();
-        let reader = tessera_export::VirReader::open(&stream_bytes).expect("streamed .vir must parse");
+        let reader =
+            tessera_export::VirReader::open(&stream_bytes).expect("streamed .vir must parse");
         assert!(reader.verify());
         assert_eq!(reader.layer_count(), report_mem.layer_count);
-        assert_eq!(mem_bytes, stream_bytes, "streamed .vir must be byte-identical to in-memory container");
+        assert_eq!(
+            mem_bytes, stream_bytes,
+            "streamed .vir must be byte-identical to in-memory container"
+        );
     }
 }
 

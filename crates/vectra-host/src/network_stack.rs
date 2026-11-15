@@ -686,7 +686,6 @@ impl FlashforgePort8899Server {
         }
         true
     }
-
 }
 
 #[cfg(test)]
@@ -703,14 +702,16 @@ mod security_tests {
         let engine = EthernetIpv4Engine::new([0; 6], [192, 168, 1, 10]);
         let mut pkt = vec![0u8; 24];
         pkt[0] = 0x45; // version 4, ihl = 5*4 = 20
-        pkt[2] = 0; pkt[3] = 10; // total_len = 10 < ihl = 20
+        pkt[2] = 0;
+        pkt[3] = 10; // total_len = 10 < ihl = 20
         pkt[9] = 1; // ICMP
         let mut out = Vec::new();
         let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
         assert_eq!(r, FrameProcessingResult::Malformed);
 
         // total_len = 0 must also be rejected (0 < 20).
-        pkt[2] = 0; pkt[3] = 0;
+        pkt[2] = 0;
+        pkt[3] = 0;
         let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
         assert_eq!(r, FrameProcessingResult::Malformed);
     }
@@ -721,10 +722,17 @@ mod security_tests {
         let engine = EthernetIpv4Engine::new([0; 6], [192, 168, 1, 10]);
         let mut pkt = vec![0u8; 20];
         pkt[0] = 0x45;
-        pkt[2] = 0; pkt[3] = 20; // total_len = 20 = ihl
+        pkt[2] = 0;
+        pkt[3] = 20; // total_len = 20 = ihl
         pkt[9] = 1;
-        pkt[12] = 192; pkt[13] = 168; pkt[14] = 1; pkt[15] = 99; // src
-        pkt[16] = 192; pkt[17] = 168; pkt[18] = 1; pkt[19] = 10; // dst = printer
+        pkt[12] = 192;
+        pkt[13] = 168;
+        pkt[14] = 1;
+        pkt[15] = 99; // src
+        pkt[16] = 192;
+        pkt[17] = 168;
+        pkt[18] = 1;
+        pkt[19] = 10; // dst = printer
         let mut out = Vec::new();
         let r = engine.process_ipv4(&[0; 6], &pkt, &mut out);
         // ICMP payload slice is empty -> Malformed (len < 8), but crucially NO panic.

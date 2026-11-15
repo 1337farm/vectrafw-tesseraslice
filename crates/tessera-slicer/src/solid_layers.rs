@@ -389,8 +389,14 @@ impl<'a> SolidRegionClassifier<'a> {
         layer_index: u32,
     ) -> Self {
         Self {
-            above: layers_above.iter().map(|&l| LayerCoverage::new(l)).collect(),
-            below: layers_below.iter().map(|&l| LayerCoverage::new(l)).collect(),
+            above: layers_above
+                .iter()
+                .map(|&l| LayerCoverage::new(l))
+                .collect(),
+            below: layers_below
+                .iter()
+                .map(|&l| LayerCoverage::new(l))
+                .collect(),
             solid_layers_top,
             solid_layers_bottom,
             is_bottom_zone: layer_index < solid_layers_bottom as u32,
@@ -419,9 +425,8 @@ impl<'a> SolidRegionClassifier<'a> {
         let needs_top = if is_top_surface {
             true
         } else {
-            (1..self.solid_layers_top).any(|k| {
-                k < self.above.len() && !self.above[k].contains_solid(pt)
-            })
+            (1..self.solid_layers_top)
+                .any(|k| k < self.above.len() && !self.above[k].contains_solid(pt))
         };
 
         // 3. Multi-layer floor lookbehind (layers i-1 .. i-N_bottom)
@@ -429,7 +434,8 @@ impl<'a> SolidRegionClassifier<'a> {
             true
         } else {
             (0..self.solid_layers_bottom).any(|k| {
-                k < self.below.len() && (self.below[k].is_empty() || !self.below[k].contains_solid(pt))
+                k < self.below.len()
+                    && (self.below[k].is_empty() || !self.below[k].contains_solid(pt))
             })
         };
 
@@ -1157,19 +1163,27 @@ impl SolidLayersPass {
                             };
                             if end_abuts_hole(lo - 0.01) {
                                 let cand = lo + hole_margin_mm;
-                                if classifier.is_supported(pt_at(cand)) || !classifier.is_supported(pt_at(lo)) {
+                                if classifier.is_supported(pt_at(cand))
+                                    || !classifier.is_supported(pt_at(lo))
+                                {
                                     lo = cand;
                                 }
                             }
                             if end_abuts_hole(hi + 0.01) {
                                 let cand = hi - hole_margin_mm;
-                                if classifier.is_supported(pt_at(cand)) || !classifier.is_supported(pt_at(hi)) {
+                                if classifier.is_supported(pt_at(cand))
+                                    || !classifier.is_supported(pt_at(hi))
+                                {
                                     hi = cand;
                                 }
                             }
                         }
                         chord = hi - lo;
-                        let min_chord_mm = if holes.is_empty() { 0.05 } else { width_mm * 1.5 };
+                        let min_chord_mm = if holes.is_empty() {
+                            0.05
+                        } else {
+                            width_mm * 1.5
+                        };
                         if chord > min_chord_mm {
                             surviving_chords.push((lo, hi));
                         }
@@ -1187,7 +1201,13 @@ impl SolidLayersPass {
                 // sample step into sparse bands at narrow hull edges (BROKEN-004 E1).
                 let a_pt = pt_at(lo);
                 let b_pt = pt_at(hi);
-                classifier.solid_intervals(a_pt, b_pt, &mut breakpoints, &mut intervals, &mut candidate_edges);
+                classifier.solid_intervals(
+                    a_pt,
+                    b_pt,
+                    &mut breakpoints,
+                    &mut intervals,
+                    &mut candidate_edges,
+                );
 
                 for &(t0, t1) in &intervals {
                     let seg_start_s = lo + (hi - lo) * t0;
@@ -1202,8 +1222,12 @@ impl SolidLayersPass {
                         InfillRegionKind::TopSurface => {
                             Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
                         }
-                        InfillRegionKind::SolidTop => Some((InfillRegionKind::SolidTop, "Skin::SolidTop", false)),
-                        InfillRegionKind::SolidBottom => Some((InfillRegionKind::SolidBottom, "Skin::SolidBottom", false)),
+                        InfillRegionKind::SolidTop => {
+                            Some((InfillRegionKind::SolidTop, "Skin::SolidTop", false))
+                        }
+                        InfillRegionKind::SolidBottom => {
+                            Some((InfillRegionKind::SolidBottom, "Skin::SolidBottom", false))
+                        }
                         InfillRegionKind::SparseInternal => None,
                     };
                     if let Some((kind, tag, is_unidirectional)) = skin {
@@ -1279,11 +1303,15 @@ impl SolidLayersPass {
                         // 1. TopSurface (prints last on top shell)
                         // 2. SolidBottom (if any portion is over air in layer below)
                         // 3. Otherwise SolidTop
-                        if seg.kind == InfillRegionKind::TopSurface || last.kind == InfillRegionKind::TopSurface {
+                        if seg.kind == InfillRegionKind::TopSurface
+                            || last.kind == InfillRegionKind::TopSurface
+                        {
                             last.kind = InfillRegionKind::TopSurface;
                             last.tag = "Skin::TopSurface";
                             last.is_unidirectional = true;
-                        } else if seg.kind == InfillRegionKind::SolidBottom || last.kind == InfillRegionKind::SolidBottom {
+                        } else if seg.kind == InfillRegionKind::SolidBottom
+                            || last.kind == InfillRegionKind::SolidBottom
+                        {
                             last.kind = InfillRegionKind::SolidBottom;
                             last.tag = "Skin::SolidBottom";
                             last.is_unidirectional = false;
@@ -1330,12 +1358,15 @@ impl SolidLayersPass {
                     // If still over air, step into the wall boundary up to width_mm to reach solid support
                     let max_ext = width_mm;
                     let step = 0.05;
-                    while !classifier.is_supported([seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy])
-                        && seg.s_start >= seg.chord_lo - max_ext
+                    while !classifier.is_supported([
+                        seg.c * nx + seg.s_start * ux,
+                        seg.c * ny + seg.s_start * uy,
+                    ]) && seg.s_start >= seg.chord_lo - max_ext
                     {
                         seg.s_start -= step;
                     }
-                    while !classifier.is_supported([seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy])
+                    while !classifier
+                        .is_supported([seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy])
                         && seg.s_end <= seg.chord_hi + max_ext
                     {
                         seg.s_end += step;
@@ -1365,7 +1396,11 @@ impl SolidLayersPass {
                 let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
                 let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
 
-                let (from, to) = if forward { (p_start, p_end) } else { (p_end, p_start) };
+                let (from, to) = if forward {
+                    (p_start, p_end)
+                } else {
+                    (p_end, p_start)
+                };
 
                 // Check if we can extend the current polyline
                 let can_extend = current_polyline.is_some()
@@ -1394,7 +1429,14 @@ impl SolidLayersPass {
 
                 // Cannot extend: emit current polyline and start new
                 if let Some(poly) = current_polyline.take() {
-                    emit_polyline(poly, current_tag.unwrap(), z_mm, width_mm, layer_height_mm, &mut beads);
+                    emit_polyline(
+                        poly,
+                        current_tag.unwrap(),
+                        z_mm,
+                        width_mm,
+                        layer_height_mm,
+                        &mut beads,
+                    );
                 }
 
                 // Start new polyline
@@ -1407,7 +1449,14 @@ impl SolidLayersPass {
 
         // Emit final polyline
         if let Some(poly) = current_polyline {
-            emit_polyline(poly, current_tag.unwrap(), z_mm, width_mm, layer_height_mm, &mut beads);
+            emit_polyline(
+                poly,
+                current_tag.unwrap(),
+                z_mm,
+                width_mm,
+                layer_height_mm,
+                &mut beads,
+            );
         }
 
         beads
@@ -1460,7 +1509,10 @@ mod tests {
         // Wraparound indexing is now branch-based (`if i == 0 { n - 1 } …`); pin
         // that empty / degenerate contours stay safe and classify as air.
         for verts in [vec![], vec![[0.0, 0.0]], vec![[0.0, 0.0], [1.0, 1.0]]] {
-            let poly = PolygonContour2D { vertices: verts, signed_area_mm2: 0.0 };
+            let poly = PolygonContour2D {
+                vertices: verts,
+                signed_area_mm2: 0.0,
+            };
             let index = EdgeIndex::of(&poly);
             assert!(index.buckets.is_empty());
             assert!(!index.contains([0.5, 0.5], &poly));
@@ -1622,7 +1674,11 @@ mod tests {
         };
 
         let kept = mask_solid_regions(vec![bead], &classifier);
-        assert_eq!(kept.len(), 1, "the sparse span must be one run, not several");
+        assert_eq!(
+            kept.len(),
+            1,
+            "the sparse span must be one run, not several"
+        );
         let xs: Vec<f64> = kept[0].vertices.iter().map(|v| v.x).collect();
         assert_eq!(
             xs,
@@ -1895,8 +1951,12 @@ mod tests {
         // is SolidTop (within N_top of a roof); a point NOT covered at i+1 is TopSurface.
         let cur = make_square(100.0, 100.0, 10.0);
         let small = make_square(100.0, 100.0, 5.0);
-        let above: Vec<Vec<PolygonContour2D>> =
-            vec![vec![small.clone()], Vec::new(), vec![small.clone()], vec![small.clone()]];
+        let above: Vec<Vec<PolygonContour2D>> = vec![
+            vec![small.clone()],
+            Vec::new(),
+            vec![small.clone()],
+            vec![small.clone()],
+        ];
         let below: Vec<Vec<PolygonContour2D>> = vec![vec![cur.clone()]];
         let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
         assert_eq!(c.kind_at([100.0, 100.0]), InfillRegionKind::SolidTop); // covered at i+1, air at i+2
@@ -1978,10 +2038,7 @@ mod tests {
         let above: Vec<Vec<PolygonContour2D>> = vec![plane(), plane(), plane(), plane()];
         let below: Vec<Vec<PolygonContour2D>> = vec![vec![hull]];
         let c = SolidRegionClassifier::new(&above, &below, 4, 3, 5);
-        assert_eq!(
-            c.kind_at([108.0, 100.0]),
-            InfillRegionKind::SparseInternal
-        );
+        assert_eq!(c.kind_at([108.0, 100.0]), InfillRegionKind::SparseInternal);
     }
 
     #[test]

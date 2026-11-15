@@ -1,8 +1,8 @@
 //! Claims Ledger - Append-only immutable record
 
 use super::models::DecomposedClaim;
-use std::fs::{OpenOptions, File};
-use std::io::{BufWriter, Write, BufRead, BufReader};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -28,10 +28,7 @@ impl ClaimsLedger {
 
         let writer = Mutex::new(BufWriter::new(file));
 
-        Arc::new(Self {
-            path,
-            writer,
-        })
+        Arc::new(Self { path, writer })
     }
 
     /// Append a new claim to the ledger
@@ -50,12 +47,21 @@ impl ClaimsLedger {
 **Depends**: {}
 
 "#,
-                claim_id,
-                claim.title,
-                chrono::Utc::now().format("%Y-%m-%d"),
-                claim.files.join(", "),
-                claim.evidence.iter().map(|e| format!("- {}", e)).collect::<Vec<_>>().join("\n"),
-                if claim.depends_on.is_empty() { "None".to_string() } else { claim.depends_on.join(", ") }
+            claim_id,
+            claim.title,
+            chrono::Utc::now().format("%Y-%m-%d"),
+            claim.files.join(", "),
+            claim
+                .evidence
+                .iter()
+                .map(|e| format!("- {}", e))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            if claim.depends_on.is_empty() {
+                "None".to_string()
+            } else {
+                claim.depends_on.join(", ")
+            }
         );
 
         let mut writer = self.writer.lock().await;
@@ -78,7 +84,8 @@ impl ClaimsLedger {
         for line in reader.lines() {
             let line = line?;
             if line.starts_with("### CLAIM-") {
-                let id_str = line.split("CLAIM-")
+                let id_str = line
+                    .split("CLAIM-")
                     .nth(1)
                     .ok_or_else(|| anyhow::anyhow!("Invalid CLAIM format"))?
                     .split(":")

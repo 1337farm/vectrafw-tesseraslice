@@ -1,9 +1,9 @@
 //! Data models for work intake system
 
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 /// Work item submitted for processing
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

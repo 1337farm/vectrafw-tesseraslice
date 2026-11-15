@@ -37,9 +37,7 @@ use tessera_slicer::infill_patterns::{MultiPatternInfillGenerator, ScanlineSpec}
 use tessera_slicer::lean_profile;
 use tessera_slicer::mesh_slicer::PolygonContour2D;
 use tessera_slicer::pipeline::classify_contour_nesting;
-use tessera_slicer::polygon_clipper::{
-    generate_multiwall_perimeters, offset_polygon_contour,
-};
+use tessera_slicer::polygon_clipper::{generate_multiwall_perimeters, offset_polygon_contour};
 use tessera_slicer::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use vectra_cli::perf_baseline;
 
@@ -137,9 +135,7 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
         wall_s * 1e3
     );
     if snap.is_empty() {
-        println!(
-            "LEAN-STAGE-SKIPPED reason=feature-off (rerun with --features lean-profile)"
-        );
+        println!("LEAN-STAGE-SKIPPED reason=feature-off (rerun with --features lean-profile)");
         return wall_s;
     }
 
@@ -152,14 +148,22 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
     let total_ns: u64 = rows.iter().filter(|r| !r.3).map(|(_, ns, _, _)| *ns).sum();
 
     for (name, ns, calls, parent) in &rows {
-        let pct = if total_ns > 0 { 100.0 * *ns as f64 / total_ns as f64 } else { 0.0 };
+        let pct = if total_ns > 0 {
+            100.0 * *ns as f64 / total_ns as f64
+        } else {
+            0.0
+        };
         println!(
             "LEAN-STAGE-ROW pass={:<22} calls={:<8} ms={:<9.2} share={:>5.1}%{}",
             name,
             calls,
             *ns as f64 / 1e6,
             pct,
-            if *parent { " [parent: excluded from total]" } else { "" }
+            if *parent {
+                " [parent: excluded from total]"
+            } else {
+                ""
+            }
         );
     }
     let unattributed_ms = (wall_s * 1e9 - total_ns as f64).max(0.0) / 1e6;
@@ -268,11 +272,7 @@ fn audit_stage_ledger(args: &Args, failures: &mut usize) -> f64 {
 /// Compares the measured perf artifact against a committed baseline (and, when
 /// asked, writes one). Wall time and every pinned stage are checked, because a
 /// stage can regress while the noisy whole-slice total still looks flat.
-fn audit_perf_regression(
-    args: &Args,
-    artifact: &lean_profile::RunArtifact,
-    failures: &mut usize,
-) {
+fn audit_perf_regression(args: &Args, artifact: &lean_profile::RunArtifact, failures: &mut usize) {
     let actual_wall_ms = artifact.wall_s * 1e3;
     let mut actual_stages: BTreeMap<String, u64> = BTreeMap::new();
     let mut measured: Vec<(String, u64)> = Vec::new();
@@ -493,7 +493,8 @@ fn best_of<F: FnMut() -> usize>(runs: usize, mut f: F) -> f64 {
 
 /// `n` concentric CCW circles of 32 vertices; depth of the innermost is `n - 1`.
 fn work_nesting(n: usize) -> usize {
-    let contours: Vec<PolygonContour2D> = (0..n).map(|i| circle(40.0 - i as f64 * 0.05, 32)).collect();
+    let contours: Vec<PolygonContour2D> =
+        (0..n).map(|i| circle(40.0 - i as f64 * 0.05, 32)).collect();
     let (depths, parents, holes) = classify_contour_nesting(&contours);
     depths.len() + parents.iter().filter(|p| p.is_some()).count() + holes.len()
 }
@@ -537,8 +538,20 @@ fn work_travel(n: usize) -> usize {
             let jitter = ((i * 37) % 11) as f64 * 0.4;
             ExtrusionBeadComponent {
                 vertices: vec![
-                    BeadVertex { x: gx + jitter, y: gy, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
-                    BeadVertex { x: gx + 10.0, y: gy + 0.5, z: 0.2, width_mm: 0.45, height_mm: 0.2 },
+                    BeadVertex {
+                        x: gx + jitter,
+                        y: gy,
+                        z: 0.2,
+                        width_mm: 0.45,
+                        height_mm: 0.2,
+                    },
+                    BeadVertex {
+                        x: gx + 10.0,
+                        y: gy + 0.5,
+                        z: 0.2,
+                        width_mm: 0.45,
+                        height_mm: 0.2,
+                    },
                 ],
                 is_closed_loop: false,
                 role_tag: "Infill::Sparse",
@@ -576,12 +589,7 @@ fn circle(radius: f64, vertices: usize) -> PolygonContour2D {
 
 /// Counts degenerate geometry in the produced toolpaths: consecutive duplicate
 /// vertices (a zero-length extrusion segment) and beads with no segment at all.
-fn audit_output_waste(
-    fixture: &PathBuf,
-    intent: &str,
-    wall_s: f64,
-    failures: &mut usize,
-) {
+fn audit_output_waste(fixture: &PathBuf, intent: &str, wall_s: f64, failures: &mut usize) {
     // Full bead stream, not the bounded 16-layer report sample.
     std::env::set_var("VECTRA_FULL_LAYER_BEADS", "1");
     let bytes = fs::read(fixture).expect("read STL");
@@ -623,8 +631,16 @@ fn audit_output_waste(
             }
         }
     }
-    let avg_vertices = if beads > 0 { vertices as f64 / beads as f64 } else { 0.0 };
-    let zero_ratio = if segments > 0 { zero_len as f64 / segments as f64 } else { 0.0 };
+    let avg_vertices = if beads > 0 {
+        vertices as f64 / beads as f64
+    } else {
+        0.0
+    };
+    let zero_ratio = if segments > 0 {
+        zero_len as f64 / segments as f64
+    } else {
+        0.0
+    };
     let top_zero_role = zero_roles
         .iter()
         .max_by_key(|(_, n)| **n)

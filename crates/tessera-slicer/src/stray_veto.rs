@@ -196,14 +196,7 @@ impl LayerCoverage {
     /// boundary and exempt. Points merely inside a hole are NOT stray (they
     /// are still inside a depth-0 contour); that is the separate `in_void`
     /// defect class.
-    pub fn segment_is_stray(
-        &self,
-        ax: f64,
-        ay: f64,
-        bx: f64,
-        by: f64,
-        wall_width_mm: f64,
-    ) -> bool {
+    pub fn segment_is_stray(&self, ax: f64, ay: f64, bx: f64, by: f64, wall_width_mm: f64) -> bool {
         if self.outer.is_empty() {
             // No outermost contour (empty/degenerate layer): never veto.
             return false;
@@ -416,13 +409,7 @@ mod tests {
 
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> PolygonContour2D {
         PolygonContour2D {
-            vertices: vec![
-                [x0, y0],
-                [x1, y0],
-                [x1, y1],
-                [x0, y1],
-                [x0, y0],
-            ],
+            vertices: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]],
             signed_area_mm2: (x1 - x0) * (y1 - y0),
         }
     }
@@ -502,31 +489,67 @@ mod tests {
 
         // Stray segment of a bead inside the installed buffer → vetoed.
         assert!(bead_segment_is_stray(
-            "Perimeter::Outer", &beads[0], 20.0, 20.0, 22.0, 21.0, 0.42
+            "Perimeter::Outer",
+            &beads[0],
+            20.0,
+            20.0,
+            22.0,
+            21.0,
+            0.42
         ));
         // Wall segment on the boundary of the same bead buffer → kept.
         assert!(!bead_segment_is_stray(
-            "Perimeter::Outer", &beads[1], 0.0, 2.0, 0.0, 4.0, 0.42
+            "Perimeter::Outer",
+            &beads[1],
+            0.0,
+            2.0,
+            0.0,
+            4.0,
+            0.42
         ));
         // Off-part-by-design role → never vetoed, even far outside.
         assert!(!bead_segment_is_stray(
-            "Adhesion::Skirt", &beads[0], 20.0, 20.0, 22.0, 21.0, 0.42
+            "Adhesion::Skirt",
+            &beads[0],
+            20.0,
+            20.0,
+            22.0,
+            21.0,
+            0.42
         ));
         assert!(!bead_segment_is_stray(
-            "Support::OrganicTree", &beads[0], 20.0, 20.0, 22.0, 21.0, 0.42
+            "Support::OrganicTree",
+            &beads[0],
+            20.0,
+            20.0,
+            22.0,
+            21.0,
+            0.42
         ));
 
         // A bead OUTSIDE the installed buffer (different allocation) sees no
         // coverage → kept (this is what makes parallel tests race-free).
         let foreign = bead(20.0, 20.0, 22.0, 21.0, "Perimeter::Outer");
         assert!(!bead_segment_is_stray(
-            "Perimeter::Outer", &foreign, 20.0, 20.0, 22.0, 21.0, 0.42
+            "Perimeter::Outer",
+            &foreign,
+            20.0,
+            20.0,
+            22.0,
+            21.0,
+            0.42
         ));
 
         // Clearing the coverage disables the veto entirely.
         clear_layer_coverage();
         assert!(!bead_segment_is_stray(
-            "Perimeter::Outer", &beads[0], 20.0, 20.0, 22.0, 21.0, 0.42
+            "Perimeter::Outer",
+            &beads[0],
+            20.0,
+            20.0,
+            22.0,
+            21.0,
+            0.42
         ));
     }
 }

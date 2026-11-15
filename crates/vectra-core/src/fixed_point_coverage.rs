@@ -263,12 +263,18 @@ fn q32_mul_fixed_saturates_positive_overflow() {
 
 #[test]
 fn q32_div_fixed_by_zero_positive_saturates_max() {
-    assert_eq!(FixedQ32_32::from_int(5).div_fixed(FixedQ32_32::ZERO).0, i64::MAX);
+    assert_eq!(
+        FixedQ32_32::from_int(5).div_fixed(FixedQ32_32::ZERO).0,
+        i64::MAX
+    );
 }
 
 #[test]
 fn q32_div_fixed_by_zero_negative_saturates_min() {
-    assert_eq!(FixedQ32_32::from_int(-5).div_fixed(FixedQ32_32::ZERO).0, i64::MIN);
+    assert_eq!(
+        FixedQ32_32::from_int(-5).div_fixed(FixedQ32_32::ZERO).0,
+        i64::MIN
+    );
 }
 
 // ---------------------------------------------------------------------------

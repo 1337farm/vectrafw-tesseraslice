@@ -22,8 +22,8 @@ pub mod infill_anchoring;
 pub mod infill_patterns;
 pub mod ingest_vault;
 pub mod intent_solver;
-pub mod island_schedule;
 pub mod ironing;
+pub mod island_schedule;
 pub mod lean_profile;
 pub mod lowmem;
 pub mod mesh_slicer;
@@ -824,7 +824,10 @@ mod tests {
 
         let mut world_plain = SliceWorld::new();
         let spawned_plain = support.run_pass(&mut world_plain, &box_mesh, intent, 2.0);
-        assert_eq!(spawned_plain, 8, "no collision: both bottom triangles spawn 4 layers");
+        assert_eq!(
+            spawned_plain, 8,
+            "no collision: both bottom triangles spawn 4 layers"
+        );
 
         // Closed collision box z ∈ [2, 4] under the pillar columns: blocks the
         // two z = 2.0 beads (inside material). The collision box's own bottom

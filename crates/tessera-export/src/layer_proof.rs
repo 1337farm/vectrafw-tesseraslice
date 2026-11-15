@@ -286,10 +286,7 @@ mod tests {
             json.contains("\"z_top\":1.500000"),
             "z_top formatting wrong: {json}"
         );
-        assert!(
-            json.contains("\"h\":0.123457"),
-            "h rounding wrong: {json}"
-        );
+        assert!(json.contains("\"h\":0.123457"), "h rounding wrong: {json}");
         assert!(
             json.contains("\"miss\":0.100000"),
             "miss formatting wrong: {json}"
@@ -309,8 +306,16 @@ mod tests {
             !json.contains("e+") && !json.contains("e-") && !json.contains('E'),
             "no sci notation: {json}"
         );
-        for key in ["\"z_top\":", "\"h\":", "\"miss\":", "\"phantom\":", "\"double\":"] {
-            let pos = json.find(key).unwrap_or_else(|| panic!("missing {key} in {json}"));
+        for key in [
+            "\"z_top\":",
+            "\"h\":",
+            "\"miss\":",
+            "\"phantom\":",
+            "\"double\":",
+        ] {
+            let pos = json
+                .find(key)
+                .unwrap_or_else(|| panic!("missing {key} in {json}"));
             let rest = &json[pos + key.len()..];
             let dot = rest.find('.').expect("float must contain '.'");
             let digits: String = rest[dot + 1..].chars().take(6).collect();

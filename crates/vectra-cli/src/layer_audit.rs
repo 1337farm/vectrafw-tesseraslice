@@ -92,8 +92,9 @@ pub fn audit_stl(
                 continue;
             }
         }
-        let contours =
-            stitch_segments_topological_fixed_point(&horizon.advance_and_slice(&triangles, layer.z_mm));
+        let contours = stitch_segments_topological_fixed_point(
+            &horizon.advance_and_slice(&triangles, layer.z_mm),
+        );
         let mut audited = audit_one_layer(layer, &contours);
         audited.layers_audited = 1;
         summary.absorb(audited);
@@ -186,7 +187,9 @@ mod tests {
     use std::path::Path;
 
     fn fixture(rel: &str) -> Vec<u8> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(rel);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(rel);
         std::fs::read(&path).unwrap_or_else(|e| panic!("fixture {path:?}: {e}"))
     }
 
@@ -195,9 +198,17 @@ mod tests {
     /// model-independent (it rebuilds the cross-sections from the mesh).
     #[test]
     fn cube_has_no_model_midpoints_in_void_or_outside_hull() {
-        let summary = audit_stl(&fixture("calibration_cube.stl"), "fast prototype, structural", None)
-            .expect("slice + audit");
-        assert!(summary.layers_audited > 10, "expected every layer, got {}", summary.layers_audited);
+        let summary = audit_stl(
+            &fixture("calibration_cube.stl"),
+            "fast prototype, structural",
+            None,
+        )
+        .expect("slice + audit");
+        assert!(
+            summary.layers_audited > 10,
+            "expected every layer, got {}",
+            summary.layers_audited
+        );
         let (in_void, outside) = summary.model_totals();
         assert_eq!(
             (in_void, outside),

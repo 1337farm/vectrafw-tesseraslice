@@ -528,12 +528,19 @@ fn test_layer_zero_travel_moves_sanity() {
     // Collect all layer-0 beads with their island_id and phase (matching pipeline
     // travel-opt grouping)
     use std::collections::BTreeMap;
-    let mut island_phase_groups: BTreeMap<(u32, usize), Vec<ExtrusionBeadComponent>> = BTreeMap::new();
+    let mut island_phase_groups: BTreeMap<(u32, usize), Vec<ExtrusionBeadComponent>> =
+        BTreeMap::new();
     for (id, bead) in &world.beads {
         if let Some(meta) = world.perimeters.get(id) {
             if ![
-                "Purge::", "Adhesion::", "Raft::", "Perimeter::", "Infill::",
-                "Skin::", "Bridge::", "Support::",
+                "Purge::",
+                "Adhesion::",
+                "Raft::",
+                "Perimeter::",
+                "Infill::",
+                "Skin::",
+                "Bridge::",
+                "Support::",
             ]
             .iter()
             .any(|prefix| bead.role_tag.starts_with(prefix))
@@ -578,15 +585,20 @@ fn test_layer_zero_travel_moves_sanity() {
 
     for (island_id, phase) in schedule {
         let key = (island_id, phase);
-        let Some(group) = island_phase_groups.get(&key) else { continue };
-        if group.is_empty() { continue; }
+        let Some(group) = island_phase_groups.get(&key) else {
+            continue;
+        };
+        if group.is_empty() {
+            continue;
+        }
 
         let report = planner.plan_layer_travel_from(group, &contours, last_exit);
 
         // Check travel moves within this group
         for mv in &report.travel_moves {
             if !mv.is_wipe {
-                let dist = ((mv.to[0] - mv.from[0]).powi(2) + (mv.to[1] - mv.from[1]).powi(2)).sqrt();
+                let dist =
+                    ((mv.to[0] - mv.from[0]).powi(2) + (mv.to[1] - mv.from[1]).powi(2)).sqrt();
                 max_travel_dist = max_travel_dist.max(dist);
                 if dist > 1.5 && !mv.is_retract {
                     long_unretracted += 1;

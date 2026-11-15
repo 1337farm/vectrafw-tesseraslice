@@ -80,12 +80,11 @@ impl BrickStackPerimeterPass {
         // LEAN: membership set of existing constraint edges so the per-entity
         // "already constrained?" checks are O(1) instead of O(E) scans. The Vec
         // push order is untouched, so topological output is byte-identical.
-        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> =
-            world
-                .order_constraints
-                .iter()
-                .map(|c| (c.predecessor, c.successor))
-                .collect();
+        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> = world
+            .order_constraints
+            .iter()
+            .map(|c| (c.predecessor, c.successor))
+            .collect();
 
         for (entity_id, meta) in target_entities {
             let mut terminal_straddle_id: Option<EntityId> = None;
@@ -170,17 +169,14 @@ impl BrickStackPerimeterPass {
             if let Some(ids) = ring_lookup.get(&inner_key) {
                 adjacent_even_ids.extend(ids);
             }
-            let ring0_key = (
-                meta.island_id,
-                meta.layer_index,
-                0,
-            );
+            let ring0_key = (meta.island_id, meta.layer_index, 0);
             if let Some(ids) = ring_lookup.get(&ring0_key) {
                 adjacent_even_ids.extend(ids);
             }
 
             let mut deduped_even_ids: Vec<EntityId> = Vec::new();
-            let mut seen: alloc::collections::BTreeSet<EntityId> = alloc::collections::BTreeSet::new();
+            let mut seen: alloc::collections::BTreeSet<EntityId> =
+                alloc::collections::BTreeSet::new();
             for id in adjacent_even_ids {
                 if id != entity_id && seen.insert(id) {
                     deduped_even_ids.push(id);

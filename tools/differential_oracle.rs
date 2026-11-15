@@ -34,7 +34,8 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
     let mut f_vir = File::open(vir_path)
         .map_err(|e| format!("Failed to open {}: {}", vir_path.display(), e))?;
     let mut vir_data = Vec::new();
-    f_vir.read_to_end(&mut vir_data)
+    f_vir
+        .read_to_end(&mut vir_data)
         .map_err(|e| format!("Failed to read {}: {}", vir_path.display(), e))?;
 
     if vir_data.len() < 24 || &vir_data[0..4] != b"VIRC" {
@@ -54,8 +55,16 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
     for l_idx in 0..layer_count {
         let entry_offset = 24 + l_idx * 32;
-        let first_pkt = u32::from_le_bytes(vir_data[entry_offset + 4..entry_offset + 8].try_into().unwrap()) as usize;
-        let pkt_cnt = u32::from_le_bytes(vir_data[entry_offset + 8..entry_offset + 12].try_into().unwrap()) as usize;
+        let first_pkt = u32::from_le_bytes(
+            vir_data[entry_offset + 4..entry_offset + 8]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let pkt_cnt = u32::from_le_bytes(
+            vir_data[entry_offset + 8..entry_offset + 12]
+                .try_into()
+                .unwrap(),
+        ) as usize;
 
         let mut has_bridge = false;
         let mut last_bridge_idx = None;
@@ -77,8 +86,16 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
                 let mut cx = [0.0f32; 6];
                 let mut cy = [0.0f32; 6];
                 for k in 0..6 {
-                    cx[k] = f32::from_le_bytes(vir_data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap());
-                    cy[k] = f32::from_le_bytes(vir_data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4].try_into().unwrap());
+                    cx[k] = f32::from_le_bytes(
+                        vir_data[p_off + k * 4..p_off + (k + 1) * 4]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    cy[k] = f32::from_le_bytes(
+                        vir_data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
+                            .try_into()
+                            .unwrap(),
+                    );
                 }
                 let dx = (cx.iter().sum::<f32>() - cx[0]) as f64;
                 let dy = (cy.iter().sum::<f32>() - cy[0]) as f64;
@@ -175,11 +192,18 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
     // 3. Differential Invariant Checks
     let is_benchy = vir_path.to_string_lossy().to_lowercase().contains("benchy")
-        || gcode_path.to_string_lossy().to_lowercase().contains("benchy");
+        || gcode_path
+            .to_string_lossy()
+            .to_lowercase()
+            .contains("benchy");
 
     let vir_z_max_mm = if layer_count > 0 {
         let last_entry_offset = 24 + (layer_count - 1) * 32;
-        let z_nm = u64::from_le_bytes(vir_data[last_entry_offset + 16..last_entry_offset + 24].try_into().unwrap());
+        let z_nm = u64::from_le_bytes(
+            vir_data[last_entry_offset + 16..last_entry_offset + 24]
+                .try_into()
+                .unwrap(),
+        );
         z_nm as f64 / 1_000_000.0
     } else {
         0.0
@@ -218,15 +242,23 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
         // Bridging existence
         if report.bridge_layers_verified == 0 {
-            report.violations.push("Zero bridge layers detected! Overhang bridges missing from roof/arches.".to_string());
+            report.violations.push(
+                "Zero bridge layers detected! Overhang bridges missing from roof/arches."
+                    .to_string(),
+            );
         }
     } else {
         // Universal geometric invariants across arbitrary benchmark models (dragon, torture toaster, flexi rex, etc.)
         if report.vir_layers == 0 {
-            report.violations.push("Zero layers generated in .vir candidate!".to_string());
+            report
+                .violations
+                .push("Zero layers generated in .vir candidate!".to_string());
         }
         if report.vir_l0_outer_packets == 0 {
-            report.violations.push("Layer 0 has 0 outer wall perimeter packets! Exterior boundary missing.".to_string());
+            report.violations.push(
+                "Layer 0 has 0 outer wall perimeter packets! Exterior boundary missing."
+                    .to_string(),
+            );
         }
         if report.gcode_layers > 0 {
             let diff = (report.vir_layers as isize - report.gcode_layers as isize).abs();
@@ -270,12 +302,30 @@ fn main() {
             println!("------------------------------------------------------------");
             println!("Metric                        Tessera VIR      PrusaSlicer");
             println!("------------------------------------------------------------");
-            println!("Layer Count                   {:12}     {:12}", rep.vir_layers, rep.gcode_layers);
-            println!("Total Spline Packets          {:12}     {:12}", rep.vir_packets, "-");
-            println!("Layer 0 Hull Outer Packets    {:12}     {:12}", rep.vir_l0_outer_packets, "-");
-            println!("Layer 0 Hole Outer (Text)     {:12}     {:12}", rep.vir_l0_hole_packets, rep.gcode_l0_ext_perimeters);
-            println!("Layer 0 Solid Skin Packets    {:12}     {:12}", rep.vir_l0_skin_packets, "-");
-            println!("Bridge Overhang Layers        {:12}     {:12}", rep.bridge_layers_verified, "> 0");
+            println!(
+                "Layer Count                   {:12}     {:12}",
+                rep.vir_layers, rep.gcode_layers
+            );
+            println!(
+                "Total Spline Packets          {:12}     {:12}",
+                rep.vir_packets, "-"
+            );
+            println!(
+                "Layer 0 Hull Outer Packets    {:12}     {:12}",
+                rep.vir_l0_outer_packets, "-"
+            );
+            println!(
+                "Layer 0 Hole Outer (Text)     {:12}     {:12}",
+                rep.vir_l0_hole_packets, rep.gcode_l0_ext_perimeters
+            );
+            println!(
+                "Layer 0 Solid Skin Packets    {:12}     {:12}",
+                rep.vir_l0_skin_packets, "-"
+            );
+            println!(
+                "Bridge Overhang Layers        {:12}     {:12}",
+                rep.bridge_layers_verified, "> 0"
+            );
             println!("------------------------------------------------------------");
 
             if rep.violations.is_empty() {

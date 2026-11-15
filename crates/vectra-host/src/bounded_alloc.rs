@@ -87,7 +87,10 @@ unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
             let pad = aligned - b.ptr;
             let remaining = b.size - pad - size;
             if remaining >= 16 {
-                list[i] = FreeBlock { ptr: aligned + size, size: remaining };
+                list[i] = FreeBlock {
+                    ptr: aligned + size,
+                    size: remaining,
+                };
             } else {
                 list.swap(i, count - 1);
                 self.free_count.store(count - 1, Ordering::Relaxed);
@@ -118,7 +121,10 @@ unsafe impl<const N: usize> GlobalAlloc for BumpAllocator<N> {
         let count = self.free_count.load(Ordering::Relaxed);
         if count < FREE_LIST_CAP {
             let list = unsafe { &mut *self.free_list.get() };
-            list[count] = FreeBlock { ptr: ptr as usize, size };
+            list[count] = FreeBlock {
+                ptr: ptr as usize,
+                size,
+            };
             self.free_count.store(count + 1, Ordering::Relaxed);
         }
         self.unlock();
@@ -148,7 +154,10 @@ mod tests {
         let p2 = unsafe { a.alloc(l) };
         let p3 = unsafe { a.alloc(l) };
         assert!(!p1.is_null() && !p2.is_null());
-        assert!(p3.is_null(), "arena exhausted -> null (deterministic fallback)");
+        assert!(
+            p3.is_null(),
+            "arena exhausted -> null (deterministic fallback)"
+        );
         unsafe { a.dealloc(p1, l) };
         let p4 = unsafe { a.alloc(l) };
         assert_eq!(p1, p4, "after free, the block is reusable again");
@@ -164,7 +173,11 @@ mod tests {
         let q = unsafe { a.alloc(small) };
         assert_eq!(p, q, "small alloc takes the front of the freed block");
         let q2 = unsafe { a.alloc(small) };
-        assert_eq!(q2 as usize, p as usize + 64, "split tail serves the next alloc");
+        assert_eq!(
+            q2 as usize,
+            p as usize + 64,
+            "split tail serves the next alloc"
+        );
     }
 
     #[test]

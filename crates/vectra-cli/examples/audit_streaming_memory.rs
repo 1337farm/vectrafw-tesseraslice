@@ -93,17 +93,16 @@ fn main() -> ExitCode {
         println!(
             "{{\"layer\":{},\"z_mm\":{:.3},\"retained_bytes\":{},\"rss_bytes\":{},\
               \"peak_retained_bytes\":{},\"peak_rss_bytes\":{}}}",
-            lb.layer_index,
-            lb.z_mm,
-            final_retained,
-            rss,
-            peak_retained,
-            peak_rss,
+            lb.layer_index, lb.z_mm, final_retained, rss, peak_retained, peak_rss,
         );
     }
 
     let ceiling_ratio = final_retained as f64 / CEILING_BYTES as f64;
-    let result = if final_retained <= CEILING_BYTES { "PASS" } else { "FAIL" };
+    let result = if final_retained <= CEILING_BYTES {
+        "PASS"
+    } else {
+        "FAIL"
+    };
 
     println!(
         "{{\"_summary\":{{\"layers\":{},\"peak_retained_mb\":{:.2},\"peak_rss_mb\":{:.2},\

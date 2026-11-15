@@ -17,10 +17,7 @@ use vectra_core::math::{abs_f64, cos_f32, sin_f32, sqrt_f64, PI};
 
 #[inline]
 pub fn point_in_solid_parity(pt: [f64; 2], contours: &[PolygonContour2D]) -> bool {
-    let count = contours
-        .iter()
-        .filter(|c| point_in_polygon(pt, c))
-        .count();
+    let count = contours.iter().filter(|c| point_in_polygon(pt, c)).count();
     count % 2 == 1
 }
 
@@ -266,8 +263,8 @@ impl ScanlineCrossingIndex {
                 continue;
             }
             let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
-            let hi = ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize)
-                .min(band_count - 1);
+            let hi =
+                ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize).min(band_count - 1);
             spans_reg.push((lo, hi));
             for cnt in counts[lo..=hi].iter_mut() {
                 *cnt += 1;
@@ -410,7 +407,10 @@ impl BridgingPass {
         spans.sort_by(|a, b| {
             a.c.partial_cmp(&b.c)
                 .unwrap_or(core::cmp::Ordering::Equal)
-                .then_with(|| a.s0.partial_cmp(&b.s0).unwrap_or(core::cmp::Ordering::Equal))
+                .then_with(|| {
+                    a.s0.partial_cmp(&b.s0)
+                        .unwrap_or(core::cmp::Ordering::Equal)
+                })
         });
 
         if n <= 2 {
@@ -497,10 +497,10 @@ impl BridgingPass {
 
         // LEAN: one Y-band parity index for all four probes. It only depends on
         // the previous layer, so rebuilding it per probe was pure waste.
-        let prev_parity = crate::lean_profile::stage(
-            crate::lean_profile::Stage::BridgeIndex,
-            || ContourParityIndex::new(previous_contours),
-        );
+        let prev_parity =
+            crate::lean_profile::stage(crate::lean_profile::Stage::BridgeIndex, || {
+                ContourParityIndex::new(previous_contours)
+            });
 
         for &angle in &candidate_angles {
             let spans = self.collect_bridge_spans_indexed(
@@ -577,7 +577,14 @@ impl BridgingPass {
         angle_rad: f64,
         spacing_mm: f64,
     ) -> Vec<BridgeSpanSegment> {
-        self.collect_bridge_spans_inner(current_contour, holes, prev_parity, angle_rad, spacing_mm, true)
+        self.collect_bridge_spans_inner(
+            current_contour,
+            holes,
+            prev_parity,
+            angle_rad,
+            spacing_mm,
+            true,
+        )
     }
 
     /// Implementation of [`Self::collect_bridge_spans_indexed`].
@@ -843,16 +850,14 @@ impl BridgingPass {
             let mut m_cross = 0usize;
             if angle0 {
                 prev_parity.push_crossings_at_y(c, &mut crossings);
-                crossings
-                    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
             } else if general_fast {
                 scan_xing
                     .as_ref()
                     .expect("scan_xing built whenever fast && uy != 0")
                     .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, &mut crossings);
-                crossings
-                    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
             }
 
@@ -861,7 +866,6 @@ impl BridgingPass {
                 if chord_len < self.config.min_span_length_mm {
                     continue;
                 }
-
 
                 // Sample chord to detect bridge intervals.
                 // CLAIM-304 (design-doc Q5 fallback): the sample step is
@@ -980,12 +984,9 @@ impl BridgingPass {
     ) -> Vec<ExtrusionBeadComponent> {
         // LEAN: reuse the winning angle's spans from the selection pass
         // instead of recomputing them (identical spans, one less pass).
-        let Some((_best_dir, spans)) = self.select_optimal_with_spans(
-            current_contour,
-            holes,
-            previous_contours,
-            width_mm,
-        ) else {
+        let Some((_best_dir, spans)) =
+            self.select_optimal_with_spans(current_contour, holes, previous_contours, width_mm)
+        else {
             return Vec::new();
         };
 
@@ -1142,7 +1143,11 @@ mod tests {
         let prev = alloc::vec![pillar1, pillar2];
         let index = ContourParityIndex::new(&prev);
         let pass = BridgingPass::new(BridgeConfig::new_default());
-        for angle in [0.0, core::f64::consts::FRAC_PI_4, core::f64::consts::FRAC_PI_2] {
+        for angle in [
+            0.0,
+            core::f64::consts::FRAC_PI_4,
+            core::f64::consts::FRAC_PI_2,
+        ] {
             let direct = pass.collect_bridge_spans(&roof, &[], &prev, angle, 0.56);
             let reused = pass.collect_bridge_spans_indexed(&roof, &[], &index, angle, 0.56);
             assert_eq!(direct.len(), reused.len(), "span count at angle {angle}");
@@ -1197,7 +1202,14 @@ mod tests {
                     // collinear split: same outline, extra vertices on edges
                     let xm = (x0 + x1) / 2.0;
                     prev.push(PolygonContour2D {
-                        vertices: alloc::vec![[x0, y0], [xm, y0], [x1, y0], [x1, y1], [xm, y1], [x0, y1]],
+                        vertices: alloc::vec![
+                            [x0, y0],
+                            [xm, y0],
+                            [x1, y0],
+                            [x1, y1],
+                            [xm, y1],
+                            [x0, y1]
+                        ],
                         signed_area_mm2: (x1 - x0) * (y1 - y0),
                     });
                 }
@@ -1218,34 +1230,22 @@ mod tests {
                 }
             };
             let holes = if rnd() % 3 == 0 {
-                alloc::vec![make_rect(
-                    cx0 + 1.0,
-                    cy0 + 1.0,
-                    cx0 + 2.0,
-                    cy0 + 2.0
-                )]
+                alloc::vec![make_rect(cx0 + 1.0, cy0 + 1.0, cx0 + 2.0, cy0 + 2.0)]
             } else {
                 Vec::new()
             };
             let index = ContourParityIndex::new(&prev);
             let spacing = [0.4, 0.56, 0.75][case % 3];
-            for &angle in &[0.0_f64, core::f64::consts::FRAC_PI_4, core::f64::consts::FRAC_PI_2, core::f64::consts::PI * 0.75] {
-                let fast_spans = pass.collect_bridge_spans_inner(
-                    &cur,
-                    &holes,
-                    &index,
-                    angle,
-                    spacing,
-                    true,
-                );
-                let slow_spans = pass.collect_bridge_spans_inner(
-                    &cur,
-                    &holes,
-                    &index,
-                    angle,
-                    spacing,
-                    false,
-                );
+            for &angle in &[
+                0.0_f64,
+                core::f64::consts::FRAC_PI_4,
+                core::f64::consts::FRAC_PI_2,
+                core::f64::consts::PI * 0.75,
+            ] {
+                let fast_spans =
+                    pass.collect_bridge_spans_inner(&cur, &holes, &index, angle, spacing, true);
+                let slow_spans =
+                    pass.collect_bridge_spans_inner(&cur, &holes, &index, angle, spacing, false);
                 assert_eq!(
                     fast_spans.len(),
                     slow_spans.len(),
@@ -1289,11 +1289,14 @@ mod tests {
         let index = ContourParityIndex::new(&prev);
         let cur = make_rect(-1.0, 4.0, 11.0, 6.0);
         for spacing in [0.5_f64, 1.0, 2.0] {
-            let fast_spans =
-                pass.collect_bridge_spans_inner(&cur, &[], &index, 0.0, spacing, true);
+            let fast_spans = pass.collect_bridge_spans_inner(&cur, &[], &index, 0.0, spacing, true);
             let slow_spans =
                 pass.collect_bridge_spans_inner(&cur, &[], &index, 0.0, spacing, false);
-            assert_eq!(fast_spans.len(), slow_spans.len(), "on-crossing case {spacing}");
+            assert_eq!(
+                fast_spans.len(),
+                slow_spans.len(),
+                "on-crossing case {spacing}"
+            );
             for (a, b) in fast_spans.iter().zip(slow_spans.iter()) {
                 assert_eq!(a.s0.to_bits(), b.s0.to_bits());
                 assert_eq!(a.s1.to_bits(), b.s1.to_bits());
@@ -1344,7 +1347,14 @@ mod tests {
                 if rnd() % 2 == 0 {
                     let xm = (x0 + x1) / 2.0;
                     prev.push(PolygonContour2D {
-                        vertices: alloc::vec![[x0, y0], [xm, y0], [x1, y0], [x1, y1], [xm, y1], [x0, y1]],
+                        vertices: alloc::vec![
+                            [x0, y0],
+                            [xm, y0],
+                            [x1, y0],
+                            [x1, y1],
+                            [xm, y1],
+                            [x0, y1]
+                        ],
                         signed_area_mm2: (x1 - x0) * (y1 - y0),
                     });
                 }
@@ -1371,23 +1381,15 @@ mod tests {
             };
             let index = ContourParityIndex::new(&prev);
             let spacing = [0.4, 0.56, 0.75][(case % 3) as usize];
-            for &angle in &[core::f64::consts::FRAC_PI_4, core::f64::consts::FRAC_PI_2, core::f64::consts::PI * 0.75] {
-                let fast_spans = pass.collect_bridge_spans_inner(
-                    &cur,
-                    &holes,
-                    &index,
-                    angle,
-                    spacing,
-                    true,
-                );
-                let slow_spans = pass.collect_bridge_spans_inner(
-                    &cur,
-                    &holes,
-                    &index,
-                    angle,
-                    spacing,
-                    false,
-                );
+            for &angle in &[
+                core::f64::consts::FRAC_PI_4,
+                core::f64::consts::FRAC_PI_2,
+                core::f64::consts::PI * 0.75,
+            ] {
+                let fast_spans =
+                    pass.collect_bridge_spans_inner(&cur, &holes, &index, angle, spacing, true);
+                let slow_spans =
+                    pass.collect_bridge_spans_inner(&cur, &holes, &index, angle, spacing, false);
                 assert_eq!(
                     fast_spans.len(),
                     slow_spans.len(),
@@ -1433,11 +1435,13 @@ mod tests {
         ];
         let index = ContourParityIndex::new(&prev);
         let cur = make_rect(0.0, 0.0, 20.0, 20.0);
-        for &angle in &[core::f64::consts::FRAC_PI_4, core::f64::consts::PI * 0.75, core::f64::consts::FRAC_PI_2] {
-            let fast_spans =
-                pass.collect_bridge_spans_inner(&cur, &[], &index, angle, 0.5, true);
-            let slow_spans =
-                pass.collect_bridge_spans_inner(&cur, &[], &index, angle, 0.5, false);
+        for &angle in &[
+            core::f64::consts::FRAC_PI_4,
+            core::f64::consts::PI * 0.75,
+            core::f64::consts::FRAC_PI_2,
+        ] {
+            let fast_spans = pass.collect_bridge_spans_inner(&cur, &[], &index, angle, 0.5, true);
+            let slow_spans = pass.collect_bridge_spans_inner(&cur, &[], &index, angle, 0.5, false);
             assert_eq!(fast_spans.len(), slow_spans.len(), "targeted angle {angle}");
             for (a, b) in fast_spans.iter().zip(slow_spans.iter()) {
                 assert_eq!(a.s0.to_bits(), b.s0.to_bits(), "targeted angle {angle}: s0");
@@ -1602,5 +1606,4 @@ mod parity_index_tests {
             x += 2.3;
         }
     }
-
 }

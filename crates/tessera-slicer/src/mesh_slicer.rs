@@ -2093,9 +2093,17 @@ mod tests {
                 legacy.len()
             );
             for (cf, cl) in fast.iter().zip(legacy.iter()) {
-                assert_eq!(cf.vertices.len(), cl.vertices.len(), "case {case}: vertex count");
+                assert_eq!(
+                    cf.vertices.len(),
+                    cl.vertices.len(),
+                    "case {case}: vertex count"
+                );
                 for (vf, vl) in cf.vertices.iter().zip(cl.vertices.iter()) {
-                    assert_eq!(vf.map(|v| v.to_bits()), vl.map(|v| v.to_bits()), "case {case}: vertex bits");
+                    assert_eq!(
+                        vf.map(|v| v.to_bits()),
+                        vl.map(|v| v.to_bits()),
+                        "case {case}: vertex bits"
+                    );
                 }
                 assert_eq!(
                     cf.signed_area_mm2.to_bits(),

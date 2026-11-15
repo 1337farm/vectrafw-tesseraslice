@@ -131,7 +131,9 @@ impl<'a> IslandLocator<'a> {
     pub fn locate(&self, p: [f64; 2]) -> Option<u32> {
         self.outers
             .iter()
-            .find(|(idx, bb, _)| bb.may_contain(p) && point_in_polygon(p, &self.contours[*idx as usize]))
+            .find(|(idx, bb, _)| {
+                bb.may_contain(p) && point_in_polygon(p, &self.contours[*idx as usize])
+            })
             .map(|(idx, _, _)| *idx)
     }
 }
@@ -235,7 +237,11 @@ pub fn build_island_schedule_for_layer<T>(
     }
     let pre: Vec<u32> = groups.keys().copied().filter(|&k| is_pre_key(k)).collect();
 
-    let nonempty = |k: u32, p: usize| groups.get(&k).is_some_and(|g| g.get(p).is_some_and(|v| !v.is_empty()));
+    let nonempty = |k: u32, p: usize| {
+        groups
+            .get(&k)
+            .is_some_and(|g| g.get(p).is_some_and(|v| !v.is_empty()))
+    };
 
     let mut schedule = Vec::new();
     // Stage 0: global pre-wall drain.
@@ -252,7 +258,9 @@ pub fn build_island_schedule_for_layer<T>(
     // (differential oracle CLAIM-248: prevents infill raster lines from drooping into unbridged air).
     // On layers without bridges (the vast majority), each island finishes all its phases
     // contiguously in pure island-major order.
-    let layer_has_bridges = groups.values().any(|g| g.get(6).is_some_and(|v| !v.is_empty()));
+    let layer_has_bridges = groups
+        .values()
+        .any(|g| g.get(6).is_some_and(|v| !v.is_empty()));
     // Bottom layers: globalize walls (phase 5) — and bridges (6) — across all
     // islands before any fill (7+), so every wall loop incl. text walls prints
     // before any bottom solid fill (see build_island_schedule_for_layer doc).
@@ -327,7 +335,11 @@ mod tests {
     #[test]
     fn hole_walls_join_their_outer_island_and_nested_parts_stay_separate() {
         // 0: outer 0..40, 1: hole 10..30, 2: part nested inside the hole 15..25.
-        let contours = vec![square(0.0, 0.0, 40.0, true), square(10.0, 10.0, 20.0, false), square(15.0, 15.0, 10.0, true)];
+        let contours = vec![
+            square(0.0, 0.0, 40.0, true),
+            square(10.0, 10.0, 20.0, false),
+            square(15.0, 15.0, 10.0, true),
+        ];
         let loc = IslandLocator::new(&contours);
         assert_eq!(loc.locate([2.0, 2.0]), Some(0)); // outer wall
         assert_eq!(loc.locate([9.5, 20.0]), Some(0)); // hole wall (in solid, beside hole)
@@ -342,7 +354,10 @@ mod tests {
         let contours = vec![square(0.0, 0.0, 10.0, true)];
         let loc = IslandLocator::new(&contours);
         // Support whose synthetic ID overflowed into the adhesion range.
-        assert_eq!(schedule_key(SUPPORT_PHASE, Some([50.0, 50.0]), 90_000, &loc), SUPPORT_KEY);
+        assert_eq!(
+            schedule_key(SUPPORT_PHASE, Some([50.0, 50.0]), 90_000, &loc),
+            SUPPORT_KEY
+        );
         // Infill whose synthetic ID decoded to garbage still lands on island 0.
         assert_eq!(schedule_key(7, Some([5.0, 5.0]), 31_234, &loc), 0);
         // Brim keeps its decoded key.
@@ -382,11 +397,29 @@ mod tests {
     #[test]
     fn every_prewall_group_precedes_every_part_group() {
         let phases = 12;
-        let g = groups_from(&[(0, 5), (0, 4), (1, 9), (90_000, 1), (10_000, 0), (1, 3), (SUPPORT_KEY, 11)], phases);
+        let g = groups_from(
+            &[
+                (0, 5),
+                (0, 4),
+                (1, 9),
+                (90_000, 1),
+                (10_000, 0),
+                (1, 3),
+                (SUPPORT_KEY, 11),
+            ],
+            phases,
+        );
         let s = build_island_schedule(&g, &[1, 0], phases);
-        let first_part = s.iter().position(|&(_, p)| p > PRE_WALL_LAST_PHASE).unwrap();
-        assert!(s[..first_part].iter().all(|&(_, p)| p <= PRE_WALL_LAST_PHASE));
-        assert!(s[first_part..].iter().all(|&(_, p)| p > PRE_WALL_LAST_PHASE));
+        let first_part = s
+            .iter()
+            .position(|&(_, p)| p > PRE_WALL_LAST_PHASE)
+            .unwrap();
+        assert!(s[..first_part]
+            .iter()
+            .all(|&(_, p)| p <= PRE_WALL_LAST_PHASE));
+        assert!(s[first_part..]
+            .iter()
+            .all(|&(_, p)| p > PRE_WALL_LAST_PHASE));
         // Pre keys lead stage 0.
         assert!(is_pre_key(s[0].0));
     }
@@ -430,13 +463,23 @@ mod tests {
         let g = groups_from(&[(0, 5), (0, 8), (1, 5), (1, 8)], phases);
         let tour = vec![1, 0]; // text island first in tour — must not matter
         let s = build_island_schedule_for_layer(&g, &tour, phases, true);
-        let wall_pos: Vec<usize> = s.iter().enumerate()
-            .filter(|(_, &(_, p))| p == 5).map(|(i, _)| i).collect();
-        let fill_pos: Vec<usize> = s.iter().enumerate()
-            .filter(|(_, &(_, p))| p >= 6).map(|(i, _)| i).collect();
+        let wall_pos: Vec<usize> = s
+            .iter()
+            .enumerate()
+            .filter(|(_, &(_, p))| p == 5)
+            .map(|(i, _)| i)
+            .collect();
+        let fill_pos: Vec<usize> = s
+            .iter()
+            .enumerate()
+            .filter(|(_, &(_, p))| p >= 6)
+            .map(|(i, _)| i)
+            .collect();
         assert!(!wall_pos.is_empty() && !fill_pos.is_empty());
-        assert!(*wall_pos.iter().max().unwrap() < *fill_pos.iter().min().unwrap(),
-            "all walls before any fill on bottom layer: {s:?}");
+        assert!(
+            *wall_pos.iter().max().unwrap() < *fill_pos.iter().min().unwrap(),
+            "all walls before any fill on bottom layer: {s:?}"
+        );
         // every group still present exactly once
         let mut got = s.clone();
         got.sort();
