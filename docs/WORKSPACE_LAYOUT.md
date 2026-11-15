@@ -25,7 +25,7 @@ own git state; there is no umbrella repo and no umbrella remote.
 
 | Directory | Git repo? | Remote | Branch | Notes |
 |---|---|---|---|---|
-| `/home/fff/vectrafw-tesseraslice` | yes (`.git`) | `github.com/1337farm/vectrafw-tesseraslice` (remote name `origin`) | delivery branch **`main`** (per root `AGENTS.md`; `origin/master` also exists but work is delivered on `main`) | pre-push hook runs `tools/validate.sh` (py_compile + viewer tests + headless smoke) — pushes only when green |
+| `/home/fff/vectrafw-tesseraslice` | yes (`.git`) | `github.com/1337farm/vectrafw-tesseraslice` (remote name `origin`) | delivery branch **`main`** (per root `AGENTS.md`; legacy `origin/master` removed 2026-11-15 after full content audit — all non-redundant logic ported, byte-identical items verified, backup tag `backup-pre-sync-origin-master-20261115`) | pre-push hook runs `tools/validate.sh` (py_compile + viewer tests + headless smoke) — pushes only when green |
 | `/home/fff/prompt-expander` | yes (`.git`) | `github.com/1337farm/prompt-expander` (`origin`) | `main` | no hooks; gates are manual (see below) |
 | `/home/fff/headless_gcode_renderer` | **no** — no `.git`, no remote | — | — | documentation lives only in its local `README.md`; nothing to push |
 | `/home/fff` (root) | **no** | — | — | workspace overview lives in `/home/fff/README.md` (local file only) |
