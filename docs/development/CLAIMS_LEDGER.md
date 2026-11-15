@@ -1135,3 +1135,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-318 on 2026-11-14
 **Note**: VERIFIED on main b332a1f: port of master c54db0c landed. Gates: cargo test -p vectra-core -p tessera-export -p tessera-slicer all exit 0 (23 suites ok, 0 failed; core 145+8, export 73+6); cargo build -p vectra-cli exit 0; lake build 42 jobs green; benchy slice SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical; push validate.sh ALL GREEN (SMOKE-PASS both viewports). Master profile after same change: stitch stage 365ms->206ms, slicing_toolpath 2579->2332ms.
 **Verified**: true
+
+### CLAIM-320: fix(tests): resolve PrusaSlicer reference binary + fixtures via CARGO_MANIFEST_DIR-based paths (PRUSA_BIN env, repo-local tools/prusaslicer, legacy /tmp fallback) instead of hardcoded /tmp/opencode/prusa and /home/fff/... paths; binary acquisition docs in tools/prusaslicer/README.md
+**Status**: CLAIMED
+**Date**: 2026-11-14
+**Author**: AUTO
+**Files**: tests/common/mod.rs,tests/test_benchy_prusa_comparison.rs,tests/test_geometry_comparison.rs,tests/test_3d_benchy_pipeline.rs,tools/prusaslicer/README.md,README.md
