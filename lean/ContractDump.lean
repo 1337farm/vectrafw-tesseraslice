@@ -265,3 +265,15 @@ def main : IO Unit := do
   IO.println s!"chordNumSamples_840_420={chordNumSamples 840 420}"
   IO.println s!"chordNumSamples_100_420={chordNumSamples 100 420}"
   IO.println s!"chordDs_10000_420={chordDs 10000 420}"
+  -- SlicerBridging: angle-0 sorted-crossing parity scan (CLAIM-309). The Rust
+  -- fast path sorts the per-chord crossing list and answers each sample with a
+  -- monotone pointer walk; `parityGt` models the even-odd inside test, `walkLe`
+  -- the pointer walk. Pins: parity of the strict-greater count, order
+  -- invariance, and walk counts that the Rust merge-walk mirrors.
+  IO.println s!"parityGt_514_s0={parityGt [5, 1, 4] 0}"
+  IO.println s!"parityGt_514_s2={parityGt [5, 1, 4] 2}"
+  IO.println s!"parityGt_sorted_eq_unsorted={parityGt [1, 4, 5] 2 == parityGt [5, 1, 4] 2}"
+  IO.println s!"walkLe_1357_s4={walkLe [1, 3, 5, 7] 4}"
+  IO.println s!"walkLe_1357_s0={walkLe [1, 3, 5, 7] 0}"
+  IO.println s!"walkLe_empty_s9={walkLe ([] : List Int) 9}"
+  IO.println s!"walkParity_1357_s5={(([1, 3, 5, 7].length - walkLe [1, 3, 5, 7] 5) % 2 == 1)}"

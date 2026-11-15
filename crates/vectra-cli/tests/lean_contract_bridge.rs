@@ -1211,6 +1211,36 @@ fn bridging_lattice_pins(pins: &BTreeMap<String, String>) {
         434,
         "f64 truncation matches the Int floor"
     );
+
+    // CLAIM-309: angle-0 sorted-crossing parity scan. The Rust fast path
+    // (`ContourParityIndex::sorted_crossings_at_y` + the pointer walk in
+    // `collect_bridge_spans_inner`) mirrors the Lean `parityGt` / `walkLe`
+    // model: inside(s) = parity of #{crossings > s}; on the ascending list the
+    // walk consumes exactly the elements <= s, so (m - ptr) % 2 is that
+    // parity. Stitch: same counts on the same lists.
+    assert_eq!(pin_bool(pins, "parityGt_514_s0"), true, "3 crossings right of 0 -> odd -> inside");
+    assert_eq!(pin_bool(pins, "parityGt_514_s2"), false, "2 crossings right of 2 -> even -> outside");
+    assert_eq!(
+        pin_bool(pins, "parityGt_sorted_eq_unsorted"),
+        true,
+        "parity is order-invariant (sort soundness)"
+    );
+    assert_eq!(pin_int(pins, "walkLe_1357_s4"), 2, "walk consumes 1,3 (<= 4)");
+    assert_eq!(pin_int(pins, "walkLe_1357_s0"), 0, "walk consumes nothing");
+    assert_eq!(pin_int(pins, "walkLe_empty_s9"), 0, "empty crossing list");
+    assert_eq!(
+        pin_bool(pins, "walkParity_1357_s5"),
+        true,
+        "(4 - 3) % 2 == 1: the Rust (m - ptr) % 2 decision"
+    );
+    // Rust-side mirror of the walk on the same lists.
+    let walk_le = |xs: &[i64], s: i64| -> usize {
+        xs.iter().take_while(|&&x| x <= s).count()
+    };
+    assert_eq!(walk_le(&[1, 3, 5, 7], 4), 2);
+    assert_eq!(walk_le(&[1, 3, 5, 7], 0), 0);
+    assert_eq!(walk_le(&[], 9), 0);
+    assert_eq!((4usize - walk_le(&[1, 3, 5, 7], 5)) % 2, 1);
 }
 
 fn mouse_ear_pins(pins: &BTreeMap<String, String>) {

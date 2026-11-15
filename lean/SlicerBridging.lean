@@ -121,4 +121,140 @@ theorem chord_lattice_pins :
     ∧ chordDs 10000 420 = 434 := by
   decide
 
+/-! ## CLAIM-309: angle-0 sorted-crossing parity scan
+
+Along an angle-0 chord the query height `py` is constant, so the even-odd
+parity query `inside(s) = #{crossings x_at > s} mod 2` ranges over a
+per-chord-constant crossing list. The Rust fast path sorts that list once per
+chord and answers each sample with a monotone pointer walk: advance `ptr`
+while `xs[ptr] ≤ s`, then `inside = (m - ptr) % 2 == 1`. Two facts make this
+bit-exact equivalent to the per-sample band scan:
+
+1. parity is order-invariant (sorting the crossing list is sound), and
+2. on an ascending list the pointer walk computes exactly the strict-greater
+   count, so `(m - ptr) % 2` equals `parityGt`.
+-/
+
+/-- The even-odd inside test along a scanline: parity of the number of
+crossings strictly right of `s`. -/
+def parityGt (xs : List Int) (s : Int) : Bool :=
+  (xs.filter (· > s)).length % 2 == 1
+
+/-- The Rust pointer walk: number of leading elements of `xs` that are `≤ s`.
+In Rust the pointer persists across samples; per sample it has advanced past
+exactly the elements `≤ s` seen so far, which on an ascending list is this
+count (see `walkLe_count_gt`). -/
+def walkLe : List Int → Int → Nat
+  | [], _ => 0
+  | x :: rest, s => if x ≤ s then 1 + walkLe rest s else 0
+
+/-- Self-contained ascending-list predicate (core `List.Sorted` API is awkward
+for the induction we need). -/
+inductive Asc : List Int → Prop
+  | nil : Asc []
+  | cons : ∀ x xs, (∀ y ∈ xs, x ≤ y) → Asc xs → Asc (x :: xs)
+
+theorem walkLe_le_length : ∀ (xs : List Int) (s : Int), walkLe xs s ≤ xs.length := by
+  intro xs s
+  induction xs with
+  | nil => simp [walkLe]
+  | cons x rest ih =>
+    have ih' := ih
+    by_cases h : x ≤ s
+    · have hdec : decide (x ≤ s) = true := by simp [h]
+      have hwalk : walkLe (x :: rest) s = 1 + walkLe rest s := by
+        show (if x ≤ s then 1 + walkLe rest s else 0) = 1 + walkLe rest s
+        rw [if_pos h]
+      simp only [List.length_cons]
+      omega
+    · have hdec : decide (x ≤ s) = false := by simp [h]
+      have hwalk : walkLe (x :: rest) s = 0 := by
+        show (if x ≤ s then 1 + walkLe rest s else 0) = 0
+        rw [if_neg h]
+      simp only [List.length_cons]
+      omega
+
+/-- Tail of an ascending list is ascending. -/
+theorem Asc.tail : ∀ {x : Int} {xs : List Int}, Asc (x :: xs) → Asc xs := by
+  intro x xs h
+  cases h with
+  | cons _ _ _ hxs => exact hxs
+
+/-- KEY THEOREM: on an ascending list, the pointer walk consumes exactly the
+elements `≤ s`, so the remaining count `length - walkLe` equals the number of
+elements strictly greater than `s`. This is the per-sample invariant of the
+Rust merge-walk. -/
+theorem walkLe_count_gt : ∀ (xs : List Int) (s : Int), Asc xs →
+    xs.length - walkLe xs s = (xs.filter (· > s)).length := by
+  intro xs s hasc
+  induction xs with
+  | nil => simp [walkLe]
+  | cons x rest ih =>
+    have hrest : Asc rest := Asc.tail hasc
+    have hlen : walkLe rest s ≤ rest.length := walkLe_le_length rest s
+    cases hasc with
+    | cons _ _ hall _ =>
+      by_cases hx : x ≤ s
+      · have hdec : decide (x ≤ s) = true := by simp [hx]
+        have hgt : decide (x > s) = false := by
+          have hns : ¬x > s := by omega
+          simp [hns]
+        have hwalk : walkLe (x :: rest) s = 1 + walkLe rest s := by
+          show (if x ≤ s then 1 + walkLe rest s else 0) = 1 + walkLe rest s
+          rw [if_pos hx]
+        have hfilt : (x :: rest).filter (· > s) = rest.filter (· > s) := by
+          simp only [List.filter_cons]
+          exact if_neg (by rw [hgt]; exact fun hq => Bool.noConfusion hq)
+        have hih := ih hrest
+        simp only [List.length_cons, hwalk, hfilt]
+        omega
+      · have hdec : decide (x ≤ s) = false := by simp [hx]
+        have hgt : decide (x > s) = true := by
+          have hns : x > s := by omega
+          simp [hns]
+        have hallDec : ∀ y ∈ rest, decide (y > s) = true := by
+          intro y hy
+          have hle := hall y hy
+          have hygt : y > s := by omega
+          simp [hygt]
+        have hwalk : walkLe (x :: rest) s = 0 := by
+          show (if x ≤ s then 1 + walkLe rest s else 0) = 0
+          rw [if_neg hx]
+        have hfilt : (x :: rest).filter (· > s) = x :: rest := by
+          simp only [List.filter_cons]
+          rw [if_pos hgt]
+          congr 1
+          exact List.filter_eq_self.mpr (fun y hy => hallDec y hy)
+        simp only [List.length_cons, hwalk, hfilt, List.length_cons]
+        omega
+
+/-- COROLLARY: the Rust decision `(m - ptr) % 2 == 1` equals `parityGt` on an
+ascending crossing list. -/
+theorem walk_parity_correct : ∀ (xs : List Int) (s : Int), Asc xs →
+    parityGt xs s = ((xs.length - walkLe xs s) % 2 == 1) := by
+  intro xs s hasc
+  unfold parityGt
+  rw [walkLe_count_gt xs s hasc]
+
+/-- Parity of the strict-greater count is invariant under permutation: the
+Rust sort of the per-chord crossing list cannot change the inside verdict.
+(Core `List.Perm.filter` + `length_eq`.) -/
+theorem parityGt_perm : ∀ (xs ys : List Int) (s : Int), xs.Perm ys →
+    parityGt xs s = parityGt ys s := by
+  intro xs ys s hperm
+  unfold parityGt
+  have h := hperm.filter (· > s)
+  rw [h.length_eq]
+
+/-- Executable pins for the walk + parity model. -/
+theorem parity_walk_pins :
+    parityGt [5, 1, 4] 0 = true
+    ∧ parityGt [5, 1, 4] 2 = false
+    ∧ parityGt [1, 4, 5] 2 = parityGt [5, 1, 4] 2
+    ∧ walkLe [1, 3, 5, 7] 4 = 2
+    ∧ walkLe [1, 3, 5, 7] 0 = 0
+    ∧ walkLe ([] : List Int) 9 = 0
+    ∧ (([1, 3, 5, 7] : List Int).length - walkLe [1, 3, 5, 7] 5) % 2 == 1 := by
+  decide
+
 end TesseraSliceSpec
