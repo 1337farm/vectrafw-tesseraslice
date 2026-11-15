@@ -1204,3 +1204,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 3. **Byte-identity**: benchy slice md5 `ea0a39af6b1a737944a750fa61df4703` — exact match to the CLAIM-318 pin; cube slices exit 0, 44 layers.
 4. **Gates**: isolated-target `cargo test -p tessera-slicer --lib` 391/0 exit 0 (shared `target/` linker failure diagnosed as corrupted artifacts, bypassed via `CARGO_TARGET_DIR`); `cargo check -p tessera-slicer` exit 0.
 **Depends**: CLAIM-318 (pin source)
+
+### CLAIM-326: perf(slicer): free Y-band granularity + banded near_void_boundary for the solid-region clip (re-stake: original stake ledger edits were dropped by a rebase --ours resolution; work already landed on main as dc5c077)
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
