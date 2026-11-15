@@ -1218,3 +1218,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-321 on 2026-11-15
 **Note**: VERIFIED + landed on main as 53ea724 (findings addendum was dropped by a rebase --ours ledger resolution; re-recorded here). Gates: full fast gate TEST_EXIT=0, tessera-slicer lib 389 passed (gate_rebase.log); benchy slice md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_rebase.vir); lake exit 0 (banded_parity_eq/banded_any_eq/any_filter_eq_any in lean/SlicerLayers.lean); A/B min-of-3 wall vs pre-321 base (ab_user3.log): base 9.20s -> new 2.95s.
 **Verified**: true
+
+### CLAIM-327: perf(slicer): banded prev-layer index for the wall-ring overhang evaluation — build one ParityIndex over the previous slice per ring-0 instead of a full PNPOLY + full min-dist scan per segment midpoint; new ParityIndex::any_contains (pad-0 banded per-contour parity, exact predicate) and ParityIndex::exact_min_dist_sq (iterative pad-doubling band scan: returns banded min once <= pad^2, which proves it equals the full-scan min since any edge with d2 <= pad^2 is within pad in Y and hence in the scanned band range; min is comparison-exact so bit-identical); wall ring loop 269ms/664 calls + inside the 637ms skin stage path; md5 pin ea0a39af6b1a737944a750fa61df4703; files pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
