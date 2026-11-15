@@ -1121,3 +1121,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-14
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/mesh_slicer.rs,lean/SlicerStitch.lean,lean/lakefile.lean
+
+### CLAIM-319: claims_cli robustness fixes: clean exit on broken pipe, deterministic jlist ordering, strict store/arg validation
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: tools/claims_cli.rs,docs/CLAIMS_CLI.md
