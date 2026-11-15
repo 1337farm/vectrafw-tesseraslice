@@ -1187,3 +1187,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/bridging.rs,crates/vectra-cli/tests/lean_contract_bridge.rs,lean/SlicerBridging.lean,lean/ContractDump.lean,lean/contract_pins.golden.txt
+
+### VERIFICATION: CLAIM-325 on 2026-11-15
+**Note**: Port verified on main: code landed in 273d9ad (5-file staged port swept with triage fmt fixes; content verified intact: ScanlineCrossingIndex x3, band pins x2, golden 226 lines). Gates: general_angle_sorted_crossings_equivalence lib test 1/1; test_lean_rust_contract_bridge 1/1 with fresh lake build of bandOf/toggle_band_covered + stitch theorems (482s). Conflicts (3 append-append in golden/dump/test) resolved master-side-wholesale; HEAD-vs-merged fn-name diff empty (no loss). Port also backfills stitch argmin pins main's CLAIM-318 dropped (consistent triple). Master assay: -59% bridge spans, md5 ea0a39af unchanged. Pre-existing 'let mut push' warning untouched.
+**Verified**: true
