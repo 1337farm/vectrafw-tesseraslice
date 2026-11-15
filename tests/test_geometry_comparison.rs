@@ -11,24 +11,22 @@
 
 use std::process::Command;
 use std::collections::HashMap;
-use std::path::Path;
 
-const BENCHY_STL: &str = "tests/fixtures/3d_benchy.stl";
+#[allow(dead_code)]
+mod common;
+
 const INTENT: &str = "supportless, fast prototype, structural";
-const PRUSA_BIN: &str = "/tmp/opencode/prusa/usr/bin/prusa-slicer";
 
-/// PrusaSlicer is an optional external reference binary (flatpak export under
-/// /tmp/opencode/prusa). When absent, Prusa-comparing tests skip with a SKIP
-/// note on stderr instead of failing — our-slicer assertions still run.
-fn prusa_available() -> bool {
-    Path::new(PRUSA_BIN).exists()
-}
-
+/// PrusaSlicer is an optional external reference binary, resolved by
+/// `common::prusa_slicer_bin()` ($PRUSA_BIN env, then the repo-local
+/// `tools/prusaslicer` wrapper/deb-tree, then the legacy /tmp extraction —
+/// see tools/prusaslicer/README.md). When no candidate is usable,
+/// Prusa-comparing tests skip with a SKIP note on stderr instead of failing —
+/// our-slicer assertions still run.
 macro_rules! skip_without_prusa {
     () => {
-        if !prusa_available() {
-            eprintln!("SKIP: prusa-slicer not installed at {PRUSA_BIN}");
-            return;
+        if common::prusa_slicer_bin().is_none() {
+            return; // resolver already printed the SKIP note with candidates + hint
         }
     };
 }
@@ -261,6 +259,25 @@ fn geometry_solid_layers_detection() {
     println!("Solid layers check passed");
 }
 
+/// Regression test for the hardcoded-path defect: binary resolution must be
+/// absolute (cwd-independent) and must find the repo-local wrapper when
+/// PRUSA_BIN is not set.
+#[test]
+fn prusa_bin_resolution_defaults_to_repo_local_wrapper() {
+    if std::env::var_os("PRUSA_BIN").is_some() {
+        eprintln!("SKIP: PRUSA_BIN is set; default-resolution assertion not applicable");
+        return;
+    }
+    let bin = common::prusa_slicer_bin()
+        .expect("repo-local tools/prusaslicer/prusa-slicer must resolve on a provisioned host");
+    assert!(bin.is_absolute(), "resolved path must be absolute, got {}", bin.display());
+    assert!(
+        bin.ends_with("tools/prusaslicer/prusa-slicer"),
+        "expected repo-local wrapper, got {}",
+        bin.display()
+    );
+}
+
 #[derive(Debug, Default)]
 struct SlicerGeometry {
     cross_section_areas: HashMap<u32, f64>,
@@ -278,8 +295,10 @@ fn run_our_slicer_with_geometry() -> SlicerGeometry {
     // (audit_layer no longer prints per-contour depth lines; void_audit does:
     //  "layer {i} z=... contours={n} voids={m} ...")
     let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "void_audit", "--", BENCHY_STL, "0.2", "210"])
-        .current_dir("/home/fff/vectrafw-tesseraslice")
+        .args(["run", "--release", "-p", "vectra-cli", "--example", "void_audit", "--"])
+        .arg(common::benchy_fixture_path())
+        .args(["0.2", "210"])
+        .current_dir(common::workspace_root())
         .output()
         .expect("Failed to run void_audit");
 
@@ -289,8 +308,10 @@ fn run_our_slicer_with_geometry() -> SlicerGeometry {
 
     // Run audit_print for all layers to get role data
     let output2 = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--", BENCHY_STL, INTENT])
-        .current_dir("/home/fff/vectrafw-tesseraslice")
+        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--"])
+        .arg(common::benchy_fixture_path())
+        .arg(INTENT)
+        .current_dir(common::workspace_root())
         .output()
         .expect("Failed to run audit_print");
 
@@ -321,19 +342,30 @@ fn run_our_slicer_with_geometry() -> SlicerGeometry {
 
 fn run_prusa_with_geometry() -> SlicerGeometry {
     let config = create_prusa_config();
-    if let Err(e) = std::fs::write("/tmp/ps_geo.ini", config) {
-        eprintln!("SKIP: cannot write /tmp/ps_geo.ini: {e}");
-        return SlicerGeometry::default();
-    }
+    let stem = common::temp_stem("ps_geo");
+    let ini = match common::write_temp_file(&format!("{stem}.ini"), &config) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("SKIP: {e}");
+            return SlicerGeometry::default();
+        }
+    };
+    let out_gcode = std::env::temp_dir().join(format!("{stem}.gcode"));
 
-    let output = match Command::new(PRUSA_BIN)
-        .args(["--export-gcode", "--load", "/tmp/ps_geo.ini", "-o", "/tmp/ps_geo.gcode", BENCHY_STL])
-        .env("LD_LIBRARY_PATH", "/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu:/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu/PrusaSlicer")
-        .output()
-    {
+    let Some(mut cmd) = common::prusa_slicer_command() else {
+        return SlicerGeometry::default(); // resolver already printed the SKIP note
+    };
+    let output = cmd
+        .args(["--export-gcode", "--load"])
+        .arg(&ini)
+        .args(["-o"])
+        .arg(&out_gcode)
+        .arg(common::benchy_fixture_path())
+        .output();
+    let output = match output {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("SKIP: cannot spawn {PRUSA_BIN}: {e}");
+            eprintln!("SKIP: cannot spawn prusa-slicer: {e}");
             return SlicerGeometry::default();
         }
     };
@@ -342,7 +374,7 @@ fn run_prusa_with_geometry() -> SlicerGeometry {
         return SlicerGeometry::default();
     }
 
-    parse_prusa_geometry("/tmp/ps_geo.gcode")
+    parse_prusa_geometry(&out_gcode)
 }
 
 fn parse_geometry_from_audit(output: &str) -> SlicerGeometry {
@@ -398,14 +430,14 @@ fn parse_geometry_from_audit(output: &str) -> SlicerGeometry {
     geo
 }
 
-fn parse_prusa_geometry(gcode_path: &str) -> SlicerGeometry {
+fn parse_prusa_geometry(gcode_path: &std::path::Path) -> SlicerGeometry {
     use std::fs::File;
     use std::io::{BufRead, BufReader};
-    
+
     let file = match File::open(gcode_path) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("SKIP: cannot open {gcode_path}: {e}");
+            eprintln!("SKIP: cannot open {}: {e}", gcode_path.display());
             return SlicerGeometry::default();
         }
     };

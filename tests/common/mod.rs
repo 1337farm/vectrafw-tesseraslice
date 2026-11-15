@@ -1,21 +1,26 @@
 //! Common test utilities, mock generators, and verification assertions for E2E tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 
 /// Returns the absolute path to the workspace root directory.
+///
+/// Prefers the **compile-time** `CARGO_MANIFEST_DIR` (baked in by cargo via
+/// `env!`), so resolution is independent of the process's current working
+/// directory even when the test binary is executed directly. Falls back to
+/// the runtime env var, then to the cwd, for non-cargo invocations.
 pub fn workspace_root() -> PathBuf {
-    if let Ok(cargo_manifest) = std::env::var("CARGO_MANIFEST_DIR") {
-        let path = PathBuf::from(cargo_manifest);
-        if path.ends_with("tests") {
-            if let Some(parent) = path.parent() {
-                return parent.to_path_buf();
-            }
+    let manifest = option_env!("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("CARGO_MANIFEST_DIR").ok().map(PathBuf::from))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    if manifest.ends_with("tests") {
+        if let Some(parent) = manifest.parent() {
+            return parent.to_path_buf();
         }
-        return path;
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    manifest
 }
 
 /// Returns the absolute path to the synthetic calibration cube fixture.
@@ -115,6 +120,116 @@ pub fn run_vectra_cli(args: &[&str]) -> (bool, String, String) {
             format!("Failed to spawn CLI: {:?}", e),
         ),
     }
+}
+
+/// Absolute path to the benchy STL fixture, joined onto the workspace root so
+/// tests work from any current directory (never a bare relative path).
+pub fn benchy_fixture_path() -> PathBuf {
+    workspace_root().join("tests/fixtures/3d_benchy.stl")
+}
+
+/// True when `p` is a regular file with at least one executable bit set.
+#[cfg(unix)]
+fn is_executable_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(p) {
+        Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(p: &Path) -> bool {
+    p.is_file()
+}
+
+/// Resolves the PrusaSlicer reference binary used by the comparison tests.
+///
+/// Candidate order (first hit wins):
+/// 1. `$PRUSA_BIN` env override — authoritative when set;
+/// 2. repo-local wrapper `tools/prusaslicer/prusa-slicer` (joined onto the
+///    CARGO_MANIFEST_DIR-derived workspace root, so resolution is independent
+///    of the test's cwd and survives `/tmp` being wiped on reboot);
+/// 3. repo-local raw deb-tree binary `tools/prusaslicer/root/usr/bin/prusa-slicer`;
+/// 4. legacy extraction `/tmp/opencode/prusa/usr/bin/prusa-slicer`.
+///
+/// A candidate counts only if it is a file with an executable bit. The returned
+/// path is canonicalized (symlinks resolved). On failure every candidate tried
+/// is printed to stderr with a remediation hint, and None is returned.
+pub fn prusa_slicer_bin() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_bin) = std::env::var("PRUSA_BIN") {
+        if !env_bin.is_empty() {
+            candidates.push(PathBuf::from(env_bin));
+        }
+    }
+    let root = workspace_root();
+    candidates.push(root.join("tools/prusaslicer/prusa-slicer"));
+    candidates.push(root.join("tools/prusaslicer/root/usr/bin/prusa-slicer"));
+    candidates.push(PathBuf::from("/tmp/opencode/prusa/usr/bin/prusa-slicer"));
+
+    let mut tried: Vec<String> = Vec::new();
+    for cand in candidates {
+        tried.push(cand.display().to_string());
+        if is_executable_file(&cand) {
+            return Some(std::fs::canonicalize(&cand).unwrap_or(cand));
+        }
+    }
+    eprintln!(
+        "SKIP: no usable prusa-slicer binary; tried: {} — see tools/prusaslicer/README.md or set PRUSA_BIN",
+        tried.join(", ")
+    );
+    None
+}
+
+/// Builds a `Command` for the resolved PrusaSlicer binary, running from the
+/// workspace root. `LD_LIBRARY_PATH` is set only for raw deb-tree binaries
+/// (legacy `/tmp/opencode/prusa/...` or `tools/prusaslicer/root/...`), whose
+/// bundled libs live beside them; the repo-local wrapper scripts set their
+/// own `LD_LIBRARY_PATH`/`HOME`, so for them the environment is inherited.
+pub fn prusa_slicer_command() -> Option<Command> {
+    let bin = prusa_slicer_bin()?;
+    let mut cmd = Command::new(&bin);
+    let s = bin.to_string_lossy();
+    if s.starts_with("/tmp/opencode/prusa") {
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            "/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu:/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu/PrusaSlicer",
+        );
+    } else if let Some(tree) = s.strip_suffix("/usr/bin/prusa-slicer") {
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            format!("{tree}/usr/lib/aarch64-linux-gnu:{tree}/usr/lib/aarch64-linux-gnu/PrusaSlicer"),
+        );
+    }
+    cmd.current_dir(workspace_root());
+    Some(cmd)
+}
+
+/// Returns a process-unique temp-file stem (`<prefix>_<pid>_<seq>`) so tests
+/// running in parallel threads never collide on a shared scratch filename
+/// (a shared `/tmp/ps_*.ini`/`.gcode` pair made concurrent prusa-slicer runs
+/// clobber each other's config/output — "postprocess export failed / locked").
+pub fn temp_stem(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}_{}_{}",
+        prefix,
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Writes `contents` to `name` under the system temp dir, creating the parent
+/// directory when missing. Returns the file path, or an error message naming
+/// the failed operation and path.
+pub fn write_temp_file(name: &str, contents: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let path = dir.join(name);
+    std::fs::write(&path, contents).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// Executes a shell command from workspace root.

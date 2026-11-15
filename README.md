@@ -30,7 +30,7 @@ must not be conflated), see [docs/WORKSPACE_LAYOUT.md](docs/WORKSPACE_LAYOUT.md)
 | `firmware/` | bare-metal targets `host/`, `mainboard/`, `toolhead/` (own Cargo.toml/lock, built via `scripts/build-bare-metal.sh`) |
 | `viewer/` | browser UI, three.js **vendored** at `viewer/vendor/` (zero remote assets — hard constraint) |
 | `lean/`, `slicer_verify/` | Lean 4 specs/proofs of slicer passes |
-| `tools/` | dev tooling: `serve.py` (:8081), `validate.sh` (push gate), `claim.sh`/`claims_cli`, `smoke_viewer.cjs`, `prusaslicer/` (PrusaSlicer 2.9.2 + 3.0.0-alpha12 ARM64 wrappers), `hil/` fault lab, misc `.rs` utilities |
+| `tools/` | dev tooling: `serve.py` (:8081), `validate.sh` (push gate), `claim.sh`/`claims_cli`, `smoke_viewer.cjs`, `prusaslicer/` (PrusaSlicer 2.9.2 + 3.0.0-alpha12 ARM64 reference binaries — acquisition/placement/verify: [tools/prusaslicer/README.md](tools/prusaslicer/README.md)), `hil/` fault lab, misc `.rs` utilities |
 | `scripts/` | Python benchmark/audit scripts (e.g. `bench_vs_prusa.py`) |
 | `docs/` | documentation index at `docs/README.md`; development ledgers in `docs/development/` |
 | `work_intake/` | intake/queue/LLM-agent tooling (needs a local Ollama endpoint) |
@@ -93,9 +93,15 @@ when the gate is green. Never force-push.
   (default: first 16 + last layer).
 - Firmware crates: `scripts/build-bare-metal.sh` (sets `RUSTC_BOOTSTRAP=1`).
 - `work_intake` LLM agent: expects a local Ollama endpoint.
-- PrusaSlicer reference binaries for benchmarks: `tools/prusaslicer/prusa-slicer`
-  (2.9.2 arm64) and `tools/prusaslicer/prusa-slicer-3x` (3.0.0-alpha12 arm64)
-  — see `docs/WORKSPACE_LAYOUT.md` §"Entry points" for the host context.
+- PrusaSlicer reference binaries for benchmarks/comparison tests:
+  `tools/prusaslicer/prusa-slicer` (2.9.2 arm64) and
+  `tools/prusaslicer/prusa-slicer-3x` (3.0.0-alpha12 arm64). The e2e tests
+  resolve the binary via `$PRUSA_BIN`, else the repo-local
+  `tools/prusaslicer/prusa-slicer`, else the legacy `/tmp/opencode/prusa`
+  extraction (see `tests/common/mod.rs::prusa_slicer_bin`). How to download,
+  verify, and place these binaries on a fresh clone:
+  [tools/prusaslicer/README.md](tools/prusaslicer/README.md). Host context:
+  [docs/WORKSPACE_LAYOUT.md](docs/WORKSPACE_LAYOUT.md).
 
 ## Failure modes and exit codes
 

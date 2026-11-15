@@ -12,7 +12,10 @@
 //!    both hawsepipes and the fishing-rod holder.
 
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
+
+#[allow(dead_code)]
+mod common;
 
 use tessera_export::VirReader;
 use tessera_slicer::ingest_vault::QuantizedTriangleMicron;
@@ -334,33 +337,25 @@ fn audit_benchy_feature_clearances(report: &SliceJobReport, offset: [f32; 3]) {
     );
 }
 
-fn find_benchy_stl_path() -> &'static str {
-    if Path::new("tests/fixtures/3d_benchy.stl").exists() {
-        "tests/fixtures/3d_benchy.stl"
-    } else if Path::new("fixtures/3d_benchy.stl").exists() {
-        "fixtures/3d_benchy.stl"
-    } else if Path::new("/root/code/tests/fixtures/3d_benchy.stl").exists() {
-        "/root/code/tests/fixtures/3d_benchy.stl"
-    } else if Path::new("../tests/fixtures/3d_benchy.stl").exists() {
-        "../tests/fixtures/3d_benchy.stl"
-    } else if Path::new("../../tests/fixtures/3d_benchy.stl").exists() {
-        "../../tests/fixtures/3d_benchy.stl"
-    } else {
-        "tests/fixtures/3d_benchy.stl"
-    }
+/// Absolute path to the benchy fixture, resolved from CARGO_MANIFEST_DIR so
+/// the test works from any current directory. (The previous cwd-relative
+/// probing plus a stale `/root/code/...` absolute fallback broke on any
+/// other host or checkout layout.)
+fn find_benchy_stl_path() -> PathBuf {
+    common::benchy_fixture_path()
 }
 
 #[test]
 fn test_3d_benchy_end_to_end_pipeline() {
     let benchy_path = find_benchy_stl_path();
     assert!(
-        Path::new(benchy_path).exists(),
+        benchy_path.is_file(),
         "3D Benchy STL file must exist at '{}'",
-        benchy_path
+        benchy_path.display()
     );
 
-    let stl_len = fs::metadata(benchy_path)
-        .unwrap_or_else(|e| panic!("Failed stat'ing '{}': {}", benchy_path, e))
+    let stl_len = fs::metadata(&benchy_path)
+        .unwrap_or_else(|e| panic!("Failed stat'ing '{}': {}", benchy_path.display(), e))
         .len();
     assert!(
         stl_len > 10_000_000 && stl_len < 13_000_000,
@@ -387,7 +382,7 @@ fn test_3d_benchy_end_to_end_pipeline() {
         profile.layer_height_mm
     );
 
-    let report = run_stl_to_vectra_ir_slice_job_from_path(Path::new(benchy_path), BENCHY_INTENT)
+    let report = run_stl_to_vectra_ir_slice_job_from_path(&benchy_path, BENCHY_INTENT)
         .expect("Full 3D Benchy streaming slice job must succeed");
 
     // The support pass is bypassed above 0.80, so no VIR packet may be a
@@ -403,7 +398,7 @@ fn test_3d_benchy_end_to_end_pipeline() {
     );
 
     let (mut audit_triangles, offset) =
-        ingest_and_autocenter_mesh_from_path(Path::new(benchy_path))
+        ingest_and_autocenter_mesh_from_path(&benchy_path)
             .expect("Benchy mesh must re-ingest for independent audits");
     audit_triangles.sort_unstable_by_key(|triangle| triangle.z_min_um());
     audit_layer_zero_production_voids(&report, &audit_triangles);
@@ -641,7 +636,9 @@ fn test_3d_benchy_end_to_end_pipeline() {
     );
 
     // 4b. Verify Ad5mVirtualTwin::run_simulation_on_stl without fallback
-    let stl_sim_result = twin.run_simulation_on_stl(benchy_path);
+    let stl_sim_result = twin.run_simulation_on_stl(
+        benchy_path.to_str().expect("benchy fixture path must be valid UTF-8"),
+    );
     assert!(
         stl_sim_result.attenuation_db > 20.0,
         "Authentic Benchy STL simulation must achieve > 20.0 dB attenuation, got {:.2} dB",
@@ -695,7 +692,7 @@ fn test_3d_benchy_end_to_end_pipeline() {
 #[test]
 fn benchy_bottom_solid_consistency() {
     let benchy_path = find_benchy_stl_path();
-    let report = run_stl_to_vectra_ir_slice_job_from_path(Path::new(benchy_path), BENCHY_INTENT)
+    let report = run_stl_to_vectra_ir_slice_job_from_path(&benchy_path, BENCHY_INTENT)
         .expect("Benchy slice must succeed for the bottom-solid gate");
     assert_eq!(
         report.layer_count, 211,
@@ -814,12 +811,13 @@ use std::process::Command;
 #[test]
 fn benchy_every_layer_has_walls() {
     // This test ensures no layer in the main print body is missing walls
-    const BENCHY_STL: &str = "tests/fixtures/3d_benchy.stl";
     const BENCHY_INTENT: &str = "supportless, fast prototype, structural";
-    
+
     let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--", BENCHY_STL, BENCHY_INTENT])
-        .current_dir("/home/fff/vectrafw-tesseraslice")
+        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--"])
+        .arg(common::benchy_fixture_path())
+        .arg(BENCHY_INTENT)
+        .current_dir(common::workspace_root())
         .output()
         .expect("Failed to run audit_print");
     

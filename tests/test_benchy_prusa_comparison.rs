@@ -6,24 +6,22 @@
 //! and filament usage.
 
 use std::process::Command;
-use std::path::Path;
 
-const BENCHY_STL: &str = "tests/fixtures/3d_benchy.stl";
+#[allow(dead_code)]
+mod common;
+
 const INTENT: &str = "supportless, fast prototype, structural";
-const PRUSA_BIN: &str = "/tmp/opencode/prusa/usr/bin/prusa-slicer";
 
-/// PrusaSlicer is an optional external reference binary (flatpak export under
-/// /tmp/opencode/prusa). When absent, Prusa-comparing tests skip with a SKIP
-/// note on stderr instead of failing — our-slicer assertions still run.
-fn prusa_available() -> bool {
-    Path::new(PRUSA_BIN).exists()
-}
-
+/// PrusaSlicer is an optional external reference binary, resolved by
+/// `common::prusa_slicer_bin()` ($PRUSA_BIN env, then the repo-local
+/// `tools/prusaslicer` wrapper/deb-tree, then the legacy /tmp extraction —
+/// see tools/prusaslicer/README.md). When no candidate is usable,
+/// Prusa-comparing tests skip with a SKIP note on stderr instead of failing —
+/// our-slicer assertions still run.
 macro_rules! skip_without_prusa {
     () => {
-        if !prusa_available() {
-            eprintln!("SKIP: prusa-slicer not installed at {PRUSA_BIN}");
-            return;
+        if common::prusa_slicer_bin().is_none() {
+            return; // resolver already printed the SKIP note with candidates + hint
         }
     };
 }
@@ -107,8 +105,10 @@ fn benchy_filament_usage_comparison() {
 /// - support_material: false
 fn run_our_slicer() -> SlicerOutput {
     let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--", BENCHY_STL, INTENT])
-        .current_dir("/home/fff/vectrafw-tesseraslice")
+        .args(["run", "--release", "-p", "vectra-cli", "--example", "audit_print", "--"])
+        .arg(common::benchy_fixture_path())
+        .arg(INTENT)
+        .current_dir(common::workspace_root())
         .output()
         .expect("Failed to run our slicer");
     
@@ -120,19 +120,30 @@ fn run_our_slicer() -> SlicerOutput {
 
 fn run_prusa_slicer() -> SlicerOutput {
     let config = create_matched_prusa_config();
-    if let Err(e) = std::fs::write("/tmp/ps_benchy_test.ini", config) {
-        eprintln!("SKIP: cannot write /tmp/ps_benchy_test.ini: {e}");
-        return SlicerOutput::default();
-    }
+    let stem = common::temp_stem("ps_benchy_test");
+    let ini = match common::write_temp_file(&format!("{stem}.ini"), &config) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("SKIP: {e}");
+            return SlicerOutput::default();
+        }
+    };
+    let out_gcode = std::env::temp_dir().join(format!("{stem}.gcode"));
 
-    let output = match Command::new(PRUSA_BIN)
-        .args(["--export-gcode", "--load", "/tmp/ps_benchy_test.ini", "-o", "/tmp/ps_benchy_test.gcode", BENCHY_STL])
-        .env("LD_LIBRARY_PATH", "/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu:/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu/PrusaSlicer")
-        .output()
-    {
+    let Some(mut cmd) = common::prusa_slicer_command() else {
+        return SlicerOutput::default(); // resolver already printed the SKIP note
+    };
+    let output = cmd
+        .args(["--export-gcode", "--load"])
+        .arg(&ini)
+        .args(["-o"])
+        .arg(&out_gcode)
+        .arg(common::benchy_fixture_path())
+        .output();
+    let output = match output {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("SKIP: cannot spawn {PRUSA_BIN}: {e}");
+            eprintln!("SKIP: cannot spawn prusa-slicer: {e}");
             return SlicerOutput::default();
         }
     };
@@ -141,7 +152,7 @@ fn run_prusa_slicer() -> SlicerOutput {
         return SlicerOutput::default();
     }
 
-    analyze_prusa_gcode("/tmp/ps_benchy_test.gcode")
+    analyze_prusa_gcode(&out_gcode)
 }
 
 fn create_matched_prusa_config() -> String {
@@ -250,14 +261,14 @@ fn parse_audit_output(output: &str) -> SlicerOutput {
     }
 }
 
-fn analyze_prusa_gcode(path: &str) -> SlicerOutput {
+fn analyze_prusa_gcode(path: &std::path::Path) -> SlicerOutput {
     use std::fs::File;
     use std::io::{BufRead, BufReader};
-    
+
     let file = match File::open(path) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("SKIP: cannot open {path}: {e}");
+            eprintln!("SKIP: cannot open {}: {e}", path.display());
             return SlicerOutput::default();
         }
     };
@@ -316,6 +327,34 @@ fn analyze_prusa_gcode(path: &str) -> SlicerOutput {
         coverage: 0.0,
         filament_mm: filament,
     }
+}
+
+/// Regression test for the hardcoded-path defect: binary resolution must be
+/// absolute (cwd-independent, CARGO_MANIFEST_DIR-based) and must find the
+/// repo-local wrapper when PRUSA_BIN is not set in the environment.
+#[test]
+fn prusa_bin_resolution_defaults_to_repo_local_wrapper() {
+    if std::env::var_os("PRUSA_BIN").is_some() {
+        eprintln!("SKIP: PRUSA_BIN is set; default-resolution assertion not applicable");
+        return;
+    }
+    let bin = common::prusa_slicer_bin()
+        .expect("repo-local tools/prusaslicer/prusa-slicer must resolve on a provisioned host");
+    assert!(bin.is_absolute(), "resolved path must be absolute, got {}", bin.display());
+    assert!(
+        bin.ends_with("tools/prusaslicer/prusa-slicer"),
+        "expected repo-local wrapper, got {}",
+        bin.display()
+    );
+}
+
+/// Pins the temp-file helper: parent dir creation + write round-trip.
+#[test]
+fn temp_file_writer_creates_parent_and_roundtrips() {
+    let p = common::write_temp_file("vectra_test_tmp_roundtrip.ini", "key = 1\n")
+        .expect("temp file write must succeed");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "key = 1\n");
+    let _ = std::fs::remove_file(&p);
 }
 
 #[derive(Default)]
