@@ -1181,3 +1181,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-324 on 2026-11-15
 **Note**: Port landed on main as aeff298 (stake 5540494 pushed). Gates on current HEAD: angle0_sorted_crossings_bit_exact_equivalence 1/1; test_lean_rust_contract_bridge 1/1 with fresh lake build of parityGt/walkLe theorems + 7 new pins (139s); full fast gate 25 suites ok exit 0 on same content. Master items disposed: CLAIM-310 skipped (already on main as CLAIM-318/b332a1f, patches byte-identical, DIFF 0 lines); CLAIM-311 stake skipped (no code); 311/309 plan docs ported (latter already swept into 74f642d); dcbf894 skipped (byte-identical to main 3b52307). Cherry-pick c0a1602 applied with zero conflicts; no file overlap with triage commits.
 **Verified**: true
+
+### CLAIM-325: perf(bridge): port master general-angle sorted-crossing fast path (8965551) onto main
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/bridging.rs,crates/vectra-cli/tests/lean_contract_bridge.rs,lean/SlicerBridging.lean,lean/ContractDump.lean,lean/contract_pins.golden.txt
