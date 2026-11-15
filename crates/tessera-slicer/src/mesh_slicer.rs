@@ -367,6 +367,88 @@ impl ActiveSweepPlaneHorizon {
 pub fn stitch_segments_topological_fixed_point(
     segments: &[LineSegment2D],
 ) -> Vec<PolygonContour2D> {
+    stitch_segments_inner(segments, false)
+}
+
+/// CLAIM-310 test seam: the legacy BTreeMap-grid implementation (no
+/// zero-distance early exit). Production always uses the fast path; the
+/// equivalence property test asserts both produce bit-identical contours.
+pub(crate) fn stitch_segments_legacy(segments: &[LineSegment2D]) -> Vec<PolygonContour2D> {
+    stitch_segments_inner(segments, true)
+}
+
+/// CLAIM-310: deterministic open-addressing endpoint grid (no_std + alloc,
+/// zero per-key allocations). Separate chaining with TAIL insertion preserves
+/// the per-key insertion order of the legacy `BTreeMap<(i64,i64), Vec<..>>`
+/// exactly, so the candidate visit order — and therefore the
+/// first-strict-minimum selection — is identical (property test pins
+/// bit-identical contours; Lean `SlicerStitch.argmin_zero_is_final` proves
+/// the accompanying zero-distance early exit cannot change the winner).
+struct EndpointGrid {
+    mask: u64,
+    heads: Vec<i32>,
+    tails: Vec<i32>,
+    keys: Vec<(i64, i64)>,
+    next: Vec<i32>,
+    vals: Vec<(usize, u8)>,
+}
+
+impl EndpointGrid {
+    #[inline]
+    fn new(n_endpoints: usize) -> Self {
+        let cap = (n_endpoints * 2).max(16).next_power_of_two();
+        Self {
+            mask: (cap - 1) as u64,
+            heads: alloc::vec![-1; cap],
+            tails: alloc::vec![-1; cap],
+            keys: Vec::new(),
+            next: Vec::new(),
+            vals: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn hash_key(key: (i64, i64)) -> u64 {
+        let mut h = (key.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (key.1 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        h ^= h >> 33;
+        h
+    }
+
+    #[inline]
+    fn insert(&mut self, key: (i64, i64), val: (usize, u8)) {
+        let slot = (Self::hash_key(key) & self.mask) as usize;
+        let e = self.keys.len() as i32;
+        self.keys.push(key);
+        self.vals.push(val);
+        self.next.push(-1);
+        if self.heads[slot] < 0 {
+            self.heads[slot] = e;
+        } else {
+            let tail = self.tails[slot] as usize;
+            self.next[tail] = e;
+        }
+        self.tails[slot] = e;
+    }
+
+    /// Visits every value stored under `key`, in insertion order.
+    #[inline]
+    fn for_each_key(&self, key: (i64, i64), mut f: impl FnMut((usize, u8))) {
+        let slot = (Self::hash_key(key) & self.mask) as usize;
+        let mut e = self.heads[slot];
+        while e >= 0 {
+            let ei = e as usize;
+            if self.keys[ei] == key {
+                f(self.vals[ei]);
+            }
+            e = self.next[ei];
+        }
+    }
+}
+
+fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<PolygonContour2D> {
     if segments.is_empty() {
         return Vec::new();
     }
@@ -390,19 +472,51 @@ pub fn stitch_segments_topological_fixed_point(
         (round_f64_to_i64(p[0] * 10.0), round_f64_to_i64(p[1] * 10.0))
     }
 
-    let mut map_20um: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
-    let mut map_100um: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
+    // CLAIM-310: dual implementation. Legacy: two BTreeMap grids (per-key
+    // Vec, O(N log N) tree walks, per-key heap allocations). Fast: two
+    // open-addressing chained grids (zero per-key allocations, tail-inserted
+    // so per-key visit order is identical). Same candidate sets, same per-key
+    // order -> same first-strict-minimum selection.
+    let map_20um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
+    let map_100um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
+    let grid_20: Option<EndpointGrid>;
+    let grid_100: Option<EndpointGrid>;
+    if legacy_maps {
+        let mut m20: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
+        let mut m100: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
+        for (idx, seg) in segments.iter().enumerate() {
+            let k0_20 = to_grid_20um(seg.p0);
+            m20.entry(k0_20).or_default().push((idx, 0));
+            let k0_100 = to_grid_100um(seg.p0);
+            m100.entry(k0_100).or_default().push((idx, 0));
 
-    for (idx, seg) in segments.iter().enumerate() {
-        let k0_20 = to_grid_20um(seg.p0);
-        map_20um.entry(k0_20).or_default().push((idx, 0));
-        let k0_100 = to_grid_100um(seg.p0);
-        map_100um.entry(k0_100).or_default().push((idx, 0));
+            let k1_20 = to_grid_20um(seg.p1);
+            m20.entry(k1_20).or_default().push((idx, 1));
+            let k1_100 = to_grid_100um(seg.p1);
+            m100.entry(k1_100).or_default().push((idx, 1));
+        }
+        map_20um = Some(m20);
+        map_100um = Some(m100);
+        grid_20 = None;
+        grid_100 = None;
+    } else {
+        let mut g20 = EndpointGrid::new(segments.len() * 2);
+        let mut g100 = EndpointGrid::new(segments.len() * 2);
+        for (idx, seg) in segments.iter().enumerate() {
+            let k0_20 = to_grid_20um(seg.p0);
+            g20.insert(k0_20, (idx, 0));
+            let k0_100 = to_grid_100um(seg.p0);
+            g100.insert(k0_100, (idx, 0));
 
-        let k1_20 = to_grid_20um(seg.p1);
-        map_20um.entry(k1_20).or_default().push((idx, 1));
-        let k1_100 = to_grid_100um(seg.p1);
-        map_100um.entry(k1_100).or_default().push((idx, 1));
+            let k1_20 = to_grid_20um(seg.p1);
+            g20.insert(k1_20, (idx, 1));
+            let k1_100 = to_grid_100um(seg.p1);
+            g100.insert(k1_100, (idx, 1));
+        }
+        map_20um = None;
+        map_100um = None;
+        grid_20 = Some(g20);
+        grid_100 = Some(g100);
     }
 
     let mut used = alloc::vec![false; segments.len()];
@@ -424,39 +538,14 @@ pub fn stitch_segments_topological_fixed_point(
         loop {
             let mut best_candidate: Option<(usize, u8, f64)> = None;
 
-            // 1. Search primary 20um grid in 3x3 neighborhood
-            let (gx20, gy20) = to_grid_20um(curr_end);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    if let Some(list) = map_20um.get(&(gx20 + dx, gy20 + dy)) {
-                        for &(cand_idx, cand_end) in list {
-                            if !used[cand_idx] {
-                                let cand_pt = if cand_end == 0 {
-                                    segments[cand_idx].p0
-                                } else {
-                                    segments[cand_idx].p1
-                                };
-                                let d_x = cand_pt[0] - curr_end[0];
-                                let d_y = cand_pt[1] - curr_end[1];
-                                let dist = sqrt_f64(d_x * d_x + d_y * d_y);
-                                if dist <= MAX_STITCH_GAP_MM
-                                    && (best_candidate.is_none()
-                                        || dist < best_candidate.unwrap().2)
-                                {
-                                    best_candidate = Some((cand_idx, cand_end, dist));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. If not found, search fallback 100um grid in 3x3 neighborhood
-            if best_candidate.is_none() {
-                let (gx100, gy100) = to_grid_100um(curr_end);
+            if legacy_maps {
+                // Legacy: BTreeMap 3x3 neighborhood scans (original code).
+                // 1. Search primary 20um grid in 3x3 neighborhood
+                let maps20 = map_20um.as_ref().unwrap();
+                let (gx20, gy20) = to_grid_20um(curr_end);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
-                        if let Some(list) = map_100um.get(&(gx100 + dx, gy100 + dy)) {
+                        if let Some(list) = maps20.get(&(gx20 + dx, gy20 + dy)) {
                             for &(cand_idx, cand_end) in list {
                                 if !used[cand_idx] {
                                     let cand_pt = if cand_end == 0 {
@@ -475,6 +564,108 @@ pub fn stitch_segments_topological_fixed_point(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // 2. If not found, search fallback 100um grid in 3x3 neighborhood
+                if best_candidate.is_none() {
+                    let maps100 = map_100um.as_ref().unwrap();
+                    let (gx100, gy100) = to_grid_100um(curr_end);
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            if let Some(list) = maps100.get(&(gx100 + dx, gy100 + dy)) {
+                                for &(cand_idx, cand_end) in list {
+                                    if !used[cand_idx] {
+                                        let cand_pt = if cand_end == 0 {
+                                            segments[cand_idx].p0
+                                        } else {
+                                            segments[cand_idx].p1
+                                        };
+                                        let d_x = cand_pt[0] - curr_end[0];
+                                        let d_y = cand_pt[1] - curr_end[1];
+                                        let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                        if dist <= MAX_STITCH_GAP_MM
+                                            && (best_candidate.is_none()
+                                                || dist < best_candidate.unwrap().2)
+                                        {
+                                            best_candidate = Some((cand_idx, cand_end, dist));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // CLAIM-310 fast path: open-addressing grids + the
+                // Lean-proven zero-distance early exit
+                // (SlicerStitch.argmin_zero_is_final): once a candidate at
+                // dist == 0.0 is the strict-argmin best, no later candidate
+                // (distance >= 0) can strictly beat it, so the remaining
+                // cells are skipped without changing the winner.
+                let g20 = grid_20.as_ref().unwrap();
+                let g100 = grid_100.as_ref().unwrap();
+                // 1. Search primary 20um grid in 3x3 neighborhood
+                let (gx20, gy20) = to_grid_20um(curr_end);
+                'scan20: for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                            break 'scan20;
+                        }
+                        g20.for_each_key((gx20 + dx, gy20 + dy), |(cand_idx, cand_end)| {
+                            if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                return;
+                            }
+                            if !used[cand_idx] {
+                                let cand_pt = if cand_end == 0 {
+                                    segments[cand_idx].p0
+                                } else {
+                                    segments[cand_idx].p1
+                                };
+                                let d_x = cand_pt[0] - curr_end[0];
+                                let d_y = cand_pt[1] - curr_end[1];
+                                let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                if dist <= MAX_STITCH_GAP_MM
+                                    && (best_candidate.is_none()
+                                        || dist < best_candidate.unwrap().2)
+                                {
+                                    best_candidate = Some((cand_idx, cand_end, dist));
+                                }
+                            }
+                        });
+                    }
+                }
+
+                // 2. If not found, search fallback 100um grid in 3x3 neighborhood
+                if best_candidate.is_none() {
+                    let (gx100, gy100) = to_grid_100um(curr_end);
+                    'scan100: for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                break 'scan100;
+                            }
+                            g100.for_each_key((gx100 + dx, gy100 + dy), |(cand_idx, cand_end)| {
+                                if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                    return;
+                                }
+                                if !used[cand_idx] {
+                                    let cand_pt = if cand_end == 0 {
+                                        segments[cand_idx].p0
+                                    } else {
+                                        segments[cand_idx].p1
+                                    };
+                                    let d_x = cand_pt[0] - curr_end[0];
+                                    let d_y = cand_pt[1] - curr_end[1];
+                                    let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                    if dist <= MAX_STITCH_GAP_MM
+                                        && (best_candidate.is_none()
+                                            || dist < best_candidate.unwrap().2)
+                                    {
+                                        best_candidate = Some((cand_idx, cand_end, dist));
+                                    }
+                                }
+                            });
                         }
                     }
                 }
@@ -1811,6 +2002,106 @@ mod tests {
     use super::*;
     use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
     use alloc::vec;
+
+    /// CLAIM-310: the open-addressing endpoint grid + zero-distance early
+    /// exit must produce BIT-IDENTICAL contours to the legacy BTreeMap-grid
+    /// path. Same candidate sets, same per-key visit order (tail-inserted
+    /// chaining), and the early exit cannot change a strict-argmin winner
+    /// once it reaches distance 0 (Lean `SlicerStitch.argmin_zero_is_final`).
+    /// Randomized deterministic soups exercise exact-touching chains,
+    /// sub-gap heal distances (20um/100um grid boundaries), shared
+    /// endpoints, collinear splits, and degenerate segments.
+    #[test]
+    fn stitch_grid_fast_path_bit_exact_equivalence() {
+        // deterministic xorshift64
+        let mut seed: u64 = 0x0DD1_C0DE_DEAD_10CC;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        let mut total_contours = 0usize;
+        let mut total_verts = 0usize;
+        for case in 0..64 {
+            let mut segs: Vec<LineSegment2D> = Vec::new();
+            // 1-4 random closed loops made of chain segments on a 0.05 mm
+            // grid, some with healed gaps (<= 0.25 mm) and some with
+            // exact-shared endpoints.
+            for _ in 0..(1 + rnd() % 4) {
+                let cx = (rnd() % 200) as f64 * 0.05;
+                let cy = (rnd() % 200) as f64 * 0.05;
+                let n = 3 + (rnd() % 9) as usize;
+                let mut pts: Vec<[f64; 2]> = Vec::new();
+                for i in 0..n {
+                    let th = (i as f64) * core::f64::consts::PI * 2.0 / (n as f64);
+                    let r = 1.0 + (rnd() % 40) as f64 * 0.05;
+                    // round to the 20um grid so endpoints often coincide
+                    let x = (cx + r * th.cos() * 20.0).round() / 20.0;
+                    let y = (cy + r * th.sin() * 20.0).round() / 20.0;
+                    pts.push([x, y]);
+                }
+                for i in 0..n {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % n];
+                    let mut b2 = b;
+                    match rnd() % 4 {
+                        0 => {
+                            // healable gap <= 0.25 mm on a 20um offset
+                            b2[0] += ((rnd() % 5) as f64) * 0.02;
+                        }
+                        1 => {
+                            b2[1] += ((rnd() % 12) as f64) * 0.02;
+                        }
+                        _ => {} // exact shared endpoint
+                    }
+                    segs.push(LineSegment2D { p0: a, p1: b2 });
+                    if rnd() % 3 == 0 {
+                        // collinear split
+                        let m = [(a[0] + b2[0]) / 2.0, (a[1] + b2[1]) / 2.0];
+                        segs.pop();
+                        segs.push(LineSegment2D { p0: a, p1: m });
+                        segs.push(LineSegment2D { p0: m, p1: b2 });
+                    }
+                    if rnd() % 16 == 0 {
+                        // degenerate zero-length segment
+                        segs.push(LineSegment2D { p0: a, p1: a });
+                    }
+                }
+            }
+            if segs.is_empty() {
+                continue;
+            }
+
+            let fast = stitch_segments_topological_fixed_point(&segs);
+            let legacy = stitch_segments_legacy(&segs);
+            assert_eq!(
+                fast.len(),
+                legacy.len(),
+                "case {case}: contour count (fast {} legacy {})",
+                fast.len(),
+                legacy.len()
+            );
+            for (cf, cl) in fast.iter().zip(legacy.iter()) {
+                assert_eq!(cf.vertices.len(), cl.vertices.len(), "case {case}: vertex count");
+                for (vf, vl) in cf.vertices.iter().zip(cl.vertices.iter()) {
+                    assert_eq!(vf.map(|v| v.to_bits()), vl.map(|v| v.to_bits()), "case {case}: vertex bits");
+                }
+                assert_eq!(
+                    cf.signed_area_mm2.to_bits(),
+                    cl.signed_area_mm2.to_bits(),
+                    "case {case}: area bits"
+                );
+                total_verts += cf.vertices.len();
+            }
+            total_contours += fast.len();
+        }
+        assert!(
+            total_contours > 60 && total_verts > 300,
+            "battery must exercise real stitching: contours={total_contours} verts={total_verts}"
+        );
+    }
 
     #[test]
     fn test_compute_signed_area_degenerate() {

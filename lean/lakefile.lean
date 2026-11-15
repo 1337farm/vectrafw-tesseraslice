@@ -7,7 +7,7 @@ package tessera_slice_spec where
 @[default_target]
 lean_lib TesseraSliceSpec where
   srcDir := "."
-  roots := #[`TesseraSliceSpec, `SlicerLayers, `SlicerSpline, `SlicerInfill, `SlicerSupports, `SlicerAdhesion, `SlicerExport, `SlicerAdaptive, `SlicerIroning, `SlicerSafety, `SlicerTravel, `SlicerVariableWidth, `SlicerFuzzySkin, `SlicerGcode, `SlicerMotion, `SlicerWallWinding, `SlicerBridging, `SlicerLowMem, `SlicerRowPadding]
+  roots := #[`TesseraSliceSpec, `SlicerLayers, `SlicerSpline, `SlicerInfill, `SlicerSupports, `SlicerAdhesion, `SlicerExport, `SlicerAdaptive, `SlicerIroning, `SlicerSafety, `SlicerTravel, `SlicerVariableWidth, `SlicerFuzzySkin, `SlicerGcode, `SlicerMotion, `SlicerWallWinding, `SlicerBridging, `SlicerStitch, `SlicerLowMem, `SlicerRowPadding]
 
 -- CLAIM-301: compiled contract-pin dump. `lean --run` re-interprets the whole
 -- dump (~5.4s) on every bridge test run; the native exe prints the identical
