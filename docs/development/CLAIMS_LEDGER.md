@@ -1171,3 +1171,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: tests/test_benchy_prusa_comparison.rs,WORK_LOG.md
+
+### CLAIM-324: perf(bridge): port master angle-0 sorted-crossing fast path (c0a1602) onto main
+**Status**: CLAIMED
+**Date**: 2026-11-15
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/bridging.rs,crates/vectra-cli/tests/lean_contract_bridge.rs,lean/SlicerBridging.lean,lean/ContractDump.lean,lean/contract_pins.golden.txt,docs/development/PLAN_2026-11-14_ANGLE0_SORTED_CROSSINGS.md,docs/development/PLAN_2026-11-14_GENERAL_ANGLE_SORTED_CROSSINGS.md
