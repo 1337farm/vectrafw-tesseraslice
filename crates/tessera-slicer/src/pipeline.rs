@@ -449,9 +449,7 @@ struct ParityIndex {
 }
 
 impl ParityIndex {
-    fn collect(
-        contours: &[PolygonContour2D],
-    ) -> (Vec<ParityEdge>, Vec<ContourBounds>, f64, f64) {
+    fn collect(contours: &[PolygonContour2D]) -> (Vec<ParityEdge>, Vec<ContourBounds>, f64, f64) {
         let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
         let mut edges: Vec<ParityEdge> = Vec::new();
         let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
@@ -5793,7 +5791,11 @@ mod tests {
                 let want = full(p);
                 assert_eq!(fine.inside(p), want, "fine EdgeGrid mismatch at {p:?}");
                 assert_eq!(coarse.inside(p), want, "coarse EdgeGrid mismatch at {p:?}");
-                assert_eq!(single.inside(p), want, "single-band EdgeGrid mismatch at {p:?}");
+                assert_eq!(
+                    single.inside(p),
+                    want,
+                    "single-band EdgeGrid mismatch at {p:?}"
+                );
                 if want {
                     in_cnt += 1;
                 }
@@ -5820,16 +5822,30 @@ mod tests {
         let (pedges, pbounds, pmin_y, pmax_y) = ParityIndex::collect(&contours);
         let pad = GENERATING_PASS_CLEARANCE_MM;
         let fine_p = ParityIndex::build(&contours, pad);
-        let coarse_p = ParityIndex::build_with_band_h(pedges.clone(), pbounds.clone(), pmin_y, pmax_y, 1.0, pad);
-        let single_p =
-            ParityIndex::build_with_band_h(pedges.clone(), pbounds.clone(), pmin_y, pmax_y, pmax_y - pmin_y, pad);
+        let coarse_p = ParityIndex::build_with_band_h(
+            pedges.clone(),
+            pbounds.clone(),
+            pmin_y,
+            pmax_y,
+            1.0,
+            pad,
+        );
+        let single_p = ParityIndex::build_with_band_h(
+            pedges.clone(),
+            pbounds.clone(),
+            pmin_y,
+            pmax_y,
+            pmax_y - pmin_y,
+            pad,
+        );
         let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
         // Full-scan reference: the `clearly_outside_solid` closure body.
         let full_ref = |p: [f64; 2], clearance_mm: f64| -> bool {
             let limit_sq = clearance_mm * clearance_mm;
             let mut depth = 0usize;
             for (i, c) in contours.iter().enumerate() {
-                if bounds[i].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices) {
+                if bounds[i].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices)
+                {
                     depth += 1;
                 }
             }
@@ -5863,9 +5879,21 @@ mod tests {
                 let p = [-3.0 + ix as f64 * 0.37, -3.0 + iy as f64 * 0.37];
                 for &cl in &[0.0_f64, 0.05] {
                     let want = full_ref(p, cl);
-                    assert_eq!(fine_p.clearly_outside_solid(p, cl), want, "fine parity {p:?} cl {cl}");
-                    assert_eq!(coarse_p.clearly_outside_solid(p, cl), want, "coarse parity {p:?} cl {cl}");
-                    assert_eq!(single_p.clearly_outside_solid(p, cl), want, "single parity {p:?} cl {cl}");
+                    assert_eq!(
+                        fine_p.clearly_outside_solid(p, cl),
+                        want,
+                        "fine parity {p:?} cl {cl}"
+                    );
+                    assert_eq!(
+                        coarse_p.clearly_outside_solid(p, cl),
+                        want,
+                        "coarse parity {p:?} cl {cl}"
+                    );
+                    assert_eq!(
+                        single_p.clearly_outside_solid(p, cl),
+                        want,
+                        "single parity {p:?} cl {cl}"
+                    );
                 }
                 for vs in [None, Some(&voids[..])] {
                     let want = nv_ref(p, vs);
@@ -5918,14 +5946,32 @@ mod tests {
         // exact eps boundary from many angles).
         for k in 0..64 {
             let a = core::f64::consts::TAU * k as f64 / 64.0;
-            edge_pts.push([15.0 + 5.0 * a.cos() + 0.02 * a.cos(), 15.0 + 5.0 * a.sin() + 0.02 * a.sin()]);
-            edge_pts.push([15.0 + 5.0 * a.cos() - 0.02 * a.cos(), 15.0 + 5.0 * a.sin() - 0.02 * a.sin()]);
+            edge_pts.push([
+                15.0 + 5.0 * a.cos() + 0.02 * a.cos(),
+                15.0 + 5.0 * a.sin() + 0.02 * a.sin(),
+            ]);
+            edge_pts.push([
+                15.0 + 5.0 * a.cos() - 0.02 * a.cos(),
+                15.0 + 5.0 * a.sin() - 0.02 * a.sin(),
+            ]);
         }
         for &p in &edge_pts {
             for &cl in &[0.0_f64, 0.05] {
-                assert_eq!(fine_p.clearly_outside_solid(p, cl), full_ref(p, cl), "edge pt {p:?}");
-                assert_eq!(coarse_p.clearly_outside_solid(p, cl), full_ref(p, cl), "edge pt coarse {p:?}");
-                assert_eq!(single_p.clearly_outside_solid(p, cl), full_ref(p, cl), "edge pt single {p:?}");
+                assert_eq!(
+                    fine_p.clearly_outside_solid(p, cl),
+                    full_ref(p, cl),
+                    "edge pt {p:?}"
+                );
+                assert_eq!(
+                    coarse_p.clearly_outside_solid(p, cl),
+                    full_ref(p, cl),
+                    "edge pt coarse {p:?}"
+                );
+                assert_eq!(
+                    single_p.clearly_outside_solid(p, cl),
+                    full_ref(p, cl),
+                    "edge pt single {p:?}"
+                );
             }
             for vs in [None, Some(&voids[..])] {
                 assert_eq!(
@@ -5940,7 +5986,10 @@ mod tests {
                 );
             }
         }
-        assert!(nv_cnt + 64 > 50, "grid must exercise the void band: {nv_cnt}");
+        assert!(
+            nv_cnt + 64 > 50,
+            "grid must exercise the void band: {nv_cnt}"
+        );
 
         // SolidRegion end-to-end: contains() with the void band honoured
         // (voids = odd-depth contours = [1], matching `voids` above).
