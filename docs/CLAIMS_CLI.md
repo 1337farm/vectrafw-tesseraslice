@@ -133,7 +133,10 @@ Line format:
 * `hash` — FNV-1a 64-bit over the `\x1f`-joined canonical field string.
   Drift detection, not cryptography; git is the authority.
 
-Commands (all failure paths exit 1):
+Commands (all failure paths exit 1): missing/typo'd store or ledger file, unknown
+or malformed arguments, and not-found IDs are hard errors — a read command never
+silently returns empty output. Piping into `head` is safe: a closed downstream
+pipe exits 141 (128+SIGPIPE) with no panic noise.
 
 * `jimport <ledger.md> [more.md ...]` — backfill from Markdown ledgers
   (two-pass: creates before updates, since files are not chronological).

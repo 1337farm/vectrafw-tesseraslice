@@ -527,7 +527,52 @@ fn jnext_claim_id(recs: &[JRec]) -> u64 {
         + 1
 }
 
+// Exit 141 (128+SIGPIPE) when a downstream pipe closes (`claims jlist | head`):
+// the stdout println! panic is silenced and reported as a normal pipeline
+// early-close, not a crash. All other panics keep their message and exit 101.
+fn panic_payload_msg(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = p.downcast_ref::<&str>() {
+        s.to_string()
+    } else {
+        String::new()
+    }
+}
+
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = panic_payload_msg(info.payload());
+        if msg.contains("Broken pipe") {
+            return;
+        }
+        let loc = info.location().map(|l| l.to_string()).unwrap_or_default();
+        eprintln!("panicked at {}: {}", loc, msg);
+    }));
+    match std::panic::catch_unwind(run) {
+        Ok(()) => {}
+        Err(p) => {
+            if panic_payload_msg(&*p).contains("Broken pipe") {
+                std::process::exit(141);
+            }
+            std::process::exit(101);
+        }
+    }
+}
+
+// Read-only j* commands must not silently succeed on a missing store: an
+// empty result from a typo'd path is indistinguishable from "no claims".
+fn jrequire_store(path: &Path) {
+    if !path.exists() {
+        eprintln!(
+            "JSONL store not found at {} — set $CLAIMS_JSONL or run inside the repo",
+            path.display()
+        );
+        std::process::exit(1);
+    }
+}
+
+fn run() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_help();
@@ -591,7 +636,12 @@ fn main() {
             if let Err(e) = jverify_chain(&recs) { eprintln!("JSONL chain FAIL: {}", e); std::process::exit(1); }
             let mut events = Vec::new();
             for file in &args[2..] {
-                events.extend(jmd_events(Path::new(file)));
+                let p = Path::new(file);
+                if !p.exists() {
+                    eprintln!("ledger file not found: {}", file);
+                    std::process::exit(1);
+                }
+                events.extend(jmd_events(p));
             }
             let mut imported = 0u32;
             // pass 1: creations (files are not strictly chronological, so all
@@ -682,7 +732,7 @@ fn main() {
             let id = args[2].to_uppercase();
             let prev = match recs.iter().filter(|r| r.id == id).last() {
                 Some(p) => p.clone(),
-                None => { eprintln!("{} not found in store", id); return; }
+                None => { eprintln!("{} not found in store", id); std::process::exit(1); }
             };
             let rest = &args[3..];
             let mut r = JRec {
@@ -705,9 +755,11 @@ fn main() {
             println!("Appended {} rev {} (seq {}, prev {}, hash {})", r.id, r.rev, r.seq, r.prev, r.hash);
         }
         "jshow" => {
-            if args.len() < 3 { eprintln!("Usage: claims jshow <ID>"); return; }
+            if args.len() < 3 { eprintln!("Usage: claims jshow <ID>"); std::process::exit(1); }
             let id = args[2].to_uppercase();
-            let recs = jload(&jpath());
+            let jp = jpath();
+            jrequire_store(&jp);
+            let recs = jload(&jp);
             let mut found = false;
             for r in recs.iter().filter(|r| r.id == id) {
                 found = true;
@@ -715,15 +767,18 @@ fn main() {
                 if !r.note.is_empty() { println!("  note: {}", r.note); }
                 println!("  prev {} -> hash {}", r.prev, r.hash);
             }
-            if !found { eprintln!("{} not found in store", id); }
+            if !found { eprintln!("{} not found in store", id); std::process::exit(1); }
         }
         "jlist" => {
             let mut status_filter: Option<String> = None;
             for a in args.iter().skip(2) {
                 if let Some(s) = a.strip_prefix("--status=") { status_filter = Some(s.to_string()); }
-                if a == "--status" { status_filter = Some("".to_string()); }
+                else if a == "--status" { eprintln!("Usage: claims jlist [--status=PREFIX]"); std::process::exit(1); }
+                else { eprintln!("Unknown argument '{}' — Usage: claims jlist [--status=PREFIX]", a); std::process::exit(1); }
             }
-            let recs = jload(&jpath());
+            let jp = jpath();
+            jrequire_store(&jp);
+            let recs = jload(&jp);
             let mut cur: std::collections::HashMap<String, &JRec> = std::collections::HashMap::new();
             for r in &recs { cur.insert(r.id.clone(), r); }
             let mut rows: Vec<&&JRec> = cur.values().collect();
@@ -733,7 +788,15 @@ fn main() {
                 println!("{}  rev{}  {}  {}  {}", r.id, r.rev, r.status, r.date, r.title);
             }
         }
-        "jcheck" => { if !jcheck_cmd(&jpath()) { std::process::exit(1); } }
+        "jcheck" => {
+            if args.len() > 2 {
+                eprintln!("Usage: claims jcheck — no arguments; the store path resolves via $CLAIMS_JSONL or repo discovery");
+                std::process::exit(1);
+            }
+            let jp = jpath();
+            jrequire_store(&jp);
+            if !jcheck_cmd(&jp) { std::process::exit(1); }
+        }
         "jnext" => {
             let recs = jload(&jpath());
             println!("next seq: {}", jnext_seq(&recs));
@@ -793,5 +856,16 @@ fn main() {
                 _ => { eprintln!("Unknown command"); print_help(); }
             }
         }
+    }
+    // Flush inside the catch_unwind scope: piped stdout is block-buffered, so
+    // the EPIPE for `jlist | head` often surfaces only on this final flush —
+    // handle it here as a clean 141 instead of an exit-time panic.
+    use std::io::Write as _;
+    if let Err(e) = std::io::stdout().flush() {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(141);
+        }
+        eprintln!("stdout flush failed: {}", e);
+        std::process::exit(1);
     }
 }
