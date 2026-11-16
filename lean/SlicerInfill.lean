@@ -265,4 +265,41 @@ theorem scan_parity_pin :
     (([(8 : Int), 12, 100, 7].filter (fun y => decide (8 ≤ y ∧ y ≤ 12))).length % 2) := by
   decide
 
+/-! ## 6. Scanline k-range bands (CLAIM-329, solid_layers.rs)
+
+`generate_classified_infill_multilayer_with_holes` (`solid_layers.rs`) bands
+each polygon edge into the contiguous range of scanline indices
+`k ∈ [ceil((clo-start)/spacing), floor((chi-start)/spacing)]` that can hit it
+(the per-edge test `t ∈ [0,1]` is equivalent to `c_k ∈ [clo, chi]` for
+`c_k = start + k·spacing`, `spacing > 0`). The band is a superset of the true
+hits (`scanline_k_range_covers_hit`), and since band construction pushes edges
+in ascending index order, each band holds its edges in the original order —
+so `filter` over the band yields exactly the full-scan hit list in the same
+order (`scan_filter_band_and_eq`), and the pre-sort greedy dedup (which depends
+on insertion order) is unchanged.
+-/
+
+/-- A scanline hit (`clo ≤ start + k·spacing ≤ chi`) implies `k` is inside the
+clamped k-range band: `ceil((clo-start)/spacing) ≤ k ≤ floor((chi-start)/spacing)`
+with `ceil(x/s) = (x + s - 1) / s` for `s > 0` under floor division. -/
+theorem scanline_k_range_covers_hit {clo chi start spacing k : Int} (hs : 0 < spacing)
+    (hlo : clo ≤ start + k * spacing) (hhi : start + k * spacing ≤ chi) :
+    (clo - start + spacing - 1) / spacing ≤ k ∧ k ≤ (chi - start) / spacing := by
+  constructor
+  · rw [Int.ediv_le_iff_le_mul hs]
+    omega
+  · rw [Int.le_ediv_iff_mul_le hs]
+    omega
+
+/-- Numeric pin: spacing 3, start 1; scanline k=4 sits at c=13 and the edge span
+is [10, 20], so k is inside the band [ceil(9/3)=3, floor(19/3)=6]; a scanline
+outside the span (k=8, c=25) is outside the band. -/
+theorem scanline_k_band_pin :
+    ((3 ≤ (4 : Int)) ∧ ((4 : Int) ≤ 6)) ∧ ¬((3 ≤ (8 : Int)) ∧ ((8 : Int) ≤ 6)) := by
+  decide
+
+theorem scanline_k_range_pin :
+    (((10 : Int) - 1 + 3 - 1) / 3 ≤ 4 ∧ (4 : Int) ≤ ((20 : Int) - 1) / 3) := by
+  decide
+
 end TesseraSliceSpec

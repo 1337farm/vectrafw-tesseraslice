@@ -18,8 +18,9 @@ use alloc::vec::Vec;
 
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
 use crate::gyroid_infill::point_in_polygon;
+use crate::infill_patterns::{build_scanline_bands, scanline_k_range, ScanParityIndex};
 use crate::mesh_slicer::PolygonContour2D;
-use vectra_core::math::{abs_f64, cos_f32, sin_f32, sqrt_f64};
+use vectra_core::math::{abs_f64, ceil_f64, cos_f32, sin_f32, sqrt_f64};
 
 /// Classification of a subsegment along an infill scanline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -994,6 +995,39 @@ impl SolidLayersPass {
 
         // Collect all solid segments per scanline, then chain into polylines
         let spacing = width_mm;
+        // CLAIM-329: per-scanline edge bands for the outer contour (same
+        // construction as `edge_bands` in `infill_patterns.rs`): edge i can be
+        // hit by scanline k only when clo <= c_k <= chi (t in [0,1] iff c in
+        // [clo,chi]) — a contiguous k-range via `scanline_k_range`. The band
+        // preserves ascending edge order, so the hit list (and the pre-sort
+        // greedy dedup below, which depends on insertion order) is identical.
+        let start_c = min_c + 0.5 * spacing;
+        let n_scan = ceil_f64((max_c - start_c) / spacing).max(0.0) as usize + 1;
+        let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
+        for i in 0..n_verts {
+            let p0 = contour_current.vertices[i];
+            let p1 = contour_current.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
+            let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
+            for k in k_lo..=k_hi {
+                edge_bands[k].push(i);
+            }
+        }
+        // CLAIM-329: per-hole CSR scanline bands + one pad-0 banded parity
+        // index over contour (ci 0) + holes (ci 1..), replacing the full
+        // O(V) edge scans per scanline and the full `point_in_polygon` probes.
+        let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = holes
+            .iter()
+            .map(|h| build_scanline_bands(&h.vertices, nx, ny, start_c, spacing, n_scan))
+            .collect();
+        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
+        all_contours.push(contour_current);
+        all_contours.extend(holes.iter());
+        let parity = ScanParityIndex::build(&all_contours);
+        // This call site has NO bbox precheck: `holes.iter().any(|h|
+        // point_in_polygon(pt, h))` — hence the unboxed `contains_any_from`.
+        let inside_any_hole = |pt: [f64; 2]| parity.contains_any_from(1, pt[0], pt[1]);
         // Scratch buffers reused across all chords: exact breakpoint splitting
         // (same machinery as the sparse mask) — no sample quantization.
         let mut breakpoints: Vec<f64> = Vec::new();
@@ -1014,12 +1048,14 @@ impl SolidLayersPass {
         }
 
         let mut scanline_segments: Vec<Vec<SolidSegment>> = Vec::new();
-        let mut c = min_c + 0.5 * spacing;
+        let mut c = start_c;
+        let mut line_idx = 0usize;
 
         while c < max_c {
             let mut s_hits = Vec::new();
 
-            for i in 0..n_verts {
+            // CLAIM-329: only the outer edges banded into this scanline.
+            for &i in &edge_bands[line_idx.min(n_scan - 1)] {
                 let p0 = contour_current.vertices[i];
                 let p1 = contour_current.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
 
@@ -1051,20 +1087,26 @@ impl SolidLayersPass {
                 }
                 let mid_s = 0.5 * (s0 + s1);
                 let mid_pt = [c * nx + mid_s * ux, c * ny + mid_s * uy];
-                if point_in_polygon(mid_pt, contour_current) {
+                // CLAIM-329: banded parity, bit-identical to
+                // `point_in_polygon(mid_pt, contour_current)`.
+                if parity.parity_odd(0, mid_pt[0], mid_pt[1]) {
                     base_intervals.push((s0, s1));
                 }
             }
 
             // Subtract all inner holes from the intervals
             if !holes.is_empty() && !base_intervals.is_empty() {
-                for hole in holes {
+                for (hole_idx, hole) in holes.iter().enumerate() {
                     let h_verts = hole.vertices.len();
                     if h_verts < 3 {
                         continue;
                     }
                     let mut hole_s_hits = Vec::new();
-                    for i in 0..h_verts {
+                    // CLAIM-329: only the hole edges banded into this scanline.
+                    let k = line_idx.min(n_scan - 1);
+                    let (off, idx) = &hole_bands[hole_idx];
+                    for &i in &idx[off[k] as usize..off[k + 1] as usize] {
+                        let i = i as usize;
                         let hp0 = hole.vertices[i];
                         let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
                         let hc0 = hp0[0] * nx + hp0[1] * ny;
@@ -1126,15 +1168,16 @@ impl SolidLayersPass {
                     let mid_s = 0.5 * (s0 + s1);
                     let mid_pt = pt_at(mid_s);
 
-                    let inside_any_hole = holes.iter().any(|h| point_in_polygon(mid_pt, h));
-                    if !inside_any_hole {
+                    // CLAIM-329: banded any-parity probes, bit-identical to
+                    // `holes.iter().any(|h| point_in_polygon(pt, h))`.
+                    if !inside_any_hole(mid_pt) {
                         let mut lo = s0;
                         let mut hi = s1;
-                        if holes.iter().any(|h| point_in_polygon(pt_at(lo), h)) {
+                        if inside_any_hole(pt_at(lo)) {
                             let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
                             for _ in 0..24 {
                                 let probe = 0.5 * (inside_s + outside_s);
-                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                if inside_any_hole(pt_at(probe)) {
                                     inside_s = probe;
                                 } else {
                                     outside_s = probe;
@@ -1142,11 +1185,11 @@ impl SolidLayersPass {
                             }
                             lo = outside_s;
                         }
-                        if holes.iter().any(|h| point_in_polygon(pt_at(hi), h)) {
+                        if inside_any_hole(pt_at(hi)) {
                             let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
                             for _ in 0..24 {
                                 let probe = 0.5 * (inside_s + outside_s);
-                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                if inside_any_hole(pt_at(probe)) {
                                     inside_s = probe;
                                 } else {
                                     outside_s = probe;
@@ -1157,10 +1200,7 @@ impl SolidLayersPass {
 
                         if !holes.is_empty() {
                             let hole_margin_mm = width_mm * 0.75;
-                            let end_abuts_hole = |s: f64| {
-                                let p = pt_at(s);
-                                holes.iter().any(|h| point_in_polygon(p, h))
-                            };
+                            let end_abuts_hole = |s: f64| inside_any_hole(pt_at(s));
                             if end_abuts_hole(lo - 0.01) {
                                 let cand = lo + hole_margin_mm;
                                 if classifier.is_supported(pt_at(cand))
@@ -1250,6 +1290,7 @@ impl SolidLayersPass {
             }
 
             c += spacing;
+            line_idx += 1;
         }
 
         // Now chain segments into polylines.
@@ -2259,5 +2300,578 @@ mod tests {
             beads.is_empty(),
             "a fully covered prism needs no skin; the pattern generator fills its core"
         );
+    }
+
+    /// Pre-CLAIM-329 full-scan reference: verbatim body of
+    /// `SolidLayersConfig::generate_classified_infill_multilayer_with_holes` at
+    /// the staked HEAD (method body doesn't touch `self`), as a free function.
+    #[allow(clippy::too_many_lines)]
+    fn ref_classified_infill_holes(
+        classifier: &SolidRegionClassifier<'_>,
+        contour_current: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        z_mm: f64,
+        layer_index: u32,
+        layer_height_mm: f64,
+        width_mm: f64,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let n_verts = contour_current.vertices.len();
+        if n_verts < 3 || width_mm <= 0.05 {
+            return Vec::new();
+        }
+
+        // Alternate raster angle between +45 deg and -45 deg per layer
+        let angle_rad = if layer_index.is_multiple_of(2) {
+            core::f64::consts::FRAC_PI_4
+        } else {
+            -core::f64::consts::FRAC_PI_4
+        };
+
+        let ux = cos_f32(angle_rad as f32) as f64;
+        let uy = sin_f32(angle_rad as f32) as f64;
+        let nx = -uy;
+        let ny = ux;
+
+        // Compute coordinate span along normal n
+        let mut min_c = f64::MAX;
+        let mut max_c = f64::MIN;
+        for v in &contour_current.vertices {
+            let c = v[0] * nx + v[1] * ny;
+            if c < min_c {
+                min_c = c;
+            }
+            if c > max_c {
+                max_c = c;
+            }
+        }
+
+        if max_c <= min_c {
+            return Vec::new();
+        }
+
+        // Collect all solid segments per scanline, then chain into polylines
+        let spacing = width_mm;
+        // Scratch buffers reused across all chords: exact breakpoint splitting
+        // (same machinery as the sparse mask) — no sample quantization.
+        let mut breakpoints: Vec<f64> = Vec::new();
+        let mut intervals: Vec<(f64, f64)> = Vec::new();
+        let mut candidate_edges: Vec<u32> = Vec::new();
+
+        // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional, chord_lo, chord_hi)
+        #[derive(Clone, Copy, Debug)]
+        struct SolidSegment {
+            c: f64,
+            s_start: f64,
+            s_end: f64,
+            kind: InfillRegionKind,
+            tag: &'static str,
+            is_unidirectional: bool,
+            chord_lo: f64,
+            chord_hi: f64,
+        }
+
+        let mut scanline_segments: Vec<Vec<SolidSegment>> = Vec::new();
+        let mut c = min_c + 0.5 * spacing;
+
+        while c < max_c {
+            let mut s_hits = Vec::new();
+
+            for i in 0..n_verts {
+                let p0 = contour_current.vertices[i];
+                let p1 = contour_current.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+
+                let c0 = p0[0] * nx + p0[1] * ny;
+                let c1 = p1[0] * nx + p1[1] * ny;
+
+                let denom = c1 - c0;
+                if abs_f64(denom) > 1e-9 {
+                    let t = (c - c0) / denom;
+                    if (0.0..=1.0).contains(&t) {
+                        let ix = p0[0] + t * (p1[0] - p0[0]);
+                        let iy = p0[1] + t * (p1[1] - p0[1]);
+                        let s = ix * ux + iy * uy;
+                        if !s_hits.iter().any(|&prev: &f64| abs_f64(prev - s) < 1e-4) {
+                            s_hits.push(s);
+                        }
+                    }
+                }
+            }
+
+            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+
+            let mut base_intervals: Vec<(f64, f64)> = Vec::new();
+            for pair in s_hits.as_chunks::<2>().0 {
+                let s0 = pair[0];
+                let s1 = pair[1];
+                if s1 - s0 <= 0.05 {
+                    continue;
+                }
+                let mid_s = 0.5 * (s0 + s1);
+                let mid_pt = [c * nx + mid_s * ux, c * ny + mid_s * uy];
+                if point_in_polygon(mid_pt, contour_current) {
+                    base_intervals.push((s0, s1));
+                }
+            }
+
+            // Subtract all inner holes from the intervals
+            if !holes.is_empty() && !base_intervals.is_empty() {
+                for hole in holes {
+                    let h_verts = hole.vertices.len();
+                    if h_verts < 3 {
+                        continue;
+                    }
+                    let mut hole_s_hits = Vec::new();
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hdenom = hc1 - hc0;
+                        if abs_f64(hdenom) > 1e-9 {
+                            let ht = (c - hc0) / hdenom;
+                            if (0.0..=1.0).contains(&ht) {
+                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                let hs = hix * ux + hiy * uy;
+                                if !hole_s_hits
+                                    .iter()
+                                    .any(|&prev: &f64| abs_f64(prev - hs) < 1e-4)
+                                {
+                                    hole_s_hits.push(hs);
+                                }
+                            }
+                        }
+                    }
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+
+                    let mut next_intervals = Vec::new();
+                    for &(int_s0, int_s1) in &base_intervals {
+                        // Subtract hole chords from [int_s0, int_s1]
+                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        for h_pair in hole_s_hits.as_chunks::<2>().0 {
+                            let hs0 = h_pair[0];
+                            let hs1 = h_pair[1];
+                            let mut split = Vec::new();
+                            for &(cs0, cs1) in &current_sub {
+                                if hs1 <= cs0 || hs0 >= cs1 {
+                                    // Disjoint
+                                    split.push((cs0, cs1));
+                                } else {
+                                    // Overlaps hole
+                                    if hs0 > cs0 + 0.05 {
+                                        split.push((cs0, hs0));
+                                    }
+                                    if hs1 < cs1 - 0.05 {
+                                        split.push((hs1, cs1));
+                                    }
+                                }
+                            }
+                            current_sub = split;
+                        }
+                        next_intervals.extend(current_sub);
+                    }
+                    base_intervals = next_intervals;
+                }
+            }
+
+            let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
+            let mut surviving_chords = Vec::new();
+            for (s0, s1) in base_intervals {
+                let mut chord = s1 - s0;
+                if chord > 0.05 {
+                    let mid_s = 0.5 * (s0 + s1);
+                    let mid_pt = pt_at(mid_s);
+
+                    let inside_any_hole = holes.iter().any(|h| point_in_polygon(mid_pt, h));
+                    if !inside_any_hole {
+                        let mut lo = s0;
+                        let mut hi = s1;
+                        if holes.iter().any(|h| point_in_polygon(pt_at(lo), h)) {
+                            let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            lo = outside_s;
+                        }
+                        if holes.iter().any(|h| point_in_polygon(pt_at(hi), h)) {
+                            let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if holes.iter().any(|h| point_in_polygon(pt_at(probe), h)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            hi = outside_s;
+                        }
+
+                        if !holes.is_empty() {
+                            let hole_margin_mm = width_mm * 0.75;
+                            let end_abuts_hole = |s: f64| {
+                                let p = pt_at(s);
+                                holes.iter().any(|h| point_in_polygon(p, h))
+                            };
+                            if end_abuts_hole(lo - 0.01) {
+                                let cand = lo + hole_margin_mm;
+                                if classifier.is_supported(pt_at(cand))
+                                    || !classifier.is_supported(pt_at(lo))
+                                {
+                                    lo = cand;
+                                }
+                            }
+                            if end_abuts_hole(hi + 0.01) {
+                                let cand = hi - hole_margin_mm;
+                                if classifier.is_supported(pt_at(cand))
+                                    || !classifier.is_supported(pt_at(hi))
+                                {
+                                    hi = cand;
+                                }
+                            }
+                        }
+                        chord = hi - lo;
+                        let min_chord_mm = if holes.is_empty() {
+                            0.05
+                        } else {
+                            width_mm * 1.5
+                        };
+                        if chord > min_chord_mm {
+                            surviving_chords.push((lo, hi));
+                        }
+                    }
+                }
+            }
+
+            let mut line_segments = Vec::new();
+            for (lo, hi) in surviving_chords {
+                // Exact solid intervals along the chord: split at every above/below
+                // contour edge (classifier.solid_intervals, the dual of the sparse
+                // mask's sparse_intervals) and classify each sub-interval midpoint.
+                // This emits skin only where kind_at says solid at EVERY point of
+                // the segment — sample-quantized emission overshot by up to one
+                // sample step into sparse bands at narrow hull edges (BROKEN-004 E1).
+                let a_pt = pt_at(lo);
+                let b_pt = pt_at(hi);
+                classifier.solid_intervals(
+                    a_pt,
+                    b_pt,
+                    &mut breakpoints,
+                    &mut intervals,
+                    &mut candidate_edges,
+                );
+
+                for &(t0, t1) in &intervals {
+                    let seg_start_s = lo + (hi - lo) * t0;
+                    let seg_end_s = lo + (hi - lo) * t1;
+                    if seg_end_s - seg_start_s <= 1e-6 {
+                        continue;
+                    }
+                    let mid_s = 0.5 * (seg_start_s + seg_end_s);
+                    let mid_pt2 = [c * nx + mid_s * ux, c * ny + mid_s * uy];
+                    let k = classifier.kind_at(mid_pt2);
+                    let skin = match k {
+                        InfillRegionKind::TopSurface => {
+                            Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
+                        }
+                        InfillRegionKind::SolidTop => {
+                            Some((InfillRegionKind::SolidTop, "Skin::SolidTop", false))
+                        }
+                        InfillRegionKind::SolidBottom => {
+                            Some((InfillRegionKind::SolidBottom, "Skin::SolidBottom", false))
+                        }
+                        InfillRegionKind::SparseInternal => None,
+                    };
+                    if let Some((kind, tag, is_unidirectional)) = skin {
+                        line_segments.push(SolidSegment {
+                            c,
+                            s_start: seg_start_s,
+                            s_end: seg_end_s,
+                            kind,
+                            tag,
+                            is_unidirectional,
+                            chord_lo: lo,
+                            chord_hi: hi,
+                        });
+                    }
+                }
+            }
+
+            if !line_segments.is_empty() {
+                scanline_segments.push(line_segments);
+            }
+
+            c += spacing;
+        }
+
+        // Now chain segments into polylines.
+        // Strategy: within each scanline, merge adjacent segments of same kind.
+        // Then connect scanlines in serpentine order: end of scanline i connects to
+        // start of scanline i+1 if their s-ranges overlap and kind matches.
+        let mut beads = Vec::new();
+        let mut current_polyline: Option<Vec<[f64; 2]>> = None;
+        let mut current_kind: Option<InfillRegionKind> = None;
+        let mut current_tag: Option<&'static str> = None;
+        let mut _current_is_unidirectional = false;
+
+        fn emit_polyline(
+            polyline: Vec<[f64; 2]>,
+            tag: &'static str,
+            z_mm: f64,
+            width_mm: f64,
+            layer_height_mm: f64,
+            beads: &mut Vec<ExtrusionBeadComponent>,
+        ) {
+            if polyline.len() < 2 {
+                return;
+            }
+            let mut vertices = Vec::with_capacity(polyline.len());
+            for pt in polyline {
+                vertices.push(BeadVertex {
+                    x: pt[0],
+                    y: pt[1],
+                    z: z_mm,
+                    width_mm,
+                    height_mm: layer_height_mm,
+                });
+            }
+            beads.push(ExtrusionBeadComponent {
+                vertices,
+                is_closed_loop: false,
+                role_tag: tag,
+            });
+        }
+
+        for (line_idx, segments) in scanline_segments.into_iter().enumerate() {
+            // Merge adjacent solid segments on this scanline across kind boundaries into continuous runs
+            let mut merged: Vec<SolidSegment> = Vec::new();
+            for seg in segments {
+                if let Some(last) = merged.last_mut() {
+                    // Contiguous if gap <= 1e-4
+                    if (seg.s_start - last.s_end).abs() <= 1e-4 {
+                        last.s_end = seg.s_end;
+                        last.chord_hi = seg.chord_hi;
+                        // Unified role precedence:
+                        // 1. TopSurface (prints last on top shell)
+                        // 2. SolidBottom (if any portion is over air in layer below)
+                        // 3. Otherwise SolidTop
+                        if seg.kind == InfillRegionKind::TopSurface
+                            || last.kind == InfillRegionKind::TopSurface
+                        {
+                            last.kind = InfillRegionKind::TopSurface;
+                            last.tag = "Skin::TopSurface";
+                            last.is_unidirectional = true;
+                        } else if seg.kind == InfillRegionKind::SolidBottom
+                            || last.kind == InfillRegionKind::SolidBottom
+                        {
+                            last.kind = InfillRegionKind::SolidBottom;
+                            last.tag = "Skin::SolidBottom";
+                            last.is_unidirectional = false;
+                        } else {
+                            last.kind = InfillRegionKind::SolidTop;
+                            last.tag = "Skin::SolidTop";
+                            last.is_unidirectional = false;
+                        }
+                        continue;
+                    }
+                }
+                merged.push(seg);
+            }
+
+            // Enforce Anchored-span Invariant (Invariant L6):
+            let mut anchored_segments: Vec<SolidSegment> = Vec::new();
+            for mut seg in merged {
+                let seg_len = seg.s_end - seg.s_start;
+                if seg_len < 0.05 {
+                    continue;
+                }
+
+                let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
+                let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
+
+                // Check whether this run contains any unsupported span over layer i-1
+                let has_unsupported = seg.kind == InfillRegionKind::SolidBottom
+                    || !classifier.is_supported(p_start)
+                    || !classifier.is_supported(p_end)
+                    || !classifier.is_supported([
+                        seg.c * nx + 0.5 * (seg.s_start + seg.s_end) * ux,
+                        seg.c * ny + 0.5 * (seg.s_start + seg.s_end) * uy,
+                    ]);
+
+                if has_unsupported {
+                    // First ensure the run spans end-to-end to the chord boundaries if ends were over air
+                    if !classifier.is_supported(p_start) && seg.s_start > seg.chord_lo {
+                        seg.s_start = seg.chord_lo;
+                    }
+                    if !classifier.is_supported(p_end) && seg.s_end < seg.chord_hi {
+                        seg.s_end = seg.chord_hi;
+                    }
+
+                    // If still over air, step into the wall boundary up to width_mm to reach solid support
+                    let max_ext = width_mm;
+                    let step = 0.05;
+                    while !classifier.is_supported([
+                        seg.c * nx + seg.s_start * ux,
+                        seg.c * ny + seg.s_start * uy,
+                    ]) && seg.s_start >= seg.chord_lo - max_ext
+                    {
+                        seg.s_start -= step;
+                    }
+                    while !classifier
+                        .is_supported([seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy])
+                        && seg.s_end <= seg.chord_hi + max_ext
+                    {
+                        seg.s_end += step;
+                    }
+
+                    // If a floating stub (< 1.0 mm) has an unsupported span, drop it
+                    let new_len = seg.s_end - seg.s_start;
+                    if new_len < 1.0 {
+                        continue;
+                    }
+                }
+
+                anchored_segments.push(seg);
+            }
+
+            // Determine serpentine direction: even lines forward, odd lines backward
+            let forward = line_idx % 2 == 0;
+            let ordered_segments: Vec<SolidSegment> = if forward {
+                anchored_segments
+            } else {
+                let mut rev = anchored_segments;
+                rev.reverse();
+                rev
+            };
+
+            for seg in ordered_segments {
+                let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
+                let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
+
+                let (from, to) = if forward {
+                    (p_start, p_end)
+                } else {
+                    (p_end, p_start)
+                };
+
+                // Check if we can extend the current polyline
+                let can_extend = current_polyline.is_some()
+                    && current_kind == Some(seg.kind)
+                    && current_tag == Some(seg.tag);
+
+                if can_extend {
+                    // Check if the new segment starts where the polyline ended
+                    let poly = current_polyline.as_ref().unwrap();
+                    let last_pt = poly.last().unwrap();
+                    let dx = last_pt[0] - from[0];
+                    let dy = last_pt[1] - from[1];
+                    let dist_sq = dx * dx + dy * dy;
+
+                    if dist_sq <= 1e-8 {
+                        // Connect: add the new segment's points (skip first if it duplicates)
+                        let mut poly = current_polyline.take().unwrap();
+                        poly.push(from);
+                        if (to[0] - from[0]).abs() > 1e-9 || (to[1] - from[1]).abs() > 1e-9 {
+                            poly.push(to);
+                        }
+                        current_polyline = Some(poly);
+                        continue;
+                    }
+                }
+
+                // Cannot extend: emit current polyline and start new
+                if let Some(poly) = current_polyline.take() {
+                    emit_polyline(
+                        poly,
+                        current_tag.unwrap(),
+                        z_mm,
+                        width_mm,
+                        layer_height_mm,
+                        &mut beads,
+                    );
+                }
+
+                // Start new polyline
+                current_polyline = Some(vec![from, to]);
+                current_kind = Some(seg.kind);
+                current_tag = Some(seg.tag);
+                _current_is_unidirectional = seg.is_unidirectional;
+            }
+        }
+
+        // Emit final polyline
+        if let Some(poly) = current_polyline {
+            emit_polyline(
+                poly,
+                current_tag.unwrap(),
+                z_mm,
+                width_mm,
+                layer_height_mm,
+                &mut beads,
+            );
+        }
+
+        beads
+    }
+
+    /// CLAIM-329: the banded rewrite (per-scanline edge_bands + per-hole CSR
+    /// scanline bands + banded `ScanParityIndex` probes) must reproduce the
+    /// pre-change full-scan reference byte-for-byte (beads are `PartialEq` on
+    /// exact f64 vertices) across both raster angles, several widths, and hole
+    /// sets including poking and degenerate (n<3) holes.
+    #[test]
+    fn test_classified_infill_holes_banded_matches_full_scan() {
+        let outer = make_square(6.0, 4.5, 5.5);
+        let h1 = make_square(3.0, 3.0, 1.2);
+        let h2 = PolygonContour2D {
+            vertices: vec![[7.0, 5.0], [10.5, 5.0], [9.0, 7.5]],
+            signed_area_mm2: 0.0,
+        };
+        // Pokes past the outer contour at 45 deg: exercises the clamped
+        // scanline band ranges.
+        let h3 = make_square(10.5, 8.5, 1.5);
+        let tiny = PolygonContour2D {
+            vertices: vec![[1.0, 1.0], [1.5, 1.5]],
+            signed_area_mm2: 0.0,
+        };
+        let above: Vec<Vec<PolygonContour2D>> = vec![vec![make_square(6.0, 4.5, 4.0)]];
+        let below: Vec<Vec<PolygonContour2D>> = vec![vec![make_square(6.0, 4.5, 6.0)]];
+        let pass = SolidLayersPass::new(SolidLayersConfig::new(2, 2));
+        for layer_index in [0u32, 1, 4] {
+            let classifier = SolidRegionClassifier::new(&above, &below, 2, 2, layer_index);
+            for (holes, tag) in [
+                (vec![h1.clone(), h2.clone()], "two-holes"),
+                (vec![h1.clone(), h2.clone(), h3.clone()], "poking-hole"),
+                (vec![tiny.clone()], "tiny-hole"),
+                (vec![], "no-holes"),
+            ] {
+                for width in [0.4f64, 0.83, 1.7] {
+                    let got = pass.generate_classified_infill_multilayer_with_holes(
+                        &classifier,
+                        &outer,
+                        &holes,
+                        0.2,
+                        layer_index,
+                        0.2,
+                        width,
+                    );
+                    let want = ref_classified_infill_holes(
+                        &classifier,
+                        &outer,
+                        &holes,
+                        0.2,
+                        layer_index,
+                        0.2,
+                        width,
+                    );
+                    assert_eq!(got, want, "holes={tag} layer={layer_index} width={width}");
+                }
+            }
+        }
     }
 }

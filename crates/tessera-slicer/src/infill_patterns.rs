@@ -76,7 +76,7 @@ fn floor_to_isize(x: f64) -> isize {
 /// edge; every banded edge is re-tested with the exact per-edge predicate.
 /// Contours with < 3 vertices store no edges, matching the
 /// `point_in_polygon_vertices` early `false` for `n < 3`.
-struct ScanParityIndex {
+pub(crate) struct ScanParityIndex {
     /// `(xi, yi, xj, yj, ci)` in `point_in_polygon_vertices` orientation:
     /// `(xi, yi) = pts[i]`, `(xj, yj) = pts[i-1]` (wrapping), contour `ci`.
     edges: Vec<(f64, f64, f64, f64, u32)>,
@@ -91,7 +91,7 @@ struct ScanParityIndex {
 }
 
 impl ScanParityIndex {
-    fn build(contours: &[&PolygonContour2D]) -> Self {
+    pub(crate) fn build(contours: &[&PolygonContour2D]) -> Self {
         let boxes: Vec<Option<[f64; 4]>> = contours
             .iter()
             .map(|c| crate::polygon_clipper::contour_bbox_mm(c))
@@ -183,7 +183,7 @@ impl ScanParityIndex {
     /// `point_in_polygon_vertices(px, py, contour.vertices)` (the caller
     /// guarantees the contour has >= 3 vertices; the n < 3 case returns
     /// false and stores no edges).
-    fn parity_odd(&self, ci: usize, px: f64, py: f64) -> bool {
+    pub(crate) fn parity_odd(&self, ci: usize, px: f64, py: f64) -> bool {
         if self.band_off.is_empty() {
             return false;
         }
@@ -202,6 +202,36 @@ impl ScanParityIndex {
             }
         }
         crossings % 2 == 1
+    }
+
+    /// `any` over contours `from..` of odd parity, NO bbox precheck —
+    /// bit-identical to `holes.iter().any(|h| point_in_polygon_vertices(px, py,
+    /// &h.vertices))` (call sites without a bbox precheck, e.g.
+    /// `solid_layers.rs`): per-contour parity over the query band equals the
+    /// full scan (superset + exact predicate), and `any` over parities is
+    /// order-independent (Lean `any_contains_banded_eq` / `scan_any_contains_banded_eq`).
+    pub(crate) fn contains_any_from(&self, from: usize, px: f64, py: f64) -> bool {
+        if self.band_off.is_empty() {
+            return false;
+        }
+        let band = self.band_of(py);
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            let (xi, yi, xj, yj, ci) = self.edges[idx as usize];
+            if (ci as usize) < from {
+                continue;
+            }
+            // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs).
+            let intersect =
+                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+            if intersect {
+                match counts.iter_mut().find(|(c, _)| *c == ci) {
+                    Some(slot) => slot.1 += 1,
+                    None => counts.push((ci, 1)),
+                }
+            }
+        }
+        counts.iter().any(|(_, c)| c % 2 == 1)
     }
 
     /// `any` over contours `from..` of (bbox-pass && odd parity) — bit-identical
@@ -241,6 +271,81 @@ impl ScanParityIndex {
         }
         counts.iter().any(|(_, c)| c % 2 == 1)
     }
+}
+
+/// Clamped scanline index range `[k_lo, k_hi]` of the scanlines that can hit an
+/// edge whose normal-coordinate span is `[clo, chi]`: scanline k sits at
+/// `c_k = start_c + k * spacing`, and the per-edge hit test `t ∈ [0,1]` holds
+/// iff `clo <= c_k <= chi`, i.e. `k ∈ [ceil((clo-start_c)/spacing),
+/// floor((chi-start_c)/spacing)]`. Both ends clamp into `[0, n_scan-1]`
+/// monotonically (clamping down/up only widens the range), so the band is a
+/// superset of the true hits and the per-edge test is re-applied by callers.
+pub(crate) fn scanline_k_range(
+    clo: f64,
+    chi: f64,
+    start_c: f64,
+    spacing: f64,
+    n_scan: usize,
+) -> (usize, usize) {
+    let k_lo = (ceil_f64((clo - start_c) / spacing).max(0.0) as usize).min(n_scan - 1);
+    let k_hi = {
+        let t = ((chi - start_c) / spacing) as i64;
+        let f = if (chi - start_c) / spacing < 0.0 && (t as f64) != (chi - start_c) / spacing {
+            t - 1
+        } else {
+            t
+        };
+        (f.min(n_scan as i64 - 1)).max(0) as usize
+    };
+    (k_lo, k_hi)
+}
+
+/// CSR scanline bands over one closed polygon: band `k` holds
+/// `idx[off[k]..off[k+1]]` = the edge start indices that can be hit by
+/// scanline `k` (see [`scanline_k_range`]). Contours with < 3 vertices get a
+/// single empty band range. Two allocations per build.
+pub(crate) fn build_scanline_bands(
+    vertices: &[[f64; 2]],
+    nx: f64,
+    ny: f64,
+    start_c: f64,
+    spacing: f64,
+    n_scan: usize,
+) -> (Vec<u32>, Vec<u32>) {
+    let n = vertices.len();
+    if n < 3 {
+        return (alloc::vec![0u32; n_scan + 1], Vec::new());
+    }
+    let mut counts = alloc::vec![0u32; n_scan];
+    let mut spans = Vec::with_capacity(n);
+    for i in 0..n {
+        let p0 = vertices[i];
+        let p1 = vertices[if i + 1 == n { 0 } else { i + 1 }];
+        let c0 = p0[0] * nx + p0[1] * ny;
+        let c1 = p1[0] * nx + p1[1] * ny;
+        let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
+        spans.push((k_lo, k_hi));
+        for c in &mut counts[k_lo..=k_hi] {
+            *c += 1;
+        }
+    }
+    let mut off = Vec::with_capacity(n_scan + 1);
+    let mut acc = 0u32;
+    off.push(0);
+    for &c in &counts {
+        acc += c;
+        off.push(acc);
+    }
+    let mut idx = alloc::vec![0u32; acc as usize];
+    let mut cursor = off.clone();
+    for (i, &(lo, hi)) in spans.iter().enumerate() {
+        for k in lo..=hi {
+            let at = cursor[k] as usize;
+            idx[at] = i as u32;
+            cursor[k] += 1;
+        }
+    }
+    (off, idx)
 }
 
 /// Multi-Pattern Infill Generator.
@@ -355,56 +460,7 @@ impl MultiPatternInfillGenerator {
         // the hit SET is identical and the post-sort output is byte-identical.
         let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = holes
             .iter()
-            .map(|hole| {
-                let h_verts = hole.vertices.len();
-                if h_verts < 3 {
-                    return (alloc::vec![0u32; n_scan + 1], Vec::new());
-                }
-                let mut counts = alloc::vec![0u32; n_scan];
-                let mut spans = Vec::with_capacity(h_verts);
-                for i in 0..h_verts {
-                    let hp0 = hole.vertices[i];
-                    let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
-                    let hc0 = hp0[0] * nx + hp0[1] * ny;
-                    let hc1 = hp1[0] * nx + hp1[1] * ny;
-                    let clo = hc0.min(hc1);
-                    let chi = hc0.max(hc1);
-                    let k_lo =
-                        (ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize).min(n_scan - 1);
-                    let k_hi = {
-                        let t = ((chi - start_c) / spacing_mm) as i64;
-                        let f = if (chi - start_c) / spacing_mm < 0.0
-                            && (t as f64) != (chi - start_c) / spacing_mm
-                        {
-                            t - 1
-                        } else {
-                            t
-                        };
-                        (f.min(n_scan as i64 - 1)).max(0) as usize
-                    };
-                    spans.push((k_lo, k_hi));
-                    for cc in &mut counts[k_lo..=k_hi] {
-                        *cc += 1;
-                    }
-                }
-                let mut off = Vec::with_capacity(n_scan + 1);
-                let mut acc = 0u32;
-                off.push(0);
-                for &cc in &counts {
-                    acc += cc;
-                    off.push(acc);
-                }
-                let mut idx = alloc::vec![0u32; acc as usize];
-                let mut cursor = off.clone();
-                for (i, &(lo, hi)) in spans.iter().enumerate() {
-                    for k in lo..=hi {
-                        let at = cursor[k] as usize;
-                        idx[at] = i as u32;
-                        cursor[k] += 1;
-                    }
-                }
-                (off, idx)
-            })
+            .map(|hole| build_scanline_bands(&hole.vertices, nx, ny, start_c, spacing_mm, n_scan))
             .collect();
 
         while c < max_c {
