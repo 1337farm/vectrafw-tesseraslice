@@ -1224,3 +1224,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-327 on 2026-11-15
+**Note**: VERIFIED + landed on main as 2841aab (+ CSR follow-up 6ff0db1). Gates: tessera-slicer lib 393 passed incl. test_wallring_prev_index_matches_full_scan (bit-exact vs full scans: any_contains and exact_min_dist_sq over a grid + boundary + far pad-doubling points + 2-vertex degenerates), full fast gate green (gate_327f.log: TEST_DONE no failures, BUILD_EXIT=0, SLICE_EXIT=0), lake build exit 0 (foldl_min_mono/foldl_min_filter_le/foldl_min_min, min_banded_eq + min_banded_pin, any_contains_banded_eq in lean/SlicerLayers.lean), benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_327.vir, benchy_327p.vir, benchy_327c.vir). Perf: interleaved min-of-3 profile runs base 846af9f vs new — wall 2.17s vs 2.27s (profcmp.log); stage deltas within host noise, wall ring loop 93->156ms and solid-region clip 86->147ms slightly up, so the fine bands are ~parity at benchy scale, not a win; CSR band layout (band_off+band_idx, 2 allocs/build) removed the Vec-per-band regression seen pre-CSR (min-of-8: base 2.22s vs vec-of-vecs 2.54s -> CSR 2.33s). Claim kept honest: equivalence pinned by tests + md5; wall-clock parity.
+**Verified**: true
