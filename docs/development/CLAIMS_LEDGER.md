@@ -1244,3 +1244,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-16
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/solid_layers.rs,crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### VERIFICATION: CLAIM-329 on 2026-11-16
+**Note**: VERIFIED + landed on main as 1e5ca57. Gates: tessera-slicer lib 396 passed incl. test_classified_infill_holes_banded_matches_full_scan (byte-exact bead equality vs the pre-change reference body extracted from the staked HEAD, across 3 layer indices x 4 hole sets incl. poking + n<3 holes x 3 widths), full fast gate green (28 suites ok, GATE_EXIT=0), lake build exit 0 (scanline_k_range_covers_hit via Int.ediv_le_iff_le_mul/Int.le_ediv_iff_mul_le + omega, scanline_k_band_pin/scanline_k_range_pin in lean/SlicerInfill.lean), benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_329.vir). Perf (interleaved min-of-7 vs pre-329 main 564b8a2, tgt-pre329 vs tgt-prof lean-profile binaries, profcmp329c.log): classified infill gen 159.4->155.1ms (-2.7%), skin infill gen 457.3->442.3ms (-3.3%), skin+bead assembly 492.0->478.0ms (-2.8%), layer pass 1921->1896ms; wall min 2.56->2.55s (host contended, load avg ~2.7; vs base326 846af9f same session: classified 149.1->143.4ms, profcmp329b.log). Push gate green (SMOKE-PASS with lockfile playwright 1.64.1/chromium-1248).
+**Verified**: true
