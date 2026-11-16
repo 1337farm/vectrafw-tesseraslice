@@ -611,7 +611,8 @@ impl ParityIndex {
         let limit_sq = clearance_mm * clearance_mm;
         let mut crossings = 0usize;
         let mut near_boundary = false;
-        let band_slice = &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        let band_slice =
+            &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
             let e = &self.edges[idx as usize];
             let b = &self.bounds[e.ci as usize];
@@ -666,7 +667,8 @@ impl ParityIndex {
         let last = self.band_off.len() as isize - 2;
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         let eps_sq = eps * eps;
-        let band_slice = &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        let band_slice =
+            &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
             let e = &self.edges[idx as usize];
             // `near_void_boundary` only considers contours with >= 3 vertices.
@@ -721,7 +723,8 @@ impl ParityIndex {
         // Per-contour crossing counts; a band holds few edges, so a linear
         // assoc list beats a hash map here.
         let mut counts: Vec<(u32, usize)> = Vec::new();
-        let band_slice = &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        let band_slice =
+            &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
             let e = &self.edges[idx as usize];
             if !e.counted || !self.bounds[e.ci as usize].contains(p, 0.0) {
@@ -924,7 +927,9 @@ impl<'a> SolidRegion<'a> {
         let mut ts = Vec::new();
         for band in first..=last {
             let band = band as usize;
-            for &idx in &grid.band_idx[grid.band_off[band] as usize..grid.band_off[band + 1] as usize] {
+            for &idx in
+                &grid.band_idx[grid.band_off[band] as usize..grid.band_off[band + 1] as usize]
+            {
                 let (p, q) = grid.edges[idx as usize];
                 if p[0].max(q[0]) < seg_min_x
                     || p[0].min(q[0]) > seg_max_x
@@ -6189,10 +6194,9 @@ mod tests {
         let idx = ParityIndex::build(&contours, GENERATING_PASS_CLEARANCE_MM);
 
         let any_ref = |p: [f64; 2]| -> bool {
-            contours
-                .iter()
-                .enumerate()
-                .any(|(ci, c)| bounds[ci].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices))
+            contours.iter().enumerate().any(|(ci, c)| {
+                bounds[ci].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices)
+            })
         };
         let min_ref = |p: [f64; 2]| -> f64 {
             contours
@@ -6207,13 +6211,19 @@ mod tests {
             for ix in 0..=140 {
                 let p = [-30.0 + ix as f64 * 0.61, -30.0 + iy as f64 * 0.61];
                 let want_any = any_ref(p);
-                assert_eq!(idx.any_contains(p), want_any, "any_contains mismatch at {p:?}");
+                assert_eq!(
+                    idx.any_contains(p),
+                    want_any,
+                    "any_contains mismatch at {p:?}"
+                );
                 let want_min = min_ref(p);
                 let got_min = idx.exact_min_dist_sq(p);
                 // Bit-exact: same comparisons, same candidate set at the
                 // stopping iteration.
-                assert!(got_min == want_min || (got_min.is_nan() && want_min.is_nan()),
-                    "exact_min_dist_sq mismatch at {p:?}: got {got_min} want {want_min}");
+                assert!(
+                    got_min == want_min || (got_min.is_nan() && want_min.is_nan()),
+                    "exact_min_dist_sq mismatch at {p:?}: got {got_min} want {want_min}"
+                );
                 if want_any {
                     any_cnt += 1;
                 }
@@ -6245,10 +6255,19 @@ mod tests {
             assert_eq!(idx.any_contains(p), any_ref(p), "edge any {p:?}");
             let want_min = min_ref(p);
             let got_min = idx.exact_min_dist_sq(p);
-            assert!(got_min == want_min, "edge min {p:?}: got {got_min} want {want_min}");
+            assert!(
+                got_min == want_min,
+                "edge min {p:?}: got {got_min} want {want_min}"
+            );
         }
-        assert!(any_cnt > 2_000, "grid must exercise any_contains: {any_cnt}");
-        assert!(far_cnt > 2_000, "grid must exercise pad-doubling: {far_cnt}");
+        assert!(
+            any_cnt > 2_000,
+            "grid must exercise any_contains: {any_cnt}"
+        );
+        assert!(
+            far_cnt > 2_000,
+            "grid must exercise pad-doubling: {far_cnt}"
+        );
 
         // Empty / degenerate-only contour lists.
         let empty: Vec<PolygonContour2D> = Vec::new();
