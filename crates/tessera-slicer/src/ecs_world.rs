@@ -141,6 +141,14 @@ impl SliceWorld {
         Self::default()
     }
 
+    /// Next entity id to be allocated. Ids are strictly monotonic
+    /// (`spawn_perimeter` allocates `EntityId(self.next_id)` then increments),
+    /// so `perimeters.range(EntityId(self.next_id())..)` iterates exactly the
+    /// entities spawned after the returned value (CLAIM-331).
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// Spawns a perimeter entity with its associated `PerimeterLoopComponent` and `ExtrusionBeadComponent`.
     pub fn spawn_perimeter(
         &mut self,

@@ -267,6 +267,36 @@ impl ContourBounds {
     }
 }
 
+/// CLAIM-331: appends the hole-perimeter gate entries of `world` for
+/// `layer_index` with id >= `from_id` to `out`, in ascending id order. The
+/// filter is exactly the gate's live filter (`layer_index`, ring < 128, bead
+/// role `Perimeter::Hole*`); the bbox is computed once per entry. Because
+/// `EntityId`s are strictly monotonic, calling this with `from_id = 0` then
+/// incrementally with `from_id = world.next_id()` after each island keeps
+/// `out` equal to the live filtered set at every gate query.
+fn collect_hole_gate_entries(
+    world: &SliceWorld,
+    layer_index: u32,
+    from_id: u64,
+    out: &mut Vec<(EntityId, u32, Option<[f64; 4]>)>,
+) {
+    for (id, m) in world.perimeters.range(EntityId(from_id)..) {
+        if m.layer_index == layer_index && m.concentric_ring_index < 128 {
+            if let Some(b) = world.beads.get(id) {
+                if b.role_tag.starts_with("Perimeter::Hole") {
+                    let bb = crate::polygon_clipper::contour_bbox_mm(
+                        &crate::mesh_slicer::PolygonContour2D {
+                            vertices: b.vertices.iter().map(|v| [v.x, v.y]).collect(),
+                            signed_area_mm2: 0.0,
+                        },
+                    );
+                    out.push((*id, m.island_id, bb));
+                }
+            }
+        }
+    }
+}
+
 /// Floor without `std`/`libm`: truncation rounds toward zero, so subtract one for
 /// negative non-integers.
 fn floor_to_isize(x: f64) -> isize {
@@ -2308,6 +2338,21 @@ impl TesseraStreamingPipeline {
 
         let mut layer_has_qualifying_overhang = false;
 
+        // CLAIM-331: per-layer hole-perimeter cache for the collision gate
+        // below. The gate's filter over `world.perimeters` is
+        // `m.layer_index == layer_index && m.concentric_ring_index < 128` on
+        // the meta plus `role_tag.starts_with("Perimeter::Hole")` on the bead;
+        // the cache holds exactly those entries (id, island_id, bbox), built
+        // once here and extended after each island from
+        // `perimeters.range(scanned..)` — `EntityId`s are strictly monotonic,
+        // so at every gate query the cache equals the live filtered set, and
+        // the gate's `any` (bbox-overlap prefilter + `segments_intersect_proper`)
+        // is bit-identical with precomputed bboxes instead of the full
+        // all-layers BTreeMap scan and per-candidate bbox Vec allocation.
+        let mut hole_gate_cache: Vec<(EntityId, u32, Option<[f64; 4]>)> = Vec::new();
+        let mut hole_gate_scanned = self.world.next_id();
+        collect_hole_gate_entries(&self.world, layer_index, 0, &mut hole_gate_cache);
+
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
@@ -2665,22 +2710,15 @@ impl TesseraStreamingPipeline {
                                 signed_area_mm2: 0.0,
                             },
                         );
-                        for (id, m) in &self.world.perimeters {
-                            if m.layer_index == layer_index && m.concentric_ring_index < 128 {
-                                if let Some(existing) = self.world.beads.get(id) {
-                                    if existing.role_tag.starts_with("Perimeter::Hole")
-                                        && m.island_id != island_idx as u32
+                        // CLAIM-331: scan the per-layer cache (ascending id
+                        // order, same predicate) instead of all world perimeters.
+                        for &(id, isl, ex_bb) in &hole_gate_cache {
+                            if isl == island_idx as u32 {
+                                continue;
+                            }
+                            {
+                                if let Some(existing) = self.world.beads.get(&id) {
                                     {
-                                        let ex_bb = crate::polygon_clipper::contour_bbox_mm(
-                                            &crate::mesh_slicer::PolygonContour2D {
-                                                vertices: existing
-                                                    .vertices
-                                                    .iter()
-                                                    .map(|v| [v.x, v.y])
-                                                    .collect(),
-                                                signed_area_mm2: 0.0,
-                                            },
-                                        );
                                         if let (
                                             Some([ax0, ay0, ax1, ay1]),
                                             Some([bx0, by0, bx1, by1]),
@@ -3262,6 +3300,19 @@ impl TesseraStreamingPipeline {
                     }
                 }
             });
+
+            // CLAIM-331: extend the hole-gate cache with the perimeters this
+            // island just spawned. `EntityId`s are strictly monotonic, so
+            // `from_id = scanned` visits exactly the new entries; the filter
+            // is the same as the base build, so the cache stays equal to the
+            // live filtered set at every later gate query.
+            collect_hole_gate_entries(
+                &self.world,
+                layer_index,
+                hole_gate_scanned,
+                &mut hole_gate_cache,
+            );
+            hole_gate_scanned = self.world.next_id();
         }
 
         // 2. Variable-width wall pass
@@ -6289,6 +6340,94 @@ mod tests {
     /// Includes a 2-vertex degenerate contour (distance edges stored with
     /// `counted = false`, no parity) and far-away points that force the
     /// pad-doubling loop of `exact_min_dist_sq` to full span.
+    #[test]
+    /// CLAIM-331: the incremental hole-gate cache (base `from_id = 0`, then
+    /// `from_id = next_id()` after each simulated island spawn) must equal the
+    /// one-shot live filter of `world.perimeters` at every step — same
+    /// entries, same ascending id order, same bboxes.
+    #[test]
+    fn test_hole_gate_cache_incremental_matches_live_filter() {
+        let mut world = SliceWorld::new();
+        let bead = |role: &'static str| ExtrusionBeadComponent {
+            vertices: vec![
+                BeadVertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+                BeadVertex {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 0.0,
+                    width_mm: 0.4,
+                    height_mm: 0.2,
+                },
+            ],
+            is_closed_loop: false,
+            role_tag: role,
+        };
+        let meta = |island: u32, layer: u32, ring: u32| PerimeterLoopComponent {
+            island_id: island,
+            layer_index: layer,
+            concentric_ring_index: ring,
+            has_upper_neighbor: true,
+            has_lower_neighbor: false,
+        };
+        let live_filter = |w: &SliceWorld, layer: u32| -> Vec<(EntityId, u32, Option<[f64; 4]>)> {
+            let mut v = Vec::new();
+            for (id, m) in &w.perimeters {
+                if m.layer_index == layer && m.concentric_ring_index < 128 {
+                    if let Some(b) = w.beads.get(id) {
+                        if b.role_tag.starts_with("Perimeter::Hole") {
+                            let bb = crate::polygon_clipper::contour_bbox_mm(
+                                &crate::mesh_slicer::PolygonContour2D {
+                                    vertices: b.vertices.iter().map(|v| [v.x, v.y]).collect(),
+                                    signed_area_mm2: 0.0,
+                                },
+                            );
+                            v.push((*id, m.island_id, bb));
+                        }
+                    }
+                }
+            }
+            v
+        };
+        // Pre-existing entries on layers 0 and 1 (mixed roles/rings).
+        world.spawn_perimeter(meta(0, 0, 0), bead("Perimeter::HoleOuter"));
+        world.spawn_perimeter(meta(0, 0, 1), bead("Perimeter::Inner")); // ring 1, not Hole
+        world.spawn_perimeter(meta(1, 0, 200), bead("Perimeter::HoleOuter")); // ring >= 128
+        world.spawn_perimeter(meta(1, 1, 0), bead("Perimeter::HoleInner")); // other layer
+        let mut cache: Vec<(EntityId, u32, Option<[f64; 4]>)> = Vec::new();
+        collect_hole_gate_entries(&world, 0, 0, &mut cache);
+        let mut scanned = world.next_id();
+        assert_eq!(cache, live_filter(&world, 0));
+        // Simulate three islands spawning hole + non-hole perimeters on layer 0.
+        for island in 2..5u32 {
+            world.spawn_perimeter(meta(island, 0, 0), bead("Perimeter::HoleOuter"));
+            world.spawn_perimeter(meta(island, 0, 0), bead("Perimeter::Outer"));
+            world.spawn_perimeter(meta(island, 3, 0), bead("Perimeter::HoleOuter")); // wrong layer
+            collect_hole_gate_entries(&world, 0, scanned, &mut cache);
+            scanned = world.next_id();
+            assert_eq!(
+                cache,
+                live_filter(&world, 0),
+                "cache diverged after island {island}"
+            );
+        }
+        assert!(cache.len() >= 4, "expected pre-existing + spawned holes");
+        // Ids in the cache are strictly ascending (monotonic EntityId).
+        assert!(cache.windows(2).all(|w| w[0].0 .0 < w[1].0 .0));
+    }
+
     #[test]
     fn test_wallring_prev_index_matches_full_scan() {
         let mut star_pts: Vec<[f64; 2]> = Vec::new();

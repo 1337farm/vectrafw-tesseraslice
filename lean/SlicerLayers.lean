@@ -368,4 +368,43 @@ theorem grid_any_pin :
     ([(9 : Int), 5, 6, 1]).any (fun x => decide (5 ≤ x)) := by
   decide
 
+/-! ## 7. Incremental filter cache (CLAIM-331, pipeline.rs hole-gate cache)
+
+The hole-wall collision gate filters `world.perimeters` (id-ordered) by a
+static per-layer predicate `p` and answers an `any` over the result. The
+Rust code keeps a cache: a base pass over all ids, then appends
+`range(scanned..)` after each island. Because ids are strictly monotonic and
+entries are never removed, the cache after each append equals the full
+filtered list (`filter_append_filter_tail`: filtering `xs ++ ys` by `p`
+equals `filter p xs ++ filter p ys`), and `any` over it equals the live `any`
+(`any_filter_eq_any`). Order is preserved (ascending ids), but the gate's
+result is a bare boolean `any`, so order does not matter beyond the
+filter-equality.
+-/
+
+/-- Filtering a concatenation equals concatenating the filters. -/
+theorem filter_append_filter_tail {α : Type} (xs ys : List α) (p : α → Bool) :
+    (xs ++ ys).filter p = xs.filter p ++ ys.filter p := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    cases hp : p x
+    · simp [List.filter, hp, ih]
+    · simp [List.filter, hp, ih]
+
+/-- The incrementally built cache answers `any` exactly like the live
+filtered scan. -/
+theorem any_incremental_cache_eq {α : Type} (xs ys : List α) (p q : α → Bool) :
+    ((xs.filter p ++ ys.filter p).any q) = ((xs ++ ys).filter p).any q := by
+  rw [filter_append_filter_tail]
+
+/-- Numeric pin: base `[1, 2]` filtered by even, appended tail `[3, 4, 5]`
+filtered by even = `[2, 4]`; `any` over it for `> 3` is true, same as the
+`any` over the full filtered list `[2, 4]`. -/
+theorem incremental_cache_pin :
+    (([(1 : Int), 2].filter (fun x => decide (x % 2 = 0)) ++
+      [(3 : Int), 4, 5].filter (fun x => decide (x % 2 = 0))).any (fun x => decide (3 < x))) =
+    (([(1 : Int), 2, 3, 4, 5]).filter (fun x => decide (x % 2 = 0))).any (fun x => decide (3 < x)) := by
+  decide
+
 end TesseraSliceSpec
