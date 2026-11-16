@@ -286,7 +286,10 @@ fn floor_to_isize(x: f64) -> isize {
 /// which matters because the clip pass samples every bead vertex.
 struct EdgeGrid {
     edges: Vec<([f64; 2], [f64; 2])>,
-    bands: Vec<Vec<u32>>,
+    /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
+    /// Flat arrays keep the build at two allocations instead of one per band.
+    band_off: Vec<u32>,
+    band_idx: Vec<u32>,
     min_y: f64,
     band_h: f64,
 }
@@ -318,7 +321,8 @@ impl EdgeGrid {
         if edges.is_empty() {
             return Self {
                 edges,
-                bands: Vec::new(),
+                band_off: Vec::new(),
+                band_idx: Vec::new(),
                 min_y: 0.0,
                 band_h: 1.0,
             };
@@ -351,17 +355,38 @@ impl EdgeGrid {
         band_h: f64,
     ) -> Self {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
-        for (i, (a, b)) in edges.iter().enumerate() {
+        // CSR build: count registrations per band, prefix-sum, then fill.
+        let mut counts = alloc::vec![0u32; band_count];
+        let mut spans = Vec::with_capacity(edges.len());
+        for (a, b) in &edges {
             let lo = floor_to_isize((a[1].min(b[1]) - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((a[1].max(b[1]) - min_y) / band_h).max(0) as usize;
-            for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
-                band.push(i as u32);
+            let hi = hi.min(band_count - 1);
+            spans.push((lo, hi));
+            for c in &mut counts[lo..=hi] {
+                *c += 1;
+            }
+        }
+        let mut band_off = Vec::with_capacity(band_count + 1);
+        let mut acc = 0u32;
+        band_off.push(0);
+        for &c in &counts {
+            acc += c;
+            band_off.push(acc);
+        }
+        let mut band_idx = alloc::vec![0u32; acc as usize];
+        let mut cursor = band_off.clone();
+        for (i, &(lo, hi)) in spans.iter().enumerate() {
+            for band in lo..=hi {
+                let at = cursor[band] as usize;
+                band_idx[at] = i as u32;
+                cursor[band] += 1;
             }
         }
         Self {
             edges,
-            bands,
+            band_off,
+            band_idx,
             min_y,
             band_h,
         }
@@ -369,7 +394,7 @@ impl EdgeGrid {
 
     /// Even-odd containment: cast a +X ray and count crossings in the point's band.
     fn inside(&self, p: [f64; 2]) -> bool {
-        if self.bands.is_empty() {
+        if self.band_off.is_empty() {
             return false;
         }
         let band = floor_to_isize((p[1] - self.min_y) / self.band_h);
@@ -377,11 +402,11 @@ impl EdgeGrid {
             return false;
         }
         let band = band as usize;
-        if band >= self.bands.len() {
+        if band >= self.band_off.len() - 1 {
             return false;
         }
         let mut crossings = 0usize;
-        for &idx in &self.bands[band] {
+        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
             let (a, b) = self.edges[idx as usize];
             if (a[1] > p[1]) != (b[1] > p[1]) {
                 let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
@@ -439,7 +464,9 @@ struct ParityEdge {
 struct ParityIndex {
     edges: Vec<ParityEdge>,
     bounds: Vec<ContourBounds>,
-    bands: Vec<Vec<u32>>,
+    /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
+    band_off: Vec<u32>,
+    band_idx: Vec<u32>,
     min_y: f64,
     band_h: f64,
     /// Y-expansion used at band-insertion time; queries with
@@ -487,7 +514,8 @@ impl ParityIndex {
             return Self {
                 edges,
                 bounds,
-                bands: Vec::new(),
+                band_off: Vec::new(),
+                band_idx: Vec::new(),
                 min_y: 0.0,
                 band_h: 1.0,
                 pad,
@@ -522,22 +550,43 @@ impl ParityIndex {
         pad: f64,
     ) -> Self {
         let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
-        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); band_count];
-        for (i, e) in edges.iter().enumerate() {
-            // Pad-expanded Y span: any edge within `pad` in Y of a query point
-            // lands in that point's band. Both the insertion range and the
-            // query index clamp to [0, band_count-1] the same monotone way,
-            // so the invariant survives clamping for any pad, band_h > 0.
+        // CSR build: count, prefix-sum, fill. Pad-expanded Y span: any edge
+        // within `pad` in Y of a query point lands in that point's band. Both
+        // the insertion range and the query index clamp to [0, band_count-1]
+        // the same monotone way, so the invariant survives clamping for any
+        // pad, band_h > 0.
+        let mut counts = alloc::vec![0u32; band_count];
+        let mut spans = Vec::with_capacity(edges.len());
+        for e in &edges {
             let lo = floor_to_isize((e.yi.min(e.yj) - pad - min_y) / band_h).max(0) as usize;
             let hi = floor_to_isize((e.yi.max(e.yj) + pad - min_y) / band_h).max(0) as usize;
-            for band in bands.iter_mut().take(hi.min(band_count - 1) + 1).skip(lo) {
-                band.push(i as u32);
+            let hi = hi.min(band_count - 1);
+            spans.push((lo, hi));
+            for c in &mut counts[lo..=hi] {
+                *c += 1;
+            }
+        }
+        let mut band_off = Vec::with_capacity(band_count + 1);
+        let mut acc = 0u32;
+        band_off.push(0);
+        for &c in &counts {
+            acc += c;
+            band_off.push(acc);
+        }
+        let mut band_idx = alloc::vec![0u32; acc as usize];
+        let mut cursor = band_off.clone();
+        for (i, &(lo, hi)) in spans.iter().enumerate() {
+            for band in lo..=hi {
+                let at = cursor[band] as usize;
+                band_idx[at] = i as u32;
+                cursor[band] += 1;
             }
         }
         Self {
             edges,
             bounds,
-            bands,
+            band_off,
+            band_idx,
             min_y,
             band_h,
             pad,
@@ -552,17 +601,18 @@ impl ParityIndex {
     /// Requires `clearance_mm <= self.pad`.
     fn clearly_outside_solid(&self, p: [f64; 2], clearance_mm: f64) -> bool {
         let (px, py) = (p[0], p[1]);
-        if self.bands.is_empty() {
+        if self.band_off.is_empty() {
             // No stored edge: the full scan finds depth 0 (even) and min-dist
             // MAX, i.e. clearly outside.
             return true;
         }
-        let last = self.bands.len() as isize - 1;
+        let last = self.band_off.len() as isize - 2;
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         let limit_sq = clearance_mm * clearance_mm;
         let mut crossings = 0usize;
         let mut near_boundary = false;
-        for &idx in &self.bands[band] {
+        let band_slice = &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        for &idx in band_slice {
             let e = &self.edges[idx as usize];
             let b = &self.bounds[e.ci as usize];
             if e.counted && b.contains(p, 0.0) {
@@ -609,14 +659,15 @@ impl ParityIndex {
     ///
     /// Requires `eps <= self.pad`.
     fn near_void_boundary(&self, p: [f64; 2], eps: f64, voids: Option<&[usize]>) -> bool {
-        if self.bands.is_empty() {
+        if self.band_off.is_empty() {
             return false;
         }
         let (px, py) = (p[0], p[1]);
-        let last = self.bands.len() as isize - 1;
+        let last = self.band_off.len() as isize - 2;
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         let eps_sq = eps * eps;
-        for &idx in &self.bands[band] {
+        let band_slice = &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        for &idx in band_slice {
             let e = &self.edges[idx as usize];
             // `near_void_boundary` only considers contours with >= 3 vertices.
             if !e.counted {
@@ -661,16 +712,17 @@ impl ParityIndex {
     /// Parity is order-independent (XOR), so counting crossings per contour
     /// equals `point_in_polygon_vertices` exactly.
     fn any_contains(&self, p: [f64; 2]) -> bool {
-        if self.bands.is_empty() {
+        if self.band_off.is_empty() {
             return false;
         }
         let (px, py) = (p[0], p[1]);
-        let last = self.bands.len() as isize - 1;
+        let last = self.band_off.len() as isize - 2;
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         // Per-contour crossing counts; a band holds few edges, so a linear
         // assoc list beats a hash map here.
         let mut counts: Vec<(u32, usize)> = Vec::new();
-        for &idx in &self.bands[band] {
+        let band_slice = &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
+        for &idx in band_slice {
             let e = &self.edges[idx as usize];
             if !e.counted || !self.bounds[e.ci as usize].contains(p, 0.0) {
                 continue;
@@ -705,17 +757,19 @@ impl ParityIndex {
     /// Y span, where the clamped range covers every band.
     fn exact_min_dist_sq(&self, p: [f64; 2]) -> f64 {
         let (px, py) = (p[0], p[1]);
-        if self.bands.is_empty() {
+        if self.band_off.is_empty() {
             return f64::MAX;
         }
-        let last = self.bands.len() as isize - 1;
+        let last = self.band_off.len() as isize - 2;
         let mut q = self.pad.max(1e-9);
         loop {
             let lo = floor_to_isize((py - q - self.min_y) / self.band_h).clamp(0, last) as usize;
             let hi = floor_to_isize((py + q - self.min_y) / self.band_h).clamp(0, last) as usize;
             let mut min_d2 = f64::MAX;
             for band in lo..=hi {
-                for &idx in &self.bands[band] {
+                for &idx in
+                    &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize]
+                {
                     let e = &self.edges[idx as usize];
                     // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
                     // with p1 = (xj, yj), p2 = (xi, yi).
@@ -852,13 +906,13 @@ impl<'a> SolidRegion<'a> {
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge.
     fn boundary_parameters(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
         let grid = &self.grid;
-        if grid.bands.is_empty() {
+        if grid.band_off.is_empty() {
             return Vec::new();
         }
         let lo_y = a[1].min(b[1]);
         let hi_y = a[1].max(b[1]);
         let first = floor_to_isize((lo_y - grid.min_y) / grid.band_h).max(0);
-        let last_band = grid.bands.len() as isize - 1;
+        let last_band = grid.band_off.len() as isize - 2;
         let last = floor_to_isize((hi_y - grid.min_y) / grid.band_h).min(last_band);
         if first > last {
             return Vec::new();
@@ -869,7 +923,8 @@ impl<'a> SolidRegion<'a> {
         let seg_max_y = a[1].max(b[1]) + 1e-6;
         let mut ts = Vec::new();
         for band in first..=last {
-            for &idx in &grid.bands[band as usize] {
+            let band = band as usize;
+            for &idx in &grid.band_idx[grid.band_off[band] as usize..grid.band_off[band + 1] as usize] {
                 let (p, q) = grid.edges[idx as usize];
                 if p[0].max(q[0]) < seg_min_x
                     || p[0].min(q[0]) > seg_max_x
