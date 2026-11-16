@@ -243,4 +243,91 @@ theorem ygap_sq_gt {dy eps pad : Nat} (h1 : pad < dy) (h3 : eps ≤ pad) :
 theorem ygap_sq_pin : ygap_sq_gt (dy := 51) (eps := 20) (pad := 50) (by decide) (by decide) =
     (by decide : 20 * 20 < 51 * 51) := rfl
 
+
+/-! ### CLAIM-327: banded prev-layer index for the wall-ring overhang evaluation
+
+`ParityIndex::any_contains` (pad-0 banded per-contour crossing parity, `any`
+over contour groups) and `ParityIndex::exact_min_dist_sq` (pad-doubling band
+scan; the scanned min is provably the full-scan min once it lands at <= q^2,
+because every edge with d <= q^2 is within q in Y and hence inside the scanned
+band range, while every unscanned edge has d > q^2 >= scanned min).
+-/
+
+
+theorem foldl_min_mono {α : Type} (xs : List α) (d : α → Int) {a b : Int} (h : a ≤ b) :
+    xs.foldl (fun m x => min m (d x)) a ≤ xs.foldl (fun m x => min m (d x)) b := by
+  induction xs generalizing a b with
+  | nil => simpa using h
+  | cons x xs ih => simp only [List.foldl_cons]; exact ih (by omega)
+
+theorem foldl_min_filter_le {α : Type} (xs : List α) (band : α → Bool) (d : α → Int) (M : Int) :
+    xs.foldl (fun m x => min m (d x)) M ≤ (xs.filter band).foldl (fun m x => min m (d x)) M := by
+  induction xs generalizing M with
+  | nil => simp
+  | cons x xs ih =>
+    by_cases hb : band x
+    · have hf : (x :: xs).filter band = x :: xs.filter band := by simp [hb]
+      rw [hf, List.foldl_cons]; exact ih _
+    · have hf : (x :: xs).filter band = xs.filter band := by simp [hb]
+      rw [hf, List.foldl_cons]
+      have h1 := foldl_min_mono xs d (show min M (d x) ≤ M from by omega)
+      have h2 := ih M
+      omega
+
+theorem foldl_min_min {α : Type} (xs : List α) (d : α → Int) (M v : Int) :
+    xs.foldl (fun m x => min m (d x)) (min M v) = min v (xs.foldl (fun m x => min m (d x)) M) := by
+  induction xs generalizing M v with
+  | nil => show min M v = min v M; omega
+  | cons x xs ih =>
+    simp only [List.foldl_cons]
+    rw [ih (min M v) (d x), ih M v, ih M (d x)]
+    omega
+
+/-- CLAIM-327 min lemma: if every edge with d ≤ q² lies in the band and the
+banded fold-min lands at ≤ q², the banded min equals the full-scan min (the
+global argmin has d ≤ q² hence is banded; every un-banded edge has d > q² ≥
+banded min; `min` comparisons are exact). -/
+theorem min_banded_eq {α : Type} (xs : List α) (band : α → Bool) (d : α → Int) (M q : Int)
+    (hcover : ∀ x ∈ xs, d x ≤ q * q → band x)
+    (hm : (xs.filter band).foldl (fun m x => min m (d x)) M ≤ q * q) :
+    (xs.filter band).foldl (fun m x => min m (d x)) M = xs.foldl (fun m x => min m (d x)) M := by
+  induction xs generalizing M with
+  | nil => rfl
+  | cons x xs ih =>
+    by_cases hb : band x
+    · have hf : (x :: xs).filter band = x :: xs.filter band := by simp [hb]
+      rw [hf, List.foldl_cons, List.foldl_cons]
+      exact ih (min M (d x)) (fun y hy hdy => hcover y (by simp [hy]) hdy)
+        (by simpa [hf, List.foldl_cons] using hm)
+    · have hf : (x :: xs).filter band = xs.filter band := by simp [hb]
+      have hxgt : q * q < d x := by
+        by_cases hle : d x ≤ q * q
+        · exact (hb (hcover x (by simp) hle)).elim
+        · omega
+      have hA : (xs.filter band).foldl (fun m y => min m (d y)) M ≤ q * q := by simpa [hf] using hm
+      have hmono := foldl_min_mono (xs.filter band) d (show min M (d x) ≤ M from by omega)
+      have h2 := foldl_min_min (xs.filter band) d M (d x)
+      have ihapp := ih (min M (d x)) (fun y hy hdy => hcover y (by simp [hy]) hdy) (by omega)
+      rw [hf, List.foldl_cons, ← ihapp, h2]
+      omega
+
+/-- CLAIM-327 any-contains lemma: per-contour banded parity, `any` over the
+contour groups equals `any` over the full per-contour parities. -/
+theorem any_contains_banded_eq {α : Type} (gs : List (List α)) (p band : α → Bool)
+    (h : ∀ x, p x → band x) :
+    gs.any (fun g => (g.filter (fun x => band x && p x)).length % 2 = 1) =
+    gs.any (fun g => (g.filter p).length % 2 = 1) := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    simp only [List.any_cons, ih]
+    rw [banded_parity_eq g p band h]
+
+/-- Numeric pin: q = 5 (q² = 25), un-banded edge at d = 51, banded edge at
+d = 3 — banded min 3 = full min 3, and the un-banded 51 cannot beat it. -/
+theorem min_banded_pin :
+    min_banded_eq [51, 3] (fun x => decide (x ≤ 25)) (fun x => x) 26 5
+      (by intro x hx hle; simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hx; rcases hx with rfl | rfl <;> simp_all)
+      (by decide) = (by decide) := rfl
+
 end TesseraSliceSpec

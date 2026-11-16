@@ -650,6 +650,101 @@ impl ParityIndex {
         }
         false
     }
+
+    /// CLAIM-327: bit-identical to
+    /// `contours.iter().enumerate().any(|(ci, c)| bounds[ci].contains(p, 0.0)
+    ///   && point_in_polygon_vertices(p[0], p[1], &c.vertices))`
+    /// — an `any`-containment (NOT depth parity) over all contours. Each
+    /// contour's crossing parity is computed over only its own band edges; an
+    /// edge can flip a crossing only when its Y span covers `py`, and the build
+    /// pad (>= 0) guarantees the single query band contains every such edge.
+    /// Parity is order-independent (XOR), so counting crossings per contour
+    /// equals `point_in_polygon_vertices` exactly.
+    fn any_contains(&self, p: [f64; 2]) -> bool {
+        if self.bands.is_empty() {
+            return false;
+        }
+        let (px, py) = (p[0], p[1]);
+        let last = self.bands.len() as isize - 1;
+        let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
+        // Per-contour crossing counts; a band holds few edges, so a linear
+        // assoc list beats a hash map here.
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        for &idx in &self.bands[band] {
+            let e = &self.edges[idx as usize];
+            if !e.counted || !self.bounds[e.ci as usize].contains(p, 0.0) {
+                continue;
+            }
+            // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs:1012).
+            let intersect = ((e.yi > py) != (e.yj > py))
+                && (px < (e.xj - e.xi) * (py - e.yi) / (e.yj - e.yi + 1e-12) + e.xi);
+            if intersect {
+                match counts.iter_mut().find(|(ci, _)| *ci == e.ci) {
+                    Some(slot) => slot.1 += 1,
+                    None => counts.push((e.ci, 1)),
+                }
+            }
+        }
+        counts.iter().any(|(_, c)| c % 2 == 1)
+    }
+
+    /// CLAIM-327: bit-identical to the exact full-scan min
+    /// `contours.iter().map(|c| min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices))
+    ///   .fold(f64::MAX, f64::min)`
+    /// over ALL edges (including 2-vertex contours, which `collect` stores with
+    /// `counted = false` precisely so their distance edges survive).
+    ///
+    /// Iterative pad doubling: scan the band range covering `[py - q, py + q]`.
+    /// Every edge whose Y distance from `py` is <= q is registered in a scanned
+    /// band (its pad-expanded span contains `clamp(py, a, b)`, whose band index
+    /// lies in the scanned range by floor monotonicity, and q >= pad). Hence any
+    /// UNSCANNED edge has Y distance > q, so d2 > q^2. Once the scanned min m
+    /// satisfies m <= q^2, the global argmin edge (d2 = m <= q^2) is scanned, so
+    /// m equals the full-scan min — `min` under `<` comparisons is exact, so the
+    /// subset min is bit-identical. q starts at `pad` and doubles up to the full
+    /// Y span, where the clamped range covers every band.
+    fn exact_min_dist_sq(&self, p: [f64; 2]) -> f64 {
+        let (px, py) = (p[0], p[1]);
+        if self.bands.is_empty() {
+            return f64::MAX;
+        }
+        let last = self.bands.len() as isize - 1;
+        let mut q = self.pad.max(1e-9);
+        loop {
+            let lo = floor_to_isize((py - q - self.min_y) / self.band_h).clamp(0, last) as usize;
+            let hi = floor_to_isize((py + q - self.min_y) / self.band_h).clamp(0, last) as usize;
+            let mut min_d2 = f64::MAX;
+            for band in lo..=hi {
+                for &idx in &self.bands[band] {
+                    let e = &self.edges[idx as usize];
+                    // Exact per-edge branch of `min_dist_sq_to_polygon_boundary`
+                    // with p1 = (xj, yj), p2 = (xi, yi).
+                    let dx = e.xi - e.xj;
+                    let dy = e.yi - e.yj;
+                    let len2 = dx * dx + dy * dy;
+                    let d2 = if len2 < 1e-12 {
+                        (px - e.xj) * (px - e.xj) + (py - e.yj) * (py - e.yj)
+                    } else {
+                        let t = (((px - e.xj) * dx + (py - e.yj) * dy) / len2).clamp(0.0, 1.0);
+                        let qx = e.xj + t * dx;
+                        let qy = e.yj + t * dy;
+                        (px - qx) * (px - qx) + (py - qy) * (py - qy)
+                    };
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+            }
+            // Stop when the scanned min is provably exact (m <= q^2) or the
+            // clamped band range covers every band (full scan; note `py` may
+            // lie outside [min_y, max_y], so coverage is tested on the
+            // clamped indices, not on a span bound).
+            if min_d2 <= q * q || (lo == 0 && hi == last as usize) {
+                return min_d2;
+            }
+            q *= 2.0;
+        }
+    }
 }
 
 /// Precomputed point location for one slice plane's cross-section.
@@ -2268,8 +2363,11 @@ impl TesseraStreamingPipeline {
                             .and_then(|s| s.first().copied())
                             .or(self.previous_contours.as_deref());
                         if let Some(prev) = prev_slice_opt {
-                            let prev_bounds: Vec<ContourBounds> =
-                                prev.iter().map(ContourBounds::of).collect();
+                            // CLAIM-327: one banded index over the previous slice
+                            // replaces the per-midpoint full PNPOLY scan and full
+                            // boundary-distance scan (bit-identical; pinned by
+                            // `test_wallring_prev_index_matches_full_scan`).
+                            let prev_index = ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM);
                             let cfg = &self.profile.overhang_wall_config;
                             let threshold_angle = cfg.overhanging_wall_angle_deg;
                             let n_pts = poly.vertices.len();
@@ -2287,23 +2385,13 @@ impl TesseraStreamingPipeline {
                                         + (p1[1] - p0[1]) * (p1[1] - p0[1]),
                                 ) as f32;
 
-                                let inside_prev = prev.iter().enumerate().any(|(ci, c)| {
-                                    prev_bounds[ci].contains([mx, my], 0.0)
-                                        && point_in_polygon_vertices(mx, my, &c.vertices)
-                                });
+                                let inside_prev = prev_index.any_contains([mx, my]);
                                 if inside_prev {
                                     consecutive_len = 0.0;
                                     continue;
                                 }
 
-                                let mut min_d2 = f64::MAX;
-                                for c in prev {
-                                    let d2 = min_dist_sq_to_polygon_boundary(mx, my, &c.vertices);
-                                    if d2 < min_d2 {
-                                        min_d2 = d2;
-                                    }
-                                }
-                                let cantilever_d = sqrt_f64(min_d2);
+                                let cantilever_d = sqrt_f64(prev_index.exact_min_dist_sq([mx, my]));
 
                                 // Less than half overhanging is not treated as overhang
                                 if cantilever_d <= 0.5 * wall_w {
@@ -6004,6 +6092,123 @@ mod tests {
                 assert_eq!(region.contains(p, true), want, "contains {p:?}");
                 assert_eq!(region.contains(p, false), parity, "contains no-band {p:?}");
             }
+        }
+    }
+
+    /// CLAIM-327 pin: the banded prev-layer queries used by the wall-ring
+    /// overhang evaluation are bit-identical to the full scans they replace:
+    /// `any_contains` vs `any(bounds.contains(p,0) && point_in_polygon_vertices)`
+    /// and `exact_min_dist_sq` vs `fold(MAX, min over min_dist_sq_to_polygon_boundary)`.
+    /// Includes a 2-vertex degenerate contour (distance edges stored with
+    /// `counted = false`, no parity) and far-away points that force the
+    /// pad-doubling loop of `exact_min_dist_sq` to full span.
+    #[test]
+    fn test_wallring_prev_index_matches_full_scan() {
+        let mut star_pts: Vec<[f64; 2]> = Vec::new();
+        for i in 0..24 {
+            let a = core::f64::consts::TAU * i as f64 / 24.0;
+            let r = if i % 2 == 0 { 8.0 } else { 4.0 };
+            star_pts.push([30.0 + r * a.cos(), 30.0 + r * a.sin()]);
+        }
+        let star = PolygonContour2D {
+            signed_area_mm2: PolygonContour2D::compute_signed_area(&star_pts),
+            vertices: star_pts,
+        };
+        let degenerate = PolygonContour2D {
+            signed_area_mm2: 0.0,
+            vertices: vec![[100.0, 100.0], [104.0, 103.0]],
+        };
+        let one_pt = PolygonContour2D {
+            signed_area_mm2: 0.0,
+            vertices: vec![[200.0, 200.0]],
+        };
+        let contours: Vec<PolygonContour2D> = vec![
+            ccw_rect(0.0, 0.0, 40.0, 40.0),
+            ccw_rect(10.0, 10.0, 20.0, 20.0),
+            ccw_rect(12.0, 12.0, 18.0, 18.0),
+            star,
+            degenerate.clone(),
+            one_pt.clone(),
+        ];
+        let bounds: Vec<ContourBounds> = contours.iter().map(ContourBounds::of).collect();
+        let idx = ParityIndex::build(&contours, GENERATING_PASS_CLEARANCE_MM);
+
+        let any_ref = |p: [f64; 2]| -> bool {
+            contours
+                .iter()
+                .enumerate()
+                .any(|(ci, c)| bounds[ci].contains(p, 0.0) && point_in_polygon_vertices(p[0], p[1], &c.vertices))
+        };
+        let min_ref = |p: [f64; 2]| -> f64 {
+            contours
+                .iter()
+                .map(|c| min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices))
+                .fold(f64::MAX, f64::min)
+        };
+
+        let mut any_cnt = 0usize;
+        let mut far_cnt = 0usize;
+        for iy in 0..=140 {
+            for ix in 0..=140 {
+                let p = [-30.0 + ix as f64 * 0.61, -30.0 + iy as f64 * 0.61];
+                let want_any = any_ref(p);
+                assert_eq!(idx.any_contains(p), want_any, "any_contains mismatch at {p:?}");
+                let want_min = min_ref(p);
+                let got_min = idx.exact_min_dist_sq(p);
+                // Bit-exact: same comparisons, same candidate set at the
+                // stopping iteration.
+                assert!(got_min == want_min || (got_min.is_nan() && want_min.is_nan()),
+                    "exact_min_dist_sq mismatch at {p:?}: got {got_min} want {want_min}");
+                if want_any {
+                    any_cnt += 1;
+                }
+                if want_min > 100.0 {
+                    far_cnt += 1;
+                }
+            }
+        }
+        // Boundary / vertex / on-edge points, plus points near the 2-vertex
+        // degenerate segment and far outside everything.
+        for &p in &[
+            [0.0, 0.0],
+            [40.0, 40.0],
+            [20.0, 20.0],
+            [10.0, 10.0],
+            [15.0, 10.0],
+            [15.0, 20.0],
+            [30.0, 30.0],
+            [100.0, 100.0],
+            [102.0, 101.5],
+            [104.0, 103.0],
+            [200.0, 200.0],
+            [-30.0, -30.0],
+            [500.0, 500.0],
+            [-500.0, 17.0],
+            [19.999, 15.0],
+            [20.001, 15.0],
+        ] {
+            assert_eq!(idx.any_contains(p), any_ref(p), "edge any {p:?}");
+            let want_min = min_ref(p);
+            let got_min = idx.exact_min_dist_sq(p);
+            assert!(got_min == want_min, "edge min {p:?}: got {got_min} want {want_min}");
+        }
+        assert!(any_cnt > 2_000, "grid must exercise any_contains: {any_cnt}");
+        assert!(far_cnt > 2_000, "grid must exercise pad-doubling: {far_cnt}");
+
+        // Empty / degenerate-only contour lists.
+        let empty: Vec<PolygonContour2D> = Vec::new();
+        let idx_empty = ParityIndex::build(&empty, GENERATING_PASS_CLEARANCE_MM);
+        assert!(!idx_empty.any_contains([0.0, 0.0]));
+        assert_eq!(idx_empty.exact_min_dist_sq([0.0, 0.0]), f64::MAX);
+        let only_small: Vec<PolygonContour2D> = vec![degenerate.clone(), one_pt.clone()];
+        let idx_small = ParityIndex::build(&only_small, GENERATING_PASS_CLEARANCE_MM);
+        for &p in &[[100.0, 100.0], [102.0, 101.5], [0.0, 0.0], [300.0, -50.0]] {
+            assert!(!idx_small.any_contains(p));
+            let want = only_small
+                .iter()
+                .map(|c| min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices))
+                .fold(f64::MAX, f64::min);
+            assert_eq!(idx_small.exact_min_dist_sq(p), want, "small-only min {p:?}");
         }
     }
 }
