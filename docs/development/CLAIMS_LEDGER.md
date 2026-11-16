@@ -1234,3 +1234,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-15
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### VERIFICATION: CLAIM-328 on 2026-11-16
+**Note**: VERIFIED + landed on main as 85abd06 (+ fmt 564b8a2, rebased onto 7e7075a). Gates: tessera-slicer lib 395 passed incl. test_scan_parity_index_matches_full_scan (20k-point grid + boundary + far-outside points vs full point_in_polygon_vertices, per-contour parity + boxed any) and test_scanlines_with_holes_banded_matches_full_scan (byte-exact bead equality vs the pre-change full-scan reference across 5 angles x 3 spacings x 4 hole sets incl. poking and n<3 holes), full fast gate green (vectra-core 73, tessera-export 6, tessera-slicer 395, vectra-motion, vectra-cli all ok), lake build exit 0 (scan_filter_band_and_eq/scan_hits_banded_eq/scan_banded_parity_eq/scan_any_contains_banded_eq + scan_banded_pin/scan_parity_pin in lean/SlicerInfill.lean), benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_328.vir). Perf: interleaved min-of-5 wall vs base 846af9f (profcmp328.log, host contended walls 3.2-6.3s): base 3.16s vs new 2.69s (-15%); stage mins: skin infill gen 567.9->474.9ms (-16%), skin+bead assembly 636.0->511.2ms (-20%), layer pass 2343->1999ms. Note: push gate smoke was environmentally red (chromium-1254 aborting the 10MB benchy.vir fetch at reload); restored the lockfile tooling (npm ci playwright 1.64.1 + chromium-1248 into ms-playwright cache) and SMOKE-PASS failedReq=0.
+**Verified**: true
