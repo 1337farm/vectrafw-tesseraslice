@@ -1254,3 +1254,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-16
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-330 on 2026-11-16
+**Note**: VERIFIED + landed on main as 32b14c7. Gates: tessera-slicer lib 397 passed incl. test_centroid_grid_matches_full_scan (400 random seeds; 161x161 query grid + exact-2.0mm-radius boundary + far-outside points vs full any-scan; empty-seed case), full fast gate green (GATE_EXIT=0 incl. lean_contract_bridge which runs lake build), lake exit 0 (grid_cell_in_query_range = bandIdx_mono per axis + grid_cell_pin/grid_any_pin in lean/SlicerLayers.lean), benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_330.vir). Perf (interleaved min-of-7 vs pre-330 1e5ca57, profcmp330b.log): wall ring loop 155.2->157.6ms (within noise; the centroid any-scan was not the benchy bottleneck — prev_index banded queries dominate; the O(C)->O(cell) cut matters for centroid-heavy models), wall min 2.26->2.24s.
+**Verified**: true
