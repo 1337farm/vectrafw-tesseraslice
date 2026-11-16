@@ -804,6 +804,129 @@ impl ParityIndex {
     }
 }
 
+/// CLAIM-330: CSR uniform XY grid over the overhang-centroid support seeds.
+///
+/// The wall-ring overhang evaluation used to run
+/// `cents.iter().any(|c| (c[0]-mx)^2 + (c[1]-my)^2 < 4.0)` per wall segment —
+/// an O(#centroids) scan per segment. The support query radius is 2.0 mm
+/// (`d2 < 4.0` implies `|dx| < 2.0` and `|dy| < 2.0`), so a grid with cell
+/// 2.0 mm lets a query visit only the (at most 3x3) cells covering
+/// `[qx-2, qx+2] x [qy-2, qy+2]`. Floor-division monotonicity in both axes
+/// plus identical clamping (Lean `band_covers_near_edge` per axis, restated
+/// as `grid_cell_in_query_range` in `lean/SlicerLayers.lean`) makes the
+/// visited cell set a superset of the true hits, and the exact predicate is
+/// re-applied per centroid, so `any_near` is bit-identical to the full scan.
+struct CentroidGrid {
+    pts: Vec<[f64; 2]>,
+    cell: f64,
+    min_x: f64,
+    min_y: f64,
+    nx: usize,
+    ny: usize,
+    /// CSR: cell `(cy * nx + cx)` holds `cell_idx[cell_off[..]..cell_off[..]]`.
+    cell_off: Vec<u32>,
+    cell_idx: Vec<u32>,
+}
+
+impl CentroidGrid {
+    /// Query radius is fixed at 2.0 mm by the support predicate (`d2 < 4.0`);
+    /// the cell size equals the radius so one query range per axis suffices.
+    const RADIUS: f64 = 2.0;
+
+    fn build(cents: &[[f32; 3]]) -> Self {
+        let pts: Vec<[f64; 2]> = cents.iter().map(|c| [c[0] as f64, c[1] as f64]).collect();
+        if pts.is_empty() {
+            return Self {
+                pts,
+                cell: Self::RADIUS,
+                min_x: 0.0,
+                min_y: 0.0,
+                nx: 1,
+                ny: 1,
+                cell_off: alloc::vec![0, 0],
+                cell_idx: Vec::new(),
+            };
+        }
+        let mut min_x = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        for p in &pts {
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let cell = Self::RADIUS;
+        let nx = (floor_to_isize((max_x - min_x) / cell).max(0) as usize) + 1;
+        let ny = (floor_to_isize((max_y - min_y) / cell).max(0) as usize) + 1;
+        let n_cells = nx * ny;
+        let mut counts = alloc::vec![0u32; n_cells];
+        let mut cell_of = Vec::with_capacity(pts.len());
+        for p in &pts {
+            let cx = (floor_to_isize((p[0] - min_x) / cell).clamp(0, nx as isize - 1)) as usize;
+            let cy = (floor_to_isize((p[1] - min_y) / cell).clamp(0, ny as isize - 1)) as usize;
+            let cell = cy * nx + cx;
+            cell_of.push(cell);
+            counts[cell] += 1;
+        }
+        let mut cell_off = Vec::with_capacity(n_cells + 1);
+        let mut acc = 0u32;
+        cell_off.push(0);
+        for &c in &counts {
+            acc += c;
+            cell_off.push(acc);
+        }
+        let mut cell_idx = alloc::vec![0u32; acc as usize];
+        let mut cursor = cell_off.clone();
+        for (i, &cell) in cell_of.iter().enumerate() {
+            let at = cursor[cell] as usize;
+            cell_idx[at] = i as u32;
+            cursor[cell] += 1;
+        }
+        Self {
+            pts,
+            cell,
+            min_x,
+            min_y,
+            nx,
+            ny,
+            cell_off,
+            cell_idx,
+        }
+    }
+
+    /// Bit-identical to `cents.iter().any(|c| { let dx = c[0] as f64 - qx;
+    /// let dy = c[1] as f64 - qy; dx*dx + dy*dy < 4.0 })`.
+    fn any_near(&self, qx: f64, qy: f64) -> bool {
+        let r = Self::RADIUS;
+        let x_lo = (floor_to_isize((qx - r - self.min_x) / self.cell)
+            .clamp(0, self.nx as isize - 1)) as usize;
+        let x_hi = (floor_to_isize((qx + r - self.min_x) / self.cell)
+            .clamp(0, self.nx as isize - 1)) as usize;
+        let y_lo = (floor_to_isize((qy - r - self.min_y) / self.cell)
+            .clamp(0, self.ny as isize - 1)) as usize;
+        let y_hi = (floor_to_isize((qy + r - self.min_y) / self.cell)
+            .clamp(0, self.ny as isize - 1)) as usize;
+        for cy in y_lo..=y_hi {
+            for cx in x_lo..=x_hi {
+                let cell = cy * self.nx + cx;
+                for &idx in
+                    &self.cell_idx[self.cell_off[cell] as usize..self.cell_off[cell + 1] as usize]
+                {
+                    let p = self.pts[idx as usize];
+                    let dx = p[0] - qx;
+                    let dy = p[1] - qy;
+                    if dx * dx + dy * dy < 4.0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Precomputed point location for one slice plane's cross-section.
 ///
 /// Built once per layer. The original implementation re-scanned every contour
@@ -2428,6 +2551,14 @@ impl TesseraStreamingPipeline {
                             // boundary-distance scan (bit-identical; pinned by
                             // `test_wallring_prev_index_matches_full_scan`).
                             let prev_index = ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM);
+                            // CLAIM-330: one grid over the support seeds per ring-0,
+                            // replacing the O(#centroids) scan per wall segment
+                            // (bit-identical `any`; pinned by
+                            // `test_centroid_grid_matches_full_scan`).
+                            let centroid_grid = self
+                                .overhang_centroids
+                                .as_ref()
+                                .map(|cents| CentroidGrid::build(cents));
                             let cfg = &self.profile.overhang_wall_config;
                             let threshold_angle = cfg.overhanging_wall_angle_deg;
                             let n_pts = poly.vertices.len();
@@ -2459,16 +2590,12 @@ impl TesseraStreamingPipeline {
                                     continue;
                                 }
 
-                                // Supported by support pillar/tree is not treated as overhang
-                                let is_supported = if let Some(ref cents) = self.overhang_centroids
-                                {
-                                    cents.iter().any(|c| {
-                                        let dx = c[0] as f64 - mx;
-                                        let dy = c[1] as f64 - my;
-                                        (dx * dx + dy * dy) < 4.0
-                                    })
-                                } else {
-                                    false
+                                // Supported by support pillar/tree is not treated as overhang.
+                                // CLAIM-330: grid-bucketed query, bit-identical to the
+                                // full `cents.iter().any(...)` scan.
+                                let is_supported = match &centroid_grid {
+                                    Some(g) => g.any_near(mx, my),
+                                    None => false,
                                 };
                                 if is_supported {
                                     consecutive_len = 0.0;
@@ -6283,6 +6410,73 @@ mod tests {
                 .map(|c| min_dist_sq_to_polygon_boundary(p[0], p[1], &c.vertices))
                 .fold(f64::MAX, f64::min);
             assert_eq!(idx_small.exact_min_dist_sq(p), want, "small-only min {p:?}");
+        }
+    }
+
+    /// CLAIM-330: the grid-bucketed support-seed query must be bit-identical to
+    /// the full `cents.iter().any(|c| dx*dx + dy*dy < 4.0)` scan — dense grid
+    /// plus points exactly at the 2.0 mm radius boundary and far outside the
+    /// centroid bbox (clamped cell ranges must still agree).
+    #[test]
+    fn test_centroid_grid_matches_full_scan() {
+        let mut rng = 987654321u64;
+        let mut next = move || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let cents: Vec<[f32; 3]> = (0..400)
+            .map(|_| {
+                [
+                    (-20.0 + next() * 90.0) as f32,
+                    (-20.0 + next() * 90.0) as f32,
+                    0.0,
+                ]
+            })
+            .collect();
+        let grid = CentroidGrid::build(&cents);
+        let full_ref = |qx: f64, qy: f64| -> bool {
+            cents.iter().any(|c| {
+                let dx = c[0] as f64 - qx;
+                let dy = c[1] as f64 - qy;
+                dx * dx + dy * dy < 4.0
+            })
+        };
+        let mut hit_cnt = 0usize;
+        for iy in 0..=160 {
+            for ix in 0..=160 {
+                let qx = -25.0 + ix as f64 * 0.59;
+                let qy = -25.0 + iy as f64 * 0.59;
+                let want = full_ref(qx, qy);
+                assert_eq!(grid.any_near(qx, qy), want, "grid mismatch at ({qx},{qy})");
+                if want {
+                    hit_cnt += 1;
+                }
+            }
+        }
+        // Exact-radius boundary points (d2 == 4.0 must NOT fire: strict <),
+        // near-cell-edge crossers, and far-outside queries.
+        for &(qx, qy) in &[
+            (0.0, 0.0),
+            (70.0, 70.0),
+            (2.0, 0.0),
+            (-2.0, 0.0),
+            (0.0, 2.0),
+            (1.9999999, 0.0),
+            (2.0000001, 0.0),
+            (-100.0, 300.0),
+            (300.0, -300.0),
+            (45.0, -20.0),
+        ] {
+            assert_eq!(grid.any_near(qx, qy), full_ref(qx, qy), "edge ({qx},{qy})");
+        }
+        assert!(hit_cnt > 500, "grid must exercise the hit path: {hit_cnt}");
+        // Empty seed set: any_near is false everywhere, like the empty `any`.
+        let empty: Vec<[f32; 3]> = Vec::new();
+        let g_empty = CentroidGrid::build(&empty);
+        for &[qx, qy] in &[[0.0, 0.0], [50.0, 50.0], [-100.0, 100.0]] {
+            assert!(!g_empty.any_near(qx, qy));
         }
     }
 }

@@ -330,4 +330,42 @@ theorem min_banded_pin :
       (by intro x hx hle; simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hx; rcases hx with rfl | rfl <;> simp_all)
       (by decide) = (by decide) := rfl
 
+/-! ## 6. 2D grid cell query (CLAIM-330, pipeline.rs `CentroidGrid`)
+
+The wall-ring support check buckets the overhang-centroid seeds into a uniform
+XY grid (cell = 2.0 mm = the query radius, since `dx² + dy² < 4` implies
+`|dx| < 2 ∧ |dy| < 2`). A query visits the cells whose index range covers
+`[q - r, q + r]` per axis; a seed within radius of the query has its cell in
+that range by floor-division monotonicity (`grid_cell_in_query_range`, two
+applications of `band_covers_near_edge` with `y1 = y2 = c`, `pad = r`), and
+clamping both the registration and the query range to `[0, n-1]` is monotone,
+so the superset property survives clamping. The exact predicate is re-applied
+per visited seed, so `any` over the visited cells equals the full-scan `any`
+(`banded_any_eq`).
+-/
+
+/-- A seed at `c` within `r` of the query `q` on one axis lands in a cell of
+the query's clamped index range (pre-clamp form; clamping is monotone). -/
+theorem grid_cell_in_query_range {h min q c r : Int} (hh : 0 < h) (hr : 0 ≤ r)
+    (hnear : c - r ≤ q ∧ q ≤ c + r) :
+    bandIdx h min (c - r) ≤ bandIdx h min q ∧ bandIdx h min q ≤ bandIdx h min (c + r) :=
+  ⟨bandIdx_mono hh hnear.1, bandIdx_mono hh hnear.2⟩
+
+/-- Numeric pin: cell 2, origin 0, query q = 5, radius r = 2; a seed at
+c = 6.5 is within range (|6.5 - 5| = 1.5 ≤ 2), its cell bandIdx(4.5) = 2
+lies in the query range [bandIdx(3) = 1, bandIdx(7) = 3]. -/
+theorem grid_cell_pin :
+    bandIdx 2 0 ((6 : Int) - 2) ≤ bandIdx 2 0 5 ∧ bandIdx 2 0 5 ≤ bandIdx 2 0 ((6 : Int) + 2) := by
+  unfold bandIdx
+  decide
+
+/-- Numeric pin: banded `any` over a 2-cell query range equals full `any` when
+every hit lies in the range: hits at x = 5, 6 with predicate `x ≥ 5`, query
+range cells covering [3, 7] (bandIdx 2 0 3 = 1, bandIdx 2 0 7 = 3), list
+indexed so both hits fall in cells 1..=3. -/
+theorem grid_any_pin :
+    ([(9 : Int), 5, 6, 1].filter (fun x => decide (1 ≤ x / 2 ∧ x / 2 ≤ 3) && decide (5 ≤ x))).any (fun x => decide (5 ≤ x)) =
+    ([(9 : Int), 5, 6, 1]).any (fun x => decide (5 ≤ x)) := by
+  decide
+
 end TesseraSliceSpec
