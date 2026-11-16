@@ -11,7 +11,7 @@
 
 extern crate alloc;
 use crate::ecs_world::{BeadVertex, ExtrusionBeadComponent};
-use crate::gyroid_infill::{point_in_polygon, GyroidLatticeInfillPass};
+use crate::gyroid_infill::GyroidLatticeInfillPass;
 use crate::mesh_slicer::PolygonContour2D;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -45,6 +45,202 @@ pub struct ScanlineSpec {
     pub width_mm: f64,
     pub role_tag: &'static str,
     pub unidirectional: bool,
+}
+
+/// Floor without `std`/`libm` (mirrors `floor_to_isize` in `pipeline.rs`):
+/// truncation rounds toward zero, so subtract one for negative non-integers.
+fn floor_to_isize(x: f64) -> isize {
+    let trunc = x as isize;
+    if x < 0.0 && x != trunc as f64 {
+        trunc - 1
+    } else {
+        trunc
+    }
+}
+
+/// Y-banded exact-PNPOLY parity index over a set of contours (CLAIM-328).
+///
+/// `generate_parallel_scanlines_with_holes` used to run a full
+/// `point_in_polygon_vertices` O(V) scan for every interval midpoint and every
+/// hole bisection probe. This index buckets each contour's edges into Y bands
+/// (pad 0) so a query touches only the edges in the query's band.
+///
+/// Bit-identity with `point_in_polygon_vertices` per contour rests on the
+/// same superset argument as `ParityIndex` in `pipeline.rs` (CLAIM-321/326/327;
+/// Lean `band_covers_near_edge`, `banded_parity_eq`, `any_contains_banded_eq`
+/// in `SlicerLayers.lean`, restated for the scanline hit set in
+/// `SlicerInfill.lean`): an edge can satisfy the crossing predicate
+/// `(yi > py) != (yj > py)` only when `min(yi,yj) <= py <= max(yi,yj)`, and
+/// floor-division monotonicity puts the query's single band inside the
+/// edge's insertion range, so the query band contains every predicate-true
+/// edge; every banded edge is re-tested with the exact per-edge predicate.
+/// Contours with < 3 vertices store no edges, matching the
+/// `point_in_polygon_vertices` early `false` for `n < 3`.
+struct ScanParityIndex {
+    /// `(xi, yi, xj, yj, ci)` in `point_in_polygon_vertices` orientation:
+    /// `(xi, yi) = pts[i]`, `(xj, yj) = pts[i-1]` (wrapping), contour `ci`.
+    edges: Vec<(f64, f64, f64, f64, u32)>,
+    /// Per-contour bbox (`contour_bbox_mm`), used only by the boxed `any`
+    /// query to mirror the reference closure's bbox precheck exactly.
+    boxes: Vec<Option<[f64; 4]>>,
+    /// CSR band layout: band `b` holds `band_idx[band_off[b]..band_off[b+1]]`.
+    band_off: Vec<u32>,
+    band_idx: Vec<u32>,
+    min_y: f64,
+    band_h: f64,
+}
+
+impl ScanParityIndex {
+    fn build(contours: &[&PolygonContour2D]) -> Self {
+        let boxes: Vec<Option<[f64; 4]>> = contours
+            .iter()
+            .map(|c| crate::polygon_clipper::contour_bbox_mm(c))
+            .collect();
+        let mut edges: Vec<(f64, f64, f64, f64, u32)> = Vec::new();
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for (ci, c) in contours.iter().enumerate() {
+            let n = c.vertices.len();
+            if n < 3 {
+                // `point_in_polygon_vertices` returns false for n < 3 before
+                // scanning any edge: such contours contribute no crossings.
+                continue;
+            }
+            for i in 0..n {
+                let (xi, yi) = (c.vertices[i][0], c.vertices[i][1]);
+                let j = if i == 0 { n - 1 } else { i - 1 };
+                let (xj, yj) = (c.vertices[j][0], c.vertices[j][1]);
+                min_y = min_y.min(yi).min(yj);
+                max_y = max_y.max(yi).max(yj);
+                edges.push((xi, yi, xj, yj, ci as u32));
+            }
+        }
+        if edges.is_empty() {
+            return Self {
+                edges,
+                boxes,
+                band_off: Vec::new(),
+                band_idx: Vec::new(),
+                min_y: 0.0,
+                band_h: 1.0,
+            };
+        }
+        // Same free-band-height choice as `EdgeGrid`/`ParityIndex`
+        // (CLAIM-326): any band_h > 0 is bit-identical; target ~1024 bands,
+        // capped so registrations stay <= ~16 per edge on average.
+        let span = max_y - min_y;
+        let total_span: f64 = edges.iter().map(|e| e.1.max(e.3) - e.1.min(e.3)).sum();
+        let reg_cap = if total_span > 0.0 {
+            total_span / (16.0 * edges.len() as f64)
+        } else {
+            f64::MAX
+        };
+        let band_h = (span / 1024.0).max(reg_cap).max(1e-9);
+        let band_count = (((max_y - min_y) / band_h) as usize).saturating_add(2);
+        // CSR build: count registrations per band, prefix-sum, then fill.
+        let mut counts = alloc::vec![0u32; band_count];
+        let mut spans = Vec::with_capacity(edges.len());
+        for e in &edges {
+            let lo = floor_to_isize((e.1.min(e.3) - min_y) / band_h).max(0) as usize;
+            let hi = floor_to_isize((e.1.max(e.3) - min_y) / band_h).max(0) as usize;
+            let hi = hi.min(band_count - 1);
+            spans.push((lo, hi));
+            for c in &mut counts[lo..=hi] {
+                *c += 1;
+            }
+        }
+        let mut band_off = Vec::with_capacity(band_count + 1);
+        let mut acc = 0u32;
+        band_off.push(0);
+        for &c in &counts {
+            acc += c;
+            band_off.push(acc);
+        }
+        let mut band_idx = alloc::vec![0u32; acc as usize];
+        let mut cursor = band_off.clone();
+        for (i, &(lo, hi)) in spans.iter().enumerate() {
+            for band in lo..=hi {
+                let at = cursor[band] as usize;
+                band_idx[at] = i as u32;
+                cursor[band] += 1;
+            }
+        }
+        Self {
+            edges,
+            boxes,
+            band_off,
+            band_idx,
+            min_y,
+            band_h,
+        }
+    }
+
+    fn band_of(&self, py: f64) -> usize {
+        let last = self.band_off.len() as isize - 2;
+        floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize
+    }
+
+    /// Odd crossing parity of contour `ci` at `(px, py)` — bit-identical to
+    /// `point_in_polygon_vertices(px, py, contour.vertices)` (the caller
+    /// guarantees the contour has >= 3 vertices; the n < 3 case returns
+    /// false and stores no edges).
+    fn parity_odd(&self, ci: usize, px: f64, py: f64) -> bool {
+        if self.band_off.is_empty() {
+            return false;
+        }
+        let band = self.band_of(py);
+        let mut crossings = 0usize;
+        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            let (xi, yi, xj, yj, eci) = self.edges[idx as usize];
+            if eci as usize != ci {
+                continue;
+            }
+            // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs).
+            let intersect =
+                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+            if intersect {
+                crossings += 1;
+            }
+        }
+        crossings % 2 == 1
+    }
+
+    /// `any` over contours `from..` of (bbox-pass && odd parity) — bit-identical
+    /// to the reference `holes.iter().zip(hole_boxes).any(|(h, b)| b.is_none_or(
+    /// |[x0, y0, x1, y1]| pt in box) && point_in_polygon(pt, h))`: the bbox
+    /// precheck is the same per-contour test, and per-contour parity over the
+    /// query band equals the full scan (superset + exact predicate; parity is
+    /// order-independent XOR, Lean `any_contains_banded_eq`).
+    fn contains_any_boxed_from(&self, from: usize, px: f64, py: f64) -> bool {
+        if self.band_off.is_empty() {
+            return false;
+        }
+        let band = self.band_of(py);
+        // Per-contour crossing counts; a band holds few edges, so a linear
+        // assoc list beats a hash map here.
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        for &idx in &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize] {
+            let (xi, yi, xj, yj, ci) = self.edges[idx as usize];
+            let ciu = ci as usize;
+            if ciu < from {
+                continue;
+            }
+            if let Some([x0, y0, x1, y1]) = self.boxes[ciu] {
+                if !(px >= x0 && px <= x1 && py >= y0 && py <= y1) {
+                    continue;
+                }
+            }
+            // Exact `point_in_polygon_vertices` predicate (polygon_clipper.rs).
+            let intersect =
+                ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi);
+            if intersect {
+                match counts.iter_mut().find(|(c, _)| *c == ci) {
+                    Some(slot) => slot.1 += 1,
+                    None => counts.push((ci, 1)),
+                }
+            }
+        }
+        counts.iter().any(|(_, c)| c % 2 == 1)
+    }
 }
 
 /// Multi-Pattern Infill Generator.
@@ -135,6 +331,82 @@ impl MultiPatternInfillGenerator {
             }
         }
 
+        // CLAIM-328: one pad-0 Y-band parity index over contour (ci 0) + holes
+        // (ci 1..), replacing the per-interval-midpoint and per-bisection-probe
+        // full `point_in_polygon` scans (bit-identical: query band is a
+        // superset of the predicate-true edges, exact predicate re-applied;
+        // Lean `banded_parity_eq` / `any_contains_banded_eq`).
+        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
+        all_contours.push(contour);
+        all_contours.extend(holes.iter());
+        let parity = ScanParityIndex::build(&all_contours);
+        // Reference closure was `holes.iter().zip(hole_boxes).any(|(h, b)|
+        // b.is_none_or(|box| pt in box) && point_in_polygon(pt, h))` with
+        // `hole_boxes` recomputed per scanline; hoisting it out of the loop is
+        // bit-identical (pure function of `holes`), and the banded query keeps
+        // the same per-hole bbox precheck + exact parity.
+        let inside_any_hole = |pt: [f64; 2]| parity.contains_any_boxed_from(1, pt[0], pt[1]);
+        // CLAIM-328: per-hole CSR scanline bands. Hole edge i can be hit by
+        // scanline k only when clo <= c_k <= chi (t in [0,1] iff c in
+        // [clo,chi]), a contiguous k-range computable once per edge — the same
+        // argument as `edge_bands` above. Both range ends clamp into
+        // [0, n_scan-1] monotonically, so the band is a superset of the
+        // predicate-true scanlines and the per-edge t-test is re-applied, so
+        // the hit SET is identical and the post-sort output is byte-identical.
+        let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = holes
+            .iter()
+            .map(|hole| {
+                let h_verts = hole.vertices.len();
+                if h_verts < 3 {
+                    return (alloc::vec![0u32; n_scan + 1], Vec::new());
+                }
+                let mut counts = alloc::vec![0u32; n_scan];
+                let mut spans = Vec::with_capacity(h_verts);
+                for i in 0..h_verts {
+                    let hp0 = hole.vertices[i];
+                    let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                    let hc0 = hp0[0] * nx + hp0[1] * ny;
+                    let hc1 = hp1[0] * nx + hp1[1] * ny;
+                    let clo = hc0.min(hc1);
+                    let chi = hc0.max(hc1);
+                    let k_lo =
+                        (ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize).min(n_scan - 1);
+                    let k_hi = {
+                        let t = ((chi - start_c) / spacing_mm) as i64;
+                        let f = if (chi - start_c) / spacing_mm < 0.0
+                            && (t as f64) != (chi - start_c) / spacing_mm
+                        {
+                            t - 1
+                        } else {
+                            t
+                        };
+                        (f.min(n_scan as i64 - 1)).max(0) as usize
+                    };
+                    spans.push((k_lo, k_hi));
+                    for cc in &mut counts[k_lo..=k_hi] {
+                        *cc += 1;
+                    }
+                }
+                let mut off = Vec::with_capacity(n_scan + 1);
+                let mut acc = 0u32;
+                off.push(0);
+                for &cc in &counts {
+                    acc += cc;
+                    off.push(acc);
+                }
+                let mut idx = alloc::vec![0u32; acc as usize];
+                let mut cursor = off.clone();
+                for (i, &(lo, hi)) in spans.iter().enumerate() {
+                    for k in lo..=hi {
+                        let at = cursor[k] as usize;
+                        idx[at] = i as u32;
+                        cursor[k] += 1;
+                    }
+                }
+                (off, idx)
+            })
+            .collect();
+
         while c < max_c {
             // Find all intersections of line (x*nx + y*ny = c) with polygon edges
             let mut s_hits = Vec::new();
@@ -184,35 +456,28 @@ impl MultiPatternInfillGenerator {
                     let mid_s = 0.5 * (s0 + s1);
                     let mid_x = c * nx + mid_s * ux;
                     let mid_y = c * ny + mid_s * uy;
-                    if point_in_polygon([mid_x, mid_y], contour) {
+                    // CLAIM-328: banded parity, bit-identical to
+                    // `point_in_polygon([mid_x, mid_y], contour)`.
+                    if parity.parity_odd(0, mid_x, mid_y) {
                         intervals.push((s0, s1));
                     }
                 }
             }
 
-            // LEAN: precomputed hole bboxes; a point outside a hole's bbox is
-            // necessarily outside that hole, so the O(verts) point-in-polygon runs
-            // only on bbox hits — identical decisions, byte-identical output.
-            let hole_boxes: Vec<Option<[f64; 4]>> = holes
-                .iter()
-                .map(crate::polygon_clipper::contour_bbox_mm)
-                .collect();
-            let inside_any_hole = |pt: [f64; 2]| -> bool {
-                holes.iter().zip(hole_boxes.iter()).any(|(h, b)| {
-                    b.is_none_or(|[x0, y0, x1, y1]| {
-                        pt[0] >= x0 && pt[0] <= x1 && pt[1] >= y0 && pt[1] <= y1
-                    }) && point_in_polygon(pt, h)
-                })
-            };
             // Subtract all inner holes from the intervals
             if !holes.is_empty() && !intervals.is_empty() {
-                for hole in holes {
+                for (hole_idx, hole) in holes.iter().enumerate() {
                     let h_verts = hole.vertices.len();
                     if h_verts < 3 {
                         continue;
                     }
                     let mut hole_s_hits = Vec::new();
-                    for i in 0..h_verts {
+                    // CLAIM-328: only the hole edges banded into this scanline
+                    // (superset of the predicate-true edges; exact t-test below).
+                    let k = line_idx.min(n_scan - 1);
+                    let (off, idx) = &hole_bands[hole_idx];
+                    for &i in &idx[off[k] as usize..off[k + 1] as usize] {
+                        let i = i as usize;
                         let hp0 = hole.vertices[i];
                         let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
                         let hc0 = hp0[0] * nx + hp0[1] * ny;
@@ -792,6 +1057,13 @@ impl MultiPatternInfillGenerator {
                 let cx = sum_x / (n_verts as f64);
                 let cy = sum_y / (n_verts as f64);
 
+                // CLAIM-328: one banded parity index for the whole loop —
+                // bit-identical to `point_in_polygon` (superset band + exact
+                // predicate); the centroid test is a pure call, so hoisting it
+                // out of the anchor loop changes nothing observable.
+                let parity = ScanParityIndex::build(&[contour]);
+                let centroid_inside = parity.parity_odd(0, cx, cy);
+
                 let mut beads = Vec::new();
                 let stride = (n_verts / 6).max(1);
 
@@ -801,7 +1073,7 @@ impl MultiPatternInfillGenerator {
                     let jx = anchor[0] + 0.65 * (cx - anchor[0]);
                     let jy = anchor[1] + 0.65 * (cy - anchor[1]);
 
-                    if point_in_polygon([jx, jy], contour) {
+                    if parity.parity_odd(0, jx, jy) {
                         beads.push(ExtrusionBeadComponent {
                             vertices: vec![
                                 BeadVertex {
@@ -824,7 +1096,7 @@ impl MultiPatternInfillGenerator {
                         });
 
                         // Anchor junction to centroid if inside
-                        if point_in_polygon([cx, cy], contour) {
+                        if centroid_inside {
                             beads.push(ExtrusionBeadComponent {
                                 vertices: vec![
                                     BeadVertex {
@@ -1089,9 +1361,12 @@ impl MultiPatternInfillGenerator {
             }
         }
 
+        // CLAIM-328: banded parity for the retain filter — bit-identical to
+        // `point_in_polygon(mid, contour)` per segment midpoint.
+        let parity = ScanParityIndex::build(&[contour]);
         segments.retain(|seg| {
             let mid = [0.5 * (seg.p0[0] + seg.p1[0]), 0.5 * (seg.p0[1] + seg.p1[1])];
-            point_in_polygon(mid, contour)
+            parity.parity_odd(0, mid[0], mid[1])
         });
 
         if segments.is_empty() {
@@ -1246,5 +1521,628 @@ impl MultiPatternInfillGenerator {
         }
 
         beads
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::polygon_clipper::point_in_polygon_vertices;
+
+    /// `gyroid_infill::point_in_polygon` inlined (same delegation to
+    /// `point_in_polygon_vertices`).
+    fn pip(pt: [f64; 2], c: &PolygonContour2D) -> bool {
+        point_in_polygon_vertices(pt[0], pt[1], &c.vertices)
+    }
+
+    fn poly(verts: &[[f64; 2]]) -> PolygonContour2D {
+        PolygonContour2D {
+            vertices: verts.to_vec(),
+            signed_area_mm2: 0.0,
+        }
+    }
+
+    /// CLAIM-328: the banded `ScanParityIndex` must be bit-identical to the
+    /// full `point_in_polygon_vertices` scan per contour, and
+    /// `contains_any_boxed_from` to the reference bbox-prechecked hole `any`,
+    /// over a dense pseudo-random grid plus boundary and far-outside points
+    /// (query points may lie outside [min_y, max_y], where the clamped band
+    /// must still agree).
+    #[test]
+    fn test_scan_parity_index_matches_full_scan() {
+        let outer = poly(&[[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]]);
+        let hole = poly(&[[3.0, 3.0], [3.0, 6.0], [6.0, 6.0], [6.0, 3.0]]);
+        let tri = poly(&[[20.0, 0.0], [26.0, 1.0], [22.0, 5.0]]);
+        let two = poly(&[[-5.0, -5.0], [30.0, 30.0]]); // n < 3: never contained
+        let all = [&outer, &hole, &tri, &two];
+        let idx = ScanParityIndex::build(&all);
+        let hole_boxes: Vec<Option<[f64; 4]>> = all[1..]
+            .iter()
+            .map(|c| crate::polygon_clipper::contour_bbox_mm(c))
+            .collect();
+        let mut rng = 12345u64;
+        let mut next = move || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let check = |px: f64, py: f64| {
+            for (ci, c) in all.iter().enumerate() {
+                assert_eq!(
+                    idx.parity_odd(ci, px, py),
+                    point_in_polygon_vertices(px, py, &c.vertices),
+                    "parity ci={ci} p=({px},{py})"
+                );
+            }
+            let expected = all[1..].iter().zip(hole_boxes.iter()).any(|(h, b)| {
+                b.is_none_or(|[x0, y0, x1, y1]| px >= x0 && px <= x1 && py >= y0 && py <= y1)
+                    && point_in_polygon_vertices(px, py, &h.vertices)
+            });
+            assert_eq!(
+                idx.contains_any_boxed_from(1, px, py),
+                expected,
+                "any_boxed p=({px},{py})"
+            );
+        };
+        for _ in 0..20000 {
+            check(-8.0 + next() * 44.0, -8.0 + next() * 44.0);
+        }
+        for &(px, py) in &[
+            (0.0, 0.0),
+            (10.0, 8.0),
+            (3.0, 3.0),
+            (6.0, 6.0),
+            (5.0, 4.5),
+            (22.0, 1.0),
+            (-5.0, -5.0),
+            (30.0, 30.0),
+            (-100.0, 500.0),
+            (500.0, -500.0),
+            (10.0, -1.0),
+        ] {
+            check(px, py);
+        }
+    }
+
+    /// Pre-CLAIM-328 full-scan reference: verbatim body of
+    /// `generate_parallel_scanlines_with_holes` at the staked HEAD, with
+    /// `point_in_polygon` inlined as `pip`.
+    #[allow(clippy::too_many_lines)]
+    fn ref_scanlines_with_holes(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        spec: ScanlineSpec,
+    ) -> Vec<ExtrusionBeadComponent> {
+        let ScanlineSpec {
+            angle_rad,
+            spacing_mm,
+            phase_mm,
+            z_mm,
+            layer_height_mm,
+            width_mm,
+            role_tag,
+            unidirectional,
+        } = spec;
+        let n_verts = contour.vertices.len();
+        if n_verts < 3 || spacing_mm <= 0.05 {
+            return Vec::new();
+        }
+
+        // Unit direction vector u and normal vector n
+        let ux = cos_f32(angle_rad as f32) as f64;
+        let uy = sin_f32(angle_rad as f32) as f64;
+        let nx = -uy;
+        let ny = ux;
+
+        // Compute coordinate bounds along the normal vector n
+        let mut min_c = f64::MAX;
+        let mut max_c = f64::MIN;
+        for v in &contour.vertices {
+            let c = v[0] * nx + v[1] * ny;
+            if c < min_c {
+                min_c = c;
+            }
+            if c > max_c {
+                max_c = c;
+            }
+        }
+
+        if max_c <= min_c {
+            return Vec::new();
+        }
+
+        let mut beads = Vec::new();
+        let phase_offset = phase_mm % spacing_mm;
+        let start_c = min_c + 0.5 * spacing_mm + phase_offset;
+
+        let mut scanlines_data: Vec<ScanlineSamples> = Vec::new();
+        let mut line_idx = 0usize;
+        let mut c = start_c;
+
+        // LEAN: per-scanline edge bands. Scanline k sits at c_k = start_c + k*spacing;
+        // edge i can be hit only by scanlines with c0 <= c_k <= c1, i.e. a contiguous
+        // k-range computable once per edge. Bucketing edges by that range makes each
+        // scanline O(edges in band) instead of O(V); the hit SET is identical and
+        // s_hits is sorted afterwards, so output is byte-identical.
+        let n_scan = ceil_f64((max_c - start_c) / spacing_mm).max(0.0) as usize + 1;
+        let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
+        for i in 0..n_verts {
+            let p0 = contour.vertices[i];
+            let p1 = contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
+            let clo = c0.min(c1);
+            let chi = c0.max(c1);
+            let k_lo = ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize;
+            let k_hi = {
+                let t = ((chi - start_c) / spacing_mm) as i64;
+                let f = if (chi - start_c) / spacing_mm < 0.0
+                    && (t as f64) != (chi - start_c) / spacing_mm
+                {
+                    t - 1
+                } else {
+                    t
+                };
+                (f.min(n_scan as i64 - 1)).max(0) as usize
+            };
+            for k in k_lo..=k_hi {
+                edge_bands[k].push(i);
+            }
+        }
+
+        while c < max_c {
+            // Find all intersections of line (x*nx + y*ny = c) with polygon edges
+            let mut s_hits = Vec::new();
+
+            for &i in &edge_bands[line_idx.min(n_scan - 1)] {
+                let p0 = contour.vertices[i];
+                let p1 = contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+
+                let c0 = p0[0] * nx + p0[1] * ny;
+                let c1 = p1[0] * nx + p1[1] * ny;
+
+                let denom = c1 - c0;
+                if denom.abs() > 1e-9 {
+                    let t = (c - c0) / denom;
+                    if (0.0..=1.0).contains(&t) {
+                        let ix = p0[0] + t * (p1[0] - p0[0]);
+                        let iy = p0[1] + t * (p1[1] - p0[1]);
+                        let s = ix * ux + iy * uy;
+                        s_hits.push(s);
+                    }
+                }
+            }
+
+            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            // CLAIM-317 baremetal: sort-first dedup. Coincident-vertex hits
+            // arrive adjacent after the sort, so one adjacent pass removes
+            // them in O(k) instead of the O(k²) pre-sort `any`-scan. Same
+            // sorted unique list feeds `as_chunks::<2>` below (dedup set
+            // pinned by `dedup_fold_mem` in lean/SlicerInfill.lean).
+            {
+                let mut w = 0usize;
+                for r in 0..s_hits.len() {
+                    if w == 0 || (s_hits[r] - s_hits[w - 1]).abs() >= 1e-4 {
+                        s_hits[w] = s_hits[r];
+                        w += 1;
+                    }
+                }
+                s_hits.truncate(w);
+            }
+
+            // Form base intervals from outer boundary
+            let mut intervals = Vec::new();
+            for pair in s_hits.as_chunks::<2>().0 {
+                let s0 = pair[0];
+                let s1 = pair[1];
+                if s1 - s0 > 0.05 {
+                    let mid_s = 0.5 * (s0 + s1);
+                    let mid_x = c * nx + mid_s * ux;
+                    let mid_y = c * ny + mid_s * uy;
+                    if pip([mid_x, mid_y], contour) {
+                        intervals.push((s0, s1));
+                    }
+                }
+            }
+
+            // LEAN: precomputed hole bboxes; a point outside a hole's bbox is
+            // necessarily outside that hole, so the O(verts) point-in-polygon runs
+            // only on bbox hits — identical decisions, byte-identical output.
+            let hole_boxes: Vec<Option<[f64; 4]>> = holes
+                .iter()
+                .map(crate::polygon_clipper::contour_bbox_mm)
+                .collect();
+            let inside_any_hole = |pt: [f64; 2]| -> bool {
+                holes.iter().zip(hole_boxes.iter()).any(|(h, b)| {
+                    b.is_none_or(|[x0, y0, x1, y1]| {
+                        pt[0] >= x0 && pt[0] <= x1 && pt[1] >= y0 && pt[1] <= y1
+                    }) && pip(pt, h)
+                })
+            };
+            // Subtract all inner holes from the intervals
+            if !holes.is_empty() && !intervals.is_empty() {
+                for hole in holes {
+                    let h_verts = hole.vertices.len();
+                    if h_verts < 3 {
+                        continue;
+                    }
+                    let mut hole_s_hits = Vec::new();
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hdenom = hc1 - hc0;
+                        if hdenom.abs() > 1e-9 {
+                            let ht = (c - hc0) / hdenom;
+                            if (0.0..=1.0).contains(&ht) {
+                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                let hs = hix * ux + hiy * uy;
+                                hole_s_hits.push(hs);
+                            }
+                        }
+                    }
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    // CLAIM-317 baremetal: same sort-first dedup as `s_hits`
+                    // above — adjacent pass, same sorted unique list.
+                    {
+                        let mut w = 0usize;
+                        for r in 0..hole_s_hits.len() {
+                            if w == 0 || (hole_s_hits[r] - hole_s_hits[w - 1]).abs() >= 1e-4 {
+                                hole_s_hits[w] = hole_s_hits[r];
+                                w += 1;
+                            }
+                        }
+                        hole_s_hits.truncate(w);
+                    }
+
+                    let mut next_intervals = Vec::new();
+                    for &(int_s0, int_s1) in &intervals {
+                        // Subtract hole chords from [int_s0, int_s1]
+                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        for h_pair in hole_s_hits.as_chunks::<2>().0 {
+                            let hs0 = h_pair[0];
+                            let hs1 = h_pair[1];
+                            let mut split = Vec::new();
+                            for &(cs0, cs1) in &current_sub {
+                                if hs1 <= cs0 || hs0 >= cs1 {
+                                    // Disjoint
+                                    split.push((cs0, cs1));
+                                } else {
+                                    // Overlaps hole
+                                    if hs0 > cs0 + 0.05 {
+                                        split.push((cs0, hs0));
+                                    }
+                                    if hs1 < cs1 - 0.05 {
+                                        split.push((hs1, cs1));
+                                    }
+                                }
+                            }
+                            current_sub = split;
+                        }
+                        next_intervals.extend(current_sub);
+                    }
+                    intervals = next_intervals;
+                }
+            }
+
+            let mut line_segs = Vec::new();
+            for (s0, s1) in intervals {
+                let mut chord = s1 - s0;
+                if chord > 0.05 {
+                    let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
+                    let mid_s = 0.5 * (s0 + s1);
+                    let mid_x = c * nx + mid_s * ux;
+                    let mid_y = c * ny + mid_s * uy;
+
+                    let in_hole = inside_any_hole([mid_x, mid_y]);
+                    if !in_hole {
+                        // Hole chords are paired per scanline; a grazing crossing can pair
+                        // wrongly and leave a sliver whose endpoint dips into a void. Trim
+                        // each end back to the hole boundary so no bead prints inside the
+                        // engraving.
+                        let mut lo = s0;
+                        let mut hi = s1;
+                        if inside_any_hole(pt_at(lo)) {
+                            let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if inside_any_hole(pt_at(probe)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            lo = outside_s;
+                        }
+                        if inside_any_hole(pt_at(hi)) {
+                            let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
+                            for _ in 0..24 {
+                                let probe = 0.5 * (inside_s + outside_s);
+                                if inside_any_hole(pt_at(probe)) {
+                                    inside_s = probe;
+                                } else {
+                                    outside_s = probe;
+                                }
+                            }
+                            hi = outside_s;
+                        }
+                        // Veto-safe hole margin: a hole-abutting end sits exactly on
+                        // the void boundary, but the downstream generating pass first
+                        // anchors every open skin bead outward by `overlap_mm`
+                        // (Infill::Sparse width x ANCHOR_OVERLAP_FRACTION = 0.25,
+                        // `infill_anchoring.rs`) and then drops the WHOLE bead when
+                        // any endpoint/midpoint lands deeper than
+                        // GENERATING_PASS_CLEARANCE_MM (0.05 mm, `pipeline.rs`
+                        // `bead_inside_solid`) inside a void. The anchor therefore
+                        // pushes every hole-trimmed tip back into the engraving and
+                        // the veto deletes the entire line — on a hole-dense plane
+                        // (benchy layer 0 stern text) bottom skin collapses to
+                        // specks. Pull each hole-abutting end back by M so the
+                        // anchored tip still lands in solid:
+                        //   M = 0.75 x width_mm  >=  max anchor overshoot
+                        //       (inner_w x infill_mult<=1.5 x 0.25 <= 0.47 x width
+                        //       via `intent_solver.rs` multiplier ranges and
+                        //       skin_mult>=0.8) + veto clearance 0.05 mm,
+                        //   M - min overshoot (0.31 x width) = 0.44 x width, so the
+                        //       tip stays inside the hole-wall extrusion (one wall
+                        //       width, `pipeline.rs` hole-wall outset path) and keeps
+                        //       bonding to the wall instead of printing in air.
+                        // Detection probes 0.01 mm past the end: every segment end
+                        // produced above sits either on a hole edge (probe lands in
+                        // the void) or on the outer boundary (probe lands outside
+                        // the part, never in a hole), so outer-wall ends are spared
+                        // and keep their full anchor overlap into the walls. The
+                        // 0.01 mm probe clears the 1e-4 edge-dedup noise above yet
+                        // stays far from any interior hole across concave
+                        // re-entries; sub-probe void slivers are simply bridged by
+                        // the anchor and pass the veto in solid.
+                        if !holes.is_empty() {
+                            let hole_margin_mm = width_mm * 0.75;
+                            let end_abuts_hole = |s: f64| {
+                                let p = pt_at(s);
+                                inside_any_hole([p[0], p[1]])
+                            };
+                            if end_abuts_hole(lo - 0.01) {
+                                lo += hole_margin_mm;
+                            }
+                            if end_abuts_hole(hi + 0.01) {
+                                hi -= hole_margin_mm;
+                            }
+                        }
+                        chord = hi - lo;
+                        let min_chord_mm = if holes.is_empty() {
+                            0.05
+                        } else {
+                            width_mm * 1.5
+                        };
+                        if chord > min_chord_mm {
+                            line_segs.push((lo, hi));
+                        }
+                    }
+                }
+            }
+            if !line_segs.is_empty() {
+                scanlines_data.push((c, line_idx, line_segs));
+            }
+
+            c += spacing_mm;
+            line_idx += 1;
+        }
+
+        if scanlines_data.is_empty() {
+            return Vec::new();
+        }
+
+        // --- Strictly Monotonic Branch & Backtrack Ordering ---
+        // Prevents wall hopping and premature diagonal crossings.
+        // Builds an adjacency graph connecting overlapping intervals across adjacent scanlines.
+        struct SegmentNode {
+            l_idx: usize,
+            c: f64,
+            s0: f64,
+            s1: f64,
+        }
+
+        let mut all_segments: Vec<SegmentNode> = Vec::new();
+        let mut line_seg_indices: Vec<Vec<usize>> = Vec::new();
+
+        for (l_idx, &(c_val, _, ref segs)) in scanlines_data.iter().enumerate() {
+            let mut node_ids = Vec::with_capacity(segs.len());
+            for &(s0, s1) in segs {
+                let id = all_segments.len();
+                all_segments.push(SegmentNode {
+                    l_idx,
+                    c: c_val,
+                    s0,
+                    s1,
+                });
+                node_ids.push(id);
+            }
+            line_seg_indices.push(node_ids);
+        }
+
+        let total_nodes = all_segments.len();
+        let mut adj: Vec<Vec<usize>> = alloc::vec![Vec::new(); total_nodes];
+
+        for u in 0..total_nodes {
+            let l_curr = all_segments[u].l_idx;
+            if l_curr + 1 < line_seg_indices.len() {
+                let s0_u = all_segments[u].s0;
+                let s1_u = all_segments[u].s1;
+                for &v in &line_seg_indices[l_curr + 1] {
+                    let s0_v = all_segments[v].s0;
+                    let s1_v = all_segments[v].s1;
+                    // Connect adjacent scanline segments if their chord intervals overlap or touch
+                    let overlap = (s1_u.min(s1_v) - s0_u.max(s0_v)) + 0.60;
+                    if overlap > 0.0 {
+                        adj[u].push(v);
+                    }
+                }
+            }
+        }
+
+        // Traverse greedily to the farthest reachable scanline in the current contiguous branch,
+        // pushing alternative branches onto a backtrack stack to be resumed in LIFO order.
+        let mut visited = alloc::vec![false; total_nodes];
+        let mut ordered_nodes = Vec::with_capacity(total_nodes);
+        let mut stack: Vec<usize> = Vec::new();
+
+        for start_id in 0..total_nodes {
+            if !visited[start_id] {
+                visited[start_id] = true;
+                ordered_nodes.push(start_id);
+
+                let mut curr = start_id;
+                loop {
+                    // Collect unvisited candidates in the next adjacent scanline
+                    let mut candidates = Vec::new();
+                    for &nxt in &adj[curr] {
+                        if !visited[nxt] {
+                            let ov = (all_segments[curr].s1.min(all_segments[nxt].s1)
+                                - all_segments[curr].s0.max(all_segments[nxt].s0))
+                            .max(0.0);
+                            candidates.push((ov, nxt));
+                        }
+                    }
+
+                    if candidates.is_empty() {
+                        // Dead end reached on current contiguous branch: backtrack to last unfinished split
+                        if let Some(next_branch) = stack.pop() {
+                            if !visited[next_branch] {
+                                visited[next_branch] = true;
+                                ordered_nodes.push(next_branch);
+                                curr = next_branch;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+
+                    // Sort candidates by overlap descending (best continuation first)
+                    candidates.sort_by(|a, b| {
+                        b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal)
+                    });
+
+                    let best_next = candidates[0].1;
+                    // Push alternative branches to backtrack stack
+                    for &(_, alt_node) in candidates.iter().skip(1).rev() {
+                        stack.push(alt_node);
+                    }
+
+                    visited[best_next] = true;
+                    ordered_nodes.push(best_next);
+                    curr = best_next;
+                }
+            }
+        }
+
+        // Emit final extrusion beads. Each line is entered from whichever end is nearest to
+        // where the nozzle just finished: inside a continuing run that is the same side
+        // (natural serpentine, so the new line starts beside the freshest, still-molten end of
+        // the previous line), and when a new branch resumes it is the closest end instead of
+        // blindly the low-`s` end. `unidirectional` forces a fixed sweep direction.
+        let mut last_end: Option<[f64; 2]> = None;
+
+        for &node_id in &ordered_nodes {
+            let seg = &all_segments[node_id];
+
+            let p_start = [seg.c * nx + seg.s0 * ux, seg.c * ny + seg.s0 * uy];
+            let p_end = [seg.c * nx + seg.s1 * ux, seg.c * ny + seg.s1 * uy];
+
+            let reverse = match (unidirectional, last_end) {
+                (false, Some(le)) => {
+                    let sq = |a: [f64; 2]| {
+                        (a[0] - le[0]) * (a[0] - le[0]) + (a[1] - le[1]) * (a[1] - le[1])
+                    };
+                    let ds = sq(p_start);
+                    let de = sq(p_end);
+                    de < ds
+                }
+                _ => false,
+            };
+            let (v_from, v_to) = if reverse {
+                (p_end, p_start)
+            } else {
+                (p_start, p_end)
+            };
+            last_end = Some(v_to);
+
+            beads.push(ExtrusionBeadComponent {
+                vertices: vec![
+                    BeadVertex {
+                        x: v_from[0],
+                        y: v_from[1],
+                        z: z_mm,
+                        width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                    BeadVertex {
+                        x: v_to[0],
+                        y: v_to[1],
+                        z: z_mm,
+                        width_mm,
+                        height_mm: layer_height_mm,
+                    },
+                ],
+                is_closed_loop: false,
+                role_tag,
+            });
+        }
+
+        beads
+    }
+
+    /// CLAIM-328: banded hole scanline edges + banded parity must reproduce
+    /// the full-scan reference byte-for-byte (beads are `PartialEq` on exact
+    /// f64 vertices) across angles, spacings, phases, holes inside the
+    /// contour, and holes poking outside the contour's normal range.
+    #[test]
+    fn test_scanlines_with_holes_banded_matches_full_scan() {
+        let outer = poly(&[[0.0, 0.0], [12.0, 0.0], [12.0, 9.0], [0.0, 9.0]]);
+        let h1 = poly(&[[2.0, 2.0], [2.0, 4.0], [5.0, 4.0], [5.0, 2.0]]);
+        let h2 = poly(&[[7.0, 5.0], [10.5, 5.0], [9.0, 7.5]]);
+        // Pokes past the outer contour's max c at 45 deg: exercises the
+        // clamped k-range in the per-hole scanline bands.
+        let h3 = poly(&[[11.0, 8.0], [11.0, 12.0], [15.0, 12.0], [15.0, 8.0]]);
+        let tiny = poly(&[[1.0, 1.0], [1.5, 1.5]]); // n < 3 hole: skipped
+        for (holes, tag) in [
+            (alloc::vec![h1.clone(), h2.clone()], "two-holes"),
+            (
+                alloc::vec![h1.clone(), h2.clone(), h3.clone()],
+                "poking-hole",
+            ),
+            (alloc::vec![tiny.clone()], "tiny-hole"),
+            (alloc::vec![], "no-holes"),
+        ] {
+            for angle in [
+                core::f64::consts::FRAC_PI_4,
+                -core::f64::consts::FRAC_PI_4,
+                0.3,
+                1.1,
+                0.0,
+            ] {
+                for spacing in [0.4f64, 0.83, 1.7] {
+                    let spec = ScanlineSpec {
+                        angle_rad: angle,
+                        spacing_mm: spacing,
+                        phase_mm: 0.07,
+                        z_mm: 0.2,
+                        layer_height_mm: 0.2,
+                        width_mm: spacing,
+                        role_tag: "Skin::Test",
+                        unidirectional: false,
+                    };
+                    let got = MultiPatternInfillGenerator::generate_parallel_scanlines_with_holes(
+                        &outer, &holes, spec,
+                    );
+                    let want = ref_scanlines_with_holes(&outer, &holes, spec);
+                    assert_eq!(got, want, "holes={tag} angle={angle} spacing={spacing}");
+                }
+            }
+        }
     }
 }

@@ -198,4 +198,71 @@ theorem dedup_fold_mem (xs acc : List Int) (x : Int) :
         | inr ht => exact Or.inr ht
 
 
+/-! ## 5. Banded scanline parity & hit-set (CLAIM-328)
+
+`ScanParityIndex` (`crates/tessera-slicer/src/infill_patterns.rs`) buckets each
+contour's edges into Y bands (pad 0) and answers interval-midpoint and
+hole-probe containment from the query's single band instead of a full
+`point_in_polygon_vertices` scan; the per-hole scanline intersections are
+banded by the scanline index k. Bit-identity with the full scan rests on the
+band-superset property: a scanline hit (`t ∈ [0,1]` ⟺ `c ∈ [clo, chi]`) or a
+crossing (`(yi > py) != (yj > py)` ⟹ `min(yi,yj) ≤ py ≤ max(yi,yj)`) implies
+the edge is registered in the query's band (floor-division monotonicity,
+clamped identically on both sides), and every banded edge is re-tested with
+the exact per-edge predicate. Filtering a superset by the exact predicate
+preserves the hit list, the parity, and the `any` — the same three facts as
+`banded_parity_eq` / `banded_any_eq` / `any_contains_banded_eq` in
+`SlicerLayers.lean`, restated here self-contained for the scanline path.
+-/
+
+/-- Filtering by `band x && p x` equals filtering by `p x` when every `p`-true
+element lies in the band (the band-superset property). -/
+theorem scan_filter_band_and_eq {α : Type} (xs : List α) (p band : α → Bool)
+    (h : ∀ x, p x → band x) : xs.filter (fun x => band x && p x) = xs.filter p := by
+  refine List.filter_congr ?_
+  intro x _
+  cases hp : p x
+  · simp [hp]
+  · have hb : band x := h x hp
+    simp [hp, hb]
+
+/-- Banded scanline hit list equals the full-scan hit list, so the sorted
+crossing parameters (and hence the bead output) are identical. -/
+theorem scan_hits_banded_eq {α : Type} (xs : List α) (p band : α → Bool)
+    (h : ∀ x, p x → band x) :
+    xs.filter (fun x => band x && p x) = xs.filter p :=
+  scan_filter_band_and_eq xs p band h
+
+/-- Banded crossing parity equals full-scan parity for one contour (the
+interval-midpoint `point_in_polygon` test). -/
+theorem scan_banded_parity_eq {α : Type} (xs : List α) (p band : α → Bool)
+    (h : ∀ x, p x → band x) :
+    (xs.filter (fun x => band x && p x)).length % 2 = (xs.filter p).length % 2 := by
+  rw [scan_filter_band_and_eq xs p band h]
+
+/-- Banded per-contour `any` equals the full per-contour `any` (the
+`inside_any_hole` query over the hole contours). -/
+theorem scan_any_contains_banded_eq {α : Type} (gs : List (List α)) (p band : α → Bool)
+    (h : ∀ x, p x → band x) :
+    gs.any (fun g => (g.filter (fun x => band x && p x)).length % 2 = 1) =
+    gs.any (fun g => (g.filter p).length % 2 = 1) := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    simp only [List.any_cons, ih]
+    rw [scan_banded_parity_eq g p band h]
+
+/-- Numeric pin: band height 4 (band `2 ≤ y/4 ≤ 3`, i.e. y ∈ [8,11] ∪ [12,15]
+clamped), hit predicate `8 ≤ y ≤ 12`; every hit lies in the band, so the
+banded hit list equals the full hit list `[8, 12]` and both parities are 0. -/
+theorem scan_banded_pin :
+    ([(8 : Int), 12, 100, 7].filter (fun y => decide (2 ≤ y / 4 ∧ y / 4 ≤ 3) && decide (8 ≤ y ∧ y ≤ 12))) =
+    ([(8 : Int), 12, 100, 7].filter (fun y => decide (8 ≤ y ∧ y ≤ 12))) := by
+  decide
+
+theorem scan_parity_pin :
+    (([(8 : Int), 12, 100, 7].filter (fun y => decide (2 ≤ y / 4 ∧ y / 4 ≤ 3) && decide (8 ≤ y ∧ y ≤ 12))).length % 2) =
+    (([(8 : Int), 12, 100, 7].filter (fun y => decide (8 ≤ y ∧ y ≤ 12))).length % 2) := by
+  decide
+
 end TesseraSliceSpec
