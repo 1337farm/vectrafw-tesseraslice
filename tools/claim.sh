@@ -74,15 +74,17 @@ ledger_id_taken() {
 next_free_id() {
   local root last n src="${1:-}"
   root="$(git rev-parse --show-toplevel)"
-  # Only entry headings allocate IDs. Notes/evidence routinely mention CLAIM
-  # numbers ("fixed in CLAIM-317"); counting those inflated the next free ID.
+  # Only the ID in an entry heading allocates the next one. Notes/evidence —
+  # and even heading titles — routinely mention other CLAIM numbers; extract
+  # just the token after "### ", never every CLAIM-[0-9]+ on the line.
   if [ -n "$src" ]; then
-    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -E '^### CLAIM-[0-9]+' | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
+    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -oE '^### CLAIM-[0-9]+' | sed 's/^### //' | sort -V | tail -1 || true)
   else
-    last=$(grep -E '^### CLAIM-[0-9]+' "$root/$LEDGER_REL" | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
+    last=$(grep -oE '^### CLAIM-[0-9]+' "$root/$LEDGER_REL" | sed 's/^### //' | sort -V | tail -1 || true)
   fi
   n=1
-  [ -n "$last" ] && n=$(( ${last#CLAIM-} + 1 ))
+  # 10# forces decimal: bare 009 in arithmetic is invalid octal.
+  [ -n "$last" ] && n=$(( 10#${last#CLAIM-} + 1 ))
   echo "CLAIM-$n"
 }
 
