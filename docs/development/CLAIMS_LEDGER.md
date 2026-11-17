@@ -1319,3 +1319,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/mesh_slicer.rs,lean/SlicerStitch.lean
+
+### VERIFICATION: CLAIM-336 on 2026-11-17
+**Note**: VERIFIED + landed on main as 7969c9d (stake a4a641f already on main). Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. new test_stitch_squared_selection_matches_reference (8 hand-built + 24 seeded randomized segment sets, legacy+fast paths, bit-identical contours vs pre-change fn verbatim from git HEAD b3bc002) and stitch_grid_fast_path_bit_exact_equivalence property test; lake build exit 0 (sq_le_iff/sq_lt_iff/sq_eq_zero_iff + stitch_sq_pins boundary decide pins 62500/62801/250000/250601 um^2 in lean/SlicerStitch.lean); benchy slice SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_336.vir); push gate validate.sh green on push. Perf (interleaved min-of-7 vs pre-336 b3bc002, profcmp336.log): contour stitching 149.2->144.4ms (-3.2%), layer pass 1740.9->1740.5ms, wall min 2.33->2.32s; md5 identical on both sides of the A/B.
+**Verified**: true
