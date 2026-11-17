@@ -1283,3 +1283,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 3. **Gates**: `cargo test -p tessera-slicer --lib` 399/0 exit 0; `cargo check -p tessera-slicer` exit 0.
 4. **Byte-identity**: benchy md5 `ea0a39af6b1a737944a750fa61df4703` — exact match to pin.
 **Depends**: CLAIM-328 (banded parity index the cut layers over)
+
+### CLAIM-333: perf(clip): borrow-based clip_layer_beads_to_solid — borrow bead, skip no-op write-backs, scan-then-clamp, lazy meta fetch, move-first write-back (bit-identical; oracle test + Lean SlicerLayers pins)
+**Status**: CLAIMED
+**Date**: 2026-11-16
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
