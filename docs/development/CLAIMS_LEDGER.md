@@ -1289,3 +1289,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-16
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-333 on 2026-11-16
+**Note**: VERIFIED + ready for main. Gates (all 2026-11-16, wt-main @68a3b25): cargo test -p vectra-core -p tessera-export -p tessera-slicer -p vectra-motion -p vectra-cli GATE_EXIT=0 — tessera-slicer lib 400 passed/0 failed incl. test_clip_layer_borrow_rewrite_matches_reference (borrow rewrite vs verbatim pre-change oracle); benchy slice SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 == pin; calibration cube .vir md5 8ae1d47b1617697c7e6f9892f52e987c bit-identical old vs new; lake build LAKE_EXIT=0 'Build completed successfully (64 jobs)' (assocSet_own_idem/clamp_idem/map_clamp_idem/clip_rewrite_pin in lean/SlicerLayers.lean); rustfmt --edition 2021 --check pipeline.rs clean; push gate validate.sh ALL GREEN (SMOKE-PASS phone-portrait + tablet-landscape, layers=211, 0 errors) — fixed dangling target/benchy.vir symlink (/dev/shm wiped) by restoring real file, md5 matches pin
+**Verified**: true
