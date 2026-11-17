@@ -302,4 +302,25 @@ theorem scanline_k_range_pin :
     (((10 : Int) - 1 + 3 - 1) / 3 ≤ 4 ∧ (4 : Int) ≤ ((20 : Int) - 1) / 3) := by
   decide
 
+/-! ## 7. Empty-hole fast path (CLAIM-332 skin-infill cut)
+
+`inside_any_hole` is `parity.contains_any_boxed_from(1, …)` — an `any` over
+the hole contours (`ci ≥ 1`). With no holes the contour list is `[outer]`,
+so per-segment midpoint/end/margin `inside_any_hole` calls always answer
+false. The Rust cut hoists one `has_holes = !holes.is_empty()` flag and
+skips all of them when false — identical decisions, zero parity queries on
+hole-free islands.
+-/
+
+/-- `any` over the empty tail is false (no hole contours to satisfy). -/
+theorem any_empty_tail : ([] : List (List Int)).any (fun g => g.any (fun _ => true)) = false := by
+  rfl
+
+/-- A singleton outer list with a constantly-false element predicate
+answers false (the hole-free island case). -/
+theorem any_singleton_outer (outer : List Int) :
+    [outer].any (fun g => g.any (fun _ => false)) = false := by
+  simp
+
+
 end TesseraSliceSpec

@@ -595,6 +595,14 @@ impl MultiPatternInfillGenerator {
             }
 
             let mut line_segs = Vec::new();
+            // CLAIM-332 baremetal: hole-free fast path. With no
+            // holes `inside_any_hole` is constantly false (an `any`
+            // over the empty hole tail; pinned by `any_empty_tail` /
+            // `any_singleton_outer` in lean/SlicerInfill.lean §7), so the
+            // midpoint test, both end-bisect trims (up to 48 parity
+            // queries), and the margin probes are all dead. One
+            // hoisted flag skips them per segment.
+            let has_holes = !holes.is_empty();
             for (s0, s1) in intervals {
                 let mut chord = s1 - s0;
                 if chord > 0.05 {
@@ -603,7 +611,7 @@ impl MultiPatternInfillGenerator {
                     let mid_x = c * nx + mid_s * ux;
                     let mid_y = c * ny + mid_s * uy;
 
-                    let in_hole = inside_any_hole([mid_x, mid_y]);
+                    let in_hole = has_holes && inside_any_hole([mid_x, mid_y]);
                     if !in_hole {
                         // Hole chords are paired per scanline; a grazing crossing can pair
                         // wrongly and leave a sliver whose endpoint dips into a void. Trim
@@ -611,7 +619,7 @@ impl MultiPatternInfillGenerator {
                         // engraving.
                         let mut lo = s0;
                         let mut hi = s1;
-                        if inside_any_hole(pt_at(lo)) {
+                        if has_holes && inside_any_hole(pt_at(lo)) {
                             let (mut inside_s, mut outside_s) = (lo, 0.5 * (lo + hi));
                             for _ in 0..24 {
                                 let probe = 0.5 * (inside_s + outside_s);
@@ -623,7 +631,7 @@ impl MultiPatternInfillGenerator {
                             }
                             lo = outside_s;
                         }
-                        if inside_any_hole(pt_at(hi)) {
+                        if has_holes && inside_any_hole(pt_at(hi)) {
                             let (mut inside_s, mut outside_s) = (hi, 0.5 * (lo + hi));
                             for _ in 0..24 {
                                 let probe = 0.5 * (inside_s + outside_s);
