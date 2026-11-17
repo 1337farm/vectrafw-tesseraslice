@@ -154,6 +154,14 @@ before treating the claim as recorded. Because such a host cannot fetch
 through plain Git, sync first (for example with the platform's managed Git
 transport) so the ID you stake is free upstream.
 
+**Stale-registry guard.** A `CLAIM_PUSH_MODE=none` stake never trusts the local
+registry blindly: when the unauthenticated fetch fails, `claim.sh` refuses to
+append unless `CLAIM_UPSTREAM_REF=<ref>` names the upstream commit you checked
+(`FETCH_HEAD` or the fetched SHA). It then verifies your claim ID is absent
+from that commit's ledger — exiting 2 (YIELD) if a competitor got there first —
+and warns when local HEAD does not contain that ref (local registry behind
+upstream; merge before treating the stake as current).
+
 **Delivery branch:** run `claim.sh` from a `main` checkout — `git push -u
 origin HEAD` then lands the stake/record directly on the upstream registry
 (`origin/main`). Task branches (`vibe/...`) are for WIP and parallel staking
