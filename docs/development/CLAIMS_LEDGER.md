@@ -1339,3 +1339,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### VERIFICATION: CLAIM-338 on 2026-11-17
+**Note**: VERIFIED + landed on main as d3717a4. Gates: fast gate GATE_EXIT=0, 28 suites ok — incl. the production-vs-ref_scanlines_with_holes property test (pre-CLAIM-328 full-scan reference) bit-exact green over contours/holes/angles/spacings, pinning the hoist bit-identical; lake build exit 0 (cproj_lookup_infill via List.getElem?_map + cproj_hoist_pins_infill decide in lean/SlicerInfill.lean); benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_338.vir); push gate green. Perf (interleaved 9x min-of-7 vs pre-338 8b05219, profcmp338b.log, load ~9; first pass profcmp338.log noisy): skin infill generation 720.7->670.6ms (-7.0%), skin+bead assembly 779.6->718.3ms, classified infill 245.4->238.4ms, layer pass 2918.8->2892.0ms; md5 identical both sides. NOTE: tgt-wtmain incremental artifacts corrupted by a killed compile mid-link — removed only tessera_slicer-* artifacts, no cargo clean.
+**Verified**: true
