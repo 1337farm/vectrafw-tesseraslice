@@ -407,4 +407,89 @@ theorem incremental_cache_pin :
     (([(1 : Int), 2, 3, 4, 5]).filter (fun x => decide (x % 2 = 0))).any (fun x => decide (3 < x)) := by
   decide
 
+/-! ## 8. Borrow-based clip rewrite (CLAIM-332, pipeline.rs `clip_layer_beads_to_solid`)
+
+The Rust rewrite eliminates three clones per bead but must leave the world
+bit-identical. Two semantic facts carry the proof:
+
+1. Writing a key's own stored value back into the association list is the
+   identity (`assocSet_own_idem`) — this justifies skipping the no-op
+   write-backs (`*target = bead` where `bead` was a clone of the stored
+   value, and `*target = first.clone()` when nothing changed).
+2. The safety clamp is the identity on vertices already inside
+   `[lo, hi]` (`clamp_idem`, lifted over a vertex list by `map_clamp_idem`) —
+   this justifies scanning first and only materializing a clamped bead when
+   some vertex actually exceeds the tolerance.
+-/
+
+/-- Association-list insert/replace. -/
+def assocSet {α β : Type} [DecidableEq α] (k : α) (v : β) : List (α × β) → List (α × β)
+  | [] => [(k, v)]
+  | (k', v') :: rest => if k = k' then (k, v) :: rest else (k', v') :: assocSet k v rest
+
+/-- Writing a key's own value back is the identity. -/
+theorem assocSet_own_idem {α β : Type} [DecidableEq α] (xs : List (α × β)) (k : α) (v : β)
+    (h : xs.lookup k = some v) : assocSet k v xs = xs := by
+  induction xs with
+  | nil => simp at h
+  | cons p xs ih =>
+    by_cases heq : k = p.1
+    · have hlook : ((p.1, p.2) :: xs).lookup k = some p.2 := by simp [List.lookup, heq]
+      rw [hlook] at h
+      injection h with h'
+      subst h'
+      simp [assocSet, heq]
+    · have hne : k ≠ p.1 := heq
+      -- `List.lookup` compares with `==` (BEq); bridge `≠` to `(==) = false`
+      -- via `beq_iff_eq` (LawfulBEq instance comes from DecidableEq).
+      have hb : (k == p.1) = false := by
+        cases hbeq : (k == p.1)
+        · rfl
+        · have heq' := (beq_iff_eq (a := k) (b := p.1)).mp hbeq
+          exact absurd heq' hne
+      simp [List.lookup, hb] at h
+      simp [assocSet, hne]
+      exact ih h
+
+/-- Per-axis clamp used by the safety pass: `lo` when below, `hi` when above. -/
+def clampTol (lo hi x : Int) : Int := if x < lo then lo else if x > hi then hi else x
+
+/-- Clamp is the identity inside `[lo, hi]`. -/
+theorem clamp_idem {lo hi x : Int} (h : lo ≤ x ∧ x ≤ hi) : clampTol lo hi x = x := by
+  unfold clampTol
+  rcases h with ⟨h1, h2⟩
+  have hn1 : ¬ (x < lo) := by omega
+  have hn2 : ¬ (x > hi) := by omega
+  simp [hn1, hn2]
+
+/-- Clamping every vertex of a list that already lies inside the box leaves
+the list unchanged — so "scan first, clamp only when needed" preserves the
+bead exactly. -/
+theorem map_clamp_idem (vs : List (Int × Int)) (lo hi : Int)
+    (h : ∀ p ∈ vs, lo ≤ p.1 ∧ p.1 ≤ hi ∧ lo ≤ p.2 ∧ p.2 ≤ hi) :
+    vs.map (fun p => (clampTol lo hi p.1, clampTol lo hi p.2)) = vs := by
+  induction vs with
+  | nil => simp
+  | cons p vs ih =>
+    rcases h p (by simp) with ⟨h1, h2, h3, h4⟩
+    have ih' := ih (fun q hq => h q (by
+      simp only [List.mem_cons]
+      exact Or.inr hq))
+    simp only [List.map]
+    rw [clamp_idem ⟨h1, h2⟩, clamp_idem ⟨h3, h4⟩, ih']
+
+/-- Numeric pin: write-back of the own value `(2, 9)` into `[(1, 5), (2, 9)]`
+is the identity, clamping `[(0, 1), (5, 4)]` into `[0, 5]` per axis is the
+identity, and `(7, 9)` clamps to `(5, 5)`. -/
+theorem clip_rewrite_pin :
+    assocSet (2 : Int) 9 ([(1, 5), (2, 9)] : List (Int × Int)) = [(1, 5), (2, 9)] ∧
+    (([(0, 1), (5, 4)] : List (Int × Int)).map (fun p => (clampTol 0 5 p.1, clampTol 0 5 p.2)) =
+      [(0, 1), (5, 4)]) ∧
+    (([(7, 9)] : List (Int × Int)).map (fun p => (clampTol 0 5 p.1, clampTol 0 5 p.2)) =
+      [(5, 5)]) := by
+  refine ⟨?_, ?_, ?_⟩
+  · rw [assocSet_own_idem _ 2 9 (by decide)]
+  · rw [map_clamp_idem _ 0 5 (by decide)]
+  · decide
+
 end TesseraSliceSpec

@@ -2051,10 +2051,16 @@ impl TesseraStreamingPipeline {
             .collect();
 
         for id in ids {
-            let Some(bead) = self.world.beads.get(&id).cloned() else {
+            // CLAIM-332: borrow the bead instead of cloning it up front. The
+            // old code did `beads.get(&id).cloned()` here, cloned it again
+            // into `pieces` for non-solid tags, and cloned `first` again for
+            // the write-back; all three clones are eliminated below while
+            // keeping the resulting world state bit-identical.
+            let Some(bead) = self.world.beads.get(&id) else {
                 continue;
             };
             let tag = bead.role_tag;
+            let bead_vlen = bead.vertices.len();
             // SolidRegion clip: only wall/infill/skin/ironing beads must stay
             // inside the part cross-section. Adhesion/Support beads intentionally
             // lie outside the solid and must NOT be dropped by the SolidRegion
@@ -2064,38 +2070,81 @@ impl TesseraStreamingPipeline {
                 || tag.starts_with("Skin::")
                 || tag.starts_with("Ironing::");
 
-            let pieces: Vec<ExtrusionBeadComponent> = if solid_clip {
-                let p = clip_bead_with_region(&bead, region);
+            // Adhesion and Support beads intentionally print outside the part boundary.
+            // Clamping them to the mesh cross-section collapses the skirt/brim standoff and
+            // attaches the skirt to the outer perimeter wall (BROKEN-002 / CLAIM-220).
+            // The old code wrote the bead back here, but `bead` was a clone of
+            // the stored value, so `*target = bead` was a no-op; skipping it
+            // (CLAIM-332) leaves the world bit-identical with zero clones.
+            if generating_pass_role_exempt(tag) {
+                continue;
+            }
+
+            if !solid_clip {
+                // Non-solid, non-exempt bead: the old code cloned it into
+                // `pieces`, ran the clamp loop, and cloned `first` back into
+                // the map even when nothing changed. Now: scan the borrow and
+                // only materialize a clamped bead when a vertex actually
+                // exceeds the bbox ± tolerance; otherwise the stored bead is
+                // already bit-identical and no write is needed.
+                let needs_clamp = bead.vertices.iter().any(|v| {
+                    v.x < cmin_x - CLAMP_TOL_MM
+                        || v.x > cmax_x + CLAMP_TOL_MM
+                        || v.y < cmin_y - CLAMP_TOL_MM
+                        || v.y > cmax_y + CLAMP_TOL_MM
+                });
+                if needs_clamp {
+                    let clamped = ExtrusionBeadComponent {
+                        vertices: bead
+                            .vertices
+                            .iter()
+                            .map(|v| {
+                                let mut x = v.x;
+                                let mut y = v.y;
+                                if x < cmin_x - CLAMP_TOL_MM {
+                                    x = cmin_x - CLAMP_TOL_MM;
+                                }
+                                if x > cmax_x + CLAMP_TOL_MM {
+                                    x = cmax_x + CLAMP_TOL_MM;
+                                }
+                                if y < cmin_y - CLAMP_TOL_MM {
+                                    y = cmin_y - CLAMP_TOL_MM;
+                                }
+                                if y > cmax_y + CLAMP_TOL_MM {
+                                    y = cmax_y + CLAMP_TOL_MM;
+                                }
+                                BeadVertex {
+                                    x,
+                                    y,
+                                    z: v.z,
+                                    width_mm: v.width_mm,
+                                    height_mm: v.height_mm,
+                                }
+                            })
+                            .collect(),
+                        is_closed_loop: bead.is_closed_loop,
+                        role_tag: bead.role_tag,
+                    };
+                    if let Some(target) = self.world.beads.get_mut(&id) {
+                        *target = clamped;
+                    }
+                }
+                continue;
+            }
+
+            let pieces: Vec<ExtrusionBeadComponent> = {
+                let p = clip_bead_with_region(bead, region);
                 if p.is_empty() {
                     let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                         + core::mem::size_of::<ExtrusionBeadComponent>()
-                        + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                        + bead_vlen * core::mem::size_of::<BeadVertex>();
                     self.world.arena_tracker.record_reclaim(footprint);
                     self.world.perimeters.remove(&id);
                     self.world.beads.remove(&id);
                     continue;
                 }
                 p
-            } else {
-                // Adhesion/Support/other: keep the bead as-is, safety clamp below.
-                {
-                    let mut v = Vec::new();
-                    v.push(bead.clone());
-                    v
-                }
             };
-
-            let meta = self.world.perimeters.get(&id).cloned();
-
-            // Adhesion and Support beads intentionally print outside the part boundary.
-            // Clamping them to the mesh cross-section collapses the skirt/brim standoff and
-            // attaches the skirt to the outer perimeter wall (BROKEN-002 / CLAIM-220).
-            if generating_pass_role_exempt(tag) {
-                if let Some(target) = self.world.beads.get_mut(&id) {
-                    *target = bead;
-                }
-                continue;
-            }
 
             // Apply safety clamp to solid part pieces: ensure bead vertices stay within
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
@@ -2103,48 +2152,54 @@ impl TesseraStreamingPipeline {
             // through the SolidRegion clip (BROKEN-004 defence-in-depth).
             let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
             for piece in pieces {
-                let mut clamped_vertices: Vec<BeadVertex> = Vec::new();
-                let mut needs_clamp = false;
-                for v in &piece.vertices {
-                    let mut x = v.x;
-                    let mut y = v.y;
-                    if x < cmin_x - CLAMP_TOL_MM {
-                        x = cmin_x - CLAMP_TOL_MM;
-                        needs_clamp = true;
-                    }
-                    if x > cmax_x + CLAMP_TOL_MM {
-                        x = cmax_x + CLAMP_TOL_MM;
-                        needs_clamp = true;
-                    }
-                    if y < cmin_y - CLAMP_TOL_MM {
-                        y = cmin_y - CLAMP_TOL_MM;
-                        needs_clamp = true;
-                    }
-                    if y > cmax_y + CLAMP_TOL_MM {
-                        y = cmax_y + CLAMP_TOL_MM;
-                        needs_clamp = true;
-                    }
-                    clamped_vertices.push(BeadVertex {
-                        x,
-                        y,
-                        z: v.z,
-                        width_mm: v.width_mm,
-                        height_mm: v.height_mm,
-                    });
-                }
+                // CLAIM-332: scan first and allocate the clamped vertex Vec
+                // only when a vertex actually needs clamping; the old code
+                // always allocated `clamped_vertices` per piece. (This loop
+                // only runs for solid-clipped beads — the non-solid path
+                // above already continued — so the re-clip below is the only
+                // arm the old `if solid_clip` could take here.)
+                let needs_clamp = piece.vertices.iter().any(|v| {
+                    v.x < cmin_x - CLAMP_TOL_MM
+                        || v.x > cmax_x + CLAMP_TOL_MM
+                        || v.y < cmin_y - CLAMP_TOL_MM
+                        || v.y > cmax_y + CLAMP_TOL_MM
+                });
                 if needs_clamp {
                     let clamped = ExtrusionBeadComponent {
-                        vertices: clamped_vertices,
-                        ..piece.clone()
+                        vertices: piece
+                            .vertices
+                            .iter()
+                            .map(|v| {
+                                let mut x = v.x;
+                                let mut y = v.y;
+                                if x < cmin_x - CLAMP_TOL_MM {
+                                    x = cmin_x - CLAMP_TOL_MM;
+                                }
+                                if x > cmax_x + CLAMP_TOL_MM {
+                                    x = cmax_x + CLAMP_TOL_MM;
+                                }
+                                if y < cmin_y - CLAMP_TOL_MM {
+                                    y = cmin_y - CLAMP_TOL_MM;
+                                }
+                                if y > cmax_y + CLAMP_TOL_MM {
+                                    y = cmax_y + CLAMP_TOL_MM;
+                                }
+                                BeadVertex {
+                                    x,
+                                    y,
+                                    z: v.z,
+                                    width_mm: v.width_mm,
+                                    height_mm: v.height_mm,
+                                }
+                            })
+                            .collect(),
+                        is_closed_loop: piece.is_closed_loop,
+                        role_tag: piece.role_tag,
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
-                    if solid_clip {
-                        let re_pieces = clip_bead_with_region(&clamped, region);
-                        if !re_pieces.is_empty() {
-                            final_pieces.extend(re_pieces);
-                        }
-                    } else {
-                        final_pieces.push(clamped);
+                    let re_pieces = clip_bead_with_region(&clamped, region);
+                    if !re_pieces.is_empty() {
+                        final_pieces.extend(re_pieces);
                     }
                 } else {
                     final_pieces.push(piece);
@@ -2154,37 +2209,46 @@ impl TesseraStreamingPipeline {
             if final_pieces.is_empty() {
                 let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                     + core::mem::size_of::<ExtrusionBeadComponent>()
-                    + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                    + bead_vlen * core::mem::size_of::<BeadVertex>();
                 self.world.arena_tracker.record_reclaim(footprint);
                 self.world.perimeters.remove(&id);
                 self.world.beads.remove(&id);
                 continue;
             }
 
-            if let Some(first) = final_pieces.first() {
+            // CLAIM-332: consume `first` by move for the write-back (old code
+            // did `first.clone()`), and fetch `meta` lazily — it is only
+            // needed when split pieces are spawned.
+            let mut pieces_iter = final_pieces.into_iter();
+            if let Some(first) = pieces_iter.next() {
                 if let Some(target) = self.world.beads.get_mut(&id) {
-                    *target = first.clone();
+                    *target = first;
                 }
             }
-            if let Some(meta) = meta {
-                for piece in final_pieces.into_iter().skip(1) {
-                    let new_id = self.world.spawn_perimeter(meta.clone(), piece);
-                    let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> =
-                        self.world
-                            .order_constraints
-                            .iter()
-                            .filter_map(|c| {
-                                if c.predecessor == id {
-                                    Some((new_id, c.successor))
-                                } else if c.successor == id {
-                                    Some((c.predecessor, new_id))
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-                    for (pred, succ) in related {
-                        self.world.add_constraint(pred, succ);
+            // CLAIM-332: fetch + clone `meta` only when split pieces actually
+            // remain to be spawned; the single-piece case skips the clone.
+            // (Old code cloned meta unconditionally per bead.)
+            if pieces_iter.len() > 0 {
+                if let Some(meta) = self.world.perimeters.get(&id).cloned() {
+                    for piece in pieces_iter {
+                        let new_id = self.world.spawn_perimeter(meta.clone(), piece);
+                        let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> =
+                            self.world
+                                .order_constraints
+                                .iter()
+                                .filter_map(|c| {
+                                    if c.predecessor == id {
+                                        Some((new_id, c.successor))
+                                    } else if c.successor == id {
+                                        Some((c.predecessor, new_id))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                        for (pred, succ) in related {
+                            self.world.add_constraint(pred, succ);
+                        }
                     }
                 }
             }
@@ -6426,6 +6490,283 @@ mod tests {
         assert!(cache.len() >= 4, "expected pre-existing + spawned holes");
         // Ids in the cache are strictly ascending (monotonic EntityId).
         assert!(cache.windows(2).all(|w| w[0].0 .0 < w[1].0 .0));
+    }
+
+    /// CLAIM-332 reference oracle: the pre-change `clip_layer_beads_to_solid`
+    /// verbatim from git HEAD (`self.world` -> `world`), used to prove the
+    /// borrow-based rewrite produces a bit-identical world.
+    fn clip_layer_beads_to_solid_ref(
+        world: &mut SliceWorld,
+        layer_index: u32,
+        contours: &[PolygonContour2D],
+        region: &SolidRegion<'_>,
+    ) {
+        if contours.is_empty() {
+            return;
+        }
+
+        // Compute mesh cross-section bbox from contours for a final safety clamp.
+        // This catches any wall offset drift that slips through the SolidRegion clip.
+        let mut cmin_x = f64::INFINITY;
+        let mut cmax_x = f64::NEG_INFINITY;
+        let mut cmin_y = f64::INFINITY;
+        let mut cmax_y = f64::NEG_INFINITY;
+        for c in contours {
+            for v in &c.vertices {
+                cmin_x = cmin_x.min(v[0]);
+                cmax_x = cmax_x.max(v[0]);
+                cmin_y = cmin_y.min(v[1]);
+                cmax_y = cmax_y.max(v[1]);
+            }
+        }
+        // Centre-line precision gate: 0.2 mm numerical + 0.21 mm half-bead = 0.41 mm XY clamp
+        const CLAMP_TOL_MM: f64 = 0.41;
+
+        let ids: Vec<EntityId> = world
+            .perimeters
+            .iter()
+            .filter(|(_, m)| m.layer_index == layer_index)
+            .map(|(id, _)| *id)
+            .collect();
+
+        for id in ids {
+            let Some(bead) = world.beads.get(&id).cloned() else {
+                continue;
+            };
+            let tag = bead.role_tag;
+            // SolidRegion clip: only wall/infill/skin/ironing beads must stay
+            // inside the part cross-section. Adhesion/Support beads intentionally
+            // lie outside the solid and must NOT be dropped by the SolidRegion
+            // clip (they only receive the safety bbox clamp below).
+            let solid_clip = tag.starts_with("Perimeter::")
+                || tag.starts_with("Infill::")
+                || tag.starts_with("Skin::")
+                || tag.starts_with("Ironing::");
+
+            let pieces: Vec<ExtrusionBeadComponent> = if solid_clip {
+                let p = clip_bead_with_region(&bead, region);
+                if p.is_empty() {
+                    let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                        + core::mem::size_of::<ExtrusionBeadComponent>()
+                        + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                    world.arena_tracker.record_reclaim(footprint);
+                    world.perimeters.remove(&id);
+                    world.beads.remove(&id);
+                    continue;
+                }
+                p
+            } else {
+                // Adhesion/Support/other: keep the bead as-is, safety clamp below.
+                {
+                    let mut v = Vec::new();
+                    v.push(bead.clone());
+                    v
+                }
+            };
+
+            let meta = world.perimeters.get(&id).cloned();
+
+            // Adhesion and Support beads intentionally print outside the part boundary.
+            // Clamping them to the mesh cross-section collapses the skirt/brim standoff and
+            // attaches the skirt to the outer perimeter wall (BROKEN-002 / CLAIM-220).
+            if generating_pass_role_exempt(tag) {
+                if let Some(target) = world.beads.get_mut(&id) {
+                    *target = bead;
+                }
+                continue;
+            }
+
+            // Apply safety clamp to solid part pieces: ensure bead vertices stay within
+            // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
+            // This catches any wall offset drift or spline overshoot that slips
+            // through the SolidRegion clip (BROKEN-004 defence-in-depth).
+            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
+            for piece in pieces {
+                let mut clamped_vertices: Vec<BeadVertex> = Vec::new();
+                let mut needs_clamp = false;
+                for v in &piece.vertices {
+                    let mut x = v.x;
+                    let mut y = v.y;
+                    if x < cmin_x - CLAMP_TOL_MM {
+                        x = cmin_x - CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    if x > cmax_x + CLAMP_TOL_MM {
+                        x = cmax_x + CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    if y < cmin_y - CLAMP_TOL_MM {
+                        y = cmin_y - CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    if y > cmax_y + CLAMP_TOL_MM {
+                        y = cmax_y + CLAMP_TOL_MM;
+                        needs_clamp = true;
+                    }
+                    clamped_vertices.push(BeadVertex {
+                        x,
+                        y,
+                        z: v.z,
+                        width_mm: v.width_mm,
+                        height_mm: v.height_mm,
+                    });
+                }
+                if needs_clamp {
+                    let clamped = ExtrusionBeadComponent {
+                        vertices: clamped_vertices,
+                        ..piece.clone()
+                    };
+                    // For solid-clipped beads, re-clip to ensure still inside solid
+                    if solid_clip {
+                        let re_pieces = clip_bead_with_region(&clamped, region);
+                        if !re_pieces.is_empty() {
+                            final_pieces.extend(re_pieces);
+                        }
+                    } else {
+                        final_pieces.push(clamped);
+                    }
+                } else {
+                    final_pieces.push(piece);
+                }
+            }
+
+            if final_pieces.is_empty() {
+                let footprint = core::mem::size_of::<PerimeterLoopComponent>()
+                    + core::mem::size_of::<ExtrusionBeadComponent>()
+                    + bead.vertices.len() * core::mem::size_of::<BeadVertex>();
+                world.arena_tracker.record_reclaim(footprint);
+                world.perimeters.remove(&id);
+                world.beads.remove(&id);
+                continue;
+            }
+
+            if let Some(first) = final_pieces.first() {
+                if let Some(target) = world.beads.get_mut(&id) {
+                    *target = first.clone();
+                }
+            }
+            if let Some(meta) = meta {
+                for piece in final_pieces.into_iter().skip(1) {
+                    let new_id = world.spawn_perimeter(meta.clone(), piece);
+                    let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> =
+                        world
+                            .order_constraints
+                            .iter()
+                            .filter_map(|c| {
+                                if c.predecessor == id {
+                                    Some((new_id, c.successor))
+                                } else if c.successor == id {
+                                    Some((c.predecessor, new_id))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                    for (pred, succ) in related {
+                        world.add_constraint(pred, succ);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_clip_layer_borrow_rewrite_matches_reference() {
+        let outer = ccw_rect(0.0, 0.0, 20.0, 20.0);
+        let hole = ccw_rect(8.0, 8.0, 12.0, 12.0);
+        let contours = [outer, hole];
+
+        let bead = |pts: &[(f64, f64)], role: &'static str| ExtrusionBeadComponent {
+            vertices: pts
+                .iter()
+                .map(|&(x, y)| BeadVertex {
+                    x,
+                    y,
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: false,
+            role_tag: role,
+        };
+        let meta = |island: u32, layer: u32| PerimeterLoopComponent {
+            island_id: island,
+            layer_index: layer,
+            concentric_ring_index: 0,
+            has_upper_neighbor: true,
+            has_lower_neighbor: false,
+        };
+        // Builds an identical world twice: a split-on-the-hole wall (id 0,
+        // referenced by two order constraints), an infill bead fully inside
+        // the void (removed), an exempt skirt far outside the bbox, a
+        // non-solid non-exempt bead outside the bbox (clamped), one inside
+        // (untouched), a skin bead inside the solid, and a layer-1 bead
+        // (filtered out by the layer index).
+        let build = || -> SliceWorld {
+            let mut w = SliceWorld::new();
+            w.spawn_perimeter(
+                meta(0, 0),
+                bead(&[(5.0, 10.0), (15.0, 10.0)], "Perimeter::Outer"),
+            );
+            w.spawn_perimeter(
+                meta(0, 0),
+                bead(&[(9.0, 9.0), (11.0, 11.0)], "Infill::Grid"),
+            );
+            w.spawn_perimeter(
+                meta(0, 0),
+                bead(&[(30.0, 30.0), (35.0, 30.0)], "Adhesion::Skirt"),
+            );
+            w.spawn_perimeter(meta(1, 0), bead(&[(25.0, 5.0), (26.0, 5.0)], "Custom::X"));
+            w.spawn_perimeter(meta(1, 0), bead(&[(2.0, 2.0), (3.0, 2.0)], "Custom::Y"));
+            w.spawn_perimeter(meta(1, 0), bead(&[(2.0, 15.0), (5.0, 15.0)], "Skin::Top"));
+            w.spawn_perimeter(
+                meta(2, 1),
+                bead(&[(1.0, 1.0), (2.0, 1.0)], "Perimeter::Outer"),
+            );
+            w.add_constraint(EntityId(100), EntityId(0));
+            w.add_constraint(EntityId(0), EntityId(101));
+            w
+        };
+
+        let mut w_ref = build();
+        let region = SolidRegion::new(&contours);
+        clip_layer_beads_to_solid_ref(&mut w_ref, 0, &contours, &region);
+
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        pipe.world = build();
+        let region2 = SolidRegion::new(&contours);
+        pipe.clip_layer_beads_to_solid(0, &contours, &region2);
+        let w_new = &pipe.world;
+
+        assert_eq!(w_ref.beads, w_new.beads, "beads diverged");
+        assert_eq!(w_ref.perimeters, w_new.perimeters, "perimeters diverged");
+        assert_eq!(
+            w_ref.order_constraints, w_new.order_constraints,
+            "order constraints diverged"
+        );
+        assert_eq!(
+            w_ref.arena_tracker.utilization_percent(),
+            w_new.arena_tracker.utilization_percent(),
+            "arena reclaim diverged"
+        );
+        // Sanity: the split bead really split (spawned a second piece, id 7)
+        // and the void infill bead really got removed, so the comparison is
+        // meaningful: 7 spawned - 1 removed + 1 split = 7 beads.
+        assert_eq!(
+            w_new.beads.len(),
+            7,
+            "expected exactly one spawned split piece"
+        );
+        assert!(w_new.beads.contains_key(&EntityId(7)));
+        assert!(
+            !w_new.beads.contains_key(&EntityId(1)),
+            "void infill bead must be removed"
+        );
+        assert_eq!(w_new.beads[&EntityId(2)].role_tag, "Adhesion::Skirt");
+        assert!((w_new.beads[&EntityId(3)].vertices[0].x - 20.41).abs() < 1e-9);
+        assert_eq!(w_new.beads[&EntityId(6)].role_tag, "Perimeter::Outer");
     }
 
     #[test]
