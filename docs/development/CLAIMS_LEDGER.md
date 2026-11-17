@@ -1329,3 +1329,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/bridging.rs,lean/SlicerBridging.lean
+
+### VERIFICATION: CLAIM-337 on 2026-11-17
+**Note**: VERIFIED + landed on main as 5503967 (stake on branch). Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_bridge_choist_matches_reference (3 hand-built + 20 seeded randomized contour/hole/prev sets x 4 sweep angles x fast/slow — bit-identical spans vs pre-change ScanlineCrossingIndex + collect_bridge_spans_inner verbatim from git HEAD) and the existing fast-vs-legacy equivalence tests; lake build exit 0 (cproj_lookup/cproj_lookup_valid via List.getElem?_map + cproj_hoist_pins decide in lean/SlicerBridging.lean); benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_337.vir); push gate green. Perf (interleaved min-of-7 vs pre-337 4a290aa, profcmp337.log): bridge spans 174.3->172.9ms (-0.8%), layer pass 1679.4->1678.4ms, wall min 2.24->2.25s (noise); md5 identical both sides. Small but real; next target skin infill generation ~387ms.
+**Verified**: true
