@@ -555,12 +555,14 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                                     };
                                     let d_x = cand_pt[0] - curr_end[0];
                                     let d_y = cand_pt[1] - curr_end[1];
-                                    let dist = sqrt_f64(d_x * d_x + d_y * d_y);
-                                    if dist <= MAX_STITCH_GAP_MM
+                                    // CLAIM-336: squared-distance selection (sqrt monotone on
+                                    // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
+                                    let dist_sq = d_x * d_x + d_y * d_y;
+                                    if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
                                         && (best_candidate.is_none()
-                                            || dist < best_candidate.unwrap().2)
+                                            || dist_sq < best_candidate.unwrap().2)
                                     {
-                                        best_candidate = Some((cand_idx, cand_end, dist));
+                                        best_candidate = Some((cand_idx, cand_end, dist_sq));
                                     }
                                 }
                             }
@@ -584,12 +586,14 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                                         };
                                         let d_x = cand_pt[0] - curr_end[0];
                                         let d_y = cand_pt[1] - curr_end[1];
-                                        let dist = sqrt_f64(d_x * d_x + d_y * d_y);
-                                        if dist <= MAX_STITCH_GAP_MM
+                                        // CLAIM-336: squared-distance selection (sqrt monotone on
+                                        // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
+                                        let dist_sq = d_x * d_x + d_y * d_y;
+                                        if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
                                             && (best_candidate.is_none()
-                                                || dist < best_candidate.unwrap().2)
+                                                || dist_sq < best_candidate.unwrap().2)
                                         {
-                                            best_candidate = Some((cand_idx, cand_end, dist));
+                                            best_candidate = Some((cand_idx, cand_end, dist_sq));
                                         }
                                     }
                                 }
@@ -625,12 +629,14 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                                 };
                                 let d_x = cand_pt[0] - curr_end[0];
                                 let d_y = cand_pt[1] - curr_end[1];
-                                let dist = sqrt_f64(d_x * d_x + d_y * d_y);
-                                if dist <= MAX_STITCH_GAP_MM
+                                // CLAIM-336: squared-distance selection (sqrt monotone on
+                                // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
+                                let dist_sq = d_x * d_x + d_y * d_y;
+                                if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
                                     && (best_candidate.is_none()
-                                        || dist < best_candidate.unwrap().2)
+                                        || dist_sq < best_candidate.unwrap().2)
                                 {
-                                    best_candidate = Some((cand_idx, cand_end, dist));
+                                    best_candidate = Some((cand_idx, cand_end, dist_sq));
                                 }
                             }
                         });
@@ -657,12 +663,14 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
                                     };
                                     let d_x = cand_pt[0] - curr_end[0];
                                     let d_y = cand_pt[1] - curr_end[1];
-                                    let dist = sqrt_f64(d_x * d_x + d_y * d_y);
-                                    if dist <= MAX_STITCH_GAP_MM
+                                    // CLAIM-336: squared-distance selection (sqrt monotone on
+                                    // non-negatives; MAX_STITCH_GAP_MM^2 exact in f64).
+                                    let dist_sq = d_x * d_x + d_y * d_y;
+                                    if dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM
                                         && (best_candidate.is_none()
-                                            || dist < best_candidate.unwrap().2)
+                                            || dist_sq < best_candidate.unwrap().2)
                                     {
-                                        best_candidate = Some((cand_idx, cand_end, dist));
+                                        best_candidate = Some((cand_idx, cand_end, dist_sq));
                                     }
                                 }
                             });
@@ -688,9 +696,10 @@ fn stitch_segments_inner(segments: &[LineSegment2D], legacy_maps: bool) -> Vec<P
         let start_pt = chain[0];
         let d_close_x = curr_end[0] - start_pt[0];
         let d_close_y = curr_end[1] - start_pt[1];
-        let close_dist = sqrt_f64(d_close_x * d_close_x + d_close_y * d_close_y);
+        // CLAIM-336: squared comparison (MAX_CLOSURE_GAP_MM^2 = 0.25 exact in f64).
+        let close_dist_sq = d_close_x * d_close_x + d_close_y * d_close_y;
 
-        if close_dist <= MAX_CLOSURE_GAP_MM {
+        if close_dist_sq <= MAX_CLOSURE_GAP_MM * MAX_CLOSURE_GAP_MM {
             chain.push(curr_end);
         }
 
@@ -2589,6 +2598,459 @@ mod tests {
         }
 
         knots
+    }
+
+    // CLAIM-336 reference oracle: pre-change stitch_segments_inner verbatim from
+    // git HEAD (b3bc002) — sqrt_f64-based candidate selection. The new code must
+    // produce bit-identical contours (sqrt monotone on non-negatives, gap^2 exact).
+    fn stitch_segments_inner_ref(
+        segments: &[LineSegment2D],
+        legacy_maps: bool,
+    ) -> Vec<PolygonContour2D> {
+        if segments.is_empty() {
+            return Vec::new();
+        }
+
+        #[inline(always)]
+        fn round_f64_to_i64(x: f64) -> i64 {
+            if x >= 0.0 {
+                (x + 0.5) as i64
+            } else {
+                (x - 0.5) as i64
+            }
+        }
+
+        #[inline(always)]
+        fn to_grid_20um(p: [f64; 2]) -> (i64, i64) {
+            (round_f64_to_i64(p[0] * 50.0), round_f64_to_i64(p[1] * 50.0))
+        }
+
+        #[inline(always)]
+        fn to_grid_100um(p: [f64; 2]) -> (i64, i64) {
+            (round_f64_to_i64(p[0] * 10.0), round_f64_to_i64(p[1] * 10.0))
+        }
+
+        // CLAIM-310: dual implementation. Legacy: two BTreeMap grids (per-key
+        // Vec, O(N log N) tree walks, per-key heap allocations). Fast: two
+        // open-addressing chained grids (zero per-key allocations, tail-inserted
+        // so per-key visit order is identical). Same candidate sets, same per-key
+        // order -> same first-strict-minimum selection.
+        let map_20um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
+        let map_100um: Option<BTreeMap<(i64, i64), Vec<(usize, u8)>>>;
+        let grid_20: Option<EndpointGrid>;
+        let grid_100: Option<EndpointGrid>;
+        if legacy_maps {
+            let mut m20: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
+            let mut m100: BTreeMap<(i64, i64), Vec<(usize, u8)>> = BTreeMap::new();
+            for (idx, seg) in segments.iter().enumerate() {
+                let k0_20 = to_grid_20um(seg.p0);
+                m20.entry(k0_20).or_default().push((idx, 0));
+                let k0_100 = to_grid_100um(seg.p0);
+                m100.entry(k0_100).or_default().push((idx, 0));
+
+                let k1_20 = to_grid_20um(seg.p1);
+                m20.entry(k1_20).or_default().push((idx, 1));
+                let k1_100 = to_grid_100um(seg.p1);
+                m100.entry(k1_100).or_default().push((idx, 1));
+            }
+            map_20um = Some(m20);
+            map_100um = Some(m100);
+            grid_20 = None;
+            grid_100 = None;
+        } else {
+            let mut g20 = EndpointGrid::new(segments.len() * 2);
+            let mut g100 = EndpointGrid::new(segments.len() * 2);
+            for (idx, seg) in segments.iter().enumerate() {
+                let k0_20 = to_grid_20um(seg.p0);
+                g20.insert(k0_20, (idx, 0));
+                let k0_100 = to_grid_100um(seg.p0);
+                g100.insert(k0_100, (idx, 0));
+
+                let k1_20 = to_grid_20um(seg.p1);
+                g20.insert(k1_20, (idx, 1));
+                let k1_100 = to_grid_100um(seg.p1);
+                g100.insert(k1_100, (idx, 1));
+            }
+            map_20um = None;
+            map_100um = None;
+            grid_20 = Some(g20);
+            grid_100 = Some(g100);
+        }
+
+        let mut used = alloc::vec![false; segments.len()];
+        let mut polygons = Vec::new();
+
+        const MAX_STITCH_GAP_MM: f64 = 0.25;
+        const MAX_CLOSURE_GAP_MM: f64 = 0.50;
+
+        for start_idx in 0..segments.len() {
+            if used[start_idx] {
+                continue;
+            }
+            used[start_idx] = true;
+
+            let mut chain = Vec::new();
+            chain.push(segments[start_idx].p0);
+            let mut curr_end = segments[start_idx].p1;
+
+            loop {
+                let mut best_candidate: Option<(usize, u8, f64)> = None;
+
+                if legacy_maps {
+                    // Legacy: BTreeMap 3x3 neighborhood scans (original code).
+                    // 1. Search primary 20um grid in 3x3 neighborhood
+                    let maps20 = map_20um.as_ref().unwrap();
+                    let (gx20, gy20) = to_grid_20um(curr_end);
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            if let Some(list) = maps20.get(&(gx20 + dx, gy20 + dy)) {
+                                for &(cand_idx, cand_end) in list {
+                                    if !used[cand_idx] {
+                                        let cand_pt = if cand_end == 0 {
+                                            segments[cand_idx].p0
+                                        } else {
+                                            segments[cand_idx].p1
+                                        };
+                                        let d_x = cand_pt[0] - curr_end[0];
+                                        let d_y = cand_pt[1] - curr_end[1];
+                                        let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                        if dist <= MAX_STITCH_GAP_MM
+                                            && (best_candidate.is_none()
+                                                || dist < best_candidate.unwrap().2)
+                                        {
+                                            best_candidate = Some((cand_idx, cand_end, dist));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. If not found, search fallback 100um grid in 3x3 neighborhood
+                    if best_candidate.is_none() {
+                        let maps100 = map_100um.as_ref().unwrap();
+                        let (gx100, gy100) = to_grid_100um(curr_end);
+                        for dx in -1..=1 {
+                            for dy in -1..=1 {
+                                if let Some(list) = maps100.get(&(gx100 + dx, gy100 + dy)) {
+                                    for &(cand_idx, cand_end) in list {
+                                        if !used[cand_idx] {
+                                            let cand_pt = if cand_end == 0 {
+                                                segments[cand_idx].p0
+                                            } else {
+                                                segments[cand_idx].p1
+                                            };
+                                            let d_x = cand_pt[0] - curr_end[0];
+                                            let d_y = cand_pt[1] - curr_end[1];
+                                            let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                            if dist <= MAX_STITCH_GAP_MM
+                                                && (best_candidate.is_none()
+                                                    || dist < best_candidate.unwrap().2)
+                                            {
+                                                best_candidate = Some((cand_idx, cand_end, dist));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // CLAIM-310 fast path: open-addressing grids + the
+                    // Lean-proven zero-distance early exit
+                    // (SlicerStitch.argmin_zero_is_final): once a candidate at
+                    // dist == 0.0 is the strict-argmin best, no later candidate
+                    // (distance >= 0) can strictly beat it, so the remaining
+                    // cells are skipped without changing the winner.
+                    let g20 = grid_20.as_ref().unwrap();
+                    let g100 = grid_100.as_ref().unwrap();
+                    // 1. Search primary 20um grid in 3x3 neighborhood
+                    let (gx20, gy20) = to_grid_20um(curr_end);
+                    'scan20: for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                break 'scan20;
+                            }
+                            g20.for_each_key((gx20 + dx, gy20 + dy), |(cand_idx, cand_end)| {
+                                if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                    return;
+                                }
+                                if !used[cand_idx] {
+                                    let cand_pt = if cand_end == 0 {
+                                        segments[cand_idx].p0
+                                    } else {
+                                        segments[cand_idx].p1
+                                    };
+                                    let d_x = cand_pt[0] - curr_end[0];
+                                    let d_y = cand_pt[1] - curr_end[1];
+                                    let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                    if dist <= MAX_STITCH_GAP_MM
+                                        && (best_candidate.is_none()
+                                            || dist < best_candidate.unwrap().2)
+                                    {
+                                        best_candidate = Some((cand_idx, cand_end, dist));
+                                    }
+                                }
+                            });
+                        }
+                    }
+
+                    // 2. If not found, search fallback 100um grid in 3x3 neighborhood
+                    if best_candidate.is_none() {
+                        let (gx100, gy100) = to_grid_100um(curr_end);
+                        'scan100: for dx in -1..=1 {
+                            for dy in -1..=1 {
+                                if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                    break 'scan100;
+                                }
+                                g100.for_each_key(
+                                    (gx100 + dx, gy100 + dy),
+                                    |(cand_idx, cand_end)| {
+                                        if best_candidate.map_or(false, |b| b.2 == 0.0) {
+                                            return;
+                                        }
+                                        if !used[cand_idx] {
+                                            let cand_pt = if cand_end == 0 {
+                                                segments[cand_idx].p0
+                                            } else {
+                                                segments[cand_idx].p1
+                                            };
+                                            let d_x = cand_pt[0] - curr_end[0];
+                                            let d_y = cand_pt[1] - curr_end[1];
+                                            let dist = sqrt_f64(d_x * d_x + d_y * d_y);
+                                            if dist <= MAX_STITCH_GAP_MM
+                                                && (best_candidate.is_none()
+                                                    || dist < best_candidate.unwrap().2)
+                                            {
+                                                best_candidate = Some((cand_idx, cand_end, dist));
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+
+                if let Some((next_idx, next_end, _)) = best_candidate {
+                    used[next_idx] = true;
+                    chain.push(curr_end);
+                    curr_end = if next_end == 0 {
+                        segments[next_idx].p1
+                    } else {
+                        segments[next_idx].p0
+                    };
+                } else {
+                    break;
+                }
+            }
+
+            // Loop closure validation
+            let start_pt = chain[0];
+            let d_close_x = curr_end[0] - start_pt[0];
+            let d_close_y = curr_end[1] - start_pt[1];
+            let close_dist = sqrt_f64(d_close_x * d_close_x + d_close_y * d_close_y);
+
+            if close_dist <= MAX_CLOSURE_GAP_MM {
+                chain.push(curr_end);
+            }
+
+            if chain.len() >= 3 {
+                let mut area = PolygonContour2D::compute_signed_area(&chain);
+                let abs_area = if area < 0.0 { -area } else { area };
+                if abs_area >= 1e-4 {
+                    if area < 0.0 {
+                        chain.reverse();
+                        area = abs_area;
+                    }
+                    // Fast micro-chord collinearity decimation for dense STL triangle intersections
+                    if chain.len() > 16 {
+                        let mut decimated = Vec::with_capacity(chain.len() / 4 + 4);
+                        decimated.push(chain[0]);
+                        let mut anchor = chain[0];
+                        for idx in 1..(chain.len() - 1) {
+                            let pt = chain[idx];
+                            let next_pt = chain[idx + 1];
+                            let dx = next_pt[0] - anchor[0];
+                            let dy = next_pt[1] - anchor[1];
+                            let span_sq = dx * dx + dy * dy;
+                            if span_sq > 2.25 {
+                                // Span > 1.5 mm: commit vertex
+                                decimated.push(pt);
+                                anchor = pt;
+                            } else if span_sq > 1e-8 {
+                                // Perpendicular distance of `pt` to chord `anchor -> next_pt`
+                                let px = pt[0] - anchor[0];
+                                let py = pt[1] - anchor[1];
+                                let cross = (px * dy - py * dx).abs();
+                                let perp_sq = (cross * cross) / span_sq;
+                                let dot = px * dx + py * dy;
+                                // Keep vertex if deviation > 8 microns (6.4e-5 mm^2) or reversal
+                                if perp_sq > 6.4e-5 || dot < 0.0 || dot > span_sq {
+                                    decimated.push(pt);
+                                    anchor = pt;
+                                }
+                            }
+                        }
+                        let last_pt = chain[chain.len() - 1];
+                        decimated.push(last_pt);
+                        if decimated.len() >= 3 {
+                            chain = decimated;
+                        }
+                    }
+                    polygons.push(PolygonContour2D {
+                        vertices: chain,
+                        signed_area_mm2: area,
+                    });
+                }
+            }
+        }
+
+        polygons
+    }
+
+    fn contour_bits(c: &[PolygonContour2D]) -> Vec<(Vec<u64>, u64)> {
+        c.iter()
+            .map(|p| {
+                (
+                    p.vertices
+                        .iter()
+                        .map(|v| v[0].to_bits() ^ (v[1].to_bits() << 1))
+                        .collect(),
+                    p.signed_area_mm2.to_bits(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_stitch_squared_selection_matches_reference() {
+        let seg = |x0: f64, y0: f64, x1: f64, y1: f64| LineSegment2D {
+            p0: [x0, y0],
+            p1: [x1, y1],
+        };
+        let mut cases: Vec<Vec<LineSegment2D>> = vec![
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.0, 0.0, 1.0, 1.0),
+                seg(1.0, 1.0, 0.0, 1.0),
+                seg(0.0, 1.0, 0.0, 0.0),
+            ],
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.1, 0.0, 2.1, 0.0),
+                seg(2.1, 0.1, 2.1, 1.0),
+                seg(2.0, 1.0, 1.0, 1.0),
+                seg(0.9, 1.0, 0.0, 1.0),
+            ],
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.3, 0.0, 2.3, 0.0),
+                seg(2.3, 0.0, 2.3, 1.0),
+                seg(2.3, 1.0, 1.3, 1.0),
+                seg(1.3, 1.0, 0.3, 1.0),
+            ],
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.0, 0.0, 1.0, 1.0),
+                seg(1.0, 1.0, 0.0, 1.0),
+                seg(0.0, 1.0, 0.4, 0.0),
+            ],
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.0, 0.0, 1.0, 1.0),
+                seg(1.0, 1.0, 0.0, 1.0),
+                seg(0.0, 1.0, 0.6, 0.0),
+            ],
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.0, 0.0, 2.0, 0.0),
+                seg(1.0, 0.0, 1.0, 1.0),
+            ],
+            vec![
+                seg(1.0, 0.0, 0.0, 0.0),
+                seg(0.0, 0.0, 0.0, 0.0),
+                seg(0.0, 0.0, 0.5, 0.0),
+                seg(0.5, 0.0, 1.0, 0.0),
+                seg(1.0, 0.0, 1.0, 1.0),
+                seg(1.0, 1.0, 0.0, 1.0),
+                seg(0.0, 1.0, 0.0, 0.0),
+            ],
+            vec![
+                seg(0.0, 0.0, 1.0, 0.0),
+                seg(1.0, 0.0, 1.0, 1.0),
+                seg(1.0, 1.0, 0.0, 1.0),
+                seg(0.0, 1.0, 0.0, 0.0),
+                seg(5.0, 5.0, 6.0, 5.0),
+                seg(6.0, 5.0, 6.0, 6.0),
+                seg(6.0, 6.0, 5.0, 6.0),
+                seg(5.0, 6.0, 5.0, 5.0),
+            ],
+        ];
+        let mut state: u64 = 0x9E3779B97F4A7C15;
+        let mut rnd = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _case in 0..24 {
+            let mut segs = Vec::new();
+            let n_loops = 1 + (rnd() % 3) as usize;
+            for _ in 0..n_loops {
+                let cx = (rnd() % 2000) as f64 * 0.01;
+                let cy = (rnd() % 2000) as f64 * 0.01;
+                let n = 3 + (rnd() % 8) as usize;
+                let mut ang = 0.0f64;
+                let mut px = cx;
+                let mut py = cy;
+                for k in 0..n {
+                    let step = 0.2 + (rnd() % 100) as f64 * 0.01;
+                    ang += (rnd() % 100) as f64 * 0.06 - 3.0;
+                    let nx = px + step * ang.cos();
+                    let ny = py + step * ang.sin();
+                    let mut a = [px, py];
+                    let mut b = [nx, ny];
+                    if rnd() % 2 == 0 {
+                        let tmp = a;
+                        a = b;
+                        b = tmp;
+                    }
+                    if rnd() % 7 == 0 {
+                        b[0] += (rnd() % 40) as f64 * 0.01 - 0.2;
+                        b[1] += (rnd() % 40) as f64 * 0.01 - 0.2;
+                    }
+                    segs.push(LineSegment2D { p0: a, p1: b });
+                    if rnd() % 5 == 0 && k + 1 < n {
+                        let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                        segs.pop();
+                        segs.push(LineSegment2D { p0: a, p1: m });
+                        segs.push(LineSegment2D { p0: m, p1: b });
+                    }
+                    if rnd() % 11 == 0 {
+                        segs.push(LineSegment2D { p0: a, p1: a });
+                    }
+                    px = nx;
+                    py = ny;
+                }
+            }
+            if !segs.is_empty() {
+                cases.push(segs);
+            }
+        }
+        for (ci, segs) in cases.iter().enumerate() {
+            for legacy in [false, true] {
+                let new = stitch_segments_inner(segs, legacy);
+                let old = stitch_segments_inner_ref(segs, legacy);
+                assert_eq!(
+                    contour_bits(&new),
+                    contour_bits(&old),
+                    "case {ci} legacy={legacy}: contour divergence (new {} contours, ref {})",
+                    new.len(),
+                    old.len()
+                );
+            }
+        }
     }
 
     #[test]

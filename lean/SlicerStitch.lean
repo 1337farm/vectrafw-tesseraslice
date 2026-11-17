@@ -118,4 +118,49 @@ theorem stitch_argmin_pins :
     ∧ 0 ≤ stitchDistSq (-3) 4 := by
   decide
 
+/- CLAIM-336: squared-distance candidate selection. The Rust scan now
+compares `dist_sq <= MAX_STITCH_GAP_MM * MAX_STITCH_GAP_MM` and
+`dist_sq < best_sq` instead of calling `sqrt_f64` per candidate (same for
+the loop-closure check against `MAX_CLOSURE_GAP_MM²`). sqrt is strictly
+monotone on the non-negatives, so for non-negative values
+`a ≤ b ↔ a² ≤ b²`, `a < b ↔ a² < b²`, and `a = 0 ↔ a² = 0` — every
+comparison decision, hence the first-strict-minimum winner of the fold,
+is unchanged. Model: squared distances in µm², where the gates are exact:
+0.25 mm = 250 µm → 62500 µm², 0.5 mm = 500 µm → 250000 µm². -/
+
+/-- Squaring reflects order on Nat: `a*a ≤ b*b ↔ a ≤ b` (sqrt monotone
+on non-negatives, inverted). -/
+theorem sq_le_iff {a b : Nat} : a * a ≤ b * b ↔ a ≤ b :=
+  Nat.mul_self_le_mul_self_iff
+
+/-- Squaring reflects strict order on Nat. -/
+theorem sq_lt_iff {a b : Nat} : a * a < b * b ↔ a < b :=
+  Nat.mul_self_lt_mul_self_iff
+
+/-- Zero is exactly the zero of the square: `a*a = 0 ↔ a = 0` — the
+`best.2 == 0.0` early-exit test, unchanged in squared form. -/
+theorem sq_eq_zero_iff {a : Nat} : a * a = 0 ↔ a = 0 := by
+  rw [Nat.mul_eq_zero]
+  constructor
+  · rintro (h | h) <;> exact h
+  · intro h; exact Or.inl h
+
+/-- Executable pins: gap gate at the exact boundary (150²+200² = 62500 =
+(250 µm)², included by `≤`), one µm² over (excluded); closure gate
+(300²+400² = 250000 = (500 µm)²); argmin fold over squared distances with
+a boundary candidate winning and a zero candidate preempting everything;
+order-reflection pins. -/
+theorem stitch_sq_pins :
+    stitchDistSq 150 200 = 62500
+    ∧ stitchDistSq 151 200 = 62801
+    ∧ stitchDistSq 300 400 = 250000
+    ∧ stitchDistSq 301 400 = 250601
+    ∧ argminFold (9, 62501) [(7, 62500), (2, 62501), (5, 70000)] = (7, 62500)
+    ∧ argminFold (9, 62500) [(7, 62501), (2, 62500)] = (9, 62500)
+    ∧ argminFold (9, 62500) [(7, 62501), (2, 62499)] = (2, 62499)
+    ∧ argminFold (9, 250001) [(4, 250000), (1, 0), (3, 7)] = (1, 0)
+    ∧ ((150 ≤ 250) = (stitchDistSq 150 0 ≤ stitchDistSq 250 0))
+    ∧ ((7 * 7 = 0) = (7 = 0)) := by
+  decide
+
 end TesseraSliceSpec
