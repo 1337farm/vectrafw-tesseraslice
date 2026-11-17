@@ -1274,3 +1274,12 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-16
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### CLAIM-332 VERIFIED addendum (2026-11-16): hole-free fast path landed, byte-identical .vir
+**Status**: VERIFIED (CLAIM-332 moves CLAIMED -> VERIFIED; original entry untouched per append-only rule)
+**Evidence** (all run 2026-11-16 from repo root, `export PATH=/home/dan/.cargo/bin:$PATH`):
+1. **Lean pins** (`SlicerInfill.lean` §7): `any_empty_tail`, `any_singleton_outer`; `lean` exit 0, zero sorry.
+2. **Rust cut**: `infill_patterns.rs` production site only (test ref at 1888 untouched) — `has_holes` hoisted per call, midpoint/ends/bisect/margin probes skipped when false; identical decisions (empty-hole `any` is constantly false).
+3. **Gates**: `cargo test -p tessera-slicer --lib` 399/0 exit 0; `cargo check -p tessera-slicer` exit 0.
+4. **Byte-identity**: benchy md5 `ea0a39af6b1a737944a750fa61df4703` — exact match to pin.
+**Depends**: CLAIM-328 (banded parity index the cut layers over)
