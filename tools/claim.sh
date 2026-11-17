@@ -12,10 +12,20 @@
 #   claim.sh prospect                                            (next free ID + open ground)
 #   claim.sh help
 #
-# Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
+# Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again)
+#             3 unrecoverable sync failure | 4 committed locally, push pending
+#             (CLAIM_PUSH_MODE=none, or the remote refused credentials)
 set -euo pipefail
 
 MAX_ATTEMPTS="${CLAIM_SYNC_ATTEMPTS:-20}"
+# Push transport: "git" (default) pushes to origin; "none" commits the entry
+# locally and leaves the push to an authenticated transport (credential-less
+# cloud sandboxes, CI). Exit 4 distinguishes "recorded" from "push pending".
+PUSH_MODE="${CLAIM_PUSH_MODE:-git}"
+case "$PUSH_MODE" in
+  git|none) ;;
+  *) echo "claim.sh: CLAIM_PUSH_MODE must be 'git' or 'none' (got '$PUSH_MODE')" >&2; exit 1 ;;
+esac
 LEDGER_REL="docs/development/CLAIMS_LEDGER.md"
 JSONL_REL="claims/claims.jsonl"
 
@@ -37,6 +47,12 @@ need_cli() {
   # Rebuild when missing, older than the source, or built for another
   # architecture (a binary pulled from a different host fails to exec — the
   # binary is host-local; git carries only the source).
+  if ! command -v rustc >/dev/null 2>&1 && [ -x "$root/tools/rust/cargo/bin/rustc" ]; then
+    # Repo-local toolchain from tools/install-rust.sh — works without system Rust.
+    export PATH="$root/tools/rust/cargo/bin:$PATH"
+    export RUSTUP_HOME="${RUSTUP_HOME:-$root/tools/rust/rustup}"
+    export CARGO_HOME="${CARGO_HOME:-$root/tools/rust/cargo}"
+  fi
   if [ ! -x "$cli" ] || [ "$root/tools/claims_cli.rs" -nt "$cli" ] || ! "$cli" help >/dev/null 2>&1; then
     info "building claims_cli (rustc, std-only)"
     (cd "$root/tools" && rustc claims_cli.rs -o claims_cli --edition 2021) || die "failed to build tools/claims_cli"
@@ -73,9 +89,22 @@ sync_branch() {
   root="$(git rev-parse --show-toplevel)"
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [ "$branch" != "HEAD" ] || die "detached HEAD — checkout a branch before staking claims"
+  if [ "$PUSH_MODE" = none ]; then
+    # No credentials expected here: the caller has already synced with their
+    # authenticated transport. A failed fetch is expected, not fatal.
+    GIT_TERMINAL_PROMPT=0 git fetch origin "$branch" 2>/dev/null \
+      || info "CLAIM_PUSH_MODE=none — no authenticated fetch; using the local registry"
+    return 0
+  fi
   # A missing upstream branch is fine (staking on a brand-new task branch);
   # a genuine network failure surfaces at the push, which push_loop handles.
-  git fetch origin "$branch" 2>/dev/null || info "no upstream branch origin/$branch yet — nothing to sync"
+  if ! git fetch origin "$branch" 2>/dev/null; then
+    if git rev-parse --verify -q "origin/$branch" >/dev/null; then
+      info "fetch failed (no credentials?) — syncing against existing origin/$branch"
+    else
+      info "no upstream branch origin/$branch yet — nothing to sync"
+    fi
+  fi
 
   if git rev-parse --verify -q "origin/$branch" >/dev/null; then
     if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
@@ -109,6 +138,13 @@ sync_branch() {
   return 0
 }
 
+# push_needs_credentials <stderr-file> — true when Git could not obtain a
+# username/password/token. Retrying cannot fix this: rebasing and re-pushing
+# would repeat the same failure MAX_ATTEMPTS times.
+push_needs_credentials() {
+  grep -Eqi 'could not read Username|could not read Password|Authentication failed|terminal prompts disabled|Invalid username or password|Permission to .* denied' "$1" 2>/dev/null
+}
+
 # push loop: push, and on failure fetch/rebase/resolve iteratively until clean.
 # Before every retry, check_competitor is run; a non-zero return means YIELD.
 push_loop() {
@@ -126,6 +162,12 @@ push_loop() {
     if git push -u origin HEAD 2>"$err_file"; then
       info "push clean on attempt $attempt — claim recorded at the recorder's office"
       return 0
+    fi
+    if push_needs_credentials "$err_file"; then
+      cat "$err_file" >&2
+      info "push needs credentials this shell does not have — the entry is committed locally"
+      info "push this branch with an authenticated transport, or re-run with CLAIM_PUSH_MODE=none"
+      return 4
     fi
     if [ "$attempt" = "$MAX_ATTEMPTS" ]; then
       cat "$err_file" >&2
@@ -225,6 +267,10 @@ cmd_stake() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: stake $id — $title (CLAIMED)"
+  if [ "$PUSH_MODE" = none ]; then
+    info "$id committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
+    exit 4
+  fi
 
   # Competitor check MUST run against the upstream registry (origin/$branch),
   # never the working tree: after our own append the local ledger always
@@ -278,6 +324,10 @@ cmd_record() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: assay $id — findings addendum"
+  if [ "$PUSH_MODE" = none ]; then
+    info "$id findings committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
+    exit 4
+  fi
 
   check_competitor() { return 1; }
   set +e
@@ -313,8 +363,12 @@ Usage:
   claim.sh help
       This help.
 
-Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
+Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again)
+            3 unrecoverable sync failure | 4 committed locally, push pending
 Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
+             CLAIM_PUSH_MODE=git|none — "none" commits the stake/record locally
+             and skips the push when this host has no Git credentials (exit 4);
+             sync with an authenticated transport first, then push the branch.
 EOF
 }
 

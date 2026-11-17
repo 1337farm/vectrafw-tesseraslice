@@ -128,8 +128,8 @@ prospect (fetch + scan TODO backlog)
 
 | Command | Ritual automated | Exit codes |
 | --- | --- | --- |
-| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
-| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 1 write failure, 3 sync failure |
+| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure, 4 push pending |
+| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 1 write failure, 3 sync failure, 4 push pending |
 | `claim.sh prospect` | next free claim ID + tail of open ground (CLAIMED/BROKEN) | 0 |
 
 Every stake/record also appends to the hash-chained JSONL mirror
@@ -143,6 +143,16 @@ win, re-appends our entry on top, and retries until the push is clean.
 Conflicts outside the registry abort with exit 3 for manual resolution — the
 script never force-pushes and never rewrites others' work. When it reports `YIELD` (exit 2), run
 `claim.sh prospect` and stake different ground.
+
+**Credential-less hosts (cloud sandboxes, credential-less CI).** When Git
+cannot obtain a username/token, `claim.sh` stops at the first authentication
+failure instead of retrying 20 times. `CLAIM_PUSH_MODE=none` skips the push
+altogether: the ledger + JSONL entry is appended and committed, and the command
+exits **4** ("committed locally, push pending"). Exit 4 is **not** success —
+sync the registry and push the branch with the host's authenticated transport
+before treating the claim as recorded. Because such a host cannot fetch
+through plain Git, sync first (for example with the platform's managed Git
+transport) so the ID you stake is free upstream.
 
 **Delivery branch:** run `claim.sh` from a `main` checkout — `git push -u
 origin HEAD` then lands the stake/record directly on the upstream registry
