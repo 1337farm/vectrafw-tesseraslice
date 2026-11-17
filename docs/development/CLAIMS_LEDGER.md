@@ -1299,3 +1299,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/main.rs,crates/vectra-layer-viz/RECOVERY.md,README.md,docs/WORKSPACE_LAYOUT.md
+
+### VERIFICATION: CLAIM-334 on 2026-11-17
+**Note**: VERIFIED + landed on main as 0a0ed37. Changes: crates/vectra-layer-viz/src/main.rs exit-2 stderr now carries the agent playbook (environmental-not-a-defect, checkpoint left at stage rendering, 3 remediation steps: apt install mesa-vulkan-drivers/lavapipe with force_fallback_adapter already requested, VK_ICD_FILENAMES, GPU host; auto-resume semantics) + RECOVERY.md pointer; usage() exit-codes line updated; stale 'GL loader' hint dropped (binary requests Backends::VULKAN only). New RECOVERY.md section 'Exit code 2 — what an agent should do'; README.md failure-modes + docs/WORKSPACE_LAYOUT.md table aligned with doc pointer. Gates (2026-11-17, x86_64 sandbox): cargo check -p vectra-layer-viz exit 0; live no-GPU run of built layer-viz-headless prints the playbook on stderr and exits 2 exactly as documented (help line updated too). Note: rustfmt not installed for this sandbox toolchain — format check not run; edit hand-matched to file style. Docs/error-message-only change; zero slicer behavior diff (git diff --stat: 4 files, +27/-4).
+**Verified**: true
