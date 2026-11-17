@@ -22,6 +22,21 @@ job validates only when its embedded fingerprint matches the checkpoint's
 own `fp` — a checkpoint can never validate a skip for a different render
 intent.
 
+## Exit code 2 — what an agent should do
+
+`layer-viz-headless` exits **2** only when wgpu finds no Vulkan adapter. That
+is an environment property, not a code defect — do not open a defect claim for
+it and do not re-run in a loop hoping it heals. The stderr message carries the
+same playbook:
+
+1. Install a headless-capable Vulkan ICD — `apt install mesa-vulkan-drivers`
+   (lavapipe software Vulkan) is enough; the binary already requests
+   `force_fallback_adapter`, so no real GPU is needed.
+2. Or point `VK_ICD_FILENAMES` at an ICD already on the host.
+3. Or run on a GPU host. No action is lost either way: the checkpoint stays at
+   stage `rendering` and the next successful run resumes automatically
+   (`--no-resume` ignores it).
+
 ## What the module persists
 
 `$LVH_STATE_DIR` (else `~/.local/state/layer-viz-headless`) holds

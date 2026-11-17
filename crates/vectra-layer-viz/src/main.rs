@@ -48,7 +48,7 @@ fn usage(program: &str) -> String {
     format!(
         "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.8] [--out out.ppm] [--w 1280] [--h 720] [--no-resume]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
-         exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (see stderr hint)\n\
+         exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
          resume: checkpoints in $LVH_STATE_DIR or ~/.local/state/layer-viz-headless\n\
          (--no-resume ignores them; corrupt state is quarantined aside, never deleted)"
     )
@@ -258,7 +258,12 @@ fn run() -> i32 {
         Ok(a) => a,
         Err(e) => {
             eprintln!("layer-viz-headless: no GPU adapter available ({e})");
-            eprintln!("hint: install a Vulkan ICD (e.g. mesa-vulkan-drivers) or a GL loader, or run on a host with a GPU");
+            eprintln!(
+                "exit 2 = NO-GPU-ADAPTER: environmental, not a code defect; no output file was written and the checkpoint is left at stage `rendering`."
+            );
+            eprintln!(
+                "agent next steps: (1) install a Vulkan ICD that works headless (e.g. `apt install mesa-vulkan-drivers` for lavapipe software Vulkan -- sufficient, force_fallback_adapter is already requested) and re-run; (2) or point VK_ICD_FILENAMES at an existing ICD; (3) or run on a GPU host -- the next run resumes the checkpoint automatically. Contract + live matrix: crates/vectra-layer-viz/RECOVERY.md"
+            );
             return EXIT_NO_GPU;
         }
     };

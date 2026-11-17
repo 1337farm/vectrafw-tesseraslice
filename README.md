@@ -108,7 +108,10 @@ when the gate is green. Never force-push.
 - wgpu binaries (e.g. `layer-viz-headless`): **0** ok, **1** usage/IO/map
   error, **2** no GPU adapter (stderr hint, no panic). This host has no GPU
   stack, so 2 is the expected outcome here — an environment property, not a
-  bug.
+  bug. The stderr message carries the full agent playbook (install
+  `mesa-vulkan-drivers` / set `VK_ICD_FILENAMES` / move to a GPU host;
+  checkpoint stays at `rendering` and auto-resumes); contract and live
+  matrix: [crates/vectra-layer-viz/RECOVERY.md](crates/vectra-layer-viz/RECOVERY.md).
 - `tools/validate.sh` red → push blocked; fix, or record pre-existing-red
   evidence in the claims ledger.
 - `/tmp/opencode` wiped on reboot → Prusa-dependent e2e tests SKIP (justified,

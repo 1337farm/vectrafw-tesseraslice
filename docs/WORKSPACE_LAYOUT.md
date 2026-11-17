@@ -99,7 +99,7 @@ dependencies between the three efforts; each builds and tests independently.
 
 | Case | Behavior |
 |---|---|
-| wgpu binary, no GPU adapter (always the case on this host) | stderr hint (install `mesa-vulkan-drivers` / a GL loader) + **exit 2**, no panic, no output file |
+| wgpu binary, no GPU adapter (always the case on this host) | stderr hint with the agent playbook (install `mesa-vulkan-drivers` / set `VK_ICD_FILENAMES` / GPU host; checkpoint left at `rendering`, auto-resumes; see `crates/vectra-layer-viz/RECOVERY.md`) + **exit 2**, no panic, no output file |
 | wgpu binary, usage/IO/map error | **exit 1** with stderr message |
 | wgpu binary, success | **exit 0**, PPM written atomically |
 | vts push gate `tools/validate.sh` red | push blocked by pre-push hook; fix or record why pre-existing |
