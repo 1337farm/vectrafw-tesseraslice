@@ -254,12 +254,54 @@ push_loop() {
   done
 }
 
+# print_upstream_status — for credential-less agents (CLAIM_PUSH_MODE=none):
+# show which upstream ref the registry can be checked against, whether local
+# HEAD contains it, and the exact handshake to stake with.
+print_upstream_status() {
+  local branch ref head
+  branch="$(git rev-parse --abbrev-ref HEAD)"
+  head="$(git rev-parse --short HEAD)"
+  echo "--- credential-less handshake (CLAIM_PUSH_MODE=none) ---"
+  if [ -n "${CLAIM_UPSTREAM_REF:-}" ]; then
+    ref="$CLAIM_UPSTREAM_REF"
+    if ! git rev-parse --verify -q "$ref^{commit}" >/dev/null; then
+      echo "  upstream ref:   $ref (UNRESOLVED — not a commit in this repository)"
+      echo "  next:           re-sync with your managed transport, then pass its SHA"
+      return 0
+    fi
+    echo "  upstream ref:   $ref ($(git rev-parse --short "$ref")) — next free there: $(next_free_id "$ref")"
+    if git merge-base --is-ancestor "$ref" HEAD; then
+      echo "  local registry: current (HEAD $head contains $ref)"
+    else
+      echo "  local registry: BEHIND upstream (HEAD $head does not contain $ref)"
+    fi
+    echo "  stake with:     CLAIM_UPSTREAM_REF=$ref bash tools/claim.sh stake <ID> \"...\""
+  elif git rev-parse --verify -q "origin/$branch" >/dev/null; then
+    ref="origin/$branch"
+    echo "  upstream ref:   $ref ($(git rev-parse --short "$ref")) — next free there: $(next_free_id "$ref")"
+    if git merge-base --is-ancestor "$ref" HEAD; then
+      echo "  local registry: current (HEAD $head contains $ref)"
+    else
+      echo "  local registry: BEHIND upstream (HEAD $head does not contain $ref)"
+    fi
+    echo "  stake with:     CLAIM_PUSH_MODE=none bash tools/claim.sh stake <ID> \"...\""
+    echo "                  (or CLAIM_UPSTREAM_REF=$ref to skip the fetch attempt)"
+  else
+    echo "  upstream ref:   unverified — no origin/$branch and no CLAIM_UPSTREAM_REF"
+    echo "  next:           sync with your managed transport, then run:"
+    echo "                  CLAIM_UPSTREAM_REF=FETCH_HEAD bash tools/claim.sh prospect"
+  fi
+}
+
 cmd_prospect() {
   local root cli
   need_repo
   root="$(git rev-parse --show-toplevel)"
   [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
   echo "next free claim ID: $(next_free_id)"
+  if [ "$PUSH_MODE" = none ]; then
+    print_upstream_status
+  fi
   echo "--- open ground (CLAIMED / BROKEN, tail of the registry) ---"
   grep -nE "^### (CLAIM|BROKEN)-" "$root/$LEDGER_REL" | tail -20 || true
 }
@@ -403,7 +445,10 @@ Usage:
 
   claim.sh prospect
       Show the next free claim ID and the tail of open ground
-      (CLAIMED / BROKEN entries).
+      (CLAIMED / BROKEN entries). With CLAIM_PUSH_MODE=none, also prints the
+      credential-less handshake: the upstream ref to pass as
+      CLAIM_UPSTREAM_REF, whether local HEAD contains it (or is behind), the
+      next free ID there, and the exact stake command.
 
   claim.sh help
       This help.
