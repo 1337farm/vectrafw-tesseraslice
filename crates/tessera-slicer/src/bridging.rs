@@ -220,6 +220,10 @@ struct ScanlineCrossingIndex {
     band_slices: Vec<(u32, u32)>,
     /// Flat edge-index array in band order (CSR values).
     band_edges: Vec<u32>,
+    /// CLAIM-337: per-edge c-projection `(c0, c1)` computed once at build;
+    /// the per-scanline query reads this instead of recomputing
+    /// `p[0]*nx + p[1]*ny` per visited edge (identical expression, bit-identical).
+    edge_c: Vec<(f64, f64)>,
 }
 
 impl ScanlineCrossingIndex {
@@ -229,20 +233,28 @@ impl ScanlineCrossingIndex {
     /// current-contour scan uses, and the same reason: they never cross a
     /// scanline at a unique point.
     fn build(prev_parity: &ContourParityIndex<'_>, nx: f64, ny: f64) -> Self {
+        // CLAIM-337: project each edge endpoint onto the scanline normal ONCE;
+        // the min/max pass, the CSR registration pass, and every per-scanline
+        // query (via `edge_c`) read this array instead of recomputing the
+        // identical `p[0]*nx + p[1]*ny` — bit-identical f64, pure memoization.
+        let edge_c: Vec<(f64, f64)> = prev_parity
+            .edges
+            .iter()
+            .map(|(a, b)| (a[0] * nx + a[1] * ny, b[0] * nx + b[1] * ny))
+            .collect();
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for (a, b) in prev_parity.edges.iter() {
-            let c0 = a[0] * nx + a[1] * ny;
-            let c1 = b[0] * nx + b[1] * ny;
+        for &(c0, c1) in &edge_c {
             min_c = min_c.min(c0).min(c1);
             max_c = max_c.max(c0).max(c1);
         }
-        if prev_parity.edges.is_empty() || max_c <= min_c {
+        if edge_c.is_empty() || max_c <= min_c {
             return Self {
                 band_min_c: 0.0,
                 band_h: 1.0,
                 band_slices: Vec::new(),
                 band_edges: Vec::new(),
+                edge_c: Vec::new(),
             };
         }
         // Band height: span/4096 with a 0.10 mm floor. The floor keeps the
@@ -254,10 +266,8 @@ impl ScanlineCrossingIndex {
         let band_count = (((max_c - min_c) / band_h) as usize).saturating_add(2);
         // Two-pass CSR build (counting sort), same as the y-band build.
         let mut counts = alloc::vec![0u32; band_count + 1];
-        let mut spans_reg: Vec<(usize, usize)> = Vec::with_capacity(prev_parity.edges.len());
-        for (a, b) in prev_parity.edges.iter() {
-            let c0 = a[0] * nx + a[1] * ny;
-            let c1 = b[0] * nx + b[1] * ny;
+        let mut spans_reg: Vec<(usize, usize)> = Vec::with_capacity(edge_c.len());
+        for &(c0, c1) in edge_c.iter() {
             if abs_f64(c1 - c0) <= 1e-9 {
                 spans_reg.push((usize::MAX, usize::MAX)); // skipped edge
                 continue;
@@ -292,6 +302,7 @@ impl ScanlineCrossingIndex {
             band_h,
             band_slices,
             band_edges,
+            edge_c,
         }
     }
 
@@ -303,8 +314,8 @@ impl ScanlineCrossingIndex {
     fn push_crossings_on_scanline(
         &self,
         prev_parity: &ContourParityIndex<'_>,
-        nx: f64,
-        ny: f64,
+        _nx: f64,
+        _ny: f64,
         c: f64,
         ux: f64,
         uy: f64,
@@ -320,8 +331,8 @@ impl ScanlineCrossingIndex {
         let (off, len) = self.band_slices[band as usize];
         for &idx in &self.band_edges[off as usize..(off + len) as usize] {
             let (p0, p1) = prev_parity.edges[idx as usize];
-            let c0 = p0[0] * nx + p0[1] * ny;
-            let c1 = p1[0] * nx + p1[1] * ny;
+            // CLAIM-337: hoisted per-edge projection (computed once in build).
+            let (c0, c1) = self.edge_c[idx as usize];
             let denom = c1 - c0;
             if abs_f64(denom) > 1e-9 {
                 let t = (c - c0) / denom;
@@ -614,10 +625,17 @@ impl BridgingPass {
         let nx = -uy;
         let ny = ux;
 
+        // CLAIM-337: per-vertex c-projection `v[0]*nx + v[1]*ny` computed
+        // ONCE, reused by the min/max pass, band registration, and every
+        // scanline edge test below (identical expression -> bit-identical).
+        let cvals: Vec<f64> = current_contour
+            .vertices
+            .iter()
+            .map(|v| v[0] * nx + v[1] * ny)
+            .collect();
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for v in &current_contour.vertices {
-            let c = v[0] * nx + v[1] * ny;
+        for &c in &cvals {
             if c < min_c {
                 min_c = c;
             }
@@ -639,10 +657,10 @@ impl BridgingPass {
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
         let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
         for i in 0..n_verts {
-            let p0 = current_contour.vertices[i];
-            let p1 = current_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
-            let c0 = p0[0] * nx + p0[1] * ny;
-            let c1 = p1[0] * nx + p1[1] * ny;
+            let j = if i + 1 == n_verts { 0 } else { i + 1 };
+            // CLAIM-337: hoisted per-vertex projection.
+            let c0 = cvals[i];
+            let c1 = cvals[j];
             if abs_f64(c1 - c0) <= 1e-9 {
                 continue; // parallel to scanline: never crosses (same guard as before)
             }
@@ -656,17 +674,28 @@ impl BridgingPass {
         }
 
         // LEAN: per-hole c-band edge indices, built once (outside the scanline loop).
-        let hole_bands: Vec<Vec<Vec<u32>>> = holes
+        // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
+        // by the band build and the per-scanline hole edge test (bit-identical).
+        let hole_cvals: Vec<Vec<f64>> = holes
             .iter()
             .map(|hole| {
+                hole.vertices
+                    .iter()
+                    .map(|v| v[0] * nx + v[1] * ny)
+                    .collect()
+            })
+            .collect();
+        let hole_bands: Vec<Vec<Vec<u32>>> = holes
+            .iter()
+            .zip(&hole_cvals)
+            .map(|(hole, hcv)| {
                 let h_verts = hole.vertices.len();
                 let mut hb: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
                 if h_verts >= 3 {
                     for i in 0..h_verts {
-                        let hp0 = hole.vertices[i];
-                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
-                        let hc0 = hp0[0] * nx + hp0[1] * ny;
-                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let j = if i + 1 == h_verts { 0 } else { i + 1 };
+                        let hc0 = hcv[i];
+                        let hc1 = hcv[j];
                         if abs_f64(hc1 - hc0) <= 1e-9 {
                             continue;
                         }
@@ -712,11 +741,13 @@ impl BridgingPass {
             let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
             for &ei in &bands[band] {
                 let i = ei as usize;
+                let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = current_contour.vertices[i];
-                let p1 = current_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+                let p1 = current_contour.vertices[j];
 
-                let c0 = p0[0] * nx + p0[1] * ny;
-                let c1 = p1[0] * nx + p1[1] * ny;
+                // CLAIM-337: hoisted per-vertex projection.
+                let c0 = cvals[i];
+                let c1 = cvals[j];
 
                 let denom = c1 - c0;
                 if abs_f64(denom) > 1e-9 {
@@ -762,7 +793,7 @@ impl BridgingPass {
 
             // Subtract all inner holes from the base intervals
             if !holes.is_empty() && !base_intervals.is_empty() {
-                for (hole, h_bands) in holes.iter().zip(&hole_bands) {
+                for ((hole, h_bands), hcv) in holes.iter().zip(&hole_bands).zip(&hole_cvals) {
                     let h_verts = hole.vertices.len();
                     if h_verts < 3 {
                         continue;
@@ -771,10 +802,12 @@ impl BridgingPass {
                     let hband = (((c - min_c) / band_w) as usize).min(n_bands - 1);
                     for &ei in &h_bands[hband] {
                         let i = ei as usize;
+                        let j = if i + 1 == h_verts { 0 } else { i + 1 };
                         let hp0 = hole.vertices[i];
-                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
-                        let hc0 = hp0[0] * nx + hp0[1] * ny;
-                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hp1 = hole.vertices[j];
+                        // CLAIM-337: hoisted per-vertex projection.
+                        let hc0 = hcv[i];
+                        let hc1 = hcv[j];
                         let hdenom = hc1 - hc0;
                         if abs_f64(hdenom) > 1e-9 {
                             let ht = (c - hc0) / hdenom;
@@ -1496,6 +1529,632 @@ mod tests {
 }
 
 #[cfg(test)]
+mod claim337_ref {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    // CLAIM-337 reference oracle: pre-change ScanlineCrossingIndex +
+    // collect_bridge_spans_inner verbatim from git HEAD (pre-CLAIM-337), which
+    // recompute the c-projection `p[0]*nx + p[1]*ny` per edge in every pass.
+    // The hoisted version must produce bit-identical spans.
+    struct ScanlineCrossingIndexRef {
+        band_min_c: f64,
+        band_h: f64,
+        /// CSR layout, identical shape to the y-band build in
+        /// [`ContourParityIndex::new`]: per-band `(offset, len)` into
+        /// `band_edges`.
+        band_slices: Vec<(u32, u32)>,
+        /// Flat edge-index array in band order (CSR values).
+        band_edges: Vec<u32>,
+    }
+
+    impl ScanlineCrossingIndexRef {
+        /// Builds the c-band CSR over the parity index's edges for the sweep
+        /// angle whose scanline normal is `(nx, ny)` (unit). Edges parallel to
+        /// the scanline (`|c1 - c0| <= 1e-9`) are skipped — the same guard the
+        /// current-contour scan uses, and the same reason: they never cross a
+        /// scanline at a unique point.
+        fn build(prev_parity: &ContourParityIndex<'_>, nx: f64, ny: f64) -> Self {
+            let mut min_c = f64::MAX;
+            let mut max_c = f64::MIN;
+            for (a, b) in prev_parity.edges.iter() {
+                let c0 = a[0] * nx + a[1] * ny;
+                let c1 = b[0] * nx + b[1] * ny;
+                min_c = min_c.min(c0).min(c1);
+                max_c = max_c.max(c0).max(c1);
+            }
+            if prev_parity.edges.is_empty() || max_c <= min_c {
+                return Self {
+                    band_min_c: 0.0,
+                    band_h: 1.0,
+                    band_slices: Vec::new(),
+                    band_edges: Vec::new(),
+                };
+            }
+            // Band height: span/4096 with a 0.10 mm floor. The floor keeps the
+            // registration cost bounded for dense geometry while the CSR query
+            // visits only the band's edges (measured sweep CLAIM-304 for the
+            // y-band analogue; the c-band query is visited once per scanline,
+            // so a narrow floor is cheap here).
+            let band_h = (0.10_f64).max((max_c - min_c) / 4096.0);
+            let band_count = (((max_c - min_c) / band_h) as usize).saturating_add(2);
+            // Two-pass CSR build (counting sort), same as the y-band build.
+            let mut counts = alloc::vec![0u32; band_count + 1];
+            let mut spans_reg: Vec<(usize, usize)> = Vec::with_capacity(prev_parity.edges.len());
+            for (a, b) in prev_parity.edges.iter() {
+                let c0 = a[0] * nx + a[1] * ny;
+                let c1 = b[0] * nx + b[1] * ny;
+                if abs_f64(c1 - c0) <= 1e-9 {
+                    spans_reg.push((usize::MAX, usize::MAX)); // skipped edge
+                    continue;
+                }
+                let lo = (((c0.min(c1) - min_c) / band_h) as isize).max(0) as usize;
+                let hi = ((((c0.max(c1) - min_c) / band_h) as isize).max(0) as usize)
+                    .min(band_count - 1);
+                spans_reg.push((lo, hi));
+                for cnt in counts[lo..=hi].iter_mut() {
+                    *cnt += 1;
+                }
+            }
+            let mut band_slices: Vec<(u32, u32)> = alloc::vec![(0, 0); band_count];
+            let mut total = 0u32;
+            for (band, slot) in band_slices.iter_mut().enumerate() {
+                *slot = (total, counts[band]);
+                total += counts[band];
+            }
+            let mut band_edges: Vec<u32> = alloc::vec![0u32; total as usize];
+            let mut cursor: Vec<u32> = band_slices.iter().map(|(o, _)| *o).collect();
+            for (i, &(lo, hi)) in spans_reg.iter().enumerate() {
+                if lo == usize::MAX {
+                    continue; // parallel edge, never registered
+                }
+                for band in lo..=hi {
+                    band_edges[cursor[band] as usize] = i as u32;
+                    cursor[band] += 1;
+                }
+            }
+            Self {
+                band_min_c: min_c,
+                band_h,
+                band_slices,
+                band_edges,
+            }
+        }
+
+        /// Pushes the (unsorted) crossing s-values of scanline `c` with the
+        /// parity index's edges: for every band edge whose c-span covers `c`,
+        /// intersect and evaluate `s = ix·ux + iy·uy` — the same guarded linear
+        /// form the current-contour scan uses, so the crossing values are the
+        /// chord parameters of the exact line–edge intersections.
+        fn push_crossings_on_scanline(
+            &self,
+            prev_parity: &ContourParityIndex<'_>,
+            nx: f64,
+            ny: f64,
+            c: f64,
+            ux: f64,
+            uy: f64,
+            out: &mut Vec<f64>,
+        ) {
+            if self.band_slices.is_empty() {
+                return;
+            }
+            let band = ((c - self.band_min_c) / self.band_h) as isize;
+            if band < 0 || band as usize >= self.band_slices.len() {
+                return;
+            }
+            let (off, len) = self.band_slices[band as usize];
+            for &idx in &self.band_edges[off as usize..(off + len) as usize] {
+                let (p0, p1) = prev_parity.edges[idx as usize];
+                let c0 = p0[0] * nx + p0[1] * ny;
+                let c1 = p1[0] * nx + p1[1] * ny;
+                let denom = c1 - c0;
+                if abs_f64(denom) > 1e-9 {
+                    let t = (c - c0) / denom;
+                    if (0.0..=1.0).contains(&t) {
+                        let ix = p0[0] + t * (p1[0] - p0[0]);
+                        let iy = p0[1] + t * (p1[1] - p0[1]);
+                        out.push(ix * ux + iy * uy);
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_bridge_spans_inner_ref(
+        min_span_length_mm: f64,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex<'_>,
+        angle_rad: f64,
+        spacing_mm: f64,
+        fast: bool,
+    ) -> Vec<BridgeSpanSegment> {
+        let n_verts = current_contour.vertices.len();
+        if n_verts < 3 || spacing_mm <= 0.05 {
+            return Vec::new();
+        }
+
+        let ux = cos_f32(angle_rad as f32) as f64;
+        let uy = sin_f32(angle_rad as f32) as f64;
+        let nx = -uy;
+        let ny = ux;
+
+        let mut min_c = f64::MAX;
+        let mut max_c = f64::MIN;
+        for v in &current_contour.vertices {
+            let c = v[0] * nx + v[1] * ny;
+            if c < min_c {
+                min_c = c;
+            }
+            if c > max_c {
+                max_c = c;
+            }
+        }
+
+        if max_c <= min_c {
+            return Vec::new();
+        }
+
+        // LEAN: the caller owns the parity index; it is built once per angle
+        // sweep (see `select_optimal_with_spans`) instead of per probe.
+        // LEAN: c-band edge index over the current contour — each scanline only
+        // tests edges whose [c0,c1] span covers c, instead of all n_verts edges.
+        // Band width = spacing_mm; an edge is registered in every band it overlaps.
+        let band_w = spacing_mm.max(1e-6);
+        let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
+        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
+        for i in 0..n_verts {
+            let p0 = current_contour.vertices[i];
+            let p1 = current_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+            let c0 = p0[0] * nx + p0[1] * ny;
+            let c1 = p1[0] * nx + p1[1] * ny;
+            if abs_f64(c1 - c0) <= 1e-9 {
+                continue; // parallel to scanline: never crosses (same guard as before)
+            }
+            let lo = c0.min(c1);
+            let hi = c0.max(c1);
+            let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+            let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+            for b in b0..=b1 {
+                bands[b].push(i as u32);
+            }
+        }
+
+        // LEAN: per-hole c-band edge indices, built once (outside the scanline loop).
+        let hole_bands: Vec<Vec<Vec<u32>>> = holes
+            .iter()
+            .map(|hole| {
+                let h_verts = hole.vertices.len();
+                let mut hb: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
+                if h_verts >= 3 {
+                    for i in 0..h_verts {
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        if abs_f64(hc1 - hc0) <= 1e-9 {
+                            continue;
+                        }
+                        let lo = hc0.min(hc1);
+                        let hi = hc0.max(hc1);
+                        let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                        let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                        for b in b0..=b1 {
+                            hb[b].push(i as u32);
+                        }
+                    }
+                }
+                hb
+            })
+            .collect();
+
+        // CLAIM-311: general-angle sorted-crossing fast path. For non-zero
+        // sweep angles the +X-ray parity query set varies per sample, but the
+        // even-odd inside test is ray-direction-invariant at generic points:
+        // casting the ray along the chord direction +u makes the crossing set
+        // a per-scanline constant (the line c intersects each prev edge at a
+        // fixed s), collected once per scanline from a c-band CSR over the
+        // parity index's edges (Lean `toggle_band_covered` — the band visit
+        // set is a superset of the toggling set) and answered per sample with
+        // the SAME monotone pointer walk already proven correct for CLAIM-309
+        // (Lean `walkLe_count_gt` / `walk_parity_correct` — strict-greater
+        // parity is order-invariant, `parityGt_perm`). Angle 0 keeps its
+        // dedicated path (bit-exact pinned: different crossing arithmetic);
+        // `fast = false` keeps the legacy per-sample band scan verbatim.
+        let scan_xing = if fast && uy != 0.0 {
+            Some(ScanlineCrossingIndexRef::build(prev_parity, nx, ny))
+        } else {
+            None
+        };
+
+        let mut spans = Vec::new();
+        let mut c = min_c + 0.5 * spacing_mm;
+        let sample_step = (spacing_mm * 0.5).max(0.10);
+
+        while c < max_c {
+            let mut s_hits = Vec::new();
+
+            let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
+            for &ei in &bands[band] {
+                let i = ei as usize;
+                let p0 = current_contour.vertices[i];
+                let p1 = current_contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+
+                let c0 = p0[0] * nx + p0[1] * ny;
+                let c1 = p1[0] * nx + p1[1] * ny;
+
+                let denom = c1 - c0;
+                if abs_f64(denom) > 1e-9 {
+                    let t = (c - c0) / denom;
+                    if (0.0..=1.0).contains(&t) {
+                        let ix = p0[0] + t * (p1[0] - p0[0]);
+                        let iy = p0[1] + t * (p1[1] - p0[1]);
+                        s_hits.push(ix * ux + iy * uy);
+                    }
+                }
+            }
+
+            // LEAN: sort + O(k) sliding-window dedup. Exact same semantics as
+            // the old `s_hits.iter().any(|prev| (prev-s).abs() < 1e-4)` filter
+            // applied during collection (after sorting, prev <= s, so only
+            // kept hits in (s-1e-4, s) matter). Must run BEFORE the parity
+            // check, exactly like the original inline dedup did.
+            s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            {
+                let mut kept: Vec<f64> = Vec::with_capacity(s_hits.len());
+                let mut w0 = 0usize;
+                for &s in &s_hits {
+                    while w0 < kept.len() && kept[w0] <= s - 1e-4 {
+                        w0 += 1;
+                    }
+                    if w0 < kept.len() {
+                        continue; // within 1e-4 of an earlier kept hit
+                    }
+                    kept.push(s);
+                }
+                s_hits = kept;
+            }
+
+            if s_hits.len() % 2 != 0 {
+                c += spacing_mm;
+                continue;
+            }
+
+            let mut base_intervals = Vec::with_capacity(s_hits.len() / 2);
+            for pair in s_hits.as_chunks::<2>().0 {
+                base_intervals.push((pair[0], pair[1]));
+            }
+
+            // Subtract all inner holes from the base intervals
+            if !holes.is_empty() && !base_intervals.is_empty() {
+                for (hole, h_bands) in holes.iter().zip(&hole_bands) {
+                    let h_verts = hole.vertices.len();
+                    if h_verts < 3 {
+                        continue;
+                    }
+                    let mut hole_s_hits = Vec::new();
+                    let hband = (((c - min_c) / band_w) as usize).min(n_bands - 1);
+                    for &ei in &h_bands[hband] {
+                        let i = ei as usize;
+                        let hp0 = hole.vertices[i];
+                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
+                        let hc0 = hp0[0] * nx + hp0[1] * ny;
+                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hdenom = hc1 - hc0;
+                        if abs_f64(hdenom) > 1e-9 {
+                            let ht = (c - hc0) / hdenom;
+                            if (0.0..=1.0).contains(&ht) {
+                                let hix = hp0[0] + ht * (hp1[0] - hp0[0]);
+                                let hiy = hp0[1] + ht * (hp1[1] - hp0[1]);
+                                hole_s_hits.push(hix * ux + hiy * uy);
+                            }
+                        }
+                    }
+                    hole_s_hits
+                        .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    {
+                        let mut kept: Vec<f64> = Vec::with_capacity(hole_s_hits.len());
+                        let mut w0 = 0usize;
+                        for &s in &hole_s_hits {
+                            while w0 < kept.len() && kept[w0] <= s - 1e-4 {
+                                w0 += 1;
+                            }
+                            if w0 < kept.len() {
+                                continue;
+                            }
+                            kept.push(s);
+                        }
+                        hole_s_hits = kept;
+                    }
+                    if hole_s_hits.len() % 2 != 0 {
+                        continue;
+                    }
+
+                    let mut next_intervals = Vec::new();
+                    for &(int_s0, int_s1) in &base_intervals {
+                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        for h_pair in hole_s_hits.as_chunks::<2>().0 {
+                            let hs0 = h_pair[0];
+                            let hs1 = h_pair[1];
+                            let mut split = Vec::new();
+                            for &(cs0, cs1) in &current_sub {
+                                if hs1 <= cs0 || hs0 >= cs1 {
+                                    split.push((cs0, cs1));
+                                } else {
+                                    if hs0 > cs0 + 0.05 {
+                                        split.push((cs0, hs0));
+                                    }
+                                    if hs1 < cs1 - 0.05 {
+                                        split.push((hs1, cs1));
+                                    }
+                                }
+                            }
+                            current_sub = split;
+                        }
+                        next_intervals.extend(current_sub);
+                    }
+                    base_intervals = next_intervals;
+                }
+            }
+
+            // CLAIM-309: angle-0 sorted-crossing fast path. For `uy == 0.0`
+            // (exactly the angle-0.0 candidate; `sin_f32(0.0) == 0.0` exact)
+            // the query height `py = c*ny + s*uy` equals `c` bit-exactly for
+            // every sample, so the even-odd crossing set is a per-chord
+            // constant: build + sort it ONCE here and answer each sample with
+            // an O(1) amortized pointer walk instead of a full band scan.
+            // Bit-exact equivalence: the crossing values are the same
+            // expressions `point_in_solid_parity` evaluates, parity is
+            // order-invariant (Lean `parityGt_perm`), and on the ascending
+            // list `(m - ptr) % 2` is exactly the strict-greater count
+            // (Lean `walk_parity_correct`). Other angles keep the original
+            // per-sample band scan (`py` varies along the chord there).
+            let angle0 = fast && uy == 0.0 && !base_intervals.is_empty();
+            let general_fast = fast && uy != 0.0 && !base_intervals.is_empty();
+            let mut crossings: Vec<f64> = Vec::new();
+            let mut m_cross = 0usize;
+            if angle0 {
+                prev_parity.push_crossings_at_y(c, &mut crossings);
+                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                m_cross = crossings.len();
+            } else if general_fast {
+                scan_xing
+                    .as_ref()
+                    .expect("scan_xing built whenever fast && uy != 0")
+                    .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, &mut crossings);
+                crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                m_cross = crossings.len();
+            }
+
+            for &(s0, s1) in &base_intervals {
+                let chord_len = s1 - s0;
+                if chord_len < min_span_length_mm {
+                    continue;
+                }
+
+                // Sample chord to detect bridge intervals.
+                // CLAIM-304 (design-doc Q5 fallback): the sample step is
+                // DOUBLED from `spacing_mm * 0.5` to `spacing_mm`. A coarser
+                // lattice detects each solid-to-air transition at most one
+                // step late per side, so spans overestimate by <= 2*step and
+                // stay anchored deeper in solid; the sag penalty
+                // (delta proportional to L^4) is bounded by that
+                // overestimate. Halves the ~8.9M parity queries per benchy
+                // slice. Output change is documented + re-pinned (new md5 in
+                // CLAIMS_LEDGER CLAIM-304).
+                let sample_step = sample_step * 2.0;
+                let num_samples = (chord_len / sample_step).max(2.0) as usize;
+                let ds = chord_len / (num_samples as f64);
+
+                let mut in_void = false;
+                let mut void_start_s = s0;
+                // Pointer into the sorted crossing list; reset per interval
+                // (intervals are disjoint, so the reset costs O(m) and makes
+                // the walk's monotonicity requirement local and trivial).
+                let mut ptr = 0usize;
+
+                for step in 0..=num_samples {
+                    let s_curr = (s0 + (step as f64) * ds).min(s1);
+                    let pt = [c * nx + s_curr * ux, c * ny + s_curr * uy];
+
+                    let supported = if angle0 {
+                        // Same px the parity path would use; along angle-0
+                        // chords py == c bit-exactly, so the crossing list
+                        // built above at height c is the exact candidate set.
+                        let px = pt[0];
+                        while ptr < m_cross && crossings[ptr] <= px {
+                            ptr += 1;
+                        }
+                        (m_cross - ptr) % 2 == 1
+                    } else if general_fast {
+                        // CLAIM-311: ray along +u from the sample — crossings
+                        // of the scanline with s' > s_curr decide the even-odd
+                        // verdict (generic points; Lean `walk_parity_correct`
+                        // on the sorted s-parameterized list).
+                        while ptr < m_cross && crossings[ptr] <= s_curr {
+                            ptr += 1;
+                        }
+                        (m_cross - ptr) % 2 == 1
+                    } else {
+                        prev_parity.point_in_solid_parity(pt)
+                    };
+
+                    if !supported && !in_void {
+                        in_void = true;
+                        void_start_s = s_curr;
+                    } else if supported && in_void {
+                        in_void = false;
+                        let span_len = s_curr - void_start_s;
+                        if span_len >= min_span_length_mm
+                            && void_start_s > s0 + 0.05
+                            && s_curr < s1 - 0.05
+                        {
+                            let p_start = [c * nx + void_start_s * ux, c * ny + void_start_s * uy];
+                            let p_end = [c * nx + s_curr * ux, c * ny + s_curr * uy];
+                            spans.push(BridgeSpanSegment {
+                                p0: p_start,
+                                p1: p_end,
+                                s0: void_start_s,
+                                s1: s_curr,
+                                chord_s0: s0,
+                                chord_s1: s1,
+                                c,
+                                ux,
+                                uy,
+                                nx,
+                                ny,
+                            });
+                        }
+                    }
+                }
+            }
+
+            c += spacing_mm;
+        }
+
+        spans
+    }
+
+    fn spans_bits(
+        spans: &[BridgeSpanSegment],
+    ) -> Vec<(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64)> {
+        spans
+            .iter()
+            .map(|s| {
+                (
+                    s.p0[0].to_bits(),
+                    s.p0[1].to_bits(),
+                    s.p1[0].to_bits(),
+                    s.p1[1].to_bits(),
+                    s.s0.to_bits(),
+                    s.s1.to_bits(),
+                    s.chord_s0.to_bits(),
+                    s.chord_s1.to_bits(),
+                    s.c.to_bits(),
+                    s.ux.to_bits(),
+                    s.uy.to_bits(),
+                    0u64 ^ (s.nx.to_bits() as u64) ^ (s.ny.to_bits() as u64),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_bridge_choist_matches_reference() {
+        let mut seed: u64 = 0xDEAD_BEEF_CAFE_F00D;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| PolygonContour2D {
+            vertices: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            signed_area_mm2: (x1 - x0) * (y1 - y0),
+        };
+        let pass = BridgingPass::new(BridgeConfig::new_default());
+        let angles = [
+            0.0,
+            core::f64::consts::PI * 0.25,
+            core::f64::consts::PI * 0.5,
+            core::f64::consts::PI * 0.75,
+        ];
+
+        // hand-built: square with a hole over a solid previous layer (bridge void)
+        let current = rect(2.0, 2.0, 12.0, 12.0);
+        let hole = rect(5.0, 5.0, 9.0, 9.0);
+        let prev_solid = vec![rect(0.0, 0.0, 14.0, 4.0)]; // support only below y=4
+        let mut cases: Vec<(
+            PolygonContour2D,
+            Vec<PolygonContour2D>,
+            Vec<PolygonContour2D>,
+        )> = vec![
+            (current.clone(), vec![hole.clone()], prev_solid.clone()),
+            (rect(0.0, 0.0, 20.0, 3.0), vec![], prev_solid.clone()),
+            (
+                rect(0.0, 0.0, 20.0, 20.0),
+                vec![rect(4.0, 4.0, 16.0, 16.0), rect(6.0, 6.0, 8.0, 8.0)],
+                vec![rect(0.0, 0.0, 20.0, 20.0)],
+            ),
+        ];
+        // randomized: jagged current contour, random holes, random prev layer
+        for _case in 0..20 {
+            let cx0 = (rnd() % 40) as f64 * 0.25;
+            let cy0 = (rnd() % 40) as f64 * 0.25;
+            let n = 6 + (rnd() % 10) as usize;
+            let mut verts = Vec::new();
+            for k in 0..n {
+                let a = 2.0 * core::f64::consts::PI * (k as f64) / (n as f64);
+                let r = 4.0 + (rnd() % 40) as f64 * 0.1;
+                verts.push([cx0 + r * a.cos(), cy0 + r * a.sin()]);
+            }
+            let area = PolygonContour2D::compute_signed_area(&verts);
+            let cur = PolygonContour2D {
+                vertices: verts,
+                signed_area_mm2: area,
+            };
+            let mut holes = Vec::new();
+            for _ in 0..(rnd() % 3) {
+                let hx = cx0 + (rnd() % 30) as f64 * 0.1;
+                let hy = cy0 + (rnd() % 30) as f64 * 0.1;
+                holes.push(rect(
+                    hx,
+                    hy,
+                    hx + 1.0 + (rnd() % 20) as f64 * 0.1,
+                    hy + 1.0 + (rnd() % 20) as f64 * 0.1,
+                ));
+            }
+            let mut prev = Vec::new();
+            for _ in 0..(1 + rnd() % 2) {
+                let px = (rnd() % 40) as f64 * 0.25;
+                let py = (rnd() % 40) as f64 * 0.25;
+                prev.push(rect(
+                    px,
+                    py,
+                    px + 3.0 + (rnd() % 40) as f64 * 0.25,
+                    py + 3.0 + (rnd() % 40) as f64 * 0.25,
+                ));
+            }
+            cases.push((cur, holes, prev));
+        }
+
+        for (ci, (cur, holes, prev)) in cases.iter().enumerate() {
+            let prev_parity = ContourParityIndex::new(prev);
+            for &angle in &angles {
+                for fast in [true, false] {
+                    let spacing = 0.4;
+                    let new = pass.collect_bridge_spans_inner(
+                        cur,
+                        holes,
+                        &prev_parity,
+                        angle,
+                        spacing,
+                        fast,
+                    );
+                    let old = collect_bridge_spans_inner_ref(
+                        pass.config.min_span_length_mm,
+                        cur,
+                        holes,
+                        &prev_parity,
+                        angle,
+                        spacing,
+                        fast,
+                    );
+                    assert_eq!(
+                        spans_bits(&new),
+                        spans_bits(&old),
+                        "case {ci} angle {angle} fast {fast}: span divergence (new {} vs ref {})",
+                        new.len(),
+                        old.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
 mod tests_extra {
     use super::*;
     use alloc::vec;

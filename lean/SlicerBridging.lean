@@ -325,4 +325,43 @@ theorem general_angle_band_pins :
     ∧ (([1, 4, 9] : List Int).length - walkLe [1, 4, 9] 0) % 2 == 1 := by
   decide
 
+/- CLAIM-337: hoisted c-projection memoization. The Rust code projects every
+vertex/edge endpoint onto the scanline normal (`c = p[0]*nx + p[1]*ny`) ONCE
+into an array and reads it back in the min/max pass, the CSR band
+registration, and every per-scanline edge test, instead of recomputing the
+identical expression each time. The model: `cproj` maps the vertex list; a
+`List.map` lookup returns exactly the direct evaluation of the projection at
+that index — so every read site sees the same value the recomputation would
+produce. -/
+
+/-- The c-projection of a 2D point onto a unit normal, in the Int model. -/
+def cproj (nx ny : Int) (p : Int × Int) : Int := p.1 * nx + p.2 * ny
+
+/-- MEMOIZATION LEMMA: reading the hoisted projection array at index `i`
+equals evaluating the projection directly on the vertex — the value every
+pre-hoist recomputation produced. -/
+theorem cproj_lookup : ∀ (xs : List (Int × Int)) (f : Int × Int → Int) (i : Nat),
+    (xs.map f)[i]? = (xs[i]?.map f) :=
+  fun _ _ _ => List.getElem?_map
+
+/-- COROLLARY: at a valid index the hoisted array holds exactly the direct
+projection of the vertex — the value every pre-hoist recomputation produced. -/
+theorem cproj_lookup_valid : ∀ (nx ny : Int) (verts : List (Int × Int)) (i : Nat)
+    (hi : i < verts.length),
+    (verts.map (cproj nx ny))[i]? = some (cproj nx ny (verts.get ⟨i, hi⟩)) := by
+  intro nx ny verts i hi
+  rw [cproj_lookup, List.getElem?_eq_getElem hi]
+  rfl
+
+/-- Executable pins: the hoisted array over a concrete lattice equals the
+direct per-vertex evaluation at every read site, including the wrap-around
+edge (last vertex -> first) the closed-contour band registration uses. -/
+theorem cproj_hoist_pins :
+    ([(1, 2), (3, 4), (5, 6)].map (cproj 3 5)) = [13, 29, 45]
+    ∧ ([(1, 2), (3, 4), (5, 6)].map (cproj 3 5))[2]? = some (cproj 3 5 (5, 6))
+    ∧ ([(0, 0), (10, 0), (10, 10), (0, 10)].map (cproj (-1) 0)) = [0, -10, -10, 0]
+    ∧ ([(7, 1), (2, 9)].map (cproj 2 (-3)))[0]? = some 11
+    ∧ ([(7, 1), (2, 9)].map (cproj 2 (-3)))[1]? = some (cproj 2 (-3) (2, 9)) := by
+  decide
+
 end TesseraSliceSpec
