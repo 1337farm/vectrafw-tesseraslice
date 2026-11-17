@@ -380,11 +380,18 @@ impl MultiPatternInfillGenerator {
         let nx = -uy;
         let ny = ux;
 
-        // Compute coordinate bounds along the normal vector n
+        // Compute coordinate bounds along the normal vector n.
+        // CLAIM-338: per-vertex c-projection `v[0]*nx + v[1]*ny` computed ONCE,
+        // reused by the min/max pass, the edge_bands build, and every per-scanline
+        // band edge test below (identical expression -> bit-identical f64).
+        let cvals: Vec<f64> = contour
+            .vertices
+            .iter()
+            .map(|v| v[0] * nx + v[1] * ny)
+            .collect();
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for v in &contour.vertices {
-            let c = v[0] * nx + v[1] * ny;
+        for &c in &cvals {
             if c < min_c {
                 min_c = c;
             }
@@ -413,10 +420,10 @@ impl MultiPatternInfillGenerator {
         let n_scan = ceil_f64((max_c - start_c) / spacing_mm).max(0.0) as usize + 1;
         let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
         for i in 0..n_verts {
-            let p0 = contour.vertices[i];
-            let p1 = contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
-            let c0 = p0[0] * nx + p0[1] * ny;
-            let c1 = p1[0] * nx + p1[1] * ny;
+            let j = if i + 1 == n_verts { 0 } else { i + 1 };
+            // CLAIM-338: hoisted per-vertex projection.
+            let c0 = cvals[i];
+            let c1 = cvals[j];
             let clo = c0.min(c1);
             let chi = c0.max(c1);
             let k_lo = ceil_f64((clo - start_c) / spacing_mm).max(0.0) as usize;
@@ -462,17 +469,30 @@ impl MultiPatternInfillGenerator {
             .iter()
             .map(|hole| build_scanline_bands(&hole.vertices, nx, ny, start_c, spacing_mm, n_scan))
             .collect();
+        // CLAIM-338: per-hole per-vertex c-projection hoisted once, reused by the
+        // per-scanline hole edge test (bit-identical).
+        let hole_cvals: Vec<Vec<f64>> = holes
+            .iter()
+            .map(|hole| {
+                hole.vertices
+                    .iter()
+                    .map(|v| v[0] * nx + v[1] * ny)
+                    .collect()
+            })
+            .collect();
 
         while c < max_c {
             // Find all intersections of line (x*nx + y*ny = c) with polygon edges
             let mut s_hits = Vec::new();
 
             for &i in &edge_bands[line_idx.min(n_scan - 1)] {
+                let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = contour.vertices[i];
-                let p1 = contour.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+                let p1 = contour.vertices[j];
 
-                let c0 = p0[0] * nx + p0[1] * ny;
-                let c1 = p1[0] * nx + p1[1] * ny;
+                // CLAIM-338: hoisted per-vertex projection.
+                let c0 = cvals[i];
+                let c1 = cvals[j];
 
                 let denom = c1 - c0;
                 if denom.abs() > 1e-9 {
@@ -532,12 +552,15 @@ impl MultiPatternInfillGenerator {
                     // (superset of the predicate-true edges; exact t-test below).
                     let k = line_idx.min(n_scan - 1);
                     let (off, idx) = &hole_bands[hole_idx];
+                    let hcv = &hole_cvals[hole_idx];
                     for &i in &idx[off[k] as usize..off[k + 1] as usize] {
                         let i = i as usize;
+                        let j = if i + 1 == h_verts { 0 } else { i + 1 };
                         let hp0 = hole.vertices[i];
-                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
-                        let hc0 = hp0[0] * nx + hp0[1] * ny;
-                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hp1 = hole.vertices[j];
+                        // CLAIM-338: hoisted per-vertex projection.
+                        let hc0 = hcv[i];
+                        let hc1 = hcv[j];
                         let hdenom = hc1 - hc0;
                         if hdenom.abs() > 1e-9 {
                             let ht = (c - hc0) / hdenom;

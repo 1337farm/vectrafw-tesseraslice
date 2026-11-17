@@ -323,4 +323,33 @@ theorem any_singleton_outer (outer : List Int) :
   simp
 
 
+/- CLAIM-338: hoisted c-projection memoization in the scanline sweep
+(`generate_parallel_scanlines_with_holes`, infill_patterns.rs). The
+per-vertex projection `c = v[0]*nx + v[1]*ny` was recomputed per edge in the
+min/max pass, the edge-band build, and every per-scanline band edge test
+(and per hole edge likewise); now it is computed once per contour/hole and
+read back. Model: `List.map` of the projection over the vertex list — a
+lookup in the mapped array returns exactly the direct evaluation
+(`List.getElem?_map`), so every read site sees the bit-identical value. -/
+
+/-- The c-projection of a 2D point onto a unit normal, in the Int model. -/
+def cprojI (nx ny : Int) (p : Int × Int) : Int := p.1 * nx + p.2 * ny
+
+/-- MEMOIZATION LEMMA: reading the hoisted projection array at index `i`
+equals the direct per-vertex evaluation. -/
+theorem cproj_lookup_infill : ∀ (xs : List (Int × Int)) (f : Int × Int → Int) (i : Nat),
+    (xs.map f)[i]? = (xs[i]?.map f) :=
+  fun _ _ _ => List.getElem?_map
+
+/-- Executable pins: the hoisted array over concrete vertex lattices equals
+the direct projection at each read site, including wrap-around (closed
+contour: last edge joins back to vertex 0). -/
+theorem cproj_hoist_pins_infill :
+    ([(1, 2), (3, 4), (5, 6)].map (cprojI 3 5)) = [13, 29, 45]
+    ∧ ([(1, 2), (3, 4), (5, 6)].map (cprojI 3 5))[2]? = some (cprojI 3 5 (5, 6))
+    ∧ ([(0, 0), (10, 0), (10, 10), (0, 10)].map (cprojI 0 1)) = [0, 0, 10, 10]
+    ∧ ([(0, 0), (10, 0), (10, 10), (0, 10)].map (cprojI 0 1))[0]? = some (cprojI 0 1 (0, 0))
+    ∧ ([(7, 1), (2, 9)].map (cprojI 2 (-3)))[1]? = some (cprojI 2 (-3) (2, 9)) := by
+  decide
+
 end TesseraSliceSpec

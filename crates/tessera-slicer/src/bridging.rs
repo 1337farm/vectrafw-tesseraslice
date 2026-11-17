@@ -1531,7 +1531,6 @@ mod tests {
 #[cfg(test)]
 mod claim337_ref {
     use super::*;
-    use alloc::vec;
     use alloc::vec::Vec;
 
     // CLAIM-337 reference oracle: pre-change ScanlineCrossingIndex +
