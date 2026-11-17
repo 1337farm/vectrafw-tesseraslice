@@ -860,6 +860,24 @@ pub fn coalesce_bead_knots_adaptive(
         }
     };
 
+    // CLAIM-334: precompute the per-vertex tangents and per-segment lengths
+    // once per bead. Both closures are pure functions of `bead`, so indexing
+    // these arrays yields bit-identical f32 values to calling the closures at
+    // each use site; the old code recomputed `get_tangent(start)` for every
+    // candidate and both tangents plus every `dist_pt` per (start, cand)
+    // pair.
+    let pt3 = |i: usize| -> [f32; 3] {
+        [
+            bead.vertices[i].x as f32,
+            bead.vertices[i].y as f32,
+            bead.vertices[i].z as f32,
+        ]
+    };
+    let seg_lens: Vec<f32> = (0..n.saturating_sub(1))
+        .map(|i| dist_pt(pt3(i), pt3(i + 1)))
+        .collect();
+    let tangents: Vec<[f32; 3]> = (0..n).map(get_tangent).collect();
+
     let mut knots = Vec::new();
     knots.push(0);
     let mut start = 0;
@@ -869,6 +887,9 @@ pub fn coalesce_bead_knots_adaptive(
         let mut cum_arc = 0.0f32;
         let mut cum_turn = 0.0f32;
         let mut prev_dir: Option<[f32; 3]> = None;
+        // CLAIM-334: hoisted out of the cand loop — `get_tangent(start)` is
+        // loop-invariant (old code recomputed it per candidate).
+        let t_start = tangents[start];
 
         let p_start = [
             bead.vertices[start].x as f32,
@@ -888,7 +909,10 @@ pub fn coalesce_bead_knots_adaptive(
                 bead.vertices[cand].y as f32,
                 bead.vertices[cand].z as f32,
             ];
-            let seg_len = dist_pt(p_prev, p_curr);
+            // CLAIM-334: precomputed segment length (identical f32 value to
+            // `dist_pt(p_prev, p_curr)`); `cum_arc` keeps the same
+            // left-to-right accumulation order as before.
+            let seg_len = seg_lens[cand - 1];
             cum_arc += seg_len;
 
             if (cand - start > 24 || cum_arc > max_span_mm) && cand > start + 1 {
@@ -931,21 +955,20 @@ pub fn coalesce_bead_knots_adaptive(
                 + chord_vec[2] * chord_vec[2];
 
             if cand > start + 1 {
-                let t_start = get_tangent(start);
-                let t_cand = get_tangent(cand);
+                // CLAIM-334: indexed precomputed tangents (bit-identical to
+                // `get_tangent(start)` / `get_tangent(cand)`).
+                let t_cand = tangents[cand];
+                // Per-candidate running arc sum, reset per cand exactly like
+                // the old code; accumulates precomputed `seg_lens[r - 1]` in
+                // the same left-to-right order as the old `dist_pt` calls.
                 let mut partial_arc = 0.0f32;
                 for r in (start + 1)..cand {
-                    let pr_prev = [
-                        bead.vertices[r - 1].x as f32,
-                        bead.vertices[r - 1].y as f32,
-                        bead.vertices[r - 1].z as f32,
-                    ];
                     let pr = [
                         bead.vertices[r].x as f32,
                         bead.vertices[r].y as f32,
                         bead.vertices[r].z as f32,
                     ];
-                    partial_arc += dist_pt(pr_prev, pr);
+                    partial_arc += seg_lens[r - 1];
 
                     // CLAIM-317 baremetal: squared-distance comparisons. `sqrt`
                     // is monotone on non-negatives, so `dist > tol` decides
@@ -2292,6 +2315,358 @@ mod tests {
         ];
         let polys = stitch_segments_topological_fixed_point(&segs);
         let _ = polys;
+    }
+
+    /// CLAIM-334 reference oracle: the pre-change `coalesce_bead_knots_adaptive`
+    /// verbatim from git HEAD, used to prove the precomputed-tangent/seg-len
+    /// rewrite yields bit-identical knot indices.
+    fn coalesce_bead_knots_adaptive_ref(
+        bead: &VariableWidthBead,
+        chord_tol_mm: f32,
+        width_tol_mm: f32,
+        max_span_mm: f32,
+    ) -> Vec<usize> {
+        let n = bead.vertices.len();
+        if n <= 2 {
+            return (0..n).collect();
+        }
+
+        let dist_pt = |p: [f32; 3], q: [f32; 3]| -> f32 {
+            let dx = q[0] - p[0];
+            let dy = q[1] - p[1];
+            let dz = q[2] - p[2];
+            sqrt_f32(dx * dx + dy * dy + dz * dz)
+        };
+
+        let get_tangent = |idx: usize| -> [f32; 3] {
+            let p_curr = [
+                bead.vertices[idx].x as f32,
+                bead.vertices[idx].y as f32,
+                bead.vertices[idx].z as f32,
+            ];
+            let p_prev = if idx > 0 {
+                [
+                    bead.vertices[idx - 1].x as f32,
+                    bead.vertices[idx - 1].y as f32,
+                    bead.vertices[idx - 1].z as f32,
+                ]
+            } else if bead.is_closed_loop && n >= 3 {
+                [
+                    bead.vertices[n - 2].x as f32,
+                    bead.vertices[n - 2].y as f32,
+                    bead.vertices[n - 2].z as f32,
+                ]
+            } else {
+                p_curr
+            };
+            let p_next = if idx + 1 < n {
+                [
+                    bead.vertices[idx + 1].x as f32,
+                    bead.vertices[idx + 1].y as f32,
+                    bead.vertices[idx + 1].z as f32,
+                ]
+            } else if bead.is_closed_loop && n >= 3 {
+                [
+                    bead.vertices[1].x as f32,
+                    bead.vertices[1].y as f32,
+                    bead.vertices[1].z as f32,
+                ]
+            } else {
+                p_curr
+            };
+            let d_prev = [
+                p_curr[0] - p_prev[0],
+                p_curr[1] - p_prev[1],
+                p_curr[2] - p_prev[2],
+            ];
+            let d_next = [
+                p_next[0] - p_curr[0],
+                p_next[1] - p_curr[1],
+                p_next[2] - p_curr[2],
+            ];
+            let l_prev =
+                sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
+            let l_next =
+                sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
+            let u_prev = if l_prev > 1e-6 {
+                [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev]
+            } else {
+                [0.0, 0.0, 0.0]
+            };
+            let u_next = if l_next > 1e-6 {
+                [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next]
+            } else {
+                [0.0, 0.0, 0.0]
+            };
+            let t = if l_prev > 1e-6 && l_next > 1e-6 {
+                [
+                    0.5 * (u_prev[0] + u_next[0]),
+                    0.5 * (u_prev[1] + u_next[1]),
+                    0.5 * (u_prev[2] + u_next[2]),
+                ]
+            } else if l_next > 1e-6 {
+                u_next
+            } else {
+                u_prev
+            };
+            let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            if lt > 1e-4 {
+                [t[0] / lt, t[1] / lt, t[2] / lt]
+            } else {
+                [0.0, 0.0, 0.0]
+            }
+        };
+
+        let mut knots = Vec::new();
+        knots.push(0);
+        let mut start = 0;
+
+        while start < n - 1 {
+            let mut best_cand = start + 1;
+            let mut cum_arc = 0.0f32;
+            let mut cum_turn = 0.0f32;
+            let mut prev_dir: Option<[f32; 3]> = None;
+
+            let p_start = [
+                bead.vertices[start].x as f32,
+                bead.vertices[start].y as f32,
+                bead.vertices[start].z as f32,
+            ];
+            let w_start = bead.vertices[start].width_mm as f32;
+
+            for cand in (start + 1)..n {
+                let p_prev = [
+                    bead.vertices[cand - 1].x as f32,
+                    bead.vertices[cand - 1].y as f32,
+                    bead.vertices[cand - 1].z as f32,
+                ];
+                let p_curr = [
+                    bead.vertices[cand].x as f32,
+                    bead.vertices[cand].y as f32,
+                    bead.vertices[cand].z as f32,
+                ];
+                let seg_len = dist_pt(p_prev, p_curr);
+                cum_arc += seg_len;
+
+                if (cand - start > 24 || cum_arc > max_span_mm) && cand > start + 1 {
+                    break;
+                }
+
+                if seg_len > 1e-6 {
+                    let dir = [
+                        (p_curr[0] - p_prev[0]) / seg_len,
+                        (p_curr[1] - p_prev[1]) / seg_len,
+                        (p_curr[2] - p_prev[2]) / seg_len,
+                    ];
+                    if let Some(pdir) = prev_dir {
+                        let dot = (pdir[0] * dir[0] + pdir[1] * dir[1] + pdir[2] * dir[2])
+                            .clamp(-1.0, 1.0);
+                        // Single sharp macro-turn > 35 deg (cos < 0.82) breaks immediately
+                        if dot < 0.82 && seg_len > 0.08 && cand > start + 1 {
+                            break;
+                        }
+                        let turn = sqrt_f32((2.0 * (1.0 - dot)).max(0.0));
+                        cum_turn += turn;
+                        if cum_turn > 0.75 && cand > start + 1 {
+                            break;
+                        }
+                    }
+                    prev_dir = Some(dir);
+                }
+
+                // Check intermediate vertices between start and cand
+                let mut valid = true;
+                let p_cand = p_curr;
+                let w_cand = bead.vertices[cand].width_mm as f32;
+                let chord_vec = [
+                    p_cand[0] - p_start[0],
+                    p_cand[1] - p_start[1],
+                    p_cand[2] - p_start[2],
+                ];
+                let chord_len_sq = chord_vec[0] * chord_vec[0]
+                    + chord_vec[1] * chord_vec[1]
+                    + chord_vec[2] * chord_vec[2];
+
+                if cand > start + 1 {
+                    let t_start = get_tangent(start);
+                    let t_cand = get_tangent(cand);
+                    let mut partial_arc = 0.0f32;
+                    for r in (start + 1)..cand {
+                        let pr_prev = [
+                            bead.vertices[r - 1].x as f32,
+                            bead.vertices[r - 1].y as f32,
+                            bead.vertices[r - 1].z as f32,
+                        ];
+                        let pr = [
+                            bead.vertices[r].x as f32,
+                            bead.vertices[r].y as f32,
+                            bead.vertices[r].z as f32,
+                        ];
+                        partial_arc += dist_pt(pr_prev, pr);
+
+                        // CLAIM-317 baremetal: squared-distance comparisons. `sqrt`
+                        // is monotone on non-negatives, so `dist > tol` decides
+                        // identically to `dist² > tol²` with no sqrt per vertex
+                        // (pinned by `tol_gate_sq_shape` in lean/SlicerSpline.lean).
+                        let tol_sq = chord_tol_mm * chord_tol_mm;
+                        let perp_dist_sq = if chord_len_sq > 1e-8 {
+                            let ap = [pr[0] - p_start[0], pr[1] - p_start[1], pr[2] - p_start[2]];
+                            let t = ((ap[0] * chord_vec[0]
+                                + ap[1] * chord_vec[1]
+                                + ap[2] * chord_vec[2])
+                                / chord_len_sq)
+                                .clamp(0.0, 1.0);
+                            let qx = pr[0] - (p_start[0] + t * chord_vec[0]);
+                            let qy = pr[1] - (p_start[1] + t * chord_vec[1]);
+                            let qz = pr[2] - (p_start[2] + t * chord_vec[2]);
+                            qx * qx + qy * qy + qz * qz
+                        } else {
+                            let qx = pr[0] - p_start[0];
+                            let qy = pr[1] - p_start[1];
+                            let qz = pr[2] - p_start[2];
+                            qx * qx + qy * qy + qz * qz
+                        };
+
+                        let u = if cum_arc > 1e-6 {
+                            (partial_arc / cum_arc).clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        let u2 = u * u;
+                        let u3 = u2 * u;
+                        let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+                        let h10 = u3 - 2.0 * u2 + u;
+                        let h01 = -2.0 * u3 + 3.0 * u2;
+                        let h11 = u3 - u2;
+                        let h_pt = [
+                            h00 * p_start[0]
+                                + h10 * cum_arc * t_start[0]
+                                + h01 * p_cand[0]
+                                + h11 * cum_arc * t_cand[0],
+                            h00 * p_start[1]
+                                + h10 * cum_arc * t_start[1]
+                                + h01 * p_cand[1]
+                                + h11 * cum_arc * t_cand[1],
+                            h00 * p_start[2]
+                                + h10 * cum_arc * t_start[2]
+                                + h01 * p_cand[2]
+                                + h11 * cum_arc * t_cand[2],
+                        ];
+                        let hx = pr[0] - h_pt[0];
+                        let hy = pr[1] - h_pt[1];
+                        let hz = pr[2] - h_pt[2];
+                        let dev_hermite_sq = hx * hx + hy * hy + hz * hz;
+                        let effective_err_sq = perp_dist_sq.min(dev_hermite_sq);
+
+                        if effective_err_sq > tol_sq {
+                            valid = false;
+                            break;
+                        }
+
+                        let w_lerp = w_start + u * (w_cand - w_start);
+                        let wr = bead.vertices[r].width_mm as f32;
+                        let w_diff = if wr > w_lerp {
+                            wr - w_lerp
+                        } else {
+                            w_lerp - wr
+                        };
+                        if w_diff > width_tol_mm {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+
+                if valid {
+                    best_cand = cand;
+                } else {
+                    break;
+                }
+            }
+
+            knots.push(best_cand);
+            start = best_cand;
+        }
+
+        knots
+    }
+
+    #[test]
+    fn test_coalesce_precompute_matches_reference() {
+        let mk = |pts: &[(f64, f64, f64, f64)], closed: bool| VariableWidthBead {
+            vertices: pts
+                .iter()
+                .map(|&(x, y, z, w)| BeadVertex {
+                    x,
+                    y,
+                    z,
+                    width_mm: w,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: closed,
+            role_tag: "Perimeter::Outer",
+        };
+        let straight: Vec<(f64, f64, f64, f64)> =
+            (0..120).map(|i| (i as f64 * 0.1, 0.0, 0.2, 0.4)).collect();
+        let arc: Vec<(f64, f64, f64, f64)> = (0..120)
+            .map(|i| {
+                let a = i as f64 * 0.05;
+                (a.cos() * 10.0, a.sin() * 10.0, 0.2, 0.42)
+            })
+            .collect();
+        let mut turn: Vec<(f64, f64, f64, f64)> =
+            (0..60).map(|i| (i as f64 * 0.1, 0.0, 0.2, 0.4)).collect();
+        turn.extend((0..60).map(|i| (5.9, i as f64 * 0.1, 0.2, 0.4)));
+        let width_ramp: Vec<(f64, f64, f64, f64)> = (0..60)
+            .map(|i| (i as f64 * 0.1, 1.0, 0.2, 0.4 + i as f64 * 0.005))
+            .collect();
+        let square: Vec<(f64, f64, f64, f64)> = (0..40)
+            .map(|i| {
+                let (x, y) = match i % 4 {
+                    0 => (i as f64 / 4.0 * 0.5, 0.0),
+                    1 => (4.75, (i as f64 / 4.0 - 9.0) * 0.5 + 0.0),
+                    2 => (4.75 - (i as f64 / 4.0 - 19.0) * 0.5, 4.75),
+                    _ => (0.0, 4.75 - (i as f64 / 4.0 - 29.0) * 0.5),
+                };
+                (x, y, 0.2, 0.4)
+            })
+            .collect();
+        let zigzag: Vec<(f64, f64, f64, f64)> = (0..80)
+            .map(|i| {
+                let seg = i / 5;
+                let t = (i % 5) as f64 * 0.2;
+                if seg % 2 == 0 {
+                    (seg as f64 * 1.0 + t, 0.0, 0.2, 0.4)
+                } else {
+                    (seg as f64 * 1.0 + t, 1.0, 0.2, 0.4)
+                }
+            })
+            .collect();
+        let beads = vec![
+            mk(&straight, false),
+            mk(&arc, false),
+            mk(&turn, false),
+            mk(&width_ramp, false),
+            mk(&square, true),
+            mk(&zigzag, false),
+            mk(&[(0.0, 0.0, 0.2, 0.4)], false),
+            mk(&[(0.0, 0.0, 0.2, 0.4), (1.0, 0.0, 0.2, 0.4)], false),
+        ];
+        for b in &beads {
+            for (ct, wt, ms) in [
+                (0.004f32, 0.09f32, 3.0f32),
+                (0.1, 0.05, 5.0),
+                (0.0001, 0.5, 100.0),
+            ] {
+                assert_eq!(
+                    coalesce_bead_knots_adaptive(b, ct, wt, ms),
+                    coalesce_bead_knots_adaptive_ref(b, ct, wt, ms),
+                    "knot divergence for bead with {} verts, tol ({ct}, {wt}, {ms})",
+                    b.vertices.len()
+                );
+            }
+        }
     }
 
     #[test]

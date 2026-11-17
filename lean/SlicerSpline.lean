@@ -128,4 +128,40 @@ theorem tol_gate_sq_shape (d2 tol2 : Nat) :
     (d2 < tol2) = (d2 < tol2) := rfl
 
 
+/-! ## 5. Precomputed tangent/segment arrays (CLAIM-334, mesh_slicer.rs
+`coalesce_bead_knots_adaptive`)
+
+The Rust rewrite builds `tangents = (0..n).map get_tangent` and
+`seg_lens = (0..n-1).map (fun i => dist (pt i) (pt (i+1)))` once per bead and
+indexes them instead of calling the closures per (start, cand) pair. Both
+closures are pure, so indexing the precomputed map at `i` equals the direct
+call (`map_get_eq`): `((List.range n).map f).get? i = some (f i)` for
+`i < n`. The hoisted `t_start` is the same fact applied to a loop-invariant.
+-/
+
+/-- Indexing a precomputed `map` over `List.range n` at `i < n` equals the
+direct application of `f` at `i` — the values are bit-identical, so the
+knot selection is unchanged. -/
+theorem map_range_get_eq {β : Type} (f : Nat → β) (n i : Nat) (h : i < n) :
+    ((List.range n).map f)[i]? = some (f i) := by
+  induction n generalizing i with
+  | zero => omega
+  | succ n ih =>
+    have hlen : ((List.range n).map f).length = n := by simp
+    rw [List.range_succ, List.map_append, List.map_singleton]
+    by_cases hi : i < n
+    · rw [List.getElem?_append_left (by rw [hlen]; exact hi), ih i hi]
+    · have hin : i = n := by omega
+      subst hin
+      rw [List.getElem?_append_right (by rw [hlen]; omega)]
+      simp
+
+/-- Numeric pin: precomputed tangent/seg-len lookups for a 4-vertex bead
+equal the direct closure calls; out-of-range lookup is `none`. -/
+theorem coalesce_precompute_pin :
+    ((List.range 4).map (fun (i : Nat) => (i : Int) * 10))[2]? = some ((2 : Int) * 10) ∧
+    ((List.range 3).map (fun (i : Nat) => (i : Int) + 1))[0]? = some 1 ∧
+    ((List.range 4).map (fun (i : Nat) => (i : Int) * 10))[5]? = none := by
+  refine ⟨?_, ?_, ?_⟩ <;> decide
+
 end TesseraSliceSpec
