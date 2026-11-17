@@ -1268,3 +1268,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-331 on 2026-11-16
 **Note**: VERIFIED + landed on main as 156bfd7 (push gate SMOKE-PASS, ALL GREEN). Gates: tessera-slicer lib 399 passed incl. test_hole_gate_cache_incremental_matches_live_filter (incremental cache vs one-shot live filter after each simulated island spawn; ascending-id monotonicity check), full fast gate green (28 suites ok, GATE_EXIT=0), lake exit 0 (filter_append_filter_tail/any_incremental_cache_eq/incremental_cache_pin in lean/SlicerLayers.lean), benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_331.vir). Perf (interleaved min-of-7 vs pre-331 32b14c7, profcmp331.log): wall ring loop 156.4->152.0ms (-2.8%), layer pass 1675.6->1666.6ms, wall min 2.24->2.23s.
 **Verified**: true
+
+### CLAIM-332: perf(skin-infill): hole-free fast path — hoist has_holes, skip per-segment inside_any_hole midpoint/bisect/margin probes when holes.is_empty() (bit-identical, zero parity queries on hole-free islands)
+**Status**: CLAIMED
+**Date**: 2026-11-16
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
