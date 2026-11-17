@@ -1309,3 +1309,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/mesh_slicer.rs,lean/SlicerSpline.lean
+
+### VERIFICATION: CLAIM-335 on 2026-11-17
+**Note**: VERIFIED + landed on main as b89fb86 (stake 033527d on top). Gates on rebased tree (origin/main @7e05026 + this change): fast gate GATE_EXIT=0, 28 suites ok, tessera-slicer lib 401 passed incl. test_coalesce_precompute_matches_reference (8 synthetic beads x 3 tolerances vs pre-change fn verbatim from git HEAD — bit-identical knots); lake build exit 0 (map_range_get_eq/coalesce_precompute_pin in lean/SlicerSpline.lean); benchy slice SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_335.vir); push gate validate.sh ALL GREEN on push. Perf (interleaved min-of-7 vs pre-335 39ac8bc, profcmp334.log, load ~7): spline encoding 218.7->213.2ms (-2.5%), layer pass 2080.9->1994.2ms (-4.2%), wall min 2.73->2.88s (noise, contended host); md5 identical on both sides of the A/B.
+**Verified**: true
