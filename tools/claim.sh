@@ -74,10 +74,12 @@ ledger_id_taken() {
 next_free_id() {
   local root last n src="${1:-}"
   root="$(git rev-parse --show-toplevel)"
+  # Only entry headings allocate IDs. Notes/evidence routinely mention CLAIM
+  # numbers ("fixed in CLAIM-317"); counting those inflated the next free ID.
   if [ -n "$src" ]; then
-    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
+    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -E '^### CLAIM-[0-9]+' | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
   else
-    last=$(grep -Eo 'CLAIM-[0-9]+' "$root/$LEDGER_REL" | sort -V | tail -1 || true)
+    last=$(grep -E '^### CLAIM-[0-9]+' "$root/$LEDGER_REL" | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
   fi
   n=1
   [ -n "$last" ] && n=$(( ${last#CLAIM-} + 1 ))
