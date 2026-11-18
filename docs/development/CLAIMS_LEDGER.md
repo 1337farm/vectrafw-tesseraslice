@@ -1585,3 +1585,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-363 on 2026-11-18
+**Note**: VERIFIED + landed on main as d40e5d7. Gates: fast gate GATE_EXIT=0, 28 suites ok; lean_contract_bridge green; lake build exit 0 (veto_vertex_cache_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_363.vir); push gate green. Perf (interleaved 9x vs pre-363 4a15dc9, profcmp363.log, load ~0.4-5): bead clip + veto 110.9->108.7ms min (-2%), median 111.5->109.4ms; md5 identical on all 18 runs.
+**Verified**: true
