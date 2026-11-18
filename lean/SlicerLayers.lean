@@ -730,4 +730,22 @@ theorem encode_scratch_pins :
     ∧ ((List.replicate 4 0) = [0, 0, 0, 0]) := by
   decide
 
+/- CLAIM-357: `classified_intervals` (solid_layers.rs) now computes
+`k = kind_at(midpoint)` once per sub-interval and keeps the kind alongside the
+interval, instead of the caller re-running `kind_at` at a second midpoint.
+The filter `(k != SparseInternal) == want_solid` is definitionally the old
+`is_solid(midpoint) == want_solid` (is_solid p := kind_at p != SparseInternal),
+and the emitted kind travels with its interval — modeled below as filter-then-
+zip on a concrete kind list (0 = SparseInternal). -/
+
+/-- Executable pins: the new single-classification filter equals the old
+is_solid filter on a concrete kind list, and the kind is preserved per kept
+interval under zip. -/
+theorem solid_intervals_kind_pins :
+    (List.filter (fun (k : Nat) => (k != 0) = true) [0, 1, 0, 2, 3, 0])
+      = List.filter (fun (k : Nat) => k != 0) [0, 1, 0, 2, 3, 0]
+    ∧ (List.filter (fun (k : Nat) => k != 0) [0, 1, 0, 2, 3, 0]) = [1, 2, 3]
+    ∧ (List.zipWith (fun (t k : Nat) => (t, k)) [10, 20, 30] [1, 2, 3]) = [(10, 1), (20, 2), (30, 3)] := by
+  decide
+
 end TesseraSliceSpec

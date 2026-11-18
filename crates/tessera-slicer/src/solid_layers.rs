@@ -491,8 +491,9 @@ impl<'a> SolidRegionClassifier<'a> {
         breakpoints: &mut Vec<f64>,
         intervals: &mut Vec<(f64, f64)>,
         candidates: &mut Vec<u32>,
+        kinds: &mut Vec<InfillRegionKind>,
     ) {
-        self.classified_intervals(a, b, false, breakpoints, intervals, candidates);
+        self.classified_intervals(a, b, false, breakpoints, intervals, candidates, kinds);
     }
 
     /// Appends the SOLID intervals of a segment — the exact dual of
@@ -508,8 +509,9 @@ impl<'a> SolidRegionClassifier<'a> {
         breakpoints: &mut Vec<f64>,
         intervals: &mut Vec<(f64, f64)>,
         candidates: &mut Vec<u32>,
+        kinds: &mut Vec<InfillRegionKind>,
     ) {
-        self.classified_intervals(a, b, true, breakpoints, intervals, candidates);
+        self.classified_intervals(a, b, true, breakpoints, intervals, candidates, kinds);
     }
 
     /// Shared breakpoint machinery: split `a->b` at every above/below contour
@@ -523,9 +525,11 @@ impl<'a> SolidRegionClassifier<'a> {
         breakpoints: &mut Vec<f64>,
         intervals: &mut Vec<(f64, f64)>,
         candidates: &mut Vec<u32>,
+        kinds: &mut Vec<InfillRegionKind>,
     ) {
         breakpoints.clear();
         intervals.clear();
+        kinds.clear();
         breakpoints.push(0.0);
         breakpoints.push(1.0);
         for layer in self.above.iter().chain(self.below.iter()) {
@@ -541,8 +545,14 @@ impl<'a> SolidRegionClassifier<'a> {
             }
             let t_mid = 0.5 * (t0 + t1);
             let midpoint = [a[0] + (b[0] - a[0]) * t_mid, a[1] + (b[1] - a[1]) * t_mid];
-            if self.is_solid(midpoint) == want_solid {
+            // CLAIM-357: classify once and keep the kind — `is_solid(p)` is
+            // defined as `kind_at(p) != SparseInternal`, so the filter below is
+            // bit-identical to the old `self.is_solid(midpoint) == want_solid`,
+            // and the emitted kind lets callers skip a second kind_at call.
+            let k = self.kind_at(midpoint);
+            if (k != InfillRegionKind::SparseInternal) == want_solid {
                 intervals.push((t0, t1));
+                kinds.push(k);
             }
         }
     }
@@ -688,6 +698,9 @@ pub fn mask_solid_regions(
     let mut breakpoints = Vec::new();
     let mut intervals = Vec::new();
     let mut candidate_edges = Vec::new();
+    // CLAIM-357: kinds scratch (filled by classified_intervals; unused here —
+    // the sparse mask only needs the interval bounds).
+    let mut kinds = Vec::new();
 
     for bead in beads {
         if bead.vertices.len() < 2 {
@@ -709,6 +722,7 @@ pub fn mask_solid_regions(
                 &mut breakpoints,
                 &mut intervals,
                 &mut candidate_edges,
+                &mut kinds,
             );
             // `intervals` may be split by an above/below contour boundary without
             // any of the pieces being solid. Only a missing portion means the bead
@@ -1046,6 +1060,9 @@ impl SolidLayersPass {
         let mut breakpoints: Vec<f64> = Vec::new();
         let mut intervals: Vec<(f64, f64)> = Vec::new();
         let mut candidate_edges: Vec<u32> = Vec::new();
+        // CLAIM-357: kinds scratch filled by solid_intervals (one push per
+        // kept interval, same order as `intervals`).
+        let mut kinds: Vec<InfillRegionKind> = Vec::new();
 
         // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional, chord_lo, chord_hi)
         #[derive(Clone, Copy, Debug)]
@@ -1279,17 +1296,18 @@ impl SolidLayersPass {
                     &mut breakpoints,
                     &mut intervals,
                     &mut candidate_edges,
+                    &mut kinds,
                 );
 
-                for &(t0, t1) in &intervals {
+                // CLAIM-357: `kinds` carries the kind_at computed at each
+                // sub-interval's midpoint inside solid_intervals — no second
+                // classification per sub-interval.
+                for (&(t0, t1), &k) in intervals.iter().zip(kinds.iter()) {
                     let seg_start_s = lo + (hi - lo) * t0;
                     let seg_end_s = lo + (hi - lo) * t1;
                     if seg_end_s - seg_start_s <= 1e-6 {
                         continue;
                     }
-                    let mid_s = 0.5 * (seg_start_s + seg_end_s);
-                    let mid_pt2 = [c * nx + mid_s * ux, c * ny + mid_s * uy];
-                    let k = classifier.kind_at(mid_pt2);
                     let skin = match k {
                         InfillRegionKind::TopSurface => {
                             Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))
@@ -2388,6 +2406,9 @@ mod tests {
         let mut breakpoints: Vec<f64> = Vec::new();
         let mut intervals: Vec<(f64, f64)> = Vec::new();
         let mut candidate_edges: Vec<u32> = Vec::new();
+        // CLAIM-357: kinds scratch filled by solid_intervals (one push per
+        // kept interval, same order as `intervals`).
+        let mut kinds: Vec<InfillRegionKind> = Vec::new();
 
         // Each solid segment: (c_coord, s_start, s_end, kind, tag, is_unidirectional, chord_lo, chord_hi)
         #[derive(Clone, Copy, Debug)]
@@ -2596,17 +2617,18 @@ mod tests {
                     &mut breakpoints,
                     &mut intervals,
                     &mut candidate_edges,
+                    &mut kinds,
                 );
 
-                for &(t0, t1) in &intervals {
+                // CLAIM-357: `kinds` carries the kind_at computed at each
+                // sub-interval's midpoint inside solid_intervals — no second
+                // classification per sub-interval.
+                for (&(t0, t1), &k) in intervals.iter().zip(kinds.iter()) {
                     let seg_start_s = lo + (hi - lo) * t0;
                     let seg_end_s = lo + (hi - lo) * t1;
                     if seg_end_s - seg_start_s <= 1e-6 {
                         continue;
                     }
-                    let mid_s = 0.5 * (seg_start_s + seg_end_s);
-                    let mid_pt2 = [c * nx + mid_s * ux, c * ny + mid_s * uy];
-                    let k = classifier.kind_at(mid_pt2);
                     let skin = match k {
                         InfillRegionKind::TopSurface => {
                             Some((InfillRegionKind::TopSurface, "Skin::TopSurface", true))

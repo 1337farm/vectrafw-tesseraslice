@@ -35,8 +35,7 @@ use crate::island_schedule::{
     IslandLocator,
 };
 use crate::mesh_slicer::{
-    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines,
-    encode_bead_to_vectra_ir_splines_into, intersect_triangle_at_z,
+    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines_into, intersect_triangle_at_z,
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use crate::overhang_support::OverhangSupportPass;
