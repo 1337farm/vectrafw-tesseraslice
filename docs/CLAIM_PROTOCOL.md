@@ -188,7 +188,10 @@ evidence prose that cites other claims ("fixed in CLAIM-317") never inflates
 it.
 
 Self-test for all of the above: `bash tools/test_claim_sh.sh` (hermetic; the
-authentication-failure case runs with `CLAIM_SH_TEST_NETWORK=1`).
+authentication-failure case runs with `CLAIM_SH_TEST_NETWORK=1`). The suite is
+part of the push gate — `tools/validate.sh` runs it before the viewer checks, so
+a regression in the fallback, the stale-registry guard, the handshake or the ID
+allocator fails the next push (it skips itself only where rustc is absent).
 
 **Delivery branch:** run `claim.sh` from a `main` checkout — `git push -u
 origin HEAD` then lands the stake/record directly on the upstream registry

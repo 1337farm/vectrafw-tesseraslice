@@ -42,8 +42,8 @@ server, streams a benchy job end-to-end, checks 409/404/error paths).
   fallback) → `target/logs/client.log` (JSONL, rotated at 5 MiB). Read back
   with `GET /api/logs?tail=N`. So any error a user sees while using the app is
   already in the log; if a report has no log entries, reproduce headlessly.
-- Push gate: `tools/validate.sh` (py_compile + `viewer/tests/*.js` +
-  `node tools/smoke_viewer.cjs`). Run from the tracked `.githooks/pre-push`,
+- Push gate: `tools/validate.sh` (py_compile + `bash tools/test_claim_sh.sh`
+  claim-tooling self-tests + `viewer/tests/*.js` + `node tools/smoke_viewer.cjs`). Run from the tracked `.githooks/pre-push`,
   which `tools/install.sh` step 7 activates via `core.hooksPath = .githooks`
   (`bash tools/install-git-hooks.sh` alone installs just the hooks). That hook
   first blocks deletion, force pushes and merge commits on `main`, then runs
@@ -270,7 +270,7 @@ Lightweight local HTTP review server for browsing slicer source modules with lin
   python3 tools/watch_rebuild.py &
   python3 tools/check_fresh.py --json
   ```
-- `tools/validate.sh`: Comprehensive pre-push test harness covering Python compilation, viewer unit tests, HIL references, and headless browser smoke testing across multiple viewport layouts.
+- `tools/validate.sh`: Comprehensive pre-push test harness covering Python compilation, `claim.sh` self-tests (`tools/test_claim_sh.sh`), viewer unit tests, HIL references, and headless browser smoke testing across multiple viewport layouts.
 
 ## Git hygiene
 
