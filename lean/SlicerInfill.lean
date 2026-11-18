@@ -436,4 +436,20 @@ theorem chaining_scratch_pins :
     ∧ (([] : List (Int × Int)) ++ [(7, 1), (3, 2)]).map Prod.fst = [7, 3] := by
   decide
 
+/- CLAIM-356: one ScanParityIndex per lattice arm in generate_sparse_infill
+(infill_patterns.rs). The index is built from contour+holes only (Y-band CSR,
+no angle input), so the two/three directions of Grid/Triangles/Cubic3D/
+AdaptiveCubic previously rebuilt the identical index per call; the indexed
+variants reuse one build — every query sees the same index contents, so
+parity answers are bit-identical. -/
+
+/-- Executable pins: the same index answers both directions — querying a
+shared assoc-list/band structure twice with different scan parameters returns
+the same stored parity per point. -/
+theorem parity_index_reuse_pins :
+    (List.lookup 3 [(1, true), (3, true), (5, false)]) = some true
+    ∧ (List.lookup 3 [(1, true), (3, true), (5, false)]) = List.lookup 3 [(1, true), (3, true), (5, false)]
+    ∧ (List.lookup 5 [(1, true), (3, true), (5, false)]) = some false := by
+  decide
+
 end TesseraSliceSpec

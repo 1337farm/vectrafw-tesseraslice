@@ -359,6 +359,26 @@ impl MultiPatternInfillGenerator {
         holes: &[PolygonContour2D],
         spec: ScanlineSpec,
     ) -> Vec<ExtrusionBeadComponent> {
+        // CLAIM-356: build the (angle-independent) parity index once here;
+        // the _indexed core takes it as a parameter.
+        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
+        all_contours.push(contour);
+        all_contours.extend(holes.iter());
+        let parity = ScanParityIndex::build(&all_contours);
+        Self::generate_parallel_scanlines_with_holes_indexed(contour, holes, spec, &parity)
+    }
+
+    /// CLAIM-356: core of [`Self::generate_parallel_scanlines_with_holes`] with a
+    /// caller-built parity index. The index is a pure function of
+    /// `contour + holes` (Y-band CSR, no angle input), so reusing one build
+    /// across directions answers every query with the bit-identical index a
+    /// per-call rebuild would have produced.
+    pub fn generate_parallel_scanlines_with_holes_indexed(
+        contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        spec: ScanlineSpec,
+        parity: &ScanParityIndex,
+    ) -> Vec<ExtrusionBeadComponent> {
         let ScanlineSpec {
             angle_rad,
             spacing_mm,
@@ -443,15 +463,8 @@ impl MultiPatternInfillGenerator {
             }
         }
 
-        // CLAIM-328: one pad-0 Y-band parity index over contour (ci 0) + holes
-        // (ci 1..), replacing the per-interval-midpoint and per-bisection-probe
-        // full `point_in_polygon` scans (bit-identical: query band is a
-        // superset of the predicate-true edges, exact predicate re-applied;
-        // Lean `banded_parity_eq` / `any_contains_banded_eq`).
-        let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
-        all_contours.push(contour);
-        all_contours.extend(holes.iter());
-        let parity = ScanParityIndex::build(&all_contours);
+        // CLAIM-356: parity index is now a parameter (built once per caller);
+        // the query semantics are unchanged (same index contents).
         // Reference closure was `holes.iter().zip(hole_boxes).any(|(h, b)|
         // b.is_none_or(|box| pt in box) && point_in_polygon(pt, h))` with
         // `hole_boxes` recomputed per scanline; hoisting it out of the loop is
@@ -930,7 +943,19 @@ impl MultiPatternInfillGenerator {
         contour: &PolygonContour2D,
         spec: ScanlineSpec,
     ) -> Vec<ExtrusionBeadComponent> {
-        Self::generate_parallel_scanlines_with_holes(contour, &[], spec)
+        let parity = ScanParityIndex::build(&[contour]);
+        Self::generate_parallel_scanlines_indexed(contour, spec, &parity)
+    }
+
+    /// CLAIM-356: [`Self::generate_parallel_scanlines`] with a caller-built
+    /// parity index over `contour` alone (holes = &[]) — see
+    /// [`Self::generate_parallel_scanlines_with_holes_indexed`].
+    pub fn generate_parallel_scanlines_indexed(
+        contour: &PolygonContour2D,
+        spec: ScanlineSpec,
+        parity: &ScanParityIndex,
+    ) -> Vec<ExtrusionBeadComponent> {
+        Self::generate_parallel_scanlines_with_holes_indexed(contour, &[], spec, parity)
     }
 
     /// Generates strictly monotonic $45^\circ$ / $-45^\circ$ alternating solid scanlines
@@ -1051,8 +1076,11 @@ impl MultiPatternInfillGenerator {
                 width_mm,
             ),
             InfillPatternKind::Grid => {
+                // CLAIM-356: one angle-independent parity index shared by
+                // every direction of this lattice (bit-identical rebuilds).
+                let parity = ScanParityIndex::build(&[contour]);
                 // Crossed orthogonal lines at 45 deg and 135 deg
-                let mut beads = Self::generate_parallel_scanlines(
+                let mut beads = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: core::f64::consts::FRAC_PI_4,
@@ -1064,8 +1092,9 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Grid",
                         unidirectional: false,
                     },
+                    &parity,
                 );
-                let mut orthogonal = Self::generate_parallel_scanlines(
+                let mut orthogonal = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: 2.356_194_490_192_345,
@@ -1077,14 +1106,18 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Grid",
                         unidirectional: false,
                     },
+                    &parity,
                 );
                 beads.append(&mut orthogonal);
                 beads
             }
             InfillPatternKind::Triangles => {
+                // CLAIM-356: one angle-independent parity index shared by
+                // every direction of this lattice (bit-identical rebuilds).
+                let parity = ScanParityIndex::build(&[contour]);
                 // 3-way triangular lattice: 0 deg, 60 deg, 120 deg
                 let s_tri = spacing_mm * 1.5;
-                let mut beads = Self::generate_parallel_scanlines(
+                let mut beads = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: 0.0,
@@ -1096,8 +1129,9 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Triangles",
                         unidirectional: false,
                     },
+                    &parity,
                 );
-                let mut b60 = Self::generate_parallel_scanlines(
+                let mut b60 = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: 1.047_197_551_196_597_6,
@@ -1109,8 +1143,9 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Triangles",
                         unidirectional: false,
                     },
+                    &parity,
                 );
-                let mut b120 = Self::generate_parallel_scanlines(
+                let mut b120 = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: 2.094_395_102_393_195_3,
@@ -1122,15 +1157,19 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Triangles",
                         unidirectional: false,
                     },
+                    &parity,
                 );
                 beads.append(&mut b60);
                 beads.append(&mut b120);
                 beads
             }
             InfillPatternKind::Cubic3D => {
+                // CLAIM-356: one angle-independent parity index shared by
+                // every direction of this lattice (bit-identical rebuilds).
+                let parity = ScanParityIndex::build(&[contour]);
                 // 3D tilted cube lattice with phase shifting along Z
                 let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
-                let mut beads = Self::generate_parallel_scanlines(
+                let mut beads = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: core::f64::consts::FRAC_PI_4,
@@ -1142,8 +1181,9 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Cubic3D",
                         unidirectional: false,
                     },
+                    &parity,
                 );
-                let mut orthogonal = Self::generate_parallel_scanlines(
+                let mut orthogonal = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: 2.356_194_490_192_345,
@@ -1155,6 +1195,7 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::Cubic3D",
                         unidirectional: false,
                     },
+                    &parity,
                 );
                 beads.append(&mut orthogonal);
                 beads
@@ -1250,9 +1291,12 @@ impl MultiPatternInfillGenerator {
                 spacing_mm,
             ),
             InfillPatternKind::AdaptiveCubic => {
+                // CLAIM-356: one angle-independent parity index shared by
+                // every direction of this lattice (bit-identical rebuilds).
+                let parity = ScanParityIndex::build(&[contour]);
                 // Adaptive Cubic: base cubic lattice supplemented by high-density boundary ribs
                 let phase = (z_mm * core::f64::consts::FRAC_1_SQRT_2) % spacing_mm;
-                let mut beads = Self::generate_parallel_scanlines(
+                let mut beads = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: core::f64::consts::FRAC_PI_4,
@@ -1264,8 +1308,9 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::AdaptiveCubic",
                         unidirectional: false,
                     },
+                    &parity,
                 );
-                let mut orthogonal = Self::generate_parallel_scanlines(
+                let mut orthogonal = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: 2.356_194_490_192_345,
@@ -1277,9 +1322,10 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::AdaptiveCubic",
                         unidirectional: false,
                     },
+                    &parity,
                 );
                 // Denser perimeter reinforcement scanlines at half-spacing
-                let mut boundary_reinforce = Self::generate_parallel_scanlines(
+                let mut boundary_reinforce = Self::generate_parallel_scanlines_indexed(
                     contour,
                     ScanlineSpec {
                         angle_rad: core::f64::consts::FRAC_PI_4,
@@ -1291,6 +1337,7 @@ impl MultiPatternInfillGenerator {
                         role_tag: "Infill::AdaptiveCubic",
                         unidirectional: false,
                     },
+                    &parity,
                 );
                 beads.append(&mut orthogonal);
                 beads.append(&mut boundary_reinforce);
