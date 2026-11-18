@@ -1555,3 +1555,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-360 on 2026-11-18
+**Note**: VERIFIED + landed on main as b44cbe4. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. tests/skin_anchoring.rs); lake build exit 0 (anchor_probe_cache_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_360.vir); push gate green. Perf (interleaved 9x vs pre-360 cf69bc1, profcmp360.log, load ~0.2-3): neutral within noise (classified infill 128.8->129.4ms min, skin infill 369.6->371.4ms min); md5 identical on all 18 runs.
+**Verified**: true
