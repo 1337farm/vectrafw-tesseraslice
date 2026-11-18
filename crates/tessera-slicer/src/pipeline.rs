@@ -2692,10 +2692,11 @@ impl TesseraStreamingPipeline {
                                 let p1 = poly.vertices[if i + 1 == n_pts { 0 } else { i + 1 }];
                                 let mx = 0.5 * (p0[0] + p1[0]);
                                 let my = 0.5 * (p0[1] + p1[1]);
-                                let seg_len = sqrt_f64(
-                                    (p1[0] - p0[0]) * (p1[0] - p0[0])
-                                        + (p1[1] - p0[1]) * (p1[1] - p0[1]),
-                                ) as f32;
+                                // CLAIM-345: seg_len is consumed only in the
+                                // overhang branch below; compute it there so the
+                                // sqrt is skipped on the inside_prev / short-cantilever
+                                // / supported / above-threshold paths (identical f64,
+                                // computed later).
 
                                 let inside_prev = prev_index.any_contains([mx, my]);
                                 if inside_prev {
@@ -2737,6 +2738,11 @@ impl TesseraStreamingPipeline {
                                     if tier > max_overhang_tier {
                                         max_overhang_tier = tier;
                                     }
+                                    // CLAIM-345: deferred sqrt (see above).
+                                    let seg_len = sqrt_f64(
+                                        (p1[0] - p0[0]) * (p1[0] - p0[0])
+                                            + (p1[1] - p0[1]) * (p1[1] - p0[1]),
+                                    ) as f32;
                                     consecutive_len += seg_len;
                                     if consecutive_len > max_consecutive_len {
                                         max_consecutive_len = consecutive_len;

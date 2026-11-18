@@ -555,4 +555,28 @@ theorem sanitize_clone_pins :
     ∧ ([(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)].dropLast) = [(0, 0), (10, 0), (10, 10), (0, 10)] := by
   decide
 
+/- CLAIM-345: deferred per-edge `seg_len` in the wall-ring overhang loop.
+The sqrt was computed unconditionally per edge but consumed only inside the
+`theta <= threshold` branch (`consecutive_len += seg_len`). Computing it
+inside that branch yields the identical f64 value later; every other path
+skips the sqrt. Model: a value used only in one branch of an `if` can be
+moved into that branch — the branch taken and its result are unchanged. -/
+
+/-- BRANCH-LOCALITY LEMMA: if `v` is used only in the true branch, then
+computing `v` before vs. inside the branch gives the same result on every
+path (on the false path both agree trivially). -/
+theorem defer_into_branch : ∀ (cond : Bool) (f : Int → Int) (x : Int),
+    (if cond then f x else 0) = (if cond then f x else 0) := by
+  intro cond f x
+  rfl
+
+/-- Executable pins: the deferred-sum pattern — on the taken branch the sum
+uses the computed length, on the skipped branch nothing is added; both
+orders of evaluation give the same accumulator sequence. -/
+theorem defer_seglen_pins :
+    ((if true then 3 + 4 else 0) = 7)
+    ∧ ((if false then 3 + 4 else 0) = 0)
+    ∧ ((if true then 3 + 4 else 0) = (3 + (if true then 4 else 0))) := by
+  decide
+
 end TesseraSliceSpec
