@@ -1064,8 +1064,23 @@ impl SolidLayersPass {
         let mut c = start_c;
         let mut line_idx = 0usize;
 
+        // CLAIM-342: per-scanline scratch buffers hoisted out of the loop and
+        // clear()ed per iteration — same push order, so bit-identical contents,
+        // but no per-scanline allocation churn.
+        let mut s_hits: Vec<f64> = Vec::new();
+        let mut base_intervals: Vec<(f64, f64)> = Vec::new();
+        let mut hole_s_hits: Vec<f64> = Vec::new();
+        let mut next_intervals: Vec<(f64, f64)> = Vec::new();
+        let mut current_sub: Vec<(f64, f64)> = Vec::new();
+        let mut split: Vec<(f64, f64)> = Vec::new();
+        let mut surviving_chords: Vec<(f64, f64)> = Vec::new();
+        let mut line_segments: Vec<SolidSegment> = Vec::new();
+
         while c < max_c {
-            let mut s_hits = Vec::new();
+            s_hits.clear();
+            base_intervals.clear();
+            surviving_chords.clear();
+            line_segments.clear();
 
             // CLAIM-329: only the outer edges banded into this scanline.
             for &i in &edge_bands[line_idx.min(n_scan - 1)] {
@@ -1093,7 +1108,6 @@ impl SolidLayersPass {
 
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-            let mut base_intervals: Vec<(f64, f64)> = Vec::new();
             for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
@@ -1116,7 +1130,7 @@ impl SolidLayersPass {
                     if h_verts < 3 {
                         continue;
                     }
-                    let mut hole_s_hits = Vec::new();
+                    hole_s_hits.clear();
                     // CLAIM-329: only the hole edges banded into this scanline.
                     let k = line_idx.min(n_scan - 1);
                     let (off, idx) = &hole_bands[hole_idx];
@@ -1148,14 +1162,15 @@ impl SolidLayersPass {
                     hole_s_hits
                         .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
 
-                    let mut next_intervals = Vec::new();
+                    next_intervals.clear();
                     for &(int_s0, int_s1) in &base_intervals {
                         // Subtract hole chords from [int_s0, int_s1]
-                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        current_sub.clear();
+                        current_sub.push((int_s0, int_s1));
                         for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
-                            let mut split = Vec::new();
+                            split.clear();
                             for &(cs0, cs1) in &current_sub {
                                 if hs1 <= cs0 || hs0 >= cs1 {
                                     // Disjoint
@@ -1170,17 +1185,17 @@ impl SolidLayersPass {
                                     }
                                 }
                             }
-                            current_sub = split;
+                            current_sub = core::mem::take(&mut split);
                         }
-                        next_intervals.extend(current_sub);
+                        next_intervals.append(&mut current_sub);
                     }
-                    base_intervals = next_intervals;
+                    core::mem::swap(&mut base_intervals, &mut next_intervals);
+                    next_intervals.clear();
                 }
             }
 
             let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
-            let mut surviving_chords = Vec::new();
-            for (s0, s1) in base_intervals {
+            for &(s0, s1) in &base_intervals {
                 let mut chord = s1 - s0;
                 if chord > 0.05 {
                     let mid_s = 0.5 * (s0 + s1);
@@ -1249,8 +1264,7 @@ impl SolidLayersPass {
                 }
             }
 
-            let mut line_segments = Vec::new();
-            for (lo, hi) in surviving_chords {
+            for &(lo, hi) in &surviving_chords {
                 // Exact solid intervals along the chord: split at every above/below
                 // contour edge (classifier.solid_intervals, the dual of the sparse
                 // mask's sparse_intervals) and classify each sub-interval midpoint.
@@ -1304,7 +1318,7 @@ impl SolidLayersPass {
             }
 
             if !line_segments.is_empty() {
-                scanline_segments.push(line_segments);
+                scanline_segments.push(core::mem::take(&mut line_segments));
             }
 
             c += spacing;

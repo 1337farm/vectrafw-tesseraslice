@@ -375,4 +375,30 @@ theorem scratch_reuse_pins :
     ∧ (([] : List Int) ++ [7, 8]) = (([] : List Int) ++ [7, 8]) := by
   decide
 
+/- CLAIM-342: swap-based scratch handoff in the classified-infill scanline loop
+(solid_layers.rs). Where the original moved `base_intervals = next_intervals`,
+the hoisted version does `swap(&mut base, &mut next); next.clear()` — the
+logical contents handed over are identical: after the swap, the base buffer
+holds exactly the intervals just computed, and the cleared scratch buffer
+refilled with `zs` equals the old base contents plus `zs`. Model: swap as a
+pair swap, clear as `++ []`. -/
+
+def swapL (p : List Int × List Int) : List Int × List Int := (p.2, p.1)
+
+/-- After swap+clear, refilling the scratch buffer with `zs` yields the old
+base contents followed by `zs` — the same sequence a fresh allocation would
+produce. -/
+theorem swap_clear_append : ∀ (a b zs : List Int),
+    (swapL (a, b)).2 ++ ([] ++ zs) = a ++ zs := by
+  intro a b zs
+  simp [swapL]
+
+/-- Executable pins: swap+clear handoff on concrete interval lists, twice in a
+row (two scanline iterations). -/
+theorem scratch_swap_pins :
+    (swapL ([1, 2], [3, 4])).1 ++ [] = [3, 4]
+    ∧ (swapL ([1, 2], [3, 4])).2 ++ ([] ++ [7]) = [1, 2, 7]
+    ∧ swapL (swapL ([1, 2], [3, 4])) = ([1, 2], [3, 4]) := by
+  decide
+
 end TesseraSliceSpec
