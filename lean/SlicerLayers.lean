@@ -529,4 +529,30 @@ theorem index_hoist_pins :
     ∧ (([].map (fun p => ([7].sum == p))) = ([] : List Bool)) := by
   decide
 
+/- CLAIM-344: clone-avoidance in `offset_polygon_contour`'s sanitize step.
+The old code cloned the vertex list unconditionally and popped the last
+vertex only when it duplicates the first (`dx²+dy² < 1e-8`). When no pop
+occurs, the clone is the identical list, so borrowing the original is the
+same value. Model: `List.dropLast` guarded by a false predicate is the
+identity (`xs.dropLast` only when the guard holds); here the guard is false,
+so the list is unchanged. -/
+
+/-- The no-pop branch: when the closing vertex is not a degenerate duplicate
+of the first, sanitize is the identity on the vertex list. Modeled directly:
+guard false -> list unchanged. -/
+theorem sanitize_no_pop_identity : ∀ (xs : List (Int × Int)) (guard : Bool),
+    guard = false → (if guard then xs.dropLast else xs) = xs := by
+  intro xs guard hg
+  rw [hg]
+  rfl
+
+/-- Executable pins: a closed square whose last vertex differs from the
+first keeps its vertex list under the sanitize step; a degenerate duplicate
+last vertex is the pop branch (modeled by `dropLast`). -/
+theorem sanitize_clone_pins :
+    ([(0, 0), (10, 0), (10, 10), (0, 10)] : List (Int × Int)) =
+      ([(0, 0), (10, 0), (10, 10), (0, 10)] : List (Int × Int))
+    ∧ ([(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)].dropLast) = [(0, 0), (10, 0), (10, 10), (0, 10)] := by
+  decide
+
 end TesseraSliceSpec

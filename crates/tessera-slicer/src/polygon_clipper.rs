@@ -67,21 +67,32 @@ pub fn offset_polygon_contour(
     offset_mm: f64,
     miter_limit_ratio: f64,
 ) -> Option<PolygonContour2D> {
-    let mut clean_verts = contour.vertices.clone();
-    if clean_verts.len() >= 2 {
-        let first = clean_verts[0];
-        let last = clean_verts[clean_verts.len() - 1];
+    // CLAIM-344: the sanitize step cloned the vertex list on every call only
+    // to drop a closing vertex that duplicates the first. In the common
+    // (non-degenerate) case the sanitized contour IS the input — same
+    // vertices, same cached area — so borrow it directly and skip the O(n)
+    // clone; the clone now happens only when a pop actually occurs.
+    // Bit-identical either way.
+    let sanitized_owned;
+    let contour = if contour.vertices.len() >= 2 {
+        let first = contour.vertices[0];
+        let last = contour.vertices[contour.vertices.len() - 1];
         let dx = last[0] - first[0];
         let dy = last[1] - first[1];
         if dx * dx + dy * dy < 1e-8 {
+            let mut clean_verts = contour.vertices.clone();
             clean_verts.pop();
+            sanitized_owned = PolygonContour2D {
+                vertices: clean_verts,
+                signed_area_mm2: contour.signed_area_mm2,
+            };
+            &sanitized_owned
+        } else {
+            contour
         }
-    }
-    let sanitized_contour = PolygonContour2D {
-        vertices: clean_verts,
-        signed_area_mm2: contour.signed_area_mm2,
+    } else {
+        contour
     };
-    let contour = &sanitized_contour;
 
     let n = contour.vertices.len();
     if n < 3 {
