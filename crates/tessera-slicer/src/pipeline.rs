@@ -2654,26 +2654,30 @@ impl TesseraStreamingPipeline {
                         self.effective_width_for_role("Perimeter::Inner")
                     }) * flow_mult;
 
-                    let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
                     // The seam is a policy choice, not a property of the contour:
                     // `seam_policy` decides which vertex the loop starts at.
+                    // CLAIM-354: no intermediate vertices_2d copy — the seam
+                    // rotation is applied directly in the mapping index below
+                    // (rotate_left(k) then map == map with index (i + k) % n),
+                    // so the emitted vertex sequence is identical minus one
+                    // O(n) clone per ring.
+                    let n2 = poly.vertices.len();
                     let seam_idx =
-                        select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
-                    if seam_idx > 0 {
-                        vertices_2d.rotate_left(seam_idx);
-                    }
-                    if ring == 0 && !vertices_2d.is_empty() {
-                        self.last_seam_xy = Some(vertices_2d[0]);
+                        select_seam_index(&poly.vertices, self.seam_policy, self.last_seam_xy);
+                    if ring == 0 && n2 > 0 {
+                        self.last_seam_xy = Some(poly.vertices[seam_idx % n2]);
                     }
 
-                    let mut vertices: Vec<BeadVertex> = vertices_2d
-                        .iter()
-                        .map(|p| BeadVertex {
-                            x: p[0],
-                            y: p[1],
-                            z: z_perim,
-                            width_mm: wall_w,
-                            height_mm: h_perim,
+                    let mut vertices: Vec<BeadVertex> = (0..n2)
+                        .map(|i| {
+                            let p = poly.vertices[(i + seam_idx) % n2];
+                            BeadVertex {
+                                x: p[0],
+                                y: p[1],
+                                z: z_perim,
+                                width_mm: wall_w,
+                                height_mm: h_perim,
+                            }
                         })
                         .collect();
                     if let Some(&first) = vertices.first() {
@@ -3256,26 +3260,26 @@ impl TesseraStreamingPipeline {
                                     self.effective_width_for_role("Perimeter::Inner")
                                 };
 
-                                // CLAIM-351: skin_poly is owned by the loop — move the
-                                // vertices out instead of cloning.
-                                let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices;
+                                // CLAIM-354: seam rotation applied directly in the
+                                // mapping index — same emitted sequence as
+                                // clone-rotate-map, without the intermediate copy.
+                                let n2 = skin_poly.vertices.len();
                                 let seam_idx = select_seam_index(
-                                    &vertices_2d,
+                                    &skin_poly.vertices,
                                     self.seam_policy,
                                     self.last_seam_xy,
                                 );
-                                if seam_idx > 0 {
-                                    vertices_2d.rotate_left(seam_idx);
-                                }
 
-                                let mut vertices: Vec<BeadVertex> = vertices_2d
-                                    .iter()
-                                    .map(|p| BeadVertex {
-                                        x: p[0],
-                                        y: p[1],
-                                        z: z_mm,
-                                        width_mm: skin_wall_w,
-                                        height_mm: h_mm,
+                                let mut vertices: Vec<BeadVertex> = (0..n2)
+                                    .map(|i| {
+                                        let p = skin_poly.vertices[(i + seam_idx) % n2];
+                                        BeadVertex {
+                                            x: p[0],
+                                            y: p[1],
+                                            z: z_mm,
+                                            width_mm: skin_wall_w,
+                                            height_mm: h_mm,
+                                        }
                                     })
                                     .collect();
                                 if let Some(&first) = vertices.first() {

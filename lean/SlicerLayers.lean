@@ -694,4 +694,23 @@ theorem any_contains_scratch_pins :
     ∧ (([] : List (Int × Int)) ++ [(5, 2)] = [(5, 2)]) := by
   decide
 
+/- CLAIM-354: seam rotation applied directly in the BeadVertex mapping index
+(pipeline.rs wall ring loop + top/bottom skin fallback). The old code copied
+`vertices` into `vertices_2d`, did `rotate_left k`, then mapped; the new code
+maps with index `(i + k) % n`. `List.rotateLeft k l` followed by map equals
+mapping `l` with that rotated index — pinned concretely below, including the
+post-rotate head (`l[k]`, the value stored into `last_seam_xy`). -/
+
+/-- Executable pins: rotate-then-map == map-with-rotated-index on a concrete
+list, and the post-rotate head is the k-th element. -/
+theorem seam_rot_index_pins :
+    (List.map (fun (i : Nat) => ([10, 20, 30, 40] : List Nat).getD ((i + 2) % 4) 0)
+        (List.range 4))
+      = ([10, 20, 30, 40] : List Nat).rotateLeft 2
+    ∧ (([10, 20, 30, 40] : List Nat).rotateLeft 2).head? = some 30
+    ∧ (List.map (fun (i : Nat) => ([10, 20, 30, 40] : List Nat).getD ((i + 0) % 4) 0)
+        (List.range 4))
+      = [10, 20, 30, 40] := by
+  decide
+
 end TesseraSliceSpec
