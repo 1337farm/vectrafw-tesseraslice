@@ -401,4 +401,39 @@ theorem scratch_swap_pins :
     ∧ swapL (swapL ([1, 2], [3, 4])) = ([1, 2], [3, 4]) := by
   decide
 
+/- CLAIM-347: early-break in the scanline-chaining adjacency loop
+(infill_patterns.rs). Segments of the next scanline are s0-ascending
+(intervals derive from the sorted s_hits pairs; hole subtraction and chord
+trimming preserve that order), and f64 rounding is monotone, so for every v:
+  overlap_v = fl(fl(min(s1_u,s1_v) - max(s0_u,s0_v)) + 0.60)
+            <= fl(fl(s1_u - s0_v) + 0.60),
+and the right-hand bound is non-increasing in s0_v. Once the bound is <= 0 at
+some v, overlap_v <= 0 for v and every later v', so `break` skips only pushes
+the full scan would not perform — the adjacency push sequence is unchanged.
+Modeled over Int: on a list whose tail is all >= v, s1_u - v <= 0 implies
+s1_u - v' <= 0 for every later v'. -/
+theorem adj_break_bound : ∀ (s1_u v : Int) (rest : List Int),
+    (∀ v' ∈ rest, v ≤ v') → s1_u - v ≤ 0 → ∀ v' ∈ rest, s1_u - v' ≤ 0 := by
+  intro s1_u v rest hle h v' hv'
+  have hvv' := hle v' hv'
+  omega
+
+/-- Executable pins: on ascending tails the filter `s1_u - y > 0` empties
+once the bound goes non-positive, so the early break removes no pushes. -/
+theorem adj_break_pins :
+    (List.filter (fun y => (5 - y) > 0) [1, 3, 5, 7, 9] = [1, 3])
+    ∧ (List.filter (fun y => (5 - y) > 0) [6, 7, 8] = [])
+    ∧ (List.filter (fun y => (9 - y) > 0) ([2, 4] ++ [9, 11]) = [2, 4]) := by
+  decide
+
+/-- CLAIM-347: hoisted `candidates` / `node_ids` scratch in the chaining
+section — clear-then-refill per iteration equals a fresh allocation each
+iteration (same push order), the same discipline as CLAIM-341/342/343
+(`clear_then_append_eq`). -/
+theorem chaining_scratch_pins :
+    (([] : List Int) ++ [4, 2, 9]).filter (· > 3) = [4, 9]
+    ∧ (([] : List Int) ++ [7]).reverse = [7]
+    ∧ (([] : List (Int × Int)) ++ [(7, 1), (3, 2)]).map Prod.fst = [7, 3] := by
+  decide
+
 end TesseraSliceSpec

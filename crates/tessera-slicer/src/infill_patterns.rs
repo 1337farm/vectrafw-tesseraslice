@@ -758,9 +758,12 @@ impl MultiPatternInfillGenerator {
 
         let mut all_segments: Vec<SegmentNode> = Vec::new();
         let mut line_seg_indices: Vec<Vec<usize>> = Vec::new();
+        // CLAIM-347: per-scanline scratch hoisted; clear()ed per iteration,
+        // same push order -> identical node id lists.
+        let mut node_ids: Vec<usize> = Vec::new();
 
         for (l_idx, &(c_val, _, ref segs)) in scanlines_data.iter().enumerate() {
-            let mut node_ids = Vec::with_capacity(segs.len());
+            node_ids.clear();
             for &(s0, s1) in segs {
                 let id = all_segments.len();
                 all_segments.push(SegmentNode {
@@ -771,7 +774,7 @@ impl MultiPatternInfillGenerator {
                 });
                 node_ids.push(id);
             }
-            line_seg_indices.push(node_ids);
+            line_seg_indices.push(core::mem::take(&mut node_ids));
         }
 
         let total_nodes = all_segments.len();
@@ -782,9 +785,22 @@ impl MultiPatternInfillGenerator {
             if l_curr + 1 < line_seg_indices.len() {
                 let s0_u = all_segments[u].s0;
                 let s1_u = all_segments[u].s1;
+                // CLAIM-347: next-line segments are s0-ascending (intervals
+                // derive from the sorted s_hits pairs; hole subtraction and
+                // chord trimming preserve that order). f64 rounding is
+                // monotone, so for every v:
+                //   overlap_v = fl(fl(min(s1_u,s1_v) - max(s0_u,s0_v)) + 0.60)
+                //             <= fl(fl(s1_u - s0_v) + 0.60),
+                // and the right-hand bound is non-increasing in s0_v. Once
+                // that bound is <= 0 at some v, overlap_v <= 0 for v and every
+                // later v', so `break` skips only pushes the full scan would
+                // not perform — adj push order is unchanged (bit-identical).
                 for &v in &line_seg_indices[l_curr + 1] {
                     let s0_v = all_segments[v].s0;
                     let s1_v = all_segments[v].s1;
+                    if (s1_u - s0_v) + 0.60 <= 0.0 {
+                        break;
+                    }
                     // Connect adjacent scanline segments if their chord intervals overlap or touch
                     let overlap = (s1_u.min(s1_v) - s0_u.max(s0_v)) + 0.60;
                     if overlap > 0.0 {
@@ -799,6 +815,9 @@ impl MultiPatternInfillGenerator {
         let mut visited = alloc::vec![false; total_nodes];
         let mut ordered_nodes = Vec::with_capacity(total_nodes);
         let mut stack: Vec<usize> = Vec::new();
+        // CLAIM-347: per-iteration scratch hoisted; clear()ed at the top of
+        // the loop body, same push order -> identical candidate lists.
+        let mut candidates: Vec<(f64, usize)> = Vec::new();
 
         for start_id in 0..total_nodes {
             if !visited[start_id] {
@@ -808,7 +827,7 @@ impl MultiPatternInfillGenerator {
                 let mut curr = start_id;
                 loop {
                     // Collect unvisited candidates in the next adjacent scanline
-                    let mut candidates = Vec::new();
+                    candidates.clear();
                     for &nxt in &adj[curr] {
                         if !visited[nxt] {
                             let ov = (all_segments[curr].s1.min(all_segments[nxt].s1)
