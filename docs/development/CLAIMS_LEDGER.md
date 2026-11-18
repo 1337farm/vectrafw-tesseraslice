@@ -1443,3 +1443,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-348 on 2026-11-18
 **Note**: VERIFIED + landed on main as c2a0954. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. brick_stack_plugin run_pass tests); lake build exit 0 (ring_lookup_restrict + ring_lookup_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_348.vir); push gate green. Perf (interleaved 9x vs pre-348 e214145, profcmp348.log, load ~5): brick/fins/scarf 149.6->48.2ms min (-68%), layer pass 1994.8->1888.6ms min (-5.3%); md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-349: perf(postwall): early-break the per-layer world scans at layer > current_layer — perimeters is a BTreeMap keyed by strictly monotonic ids spawned in layer order, so iteration is non-decreasing in layer_index; once past current_layer every remaining entry fails the current-layer filter, so break preserves the collected/inserted sets exactly (bit-identical). Applies to brick_stack_plugin.rs run_pass (target_entities scan, ring_lookup scan, constraint_set edge filter via endpoint layer) + apply_radial_interlocking_keyways scan, and scarf_seam.rs run_pass outer_ids scan. Pinned by existing brick/scarf tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean layer_scan_break lemma + pins in SlicerLayers.lean; brick/fins/scarf 48-55ms min-of-9 after CLAIM-348 but scans still O(window) per layer; files crates/tessera-slicer/src/brick_stack_plugin.rs,crates/tessera-slicer/src/scarf_seam.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/brick_stack_plugin.rs,crates/tessera-slicer/src/scarf_seam.rs,lean/SlicerLayers.lean
