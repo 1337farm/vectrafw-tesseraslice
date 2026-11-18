@@ -1545,3 +1545,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/wall_solid_bond.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-359 on 2026-11-18
+**Note**: VERIFIED + landed on main as 2da31b3. Gates: fast gate GATE_EXIT=0, 28 suites ok (after fixing a shadowed local Vec in boundary_parameters_into that made the first gate run red with md5 4d1a1ada...; re-ran green); lean_contract_bridge green; lake build exit 0 (clip_ts_scratch_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_359.vir); push gate green. Perf (interleaved 9x vs pre-359 9de349e, profcmp359.log, load ~0.2-3): neutral within noise (solid-region clip 127.4->130.3ms min); one fewer Vec alloc per clipped segment; md5 identical on all 18 runs.
+**Verified**: true
