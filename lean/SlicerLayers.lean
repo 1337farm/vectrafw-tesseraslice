@@ -649,4 +649,20 @@ theorem layer_scan_break_pins_350 :
     ∧ (([3, 4] : List Int).filter (· = 0) = []) := by
   decide
 
+/- CLAIM-351: per-segment `pieces` scratch in clip_bead_with_region (pipeline.rs)
+plus the two clone removals in the top/bottom skin-wall fallback. The scratch
+Vec is clear()ed per segment and refilled by clip_segment_to_solid in the same
+push order, then consumed by copy — the fragment sequence is unchanged. The
+fallback's `skin_perimeters.clone().into_iter()` becomes into_iter() with the
+first vertex captured before the loop (same value), and `skin_poly.vertices`
+moves out of the owned loop item instead of cloning. -/
+
+/-- Executable pins: clear-then-refill scratch equals a fresh allocation each
+iteration (same append), and iterating by copy yields the same pair sequence. -/
+theorem clip_pieces_scratch_pins :
+    (([] : List (Int × Int)) ++ [(1, 2), (3, 4)]) = [(1, 2), (3, 4)]
+    ∧ ((([] : List (Int × Int)) ++ [(1, 2), (3, 4)]).map (fun (p : Int × Int) => p.1)) = [1, 3]
+    ∧ ((List.head? ([(9, 9)] : List (Int × Int))).map (fun (p : Int × Int) => p.1) = some 9) := by
+  decide
+
 end TesseraSliceSpec

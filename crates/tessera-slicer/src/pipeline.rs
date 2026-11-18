@@ -1331,6 +1331,10 @@ fn clip_bead_with_region(
     let mut changed = false;
     let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
     let mut current: Vec<BeadVertex> = Vec::new();
+    // CLAIM-351: per-segment scratch hoisted out of the loop; clear()ed per
+    // segment and refilled by clip_segment_to_solid in the same push order,
+    // then consumed by copy — bit-identical fragment sequence.
+    let mut pieces: Vec<(BeadVertex, BeadVertex)> = Vec::new();
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
@@ -1339,13 +1343,13 @@ fn clip_bead_with_region(
             continue;
         }
 
-        let mut pieces = Vec::new();
+        pieces.clear();
         clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces);
         if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
             changed = true;
         }
 
-        for (p, q) in pieces {
+        for &(p, q) in &pieces {
             if let Some(last) = current.last() {
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
@@ -3196,9 +3200,13 @@ impl TesseraStreamingPipeline {
                                 self.profile.outer_wall_width_mm as f64,
                             );
                             let mut skin_spawned_any = false;
-                            for (skin_ring, skin_poly) in
-                                skin_perimeters.clone().into_iter().enumerate()
-                            {
+                            // CLAIM-351: capture the first skin vertex up front so
+                            // the loop can consume `skin_perimeters` by value instead
+                            // of cloning the whole Vec (same first() value).
+                            let first_skin_vert = skin_perimeters
+                                .first()
+                                .and_then(|p| p.vertices.first().copied());
+                            for (skin_ring, skin_poly) in skin_perimeters.into_iter().enumerate() {
                                 if skin_ring < main_count {
                                     continue;
                                 }
@@ -3208,7 +3216,9 @@ impl TesseraStreamingPipeline {
                                     self.effective_width_for_role("Perimeter::Inner")
                                 };
 
-                                let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
+                                // CLAIM-351: skin_poly is owned by the loop — move the
+                                // vertices out instead of cloning.
+                                let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices;
                                 let seam_idx = select_seam_index(
                                     &vertices_2d,
                                     self.seam_policy,
@@ -3263,10 +3273,8 @@ impl TesseraStreamingPipeline {
                             // Update last_seam_xy for the outer wall of the skin
                             // (only when a fallback ring actually emitted).
                             if skin_spawned_any {
-                                if let Some(first_skin_poly) = skin_perimeters.first() {
-                                    if let Some(first_v) = first_skin_poly.vertices.first() {
-                                        self.last_seam_xy = Some([first_v[0], first_v[1]]);
-                                    }
+                                if let Some(first_v) = first_skin_vert {
+                                    self.last_seam_xy = Some([first_v[0], first_v[1]]);
                                 }
                             }
                         }
