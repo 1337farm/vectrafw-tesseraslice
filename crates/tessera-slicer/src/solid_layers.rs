@@ -976,11 +976,18 @@ impl SolidLayersPass {
         let nx = -uy;
         let ny = ux;
 
-        // Compute coordinate span along normal n
+        // Compute coordinate span along normal n.
+        // CLAIM-340: per-vertex c-projection `v[0]*nx + v[1]*ny` computed ONCE,
+        // reused by the min/max pass, the edge_bands build, and every per-scanline
+        // band edge test below (identical expression -> bit-identical f64).
+        let cvals: Vec<f64> = contour_current
+            .vertices
+            .iter()
+            .map(|v| v[0] * nx + v[1] * ny)
+            .collect();
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for v in &contour_current.vertices {
-            let c = v[0] * nx + v[1] * ny;
+        for &c in &cvals {
             if c < min_c {
                 min_c = c;
             }
@@ -1005,10 +1012,10 @@ impl SolidLayersPass {
         let n_scan = ceil_f64((max_c - start_c) / spacing).max(0.0) as usize + 1;
         let mut edge_bands: Vec<Vec<usize>> = alloc::vec![Vec::new(); n_scan];
         for i in 0..n_verts {
-            let p0 = contour_current.vertices[i];
-            let p1 = contour_current.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
-            let c0 = p0[0] * nx + p0[1] * ny;
-            let c1 = p1[0] * nx + p1[1] * ny;
+            let j = if i + 1 == n_verts { 0 } else { i + 1 };
+            // CLAIM-340: hoisted per-vertex projection.
+            let c0 = cvals[i];
+            let c1 = cvals[j];
             let (k_lo, k_hi) = scanline_k_range(c0.min(c1), c0.max(c1), start_c, spacing, n_scan);
             for k in k_lo..=k_hi {
                 edge_bands[k].push(i);
@@ -1020,6 +1027,12 @@ impl SolidLayersPass {
         let hole_bands: Vec<(Vec<u32>, Vec<u32>)> = holes
             .iter()
             .map(|h| build_scanline_bands(&h.vertices, nx, ny, start_c, spacing, n_scan))
+            .collect();
+        // CLAIM-340: per-hole per-vertex c-projection hoisted once, reused by the
+        // per-scanline hole edge test (bit-identical).
+        let hole_cvals: Vec<Vec<f64>> = holes
+            .iter()
+            .map(|h| h.vertices.iter().map(|v| v[0] * nx + v[1] * ny).collect())
             .collect();
         let mut all_contours: Vec<&PolygonContour2D> = Vec::with_capacity(1 + holes.len());
         all_contours.push(contour_current);
@@ -1056,11 +1069,13 @@ impl SolidLayersPass {
 
             // CLAIM-329: only the outer edges banded into this scanline.
             for &i in &edge_bands[line_idx.min(n_scan - 1)] {
+                let j = if i + 1 == n_verts { 0 } else { i + 1 };
                 let p0 = contour_current.vertices[i];
-                let p1 = contour_current.vertices[if i + 1 == n_verts { 0 } else { i + 1 }];
+                let p1 = contour_current.vertices[j];
 
-                let c0 = p0[0] * nx + p0[1] * ny;
-                let c1 = p1[0] * nx + p1[1] * ny;
+                // CLAIM-340: hoisted per-vertex projection.
+                let c0 = cvals[i];
+                let c1 = cvals[j];
 
                 let denom = c1 - c0;
                 if abs_f64(denom) > 1e-9 {
@@ -1105,12 +1120,15 @@ impl SolidLayersPass {
                     // CLAIM-329: only the hole edges banded into this scanline.
                     let k = line_idx.min(n_scan - 1);
                     let (off, idx) = &hole_bands[hole_idx];
+                    let hcv = &hole_cvals[hole_idx];
                     for &i in &idx[off[k] as usize..off[k + 1] as usize] {
                         let i = i as usize;
+                        let j = if i + 1 == h_verts { 0 } else { i + 1 };
                         let hp0 = hole.vertices[i];
-                        let hp1 = hole.vertices[if i + 1 == h_verts { 0 } else { i + 1 }];
-                        let hc0 = hp0[0] * nx + hp0[1] * ny;
-                        let hc1 = hp1[0] * nx + hp1[1] * ny;
+                        let hp1 = hole.vertices[j];
+                        // CLAIM-340: hoisted per-vertex projection.
+                        let hc0 = hcv[i];
+                        let hc1 = hcv[j];
                         let hdenom = hc1 - hc0;
                         if abs_f64(hdenom) > 1e-9 {
                             let ht = (c - hc0) / hdenom;

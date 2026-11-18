@@ -349,7 +349,8 @@ theorem cproj_hoist_pins_infill :
     ∧ ([(1, 2), (3, 4), (5, 6)].map (cprojI 3 5))[2]? = some (cprojI 3 5 (5, 6))
     ∧ ([(0, 0), (10, 0), (10, 10), (0, 10)].map (cprojI 0 1)) = [0, 0, 10, 10]
     ∧ ([(0, 0), (10, 0), (10, 10), (0, 10)].map (cprojI 0 1))[0]? = some (cprojI 0 1 (0, 0))
-    ∧ ([(7, 1), (2, 9)].map (cprojI 2 (-3)))[1]? = some (cprojI 2 (-3) (2, 9)) := by
+    ∧ ([(7, 1), (2, 9)].map (cprojI 2 (-3)))[1]? = some (cprojI 2 (-3) (2, 9))
+    ∧ ([(2, 3), (8, 3), (8, 7), (2, 7)].map (cprojI 1 0)) = [2, 8, 8, 2] := by
   decide
 
 end TesseraSliceSpec
