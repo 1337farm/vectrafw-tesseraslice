@@ -1455,3 +1455,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/first_layer_rheology.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-350 on 2026-11-18
+**Note**: VERIFIED + landed on main as 7460be7. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (layer_scan_break_pins_350 decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_350.vir); push gate green. Perf (interleaved 9x vs pre-350 c6e0185, profcmp350.log, load ~3-6): neutral within noise (entity scan 26.5->25.9ms min, layer pass 1733.4->1726.4ms min; sliding window already bounds the scans to ~16 layers); md5 identical on all 18 runs.
+**Verified**: true
