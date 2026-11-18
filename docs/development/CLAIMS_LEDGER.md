@@ -1449,3 +1449,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/brick_stack_plugin.rs,crates/tessera-slicer/src/scarf_seam.rs,lean/SlicerLayers.lean
+
+### CLAIM-350: perf(layer-pass): early-break the remaining per-layer world.perimeters scans at layer > layer_index — ids are monotonic in layer order so iteration is layer-ascending and the break skips only entries the == filter rejects (bit-identical id lists / collision results). Sites: pipeline.rs raw_layer_entities collects (x2), clip_layer_beads_to_solid ids collect, the hole-wall collision scan in the wall loop, the layer-0 support collision scan, first_layer_rheology.rs run_pass scan. Pinned by existing pipeline/rheology tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean reuse of layer_scan_break (CLAIM-349) + new pins in SlicerLayers.lean; solid-region clip ~138ms, bead clip+veto ~120ms, entity scan ~21ms (profcmp349); files crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/first_layer_rheology.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/first_layer_rheology.rs,lean/SlicerLayers.lean
