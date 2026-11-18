@@ -1031,13 +1031,27 @@ impl<'a> SolidRegion<'a> {
         if clearance_mm > self.parity.pad {
             return bead_inside_solid_with_bounds(bead, self.contours, &self.bounds, clearance_mm);
         }
+        // CLAIM-363: vertex w[i+1] is queried as `b` in window i and again as
+        // `a` in window i+1, but clearly_outside_solid is a pure function of
+        // the point — keep the previous window's b-result in a one-slot cache
+        // and reuse it as this window's a-result (None on the degenerate skip,
+        // where the original recomputed). The short-circuit order changes, but
+        // the boolean result is identical: same pure queries, same values.
+        let mut cached_b: Option<bool> = None;
         for w in bead.vertices.windows(2) {
             let (a, b) = (w[0], w[1]);
             if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+                cached_b = None;
                 continue;
             }
-            if self.parity.clearly_outside_solid([a.x, a.y], clearance_mm)
-                || self.parity.clearly_outside_solid([b.x, b.y], clearance_mm)
+            let a_out = match cached_b {
+                Some(v) => v,
+                None => self.parity.clearly_outside_solid([a.x, a.y], clearance_mm),
+            };
+            let b_out = self.parity.clearly_outside_solid([b.x, b.y], clearance_mm);
+            cached_b = Some(b_out);
+            if a_out
+                || b_out
                 || self
                     .parity
                     .clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)], clearance_mm)
@@ -1182,15 +1196,23 @@ fn bead_inside_solid_with_bounds(
         });
         !near_boundary
     };
+    // CLAIM-363: same shared-vertex cache as the ParityIndex method above —
+    // the closure is a pure function of the point, so the previous window's
+    // b-result is reused as the next window's a-result.
+    let mut cached_b: Option<bool> = None;
     for w in bead.vertices.windows(2) {
         let (a, b) = (w[0], w[1]);
         if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
+            cached_b = None;
             continue;
         }
-        if clearly_outside_solid([a.x, a.y])
-            || clearly_outside_solid([b.x, b.y])
-            || clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)])
-        {
+        let a_out = match cached_b {
+            Some(v) => v,
+            None => clearly_outside_solid([a.x, a.y]),
+        };
+        let b_out = clearly_outside_solid([b.x, b.y]);
+        cached_b = Some(b_out);
+        if a_out || b_out || clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)]) {
             return false;
         }
     }

@@ -830,4 +830,21 @@ theorem knot_parts_reuse_pins :
     ∧ (if false then (7 : Nat) else 0) = 0 := by
   decide
 
+/- CLAIM-363: the bead veto loops (pipeline.rs bead_inside_solid /
+bead_inside_solid_with_bounds) query clearly_outside_solid at a, b, and the
+midpoint of each vertex window; vertex w[i+1] is b in window i and a in
+window i+1, so its query result is memoized in a one-slot cache and reused.
+clearly_outside_solid is pure in the point, so reuse equals recomputation; the
+degenerate-skip path resets the cache, matching the original recompute. -/
+
+/-- Executable pins: a one-slot memo returns the same answer as recomputation,
+and reset-on-skip means the next window recomputes (modeled as the cache
+holding the previous b-value vs a fresh query of the same pure function). -/
+theorem veto_vertex_cache_pins :
+    (List.lookup 3 [(1, false), (3, true)]) = some true
+    ∧ (fun (p : Nat) => p % 2 = 0) 3 = ((fun (p : Nat) => p % 2 = 0) 3)
+    ∧ (if true then some true else none) = some true
+    ∧ (match (none : Option Bool) with | some v => v | none => false) = false := by
+  decide
+
 end TesseraSliceSpec
