@@ -1428,21 +1428,26 @@ impl SolidLayersPass {
                 let p_start = [seg.c * nx + seg.s_start * ux, seg.c * ny + seg.s_start * uy];
                 let p_end = [seg.c * nx + seg.s_end * ux, seg.c * ny + seg.s_end * uy];
 
-                // Check whether this run contains any unsupported span over layer i-1
-                let has_unsupported = seg.kind == InfillRegionKind::SolidBottom
-                    || !classifier.is_supported(p_start)
-                    || !classifier.is_supported(p_end)
-                    || !classifier.is_supported([
-                        seg.c * nx + 0.5 * (seg.s_start + seg.s_end) * ux,
-                        seg.c * ny + 0.5 * (seg.s_start + seg.s_end) * uy,
-                    ]);
+                // Check whether this run contains any unsupported span over layer i-1.
+                // CLAIM-360: is_supported is a pure function of the point, so the
+                // three probes are computed once and reused in the block below
+                // (which previously re-evaluated p_start/p_end) — bit-identical,
+                // and unsupported ends skip the expensive 8-neighbour re-probe.
+                let sup_start = classifier.is_supported(p_start);
+                let sup_end = classifier.is_supported(p_end);
+                let sup_mid = classifier.is_supported([
+                    seg.c * nx + 0.5 * (seg.s_start + seg.s_end) * ux,
+                    seg.c * ny + 0.5 * (seg.s_start + seg.s_end) * uy,
+                ]);
+                let has_unsupported =
+                    seg.kind == InfillRegionKind::SolidBottom || !sup_start || !sup_end || !sup_mid;
 
                 if has_unsupported {
                     // First ensure the run spans end-to-end to the chord boundaries if ends were over air
-                    if !classifier.is_supported(p_start) && seg.s_start > seg.chord_lo {
+                    if !sup_start && seg.s_start > seg.chord_lo {
                         seg.s_start = seg.chord_lo;
                     }
-                    if !classifier.is_supported(p_end) && seg.s_end < seg.chord_hi {
+                    if !sup_end && seg.s_end < seg.chord_hi {
                         seg.s_end = seg.chord_hi;
                     }
 

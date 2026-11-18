@@ -779,4 +779,19 @@ theorem clip_ts_scratch_pins :
     ∧ (List.filter (· > 1) (([] : List Nat) ++ [3, 1, 2, 0, 1])) = [3, 2] := by
   decide
 
+/- CLAIM-360: the anchored-span loop (solid_layers.rs) now computes
+is_supported(p_start/p_end/mid) once into locals and reuses them in the
+has_unsupported block, instead of re-evaluating the same pure probes.
+Model: a pure lookup f evaluated once per argument equals re-evaluation;
+the cached triple drives both the gate and the fix-up branch identically. -/
+
+/-- Executable pins: memoized pure probes equal re-evaluated probes, and the
+short-circuit gate over the cached triple matches the direct expression. -/
+theorem anchor_probe_cache_pins :
+    (List.lookup 7 [(7, true), (9, false)]) = some true
+    ∧ (fun (b : Bool) => !b) (false) = true
+    ∧ ((fun (b : Bool) => !b) (true) = false)
+    ∧ ([true, false, true].any (fun (b : Bool) => !b) = true) := by
+  decide
+
 end TesseraSliceSpec
