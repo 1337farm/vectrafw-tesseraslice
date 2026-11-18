@@ -70,6 +70,10 @@ impl FirstLayerRheologyPass {
     pub fn run_pass(&self, world: &mut SliceWorld) {
         for (id, meta) in &world.perimeters {
             if let Some(cur) = self.current_layer {
+                // CLAIM-350: layer-ascending early break (ids monotonic in layer order).
+                if meta.layer_index > cur {
+                    break;
+                }
                 if meta.layer_index != cur {
                     continue;
                 }

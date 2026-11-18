@@ -1922,13 +1922,16 @@ impl TesseraStreamingPipeline {
         // over `PrintOrderConstraint` edges (with ascending Z elevation tie-breaking).
         let layer_entities =
             crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
-                let raw_layer_entities: Vec<EntityId> = self
-                    .world
-                    .perimeters
-                    .iter()
-                    .filter(|(_, m)| m.layer_index == layer_index)
-                    .map(|(id, _)| *id)
-                    .collect();
+                // CLAIM-350: layer-ascending early break (see clip fn).
+                let mut raw_layer_entities: Vec<EntityId> = Vec::new();
+                for (id, m) in &self.world.perimeters {
+                    if m.layer_index > layer_index {
+                        break;
+                    }
+                    if m.layer_index == layer_index {
+                        raw_layer_entities.push(*id);
+                    }
+                }
                 self.world.topological_sort_entities(&raw_layer_entities)
             });
 
@@ -2042,13 +2045,18 @@ impl TesseraStreamingPipeline {
         // Centre-line precision gate: 0.2 mm numerical + 0.21 mm half-bead = 0.41 mm XY clamp
         const CLAMP_TOL_MM: f64 = 0.41;
 
-        let ids: Vec<EntityId> = self
-            .world
-            .perimeters
-            .iter()
-            .filter(|(_, m)| m.layer_index == layer_index)
-            .map(|(id, _)| *id)
-            .collect();
+        // CLAIM-350: ids are monotonic in layer order, so iteration is
+        // layer-ascending; break once past layer_index — every later entry
+        // fails the == filter anyway (bit-identical id list).
+        let mut ids: Vec<EntityId> = Vec::new();
+        for (id, m) in &self.world.perimeters {
+            if m.layer_index > layer_index {
+                break;
+            }
+            if m.layer_index == layer_index {
+                ids.push(*id);
+            }
+        }
 
         for id in ids {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
@@ -2875,6 +2883,10 @@ impl TesseraStreamingPipeline {
 
                                 let mut fb_collides = false;
                                 for (id, m) in &self.world.perimeters {
+                                    // CLAIM-350: layer-ascending early break.
+                                    if m.layer_index > layer_index {
+                                        break;
+                                    }
                                     if m.layer_index == layer_index && m.concentric_ring_index < 128
                                     {
                                         if let Some(existing) = self.world.beads.get(id) {
@@ -3457,6 +3469,10 @@ impl TesseraStreamingPipeline {
                     if layer_index == 0 {
                         let mut collides = false;
                         for (id, m) in &self.world.perimeters {
+                            // CLAIM-350: layer-ascending early break (layer 0 only).
+                            if m.layer_index > 0 {
+                                break;
+                            }
                             if m.layer_index == 0 && m.concentric_ring_index >= 250 {
                                 if let Some(existing) = self.world.beads.get(id) {
                                     for sw in 0..existing.vertices.len().saturating_sub(1) {
@@ -3719,13 +3735,16 @@ impl TesseraStreamingPipeline {
         // 10. DAG Topological Sort & Spline Encoding
         let layer_entities =
             crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
-                let raw_layer_entities: Vec<EntityId> = self
-                    .world
-                    .perimeters
-                    .iter()
-                    .filter(|(_, m)| m.layer_index == layer_index)
-                    .map(|(id, _)| *id)
-                    .collect();
+                // CLAIM-350: layer-ascending early break (see clip fn).
+                let mut raw_layer_entities: Vec<EntityId> = Vec::new();
+                for (id, m) in &self.world.perimeters {
+                    if m.layer_index > layer_index {
+                        break;
+                    }
+                    if m.layer_index == layer_index {
+                        raw_layer_entities.push(*id);
+                    }
+                }
                 self.world.topological_sort_entities(&raw_layer_entities)
             });
 

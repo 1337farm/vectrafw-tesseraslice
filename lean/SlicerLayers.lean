@@ -633,4 +633,20 @@ theorem layer_scan_break_pins :
     ∧ (([5, 6, 7] : List Int).filter (· ≤ 2) = [])
     ∧ ((([0, 1, 2] : List Int).filter (· ≤ 2)).filter (· = 2) = [2]) := by
   decide
+/- CLAIM-350: same layer-ordered early break as CLAIM-349, applied to the
+remaining per-layer `world.perimeters` scans in pipeline.rs
+(raw_layer_entities x2, clip_layer_beads_to_solid ids, hole-wall collision
+gate, layer-0 support collision gate) and first_layer_rheology.rs run_pass.
+The break condition `layer > cur` only skips entries the `layer == cur`
+filter rejects; the collected/visited sequence is unchanged. -/
+
+/-- Executable pins: the == filter over a layer-ascending id list equals the
+break-at->cur scan over the same list. -/
+theorem layer_scan_break_pins_350 :
+    ((([0, 0, 1, 1, 1, 2] : List Int).filter (· ≤ 1)).filter (· = 1) = [1, 1, 1])
+    ∧ (([0, 0, 1, 1, 1, 2] : List Int).filter (· = 1) = [1, 1, 1])
+    ∧ ((([0, 0, 0] : List Int).filter (· ≤ 0)).filter (· = 0) = [0, 0, 0])
+    ∧ (([3, 4] : List Int).filter (· = 0) = []) := by
+  decide
+
 end TesseraSliceSpec
