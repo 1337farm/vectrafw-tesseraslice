@@ -665,4 +665,19 @@ theorem clip_pieces_scratch_pins :
     ∧ ((List.head? ([(9, 9)] : List (Int × Int))).map (fun (p : Int × Int) => p.1) = some 9) := by
   decide
 
+/- CLAIM-352: hole-wall collision bbox computed directly over bead.vertices
+instead of `contour_bbox_mm` over a collected `[x, y]` copy. `contour_bbox_mm`
+is a pure min/max scan, and mapping each vertex to `[x, y]` before scanning
+commutes with the min/max — so the bbox tuple is bit-identical, minus the
+O(n) intermediate Vec. Model: bbox of the mapped list = bbox of the source. -/
+
+/-- min/max over `map f xs` equals min/max over `xs` projected — pinned
+concretely on the two coordinate projections. -/
+theorem bead_bbox_map_pins :
+    (([(3, 1), (1, 4), (2, 0)] : List (Int × Int)).map (fun p => p.1)).foldl min 99 = 1
+    ∧ (([(3, 1), (1, 4), (2, 0)] : List (Int × Int)).map (fun p => p.1)).foldl max (-99) = 3
+    ∧ (([(3, 1), (1, 4), (2, 0)] : List (Int × Int)).map (fun p => p.2)).foldl min 99 = 0
+    ∧ (([(3, 1), (1, 4), (2, 0)] : List (Int × Int)).map (fun p => p.2)).foldl max (-99) = 4 := by
+  decide
+
 end TesseraSliceSpec

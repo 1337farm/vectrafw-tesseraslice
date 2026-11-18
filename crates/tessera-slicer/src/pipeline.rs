@@ -2798,12 +2798,36 @@ impl TesseraStreamingPipeline {
                         // LEAN: bead bboxes. Segments cannot properly intersect when their
                         // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
                         // bbox overlap — identical collision decisions (exact prefilter).
-                        let bead_bb = crate::polygon_clipper::contour_bbox_mm(
-                            &crate::mesh_slicer::PolygonContour2D {
-                                vertices: bead.vertices.iter().map(|v| [v.x, v.y]).collect(),
-                                signed_area_mm2: 0.0,
-                            },
-                        );
+                        // CLAIM-352: same bbox as contour_bbox_mm over the
+                        // collected [x, y] map, but computed directly over
+                        // bead.vertices — identical min/max comparisons in the
+                        // same order, minus the O(n) Vec allocation per hole bead.
+                        let bead_bb = {
+                            let vs = &bead.vertices;
+                            if vs.is_empty() {
+                                None
+                            } else {
+                                let mut min_x = vs[0].x;
+                                let mut max_x = vs[0].x;
+                                let mut min_y = vs[0].y;
+                                let mut max_y = vs[0].y;
+                                for v in &vs[1..] {
+                                    if v.x < min_x {
+                                        min_x = v.x;
+                                    }
+                                    if v.x > max_x {
+                                        max_x = v.x;
+                                    }
+                                    if v.y < min_y {
+                                        min_y = v.y;
+                                    }
+                                    if v.y > max_y {
+                                        max_y = v.y;
+                                    }
+                                }
+                                Some([min_x, min_y, max_x, max_y])
+                            }
+                        };
                         // CLAIM-331: scan the per-layer cache (ascending id
                         // order, same predicate) instead of all world perimeters.
                         for &(id, isl, ex_bb) in &hole_gate_cache {
