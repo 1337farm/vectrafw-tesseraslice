@@ -1393,3 +1393,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/bridging.rs,lean/SlicerBridging.lean
+
+### VERIFICATION: CLAIM-343 on 2026-11-17
+**Note**: VERIFIED + landed on main as f33c597. Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_bridge_choist_matches_reference (bit-exact vs frozen pre-CLAIM-337 ref oracle, 23 cases x 4 angles x fast/slow) and angle0/general-angle equivalence tests; lake build exit 0 (bridge_scratch_swap_pins decide in lean/SlicerBridging.lean, swapL imported from SlicerInfill); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_343.vir); push gate green. Perf (interleaved 9x vs pre-343 510c701, profcmp343.log, load 0.3-3): bridge spans 172.2->138.5ms (-19.6%), layer pass 1659.1->1630.2ms (-1.7%), wall min 2.23->2.20s; md5 identical on all 18 runs.
+**Verified**: true
