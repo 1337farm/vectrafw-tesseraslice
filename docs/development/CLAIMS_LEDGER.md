@@ -1495,3 +1495,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-354 on 2026-11-18
+**Note**: VERIFIED + landed on main as 51fe60e. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (seam_rot_index_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_354.vir); push gate green. Perf (interleaved 9x vs pre-354 3bd1db4, profcmp354.log, load ~0.2-2): neutral within noise (wall ring 141.3->143.4ms min, layer pass 1525.8->1527.5ms); one fewer O(n) clone per wall ring; md5 identical on all 18 runs.
+**Verified**: true
