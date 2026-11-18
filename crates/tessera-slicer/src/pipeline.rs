@@ -1071,10 +1071,14 @@ impl<'a> SolidRegion<'a> {
     }
 
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge.
-    fn boundary_parameters(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
+    /// CLAIM-359: scratch-taking core; `ts` is clear()ed then refilled in the
+    /// same push order as the old fresh-Vec build, so the sorted/deduped
+    /// result is bit-identical.
+    fn boundary_parameters_into(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) {
+        ts.clear();
         let grid = &self.grid;
         if grid.band_off.is_empty() {
-            return Vec::new();
+            return;
         }
         let lo_y = a[1].min(b[1]);
         let hi_y = a[1].max(b[1]);
@@ -1082,13 +1086,12 @@ impl<'a> SolidRegion<'a> {
         let last_band = grid.band_off.len() as isize - 2;
         let last = floor_to_isize((hi_y - grid.min_y) / grid.band_h).min(last_band);
         if first > last {
-            return Vec::new();
+            return;
         }
         let seg_min_x = a[0].min(b[0]) - 1e-6;
         let seg_max_x = a[0].max(b[0]) + 1e-6;
         let seg_min_y = a[1].min(b[1]) - 1e-6;
         let seg_max_y = a[1].max(b[1]) + 1e-6;
-        let mut ts = Vec::new();
         for band in first..=last {
             let band = band as usize;
             for &idx in
@@ -1107,7 +1110,6 @@ impl<'a> SolidRegion<'a> {
                 }
             }
         }
-        ts
     }
 }
 
@@ -1234,8 +1236,10 @@ pub(crate) fn clip_segment_exact(
     b: BeadVertex,
     region: &SolidRegion<'_>,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
+    ts: &mut Vec<f64>,
 ) {
-    let mut ts = region.boundary_parameters([a.x, a.y], [b.x, b.y]);
+    // CLAIM-359: caller-owned scratch, clear()ed per segment.
+    region.boundary_parameters_into([a.x, a.y], [b.x, b.y], ts);
     if ts.is_empty() {
         let mid = interpolate_vertex(&a, &b, 0.5);
         if region.contains([mid.x, mid.y], false) {
@@ -1285,11 +1289,12 @@ fn clip_segment_to_solid(
     honour_band: bool,
     depth: u8,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
+    ts: &mut Vec<f64>,
 ) {
     if honour_band {
         clip_segment_to_solid_sampled(a, b, region, honour_band, depth, out);
     } else {
-        clip_segment_exact(a, b, region, out);
+        clip_segment_exact(a, b, region, out, ts);
     }
 }
 
@@ -1346,6 +1351,9 @@ fn clip_bead_with_region(
     // segment and refilled by clip_segment_to_solid in the same push order,
     // then consumed by copy — bit-identical fragment sequence.
     let mut pieces: Vec<(BeadVertex, BeadVertex)> = Vec::new();
+    // CLAIM-359: crossing-parameter scratch, clear()ed per segment inside
+    // boundary_parameters_into.
+    let mut ts: Vec<f64> = Vec::new();
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
@@ -1355,7 +1363,7 @@ fn clip_bead_with_region(
         }
 
         pieces.clear();
-        clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces);
+        clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces, &mut ts);
         if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
             changed = true;
         }

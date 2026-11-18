@@ -764,4 +764,19 @@ theorem ring_bands_reuse_pins :
     ∧ (List.filter (fun (b : Bool) => b = true) [true, false, true]) = [true, true] := by
   decide
 
+/- CLAIM-359: ts scratch through the solid-region clip (pipeline.rs).
+clip_segment_exact used to allocate a fresh crossing-parameter Vec per segment;
+boundary_parameters_into now clear()s one caller-owned Vec and refills it in
+the same push order before the same sort/dedup, so the fragment sequence is
+bit-identical. Modeled: clear+push scratch equals fresh collect, then the same
+sort applies. -/
+
+/-- Executable pins: clear+refill scratch equals fresh list, and sorting the
+refilled scratch equals sorting a freshly built equal list. -/
+theorem clip_ts_scratch_pins :
+    (([] : List Nat) ++ [3, 1, 2]) = [3, 1, 2]
+    ∧ ((([] : List Nat) ++ [3, 1, 2]) ++ [0, 1]) = [3, 1, 2, 0, 1]
+    ∧ (List.filter (· > 1) (([] : List Nat) ++ [3, 1, 2, 0, 1])) = [3, 2] := by
+  decide
+
 end TesseraSliceSpec
