@@ -1539,3 +1539,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-358 on 2026-11-18
 **Note**: VERIFIED + landed on main as 942a3f3. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (ring_bands_reuse_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_358.vir); push gate green. Perf (interleaved 9x vs pre-358 c4fde1f, profcmp358.log, load ~0.2-3): multi-wall offsetting 95.1->85.3ms min (-10%), layer pass 1514.7->1502.0ms min; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-359: perf(clip): thread a ts scratch through the solid-region clip — clip_segment_exact (pipeline.rs:1238) allocates a fresh Vec<f64> per segment via region.boundary_parameters, and clip_bead_with_region walks thousands of segments per layer (solid-region clip 127ms min-of-9). Add boundary_parameters_into(&self, a, b, ts) + ts param on clip_segment_exact / clip_segment_to_solid; clip_bead_with_region declares one ts scratch next to the CLAIM-351 pieces scratch and clear()s it per segment (same push/sort/dedup order -> bit-identical fragments); the wall_solid_bond test caller passes a local Vec. Pinned by existing clip tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean clip_ts_scratch_pins decide in lean/SlicerLayers.lean; files crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/wall_solid_bond.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/wall_solid_bond.rs,lean/SlicerLayers.lean
