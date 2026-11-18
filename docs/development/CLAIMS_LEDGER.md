@@ -1357,3 +1357,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-339 on 2026-11-17
 **Note**: VERIFIED + landed on main as 5d053e2. Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_wallring_prev_index_matches_full_scan + test_centroid_grid_matches_full_scan (bit-exact vs full scans) and new test_index_builds_are_pure_repeatable (two builds answer every probe identically — the hoist premise); lake build exit 0 (build_query_pure / hoisted_index_pointwise / index_hoist_pins decide in lean/SlicerLayers.lean); benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_339.vir); push gate green. Perf (interleaved 9x min-of-7 vs pre-339 cd1eeaa, profcmp339.log, load ~8-10): wall ring loop 184.3->160.2ms (-13%), layer pass 1925.4->1738.0ms (-9.7%), wall min 2.58->2.35s; md5 identical both sides.
 **Verified**: true
+
+### CLAIM-340: perf(classified-infill): same c-projection hoist in solid_layers.rs generate_classified_infill_multilayer_with_holes — contour c0/c1 recomputed per edge in min/max, edge_bands build, and per-scanline loop; hole hc0/hc1 recomputed per band edge per scanline. cvals/hole_cvals computed once (bit-identical expressions). Bit-identity pinned by benchy md5 + existing solid_layers tests + a new reference test vs the pre-change fn verbatim from git HEAD over synthetic contours/holes x spacings/angles; Lean pins reuse SlicerInfill cproj_lookup_infill (add decide pin in SlicerInfill.lean); classified infill gen 144.8ms min-of-9 (profcmp339 new), md5 pin ea0a39af6b1a737944a750fa61df4703; files crates/tessera-slicer/src/solid_layers.rs,lean/SlicerInfill.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-17
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/solid_layers.rs,lean/SlicerInfill.lean
