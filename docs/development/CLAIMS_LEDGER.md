@@ -1519,3 +1519,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-356 on 2026-11-18
 **Note**: VERIFIED + landed on main as 21adaff. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. test_scanlines_with_holes_banded_matches_full_scan); lake build exit 0 (parity_index_reuse_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_356.vir); push gate green. Perf (interleaved 9x vs pre-356 b5592df, profcmp356.log, load ~0.1-3): neutral within noise (infill + solid skin 82.2->82.1ms min; layer pass 1510.0->1506.1ms min); md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-357: perf(skin classify): return the kind from the solid-interval classification instead of recomputing kind_at per sub-interval — classified_intervals already computes kind_at(midpoint) for the is_solid filter but discards the kind, and both solid_intervals call sites (solid_layers.rs ~1276, ~2593) then call classifier.kind_at at a separately-derived midpoint for the tag. Thread a kinds: &mut Vec<InfillRegionKind> out-param through classified_intervals/sparse_intervals/solid_intervals (one scratch per call site, clear+push in same order), compute k = kind_at(midpoint) ONCE (filter (k != SparseInternal) == want_solid is bit-identical to is_solid(midpoint) == want_solid), and use the returned k at both call sites, dropping the second kind_at and the mid_pt2 computation. Pinned by existing solid-layers tests + benchy md5 ea0a39af6b1a737944a750fa61df4703 (md5 is the arbiter for the midpoint-expression change); Lean solid_intervals_kind_pins in lean/SlicerLayers.lean; classified infill gen 133.1ms min-of-9, skin + sparse merge 86.7ms (profcmp356); files crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean
