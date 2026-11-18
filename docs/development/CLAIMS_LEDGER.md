@@ -1397,3 +1397,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-343 on 2026-11-17
 **Note**: VERIFIED + landed on main as f33c597. Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_bridge_choist_matches_reference (bit-exact vs frozen pre-CLAIM-337 ref oracle, 23 cases x 4 angles x fast/slow) and angle0/general-angle equivalence tests; lake build exit 0 (bridge_scratch_swap_pins decide in lean/SlicerBridging.lean, swapL imported from SlicerInfill); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_343.vir); push gate green. Perf (interleaved 9x vs pre-343 510c701, profcmp343.log, load 0.3-3): bridge spans 172.2->138.5ms (-19.6%), layer pass 1659.1->1630.2ms (-1.7%), wall min 2.23->2.20s; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-344: perf(walls): avoid the unconditional O(n) vertex clone in offset_polygon_contour (polygon_clipper.rs) — the sanitize step clones contour.vertices every call (per ring per island per layer) only to pop the last vertex when it duplicates the first; now the clone happens only in that degenerate case, otherwise the original contour is borrowed (bit-identical: same vertices, same signed_area_mm2 field). Called from generate_multiwall_perimeters{,_around_hole_with_outset} for every wall ring; multi-wall offsetting 93.1ms min-of-9 (profcmp343). Pinned by existing polygon_clipper tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean pin: the no-pop branch is the identity (clone-without-pop = original list) in SlicerLayers.lean; files crates/tessera-slicer/src/polygon_clipper.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-17
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/polygon_clipper.rs,lean/SlicerLayers.lean
