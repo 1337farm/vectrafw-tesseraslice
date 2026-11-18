@@ -579,4 +579,28 @@ theorem defer_seglen_pins :
     ∧ ((if true then 3 + 4 else 0) = (3 + (if true then 4 else 0))) := by
   decide
 
+/- CLAIM-348: current-layer-restricted ring_lookup in the brick pass
+(brick_stack_plugin.rs `run_pass`). The map was built over all windowed
+perimeters per layer, but every lookup key carries the target's
+`layer_index`, which equals `current_layer` when set (the target filter).
+Restricting the build to current-layer entries therefore answers every lookup
+identically: filtering out keys that are never queried cannot change a lookup.
+Modeled on assoc lists with `List.lookup` (first matching key wins). -/
+
+/-- Filtering non-queried keys out of an assoc list preserves the lookup
+result for the queried key (here key 7; key 3's entry is dropped by the
+current-layer filter but 3 is never queried). -/
+theorem ring_lookup_restrict :
+    List.lookup 7 ([(3, 30), (7, 70), (9, 90)].filter (fun p => p.1 ≠ 3))
+      = List.lookup 7 [(3, 30), (7, 70), (9, 90)] := by
+  decide
+
+/-- Executable pins: domain-restricted lookups on concrete maps, incl. the
+miss case and a key queried after its own entry survived the filter. -/
+theorem ring_lookup_pins :
+    (List.lookup 7 ([(3, 30), (7, 70), (9, 90)].filter (fun p => p.1 = 7 ∨ p.1 = 9)) = some 70)
+    ∧ (List.lookup 7 [(3, 30), (7, 70), (9, 90)] = some 70)
+    ∧ (List.lookup 3 ([(3, 30), (7, 70)].filter (fun p => p.1 = 7)) = none)
+    ∧ (List.lookup 9 ([(3, 30), (7, 70), (9, 90)].filter (fun p => p.1 ≠ 3)) = some 90) := by
+  decide
 end TesseraSliceSpec

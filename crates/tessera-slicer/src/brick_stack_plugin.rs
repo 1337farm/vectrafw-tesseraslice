@@ -71,7 +71,19 @@ impl BrickStackPerimeterPass {
             .collect();
 
         let mut ring_lookup: BTreeMap<(u32, u32, u32), Vec<EntityId>> = BTreeMap::new();
+        // CLAIM-348: every lookup below uses a key whose layer component is the
+        // target entity's `meta.layer_index`, and target entities are already
+        // filtered to `current_layer` when it is set. So when `current_layer`
+        // is Some, entries of other layers are never queried — skipping them
+        // here yields identical lookup results (bit-identical constraints)
+        // while making the build O(current-layer perimeters) instead of
+        // O(whole sliding window) per layer.
         for (id, meta) in &world.perimeters {
+            if let Some(cur) = self.current_layer {
+                if meta.layer_index != cur {
+                    continue;
+                }
+            }
             ring_lookup
                 .entry((meta.island_id, meta.layer_index, meta.concentric_ring_index))
                 .or_default()
