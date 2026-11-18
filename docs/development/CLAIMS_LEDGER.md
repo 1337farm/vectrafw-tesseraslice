@@ -1549,3 +1549,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-359 on 2026-11-18
 **Note**: VERIFIED + landed on main as 2da31b3. Gates: fast gate GATE_EXIT=0, 28 suites ok (after fixing a shadowed local Vec in boundary_parameters_into that made the first gate run red with md5 4d1a1ada...; re-ran green); lean_contract_bridge green; lake build exit 0 (clip_ts_scratch_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_359.vir); push gate green. Perf (interleaved 9x vs pre-359 9de349e, profcmp359.log, load ~0.2-3): neutral within noise (solid-region clip 127.4->130.3ms min); one fewer Vec alloc per clipped segment; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-360: perf(skin anchor): cache the three is_supported probes in the anchored-span loop of generate_classified_infill_multilayer_with_holes (solid_layers.rs ~1421) — has_unsupported evaluates is_supported(p_start/p_end/mid), then the has_unsupported block re-evaluates is_supported(p_start) and is_supported(p_end) at the SAME points; is_supported is a pure function of the point, so hoisting sup_start/sup_end/sup_mid into locals and reusing them in both places is bit-identical while cutting up to 2 of 5 probes per unsupported segment (unsupported probes are the expensive ones: 1 + 8 neighbor contains_solid). The frozen ref_classified_infill_holes oracle is NOT touched. Pinned by tests/skin_anchoring.rs + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean anchor_probe_cache_pins decide in lean/SlicerLayers.lean; classified infill gen 128.4ms min-of-9 (profcmp359); files crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean
