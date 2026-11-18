@@ -1489,3 +1489,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-353 on 2026-11-18
 **Note**: VERIFIED + landed on main as ecec756. Gates: fast gate GATE_EXIT=0, 28 suites ok; lean_contract_bridge green vs fixed lake build; lake build exit 0 (any_contains_scratch_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_353.vir); push gate green. Perf (interleaved 9x vs pre-353 139f4bf, profcmp353.log, load ~0.3-3): wall ring 143.4->141.6ms min, skin infill 375.5->370.4ms min, layer pass 1535.5->1526.8ms min; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-354: perf(walls): apply the seam rotation directly in the BeadVertex mapping index instead of materializing a rotated vertices_2d copy — in pipeline.rs the wall ring loop cloned poly.vertices into vertices_2d and the top/bottom skin fallback moved skin_poly.vertices, both only to rotate_left(seam_idx) and map; mapping with index (i + seam_idx) % n emits the identical vertex sequence (rotate-then-map == map-with-rotated-index), and last_seam_xy = poly.vertices[seam_idx] equals the post-rotate [0]. Removes one O(n) alloc+copy per wall ring per island. Pinned by existing pipeline tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean seam_rot_index_pins decide in SlicerLayers.lean; wall ring loop 141.6ms min-of-9 (profcmp353), skin + bead assembly 397.8ms; files crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
