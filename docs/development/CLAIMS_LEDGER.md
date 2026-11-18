@@ -1569,3 +1569,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-361 on 2026-11-18
 **Note**: VERIFIED + landed on main as 396a177. Gates: fast gate GATE_EXIT=0, 28 suites ok; lean_contract_bridge green; lake build exit 0 (validate_no_clone_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_361.vir); push gate green. Perf (interleaved 9x vs pre-361 a6b49c7, profcmp361.log, load ~0.3-4): multi-wall offsetting 85.6->84.3ms min, skin + bead assembly 399.9->395.6ms min, layer pass 1509.8->1503.5ms min; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-362: perf(encode): reuse the coalesce scratch's per-vertex tangent parts in the encode knot loop — the encode knot loop (mesh_slicer.rs ~1740) recomputes p_prev/p_next, d_prev/d_next, l_prev/l_next (2 sqrt), u_prev/u_next (6 div), t, lt (sqrt) per knot, all bit-identical to coalesce_bead_knots_adaptive_into's get_tangent body (same wrap conventions v[n-2]/v[1]). Extend CoalesceScratch with l_prevs/l_nexts/u_prevs/u_nexts/enc_tangents filled in the same single (0..n) pass (enc_tangents uses the encode convention: normalized if lt>1e-4 else raw t — get_tangent's zero-else branch differs, so it gets its own array); the encode knot loop then just indexes the scratch (tangent + curvature from cached l/u) — zero per-knot sqrt/div. The frozen coalesce_..._ref oracle is untouched. Pinned by existing encode/coalesce bit-exact tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean knot_parts_reuse_pins decide in lean/SlicerLayers.lean; spline encoding 176.3ms min-of-9 (profcmp359); files crates/tessera-slicer/src/mesh_slicer.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs,lean/SlicerLayers.lean
