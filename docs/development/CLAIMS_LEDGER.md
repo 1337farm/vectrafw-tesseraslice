@@ -1353,3 +1353,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-339 on 2026-11-17
+**Note**: VERIFIED + landed on main as 5d053e2. Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_wallring_prev_index_matches_full_scan + test_centroid_grid_matches_full_scan (bit-exact vs full scans) and new test_index_builds_are_pure_repeatable (two builds answer every probe identically — the hoist premise); lake build exit 0 (build_query_pure / hoisted_index_pointwise / index_hoist_pins decide in lean/SlicerLayers.lean); benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_339.vir); push gate green. Perf (interleaved 9x min-of-7 vs pre-339 cd1eeaa, profcmp339.log, load ~8-10): wall ring loop 184.3->160.2ms (-13%), layer pass 1925.4->1738.0ms (-9.7%), wall min 2.58->2.35s; md5 identical both sides.
+**Verified**: true
