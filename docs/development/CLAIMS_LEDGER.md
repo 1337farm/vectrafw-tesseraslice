@@ -1407,3 +1407,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-344 on 2026-11-18
 **Note**: VERIFIED + landed on main as 95a51b4. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. polygon_clipper offset tests + closed-loop dedup case); lake build exit 0 (sanitize_no_pop_identity + sanitize_clone_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_344.vir); push gate green. Perf (interleaved 9x vs pre-344 aca8b15, profcmp344.log, load ~2): neutral within noise (multi-wall offsetting 97.4->97.5ms, layer pass 1686.9->1686.0ms min); strictly fewer allocations (one O(n) clone per ring call removed); md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-345: perf(wall-rings): defer the per-edge seg_len sqrt_f64 in the ring-0 overhang evaluation — computed unconditionally per edge but consumed only in the theta<=threshold branch (consecutive_len += seg_len); moving it inside that branch computes the identical f64 later and skips one sqrt per non-overhang edge (inside_prev / cantilever<=half-wall / supported / above-threshold paths). Bit-identical bead tags/widths; pinned by benchy md5 + existing pipeline tests + new reference test comparing tags vs pre-change loop extracted verbatim from git HEAD over synthetic contours; Lean pin: if-branch-only use means the deferral is semantics-preserving (decide pins) in SlicerLayers.lean; wall ring loop 153-160ms min-of-9 (profcmp343/344), md5 pin ea0a39af6b1a737944a750fa61df4703; files crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
