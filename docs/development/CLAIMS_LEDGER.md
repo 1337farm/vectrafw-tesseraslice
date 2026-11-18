@@ -1579,3 +1579,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-362 on 2026-11-18
 **Note**: VERIFIED + landed on main as f99370d. Gates: fast gate GATE_EXIT=0, 28 suites ok; lean_contract_bridge green; lake build exit 0 (knot_parts_reuse_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_362.vir); push gate green. Perf (interleaved 9x vs pre-362 6a7733b, profcmp362.log, load ~0.2-4): spline encoding 176.6->172.5ms min (-2.3%), median 177.2->174.1ms; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-363: perf(veto): cache the shared-vertex clearly_outside_solid query in the bead_inside_solid windows loops — bead_inside_solid (pipeline.rs:1024, the BeadClip-stage veto, 110.6ms min-of-9) and bead_inside_solid_with_bounds (pipeline.rs:1156) both walk bead.vertices.windows(2) and query clearly_outside_solid at a, b, and the midpoint; vertex w[i+1] is queried as b in window i and again as a in window i+1. clearly_outside_solid is a pure function of the point, so keep the previous window's b-result in a one-slot cache and reuse it as the next window's a-result (invalidated to None on the degenerate-segment continue, where the original recomputed). Short-circuit order changes but the boolean result is identical (pure queries, same values). Saves ~n-2 of ~3(n-1) band scans per bead. Pinned by existing veto tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean veto_vertex_cache_pins decide in lean/SlicerLayers.lean; files crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
