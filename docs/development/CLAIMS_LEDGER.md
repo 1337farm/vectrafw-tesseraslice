@@ -1515,3 +1515,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### VERIFICATION: CLAIM-356 on 2026-11-18
+**Note**: VERIFIED + landed on main as 21adaff. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. test_scanlines_with_holes_banded_matches_full_scan); lake build exit 0 (parity_index_reuse_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_356.vir); push gate green. Perf (interleaved 9x vs pre-356 b5592df, profcmp356.log, load ~0.1-3): neutral within noise (infill + solid skin 82.2->82.1ms min; layer pass 1510.0->1506.1ms min); md5 identical on all 18 runs.
+**Verified**: true
