@@ -640,6 +640,24 @@ fn contain_ring_vertices(
     base: &PolygonContour2D,
     want_inside: bool,
 ) -> Option<PolygonContour2D> {
+    // CLAIM-358: wrapper builds the per-call index/bbox so all existing callers
+    // (tests, oracles) keep the exact original behavior.
+    let bb = contour_bbox_mm(base);
+    let bands = PolygonEdgeBands::new(&base.vertices);
+    contain_ring_vertices_indexed(poly, base, want_inside, bb, &bands)
+}
+
+/// CLAIM-358: core of [`contain_ring_vertices`] with a caller-built base index
+/// and bbox. The multi-wall generators call this once per ring against the SAME
+/// base contour; reusing one index/bbox answers every ring vertex with the
+/// bit-identical parity a per-call rebuild would have produced.
+fn contain_ring_vertices_indexed(
+    poly: &PolygonContour2D,
+    base: &PolygonContour2D,
+    want_inside: bool,
+    bb: Option<[f64; 4]>,
+    base_bands: &PolygonEdgeBands,
+) -> Option<PolygonContour2D> {
     const EPS_SQ: f64 = 0.01 * 0.01; // 10 µm: below printer resolution and the veto guard
     const EPS: f64 = 0.01;
     // LEAN: bbox prefilter. A vertex outside the base bbox by more than EPS is
@@ -647,11 +665,7 @@ fn contain_ring_vertices(
     //  - want_inside=true  -> old code would drop it (not inside, too far) -> skip
     //  - want_inside=false -> old code keeps it (not inside == want)      -> keep
     // Both decisions are exactly equivalent (byte-identical output).
-    let bb = contour_bbox_mm(base);
     let mut kept: Vec<[f64; 2]> = Vec::with_capacity(poly.vertices.len());
-    // LEAN: one Y-band index for the whole ring instead of O(base verts) ray casts
-    // per ring vertex (identical answers; see `PolygonEdgeBands`).
-    let base_bands = PolygonEdgeBands::new(&base.vertices);
     for v in &poly.vertices {
         if let Some([min_x, min_y, max_x, max_y]) = bb {
             if v[0] < min_x - EPS || v[0] > max_x + EPS || v[1] < min_y - EPS || v[1] > max_y + EPS
@@ -778,6 +792,11 @@ pub fn generate_multiwall_perimeters(
     };
     let base_contour = &cleaned_base;
 
+    // CLAIM-358: one base index + bbox for every ring and the infill boundary
+    // (contain_ring_vertices used to rebuild both per call).
+    let base_bb = contour_bbox_mm(base_contour);
+    let base_bands = PolygonEdgeBands::new(&base_contour.vertices);
+
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
         let mut attempt = offset_polygon_contour(base_contour, offset, 2.5)
@@ -805,7 +824,7 @@ pub fn generate_multiwall_perimeters(
             // (sub-resolution stitch zigzags fold the ring across the boundary
             // and trip the whole-bead veto downstream — benchy L25 lost all
             // hull walls this way).
-            match contain_ring_vertices(&poly, base_contour, true) {
+            match contain_ring_vertices_indexed(&poly, base_contour, true, base_bb, &base_bands) {
                 Some(clean) => perimeters.push(clean),
                 None => break,
             }
@@ -817,7 +836,7 @@ pub fn generate_multiwall_perimeters(
     let infill_offset = -(wall_count as f64) * wall_width_mm;
     let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5)
         .and_then(|b| validate_offset_contour(&b, orig_area, true))
-        .and_then(|b| contain_ring_vertices(&b, base_contour, true));
+        .and_then(|b| contain_ring_vertices_indexed(&b, base_contour, true, base_bb, &base_bands));
 
     (perimeters, infill_boundary)
 }
@@ -880,6 +899,10 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
     let outset = outset_mm.max(0.0);
     const HOLE_MAX_AREA_RATIO: f64 = 5.0;
 
+    // CLAIM-358: one base index + bbox for every hole ring.
+    let base_bb = contour_bbox_mm(base_contour);
+    let base_bands = PolygonEdgeBands::new(&base_contour.vertices);
+
     for k in 0..wall_count {
         let offset = (k as f64 + 0.5) * wall_width_mm + outset;
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
@@ -891,7 +914,13 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
             // Containment (mirror of the inward-wall case): hole walls live in
             // the material around the void, so drop miter-spike vertices that
             // fall back inside it.
-            let poly = match contain_ring_vertices(&poly, base_contour, false) {
+            let poly = match contain_ring_vertices_indexed(
+                &poly,
+                base_contour,
+                false,
+                base_bb,
+                &base_bands,
+            ) {
                 Some(clean) => clean,
                 None => break,
             };

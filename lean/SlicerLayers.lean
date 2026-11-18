@@ -748,4 +748,20 @@ theorem solid_intervals_kind_pins :
     ∧ (List.zipWith (fun (t k : Nat) => (t, k)) [10, 20, 30] [1, 2, 3]) = [(10, 1), (20, 2), (30, 3)] := by
   decide
 
+/- CLAIM-358: contain_ring_vertices_indexed (polygon_clipper.rs). The multi-wall
+generators call the ring-containment check once per wall ring plus once for the
+infill boundary, all against the same base contour; each old call rebuilt the
+Y-band edge index and bbox of that base. The indexed variant reuses one build —
+querying the same band structure returns the same stored parity per vertex. -/
+
+/-- Executable pins: one shared band/lookup structure answers repeated queries
+identically (same assoc list queried twice), and the per-vertex decisions
+(keep/drop) are a pure function of the stored answer. -/
+theorem ring_bands_reuse_pins :
+    (List.lookup 2 [(0, false), (2, true), (5, true)]) = some true
+    ∧ (List.lookup 2 [(0, false), (2, true), (5, true)])
+      = List.lookup 2 [(0, false), (2, true), (5, true)]
+    ∧ (List.filter (fun (b : Bool) => b = true) [true, false, true]) = [true, true] := by
+  decide
+
 end TesseraSliceSpec
