@@ -1509,3 +1509,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-355 on 2026-11-18
 **Note**: VERIFIED + landed on main as b2753cb. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. encode/coalesce bit-exact tests via the unchanged pub fns); lake build exit 0 (encode_scratch_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_355.vir); push gate green. Perf (interleaved 9x vs pre-355 35382f9, profcmp355.log, load ~0.2-4): spline encoding 188.7->177.5ms min (-6%), layer pass 1528.9->1515.6ms min; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-356: perf(infill): build the ScanParityIndex once per generate_sparse_infill lattice arm instead of once per direction — generate_parallel_scanlines rebuilds the Y-band parity index per call although it depends only on contour+holes (angle-independent); add generate_parallel_scanlines_with_holes_indexed / generate_parallel_scanlines_indexed taking a caller-built index (same build args -> bit-identical queries) and use one build across the Grid/Triangles/Cubic3D/AdaptiveCubic arms. Pinned by existing scanline bit-exact tests (test_scanlines_with_holes_banded_matches_full_scan etc.) + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean parity_index_reuse_pins decide in lean/SlicerInfill.lean; infill + solid skin 83ms min-of-9 (profcmp355); files crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
