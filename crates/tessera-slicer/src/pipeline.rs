@@ -2572,6 +2572,33 @@ impl TesseraStreamingPipeline {
             main_wall_rings.insert(island_idx as u32, rings.len());
 
             crate::lean_profile::stage(crate::lean_profile::Stage::WallRings, || {
+                // CLAIM-339: hoist the per-ring-0 index builds out of the ring
+                // loop. `ParityIndex::build(prev_slice)` and
+                // `CentroidGrid::build(centroids)` are pure functions of the
+                // previous slice / support centroids — both constant across this
+                // layer's rings — so building them once per layer answers every
+                // ring-0 query with the bit-identical index a per-ring rebuild
+                // would have produced.
+                let overhang_active = layer_index > 0
+                    && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0;
+                let prev_slice_opt: Option<&[PolygonContour2D]> = if overhang_active {
+                    below_stack_slices
+                        .and_then(|s| s.first().copied())
+                        .or(self.previous_contours.as_deref())
+                } else {
+                    None
+                };
+                let prev_index = prev_slice_opt
+                    .map(|prev| ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM));
+                // Built exactly when the pre-change code built it: inside
+                // `if let Some(prev_slice_opt)` (i.e. a previous slice exists).
+                let centroid_grid = if prev_slice_opt.is_some() {
+                    self.overhang_centroids
+                        .as_ref()
+                        .map(|cents| CentroidGrid::build(cents))
+                } else {
+                    None
+                };
                 for (ring, poly) in rings {
                     // The brick pass (step 4) is the single Z authority: it
                     // staggers plain slab beads from (z_mm, h_mm) into chained
@@ -2647,27 +2674,12 @@ impl TesseraStreamingPipeline {
                     };
 
                     // Evaluate overhang physics on outer perimeters
-                    if ring == 0
-                        && layer_index > 0
-                        && self.profile.overhang_wall_config.overhanging_wall_angle_deg < 90.0
-                    {
-                        let prev_slice_opt: Option<&[PolygonContour2D]> = below_stack_slices
-                            .and_then(|s| s.first().copied())
-                            .or(self.previous_contours.as_deref());
-                        if let Some(prev) = prev_slice_opt {
-                            // CLAIM-327: one banded index over the previous slice
-                            // replaces the per-midpoint full PNPOLY scan and full
-                            // boundary-distance scan (bit-identical; pinned by
-                            // `test_wallring_prev_index_matches_full_scan`).
-                            let prev_index = ParityIndex::build(prev, GENERATING_PASS_CLEARANCE_MM);
-                            // CLAIM-330: one grid over the support seeds per ring-0,
-                            // replacing the O(#centroids) scan per wall segment
-                            // (bit-identical `any`; pinned by
-                            // `test_centroid_grid_matches_full_scan`).
-                            let centroid_grid = self
-                                .overhang_centroids
-                                .as_ref()
-                                .map(|cents| CentroidGrid::build(cents));
+                    // CLAIM-339: `prev_index` / `centroid_grid` are the hoisted
+                    // per-layer builds (CLAIM-327 banded index, CLAIM-330 grid);
+                    // identical answers to the per-ring builds they replace.
+                    if ring == 0 {
+                        if let Some(prev_index) = prev_index.as_ref() {
+                            let centroid_grid = centroid_grid.as_ref();
                             let cfg = &self.profile.overhang_wall_config;
                             let threshold_angle = cfg.overhanging_wall_angle_deg;
                             let n_pts = poly.vertices.len();
@@ -2702,7 +2714,7 @@ impl TesseraStreamingPipeline {
                                 // Supported by support pillar/tree is not treated as overhang.
                                 // CLAIM-330: grid-bucketed query, bit-identical to the
                                 // full `cents.iter().any(...)` scan.
-                                let is_supported = match &centroid_grid {
+                                let is_supported = match centroid_grid {
                                     Some(g) => g.any_near(mx, my),
                                     None => false,
                                 };
@@ -6957,6 +6969,53 @@ mod tests {
         let g_empty = CentroidGrid::build(&empty);
         for &[qx, qy] in &[[0.0, 0.0], [50.0, 50.0], [-100.0, 100.0]] {
             assert!(!g_empty.any_near(qx, qy));
+        }
+    }
+
+    /// CLAIM-339: the premise of hoisting the per-ring index builds —
+    /// `ParityIndex::build` / `CentroidGrid::build` are pure: two builds over
+    /// the same inputs answer every probe identically, so the once-per-layer
+    /// index is bit-identical to the per-ring rebuilds it replaces.
+    #[test]
+    fn test_index_builds_are_pure_repeatable() {
+        let contours: Vec<PolygonContour2D> = vec![
+            ccw_rect(0.0, 0.0, 40.0, 40.0),
+            ccw_rect(10.0, 10.0, 20.0, 20.0),
+            ccw_rect(30.0, 5.0, 38.0, 12.0),
+        ];
+        let a = ParityIndex::build(&contours, GENERATING_PASS_CLEARANCE_MM);
+        let b = ParityIndex::build(&contours, GENERATING_PASS_CLEARANCE_MM);
+        for iy in 0..=80 {
+            for ix in 0..=80 {
+                let p = [-5.0 + ix as f64 * 0.61, -5.0 + iy as f64 * 0.61];
+                assert_eq!(a.any_contains(p), b.any_contains(p), "any_contains {p:?}");
+                assert_eq!(
+                    a.exact_min_dist_sq(p).to_bits(),
+                    b.exact_min_dist_sq(p).to_bits(),
+                    "exact_min_dist_sq {p:?}"
+                );
+            }
+        }
+        let cents: Vec<[f32; 3]> = (0..120)
+            .map(|i| {
+                [
+                    (i as f32 * 0.37) % 50.0 - 10.0,
+                    (i as f32 * 1.13) % 50.0 - 10.0,
+                    0.0,
+                ]
+            })
+            .collect();
+        let g1 = CentroidGrid::build(&cents);
+        let g2 = CentroidGrid::build(&cents);
+        for iy in 0..=60 {
+            for ix in 0..=60 {
+                let (qx, qy) = (-12.0 + ix as f64 * 0.7, -12.0 + iy as f64 * 0.7);
+                assert_eq!(
+                    g1.any_near(qx, qy),
+                    g2.any_near(qx, qy),
+                    "any_near ({qx},{qy})"
+                );
+            }
         }
     }
 }
