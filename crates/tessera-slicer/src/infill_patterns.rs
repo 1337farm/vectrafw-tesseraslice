@@ -481,9 +481,22 @@ impl MultiPatternInfillGenerator {
             })
             .collect();
 
+        // CLAIM-341: per-scanline scratch buffers hoisted out of the loop and
+        // clear()ed per iteration — same push order, so bit-identical contents,
+        // but no per-scanline allocation churn.
+        let mut s_hits: Vec<f64> = Vec::new();
+        let mut intervals: Vec<(f64, f64)> = Vec::new();
+        let mut hole_s_hits: Vec<f64> = Vec::new();
+        let mut next_intervals: Vec<(f64, f64)> = Vec::new();
+        let mut current_sub: Vec<(f64, f64)> = Vec::new();
+        let mut split: Vec<(f64, f64)> = Vec::new();
+        let mut line_segs: Vec<(f64, f64)> = Vec::new();
+
         while c < max_c {
             // Find all intersections of line (x*nx + y*ny = c) with polygon edges
-            let mut s_hits = Vec::new();
+            s_hits.clear();
+            intervals.clear();
+            line_segs.clear();
 
             for &i in &edge_bands[line_idx.min(n_scan - 1)] {
                 let j = if i + 1 == n_verts { 0 } else { i + 1 };
@@ -524,7 +537,6 @@ impl MultiPatternInfillGenerator {
             }
 
             // Form base intervals from outer boundary
-            let mut intervals = Vec::new();
             for pair in s_hits.as_chunks::<2>().0 {
                 let s0 = pair[0];
                 let s1 = pair[1];
@@ -547,7 +559,7 @@ impl MultiPatternInfillGenerator {
                     if h_verts < 3 {
                         continue;
                     }
-                    let mut hole_s_hits = Vec::new();
+                    hole_s_hits.clear();
                     // CLAIM-328: only the hole edges banded into this scanline
                     // (superset of the predicate-true edges; exact t-test below).
                     let k = line_idx.min(n_scan - 1);
@@ -587,14 +599,15 @@ impl MultiPatternInfillGenerator {
                         hole_s_hits.truncate(w);
                     }
 
-                    let mut next_intervals = Vec::new();
+                    next_intervals.clear();
                     for &(int_s0, int_s1) in &intervals {
                         // Subtract hole chords from [int_s0, int_s1]
-                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        current_sub.clear();
+                        current_sub.push((int_s0, int_s1));
                         for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
-                            let mut split = Vec::new();
+                            split.clear();
                             for &(cs0, cs1) in &current_sub {
                                 if hs1 <= cs0 || hs0 >= cs1 {
                                     // Disjoint
@@ -609,15 +622,15 @@ impl MultiPatternInfillGenerator {
                                     }
                                 }
                             }
-                            current_sub = split;
+                            current_sub = core::mem::take(&mut split);
                         }
-                        next_intervals.extend(current_sub);
+                        next_intervals.append(&mut current_sub);
                     }
-                    intervals = next_intervals;
+                    core::mem::swap(&mut intervals, &mut next_intervals);
+                    next_intervals.clear();
                 }
             }
 
-            let mut line_segs = Vec::new();
             // CLAIM-332 baremetal: hole-free fast path. With no
             // holes `inside_any_hole` is constantly false (an `any`
             // over the empty hole tail; pinned by `any_empty_tail` /
@@ -626,7 +639,7 @@ impl MultiPatternInfillGenerator {
             // queries), and the margin probes are all dead. One
             // hoisted flag skips them per segment.
             let has_holes = !holes.is_empty();
-            for (s0, s1) in intervals {
+            for &(s0, s1) in &intervals {
                 let mut chord = s1 - s0;
                 if chord > 0.05 {
                     let pt_at = |s: f64| [c * nx + s * ux, c * ny + s * uy];
@@ -722,7 +735,7 @@ impl MultiPatternInfillGenerator {
                 }
             }
             if !line_segs.is_empty() {
-                scanlines_data.push((c, line_idx, line_segs));
+                scanlines_data.push((c, line_idx, core::mem::take(&mut line_segs)));
             }
 
             c += spacing_mm;

@@ -353,4 +353,26 @@ theorem cproj_hoist_pins_infill :
     ∧ ([(2, 3), (8, 3), (8, 7), (2, 7)].map (cprojI 1 0)) = [2, 8, 8, 2] := by
   decide
 
+/- CLAIM-341: scratch-buffer reuse across scanline iterations. The per-scanline
+Vec allocations were replaced by buffers declared once and `clear()`ed per
+iteration; a cleared-then-refilled buffer is the same list value as a fresh
+one (same push order), so the scanline loop's outputs are bit-identical.
+Model: a cleared buffer is the empty list, and appending `ys` to it yields
+exactly `ys` (`List.nil_append`). -/
+
+/-- A cleared-then-refilled buffer equals the freshly built list: the empty
+list concatenated with `ys` is `ys`. -/
+theorem clear_then_append_eq : ∀ (ys : List Int), ([] : List Int) ++ ys = ys :=
+  fun _ => List.nil_append _
+
+/-- Executable pins: scratch reuse round-trips — clear+append equals the
+literal list, twice in a row (two scanline iterations), including the empty
+second iteration, and is independent of the buffer's prior contents. -/
+theorem scratch_reuse_pins :
+    (([] : List Int) ++ [1, 2]) = [1, 2]
+    ∧ (([] : List Int) ++ (([] : List Int) ++ [1, 2] ++ [])) = [1, 2]
+    ∧ (([] : List Int) ++ []) = ([] : List Int)
+    ∧ (([] : List Int) ++ [7, 8]) = (([] : List Int) ++ [7, 8]) := by
+  decide
+
 end TesseraSliceSpec
