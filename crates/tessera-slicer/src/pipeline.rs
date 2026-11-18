@@ -35,7 +35,8 @@ use crate::island_schedule::{
     IslandLocator,
 };
 use crate::mesh_slicer::{
-    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
+    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines,
+    encode_bead_to_vectra_ir_splines_into, intersect_triangle_at_z,
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use crate::overhang_support::OverhangSupportPass;
@@ -1971,20 +1972,26 @@ impl TesseraStreamingPipeline {
                 let report = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
                     planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy)
                 });
+                // CLAIM-355: one encoder scratch for the whole bead loop —
+                // clear()+refill per bead, identical packets, no per-bead allocs.
+                let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
+                let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
                 for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                    let mut seg_pkts =
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                            encode_bead_to_vectra_ir_splines(
-                                &bead,
-                                feedrate_mm_s,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                            )
-                        });
+                    seg_pkts.clear();
+                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        encode_bead_to_vectra_ir_splines_into(
+                            &bead,
+                            feedrate_mm_s,
+                            layer_temp_c,
+                            layer_fan_pwm,
+                            &mut self.cumulative_extruder_mm,
+                            &mut enc_scratch,
+                            &mut seg_pkts,
+                        )
+                    });
                     packets.append(&mut seg_pkts);
                     self.last_ordered_layer_beads.push(bead);
                 }
@@ -2000,22 +2007,29 @@ impl TesseraStreamingPipeline {
                     }
                     groups
                 });
+            // CLAIM-355: one encoder scratch for the whole group loop.
+            let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
+            let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
                     self.last_ordered_layer_beads.push(bead.clone());
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                    let mut seg_pkts =
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                            encode_bead_to_vectra_ir_splines(
-                                bead,
-                                feedrate_mm_s,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                            )
-                        });
+                    // CLAIM-355: scratch hoisted out of the bead loop (declared
+                    // at the loop head below); clear+refill per bead.
+                    seg_pkts.clear();
+                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        encode_bead_to_vectra_ir_splines_into(
+                            bead,
+                            feedrate_mm_s,
+                            layer_temp_c,
+                            layer_fan_pwm,
+                            &mut self.cumulative_extruder_mm,
+                            &mut enc_scratch,
+                            &mut seg_pkts,
+                        )
+                    });
                     packets.append(&mut seg_pkts);
                 }
             }
@@ -3866,6 +3880,9 @@ impl TesseraStreamingPipeline {
             .enable_travel_opt
             .then(|| TravelPlanner::new(TravelPlannerConfig::new_default()));
         let mut emitted = 0usize;
+        // CLAIM-355: one encoder scratch for the whole schedule loop.
+        let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
+        let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
         for (island, phase) in schedule {
             let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
                 continue;
@@ -3882,16 +3899,19 @@ impl TesseraStreamingPipeline {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                    let mut seg_pkts =
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                            encode_bead_to_vectra_ir_splines(
-                                &bead,
-                                bead_speed,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                            )
-                        });
+                    // CLAIM-355: clear+refill the hoisted scratch per bead.
+                    seg_pkts.clear();
+                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                        encode_bead_to_vectra_ir_splines_into(
+                            &bead,
+                            bead_speed,
+                            layer_temp_c,
+                            layer_fan_pwm,
+                            &mut self.cumulative_extruder_mm,
+                            &mut enc_scratch,
+                            &mut seg_pkts,
+                        )
+                    });
                     packets.append(&mut seg_pkts);
                     self.last_ordered_layer_beads.push(bead);
                     emitted += 1;
@@ -3904,16 +3924,19 @@ impl TesseraStreamingPipeline {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
                         let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                        let mut seg_pkts =
-                            crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                                encode_bead_to_vectra_ir_splines(
-                                    bead,
-                                    bead_speed,
-                                    layer_temp_c,
-                                    layer_fan_pwm,
-                                    &mut self.cumulative_extruder_mm,
-                                )
-                            });
+                        // CLAIM-355: clear+refill the hoisted scratch per bead.
+                        seg_pkts.clear();
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            encode_bead_to_vectra_ir_splines_into(
+                                bead,
+                                bead_speed,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                                &mut enc_scratch,
+                                &mut seg_pkts,
+                            )
+                        });
                         packets.append(&mut seg_pkts);
                         emitted += 1;
                     }

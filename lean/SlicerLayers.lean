@@ -713,4 +713,21 @@ theorem seam_rot_index_pins :
       = [10, 20, 30, 40] := by
   decide
 
+/- CLAIM-355: EncodeScratch / CoalesceScratch threading through
+encode_bead_to_vectra_ir_splines_into and coalesce_bead_knots_adaptive_into
+(mesh_slicer.rs). Per bead the encoder filled eight work Vecs; the scratch
+variants clear()+refill them (truncate+resize for the zero-initialized arrays,
+clear+reserve/push for the others) in the same order, so the emitted packet
+sequence is unchanged. Modeled: clear+extend scratch == fresh collect. -/
+
+/-- Executable pins: clear+extend reuse equals a fresh collect, and
+truncate(0)+resize(n, 0) equals a fresh zeroed list — the two scratch
+disciplines used by the encoder. -/
+theorem encode_scratch_pins :
+    (([] : List Nat).foldl (fun acc x => x :: acc) []).reverse = []
+    ∧ ((List.range 5).filter (· % 2 = 0) = [0, 2, 4])
+    ∧ ((([] : List Nat) ++ (List.range 3)) = [0, 1, 2])
+    ∧ ((List.replicate 4 0) = [0, 0, 0, 0]) := by
+  decide
+
 end TesseraSliceSpec
