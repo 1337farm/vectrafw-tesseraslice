@@ -483,29 +483,35 @@ fn on_segment(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> bool {
 
 /// Validates a contour after offsetting: checks area, self-intersection, and minimum size.
 /// Returns `Some(contour)` if valid, `None` if the contour has collapsed or self-intersected.
+/// CLAIM-361: pure validation predicate — returns whether `contour` is a valid
+/// offset of a contour with signed area `original_area`. The old signature
+/// returned `Some(contour.clone())`, but every caller either discarded the
+/// clone (`.is_some()` checks) or passed the original contour onward, so the
+/// O(n) clone was pure waste (one per wall ring per island). Same checks in
+/// the same order -> bit-identical accept/reject decisions.
 fn validate_offset_contour(
     contour: &PolygonContour2D,
     original_area: f64,
     is_inward: bool,
-) -> Option<PolygonContour2D> {
+) -> bool {
     if contour.vertices.len() < 3 {
-        return None;
+        return false;
     }
 
     let area = polygon_signed_area_mm2(contour);
     if area.abs() < 0.01 {
-        return None;
+        return false;
     }
 
     // Inward offset of CCW must reduce area magnitude.
     // Allow up to 20% temporary area increase from miter joins at concave corners.
     if is_inward && area.abs() > original_area.abs() * 1.20 {
-        return None;
+        return false;
     }
 
     // Sign must not flip
     if (area >= 0.0) != (original_area >= 0.0) {
-        return None;
+        return false;
     }
 
     // Self-intersection check - disabled for now as it's too sensitive to miter joins
@@ -525,10 +531,10 @@ fn validate_offset_contour(
         max_y = max_y.max(p[1]);
     }
     if (max_x - min_x) < 0.01 || (max_y - min_y) < 0.01 {
-        return None;
+        return false;
     }
 
-    Some(contour.clone())
+    true
 }
 
 /// Drops offset-ring vertices on the wrong side of the base contour.
@@ -800,7 +806,7 @@ pub fn generate_multiwall_perimeters(
     for k in 0..wall_count {
         let offset = -(k as f64 + 0.5) * wall_width_mm;
         let mut attempt = offset_polygon_contour(base_contour, offset, 2.5)
-            .filter(|p| validate_offset_contour(p, orig_area, true).is_some());
+            .filter(|p| validate_offset_contour(p, orig_area, true));
         // DOT-GEOMETRY FALLBACK (BROKEN-007): when ring 0's nominal inset collapses
         // the loop (island narrower than one wall width, e.g. a 0.4 mm dot with a
         // 0.42 mm wall inverts the miter square), retry with a halved inset until a
@@ -812,7 +818,7 @@ pub fn generate_multiwall_perimeters(
             while inset > 0.005 {
                 inset *= 0.5;
                 if let Some(p) = offset_polygon_contour(base_contour, -inset, 2.5) {
-                    if validate_offset_contour(&p, orig_area, true).is_some() {
+                    if validate_offset_contour(&p, orig_area, true) {
                         attempt = Some(p);
                         break;
                     }
@@ -835,7 +841,7 @@ pub fn generate_multiwall_perimeters(
 
     let infill_offset = -(wall_count as f64) * wall_width_mm;
     let infill_boundary = offset_polygon_contour(base_contour, infill_offset, 2.5)
-        .and_then(|b| validate_offset_contour(&b, orig_area, true))
+        .filter(|b| validate_offset_contour(b, orig_area, true))
         .and_then(|b| contain_ring_vertices_indexed(&b, base_contour, true, base_bb, &base_bands));
 
     (perimeters, infill_boundary)
@@ -908,7 +914,7 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
         if let Some(poly) = offset_polygon_contour(base_contour, offset, 2.5) {
             // Validate: stop if ring would self-intersect or collapse
             // Outward offset of void (CCW) increases area
-            if validate_offset_contour(&poly, orig_area, false).is_none() {
+            if !validate_offset_contour(&poly, orig_area, false) {
                 break;
             }
             // Containment (mirror of the inward-wall case): hole walls live in
@@ -943,7 +949,7 @@ pub fn generate_multiwall_perimeters_around_hole_with_outset(
 
     let outermost_offset = (wall_count as f64) * wall_width_mm + outset;
     let outermost_boundary = offset_polygon_contour(base_contour, outermost_offset, 2.5)
-        .and_then(|b| validate_offset_contour(&b, orig_area, false));
+        .filter(|b| validate_offset_contour(b, orig_area, false));
 
     (perimeters, outermost_boundary)
 }
