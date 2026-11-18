@@ -1459,3 +1459,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-350 on 2026-11-18
 **Note**: VERIFIED + landed on main as 7460be7. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (layer_scan_break_pins_350 decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_350.vir); push gate green. Perf (interleaved 9x vs pre-350 c6e0185, profcmp350.log, load ~3-6): neutral within noise (entity scan 26.5->25.9ms min, layer pass 1733.4->1726.4ms min; sliding window already bounds the scans to ~16 layers); md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-351: perf(clip/assembly): hoist per-segment pieces Vec in clip_bead_with_region + drop two clones in the top/bottom skin-wall fallback — pieces is a fresh Vec per segment only to be refilled by clip_segment_to_solid (same push order -> clear per segment, iterate by copy, bit-identical fragments); skin_perimeters.clone().into_iter() becomes into_iter() with first_skin captured before the loop, and skin_poly.vertices.clone() becomes a move (skin_poly owned). Pinned by existing clip tests (clip_layer_beads_to_solid_ref oracle etc.) + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean clip_pieces_scratch_pins decide in SlicerLayers.lean; solid-region clip 145ms, bead clip+veto 128ms min-of-9 (profcmp350); files crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
