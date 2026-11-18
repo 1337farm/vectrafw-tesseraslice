@@ -603,4 +603,34 @@ theorem ring_lookup_pins :
     ∧ (List.lookup 3 ([(3, 30), (7, 70)].filter (fun p => p.1 = 7)) = none)
     ∧ (List.lookup 9 ([(3, 30), (7, 70), (9, 90)].filter (fun p => p.1 ≠ 3)) = some 90) := by
   decide
+/- CLAIM-349: layer-ordered early break in the per-layer world scans
+(brick_stack_plugin.rs run_pass / apply_radial_interlocking_keyways,
+scarf_seam.rs run_pass). Perimeter ids are allocated strictly monotonically in
+layer order, so BTreeMap iteration is non-decreasing in layer_index; once an
+entry's layer exceeds current_layer, every later entry fails the
+`layer = current_layer` filter too. Model: filtering a list by `x ≤ cur` and
+then by `x = cur` is the same as filtering by `x = cur` alone — the early
+break discards only entries the full scan would have dropped. -/
+theorem layer_scan_break : ∀ (cur : Int) (xs : List Int),
+    (xs.filter (fun x => x ≤ cur)).filter (fun x => x = cur) = xs.filter (fun x => x = cur) := by
+  intro cur xs
+  induction xs with
+  | nil => rfl
+  | cons a as ih =>
+    by_cases h : a ≤ cur
+    · by_cases ha : a = cur
+      · simp [List.filter_cons, h, ha, ih]
+      · simp [List.filter_cons, h, ha, ih]
+    · by_cases ha : a = cur
+      · exfalso; omega
+      · simp [List.filter_cons, h, ha, ih]
+
+/-- Executable pins: break-then-filter on concrete layer-ascending id lists,
+including the empty-tail case and a boundary hit. -/
+theorem layer_scan_break_pins :
+    ((([1, 1, 2, 2, 3, 3] : List Int).filter (· ≤ 2)).filter (· = 2) = [2, 2])
+    ∧ (([1, 2, 2, 3] : List Int).filter (· = 2) = [2, 2])
+    ∧ (([5, 6, 7] : List Int).filter (· ≤ 2) = [])
+    ∧ ((([0, 1, 2] : List Int).filter (· ≤ 2)).filter (· = 2) = [2]) := by
+  decide
 end TesseraSliceSpec
