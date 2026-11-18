@@ -1479,3 +1479,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-352 on 2026-11-18
 **Note**: VERIFIED + landed on main as 85e9618. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (bead_bbox_map_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_352.vir); push gate green. Perf (interleaved 9x vs pre-352 e340263, profcmp352.log, load ~0.6-3): neutral within noise (wall ring 144.1->144.5ms min); strictly one fewer O(n) alloc per hole bead; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-353: perf(wall-gate): hoist the per-edge counts Vec in ParityIndex::any_contains — the ring-0 overhang gate calls it per edge and each call allocates a fresh Vec<(u32,usize)>; now a scratch-taking variant any_contains_scratch (clear per call, same push/find order -> bit-identical parity) with any_contains delegating via a fresh Vec so all other callers/oracles are untouched. Pinned by existing pipeline overhang tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean counts-scratch decide pins in SlicerLayers.lean; wall ring loop 143ms min-of-9 (profcmp351/352); files crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
