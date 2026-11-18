@@ -1465,3 +1465,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-351 on 2026-11-18
+**Note**: VERIFIED + landed on main as ccfdf2b. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. lean_contract_bridge + clip_layer_beads_to_solid_ref oracle); lake build exit 0 (clip_pieces_scratch_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_351.vir); push gate green. Perf (interleaved 9x vs pre-351 4fe8322, profcmp351.log, load ~0.2-2.4): solid-region clip 135.2->127.0ms min (-6%), bead clip+veto 115.0->108.3ms (-5.8%), wall ring 149.9->142.9ms, layer pass 1543.3->1522.6ms min (-1.3%); md5 identical on all 18 runs.
+**Verified**: true
