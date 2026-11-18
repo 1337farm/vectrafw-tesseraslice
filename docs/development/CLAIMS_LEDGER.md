@@ -1505,3 +1505,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-355 on 2026-11-18
+**Note**: VERIFIED + landed on main as b2753cb. Gates: fast gate GATE_EXIT=0, 28 suites ok (incl. encode/coalesce bit-exact tests via the unchanged pub fns); lake build exit 0 (encode_scratch_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_355.vir); push gate green. Perf (interleaved 9x vs pre-355 35382f9, profcmp355.log, load ~0.2-4): spline encoding 188.7->177.5ms min (-6%), layer pass 1528.9->1515.6ms min; md5 identical on all 18 runs.
+**Verified**: true
