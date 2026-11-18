@@ -1525,3 +1525,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-357 on 2026-11-18
+**Note**: VERIFIED + landed on main as 0243831. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (solid_intervals_kind_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_357.vir) — the midpoint-expression change is bit-identical on the fixture; push gate green. Perf (interleaved 9x vs pre-357 7a95624, profcmp357.log, load ~0.1-3): classified infill gen 132.9->127.3ms min (-4%), skin infill 370.8->366.1ms min, skin + bead assembly 398.4->394.0ms min; md5 identical on all 18 runs.
+**Verified**: true
