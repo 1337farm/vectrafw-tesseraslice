@@ -1383,3 +1383,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/solid_layers.rs
+
+### VERIFICATION: CLAIM-342 on 2026-11-17
+**Note**: VERIFIED + landed on main as 97e19ce. Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_classified_infill_holes_banded_matches_full_scan bit-exact vs pre-change ref_classified_infill_holes; lake build exit 0 (swapL/swap_clear_append + scratch_swap_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_342.vir); push gate green. Perf: 27 interleaved runs vs pre-342 8ddbf9f (profcmp342/342b/342c, host load 6-17); paired-median deltas cancel ordering bias: classified infill gen -3.7%, contour stitching -6.6%, layer pass -1.6%; md5 identical on all 27 runs. Note: per-pass global mins were load-confounded; paired medians used instead.
+**Verified**: true
