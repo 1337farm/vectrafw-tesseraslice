@@ -1,4 +1,5 @@
 import TesseraSliceSpec
+import SlicerInfill
 
 namespace TesseraSliceSpec
 
@@ -362,6 +363,23 @@ theorem cproj_hoist_pins :
     ∧ ([(0, 0), (10, 0), (10, 10), (0, 10)].map (cproj (-1) 0)) = [0, -10, -10, 0]
     ∧ ([(7, 1), (2, 9)].map (cproj 2 (-3)))[0]? = some 11
     ∧ ([(7, 1), (2, 9)].map (cproj 2 (-3)))[1]? = some (cproj 2 (-3) (2, 9)) := by
+  decide
+
+/- CLAIM-343: scratch-buffer reuse in the bridge-span scanline loop
+(bridging.rs `collect_bridge_spans_inner`), same discipline as CLAIM-341/342:
+per-scanline Vecs (s_hits, kept, base_intervals, hole_s_hits, hole_kept,
+next_intervals, current_sub, split, crossings) are now declared once and
+clear()ed per iteration, with pair-swap for the dedup handoff
+(`s_hits = kept` became `swap(s_hits, kept)`). Same push order -> bit-identical
+spans. Model: `swapL` pair swap (from SlicerInfill discipline), clear as `++ []`. -/
+
+/-- Executable pins: dedup handoff by swap — after swap the scanline buffer
+holds the kept (deduped) values and the scratch holds the stale ones, which
+the next-iteration clear empties; double swap is the identity. -/
+theorem bridge_scratch_swap_pins :
+    (swapL ([1, 2], [3, 4])).1 ++ [] = [3, 4]
+    ∧ (swapL ([1, 2], [3, 4])).2 ++ ([] ++ [7]) = [1, 2, 7]
+    ∧ swapL (swapL ([5, 6], [8])) = ([5, 6], [8]) := by
   decide
 
 end TesseraSliceSpec

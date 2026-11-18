@@ -735,8 +735,26 @@ impl BridgingPass {
         let mut c = min_c + 0.5 * spacing_mm;
         let sample_step = (spacing_mm * 0.5).max(0.10);
 
+        // CLAIM-343: per-scanline scratch buffers hoisted out of the loop and
+        // clear()ed per iteration — same push order, so bit-identical contents,
+        // but no per-scanline allocation churn.
+        let mut s_hits: Vec<f64> = Vec::new();
+        let mut kept: Vec<f64> = Vec::new();
+        let mut base_intervals: Vec<(f64, f64)> = Vec::new();
+        let mut hole_s_hits: Vec<f64> = Vec::new();
+        let mut hole_kept: Vec<f64> = Vec::new();
+        let mut next_intervals: Vec<(f64, f64)> = Vec::new();
+        let mut current_sub: Vec<(f64, f64)> = Vec::new();
+        let mut split: Vec<(f64, f64)> = Vec::new();
+        let mut crossings: Vec<f64> = Vec::new();
+
         while c < max_c {
-            let mut s_hits = Vec::new();
+            s_hits.clear();
+            kept.clear();
+            base_intervals.clear();
+            hole_s_hits.clear();
+            hole_kept.clear();
+            crossings.clear();
 
             let band = (((c - min_c) / band_w) as usize).min(n_bands - 1);
             for &ei in &bands[band] {
@@ -767,7 +785,7 @@ impl BridgingPass {
             // check, exactly like the original inline dedup did.
             s_hits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
             {
-                let mut kept: Vec<f64> = Vec::with_capacity(s_hits.len());
+                kept.clear();
                 let mut w0 = 0usize;
                 for &s in &s_hits {
                     while w0 < kept.len() && kept[w0] <= s - 1e-4 {
@@ -778,7 +796,8 @@ impl BridgingPass {
                     }
                     kept.push(s);
                 }
-                s_hits = kept;
+                // CLAIM-343: swap instead of move; `kept` is clear()ed next iteration.
+                core::mem::swap(&mut s_hits, &mut kept);
             }
 
             if s_hits.len() % 2 != 0 {
@@ -786,7 +805,7 @@ impl BridgingPass {
                 continue;
             }
 
-            let mut base_intervals = Vec::with_capacity(s_hits.len() / 2);
+            base_intervals.clear();
             for pair in s_hits.as_chunks::<2>().0 {
                 base_intervals.push((pair[0], pair[1]));
             }
@@ -798,7 +817,7 @@ impl BridgingPass {
                     if h_verts < 3 {
                         continue;
                     }
-                    let mut hole_s_hits = Vec::new();
+                    hole_s_hits.clear();
                     let hband = (((c - min_c) / band_w) as usize).min(n_bands - 1);
                     for &ei in &h_bands[hband] {
                         let i = ei as usize;
@@ -821,30 +840,32 @@ impl BridgingPass {
                     hole_s_hits
                         .sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                     {
-                        let mut kept: Vec<f64> = Vec::with_capacity(hole_s_hits.len());
+                        hole_kept.clear();
                         let mut w0 = 0usize;
                         for &s in &hole_s_hits {
-                            while w0 < kept.len() && kept[w0] <= s - 1e-4 {
+                            while w0 < hole_kept.len() && hole_kept[w0] <= s - 1e-4 {
                                 w0 += 1;
                             }
-                            if w0 < kept.len() {
+                            if w0 < hole_kept.len() {
                                 continue;
                             }
-                            kept.push(s);
+                            hole_kept.push(s);
                         }
-                        hole_s_hits = kept;
+                        // CLAIM-343: swap instead of move.
+                        core::mem::swap(&mut hole_s_hits, &mut hole_kept);
                     }
                     if hole_s_hits.len() % 2 != 0 {
                         continue;
                     }
 
-                    let mut next_intervals = Vec::new();
+                    next_intervals.clear();
                     for &(int_s0, int_s1) in &base_intervals {
-                        let mut current_sub = alloc::vec![(int_s0, int_s1)];
+                        current_sub.clear();
+                        current_sub.push((int_s0, int_s1));
                         for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
-                            let mut split = Vec::new();
+                            split.clear();
                             for &(cs0, cs1) in &current_sub {
                                 if hs1 <= cs0 || hs0 >= cs1 {
                                     split.push((cs0, cs1));
@@ -857,11 +878,12 @@ impl BridgingPass {
                                     }
                                 }
                             }
-                            current_sub = split;
+                            current_sub = core::mem::take(&mut split);
                         }
-                        next_intervals.extend(current_sub);
+                        next_intervals.append(&mut current_sub);
                     }
-                    base_intervals = next_intervals;
+                    core::mem::swap(&mut base_intervals, &mut next_intervals);
+                    next_intervals.clear();
                 }
             }
 
@@ -879,7 +901,7 @@ impl BridgingPass {
             // per-sample band scan (`py` varies along the chord there).
             let angle0 = fast && uy == 0.0 && !base_intervals.is_empty();
             let general_fast = fast && uy != 0.0 && !base_intervals.is_empty();
-            let mut crossings: Vec<f64> = Vec::new();
+            crossings.clear();
             let mut m_cross = 0usize;
             if angle0 {
                 prev_parity.push_crossings_at_y(c, &mut crossings);
