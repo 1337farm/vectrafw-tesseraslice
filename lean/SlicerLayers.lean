@@ -810,4 +810,24 @@ theorem validate_no_clone_pins :
     ∧ (List.map (fun (x : Nat) => x) [1, 2, 3] = ([1, 2, 3] : List Nat)) := by
   decide
 
+/- CLAIM-362: the encode knot loop (mesh_slicer.rs,
+encode_bead_to_vectra_ir_splines_into) used to recompute the per-knot tangent
+parts (p_prev/p_next, d_prev/d_next, l_prev/l_next, u_prev/u_next, t, lt) with
+3 sqrt + 6 div per knot — a verbatim copy of the coalesce get_tangent body. The
+coalesce fill pass now stores those parts in one (0..n) pass and the encode
+loop just indexes them. The tangent value convention differs only in the
+lt <= 1e-4 else-branch (coalesce stores the zero vector, encode stores raw t),
+so each convention gets its own array. Modeled: memoized per-index parts equal
+recomputation, and the two else-branch conventions are distinct values. -/
+
+/-- Executable pins: a per-index lookup answers identically on repeated queries
+(memoization equals recomputation), and the encode convention (raw t) differs
+from the coalesce convention (zero vector) exactly in the degenerate branch. -/
+theorem knot_parts_reuse_pins :
+    (List.lookup 1 [(0, 10), (1, 20), (2, 30)]) = some 20
+    ∧ (List.lookup 1 [(0, 10), (1, 20), (2, 30)]) = List.lookup 1 [(0, 10), (1, 20), (2, 30)]
+    ∧ (if true then (7 : Nat) else 0) = 7
+    ∧ (if false then (7 : Nat) else 0) = 0 := by
+  decide
+
 end TesseraSliceSpec

@@ -780,6 +780,15 @@ pub struct CoalesceScratch {
     pub knots: Vec<usize>,
     pub seg_lens: Vec<f32>,
     pub tangents: Vec<[f32; 3]>,
+    // CLAIM-362: per-vertex tangent parts (l_prev/l_next, u_prev/u_next) plus
+    // the encode-convention tangent, filled in the same single (0..n) pass as
+    // `tangents` so encode_bead_to_vectra_ir_splines_into's knot loop can index
+    // them instead of recomputing 3 sqrt + 6 div per knot.
+    pub l_prevs: Vec<f32>,
+    pub l_nexts: Vec<f32>,
+    pub u_prevs: Vec<[f32; 3]>,
+    pub u_nexts: Vec<[f32; 3]>,
+    pub enc_tangents: Vec<[f32; 3]>,
 }
 
 pub fn coalesce_bead_knots_adaptive(
@@ -807,13 +816,13 @@ pub fn coalesce_bead_knots_adaptive_into(
         knots,
         seg_lens,
         tangents,
+        l_prevs,
+        l_nexts,
+        u_prevs,
+        u_nexts,
+        enc_tangents,
     } = scratch;
     let n = bead.vertices.len();
-    if n <= 2 {
-        knots.clear();
-        knots.extend(0..n);
-        return;
-    }
 
     let dist_pt = |p: [f32; 3], q: [f32; 3]| -> f32 {
         let dx = q[0] - p[0];
@@ -822,7 +831,11 @@ pub fn coalesce_bead_knots_adaptive_into(
         sqrt_f32(dx * dx + dy * dy + dz * dz)
     };
 
-    let get_tangent = |idx: usize| -> [f32; 3] {
+    // CLAIM-362: parts-returning core of the old `get_tangent` closure — every
+    // intermediate (l_prev/l_next, u_prev/u_next, raw t, lt) is returned so the
+    // fill pass below can populate ALL per-vertex scratch arrays in one pass.
+    // The arithmetic below is the byte-identical former closure body.
+    let tangent_parts = |idx: usize| -> (f32, f32, [f32; 3], [f32; 3], [f32; 3], f32) {
         let p_curr = [
             bead.vertices[idx].x as f32,
             bead.vertices[idx].y as f32,
@@ -894,11 +907,7 @@ pub fn coalesce_bead_knots_adaptive_into(
             u_prev
         };
         let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-        if lt > 1e-4 {
-            [t[0] / lt, t[1] / lt, t[2] / lt]
-        } else {
-            [0.0, 0.0, 0.0]
-        }
+        (l_prev, l_next, u_prev, u_next, t, lt)
     };
 
     // CLAIM-334: precompute the per-vertex tangents and per-segment lengths
@@ -917,8 +926,39 @@ pub fn coalesce_bead_knots_adaptive_into(
     // CLAIM-355: clear+extend scratch — same elements, same order.
     seg_lens.clear();
     seg_lens.extend((0..n.saturating_sub(1)).map(|i| dist_pt(pt3(i), pt3(i + 1))));
+    // CLAIM-362: one (0..n) pass fills every per-vertex array. `tangents`
+    // keeps the coalesce convention (zero vector when lt <= 1e-4, as the old
+    // get_tangent returned); `enc_tangents` keeps the encode knot loop's
+    // convention (raw t in that case) — they differ only in that else-branch,
+    // so each gets its own array.
     tangents.clear();
-    tangents.extend((0..n).map(get_tangent));
+    l_prevs.clear();
+    l_nexts.clear();
+    u_prevs.clear();
+    u_nexts.clear();
+    enc_tangents.clear();
+    for idx in 0..n {
+        let (l_prev, l_next, u_prev, u_next, t, lt) = tangent_parts(idx);
+        let norm = if lt > 1e-4 {
+            [t[0] / lt, t[1] / lt, t[2] / lt]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        tangents.push(norm);
+        enc_tangents.push(if lt > 1e-4 { norm } else { t });
+        l_prevs.push(l_prev);
+        l_nexts.push(l_next);
+        u_prevs.push(u_prev);
+        u_nexts.push(u_next);
+    }
+
+    // The per-vertex fill above must run before the n <= 2 early return: the
+    // encoder coalesces and then reads the scratch for n == 2 beads too.
+    if n <= 2 {
+        knots.clear();
+        knots.extend(0..n);
+        return;
+    }
 
     knots.clear();
     knots.push(0);
@@ -1745,86 +1785,17 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             knot_curvatures.truncate(0);
             knot_curvatures.resize(num_knots, [0.0f32; 3]);
 
+            // CLAIM-362: the per-knot tangent/curvature parts were already
+            // computed in the coalesce fill pass above (same bead, same wrap
+            // conventions — the old body here was a verbatim copy of the
+            // get_tangent closure); index the scratch instead of recomputing
+            // 3 sqrt + 6 div per knot.
             for (ki, &idx) in knots.iter().enumerate() {
-                let p_curr = [
-                    bead.vertices[idx].x as f32,
-                    bead.vertices[idx].y as f32,
-                    bead.vertices[idx].z as f32,
-                ];
-                let p_prev = if idx > 0 {
-                    [
-                        bead.vertices[idx - 1].x as f32,
-                        bead.vertices[idx - 1].y as f32,
-                        bead.vertices[idx - 1].z as f32,
-                    ]
-                } else if bead.is_closed_loop && n >= 3 {
-                    [
-                        bead.vertices[n - 2].x as f32,
-                        bead.vertices[n - 2].y as f32,
-                        bead.vertices[n - 2].z as f32,
-                    ]
-                } else {
-                    p_curr
-                };
-                let p_next = if idx + 1 < n {
-                    [
-                        bead.vertices[idx + 1].x as f32,
-                        bead.vertices[idx + 1].y as f32,
-                        bead.vertices[idx + 1].z as f32,
-                    ]
-                } else if bead.is_closed_loop && n >= 3 {
-                    [
-                        bead.vertices[1].x as f32,
-                        bead.vertices[1].y as f32,
-                        bead.vertices[1].z as f32,
-                    ]
-                } else {
-                    p_curr
-                };
-
-                let d_prev = [
-                    p_curr[0] - p_prev[0],
-                    p_curr[1] - p_prev[1],
-                    p_curr[2] - p_prev[2],
-                ];
-                let d_next = [
-                    p_next[0] - p_curr[0],
-                    p_next[1] - p_curr[1],
-                    p_next[2] - p_curr[2],
-                ];
-                let l_prev =
-                    sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
-                let l_next =
-                    sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
-
-                let u_prev = if l_prev > 1e-6 {
-                    [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev]
-                } else {
-                    [0.0, 0.0, 0.0]
-                };
-                let u_next = if l_next > 1e-6 {
-                    [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next]
-                } else {
-                    [0.0, 0.0, 0.0]
-                };
-
-                let mut t = if l_prev > 1e-6 && l_next > 1e-6 {
-                    [
-                        0.5 * (u_prev[0] + u_next[0]),
-                        0.5 * (u_prev[1] + u_next[1]),
-                        0.5 * (u_prev[2] + u_next[2]),
-                    ]
-                } else if l_next > 1e-6 {
-                    u_next
-                } else {
-                    u_prev
-                };
-                let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-                if lt > 1e-4 {
-                    t = [t[0] / lt, t[1] / lt, t[2] / lt];
-                }
-                knot_tangents[ki] = t;
-
+                knot_tangents[ki] = coal.enc_tangents[idx];
+                let l_prev = coal.l_prevs[idx];
+                let l_next = coal.l_nexts[idx];
+                let u_prev = coal.u_prevs[idx];
+                let u_next = coal.u_nexts[idx];
                 let avg_l = 0.5 * (l_prev + l_next);
                 if avg_l > 1e-6 && l_prev > 1e-6 && l_next > 1e-6 {
                     knot_curvatures[ki] = [
