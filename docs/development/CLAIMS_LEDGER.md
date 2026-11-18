@@ -1413,3 +1413,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-345 on 2026-11-18
+**Note**: VERIFIED + landed on main as 888365b. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (defer_into_branch + defer_seglen_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_345.vir); push gate green. Perf (interleaved 9x vs pre-345 e5e8f25, profcmp345.log, load ~2-4): wall ring loop 158.8->157.1ms min, layer pass 1684.7->1676.6ms min, classified infill 139.5->136.8ms; md5 identical on all 18 runs.
+**Verified**: true
