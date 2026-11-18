@@ -744,6 +744,17 @@ impl ParityIndex {
     /// Parity is order-independent (XOR), so counting crossings per contour
     /// equals `point_in_polygon_vertices` exactly.
     fn any_contains(&self, p: [f64; 2]) -> bool {
+        // CLAIM-353: delegate via a fresh Vec so every other caller (and the
+        // frozen oracle below) keeps the exact original behavior.
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        self.any_contains_scratch(p, &mut counts)
+    }
+
+    /// CLAIM-353: scratch-taking core of `any_contains`. The ring-0 overhang
+    /// gate calls this once per ring-0 edge; reusing one Vec (clear()ed per
+    /// call, same push/find order) returns the bit-identical parity result
+    /// without a per-edge allocation.
+    fn any_contains_scratch(&self, p: [f64; 2], counts: &mut Vec<(u32, usize)>) -> bool {
         if self.band_off.is_empty() {
             return false;
         }
@@ -752,7 +763,7 @@ impl ParityIndex {
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         // Per-contour crossing counts; a band holds few edges, so a linear
         // assoc list beats a hash map here.
-        let mut counts: Vec<(u32, usize)> = Vec::new();
+        counts.clear();
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
@@ -2698,6 +2709,10 @@ impl TesseraStreamingPipeline {
                             let mut max_overhang_tier = 0usize;
                             let mut consecutive_len = 0.0f32;
                             let mut max_consecutive_len = 0.0f32;
+                            // CLAIM-353: per-edge counts scratch for
+                            // any_contains_scratch — clear()ed per edge, same
+                            // push/find order, bit-identical parity.
+                            let mut any_counts: Vec<(u32, usize)> = Vec::new();
 
                             for i in 0..n_pts {
                                 let p0 = poly.vertices[i];
@@ -2710,7 +2725,8 @@ impl TesseraStreamingPipeline {
                                 // / supported / above-threshold paths (identical f64,
                                 // computed later).
 
-                                let inside_prev = prev_index.any_contains([mx, my]);
+                                let inside_prev =
+                                    prev_index.any_contains_scratch([mx, my], &mut any_counts);
                                 if inside_prev {
                                     consecutive_len = 0.0;
                                     continue;

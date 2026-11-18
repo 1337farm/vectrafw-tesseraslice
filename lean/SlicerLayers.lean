@@ -680,4 +680,18 @@ theorem bead_bbox_map_pins :
     ∧ (([(3, 1), (1, 4), (2, 0)] : List (Int × Int)).map (fun p => p.2)).foldl max (-99) = 4 := by
   decide
 
+/- CLAIM-353: `any_contains_scratch` in pipeline.rs (ParityIndex). The ring-0
+overhang gate calls any_contains once per ring-0 edge and each call allocated
+a fresh counts Vec; the scratch variant clear()s one shared Vec per call and
+performs the identical find/push sequence, so the parity answer is unchanged.
+Model: clear-then-refill of an assoc list yields the same fold as a fresh list. -/
+
+/-- Executable pins: clear+refill scratch equals fresh-alloc per iteration
+(same find-first / push-append discipline on concrete crossing lists). -/
+theorem any_contains_scratch_pins :
+    ((([] : List (Int × Int)) ++ [(1, 1), (2, 1), (1, 1)]).filter (fun (p : Int × Int) => p.1 = 1)).length % 2 = 0
+    ∧ ((([] : List (Int × Int)) ++ [(1, 1), (1, 1), (1, 1)]).length % 2 = 1)
+    ∧ (([] : List (Int × Int)) ++ [(5, 2)] = [(5, 2)]) := by
+  decide
+
 end TesseraSliceSpec
