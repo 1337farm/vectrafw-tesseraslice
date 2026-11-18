@@ -1433,3 +1433,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-347 on 2026-11-18
 **Note**: VERIFIED + landed on main as 66a7a01 (perf 64fd69a after rebase onto e2474c2; foreign CLAIM-346 landed mid-flight, ledger+jsonl re-chained). Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_scanlines_with_holes_banded_matches_full_scan bit-exact vs frozen ref_scanlines_with_holes; lake build exit 0 (adj_break_bound + adj_break_pins + chaining_scratch_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_347.vir); push gate green. Perf (interleaved 9x vs pre-347 8ecc29e, profcmp347.log, load ~1.5-4): skin infill gen med 393.4->391.0ms, layer pass med 1697.6->1687.1ms min 1681.0->1680.5; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-348: perf(postwall): build brick-pass ring_lookup only over current-layer perimeters — in brick_stack_plugin.rs run_pass the BTreeMap is built over ALL windowed perimeters every layer, but every lookup key uses meta.layer_index of a target entity, which is == current_layer when set (target_entities filter); filtering the build to cur-layer entries yields identical lookup results (bit-identical constraints) at O(P_layer) instead of O(16*P_layer) per layer. Pinned by existing brick_stack_plugin tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean pin: lookup on a map restricted to the queried key domain equals lookup on the full map (decide pins) in SlicerLayers.lean; brick/fins/scarf 105-115ms min-of-9 (profcmp343-347); files crates/tessera-slicer/src/brick_stack_plugin.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/brick_stack_plugin.rs,lean/SlicerLayers.lean
