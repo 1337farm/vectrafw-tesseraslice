@@ -1373,3 +1373,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-17
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### VERIFICATION: CLAIM-341 on 2026-11-17
+**Note**: VERIFIED + landed on main as 087abb1. Gates: fast gate GATE_EXIT=0, 28 suites ok — incl. the production-vs-ref_scanlines_with_holes bit-exact property test pinning the scratch reuse bit-identical; lake build exit 0 (clear_then_append_eq via List.nil_append + scratch_reuse_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_341.vir); push gate validate.sh green on push. Perf (interleaved 9x min-of-9 vs pre-341 0f16934, profcmp341.log, load ~5-6): layer pass 2347.0->2225.7ms (-5.2%), wall min 3.14->3.04s, wall ring 223.7->209.8ms, bridge 223.5->207.7ms, skin infill 525.3->539.5ms (noise); md5 identical both sides of the A/B.
+**Verified**: true
