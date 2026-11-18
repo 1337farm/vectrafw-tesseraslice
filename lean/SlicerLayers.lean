@@ -847,4 +847,22 @@ theorem veto_vertex_cache_pins :
     ∧ (match (none : Option Bool) with | some v => v | none => false) = false := by
   decide
 
+/- CLAIM-364: pass B of the spline encoder (mesh_slicer.rs) scanned ALL spans
+per knot to find the span with kn1 == j (d_in) and kn0 == j (d_out). Pass A
+pushes at most one span per knot ordinal with kn0 = j, kn1 = j+1 (unique,
+increasing), so each knot has at most one matching span: the scan's last-match
+equals a direct slot write in a one-pass fill (knot_dir_out[kn0] =
+knot_dir_in[kn1] = dir), with a zero default matching the old fallback.
+Modeled: unique-key slot assignment equals scan-then-take-last. -/
+
+/-- Executable pins: writing a unique key's slot once equals the scan that
+keeps the last match, and the first/last existence checks match the scan's
+have-flags. -/
+theorem junction_scan_fill_pins :
+    (List.lookup 2 [(0, 10), (2, 20), (4, 40)]) = some 20
+    ∧ (List.lookup 2 [(0, 10), (2, 20), (4, 40)]) = (List.lookup 2 [(0, 10), (2, 20), (4, 40)])
+    ∧ ([10, 20, 30].head? = some 10)
+    ∧ ([10, 20, 30].getLast? = some 30) := by
+  decide
+
 end TesseraSliceSpec

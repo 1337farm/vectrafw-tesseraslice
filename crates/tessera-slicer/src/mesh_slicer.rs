@@ -1652,7 +1652,11 @@ pub struct EncodeScratch {
     pub junction_speed: Vec<f32>,
     pub v_into: Vec<f32>,
     pub v_out_of: Vec<f32>,
-    pub span_dirs: Vec<[f32; 3]>,
+    // CLAIM-364: per-knot span directions, filled in one pass over `spans`
+    // (kn0/kn1 are unique and increasing, so slot j gets exactly the value the
+    // old per-knot O(spans) scan selected). Replaces `span_dirs`.
+    pub knot_dir_in: Vec<[f32; 3]>,
+    pub knot_dir_out: Vec<[f32; 3]>,
 }
 
 /// Per-span working record of the encoder's pass A (moved to module level for
@@ -1717,7 +1721,8 @@ pub fn encode_bead_to_vectra_ir_splines_into(
         junction_speed,
         v_into,
         v_out_of,
-        span_dirs,
+        knot_dir_in,
+        knot_dir_out,
     } = scratch;
     let n = bead.vertices.len();
     if n < 2 {
@@ -1899,14 +1904,11 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 v_into[sp.kn1] = sp.eff_feedrate_mm_s;
             }
 
-            let chord_dir = |a: usize, b: usize| -> [f32; 3] {
-                let pa = bead.vertices[a];
-                let pb = bead.vertices[b];
-                let d = [
-                    (pb.x - pa.x) as f32,
-                    (pb.y - pa.y) as f32,
-                    (pb.z - pa.z) as f32,
-                ];
+            // CLAIM-364: chord direction from the span's stored chord vector —
+            // pass A computed sp.dx/dy/dz as (v[k1] - v[k0]) as f32 with the same
+            // vertices, so reusing them is bit-identical to recomputing here.
+            let chord_dir = |sp: &KnotSpan| -> [f32; 3] {
+                let d = [sp.dx, sp.dy, sp.dz];
                 let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if l > 1e-6 {
                     [d[0] / l, d[1] / l, d[2] / l]
@@ -1915,11 +1917,19 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 }
             };
 
-            // CLAIM-355: clear+reserve scratch.
-            span_dirs.clear();
-            span_dirs.reserve(spans.len());
+            // CLAIM-364: one O(spans) pass fills the per-knot direction arrays
+            // (zero default matches the old d_in/d_out fallback). Pass A pushes
+            // at most one span per knot ordinal with kn0 = j, kn1 = j + 1, so
+            // the ordinals are unique and each slot is written exactly once —
+            // the same value the old per-knot full scan selected as last match.
+            knot_dir_out.truncate(0);
+            knot_dir_out.resize(num_knots, [0.0f32; 3]);
+            knot_dir_in.truncate(0);
+            knot_dir_in.resize(num_knots, [0.0f32; 3]);
             for sp in spans.iter() {
-                span_dirs.push(chord_dir(sp.k0, sp.k1));
+                let d = chord_dir(sp);
+                knot_dir_out[sp.kn0] = d;
+                knot_dir_in[sp.kn1] = d;
             }
 
             for j in 0..num_knots {
@@ -1934,16 +1944,9 @@ pub fn encode_bead_to_vectra_ir_splines_into(
 
                 if v_into[j] > 0.0 && v_out_of[j] > 0.0 {
                     let t_j = knot_tangents[j];
-                    let mut d_in = [0.0f32; 3];
-                    let mut d_out = [0.0f32; 3];
-                    for (si, s) in spans.iter().enumerate() {
-                        if s.kn1 == j {
-                            d_in = span_dirs[si];
-                        }
-                        if s.kn0 == j {
-                            d_out = span_dirs[si];
-                        }
-                    }
+                    // CLAIM-364: direct slot lookup (see the fill pass above).
+                    let d_in = knot_dir_in[j];
+                    let d_out = knot_dir_out[j];
                     let c_in = d_in[0] * t_j[0] + d_in[1] * t_j[1] + d_in[2] * t_j[2];
                     let c_out = d_out[0] * t_j[0] + d_out[1] * t_j[1] + d_out[2] * t_j[2];
                     if c_in < KNOT_FULL_STOP_COS || c_out < KNOT_FULL_STOP_COS {
@@ -1969,20 +1972,13 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 };
 
                 let t_seam = knot_tangents[0];
-                let mut d_in = [0.0f32; 3];
-                let mut d_out = [0.0f32; 3];
-                let mut have_in = false;
-                let mut have_out = false;
-                for (si, s) in spans.iter().enumerate() {
-                    if s.kn1 == last {
-                        d_in = span_dirs[si];
-                        have_in = true;
-                    }
-                    if s.kn0 == 0 {
-                        d_out = span_dirs[si];
-                        have_out = true;
-                    }
-                }
+                // CLAIM-364: kn0 (hence kn1 = kn0 + 1) is strictly increasing
+                // across spans, so the old scan's have_in/have_out reduce to a
+                // last/first check and d_in/d_out to direct slot lookups.
+                let d_in = knot_dir_in[last];
+                let d_out = knot_dir_out[0];
+                let have_in = spans.last().map_or(false, |s| s.kn1 == last);
+                let have_out = spans.first().map_or(false, |s| s.kn0 == 0);
                 if have_in && have_out {
                     let c_in = d_in[0] * t_seam[0] + d_in[1] * t_seam[1] + d_in[2] * t_seam[2];
                     let c_out = d_out[0] * t_seam[0] + d_out[1] * t_seam[1] + d_out[2] * t_seam[2];
