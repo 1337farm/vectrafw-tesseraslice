@@ -1535,3 +1535,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/polygon_clipper.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-358 on 2026-11-18
+**Note**: VERIFIED + landed on main as 942a3f3. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (ring_bands_reuse_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_358.vir); push gate green. Perf (interleaved 9x vs pre-358 c4fde1f, profcmp358.log, load ~0.2-3): multi-wall offsetting 95.1->85.3ms min (-10%), layer pass 1514.7->1502.0ms min; md5 identical on all 18 runs.
+**Verified**: true
