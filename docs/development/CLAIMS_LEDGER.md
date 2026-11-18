@@ -1499,3 +1499,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-354 on 2026-11-18
 **Note**: VERIFIED + landed on main as 51fe60e. Gates: fast gate GATE_EXIT=0, 28 suites ok; lake build exit 0 (seam_rot_index_pins decide in lean/SlicerLayers.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_354.vir); push gate green. Perf (interleaved 9x vs pre-354 3bd1db4, profcmp354.log, load ~0.2-2): neutral within noise (wall ring 141.3->143.4ms min, layer pass 1525.8->1527.5ms); one fewer O(n) clone per wall ring; md5 identical on all 18 runs.
 **Verified**: true
+
+### CLAIM-355: perf(encode): thread an EncodeScratch through encode_bead_to_vectra_ir_splines + coalesce_bead_knots_adaptive — the encoder allocates 9 Vecs per bead (knots, seg_lens, tangents, knot_tangents, knot_curvatures, spans, junction_speed, v_into/v_out_of, span_dirs) and pipeline calls it per bead in 4 loops; new *_into variants clear/reuse one scratch (truncate+resize for the zeroed arrays, clear+reserve for the pushed ones — identical contents and push order, bit-identical packets) while the pub fns delegate with fresh scratch so tests/oracles are untouched. Pinned by existing encode/coalesce bit-exact tests + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean encode_scratch_pins decide in lean/SlicerLayers.lean; spline encoding 189ms min-of-9 (profcmp354); files crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/mesh_slicer.rs,crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
