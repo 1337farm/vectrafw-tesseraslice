@@ -1387,3 +1387,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-342 on 2026-11-17
 **Note**: VERIFIED + landed on main as 97e19ce. Gates: fast gate GATE_EXIT=0, 28 suites ok, incl. test_classified_infill_holes_banded_matches_full_scan bit-exact vs pre-change ref_classified_infill_holes; lake build exit 0 (swapL/swap_clear_append + scratch_swap_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_342.vir); push gate green. Perf: 27 interleaved runs vs pre-342 8ddbf9f (profcmp342/342b/342c, host load 6-17); paired-median deltas cancel ordering bias: classified infill gen -3.7%, contour stitching -6.6%, layer pass -1.6%; md5 identical on all 27 runs. Note: per-pass global mins were load-confounded; paired medians used instead.
 **Verified**: true
+
+### CLAIM-343: perf(bridge): hoist per-scanline scratch buffers in bridging.rs collect_bridge_spans_inner — s_hits/kept/base_intervals/hole_s_hits/hole-kept/next_intervals/current_sub/split/crossings are fresh Vecs per scanline per angle per island; now declared once before the while loop, clear()ed per iteration, mem::swap/take where the original moved (same push order -> bit-identical spans). Pinned by existing test_bridge_choist_matches_reference (bit-exact vs the frozen pre-CLAIM-337 ref oracle over 23 cases x 4 angles x fast/slow) + other bridging equivalence tests + benchy md5; Lean reuse of swapL/swap_clear_append/scratch pins in SlicerBridging.lean (small new decide pin); bridge spans 208-240ms min (profcmp341/342), md5 pin ea0a39af6b1a737944a750fa61df4703; files crates/tessera-slicer/src/bridging.rs,lean/SlicerBridging.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-17
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/bridging.rs,lean/SlicerBridging.lean
