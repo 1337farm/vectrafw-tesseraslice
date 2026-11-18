@@ -1423,3 +1423,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: scripts/bench_vs_prusa.py,scripts/bench_tri_slicer.py,scripts/diff_print_vs_prusa.py,crates/vectra-cli/examples/benchmark_runner.rs,crates/vectra-cli/src/perf_baseline.rs
+
+### CLAIM-347: perf(skin-infill): early-break in the scanline-chaining adjacency loop + hoist candidates/node_ids scratch in infill_patterns.rs generate_parallel_scanlines_with_holes — next-scanline segs are s0-ascending (intervals derive from sorted s_hits pairs, hole subtraction preserves order), and f64 fl is monotone so overlap_v <= (s1_u - s0_v) + 0.60, non-increasing in s0_v; once that bound <= 0 at v, no push can occur at v or later, so break preserves adj push order bit-exactly (same-expression bound, monotonicity only). Also hoist the per-iteration candidates Vec in the DFS loop and node_ids in the build loop (clear per iteration, same push order). Pinned by existing test_scanlines_with_holes_banded_matches_full_scan (bit-exact vs frozen ref_scanlines_with_holes) + benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean adj_break_bound + adj_break_pins/chaining_scratch_pins decide in SlicerInfill.lean; skin infill generation 376-394ms min-of-9 (profcmp343/344/345); files crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean only
+**Status**: CLAIMED
+**Date**: 2026-11-18
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
