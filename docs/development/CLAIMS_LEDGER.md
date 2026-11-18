@@ -1377,3 +1377,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-341 on 2026-11-17
 **Note**: VERIFIED + landed on main as 087abb1. Gates: fast gate GATE_EXIT=0, 28 suites ok — incl. the production-vs-ref_scanlines_with_holes bit-exact property test pinning the scratch reuse bit-identical; lake build exit 0 (clear_then_append_eq via List.nil_append + scratch_reuse_pins decide in lean/SlicerInfill.lean); benchy SLICE_EXIT=0 md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (benchy_341.vir); push gate validate.sh green on push. Perf (interleaved 9x min-of-9 vs pre-341 0f16934, profcmp341.log, load ~5-6): layer pass 2347.0->2225.7ms (-5.2%), wall min 3.14->3.04s, wall ring 223.7->209.8ms, bridge 223.5->207.7ms, skin infill 525.3->539.5ms (noise); md5 identical both sides of the A/B.
 **Verified**: true
+
+### CLAIM-342: perf(classified-infill): hoist per-scanline scratch buffers in solid_layers.rs generate_classified_infill_multilayer_with_holes — s_hits/base_intervals/hole_s_hits/next_intervals/current_sub/split/surviving_chords/line_segments are fresh Vecs per scanline (breakpoints/intervals/candidate_edges already scratch-cleared inside solid_intervals); now declared once before the while loop and clear()ed per iteration, mem::take/swap where the original moved (same push order -> bit-identical segments). Pinned by existing test_classified_infill_holes_banded_matches_full_scan (bit-exact vs ref_classified_infill_holes) + benchy md5; Lean reuse of clear_then_append_eq/scratch_reuse_pins in SlicerInfill.lean; classified infill gen 178.8-201.2ms min-of-9 (profcmp341), md5 pin ea0a39af6b1a737944a750fa61df4703; files crates/tessera-slicer/src/solid_layers.rs only
+**Status**: CLAIMED
+**Date**: 2026-11-17
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/solid_layers.rs
