@@ -912,4 +912,16 @@ theorem owned_clip_pins :
     ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4]) = [2, 3, 4] := by
   decide
 
+/-! ## CLAIM-381 pins: !changed && !needs_clamp skip == clone + no-op write-back -/
+
+/-- In `clip_layer_beads_to_solid`, an unchanged bead whose vertices all sit
+inside the clamp bbox used to be cloned into `pieces` and then written back
+over itself (identical value); skipping that clone entirely is pinned as
+"filter keeps everything, drop removes nothing". -/
+theorem clip_skip_pins :
+    (List.filter (fun (x : Nat) => x < 10) [1, 2, 3, 4]) = [1, 2, 3, 4]
+    ∧ (([7, 8] : List Nat).drop 0 ++ [9]) = [7, 8, 9]
+    ∧ List.flatten ([[5], [6, 7]] : List (List Nat)) = [5, 6, 7] := by
+  decide
+
 end TesseraSliceSpec

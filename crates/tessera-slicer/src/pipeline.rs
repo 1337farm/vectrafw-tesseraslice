@@ -1400,6 +1400,10 @@ fn clip_bead_with_region(
 /// `boundary_parameters_into` ts clear are unchanged), so every read sees
 /// bit-identical contents; the final consume uses `drain(..)`, which yields
 /// the same items in the same order as `into_iter()`.
+// CLAIM-381: kept as the borrow finisher for the unit tests
+// (clip_bead_with_region_scratch_reuse_matches_fresh pins owned == borrow);
+// clip_layer_beads_to_solid now calls clip_polylines_into directly.
+#[cfg_attr(not(test), allow(dead_code))]
 fn clip_bead_with_region_into(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion<'_>,
@@ -2311,8 +2315,38 @@ impl TesseraStreamingPipeline {
                 continue;
             }
 
-            let pieces: Vec<ExtrusionBeadComponent> = {
-                let p = clip_bead_with_region_into(bead, region, &mut clip_scratch);
+            // CLAIM-381: run the shared core directly instead of the borrow
+            // finisher. On !changed the old finisher returned
+            // alloc::vec![bead.clone()]; the clamp scan below would then see
+            // the identical vertices, and (when no clamp was needed) the
+            // write-back stored that clone over the identical stored bead — a
+            // no-op. So an unchanged, unclamped bead can skip the clone and the
+            // Vec allocation entirely; the world stays bit-identical.
+            let changed = clip_polylines_into(bead, region, &mut clip_scratch);
+            let pieces: Vec<ExtrusionBeadComponent> = if !changed {
+                let needs_clamp = bead.vertices.iter().any(|v| {
+                    v.x < cmin_x - CLAMP_TOL_MM
+                        || v.x > cmax_x + CLAMP_TOL_MM
+                        || v.y < cmin_y - CLAMP_TOL_MM
+                        || v.y > cmax_y + CLAMP_TOL_MM
+                });
+                if !needs_clamp {
+                    continue;
+                }
+                alloc::vec![bead.clone()]
+            } else {
+                // Same mapping the borrow finisher applied to scratch.polylines
+                // (mem::take == drain(..) item order, same len>=2 filter, same
+                // is_closed_loop: false on split pieces).
+                let p: Vec<ExtrusionBeadComponent> = core::mem::take(&mut clip_scratch.polylines)
+                    .into_iter()
+                    .filter(|v| v.len() >= 2)
+                    .map(|vertices| ExtrusionBeadComponent {
+                        vertices,
+                        is_closed_loop: false,
+                        role_tag: bead.role_tag,
+                    })
+                    .collect();
                 if p.is_empty() {
                     let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                         + core::mem::size_of::<ExtrusionBeadComponent>()
