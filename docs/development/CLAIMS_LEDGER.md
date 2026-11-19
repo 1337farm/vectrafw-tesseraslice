@@ -1703,3 +1703,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: tools/claim.sh
+
+### CLAIM-377: test+docs(claim): committed claim.sh self-test suite (27 checks) and protocol documentation for the credential-less handshake, plus two allocator fixes it exposed
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: tools/claim.sh,tools/test_claim_sh.sh,docs/CLAIM_PROTOCOL.md
