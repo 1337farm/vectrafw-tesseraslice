@@ -1673,3 +1673,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-371 on 2026-11-19
 **Note**: VERIFIED + landed on main (1f437ba). Change: VariableWidthWallPass::run_pass no longer collects world.perimeters.keys() into a fresh Vec per layer nor does two BTreeMap lookups per id; it destructures disjoint field borrows (perimeters, beads) and iterates the perimeter map directly — BTreeMap iter order == collected ascending-id order, layer filter and clamp body unchanged, so mutations happen in the same order with the same values (bit-identical world, same modulated_count). Pins: new unit test test_run_pass_layer_filter_matches_collect_semantics (with_layer(1) clamps only layer-1 beads, count 2; layers 0/2 untouched; layer-less pass visits all), existing test_run_pass_clamps_anomalous_widths, benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean vw_pass_iter_pins in SlicerLayers.lean. Gates: cargo test 5 crates 29 suites ok, lean_contract_bridge ok, lake LAKE_EXIT=0, md5 identical on gate + 18/18 interleaved A/B. Perf: 9x A/B vs pre-change binary (tgt-pre365@cc244ec): multi-wall offsetting pre_med 89.1 / post_med 57.9 ms, paired -28.4ms 9/9 wins; layer pass parent paired -111.1ms 9/9.
 **Verified**: true
+
+### CLAIM-372: claim.sh: credential-less fallback (CLAIM_PUSH_MODE=none -> exit 4), auth-failure fast path, repo-local rustc discovery
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: tools/claim.sh,docs/CLAIM_PROTOCOL.md
