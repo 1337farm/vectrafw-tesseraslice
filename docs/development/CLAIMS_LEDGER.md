@@ -1685,3 +1685,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: tools/install.sh,tools/install-rust.sh,tools/fetch_chromium_libs.py,tools/validate.sh,.gitignore,tools/README.md,README.md
+
+### CLAIM-374: claim.sh: stale-registry guard — none-mode stakes require CLAIM_UPSTREAM_REF, ID checked against that upstream, behind-upstream warning
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: tools/claim.sh,docs/CLAIM_PROTOCOL.md
