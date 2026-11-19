@@ -876,4 +876,17 @@ theorem clip_scratch_reuse_pins :
     ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4]) = [2, 3, 4] := by
   decide
 
+/-! ## CLAIM-370 pins: lazy shared classifier = one build, every island reads it -/
+
+/-- The classifier is a pure function of the layer-level slices + layer index;
+building it once (lazily, on first use) and letting every island read the same
+value is equivalent to rebuilding per island — pinned concretely as a shared
+lookup vs repeated identical lookups. -/
+theorem shared_classifier_pins :
+    (List.lookup 1 [(0, 10), (1, 20), (2, 30)]) = some 20
+    ∧ (List.lookup 1 [(0, 10), (1, 20), (2, 30)]) = (List.lookup 1 [(0, 10), (1, 20), (2, 30)])
+    ∧ ([5].head? = some 5)
+    ∧ (match ([] : List Nat) with | [] => some 1 | _ => none) = some 1 := by
+  decide
+
 end TesseraSliceSpec

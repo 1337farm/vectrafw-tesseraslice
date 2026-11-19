@@ -47,7 +47,9 @@ use crate::polygon_clipper::{
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
 use crate::seam_placement::{select_seam_index, SeamPolicy};
-use crate::solid_layers::{combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass};
+use crate::solid_layers::{
+    combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass, SolidRegionClassifier,
+};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use alloc::collections::BTreeMap;
@@ -2562,6 +2564,26 @@ impl TesseraStreamingPipeline {
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
 
+        // CLAIM-370: the solid-region classifier is a pure function of the
+        // layer-level lookahead slices + layer_index, so build it once per
+        // layer (lazily, on first island that reaches the classifier branch)
+        // and share it across islands. The Some/Some branch's classifier
+        // borrows only the caller's 'a slice data — not self — so it can live
+        // across the island loop; the no-lookahead fallback borrows
+        // self.next_contours*/previous_contours* and stays per-island.
+        let mut shared_classifier: Option<SolidRegionClassifier<'a>> = None;
+        // CLAIM-370: default_above's condition reads only layer-level state
+        // (param + self fields never mutated inside this fn), so the
+        // contours.to_vec() happens once per layer instead of per island.
+        let default_above = if above_stack_slices.is_none()
+            && self.next_contours_stack.is_empty()
+            && self.next_contours.is_none()
+        {
+            Some([contours.to_vec()])
+        } else {
+            None
+        };
+
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
             let is_hole = contour.signed_area_mm2 < 0.0 || depths[island_idx] % 2 == 1;
@@ -3217,77 +3239,89 @@ impl TesseraStreamingPipeline {
                                             ))
                                         },
                                     );
-                                    let default_above = if above_stack_slices.is_none()
-                                        && self.next_contours_stack.is_empty()
-                                        && self.next_contours.is_none()
-                                    {
-                                        Some([contours.to_vec()])
-                                    } else {
-                                        None
-                                    };
-                                    let classifier = crate::lean_profile::stage(
-                                        crate::lean_profile::Stage::SolidClassifierBuild,
-                                        || {
-                                            if let (Some(above_s), Some(below_s)) =
-                                                (above_stack_slices, below_stack_slices)
+                                    // CLAIM-370: the per-island default_above is now the
+                                    // layer-level hoist above; the classifier itself is
+                                    // built lazily once per layer on the Some/Some lookahead
+                                    // path (pure in above_s/below_s/layer_index) and reused
+                                    // across islands; the no-lookahead fallback keeps the
+                                    // per-island owned build because it borrows self fields.
+                                    let owned_classifier;
+                                    let classifier: &SolidRegionClassifier<'_> =
+                                        if let (Some(above_s), Some(below_s)) =
+                                            (above_stack_slices, below_stack_slices)
+                                        {
+                                            if above_s.is_empty()
+                                                && !is_top_layer
+                                                && !is_bottom_layer
+                                                && self.profile.solid_layers_top > 0
                                             {
-                                                if above_s.is_empty()
-                                                    && !is_top_layer
-                                                    && !is_bottom_layer
-                                                    && self.profile.solid_layers_top > 0
-                                                {
-                                                    self.fallback_lookahead_used = true;
-                                                }
-                                                solid_pass.build_classifier_from_slices(
-                                                    above_s,
-                                                    below_s,
-                                                    layer_index,
-                                                )
-                                            } else {
-                                                let above_stack: &[Vec<PolygonContour2D>] = if !self
-                                                    .next_contours_stack
-                                                    .is_empty()
-                                                {
-                                                    self.next_contours_stack.as_slice()
-                                                } else {
-                                                    match self.next_contours {
-                                                        Some(ref nc) => core::slice::from_ref(nc),
-                                                        None => {
-                                                            if !is_top_layer
-                                                                && !is_bottom_layer
-                                                                && self.profile.solid_layers_top > 0
-                                                            {
-                                                                self.fallback_lookahead_used = true;
-                                                            }
-                                                            default_above.as_ref().unwrap()
-                                                        }
-                                                    }
-                                                };
-                                                let below_stack = if !self
-                                                    .previous_contours_stack
-                                                    .is_empty()
-                                                {
-                                                    self.previous_contours_stack.as_slice()
-                                                } else {
-                                                    match self.previous_contours {
-                                                        Some(ref pc) => core::slice::from_ref(pc),
-                                                        None => &[],
-                                                    }
-                                                };
-                                                solid_pass.build_classifier(
-                                                    above_stack,
-                                                    below_stack,
-                                                    layer_index,
-                                                )
+                                                self.fallback_lookahead_used = true;
                                             }
-                                        },
-                                    );
+                                            if shared_classifier.is_none() {
+                                                shared_classifier = Some(
+                                                    crate::lean_profile::stage(
+                                                        crate::lean_profile::Stage::SolidClassifierBuild,
+                                                        || {
+                                                            solid_pass
+                                                                .build_classifier_from_slices(
+                                                                    above_s,
+                                                                    below_s,
+                                                                    layer_index,
+                                                                )
+                                                        },
+                                                    ),
+                                                );
+                                            }
+                                            shared_classifier.as_ref().unwrap()
+                                        } else {
+                                            let above_stack: &[Vec<PolygonContour2D>] = if !self
+                                                .next_contours_stack
+                                                .is_empty()
+                                            {
+                                                self.next_contours_stack.as_slice()
+                                            } else {
+                                                match self.next_contours {
+                                                    Some(ref nc) => core::slice::from_ref(nc),
+                                                    None => {
+                                                        if !is_top_layer
+                                                            && !is_bottom_layer
+                                                            && self.profile.solid_layers_top > 0
+                                                        {
+                                                            self.fallback_lookahead_used = true;
+                                                        }
+                                                        default_above.as_ref().unwrap()
+                                                    }
+                                                }
+                                            };
+                                            let below_stack = if !self
+                                                .previous_contours_stack
+                                                .is_empty()
+                                            {
+                                                self.previous_contours_stack.as_slice()
+                                            } else {
+                                                match self.previous_contours {
+                                                    Some(ref pc) => core::slice::from_ref(pc),
+                                                    None => &[],
+                                                }
+                                            };
+                                            owned_classifier = crate::lean_profile::stage(
+                                                crate::lean_profile::Stage::SolidClassifierBuild,
+                                                || {
+                                                    solid_pass.build_classifier(
+                                                        above_stack,
+                                                        below_stack,
+                                                        layer_index,
+                                                    )
+                                                },
+                                            );
+                                            &owned_classifier
+                                        };
                                     let classified = crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || {
                                             solid_pass
                                                 .generate_classified_infill_multilayer_with_holes(
-                                                    &classifier,
+                                                    classifier,
                                                     &infill_poly,
                                                     &expanded_holes,
                                                     z_mm,
@@ -3320,7 +3354,7 @@ impl TesseraStreamingPipeline {
                                             combine_skin_and_sparse_infill(
                                                 classified,
                                                 pattern_beads,
-                                                &classifier,
+                                                classifier,
                                             )
                                         },
                                     )
