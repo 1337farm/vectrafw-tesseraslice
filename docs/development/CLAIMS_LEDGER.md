@@ -1778,3 +1778,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-382 on 2026-11-19
+**Note**: NO-WIN (measured, code unchanged). Assay: a temporary lean-profile probe eprinted world.perimeters.len() every 25 layers on benchy: layer0=173, 25=498, 50=1463, 75=1241, 100=976, 125=459, 150=297, 175=970, 200=139 (probe reverted, md5 ea0a39af6b1a737944a750fa61df4703 held). The sliding-window arena (SLIDING_WINDOW_LAYERS=16, ecs_world.rs:16) evicts old layers, so the perimeters BTreeMap never exceeds ~1.5k entries; the two per-layer full-prefix scans (clip ids ~2222, PrintOrder ~4032) cost at most ~210 x 1.5k x 2 = 630k map-node visits, i.e. only a few ms of the Clip(121ms)/PrintOrder(20.6ms) buckets. A resumable cursor would therefore not pay for its state/risk — abandoned without code changes. Next target opened as CLAIM-383: IslandLocator::locate runs a full O(verts) point_in_polygon per outer contour per skin/infill bead in the grouping loop (pipeline.rs ~4053-4066), ~120 beads x 210 layers; a once-per-layer ScanParityIndex gives the bit-identical banded predicate (CLAIM-326/328 proof) and is reused across all beads.
+**Verified**: true
