@@ -769,33 +769,39 @@ impl MultiPatternInfillGenerator {
             s1: f64,
         }
 
-        let mut all_segments: Vec<SegmentNode> = Vec::new();
-        let mut line_seg_indices: Vec<Vec<usize>> = Vec::new();
-        // CLAIM-347: per-scanline scratch hoisted; clear()ed per iteration,
-        // same push order -> identical node id lists.
-        let mut node_ids: Vec<usize> = Vec::new();
-
+        // CLAIM-380: capacity hint only (push order unchanged -> bit-identical).
+        let total_segs: usize = scanlines_data.iter().map(|s| s.2.len()).sum();
+        let mut all_segments: Vec<SegmentNode> = Vec::with_capacity(total_segs);
+        // CLAIM-380: all_segments is filled in scanlines_data order, so the
+        // node ids of scanline l are exactly the contiguous range
+        // line_start[l]..line_start[l+1]; `line_seg_indices[l]` from the old
+        // per-line Vec<usize> build was that same range, in the same order.
+        let mut line_start: Vec<usize> = Vec::with_capacity(scanlines_data.len() + 1);
+        line_start.push(0);
         for (l_idx, &(c_val, _, ref segs)) in scanlines_data.iter().enumerate() {
-            node_ids.clear();
             for &(s0, s1) in segs {
-                let id = all_segments.len();
                 all_segments.push(SegmentNode {
                     l_idx,
                     c: c_val,
                     s0,
                     s1,
                 });
-                node_ids.push(id);
             }
-            line_seg_indices.push(core::mem::take(&mut node_ids));
+            line_start.push(all_segments.len());
         }
 
         let total_nodes = all_segments.len();
-        let mut adj: Vec<Vec<usize>> = alloc::vec![Vec::new(); total_nodes];
+        // CLAIM-380: flat CSR adjacency — adj[u] pushes happen in the same
+        // u-ascending / v-ascending order as the old per-u Vec, just into one
+        // buffer with per-u offsets, so `adj_data[adj_off[u]..adj_off[u+1]]`
+        // yields the identical id sequence.
+        let mut adj_data: Vec<usize> = Vec::new();
+        let mut adj_off: Vec<usize> = Vec::with_capacity(total_nodes + 1);
 
         for u in 0..total_nodes {
+            adj_off.push(adj_data.len());
             let l_curr = all_segments[u].l_idx;
-            if l_curr + 1 < line_seg_indices.len() {
+            if l_curr + 1 < line_start.len() - 1 {
                 let s0_u = all_segments[u].s0;
                 let s1_u = all_segments[u].s1;
                 // CLAIM-347: next-line segments are s0-ascending (intervals
@@ -808,7 +814,7 @@ impl MultiPatternInfillGenerator {
                 // that bound is <= 0 at some v, overlap_v <= 0 for v and every
                 // later v', so `break` skips only pushes the full scan would
                 // not perform — adj push order is unchanged (bit-identical).
-                for &v in &line_seg_indices[l_curr + 1] {
+                for v in line_start[l_curr + 1]..line_start[l_curr + 2] {
                     let s0_v = all_segments[v].s0;
                     let s1_v = all_segments[v].s1;
                     if (s1_u - s0_v) + 0.60 <= 0.0 {
@@ -817,11 +823,12 @@ impl MultiPatternInfillGenerator {
                     // Connect adjacent scanline segments if their chord intervals overlap or touch
                     let overlap = (s1_u.min(s1_v) - s0_u.max(s0_v)) + 0.60;
                     if overlap > 0.0 {
-                        adj[u].push(v);
+                        adj_data.push(v);
                     }
                 }
             }
         }
+        adj_off.push(adj_data.len());
 
         // Traverse greedily to the farthest reachable scanline in the current contiguous branch,
         // pushing alternative branches onto a backtrack stack to be resumed in LIFO order.
@@ -841,7 +848,7 @@ impl MultiPatternInfillGenerator {
                 loop {
                     // Collect unvisited candidates in the next adjacent scanline
                     candidates.clear();
-                    for &nxt in &adj[curr] {
+                    for &nxt in &adj_data[adj_off[curr]..adj_off[curr + 1]] {
                         if !visited[nxt] {
                             let ov = (all_segments[curr].s1.min(all_segments[nxt].s1)
                                 - all_segments[curr].s0.max(all_segments[nxt].s0))

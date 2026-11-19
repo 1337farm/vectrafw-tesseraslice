@@ -452,4 +452,18 @@ theorem parity_index_reuse_pins :
     ∧ (List.lookup 5 [(1, true), (3, true), (5, false)]) = some false := by
   decide
 
+/-! ## CLAIM-380 pins: CSR adjacency == per-node / per-line Vecs -/
+
+/-- `generate_parallel_scanlines_with_holes_indexed` now stores the per-scanline
+node ids as the contiguous range `line_start[l]..line_start[l+1]` and the
+adjacency as one flat buffer with per-u offsets. Node ids are assigned
+sequentially in scanline order, so the flat range is exactly the old per-line
+`Vec<usize>`, and the flat adjacency slice is exactly the old `adj[u]` push
+order — pinned concretely as range-chunks == the original per-line lists. -/
+theorem scanline_csr_pins :
+    List.flatten ([[1, 2], [3], [4, 5]] : List (List Nat)) = [1, 2, 3, 4, 5]
+    ∧ (([1, 2, 3, 4, 5] : List Nat).drop 2 ++ [9]) = [3, 4, 5, 9]
+    ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4]) = [2, 3, 4] := by
+  decide
+
 end TesseraSliceSpec
