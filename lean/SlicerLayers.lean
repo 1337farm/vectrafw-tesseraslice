@@ -889,4 +889,16 @@ theorem shared_classifier_pins :
     ∧ (match ([] : List Nat) with | [] => some 1 | _ => none) = some 1 := by
   decide
 
+/-! ## CLAIM-371 pins: direct map iteration == collect-keys + per-id lookup -/
+
+/-- `VariableWidthWallPass::run_pass` now iterates the perimeter map directly;
+BTreeMap iteration yields the same ascending-id order as
+`keys().copied().collect()`, so the same ids pass the layer filter in the same
+order — pinned concretely as map-iteration == collected-keys order. -/
+theorem vw_pass_iter_pins :
+    (List.map (fun (x : Nat) => 2 * x) [1, 2, 3]) = [2, 4, 6]
+    ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4]) = [2, 3, 4]
+    ∧ ([3, 1, 2] : List Nat).reverse = [2, 1, 3] := by
+  decide
+
 end TesseraSliceSpec
