@@ -31,7 +31,7 @@ use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::island_schedule::{
-    build_island_schedule_for_layer, is_pre_key, nearest_neighbour_order, schedule_key,
+    build_island_schedule_for_layer, is_pre_key, nearest_neighbour_order, schedule_key_indexed,
     IslandLocator,
 };
 use crate::mesh_slicer::{
@@ -4050,14 +4050,26 @@ impl TesseraStreamingPipeline {
         let mut grouped = 0usize;
         {
             let locator = IslandLocator::new(contours);
+            // CLAIM-384: one banded parity index per layer answers every bead's
+            // containment query with the bit-identical predicate a full
+            // point_in_polygon walk would produce (parity_odd ==
+            // point_in_polygon_vertices, CLAIM-326/328), replacing the per-bead
+            // O(verts) scan inside IslandLocator::locate.
+            let contour_refs: Vec<&PolygonContour2D> = contours.iter().collect();
+            let parity = crate::infill_patterns::ScanParityIndex::build(&contour_refs);
             for id in &layer_entities {
                 if let (Some(bead), Some(meta)) =
                     (self.world.beads.get(id), self.world.perimeters.get(id))
                 {
                     let phase = print_order_rank(bead.role_tag) as usize;
                     let first = bead.vertices.first().map(|v| [v.x, v.y]);
-                    let key =
-                        schedule_key(phase, first, canonical_island_id(meta.island_id), &locator);
+                    let key = schedule_key_indexed(
+                        phase,
+                        first,
+                        canonical_island_id(meta.island_id),
+                        &locator,
+                        &parity,
+                    );
                     island_phase_groups
                         .entry(key)
                         .or_insert_with(|| alloc::vec![Vec::new(); PRINT_ORDER_PHASES])[phase]

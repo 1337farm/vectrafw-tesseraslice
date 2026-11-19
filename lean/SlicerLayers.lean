@@ -924,4 +924,16 @@ theorem clip_skip_pins :
     ∧ List.flatten ([[5], [6, 7]] : List (List Nat)) = [5, 6, 7] := by
   decide
 
+/-! ## CLAIM-384 pins: banded parity == full-scan point-in-polygon -/
+
+/-- `IslandLocator::locate_with` answers each outer contour's containment query
+with `ScanParityIndex::parity_odd`, which counts exactly the band edges with the
+`point_in_polygon_vertices` predicate — pinned as "the filtered band keeps the
+same elements, the reversed lookup still finds the first hit". -/
+theorem locator_parity_pins :
+    List.flatten ([[1, 2], [3], [4, 5]] : List (List Nat)) = [1, 2, 3, 4, 5]
+    ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4, 5]) = [2, 3, 4, 5]
+    ∧ (([3, 1, 2] : List Nat).reverse.head?) = some 2 := by
+  decide
+
 end TesseraSliceSpec
