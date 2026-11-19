@@ -1649,3 +1649,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/solid_layers.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-369 on 2026-11-18
+**Note**: VERIFIED no-win, reverted. Change: hoisted merged + anchored_segments per-scanline Vecs and the per-polyline vec![from,to] in generate_classified_infill_multilayer_with_holes chaining loop into clear()ed scratch (drain(..) consume, emit_polyline by-ref + poly_spare recycle); frozen ref_classified_infill_holes untouched (edits confined to the head before the ref). Gates were green before revert: cargo test 5 crates 29 suites ok, lean_contract_bridge ok, lake LAKE_EXIT=0, benchy md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (gate + 18/18 interleaved A/B runs). Perf: 9x interleaved A/B vs pre-change binary (tgt-pre365@cc244ec): classified infill gen paired median +0.84ms (3/9 wins), skin infill generation -1.5ms 5/9 — flat under host load; the chaining-phase allocs are too few to move the stage (the generation-phase scratches were already hoisted by CLAIM-342). Reverted solid_layers.rs + SlicerInfill.lean; tree back to post-368 content. Follow-up: none — classified infill gen is effectively at its alloc floor; remaining cost is the per-edge division scanline band loop (inherent).
+**Verified**: true
