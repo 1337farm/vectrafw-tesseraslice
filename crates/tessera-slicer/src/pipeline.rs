@@ -1353,10 +1353,63 @@ fn clip_segment_to_solid_sampled(
     clip_segment_to_solid_sampled(mid, b, region, honour_band, depth + 1, out);
 }
 
+/// CLAIM-368: reusable scratch for `clip_bead_with_region_into` and the wall
+/// spawn loops. `polylines`/`current`/`pieces`/`ts` mirror the per-call Vecs of
+/// the old `clip_bead_with_region`; `final_pieces`/`related` mirror the per-bead
+/// Vecs in `clip_layer_beads_to_solid`. Every buffer is clear()ed before refill
+/// in the same push order and consumed via `drain(..)` (same item order as
+/// `into_iter()`), so every read sees bit-identical contents.
+pub(crate) struct ClipBeadScratch {
+    polylines: Vec<Vec<BeadVertex>>,
+    current: Vec<BeadVertex>,
+    pieces: Vec<(BeadVertex, BeadVertex)>,
+    ts: Vec<f64>,
+    final_pieces: Vec<ExtrusionBeadComponent>,
+    related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)>,
+}
+
+impl ClipBeadScratch {
+    fn new() -> Self {
+        Self {
+            polylines: Vec::new(),
+            current: Vec::new(),
+            pieces: Vec::new(),
+            ts: Vec::new(),
+            final_pieces: Vec::new(),
+            related: Vec::new(),
+        }
+    }
+}
+
 fn clip_bead_with_region(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion<'_>,
 ) -> Vec<ExtrusionBeadComponent> {
+    // CLAIM-368: fresh scratch per call (tests + frozen ref oracle); the hot
+    // spawn/clip loops share one scratch via clip_bead_with_region_into.
+    let mut scratch = ClipBeadScratch::new();
+    clip_bead_with_region_into(bead, region, &mut scratch)
+}
+
+/// CLAIM-368: scratch-threaded twin of `clip_bead_with_region`. The body below
+/// is the old per-call version with `polylines`/`current`/`pieces`/`ts`
+/// destructured from the caller's scratch and clear()ed exactly where the old
+/// code constructed them fresh (per-segment `pieces.clear()` and the
+/// `boundary_parameters_into` ts clear are unchanged), so every read sees
+/// bit-identical contents; the final consume uses `drain(..)`, which yields
+/// the same items in the same order as `into_iter()`.
+fn clip_bead_with_region_into(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion<'_>,
+    scratch: &mut ClipBeadScratch,
+) -> Vec<ExtrusionBeadComponent> {
+    let ClipBeadScratch {
+        polylines,
+        current,
+        pieces,
+        ts,
+        ..
+    } = scratch;
     let n = bead.vertices.len();
     if n < 2 {
         return Vec::new();
@@ -1367,15 +1420,8 @@ fn clip_bead_with_region(
     // ambiguous. Skin, infill and the offset wall rings are clearly inside material.
     let honour_band = bead.role_tag.starts_with("Perimeter::Hole");
     let mut changed = false;
-    let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
-    let mut current: Vec<BeadVertex> = Vec::new();
-    // CLAIM-351: per-segment scratch hoisted out of the loop; clear()ed per
-    // segment and refilled by clip_segment_to_solid in the same push order,
-    // then consumed by copy — bit-identical fragment sequence.
-    let mut pieces: Vec<(BeadVertex, BeadVertex)> = Vec::new();
-    // CLAIM-359: crossing-parameter scratch, clear()ed per segment inside
-    // boundary_parameters_into.
-    let mut ts: Vec<f64> = Vec::new();
+    polylines.clear();
+    current.clear();
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
@@ -1385,17 +1431,17 @@ fn clip_bead_with_region(
         }
 
         pieces.clear();
-        clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces, &mut ts);
+        clip_segment_to_solid(a, b, region, honour_band, 0, pieces, ts);
         if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
             changed = true;
         }
 
-        for &(p, q) in &pieces {
+        for &(p, q) in pieces.iter() {
             if let Some(last) = current.last() {
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
                     if current.len() >= 2 {
-                        polylines.push(core::mem::take(&mut current));
+                        polylines.push(core::mem::take(current));
                     } else {
                         current.clear();
                     }
@@ -1418,11 +1464,11 @@ fn clip_bead_with_region(
     }
 
     if current.len() >= 2 {
-        polylines.push(current);
+        polylines.push(core::mem::take(current));
     }
 
     polylines
-        .into_iter()
+        .drain(..)
         .filter(|v| v.len() >= 2)
         .map(|vertices| ExtrusionBeadComponent {
             vertices,
@@ -1802,12 +1848,28 @@ impl TesseraStreamingPipeline {
         bead: ExtrusionBeadComponent,
         region: &SolidRegion<'_>,
     ) -> bool {
+        // CLAIM-368: fresh scratch; the hot spawn loops use the _into twin
+        // with one scratch shared across all beads of the loop.
+        let mut scratch = ClipBeadScratch::new();
+        Self::spawn_wall_bead_clipped_to_solid_into(world, meta, bead, region, &mut scratch)
+    }
+
+    /// CLAIM-368: scratch-threaded twin of `spawn_wall_bead_clipped_to_solid`;
+    /// the body is unchanged except the clip routes through the caller's
+    /// scratch via `clip_bead_with_region_into`.
+    fn spawn_wall_bead_clipped_to_solid_into(
+        world: &mut SliceWorld,
+        meta: PerimeterLoopComponent,
+        bead: ExtrusionBeadComponent,
+        region: &SolidRegion<'_>,
+        scratch: &mut ClipBeadScratch,
+    ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
             if generating_pass_role_exempt(bead.role_tag) {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
-            let pieces = clip_bead_with_region(&bead, region);
+            let pieces = clip_bead_with_region_into(&bead, region, scratch);
             if pieces.is_empty() {
                 return false;
             }
@@ -1836,6 +1898,8 @@ impl TesseraStreamingPipeline {
         // Wall-preserving spawn clips rings crossing voids to their solid
         // arcs instead of dropping them whole (wall_solid_bond Fix B).
         let wall_clip_region = SolidRegion::with_nesting(contours, &depths);
+        // CLAIM-368: one clip scratch shared across every ring of every contour.
+        let mut clip_scratch = ClipBeadScratch::new();
 
         for (island_idx, contour) in contours.iter().enumerate() {
             for ring in 0..self.profile.perimeter_count {
@@ -1905,7 +1969,7 @@ impl TesseraStreamingPipeline {
                             "Perimeter::Inner"
                         },
                     };
-                    if Self::spawn_wall_bead_clipped_to_solid(
+                    if Self::spawn_wall_bead_clipped_to_solid_into(
                         &mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
@@ -1916,6 +1980,7 @@ impl TesseraStreamingPipeline {
                         },
                         bead,
                         &wall_clip_region,
+                        &mut clip_scratch,
                     ) {
                         spawned += 1;
                     }
@@ -2116,6 +2181,10 @@ impl TesseraStreamingPipeline {
             }
         }
 
+        // CLAIM-368: one clip scratch for the whole layer's clip loop
+        // (final_pieces + related included).
+        let mut clip_scratch = ClipBeadScratch::new();
+
         for id in ids {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
             // old code did `beads.get(&id).cloned()` here, cloned it again
@@ -2199,7 +2268,7 @@ impl TesseraStreamingPipeline {
             }
 
             let pieces: Vec<ExtrusionBeadComponent> = {
-                let p = clip_bead_with_region(bead, region);
+                let p = clip_bead_with_region_into(bead, region, &mut clip_scratch);
                 if p.is_empty() {
                     let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                         + core::mem::size_of::<ExtrusionBeadComponent>()
@@ -2216,7 +2285,9 @@ impl TesseraStreamingPipeline {
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
             // This catches any wall offset drift or spline overshoot that slips
             // through the SolidRegion clip (BROKEN-004 defence-in-depth).
-            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
+            // CLAIM-368: final_pieces lives in the shared scratch; clear()ed
+            // per bead, same push order as the old fresh Vec.
+            clip_scratch.final_pieces.clear();
             for piece in pieces {
                 // CLAIM-332: scan first and allocate the clamped vertex Vec
                 // only when a vertex actually needs clamping; the old code
@@ -2263,16 +2334,16 @@ impl TesseraStreamingPipeline {
                         role_tag: piece.role_tag,
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
-                    let re_pieces = clip_bead_with_region(&clamped, region);
+                    let re_pieces = clip_bead_with_region_into(&clamped, region, &mut clip_scratch);
                     if !re_pieces.is_empty() {
-                        final_pieces.extend(re_pieces);
+                        clip_scratch.final_pieces.extend(re_pieces);
                     }
                 } else {
-                    final_pieces.push(piece);
+                    clip_scratch.final_pieces.push(piece);
                 }
             }
 
-            if final_pieces.is_empty() {
+            if clip_scratch.final_pieces.is_empty() {
                 let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                     + core::mem::size_of::<ExtrusionBeadComponent>()
                     + bead_vlen * core::mem::size_of::<BeadVertex>();
@@ -2285,7 +2356,8 @@ impl TesseraStreamingPipeline {
             // CLAIM-332: consume `first` by move for the write-back (old code
             // did `first.clone()`), and fetch `meta` lazily — it is only
             // needed when split pieces are spawned.
-            let mut pieces_iter = final_pieces.into_iter();
+            // drain(..) yields the same items in the same order as into_iter().
+            let mut pieces_iter = clip_scratch.final_pieces.drain(..);
             if let Some(first) = pieces_iter.next() {
                 if let Some(target) = self.world.beads.get_mut(&id) {
                     *target = first;
@@ -2298,7 +2370,10 @@ impl TesseraStreamingPipeline {
                 if let Some(meta) = self.world.perimeters.get(&id).cloned() {
                     for piece in pieces_iter {
                         let new_id = self.world.spawn_perimeter(meta.clone(), piece);
-                        let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> =
+                        // CLAIM-368: related lives in the shared scratch;
+                        // clear + same filter_map order as the old collect().
+                        clip_scratch.related.clear();
+                        clip_scratch.related.extend(
                             self.world
                                 .order_constraints
                                 .iter()
@@ -2310,9 +2385,9 @@ impl TesseraStreamingPipeline {
                                     } else {
                                         None
                                     }
-                                })
-                                .collect();
-                        for (pred, succ) in related {
+                                }),
+                        );
+                        for (pred, succ) in clip_scratch.related.drain(..) {
                             self.world.add_constraint(pred, succ);
                         }
                     }
@@ -2665,6 +2740,8 @@ impl TesseraStreamingPipeline {
                 } else {
                     None
                 };
+                // CLAIM-368: one clip scratch shared across all rings of this layer.
+                let mut clip_scratch = ClipBeadScratch::new();
                 for (ring, poly) in rings {
                     // The brick pass (step 4) is the single Z authority: it
                     // staggers plain slab beads from (z_mm, h_mm) into chained
@@ -3033,7 +3110,7 @@ impl TesseraStreamingPipeline {
                     // arcs (Fix B), so the wall next to the solid always exists.
                     // Inner walls (ring > 0) clip against inner_wall_clip_region to avoid
                     // colliding into hole perimeter walls.
-                    Self::spawn_wall_bead_clipped_to_solid(
+                    Self::spawn_wall_bead_clipped_to_solid_into(
                         &mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
@@ -3044,6 +3121,7 @@ impl TesseraStreamingPipeline {
                         },
                         bead,
                         &wall_clip_region,
+                        &mut clip_scratch,
                     );
                 }
             });
@@ -3293,6 +3371,8 @@ impl TesseraStreamingPipeline {
                             let first_skin_vert = skin_perimeters
                                 .first()
                                 .and_then(|p| p.vertices.first().copied());
+                            // CLAIM-368: one clip scratch shared across all skin rings.
+                            let mut clip_scratch = ClipBeadScratch::new();
                             for (skin_ring, skin_poly) in skin_perimeters.into_iter().enumerate() {
                                 if skin_ring < main_count {
                                     continue;
@@ -3342,7 +3422,7 @@ impl TesseraStreamingPipeline {
                                 // BROKEN-005: veto stray skin walls before they exist.
                                 // Wall-preserving spawn (Fix B): fallback walls
                                 // crossing voids clip to solid arcs.
-                                if Self::spawn_wall_bead_clipped_to_solid(
+                                if Self::spawn_wall_bead_clipped_to_solid_into(
                                     &mut self.world,
                                     PerimeterLoopComponent {
                                         island_id,
@@ -3353,6 +3433,7 @@ impl TesseraStreamingPipeline {
                                     },
                                     bead,
                                     &wall_clip_region,
+                                    &mut clip_scratch,
                                 ) {
                                     skin_spawned_any = true;
                                 }
@@ -3385,6 +3466,8 @@ impl TesseraStreamingPipeline {
                                     )
                                 },
                             );
+                            // CLAIM-368: one clip scratch shared across all anchor rings.
+                            let mut clip_scratch = ClipBeadScratch::new();
                             for (ring, poly) in anchor_rings.iter().enumerate() {
                                 let mut vertices: Vec<BeadVertex> = poly
                                     .vertices
@@ -3405,7 +3488,7 @@ impl TesseraStreamingPipeline {
                                     is_closed_loop: true,
                                     role_tag: "Perimeter::RoofAnchor",
                                 };
-                                Self::spawn_wall_bead_clipped_to_solid(
+                                Self::spawn_wall_bead_clipped_to_solid_into(
                                     &mut self.world,
                                     PerimeterLoopComponent {
                                         island_id: 50_000
@@ -3419,6 +3502,7 @@ impl TesseraStreamingPipeline {
                                     },
                                     bead,
                                     &wall_clip_region,
+                                    &mut clip_scratch,
                                 );
                             }
                             // Double under-roof: same solid skin half a layer lower.
@@ -3520,6 +3604,8 @@ impl TesseraStreamingPipeline {
                 crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
                     vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm)
                 });
+            // CLAIM-368: one clip scratch shared across all medial beads.
+            let mut clip_scratch = ClipBeadScratch::new();
             for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
                 let meta = PerimeterLoopComponent {
                     island_id: 80_000 + (island_idx as u32 * 1_000) + (m_idx as u32),
@@ -3532,11 +3618,12 @@ impl TesseraStreamingPipeline {
                 // skipped above; this nets mis-classified contours).
                 // Wall-preserving spawn (Fix B): medial walls crossing voids
                 // clip to solid arcs instead of dropping whole.
-                Self::spawn_wall_bead_clipped_to_solid(
+                Self::spawn_wall_bead_clipped_to_solid_into(
                     &mut self.world,
                     meta,
                     medial_bead,
                     &wall_clip_region,
+                    &mut clip_scratch,
                 );
             }
         }
@@ -5875,6 +5962,40 @@ mod tests {
         assert_eq!(holes[0].len(), 1, "hull has one immediate letter void");
         assert!(holes[1].is_empty(), "a letter counter is solid, not a hole");
         assert!(holes[2].is_empty());
+    }
+
+    #[test]
+    fn clip_bead_with_region_scratch_reuse_matches_fresh() {
+        // CLAIM-368: a reused ClipBeadScratch must yield fragments identical to
+        // the fresh-scratch wrapper, on both the clipped and the unchanged path.
+        let contours = [ccw_rect(0.0, 0.0, 20.0, 20.0), ccw_rect(8.0, 8.0, 12.0, 12.0)];
+        let region = SolidRegion::new(&contours);
+        let mk = |pts: &[[f64; 2]]| ExtrusionBeadComponent {
+            vertices: pts
+                .iter()
+                .map(|p| BeadVertex {
+                    x: p[0],
+                    y: p[1],
+                    z: 0.2,
+                    width_mm: 0.42,
+                    height_mm: 0.2,
+                })
+                .collect(),
+            is_closed_loop: false,
+            role_tag: "Perimeter::Outer",
+        };
+        let crossing = mk(&[[-5.0, 10.0], [25.0, 10.0]]);
+        let inside = mk(&[[2.0, 2.0], [6.0, 2.0]]);
+        for bead in [&crossing, &inside] {
+            let fresh1 = clip_bead_with_region(bead, &region);
+            let fresh2 = clip_bead_with_region(bead, &region);
+            let mut scratch = ClipBeadScratch::new();
+            let reused1 = clip_bead_with_region_into(bead, &region, &mut scratch);
+            let reused2 = clip_bead_with_region_into(bead, &region, &mut scratch);
+            assert_eq!(fresh1, reused1);
+            assert_eq!(fresh2, reused2);
+            assert_eq!(reused1, reused2);
+        }
     }
 
     #[test]

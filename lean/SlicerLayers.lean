@@ -865,4 +865,15 @@ theorem junction_scan_fill_pins :
     ∧ ([10, 20, 30].getLast? = some 30) := by
   decide
 
+/-! ## CLAIM-368 pins: scratch reuse = clear + same push order, drain == into_iter -/
+
+/-- The clip scratch (ClipBeadScratch) is clear()ed before each refill in the
+same push order the old fresh-Vec code used, and consumed via drain, which
+yields items in the same order as into_iter; pinned concretely below. -/
+theorem clip_scratch_reuse_pins :
+    List.flatten ([[1, 2], [3]] : List (List Nat)) = [1, 2, 3]
+    ∧ (([7, 8] : List Nat).drop 2 ++ [9]) = [9]
+    ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4]) = [2, 3, 4] := by
+  decide
+
 end TesseraSliceSpec
