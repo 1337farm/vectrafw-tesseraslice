@@ -1629,3 +1629,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/bridging.rs,lean/SlicerBridging.lean
+
+### VERIFICATION: CLAIM-367 on 2026-11-18
+**Note**: VERIFIED + landed on main (517a7b7). Change: BridgeScanScratch (cvals, bands, hole_cvals, hole_bands, spans + 9 scanline vecs) threaded through the 4-angle sweep — collect_bridge_spans_inner_into destructures the scratch and clear()+refills in the exact old push order (bit-identical contents); select_optimal_with_spans builds one scratch per island-layer and mem::take()s the winning spans; pub collect_bridge_spans/_indexed and test-called collect_bridge_spans_inner keep signatures via fresh-scratch wrapper; frozen collect_bridge_spans_inner_ref untouched. Pins: bridging fast-vs-legacy bit-exact equivalence tests, benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean bridge_scratch_reuse_pins in SlicerBridging.lean. Gates: cargo test 5 crates 29 suites ok, lean_contract_bridge ok, lake LAKE_EXIT=0, benchy md5 byte-identical (gate + 18/18 A/B runs). Perf: interleaved 9x A/B vs pre-change binary (tgt-pre365@cc244ec): bridge spans pre_med 139.0 / pre_min 138.4 ms vs post_med 126.3 / post_min 125.7 ms, paired median -12.7ms with 9/9 wins (~-9%); layer pass parent paired -24.6ms 9/9.
+**Verified**: true
