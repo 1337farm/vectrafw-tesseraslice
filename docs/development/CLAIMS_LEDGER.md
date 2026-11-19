@@ -1709,3 +1709,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: tools/claim.sh,tools/test_claim_sh.sh,docs/CLAIM_PROTOCOL.md
+
+### CLAIM-378: gate(validate): run tools/test_claim_sh.sh claim-tooling self-tests in the pre-push gate
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: tools/validate.sh,tools/test_claim_sh.sh,docs/CLAIM_PROTOCOL.md,tools/README.md,AGENTS.md
