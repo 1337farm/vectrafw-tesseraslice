@@ -1619,3 +1619,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-export/src/vir_container.rs,crates/tessera-export/Cargo.toml,crates/vectra-cli/src/lib.rs,lean/SlicerExport.lean
+
+### VERIFICATION: CLAIM-366 on 2026-11-18
+**Note**: VERIFIED + landed on main (d8ab149). Change: VirFileWriter::push_layer encodes each 132B packet record into a reused 256-record chunk scratch via new tessera_export::vir_container::encode_packet_record_into (bytemuck cast_slice on little-endian hosts, to_le_bytes fallback on big-endian; encode_packet_record kept unchanged for VirWriter::finish/tests) and write_all per chunk instead of per record; byte stream identical (same field order/le bytes/zero padding). Pins: unit test encode_packet_record_into_matches_record_bytes (into == record bytes, chunked == whole); Lean vir_encode_chunk_append_pins in SlicerExport.lean (decide). Gates: cargo test tessera-export+vectra-cli+tessera-slicer+vectra-core+vectra-motion 29 suites ok; lean_contract_bridge ok; lake build LAKE_EXIT=0; benchy slice md5 ea0a39af6b1a737944a750fa61df4703 byte-identical (gate run + 18/18 interleaved A/B runs). Perf: 9x interleaved A/B vs pre-change binary (wt-pre365@cc244ec, both lean-profile dev): vir layer write pre_min 68.8 / pre_med 81.9 ms vs post_min 51.2 / post_med 57.5 ms, paired median -25.4 ms (-31% on the target stage); all other stages within host-load noise (md5 identical everywhere).
+**Verified**: true
