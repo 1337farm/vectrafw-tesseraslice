@@ -1691,3 +1691,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: tools/claim.sh,docs/CLAIM_PROTOCOL.md
+
+### CLAIM-375: claim.sh prospect: credential-less handshake — verified upstream ref, behind-upstream status, upstream next free ID, and the stake command
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: tools/claim.sh
