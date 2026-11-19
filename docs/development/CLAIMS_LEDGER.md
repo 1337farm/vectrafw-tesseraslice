@@ -1804,3 +1804,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-385 on 2026-11-19
+**Note**: VERIFIED + landed on origin/main (c78af1c). Probe first (temporary Instant instrumentation of the unwrapped layer-fn regions, reverted, md5 held): schedule loop ~235ms total of which group-clone 5ms + planner 62ms + emit 167ms (Encode 161ms inside); grouping 16ms, hole-gate collect 6ms, void filter 4ms, infill-poly or_else 2ms, fb-collides <1ms, tour 2ms, bbox <1ms. Fix: both pipeline schedule loops consumed only report.ordered_beads, so the new TravelPlanner::plan_layer_travel_order_only_from runs the identical bead pipeline (build_units -> NN grid -> 2-opt -> flatten -> stray-veto coverage install) and skips only the read-only report statistics (eval_total_travel x2, per-pair check_crosses_perimeter travel-move loop, retraction counters) — ordered beads bit-identical, pinned by order_only_matches_full_report_ordered_beads (50 randomized trials, locked/skin/bridge roles, Some/None start); full report API kept for tests/audits. Pins: benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean travel_order_only_pins. Gates: cargo test 5 crates 29 suites ok, lean_contract_bridge ok, lake LAKE_EXIT=0, md5 identical gate + 18/18 A/B. Perf: 9x interleaved A/B vs tgt-pre365@cc244ec — slice wall_ms paired -112.5ms 9/9; LayerPass bucket paired -105ms (incremental vs CLAIM-384 post ~ -38ms wall).
+**Verified**: true
