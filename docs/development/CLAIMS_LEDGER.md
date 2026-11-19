@@ -1639,3 +1639,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-18
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### VERIFICATION: CLAIM-368 on 2026-11-18
+**Note**: VERIFIED + landed on main (f95c9d7). Change: ClipBeadScratch (polylines, current, pieces, ts, final_pieces, related) threaded through the clip path — clip_bead_with_region_into and spawn_wall_bead_clipped_to_solid_into destructure the caller scratch and clear() each buffer exactly where the old code built fresh Vecs (same push order; consume via drain(..) == into_iter), so fragments are bit-identical; clip_bead_with_region / spawn_wall_bead_clipped_to_solid keep signatures as fresh-scratch wrappers (tests + frozen clip_layer_beads_to_solid_ref untouched); 5 call-site loops (spawn_contour_perimeters, wall ring, skin-wall, roof-anchor, medial) each share one scratch; clip_layer_beads_to_solid reuses scratch for final_pieces + related too. Pins: new unit test clip_bead_with_region_scratch_reuse_matches_fresh; Lean clip_scratch_reuse_pins in SlicerLayers.lean; benchy md5 ea0a39af6b1a737944a750fa61df4703. Gates: cargo test 5 crates 30 suites ok, lean_contract_bridge ok, lake LAKE_EXIT=0, benchy md5 byte-identical (gate + 18/18 interleaved A/B). Perf: 9x interleaved A/B vs pre-change binary (tgt-pre365@cc244ec): solid-region clip pre_med 131.1 / post_med 124.8 ms paired -6.4ms 9/9; bead clip+veto paired -3.4ms 9/9; wall ring loop -2.5ms 9/9; layer pass parent paired -30.5ms 9/9 (incl. CLAIM-366/367 gains).
+**Verified**: true
