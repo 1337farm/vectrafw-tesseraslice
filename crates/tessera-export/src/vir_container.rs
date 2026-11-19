@@ -258,6 +258,35 @@ pub fn encode_packet_record(pkt: &VectraIrQuinticSplinePacket) -> [u8; VIR_PACKE
     buf
 }
 
+/// Appends the 132-byte record for `pkt` to `out` — the exact byte sequence
+/// `encode_packet_record` returns, so a chunked `write_all` over many of these
+/// is byte-identical to writing the records one at a time (CLAIM-366).
+/// On little-endian hosts the four `f32` arrays and the scalar fields are
+/// copied as raw native slices (native order == little-endian wire order);
+/// on big-endian hosts we fall back to the scalar `to_le_bytes` path.
+/// `encode_packet_record_into_matches_record_bytes` pins the two paths.
+pub fn encode_packet_record_into(pkt: &VectraIrQuinticSplinePacket, out: &mut Vec<u8>) {
+    #[cfg(target_endian = "little")]
+    {
+        out.extend_from_slice(bytemuck::cast_slice(&pkt.poly_x));
+        out.extend_from_slice(bytemuck::cast_slice(&pkt.poly_y));
+        out.extend_from_slice(bytemuck::cast_slice(&pkt.poly_z));
+        out.extend_from_slice(bytemuck::cast_slice(&pkt.area_poly));
+        out.extend_from_slice(bytemuck::bytes_of(&pkt.duration_ticks));
+        out.extend_from_slice(bytemuck::bytes_of(&pkt.target_extruder_mm));
+        out.extend_from_slice(bytemuck::bytes_of(&pkt.target_hotend_temp_c));
+        out.push(pkt.part_fan_pwm);
+        out.push(pkt.reserved_pad);
+        out.extend_from_slice(bytemuck::bytes_of(&pkt.feedforward_flags.0));
+        out.extend_from_slice(bytemuck::bytes_of(&pkt.crc32c));
+        out.extend_from_slice(&[0u8; VIR_PACKET_RECORD_SIZE - VIR_PACKET_PAYLOAD_SIZE]);
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        out.extend_from_slice(&encode_packet_record(pkt));
+    }
+}
+
 /// Zero-copy reader and validator for indexed `.vir` binary containers.
 #[derive(Debug, PartialEq)]
 pub struct VirReader<'a> {
@@ -776,6 +805,37 @@ impl<'a> VirStreamContainerReader<'a> {
 mod tests {
     use super::*;
     use vectra_core::math::crc32c;
+
+    #[test]
+    fn encode_packet_record_into_matches_record_bytes() {
+        // CLAIM-366: the appending encoder must emit byte-for-byte what
+        // encode_packet_record returns, and chunked appends must concatenate
+        // to the same stream as whole-record appends.
+        let pkt = VectraIrQuinticSplinePacket {
+            poly_x: [1.0, -2.5, 3.25, 0.0, -0.5, 1e-7],
+            poly_y: [0.1, 0.2, -0.3, 4.0, 5.5, -6.25],
+            poly_z: [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            area_poly: [0.09, 0.01, 0.0, 0.0],
+            duration_ticks: 1234,
+            target_extruder_mm: 987.5,
+            target_hotend_temp_c: 210.0,
+            part_fan_pwm: 77,
+            reserved_pad: 3,
+            feedforward_flags: FeedforwardEventFlags(0xA55A),
+            crc32c: 0xDEADBEEF,
+        };
+        let mut buf = Vec::new();
+        encode_packet_record_into(&pkt, &mut buf);
+        assert_eq!(buf.len(), VIR_PACKET_RECORD_SIZE);
+        assert_eq!(&buf[..], &encode_packet_record(&pkt)[..]);
+        let mut chunked = Vec::new();
+        let mut whole = Vec::new();
+        for _ in 0..3 {
+            encode_packet_record_into(&pkt, &mut chunked);
+            whole.extend_from_slice(&encode_packet_record(&pkt));
+        }
+        assert_eq!(chunked, whole);
+    }
 
     fn header_bytes(layer_count: u32, packet_count: u32) -> [u8; VIR_HEADER_SIZE] {
         let mut b = [0u8; VIR_HEADER_SIZE];
