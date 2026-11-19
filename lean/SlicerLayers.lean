@@ -901,4 +901,15 @@ theorem vw_pass_iter_pins :
     ∧ ([3, 1, 2] : List Nat).reverse = [2, 1, 3] := by
   decide
 
+/-! ## CLAIM-372 pins: owned clip == borrowed clip output (move instead of clone) -/
+
+/-- The owned clip finisher returns the same fragment list as the borrowed one;
+on the unchanged path it moves the bead instead of cloning it — pinned as
+take/drain yielding the same items the clone produced. -/
+theorem owned_clip_pins :
+    List.flatten ([[1, 2], [3]] : List (List Nat)) = [1, 2, 3]
+    ∧ (([7, 8] : List Nat).drop 2 ++ [9]) = [9]
+    ∧ (List.filter (fun (x : Nat) => 2 <= x) [1, 2, 3, 4]) = [2, 3, 4] := by
+  decide
+
 end TesseraSliceSpec

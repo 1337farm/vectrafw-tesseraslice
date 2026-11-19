@@ -1405,6 +1405,63 @@ fn clip_bead_with_region_into(
     region: &SolidRegion<'_>,
     scratch: &mut ClipBeadScratch,
 ) -> Vec<ExtrusionBeadComponent> {
+    if bead.vertices.len() < 2 {
+        return Vec::new();
+    }
+    let changed = clip_polylines_into(bead, region, scratch);
+    if !changed {
+        // Nothing crossed a boundary: return the original bead untouched so a
+        // closed wall loop stays closed and keeps its exact vertex count.
+        return alloc::vec![bead.clone()];
+    }
+    let role_tag = bead.role_tag;
+    core::mem::take(&mut scratch.polylines)
+        .into_iter()
+        .filter(|v| v.len() >= 2)
+        .map(|vertices| ExtrusionBeadComponent {
+            vertices,
+            is_closed_loop: false,
+            role_tag,
+        })
+        .collect()
+}
+
+/// CLAIM-372: owned twin of [`clip_bead_with_region_into`] — same output values,
+/// but the unchanged path moves the bead instead of cloning it, so the wall
+/// spawn loops (which own the bead) skip one O(n) clone per unchanged ring.
+fn clip_bead_with_region_owned(
+    bead: ExtrusionBeadComponent,
+    region: &SolidRegion<'_>,
+    scratch: &mut ClipBeadScratch,
+) -> Vec<ExtrusionBeadComponent> {
+    if bead.vertices.len() < 2 {
+        return Vec::new();
+    }
+    let changed = clip_polylines_into(&bead, region, scratch);
+    if !changed {
+        return alloc::vec![bead];
+    }
+    let role_tag = bead.role_tag;
+    core::mem::take(&mut scratch.polylines)
+        .into_iter()
+        .filter(|v| v.len() >= 2)
+        .map(|vertices| ExtrusionBeadComponent {
+            vertices,
+            is_closed_loop: false,
+            role_tag,
+        })
+        .collect()
+}
+
+/// CLAIM-372: shared core of the two finishers above — the old
+/// `clip_bead_with_region_into` body up to the `changed` flag. Fills
+/// `scratch.polylines` (clear()ed first, same push order as before) and
+/// returns whether any segment crossed a boundary.
+fn clip_polylines_into(
+    bead: &ExtrusionBeadComponent,
+    region: &SolidRegion<'_>,
+    scratch: &mut ClipBeadScratch,
+) -> bool {
     let ClipBeadScratch {
         polylines,
         current,
@@ -1413,9 +1470,6 @@ fn clip_bead_with_region_into(
         ..
     } = scratch;
     let n = bead.vertices.len();
-    if n < 2 {
-        return Vec::new();
-    }
     let seg_count = if bead.is_closed_loop { n } else { n - 1 };
     // Only void-boundary wall loops need the boundary band: they can sit exactly on
     // a void contour (the single-ring fallback), where the even-odd test alone is
@@ -1459,25 +1513,11 @@ fn clip_bead_with_region_into(
         }
     }
 
-    if !changed {
-        // Nothing crossed a boundary: return the original bead untouched so a
-        // closed wall loop stays closed and keeps its exact vertex count.
-        return alloc::vec![bead.clone()];
-    }
-
     if current.len() >= 2 {
         polylines.push(core::mem::take(current));
     }
 
-    polylines
-        .drain(..)
-        .filter(|v| v.len() >= 2)
-        .map(|vertices| ExtrusionBeadComponent {
-            vertices,
-            is_closed_loop: false,
-            role_tag: bead.role_tag,
-        })
-        .collect()
+    changed
 }
 
 /// Clips a bead's polyline to the solid cross-section, returning one or more open
@@ -1871,7 +1911,9 @@ impl TesseraStreamingPipeline {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
-            let pieces = clip_bead_with_region_into(&bead, region, scratch);
+            // CLAIM-372: the bead is owned here, so the owned clip variant
+            // avoids the !changed clone (same output values).
+            let pieces = clip_bead_with_region_owned(bead, region, scratch);
             if pieces.is_empty() {
                 return false;
             }
@@ -6029,6 +6071,13 @@ mod tests {
             assert_eq!(fresh1, reused1);
             assert_eq!(fresh2, reused2);
             assert_eq!(reused1, reused2);
+            // CLAIM-372: the owned variant yields the same pieces (clipped and
+            // unchanged paths) without cloning the bead on !changed.
+            let owned1 = clip_bead_with_region_owned(bead.clone(), &region, &mut scratch);
+            let owned2 = clip_bead_with_region_owned(bead.clone(), &region, &mut scratch);
+            assert_eq!(fresh1, owned1);
+            assert_eq!(fresh2, owned2);
+            assert_eq!(owned1, owned2);
         }
     }
 
