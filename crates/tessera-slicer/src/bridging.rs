@@ -513,39 +513,45 @@ impl BridgingPass {
                 ContourParityIndex::new(previous_contours)
             });
 
+        // CLAIM-367: one scratch for the whole angle sweep — per-angle buffers
+        // are reused across probes (clear + same push order), and the winning
+        // angle's spans are mem::take()n out of it.
+        let mut scratch = BridgeScanScratch::new();
         for &angle in &candidate_angles {
-            let spans = self.collect_bridge_spans_indexed(
+            self.collect_bridge_spans_inner_into(
                 current_contour,
                 holes,
                 &prev_parity,
                 angle,
                 width_mm,
+                true,
+                &mut scratch,
             );
-            if spans.is_empty() {
+            if scratch.spans.is_empty() {
                 continue;
             }
 
             let mut total_len = 0.0f64;
-            for span in &spans {
+            for span in &scratch.spans {
                 let dx = span.p1[0] - span.p0[0];
                 let dy = span.p1[1] - span.p0[1];
                 total_len += sqrt_f64(dx * dx + dy * dy);
             }
-            let avg_len = total_len / (spans.len() as f64);
+            let avg_len = total_len / (scratch.spans.len() as f64);
 
             let current_eval = BridgeDirectionEvaluation {
                 angle_rad: angle,
                 average_span_mm: avg_len,
                 total_bridge_length_mm: total_len,
-                span_count: spans.len(),
+                span_count: scratch.spans.len(),
             };
 
             match &best {
-                None => best = Some((current_eval, spans)),
+                None => best = Some((current_eval, core::mem::take(&mut scratch.spans))),
                 Some((prev, _)) => {
                     // Minimize average span length across the void
                     if current_eval.average_span_mm < prev.average_span_mm {
-                        best = Some((current_eval, spans));
+                        best = Some((current_eval, core::mem::take(&mut scratch.spans)));
                     }
                 }
             }
@@ -615,9 +621,56 @@ impl BridgingPass {
         spacing_mm: f64,
         fast: bool,
     ) -> Vec<BridgeSpanSegment> {
+        // CLAIM-367: fresh scratch per call (tests/oracles); production angle
+        // sweeps share one scratch via collect_bridge_spans_inner_into.
+        let mut scratch = BridgeScanScratch::new();
+        self.collect_bridge_spans_inner_into(
+            current_contour,
+            holes,
+            prev_parity,
+            angle_rad,
+            spacing_mm,
+            fast,
+            &mut scratch,
+        );
+        core::mem::take(&mut scratch.spans)
+    }
+
+    /// CLAIM-367: scratch-threaded twin of `collect_bridge_spans_inner`. The
+    /// body below is the old per-call version with every fresh Vec replaced by
+    /// a destructured scratch buffer, clear()ed before each fill in the same
+    /// push order — contents at every read are bit-identical.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_bridge_spans_inner_into(
+        &self,
+        current_contour: &PolygonContour2D,
+        holes: &[PolygonContour2D],
+        prev_parity: &ContourParityIndex<'_>,
+        angle_rad: f64,
+        spacing_mm: f64,
+        fast: bool,
+        scratch: &mut BridgeScanScratch,
+    ) {
+        let BridgeScanScratch {
+            cvals,
+            bands,
+            hole_cvals,
+            hole_bands,
+            spans,
+            s_hits,
+            kept,
+            base_intervals,
+            hole_s_hits,
+            hole_kept,
+            next_intervals,
+            current_sub,
+            split,
+            crossings,
+        } = scratch;
+        spans.clear();
         let n_verts = current_contour.vertices.len();
         if n_verts < 3 || spacing_mm <= 0.05 {
-            return Vec::new();
+            return;
         }
 
         let ux = cos_f32(angle_rad as f32) as f64;
@@ -628,14 +681,13 @@ impl BridgingPass {
         // CLAIM-337: per-vertex c-projection `v[0]*nx + v[1]*ny` computed
         // ONCE, reused by the min/max pass, band registration, and every
         // scanline edge test below (identical expression -> bit-identical).
-        let cvals: Vec<f64> = current_contour
-            .vertices
-            .iter()
-            .map(|v| v[0] * nx + v[1] * ny)
-            .collect();
+        cvals.clear();
+        for v in &current_contour.vertices {
+            cvals.push(v[0] * nx + v[1] * ny);
+        }
         let mut min_c = f64::MAX;
         let mut max_c = f64::MIN;
-        for &c in &cvals {
+        for &c in cvals.iter() {
             if c < min_c {
                 min_c = c;
             }
@@ -645,7 +697,7 @@ impl BridgingPass {
         }
 
         if max_c <= min_c {
-            return Vec::new();
+            return;
         }
 
         // LEAN: the caller owns the parity index; it is built once per angle
@@ -655,7 +707,7 @@ impl BridgingPass {
         // Band width = spacing_mm; an edge is registered in every band it overlaps.
         let band_w = spacing_mm.max(1e-6);
         let n_bands = (((max_c - min_c) / band_w) as usize) + 1;
-        let mut bands: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
+        BridgeScanScratch::reset_bands(bands, n_bands);
         for i in 0..n_verts {
             let j = if i + 1 == n_verts { 0 } else { i + 1 };
             // CLAIM-337: hoisted per-vertex projection.
@@ -676,41 +728,44 @@ impl BridgingPass {
         // LEAN: per-hole c-band edge indices, built once (outside the scanline loop).
         // CLAIM-337: per-hole per-vertex c-projection hoisted alongside, reused
         // by the band build and the per-scanline hole edge test (bit-identical).
-        let hole_cvals: Vec<Vec<f64>> = holes
-            .iter()
-            .map(|hole| {
-                hole.vertices
-                    .iter()
-                    .map(|v| v[0] * nx + v[1] * ny)
-                    .collect()
-            })
-            .collect();
-        let hole_bands: Vec<Vec<Vec<u32>>> = holes
-            .iter()
-            .zip(&hole_cvals)
-            .map(|(hole, hcv)| {
-                let h_verts = hole.vertices.len();
-                let mut hb: Vec<Vec<u32>> = alloc::vec![Vec::new(); n_bands];
-                if h_verts >= 3 {
-                    for i in 0..h_verts {
-                        let j = if i + 1 == h_verts { 0 } else { i + 1 };
-                        let hc0 = hcv[i];
-                        let hc1 = hcv[j];
-                        if abs_f64(hc1 - hc0) <= 1e-9 {
-                            continue;
-                        }
-                        let lo = hc0.min(hc1);
-                        let hi = hc0.max(hc1);
-                        let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
-                        let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
-                        for b in b0..=b1 {
-                            hb[b].push(i as u32);
-                        }
+        hole_cvals.truncate(holes.len());
+        for (k, hole) in holes.iter().enumerate() {
+            if k >= hole_cvals.len() {
+                hole_cvals.push(Vec::new());
+            }
+            let hcv = &mut hole_cvals[k];
+            hcv.clear();
+            for v in &hole.vertices {
+                hcv.push(v[0] * nx + v[1] * ny);
+            }
+        }
+        hole_bands.truncate(holes.len());
+        for (k, hole) in holes.iter().enumerate() {
+            if k >= hole_bands.len() {
+                hole_bands.push(Vec::new());
+            }
+            let hb = &mut hole_bands[k];
+            let hcv = &hole_cvals[k];
+            BridgeScanScratch::reset_bands(hb, n_bands);
+            let h_verts = hole.vertices.len();
+            if h_verts >= 3 {
+                for i in 0..h_verts {
+                    let j = if i + 1 == h_verts { 0 } else { i + 1 };
+                    let hc0 = hcv[i];
+                    let hc1 = hcv[j];
+                    if abs_f64(hc1 - hc0) <= 1e-9 {
+                        continue;
+                    }
+                    let lo = hc0.min(hc1);
+                    let hi = hc0.max(hc1);
+                    let b0 = (((lo - min_c) / band_w) as usize).min(n_bands - 1);
+                    let b1 = (((hi - min_c) / band_w) as usize).min(n_bands - 1);
+                    for b in b0..=b1 {
+                        hb[b].push(i as u32);
                     }
                 }
-                hb
-            })
-            .collect();
+            }
+        }
 
         // CLAIM-311: general-angle sorted-crossing fast path. For non-zero
         // sweep angles the +X-ray parity query set varies per sample, but the
@@ -731,22 +786,12 @@ impl BridgingPass {
             None
         };
 
-        let mut spans = Vec::new();
         let mut c = min_c + 0.5 * spacing_mm;
         let sample_step = (spacing_mm * 0.5).max(0.10);
 
         // CLAIM-343: per-scanline scratch buffers hoisted out of the loop and
         // clear()ed per iteration — same push order, so bit-identical contents,
         // but no per-scanline allocation churn.
-        let mut s_hits: Vec<f64> = Vec::new();
-        let mut kept: Vec<f64> = Vec::new();
-        let mut base_intervals: Vec<(f64, f64)> = Vec::new();
-        let mut hole_s_hits: Vec<f64> = Vec::new();
-        let mut hole_kept: Vec<f64> = Vec::new();
-        let mut next_intervals: Vec<(f64, f64)> = Vec::new();
-        let mut current_sub: Vec<(f64, f64)> = Vec::new();
-        let mut split: Vec<(f64, f64)> = Vec::new();
-        let mut crossings: Vec<f64> = Vec::new();
 
         while c < max_c {
             s_hits.clear();
@@ -787,7 +832,7 @@ impl BridgingPass {
             {
                 kept.clear();
                 let mut w0 = 0usize;
-                for &s in &s_hits {
+                for &s in s_hits.iter() {
                     while w0 < kept.len() && kept[w0] <= s - 1e-4 {
                         w0 += 1;
                     }
@@ -797,7 +842,7 @@ impl BridgingPass {
                     kept.push(s);
                 }
                 // CLAIM-343: swap instead of move; `kept` is clear()ed next iteration.
-                core::mem::swap(&mut s_hits, &mut kept);
+                core::mem::swap(s_hits, kept);
             }
 
             if s_hits.len() % 2 != 0 {
@@ -812,7 +857,7 @@ impl BridgingPass {
 
             // Subtract all inner holes from the base intervals
             if !holes.is_empty() && !base_intervals.is_empty() {
-                for ((hole, h_bands), hcv) in holes.iter().zip(&hole_bands).zip(&hole_cvals) {
+                for ((hole, h_bands), hcv) in holes.iter().zip(hole_bands.iter()).zip(hole_cvals.iter()) {
                     let h_verts = hole.vertices.len();
                     if h_verts < 3 {
                         continue;
@@ -842,7 +887,7 @@ impl BridgingPass {
                     {
                         hole_kept.clear();
                         let mut w0 = 0usize;
-                        for &s in &hole_s_hits {
+                        for &s in hole_s_hits.iter() {
                             while w0 < hole_kept.len() && hole_kept[w0] <= s - 1e-4 {
                                 w0 += 1;
                             }
@@ -852,21 +897,21 @@ impl BridgingPass {
                             hole_kept.push(s);
                         }
                         // CLAIM-343: swap instead of move.
-                        core::mem::swap(&mut hole_s_hits, &mut hole_kept);
+                        core::mem::swap(hole_s_hits, hole_kept);
                     }
                     if hole_s_hits.len() % 2 != 0 {
                         continue;
                     }
 
                     next_intervals.clear();
-                    for &(int_s0, int_s1) in &base_intervals {
+                    for &(int_s0, int_s1) in base_intervals.iter() {
                         current_sub.clear();
                         current_sub.push((int_s0, int_s1));
                         for h_pair in hole_s_hits.as_chunks::<2>().0 {
                             let hs0 = h_pair[0];
                             let hs1 = h_pair[1];
                             split.clear();
-                            for &(cs0, cs1) in &current_sub {
+                            for &(cs0, cs1) in current_sub.iter() {
                                 if hs1 <= cs0 || hs0 >= cs1 {
                                     split.push((cs0, cs1));
                                 } else {
@@ -878,11 +923,11 @@ impl BridgingPass {
                                     }
                                 }
                             }
-                            current_sub = core::mem::take(&mut split);
+                            core::mem::swap(current_sub, split);
                         }
-                        next_intervals.append(&mut current_sub);
+                        next_intervals.append(current_sub);
                     }
-                    core::mem::swap(&mut base_intervals, &mut next_intervals);
+                    core::mem::swap(base_intervals, next_intervals);
                     next_intervals.clear();
                 }
             }
@@ -904,19 +949,19 @@ impl BridgingPass {
             crossings.clear();
             let mut m_cross = 0usize;
             if angle0 {
-                prev_parity.push_crossings_at_y(c, &mut crossings);
+                prev_parity.push_crossings_at_y(c, crossings);
                 crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
             } else if general_fast {
                 scan_xing
                     .as_ref()
                     .expect("scan_xing built whenever fast && uy != 0")
-                    .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, &mut crossings);
+                    .push_crossings_on_scanline(prev_parity, nx, ny, c, ux, uy, crossings);
                 crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
                 m_cross = crossings.len();
             }
 
-            for &(s0, s1) in &base_intervals {
+            for &(s0, s1) in base_intervals.iter() {
                 let chord_len = s1 - s0;
                 if chord_len < self.config.min_span_length_mm {
                     continue;
@@ -1002,7 +1047,6 @@ impl BridgingPass {
             c += spacing_mm;
         }
 
-        spans
     }
 
     /// Detects unsupported bridge spans, chooses the shortest span axis, and emits
@@ -1116,6 +1160,61 @@ impl BridgingPass {
             ],
             is_closed_loop: false,
             role_tag: "Bridge::Line",
+        }
+    }
+}
+
+/// Reusable per-sweep scratch for `collect_bridge_spans_inner_into` (CLAIM-367).
+/// Every buffer is clear()ed before each fill in exactly the push order the old
+/// per-call construction used, so contents at each read are bit-identical; only
+/// the per-angle allocation churn disappears.
+struct BridgeScanScratch {
+    cvals: Vec<f64>,
+    bands: Vec<Vec<u32>>,
+    hole_cvals: Vec<Vec<f64>>,
+    hole_bands: Vec<Vec<Vec<u32>>>,
+    spans: Vec<BridgeSpanSegment>,
+    s_hits: Vec<f64>,
+    kept: Vec<f64>,
+    base_intervals: Vec<(f64, f64)>,
+    hole_s_hits: Vec<f64>,
+    hole_kept: Vec<f64>,
+    next_intervals: Vec<(f64, f64)>,
+    current_sub: Vec<(f64, f64)>,
+    split: Vec<(f64, f64)>,
+    crossings: Vec<f64>,
+}
+
+impl BridgeScanScratch {
+    fn new() -> Self {
+        Self {
+            cvals: Vec::new(),
+            bands: Vec::new(),
+            hole_cvals: Vec::new(),
+            hole_bands: Vec::new(),
+            spans: Vec::new(),
+            s_hits: Vec::new(),
+            kept: Vec::new(),
+            base_intervals: Vec::new(),
+            hole_s_hits: Vec::new(),
+            hole_kept: Vec::new(),
+            next_intervals: Vec::new(),
+            current_sub: Vec::new(),
+            split: Vec::new(),
+            crossings: Vec::new(),
+        }
+    }
+
+    /// Resets a band-index buffer to `n_bands` cleared buckets, reusing the
+    /// existing inner Vec capacities. After this, every `bands[b]` is empty,
+    /// exactly like the old `alloc::vec![Vec::new(); n_bands]`.
+    fn reset_bands(bands: &mut Vec<Vec<u32>>, n_bands: usize) {
+        for b in bands.iter_mut() {
+            b.clear();
+        }
+        bands.truncate(n_bands);
+        while bands.len() < n_bands {
+            bands.push(Vec::new());
         }
     }
 }
