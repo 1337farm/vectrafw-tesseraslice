@@ -2111,14 +2111,15 @@ impl TesseraStreamingPipeline {
                 if group.is_empty() {
                     continue;
                 }
-                let report = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
-                    planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy)
+                // CLAIM-385: order-only planner (only ordered_beads are consumed).
+                let ordered = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
+                    planner.plan_layer_travel_order_only_from(group, &[], self.last_layer_exit_xy)
                 });
                 // CLAIM-355: one encoder scratch for the whole bead loop —
                 // clear()+refill per bead, identical packets, no per-bead allocs.
                 let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
                 let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
-                for bead in report.ordered_beads {
+                for bead in ordered {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
@@ -4130,9 +4131,14 @@ impl TesseraStreamingPipeline {
                     .iter()
                     .filter_map(|id| self.world.beads.get(id).cloned())
                     .collect();
-                let report =
-                    planner.plan_layer_travel_owned_from(group, contours, self.last_layer_exit_xy);
-                for bead in report.ordered_beads {
+                // CLAIM-385: order-only planner — this loop consumes just the
+                // ordered beads; the travel-move report is never read here.
+                let ordered = planner.plan_layer_travel_order_only_from(
+                    group,
+                    contours,
+                    self.last_layer_exit_xy,
+                );
+                for bead in ordered {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }

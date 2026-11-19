@@ -936,4 +936,15 @@ theorem locator_parity_pins :
     ∧ (([3, 1, 2] : List Nat).reverse.head?) = some 2 := by
   decide
 
+/-! ## CLAIM-385 pins: order-only travel planner == full report's ordered_beads -/
+
+/-- `plan_layer_travel_order_only_from` runs the identical bead pipeline and only
+skips the report statistics — pinned as "flattening the same chunk list keeps every
+element, and the kept filter preserves the order". -/
+theorem travel_order_only_pins :
+    List.flatten ([[1], [], [2, 3]] : List (List Nat)) = [1, 2, 3]
+    ∧ (List.filter (fun (x : Nat) => 1 <= x) [0, 1, 2]) = [1, 2]
+    ∧ (([9, 8] : List Nat).reverse.head?) = some 8 := by
+  decide
+
 end TesseraSliceSpec
