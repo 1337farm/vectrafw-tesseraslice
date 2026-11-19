@@ -1697,3 +1697,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: tools/claim.sh
+
+### CLAIM-376: claim.sh: next_free_id counts entry headings only — prose mentions of CLAIM-N no longer inflate the next free ID (prospect advertised CLAIM-779 after a note mentioned CLAIM-778)
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: tools/claim.sh
