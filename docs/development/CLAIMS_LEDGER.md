@@ -1758,3 +1758,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/infill_patterns.rs,lean/SlicerInfill.lean
+
+### VERIFICATION: CLAIM-380 on 2026-11-19
+**Note**: VERIFIED + landed on origin/main (71c0ad5). Change: in generate_parallel_scanlines_with_holes_indexed the per-line Vec<usize> line_seg_indices is replaced by line_start offsets (node ids are contiguous per scanline because all_segments fills in scanlines_data order — line_start[l]..line_start[l+1] is exactly the old per-line list in the same order), and the per-node Vec<usize> adjacency is replaced by flat CSR (adj_data + adj_off; pushes keep the same u-ascending/v-ascending order), plus a with_capacity(total_segs) hint on all_segments. Iteration sees identical values in identical order, so ordered_nodes/beads are bit-identical and O(nodes+lines) small allocations per skin/infill call are gone. Pins: existing scanline equivalence test vs frozen ref_scanlines_with_holes (infill_patterns.rs:2308), benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean scanline_csr_pins in SlicerInfill.lean. Gates: cargo test 5 crates 29 suites ok, lean_contract_bridge ok, lake LAKE_EXIT=0, validate.sh gate green on push, md5 identical gate + 18/18 A/B. Perf: 9x interleaved A/B vs tgt-pre365@cc244ec: skin infill generation paired -48.8ms 9/9 wins; skin+bead assembly -49.8ms 9/9; layer pass parent -95.5ms 9/9.
+**Verified**: true
