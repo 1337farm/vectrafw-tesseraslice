@@ -90,7 +90,8 @@ when the gate is green. Never force-push.
 ## Set up a checkout
 
 ```bash
-bash tools/install.sh            # repo-local toolchain: Playwright, PrusaSlicer, wasm-bindgen, ...
+bash tools/install.sh      # repo-local tooling: Rust (when no system cargo), Playwright,
+                           # Chromium libs, PrusaSlicer, wasm-bindgen, viewer bundle, hooks
 ```
 
 `tools/install.sh` is idempotent and finishes by activating the tracked Git
