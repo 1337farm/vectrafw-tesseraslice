@@ -1788,3 +1788,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-19
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/island_schedule.rs,crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+
+### CLAIM-384: perf(island grouping): banded parity index for IslandLocator::locate in the per-layer grouping loop — schedule_key (island_schedule.rs:149) calls locator.locate(first_vertex) for every non-pre/support/wall bead, and locate runs a full O(verts) point_in_polygon per outer contour (island_schedule.rs:135) — ~120 skin/infill beads x 210 layers on benchy. Build one ScanParityIndex over the layer contours per layer (O(V) once, pipeline.rs grouping block ~4051) and add IslandLocator::locate_with + schedule_key_indexed using parity_odd(idx, x, y): ScanParityIndex::parity_odd is the exact point_in_polygon_vertices predicate over the edges of the query band, and the band covers every edge straddling py (floor-monotonicity, CLAIM-326/328 proof), so each outer's boolean is identical and find() over the same area-sorted outers returns the same index — bit-identical schedule keys, grouping, and .vir. Existing locate/schedule_key stay for the unit tests; new test pins locate_with == locate on the fixture polygons plus a concave case. Pins: island_schedule tests, benchy md5 ea0a39af6b1a737944a750fa61df4703; Lean locator_parity_pins in SlicerLayers.lean. files crates/tessera-slicer/src/island_schedule.rs,crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
+**Status**: CLAIMED
+**Date**: 2026-11-19
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/island_schedule.rs,crates/tessera-slicer/src/pipeline.rs,lean/SlicerLayers.lean
