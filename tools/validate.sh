@@ -1,34 +1,15 @@
 #!/bin/sh
 # Mandatory automated validation phase — runs on every finalized update
 # (installed as .git/hooks/pre-push by tools/install.sh; also runnable by hand).
-# Fully automated: static checks + claim-tooling self-tests + viewer unit tests
-# + headless browser smoke
+# Fully automated: static checks + viewer unit tests + headless browser smoke
 # (phone portrait + tablet landscape; pass/fail from runtime error logs only,
 # no screenshots/pixel analysis). Fast: no slicing unless SMOKE_WITH_SLICE=1.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-# Repo-local Rust toolchain from tools/install.sh step 1; lets the audit builds
-# run on a machine without a system Rust.
-if [ -x "$ROOT/tools/rust/cargo/bin/rustc" ]; then
-  RUSTUP_HOME="$ROOT/tools/rust/rustup"
-  CARGO_HOME="$ROOT/tools/rust/cargo"
-  PATH="$ROOT/tools/rust/cargo/bin:$PATH"
-  export RUSTUP_HOME CARGO_HOME PATH
-fi
-
 echo "[validate] python compile checks"
 python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
-
-echo "[validate] claim tooling self-tests (tools/test_claim_sh.sh)"
-# Hermetic (throwaway repo, no network by default); guards the credential-less
-# workflow in docs/CLAIM_PROTOCOL.md so a claim.sh regression cannot ship.
-if command -v bash >/dev/null 2>&1; then
-  bash tools/test_claim_sh.sh
-else
-  echo "  SKIP: bash not available on this host" >&2
-fi
 
 echo "[validate] viewer unit tests"
 for t in viewer/tests/*.js; do

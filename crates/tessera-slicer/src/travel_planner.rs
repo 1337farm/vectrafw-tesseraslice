@@ -524,28 +524,6 @@ impl TravelPlanner {
             travel_moves,
         }
     }
-
-    /// CLAIM-385: order-only variant of [`Self::plan_layer_travel_owned_from`] for
-    /// call sites that consume nothing but the ordered beads (both pipeline
-    /// schedule loops). It runs the identical bead pipeline — `build_units` →
-    /// `nearest_neighbour_units` → `two_opt_units` → `flatten_units` → the
-    /// stray-veto coverage install — and skips only the report statistics
-    /// (`eval_total_travel` ×2, the per-pair `check_crosses_perimeter`
-    /// travel-move loop, the retraction/z-hop counters), all of which read the
-    /// beads but never mutate them, so the returned order is bit-identical to the
-    /// full report's `ordered_beads` (pinned by `order_only_matches_full_report`).
-    pub fn plan_layer_travel_order_only_from(
-        &self,
-        beads: Vec<ExtrusionBeadComponent>,
-        island_perimeters: &[PolygonContour2D],
-        start: Option<[f64; 2]>,
-    ) -> Vec<ExtrusionBeadComponent> {
-        let units = Self::build_units(beads);
-        let greedy = Self::nearest_neighbour_units(units, start);
-        let optimized = Self::flatten_units(self.two_opt_units(greedy));
-        crate::stray_veto::install_layer_coverage_for_beads(island_perimeters, &optimized);
-        optimized
-    }
 }
 
 #[cfg(test)]
@@ -689,42 +667,6 @@ mod tests {
             ],
             is_closed_loop: false,
             role_tag: "Infill::Sparse",
-        }
-    }
-
-    #[test]
-    fn order_only_matches_full_report_ordered_beads() {
-        // CLAIM-385: the order-only planner must return exactly the full
-        // report's ordered_beads — same bead pipeline, report stats skipped.
-        let mut rng = 0x0bad_c0ffee_u64;
-        for trial in 0..50 {
-            let n = 1 + (xorshift(&mut rng) % 24) as usize;
-            let beads: Vec<ExtrusionBeadComponent> = (0..n)
-                .map(|i| {
-                    let x0 = (xorshift(&mut rng) % 400) as f64 * 0.1;
-                    let y0 = (xorshift(&mut rng) % 400) as f64 * 0.1;
-                    let x1 = x0 + (xorshift(&mut rng) % 40) as f64 * 0.05;
-                    let y1 = y0 + (xorshift(&mut rng) % 40) as f64 * 0.05;
-                    let mut b = make_bead(x0, y0, x1, y1);
-                    if i % 5 == 0 {
-                        b.role_tag = "Perimeter::Outer";
-                    } else if i % 5 == 1 {
-                        b.role_tag = "Skin::MonotonicTop";
-                    } else if i % 5 == 2 {
-                        b.role_tag = "Bridge::Span";
-                    }
-                    b
-                })
-                .collect();
-            let start = if trial % 2 == 0 {
-                Some([(xorshift(&mut rng) % 300) as f64 * 0.1, 3.0])
-            } else {
-                None
-            };
-            let planner = TravelPlanner::new(TravelPlannerConfig::new_default());
-            let full = planner.plan_layer_travel_owned_from(beads.clone(), &[], start);
-            let only = planner.plan_layer_travel_order_only_from(beads, &[], start);
-            assert_eq!(full.ordered_beads, only, "trial {trial}");
         }
     }
 

@@ -138,16 +138,4 @@ theorem container_size_pins :
       layerIndexOffsetStream 3 = 448 := by
   decide
 
-/-! ## 6. CLAIM-366 pins: chunked record appends == whole-record stream -/
-
-/-- The streaming writer (VirFileWriter::push_layer) now appends each 132-byte
-packet record into a reused chunk buffer and writes per chunk; the emitted byte
-stream equals writing whole records in sequence iff append is associative —
-pinned concretely below, plus the little-endian low byte of a u32 record field. -/
-theorem vir_encode_chunk_append_pins :
-    (([10, 20] : List Nat) ++ [30] ++ [40, 50]) = [10, 20, 30, 40, 50]
-    ∧ (List.flatten ([[1, 2], [3], [4, 5, 6]] : List (List Nat)) = [1, 2, 3, 4, 5, 6])
-    ∧ ((0x12345678 : Nat) % 256 = 0x78) := by
-  decide
-
 end TesseraSliceSpec

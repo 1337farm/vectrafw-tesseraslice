@@ -402,15 +402,7 @@ struct VirFileWriter {
     packet_count: u32,
     layers: Vec<tessera_export::vir_container::VirLayerEntry>,
     layers_since_flush: usize,
-    // CLAIM-366: packet records are encoded into this reused chunk buffer and
-    // written per chunk instead of one write_all per 132-byte record; the byte
-    // stream is identical (encode_packet_record_into appends the exact record
-    // bytes), so the container (and its md5) is unchanged.
-    encode_buf: Vec<u8>,
 }
-
-/// Records per encode chunk: 256 * 132 B = 33 KiB staging cap (CLAIM-366).
-const VIR_ENCODE_CHUNK_RECORDS: usize = 256;
 
 impl VirFileWriter {
     fn create(path: &std::path::Path, total_layers: u32) -> Result<Self, &'static str> {
@@ -440,9 +432,6 @@ impl VirFileWriter {
             packet_count: 0,
             layers: Vec::with_capacity(total_layers as usize),
             layers_since_flush: 0,
-            encode_buf: Vec::with_capacity(
-                VIR_ENCODE_CHUNK_RECORDS * tessera_export::vir_container::VIR_PACKET_RECORD_SIZE,
-            ),
         })
     }
 
@@ -461,23 +450,10 @@ impl VirFileWriter {
             cumulative_time_us,
         };
         self.layers.push(entry);
-        // CLAIM-366: encode into the reused chunk buffer, write per chunk —
-        // same bytes in the same order as per-record write_all.
-        self.encode_buf.clear();
         for pkt in packets {
-            tessera_export::vir_container::encode_packet_record_into(pkt, &mut self.encode_buf);
-            if self.encode_buf.len()
-                >= VIR_ENCODE_CHUNK_RECORDS * tessera_export::vir_container::VIR_PACKET_RECORD_SIZE
-            {
-                self.file
-                    .write_all(&self.encode_buf)
-                    .map_err(|_| "Failed to write .vir packet record")?;
-                self.encode_buf.clear();
-            }
-        }
-        if !self.encode_buf.is_empty() {
+            let rec = tessera_export::vir_container::encode_packet_record(pkt);
             self.file
-                .write_all(&self.encode_buf)
+                .write_all(&rec)
                 .map_err(|_| "Failed to write .vir packet record")?;
         }
         self.packet_count += packets.len() as u32;

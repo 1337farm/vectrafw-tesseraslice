@@ -24,7 +24,6 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::gyroid_infill::point_in_polygon;
-use crate::infill_patterns::ScanParityIndex;
 use crate::mesh_slicer::PolygonContour2D;
 
 /// Last phase drained globally in stage 0 (Fin/Aero pads = 4).
@@ -137,24 +136,6 @@ impl<'a> IslandLocator<'a> {
             })
             .map(|(idx, _, _)| *idx)
     }
-
-    /// CLAIM-384: same `find` over the same area-sorted `outers` as [`Self::locate`],
-    /// but the containment test runs the banded `parity_odd` predicate instead of a
-    /// full O(verts) `point_in_polygon` walk. `ScanParityIndex::parity_odd` applies the
-    /// exact `point_in_polygon_vertices` predicate to exactly the edges straddling the
-    /// query band — the band registration covers every edge whose y-span contains py
-    /// (floor-monotonicity, CLAIM-326/328), and the crossing count mod 2 is
-    /// order-independent — so each outer's boolean is identical and the first hit is
-    /// the same contour index. `parity` must be built over ALL layer contours so the
-    /// contour index matches.
-    pub fn locate_with(&self, p: [f64; 2], parity: &ScanParityIndex) -> Option<u32> {
-        self.outers
-            .iter()
-            .find(|(idx, bb, _)| {
-                bb.may_contain(p) && parity.parity_odd(*idx as usize, p[0], p[1])
-            })
-            .map(|(idx, _, _)| *idx)
-    }
 }
 
 /// Schedule key for one bead.
@@ -185,32 +166,6 @@ pub fn schedule_key(
         return fallback;
     }
     first_pt.and_then(|p| locator.locate(p)).unwrap_or(fallback)
-}
-
-/// CLAIM-384: [`schedule_key`] with the banded containment index — same phase
-/// routing, same fallback, but the geometric branch uses
-/// [`IslandLocator::locate_with`], whose per-outer boolean is bit-identical to
-/// `locate`'s (see its doc), so the key is identical.
-#[inline]
-pub fn schedule_key_indexed(
-    phase: usize,
-    first_pt: Option<[f64; 2]>,
-    fallback: u32,
-    locator: &IslandLocator<'_>,
-    parity: &ScanParityIndex,
-) -> u32 {
-    if phase <= PRE_WALL_LAST_PHASE {
-        return fallback;
-    }
-    if phase == SUPPORT_PHASE {
-        return SUPPORT_KEY;
-    }
-    if phase == 5 || phase == 6 {
-        return fallback;
-    }
-    first_pt
-        .and_then(|p| locator.locate_with(p, parity))
-        .unwrap_or(fallback)
 }
 
 /// True for bed-level groups (purge / adhesion) that are not part islands or support.
@@ -392,60 +347,6 @@ mod tests {
         assert_eq!(loc.locate([100.0, 100.0]), None);
         // Holes are never keys.
         assert_ne!(loc.locate([12.0, 12.0]), Some(1));
-    }
-
-    #[test]
-    fn locate_with_matches_locate_on_grid_and_boundaries() {
-        // CLAIM-384: concave outer with a hole and a nested part, same fixture
-        // shape as hole_walls_join_their_outer_island_and_nested_parts_stay_separate
-        // plus a notch, so banded and full-scan parity must agree everywhere.
-        let mut notched = vec![
-            [0.0, 0.0],
-            [40.0, 0.0],
-            [40.0, 40.0],
-            [25.0, 40.0],
-            [20.0, 20.0],
-            [15.0, 40.0],
-            [0.0, 40.0],
-        ];
-        let contours = vec![
-            PolygonContour2D {
-                vertices: notched.clone(),
-                signed_area_mm2: 1500.0,
-            },
-            square(10.0, 10.0, 20.0, false),
-            square(15.0, 15.0, 10.0, true),
-        ];
-        notched.clear();
-        let refs: Vec<&PolygonContour2D> = contours.iter().collect();
-        let parity = ScanParityIndex::build(&refs);
-        let loc = IslandLocator::new(&contours);
-        // Dense grid over and beyond the bbox, on 0.5 mm steps.
-        let mut x = -2.0f64;
-        while x <= 42.0 {
-            let mut y = -2.0f64;
-            while y <= 42.0 {
-                assert_eq!(
-                    loc.locate([x, y]),
-                    loc.locate_with([x, y], &parity),
-                    "mismatch at [{x}, {y}]"
-                );
-                y += 0.5;
-            }
-            x += 0.5;
-        }
-        // Exact edge/vertex points (boundary parity must also agree).
-        for p in [
-            [0.0, 0.0],
-            [40.0, 40.0],
-            [20.0, 20.0],
-            [10.0, 20.0],
-            [30.0, 10.0],
-            [15.0, 15.0],
-            [25.0, 25.0],
-        ] {
-            assert_eq!(loc.locate(p), loc.locate_with(p, &parity), "boundary {p:?}");
-        }
     }
 
     #[test]

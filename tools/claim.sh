@@ -12,22 +12,10 @@
 #   claim.sh prospect                                            (next free ID + open ground)
 #   claim.sh help
 #
-# Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again)
-#             3 unrecoverable sync failure | 4 committed locally, push pending
-#             (CLAIM_PUSH_MODE=none, or the remote refused credentials)
+# Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
 set -euo pipefail
 
 MAX_ATTEMPTS="${CLAIM_SYNC_ATTEMPTS:-20}"
-# Push transport: "git" (default) pushes to origin; "none" commits the entry
-# locally and leaves the push to an authenticated transport (credential-less
-# cloud sandboxes, CI). Exit 4 distinguishes "recorded" from "push pending".
-PUSH_MODE="${CLAIM_PUSH_MODE:-git}"
-# Set by sync_branch when a plain (unauthenticated) fetch actually succeeded.
-UPSTREAM_FETCH_OK=0
-case "$PUSH_MODE" in
-  git|none) ;;
-  *) echo "claim.sh: CLAIM_PUSH_MODE must be 'git' or 'none' (got '$PUSH_MODE')" >&2; exit 1 ;;
-esac
 LEDGER_REL="docs/development/CLAIMS_LEDGER.md"
 JSONL_REL="claims/claims.jsonl"
 
@@ -49,12 +37,6 @@ need_cli() {
   # Rebuild when missing, older than the source, or built for another
   # architecture (a binary pulled from a different host fails to exec — the
   # binary is host-local; git carries only the source).
-  if ! command -v rustc >/dev/null 2>&1 && [ -x "$root/tools/rust/cargo/bin/rustc" ]; then
-    # Repo-local toolchain from tools/install-rust.sh — works without system Rust.
-    export PATH="$root/tools/rust/cargo/bin:$PATH"
-    export RUSTUP_HOME="${RUSTUP_HOME:-$root/tools/rust/rustup}"
-    export CARGO_HOME="${CARGO_HOME:-$root/tools/rust/cargo}"
-  fi
   if [ ! -x "$cli" ] || [ "$root/tools/claims_cli.rs" -nt "$cli" ] || ! "$cli" help >/dev/null 2>&1; then
     info "building claims_cli (rustc, std-only)"
     (cd "$root/tools" && rustc claims_cli.rs -o claims_cli --edition 2021) || die "failed to build tools/claims_cli"
@@ -74,42 +56,14 @@ ledger_id_taken() {
 next_free_id() {
   local root last n src="${1:-}"
   root="$(git rev-parse --show-toplevel)"
-  # Only the ID in an entry heading allocates the next one. Notes/evidence —
-  # and even heading titles — routinely mention other CLAIM numbers; extract
-  # just the token after "### ", never every CLAIM-[0-9]+ on the line.
   if [ -n "$src" ]; then
-    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -oE '^### CLAIM-[0-9]+' | sed 's/^### //' | sort -V | tail -1 || true)
+    last=$(git show "$src:$LEDGER_REL" 2>/dev/null | grep -Eo 'CLAIM-[0-9]+' | sort -V | tail -1 || true)
   else
-    last=$(grep -oE '^### CLAIM-[0-9]+' "$root/$LEDGER_REL" | sed 's/^### //' | sort -V | tail -1 || true)
+    last=$(grep -Eo 'CLAIM-[0-9]+' "$root/$LEDGER_REL" | sort -V | tail -1 || true)
   fi
   n=1
-  # 10# forces decimal: bare 009 in arithmetic is invalid octal.
-  [ -n "$last" ] && n=$(( 10#${last#CLAIM-} + 1 ))
+  [ -n "$last" ] && n=$(( ${last#CLAIM-} + 1 ))
   echo "CLAIM-$n"
-}
-
-# upstream_registry_ref — the ref whose ledger represents the latest upstream
-# registry. In CLAIM_PUSH_MODE=none the working tree may not have been synced,
-# so a failed fetch is only acceptable when the caller explicitly names the
-# upstream commit they checked via CLAIM_UPSTREAM_REF (a ref or full SHA).
-upstream_registry_ref() {
-  local branch ref
-  branch="$(git rev-parse --abbrev-ref HEAD)"
-  if [ "$UPSTREAM_FETCH_OK" = 1 ] && git rev-parse --verify -q "origin/$branch" >/dev/null; then
-    echo "origin/$branch"
-    return 0
-  fi
-  ref="${CLAIM_UPSTREAM_REF:-}"
-  [ -n "$ref" ] || return 1
-  if ! git rev-parse --verify -q "$ref^{commit}" >/dev/null; then
-    echo "claim.sh: CLAIM_UPSTREAM_REF=$ref is not a commit in this repository" >&2
-    return 2
-  fi
-  if ! git cat-file -e "$ref:$LEDGER_REL" 2>/dev/null; then
-    echo "claim.sh: CLAIM_UPSTREAM_REF=$ref does not contain $LEDGER_REL" >&2
-    return 2
-  fi
-  echo "$ref"
 }
 
 # fetch upstream and rebase the local branch onto it, resolving ledger-only
@@ -119,28 +73,9 @@ sync_branch() {
   root="$(git rev-parse --show-toplevel)"
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [ "$branch" != "HEAD" ] || die "detached HEAD — checkout a branch before staking claims"
-  if [ "$PUSH_MODE" = none ]; then
-    if [ -n "${CLAIM_UPSTREAM_REF:-}" ]; then
-      # Never fetch when the caller supplied the ref to verify: a failed
-      # fetch rewrites FETCH_HEAD, which would destroy the very commit the
-      # caller pointed at (the managed-transport workflow passes FETCH_HEAD).
-      info "CLAIM_PUSH_MODE=none — verifying against CLAIM_UPSTREAM_REF=$CLAIM_UPSTREAM_REF (no fetch)"
-    elif GIT_TERMINAL_PROMPT=0 git fetch origin "$branch" 2>/dev/null; then
-      UPSTREAM_FETCH_OK=1
-    else
-      info "CLAIM_PUSH_MODE=none — no authenticated fetch; staking requires CLAIM_UPSTREAM_REF"
-    fi
-    return 0
-  fi
   # A missing upstream branch is fine (staking on a brand-new task branch);
   # a genuine network failure surfaces at the push, which push_loop handles.
-  if ! git fetch origin "$branch" 2>/dev/null; then
-    if git rev-parse --verify -q "origin/$branch" >/dev/null; then
-      info "fetch failed (no credentials?) — syncing against existing origin/$branch"
-    else
-      info "no upstream branch origin/$branch yet — nothing to sync"
-    fi
-  fi
+  git fetch origin "$branch" 2>/dev/null || info "no upstream branch origin/$branch yet — nothing to sync"
 
   if git rev-parse --verify -q "origin/$branch" >/dev/null; then
     if ! git merge-base --is-ancestor "origin/$branch" HEAD; then
@@ -174,13 +109,6 @@ sync_branch() {
   return 0
 }
 
-# push_needs_credentials <stderr-file> — true when Git could not obtain a
-# username/password/token. Retrying cannot fix this: rebasing and re-pushing
-# would repeat the same failure MAX_ATTEMPTS times.
-push_needs_credentials() {
-  grep -Eqi 'could not read Username|could not read Password|Authentication failed|terminal prompts disabled|Invalid username or password|Permission to .* denied' "$1" 2>/dev/null
-}
-
 # push loop: push, and on failure fetch/rebase/resolve iteratively until clean.
 # Before every retry, check_competitor is run; a non-zero return means YIELD.
 push_loop() {
@@ -198,12 +126,6 @@ push_loop() {
     if git push -u origin HEAD 2>"$err_file"; then
       info "push clean on attempt $attempt — claim recorded at the recorder's office"
       return 0
-    fi
-    if push_needs_credentials "$err_file"; then
-      cat "$err_file" >&2
-      info "push needs credentials this shell does not have — the entry is committed locally"
-      info "push this branch with an authenticated transport, or re-run with CLAIM_PUSH_MODE=none"
-      return 4
     fi
     if [ "$attempt" = "$MAX_ATTEMPTS" ]; then
       cat "$err_file" >&2
@@ -258,54 +180,12 @@ push_loop() {
   done
 }
 
-# print_upstream_status — for credential-less agents (CLAIM_PUSH_MODE=none):
-# show which upstream ref the registry can be checked against, whether local
-# HEAD contains it, and the exact handshake to stake with.
-print_upstream_status() {
-  local branch ref head
-  branch="$(git rev-parse --abbrev-ref HEAD)"
-  head="$(git rev-parse --short HEAD)"
-  echo "--- credential-less handshake (CLAIM_PUSH_MODE=none) ---"
-  if [ -n "${CLAIM_UPSTREAM_REF:-}" ]; then
-    ref="$CLAIM_UPSTREAM_REF"
-    if ! git rev-parse --verify -q "$ref^{commit}" >/dev/null; then
-      echo "  upstream ref:   $ref (UNRESOLVED — not a commit in this repository)"
-      echo "  next:           re-sync with your managed transport, then pass its SHA"
-      return 0
-    fi
-    echo "  upstream ref:   $ref ($(git rev-parse --short "$ref")) — next free there: $(next_free_id "$ref")"
-    if git merge-base --is-ancestor "$ref" HEAD; then
-      echo "  local registry: current (HEAD $head contains $ref)"
-    else
-      echo "  local registry: BEHIND upstream (HEAD $head does not contain $ref)"
-    fi
-    echo "  stake with:     CLAIM_UPSTREAM_REF=$ref bash tools/claim.sh stake <ID> \"...\""
-  elif git rev-parse --verify -q "origin/$branch" >/dev/null; then
-    ref="origin/$branch"
-    echo "  upstream ref:   $ref ($(git rev-parse --short "$ref")) — next free there: $(next_free_id "$ref")"
-    if git merge-base --is-ancestor "$ref" HEAD; then
-      echo "  local registry: current (HEAD $head contains $ref)"
-    else
-      echo "  local registry: BEHIND upstream (HEAD $head does not contain $ref)"
-    fi
-    echo "  stake with:     CLAIM_PUSH_MODE=none bash tools/claim.sh stake <ID> \"...\""
-    echo "                  (or CLAIM_UPSTREAM_REF=$ref to skip the fetch attempt)"
-  else
-    echo "  upstream ref:   unverified — no origin/$branch and no CLAIM_UPSTREAM_REF"
-    echo "  next:           sync with your managed transport, then run:"
-    echo "                  CLAIM_UPSTREAM_REF=FETCH_HEAD bash tools/claim.sh prospect"
-  fi
-}
-
 cmd_prospect() {
   local root cli
   need_repo
   root="$(git rev-parse --show-toplevel)"
   [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
   echo "next free claim ID: $(next_free_id)"
-  if [ "$PUSH_MODE" = none ]; then
-    print_upstream_status
-  fi
   echo "--- open ground (CLAIMED / BROKEN, tail of the registry) ---"
   grep -nE "^### (CLAIM|BROKEN)-" "$root/$LEDGER_REL" | tail -20 || true
 }
@@ -330,19 +210,6 @@ cmd_stake() {
 
   info "prospecting: pulling the latest registry from origin"
   sync_branch || true
-  if [ "$PUSH_MODE" = none ]; then
-    local upstream_ref
-    if ! upstream_ref="$(upstream_registry_ref)"; then
-      die "refusing to stake from an unverified registry: the unauthenticated fetch failed, so CLAIM_UPSTREAM_REF must name the upstream commit you checked (e.g. FETCH_HEAD or a fetched SHA)."
-    fi
-    if git show "$upstream_ref:$LEDGER_REL" 2>/dev/null | grep -Eq "^### ${id}([: .]|$)"; then
-      echo "claim.sh: YIELD — $id is already staked in $upstream_ref. Prospect again; next free ID: $(next_free_id "$upstream_ref")" >&2
-      exit 2
-    fi
-    if ! git merge-base --is-ancestor "$upstream_ref" HEAD 2>/dev/null; then
-      info "warning: local HEAD does not contain $upstream_ref — the local registry is behind upstream; merge it before treating this stake as current"
-    fi
-  fi
   if ledger_id_taken "$id"; then
     echo "claim.sh: YIELD — $id is already staked upstream. Prospect again; next free ID: $(next_free_id)" >&2
     exit 2
@@ -358,10 +225,6 @@ cmd_stake() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: stake $id — $title (CLAIMED)"
-  if [ "$PUSH_MODE" = none ]; then
-    info "$id committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
-    exit 4
-  fi
 
   # Competitor check MUST run against the upstream registry (origin/$branch),
   # never the working tree: after our own append the local ledger always
@@ -415,10 +278,6 @@ cmd_record() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: assay $id — findings addendum"
-  if [ "$PUSH_MODE" = none ]; then
-    info "$id findings committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
-    exit 4
-  fi
 
   check_competitor() { return 1; }
   set +e
@@ -449,23 +308,13 @@ Usage:
 
   claim.sh prospect
       Show the next free claim ID and the tail of open ground
-      (CLAIMED / BROKEN entries). With CLAIM_PUSH_MODE=none, also prints the
-      credential-less handshake: the upstream ref to pass as
-      CLAIM_UPSTREAM_REF, whether local HEAD contains it (or is behind), the
-      next free ID there, and the exact stake command.
+      (CLAIMED / BROKEN entries).
 
   claim.sh help
       This help.
 
-Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again)
-            3 unrecoverable sync failure | 4 committed locally, push pending
+Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
 Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
-             CLAIM_PUSH_MODE=git|none — "none" commits the stake/record locally
-             and skips the push when this host has no Git credentials (exit 4);
-             sync with an authenticated transport first, then push the branch.
-             CLAIM_UPSTREAM_REF=<ref> — required for a none-mode stake when the
-             unauthenticated fetch failed: the upstream commit you verified
-             (e.g. FETCH_HEAD). The claim ID is checked against that registry.
 EOF
 }
 

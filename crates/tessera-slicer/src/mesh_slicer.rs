@@ -772,57 +772,16 @@ pub fn chain_segments_into_polygons(segments: &[SliceSegment2D]) -> Vec<PolygonC
 /// 2. Intermediate perpendicular chord deviation $\le \text{chord\_tol\_mm}$.
 /// 3. Cross-sectional width variation $|w_r - \text{lerp}(w_0, w_1)| \le \text{width\_tol\_mm}$.
 /// 4. Cumulative turning angle $\le 0.45\text{ rad}$ ($\approx 25^\circ$) to avoid quintic overshoot.
-/// CLAIM-355: per-call scratch for [`coalesce_bead_knots_adaptive_into`], so a
-/// caller encoding many beads reuses the three Vecs instead of allocating per
-/// bead. clear()+extend / clear()+push per call yields identical contents.
-#[derive(Default)]
-pub struct CoalesceScratch {
-    pub knots: Vec<usize>,
-    pub seg_lens: Vec<f32>,
-    pub tangents: Vec<[f32; 3]>,
-    // CLAIM-362: per-vertex tangent parts (l_prev/l_next, u_prev/u_next) plus
-    // the encode-convention tangent, filled in the same single (0..n) pass as
-    // `tangents` so encode_bead_to_vectra_ir_splines_into's knot loop can index
-    // them instead of recomputing 3 sqrt + 6 div per knot.
-    pub l_prevs: Vec<f32>,
-    pub l_nexts: Vec<f32>,
-    pub u_prevs: Vec<[f32; 3]>,
-    pub u_nexts: Vec<[f32; 3]>,
-    pub enc_tangents: Vec<[f32; 3]>,
-}
-
 pub fn coalesce_bead_knots_adaptive(
     bead: &VariableWidthBead,
     chord_tol_mm: f32,
     width_tol_mm: f32,
     max_span_mm: f32,
 ) -> Vec<usize> {
-    let mut scratch = CoalesceScratch::default();
-    coalesce_bead_knots_adaptive_into(bead, chord_tol_mm, width_tol_mm, max_span_mm, &mut scratch);
-    scratch.knots
-}
-
-/// CLAIM-355: scratch-taking core of [`coalesce_bead_knots_adaptive`]. Every
-/// output Vec is clear()ed (then filled by extend/push in the same order), so
-/// the returned knot list is bit-identical to a fresh allocation.
-pub fn coalesce_bead_knots_adaptive_into(
-    bead: &VariableWidthBead,
-    chord_tol_mm: f32,
-    width_tol_mm: f32,
-    max_span_mm: f32,
-    scratch: &mut CoalesceScratch,
-) {
-    let CoalesceScratch {
-        knots,
-        seg_lens,
-        tangents,
-        l_prevs,
-        l_nexts,
-        u_prevs,
-        u_nexts,
-        enc_tangents,
-    } = scratch;
     let n = bead.vertices.len();
+    if n <= 2 {
+        return (0..n).collect();
+    }
 
     let dist_pt = |p: [f32; 3], q: [f32; 3]| -> f32 {
         let dx = q[0] - p[0];
@@ -831,11 +790,7 @@ pub fn coalesce_bead_knots_adaptive_into(
         sqrt_f32(dx * dx + dy * dy + dz * dz)
     };
 
-    // CLAIM-362: parts-returning core of the old `get_tangent` closure — every
-    // intermediate (l_prev/l_next, u_prev/u_next, raw t, lt) is returned so the
-    // fill pass below can populate ALL per-vertex scratch arrays in one pass.
-    // The arithmetic below is the byte-identical former closure body.
-    let tangent_parts = |idx: usize| -> (f32, f32, [f32; 3], [f32; 3], [f32; 3], f32) {
+    let get_tangent = |idx: usize| -> [f32; 3] {
         let p_curr = [
             bead.vertices[idx].x as f32,
             bead.vertices[idx].y as f32,
@@ -907,7 +862,11 @@ pub fn coalesce_bead_knots_adaptive_into(
             u_prev
         };
         let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-        (l_prev, l_next, u_prev, u_next, t, lt)
+        if lt > 1e-4 {
+            [t[0] / lt, t[1] / lt, t[2] / lt]
+        } else {
+            [0.0, 0.0, 0.0]
+        }
     };
 
     // CLAIM-334: precompute the per-vertex tangents and per-segment lengths
@@ -923,44 +882,12 @@ pub fn coalesce_bead_knots_adaptive_into(
             bead.vertices[i].z as f32,
         ]
     };
-    // CLAIM-355: clear+extend scratch — same elements, same order.
-    seg_lens.clear();
-    seg_lens.extend((0..n.saturating_sub(1)).map(|i| dist_pt(pt3(i), pt3(i + 1))));
-    // CLAIM-362: one (0..n) pass fills every per-vertex array. `tangents`
-    // keeps the coalesce convention (zero vector when lt <= 1e-4, as the old
-    // get_tangent returned); `enc_tangents` keeps the encode knot loop's
-    // convention (raw t in that case) — they differ only in that else-branch,
-    // so each gets its own array.
-    tangents.clear();
-    l_prevs.clear();
-    l_nexts.clear();
-    u_prevs.clear();
-    u_nexts.clear();
-    enc_tangents.clear();
-    for idx in 0..n {
-        let (l_prev, l_next, u_prev, u_next, t, lt) = tangent_parts(idx);
-        let norm = if lt > 1e-4 {
-            [t[0] / lt, t[1] / lt, t[2] / lt]
-        } else {
-            [0.0, 0.0, 0.0]
-        };
-        tangents.push(norm);
-        enc_tangents.push(if lt > 1e-4 { norm } else { t });
-        l_prevs.push(l_prev);
-        l_nexts.push(l_next);
-        u_prevs.push(u_prev);
-        u_nexts.push(u_next);
-    }
+    let seg_lens: Vec<f32> = (0..n.saturating_sub(1))
+        .map(|i| dist_pt(pt3(i), pt3(i + 1)))
+        .collect();
+    let tangents: Vec<[f32; 3]> = (0..n).map(get_tangent).collect();
 
-    // The per-vertex fill above must run before the n <= 2 early return: the
-    // encoder coalesces and then reads the scratch for n == 2 beads too.
-    if n <= 2 {
-        knots.clear();
-        knots.extend(0..n);
-        return;
-    }
-
-    knots.clear();
+    let mut knots = Vec::new();
     knots.push(0);
     let mut start = 0;
 
@@ -1134,6 +1061,8 @@ pub fn coalesce_bead_knots_adaptive_into(
         knots.push(best_cand);
         start = best_cand;
     }
+
+    knots
 }
 
 /// BROKEN-005 (plan T7) stray check for one compiled span: returns `true` when
@@ -1637,50 +1566,6 @@ pub fn encode_bead_to_c4_multiphysics_splines(
 /// 5. Short beads (2..=4 vertices) take the same planned path — the legacy zero-velocity
 ///    smoothstep fallback that stopped the toolhead at both ends of every short bead
 ///    (infill chords, brim mouse ears, seam wipes) has been removed.
-/// CLAIM-355: per-call scratch for [`encode_bead_to_vectra_ir_splines_into`] —
-/// the encoder builds eight work Vecs per bead; reusing them across beads in a
-/// layer loop removes the per-bead allocation churn. The zero-initialized
-/// arrays are refilled with truncate(0)+resize (identical zeros), the pushed
-/// lists with clear()+reserve/push (identical contents and order), so the
-/// emitted packets are bit-identical.
-#[derive(Default)]
-pub struct EncodeScratch {
-    pub coal: CoalesceScratch,
-    pub knot_tangents: Vec<[f32; 3]>,
-    pub knot_curvatures: Vec<[f32; 3]>,
-    pub spans: Vec<KnotSpan>,
-    pub junction_speed: Vec<f32>,
-    pub v_into: Vec<f32>,
-    pub v_out_of: Vec<f32>,
-    // CLAIM-364: per-knot span directions, filled in one pass over `spans`
-    // (kn0/kn1 are unique and increasing, so slot j gets exactly the value the
-    // old per-knot O(spans) scan selected). Replaces `span_dirs`.
-    pub knot_dir_in: Vec<[f32; 3]>,
-    pub knot_dir_out: Vec<[f32; 3]>,
-}
-
-/// Per-span working record of the encoder's pass A (moved to module level for
-/// [`EncodeScratch`]).
-#[derive(Clone, Copy)]
-struct KnotSpan {
-    /// Vertex index of the span's start knot.
-    k0: usize,
-    /// Vertex index of the span's end knot.
-    k1: usize,
-    /// Knot ordinal of the span's start knot (index into knot arrays).
-    kn0: usize,
-    /// Knot ordinal of the span's end knot.
-    kn1: usize,
-    dx: f32,
-    dy: f32,
-    dz: f32,
-    span_arc_mm: f32,
-    span_filament_mm: f32,
-    area_0: f32,
-    area_1: f32,
-    eff_feedrate_mm_s: f32,
-}
-
 pub fn encode_bead_to_vectra_ir_splines(
     bead: &ExtrusionBeadComponent,
     feedrate_mm_s: f32,
@@ -1688,45 +1573,10 @@ pub fn encode_bead_to_vectra_ir_splines(
     part_fan_pwm: u8,
     cumulative_extruder_mm: &mut f32,
 ) -> Vec<VectraIrQuinticSplinePacket> {
-    let mut scratch = EncodeScratch::default();
-    let mut out = Vec::new();
-    encode_bead_to_vectra_ir_splines_into(
-        bead,
-        feedrate_mm_s,
-        hotend_temp_c,
-        part_fan_pwm,
-        cumulative_extruder_mm,
-        &mut scratch,
-        &mut out,
-    );
-    out
-}
-
-/// CLAIM-355: scratch-taking core of [`encode_bead_to_vectra_ir_splines`];
-/// appends this bead's packets to `out` (caller clears it per bead).
-pub fn encode_bead_to_vectra_ir_splines_into(
-    bead: &ExtrusionBeadComponent,
-    feedrate_mm_s: f32,
-    hotend_temp_c: f32,
-    part_fan_pwm: u8,
-    cumulative_extruder_mm: &mut f32,
-    scratch: &mut EncodeScratch,
-    out: &mut Vec<VectraIrQuinticSplinePacket>,
-) {
-    let EncodeScratch {
-        coal,
-        knot_tangents,
-        knot_curvatures,
-        spans,
-        junction_speed,
-        v_into,
-        v_out_of,
-        knot_dir_in,
-        knot_dir_out,
-    } = scratch;
+    let mut packets = Vec::new();
     let n = bead.vertices.len();
     if n < 2 {
-        return;
+        return packets;
     }
 
     let filament_area_mm2 = 2.405_28f32;
@@ -1779,28 +1629,92 @@ pub fn encode_bead_to_vectra_ir_splines_into(
     };
 
     if n >= 2 {
-        coalesce_bead_knots_adaptive_into(bead, 0.004, 0.09, 3.0, coal);
-        let knots = &coal.knots;
+        let knots = coalesce_bead_knots_adaptive(bead, 0.004, 0.09, 3.0);
         let num_knots = knots.len();
         if num_knots >= 2 {
-            // CLAIM-355: truncate+resize refills the zeroed arrays exactly
-            // like alloc::vec![[0.0; 3]; n], without the allocation.
-            knot_tangents.truncate(0);
-            knot_tangents.resize(num_knots, [0.0f32; 3]);
-            knot_curvatures.truncate(0);
-            knot_curvatures.resize(num_knots, [0.0f32; 3]);
+            let mut knot_tangents = alloc::vec![[0.0f32; 3]; num_knots];
+            let mut knot_curvatures = alloc::vec![[0.0f32; 3]; num_knots];
 
-            // CLAIM-362: the per-knot tangent/curvature parts were already
-            // computed in the coalesce fill pass above (same bead, same wrap
-            // conventions — the old body here was a verbatim copy of the
-            // get_tangent closure); index the scratch instead of recomputing
-            // 3 sqrt + 6 div per knot.
             for (ki, &idx) in knots.iter().enumerate() {
-                knot_tangents[ki] = coal.enc_tangents[idx];
-                let l_prev = coal.l_prevs[idx];
-                let l_next = coal.l_nexts[idx];
-                let u_prev = coal.u_prevs[idx];
-                let u_next = coal.u_nexts[idx];
+                let p_curr = [
+                    bead.vertices[idx].x as f32,
+                    bead.vertices[idx].y as f32,
+                    bead.vertices[idx].z as f32,
+                ];
+                let p_prev = if idx > 0 {
+                    [
+                        bead.vertices[idx - 1].x as f32,
+                        bead.vertices[idx - 1].y as f32,
+                        bead.vertices[idx - 1].z as f32,
+                    ]
+                } else if bead.is_closed_loop && n >= 3 {
+                    [
+                        bead.vertices[n - 2].x as f32,
+                        bead.vertices[n - 2].y as f32,
+                        bead.vertices[n - 2].z as f32,
+                    ]
+                } else {
+                    p_curr
+                };
+                let p_next = if idx + 1 < n {
+                    [
+                        bead.vertices[idx + 1].x as f32,
+                        bead.vertices[idx + 1].y as f32,
+                        bead.vertices[idx + 1].z as f32,
+                    ]
+                } else if bead.is_closed_loop && n >= 3 {
+                    [
+                        bead.vertices[1].x as f32,
+                        bead.vertices[1].y as f32,
+                        bead.vertices[1].z as f32,
+                    ]
+                } else {
+                    p_curr
+                };
+
+                let d_prev = [
+                    p_curr[0] - p_prev[0],
+                    p_curr[1] - p_prev[1],
+                    p_curr[2] - p_prev[2],
+                ];
+                let d_next = [
+                    p_next[0] - p_curr[0],
+                    p_next[1] - p_curr[1],
+                    p_next[2] - p_curr[2],
+                ];
+                let l_prev =
+                    sqrt_f32(d_prev[0] * d_prev[0] + d_prev[1] * d_prev[1] + d_prev[2] * d_prev[2]);
+                let l_next =
+                    sqrt_f32(d_next[0] * d_next[0] + d_next[1] * d_next[1] + d_next[2] * d_next[2]);
+
+                let u_prev = if l_prev > 1e-6 {
+                    [d_prev[0] / l_prev, d_prev[1] / l_prev, d_prev[2] / l_prev]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                let u_next = if l_next > 1e-6 {
+                    [d_next[0] / l_next, d_next[1] / l_next, d_next[2] / l_next]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+
+                let mut t = if l_prev > 1e-6 && l_next > 1e-6 {
+                    [
+                        0.5 * (u_prev[0] + u_next[0]),
+                        0.5 * (u_prev[1] + u_next[1]),
+                        0.5 * (u_prev[2] + u_next[2]),
+                    ]
+                } else if l_next > 1e-6 {
+                    u_next
+                } else {
+                    u_prev
+                };
+                let lt = sqrt_f32(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                if lt > 1e-4 {
+                    t = [t[0] / lt, t[1] / lt, t[2] / lt];
+                }
+                knot_tangents[ki] = t;
+
                 let avg_l = 0.5 * (l_prev + l_next);
                 if avg_l > 1e-6 && l_prev > 1e-6 && l_next > 1e-6 {
                     knot_curvatures[ki] = [
@@ -1812,9 +1726,26 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             }
 
             // Pass A: per-span arc length, filament usage, and VFA-notched feedrates.
-            // CLAIM-355: clear+reserve scratch (same push order).
-            spans.clear();
-            spans.reserve(num_knots - 1);
+            struct KnotSpan {
+                /// Vertex index of the span's start knot.
+                k0: usize,
+                /// Vertex index of the span's end knot.
+                k1: usize,
+                /// Knot ordinal of the span's start knot (index into knot arrays).
+                kn0: usize,
+                /// Knot ordinal of the span's end knot.
+                kn1: usize,
+                dx: f32,
+                dy: f32,
+                dz: f32,
+                span_arc_mm: f32,
+                span_filament_mm: f32,
+                area_0: f32,
+                area_1: f32,
+                eff_feedrate_mm_s: f32,
+            }
+
+            let mut spans: Vec<KnotSpan> = Vec::with_capacity(num_knots - 1);
             for j in 0..(num_knots - 1) {
                 let k0 = knots[j];
                 let k1 = knots[j + 1];
@@ -1872,7 +1803,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             }
 
             if spans.is_empty() {
-                return;
+                return packets;
             }
 
             // Pass B: C^1 junction velocity plan.
@@ -1892,23 +1823,22 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             // overshooting it along the bisector.
             const KNOT_FULL_STOP_COS: f32 = 0.866;
 
-            // CLAIM-355: truncate+resize(0.0) == fresh zeroed vec.
-            junction_speed.truncate(0);
-            junction_speed.resize(num_knots, 0.0f32);
-            v_into.truncate(0);
-            v_into.resize(num_knots, 0.0f32);
-            v_out_of.truncate(0);
-            v_out_of.resize(num_knots, 0.0f32);
-            for sp in spans.iter() {
+            let mut junction_speed = alloc::vec![0.0f32; num_knots];
+            let mut v_into = alloc::vec![0.0f32; num_knots];
+            let mut v_out_of = alloc::vec![0.0f32; num_knots];
+            for sp in &spans {
                 v_out_of[sp.kn0] = sp.eff_feedrate_mm_s;
                 v_into[sp.kn1] = sp.eff_feedrate_mm_s;
             }
 
-            // CLAIM-364: chord direction from the span's stored chord vector —
-            // pass A computed sp.dx/dy/dz as (v[k1] - v[k0]) as f32 with the same
-            // vertices, so reusing them is bit-identical to recomputing here.
-            let chord_dir = |sp: &KnotSpan| -> [f32; 3] {
-                let d = [sp.dx, sp.dy, sp.dz];
+            let chord_dir = |a: usize, b: usize| -> [f32; 3] {
+                let pa = bead.vertices[a];
+                let pb = bead.vertices[b];
+                let d = [
+                    (pb.x - pa.x) as f32,
+                    (pb.y - pa.y) as f32,
+                    (pb.z - pa.z) as f32,
+                ];
                 let l = sqrt_f32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if l > 1e-6 {
                     [d[0] / l, d[1] / l, d[2] / l]
@@ -1917,19 +1847,9 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 }
             };
 
-            // CLAIM-364: one O(spans) pass fills the per-knot direction arrays
-            // (zero default matches the old d_in/d_out fallback). Pass A pushes
-            // at most one span per knot ordinal with kn0 = j, kn1 = j + 1, so
-            // the ordinals are unique and each slot is written exactly once —
-            // the same value the old per-knot full scan selected as last match.
-            knot_dir_out.truncate(0);
-            knot_dir_out.resize(num_knots, [0.0f32; 3]);
-            knot_dir_in.truncate(0);
-            knot_dir_in.resize(num_knots, [0.0f32; 3]);
-            for sp in spans.iter() {
-                let d = chord_dir(sp);
-                knot_dir_out[sp.kn0] = d;
-                knot_dir_in[sp.kn1] = d;
+            let mut span_dirs: Vec<[f32; 3]> = Vec::with_capacity(spans.len());
+            for sp in &spans {
+                span_dirs.push(chord_dir(sp.k0, sp.k1));
             }
 
             for j in 0..num_knots {
@@ -1944,9 +1864,16 @@ pub fn encode_bead_to_vectra_ir_splines_into(
 
                 if v_into[j] > 0.0 && v_out_of[j] > 0.0 {
                     let t_j = knot_tangents[j];
-                    // CLAIM-364: direct slot lookup (see the fill pass above).
-                    let d_in = knot_dir_in[j];
-                    let d_out = knot_dir_out[j];
+                    let mut d_in = [0.0f32; 3];
+                    let mut d_out = [0.0f32; 3];
+                    for (si, s) in spans.iter().enumerate() {
+                        if s.kn1 == j {
+                            d_in = span_dirs[si];
+                        }
+                        if s.kn0 == j {
+                            d_out = span_dirs[si];
+                        }
+                    }
                     let c_in = d_in[0] * t_j[0] + d_in[1] * t_j[1] + d_in[2] * t_j[2];
                     let c_out = d_out[0] * t_j[0] + d_out[1] * t_j[1] + d_out[2] * t_j[2];
                     if c_in < KNOT_FULL_STOP_COS || c_out < KNOT_FULL_STOP_COS {
@@ -1972,13 +1899,20 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                 };
 
                 let t_seam = knot_tangents[0];
-                // CLAIM-364: kn0 (hence kn1 = kn0 + 1) is strictly increasing
-                // across spans, so the old scan's have_in/have_out reduce to a
-                // last/first check and d_in/d_out to direct slot lookups.
-                let d_in = knot_dir_in[last];
-                let d_out = knot_dir_out[0];
-                let have_in = spans.last().map_or(false, |s| s.kn1 == last);
-                let have_out = spans.first().map_or(false, |s| s.kn0 == 0);
+                let mut d_in = [0.0f32; 3];
+                let mut d_out = [0.0f32; 3];
+                let mut have_in = false;
+                let mut have_out = false;
+                for (si, s) in spans.iter().enumerate() {
+                    if s.kn1 == last {
+                        d_in = span_dirs[si];
+                        have_in = true;
+                    }
+                    if s.kn0 == 0 {
+                        d_out = span_dirs[si];
+                        have_out = true;
+                    }
+                }
                 if have_in && have_out {
                     let c_in = d_in[0] * t_seam[0] + d_in[1] * t_seam[1] + d_in[2] * t_seam[2];
                     let c_out = d_out[0] * t_seam[0] + d_out[1] * t_seam[1] + d_out[2] * t_seam[2];
@@ -1993,7 +1927,7 @@ pub fn encode_bead_to_vectra_ir_splines_into(
             }
 
             // Pass C: quintic Hermite compilation with matched junction velocities.
-            for sp in spans.iter() {
+            for sp in &spans {
                 let v0: BeadVertex = bead.vertices[sp.k0];
                 let v1: BeadVertex = bead.vertices[sp.k1];
 
@@ -2092,11 +2026,16 @@ pub fn encode_bead_to_vectra_ir_splines_into(
                     crc32c: 0,
                 };
                 pkt.seal();
-                out.push(pkt);
+                packets.push(pkt);
             }
-            return;
+            return packets;
         }
     }
+
+    // `coalesce_bead_knots_adaptive` always yields at least the two terminal knots for
+    // any n >= 2, so the planned knot path above compiles every reachable bead. A
+    // degenerate bead that somehow coalesces to fewer than two knots emits no packets.
+    packets
 }
 
 #[cfg(test)]

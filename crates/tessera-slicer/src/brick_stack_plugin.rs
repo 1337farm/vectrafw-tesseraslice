@@ -56,44 +56,22 @@ impl BrickStackPerimeterPass {
     /// Executes the Brick Stacking pass across all entities in `SliceWorld`
     /// (Technical White Paper Section 9, Module 5).
     pub fn run_pass(&self, world: &mut SliceWorld) {
-        // CLAIM-349: perimeter ids are allocated in layer order (spawn happens
-        // inside the per-layer loop), so BTreeMap iteration is non-decreasing in
-        // layer_index; once an entry's layer exceeds current_layer, every later
-        // entry fails the current-layer filter too — break, preserving the
-        // collected vec's order exactly.
-        let mut target_entities: Vec<(EntityId, PerimeterLoopComponent)> = Vec::new();
-        for (id, meta) in &world.perimeters {
-            if let Some(cur) = self.current_layer {
-                if meta.layer_index > cur {
-                    break;
+        let target_entities: Vec<(EntityId, PerimeterLoopComponent)> = world
+            .perimeters
+            .iter()
+            .filter(|(_, meta)| {
+                if let Some(cur) = self.current_layer {
+                    if meta.layer_index != cur {
+                        return false;
+                    }
                 }
-                if meta.layer_index != cur {
-                    continue;
-                }
-            }
-            if meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128 {
-                target_entities.push((*id, meta.clone()));
-            }
-        }
+                meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128
+            })
+            .map(|(id, meta)| (*id, meta.clone()))
+            .collect();
 
         let mut ring_lookup: BTreeMap<(u32, u32, u32), Vec<EntityId>> = BTreeMap::new();
-        // CLAIM-348: every lookup below uses a key whose layer component is the
-        // target entity's `meta.layer_index`, and target entities are already
-        // filtered to `current_layer` when it is set. So when `current_layer`
-        // is Some, entries of other layers are never queried — skipping them
-        // here yields identical lookup results (bit-identical constraints)
-        // while making the build O(current-layer perimeters) instead of
-        // O(whole sliding window) per layer.
         for (id, meta) in &world.perimeters {
-            if let Some(cur) = self.current_layer {
-                // CLAIM-349: same layer-ordered early break as target_entities.
-                if meta.layer_index > cur {
-                    break;
-                }
-                if meta.layer_index != cur {
-                    continue;
-                }
-            }
             ring_lookup
                 .entry((meta.island_id, meta.layer_index, meta.concentric_ring_index))
                 .or_default()
@@ -102,21 +80,11 @@ impl BrickStackPerimeterPass {
         // LEAN: membership set of existing constraint edges so the per-entity
         // "already constrained?" checks are O(1) instead of O(E) scans. The Vec
         // push order is untouched, so topological output is byte-identical.
-        // CLAIM-349: every membership query below uses a pair containing a
-        // current-layer entity id or a freshly spawned id; fresh ids appear in
-        // no pre-existing edge (ids are strictly monotonic), so keeping only
-        // edges that touch the current layer preserves every query result.
-        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> =
-            alloc::collections::BTreeSet::new();
-        for c in &world.order_constraints {
-            if let Some(cur) = self.current_layer {
-                let layer_of = |id: EntityId| world.perimeters.get(&id).map(|m| m.layer_index);
-                if layer_of(c.predecessor) != Some(cur) && layer_of(c.successor) != Some(cur) {
-                    continue;
-                }
-            }
-            constraint_set.insert((c.predecessor, c.successor));
-        }
+        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> = world
+            .order_constraints
+            .iter()
+            .map(|c| (c.predecessor, c.successor))
+            .collect();
 
         for (entity_id, meta) in target_entities {
             let mut terminal_straddle_id: Option<EntityId> = None;
@@ -289,10 +257,6 @@ impl BrickStackPerimeterPass {
 
         for (id, meta) in &world.perimeters {
             if let Some(cur) = self.current_layer {
-                // CLAIM-349: layer-ordered early break (see run_pass).
-                if meta.layer_index > cur {
-                    break;
-                }
                 if meta.layer_index != cur {
                     continue;
                 }

@@ -456,23 +456,18 @@ impl VariableWidthWallPass {
     pub fn run_pass(&self, world: &mut SliceWorld) -> usize {
         let mut modulated_count = 0usize;
 
-        // CLAIM-371: iterate the perimeter map directly instead of collecting
-        // every key into a fresh Vec each layer (O(total perimeters) alloc +
-        // two BTreeMap lookups per id per layer). BTreeMap iteration order is
-        // the same ascending-id order as the collected keys, and the layer
-        // filter + clamp body below are unchanged, so the same beads are
-        // mutated in the same order with the same values — bit-identical world,
-        // identical modulated_count. Disjoint field borrows make the single
-        // beads.get_mut per visited id legal while iterating perimeters.
-        let perimeters = &world.perimeters;
-        let beads = &mut world.beads;
-        for (&id, meta) in perimeters.iter() {
+        let perimeter_ids: Vec<crate::ecs_world::EntityId> =
+            world.perimeters.keys().copied().collect();
+
+        for id in perimeter_ids {
             if let Some(cur) = self.current_layer {
-                if meta.layer_index != cur {
-                    continue;
+                if let Some(meta) = world.perimeters.get(&id) {
+                    if meta.layer_index != cur {
+                        continue;
+                    }
                 }
             }
-            if let Some(bead) = beads.get_mut(&id) {
+            if let Some(bead) = world.beads.get_mut(&id) {
                 if bead.role_tag.starts_with("Perimeter::") && bead.vertices.len() >= 2 {
                     let mut modified = false;
                     for v in &mut bead.vertices {
@@ -897,59 +892,5 @@ mod tests {
         assert_eq!(world.beads[&non_perim].vertices[0].width_mm, 0.10);
         // Single-vertex bead untouched
         assert_eq!(world.beads[&single].vertices[0].width_mm, 0.10);
-    }
-
-    #[test]
-    fn test_run_pass_layer_filter_matches_collect_semantics() {
-        // CLAIM-371: with a current layer set, only that layer's perimeter
-        // beads are clamped — the same set (and count) the old
-        // keys().copied().collect() + per-id get() loop visited.
-        let mut world = SliceWorld::new();
-        let mk = |width_mm: f64| ExtrusionBeadComponent {
-            vertices: vec![
-                BeadVertex {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.2,
-                    width_mm,
-                    height_mm: 0.2,
-                },
-                BeadVertex {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.2,
-                    width_mm,
-                    height_mm: 0.2,
-                },
-            ],
-            is_closed_loop: false,
-            role_tag: "Perimeter::Outer",
-        };
-        let l0_a = world.spawn_perimeter(meta(0, 0), mk(0.10));
-        let l0_b = world.spawn_perimeter(meta(0, 1), mk(0.90));
-        let l1_a = world.spawn_perimeter(meta(1, 0), mk(0.10));
-        let l1_b = world.spawn_perimeter(meta(1, 1), mk(0.10));
-        let l2_a = world.spawn_perimeter(meta(2, 0), mk(0.90));
-
-        let pass = VariableWidthWallPass::with_layer(1);
-        let count = pass.run_pass(&mut world);
-        // Only l1_a and l1_b belong to layer 1; both are anomalous (0.10 < min).
-        assert_eq!(count, 2);
-        assert_eq!(world.beads[&l1_a].vertices[0].width_mm, pass.min_width_mm);
-        assert_eq!(world.beads[&l1_b].vertices[0].width_mm, pass.min_width_mm);
-        // Other layers untouched by the layer-1 pass.
-        assert_eq!(world.beads[&l0_a].vertices[0].width_mm, 0.10);
-        assert_eq!(world.beads[&l0_b].vertices[0].width_mm, 0.90);
-        assert_eq!(world.beads[&l2_a].vertices[0].width_mm, 0.90);
-
-        // No current layer: every perimeter bead is visited (old semantics).
-        let pass_all = VariableWidthWallPass::with_layer(0);
-        let _ = pass_all; // with_layer(Some(0)) would filter to layer 0 only
-        let pass_none = VariableWidthWallPass::new_default();
-        let count = pass_none.run_pass(&mut world);
-        assert_eq!(count, 3); // l0_a, l0_b, l2_a (l1_* already clamped to min, not > max)
-        assert_eq!(world.beads[&l0_a].vertices[0].width_mm, pass_none.min_width_mm);
-        assert_eq!(world.beads[&l0_b].vertices[0].width_mm, pass_none.max_width_mm);
-        assert_eq!(world.beads[&l2_a].vertices[0].width_mm, pass_none.max_width_mm);
     }
 }

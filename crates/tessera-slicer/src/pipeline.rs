@@ -31,11 +31,11 @@ use crate::ingest_vault::{IngestVault, QuantizedTriangleMicron};
 use crate::intent_solver::{IntentVector, MultiObjectiveIntentSolver, SynthesizedSliceProfile};
 use crate::ironing::{IroningConfig, IroningPass};
 use crate::island_schedule::{
-    build_island_schedule_for_layer, is_pre_key, nearest_neighbour_order, schedule_key_indexed,
+    build_island_schedule_for_layer, is_pre_key, nearest_neighbour_order, schedule_key,
     IslandLocator,
 };
 use crate::mesh_slicer::{
-    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines_into, intersect_triangle_at_z,
+    chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
 use crate::overhang_support::OverhangSupportPass;
@@ -47,9 +47,7 @@ use crate::polygon_clipper::{
 use crate::purge_ooze::PurgeAndAntiOozePass;
 use crate::scarf_seam::ScarfJointSeamPass;
 use crate::seam_placement::{select_seam_index, SeamPolicy};
-use crate::solid_layers::{
-    combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass, SolidRegionClassifier,
-};
+use crate::solid_layers::{combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
 use alloc::collections::BTreeMap;
@@ -746,17 +744,6 @@ impl ParityIndex {
     /// Parity is order-independent (XOR), so counting crossings per contour
     /// equals `point_in_polygon_vertices` exactly.
     fn any_contains(&self, p: [f64; 2]) -> bool {
-        // CLAIM-353: delegate via a fresh Vec so every other caller (and the
-        // frozen oracle below) keeps the exact original behavior.
-        let mut counts: Vec<(u32, usize)> = Vec::new();
-        self.any_contains_scratch(p, &mut counts)
-    }
-
-    /// CLAIM-353: scratch-taking core of `any_contains`. The ring-0 overhang
-    /// gate calls this once per ring-0 edge; reusing one Vec (clear()ed per
-    /// call, same push/find order) returns the bit-identical parity result
-    /// without a per-edge allocation.
-    fn any_contains_scratch(&self, p: [f64; 2], counts: &mut Vec<(u32, usize)>) -> bool {
         if self.band_off.is_empty() {
             return false;
         }
@@ -765,7 +752,7 @@ impl ParityIndex {
         let band = floor_to_isize((py - self.min_y) / self.band_h).clamp(0, last) as usize;
         // Per-contour crossing counts; a band holds few edges, so a linear
         // assoc list beats a hash map here.
-        counts.clear();
+        let mut counts: Vec<(u32, usize)> = Vec::new();
         let band_slice =
             &self.band_idx[self.band_off[band] as usize..self.band_off[band + 1] as usize];
         for &idx in band_slice {
@@ -1033,27 +1020,13 @@ impl<'a> SolidRegion<'a> {
         if clearance_mm > self.parity.pad {
             return bead_inside_solid_with_bounds(bead, self.contours, &self.bounds, clearance_mm);
         }
-        // CLAIM-363: vertex w[i+1] is queried as `b` in window i and again as
-        // `a` in window i+1, but clearly_outside_solid is a pure function of
-        // the point — keep the previous window's b-result in a one-slot cache
-        // and reuse it as this window's a-result (None on the degenerate skip,
-        // where the original recomputed). The short-circuit order changes, but
-        // the boolean result is identical: same pure queries, same values.
-        let mut cached_b: Option<bool> = None;
         for w in bead.vertices.windows(2) {
             let (a, b) = (w[0], w[1]);
             if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
-                cached_b = None;
                 continue;
             }
-            let a_out = match cached_b {
-                Some(v) => v,
-                None => self.parity.clearly_outside_solid([a.x, a.y], clearance_mm),
-            };
-            let b_out = self.parity.clearly_outside_solid([b.x, b.y], clearance_mm);
-            cached_b = Some(b_out);
-            if a_out
-                || b_out
+            if self.parity.clearly_outside_solid([a.x, a.y], clearance_mm)
+                || self.parity.clearly_outside_solid([b.x, b.y], clearance_mm)
                 || self
                     .parity
                     .clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)], clearance_mm)
@@ -1087,14 +1060,10 @@ impl<'a> SolidRegion<'a> {
     }
 
     /// Parameters in `0..1` where segment `a`–`b` crosses a contour edge.
-    /// CLAIM-359: scratch-taking core; `ts` is clear()ed then refilled in the
-    /// same push order as the old fresh-Vec build, so the sorted/deduped
-    /// result is bit-identical.
-    fn boundary_parameters_into(&self, a: [f64; 2], b: [f64; 2], ts: &mut Vec<f64>) {
-        ts.clear();
+    fn boundary_parameters(&self, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
         let grid = &self.grid;
         if grid.band_off.is_empty() {
-            return;
+            return Vec::new();
         }
         let lo_y = a[1].min(b[1]);
         let hi_y = a[1].max(b[1]);
@@ -1102,12 +1071,13 @@ impl<'a> SolidRegion<'a> {
         let last_band = grid.band_off.len() as isize - 2;
         let last = floor_to_isize((hi_y - grid.min_y) / grid.band_h).min(last_band);
         if first > last {
-            return;
+            return Vec::new();
         }
         let seg_min_x = a[0].min(b[0]) - 1e-6;
         let seg_max_x = a[0].max(b[0]) + 1e-6;
         let seg_min_y = a[1].min(b[1]) - 1e-6;
         let seg_max_y = a[1].max(b[1]) + 1e-6;
+        let mut ts = Vec::new();
         for band in first..=last {
             let band = band as usize;
             for &idx in
@@ -1126,6 +1096,7 @@ impl<'a> SolidRegion<'a> {
                 }
             }
         }
+        ts
     }
 }
 
@@ -1198,23 +1169,15 @@ fn bead_inside_solid_with_bounds(
         });
         !near_boundary
     };
-    // CLAIM-363: same shared-vertex cache as the ParityIndex method above —
-    // the closure is a pure function of the point, so the previous window's
-    // b-result is reused as the next window's a-result.
-    let mut cached_b: Option<bool> = None;
     for w in bead.vertices.windows(2) {
         let (a, b) = (w[0], w[1]);
         if (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 {
-            cached_b = None;
             continue;
         }
-        let a_out = match cached_b {
-            Some(v) => v,
-            None => clearly_outside_solid([a.x, a.y]),
-        };
-        let b_out = clearly_outside_solid([b.x, b.y]);
-        cached_b = Some(b_out);
-        if a_out || b_out || clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)]) {
+        if clearly_outside_solid([a.x, a.y])
+            || clearly_outside_solid([b.x, b.y])
+            || clearly_outside_solid([0.5 * (a.x + b.x), 0.5 * (a.y + b.y)])
+        {
             return false;
         }
     }
@@ -1260,10 +1223,8 @@ pub(crate) fn clip_segment_exact(
     b: BeadVertex,
     region: &SolidRegion<'_>,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
-    ts: &mut Vec<f64>,
 ) {
-    // CLAIM-359: caller-owned scratch, clear()ed per segment.
-    region.boundary_parameters_into([a.x, a.y], [b.x, b.y], ts);
+    let mut ts = region.boundary_parameters([a.x, a.y], [b.x, b.y]);
     if ts.is_empty() {
         let mid = interpolate_vertex(&a, &b, 0.5);
         if region.contains([mid.x, mid.y], false) {
@@ -1313,12 +1274,11 @@ fn clip_segment_to_solid(
     honour_band: bool,
     depth: u8,
     out: &mut Vec<(BeadVertex, BeadVertex)>,
-    ts: &mut Vec<f64>,
 ) {
     if honour_band {
         clip_segment_to_solid_sampled(a, b, region, honour_band, depth, out);
     } else {
-        clip_segment_exact(a, b, region, out, ts);
+        clip_segment_exact(a, b, region, out);
     }
 }
 
@@ -1355,133 +1315,22 @@ fn clip_segment_to_solid_sampled(
     clip_segment_to_solid_sampled(mid, b, region, honour_band, depth + 1, out);
 }
 
-/// CLAIM-368: reusable scratch for `clip_bead_with_region_into` and the wall
-/// spawn loops. `polylines`/`current`/`pieces`/`ts` mirror the per-call Vecs of
-/// the old `clip_bead_with_region`; `final_pieces`/`related` mirror the per-bead
-/// Vecs in `clip_layer_beads_to_solid`. Every buffer is clear()ed before refill
-/// in the same push order and consumed via `drain(..)` (same item order as
-/// `into_iter()`), so every read sees bit-identical contents.
-pub(crate) struct ClipBeadScratch {
-    polylines: Vec<Vec<BeadVertex>>,
-    current: Vec<BeadVertex>,
-    pieces: Vec<(BeadVertex, BeadVertex)>,
-    ts: Vec<f64>,
-    final_pieces: Vec<ExtrusionBeadComponent>,
-    related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)>,
-}
-
-impl ClipBeadScratch {
-    fn new() -> Self {
-        Self {
-            polylines: Vec::new(),
-            current: Vec::new(),
-            pieces: Vec::new(),
-            ts: Vec::new(),
-            final_pieces: Vec::new(),
-            related: Vec::new(),
-        }
-    }
-}
-
 fn clip_bead_with_region(
     bead: &ExtrusionBeadComponent,
     region: &SolidRegion<'_>,
 ) -> Vec<ExtrusionBeadComponent> {
-    // CLAIM-368: fresh scratch per call (tests + frozen ref oracle); the hot
-    // spawn/clip loops share one scratch via clip_bead_with_region_into.
-    let mut scratch = ClipBeadScratch::new();
-    clip_bead_with_region_into(bead, region, &mut scratch)
-}
-
-/// CLAIM-368: scratch-threaded twin of `clip_bead_with_region`. The body below
-/// is the old per-call version with `polylines`/`current`/`pieces`/`ts`
-/// destructured from the caller's scratch and clear()ed exactly where the old
-/// code constructed them fresh (per-segment `pieces.clear()` and the
-/// `boundary_parameters_into` ts clear are unchanged), so every read sees
-/// bit-identical contents; the final consume uses `drain(..)`, which yields
-/// the same items in the same order as `into_iter()`.
-// CLAIM-381: kept as the borrow finisher for the unit tests
-// (clip_bead_with_region_scratch_reuse_matches_fresh pins owned == borrow);
-// clip_layer_beads_to_solid now calls clip_polylines_into directly.
-#[cfg_attr(not(test), allow(dead_code))]
-fn clip_bead_with_region_into(
-    bead: &ExtrusionBeadComponent,
-    region: &SolidRegion<'_>,
-    scratch: &mut ClipBeadScratch,
-) -> Vec<ExtrusionBeadComponent> {
-    if bead.vertices.len() < 2 {
-        return Vec::new();
-    }
-    let changed = clip_polylines_into(bead, region, scratch);
-    if !changed {
-        // Nothing crossed a boundary: return the original bead untouched so a
-        // closed wall loop stays closed and keeps its exact vertex count.
-        return alloc::vec![bead.clone()];
-    }
-    let role_tag = bead.role_tag;
-    core::mem::take(&mut scratch.polylines)
-        .into_iter()
-        .filter(|v| v.len() >= 2)
-        .map(|vertices| ExtrusionBeadComponent {
-            vertices,
-            is_closed_loop: false,
-            role_tag,
-        })
-        .collect()
-}
-
-/// CLAIM-372: owned twin of [`clip_bead_with_region_into`] — same output values,
-/// but the unchanged path moves the bead instead of cloning it, so the wall
-/// spawn loops (which own the bead) skip one O(n) clone per unchanged ring.
-fn clip_bead_with_region_owned(
-    bead: ExtrusionBeadComponent,
-    region: &SolidRegion<'_>,
-    scratch: &mut ClipBeadScratch,
-) -> Vec<ExtrusionBeadComponent> {
-    if bead.vertices.len() < 2 {
-        return Vec::new();
-    }
-    let changed = clip_polylines_into(&bead, region, scratch);
-    if !changed {
-        return alloc::vec![bead];
-    }
-    let role_tag = bead.role_tag;
-    core::mem::take(&mut scratch.polylines)
-        .into_iter()
-        .filter(|v| v.len() >= 2)
-        .map(|vertices| ExtrusionBeadComponent {
-            vertices,
-            is_closed_loop: false,
-            role_tag,
-        })
-        .collect()
-}
-
-/// CLAIM-372: shared core of the two finishers above — the old
-/// `clip_bead_with_region_into` body up to the `changed` flag. Fills
-/// `scratch.polylines` (clear()ed first, same push order as before) and
-/// returns whether any segment crossed a boundary.
-fn clip_polylines_into(
-    bead: &ExtrusionBeadComponent,
-    region: &SolidRegion<'_>,
-    scratch: &mut ClipBeadScratch,
-) -> bool {
-    let ClipBeadScratch {
-        polylines,
-        current,
-        pieces,
-        ts,
-        ..
-    } = scratch;
     let n = bead.vertices.len();
+    if n < 2 {
+        return Vec::new();
+    }
     let seg_count = if bead.is_closed_loop { n } else { n - 1 };
     // Only void-boundary wall loops need the boundary band: they can sit exactly on
     // a void contour (the single-ring fallback), where the even-odd test alone is
     // ambiguous. Skin, infill and the offset wall rings are clearly inside material.
     let honour_band = bead.role_tag.starts_with("Perimeter::Hole");
     let mut changed = false;
-    polylines.clear();
-    current.clear();
+    let mut polylines: Vec<Vec<BeadVertex>> = Vec::new();
+    let mut current: Vec<BeadVertex> = Vec::new();
 
     for i in 0..seg_count {
         let a = bead.vertices[i];
@@ -1490,18 +1339,18 @@ fn clip_polylines_into(
             continue;
         }
 
-        pieces.clear();
-        clip_segment_to_solid(a, b, region, honour_band, 0, pieces, ts);
+        let mut pieces = Vec::new();
+        clip_segment_to_solid(a, b, region, honour_band, 0, &mut pieces);
         if pieces.len() != 1 || pieces[0].0 != a || pieces[0].1 != b {
             changed = true;
         }
 
-        for &(p, q) in pieces.iter() {
+        for (p, q) in pieces {
             if let Some(last) = current.last() {
                 let gap_sq = (last.x - p.x) * (last.x - p.x) + (last.y - p.y) * (last.y - p.y);
                 if gap_sq > 1e-8 {
                     if current.len() >= 2 {
-                        polylines.push(core::mem::take(current));
+                        polylines.push(core::mem::take(&mut current));
                     } else {
                         current.clear();
                     }
@@ -1517,11 +1366,25 @@ fn clip_polylines_into(
         }
     }
 
-    if current.len() >= 2 {
-        polylines.push(core::mem::take(current));
+    if !changed {
+        // Nothing crossed a boundary: return the original bead untouched so a
+        // closed wall loop stays closed and keeps its exact vertex count.
+        return alloc::vec![bead.clone()];
     }
 
-    changed
+    if current.len() >= 2 {
+        polylines.push(current);
+    }
+
+    polylines
+        .into_iter()
+        .filter(|v| v.len() >= 2)
+        .map(|vertices| ExtrusionBeadComponent {
+            vertices,
+            is_closed_loop: false,
+            role_tag: bead.role_tag,
+        })
+        .collect()
 }
 
 /// Clips a bead's polyline to the solid cross-section, returning one or more open
@@ -1894,30 +1757,12 @@ impl TesseraStreamingPipeline {
         bead: ExtrusionBeadComponent,
         region: &SolidRegion<'_>,
     ) -> bool {
-        // CLAIM-368: fresh scratch; the hot spawn loops use the _into twin
-        // with one scratch shared across all beads of the loop.
-        let mut scratch = ClipBeadScratch::new();
-        Self::spawn_wall_bead_clipped_to_solid_into(world, meta, bead, region, &mut scratch)
-    }
-
-    /// CLAIM-368: scratch-threaded twin of `spawn_wall_bead_clipped_to_solid`;
-    /// the body is unchanged except the clip routes through the caller's
-    /// scratch via `clip_bead_with_region_into`.
-    fn spawn_wall_bead_clipped_to_solid_into(
-        world: &mut SliceWorld,
-        meta: PerimeterLoopComponent,
-        bead: ExtrusionBeadComponent,
-        region: &SolidRegion<'_>,
-        scratch: &mut ClipBeadScratch,
-    ) -> bool {
         crate::lean_profile::stage(crate::lean_profile::Stage::BeadClip, || {
             if generating_pass_role_exempt(bead.role_tag) {
                 world.spawn_perimeter(meta, bead);
                 return true;
             }
-            // CLAIM-372: the bead is owned here, so the owned clip variant
-            // avoids the !changed clone (same output values).
-            let pieces = clip_bead_with_region_owned(bead, region, scratch);
+            let pieces = clip_bead_with_region(&bead, region);
             if pieces.is_empty() {
                 return false;
             }
@@ -1946,8 +1791,6 @@ impl TesseraStreamingPipeline {
         // Wall-preserving spawn clips rings crossing voids to their solid
         // arcs instead of dropping them whole (wall_solid_bond Fix B).
         let wall_clip_region = SolidRegion::with_nesting(contours, &depths);
-        // CLAIM-368: one clip scratch shared across every ring of every contour.
-        let mut clip_scratch = ClipBeadScratch::new();
 
         for (island_idx, contour) in contours.iter().enumerate() {
             for ring in 0..self.profile.perimeter_count {
@@ -2017,7 +1860,7 @@ impl TesseraStreamingPipeline {
                             "Perimeter::Inner"
                         },
                     };
-                    if Self::spawn_wall_bead_clipped_to_solid_into(
+                    if Self::spawn_wall_bead_clipped_to_solid(
                         &mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
@@ -2028,7 +1871,6 @@ impl TesseraStreamingPipeline {
                         },
                         bead,
                         &wall_clip_region,
-                        &mut clip_scratch,
                     ) {
                         spawned += 1;
                     }
@@ -2080,16 +1922,13 @@ impl TesseraStreamingPipeline {
         // over `PrintOrderConstraint` edges (with ascending Z elevation tie-breaking).
         let layer_entities =
             crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
-                // CLAIM-350: layer-ascending early break (see clip fn).
-                let mut raw_layer_entities: Vec<EntityId> = Vec::new();
-                for (id, m) in &self.world.perimeters {
-                    if m.layer_index > layer_index {
-                        break;
-                    }
-                    if m.layer_index == layer_index {
-                        raw_layer_entities.push(*id);
-                    }
-                }
+                let raw_layer_entities: Vec<EntityId> = self
+                    .world
+                    .perimeters
+                    .iter()
+                    .filter(|(_, m)| m.layer_index == layer_index)
+                    .map(|(id, _)| *id)
+                    .collect();
                 self.world.topological_sort_entities(&raw_layer_entities)
             });
 
@@ -2111,30 +1950,23 @@ impl TesseraStreamingPipeline {
                 if group.is_empty() {
                     continue;
                 }
-                // CLAIM-385: order-only planner (only ordered_beads are consumed).
-                let ordered = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
-                    planner.plan_layer_travel_order_only_from(group, &[], self.last_layer_exit_xy)
+                let report = crate::lean_profile::stage(crate::lean_profile::Stage::Travel, || {
+                    planner.plan_layer_travel_owned_from(group, &[], self.last_layer_exit_xy)
                 });
-                // CLAIM-355: one encoder scratch for the whole bead loop —
-                // clear()+refill per bead, identical packets, no per-bead allocs.
-                let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
-                let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
-                for bead in ordered {
+                for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                    seg_pkts.clear();
-                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                        encode_bead_to_vectra_ir_splines_into(
-                            &bead,
-                            feedrate_mm_s,
-                            layer_temp_c,
-                            layer_fan_pwm,
-                            &mut self.cumulative_extruder_mm,
-                            &mut enc_scratch,
-                            &mut seg_pkts,
-                        )
-                    });
+                    let mut seg_pkts =
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            encode_bead_to_vectra_ir_splines(
+                                &bead,
+                                feedrate_mm_s,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                            )
+                        });
                     packets.append(&mut seg_pkts);
                     self.last_ordered_layer_beads.push(bead);
                 }
@@ -2150,29 +1982,22 @@ impl TesseraStreamingPipeline {
                     }
                     groups
                 });
-            // CLAIM-355: one encoder scratch for the whole group loop.
-            let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
-            let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
             for id in groups.into_iter().flatten() {
                 if let Some(bead) = self.world.beads.get(&id) {
                     self.last_ordered_layer_beads.push(bead.clone());
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
-                    // CLAIM-355: scratch hoisted out of the bead loop (declared
-                    // at the loop head below); clear+refill per bead.
-                    seg_pkts.clear();
-                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                        encode_bead_to_vectra_ir_splines_into(
-                            bead,
-                            feedrate_mm_s,
-                            layer_temp_c,
-                            layer_fan_pwm,
-                            &mut self.cumulative_extruder_mm,
-                            &mut enc_scratch,
-                            &mut seg_pkts,
-                        )
-                    });
+                    let mut seg_pkts =
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            encode_bead_to_vectra_ir_splines(
+                                bead,
+                                feedrate_mm_s,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                            )
+                        });
                     packets.append(&mut seg_pkts);
                 }
             }
@@ -2217,22 +2042,13 @@ impl TesseraStreamingPipeline {
         // Centre-line precision gate: 0.2 mm numerical + 0.21 mm half-bead = 0.41 mm XY clamp
         const CLAMP_TOL_MM: f64 = 0.41;
 
-        // CLAIM-350: ids are monotonic in layer order, so iteration is
-        // layer-ascending; break once past layer_index — every later entry
-        // fails the == filter anyway (bit-identical id list).
-        let mut ids: Vec<EntityId> = Vec::new();
-        for (id, m) in &self.world.perimeters {
-            if m.layer_index > layer_index {
-                break;
-            }
-            if m.layer_index == layer_index {
-                ids.push(*id);
-            }
-        }
-
-        // CLAIM-368: one clip scratch for the whole layer's clip loop
-        // (final_pieces + related included).
-        let mut clip_scratch = ClipBeadScratch::new();
+        let ids: Vec<EntityId> = self
+            .world
+            .perimeters
+            .iter()
+            .filter(|(_, m)| m.layer_index == layer_index)
+            .map(|(id, _)| *id)
+            .collect();
 
         for id in ids {
             // CLAIM-332: borrow the bead instead of cloning it up front. The
@@ -2316,38 +2132,8 @@ impl TesseraStreamingPipeline {
                 continue;
             }
 
-            // CLAIM-381: run the shared core directly instead of the borrow
-            // finisher. On !changed the old finisher returned
-            // alloc::vec![bead.clone()]; the clamp scan below would then see
-            // the identical vertices, and (when no clamp was needed) the
-            // write-back stored that clone over the identical stored bead — a
-            // no-op. So an unchanged, unclamped bead can skip the clone and the
-            // Vec allocation entirely; the world stays bit-identical.
-            let changed = clip_polylines_into(bead, region, &mut clip_scratch);
-            let pieces: Vec<ExtrusionBeadComponent> = if !changed {
-                let needs_clamp = bead.vertices.iter().any(|v| {
-                    v.x < cmin_x - CLAMP_TOL_MM
-                        || v.x > cmax_x + CLAMP_TOL_MM
-                        || v.y < cmin_y - CLAMP_TOL_MM
-                        || v.y > cmax_y + CLAMP_TOL_MM
-                });
-                if !needs_clamp {
-                    continue;
-                }
-                alloc::vec![bead.clone()]
-            } else {
-                // Same mapping the borrow finisher applied to scratch.polylines
-                // (mem::take == drain(..) item order, same len>=2 filter, same
-                // is_closed_loop: false on split pieces).
-                let p: Vec<ExtrusionBeadComponent> = core::mem::take(&mut clip_scratch.polylines)
-                    .into_iter()
-                    .filter(|v| v.len() >= 2)
-                    .map(|vertices| ExtrusionBeadComponent {
-                        vertices,
-                        is_closed_loop: false,
-                        role_tag: bead.role_tag,
-                    })
-                    .collect();
+            let pieces: Vec<ExtrusionBeadComponent> = {
+                let p = clip_bead_with_region(bead, region);
                 if p.is_empty() {
                     let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                         + core::mem::size_of::<ExtrusionBeadComponent>()
@@ -2364,9 +2150,7 @@ impl TesseraStreamingPipeline {
             // mesh cross-section bbox ± centre-line tolerance (0.41 mm XY).
             // This catches any wall offset drift or spline overshoot that slips
             // through the SolidRegion clip (BROKEN-004 defence-in-depth).
-            // CLAIM-368: final_pieces lives in the shared scratch; clear()ed
-            // per bead, same push order as the old fresh Vec.
-            clip_scratch.final_pieces.clear();
+            let mut final_pieces: Vec<ExtrusionBeadComponent> = Vec::new();
             for piece in pieces {
                 // CLAIM-332: scan first and allocate the clamped vertex Vec
                 // only when a vertex actually needs clamping; the old code
@@ -2413,16 +2197,16 @@ impl TesseraStreamingPipeline {
                         role_tag: piece.role_tag,
                     };
                     // For solid-clipped beads, re-clip to ensure still inside solid
-                    let re_pieces = clip_bead_with_region_into(&clamped, region, &mut clip_scratch);
+                    let re_pieces = clip_bead_with_region(&clamped, region);
                     if !re_pieces.is_empty() {
-                        clip_scratch.final_pieces.extend(re_pieces);
+                        final_pieces.extend(re_pieces);
                     }
                 } else {
-                    clip_scratch.final_pieces.push(piece);
+                    final_pieces.push(piece);
                 }
             }
 
-            if clip_scratch.final_pieces.is_empty() {
+            if final_pieces.is_empty() {
                 let footprint = core::mem::size_of::<PerimeterLoopComponent>()
                     + core::mem::size_of::<ExtrusionBeadComponent>()
                     + bead_vlen * core::mem::size_of::<BeadVertex>();
@@ -2435,8 +2219,7 @@ impl TesseraStreamingPipeline {
             // CLAIM-332: consume `first` by move for the write-back (old code
             // did `first.clone()`), and fetch `meta` lazily — it is only
             // needed when split pieces are spawned.
-            // drain(..) yields the same items in the same order as into_iter().
-            let mut pieces_iter = clip_scratch.final_pieces.drain(..);
+            let mut pieces_iter = final_pieces.into_iter();
             if let Some(first) = pieces_iter.next() {
                 if let Some(target) = self.world.beads.get_mut(&id) {
                     *target = first;
@@ -2449,10 +2232,7 @@ impl TesseraStreamingPipeline {
                 if let Some(meta) = self.world.perimeters.get(&id).cloned() {
                     for piece in pieces_iter {
                         let new_id = self.world.spawn_perimeter(meta.clone(), piece);
-                        // CLAIM-368: related lives in the shared scratch;
-                        // clear + same filter_map order as the old collect().
-                        clip_scratch.related.clear();
-                        clip_scratch.related.extend(
+                        let related: Vec<(crate::ecs_world::EntityId, crate::ecs_world::EntityId)> =
                             self.world
                                 .order_constraints
                                 .iter()
@@ -2464,9 +2244,9 @@ impl TesseraStreamingPipeline {
                                     } else {
                                         None
                                     }
-                                }),
-                        );
-                        for (pred, succ) in clip_scratch.related.drain(..) {
+                                })
+                                .collect();
+                        for (pred, succ) in related {
                             self.world.add_constraint(pred, succ);
                         }
                     }
@@ -2640,26 +2420,6 @@ impl TesseraStreamingPipeline {
         // 1. Generate multi-wall concentric perimeter loops and innermost infill boundary
         let efc_solver = crate::adhesion::ElephantFootCompensator::new_robust_default();
         let efc_shrink_mm = efc_solver.compute_layer_shrink_mm(layer_index);
-
-        // CLAIM-370: the solid-region classifier is a pure function of the
-        // layer-level lookahead slices + layer_index, so build it once per
-        // layer (lazily, on first island that reaches the classifier branch)
-        // and share it across islands. The Some/Some branch's classifier
-        // borrows only the caller's 'a slice data — not self — so it can live
-        // across the island loop; the no-lookahead fallback borrows
-        // self.next_contours*/previous_contours* and stays per-island.
-        let mut shared_classifier: Option<SolidRegionClassifier<'a>> = None;
-        // CLAIM-370: default_above's condition reads only layer-level state
-        // (param + self fields never mutated inside this fn), so the
-        // contours.to_vec() happens once per layer instead of per island.
-        let default_above = if above_stack_slices.is_none()
-            && self.next_contours_stack.is_empty()
-            && self.next_contours.is_none()
-        {
-            Some([contours.to_vec()])
-        } else {
-            None
-        };
 
         for (island_idx, contour) in contours.iter().enumerate() {
             // Void contours only receive boundary walls, never skin or infill.
@@ -2839,8 +2599,6 @@ impl TesseraStreamingPipeline {
                 } else {
                     None
                 };
-                // CLAIM-368: one clip scratch shared across all rings of this layer.
-                let mut clip_scratch = ClipBeadScratch::new();
                 for (ring, poly) in rings {
                     // The brick pass (step 4) is the single Z authority: it
                     // staggers plain slab beads from (z_mm, h_mm) into chained
@@ -2873,30 +2631,26 @@ impl TesseraStreamingPipeline {
                         self.effective_width_for_role("Perimeter::Inner")
                     }) * flow_mult;
 
+                    let mut vertices_2d: Vec<[f64; 2]> = poly.vertices.clone();
                     // The seam is a policy choice, not a property of the contour:
                     // `seam_policy` decides which vertex the loop starts at.
-                    // CLAIM-354: no intermediate vertices_2d copy — the seam
-                    // rotation is applied directly in the mapping index below
-                    // (rotate_left(k) then map == map with index (i + k) % n),
-                    // so the emitted vertex sequence is identical minus one
-                    // O(n) clone per ring.
-                    let n2 = poly.vertices.len();
                     let seam_idx =
-                        select_seam_index(&poly.vertices, self.seam_policy, self.last_seam_xy);
-                    if ring == 0 && n2 > 0 {
-                        self.last_seam_xy = Some(poly.vertices[seam_idx % n2]);
+                        select_seam_index(&vertices_2d, self.seam_policy, self.last_seam_xy);
+                    if seam_idx > 0 {
+                        vertices_2d.rotate_left(seam_idx);
+                    }
+                    if ring == 0 && !vertices_2d.is_empty() {
+                        self.last_seam_xy = Some(vertices_2d[0]);
                     }
 
-                    let mut vertices: Vec<BeadVertex> = (0..n2)
-                        .map(|i| {
-                            let p = poly.vertices[(i + seam_idx) % n2];
-                            BeadVertex {
-                                x: p[0],
-                                y: p[1],
-                                z: z_perim,
-                                width_mm: wall_w,
-                                height_mm: h_perim,
-                            }
+                    let mut vertices: Vec<BeadVertex> = vertices_2d
+                        .iter()
+                        .map(|p| BeadVertex {
+                            x: p[0],
+                            y: p[1],
+                            z: z_perim,
+                            width_mm: wall_w,
+                            height_mm: h_perim,
                         })
                         .collect();
                     if let Some(&first) = vertices.first() {
@@ -2932,10 +2686,6 @@ impl TesseraStreamingPipeline {
                             let mut max_overhang_tier = 0usize;
                             let mut consecutive_len = 0.0f32;
                             let mut max_consecutive_len = 0.0f32;
-                            // CLAIM-353: per-edge counts scratch for
-                            // any_contains_scratch — clear()ed per edge, same
-                            // push/find order, bit-identical parity.
-                            let mut any_counts: Vec<(u32, usize)> = Vec::new();
 
                             for i in 0..n_pts {
                                 let p0 = poly.vertices[i];
@@ -2948,8 +2698,7 @@ impl TesseraStreamingPipeline {
                                 // / supported / above-threshold paths (identical f64,
                                 // computed later).
 
-                                let inside_prev =
-                                    prev_index.any_contains_scratch([mx, my], &mut any_counts);
+                                let inside_prev = prev_index.any_contains([mx, my]);
                                 if inside_prev {
                                     consecutive_len = 0.0;
                                     continue;
@@ -3037,36 +2786,12 @@ impl TesseraStreamingPipeline {
                         // LEAN: bead bboxes. Segments cannot properly intersect when their
                         // beads' bboxes are disjoint, so the O(seg x seg) test only runs on
                         // bbox overlap — identical collision decisions (exact prefilter).
-                        // CLAIM-352: same bbox as contour_bbox_mm over the
-                        // collected [x, y] map, but computed directly over
-                        // bead.vertices — identical min/max comparisons in the
-                        // same order, minus the O(n) Vec allocation per hole bead.
-                        let bead_bb = {
-                            let vs = &bead.vertices;
-                            if vs.is_empty() {
-                                None
-                            } else {
-                                let mut min_x = vs[0].x;
-                                let mut max_x = vs[0].x;
-                                let mut min_y = vs[0].y;
-                                let mut max_y = vs[0].y;
-                                for v in &vs[1..] {
-                                    if v.x < min_x {
-                                        min_x = v.x;
-                                    }
-                                    if v.x > max_x {
-                                        max_x = v.x;
-                                    }
-                                    if v.y < min_y {
-                                        min_y = v.y;
-                                    }
-                                    if v.y > max_y {
-                                        max_y = v.y;
-                                    }
-                                }
-                                Some([min_x, min_y, max_x, max_y])
-                            }
-                        };
+                        let bead_bb = crate::polygon_clipper::contour_bbox_mm(
+                            &crate::mesh_slicer::PolygonContour2D {
+                                vertices: bead.vertices.iter().map(|v| [v.x, v.y]).collect(),
+                                signed_area_mm2: 0.0,
+                            },
+                        );
                         // CLAIM-331: scan the per-layer cache (ascending id
                         // order, same predicate) instead of all world perimeters.
                         for &(id, isl, ex_bb) in &hole_gate_cache {
@@ -3150,10 +2875,6 @@ impl TesseraStreamingPipeline {
 
                                 let mut fb_collides = false;
                                 for (id, m) in &self.world.perimeters {
-                                    // CLAIM-350: layer-ascending early break.
-                                    if m.layer_index > layer_index {
-                                        break;
-                                    }
                                     if m.layer_index == layer_index && m.concentric_ring_index < 128
                                     {
                                         if let Some(existing) = self.world.beads.get(id) {
@@ -3209,7 +2930,7 @@ impl TesseraStreamingPipeline {
                     // arcs (Fix B), so the wall next to the solid always exists.
                     // Inner walls (ring > 0) clip against inner_wall_clip_region to avoid
                     // colliding into hole perimeter walls.
-                    Self::spawn_wall_bead_clipped_to_solid_into(
+                    Self::spawn_wall_bead_clipped_to_solid(
                         &mut self.world,
                         PerimeterLoopComponent {
                             island_id: island_idx as u32,
@@ -3220,7 +2941,6 @@ impl TesseraStreamingPipeline {
                         },
                         bead,
                         &wall_clip_region,
-                        &mut clip_scratch,
                     );
                 }
             });
@@ -3316,89 +3036,77 @@ impl TesseraStreamingPipeline {
                                             ))
                                         },
                                     );
-                                    // CLAIM-370: the per-island default_above is now the
-                                    // layer-level hoist above; the classifier itself is
-                                    // built lazily once per layer on the Some/Some lookahead
-                                    // path (pure in above_s/below_s/layer_index) and reused
-                                    // across islands; the no-lookahead fallback keeps the
-                                    // per-island owned build because it borrows self fields.
-                                    let owned_classifier;
-                                    let classifier: &SolidRegionClassifier<'_> =
-                                        if let (Some(above_s), Some(below_s)) =
-                                            (above_stack_slices, below_stack_slices)
-                                        {
-                                            if above_s.is_empty()
-                                                && !is_top_layer
-                                                && !is_bottom_layer
-                                                && self.profile.solid_layers_top > 0
+                                    let default_above = if above_stack_slices.is_none()
+                                        && self.next_contours_stack.is_empty()
+                                        && self.next_contours.is_none()
+                                    {
+                                        Some([contours.to_vec()])
+                                    } else {
+                                        None
+                                    };
+                                    let classifier = crate::lean_profile::stage(
+                                        crate::lean_profile::Stage::SolidClassifierBuild,
+                                        || {
+                                            if let (Some(above_s), Some(below_s)) =
+                                                (above_stack_slices, below_stack_slices)
                                             {
-                                                self.fallback_lookahead_used = true;
-                                            }
-                                            if shared_classifier.is_none() {
-                                                shared_classifier = Some(
-                                                    crate::lean_profile::stage(
-                                                        crate::lean_profile::Stage::SolidClassifierBuild,
-                                                        || {
-                                                            solid_pass
-                                                                .build_classifier_from_slices(
-                                                                    above_s,
-                                                                    below_s,
-                                                                    layer_index,
-                                                                )
-                                                        },
-                                                    ),
-                                                );
-                                            }
-                                            shared_classifier.as_ref().unwrap()
-                                        } else {
-                                            let above_stack: &[Vec<PolygonContour2D>] = if !self
-                                                .next_contours_stack
-                                                .is_empty()
-                                            {
-                                                self.next_contours_stack.as_slice()
+                                                if above_s.is_empty()
+                                                    && !is_top_layer
+                                                    && !is_bottom_layer
+                                                    && self.profile.solid_layers_top > 0
+                                                {
+                                                    self.fallback_lookahead_used = true;
+                                                }
+                                                solid_pass.build_classifier_from_slices(
+                                                    above_s,
+                                                    below_s,
+                                                    layer_index,
+                                                )
                                             } else {
-                                                match self.next_contours {
-                                                    Some(ref nc) => core::slice::from_ref(nc),
-                                                    None => {
-                                                        if !is_top_layer
-                                                            && !is_bottom_layer
-                                                            && self.profile.solid_layers_top > 0
-                                                        {
-                                                            self.fallback_lookahead_used = true;
+                                                let above_stack: &[Vec<PolygonContour2D>] = if !self
+                                                    .next_contours_stack
+                                                    .is_empty()
+                                                {
+                                                    self.next_contours_stack.as_slice()
+                                                } else {
+                                                    match self.next_contours {
+                                                        Some(ref nc) => core::slice::from_ref(nc),
+                                                        None => {
+                                                            if !is_top_layer
+                                                                && !is_bottom_layer
+                                                                && self.profile.solid_layers_top > 0
+                                                            {
+                                                                self.fallback_lookahead_used = true;
+                                                            }
+                                                            default_above.as_ref().unwrap()
                                                         }
-                                                        default_above.as_ref().unwrap()
                                                     }
-                                                }
-                                            };
-                                            let below_stack = if !self
-                                                .previous_contours_stack
-                                                .is_empty()
-                                            {
-                                                self.previous_contours_stack.as_slice()
-                                            } else {
-                                                match self.previous_contours {
-                                                    Some(ref pc) => core::slice::from_ref(pc),
-                                                    None => &[],
-                                                }
-                                            };
-                                            owned_classifier = crate::lean_profile::stage(
-                                                crate::lean_profile::Stage::SolidClassifierBuild,
-                                                || {
-                                                    solid_pass.build_classifier(
-                                                        above_stack,
-                                                        below_stack,
-                                                        layer_index,
-                                                    )
-                                                },
-                                            );
-                                            &owned_classifier
-                                        };
+                                                };
+                                                let below_stack = if !self
+                                                    .previous_contours_stack
+                                                    .is_empty()
+                                                {
+                                                    self.previous_contours_stack.as_slice()
+                                                } else {
+                                                    match self.previous_contours {
+                                                        Some(ref pc) => core::slice::from_ref(pc),
+                                                        None => &[],
+                                                    }
+                                                };
+                                                solid_pass.build_classifier(
+                                                    above_stack,
+                                                    below_stack,
+                                                    layer_index,
+                                                )
+                                            }
+                                        },
+                                    );
                                     let classified = crate::lean_profile::stage(
                                         crate::lean_profile::Stage::SolidClassifiedGen,
                                         || {
                                             solid_pass
                                                 .generate_classified_infill_multilayer_with_holes(
-                                                    classifier,
+                                                    &classifier,
                                                     &infill_poly,
                                                     &expanded_holes,
                                                     z_mm,
@@ -3431,7 +3139,7 @@ impl TesseraStreamingPipeline {
                                             combine_skin_and_sparse_infill(
                                                 classified,
                                                 pattern_beads,
-                                                classifier,
+                                                &classifier,
                                             )
                                         },
                                     )
@@ -3476,15 +3184,9 @@ impl TesseraStreamingPipeline {
                                 self.profile.outer_wall_width_mm as f64,
                             );
                             let mut skin_spawned_any = false;
-                            // CLAIM-351: capture the first skin vertex up front so
-                            // the loop can consume `skin_perimeters` by value instead
-                            // of cloning the whole Vec (same first() value).
-                            let first_skin_vert = skin_perimeters
-                                .first()
-                                .and_then(|p| p.vertices.first().copied());
-                            // CLAIM-368: one clip scratch shared across all skin rings.
-                            let mut clip_scratch = ClipBeadScratch::new();
-                            for (skin_ring, skin_poly) in skin_perimeters.into_iter().enumerate() {
+                            for (skin_ring, skin_poly) in
+                                skin_perimeters.clone().into_iter().enumerate()
+                            {
                                 if skin_ring < main_count {
                                     continue;
                                 }
@@ -3494,26 +3196,24 @@ impl TesseraStreamingPipeline {
                                     self.effective_width_for_role("Perimeter::Inner")
                                 };
 
-                                // CLAIM-354: seam rotation applied directly in the
-                                // mapping index — same emitted sequence as
-                                // clone-rotate-map, without the intermediate copy.
-                                let n2 = skin_poly.vertices.len();
+                                let mut vertices_2d: Vec<[f64; 2]> = skin_poly.vertices.clone();
                                 let seam_idx = select_seam_index(
-                                    &skin_poly.vertices,
+                                    &vertices_2d,
                                     self.seam_policy,
                                     self.last_seam_xy,
                                 );
+                                if seam_idx > 0 {
+                                    vertices_2d.rotate_left(seam_idx);
+                                }
 
-                                let mut vertices: Vec<BeadVertex> = (0..n2)
-                                    .map(|i| {
-                                        let p = skin_poly.vertices[(i + seam_idx) % n2];
-                                        BeadVertex {
-                                            x: p[0],
-                                            y: p[1],
-                                            z: z_mm,
-                                            width_mm: skin_wall_w,
-                                            height_mm: h_mm,
-                                        }
+                                let mut vertices: Vec<BeadVertex> = vertices_2d
+                                    .iter()
+                                    .map(|p| BeadVertex {
+                                        x: p[0],
+                                        y: p[1],
+                                        z: z_mm,
+                                        width_mm: skin_wall_w,
+                                        height_mm: h_mm,
                                     })
                                     .collect();
                                 if let Some(&first) = vertices.first() {
@@ -3533,7 +3233,7 @@ impl TesseraStreamingPipeline {
                                 // BROKEN-005: veto stray skin walls before they exist.
                                 // Wall-preserving spawn (Fix B): fallback walls
                                 // crossing voids clip to solid arcs.
-                                if Self::spawn_wall_bead_clipped_to_solid_into(
+                                if Self::spawn_wall_bead_clipped_to_solid(
                                     &mut self.world,
                                     PerimeterLoopComponent {
                                         island_id,
@@ -3544,7 +3244,6 @@ impl TesseraStreamingPipeline {
                                     },
                                     bead,
                                     &wall_clip_region,
-                                    &mut clip_scratch,
                                 ) {
                                     skin_spawned_any = true;
                                 }
@@ -3552,8 +3251,10 @@ impl TesseraStreamingPipeline {
                             // Update last_seam_xy for the outer wall of the skin
                             // (only when a fallback ring actually emitted).
                             if skin_spawned_any {
-                                if let Some(first_v) = first_skin_vert {
-                                    self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                                if let Some(first_skin_poly) = skin_perimeters.first() {
+                                    if let Some(first_v) = first_skin_poly.vertices.first() {
+                                        self.last_seam_xy = Some([first_v[0], first_v[1]]);
+                                    }
                                 }
                             }
                         }
@@ -3577,8 +3278,6 @@ impl TesseraStreamingPipeline {
                                     )
                                 },
                             );
-                            // CLAIM-368: one clip scratch shared across all anchor rings.
-                            let mut clip_scratch = ClipBeadScratch::new();
                             for (ring, poly) in anchor_rings.iter().enumerate() {
                                 let mut vertices: Vec<BeadVertex> = poly
                                     .vertices
@@ -3599,7 +3298,7 @@ impl TesseraStreamingPipeline {
                                     is_closed_loop: true,
                                     role_tag: "Perimeter::RoofAnchor",
                                 };
-                                Self::spawn_wall_bead_clipped_to_solid_into(
+                                Self::spawn_wall_bead_clipped_to_solid(
                                     &mut self.world,
                                     PerimeterLoopComponent {
                                         island_id: 50_000
@@ -3613,7 +3312,6 @@ impl TesseraStreamingPipeline {
                                     },
                                     bead,
                                     &wall_clip_region,
-                                    &mut clip_scratch,
                                 );
                             }
                             // Double under-roof: same solid skin half a layer lower.
@@ -3715,8 +3413,6 @@ impl TesseraStreamingPipeline {
                 crate::lean_profile::stage(crate::lean_profile::Stage::MedialFill, || {
                     vw_pass.generate_medial_axis_variable_beads(contour, z_mm, h_mm)
                 });
-            // CLAIM-368: one clip scratch shared across all medial beads.
-            let mut clip_scratch = ClipBeadScratch::new();
             for (m_idx, medial_bead) in medial_beads.into_iter().enumerate() {
                 let meta = PerimeterLoopComponent {
                     island_id: 80_000 + (island_idx as u32 * 1_000) + (m_idx as u32),
@@ -3729,12 +3425,11 @@ impl TesseraStreamingPipeline {
                 // skipped above; this nets mis-classified contours).
                 // Wall-preserving spawn (Fix B): medial walls crossing voids
                 // clip to solid arcs instead of dropping whole.
-                Self::spawn_wall_bead_clipped_to_solid_into(
+                Self::spawn_wall_bead_clipped_to_solid(
                     &mut self.world,
                     meta,
                     medial_bead,
                     &wall_clip_region,
-                    &mut clip_scratch,
                 );
             }
         }
@@ -3762,10 +3457,6 @@ impl TesseraStreamingPipeline {
                     if layer_index == 0 {
                         let mut collides = false;
                         for (id, m) in &self.world.perimeters {
-                            // CLAIM-350: layer-ascending early break (layer 0 only).
-                            if m.layer_index > 0 {
-                                break;
-                            }
                             if m.layer_index == 0 && m.concentric_ring_index >= 250 {
                                 if let Some(existing) = self.world.beads.get(id) {
                                     for sw in 0..existing.vertices.len().saturating_sub(1) {
@@ -4028,16 +3719,13 @@ impl TesseraStreamingPipeline {
         // 10. DAG Topological Sort & Spline Encoding
         let layer_entities =
             crate::lean_profile::stage(crate::lean_profile::Stage::PrintOrder, || {
-                // CLAIM-350: layer-ascending early break (see clip fn).
-                let mut raw_layer_entities: Vec<EntityId> = Vec::new();
-                for (id, m) in &self.world.perimeters {
-                    if m.layer_index > layer_index {
-                        break;
-                    }
-                    if m.layer_index == layer_index {
-                        raw_layer_entities.push(*id);
-                    }
-                }
+                let raw_layer_entities: Vec<EntityId> = self
+                    .world
+                    .perimeters
+                    .iter()
+                    .filter(|(_, m)| m.layer_index == layer_index)
+                    .map(|(id, _)| *id)
+                    .collect();
                 self.world.topological_sort_entities(&raw_layer_entities)
             });
 
@@ -4051,26 +3739,14 @@ impl TesseraStreamingPipeline {
         let mut grouped = 0usize;
         {
             let locator = IslandLocator::new(contours);
-            // CLAIM-384: one banded parity index per layer answers every bead's
-            // containment query with the bit-identical predicate a full
-            // point_in_polygon walk would produce (parity_odd ==
-            // point_in_polygon_vertices, CLAIM-326/328), replacing the per-bead
-            // O(verts) scan inside IslandLocator::locate.
-            let contour_refs: Vec<&PolygonContour2D> = contours.iter().collect();
-            let parity = crate::infill_patterns::ScanParityIndex::build(&contour_refs);
             for id in &layer_entities {
                 if let (Some(bead), Some(meta)) =
                     (self.world.beads.get(id), self.world.perimeters.get(id))
                 {
                     let phase = print_order_rank(bead.role_tag) as usize;
                     let first = bead.vertices.first().map(|v| [v.x, v.y]);
-                    let key = schedule_key_indexed(
-                        phase,
-                        first,
-                        canonical_island_id(meta.island_id),
-                        &locator,
-                        &parity,
-                    );
+                    let key =
+                        schedule_key(phase, first, canonical_island_id(meta.island_id), &locator);
                     island_phase_groups
                         .entry(key)
                         .or_insert_with(|| alloc::vec![Vec::new(); PRINT_ORDER_PHASES])[phase]
@@ -4119,9 +3795,6 @@ impl TesseraStreamingPipeline {
             .enable_travel_opt
             .then(|| TravelPlanner::new(TravelPlannerConfig::new_default()));
         let mut emitted = 0usize;
-        // CLAIM-355: one encoder scratch for the whole schedule loop.
-        let mut enc_scratch = crate::mesh_slicer::EncodeScratch::default();
-        let mut seg_pkts: Vec<VectraIrQuinticSplinePacket> = Vec::new();
         for (island, phase) in schedule {
             let Some(ids) = island_phase_groups.get(&island).map(|g| &g[phase]) else {
                 continue;
@@ -4131,31 +3804,23 @@ impl TesseraStreamingPipeline {
                     .iter()
                     .filter_map(|id| self.world.beads.get(id).cloned())
                     .collect();
-                // CLAIM-385: order-only planner — this loop consumes just the
-                // ordered beads; the travel-move report is never read here.
-                let ordered = planner.plan_layer_travel_order_only_from(
-                    group,
-                    contours,
-                    self.last_layer_exit_xy,
-                );
-                for bead in ordered {
+                let report =
+                    planner.plan_layer_travel_owned_from(group, contours, self.last_layer_exit_xy);
+                for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                     }
                     let bead_speed = self.speed_for_bead(&bead, feedrate_mm_s);
-                    // CLAIM-355: clear+refill the hoisted scratch per bead.
-                    seg_pkts.clear();
-                    crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                        encode_bead_to_vectra_ir_splines_into(
-                            &bead,
-                            bead_speed,
-                            layer_temp_c,
-                            layer_fan_pwm,
-                            &mut self.cumulative_extruder_mm,
-                            &mut enc_scratch,
-                            &mut seg_pkts,
-                        )
-                    });
+                    let mut seg_pkts =
+                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                            encode_bead_to_vectra_ir_splines(
+                                &bead,
+                                bead_speed,
+                                layer_temp_c,
+                                layer_fan_pwm,
+                                &mut self.cumulative_extruder_mm,
+                            )
+                        });
                     packets.append(&mut seg_pkts);
                     self.last_ordered_layer_beads.push(bead);
                     emitted += 1;
@@ -4168,19 +3833,16 @@ impl TesseraStreamingPipeline {
                             self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
                         }
                         let bead_speed = self.speed_for_bead(bead, feedrate_mm_s);
-                        // CLAIM-355: clear+refill the hoisted scratch per bead.
-                        seg_pkts.clear();
-                        crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
-                            encode_bead_to_vectra_ir_splines_into(
-                                bead,
-                                bead_speed,
-                                layer_temp_c,
-                                layer_fan_pwm,
-                                &mut self.cumulative_extruder_mm,
-                                &mut enc_scratch,
-                                &mut seg_pkts,
-                            )
-                        });
+                        let mut seg_pkts =
+                            crate::lean_profile::stage(crate::lean_profile::Stage::Encode, || {
+                                encode_bead_to_vectra_ir_splines(
+                                    bead,
+                                    bead_speed,
+                                    layer_temp_c,
+                                    layer_fan_pwm,
+                                    &mut self.cumulative_extruder_mm,
+                                )
+                            });
                         packets.append(&mut seg_pkts);
                         emitted += 1;
                     }
@@ -6090,47 +5752,6 @@ mod tests {
         assert_eq!(holes[0].len(), 1, "hull has one immediate letter void");
         assert!(holes[1].is_empty(), "a letter counter is solid, not a hole");
         assert!(holes[2].is_empty());
-    }
-
-    #[test]
-    fn clip_bead_with_region_scratch_reuse_matches_fresh() {
-        // CLAIM-368: a reused ClipBeadScratch must yield fragments identical to
-        // the fresh-scratch wrapper, on both the clipped and the unchanged path.
-        let contours = [ccw_rect(0.0, 0.0, 20.0, 20.0), ccw_rect(8.0, 8.0, 12.0, 12.0)];
-        let region = SolidRegion::new(&contours);
-        let mk = |pts: &[[f64; 2]]| ExtrusionBeadComponent {
-            vertices: pts
-                .iter()
-                .map(|p| BeadVertex {
-                    x: p[0],
-                    y: p[1],
-                    z: 0.2,
-                    width_mm: 0.42,
-                    height_mm: 0.2,
-                })
-                .collect(),
-            is_closed_loop: false,
-            role_tag: "Perimeter::Outer",
-        };
-        let crossing = mk(&[[-5.0, 10.0], [25.0, 10.0]]);
-        let inside = mk(&[[2.0, 2.0], [6.0, 2.0]]);
-        for bead in [&crossing, &inside] {
-            let fresh1 = clip_bead_with_region(bead, &region);
-            let fresh2 = clip_bead_with_region(bead, &region);
-            let mut scratch = ClipBeadScratch::new();
-            let reused1 = clip_bead_with_region_into(bead, &region, &mut scratch);
-            let reused2 = clip_bead_with_region_into(bead, &region, &mut scratch);
-            assert_eq!(fresh1, reused1);
-            assert_eq!(fresh2, reused2);
-            assert_eq!(reused1, reused2);
-            // CLAIM-372: the owned variant yields the same pieces (clipped and
-            // unchanged paths) without cloning the bead on !changed.
-            let owned1 = clip_bead_with_region_owned(bead.clone(), &region, &mut scratch);
-            let owned2 = clip_bead_with_region_owned(bead.clone(), &region, &mut scratch);
-            assert_eq!(fresh1, owned1);
-            assert_eq!(fresh2, owned2);
-            assert_eq!(owned1, owned2);
-        }
     }
 
     #[test]

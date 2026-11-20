@@ -1051,8 +1051,7 @@ fn test_lean_formal_invariants_contract() {
             height_mm: 0.2,
         };
         let mut out = Vec::new();
-        let mut ts = Vec::new();
-        clip_segment_exact(a, b, &region, &mut out, &mut ts);
+        clip_segment_exact(a, b, &region, &mut out);
         // The segment crosses the hole: [0, 15] is solid, [15, 35] is void, [35, 100] is solid.
         // It must NOT be returned whole as 1 unclipped segment!
         assert_eq!(

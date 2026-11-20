@@ -128,9 +128,9 @@ prospect (fetch + scan TODO backlog)
 
 | Command | Ritual automated | Exit codes |
 | --- | --- | --- |
-| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure, 4 push pending |
-| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 1 write failure, 3 sync failure, 4 push pending |
-| `claim.sh prospect` | next free claim ID + credential-less handshake (in `CLAIM_PUSH_MODE=none`: verified upstream ref, behind status, upstream next free, stake command) + tail of open ground (CLAIMED/BROKEN) | 0 |
+| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
+| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 1 write failure, 3 sync failure |
+| `claim.sh prospect` | next free claim ID + tail of open ground (CLAIMED/BROKEN) | 0 |
 
 Every stake/record also appends to the hash-chained JSONL mirror
 `claims/claims.jsonl` (per-claim revision chains, verified on every write — see
@@ -143,55 +143,6 @@ win, re-appends our entry on top, and retries until the push is clean.
 Conflicts outside the registry abort with exit 3 for manual resolution — the
 script never force-pushes and never rewrites others' work. When it reports `YIELD` (exit 2), run
 `claim.sh prospect` and stake different ground.
-
-**Credential-less hosts (cloud sandboxes, credential-less CI).** When Git
-cannot obtain a username/token, `claim.sh` stops at the first authentication
-failure instead of retrying 20 times. `CLAIM_PUSH_MODE=none` skips the push
-altogether: the ledger + JSONL entry is appended and committed, and the command
-exits **4** ("committed locally, push pending"). Exit 4 is **not** success —
-sync the registry and push the branch with the host's authenticated transport
-before treating the claim as recorded. Because such a host cannot fetch
-through plain Git, sync first (for example with the platform's managed Git
-transport) so the ID you stake is free upstream.
-
-**Stale-registry guard.** A `CLAIM_PUSH_MODE=none` stake never trusts the local
-registry blindly: when the unauthenticated fetch fails, `claim.sh` refuses to
-append unless `CLAIM_UPSTREAM_REF=<ref>` names the upstream commit you checked
-(`FETCH_HEAD` or the fetched SHA). It then verifies your claim ID is absent
-from that commit's ledger — exiting 2 (YIELD) if a competitor got there first —
-and warns when local HEAD does not contain that ref (local registry behind
-upstream; merge before treating the stake as current).
-
-**Reading `prospect` on a credential-less host.** With `CLAIM_PUSH_MODE=none`,
-`prospect` prints the handshake so you know exactly what to pass:
-
-```
-next free claim ID: CLAIM-339
---- credential-less handshake (CLAIM_PUSH_MODE=none) ---
-  upstream ref:   FETCH_HEAD (137787d) — next free there: CLAIM-334
-  local registry: current (HEAD 2e997bf contains FETCH_HEAD)
-  stake with:     CLAIM_UPSTREAM_REF=FETCH_HEAD bash tools/claim.sh stake <ID> "..."
-```
-
-- `upstream ref` is the ref the stake will be checked against (`origin/<branch>`
-  when a plain fetch works, otherwise your `CLAIM_UPSTREAM_REF`), with the next
-  free ID computed from *that* registry.
-- `local registry: current` means HEAD contains the ref; `BEHIND upstream`
-  means it does not — merge the ref before treating a stake as current.
-- `UNRESOLVED` means the ref is not a commit in this checkout: re-sync with the
-  managed transport and pass its SHA.
-- No ref and no `origin/<branch>` prints `unverified` plus the sync command to
-  run first.
-
-The next free ID is allocated from `### CLAIM-<n>` entry headings only, so
-evidence prose that cites other claims ("fixed in CLAIM-317") never inflates
-it.
-
-Self-test for all of the above: `bash tools/test_claim_sh.sh` (hermetic; the
-authentication-failure case runs with `CLAIM_SH_TEST_NETWORK=1`). The suite is
-part of the push gate — `tools/validate.sh` runs it before the viewer checks, so
-a regression in the fallback, the stale-registry guard, the handshake or the ID
-allocator fails the next push (it skips itself only where rustc is absent).
 
 **Delivery branch:** run `claim.sh` from a `main` checkout — `git push -u
 origin HEAD` then lands the stake/record directly on the upstream registry

@@ -382,15 +382,4 @@ theorem bridge_scratch_swap_pins :
     ∧ swapL (swapL ([5, 6], [8])) = ([5, 6], [8]) := by
   decide
 
-/-! ## CLAIM-367 pins: scratch reuse = clear + same push order -/
-
-/-- The 4-angle bridge sweep now reuses one scratch: a cleared (dropped-all)
-buffer refilled by appends holds the same contents as a fresh buffer, and
-flattening per-band buckets equals the flat push sequence. -/
-theorem bridge_scratch_reuse_pins :
-    (([9, 9, 9] : List Nat).drop 3 ++ [1, 2, 3]) = [1, 2, 3]
-    ∧ (List.flatten ([[1, 2], ([] : List Nat), [3]] : List (List Nat)) = [1, 2, 3])
-    ∧ (([7] : List Nat).drop 1 = []) := by
-  decide
-
 end TesseraSliceSpec
