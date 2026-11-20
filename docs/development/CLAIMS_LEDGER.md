@@ -1814,3 +1814,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-20
 **Author**: AUTO
 **Files**: crates/vectra-cli/src/main.rs,crates/vectra-cli/src/virtual_twin.rs,crates/tessera-export/src/vir_container.rs,crates/vectra-cli/tests/audit_cli_medium.rs,docs/audit/CODE_AUDIT_2026-11-09.md
+
+### CLAIM-903: fix(server): missing release CLI returns structured 503 for blocking and streaming slice requests
+**Status**: CLAIMED
+**Date**: 2026-11-20
+**Author**: AUTO
+**Files**: tools/serve.py,tools/test_serve_slice.py
