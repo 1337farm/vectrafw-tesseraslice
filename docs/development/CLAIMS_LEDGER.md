@@ -1820,3 +1820,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-20
 **Author**: AUTO
 **Files**: tools/serve.py,tools/test_serve_slice.py
+
+### VERIFICATION: CLAIM-903 on 2026-11-20
+**Note**: VERIFIED in the authorized working tree (source files intentionally uncommitted; only ledger/work-log landing was authorized). Repro before fix: tools/test_serve_slice.py missing-release regression failed blocking POSTs with Remote end closed connection and streaming starts returned jobs; server traceback present. Fix: tessera POST preflight returns HTTP 503 JSON with target/release/vectra-cli and cargo build --release -p vectra-cli; blocking subprocess FileNotFoundError race returns the same 503; _run_job FileNotFoundError emits a terminal structured error event. After: missing-release regression 6/6 across two attempts each of /api/slice and /api/slice/start, zero tracebacks; cargo build --release -p vectra-cli green in 2m00s; full release-backed tools/test_serve_slice.py PASS 28/28 including status ok=true, 211 streamed benchy layers, VIRC results, cube and benchmark flows; cargo test -p vectra-cli --lib --tests 51 passed/0 failed; Cargo/direct calibration cube cmp-identical 386352 bytes md5 8ae1d47b1617697c7e6f9892f52e987c; sh tools/validate.sh ALL GREEN (16/16 HIL refs, guardian/oracle pass, both smoke viewports pass). CLI global/package-fw help remains deferred because CLAIM-902 reserves crates/vectra-cli/src/main.rs; trigger recorded in WORK_LOG.md. Logs under /home/fff/.cache/cli-diagnosis-2026-11-20/.
+**Verified**: true
