@@ -1868,3 +1868,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-21
 **Author**: AUTO
 **Files**: crates/tessera-export/src/vir_container.rs,crates/tessera-export/src/lib.rs,crates/vectra-cli/src/lib.rs,crates/vectra-cli/src/main.rs,tools/serve.py,tools/test_serve_slice.py,viewer/main.js,viewer/tests/slice_button_test.js,WORK_LOG.md,docs/development/WORK_LOG.md
+
+### CLAIM-908: host(slicer): Z-Wave overhang continuity, half-layer brick compensation, and horizon validator foundation (TODO 126-128)
+**Status**: CLAIMED
+**Date**: 2026-11-21
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/zwave_safety.rs,crates/tessera-slicer/src/lib.rs
