@@ -1858,3 +1858,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-21
 **Author**: AUTO
 **Files**: crates/tessera-export/src/vir_container.rs,crates/tessera-export/src/lib.rs,crates/vectra-cli/src/lib.rs,viewer/main.js,viewer/tests/slice_button_test.js,tools/serve.py,tools/test_serve_slice.py,docs/audit/CODE_AUDIT_2026-11-09.md,WORK_LOG.md,docs/development/WORK_LOG.md
+
+### VERIFICATION: CLAIM-906 on 2026-11-21
+**Note**: VERIFIED 2026-11-21: VPR1 bounded-RLE planes + no_std table CRC32C + exact sanitizer outer/AABB hoists. Benchy optimize --stream median VPB1 2.952654s/8359192B vir/11174891B JSONL -> VPR1 2.898325s/4372456B/5859806B (-1.840% time, -47.693% vir, -47.563% JSONL); gzip JSONL 3878759 -> 3901423B (+0.584%, VPB1 wins gzip). All 77306 packet payloads raw=VPB1=VPR1=both streams, MD5 0e40d0f7c2f822239470db13c27e525f; VPB1 container MD5 e69d9d42f0bdef8d941ceec0095ef37b unchanged. Strict Rust/viewer/Python malformed token/CRC/bounds tests green; export 84+6, core 146+8, full server suite and viewer suites green. cargo check --workspace --all-targets green; tools/validate.sh ALL GREEN (guardian 0/OOB 0, smoke both viewports 0 errors). No new dependencies/firmware/MCU changes. Production diff intentionally uncommitted; added core math/lib and pipeline sanitizer to original claim scope.
+**Verified**: true
