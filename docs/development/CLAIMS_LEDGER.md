@@ -1828,3 +1828,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-902 on 2026-11-20
 **Note**: VERIFIED CLI-02..06. Fixes: serde_json streamed completion/error events (two-decimal numeric contract preserved), validate_benchy_output errors replace asserts, fallible parent+vir writes, typed VirtualTwinError Results on existing STL entry points, stream UnsupportedVersion after valid CRC. Regression gates: cargo test -p tessera-export -p vectra-cli = 131 passed/0 failed/0 ignored; vectra-cli bin retest 3/3; registered test_3d_benchy_end_to_end_pipeline 1/1 (2 filtered). Live cube --stream to quoted path = 47 valid JSON events, exact path and file present; test-twin missing input exit 1, expected stderr, no panic. cargo check --workspace --all-targets green; cargo build --workspace green; tools/validate.sh ALL GREEN (print guardian 0 collisions/OOB, differential oracle PASS, smoke phone+tablet 0 errors). Host/export only, no firmware or vectra-mcu changes. Production and review-doc diffs intentionally remain uncommitted for user review; parallel CLAIM-903 tools/serve.py changes untouched.
 **Verified**: true
+
+### CLAIM-904: fix(audit): estimator degenerate kinematics, panic-safe veto lock, per-layer automated packet sink
+**Status**: CLAIMED
+**Date**: 2026-11-20
+**Author**: AUTO
+**Files**: crates/tessera-export/src/estimator.rs,crates/tessera-slicer/src/stray_veto.rs,crates/tessera-slicer/src/pipeline.rs,crates/vectra-cli/src/lib.rs,crates/tessera-slicer/tests/audit_high_severity.rs,docs/audit/CODE_AUDIT_2026-11-09.md,WORK_LOG.md,docs/development/WORK_LOG.md
