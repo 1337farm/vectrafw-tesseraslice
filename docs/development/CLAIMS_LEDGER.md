@@ -1852,3 +1852,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-905 on 2026-11-21
 **Note**: VERIFIED optional VPB1 lossless byte-plane storage + base64 streaming with raw codec0/hex fallback, strict magic/count/length/CRC/truncation/trailing rejection, per-layer random access, negotiated packet_blocks=1 and gzip HTTP/SSE. Actual current-code Benchy 77306 packets bit-exact across all four forms: VIR 10211176 -> 8359192 B (-18.137%), VIR gzip6 4097792 -> 3475160 (-15.194%), stream 16959438 -> 11174512 (-34.110%), stream gzip6 4748148 -> 3878572 (-18.314%). Actual HTTP cube: result 2314300 -> 1895428 (-18.099%), gzip result 614687 -> 484221 (-21.225%), SSE 3866709 -> 2541528 (-34.272%), incremental gzip SSE 727198 -> 656309 (-9.748%). Gates: export 81+6, slicer 421+all integrations, CLI 41 unit+integrations, core 146, motion 48; cargo check --workspace --all-targets green; cargo build --workspace green; viewer 8/8 scripts (84 focused codec checks); server 55/55 (31 raw +24 optimized); tools/validate.sh ALL GREEN both viewports. Root shared host target retained, firmware isolated, duplicate esbuild pass removed. Post-validation cleanup removed only target/debug/incremental + examples: repo 16143736832 -> 11480301568 B (-28.886%), target/debug 12295004160 -> 7623880704 B (-37.992%). Raw cube MD5 8ae1d47b1617697c7e6f9892f52e987c unchanged. Production/review docs intentionally uncommitted; no firmware/vectra-mcu source changes.
 **Verified**: true
+
+### CLAIM-906: perf(packet-path): measure lossless block transforms and generation hot paths beyond VPB1
+**Status**: CLAIMED
+**Date**: 2026-11-21
+**Author**: AUTO
+**Files**: crates/tessera-export/src/vir_container.rs,crates/tessera-export/src/lib.rs,crates/vectra-cli/src/lib.rs,viewer/main.js,viewer/tests/slice_button_test.js,tools/serve.py,tools/test_serve_slice.py,docs/audit/CODE_AUDIT_2026-11-09.md,WORK_LOG.md,docs/development/WORK_LOG.md
