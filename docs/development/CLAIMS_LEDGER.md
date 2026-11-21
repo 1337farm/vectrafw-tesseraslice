@@ -1834,3 +1834,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-20
 **Author**: AUTO
 **Files**: crates/tessera-export/src/estimator.rs,crates/tessera-slicer/src/stray_veto.rs,crates/tessera-slicer/src/pipeline.rs,crates/vectra-cli/src/lib.rs,crates/tessera-slicer/tests/audit_high_severity.rs,docs/audit/CODE_AUDIT_2026-11-09.md,WORK_LOG.md,docs/development/WORK_LOG.md
+
+### VERIFICATION: CLAIM-365 on 2026-11-20
+**Note**: RECOVERY RE-VERIFIED 2026-11-20 after reboot/missing markers. Stake 957db0c5945a32cd5cd5718e2207cf43908dc5e5 confirmed ledger-only vs pre365 cc244ec (crates/lean/tests/Cargo identical). wt-main was preserved, not reset: no recoverable CLAIM-365 dirty patch exists; stray_veto has no diff and solid_layers/SlicerLayers contain later work. Existing no-win/reverted verdict and 18/18 A/B MD5 evidence remain authoritative; the absent dirty variant was not invented or reapplied. Fresh isolated staked-source archive gate: attempt 1 hit transient missing Cargo dep-info files, logged retry attempt 2 green — CHECK_EXIT=0, TEST_EXIT=0, BRIDGE_EXIT=0, BUILD_EXIT=0, SLICE_EXIT=0, MD5_EXIT=0, GATE_EXIT=0; benchy md5 ea0a39af6b1a737944a750fa61df4703. Lean 4.35.0 lake build 43 jobs LAKE_EXIT=0 attempt 1. Clean detached wt-pre365 cc244ec cargo build -p vectra-cli --features lean-profile PRE365_EXIT=0 attempt 1. RECOVERY_EXIT=0. Logs/state/scripts: /home/fff/.cache/recovery-2026-11-20/claim365-relaunch/{STATE.txt,logs/}. No production source changes.
+**Verified**: true
