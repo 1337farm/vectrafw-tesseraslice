@@ -43,6 +43,7 @@ pub mod threemf_parser;
 pub mod travel_planner;
 pub mod variable_width;
 pub mod wall_solid_bond;
+pub mod zwave_safety;
 
 pub use adhesion::{
     calibrate_flow_ratio_yolo, AutoBrimSolver, BrimTopologyMode, DualDuctConvectionController,
