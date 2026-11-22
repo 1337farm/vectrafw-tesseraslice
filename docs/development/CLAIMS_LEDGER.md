@@ -1880,3 +1880,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-21
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/overhang_support.rs,crates/tessera-slicer/tests/benchy_layer0_no_collisions.rs,WORK_LOG.md,docs/development/WORK_LOG.md
+
+### VERIFICATION: CLAIM-908 on 2026-11-21
+**Note**: VERIFIED + landed on origin/main (8746135). Host-only zwave_safety foundation for TODO_MASTER_750 [126]-[128]: is_zwave_overhang, plan_half_layer_compensation, ZWaveSafetyViolation + brick-schedule/horizon validators, 11 unit tests. Gates on final tree: cargo check --workspace --all-targets EXIT=0; tessera-slicer lib 434/434, vectra-cli lib 42/42, vectra-safety lib 18/18; viewer 8/8; differential oracle 0 violations; benchy.vir regenerated 8351524 B md5 20a9bb6f (CLAIM-909 support fix); print guardian 0 collisions; smoke PASS both viewports; tools/validate.sh ALL GREEN; deck_roles_regression PASS (384s, earlier failure was ENOSPC). Pushed c0e3442..8746135, main in sync 0/0. Uncommitted foreign WIP (CLAIM-904/905/906/907/909) preserved; vectra-cli lib-test assert fix left in tree for its owner; prompt-expander gate blocked on /tmp-full (script hardcodes /tmp paths, no code verdict).
+**Verified**: true
