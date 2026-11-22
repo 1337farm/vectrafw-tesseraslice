@@ -1890,3 +1890,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-22
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/pipeline.rs
+
+### VERIFICATION: CLAIM-910 on 2026-11-22
+**Note**: VERIFIED + ready to land. Fused per-layer brick scans into one pass, stable-sorted index with partition_point equal-ranges replacing the BTreeMap, deleted the provably dead per-layer global constraint-set rebuild (monotonic never-reused EntityIds + tag-before-insert + double-call skip; straddle edge was already unconditional), hoisted per-entity scratch with linear first-seen dedup. Gates: cargo check --workspace --all-targets EXIT=0; tessera-slicer lib 435/435, vectra-cli lib 42/42, vectra-safety lib 18/18; deck_roles_regression PASS; benchy md5 20a9bb6f identical on 6/6 slices (3 baseline + 3 optimized); PostWall bucket 105.65 -> 43.12 ms median (-62.5 ms), wall 1970.7 -> 1917.3 ms median (-53.4 ms); print guardian 0 collisions; differential oracle 0 violations; viewer 8/8; smoke PASS both viewports; tools/validate.sh ALL GREEN. No new dependencies, no firmware/MCU contact, no Lean changes needed (behavior identical; SlicerWallWinding/Travel pins cover unmodified code). Equivalence vs verbatim pre-change fn pinned by restructured_run_pass_matches_reference_per_layer. Uncommitted foreign WIP left untouched.
+**Verified**: true
