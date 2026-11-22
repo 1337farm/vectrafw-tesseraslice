@@ -27,7 +27,6 @@
 
 extern crate alloc;
 use crate::ecs_world::{EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld};
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// Staggered Perimeter Interleaving ("Brick Stacking") DAG Pass.
@@ -53,38 +52,80 @@ impl BrickStackPerimeterPass {
         }
     }
 
+    /// Equal range of ring-index entries for `key`, via binary search.
+    ///
+    /// The index is sorted by key (stable: per-key insertion order is
+    /// EntityId-ascending, exactly the order the old `BTreeMap` value-`Vec`s
+    /// accumulated), so `partition_point` brackets precisely the entries a
+    /// `BTreeMap::get(&key)` lookup returned — same ids, same order, no
+    /// per-key allocation and no tree nodes.
+    fn ring_range(
+        index: &[((u32, u32, u32), EntityId)],
+        key: (u32, u32, u32),
+    ) -> &[((u32, u32, u32), EntityId)] {
+        let lo = index.partition_point(|e| e.0 < key);
+        let hi = index.partition_point(|e| e.0 <= key);
+        &index[lo..hi]
+    }
+
     /// Executes the Brick Stacking pass across all entities in `SliceWorld`
     /// (Technical White Paper Section 9, Module 5).
+    ///
+    /// CLAIM-910: single fused scan + sorted index + set-free emission.
+    /// The old code scanned the whole world twice per layer (target filter,
+    /// then a `BTreeMap` build over all window layers with one heap node per
+    /// entry plus one `Vec` per key) and rebuilt a `BTreeSet` of *every*
+    /// historical constraint edge per layer for dedup. All three structures
+    /// are replaced without changing one emitted edge or bead (proof in the
+    /// `constraint_set` note below and the `reference_run_pass_old`
+    /// equivalence test): one linear scan collects targets and index
+    /// entries, one stable sort orders the index exactly like the map, and
+    /// binary-searched equal ranges answer the lookups.
     pub fn run_pass(&self, world: &mut SliceWorld) {
-        let target_entities: Vec<(EntityId, PerimeterLoopComponent)> = world
-            .perimeters
-            .iter()
-            .filter(|(_, meta)| {
-                if let Some(cur) = self.current_layer {
-                    if meta.layer_index != cur {
-                        return false;
-                    }
-                }
-                meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128
-            })
-            .map(|(id, meta)| (*id, meta.clone()))
-            .collect();
-
-        let mut ring_lookup: BTreeMap<(u32, u32, u32), Vec<EntityId>> = BTreeMap::new();
+        let mut target_entities: Vec<(EntityId, PerimeterLoopComponent)> = Vec::new();
+        let mut ring_entries: Vec<((u32, u32, u32), EntityId)> = Vec::new();
         for (id, meta) in &world.perimeters {
-            ring_lookup
-                .entry((meta.island_id, meta.layer_index, meta.concentric_ring_index))
-                .or_default()
-                .push(*id);
+            if self.current_layer.map_or(true, |cur| meta.layer_index == cur)
+                && meta.concentric_ring_index % 2 == 1
+                && meta.concentric_ring_index < 128
+            {
+                target_entities.push((*id, meta.clone()));
+            }
+            ring_entries.push((
+                (
+                    meta.island_id,
+                    meta.layer_index,
+                    meta.concentric_ring_index,
+                ),
+                *id,
+            ));
         }
-        // LEAN: membership set of existing constraint edges so the per-entity
-        // "already constrained?" checks are O(1) instead of O(E) scans. The Vec
-        // push order is untouched, so topological output is byte-identical.
-        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> = world
-            .order_constraints
-            .iter()
-            .map(|c| (c.predecessor, c.successor))
-            .collect();
+        // Stable: equal keys keep perimeters-iteration (EntityId-ascending)
+        // order, matching the old per-key value-Vec push order exactly.
+        ring_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // NO `constraint_set`: every historical `insert` returned true.
+        // `EntityId`s are monotonic and never reused (`next_id` only
+        // increments; window eviction never resets it), so no pair emitted
+        // here can equal a pair from an earlier run: all inserted edges
+        // reference current-run entities (odd-ring targets of this run's
+        // layer(s), freshly spawned straddle ids, same-layer even rings).
+        // Within a run each entity is processed at most once — its bead is
+        // retagged `Perimeter::Brick*` in the same iteration *before* any
+        // insert, so a second same-layer call skips every tagged entity
+        // before reaching the inserts (and untagged entities insert
+        // nothing). The straddle edge was already unconditional for the
+        // same reason (fresh id). Emitting unconditionally therefore
+        // produces the identical ordered edge multiset with no O(E log E)
+        // per-layer rebuild and no per-edge set lookups.
+        //
+        // Per-entity scratch (`adjacent_even_ids`, `deduped_even_ids`) is
+        // hoisted out of the loop and `clear()`ed: same push order, no
+        // per-entity allocations. First-occurrence dedup by linear scan
+        // replaces the per-entity `BTreeSet` — neighbor lists hold a handful
+        // of ids and the output order (first-seen) is identical.
+        let mut adjacent_even_ids: Vec<EntityId> = Vec::new();
+        let mut deduped_even_ids: Vec<EntityId> = Vec::new();
 
         for (entity_id, meta) in target_entities {
             let mut terminal_straddle_id: Option<EntityId> = None;
@@ -149,36 +190,42 @@ impl BrickStackPerimeterPass {
                 terminal_straddle_id = Some(s_id);
             }
 
-            // Collect all adjacent even ring entities (ring - 1, ring + 1, ring 0)
-            let mut adjacent_even_ids: Vec<EntityId> = Vec::new();
+            // Collect all adjacent even ring entities (ring - 1, ring + 1, ring 0).
+            // Same query order as before (outer, inner, ring 0); the sorted
+            // index returns the same id sequences the map lookups returned.
+            adjacent_even_ids.clear();
             if meta.concentric_ring_index > 0 {
                 let outer_key = (
                     meta.island_id,
                     meta.layer_index,
                     meta.concentric_ring_index - 1,
                 );
-                if let Some(ids) = ring_lookup.get(&outer_key) {
-                    adjacent_even_ids.extend(ids);
-                }
+                adjacent_even_ids.extend(
+                    Self::ring_range(&ring_entries, outer_key)
+                        .iter()
+                        .map(|e| e.1),
+                );
             }
             let inner_key = (
                 meta.island_id,
                 meta.layer_index,
                 meta.concentric_ring_index + 1,
             );
-            if let Some(ids) = ring_lookup.get(&inner_key) {
-                adjacent_even_ids.extend(ids);
-            }
+            adjacent_even_ids.extend(
+                Self::ring_range(&ring_entries, inner_key)
+                    .iter()
+                    .map(|e| e.1),
+            );
             let ring0_key = (meta.island_id, meta.layer_index, 0);
-            if let Some(ids) = ring_lookup.get(&ring0_key) {
-                adjacent_even_ids.extend(ids);
-            }
+            adjacent_even_ids.extend(
+                Self::ring_range(&ring_entries, ring0_key)
+                    .iter()
+                    .map(|e| e.1),
+            );
 
-            let mut deduped_even_ids: Vec<EntityId> = Vec::new();
-            let mut seen: alloc::collections::BTreeSet<EntityId> =
-                alloc::collections::BTreeSet::new();
-            for id in adjacent_even_ids {
-                if id != entity_id && seen.insert(id) {
+            deduped_even_ids.clear();
+            for &id in &adjacent_even_ids {
+                if id != entity_id && !deduped_even_ids.contains(&id) {
                     deduped_even_ids.push(id);
                 }
             }
@@ -186,24 +233,21 @@ impl BrickStackPerimeterPass {
             if !meta.has_lower_neighbor {
                 // Layer 0: gate-safe half-height first course (0 .. ratio*h)
                 // prints before the full-height outer wall (0 .. h) and preceding ring.
-                for even_id in deduped_even_ids {
-                    if constraint_set.insert((entity_id, even_id)) {
-                        world.add_constraint(entity_id, even_id);
-                    }
+                for &even_id in &deduped_even_ids {
+                    // Unconditional: the pair is novel by the freshness proof
+                    // above (monotonic ids + tag-before-insert), so the old
+                    // set check always passed.
+                    world.add_constraint(entity_id, even_id);
                 }
             } else {
                 // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints
                 // before the lower-seam-straddling brick
                 // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
                 // wall's lower half and the odd course below.
-                for even_id in deduped_even_ids {
-                    if constraint_set.insert((even_id, entity_id)) {
-                        world.add_constraint(even_id, entity_id);
-                    }
+                for &even_id in &deduped_even_ids {
+                    world.add_constraint(even_id, entity_id);
                     if let Some(s_id) = terminal_straddle_id {
-                        if constraint_set.insert((even_id, s_id)) {
-                            world.add_constraint(even_id, s_id);
-                        }
+                        world.add_constraint(even_id, s_id);
                     }
                 }
             }
@@ -301,10 +345,11 @@ impl BrickStackPerimeterPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::collections::BTreeMap;
     use alloc::vec;
 
     use crate::ecs_world::{
-        BeadVertex, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
+        BeadVertex, EntityId, ExtrusionBeadComponent, PerimeterLoopComponent, SliceWorld,
     };
 
     fn meta(
@@ -691,5 +736,253 @@ mod tests {
         let modulated = pass.apply_radial_interlocking_keyways(&mut world);
         assert_eq!(modulated, 0);
         assert_eq!(world.beads[&e_other].vertices[0].width_mm, 0.4);
+    }
+    // Verbatim pre-CLAIM-910 `run_pass` (renamed + `self.` -> `pass.`
+    // only) as the bit-identity oracle for the restructured pass above.
+    fn reference_run_pass_old(pass: &BrickStackPerimeterPass, world: &mut SliceWorld) {
+        let target_entities: Vec<(EntityId, PerimeterLoopComponent)> = world
+            .perimeters
+            .iter()
+            .filter(|(_, meta)| {
+                if let Some(cur) = pass.current_layer {
+                    if meta.layer_index != cur {
+                        return false;
+                    }
+                }
+                meta.concentric_ring_index % 2 == 1 && meta.concentric_ring_index < 128
+            })
+            .map(|(id, meta)| (*id, meta.clone()))
+            .collect();
+
+        let mut ring_lookup: BTreeMap<(u32, u32, u32), Vec<EntityId>> = BTreeMap::new();
+        for (id, meta) in &world.perimeters {
+            ring_lookup
+                .entry((meta.island_id, meta.layer_index, meta.concentric_ring_index))
+                .or_default()
+                .push(*id);
+        }
+        // LEAN: membership set of existing constraint edges so the per-entity
+        // "already constrained?" checks are O(1) instead of O(E) scans. The Vec
+        // push order is untouched, so topological output is byte-identical.
+        let mut constraint_set: alloc::collections::BTreeSet<(EntityId, EntityId)> = world
+            .order_constraints
+            .iter()
+            .map(|c| (c.predecessor, c.successor))
+            .collect();
+
+        for (entity_id, meta) in target_entities {
+            let mut terminal_straddle_id: Option<EntityId> = None;
+            let mut straddle_bead: Option<ExtrusionBeadComponent> = None;
+
+            {
+                let Some(bead) = world.beads.get_mut(&entity_id) else {
+                    continue;
+                };
+
+                if bead.role_tag.starts_with("Perimeter::Brick")
+                    || bead.role_tag.starts_with("Perimeter::Hole")
+                {
+                    continue;
+                }
+
+                if !meta.has_lower_neighbor {
+                    // Layer 0 base: gate-safe half-height course extruded upward from the
+                    // plate (spans [0, ratio*h]). Every same-layer bead stays at or below
+                    // the nominal layer plane so the nozzle-cone safety gate (fault 0x301)
+                    // never rejects subsequent passes sharing the same 1 mm horizon cell.
+                    for v in &mut bead.vertices {
+                        let h_orig = v.height_mm;
+                        let h_base = h_orig * pass.z_stagger_ratio;
+                        v.z -= h_orig - h_base;
+                        v.height_mm = h_base;
+                    }
+                    bead.role_tag = "Perimeter::BrickBaseHalf";
+                } else if !meta.has_upper_neighbor {
+                    // Terminal top layer: an unraised half-height cap course flush with the
+                    // part's top surface. Also clone the bead to spawn the lower-seam-straddling
+                    // course [(N-2+r)*h, (N-1+r)*h] below it, closing the vertical air gap.
+                    straddle_bead = Some(bead.clone());
+                    for v in &mut bead.vertices {
+                        v.height_mm *= 1.0 - pass.z_stagger_ratio;
+                    }
+                    bead.role_tag = "Perimeter::BrickTopFlushHalf";
+                } else {
+                    // Intermediate layer: drop the full-height ring by (1 - ratio) * h
+                    // to straddle the LOWER seam plane ([(L-1+ratio)h, (L+ratio)h]).
+                    // The course lands on the previous odd course (or L0's half
+                    // course), chaining the half-bond column with no unbonded
+                    // pocket — and never rises above its own layer plane, so the
+                    // nozzle-cone safety gate (fault 0x301) still passes. Raising
+                    // here (as before) double-staggered with the weaver and left
+                    // whole odd columns floating a slab too high.
+                    for v in &mut bead.vertices {
+                        v.z -= v.height_mm * (1.0 - pass.z_stagger_ratio);
+                    }
+                    bead.role_tag = "Perimeter::BrickStaggeredFull";
+                }
+            }
+
+            if let Some(mut sb) = straddle_bead {
+                for v in &mut sb.vertices {
+                    v.z -= v.height_mm * (1.0 - pass.z_stagger_ratio);
+                }
+                sb.role_tag = "Perimeter::BrickStaggeredFull";
+                let s_id = world.spawn_perimeter(meta.clone(), sb);
+                // Enforce that the lower-seam-straddling course prints BEFORE the flush top cap!
+                world.add_constraint(s_id, entity_id);
+                terminal_straddle_id = Some(s_id);
+            }
+
+            // Collect all adjacent even ring entities (ring - 1, ring + 1, ring 0)
+            let mut adjacent_even_ids: Vec<EntityId> = Vec::new();
+            if meta.concentric_ring_index > 0 {
+                let outer_key = (
+                    meta.island_id,
+                    meta.layer_index,
+                    meta.concentric_ring_index - 1,
+                );
+                if let Some(ids) = ring_lookup.get(&outer_key) {
+                    adjacent_even_ids.extend(ids);
+                }
+            }
+            let inner_key = (
+                meta.island_id,
+                meta.layer_index,
+                meta.concentric_ring_index + 1,
+            );
+            if let Some(ids) = ring_lookup.get(&inner_key) {
+                adjacent_even_ids.extend(ids);
+            }
+            let ring0_key = (meta.island_id, meta.layer_index, 0);
+            if let Some(ids) = ring_lookup.get(&ring0_key) {
+                adjacent_even_ids.extend(ids);
+            }
+
+            let mut deduped_even_ids: Vec<EntityId> = Vec::new();
+            let mut seen: alloc::collections::BTreeSet<EntityId> =
+                alloc::collections::BTreeSet::new();
+            for id in adjacent_even_ids {
+                if id != entity_id && seen.insert(id) {
+                    deduped_even_ids.push(id);
+                }
+            }
+
+            if !meta.has_lower_neighbor {
+                // Layer 0: gate-safe half-height first course (0 .. ratio*h)
+                // prints before the full-height outer wall (0 .. h) and preceding ring.
+                for even_id in deduped_even_ids {
+                    if constraint_set.insert((entity_id, even_id)) {
+                        world.add_constraint(entity_id, even_id);
+                    }
+                }
+            } else {
+                // Layers >= 1: full-height outer wall (L*h .. (L+1)h) prints
+                // before the lower-seam-straddling brick
+                // ((L-1+ratio)h .. (L+ratio)h), which leans on the outer
+                // wall's lower half and the odd course below.
+                for even_id in deduped_even_ids {
+                    if constraint_set.insert((even_id, entity_id)) {
+                        world.add_constraint(even_id, entity_id);
+                    }
+                    if let Some(s_id) = terminal_straddle_id {
+                        if constraint_set.insert((even_id, s_id)) {
+                            world.add_constraint(even_id, s_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn equivalence_world() -> SliceWorld {
+        // Two islands x layers 0..1 x rings 0..3, mixed neighbor flags; a
+        // Hole-tagged odd ring, a dangling id without a bead, pre-existing
+        // unrelated constraints, and a terminal-top odd ring (layer 1 with
+        // no upper neighbor) that spawns a straddle bead.
+        let mut world = SliceWorld::new();
+        world.spawn_perimeter(meta(1, 0, 0, false, true), bead(0.0, 0.2, "Perimeter::Outer"));
+        world.spawn_perimeter(meta(1, 0, 1, false, true), bead(0.0, 0.2, "Perimeter::Inner"));
+        world.spawn_perimeter(meta(1, 0, 2, false, true), bead(0.0, 0.2, "Perimeter::Inner"));
+        world.spawn_perimeter(meta(1, 1, 0, true, true), bead(0.2, 0.2, "Perimeter::Outer"));
+        world.spawn_perimeter(meta(1, 1, 1, true, true), bead(0.2, 0.2, "Perimeter::Inner"));
+        world.spawn_perimeter(meta(1, 1, 2, true, true), bead(0.2, 0.2, "Perimeter::Inner"));
+        world.spawn_perimeter(meta(1, 1, 3, true, true), bead(0.2, 0.2, "Perimeter::Inner"));
+        world.spawn_perimeter(meta(2, 1, 0, true, false), bead(0.2, 0.2, "Perimeter::Outer"));
+        world.spawn_perimeter(meta(2, 1, 1, true, false), bead(0.2, 0.2, "Perimeter::Inner"));
+        world.spawn_perimeter(meta(2, 1, 3, true, false), bead(0.2, 0.2, "Perimeter::Hole"));
+        // Dangling id: perimeter kept, bead removed (skipped by both).
+        let dangling = world.spawn_perimeter(
+            meta(2, 0, 1, false, true),
+            bead(0.0, 0.2, "Perimeter::Inner"),
+        );
+        world.beads.remove(&dangling);
+        // Pre-existing unrelated constraints (prove the removed set's
+        // history does not affect output on contract-valid worlds).
+        let a = world.spawn_perimeter(meta(9, 9, 0, true, true), bead(9.0, 0.2, "Perimeter::Outer"));
+        let b = world.spawn_perimeter(meta(9, 9, 2, true, true), bead(9.0, 0.2, "Perimeter::Inner"));
+        world.add_constraint(a, b);
+        world.add_constraint(b, a);
+        world
+    }
+
+    fn world_signature(
+        world: &SliceWorld,
+    ) -> (
+        Vec<(u64, u64)>,
+        Vec<(u64, ExtrusionBeadComponent)>,
+        Vec<(u64, PerimeterLoopComponent)>,
+    ) {
+        (
+            world
+                .order_constraints
+                .iter()
+                .map(|c| (c.predecessor.0, c.successor.0))
+                .collect(),
+            world.beads.iter().map(|(id, b)| (id.0, b.clone())).collect(),
+            world
+                .perimeters
+                .iter()
+                .map(|(id, m)| (id.0, m.clone()))
+                .collect(),
+        )
+    }
+
+    fn assert_same_run(
+        pass: &BrickStackPerimeterPass,
+        run_old_twice: bool,
+    ) {
+        let mut old_world = equivalence_world();
+        let mut new_world = equivalence_world();
+        if run_old_twice {
+            reference_run_pass_old(pass, &mut old_world);
+        }
+        reference_run_pass_old(pass, &mut old_world);
+        pass.run_pass(&mut new_world);
+        assert_eq!(
+            world_signature(&old_world),
+            world_signature(&new_world),
+            "restructured run_pass diverged from the verbatim pre-change implementation"
+        );
+        // Idempotence past first touch: a second run must add nothing and
+        // change nothing (tags already set), in both implementations.
+        let before = world_signature(&new_world);
+        pass.run_pass(&mut new_world);
+        assert_eq!(world_signature(&new_world), before);
+        let before_old = world_signature(&old_world);
+        reference_run_pass_old(pass, &mut old_world);
+        assert_eq!(world_signature(&old_world), before_old);
+    }
+
+    #[test]
+    fn restructured_run_pass_matches_reference_per_layer() {
+        // Intermediate layer: staggered-full branch + ring-1/ring+1/ring0 lookups.
+        assert_same_run(&BrickStackPerimeterPass::with_layer(0.5, 1), false);
+        // Layer 0: base-half branch, no lower neighbor.
+        assert_same_run(&BrickStackPerimeterPass::with_layer(0.5, 0), false);
+        // Unguarded (current_layer = None): all layers, incl. the terminal-top
+        // straddle spawn on island 2.
+        assert_same_run(&BrickStackPerimeterPass::new(0.5), false);
+        // Double application on the same world (second call must be a no-op).
+        assert_same_run(&BrickStackPerimeterPass::with_layer(0.5, 1), true);
     }
 }
