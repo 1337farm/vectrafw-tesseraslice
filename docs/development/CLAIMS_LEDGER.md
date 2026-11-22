@@ -1874,3 +1874,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-21
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/zwave_safety.rs,crates/tessera-slicer/src/lib.rs
+
+### CLAIM-909: fix(slicer): eliminate support/outer-wall guardian collisions at the generating pass
+**Status**: CLAIMED
+**Date**: 2026-11-21
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/overhang_support.rs,crates/tessera-slicer/tests/benchy_layer0_no_collisions.rs,WORK_LOG.md,docs/development/WORK_LOG.md
