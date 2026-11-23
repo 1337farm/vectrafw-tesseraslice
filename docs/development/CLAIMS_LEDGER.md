@@ -1916,3 +1916,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-911 on 2026-11-22
 **Note**: VERIFIED + landed on origin/main (d9a8f4b, 2 files: brick_stack_plugin.rs +127/-12, TODO_MASTER_750.md +2/-1). HalfLayerBrickPass executor owns the terminal-top course split; production path routes the existing branch through it. Gates on landed tree: cargo check --workspace --all-targets EXIT=0; tessera-slicer lib 437/437, vectra-cli 42/42, vectra-safety 18/18; benchy md5 20a9bb6f identical pre/post reroute (6-slice family); guardian 0 collisions; oracle 0 violations; viewer 8/8; smoke PASS both viewports (x2 runs); tools/validate.sh ALL GREEN; deck_roles_regression PASS. TODO [127] checked with landed-as scope note; [126]/[128] wiring explicitly deferred (overhang/gatekeeper integration needs its own design). No new dependencies, no firmware/MCU contact, no Lean changes (behavior identical).
 **Verified**: true
+
+### CLAIM-912: docs(worklog): refresh stale Blocked/Next entries
+**Status**: CLAIMED
+**Date**: 2026-11-23
+**Author**: AUTO
+**Files**: WORK_LOG.md,docs/development/WORK_LOG.md
