@@ -1906,3 +1906,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-909 on 2026-11-22
 **Note**: VERIFIED + landed on origin/main in consolidated production commit b9580a9. The 68 support/outer-wall guardian collisions are eliminated at generation: both organic-tree generators always compute exact contour distance for radius clamping; bbox rejection is confined to parity testing, and guardian geometry rules were not weakened. New collision regressions plus existing organic-tree tests pass 3/3. Regenerated target/benchy.vir MD5 20a9bb6f5e3ca65ef524802bb6c54d60. Final pre-push tools/validate.sh ALL GREEN: print guardian audited 211 layers and 77235 spline packets with 0 critical collisions, 0 out-of-bounds moves and 0 underextruded layers; differential oracle 0 semantic regressions; both smoke viewports PASS. cargo check --workspace --all-targets EXIT=0. No firmware or vectra-mcu source changes.
 **Verified**: true
+
+### CLAIM-911: host(slicer): wire TODO 126-128 HalfLayerBrickPass executor plus ZWave schedule validator into the layer pipeline
+**Status**: CLAIMED
+**Date**: 2026-11-22
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/brick_stack_plugin.rs,crates/tessera-slicer/src/zwave_safety.rs,crates/tessera-slicer/src/pipeline.rs
