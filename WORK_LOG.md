@@ -119,15 +119,15 @@ Centralized work tracking for team members who prefer async coordination over me
 
 ## Blocked
 
-- CLI global `-h`/`--help` and side-effect-free `package-fw --help`: CLAIM-902 reserves `crates/vectra-cli/src/main.rs`; resume only after that claim releases the file.
-- Deck 41-45 signal loss blocks benchy nightly promotion (WARN → block); unblock only with deck-gate evidence on the current binary.
+- CLI global `-h`/`--help` and side-effect-free `package-fw --help`: UNBLOCKED 2026-11-23 — CLAIM-902 is VERIFIED (ledger `VERIFICATION: CLAIM-902 on 2026-11-20`, `CLAIMS_LEDGER.md:1828`) and landed in production `b9580a9`, which reworked `crates/vectra-cli/src/main.rs` itself; the reservation is released and the file is free for the help work.
+- Deck 41-45: evidence-green on the current tree 2026-11-23 — `deck_roles_regression` PASS on the landed tree three times running (`CLAIMS_LEDGER.md:1885` incl. the 384s run, `:1895`, `:1917`, each with `tools/validate.sh` ALL GREEN, guardian 0 collisions, oracle 0 violations); nightly-promotion decision now with the repo owner.
 - FW-03 OTA signing (needs a key-provisioning decision); FW-07/08 firmware behavior changes (need on-device validation).
-- Defect backlog: BROKEN-002..005 (skirt drift, hole walls, spline overshoot, stray veto).
+- Defect backlog: CLOSED 2026-11-23 — BROKEN-001..007 archived as resolved 2026-11-14 (`CLAIMS_LEDGER_ARCHIVE.md:10-13`: 001/002 via CLAIM-087/102, 003 superseded with the legacy viewer, 004 via CLAIM-109, 005 via CLAIM-091 + role-attribution addendum, 006/007 VERIFIED); current audits pass (production `b9580a9`: 211 layers, 77,235 packets, 0 collisions, 0 OOB).
 - Hardware-gated: Q9/Q10 sag rig, wave/tent/arch print validation, 3D ironing, union-hull merge, anchored-trim residual.
 
 ## Next
 
-- After CLAIM-902 completes, add process-level global/package-fw help regression tests and the guarded CLI dispatch; rerun the 51-test CLI gate and cube byte-identity check.
+- CLI global/package-fw help (unblocked 2026-11-23, CLAIM-902 landed): add process-level global/package-fw help regression tests and the guarded CLI dispatch; rerun the 51-test CLI gate and cube byte-identity check.
 - LIVE-01 resolved (CLAIM-276): all 360 OOB points were Support-role beads, off-part by design; the gate was wrong, not the slicer. `out_of_bounds_print_paths` is now role-aware (0.41 mm for model roles, 5.0 mm off-part drift pin) and green.
 - Roof anchor change (benchy layer 168): verify with a green slicer run in a private `CARGO_TARGET_DIR`.
-- Reviewer proposals (2026-11-12): incremental `.vir` footer CRC (replaces the 1 MB read-back); per-layer reuse of the parity index in `bead_inside_solid`.
+- Reviewer proposals (2026-11-12): CLOSED 2026-11-23 — per-layer parity-index reuse in `bead_inside_solid` LANDED via CLAIM-321 (VERIFIED + landed 2026-11-15, `CLAIMS_LEDGER.md:1153,1218`); incremental `.vir` footer CRC deprioritized with proof via CLAIM-279 (`CLAIMS_LEDGER.md:124,130`: exact incremental CRC needs GF(2) `crc32c_combine`; read-back is page-cached, expected win single-digit ms).

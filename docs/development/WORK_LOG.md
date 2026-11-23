@@ -1,8 +1,8 @@
 # TesseraSlice Work Log - Team Coordination Document
 
 **Purpose**: Centralized work tracking for team members who don't communicate regularly.  
-**Last Updated**: 2026-11-22
-**Status**: Production batch `b9580a9` delivered; CLAIM-907/909 verified; guardian collisions cleared
+**Last Updated**: 2026-11-23
+**Status**: Production batch `b9580a9` delivered; CLAIM-907/909 verified; guardian collisions cleared; stale Blocked/Next blockers refreshed (CLAIM-912)
 
 ---
 
@@ -870,6 +870,11 @@ non-frozen files; FROZEN_TREE.md history left as-is).
 - `virtual_twin.rs`: existing STL simulation entry points return `Result<VirtualTwinResult, VirtualTwinError>` for missing and invalid inputs; the CLI handles the error and valid-simulation numerical assertions are unchanged. Host-only code; no firmware or `vectra-mcu` files touched.
 - `tessera-export`: `VirStreamContainerReader` verifies the header CRC then rejects versions other than `VIR_VERSION` with `UnsupportedVersion`.
 - Regressions: JSON metacharacters, over-budget/empty output, unwritable output parent, missing/malformed STL, and unsupported stream version with a deliberately valid CRC. Focused suites 131 passed / 0 failed / 0 ignored; binary retest 3/3; registered Benchy end-to-end caller 1/1. Live quoted-path stream emitted 47 valid JSON events with the exact path; missing twin input exited 1 without panic. `cargo check --workspace --all-targets` and `cargo build --workspace` green; `tools/validate.sh` ALL GREEN (both smoke viewports, 0 errors). Production diff left uncommitted for review.
+
+## 2026-11-23 — Stale-blocker hygiene (CLAIM-912, docs-only)
+
+- Root `WORK_LOG.md` Blocked/Next refreshed; this file has no living Blocked/Next list (dated entries only), so the refresh is recorded here: CLAIM-902 reservation released (VERIFIED 2026-11-20, landed in `b9580a9` which reworked `main.rs`; `CLAIMS_LEDGER.md:1828`); BROKEN-001..007 archived resolved (`CLAIMS_LEDGER_ARCHIVE.md:10-13`); `deck_roles_regression` PASS x3 on the landed tree (`CLAIMS_LEDGER.md:1885,1895,1917`), promotion decision with repo owner; reviewer proposals closed (parity-index reuse landed CLAIM-321, `CLAIMS_LEDGER.md:1153,1218`; footer CRC deprioritized CLAIM-279, `CLAIMS_LEDGER.md:124,130`).
+- Left untouched for lack of closure proof: roof-anchor L168 verification (still listed unverified in `docs/development/AUTOPILOT_PLAN_2026-11-12.md:14`), FW-03/07/08, hardware-gated items.
 
 ## 2026-11-14 — Audit: main updates fetched (this turn)
 
