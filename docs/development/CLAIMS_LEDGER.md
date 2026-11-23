@@ -1926,3 +1926,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-912 on 2026-11-23
 **Note**: VERIFIED + landed on origin/main (1e8d3e3). Root WORK_LOG.md Blocked/Next rewritten: CLAIM-902 reservation released (VERIFIED 2026-11-20, b9580a9 reworked main.rs); BROKEN backlog closed (archive:10-13, guardian 0/0); deck-gate evidence-green x3 (ledger:1885,1895,1917), promotion with owner; reviewer proposals closed (CLAIM-321 landed, CLAIM-279 deprioritized). Roof-anchor L168 left untouched (still unverified, autopilot plan:14). Dev WORK_LOG.md: dated hygiene entry + header bump (no Blocked/Next list exists there). Diff docs-only (2 files, +12/-7, zero code). Pre-push tools/validate.sh ALL GREEN (smoke PASS both viewports). main in sync 0/0.
 **Verified**: true
+
+### CLAIM-913: host(slicer): implement and wire Z-Wave overhang detection and horizon validator (TODO 126,128)
+**Status**: CLAIMED
+**Date**: 2026-11-23
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/zwave_safety.rs,crates/tessera-slicer/src/overhang_support.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/brick_stack_plugin.rs,docs/development/TODO_MASTER_750.md,WORK_LOG.md,docs/development/WORK_LOG.md
