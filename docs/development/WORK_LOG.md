@@ -1,8 +1,8 @@
 # TesseraSlice Work Log - Team Coordination Document
 
 **Purpose**: Centralized work tracking for team members who don't communicate regularly.  
-**Last Updated**: 2026-11-05  
-**Status**: All 11 audit phases complete + advanced adaptive width system
+**Last Updated**: 2026-11-22
+**Status**: Production batch `b9580a9` delivered; CLAIM-907/909 verified; guardian collisions cleared
 
 ---
 
@@ -10,7 +10,8 @@
 
 | ID | Component | Description | Files Modified | Status | Owner | Date |
 |----|-----------|-------------|----------------|--------|-------|------|
-| **CLAIM-907** | VPB1-only packet format | Removed raw/VPR1 VIRC codecs, hex/chord streams, negotiation, and fixed-stride audit reads. Strict VPB1 file/stream/viewer/server/Lean contracts, bounded 2×4 KiB writer/Rust heap accounting, and empty-layer regression pass; workspace all-targets check, differential oracle, and both smoke viewports green. Mandatory validation is blocked by 68 pre-existing guardian collisions reproduced by HEAD on identical raw-equivalent packet payloads; no geometry or firmware changes. | `tessera-export`, `vectra-cli`, `tessera-slicer/src/lowmem.rs`, `viewer/main.js`, `tools/serve.py`, `tools/vpb1.rs`, standalone auditors, Lean export contracts | 🚧 BLOCKED (pre-existing guardian) | AUTO | 2026-11-21 |
+| **CLAIM-909** | Support/outer-wall collisions | Both organic-tree generators now always use exact contour distance for radius clamping; bbox rejection is test-only parity logic. The former 68 guardian collisions are fixed at generation without weakening guardian checks: 211 layers/77,235 packets, 0 collisions/OOB; regression tests 3/3 and final validation ALL GREEN. Landed in production `b9580a9`. | `overhang_support.rs`, `pipeline.rs`, `benchy_layer0_no_collisions.rs` | ✅ VERIFIED + LANDED | AUTO | 2026-11-22 |
+| **CLAIM-907** | VPB1-only packet format | Removed raw/VPR1 VIRC codecs, hex/chord streams, negotiation, and fixed-stride audit reads. Strict VPB1 file/stream/viewer/server/Lean contracts, bounded 2×4 KiB writer/Rust heap accounting, and empty-layer/corruption/random-access regressions pass. Workspace all-targets check and final pre-push validation ALL GREEN; landed in production `b9580a9`, verification `ae1f80c`. | `tessera-export`, `vectra-cli`, `tessera-slicer/src/lowmem.rs`, `viewer/main.js`, `tools/serve.py`, `tools/vpb1.rs`, standalone auditors, Lean export contracts | ✅ VERIFIED + LANDED | AUTO | 2026-11-22 |
 | **CLAIM-906** | RLE packets + generation hot paths | Optional VPR1 bounded-RLE planes with strict Rust/viewer/Python decode; table CRC-32C and exact sanitizer hoists. Benchy `.vir` −47.693%, JSONL −47.563%, generation −1.840% vs VPB1; gzip JSONL +0.584% (VPB1 preferred there). 77,306 packet bits identical; all required gates green. | `tessera-export`, `vectra-core`, `vectra-cli`, `pipeline.rs`, `viewer/main.js`, `tools/serve.py` | ✅ VERIFIED | AUTO | 2026-11-21 |
 | **CLAIM-905** | Lossless payload + build footprint | Optional VPB1 byte-plane storage/base64 stream with CRC/length checks, raw/hex fallback, negotiated gzip, strict viewer/server regressions. Benchy `.vir` −18.137%, stream −34.110%, gzip stream −18.314%; repo −28.886% after targeted artifact cleanup. | `tessera-export`, `vectra-cli`, `viewer/main.js`, `tools/serve.py`, `scripts/build-viewer-bundle.sh` | ✅ VERIFIED | AUTO | 2026-11-21 |
 | **CLAIM-904** | Audit estimator/veto/packet retention | Degenerate/non-finite estimator guards; RAII veto unlock on panic; optional per-layer packet sink with collecting compatibility. Focused 2+1+2 regressions and full export/slicer targeted suites green. | `estimator.rs`, `stray_veto.rs`, `pipeline.rs`, `vectra-cli/src/lib.rs` | ✅ VERIFIED | AUTO | 2026-11-21 |
