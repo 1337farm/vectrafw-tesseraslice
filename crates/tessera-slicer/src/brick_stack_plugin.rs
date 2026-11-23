@@ -37,6 +37,56 @@ pub struct BrickStackPerimeterPass {
     pub current_layer: Option<u32>,
 }
 
+/// Half-layer brick compensation executor (TODO_MASTER_750 [127]).
+///
+/// Runs after all full layers complete: the top layer is the unfinished layer
+/// by construction (`total_layers = ceil(span / h)`), so this shapes its flush
+/// cap and lower-seam-straddling course. `plan()` generalizes the same split
+/// to a measured `gap_mm` for partial-`0.5` fulfillment; the production call
+/// path keeps the uniform-grid cap until an adaptive gap measurement exists
+/// to feed it.
+pub struct HalfLayerBrickPass {
+    /// Vertical Z stagger ratio, shared with the parent brick pass.
+    pub z_stagger_ratio: f64,
+}
+
+impl HalfLayerBrickPass {
+    pub const fn new(z_stagger_ratio: f64) -> Self {
+        Self { z_stagger_ratio }
+    }
+
+    /// Shapes the terminal-top flush cap in place and returns the
+    /// lower-seam-straddling course: exactly the historical inline ops — the
+    /// same vertex updates, the same tags, the same spawn/ordering contract
+    /// in the caller (pinned bit-identical by the md5 gate).
+    pub fn execute_terminal_top(
+        &self,
+        bead: &mut ExtrusionBeadComponent,
+    ) -> ExtrusionBeadComponent {
+        let mut straddle_bead = bead.clone();
+        for v in &mut bead.vertices {
+            v.height_mm *= 1.0 - self.z_stagger_ratio;
+        }
+        bead.role_tag = "Perimeter::BrickTopFlushHalf";
+        for v in &mut straddle_bead.vertices {
+            v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
+        }
+        straddle_bead.role_tag = "Perimeter::BrickStaggeredFull";
+        straddle_bead
+    }
+
+    /// Pure gap plan for half-layer compensation: split `gap_mm` into whole-`h`
+    /// courses plus at most one `0.5h` course. Delegates to the tested
+    /// `zwave_safety` derivation so the executor and the validator share one
+    /// source of truth for what "half-layer compensation" means.
+    pub fn plan_half_layer(
+        layer_height_mm: f64,
+        gap_mm: f64,
+    ) -> crate::zwave_safety::HalfLayerBrickCompensation {
+        crate::zwave_safety::plan_half_layer_compensation(layer_height_mm, gap_mm)
+    }
+}
+
 impl BrickStackPerimeterPass {
     pub const fn new(z_stagger_ratio: f64) -> Self {
         Self {
@@ -155,14 +205,13 @@ impl BrickStackPerimeterPass {
                     }
                     bead.role_tag = "Perimeter::BrickBaseHalf";
                 } else if !meta.has_upper_neighbor {
-                    // Terminal top layer: an unraised half-height cap course flush with the
-                    // part's top surface. Also clone the bead to spawn the lower-seam-straddling
-                    // course [(N-2+r)*h, (N-1+r)*h] below it, closing the vertical air gap.
-                    straddle_bead = Some(bead.clone());
-                    for v in &mut bead.vertices {
-                        v.height_mm *= 1.0 - self.z_stagger_ratio;
-                    }
-                    bead.role_tag = "Perimeter::BrickTopFlushHalf";
+                    // Terminal top layer: the unfinished-layer compensation lives in
+                    // `HalfLayerBrickPass::execute_terminal_top` (TODO_MASTER_750
+                    // [127]); this call site keeps the exact historical behavior
+                    // (unraised half-height flush cap + lower-seam-straddling
+                    // course), pinned bit-identical by the md5 gate.
+                    let half = HalfLayerBrickPass::new(self.z_stagger_ratio);
+                    straddle_bead = Some(half.execute_terminal_top(bead));
                 } else {
                     // Intermediate layer: drop the full-height ring by (1 - ratio) * h
                     // to straddle the LOWER seam plane ([(L-1+ratio)h, (L+ratio)h]).
@@ -179,11 +228,9 @@ impl BrickStackPerimeterPass {
                 }
             }
 
-            if let Some(mut sb) = straddle_bead {
-                for v in &mut sb.vertices {
-                    v.z -= v.height_mm * (1.0 - self.z_stagger_ratio);
-                }
-                sb.role_tag = "Perimeter::BrickStaggeredFull";
+            // Spawn the executor-shaped straddle course (already shifted and
+            // tagged by `execute_terminal_top`) and pin it before the cap.
+            if let Some(sb) = straddle_bead {
                 let s_id = world.spawn_perimeter(meta.clone(), sb);
                 // Enforce that the lower-seam-straddling course prints BEFORE the flush top cap!
                 world.add_constraint(s_id, entity_id);
@@ -984,5 +1031,37 @@ mod tests {
         assert_same_run(&BrickStackPerimeterPass::new(0.5), false);
         // Double application on the same world (second call must be a no-op).
         assert_same_run(&BrickStackPerimeterPass::with_layer(0.5, 1), true);
+    }
+
+    #[test]
+    fn half_layer_executor_terminal_top_matches_inline_contract() {
+        // The executor must reproduce the historical inline terminal-top ops
+        // exactly: cap at half height in place, straddle = pre-mutation clone
+        // shifted down by (1 - ratio) * h with the staggered tag.
+        let half = HalfLayerBrickPass::new(0.5);
+        let mut bead = bead(0.4, 0.2, "Perimeter::Inner");
+        let straddle = half.execute_terminal_top(&mut bead);
+        assert_eq!(bead.role_tag, "Perimeter::BrickTopFlushHalf");
+        assert!((bead.vertices[0].height_mm - 0.10).abs() < 1e-12);
+        assert!((bead.vertices[0].z - 0.4).abs() < 1e-12);
+        assert_eq!(straddle.role_tag, "Perimeter::BrickStaggeredFull");
+        assert!((straddle.vertices[0].height_mm - 0.2).abs() < 1e-12);
+        assert!((straddle.vertices[0].z - 0.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn half_layer_plan_covers_gap_cases() {
+        // Exact multiples need no half course; partial gaps pour one.
+        let exact = HalfLayerBrickPass::plan_half_layer(0.2, 0.4);
+        assert_eq!(exact.full_courses, 2);
+        assert!(!exact.half_course);
+        let partial = HalfLayerBrickPass::plan_half_layer(0.2, 0.5);
+        assert_eq!(partial.full_courses, 2);
+        assert!(partial.half_course);
+        assert!((partial.compensated_height_mm - 0.5).abs() < 1e-9);
+        // Degenerate inputs compensate nothing (mirrors the SLC-04 guard).
+        let zero = HalfLayerBrickPass::plan_half_layer(0.0, 0.4);
+        assert_eq!(zero.compensated_height_mm, 0.0);
+        assert!(!zero.half_course);
     }
 }
