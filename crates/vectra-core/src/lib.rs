@@ -92,6 +92,19 @@ mod tests {
     }
 
     #[test]
+    fn test_crc32c_update_matches_one_shot_at_every_split() {
+        assert_eq!(crate::math::crc32c(b"123456789"), 0xE306_9283);
+        assert_eq!(crate::math::crc32c(&[]), 0);
+        let bytes = b"ordered vault bytes\x00\xff";
+        let whole = crate::math::crc32c(bytes);
+        assert_eq!(crate::math::crc32c_update(whole, &[]), whole);
+        for split in 0..=bytes.len() {
+            let first = crate::math::crc32c(&bytes[..split]);
+            assert_eq!(crate::math::crc32c_update(first, &bytes[split..]), whole);
+        }
+    }
+
+    #[test]
     fn test_vectra_ir_quintic_spline_and_crc32c() {
         let mut pkt = VectraIrQuinticSplinePacket {
             poly_x: [10.0, 20.0, 0.0, 0.0, 0.0, 0.0],

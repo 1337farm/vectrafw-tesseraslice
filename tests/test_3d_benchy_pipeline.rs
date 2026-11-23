@@ -635,11 +635,13 @@ fn test_3d_benchy_end_to_end_pipeline() {
     );
 
     // 4b. Verify Ad5mVirtualTwin::run_simulation_on_stl without fallback
-    let stl_sim_result = twin.run_simulation_on_stl(
-        benchy_path
-            .to_str()
-            .expect("benchy fixture path must be valid UTF-8"),
-    );
+    let stl_sim_result = twin
+        .run_simulation_on_stl(
+            benchy_path
+                .to_str()
+                .expect("benchy fixture path must be valid UTF-8"),
+        )
+        .expect("authentic Benchy STL must simulate");
     assert!(
         stl_sim_result.attenuation_db > 20.0,
         "Authentic Benchy STL simulation must achieve > 20.0 dB attenuation, got {:.2} dB",

@@ -157,11 +157,11 @@ flowchart TD
 
 ### Task 9: Native `.vir` Binary Spline Deserializer & Evaluator for WebGL Viewer
 * **Complexity**: Medium (Binary parser, WebGL shader curve evaluation, continuous polynomial rendering).
-* **Target Files**: `viewer/index.html`, `crates/tessera-export/src/vir_container.rs`.
-* **Status**: Complete (`parseVirContainer` with multi-variant container & packet support, Horner quintic evaluation, dynamic sub-segmentation, and RGB565 thumbnail synthesis).
+* **Target Files**: `viewer/main.js`, `crates/tessera-export/src/vir_container.rs`.
+* **Status**: Complete (`parseVirContainer` requires VIRC codec 1 / VPB1 packets, with strict validation, random access, Horner quintic evaluation, dynamic sub-segmentation, and RGB565 thumbnail synthesis).
 * **Specific Issues & Deliverables**:
   1. **Direct binary parsing of `.vir` container in JavaScript**:
-     - Auto-detects and deserializes all container variants: `VECTRAIR` raw streams (16B header + 120B packets), `VCIR` (8B header + 108B packets), `VIRC` indexed archive (24B header + 32B layer index + 132B records, or 32B header + 20B index + 120B packets), and `VIR\x01` (64B header + 128B `VirSegmentPacket128`).
+     - Deserializes the indexed `VIRC` archive as a 24B header, 32B layer-index entries, one 16B VPB1 header per nonempty layer, 108 payload bytes per packet, and an 8B footer. Empty layers have index entries but no packet block. Raw codec 0, VPR1 codec 2, unknown codecs, and legacy hex/chord streams are rejected.
      - Extracts per-packet monomial quintic polynomial coefficients ($c_0..c_5$ for X, Y, Z), area polynomials, timing ticks, and feedforward flags.
   2. **Parametric spline curve evaluation via Horner's method**:
      - Evaluates $\mathbf{P}(u) = c_0 + u(c_1 + u(c_2 + u(c_3 + u(c_4 + u \cdot c_5))))$ dynamically.

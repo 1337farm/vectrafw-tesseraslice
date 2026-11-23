@@ -119,11 +119,11 @@ when the gate is green. Never force-push.
 
 ## How this repo relates to the rest of /home/fff
 
-It is one of three first-level efforts on the host (see
-[docs/WORKSPACE_LAYOUT.md](docs/WORKSPACE_LAYOUT.md)). The others —
-`headless_gcode_renderer` (standalone wgpu→PPM demo, not a repo) and
-`prompt-expander` (OpenCode plugin, separate repo) — share no code with this
-workspace; they are co-located only.
+It is one of two active code projects on the host, alongside `prompt-expander`
+(see [docs/WORKSPACE_LAYOUT.md](docs/WORKSPACE_LAYOUT.md)); `pw/` is a helper
+area. The archived `headless_gcode_renderer` demo is preserved remotely at
+`github.com/1337farm/headless_gcode_renderer` and has no local checkout. None
+of these efforts shares code with this workspace.
 
 ## Maintenance
 

@@ -1,12 +1,11 @@
-//! `.vir` → render instances: flatten each packet's quintic to a straight
-//! segment (endpoints `eval(0)` / `eval(1)`), derive bead width from the area
-//! polynomial, and bucket by shader line type.
+//! `.vir` → render instances: tessellate each packet's quintic, derive bead
+//! width from the area polynomial, and bucket by shader line type. Separate
+//! playback metadata retains packet order and tick-derived timing.
 //!
 //! Width math: `area_poly = [a0, ...]` is bead cross-section area in mm²
 //! (`vectra_core::vectra_ir`), so `width = a0 / layer_height`, where the layer
-//! height comes from consecutive layer elevations (`z_nm`). Degenerate packets
-//! (zero-length) are dropped — the GPU tube builder skips them too
-//! (`build_instances_from_vertices`).
+//! height comes from consecutive layer elevations (`z_nm`). Degenerate pieces
+//! are omitted from draw geometry; timed stationary pieces remain in playback.
 //!
 //! The contract mirrors the removed desktop parser (it cannot be depended on
 //! directly); headless stats stay byte-identical for the same `.vir`.
@@ -14,6 +13,21 @@
 use std::ops::Range;
 use tessera_export::vir_container::VirReader;
 use tessera_render::ToolpathSegmentInstance;
+
+const TICK_SECONDS: f32 = 0.000_250;
+const CURVE_SUBDIVISIONS: usize = 16;
+
+/// One tessellated segment in original packet order. Draw instances remain
+/// role-bucketed; a timed stationary packet has no instance but retains its
+/// position, role, and duration for model playback.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlaybackSegment {
+    pub instance_index: Option<usize>,
+    pub start_pos: [f32; 3],
+    pub end_pos: [f32; 3],
+    pub role: u32,
+    pub duration_secs: f32,
+}
 
 /// One printable layer's worth of instances plus its world-space bounds.
 #[derive(Clone, Debug, Default)]
@@ -24,6 +38,8 @@ pub struct FlatLayer {
     pub instances: Vec<ToolpathSegmentInstance>,
     /// `ranges[b]` indexes `instances` for line-type bucket `b`.
     pub ranges: [Range<usize>; 4],
+    /// Packet-ordered playback, independent of the draw buckets above.
+    pub playback: Vec<PlaybackSegment>,
     /// World-space bounds over all segments (for camera fit + culling).
     pub bbox_min: [f32; 3],
     /// World-space bounds over all segments (for camera fit + culling).
@@ -59,37 +75,67 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
             .map_err(|e| format!("vir layer {li}: {e:?}"))?;
         let mut typed: [Vec<ToolpathSegmentInstance>; 4] =
             [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        // Bucket/local draw index (if any), endpoints, role and duration;
+        // packet order is retained independently of the draw buckets.
+        let mut pending_playback: Vec<(usize, Option<usize>, [f32; 3], [f32; 3], u32, f32)> =
+            Vec::new();
         let mut bbox_min = [f32::INFINITY; 3];
         let mut bbox_max = [f32::NEG_INFINITY; 3];
         for pkt in &packets {
-            let s = pkt.eval_position(0.0);
-            let e = pkt.eval_position(1.0);
-            let dx = e[0] - s[0];
-            let dy = e[1] - s[1];
-            let dz = e[2] - s[2];
-            if dx * dx + dy * dy + dz * dz <= 1e-12 {
-                continue; // degenerate: duplicate control points
-            }
+            let curved = pkt.poly_x[2..]
+                .iter()
+                .chain(&pkt.poly_y[2..])
+                .chain(&pkt.poly_z[2..])
+                .any(|c| *c != 0.0);
+            let piece_count = if curved { CURVE_SUBDIVISIONS } else { 1 };
+            let packet_duration = pkt.duration_ticks as f32 * TICK_SECONDS;
+            let piece_duration = packet_duration / piece_count as f32;
+            let mut elapsed_duration = 0.0;
             let line_type = pkt.reserved_pad; // raw role code 0..12, not bucketed
             let width = (pkt.area_poly[0] / h_mm).clamp(0.05, 2.5);
-            let inst =
-                ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
-            if inst.len_sq() <= 1e-12 {
-                continue;
-            }
-            for p in [s, e] {
-                for a in 0..3 {
-                    if p[a] < bbox_min[a] {
-                        bbox_min[a] = p[a];
-                    }
-                    if p[a] > bbox_max[a] {
-                        bbox_max[a] = p[a];
-                    }
-                }
-            }
             use tessera_render::line_type_for_role_code;
             let bucket = line_type_for_role_code(pkt.reserved_pad) as usize;
-            typed[bucket].push(inst);
+            let mut s = pkt.eval_position(0.0);
+            for piece in 0..piece_count {
+                let e = pkt.eval_position((piece + 1) as f32 / piece_count as f32);
+                // Uniform parameter intervals get equal time. The final remainder makes
+                // their sequential f32 sum exactly the packet's tick-derived duration.
+                let duration = if piece + 1 == piece_count {
+                    packet_duration - elapsed_duration
+                } else {
+                    piece_duration
+                };
+                elapsed_duration += duration;
+                let inst =
+                    ToolpathSegmentInstance::new(s, e, line_type as u32, width, width, h_mm, h_mm);
+                if inst.len_sq() > 1e-12 {
+                    for p in [s, e] {
+                        for a in 0..3 {
+                            if p[a] < bbox_min[a] {
+                                bbox_min[a] = p[a];
+                            }
+                            if p[a] > bbox_max[a] {
+                                bbox_max[a] = p[a];
+                            }
+                        }
+                    }
+                    let bucket_index = typed[bucket].len();
+                    typed[bucket].push(inst);
+                    pending_playback.push((
+                        bucket,
+                        Some(bucket_index),
+                        s,
+                        e,
+                        line_type as u32,
+                        duration,
+                    ));
+                } else if duration > 0.0 {
+                    // A stationary timed packet is playback dwell, not draw
+                    // geometry. Keep it without emitting a degenerate tube.
+                    pending_playback.push((bucket, None, s, e, line_type as u32, duration));
+                }
+                s = e;
+            }
         }
         let mut instances = Vec::new();
         let mut ranges = [0..0, 0..0, 0..0, 0..0];
@@ -98,6 +144,18 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
             instances.extend(bucket);
             ranges[b] = start..instances.len();
         }
+        let playback = pending_playback
+            .into_iter()
+            .map(
+                |(bucket, index, start_pos, end_pos, role, duration_secs)| PlaybackSegment {
+                    instance_index: index.map(|index| ranges[bucket].start + index),
+                    start_pos,
+                    end_pos,
+                    role,
+                    duration_secs,
+                },
+            )
+            .collect();
         if bbox_min[0] == f32::INFINITY {
             bbox_min = [0.0; 3];
             bbox_max = [0.0; 3];
@@ -106,6 +164,7 @@ pub fn flatten_vir(bytes: &[u8]) -> Result<Vec<FlatLayer>, String> {
             z_mm,
             instances,
             ranges,
+            playback,
             bbox_min,
             bbox_max,
         });
@@ -197,6 +256,46 @@ mod tests {
             "width = area/h, got {}",
             inst.extrusion_width
         );
+    }
+
+    #[test]
+    fn flatten_curved_packet_preserves_interior_bounds_and_tick_duration() {
+        let mut curved = straight_packet(0.0, 0.0, 1, 0.084);
+        curved.poly_x = [0.0, 0.0, 4.0, -4.0, 0.0, 0.0];
+        curved.duration_ticks = 4_001;
+        curved.seal();
+        let bytes = container_with_layers(&[(200000, vec![curved])]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        let layer = &layers[0];
+
+        assert_eq!(layer.instances.len(), CURVE_SUBDIVISIONS);
+        assert_eq!(layer.playback.len(), CURVE_SUBDIVISIONS);
+        assert!(layer.bbox_max[0] >= 0.5);
+        assert_eq!(
+            layer
+                .playback
+                .iter()
+                .map(|segment| segment.duration_secs)
+                .sum::<f32>(),
+            4_001.0 * TICK_SECONDS
+        );
+        for (index, segment) in layer.playback.iter().enumerate() {
+            assert_eq!(segment.instance_index, Some(index));
+        }
+    }
+
+    #[test]
+    fn flatten_timed_stationary_packet_retains_playback_without_draw_geometry() {
+        let stationary = straight_packet(5.0, 5.0, 4, 0.084);
+        let bytes = container_with_layers(&[(200000, vec![stationary])]);
+        let layers = flatten_vir(&bytes).expect("flatten");
+        assert!(layers[0].instances.is_empty());
+        assert_eq!(layers[0].playback.len(), 1);
+        let playback = layers[0].playback[0];
+        assert_eq!(playback.instance_index, None);
+        assert_eq!(playback.start_pos, [5.0, 0.0, 0.2]);
+        assert_eq!(playback.end_pos, playback.start_pos);
+        assert_eq!(playback.duration_secs, 4.0 * TICK_SECONDS);
     }
 
     #[test]

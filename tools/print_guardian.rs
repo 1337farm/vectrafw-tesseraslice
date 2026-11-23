@@ -27,6 +27,9 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+#[path = "vpb1.rs"]
+mod vpb1;
+
 #[derive(Debug, Clone, Copy)]
 pub struct VirSegment {
     pub x0: f64,
@@ -237,12 +240,8 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
     let mut data = Vec::new();
     f.read_to_end(&mut data)?;
 
-    if data.len() < 24 || &data[0..4] != b"VIRC" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Invalid VIRC container header magic",
-        ));
-    }
+    let packets = vpb1::decode_vpb1_container(&data)
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
 
     let layer_count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
     let total_packets = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
@@ -258,7 +257,6 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
     };
 
     let cur_idx = 24;
-    let packet_start_offset = 24 + layer_count * 32;
 
     // Collect per-layer stats across all layers to evaluate layer completeness
     let mut all_layer_stats: Vec<LayerExtrusionStat> = Vec::with_capacity(layer_count);
@@ -278,12 +276,9 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
 
         for p in 0..pkt_cnt {
             let p_abs = first_pkt + p;
-            let p_off = packet_start_offset + p_abs * 132;
-            if p_off + 104 > data.len() {
-                break;
-            }
-            let area0 = f32::from_le_bytes(data[p_off + 72..p_off + 76].try_into().unwrap());
-            let role_code = data[p_off + 101];
+            let packet = &packets[p_abs];
+            let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+            let role_code = packet[101];
 
             if area0 > 1e-6 && role_code != 0 {
                 extrude_count += 1;
@@ -291,25 +286,18 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
                 let mut cy_sum = 0.0f64;
                 let mut cz_sum = 0.0f64;
                 for k in 0..6 {
-                    cx_sum += f32::from_le_bytes(
-                        data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap(),
-                    ) as f64;
+                    cx_sum +=
+                        f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap()) as f64;
                     cy_sum += f32::from_le_bytes(
-                        data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
-                            .try_into()
-                            .unwrap(),
+                        packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
                     ) as f64;
                     cz_sum += f32::from_le_bytes(
-                        data[p_off + 48 + k * 4..p_off + 48 + (k + 1) * 4]
-                            .try_into()
-                            .unwrap(),
+                        packet[48 + k * 4..48 + (k + 1) * 4].try_into().unwrap(),
                     ) as f64;
                 }
-                let x0 = f32::from_le_bytes(data[p_off..p_off + 4].try_into().unwrap()) as f64;
-                let y0 =
-                    f32::from_le_bytes(data[p_off + 24..p_off + 28].try_into().unwrap()) as f64;
-                let z0 =
-                    f32::from_le_bytes(data[p_off + 48..p_off + 52].try_into().unwrap()) as f64;
+                let x0 = f32::from_le_bytes(packet[0..4].try_into().unwrap()) as f64;
+                let y0 = f32::from_le_bytes(packet[24..28].try_into().unwrap()) as f64;
+                let z0 = f32::from_le_bytes(packet[48..52].try_into().unwrap()) as f64;
 
                 let dx = cx_sum - x0;
                 let dy = cy_sum - y0;
@@ -350,32 +338,23 @@ pub fn audit_vir_file(path: &Path, filter_layer: Option<u32>) -> io::Result<Guar
         let mut segments: Vec<VirSegment> = Vec::with_capacity(pkt_cnt);
         for p in 0..pkt_cnt {
             let p_abs = first_pkt + p;
-            let p_off = packet_start_offset + p_abs * 132;
-            if p_off + 104 > data.len() {
-                break;
-            }
+            let packet = &packets[p_abs];
 
             let mut cx = [0.0f32; 6];
             let mut cy = [0.0f32; 6];
             let mut cz = [0.0f32; 6];
             for k in 0..6 {
-                cx[k] = f32::from_le_bytes(
-                    data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap(),
-                );
+                cx[k] = f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap());
                 cy[k] = f32::from_le_bytes(
-                    data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
-                        .try_into()
-                        .unwrap(),
+                    packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
                 );
                 cz[k] = f32::from_le_bytes(
-                    data[p_off + 48 + k * 4..p_off + 48 + (k + 1) * 4]
-                        .try_into()
-                        .unwrap(),
+                    packet[48 + k * 4..48 + (k + 1) * 4].try_into().unwrap(),
                 );
             }
 
-            let area0 = f32::from_le_bytes(data[p_off + 72..p_off + 76].try_into().unwrap());
-            let role_code = data[p_off + 101];
+            let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+            let role_code = packet[101];
 
             let x0 = cx[0] as f64;
             let y0 = cy[0] as f64;

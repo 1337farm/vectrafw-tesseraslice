@@ -10,6 +10,11 @@
 
 | ID | Component | Description | Files Modified | Status | Owner | Date |
 |----|-----------|-------------|----------------|--------|-------|------|
+| **CLAIM-907** | VPB1-only packet format | Removed raw/VPR1 VIRC codecs, hex/chord streams, negotiation, and fixed-stride audit reads. Strict VPB1 file/stream/viewer/server/Lean contracts, bounded 2×4 KiB writer/Rust heap accounting, and empty-layer regression pass; workspace all-targets check, differential oracle, and both smoke viewports green. Mandatory validation is blocked by 68 pre-existing guardian collisions reproduced by HEAD on identical raw-equivalent packet payloads; no geometry or firmware changes. | `tessera-export`, `vectra-cli`, `tessera-slicer/src/lowmem.rs`, `viewer/main.js`, `tools/serve.py`, `tools/vpb1.rs`, standalone auditors, Lean export contracts | 🚧 BLOCKED (pre-existing guardian) | AUTO | 2026-11-21 |
+| **CLAIM-906** | RLE packets + generation hot paths | Optional VPR1 bounded-RLE planes with strict Rust/viewer/Python decode; table CRC-32C and exact sanitizer hoists. Benchy `.vir` −47.693%, JSONL −47.563%, generation −1.840% vs VPB1; gzip JSONL +0.584% (VPB1 preferred there). 77,306 packet bits identical; all required gates green. | `tessera-export`, `vectra-core`, `vectra-cli`, `pipeline.rs`, `viewer/main.js`, `tools/serve.py` | ✅ VERIFIED | AUTO | 2026-11-21 |
+| **CLAIM-905** | Lossless payload + build footprint | Optional VPB1 byte-plane storage/base64 stream with CRC/length checks, raw/hex fallback, negotiated gzip, strict viewer/server regressions. Benchy `.vir` −18.137%, stream −34.110%, gzip stream −18.314%; repo −28.886% after targeted artifact cleanup. | `tessera-export`, `vectra-cli`, `viewer/main.js`, `tools/serve.py`, `scripts/build-viewer-bundle.sh` | ✅ VERIFIED | AUTO | 2026-11-21 |
+| **CLAIM-904** | Audit estimator/veto/packet retention | Degenerate/non-finite estimator guards; RAII veto unlock on panic; optional per-layer packet sink with collecting compatibility. Focused 2+1+2 regressions and full export/slicer targeted suites green. | `estimator.rs`, `stray_veto.rs`, `pipeline.rs`, `vectra-cli/src/lib.rs` | ✅ VERIFIED | AUTO | 2026-11-21 |
+| **CLAIM-903** | Slice API availability | Missing release CLI returns repeatable HTTP 503 JSON on blocking/streaming POSTs; worker race reports a structured error. Missing-binary 6/6, release API 28/28, CLI 51/51, cube MD5 pinned, validate ALL GREEN. | `tools/serve.py`, `tools/test_serve_slice.py` | ✅ VERIFIED | AUTO | 2026-11-20 |
 | **AUDIT-01** | Ring Collapse Guard | Self-intersection detection + 15% core area limit + binary search for max walls on narrow features | `polygon_clipper.rs` | ✅ DONE | - | 2026-10-30 |
 | **AUDIT-02** | Travel Optimization | `enable_travel_opt: true` default + island-major ordering (finish each island before next) | `intent_solver.rs`, `pipeline.rs` | ✅ DONE | - | 2026-10-30 |
 | **AUDIT-03** | Skin Chaining | Scanline segments chained into polylines instead of 147 disconnected 2-vertex beads/floor | `solid_layers.rs` | ✅ DONE | - | 2026-10-30 |
@@ -857,6 +862,13 @@ non-frozen files; FROZEN_TREE.md history left as-is).
   owner gates pushes; PR #46 still pending owner gates).
 - Evidence artifacts: `/home/fff/.cache/benchy_pinned_intent.{vir,log}`, `benchy_de58666_recheck.{vir,log}`,
   `benchy_lowmem.{vir,log}`, `fastgate.log`, `validate.log`.
+
+## 2026-11-20 — CLI-02..06 audit remediation (CLAIM-902 VERIFIED)
+
+- `vectra-cli/src/main.rs`: all streamed completion/error strings now come from `serde_json`; two-decimal numeric formatting is retained. Benchy memory/container assertions are ordinary CLI errors. Optimize/auto-slice propagates parent-creation and `.vir` write errors.
+- `virtual_twin.rs`: existing STL simulation entry points return `Result<VirtualTwinResult, VirtualTwinError>` for missing and invalid inputs; the CLI handles the error and valid-simulation numerical assertions are unchanged. Host-only code; no firmware or `vectra-mcu` files touched.
+- `tessera-export`: `VirStreamContainerReader` verifies the header CRC then rejects versions other than `VIR_VERSION` with `UnsupportedVersion`.
+- Regressions: JSON metacharacters, over-budget/empty output, unwritable output parent, missing/malformed STL, and unsupported stream version with a deliberately valid CRC. Focused suites 131 passed / 0 failed / 0 ignored; binary retest 3/3; registered Benchy end-to-end caller 1/1. Live quoted-path stream emitted 47 valid JSON events with the exact path; missing twin input exited 1 without panic. `cargo check --workspace --all-targets` and `cargo build --workspace` green; `tools/validate.sh` ALL GREEN (both smoke viewports, 0 errors). Production diff left uncommitted for review.
 
 ## 2026-11-14 — Audit: main updates fetched (this turn)
 

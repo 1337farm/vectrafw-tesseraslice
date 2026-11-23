@@ -1,9 +1,8 @@
 # /home/fff host workspace — layout, terminology, and repository boundaries
 
-Written 2026-11-14. This document describes the **host workspace** `/home/fff`
-so that no future agent or developer has to ask "what lives where, who owns
-it, and which repo do I push to". All paths below were verified against the
-filesystem on 2026-11-14.
+Written 2026-11-14; renderer sunset applied 2026-11-21. This document describes
+the **host workspace** `/home/fff` so that no future agent or developer has to
+ask "what lives where, who owns it, and which repo do I push to".
 
 ## Host facts
 
@@ -27,9 +26,11 @@ own git state; there is no umbrella repo and no umbrella remote.
 |---|---|---|---|---|
 | `/home/fff/vectrafw-tesseraslice` | yes (`.git`) | `github.com/1337farm/vectrafw-tesseraslice` (remote name `origin`) | delivery branch **`main`** (per root `AGENTS.md`; legacy `origin/master` removed 2026-11-15 after full content audit — all non-redundant logic ported, byte-identical items verified, backup tag `backup-pre-sync-origin-master-20261115`) | pre-push hook runs `tools/validate.sh` (py_compile + viewer tests + headless smoke) — pushes only when green |
 | `/home/fff/prompt-expander` | yes (`.git`) | `github.com/1337farm/prompt-expander` (`origin`) | `main` | no hooks; gates are manual (see below) |
-| `/home/fff/headless_gcode_renderer` | **no** — no `.git`, no remote | — | — | documentation lives only in its local `README.md`; nothing to push |
 | `/home/fff` (root) | **no** | — | — | workspace overview lives in `/home/fff/README.md` (local file only) |
 | `/home/fff/pw` | no | — | — | scratch: test charters + logs, not a project |
+
+The renderer was archived to `github.com/1337farm/headless_gcode_renderer` and
+its local checkout removed on 2026-11-21 after commit and content verification.
 
 Rule: **stage and commit only files you intentionally changed**; other agents
 work in the same repos concurrently (uncommitted modifications and stashes
@@ -39,7 +40,6 @@ that are not yours must be left untouched).
 
 | Entry | Kind | Stack | Purpose |
 |---|---|---|---|
-| `headless_gcode_renderer/` | first-level effort | Rust (cargo, wgpu 30, png, bytemuck) | headless GPU→PPM (P6) render demo with checkpoint/resume; exit 0 ok / 1 usage-IO / 2 no-GPU. Not a git repo |
 | `vectrafw-tesseraslice/` | first-level effort | Rust cargo workspace (18 members) + bare-metal firmware + vendored-JS viewer + Lean 4 specs | **this repo**: VectraFW firmware/control stack + TesseraSlice slicer pipeline |
 | `prompt-expander/` | first-level effort | Node.js 22+ TypeScript (zero deps) + Python stdlib + vanilla JS | OpenCode `prompt`-hook plugin that rewrites prompts via an OpenAI-compatible LLM call, plus a ledger viewer |
 | `pw/` | helper area | bash + Node/Playwright | agent test charters, probes, and historical run logs (logs are artifacts, not source of truth) |
@@ -61,7 +61,7 @@ that are not yours must be left untouched).
 | **VectraFW** | the printer **firmware / control-stack** family: bare-metal multi-core Rust stack for the Flashforge Adventurer 5M-class target — host SoC executive (Allwinner T113-S3), mainboard MCU (Nations N32G455), toolhead E-board, motion/safety/core/drivers | `vectrafw-tesseraslice/crates/vectra-*`, `vectrafw-tesseraslice/firmware/` |
 | **TesseraSlice** | the **slicer** half of the same repo: out-of-core Z-slab streaming slicer, `.vir` export/estimators, native wgpu renderer, layer viewer, CLI, e2e tests | `vectrafw-tesseraslice/crates/tessera-*`, `crates/vectra-layer-viz`, `crates/vectra-cli`, `tests/` |
 | **vectrafw-tesseraslice** (repo dir name) | the git repository containing **both** halves above (VectraFW + TesseraSlice). One repo, one workspace `Cargo.toml` | `/home/fff/vectrafw-tesseraslice` |
-| **headless_gcode_renderer** | a **standalone** wgpu→PPM demo crate. It is NOT a member of the vectrafw-tesseraslice workspace, shares no code with it, and is NOT a git repo. Only the host and the exit-code convention (0 ok / 1 error / 2 no GPU) are shared | `/home/fff/headless_gcode_renderer` |
+| **headless_gcode_renderer** | an archived **standalone** wgpu→PPM demo crate. It was never a member of the vectrafw-tesseraslice workspace and shares no code with it. Only the exit-code convention (0 ok / 1 error / 2 no GPU) remains relevant | remote-only: `github.com/1337farm/headless_gcode_renderer` |
 | **prompt-expander** | OpenCode agent tooling (prompt rewriting + ledger viewer) in its **own** repo. No relation to the 3D-printing code except co-location on this host | `/home/fff/prompt-expander` |
 
 Relations between efforts: **co-location only**. There are no cross-crate
@@ -69,9 +69,6 @@ dependencies between the three efforts; each builds and tests independently.
 
 ## Entry points per effort
 
-- `headless_gcode_renderer`: binary crate, entry `src/main.rs` (`mod recovery`
-  for checkpoint/resume; CLI tests in `tests/cli.rs`). Default output
-  `/tmp/opencode/headless_output.ppm` (1280x720 P6).
 - `vectrafw-tesseraslice`: CLI `crates/vectra-cli` (binaries + audit examples
   such as `audit_print`, `benchmark_runner`), library crates under `crates/`,
   e2e suite in `tests/`, dev server `python3 tools/serve.py` (:8081, `/viewer/`
@@ -85,9 +82,6 @@ dependencies between the three efforts; each builds and tests independently.
 
 - Shell: `export PATH=/home/dan/.cargo/bin:$PATH` (cargo/rustc/clippy).
 - OpenCode: `opencode.jsonc` (`NVIDIA_API_KEY` required).
-- `headless_gcode_renderer`: `HEADLESS_FORCE_FALLBACK=1` (force lavapipe
-  software rendering), `HGR_STATE_DIR` (checkpoint dir override; default
-  `~/.local/state/headless_gcode_renderer`).
 - `prompt-expander`: `OPENAI_API_KEY`, `PROMPT_EXPANDER_API_KEY`,
   `PROMPT_EXPANDER_BASE_URL`, `PROMPT_EXPANDER_MODEL`, `NVIDIA_API_KEY`,
   `LEDGER_FILE` (viewer ledger path).
@@ -112,8 +106,8 @@ dependencies between the three efforts; each builds and tests independently.
    (`vectrafw-tesseraslice/docs/WORKSPACE_LAYOUT.md`) plus the copy in
    `prompt-expander/docs/WORKSPACE-LAYOUT.md`; commit+push the two repo
    copies. The root file itself is local-only (root is not a repo).
-2. `headless_gcode_renderer` behavior changes: update its local
-   `README.md` (not a repo — no commit possible; say so in the work log).
+2. Archived renderer behavior or rebuild changes: use the remote repository at
+   `github.com/1337farm/headless_gcode_renderer`; there is no local checkout.
 3. `vectrafw-tesseraslice` behavior/claims: root `AGENTS.md` is
    authoritative for rules; work claims go through `tools/claim.sh` into
    `docs/development/CLAIMS_LEDGER.md` (append-only, never edit entries);

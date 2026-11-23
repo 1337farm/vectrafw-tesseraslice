@@ -4,14 +4,14 @@
 Models **both** coexisting container formats of
 `tessera-export/src/vir_container.rs` (CLAIM-295 repair: the previous single
 model chimera'd the stream format's header/entry sizes and section order with
-`VirWriter`'s 132-byte records and footer, matching neither end-to-end):
+`VirWriter`'s former raw records and footer, matching neither end-to-end):
 
 1. **Indexed format** (`VirWriter` — the CLI export path,
    `vectra-cli/src/lib.rs`): 24-byte header (`"VIRC"` magic, version u16,
-   layer count u32, packet count u32, header CRC32C), then a per-layer table of
-   32-byte entries, then a packet area of 132-byte records (108-byte quintic
-   payload + 24-byte zero padding), then an 8-byte `"VEND"` footer with the
-   container CRC.
+   codec 1, layer count u32, packet count u32, header CRC32C), then a per-layer
+   table of 32-byte entries, then one VPB1 block per nonempty layer (16-byte
+   header plus 108 payload bytes per packet), then an 8-byte `"VEND"` footer
+   with the container CRC.
 2. **Stream format** (`VirStreamContainerWriter`): 64-byte header
    (`VirFileHeader64`, includes the `layer_index_offset` field), then 128-byte
    cache-aligned segment packets (`VirSegmentPacket128`), then a 64-byte layer
@@ -29,8 +29,8 @@ namespace TesseraSliceSpec
     + u8 fan + u8 role + u16 flags (4) + u32 crc = 108. -/
 def VIR_PACKET_PAYLOAD_SIZE : Nat := 108
 
-/-- 132-byte indexed-format record slot = 108-byte payload + 24 bytes zero padding. -/
-def VIR_PACKET_RECORD_SIZE : Nat := 132
+/-- 16-byte VPB1 block header: magic, packet count, payload length, payload CRC32C. -/
+def VIR_PACKET_BLOCK_HEADER_SIZE : Nat := 16
 
 /-- Indexed format (`VirWriter`): 24-byte container header. -/
 def VIR_INDEXED_HEADER_SIZE : Nat := 24
@@ -51,14 +51,7 @@ def VIR_STREAM_PACKET_SIZE : Nat := 128
 /-- Stream format: 64-byte layer index entry. -/
 def VIR_STREAM_LAYER_ENTRY_SIZE : Nat := 64
 
-theorem payload_fits_record : VIR_PACKET_PAYLOAD_SIZE + 24 = VIR_PACKET_RECORD_SIZE := by
-  decide
-
-theorem record_is_payload_plus_pad :
-    VIR_PACKET_RECORD_SIZE = VIR_PACKET_PAYLOAD_SIZE + (VIR_PACKET_RECORD_SIZE - VIR_PACKET_PAYLOAD_SIZE) := by
-  decide
-
-/-! ## 2. Indexed format layout (`VirWriter`: header → layer table → packets → footer) -/
+/-! ## 2. Indexed format layout (`VirWriter`: header → layer table → VPB1 → footer) -/
 
 /-- Indexed format: the layer table sits immediately after the 24-byte header. -/
 def layerTableOffsetIndexed (layers : Nat) : Nat :=
@@ -68,36 +61,39 @@ def layerTableOffsetIndexed (layers : Nat) : Nat :=
 def packetAreaOffsetIndexed (layers : Nat) : Nat :=
   layerTableOffsetIndexed layers
 
-/-- Indexed format total size: header + layer table + packet records + footer. -/
-def containerSizeIndexed (layers packets : Nat) : Nat :=
+/-- Indexed format total size. `nonemptyLayers` is exactly the number of VPB1
+    block headers; empty layers have table entries but no packet-area bytes. -/
+def containerSizeIndexed (layers packets nonemptyLayers : Nat) : Nat :=
   VIR_INDEXED_HEADER_SIZE + layers * VIR_INDEXED_LAYER_ENTRY_SIZE
-    + packets * VIR_PACKET_RECORD_SIZE + VIR_FOOTER_SIZE
+    + packets * VIR_PACKET_PAYLOAD_SIZE
+    + nonemptyLayers * VIR_PACKET_BLOCK_HEADER_SIZE + VIR_FOOTER_SIZE
 
 /-- Indexed-format size computed with checked (non-wrapping) arithmetic
     (CLI-01 hardening). -/
-def containerSizeIndexedChecked (layers packets : Nat) : Option Nat :=
+def containerSizeIndexedChecked (layers packets nonemptyLayers : Nat) : Option Nat :=
   let tableBytes := layers * VIR_INDEXED_LAYER_ENTRY_SIZE
-  let packetBytes := packets * VIR_PACKET_RECORD_SIZE
+  let packetBytes := packets * VIR_PACKET_PAYLOAD_SIZE
+  let blockBytes := nonemptyLayers * VIR_PACKET_BLOCK_HEADER_SIZE
   let header := VIR_INDEXED_HEADER_SIZE
   if header + tableBytes < header then none
   else if header + tableBytes + packetBytes < header + tableBytes then none
-  else some (header + tableBytes + packetBytes + VIR_FOOTER_SIZE)
+  else some (header + tableBytes + packetBytes + blockBytes + VIR_FOOTER_SIZE)
 
 /-- The checked size computation never wraps on Nat and matches the layout. -/
-theorem container_size_indexed_consistent (layers packets : Nat) :
-    containerSizeIndexedChecked layers packets = some (containerSizeIndexed layers packets) := by
+theorem container_size_indexed_consistent (layers packets nonemptyLayers : Nat) :
+    containerSizeIndexedChecked layers packets nonemptyLayers =
+      some (containerSizeIndexed layers packets nonemptyLayers) := by
   unfold containerSizeIndexedChecked containerSizeIndexed
   simp
 
 /-- Zero layers / zero packets is a valid (empty) indexed container. -/
 theorem empty_indexed_container_size :
-    containerSizeIndexedChecked 0 0 = some (VIR_INDEXED_HEADER_SIZE + VIR_FOOTER_SIZE) := by
+    containerSizeIndexedChecked 0 0 0 = some (VIR_INDEXED_HEADER_SIZE + VIR_FOOTER_SIZE) := by
   decide
 
-/-- Benchy pin (indexed format): 211 layers × 32 B table + 76 840 packets × 132 B records. -/
-theorem benchy_container_layout :
-    containerSizeIndexedChecked 211 76840 =
-      some (24 + 211 * 32 + 76840 * 132 + 8) := by
+/-- Empty layers contribute their table entries but no VPB1 block header. -/
+theorem empty_layer_has_no_packet_block :
+    containerSizeIndexedChecked 2 0 0 = some (24 + 2 * 32 + 8) := by
   decide
 
 /-! ## 3. Stream format layout (header → packets → layer index table, no footer) -/
@@ -131,10 +127,10 @@ theorem good_header_accepted : acceptHeader VIR_MAGIC 1 = true := by
 
 /-! ## 5. Pins (executable contract, CLAIM-295) -/
 
-/-- Concrete pins: 2 layers + 3 packets in each format, and the stream
+/-- Concrete pins: 2 nonempty layers + 3 packets in each format, and the stream
     layer-index offset for 3 packets. -/
 theorem container_size_pins :
-    containerSizeIndexed 2 3 = 492 ∧ containerSizeStream 2 3 = 576 ∧
+    containerSizeIndexed 2 3 2 = 452 ∧ containerSizeStream 2 3 = 576 ∧
       layerIndexOffsetStream 3 = 448 := by
   decide
 

@@ -34,6 +34,8 @@ pub enum StlParseError {
     CoordinateOutOfBounds,
     /// Unexpected trailing data after the declared facet count was exhausted.
     UnexpectedTrailingData,
+    /// The stream ended before the header, facet count, or all declared facets were read.
+    UnexpectedEndOfFile,
 }
 
 /// Zero-allocation streaming binary STL parser with 50-byte spillover buffer.
@@ -45,6 +47,9 @@ pub struct BinaryStlStreamParser {
     pub facets_parsed: u32,
     pub header_bytes_read: usize,
     pub translation_offset: [f32; 3],
+    /// Pass-1 raw AABB scans may observe CAD-world coordinates before centering.
+    /// Normal parsing leaves this false so quantization never clamps silently.
+    raw_bounds_scan: bool,
     pub min_coords: [f32; 3],
     pub max_coords: [f32; 3],
 }
@@ -59,6 +64,7 @@ impl BinaryStlStreamParser {
             facets_parsed: 0,
             header_bytes_read: 0,
             translation_offset: [0.0, 0.0, 0.0],
+            raw_bounds_scan: false,
             min_coords: [f32::INFINITY, f32::INFINITY, f32::INFINITY],
             max_coords: [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
         }
@@ -68,6 +74,12 @@ impl BinaryStlStreamParser {
     #[inline(always)]
     pub fn set_translation_offset(&mut self, offset: [f32; 3]) {
         self.translation_offset = offset;
+    }
+
+    /// Enables raw CAD-world coordinates for the first, bounds-only ingest pass.
+    /// The second pass must leave this disabled and set its centering offset.
+    pub fn set_raw_bounds_scan(&mut self, enabled: bool) {
+        self.raw_bounds_scan = enabled;
     }
 
     /// Computes the auto-centering bed translation offset `(x0, y0, z0)` from observed bounds.
@@ -93,6 +105,15 @@ impl BinaryStlStreamParser {
         self.state == StlParserState::Complete
     }
 
+    /// Validates that EOF occurred exactly after the declared facet records.
+    pub fn finish(&self) -> Result<(), StlParseError> {
+        if self.is_complete() {
+            Ok(())
+        } else {
+            Err(StlParseError::UnexpectedEndOfFile)
+        }
+    }
+
     /// Feeds an arbitrary byte chunk into the parser, invoking `on_triangle` for each
     /// complete facet and returning the count of facets emitted from this chunk.
     pub fn feed_chunk<F>(
@@ -103,6 +124,10 @@ impl BinaryStlStreamParser {
     where
         F: FnMut(QuantizedTriangleMicron),
     {
+        if self.state == StlParserState::Complete && !chunk.is_empty() {
+            return Err(StlParseError::UnexpectedTrailingData);
+        }
+
         let mut count = 0usize;
 
         // 1. Process 80-byte header
@@ -138,7 +163,11 @@ impl BinaryStlStreamParser {
             self.spillover_len = 0;
             if self.total_facets == 0 {
                 self.state = StlParserState::Complete;
-                return Ok(0);
+                return if chunk.is_empty() {
+                    Ok(0)
+                } else {
+                    Err(StlParseError::UnexpectedTrailingData)
+                };
             }
             self.state = StlParserState::StreamingFacets;
         }
@@ -181,6 +210,9 @@ impl BinaryStlStreamParser {
 
         if self.facets_parsed == self.total_facets {
             self.state = StlParserState::Complete;
+            if !chunk.is_empty() {
+                return Err(StlParseError::UnexpectedTrailingData);
+            }
         }
 
         Ok(count)
@@ -223,10 +255,18 @@ impl BinaryStlStreamParser {
             let ty = y + self.translation_offset[1];
             let tz = z + self.translation_offset[2];
 
-            // If a non-zero translation offset is set, enforce build envelope bounds
-            if self.translation_offset != [0.0, 0.0, 0.0]
-                && (tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5)
-            {
+            if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+                return Err(StlParseError::NonFiniteCoordinate);
+            }
+            // Default parsing must reject, never silently clamp into u16 fixed
+            // point. Only the explicit raw first pass may observe uncentered
+            // CAD-world coordinates; pass 2 validates the translated result.
+            let out_of_bounds = if self.translation_offset == [0.0, 0.0, 0.0] {
+                tx < 0.0 || tx > 220.0 || ty < 0.0 || ty > 220.0 || tz < 0.0 || tz > 220.0
+            } else {
+                tx < -0.5 || tx > 220.5 || ty < -0.5 || ty > 220.5 || tz < -0.5 || tz > 220.5
+            };
+            if out_of_bounds && !self.raw_bounds_scan {
                 return Err(StlParseError::CoordinateOutOfBounds);
             }
 
@@ -375,5 +415,49 @@ mod tests {
         }
         assert!(parser.is_complete());
         assert_eq!(total, 1);
+    }
+
+    #[test]
+    fn test_finish_rejects_truncated_facets_across_chunk_splits() {
+        let tri: ([[f32; 3]; 3], u16) = ([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]], 0);
+        let mut stl_bytes = Vec::new();
+        write_binary_stl_buffer(&[tri], &mut stl_bytes);
+        stl_bytes[80..84].copy_from_slice(&2u32.to_le_bytes());
+
+        for chunk_size in [1, 7, 49, 50, 83, 84, 134] {
+            let mut parser = BinaryStlStreamParser::new();
+            for chunk in stl_bytes.chunks(chunk_size) {
+                parser.feed_chunk(chunk, |_| {}).unwrap();
+            }
+            assert_eq!(parser.finish(), Err(StlParseError::UnexpectedEndOfFile));
+        }
+    }
+
+    #[test]
+    fn test_trailing_data_rejected_across_chunk_splits_including_zero_facets() {
+        let tri: ([[f32; 3]; 3], u16) = ([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]], 0);
+        let one_triangle = [tri];
+        for facet_count in [0, 1] {
+            let triangles = if facet_count == 0 {
+                &[][..]
+            } else {
+                &one_triangle[..]
+            };
+            let mut stl_bytes = Vec::new();
+            write_binary_stl_buffer(triangles, &mut stl_bytes);
+            stl_bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+
+            for chunk_size in [1, 7, 83, 84, 85, 134, 138] {
+                let mut parser = BinaryStlStreamParser::new();
+                let mut result = Ok(0);
+                for chunk in stl_bytes.chunks(chunk_size) {
+                    result = parser.feed_chunk(chunk, |_| {});
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                assert_eq!(result, Err(StlParseError::UnexpectedTrailingData));
+            }
+        }
     }
 }

@@ -1147,6 +1147,91 @@ function parseGCode(gcodeText) {
   return { layersCount: parsedLayers.length, bounds: globalBounds };
 }
 
+// Lossless VPB1 byte-plane packet blocks (streamed layers and VIRC).
+function base64ToBytes(encoded) {
+  if (typeof encoded !== 'string') throw new Error('VIR packet block base64 must be a string');
+  if (encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+    throw new Error('VIR packet block contains invalid base64');
+  }
+  let binary;
+  try {
+    binary = atob(encoded);
+  } catch (_) {
+    throw new Error('VIR packet block contains invalid base64');
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+// CRC-32C (Castagnoli), reflected polynomial, init/final XOR all ones.
+function crc32c(bytes, start = 0, end = bytes.length) {
+  if (!crc32c.table) {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? ((c >>> 1) ^ 0x82F63B78) : (c >>> 1);
+      table[n] = c >>> 0;
+    }
+    crc32c.table = table;
+  }
+  let crc = 0xFFFFFFFF;
+  for (let i = start; i < end; i++) crc = (crc >>> 8) ^ crc32c.table[(crc ^ bytes[i]) & 0xFF];
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+// Validate one block at bytes[offset]. limit excludes any following VIRC footer.
+function parseVirPacketBlock(bytes, offset = 0, limit = bytes.length) {
+  if (!(bytes instanceof Uint8Array)) throw new Error('VIR packet block must be a Uint8Array');
+  if (!Number.isInteger(offset) || !Number.isInteger(limit) || offset < 0 || limit < offset || limit > bytes.length) {
+    throw new Error('VIR packet block has invalid bounds');
+  }
+  if (offset + 16 > limit) throw new Error('VIR packet block truncated header');
+  const isVpb1 = bytes[offset] === 0x56 && bytes[offset + 1] === 0x50 && bytes[offset + 2] === 0x42 && bytes[offset + 3] === 0x31;
+  if (!isVpb1) throw new Error('VIR packet block bad VPB1 magic');
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 16);
+  const packetCount = view.getUint32(4, true);
+  const encodedLength = view.getUint32(8, true);
+  // encoded_len is u32: reject counts whose multiplication would overflow it.
+  if (packetCount > Math.floor(0xFFFFFFFF / 108)) throw new Error('VIR packet block encoded length overflows u32');
+  const expectedLength = packetCount * 108;
+  if (encodedLength !== expectedLength) {
+    throw new Error(`VIR packet block encoded length ${encodedLength} != packet count ${packetCount} * 108`);
+  }
+  const payloadOffset = offset + 16;
+  const endOffset = payloadOffset + encodedLength;
+  if (endOffset > limit) throw new Error('VIR packet block truncated byte-plane payload');
+  const expectedCrc = view.getUint32(12, true);
+  const actualCrc = crc32c(bytes, payloadOffset, endOffset);
+  if (actualCrc !== expectedCrc) {
+    throw new Error(`VIR packet block CRC32C mismatch: expected ${expectedCrc}, got ${actualCrc}`);
+  }
+  return { offset, packetCount, encodedLength, payloadOffset, endOffset, crc32c: expectedCrc, firstPacket: 0 };
+}
+
+// Reconstruct exactly one 108-byte payload without coercing any packet fields.
+function decodeVirPacketBlockPacket(bytes, block, packetIndex) {
+  if (!Number.isInteger(packetIndex) || packetIndex < 0 || packetIndex >= block.packetCount) {
+    throw new Error('VIR packet block packet index out of range');
+  }
+  const planes = bytes.subarray(block.payloadOffset, block.endOffset);
+  const raw = new Uint8Array(108);
+  for (let byteIndex = 0; byteIndex < 108; byteIndex++) {
+    raw[byteIndex] = planes[byteIndex * block.packetCount + packetIndex];
+  }
+  return raw;
+}
+
+// Stream entry point: packets_b64 contains exactly one complete block.
+function decodeVirPacketBlock(bytes) {
+  const block = parseVirPacketBlock(bytes, 0, bytes.length);
+  if (block.endOffset !== bytes.length) throw new Error('VIR packet block has trailing data');
+  const packets = new Array(block.packetCount);
+  for (let i = 0; i < packets.length; i++) packets[i] = decodeVirPacketBlockPacket(bytes, block, i);
+  block.packets = packets;
+  return block;
+}
+
 // Native .vir Binary Stream & Container Deserializer (Task 9)
 function parseVirContainer(arrayBuffer) {
   const bytes = new Uint8Array(arrayBuffer);
@@ -1195,7 +1280,6 @@ function parseVirContainer(arrayBuffer) {
   let rawPackets = [];
   let layerTable = []; // Array of { layerIndex, zMm, packetOffset, packetCount }
   let totalPackets = 0;
-  let packetStartOffset = 0;
 
   if (isVectraIr) {
     const version = dataView.getUint16(8, true);
@@ -1213,84 +1297,90 @@ function parseVirContainer(arrayBuffer) {
       offset += 108;
     }
   } else if (isVirc) {
+    if (bytes.length < 32) throw new Error('VPB1 VIRC header/footer truncated');
     const version = dataView.getUint16(4, true);
+    if (version !== 1) throw new Error('Unsupported VIRC version: ' + version);
+    const packetCodec = dataView.getUint16(6, true);
+    if (packetCodec !== 1) throw new Error('Unsupported VIRC packet codec: ' + packetCodec);
+    const expectedHeaderCrc = dataView.getUint32(16, true);
+    if (crc32c(bytes, 0, 16) !== expectedHeaderCrc) throw new Error('VIRC header CRC32C mismatch');
+    if (dataView.getUint32(bytes.length - 8, true) !== 0x444E4556) { // VEND, little-endian
+      throw new Error('VIRC footer magic mismatch');
+    }
+    if (crc32c(bytes, 0, bytes.length - 4) !== dataView.getUint32(bytes.length - 4, true)) {
+      throw new Error('VIRC footer CRC32C mismatch');
+    }
+
     const layerCount = dataView.getUint32(8, true);
     totalPackets = dataView.getUint32(12, true);
+    const packetAreaStart = 24 + layerCount * 32;
+    const packetAreaEnd = bytes.length - 8;
+    if (packetAreaStart > packetAreaEnd) throw new Error('VPB1 VIRC layer table truncated');
 
-    const idxOffsetLow = dataView.getUint32(16, true);
-    const idxOffsetHigh = dataView.getUint32(20, true);
-    const payloadOffsetLow = (bytes.length >= 28) ? dataView.getUint32(24, true) : 0;
-    const payloadOffsetHigh = (bytes.length >= 32) ? dataView.getUint32(28, true) : 0;
+    // The only accepted VIRC layout is the 24-byte header and 32-byte layer
+    // entries from vir_container.rs. Older 32-byte/120-byte VIRC is not VPB1.
+    let curIdx = 24;
+    for (let l = 0; l < layerCount; l++) {
+      const lIdx = dataView.getUint32(curIdx, true);
+      const firstPkt = dataView.getUint32(curIdx + 4, true);
+      const pktCnt = dataView.getUint32(curIdx + 8, true);
+      const zNmLow = dataView.getUint32(curIdx + 16, true);
+      const zNmHigh = dataView.getUint32(curIdx + 20, true);
+      const zNm = zNmLow + zNmHigh * 4294967296;
+      const cumTimeLow = dataView.getUint32(curIdx + 24, true);
+      const cumTimeHigh = dataView.getUint32(curIdx + 28, true);
+      const cumTimeUs = cumTimeLow + cumTimeHigh * 4294967296;
+      layerTable.push({
+        layerIndex: lIdx,
+        zMm: zNm / 1000000.0,
+        packetOffset: firstPkt,
+        packetCount: pktCnt,
+        cumulativeTimeS: cumTimeUs / 1000000.0
+      });
+      curIdx += 32;
+    }
 
-    // Check if 32-byte header with index_offset & payload_offset
-    const is32ByteHeader = (idxOffsetHigh === 0 && idxOffsetLow >= 32 && idxOffsetLow < bytes.length &&
-                            payloadOffsetHigh === 0 && payloadOffsetLow >= idxOffsetLow && payloadOffsetLow < bytes.length);
-
-    if (is32ByteHeader) {
-      let curIdx = idxOffsetLow;
-      for (let l = 0; l < layerCount && curIdx + 20 <= bytes.length; l++) {
-        const lIdx = dataView.getUint32(curIdx, true);
-        const zUm = dataView.getUint32(curIdx + 4, true);
-        const pktOff = dataView.getUint32(curIdx + 8, true);
-        const pktCnt = dataView.getUint32(curIdx + 12, true);
-        layerTable.push({
-          layerIndex: lIdx,
-          zMm: zUm / 1000.0,
-          packetOffset: pktOff,
-          packetCount: pktCnt
-        });
-        curIdx += 20;
+    // Fast indexed layer descriptors with on-demand VPB1 packet decoding.
+    // Empty layers have table entries but no packet block.
+    const packetBlocks = [];
+    let nextPacket = 0;
+    for (const entry of layerTable) {
+      if (entry.packetOffset !== nextPacket || entry.packetCount > totalPackets - nextPacket) {
+        throw new Error('VPB1 VIRC layer table packet range mismatch');
       }
-
-      let curPkt = payloadOffsetLow;
-      for (let p = 0; p < totalPackets && curPkt + 120 <= bytes.length; p++) {
-        rawPackets.push(decodeSplinePacket120(dataView, curPkt));
-        curPkt += 120;
+      nextPacket += entry.packetCount;
+    }
+    if (nextPacket !== totalPackets) throw new Error('VPB1 VIRC layer table packet count mismatch');
+    for (const entry of layerTable) {
+      if (entry.packetCount === 0) continue;
+      const block = parseVirPacketBlock(bytes, curIdx, packetAreaEnd);
+      if (block.packetCount !== entry.packetCount) {
+        throw new Error(`VPB1 VIRC block packet count ${block.packetCount} != layer table count ${entry.packetCount}`);
       }
-    } else {
-      // 24-byte header layout from vir_container.rs (native benchy.vir!)
-      let curIdx = 24;
-      for (let l = 0; l < layerCount && curIdx + 32 <= bytes.length; l++) {
-        const lIdx = dataView.getUint32(curIdx, true);
-        const firstPkt = dataView.getUint32(curIdx + 4, true);
-        const pktCnt = dataView.getUint32(curIdx + 8, true);
-        const zNmLow = dataView.getUint32(curIdx + 16, true);
-        const zNmHigh = dataView.getUint32(curIdx + 20, true);
-        const zNm = zNmLow + zNmHigh * 4294967296;
-        const cumTimeLow = dataView.getUint32(curIdx + 24, true);
-        const cumTimeHigh = dataView.getUint32(curIdx + 28, true);
-        const cumTimeUs = cumTimeLow + cumTimeHigh * 4294967296;
-        layerTable.push({
-          layerIndex: lIdx,
-          zMm: zNm / 1000000.0,
-          packetOffset: firstPkt,
-          packetCount: pktCnt,
-          cumulativeTimeS: cumTimeUs / 1000000.0
-        });
-        curIdx += 32;
-      }
+      block.firstPacket = entry.packetOffset;
+      packetBlocks.push(block);
+      curIdx = block.endOffset;
+    }
+    if (curIdx !== packetAreaEnd) throw new Error('VPB1 VIRC has trailing packet-area data');
+    virContainerContext = {
+      dataView,
+      bytes,
+      packetCodec,
+      packetBlocks,
+      layerTable,
+      totalPackets
+    };
 
-      // Fast zero-copy indexed layer descriptors with on-demand packet decoding
-      packetStartOffset = curIdx;
-      virContainerContext = {
-        dataView,
-        bytes,
-        packetStartOffset,
-        layerTable,
-        totalPackets
-      };
-
-      for (let l = 0; l < layerTable.length; l++) {
-        const entry = layerTable[l];
-        parsedLayers.push({
-          z: entry.zMm,
-          packetOffset: entry.packetOffset,
-          packetCount: entry.packetCount,
-          cumulativeTimeS: entry.cumulativeTimeS,
-          durationS: (l > 0) ? Math.max(0.1, entry.cumulativeTimeS - layerTable[l - 1].cumulativeTimeS) : entry.cumulativeTimeS,
-          moves: null
-        });
-      }
+    for (let l = 0; l < layerTable.length; l++) {
+      const entry = layerTable[l];
+      parsedLayers.push({
+        z: entry.zMm,
+        packetOffset: entry.packetOffset,
+        packetCount: entry.packetCount,
+        cumulativeTimeS: entry.cumulativeTimeS,
+        durationS: (l > 0) ? Math.max(0.1, entry.cumulativeTimeS - layerTable[l - 1].cumulativeTimeS) : entry.cumulativeTimeS,
+        moves: null
+      });
     }
   } else if (isVir01) {
     const version = dataView.getUint16(4, true);
@@ -1387,11 +1477,17 @@ function parseVirContainer(arrayBuffer) {
     // Fast strided scan over packets (< 1ms)
     const stride = Math.max(1, Math.floor(totalPackets / 1000));
     for (let p = 0; p < totalPackets; p += stride) {
-      const pktOff = packetStartOffset + p * 132;
-      if (pktOff + 72 > bytes.length) break;
-      const x = dataView.getFloat32(pktOff + 0, true);
-      const y = dataView.getFloat32(pktOff + 24, true);
-      const z = dataView.getFloat32(pktOff + 48, true);
+      let x, y, z;
+      if (virContainerContext) {
+        const packetView = getVirPacketView(p);
+        x = packetView.getFloat32(0, true);
+        y = packetView.getFloat32(24, true);
+        z = packetView.getFloat32(48, true);
+      } else {
+        const pkt = rawPackets[p];
+        if (!pkt) break;
+        x = pkt.cx[0]; y = pkt.cy[0]; z = pkt.cz[0];
+      }
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
       if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
@@ -1407,8 +1503,8 @@ function parseVirContainer(arrayBuffer) {
       cz: (minZ + maxZ) / 2 || 24
     };
 
-    const lastPktOff = packetStartOffset + Math.max(0, totalPackets - 1) * 132;
-    const totalFilamentMm = (lastPktOff + 96 <= bytes.length) ? dataView.getFloat32(lastPktOff + 92, true) : 5420.0;
+    const lastPktView = (virContainerContext && totalPackets > 0) ? getVirPacketView(totalPackets - 1) : null;
+    const totalFilamentMm = lastPktView ? lastPktView.getFloat32(92, true) : 5420.0;
     const lastEntry = layerTable[layerTable.length - 1];
     const totalTimeS = (lastEntry && lastEntry.cumulativeTimeS > 0) ? lastEntry.cumulativeTimeS : (totalPackets * 0.005);
 
@@ -1819,8 +1915,28 @@ function synthesizeRgb565Thumbnail(layers, bounds) {
 
 // High Performance Volumetric Toolpath Mesh Builder with Fluid Rheology & Squish Simulation
 
-// Fast Zero-Copy Lazy Packet Decoder
+// Fast lazy VPB1 packet decoder shared by layer loading and HUD sampling.
 let virContainerContext = null;
+
+function getVirPacketView(packetIndex, context = virContainerContext) {
+  if (!context) throw new Error('VIRC packet context is not initialized');
+  if (context.packetCodec !== 1) throw new Error('Unsupported VIRC packet codec: ' + context.packetCodec);
+  if (!Number.isInteger(packetIndex) || packetIndex < 0 || packetIndex >= context.totalPackets) {
+    throw new Error('VIRC packet index out of range: ' + packetIndex);
+  }
+  const blocks = context.packetBlocks;
+  let lo = 0, hi = blocks.length - 1, block = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = blocks[mid];
+    if (packetIndex < candidate.firstPacket) hi = mid - 1;
+    else if (packetIndex >= candidate.firstPacket + candidate.packetCount) lo = mid + 1;
+    else { block = candidate; break; }
+  }
+  if (!block) throw new Error('VPB1 VIRC packet has no containing block: ' + packetIndex);
+  const raw = decodeVirPacketBlockPacket(context.bytes, block, packetIndex - block.firstPacket);
+  return new DataView(raw.buffer, 0, raw.length);
+}
 
 function getLayerMoves(layerIdx) {
   if (layerIdx < 0 || layerIdx >= parsedLayers.length) return [];
@@ -1829,7 +1945,6 @@ function getLayerMoves(layerIdx) {
 
   const moves = [];
   if (virContainerContext) {
-    const { dataView, bytes, packetStartOffset } = virContainerContext;
     const startP = layer.packetOffset;
     const count = layer.packetCount;
     let layerDuration = 0;
@@ -1839,8 +1954,8 @@ function getLayerMoves(layerIdx) {
 
     for (let p = 0; p < count; p++) {
       const pktIdx = startP + p;
-      const pktOff = packetStartOffset + pktIdx * 132;
-      if (pktOff + 108 > bytes.length) break;
+      const dataView = getVirPacketView(pktIdx);
+      const pktOff = 0;
 
       const x0 = dataView.getFloat32(pktOff + 0, true);
       const cx1 = dataView.getFloat32(pktOff + 4, true);
@@ -2573,12 +2688,11 @@ function updateLegendUI(mode) {
 function updatePeakSpeedHUD() {
   let peakSpeed = 0;
   if (virContainerContext) {
-    const { dataView, bytes, packetStartOffset } = virContainerContext;
     const totalP = (virContainerContext.totalPackets !== undefined) ? virContainerContext.totalPackets : 0;
     const step = Math.max(1, Math.floor(totalP / 4000));
     for (let p = 0; p < totalP; p += step) {
-      const off = packetStartOffset + p * 132;
-      if (off + 108 > bytes.length) break;
+      const dataView = getVirPacketView(p);
+      const off = 0;
       const ticks = dataView.getUint16(off + 100, true);
       const dt = ticks * 0.00025;
       if (dt > 0) {
@@ -3195,33 +3309,19 @@ function prepareForSlice(name, estLayers, layerHeight) {
   showLoading(sliceBadgeText(name));
 }
 
-function hexToBytes(hex) {
-  const b = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < b.length; i++) b[i] = parseInt(hex.substr(i * 2, 2), 16);
-  return b;
+// Decode one streamed packet (the exact 108-byte .vir payload) with the same
+// decoder the .vir parser uses — live geometry is bit-identical to final.
+function streamPacketBytesToPkt(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 108) throw new Error('Streamed VIR packet payload must be 108 bytes');
+  return decodeVectraCoreQuinticPacket108(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), 0);
 }
 
-// Decode one streamed packet (hex of the exact 108-byte .vir payload) with the
-// same decoder the .vir parser uses — live geometry is bit-identical to final.
-function streamPacketToPkt(hex) {
-  const bytes = hexToBytes(hex);
-  return decodeVectraCoreQuinticPacket108(new DataView(bytes.buffer), 0);
-}
-
-// Role code (vir role table 1..=12, 0 = travel) -> viewer role key.
-function streamRoleKey(code, isExt) {
-  if (!isExt || !code) return 'travel';
-  switch (code) {
-    case 1: case 11: return 'outerWall';
-    case 2: case 12: return 'innerWall';
-    case 3: return 'solidSkin';
-    case 4: return 'infill';
-    case 5: return 'bridge';
-    case 6: case 10: return 'support';
-    case 7: return 'overhang';
-    case 8: case 9: return 'skirt';
-    default: return 'outerWall';
+function decodeStreamedPacketPayloads(ev) {
+  if (ev.packet_encoding !== 'vir-plane-v1' || ev.packets !== undefined) {
+    throw new Error('Unsupported streamed packet encoding: ' + (ev.packet_encoding || 'legacy packets'));
   }
+  if (typeof ev.packets_b64 !== 'string') throw new Error('vir-plane-v1 layer is missing packets_b64');
+  return decodeVirPacketBlock(base64ToBytes(ev.packets_b64)).packets;
 }
 
 // Live slice state while streaming layers into the viewer.
@@ -3269,51 +3369,34 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
 
 // Append one freshly sliced layer and render it immediately (bottom-to-top:
 // buildToolpathMeshes builds only not-yet-cached layers, in ascending order).
-// Production path: ev.packets carries the exact .vir packet payloads (hex), so
-// the live-rendered geometry IS the final geometry — no reload needed later.
+// Production path: a VPB1 block carries the exact .vir payloads, so live
+// geometry IS final geometry — no reload needed.
 function addStreamedLayer(ev) {
   if (!streamState) return;
   const li = ev.layer | 0;
   if (li < 0 || li >= streamState.totalLayers) return;
   const moves = [];
-  if (ev.packets && ev.packets.length) {
-    let lastX = null, lastY = null, lastZ = null;
-    for (const hex of ev.packets) {
-      const pkt = streamPacketToPkt(hex);
-      const x0 = pkt.cx[0], y0 = pkt.cy[0], z0 = pkt.cz[0];
-      if (lastX !== null) {
-        const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
-        if (jumpDist > 0.65) {
-          moves.push({
-            x1: lastX, y1: lastY, z1: lastZ, x2: x0, y2: y0, z2: z0,
-            f: 9000.0, isExtrude: false, role: 'travel', layerIndex: li,
-            nozzleTemp: pkt.nozzleTemp, partFanPwm: pkt.partFanPwm,
-            nominalWidthMm: 0, nominalHeightMm: 0, durationS: jumpDist / 150.0, ffFlags: 0
-          });
-        }
+  const packetPayloads = decodeStreamedPacketPayloads(ev);
+  let lastX = null, lastY = null, lastZ = null;
+  for (const packetBytes of packetPayloads) {
+    const pkt = streamPacketBytesToPkt(packetBytes);
+    const x0 = pkt.cx[0], y0 = pkt.cy[0], z0 = pkt.cz[0];
+    if (lastX !== null) {
+      const jumpDist = Math.hypot(x0 - lastX, y0 - lastY, z0 - lastZ);
+      if (jumpDist > 0.65) {
+        moves.push({
+          x1: lastX, y1: lastY, z1: lastZ, x2: x0, y2: y0, z2: z0,
+          f: 9000.0, isExtrude: false, role: 'travel', layerIndex: li,
+          nozzleTemp: pkt.nozzleTemp, partFanPwm: pkt.partFanPwm,
+          nominalWidthMm: 0, nominalHeightMm: 0, durationS: jumpDist / 150.0, ffFlags: 0
+        });
       }
-      const segs = expandSplinePacketToMoves(pkt, li, streamState.totalLayers);
-      for (const s of segs) moves.push(s);
-      lastX = pkt.cx[0] + pkt.cx[1] + pkt.cx[2] + pkt.cx[3] + pkt.cx[4] + pkt.cx[5]; // p(1) = sum of coeffs
-      lastY = pkt.cy[0] + pkt.cy[1] + pkt.cy[2] + pkt.cy[3] + pkt.cy[4] + pkt.cy[5];
-      lastZ = pkt.cz[0] + pkt.cz[1] + pkt.cz[2] + pkt.cz[3] + pkt.cz[4] + pkt.cz[5];
     }
-  } else {
-    // Legacy preview-chord fallback (ev.moves).
-    const raw = ev.moves || [];
-    for (let i = 0; i < raw.length; i++) {
-      const m = raw[i];
-      moves.push({
-        x1: m[0], y1: m[1], z1: m[2], x2: m[3], y2: m[4], z2: m[5],
-        f: (m[6] || 0) * 60.0, // stream spd is mm/s; viewer feed f is mm/min
-        isExtrude: !!m[7],
-        role: streamRoleKey(m[8] | 0, m[7]),
-        layerIndex: li,
-        nozzleTemp: 215, partFanPwm: 0,
-        nominalWidthMm: 0.42, nominalHeightMm: streamState.layerHeight,
-        durationS: 0, ffFlags: 0
-      });
-    }
+    const segs = expandSplinePacketToMoves(pkt, li, streamState.totalLayers);
+    for (const s of segs) moves.push(s);
+    lastX = pkt.cx[0] + pkt.cx[1] + pkt.cx[2] + pkt.cx[3] + pkt.cx[4] + pkt.cx[5]; // p(1) = sum of coeffs
+    lastY = pkt.cy[0] + pkt.cy[1] + pkt.cy[2] + pkt.cy[3] + pkt.cy[4] + pkt.cy[5];
+    lastZ = pkt.cz[0] + pkt.cz[1] + pkt.cz[2] + pkt.cz[3] + pkt.cz[4] + pkt.cz[5];
   }
   for (const m of moves) allMoves.push(m);
   parsedLayers[li] = { z: ev.z, moves, durationS: ev.duration_s || 0 };
@@ -3374,20 +3457,25 @@ function streamSliceProgress(job, name, layerHeight) {
     es.onmessage = (e) => {
       let ev;
       try { ev = JSON.parse(e.data); } catch (_) { return; }
-      if (ev.event === 'layer' && ev.total_layers) {
-        if (!streamState) beginLiveSlice(name, ev.total_layers, layerHeight || 0.228);
-        addStreamedLayer(ev);
-        showLoading(sliceBadgeText(name)); // badge stays "slicing" / name; thumb shows progress
-      } else if (ev.event === 'progress') {
-        showLoading('Slicing ' + name + '\n' + (ev.message || (ev.pct + '%')));
-      } else if (ev.event === 'log') {
-        showLoading(sliceBadgeText(name));
-      } else if (ev.event === 'complete') {
+      try {
+        if (ev.event === 'layer' && ev.total_layers) {
+          if (!streamState) beginLiveSlice(name, ev.total_layers, layerHeight || 0.228);
+          addStreamedLayer(ev);
+          showLoading(sliceBadgeText(name)); // badge stays "slicing" / name; thumb shows progress
+        } else if (ev.event === 'progress') {
+          showLoading('Slicing ' + name + '\n' + (ev.message || (ev.pct + '%')));
+        } else if (ev.event === 'log') {
+          showLoading(sliceBadgeText(name));
+        } else if (ev.event === 'complete') {
+          es.close();
+          resolve(ev);
+        } else if (ev.event === 'error') {
+          es.close();
+          reject(new Error(ev.error || 'slice error'));
+        }
+      } catch (err) {
         es.close();
-        resolve(ev);
-      } else if (ev.event === 'error') {
-        es.close();
-        reject(new Error(ev.error || 'slice error'));
+        reject(err instanceof Error ? err : new Error(String(err)));
       }
     };
     es.onerror = () => { /* EventSource retries; the server closes after terminal */ };

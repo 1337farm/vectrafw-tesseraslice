@@ -10,7 +10,7 @@
 //!    and emits sealed `VectraIrQuinticSplinePacket` frames while evicting completed layers.
 
 extern crate alloc;
-use crate::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner};
+use crate::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner, LayerAllocation};
 use crate::adhesion::{
     AdhesionConfig, AdhesionKind, AdhesionPass, AutoBrimSolver, DualDuctConvectionController,
     FilamentThermalMaterial,
@@ -2295,19 +2295,94 @@ impl TesseraStreamingPipeline {
         above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
         below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
     ) -> Vec<VectraIrQuinticSplinePacket> {
+        let planned_allocation = if self.profile.enable_adaptive_layers && !triangles.is_empty() {
+            let mut z_min_um = u32::MAX;
+            let mut z_max_um = 0u32;
+            for triangle in triangles {
+                z_min_um = z_min_um.min(triangle.z_min_um());
+                z_max_um = z_max_um.max(triangle.z_max_um());
+            }
+            let layers = self.plan_adaptive_layers(
+                triangles,
+                z_min_um as f64 * 0.001,
+                z_max_um as f64 * 0.001,
+            );
+            layers.get(layer_index as usize).copied()
+        } else {
+            None
+        };
+        if self.profile.enable_adaptive_layers
+            && !triangles.is_empty()
+            && planned_allocation.is_none()
+        {
+            return Vec::new();
+        }
+        self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+            contours,
+            triangles,
+            layer_index,
+            total_layers,
+            spec,
+            planned_allocation.as_ref(),
+            above_stack_slices,
+            below_stack_slices,
+        )
+    }
+
+    /// Executes a layer at an explicit planner allocation so its contour cut
+    /// plane and emitted packet Z share exactly the same adaptive schedule.
+    pub fn execute_full_layer_with_infill_supports_and_lookahead_with_allocation<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        allocation: &LayerAllocation,
+        above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+        below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+    ) -> Vec<VectraIrQuinticSplinePacket> {
+        self.execute_full_layer_with_infill_supports_and_lookahead_inner(
+            contours,
+            triangles,
+            layer_index,
+            total_layers,
+            spec,
+            Some(allocation),
+            above_stack_slices,
+            below_stack_slices,
+        )
+    }
+
+    fn execute_full_layer_with_infill_supports_and_lookahead_inner<'a>(
+        &mut self,
+        contours: &[PolygonContour2D],
+        triangles: &[QuantizedTriangleMicron],
+        layer_index: u32,
+        total_layers: u32,
+        spec: LayerInfillSpec,
+        allocation: Option<&LayerAllocation>,
+        above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+        below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
+    ) -> Vec<VectraIrQuinticSplinePacket> {
         let LayerInfillSpec {
             pattern: infill_pattern,
             density: infill_density,
             feedrate_mm_s,
         } = spec;
-        let h_mm = if self.profile.enable_adaptive_layers && !triangles.is_empty() {
-            let planner = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
-            let z_nominal = (layer_index as f64) * (self.profile.layer_height_mm as f64);
-            planner.evaluate_target_layer_height_at_z(triangles, z_nominal)
+        let (h_mm, z_mm) = if let Some(allocation) = allocation {
+            if allocation.layer_index != layer_index
+                || !allocation.z_mm.is_finite()
+                || !allocation.layer_height_mm.is_finite()
+                || allocation.layer_height_mm <= 0.0
+            {
+                return Vec::new();
+            }
+            (allocation.layer_height_mm, allocation.z_mm)
         } else {
-            self.profile.layer_height_mm as f64
+            let h_mm = self.profile.layer_height_mm as f64;
+            (h_mm, (layer_index as f64 + 1.0) * h_mm)
         };
-        let z_mm = (layer_index as f64 + 1.0) * h_mm;
         self.fallback_lookahead_used = false;
         let mut ctx = HookExecutionContext::new(
             layer_index,
@@ -3918,8 +3993,8 @@ impl TesseraStreamingPipeline {
             self.world.advance_sliding_window(new_base);
         }
 
-        // BROKEN-004 final gate: clamp quintic B-spline packet endpoints to the
-        // mesh cross-section bbox for model-body packets (roles 1..=5, 7, 11, 12).
+        // BROKEN-004 final gate: bound the whole quintic interval to the mesh
+        // cross-section bbox for model-body packets (roles 1..=5, 7, 11, 12).
         // Off-part packets (Skirt role 9, Brim role 8, Support role 6, Fin/Aero role 10)
         // must NOT be clamped to the part bbox.
         for p in &mut packets {
@@ -3928,66 +4003,33 @@ impl TesseraStreamingPipeline {
                 continue;
             }
             let mut clamped = false;
-            // Clamp X: check endpoints and midpoint against [bbox_min_x - BBOX_EPS_MM, bbox_max_x + BBOX_EPS_MM]
-            const POW_HALF: [f64; 6] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125];
-            let x0 = p.poly_x[0] as f64;
-            let x1: f64 = p.poly_x.iter().map(|&c| c as f64).sum();
-            let x_mid: f64 = p
-                .poly_x
-                .iter()
-                .enumerate()
-                .map(|(i, &c)| (c as f64) * POW_HALF[i])
-                .sum();
+            // Bernstein subdivision proves containment or finds an interior
+            // excursion; endpoint/midpoint samples alone miss narrow overshoots.
             let min_x = bbox_min_x - BBOX_EPS_MM;
             let max_x = bbox_max_x + BBOX_EPS_MM;
-            if x0 < min_x
-                || x0 > max_x
-                || x1 < min_x
-                || x1 > max_x
-                || x_mid < min_x
-                || x_mid > max_x
-            {
-                let x0_clamped = x0.clamp(min_x, max_x);
-                let x1_clamped = x1.clamp(min_x, max_x);
-                p.poly_x = [
-                    x0_clamped as f32,
-                    (x1_clamped - x0_clamped) as f32,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ];
+            if crate::quintic_bounds::quintic_axis_outside(&p.poly_x, min_x, max_x) {
+                let x0 = (p.poly_x[0] as f64).clamp(min_x, max_x);
+                let x1 = p
+                    .poly_x
+                    .iter()
+                    .map(|&c| c as f64)
+                    .sum::<f64>()
+                    .clamp(min_x, max_x);
+                p.poly_x = [x0 as f32, (x1 - x0) as f32, 0.0, 0.0, 0.0, 0.0];
                 clamped = true;
             }
 
-            // Same for Y
-            let y0 = p.poly_y[0] as f64;
-            let y1: f64 = p.poly_y.iter().map(|&c| c as f64).sum();
-            let y_mid: f64 = p
-                .poly_y
-                .iter()
-                .enumerate()
-                .map(|(i, &c)| (c as f64) * POW_HALF[i])
-                .sum();
             let min_y = bbox_min_y - BBOX_EPS_MM;
             let max_y = bbox_max_y + BBOX_EPS_MM;
-            if y0 < min_y
-                || y0 > max_y
-                || y1 < min_y
-                || y1 > max_y
-                || y_mid < min_y
-                || y_mid > max_y
-            {
-                let y0_clamped = y0.clamp(min_y, max_y);
-                let y1_clamped = y1.clamp(min_y, max_y);
-                p.poly_y = [
-                    y0_clamped as f32,
-                    (y1_clamped - y0_clamped) as f32,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ];
+            if crate::quintic_bounds::quintic_axis_outside(&p.poly_y, min_y, max_y) {
+                let y0 = (p.poly_y[0] as f64).clamp(min_y, max_y);
+                let y1 = p
+                    .poly_y
+                    .iter()
+                    .map(|&c| c as f64)
+                    .sum::<f64>()
+                    .clamp(min_y, max_y);
+                p.poly_y = [y0 as f32, (y1 - y0) as f32, 0.0, 0.0, 0.0, 0.0];
                 clamped = true;
             }
             if clamped {
@@ -4103,12 +4145,15 @@ impl TesseraStreamingPipeline {
             })
         };
 
+        // Role 1 is never a trim target below, so outer walls are immutable
+        // across all three ordered rounds. Holes (role 11) are trimmed against
+        // outers and must still be rebuilt from the updated segments each round.
+        let outers: Vec<WallSeg> = segs
+            .iter()
+            .filter(|s| s.role == 1)
+            .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
+            .collect();
         for _ in 0..3 {
-            let outers: Vec<WallSeg> = segs
-                .iter()
-                .filter(|s| s.role == 1)
-                .filter_map(|s| make_wall_seg(s.x0, s.y0, s.x1, s.y1))
-                .collect();
             let holes: Vec<WallSeg> = segs
                 .iter()
                 .filter(|s| s.role == 11)
@@ -4121,11 +4166,11 @@ impl TesseraStreamingPipeline {
 
             for s in &mut segs {
                 let trim_against = |s: &mut SegData, bounds: &[WallSeg]| {
+                    let mut s_min_x = s.x0.min(s.x1);
+                    let mut s_max_x = s.x0.max(s.x1);
+                    let mut s_min_y = s.y0.min(s.y1);
+                    let mut s_max_y = s.y0.max(s.y1);
                     for b in bounds {
-                        let s_min_x = s.x0.min(s.x1);
-                        let s_max_x = s.x0.max(s.x1);
-                        let s_min_y = s.y0.min(s.y1);
-                        let s_max_y = s.y0.max(s.y1);
                         if s_max_x < b.min_x
                             || s_min_x > b.max_x
                             || s_max_y < b.min_y
@@ -4188,6 +4233,10 @@ impl TesseraStreamingPipeline {
                                             s.y0 += uy * (overlap_end + 0.05);
                                         }
                                     }
+                                    s_min_x = s.x0.min(s.x1);
+                                    s_max_x = s.x0.max(s.x1);
+                                    s_min_y = s.y0.min(s.y1);
+                                    s_max_y = s.y0.max(s.y1);
                                     continue;
                                 }
                             }
@@ -4210,6 +4259,10 @@ impl TesseraStreamingPipeline {
                                     s.y0 = py + cur_uy * 0.05;
                                 }
                             }
+                            s_min_x = s.x0.min(s.x1);
+                            s_max_x = s.x0.max(s.x1);
+                            s_min_y = s.y0.min(s.y1);
+                            s_max_y = s.y0.max(s.y1);
                         }
                     }
                 };
@@ -4591,10 +4644,34 @@ impl TesseraStreamingPipeline {
     }
 
     /// End-to-end zero-config automated pipeline execution.
+    ///
+    /// Compatibility wrapper around [`Self::run_automated_slice_to_packets_with_sink`]
+    /// for callers that need one packet Vec. Streaming callers should use the sink
+    /// directly to avoid retaining the whole print's packets.
     pub fn run_automated_slice_to_packets(
         &mut self,
         triangles: &mut [QuantizedTriangleMicron],
     ) -> (Vec<VectraIrQuinticSplinePacket>, AutoMeshTelemetry) {
+        let mut all_packets = Vec::new();
+        let telemetry = self
+            .run_automated_slice_to_packets_with_sink(triangles, |_layer_index, packets| {
+                all_packets.extend(packets)
+            });
+        (all_packets, telemetry)
+    }
+
+    /// End-to-end automated execution with ownership of each layer's packets
+    /// transferred to `sink` immediately. Every layer index is delivered exactly
+    /// once, including empty planes, so callers can stream indexed output without
+    /// retaining a whole-print packet Vec.
+    pub fn run_automated_slice_to_packets_with_sink<F>(
+        &mut self,
+        triangles: &mut [QuantizedTriangleMicron],
+        mut sink: F,
+    ) -> AutoMeshTelemetry
+    where
+        F: FnMut(u32, Vec<VectraIrQuinticSplinePacket>),
+    {
         let telemetry = self.analyze_and_auto_orient_mesh(triangles);
         triangles.sort_unstable_by_key(|t| t.z_min_um());
         let mut horizon = ActiveSweepPlaneHorizon::new();
@@ -4602,7 +4679,16 @@ impl TesseraStreamingPipeline {
         let z_min_mm = telemetry.min_bounds_mm[2] as f64;
         let z_max_mm = telemetry.max_bounds_mm[2] as f64;
         let h_mm = (self.profile.layer_height_mm as f64).max(0.1);
-        let total_layers = Self::total_layers_for_span(z_min_mm, z_max_mm, h_mm);
+        let adaptive_layers = if self.profile.enable_adaptive_layers {
+            self.plan_adaptive_layers(triangles, z_min_mm, z_max_mm)
+        } else {
+            Vec::new()
+        };
+        let total_layers = if self.profile.enable_adaptive_layers {
+            adaptive_layers.len() as u32
+        } else {
+            Self::total_layers_for_span(z_min_mm, z_max_mm, h_mm)
+        };
 
         // Two-pass: first slice every plane (keeping empty planes as air) so
         // the solid classifier gets true i+k-indexed above/below stacks.
@@ -4611,7 +4697,11 @@ impl TesseraStreamingPipeline {
         let mut all_contours: Vec<Vec<PolygonContour2D>> =
             Vec::with_capacity(total_layers as usize);
         for layer_idx in 0..total_layers {
-            let z_layer = Self::layer_cut_plane_z(z_min_mm, h_mm, layer_idx);
+            let z_layer = if self.profile.enable_adaptive_layers {
+                adaptive_layers[layer_idx as usize].z_mm
+            } else {
+                Self::layer_cut_plane_z(z_min_mm, h_mm, layer_idx)
+            };
             let segments = horizon.advance_and_slice(triangles, z_layer);
             all_contours.push(stitch_segments_topological_fixed_point(&segments));
         }
@@ -4619,10 +4709,10 @@ impl TesseraStreamingPipeline {
         let n_top = self.profile.solid_layers_top as usize;
         let n_bottom = self.profile.solid_layers_bottom as usize;
 
-        let mut all_packets = Vec::new();
         for layer_idx in 0..total_layers {
             let contours = &all_contours[layer_idx as usize];
             if contours.is_empty() {
+                sink(layer_idx, Vec::new());
                 continue;
             }
             let mut next_slices: Vec<&[PolygonContour2D]> = Vec::with_capacity(n_top.max(1));
@@ -4644,7 +4734,7 @@ impl TesseraStreamingPipeline {
                 }
             }
 
-            let layer_pkts = self.execute_full_layer_with_infill_supports_and_lookahead(
+            let layer_pkts = self.execute_full_layer_with_infill_supports_and_lookahead_inner(
                 contours,
                 triangles,
                 layer_idx,
@@ -4654,13 +4744,14 @@ impl TesseraStreamingPipeline {
                     density: self.profile.infill_density,
                     feedrate_mm_s: 120.0,
                 },
+                adaptive_layers.get(layer_idx as usize),
                 Some(&next_slices),
                 Some(&prev_slices),
             );
-            all_packets.extend(layer_pkts);
+            sink(layer_idx, layer_pkts);
         }
 
-        (all_packets, telemetry)
+        telemetry
     }
 }
 
@@ -5519,6 +5610,64 @@ mod tests {
         let mut sorted = [QuantizedTriangleMicron::default(); 1];
         let vault = TesseraStreamingPipeline::vault_raw_triangles(&raw, &mut sorted);
         assert_eq!(vault.total_triangles, 1);
+    }
+
+    #[test]
+    fn slc03_packet_sink_matches_collecting_entry_point() {
+        let triangles = [
+            [[0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [10.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [10.0, 10.0, 0.0]],
+            [[0.0, 0.0, 2.0], [10.0, 0.0, 2.0], [10.0, 10.0, 2.0]],
+            [[0.0, 0.0, 2.0], [10.0, 10.0, 2.0], [0.0, 10.0, 2.0]],
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 2.0]],
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [0.0, 0.0, 2.0]],
+            [[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 2.0]],
+            [[10.0, 0.0, 0.0], [10.0, 10.0, 2.0], [10.0, 0.0, 2.0]],
+            [[10.0, 10.0, 0.0], [0.0, 10.0, 0.0], [0.0, 10.0, 2.0]],
+            [[10.0, 10.0, 0.0], [0.0, 10.0, 2.0], [10.0, 10.0, 2.0]],
+            [[0.0, 10.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
+            [[0.0, 10.0, 0.0], [0.0, 0.0, 2.0], [0.0, 10.0, 2.0]],
+        ];
+        let make_mesh = || {
+            triangles
+                .iter()
+                .map(|tri| QuantizedTriangleMicron::from_mm(tri[0], tri[1], tri[2], 0))
+                .collect::<Vec<_>>()
+        };
+        let make_pipeline =
+            || TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+
+        let (expected_packets, expected_telemetry) =
+            make_pipeline().run_automated_slice_to_packets(&mut make_mesh());
+        let mut layer_indices = Vec::new();
+        let mut streamed_packets = Vec::new();
+        let streamed_telemetry = make_pipeline().run_automated_slice_to_packets_with_sink(
+            &mut make_mesh(),
+            |layer_index, packets| {
+                layer_indices.push(layer_index);
+                streamed_packets.extend(packets);
+            },
+        );
+
+        assert_eq!(streamed_telemetry, expected_telemetry);
+        assert_eq!(streamed_packets, expected_packets);
+        assert!(!streamed_packets.is_empty());
+        assert!(layer_indices.len() > 1);
+        assert_eq!(
+            layer_indices,
+            (0..layer_indices.len() as u32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn slc03_packet_sink_delivers_empty_mesh_plane() {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let mut deliveries = Vec::new();
+        pipe.run_automated_slice_to_packets_with_sink(&mut [], |layer_index, packets| {
+            deliveries.push((layer_index, packets.len()));
+        });
+        assert_eq!(deliveries, vec![(0, 0)]);
     }
 
     #[test]

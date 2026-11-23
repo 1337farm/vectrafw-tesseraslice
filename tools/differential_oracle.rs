@@ -12,6 +12,9 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
+#[path = "vpb1.rs"]
+mod vpb1;
+
 #[derive(Debug, Default)]
 pub struct OracleReport {
     pub vir_layers: usize,
@@ -38,16 +41,12 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
         .read_to_end(&mut vir_data)
         .map_err(|e| format!("Failed to read {}: {}", vir_path.display(), e))?;
 
-    if vir_data.len() < 24 || &vir_data[0..4] != b"VIRC" {
-        return Err("Invalid .vir magic bytes".to_string());
-    }
+    let packets = vpb1::decode_vpb1_container(&vir_data)?;
 
     let layer_count = u32::from_le_bytes(vir_data[8..12].try_into().unwrap()) as usize;
     let total_packets = u32::from_le_bytes(vir_data[12..16].try_into().unwrap()) as usize;
     report.vir_layers = layer_count;
     report.vir_packets = total_packets;
-
-    let packet_start_offset = 24 + layer_count * 32;
 
     // Per-layer packet inspection
     let mut layers_with_bridges = Vec::new();
@@ -72,13 +71,10 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
 
         for p in 0..pkt_cnt {
             let p_abs = first_pkt + p;
-            let p_off = packet_start_offset + p_abs * 132;
-            if p_off + 104 > vir_data.len() {
-                break;
-            }
+            let packet = &packets[p_abs];
 
-            let role_code = vir_data[p_off + 101];
-            let area0 = f32::from_le_bytes(vir_data[p_off + 72..p_off + 76].try_into().unwrap());
+            let role_code = packet[101];
+            let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
             let is_extrude = area0 > 1e-6 && role_code != 0;
 
             if is_extrude {
@@ -86,15 +82,9 @@ pub fn audit_differential(vir_path: &Path, gcode_path: &Path) -> Result<OracleRe
                 let mut cx = [0.0f32; 6];
                 let mut cy = [0.0f32; 6];
                 for k in 0..6 {
-                    cx[k] = f32::from_le_bytes(
-                        vir_data[p_off + k * 4..p_off + (k + 1) * 4]
-                            .try_into()
-                            .unwrap(),
-                    );
+                    cx[k] = f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap());
                     cy[k] = f32::from_le_bytes(
-                        vir_data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
-                            .try_into()
-                            .unwrap(),
+                        packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
                     );
                 }
                 let dx = (cx.iter().sum::<f32>() - cx[0]) as f64;

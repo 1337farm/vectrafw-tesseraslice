@@ -27,3 +27,6 @@ strip = true
 
 [profile.dev]
 opt-level = 1
+# Passive-cooled Pi build box: avoid debuginfo/incremental I/O and tmpfs growth.
+debug = 0
+incremental = false

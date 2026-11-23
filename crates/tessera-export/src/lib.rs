@@ -24,11 +24,12 @@ pub mod vir_container;
 
 pub use estimator::{LayerBeads, PrintEstimate, PrintEstimator, PrintEstimatorConfig};
 pub use vir_container::{
-    VirCompactPacket, VirCompactPacket64, VirError, VirFileHeader64, VirHeader, VirLayerEntry,
-    VirLayerIndex, VirLayerIndexEntry64, VirReader, VirSegmentPacket128, VirSplinePacket,
-    VirStreamContainerReader, VirStreamContainerWriter, VirWriter, VIR_FOOTER_MAGIC,
-    VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_MAGIC, VIR_PACKET_RECORD_SIZE,
-    VIR_VERSION,
+    decode_packet_block, encode_packet_block, encode_packet_payload, VirCompactPacket,
+    VirCompactPacket64, VirError, VirFileHeader64, VirHeader, VirLayerEntry, VirLayerIndex,
+    VirLayerIndexEntry64, VirReader, VirSegmentPacket128, VirSplinePacket, VirStreamContainerReader,
+    VirStreamContainerWriter, VirWriter, VIR_FOOTER_MAGIC, VIR_FOOTER_SIZE, VIR_HEADER_SIZE,
+    VIR_LAYER_ENTRY_SIZE, VIR_MAGIC, VIR_PACKET_BLOCK_HEADER_SIZE, VIR_PACKET_BLOCK_MAGIC,
+    VIR_PACKET_CODEC_BYTE_PLANES, VIR_PACKET_PAYLOAD_SIZE, VIR_VERSION,
 };
 
 #[cfg(test)]
@@ -157,7 +158,7 @@ mod tests {
         assert_eq!(l1_read[2].target_extruder_mm, 5.0);
 
         // 2. Truncation detection
-        let truncated = &vir_data[..vir_data.len() - 10];
+        let truncated = &vir_data[..VIR_HEADER_SIZE + VIR_FOOTER_SIZE - 1];
         assert_eq!(VirReader::open(truncated), Err(VirError::Truncated));
 
         // 3. Header magic corruption
@@ -185,11 +186,19 @@ mod tests {
             Err(VirError::InvalidFooterCrc)
         );
 
-        // 6. Packet payload corruption detected via verify() and packet_at()
+        // 6. Packet payload corruption detected via verify() and packet_at().
+        // Keep the VPB1 payload CRC valid so decoding reaches the packet CRC.
         let mut corrupted_packet = vir_data.clone();
-        let packet_payload_byte = VIR_HEADER_SIZE + 2 * VIR_LAYER_ENTRY_SIZE + 10;
+        let block_offset = VIR_HEADER_SIZE + 2 * VIR_LAYER_ENTRY_SIZE;
+        let packet_payload_byte = block_offset + VIR_PACKET_BLOCK_HEADER_SIZE + 10;
         corrupted_packet[packet_payload_byte] ^= 0xFF;
-        // Re-seal container footer CRC so container opens but packet CRC fails
+        let block_payload_end = block_offset + VIR_PACKET_BLOCK_HEADER_SIZE + 2 * 108;
+        let block_crc = crc32c(
+            &corrupted_packet[block_offset + VIR_PACKET_BLOCK_HEADER_SIZE..block_payload_end],
+        );
+        corrupted_packet[block_offset + 12..block_offset + 16]
+            .copy_from_slice(&block_crc.to_le_bytes());
+        // Re-seal container footer CRC so container opens but packet CRC fails.
         let footer_off = corrupted_packet.len() - VIR_FOOTER_SIZE;
         let new_crc = crc32c(&corrupted_packet[..footer_off + 4]);
         corrupted_packet[footer_off + 4..footer_off + 8].copy_from_slice(&new_crc.to_le_bytes());

@@ -165,23 +165,48 @@ pub const fn crc8_tmc2209(bytes: &[u8]) -> u8 {
     crc
 }
 
+/// CRC-32C byte table generated with the exact reflected recurrence formerly
+/// evaluated eight times per input byte. The 1 KiB read-only table removes that
+/// inner loop from packet seals and container export without changing digests.
+const CRC32C_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut n = 0;
+    while n < 256 {
+        let mut state = n as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = (state & 1).wrapping_neg();
+            state = (state >> 1) ^ (0x82F6_3B78 & mask);
+            bit += 1;
+        }
+        table[n] = state;
+        n += 1;
+    }
+    table
+};
+
 /// Computes Castagnoli CRC-32C (polynomial `0x82F63B78` reflected) used for
 /// `.vslab` eMMC vault integrity digests and `VectraIR` spline frames.
 #[inline(always)]
 pub const fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
+    crc32c_update(0, bytes)
+}
+
+/// Resumes a finalized CRC-32C digest over the next byte chunk.
+///
+/// The one-shot algorithm processes with an internal state of `!0` and returns
+/// `!state`. Therefore a finalized digest is resumed with `state = !crc`, and
+/// the new finalized digest is `!state` after feeding the next chunk. This makes
+/// `crc32c_update(crc32c(a), b) == crc32c(a || b)`; an empty chunk is identity.
+#[inline(always)]
+pub const fn crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
+    let mut state = !crc;
     let mut i = 0;
     while i < bytes.len() {
-        crc ^= bytes[i] as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
-            bit += 1;
-        }
+        state = (state >> 8) ^ CRC32C_TABLE[((state ^ bytes[i] as u32) & 0xff) as usize];
         i += 1;
     }
-    !crc
+    !state
 }
 
 /// Bitwise absolute value for `f32` in pure `no_std`.

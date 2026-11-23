@@ -10,7 +10,7 @@
 //!   onboard eMMC 5.0 (`SMHC2`), and marking the USB volume `SafeToRemoveUnmounted`.
 
 pub use crate::stl_parser::BinaryStlStreamParser;
-use vectra_core::math::crc32c;
+use vectra_core::math::crc32c_update;
 
 /// Number of $0.20\text{ mm}$ Z-slab buckets spanning the $220.0\text{ mm}$ vertical build envelope.
 pub const Z_SLAB_BUCKET_COUNT: usize = 1100;
@@ -182,6 +182,9 @@ impl IngestVault {
         parser: &mut crate::stl_parser::BinaryStlStreamParser,
         chunk: &[u8],
     ) -> Result<usize, crate::stl_parser::StlParseError> {
+        // This API is specifically the raw AABB/tally pass. Direct parser use
+        // remains strict by default; pass 2 applies the centering translation.
+        parser.set_raw_bounds_scan(true);
         let count = parser.feed_chunk(chunk, |tri| {
             self.pass1_tally_triangle(&tri);
         })?;
@@ -224,6 +227,13 @@ impl IngestVault {
         vault_out: &mut [QuantizedTriangleMicron],
     ) -> u32 {
         self.status = UsbIngestionStatus::MountedScatteringPass2;
+        let expected = self.total_triangles as usize;
+        // Safe removal means the complete vaulted stream exists on eMMC. A
+        // short/mismatched buffer is not a successful archive and gets no digest.
+        if expected == 0 || raw_stream.len() != expected || vault_out.len() < expected {
+            return 0;
+        }
+
         let mut prefixes = [0u32; Z_SLAB_BUCKET_COUNT];
         let mut acc = 0u32;
         for ((prefix, offset), &count) in prefixes
@@ -236,24 +246,36 @@ impl IngestVault {
             acc += count;
         }
         self.bucket_offsets[Z_SLAB_BUCKET_COUNT] = acc;
+        if acc as usize != expected {
+            return 0;
+        }
 
+        let mut written = 0usize;
         for tri in raw_stream {
             let z_min_um = tri.z_min_um();
             let bucket_idx =
                 ((z_min_um / Z_SLAB_BIN_MICRONS) as usize).min(Z_SLAB_BUCKET_COUNT - 1);
             let dest_slot = prefixes[bucket_idx] as usize;
-            if dest_slot < vault_out.len() {
+            if dest_slot < expected {
                 vault_out[dest_slot] = *tri;
+                written += 1;
             }
             prefixes[bucket_idx] += 1;
         }
+        if written != expected
+            || prefixes
+                .iter()
+                .zip(&self.bucket_offsets[1..])
+                .any(|(prefix, end)| prefix != end)
+        {
+            return 0;
+        }
 
-        // Compute Castagnoli CRC-32C over the sorted .vslab triangle array
-        let count = (self.total_triangles as usize).min(vault_out.len());
+        // CRC-32C is resumed for each serialized triangle, authenticating both
+        // bytes and their vault order. XOR of independent CRCs was commutative.
         let mut rolling_crc = 0u32;
-        for tri in &vault_out[..count] {
-            let bytes = tri.to_bytes();
-            rolling_crc ^= crc32c(&bytes);
+        for tri in &vault_out[..expected] {
+            rolling_crc = crc32c_update(rolling_crc, &tri.to_bytes());
         }
 
         self.status = UsbIngestionStatus::SafeToRemoveUnmounted {
@@ -392,6 +414,26 @@ mod tests {
         // The per-chunk return value is the number of triangles parsed in that chunk; the
         // 1-triangle buffer split across 32-byte chunks must add up to exactly one.
         assert_eq!(total, 1);
+    }
+
+    #[test]
+    fn test_vault_rejects_mismatched_bucket_distribution() {
+        let low =
+            QuantizedTriangleMicron::from_mm([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0);
+        let high =
+            QuantizedTriangleMicron::from_mm([0.0, 0.0, 0.4], [1.0, 0.0, 0.4], [0.0, 1.0, 0.4], 0);
+        let mut vault = IngestVault::new();
+        vault.pass1_tally_triangle(&low);
+        vault.pass1_tally_triangle(&high);
+        let mut output = [QuantizedTriangleMicron::default(); 2];
+        assert_eq!(
+            vault.pass2_radix_scatter_and_vault(&[low, low], &mut output),
+            0
+        );
+        assert!(!matches!(
+            vault.status,
+            UsbIngestionStatus::SafeToRemoveUnmounted { .. }
+        ));
     }
 
     #[test]

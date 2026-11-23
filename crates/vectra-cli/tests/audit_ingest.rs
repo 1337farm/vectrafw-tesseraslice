@@ -262,7 +262,6 @@ fn valid_tiny_ascii_stl_control_ingests() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-05 known defect; unignore after production fix"]
 fn new_05_standard_deflated_opc_3mf_ingests_model_part() {
     let archive = deflated_opc_3mf();
     assert!(archive.starts_with(b"PK\x03\x04"));
@@ -276,7 +275,6 @@ fn new_05_standard_deflated_opc_3mf_ingests_model_part() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-05 known defect; unignore after production fix"]
 fn new_05_raw_3mf_inch_units_scale_before_autocentering() {
     let xml = concat!(
         r#"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -296,7 +294,6 @@ fn new_05_raw_3mf_inch_units_scale_before_autocentering() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-05 known defect; unignore after production fix"]
 fn new_05_raw_3mf_scopes_object_indices_and_applies_build_transforms() {
     let xml = concat!(
         r#"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -338,7 +335,6 @@ fn new_05_raw_3mf_scopes_object_indices_and_applies_build_transforms() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-06 known defect; unignore after production fix"]
 fn new_06_truncated_binary_stl_is_rejected() {
     // Declares two facets but contains only one complete 50-byte facet record.
     let truncated = one_facet_binary_stl(2);
@@ -346,7 +342,6 @@ fn new_06_truncated_binary_stl_is_rejected() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-06 known defect; unignore after production fix"]
 fn new_06_binary_stl_trailing_bytes_are_rejected() {
     let mut with_trailing_bytes = one_facet_binary_stl(1);
     with_trailing_bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
@@ -354,7 +349,6 @@ fn new_06_binary_stl_trailing_bytes_are_rejected() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-06 known defect; unignore after production fix"]
 fn new_06_malformed_ascii_facet_structure_is_rejected() {
     let malformed = [
         concat!(

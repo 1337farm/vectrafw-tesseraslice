@@ -21,7 +21,7 @@ echo "[validate] hil refs test (deleted arch_visualizer.js)"
 node tools/hil/hil_refs_test.js
 
 echo "[validate] print guardian toolpath collision audit (all layers)"
-if [ ! -x "tools/print_guardian" ] || [ "tools/print_guardian.rs" -nt "tools/print_guardian" ]; then
+if [ ! -x "tools/print_guardian" ] || [ "tools/print_guardian.rs" -nt "tools/print_guardian" ] || [ "tools/vpb1.rs" -nt "tools/print_guardian" ]; then
   rustc -O tools/print_guardian.rs -o tools/print_guardian
 fi
 if [ -f "target/benchy.vir" ]; then
@@ -29,7 +29,7 @@ if [ -f "target/benchy.vir" ]; then
 fi
 
 echo "[validate] differential slicer oracle (vs PrusaSlicer ground truth)"
-if [ ! -x "tools/differential_oracle" ] || [ "tools/differential_oracle.rs" -nt "tools/differential_oracle" ]; then
+if [ ! -x "tools/differential_oracle" ] || [ "tools/differential_oracle.rs" -nt "tools/differential_oracle" ] || [ "tools/vpb1.rs" -nt "tools/differential_oracle" ]; then
   rustc -O tools/differential_oracle.rs -o tools/differential_oracle
 fi
 if [ -f "target/benchy.vir" ] && [ -f "tests/fixtures/3d_benchy_prusa.gcode" ]; then

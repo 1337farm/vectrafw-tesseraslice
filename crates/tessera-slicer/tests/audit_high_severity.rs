@@ -1,8 +1,7 @@
 //! Focused failing-first regressions for the high-severity slicer audit.
 //!
-//! Known production defects are ignored so the default suite remains green. The
-//! numerical counterexample control is deliberately not ignored: it pins the
-//! oracle used by NEW-02 and must remain valid before and after the guard fix.
+//! The numerical counterexample control pins the oracle used by NEW-02 and
+//! remains enabled alongside every remediated production regression.
 
 use tessera_slicer::adaptive_layers::{AdaptiveLayerConfig, AdaptiveLayerPlanner};
 use tessera_slicer::adhesion::AdhesionKind;
@@ -50,7 +49,6 @@ fn outer_wall_z_range(packets: &[VectraIrQuinticSplinePacket]) -> Option<(f32, f
 }
 
 #[test]
-#[ignore = "AUDIT NEW-01 known defect; unignore after production fix"]
 fn new01_adaptive_full_pipeline_never_moves_outer_wall_z_backwards() {
     let mut pipe = pipeline();
     pipe.profile.enable_adaptive_layers = true;
@@ -101,7 +99,6 @@ fn new01_adaptive_full_pipeline_never_moves_outer_wall_z_backwards() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-01 known defect; unignore after production fix"]
 fn new01_adaptive_packets_match_pipeline_contour_schedule() {
     let mut pipe = pipeline();
     pipe.profile.enable_adaptive_layers = true;
@@ -155,7 +152,6 @@ fn audit_bead_vertex(x: f64, y: f64) -> BeadVertex {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-02 known defect; unignore after production fix"]
 fn new02_full_pipeline_bounds_quintic_between_guard_samples() {
     let mut pipe = pipeline();
     pipe.profile.perimeter_count = 0;
@@ -251,7 +247,6 @@ fn new02_control_quintic_guard_samples_miss_quarter_three_overshoot() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-03 known defect; unignore after production fix"]
 fn new03_zero_offset_parser_rejects_coordinates_instead_of_quantization_clamping() {
     let triangle = ([[-1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 10.0, 2.0]], 0);
     let mut bytes = Vec::new();
@@ -282,7 +277,6 @@ fn vault_triangles() -> [QuantizedTriangleMicron; 2] {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-04 known defect; unignore after production fix"]
 fn new04_short_vault_output_is_not_safe_to_remove() {
     let triangles = vault_triangles();
     let mut vault = IngestVault::new();
@@ -303,7 +297,6 @@ fn new04_short_vault_output_is_not_safe_to_remove() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-04 known defect; unignore after production fix"]
 fn new04_vault_digest_changes_when_same_bucket_order_changes() {
     let triangles = vault_triangles();
     let reversed = [triangles[1], triangles[0]];
@@ -317,7 +310,6 @@ fn new04_vault_digest_changes_when_same_bucket_order_changes() {
 }
 
 #[test]
-#[ignore = "AUDIT NEW-07 known defect; unignore after production fix"]
 fn new07_nan_adaptive_config_cannot_emit_invalid_schedule() {
     let mut config = AdaptiveLayerConfig::new_default();
     config.nominal_layer_height_mm = f64::NAN;

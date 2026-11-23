@@ -13,7 +13,7 @@
 //!   die-swell ratio, and advective enthalpy depletion during high-speed extrusion.
 
 use std::f32::consts::PI;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vectra_core::vectra_ir::VectraIrQuinticSplinePacket;
 use vectra_motion::melt_pool_physics::{
@@ -34,6 +34,30 @@ pub struct VirtualTwinResult {
     pub backpressure_within_motor_torque_limit: bool,
     pub final_hotend_temp_c: f32,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VirtualTwinError {
+    InputNotFound(PathBuf),
+    SliceFailed { path: PathBuf, reason: &'static str },
+}
+
+impl std::fmt::Display for VirtualTwinError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InputNotFound(path) => {
+                write!(f, "Authentic STL file '{}' does not exist", path.display())
+            }
+            Self::SliceFailed { path, reason } => write!(
+                f,
+                "Failed slicing authentic STL model '{}': {}",
+                path.display(),
+                reason
+            ),
+        }
+    }
+}
+
+impl std::error::Error for VirtualTwinError {}
 
 pub struct Ad5mVirtualTwin {
     pub mass_kg: f32,
@@ -76,7 +100,10 @@ impl Ad5mVirtualTwin {
 
     /// Executes genuine numerical physics simulation of the 2-DOF CoreXY carriage mass-spring-damper
     /// plant over toolpath segments derived from the specified STL file with zero synthetic fallback.
-    pub fn run_simulation_on_stl(&self, stl_path: &str) -> VirtualTwinResult {
+    pub fn run_simulation_on_stl(
+        &self,
+        stl_path: &str,
+    ) -> Result<VirtualTwinResult, VirtualTwinError> {
         // 1. Ingest and slice input STL model into VectraIR quintic spline toolpath packets (authentic, zero fallback)
         let path = Path::new(stl_path);
         let resolved_path = if path.exists() {
@@ -91,19 +118,22 @@ impl Ad5mVirtualTwin {
             if Path::new(stripped).exists() {
                 Path::new(stripped).to_path_buf()
             } else {
-                panic!("Authentic STL file '{}' does not exist", stl_path);
+                return Err(VirtualTwinError::InputNotFound(path.to_path_buf()));
             }
         } else {
-            panic!("Authentic STL file '{}' does not exist", stl_path);
+            return Err(VirtualTwinError::InputNotFound(path.to_path_buf()));
         };
 
         let slice_report = crate::run_stl_to_vectra_ir_slice_job_from_path(
             &resolved_path,
             "fast prototype, structural",
         )
-        .unwrap_or_else(|e| panic!("Failed slicing authentic STL model '{}': {}", stl_path, e));
+        .map_err(|reason| VirtualTwinError::SliceFailed {
+            path: path.to_path_buf(),
+            reason,
+        })?;
 
-        self.run_simulation_on_packets(&slice_report.spline_packets)
+        Ok(self.run_simulation_on_packets(&slice_report.spline_packets))
     }
 
     /// Executes genuine numerical physics simulation of the 2-DOF CoreXY carriage mass-spring-damper
@@ -385,12 +415,12 @@ impl Ad5mVirtualTwin {
     }
 
     /// Default simulation run on the calibration cube fixture.
-    pub fn run_simulation(&self) -> VirtualTwinResult {
+    pub fn run_simulation(&self) -> Result<VirtualTwinResult, VirtualTwinError> {
         self.run_simulation_on_stl("tests/fixtures/calibration_cube.stl")
     }
 
     /// Authentic simulation run on the official 3D Benchy model.
-    pub fn run_benchy_simulation(&self) -> VirtualTwinResult {
+    pub fn run_benchy_simulation(&self) -> Result<VirtualTwinResult, VirtualTwinError> {
         self.run_simulation_on_stl("tests/fixtures/3d_benchy.stl")
     }
 }
@@ -408,7 +438,9 @@ mod tests {
     #[test]
     fn test_virtual_twin_hil_simulation_with_non_newtonian_rheology() {
         let twin = Ad5mVirtualTwin::new();
-        let result = twin.run_simulation();
+        let result = twin
+            .run_simulation()
+            .expect("calibration cube must simulate");
 
         // 1. Mechanical active vibration suppression
         assert!(
@@ -448,9 +480,41 @@ mod tests {
     }
 
     #[test]
+    fn cli05_missing_and_invalid_stl_return_errors() {
+        let twin = Ad5mVirtualTwin::new();
+        let missing = twin
+            .run_simulation_on_stl("tests/fixtures/definitely-missing-twin-input.stl")
+            .expect_err("missing input must not panic or simulate");
+        assert!(matches!(missing, VirtualTwinError::InputNotFound(_)));
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock must be after epoch")
+            .as_nanos();
+        let path = Path::new("/tmp/opencode").join(format!(
+            "vectra-twin-invalid-{}-{}.stl",
+            std::process::id(),
+            unique
+        ));
+        std::fs::write(&path, b"not an STL").expect("invalid STL fixture must be written");
+        let result = twin.run_simulation_on_stl(
+            path.to_str()
+                .expect("temporary fixture path must be valid UTF-8"),
+        );
+        std::fs::remove_file(&path).expect("invalid STL fixture must be removed");
+        assert!(
+            matches!(result, Err(VirtualTwinError::SliceFailed { .. })),
+            "invalid input must return a slicing error, got {:?}",
+            result.map(|_| ())
+        );
+    }
+
+    #[test]
     fn test_virtual_twin_authentic_3d_benchy_simulation() {
         let twin = Ad5mVirtualTwin::new();
-        let result = twin.run_simulation_on_stl("tests/fixtures/3d_benchy.stl");
+        let result = twin
+            .run_simulation_on_stl("tests/fixtures/3d_benchy.stl")
+            .expect("authentic Benchy STL must simulate");
 
         // 1. Mechanical active vibration suppression on authentic Benchy
         assert!(

@@ -71,20 +71,34 @@ check('estLayerCount mirrors slicer formula ceil(max(zmax-zmin,h)/h), min 1',
 check('beginLiveSlice clamps server-supplied totalLayers (WEB-09, max 100000) to prevent OOM',
   /function beginLiveSlice[\s\S]*Math\.min\(Math\.floor\(totalLayers\)[\s\S]*MAX_LAYERS/.test(js) && /const MAX_LAYERS = 100000/.test(js));
 
-check('main.js has beginLiveSlice + addStreamedLayer + streamRoleKey (live render path)',
-  /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js) && /function streamRoleKey\(/.test(js));
+check('main.js has beginLiveSlice + addStreamedLayer (live render path)',
+  /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js));
 check('beginLiveSlice pre-allocates parsedLayers to the exact total layer count',
   /function beginLiveSlice[\s\S]*new Array\(totalLayers\)/.test(js));
 check('addStreamedLayer renders immediately via buildToolpathMeshes on the held (clamped) layer',
   /function addStreamedLayer[\s\S]*buildToolpathMeshes\(held, 1\.0\)/.test(js));
 check('progress stream feeds layer events into addStreamedLayer',
   /streamSliceProgress[\s\S]*addStreamedLayer\(ev\)/.test(js));
-check('streamed production packets: hexToBytes + streamPacketToPkt via decodeVectraCoreQuinticPacket108',
-  /function hexToBytes\(/.test(js) && /function streamPacketToPkt\(/.test(js) &&
-  /streamPacketToPkt[\s\S]*decodeVectraCoreQuinticPacket108/.test(js));
-check('addStreamedLayer expands ev.packets with expandSplinePacketToMoves (same as .vir parse)',
-  /function addStreamedLayer[\s\S]*ev\.packets[\s\S]*expandSplinePacketToMoves\(/.test(js));
-check('legacy chord fallback (ev.moves) still present', /ev\.moves \|\| \[\]/.test(js));
+check('streamed production packets decode exact 108-byte VPB1 payloads',
+  /function streamPacketBytesToPkt\([\s\S]*?decodeVectraCoreQuinticPacket108/.test(js) &&
+  !/function hexToBytes\(|function streamPacketToPkt\(/.test(js));
+check('addStreamedLayer expands VPB1 packet payloads with expandSplinePacketToMoves (same as .vir parse)',
+  /function addStreamedLayer[\s\S]*packetPayloads[\s\S]*expandSplinePacketToMoves\(/.test(js));
+check('streaming accepts only vir-plane-v1 packets_b64; VPR1 and legacy hex decoders are gone',
+  /function decodeStreamedPacketPayloads\(/.test(js) &&
+  /ev\.packet_encoding !== 'vir-plane-v1'/.test(js) &&
+  /decodeVirPacketBlock\(base64ToBytes\(ev\.packets_b64\)\)/.test(js) &&
+  !/vir-plane-rle-v1|hexToBytes|streamPacketToPkt/.test(js));
+check('legacy chord and role-mapping fallbacks are gone',
+  !/ev\.moves|function streamRoleKey\(/.test(js));
+check('VIRC requires codec 1 and validates per-layer VPB1 blocks',
+  /getUint16\(6, true\)/.test(js) && /packetCodec !== 1/.test(js) &&
+  /parseVirPacketBlock\(bytes, curIdx, packetAreaEnd\)/.test(js) && /trailing packet-area data/.test(js));
+check('VPB1 VIRC uses random-access packet views for layers and peak speed',
+  /function getVirPacketView\(/.test(js) && (js.match(/getVirPacketView\(/g) || []).length >= 5 &&
+  !/packetStartOffset|Raw VIRC|\* 132/.test(js));
+check('slice requests have no codec negotiation query flags',
+  !/[?&](?:packet_)?codec=/.test(js) && !/[?&]packet_encoding=/.test(js));
 
 
 // Functional: run the extracted helpers on the real benchy STL.
@@ -106,25 +120,14 @@ if (parseStlZBounds && estLayerCount) {
   check('parseStlZBounds/estLayerCount extractable', false);
 }
 
-const streamRoleKey = grab('streamRoleKey');
-if (streamRoleKey) {
-  const cases = [[0, 0, 'travel'], [0, 1, 'travel'], [1, 1, 'outerWall'], [2, 1, 'innerWall'],
-                 [3, 1, 'solidSkin'], [4, 1, 'infill'], [5, 1, 'bridge'], [6, 1, 'support'],
-                 [7, 1, 'overhang'], [10, 1, 'support'], [11, 1, 'outerWall'], [12, 1, 'innerWall']];
-  check('streamRoleKey maps vir role codes (0 travel, 1-7, 10-12)',
-    cases.every(([c, e, want]) => streamRoleKey(c, e) === want));
-} else {
-  check('streamRoleKey extractable', false);
-}
-
-// Functional: a synthetic production packet (hex of the 108-byte .vir payload)
-// must decode and expand identically through the stream path.
+// Functional: a synthetic production packet (the exact 108-byte .vir payload)
+// must decode and expand through the stream path.
 (function () {
   const names = ['hornerQuintic', 'mapRoleFromPacket', 'expandSplinePacketToMoves',
-                 'decodeVectraCoreQuinticPacket108', 'hexToBytes', 'streamPacketToPkt'];
+                 'decodeVectraCoreQuinticPacket108', 'streamPacketBytesToPkt'];
   const src = names.map(grab).filter(Boolean).join('\n');
-  if (!src.includes('streamPacketToPkt')) { check('packet fns extractable', false); return; }
-  const scope = new Function(src + '; return { streamPacketToPkt, expandSplinePacketToMoves };')();
+  if (!src.includes('streamPacketBytesToPkt')) { check('packet fns extractable', false); return; }
+  const scope = new Function(src + '; return { streamPacketBytesToPkt, expandSplinePacketToMoves };')();
   // straight packet: p(u) = (10 + 5u, 20, 0.2), area 0.084, 4000 ticks, role 1
   const buf = new Uint8Array(108);
   const dv = new DataView(buf.buffer);
@@ -139,14 +142,264 @@ if (streamRoleKey) {
   dv.setUint8(100, 128);             // fan
   dv.setUint8(101, 1);               // role code = outer wall
   dv.setUint16(102, 0, true);        // ff flags
-  const hex = Array.from(buf).map(b => b.toString(16).padStart(2, '0')).join('');
-  const pkt = scope.streamPacketToPkt(hex);
+  const pkt = scope.streamPacketBytesToPkt(buf);
   const moves = scope.expandSplinePacketToMoves(pkt, 0, 100);
   const last = moves[moves.length - 1];
   check('streamed packet decodes (108B payload) and expands to moves', moves.length >= 1);
   check('expanded move ends at p(1) = (15, 20, 0.2)', Math.abs(last.x2 - 15) < 1e-4 && Math.abs(last.y2 - 20) < 1e-4 && Math.abs(last.z2 - 0.2) < 1e-4);
   check('expanded move is extrusion outerWall', last.isExtrude === true && last.role === 'outerWall');
   check('expanded move preserves ffFlags and roleCode', last.ffFlags === 0 && last.roleCode === 1);
+})();
+
+// Functional VPB1 roundtrip: arbitrary payload bits must survive the byte-plane
+// transpose exactly, and every legacy packet encoding must be rejected.
+(function () {
+  const assert = require('assert');
+  const names = ['decodeVectraCoreQuinticPacket108', 'streamPacketBytesToPkt',
+                 'base64ToBytes', 'crc32c', 'parseVirPacketBlock', 'decodeStreamedPacketPayloads',
+                 'decodeVirPacketBlockPacket', 'decodeVirPacketBlock', 'getVirPacketView'];
+  const src = names.map(grab).filter(Boolean).join('\n');
+  if (names.some(name => !src.includes('function ' + name + '('))) {
+    check('VPB1 helper functions extractable', false);
+    return;
+  }
+  const scope = new Function(src + '; return { ' + names.join(', ') + ' };')();
+  const crcInput = Uint8Array.from('123456789', c => c.charCodeAt(0));
+  check('CRC32C Castagnoli known vector (123456789 = 0xe3069283)', scope.crc32c(crcInput) === 0xE3069283);
+
+  const rawPackets = [new Uint8Array(108), new Uint8Array(108)];
+  for (let i = 0; i < 108; i++) {
+    rawPackets[0][i] = (i * 37 + 11) & 0xFF;
+    rawPackets[1][i] = (i * 73 + 199) & 0xFF;
+  }
+  // Distinct arbitrary NaN payloads pin bit preservation through float fields.
+  new DataView(rawPackets[0].buffer).setUint32(0, 0x7FC12345, true);
+  new DataView(rawPackets[1].buffer).setUint32(24, 0x7FA00001, true);
+
+  function makeBlock(payloads) {
+    const block = new Uint8Array(16 + payloads.length * 108);
+    block.set([0x56, 0x50, 0x42, 0x31], 0); // VPB1
+    const view = new DataView(block.buffer);
+    view.setUint32(4, payloads.length, true);
+    view.setUint32(8, payloads.length * 108, true);
+    for (let byteIndex = 0; byteIndex < 108; byteIndex++) {
+      for (let packetIndex = 0; packetIndex < payloads.length; packetIndex++) {
+        block[16 + byteIndex * payloads.length + packetIndex] = payloads[packetIndex][byteIndex];
+      }
+    }
+    view.setUint32(12, scope.crc32c(block, 16, block.length), true);
+    return block;
+  }
+
+  const block = makeBlock(rawPackets);
+  const base64 = Buffer.from(block).toString('base64');
+  let decoded;
+  try { decoded = scope.decodeVirPacketBlock(scope.base64ToBytes(base64)); } catch (_) {}
+  check('streamed base64 VPB1 block decodes two packets', !!decoded && decoded.packetCount === 2 && decoded.packets.length === 2);
+  check('two arbitrary 108-byte packets roundtrip bit-for-bit (including NaN bits)',
+    !!decoded && rawPackets.every((raw, i) => assert.deepStrictEqual(decoded.packets[i], raw) === undefined));
+
+  let packetObjectsDecoded = false;
+  try {
+    const packets = decoded.packets.map(scope.streamPacketBytesToPkt);
+    packetObjectsDecoded = packets.length === 2;
+  } catch (_) {}
+  check('VPB1 payloads decode through the production packet object path', packetObjectsDecoded);
+
+  const empty = makeBlock([]);
+  let emptyDecoded;
+  try { emptyDecoded = scope.decodeVirPacketBlock(scope.base64ToBytes(Buffer.from(empty).toString('base64'))); } catch (_) {}
+  check('empty VPB1 block roundtrips with zero packets and a 16-byte header',
+    !!emptyDecoded && emptyDecoded.packetCount === 0 && emptyDecoded.packets.length === 0 && emptyDecoded.endOffset === 16);
+
+  function expectBlockError(name, candidate, pattern) {
+    let message = '';
+    try { scope.decodeVirPacketBlock(candidate); } catch (err) { message = err.message; }
+    check(name, pattern.test(message));
+  }
+  expectBlockError('truncated VPB1 header is rejected', block.slice(0, 15), /truncated header/i);
+  expectBlockError('truncated VPB1 payload is rejected', block.slice(0, block.length - 1), /truncated byte-plane payload/i);
+  const badMagic = block.slice(); badMagic[0] = 0;
+  expectBlockError('bad VPB1 magic is rejected', badMagic, /magic/i);
+  const badCount = block.slice(); new DataView(badCount.buffer).setUint32(4, 3, true);
+  expectBlockError('VPB1 packet count inconsistent with encoded length is rejected', badCount, /length/i);
+  const badLength = block.slice(); new DataView(badLength.buffer).setUint32(8, 1, true);
+  expectBlockError('wrong VPB1 encoded length is rejected', badLength, /length/i);
+  const overflowingCount = block.slice(); new DataView(overflowingCount.buffer).setUint32(4, 0xFFFFFFFF, true);
+  expectBlockError('VPB1 count * 108 overflow is rejected before allocation', overflowingCount, /overflow/i);
+  const badCrc = block.slice(); badCrc[badCrc.length - 1] ^= 0x80;
+  expectBlockError('bad VPB1 payload CRC32C is rejected', badCrc, /CRC32C mismatch/i);
+  const trailing = new Uint8Array(block.length + 1); trailing.set(block);
+  expectBlockError('trailing bytes after a complete streamed VPB1 block are rejected', trailing, /trailing data/i);
+  let badBase64 = false;
+  try { scope.base64ToBytes('not base64'); } catch (err) { badBase64 = /invalid base64/i.test(err.message); }
+  check('malformed packet base64 is rejected descriptively', badBase64);
+
+  const vpr1Block = block.slice();
+  vpr1Block[2] = 0x52; // VPB1 -> VPR1; payload and CRC remain otherwise valid.
+  expectBlockError('VPR1 block magic is rejected', vpr1Block, /bad VPB1 magic/i);
+
+  function expectStreamError(name, event, pattern = /unsupported streamed packet encoding/i) {
+    let message = '';
+    try { scope.decodeStreamedPacketPayloads(event); } catch (err) { message = err.message; }
+    check(name, pattern.test(message));
+  }
+  let streamedPackets = null;
+  try { streamedPackets = scope.decodeStreamedPacketPayloads({ packet_encoding: 'vir-plane-v1', packets_b64: base64 }); } catch (_) {}
+  check('vir-plane-v1 packets_b64 stream event decodes bit-exactly',
+    !!streamedPackets && rawPackets.every((raw, i) => assert.deepStrictEqual(streamedPackets[i], raw) === undefined));
+  let streamedEmpty = null;
+  try {
+    streamedEmpty = scope.decodeStreamedPacketPayloads({
+      packet_encoding: 'vir-plane-v1', packets_b64: Buffer.from(empty).toString('base64')
+    });
+  } catch (_) {}
+  check('empty vir-plane-v1 stream event produces an empty packet list', !!streamedEmpty && streamedEmpty.length === 0);
+  expectStreamError('legacy streamed hex packets event is rejected', { packets: ['00'] });
+  expectStreamError('legacy empty streamed hex packets event is rejected', { packets: [] });
+  expectStreamError('vir-plane-rle-v1 stream event is rejected', { packet_encoding: 'vir-plane-rle-v1', packets_b64: base64 });
+  expectStreamError('unknown stream packet encoding is rejected', { packet_encoding: 'future-codec', packets_b64: base64 });
+  expectStreamError('VPB1 stream event without packets_b64 is rejected',
+    { packet_encoding: 'vir-plane-v1' }, /missing packets_b64/i);
+  expectStreamError('moves-only legacy preview event is rejected', { moves: [] });
+
+  // Random access reconstructs exactly the original packet payload bytes.
+  const descriptor = scope.parseVirPacketBlock(block);
+  const compactContext = { packetCodec: 1, packetBlocks: [descriptor], bytes: block, totalPackets: 2 };
+  let randomAccessEqual = true;
+  for (let i = 0; i < 2; i++) {
+    const packetView = scope.getVirPacketView(i, compactContext);
+    for (let b = 0; b < 108; b++) randomAccessEqual = randomAccessEqual && packetView.getUint8(b) === rawPackets[i][b];
+  }
+  check('VPB1 VIRC random-access packet views are bit-identical', randomAccessEqual);
+  let rawCodecRejected = false;
+  try { scope.getVirPacketView(0, { packetCodec: 0, packetBlocks: [], totalPackets: 1 }); }
+  catch (err) { rawCodecRejected = /unsupported VIRC packet codec: 0/i.test(err.message); }
+  check('raw codec 0 random-access contexts are rejected', rawCodecRejected);
+
+  // Full VIRC parse: three layers, with an empty layer between two VPB1 blocks.
+  const parseSource = grab('parseVirContainer');
+  const containerHelpers = ['parseVirPacketBlock', 'decodeVirPacketBlockPacket', 'getVirPacketView']
+    .map(grab).filter(Boolean).join('\n');
+  if (!parseSource || !containerHelpers.includes('function getVirPacketView(')) {
+    check('VIRC parser and VPB1 random-access helpers extractable', false);
+    return;
+  }
+  const nodes = new Map();
+  const documentStub = {
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, { style: {}, textContent: '' });
+      return nodes.get(id);
+    }
+  };
+  const containerScope = new Function(
+    'crc32c', 'decodeSplinePacket120', 'decodeVectraCoreQuinticPacket108',
+    'decodeVirSegmentPacket128', 'expandSplinePacketToMoves', 'invalidateLayerMeshCache',
+    'getLayerMoves', 'synthesizeRgb565Thumbnail', 'document',
+    'let virContainerContext = null, parsedLayers = [], allMoves = [], globalBounds = null;\n' +
+    containerHelpers + '\n' + parseSource +
+    '\nreturn { parseVirContainer, context: () => virContainerContext, layers: () => parsedLayers };'
+  )(scope.crc32c, null, null, null, null, () => {}, () => {}, () => {}, documentStub);
+
+  function makeVirc(codec = 1) {
+    const first = makeBlock([rawPackets[0]]), second = makeBlock([rawPackets[1]]);
+    const packetAreaStart = 24 + 3 * 32;
+    const out = new Uint8Array(packetAreaStart + first.length + second.length + 8);
+    out.set([0x56, 0x49, 0x52, 0x43], 0); // VIRC
+    const view = new DataView(out.buffer);
+    view.setUint16(4, 1, true);
+    view.setUint16(6, codec, true);
+    view.setUint32(8, 3, true);
+    view.setUint32(12, 2, true);
+    const entries = [
+      { first: 0, count: 1, zNm: 200000, timeUs: 1000000 },
+      { first: 1, count: 0, zNm: 400000, timeUs: 2000000 },
+      { first: 1, count: 1, zNm: 600000, timeUs: 3000000 }
+    ];
+    entries.forEach((entry, i) => {
+      const at = 24 + i * 32;
+      view.setUint32(at, i, true);
+      view.setUint32(at + 4, entry.first, true);
+      view.setUint32(at + 8, entry.count, true);
+      view.setUint32(at + 16, entry.zNm, true);
+      view.setUint32(at + 24, entry.timeUs, true);
+    });
+    out.set(first, packetAreaStart);
+    out.set(second, packetAreaStart + first.length);
+    view.setUint32(16, scope.crc32c(out, 0, 16), true);
+    out.set([0x56, 0x45, 0x4E, 0x44], out.length - 8); // VEND
+    view.setUint32(out.length - 4, scope.crc32c(out, 0, out.length - 4), true);
+    return { bytes: out, packetAreaStart };
+  }
+
+  const validVirc = makeVirc();
+  let parsedVirc = null;
+  try { parsedVirc = containerScope.parseVirContainer(validVirc.bytes.buffer); } catch (_) {}
+  const parsedContext = containerScope.context();
+  check('codec 1 VIRC parses and retains its empty middle layer',
+    !!parsedVirc && parsedVirc.layersCount === 3 && containerScope.layers()[1].packetCount === 0 &&
+    containerScope.layers()[1].moves === null && parsedContext.packetBlocks.length === 2);
+  let containerRandomAccess = !!parsedContext;
+  if (parsedContext) {
+    for (let i = 0; i < 2; i++) {
+      const packetView = scope.getVirPacketView(i, parsedContext);
+      for (let b = 0; b < 108; b++) containerRandomAccess = containerRandomAccess && packetView.getUint8(b) === rawPackets[i][b];
+    }
+  }
+  check('parsed VIRC random access skips the empty layer and stays bit-exact', containerRandomAccess);
+
+  function expectVircCodecError(name, codec) {
+    const candidate = makeVirc(codec).bytes;
+    let message = '';
+    try { containerScope.parseVirContainer(candidate.buffer); } catch (err) { message = err.message; }
+    check(name, new RegExp('Unsupported VIRC packet codec: ' + codec, 'i').test(message));
+  }
+  expectVircCodecError('raw VIRC codec 0 is rejected', 0);
+  expectVircCodecError('VPR1 VIRC codec 2 is rejected', 2);
+  expectVircCodecError('unknown VIRC codec is rejected', 9);
+
+  function expectVircError(name, candidate, pattern) {
+    let message = '';
+    try { containerScope.parseVirContainer(candidate.buffer); } catch (err) { message = err.message; }
+    check(name, pattern.test(message));
+  }
+  const badHeaderCrc = makeVirc().bytes;
+  badHeaderCrc[16] ^= 0x80;
+  expectVircError('VIRC header CRC32C corruption is rejected', badHeaderCrc, /header CRC32C mismatch/i);
+  const badFooterMagic = makeVirc().bytes;
+  badFooterMagic[badFooterMagic.length - 8] ^= 0x80;
+  expectVircError('VIRC footer magic corruption is rejected', badFooterMagic, /footer magic mismatch/i);
+  const badFooterCrc = makeVirc().bytes;
+  badFooterCrc[badFooterCrc.length - 1] ^= 0x80;
+  expectVircError('VIRC container CRC32C corruption is rejected', badFooterCrc, /footer CRC32C mismatch/i);
+  const truncatedVirc = makeVirc().bytes.slice(0, -1);
+  expectVircError('truncated VIRC footer is rejected', truncatedVirc, /footer magic mismatch/i);
+  const badVersion = makeVirc().bytes;
+  new DataView(badVersion.buffer).setUint16(4, 2, true);
+  expectVircError('unsupported VIRC version is rejected', badVersion, /unsupported VIRC version: 2/i);
+
+  // This is the former 32-byte VIRC + 120-byte raw-packet layout. Codec 0 is
+  // deliberately valid for that legacy parser, so this pins removal of its bypass.
+  const legacy32 = new Uint8Array(32 + 20 + 120 + 8);
+  legacy32.set([0x56, 0x49, 0x52, 0x43], 0);
+  const legacyView = new DataView(legacy32.buffer);
+  legacyView.setUint16(4, 1, true);
+  legacyView.setUint16(6, 0, true);
+  legacyView.setUint32(8, 1, true);
+  legacyView.setUint32(12, 1, true);
+  legacyView.setUint32(16, 32, true);
+  legacyView.setUint32(24, 52, true);
+  legacyView.setUint32(40, 52, true);
+  legacyView.setUint32(44, 1, true);
+  expectVircError('legacy 32-byte VIRC raw-packet layout is rejected', legacy32, /unsupported VIRC packet codec: 0/i);
+  check('legacy 32-byte VIRC parser branch is removed', !/is32ByteHeader|idxOffsetLow|payloadOffsetLow/.test(js));
+
+  const vpr1Virc = makeVirc().bytes;
+  vpr1Virc[validVirc.packetAreaStart + 2] = 0x52;
+  new DataView(vpr1Virc.buffer).setUint32(
+    vpr1Virc.length - 4, scope.crc32c(vpr1Virc, 0, vpr1Virc.length - 4), true
+  );
+  expectVircError('codec 1 VIRC rejects VPR1 packet blocks', vpr1Virc, /bad VPB1 magic/i);
 })();
 
 check('main.js updates #hud-file-name-pill alongside #hud-file-name',

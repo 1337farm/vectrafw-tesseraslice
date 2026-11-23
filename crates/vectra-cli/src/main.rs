@@ -66,6 +66,49 @@ fn format_shaper_algo(algo: vectra_motion::input_shaper_bank::ShaperAlgorithm) -
     }
 }
 
+fn stream_json_line(value: serde_json::Value) -> String {
+    let mut line = value.to_string();
+    line.push('\n');
+    line
+}
+
+fn round_stream_number(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn write_stream_event(value: serde_json::Value) {
+    use std::io::Write;
+
+    let line = stream_json_line(value);
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let _ = handle.write_all(line.as_bytes());
+    let _ = handle.flush();
+}
+
+fn write_vir_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    fs::write(path, bytes)
+}
+
+fn validate_benchy_output(retained: usize, container_len: usize) -> Result<(), String> {
+    const BUDGET: usize = 16 * 1024 * 1024;
+    if retained > BUDGET {
+        return Err(format!(
+            "retained toolpath buffers exceed the 16 MiB budget: {} bytes",
+            retained
+        ));
+    }
+    if container_len == 0 {
+        return Err("indexed vir container must not be empty".to_string());
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let command = if args.len() <= 1 {
@@ -123,12 +166,6 @@ fn main() {
                 callback,
             ) {
                 Ok((report, telemetry)) => {
-                    if let Some(parent) = Path::new(output_prefix).parent() {
-                        if !parent.as_os_str().is_empty() {
-                            let _ = fs::create_dir_all(parent);
-                        }
-                    }
-
                     let vir_path = if output_prefix.ends_with(".vir") {
                         output_prefix.to_string()
                     } else {
@@ -136,22 +173,28 @@ fn main() {
                     };
 
                     let vir_bytes = report.indexed_vir_container();
-                    let _ = fs::write(&vir_path, &vir_bytes);
+                    if let Err(err) = write_vir_output(Path::new(&vir_path), &vir_bytes) {
+                        let message = format!("Failed writing '{}': {}", vir_path, err);
+                        if is_streaming {
+                            write_stream_event(serde_json::json!({
+                                "event": "error",
+                                "message": message,
+                            }));
+                        } else {
+                            eprintln!("{}", message);
+                        }
+                        process::exit(1);
+                    }
 
                     if is_streaming {
-                        use std::io::Write;
-                        let complete_msg = format!(
-                            "{{\"event\":\"complete\",\"total_layers\":{},\"total_packets\":{},\"duration_s\":{:.2},\"filament_m\":{:.2},\"file\":\"{}\"}}\n",
-                            report.layer_count,
-                            report.spline_packets.len(),
-                            report.estimate.total_time_s,
-                            report.estimate.filament_length_mm / 1000.0,
-                            vir_path
-                        );
-                        let stdout = std::io::stdout();
-                        let mut handle = stdout.lock();
-                        let _ = handle.write_all(complete_msg.as_bytes());
-                        let _ = handle.flush();
+                        write_stream_event(serde_json::json!({
+                            "event": "complete",
+                            "total_layers": report.layer_count,
+                            "total_packets": report.spline_packets.len(),
+                            "duration_s": round_stream_number(report.estimate.total_time_s),
+                            "filament_m": round_stream_number(report.estimate.filament_length_mm / 1000.0),
+                            "file": vir_path,
+                        }));
                     } else {
                         println!("==================================================");
                         println!("TesseraSlice Automated Mesh Telemetry:");
@@ -214,12 +257,10 @@ fn main() {
                 }
                 Err(err) => {
                     if is_streaming {
-                        use std::io::Write;
-                        let err_msg = format!("{{\"event\":\"error\",\"message\":\"{}\"}}\n", err);
-                        let stdout = std::io::stdout();
-                        let mut handle = stdout.lock();
-                        let _ = handle.write_all(err_msg.as_bytes());
-                        let _ = handle.flush();
+                        write_stream_event(serde_json::json!({
+                            "event": "error",
+                            "message": format!("Automated slicing failed: {}", err),
+                        }));
                     } else {
                         eprintln!("Automated slicing failed: {}", err);
                     }
@@ -294,19 +335,14 @@ fn main() {
                     let format_name = "Indexed Quintic Spline Container (.vir)";
 
                     if is_streaming {
-                        use std::io::Write;
-                        let complete_msg = format!(
-                            "{{\"event\":\"complete\",\"total_layers\":{},\"total_packets\":{},\"duration_s\":{:.2},\"filament_m\":{:.2},\"file\":\"{}\"}}\n",
-                            report.layer_count,
-                            report.spline_packets.len(),
-                            report.estimate.total_time_s,
-                            report.estimate.filament_length_mm / 1000.0,
-                            output_path
-                        );
-                        let stdout = std::io::stdout();
-                        let mut handle = stdout.lock();
-                        let _ = handle.write_all(complete_msg.as_bytes());
-                        let _ = handle.flush();
+                        write_stream_event(serde_json::json!({
+                            "event": "complete",
+                            "total_layers": report.layer_count,
+                            "total_packets": report.spline_packets.len(),
+                            "duration_s": round_stream_number(report.estimate.total_time_s),
+                            "filament_m": round_stream_number(report.estimate.filament_length_mm / 1000.0),
+                            "file": output_path,
+                        }));
                     } else {
                         println!("Slicing complete:");
                         println!("  Triangles:       {}", report.triangle_count);
@@ -336,12 +372,10 @@ fn main() {
                 }
                 Err(err) => {
                     if is_streaming {
-                        use std::io::Write;
-                        let err_msg = format!("{{\"event\":\"error\",\"message\":\"{}\"}}\n", err);
-                        let stdout = std::io::stdout();
-                        let mut handle = stdout.lock();
-                        let _ = handle.write_all(err_msg.as_bytes());
-                        let _ = handle.flush();
+                        write_stream_event(serde_json::json!({
+                            "event": "error",
+                            "message": format!("Slicing failed: {}", err),
+                        }));
                     } else {
                         eprintln!("Slicing failed: {}", err);
                     }
@@ -360,24 +394,21 @@ fn main() {
             } else {
                 "."
             };
-            const BUDGET: usize = 16 * 1024 * 1024;
             match run_stl_to_vectra_ir_slice_job_from_path(
                 Path::new(input_path),
                 "balanced quality",
             ) {
                 Ok(report) => {
                     let retained = report.retained_bytes();
-                    assert!(
-                        retained <= BUDGET,
-                        "retained toolpath buffers exceed the 16 MiB budget: {} bytes",
-                        retained
-                    );
                     let vir_bytes = report.indexed_vir_container();
-                    assert!(
-                        !vir_bytes.is_empty(),
-                        "indexed vir container must not be empty"
-                    );
-                    let _ = fs::create_dir_all(out_dir);
+                    if let Err(err) = validate_benchy_output(retained, vir_bytes.len()) {
+                        eprintln!("Benchy slicing failed: {}", err);
+                        process::exit(1);
+                    }
+                    if let Err(err) = fs::create_dir_all(out_dir) {
+                        eprintln!("Error creating {}: {}", out_dir, err);
+                        process::exit(1);
+                    }
                     let vir_path = Path::new(out_dir).join("benchy.vir");
                     if let Err(e) = fs::write(&vir_path, vir_bytes.as_slice()) {
                         eprintln!("Error writing {}: {}", vir_path.display(), e);
@@ -616,7 +647,13 @@ fn main() {
                 process::exit(1);
             }
             let twin = vectra_cli::virtual_twin::Ad5mVirtualTwin::new();
-            let result = twin.run_simulation_on_stl(stl_path);
+            let result = match twin.run_simulation_on_stl(stl_path) {
+                Ok(result) => result,
+                Err(err) => {
+                    eprintln!("Error: {}", err);
+                    process::exit(1);
+                }
+            };
             println!("AD5M Virtual Twin Simulation Running on '{}'...", stl_path);
             println!(
                 "  X natural frequency: {:.1} Hz",
@@ -1010,4 +1047,54 @@ fn run_demo() {
     println!("========================================================================");
     println!("STATUS: ALL WORKFLOWS PASSED CLOSED-LOOP VERIFICATION (PHASE 1 & PHASE 2)");
     println!("========================================================================");
+}
+
+#[cfg(test)]
+mod audit_cli_tests {
+    use super::*;
+
+    #[test]
+    fn cli02_stream_json_escapes_paths_and_errors() {
+        let path = "output/quote\"-slash\\-line\n.vir";
+        let line = stream_json_line(serde_json::json!({
+            "event": "complete",
+            "file": path,
+            "message": "bad \"path\"\nnext line",
+        }));
+        assert!(line.ends_with('\n'));
+        let event: serde_json::Value =
+            serde_json::from_str(line.trim_end()).expect("event must be valid JSON");
+        assert_eq!(event["file"], path);
+        assert_eq!(event["message"], "bad \"path\"\nnext line");
+    }
+
+    #[test]
+    fn cli03_benchy_budget_and_empty_container_are_errors() {
+        let over_budget = validate_benchy_output(16 * 1024 * 1024 + 1, 64)
+            .expect_err("over-budget output must be rejected");
+        assert!(over_budget.contains("16 MiB budget"));
+        let empty = validate_benchy_output(0, 0).expect_err("empty output must be rejected");
+        assert!(empty.contains("must not be empty"));
+        assert!(validate_benchy_output(16 * 1024 * 1024, 64).is_ok());
+    }
+
+    #[test]
+    fn cli04_vir_output_write_errors_are_propagated() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock must be after epoch")
+            .as_nanos();
+        let root = Path::new("/tmp/opencode").join(format!(
+            "vectra-cli-write-error-{}-{}",
+            std::process::id(),
+            unique
+        ));
+        fs::create_dir_all(&root).expect("test directory must be created");
+        let parent_file = root.join("not-a-directory");
+        fs::write(&parent_file, b"file").expect("parent fixture must be written");
+
+        let result = write_vir_output(&parent_file.join("benchy.vir"), b"VIR");
+        assert!(result.is_err(), "write failure must reach the caller");
+        fs::remove_dir_all(root).expect("test directory must be removed");
+    }
 }

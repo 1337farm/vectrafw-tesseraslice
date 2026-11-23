@@ -17,7 +17,7 @@ use std::process::Command;
 use tessera_export::vir_container::VIR_PACKET_PAYLOAD_SIZE;
 use tessera_export::{
     VirReader, VirSegmentPacket128, VirStreamContainerReader, VirStreamContainerWriter, VirWriter,
-    VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_RECORD_SIZE,
+    VIR_FOOTER_SIZE, VIR_HEADER_SIZE, VIR_LAYER_ENTRY_SIZE, VIR_PACKET_BLOCK_HEADER_SIZE,
 };
 use tessera_slicer::adhesion::{AdhesionConfig, AdhesionPass};
 use tessera_slicer::bridging::{
@@ -883,7 +883,8 @@ fn scalar_clamp_pins(pins: &BTreeMap<String, String>) {
 /// eval_position` (vectra_ir.rs) and the bead-width/layer-height clamps. Both
 /// container layouts are exercised end-to-end through the real writers and
 /// re-opened with the real readers, pinning the total sizes Lean computes
-/// (`24 + L·32 + P·132 + 8` indexed, `64 + P·128 + L·64` stream).
+/// (`24 + L·32 + P·108 + N·16 + 8` indexed for `N` nonempty layers,
+/// `64 + P·128 + L·64` stream).
 fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
     assert_eq!(
         VIR_HEADER_SIZE as i64,
@@ -901,9 +902,9 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
         "packet payload size"
     );
     assert_eq!(
-        VIR_PACKET_RECORD_SIZE as i64,
-        pin_int(pins, "virPacketRecordSize"),
-        "packet record size"
+        VIR_PACKET_BLOCK_HEADER_SIZE as i64,
+        pin_int(pins, "virPacketBlockHeaderSize"),
+        "VPB1 block header size"
     );
     assert_eq!(
         VIR_FOOTER_SIZE as i64,
@@ -929,7 +930,7 @@ fn export_spline_adaptive_pins(pins: &BTreeMap<String, String>) {
         p
     };
 
-    // Indexed container end-to-end: 2 layers / 3 packets → 492 B.
+    // Indexed container end-to-end: 2 nonempty layers / 3 packets → 452 B.
     let mut writer = VirWriter::new();
     writer.push_layer(
         200_000,

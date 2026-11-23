@@ -821,7 +821,9 @@ fn test_feat18_boundary_05_twin_heatbreak_fan_interlock_50c() {
 #[test]
 fn test_feat19_boundary_01_cli_test_twin_attenuation_minimum_20_0db() {
     let twin = vectra_cli::virtual_twin::Ad5mVirtualTwin::new();
-    let result = twin.run_simulation();
+    let result = twin
+        .run_simulation()
+        .expect("calibration cube must simulate");
     assert!(
         result.attenuation_db >= 20.0,
         "Virtual Twin attenuation must achieve >= 20.0 dB, got {:.1} dB",
@@ -833,7 +835,9 @@ fn test_feat19_boundary_01_cli_test_twin_attenuation_minimum_20_0db() {
 #[test]
 fn test_feat19_boundary_02_cli_test_twin_undamped_oscillation_peak() {
     let twin = vectra_cli::virtual_twin::Ad5mVirtualTwin::new();
-    let result = twin.run_simulation();
+    let result = twin
+        .run_simulation()
+        .expect("calibration cube must simulate");
     assert!(
         result.peak_vibration_uncompensated_mg > result.peak_vibration_compensated_mg * 2.0,
         "Uncompensated residual vibration ({:.1} mg) must be at least 2x compensated ({:.1} mg)",
@@ -870,7 +874,9 @@ fn test_feat19_boundary_04_cli_test_twin_missing_file_reports_error() {
 fn test_feat19_boundary_05_cli_test_twin_execution_time_under_30s() {
     let start = std::time::Instant::now();
     let twin = vectra_cli::virtual_twin::Ad5mVirtualTwin::new();
-    let res = twin.run_simulation();
+    let res = twin
+        .run_simulation()
+        .expect("calibration cube must simulate");
     assert!(
         start.elapsed().as_secs() < 30,
         "Virtual Twin simulation must complete in under 30 seconds"

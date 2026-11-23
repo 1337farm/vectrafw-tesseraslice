@@ -41,7 +41,8 @@ use crate::mesh_slicer::PolygonContour2D;
 use crate::polygon_clipper::{min_dist_sq_to_polygon_boundary, point_in_polygon_vertices};
 use alloc::vec::Vec;
 #[cfg(not(test))]
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::AtomicPtr;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Default outer wall width (mm) — matches the `SynthesizedSliceProfile`
 /// default (`intent_solver.rs`: `outer_wall_width_mm = 0.42`). Used as a floor
@@ -261,10 +262,29 @@ struct ActiveVeto {
 // single-threaded, so there is no meaningful contention.
 // ---------------------------------------------------------------------------
 
-#[cfg(not(test))]
 static VETO_LOCK: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static VETO_PTR: AtomicPtr<ActiveVeto> = AtomicPtr::new(core::ptr::null_mut());
+
+struct VetoLockGuard;
+
+impl VetoLockGuard {
+    fn acquire() -> Self {
+        while VETO_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for VetoLockGuard {
+    fn drop(&mut self) {
+        VETO_LOCK.store(false, Ordering::Release);
+    }
+}
 
 #[cfg(test)]
 extern crate std;
@@ -283,15 +303,14 @@ pub fn install_layer_coverage_for_beads(
     beads: &[ExtrusionBeadComponent],
 ) {
     let lo = beads.as_ptr() as usize;
-    let hi = lo + core::mem::size_of_val(beads);
-    let active = if contours.is_empty() {
-        None
-    } else {
-        Some(ActiveVeto {
+    let hi = lo.checked_add(core::mem::size_of_val(beads));
+    let active = match hi {
+        Some(bead_hi) if !contours.is_empty() => Some(ActiveVeto {
             coverage: LayerCoverage::from_contours(contours),
             bead_lo: lo,
-            bead_hi: hi,
-        })
+            bead_hi,
+        }),
+        _ => None,
     };
     install_active(active);
 }
@@ -302,29 +321,15 @@ pub fn clear_layer_coverage() {
 }
 
 #[cfg(not(test))]
-fn veto_lock_acquire() {
-    while VETO_LOCK
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        core::hint::spin_loop();
-    }
-}
-
-#[cfg(not(test))]
-fn veto_lock_release() {
-    VETO_LOCK.store(false, Ordering::Release);
-}
-
-#[cfg(not(test))]
 fn install_active(active: Option<ActiveVeto>) {
     let new_ptr = match active {
         None => core::ptr::null_mut(),
         Some(a) => alloc::boxed::Box::into_raw(alloc::boxed::Box::new(a)),
     };
-    veto_lock_acquire();
-    let old = VETO_PTR.swap(new_ptr, Ordering::Relaxed);
-    veto_lock_release();
+    let old = {
+        let _guard = VetoLockGuard::acquire();
+        VETO_PTR.swap(new_ptr, Ordering::Relaxed)
+    };
     if !old.is_null() {
         // Safe: the swap happened under the lock, and every reader holds the
         // lock while dereferencing, so no reader can still be looking at the
@@ -366,9 +371,9 @@ pub fn bead_segment_is_stray(
 
 #[cfg(not(test))]
 fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
-    veto_lock_acquire();
+    let _guard = VetoLockGuard::acquire();
     let p = VETO_PTR.load(Ordering::Relaxed);
-    let result = if p.is_null() {
+    if p.is_null() {
         f(&EMPTY_COVERAGE)
     } else {
         // Safe: the pointer is only swapped under the lock, and we hold the
@@ -379,9 +384,7 @@ fn read_active<R>(addr: usize, f: impl Fn(&LayerCoverage) -> R) -> R {
         } else {
             f(&EMPTY_COVERAGE)
         }
-    };
-    veto_lock_release();
-    result
+    }
 }
 
 #[cfg(test)]
@@ -474,6 +477,23 @@ mod tests {
         assert!(!cov2.segment_is_stray(24.0, 24.0, 25.0, 25.0, 0.42));
         // Between the islands → stray.
         assert!(cov2.segment_is_stray(14.0, 14.0, 15.0, 15.0, 0.42));
+    }
+
+    #[test]
+    fn cli07_lock_guard_releases_during_panic_unwind() {
+        assert!(!VETO_LOCK.load(Ordering::Relaxed));
+        let result = std::panic::catch_unwind(|| {
+            let _guard = VetoLockGuard::acquire();
+            assert!(VETO_LOCK.load(Ordering::Relaxed));
+            panic!("exercise veto-lock unwinding");
+        });
+        assert!(result.is_err());
+        assert!(!VETO_LOCK.load(Ordering::Relaxed));
+
+        let guard = VetoLockGuard::acquire();
+        assert!(VETO_LOCK.load(Ordering::Relaxed));
+        drop(guard);
+        assert!(!VETO_LOCK.load(Ordering::Relaxed));
     }
 
     #[test]

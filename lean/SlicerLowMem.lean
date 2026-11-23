@@ -3,13 +3,13 @@
 
 Formalizes the low-memory slicing contract implemented in
 `crates/tessera-slicer/src/lowmem.rs` (`LOWMEM_*`) and enforced in
-`crates/vectra-cli/src/lib.rs` (`VirFileWriter` 4 KiB staging with flush
-every 8 layers, ASCII line-streamed ingest, binary 64 KiB chunks,
+`crates/vectra-cli/src/lib.rs` (`VirFileWriter` 4 KiB plane scratch plus a
+4 KiB `BufWriter`, with flush every 8 layers, ASCII line-streamed ingest, binary 64 KiB chunks,
 contour ring window, bounded bead sample, streamed `.vir` output):
 
 - Heap model: `estimateHeap tris window packets`
-  `= tris*20 + window*4096 + packets*108 + 4096`.
-- Staging bound: output buffer residency never exceeds 4096 bytes.
+  `= tris*20 + window*4096 + packets*108 + 2*4096`.
+- Staging bound: plane scratch and output buffering use 4096 bytes each.
 - Ingest bounds: binary chunks fit 64 KiB, ASCII line reader fits 8 KiB.
 - Window bound: retained contour layers fit `top + bottom + 2`.
 - Bead sample bound: reported layers fit 17 (first 16 plus last).
@@ -46,7 +46,8 @@ def PACKET_BYTES : Nat := 108
 
 /-- Estimated resident heap for a slice job. -/
 def estimateHeap (triangles windowLayers packetsInFlight : Nat) : Nat :=
-  triangles * TRI_BYTES + windowLayers * 4096 + packetsInFlight * PACKET_BYTES + LOWMEM_OUT_BUF
+  triangles * TRI_BYTES + windowLayers * 4096 + packetsInFlight * PACKET_BYTES
+    + 2 * LOWMEM_OUT_BUF
 
 /-- Calibration cube: 12 tris, window 8, 512 in-flight packets fits 1 MiB. -/
 theorem cube_heap_fits : estimateHeap 12 8 512 < LOWMEM_MAX_HEAP := by
@@ -68,8 +69,8 @@ theorem estimateHeap_mono_tris {t1 t2 w p : Nat} (h : t1 ≤ t2) :
 
 /-! ## 3. Bounded buffers -/
 
-/-- Output staging residency never exceeds the 4 KiB buffer. -/
-theorem out_buf_bounded : LOWMEM_OUT_BUF = 4096 := by
+/-- Plane scratch and the `BufWriter` are each 4 KiB (8 KiB total). -/
+theorem out_buf_bounded : LOWMEM_OUT_BUF = 4096 ∧ 2 * LOWMEM_OUT_BUF = 8192 := by
   decide
 
 /-- Flush counter invariant: `layers_since_flush` stays below 8. -/
@@ -116,23 +117,23 @@ theorem bead_sample_full_opt_in : beadSampleBound 211 ≤ 17 := by
 
 /-! ## 5. Streaming size identity (layout level) -/
 
-/-- Incremental writer layout size: reserved header+table plus appended
-    records. Mirrors `SlicerExport.containerSize` (`VIR_HEADER_SIZE` 64 +
-    packets × 132 + layers × 64 + 8 footer); kept local so this module stays
-    import-free like the other `Slicer*` policies. -/
-def streamSize (layers packets : Nat) : Nat :=
-  64 + packets * 132 + layers * 64 + 8
+/-- Incremental writer layout size: reserved 24-byte header and 32-byte layer
+    table, 108 payload bytes per packet, one 16-byte VPB1 header per nonempty
+    layer, and an 8-byte footer. Kept local so this module stays import-free. -/
+def streamSize (layers packets nonemptyLayers : Nat) : Nat :=
+  24 + layers * 32 + packets * 108 + nonemptyLayers * 16 + 8
 
 /-- Streaming layout size equals the indexed container size by construction:
-    header reserved up front, records appended per layer, table back-patched. -/
-theorem stream_size_identical (layers packets : Nat) :
-    streamSize layers packets = 64 + packets * 132 + layers * 64 + 8 := by
+    header/table reserved up front, VPB1 blocks appended per layer. -/
+theorem stream_size_identical (layers packets nonemptyLayers : Nat) :
+    streamSize layers packets nonemptyLayers =
+      24 + layers * 32 + packets * 108 + nonemptyLayers * 16 + 8 := by
   rfl
 
-/-- Cube streaming size pin (44 layers as sliced; packets counted at runtime).
-    The byte-for-byte equality beyond size is proven by the Rust
+/-- Empty cube-layer schedule pin: table entries remain, but no VPB1 headers
+    are emitted when every layer is empty. Byte equality is pinned by the Rust
     `vir_stream_tests::streaming_vir_file_matches_in_memory_container` gate. -/
-theorem cube_stream_size_pin : streamSize 44 0 = 64 + 0 * 132 + 44 * 64 + 8 := by
+theorem cube_stream_size_pin : streamSize 44 0 0 = 24 + 44 * 32 + 8 := by
   rfl
 
 end TesseraSliceSpec

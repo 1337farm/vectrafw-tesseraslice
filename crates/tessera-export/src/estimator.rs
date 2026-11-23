@@ -127,7 +127,13 @@ impl PrintEstimator {
         feedrate_mms: f64,
         accel_mms2: f64,
     ) -> f64 {
-        if distance_mm <= 0.0 || feedrate_mms <= 0.0 || accel_mms2 <= 0.0 {
+        if !distance_mm.is_finite()
+            || !feedrate_mms.is_finite()
+            || !accel_mms2.is_finite()
+            || distance_mm <= 0.0
+            || feedrate_mms <= 0.0
+            || accel_mms2 <= 0.0
+        {
             return 0.0;
         }
         let d_ramp = (feedrate_mms * feedrate_mms) / accel_mms2;
@@ -291,6 +297,39 @@ impl PrintEstimator {
         let n = segments.len();
         let a = self.config.accel_limit_mms2;
         let v_max = self.config.max_feedrate_mms;
+        let valid_kinematics = a.is_finite()
+            && a > 0.0
+            && v_max.is_finite()
+            && v_max > 0.0
+            && segments.iter().all(|seg| {
+                seg.dx.is_finite()
+                    && seg.dy.is_finite()
+                    && seg.dz.is_finite()
+                    && seg.length_mm.is_finite()
+                    && seg.length_mm >= 0.0
+                    && seg.feedrate_mms.is_finite()
+                    && seg.feedrate_mms > 0.0
+                    && seg.extruded_filament_mm.is_finite()
+            });
+        if !valid_kinematics {
+            // No finite motion profile exists for zero/negative/nonfinite
+            // acceleration or feedrate. Preserve the material accounting that
+            // is independent of motion instead of propagating NaN/Infinity.
+            let total_e_mm = segments
+                .iter()
+                .filter(|seg| seg.is_extruding && seg.extruded_filament_mm.is_finite())
+                .map(|seg| seg.extruded_filament_mm)
+                .sum();
+            return self.estimate_from_totals(
+                if fixed_dwell_s.is_finite() {
+                    fixed_dwell_s
+                } else {
+                    0.0
+                },
+                total_e_mm,
+                layer_count,
+            );
+        }
 
         // 1. Calculate junction velocity limits between adjacent segments based on cosine of angle
         let mut junction_v = vec![0.0f64; n + 1]; // junction_v[0] = 0, junction_v[n] = 0

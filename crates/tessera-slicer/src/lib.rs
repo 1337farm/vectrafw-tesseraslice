@@ -32,6 +32,7 @@ pub mod pipeline;
 pub mod plugin_hooks;
 pub mod polygon_clipper;
 pub mod purge_ooze;
+mod quintic_bounds;
 pub mod scarf_seam;
 pub mod seam_placement;
 pub mod slm_gbnf_compiler;

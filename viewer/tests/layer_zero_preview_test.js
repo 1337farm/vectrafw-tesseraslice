@@ -8,7 +8,7 @@
 // - Layer scrubbing (input on #layer-slider / #v-layer-slider) defaults `intraRatio = 1.0` when
 //   not playing, preventing blanking when selecting layer 0.
 // - ROLE_COLORS includes dedicated `skirt` color distinct from `outerWall` and `innerWall`.
-// - `mapRoleFromPacket` and `streamRoleKey` map role code 9 to `'skirt'`, preventing skirt from being misidentified as wall.
+// - `mapRoleFromPacket` maps role code 9 to `'skirt'`; legacy chord-role mapping is removed.
 //
 // Run: node viewer/tests/layer_zero_preview_test.js (exit 0 = pass)
 'use strict';
@@ -90,9 +90,8 @@ if (outerMatch && innerMatch && skirtMatch) {
 check('mapRoleFromPacket maps code 9 to skirt',
   /function mapRoleFromPacket\(pkt, isExtrude\) \{[\s\S]*?roleCode === 9[\s\S]*?return\s+['"]skirt['"]/.test(src));
 
-// Check 7: streamRoleKey maps VIR role code 9 to 'skirt'
-check('streamRoleKey maps code 9 to skirt',
-  /function streamRoleKey\(code, isExt\) \{[\s\S]*?case\s+9:\s*return\s+['"]skirt['"]/.test(src));
+// Check 7: legacy chord-role fallback is removed; VPB1 uses mapRoleFromPacket.
+check('legacy streamRoleKey fallback is removed', !/function streamRoleKey\(/.test(src));
 
 // Check 8: beginLiveSlice resets virContainerContext = null
 check('beginLiveSlice resets virContainerContext = null',

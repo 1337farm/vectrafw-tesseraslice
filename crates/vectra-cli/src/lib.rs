@@ -3,6 +3,7 @@
 
 pub mod layer_audit;
 pub mod perf_baseline;
+mod threemf_archive;
 pub mod virtual_twin;
 
 /// Maximum chord-to-curve deviation (mm) allowed when emitting streaming preview
@@ -137,44 +138,28 @@ fn preview_subdivide(
     );
 }
 
-/// Hex-encode the 108-byte payload of a `VectraIrQuinticSplinePacket` — the exact
-/// bytes the `.vir` container stores (mirrors `vir_container::encode_packet_record`).
-/// Streamed as hex so the viewer can decode packets bit-identically to a `.vir`
-/// parse (no preview approximation, no reload at the end).
-fn packet_payload_hex(pkt: &vectra_core::vectra_ir::VectraIrQuinticSplinePacket) -> String {
-    let mut buf = [0u8; 108];
-    let mut off = 0usize;
-    for arr in [&pkt.poly_x, &pkt.poly_y, &pkt.poly_z] {
-        for &v in arr {
-            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
-            off += 4;
-        }
+/// Dependency-free RFC 4648 base64 for VPB1 packet-block transport.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let word = ((chunk[0] as u32) << 16)
+            | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)
+            | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(ALPHABET[((word >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((word >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((word >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(word & 63) as usize] as char
+        } else {
+            '='
+        });
     }
-    for &v in &pkt.area_poly {
-        buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
-        off += 4;
-    }
-    buf[off..off + 4].copy_from_slice(&pkt.duration_ticks.to_le_bytes());
-    off += 4;
-    buf[off..off + 4].copy_from_slice(&pkt.target_extruder_mm.to_le_bytes());
-    off += 4;
-    buf[off..off + 4].copy_from_slice(&pkt.target_hotend_temp_c.to_le_bytes());
-    off += 4;
-    buf[off] = pkt.part_fan_pwm;
-    buf[off + 1] = pkt.reserved_pad;
-    off += 2;
-    buf[off..off + 2].copy_from_slice(&pkt.feedforward_flags.0.to_le_bytes());
-    off += 2;
-    buf[off..off + 4].copy_from_slice(&pkt.crc32c.to_le_bytes());
-    off += 4;
-    debug_assert_eq!(off, 108);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(216);
-    for &b in &buf {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    s
+    out
 }
 
 #[allow(dead_code)]
@@ -232,7 +217,7 @@ use tessera_slicer::plugin_hooks::{
 use tessera_slicer::purge_ooze::PurgeAndAntiOozePass;
 use tessera_slicer::slm_gbnf_compiler::NeuroSymbolicSlmCompiler;
 use tessera_slicer::stl_parser::BinaryStlStreamParser;
-use tessera_slicer::threemf_parser::ThreeMfXmlStreamParser;
+use tessera_slicer::threemf_parser::{ThreeMfDocumentParser, ThreeMfXmlStreamParser};
 
 use vectra_core::cobs_wire::{
     CompressedStepBatchFrame as CoreCompressedStepBatchFrame, PllClockSyncPacket,
@@ -364,7 +349,7 @@ impl SliceJobReport {
         packet_bytes + span_bytes + bead_sample_bytes
     }
 
-    /// Serializes the indexed `.vir` container from `vir_layers` + `spline_packets`.
+    /// Serializes the VPB1 indexed `.vir` container from `vir_layers` + `spline_packets`.
     pub fn indexed_vir_container(&self) -> Vec<u8> {
         let mut writer = tessera_export::VirWriter::new();
         for span in &self.vir_layers {
@@ -378,25 +363,20 @@ impl SliceJobReport {
     }
 }
 
-/// Incremental CRC-32C (Castagnoli) update — matches `vectra_core::math::crc32c`
-/// (init 0xFFFFFFFF, final xor), but streamable byte-by-byte.
-fn crc32c_update(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &b in bytes {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
-        }
-    }
-    crc
+/// Raw-state adapter for the file writer. Core CRC updates accept and return a
+/// finalized digest, so complementing at this boundary preserves the existing
+/// incremental writer state and final footer bytes exactly.
+fn crc32c_update(crc: u32, bytes: &[u8]) -> u32 {
+    !vectra_core::math::crc32c_update(!crc, bytes)
 }
 
 /// Incremental `.vir` container writer (LEAN RAM, ledger B3/C4): packets stream to
 /// disk as each layer finishes instead of accumulating the whole `spline_packets`
 /// vec in RAM. Layout and CRCs are byte-identical to
 /// `SliceJobReport::indexed_vir_container` (shared `tessera_export` encoders):
-/// 24 B header, 32 B × layer_count table, 132 B × packet_count records, 8 B footer.
-/// Header and table are reserved zero-filled and back-patched in `finish`.
+/// 24 B header, 32 B × layer_count table, one VPB1 block per nonempty layer,
+/// and an 8 B footer. Header and table are reserved zero-filled and back-patched
+/// in `finish`.
 struct VirFileWriter {
     file: std::io::BufWriter<std::fs::File>,
     packet_count: u32,
@@ -441,22 +421,76 @@ impl VirFileWriter {
         cumulative_time_us: u64,
         packets: &[VectraIrQuinticSplinePacket],
     ) -> Result<(), &'static str> {
-        use std::io::Write;
+        use std::io::{Seek, SeekFrom, Write};
+        let packet_count =
+            u32::try_from(packets.len()).map_err(|_| "Layer exceeds VPB1 packet-count limit")?;
+        let next_packet_count = self
+            .packet_count
+            .checked_add(packet_count)
+            .ok_or("Container exceeds VIRC packet-count limit")?;
         let entry = tessera_export::vir_container::VirLayerEntry {
             layer_index: self.layers.len() as u32,
             first_packet_idx: self.packet_count,
-            packet_count: packets.len() as u32,
+            packet_count,
             z_nm,
             cumulative_time_us,
         };
-        self.layers.push(entry);
-        for pkt in packets {
-            let rec = tessera_export::vir_container::encode_packet_record(pkt);
+        if !packets.is_empty() {
+            // Reserve the header, stream packet groups as byte planes, then
+            // back-patch the payload CRC. Scratch stays at one 4 KiB plane chunk
+            // plus the existing 4 KiB BufWriter, independent of layer packet count.
             self.file
-                .write_all(&rec)
-                .map_err(|_| "Failed to write .vir packet record")?;
+                .write_all(&tessera_export::vir_container::encode_packet_block_header(
+                    packets.len(),
+                    0,
+                ))
+                .map_err(|_| "Failed to write .vir packet block header")?;
+            let payload_offset = self
+                .file
+                .seek(SeekFrom::Current(0))
+                .map_err(|_| "Failed to locate .vir packet payload")?;
+            let mut payload_crc = 0u32;
+            let mut chunk = [0u8; tessera_slicer::lowmem::LOWMEM_OUT_BUF_BYTES];
+            let mut used = 0usize;
+            for byte_index in 0..tessera_export::VIR_PACKET_PAYLOAD_SIZE {
+                for pkt in packets {
+                    chunk[used] = tessera_export::vir_container::encode_packet_payload_byte(
+                        pkt,
+                        byte_index,
+                    );
+                    used += 1;
+                    if used == chunk.len() {
+                        payload_crc = vectra_core::math::crc32c_update(payload_crc, &chunk);
+                        self.file
+                            .write_all(&chunk)
+                            .map_err(|_| "Failed to write .vir packet planes")?;
+                        used = 0;
+                    }
+                }
+            }
+            if used > 0 {
+                let bytes = &chunk[..used];
+                payload_crc = vectra_core::math::crc32c_update(payload_crc, bytes);
+                self.file
+                    .write_all(bytes)
+                    .map_err(|_| "Failed to write .vir packet planes")?;
+            }
+            let payload_end = self
+                .file
+                .seek(SeekFrom::Current(0))
+                .map_err(|_| "Failed to flush .vir packet payload")?;
+            self.file
+                .seek(SeekFrom::Start(payload_offset - 4))
+                .map_err(|_| "Failed to seek .vir packet block CRC")?;
+            self.file
+                .write_all(&payload_crc.to_le_bytes())
+                .map_err(|_| "Failed to back-patch .vir packet block CRC")?;
+            self.file
+                .seek(SeekFrom::Start(payload_end))
+                .map_err(|_| "Failed to restore .vir append position")?;
         }
-        self.packet_count += packets.len() as u32;
+        self.layers.push(entry);
+        self.packet_count = next_packet_count;
         self.layers_since_flush += 1;
         // LOWMEM 1MB: periodic flush bounds BufWriter residency to 4 KiB
         // while keeping syscalls amortized (every 8 layers, plus finish).
@@ -647,21 +681,50 @@ pub fn ingest_ascii_stl_bytes(bytes: &[u8]) -> Result<Vec<QuantizedTriangleMicro
 /// One STL facet: its three vertex positions and the source attribute word.
 type RawTriangle = ([[f32; 3]; 3], u16);
 
-/// Parses ASCII STL textual payload into raw floating-point triangles without quantizing.
-///
-/// Raw vertices are preserved bit-exactly so the Pass-1 AABB scan and auto-centering
-/// translation run *before* the lossy $4\ \mu\text{m}$ fixed-point quantization.
-/// (`QuantizedTriangleMicron::from_mm` clamps out-of-envelope coordinates, which would
-/// irreversibly crush CAD-world models — e.g. an origin-centered $x \in [-50, 50]$ —
-/// before any centering could be applied.)
-fn parse_ascii_stl_raw_triangles(bytes: &[u8]) -> Result<Vec<RawTriangle>, &'static str> {
-    let s = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 ASCII STL stream")?;
-    let mut words = s.split_whitespace();
-    let mut triangles = Vec::new();
-    let mut current_vertices: Vec<[f32; 3]> = Vec::with_capacity(3);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsciiStlState {
+    Start,
+    FacetOrEndSolid,
+    OuterLoop,
+    Vertex,
+    EndLoop,
+    EndFacet,
+    Done,
+}
 
-    while let Some(word) = words.next() {
-        if word == "vertex" {
+enum AsciiStlEvent {
+    Vertex([f32; 3]),
+    Facet(RawTriangle),
+}
+
+/// Host-private ASCII STL syntax state shared by materialized and line-streamed ingest.
+/// Only the current facet is retained; no whole-file or per-facet temporary vectors are needed.
+struct AsciiStlSyntax {
+    state: AsciiStlState,
+    vertices: [[f32; 3]; 3],
+    vertex_count: usize,
+    facet_count: usize,
+}
+
+impl AsciiStlSyntax {
+    fn new() -> Self {
+        Self {
+            state: AsciiStlState::Start,
+            vertices: [[0.0; 3]; 3],
+            vertex_count: 0,
+            facet_count: 0,
+        }
+    }
+
+    fn feed_line(&mut self, line: &str) -> Result<Option<AsciiStlEvent>, &'static str> {
+        let mut words = line.split_whitespace();
+        let Some(keyword) = words.next() else {
+            return Ok(None);
+        };
+
+        // Parse coordinates before checking the state so the established float-error
+        // diagnostics remain stable even when the surrounding facet is also malformed.
+        if keyword == "vertex" {
             let x: f32 = words
                 .next()
                 .ok_or("Malformed ASCII STL: missing vertex X")?
@@ -677,27 +740,94 @@ fn parse_ascii_stl_raw_triangles(bytes: &[u8]) -> Result<Vec<RawTriangle>, &'sta
                 .ok_or("Malformed ASCII STL: missing vertex Z")?
                 .parse()
                 .map_err(|_| "Invalid float Z")?;
+            if words.next().is_some() {
+                return Err("Malformed ASCII STL: extra vertex coordinate");
+            }
             if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                 return Err("Non-finite ASCII STL vertex coordinate");
             }
-            current_vertices.push([x, y, z]);
-            if current_vertices.len() == 3 {
-                triangles.push((
-                    [
-                        current_vertices[0],
-                        current_vertices[1],
-                        current_vertices[2],
-                    ],
-                    0,
-                ));
-                current_vertices.clear();
+            if self.state != AsciiStlState::Vertex {
+                return Err("Malformed ASCII STL: vertex outside facet loop");
             }
+            let vertex = [x, y, z];
+            self.vertices[self.vertex_count] = vertex;
+            self.vertex_count += 1;
+            if self.vertex_count == 3 {
+                self.state = AsciiStlState::EndLoop;
+            }
+            return Ok(Some(AsciiStlEvent::Vertex(vertex)));
         }
+
+        match (self.state, keyword) {
+            (AsciiStlState::Start, "solid") => {
+                self.state = AsciiStlState::FacetOrEndSolid;
+            }
+            (AsciiStlState::FacetOrEndSolid, "facet") => {
+                if words.next() != Some("normal") || words.count() != 3 {
+                    return Err("Malformed ASCII STL: expected facet normal");
+                }
+                self.vertex_count = 0;
+                self.state = AsciiStlState::OuterLoop;
+            }
+            (AsciiStlState::FacetOrEndSolid, "endsolid") => {
+                self.state = AsciiStlState::Done;
+            }
+            (AsciiStlState::OuterLoop, "outer") => {
+                if words.next() != Some("loop") || words.next().is_some() {
+                    return Err("Malformed ASCII STL: expected outer loop");
+                }
+                self.state = AsciiStlState::Vertex;
+            }
+            (AsciiStlState::EndLoop, "endloop") => {
+                if words.next().is_some() {
+                    return Err("Malformed ASCII STL: unexpected tokens after endloop");
+                }
+                self.state = AsciiStlState::EndFacet;
+            }
+            (AsciiStlState::EndFacet, "endfacet") => {
+                if words.next().is_some() {
+                    return Err("Malformed ASCII STL: unexpected tokens after endfacet");
+                }
+                let triangle = (self.vertices, 0);
+                self.facet_count += 1;
+                self.vertex_count = 0;
+                self.state = AsciiStlState::FacetOrEndSolid;
+                return Ok(Some(AsciiStlEvent::Facet(triangle)));
+            }
+            (AsciiStlState::Done, _) => {
+                return Err("Malformed ASCII STL: data after endsolid");
+            }
+            _ => return Err("Malformed ASCII STL facet structure"),
+        }
+        Ok(None)
     }
 
-    if triangles.is_empty() {
-        return Err("No vertices found in ASCII STL");
+    fn finish(&self) -> Result<(), &'static str> {
+        match self.state {
+            AsciiStlState::Done if self.facet_count > 0 => Ok(()),
+            AsciiStlState::Start | AsciiStlState::Done => Err("No vertices found in ASCII STL"),
+            _ => Err("Malformed ASCII STL: truncated facet or missing endsolid"),
+        }
     }
+}
+
+/// Parses ASCII STL textual payload into raw floating-point triangles without quantizing.
+///
+/// Raw vertices are preserved bit-exactly so the Pass-1 AABB scan and auto-centering
+/// translation run *before* the lossy $4\ \mu\text{m}$ fixed-point quantization.
+/// (`QuantizedTriangleMicron::from_mm` clamps out-of-envelope coordinates, which would
+/// irreversibly crush CAD-world models — e.g. an origin-centered $x \in [-50, 50]$ —
+/// before any centering could be applied.)
+fn parse_ascii_stl_raw_triangles(bytes: &[u8]) -> Result<Vec<RawTriangle>, &'static str> {
+    let s = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 ASCII STL stream")?;
+    let mut syntax = AsciiStlSyntax::new();
+    let mut triangles = Vec::new();
+    for line in s.lines() {
+        if let Some(AsciiStlEvent::Facet(triangle)) = syntax.feed_line(line)? {
+            triangles.push(triangle);
+        }
+    }
+    syntax.finish()?;
     Ok(triangles)
 }
 
@@ -800,7 +930,7 @@ fn ingest_ascii_stl_streamed_from_file(
             file,
         );
         let mut line = String::new();
-        let mut verts_in_facet = 0usize;
+        let mut syntax = AsciiStlSyntax::new();
         loop {
             line.clear();
             let n = reader
@@ -809,43 +939,22 @@ fn ingest_ascii_stl_streamed_from_file(
             if n == 0 {
                 break;
             }
-            let t = line.trim_start();
-            if t.starts_with("vertex") {
-                let mut it = t.split_whitespace();
-                it.next();
-                let x: f32 = it
-                    .next()
-                    .ok_or("Malformed ASCII STL vertex")?
-                    .parse()
-                    .map_err(|_| "Invalid float")?;
-                let y: f32 = it
-                    .next()
-                    .ok_or("Malformed ASCII STL vertex")?
-                    .parse()
-                    .map_err(|_| "Invalid float")?;
-                let z: f32 = it
-                    .next()
-                    .ok_or("Malformed ASCII STL vertex")?
-                    .parse()
-                    .map_err(|_| "Invalid float")?;
-                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                    return Err("Non-finite ASCII STL vertex coordinate");
-                }
-                for (i, v) in [x, y, z].iter().enumerate() {
-                    if *v < min[i] {
-                        min[i] = *v;
-                    }
-                    if *v > max[i] {
-                        max[i] = *v;
+            match syntax.feed_line(&line)? {
+                Some(AsciiStlEvent::Vertex(vertex)) => {
+                    for (i, v) in vertex.iter().enumerate() {
+                        if *v < min[i] {
+                            min[i] = *v;
+                        }
+                        if *v > max[i] {
+                            max[i] = *v;
+                        }
                     }
                 }
-                verts_in_facet += 1;
-                if verts_in_facet == 3 {
-                    count += 1;
-                    verts_in_facet = 0;
-                }
+                Some(AsciiStlEvent::Facet(_)) => count += 1,
+                None => {}
             }
         }
+        syntax.finish()?;
     }
     if count == 0 {
         return Err("No vertices found in ASCII STL");
@@ -862,8 +971,7 @@ fn ingest_ascii_stl_streamed_from_file(
             file,
         );
         let mut line = String::new();
-        let mut cur = [[0.0f32; 3]; 3];
-        let mut n_in = 0usize;
+        let mut syntax = AsciiStlSyntax::new();
         loop {
             line.clear();
             let n = reader
@@ -872,35 +980,17 @@ fn ingest_ascii_stl_streamed_from_file(
             if n == 0 {
                 break;
             }
-            let t = line.trim_start();
-            if t.starts_with("vertex") {
-                let mut it = t.split_whitespace();
-                it.next();
-                let x: f32 = it
-                    .next()
-                    .ok_or("Malformed ASCII STL vertex")?
-                    .parse()
-                    .map_err(|_| "Invalid float")?;
-                let y: f32 = it
-                    .next()
-                    .ok_or("Malformed ASCII STL vertex")?
-                    .parse()
-                    .map_err(|_| "Invalid float")?;
-                let z: f32 = it
-                    .next()
-                    .ok_or("Malformed ASCII STL vertex")?
-                    .parse()
-                    .map_err(|_| "Invalid float")?;
-                cur[n_in] = [x, y, z];
-                n_in += 1;
-                if n_in == 3 {
-                    tris.push(QuantizedTriangleMicron::from_mm_with_offset(
-                        cur[0], cur[1], cur[2], 0, offset,
-                    ));
-                    n_in = 0;
-                }
+            if let Some(AsciiStlEvent::Facet((vertices, attr))) = syntax.feed_line(&line)? {
+                tris.push(QuantizedTriangleMicron::from_mm_with_offset(
+                    vertices[0],
+                    vertices[1],
+                    vertices[2],
+                    attr,
+                    offset,
+                ));
             }
         }
+        syntax.finish()?;
     }
     Ok((tris, offset))
 }
@@ -928,6 +1018,7 @@ fn ingest_binary_stl_streamed<R: std::io::Read + std::io::Seek>(
         .seek(std::io::SeekFrom::Start(0))
         .map_err(|_| "Failed rewinding STL stream")?;
     let mut parser_pass1 = BinaryStlStreamParser::new();
+    parser_pass1.set_raw_bounds_scan(true);
     let mut vault = IngestVault::new();
     loop {
         let n = reader
@@ -940,6 +1031,9 @@ fn ingest_binary_stl_streamed<R: std::io::Read + std::io::Seek>(
             .stream_feed_pass1(&mut parser_pass1, &chunk[..n])
             .map_err(|_| "Failed feeding STL chunk to vault pass 1")?;
     }
+    parser_pass1
+        .finish()
+        .map_err(|_| "Truncated binary STL stream in pass 1")?;
     if vault.total_triangles == 0 {
         return Err("No triangles found in input mesh");
     }
@@ -962,6 +1056,9 @@ fn ingest_binary_stl_streamed<R: std::io::Read + std::io::Seek>(
             .feed_chunk(&chunk[..n], |t| triangles.push(t))
             .map_err(|_| "Failed parsing STL triangles in pass 2")?;
     }
+    parser_pass2
+        .finish()
+        .map_err(|_| "Truncated binary STL stream in pass 2")?;
     Ok((triangles, offset))
 }
 
@@ -977,6 +1074,7 @@ fn ingest_mesh_bytes(
             center_and_quantize_raw_triangles(&raw)
         }
         MeshFormat::ThreeMf => {
+            let extracted;
             let payload: &[u8] =
                 if mesh_bytes.starts_with(b"<?xml") || mesh_bytes.starts_with(b"<model") {
                     mesh_bytes
@@ -986,28 +1084,46 @@ fn ingest_mesh_bytes(
                 {
                     &mesh_bytes[pos..]
                 } else {
-                    return Err("Could not locate 3D model XML in 3MF file");
+                    extracted = threemf_archive::extract_model_xml(mesh_bytes)?;
+                    &extracted
                 };
 
-            // Pass 1: scan the raw (pre-translation) vertex AABB.
-            let mut parser_pass1 = ThreeMfXmlStreamParser::new();
-            parser_pass1
-                .feed_chunk(payload, |_| {})
-                .map_err(|_| "Failed parsing 3MF XML")?;
-            if parser_pass1.triangles_parsed == 0 {
-                return Err("No triangles found in 3MF model");
+            if payload.windows(10).any(|window| window == b"<resources") {
+                // Full core documents: only build items are geometry, with units
+                // and item transforms applied before bounds and quantization.
+                let mut parser_pass1 = ThreeMfDocumentParser::new();
+                parser_pass1
+                    .feed_chunk(payload, |_| {})
+                    .map_err(|_| "Failed parsing 3MF XML")?;
+                if parser_pass1.triangles_parsed == 0 {
+                    return Err("No triangles found in 3MF model");
+                }
+                let off = parser_pass1.auto_centering_offset();
+                let mut parser_pass2 = ThreeMfDocumentParser::new();
+                parser_pass2.set_translation_offset(off);
+                let mut tris = Vec::with_capacity(parser_pass1.triangles_parsed);
+                parser_pass2
+                    .feed_chunk(payload, |t| tris.push(t))
+                    .map_err(|_| "Failed parsing 3MF payload")?;
+                (tris, off)
+            } else {
+                // Compatibility for the legacy bare-mesh XML entry point.
+                let mut parser_pass1 = ThreeMfXmlStreamParser::new();
+                parser_pass1
+                    .feed_chunk(payload, |_| {})
+                    .map_err(|_| "Failed parsing 3MF XML")?;
+                if parser_pass1.triangles_parsed == 0 {
+                    return Err("No triangles found in 3MF model");
+                }
+                let off = parser_pass1.auto_centering_offset();
+                let mut parser_pass2 = ThreeMfXmlStreamParser::new();
+                parser_pass2.set_translation_offset(off);
+                let mut tris = Vec::with_capacity(parser_pass1.triangles_parsed);
+                parser_pass2
+                    .feed_chunk(payload, |t| tris.push(t))
+                    .map_err(|_| "Failed parsing 3MF payload")?;
+                (tris, off)
             }
-            let off = parser_pass1.auto_centering_offset();
-
-            // Pass 2: re-parse with the centering translation applied *before*
-            // quantization (no coordinate crushing of CAD-world models).
-            let mut parser_pass2 = ThreeMfXmlStreamParser::new();
-            parser_pass2.set_translation_offset(off);
-            let mut tris = Vec::with_capacity(parser_pass1.triangles_parsed);
-            parser_pass2
-                .feed_chunk(payload, |t| tris.push(t))
-                .map_err(|_| "Failed parsing 3MF payload")?;
-            (tris, off)
         }
         MeshFormat::BinaryStl => {
             let mut cursor = std::io::Cursor::new(mesh_bytes);
@@ -1092,6 +1208,36 @@ fn execute_slicing_pipeline_layers<F>(
 where
     F: FnMut(&str),
 {
+    // Candidate windows below cannot reconstruct the global adaptive schedule.
+    // Plan once from the full mesh, then share these allocations with contour
+    // cutting, execution, telemetry and VIR layer records.
+    let adaptive_layers = if pipeline.profile.enable_adaptive_layers {
+        let z_max_mm = triangles
+            .iter()
+            .map(|triangle| triangle.z_max_um())
+            .max()
+            .unwrap_or(0) as f64
+            * 0.001;
+        let allocations = pipeline.plan_adaptive_layers(triangles, z_min_mm, z_max_mm);
+        if allocations.is_empty() {
+            return Err("Invalid adaptive layer configuration or mesh bounds");
+        }
+        allocations
+    } else {
+        Vec::new()
+    };
+    let total_layers = if adaptive_layers.is_empty() {
+        total_layers
+    } else {
+        adaptive_layers.len() as u32
+    };
+    let layer_z = |layer_index: usize| {
+        adaptive_layers
+            .get(layer_index)
+            .map(|allocation| allocation.z_mm)
+            .unwrap_or(z_min_mm + (layer_index as f64 + 1.0) * h_mm)
+    };
+
     // LEAN (RAM): when `vir_out` is given, packets stream to disk per layer via
     // VirFileWriter and `spline_packets` stays empty (byte-identical container).
     let mut writer = match vir_out {
@@ -1148,7 +1294,7 @@ where
 
     for layer_idx in 0..total_layers {
         let perf_layer = begin_layer(layer_idx);
-        let z_layer = z_min_mm + (layer_idx as f64 + 1.0) * h_mm;
+        let z_layer = layer_z(layer_idx as usize);
         let z_um = (z_layer * 1000.0) as u32;
 
         // Grow the ring to cover layers [layer_idx .. layer_idx + n_top] (clamped to the mesh).
@@ -1156,7 +1302,7 @@ where
             && ring_front + ring.len() <= layer_idx as usize + n_top
         {
             let next_layer = ring_front + ring.len();
-            let z_next = z_min_mm + (next_layer as f64 + 1.0) * h_mm;
+            let z_next = layer_z(next_layer);
             let segs = stage(Stage::MeshSlice, || {
                 horizon.advance_and_slice_into(triangles, z_next, &mut plane_segs);
                 // swap: take the filled buffer, hand back an empty one for next plane
@@ -1187,9 +1333,10 @@ where
                 w.push_layer(z_um as u64 * 1000, cumulative_time_us, &[])?;
             }
             if let Some(ref mut cb) = stage_callback {
+                let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&[]));
                 let layer_event = format!(
-                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"packets\":[]}}\n",
-                    layer_idx, total_layers, z_layer, cumulative_time_us as f64 / 1_000_000.0
+                    "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":0.00,\"cumulative_time_s\":{:.2},\"filament_mm\":0.00,\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
+                    layer_idx, total_layers, z_layer, cumulative_time_us as f64 / 1_000_000.0, packets_b64
                 );
                 cb(&layer_event);
             }
@@ -1233,19 +1380,33 @@ where
         let (b_start, b_end) = vault.candidate_range_for_z(z_um, triangles.len());
 
         let layer_packets = stage(Stage::LayerPass, || {
-            pipeline.execute_full_layer_with_infill_supports_and_lookahead(
-                contours,
-                &triangles[b_start..b_end],
-                layer_idx,
-                total_layers,
-                LayerInfillSpec {
-                    pattern: InfillPatternKind::Gyroid,
-                    density: 0.20,
-                    feedrate_mm_s: 120.0,
-                },
-                Some(&next_slices),
-                Some(&prev_slices),
-            )
+            let spec = LayerInfillSpec {
+                pattern: InfillPatternKind::Gyroid,
+                density: 0.20,
+                feedrate_mm_s: 120.0,
+            };
+            if let Some(allocation) = adaptive_layers.get(layer_idx as usize) {
+                pipeline.execute_full_layer_with_infill_supports_and_lookahead_with_allocation(
+                    contours,
+                    &triangles[b_start..b_end],
+                    layer_idx,
+                    total_layers,
+                    spec,
+                    allocation,
+                    Some(&next_slices),
+                    Some(&prev_slices),
+                )
+            } else {
+                pipeline.execute_full_layer_with_infill_supports_and_lookahead(
+                    contours,
+                    &triangles[b_start..b_end],
+                    layer_idx,
+                    total_layers,
+                    spec,
+                    Some(&next_slices),
+                    Some(&prev_slices),
+                )
+            }
         });
 
         if !layer_packets.is_empty() {
@@ -1305,25 +1466,12 @@ where
         }
 
         if let Some(ref mut cb) = stage_callback {
-            // Stream the authoritative packets (exact 108-byte payloads as hex),
-            // NOT preview chords: the viewer decodes these bit-identically to a
-            // `.vir` parse, renders them live, and needs no geometry reload at
-            // the end — the live stream IS the production output.
-            let mut packets_json = String::with_capacity(layer_packets.len() * 220 + 16);
-            packets_json.push('[');
-            for (i, pkt) in layer_packets.iter().enumerate() {
-                if i > 0 {
-                    packets_json.push(',');
-                }
-                packets_json.push('"');
-                packets_json.push_str(&packet_payload_hex(pkt));
-                packets_json.push('"');
-            }
-            packets_json.push(']');
-
+            // Every layer, including an empty one, carries exactly one complete
+            // VPB1 block with its count/length/CRC header intact.
+            let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&layer_packets));
             let layer_event = format!(
-                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packets\":{}}}\n",
-                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, packets_json
+                "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
+                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, packets_b64
             );
             cb(&layer_event);
         }
@@ -2717,6 +2865,21 @@ mod tests {
     }
 
     #[test]
+    fn base64_encode_matches_rfc_4648_vectors() {
+        for (raw, encoded) in [
+            (&b""[..], ""),
+            (&b"f"[..], "Zg=="),
+            (&b"fo"[..], "Zm8="),
+            (&b"foo"[..], "Zm9v"),
+            (&b"foob"[..], "Zm9vYg=="),
+            (&b"fooba"[..], "Zm9vYmE="),
+            (&b"foobar"[..], "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(raw), encoded);
+        }
+    }
+
+    #[test]
     fn test_sub_layer_height_model_is_rejected_without_phantom_geometry() {
         let stl_bytes = generate_synthetic_calibration_cube_stl(0.05);
         let err = run_stl_to_vectra_ir_slice_job(&stl_bytes, "fast prototype, structural")
@@ -3226,6 +3389,73 @@ mod vir_stream_tests {
             "streamed .vir must be byte-identical to in-memory container"
         );
     }
+
+    #[test]
+    fn every_streamed_layer_is_vpb1_including_empty_contours() {
+        let stl = generate_synthetic_calibration_cube_stl(10.0);
+        let mut events = Vec::new();
+        run_stl_to_vectra_ir_slice_job_streaming(
+            &stl,
+            "fast prototype, structural",
+            Some(|line: &str| events.push(line.to_string())),
+        )
+        .unwrap();
+        let empty_b64 = base64_encode(&tessera_export::encode_packet_block(&[]));
+        let mut layer_count = 0;
+        let mut empty_count = 0;
+        for line in events {
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if event["event"] != "layer" {
+                continue;
+            }
+            layer_count += 1;
+            assert_eq!(event["packet_encoding"], "vir-plane-v1");
+            assert!(event.get("packets").is_none());
+            let encoded = event["packets_b64"].as_str().unwrap();
+            // Only the first three bytes ("VPB") have a count-independent
+            // base64 prefix; the fourth byte shares a base64 quantum with count.
+            assert!(encoded.starts_with("VlBC"));
+            empty_count += usize::from(encoded == empty_b64);
+        }
+        assert!(layer_count > 1);
+        assert!(empty_count > 0, "fixture must exercise the empty-contour path");
+    }
+
+    #[test]
+    fn vpb1_streaming_file_matches_memory_and_packet_bits() {
+        let stl = generate_synthetic_calibration_cube_stl(10.0);
+        let report = run_stl_to_vectra_ir_slice_job(&stl, "fast prototype, structural").unwrap();
+        let memory = report.indexed_vir_container();
+        assert_eq!(u16::from_le_bytes([memory[6], memory[7]]), 1);
+
+        let out_path = std::env::temp_dir().join("vir_stream_vpb1_test.vir");
+        let _ = std::fs::remove_file(&out_path);
+        let mut writer = VirFileWriter::create(&out_path, report.vir_layers.len() as u32).unwrap();
+        for span in &report.vir_layers {
+            writer
+                .push_layer(
+                    span.z_nm,
+                    span.cumulative_time_us,
+                    &report.spline_packets
+                        [span.first_packet..span.first_packet + span.packet_count],
+                )
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        assert_eq!(std::fs::read(&out_path).unwrap(), memory);
+
+        let reader = tessera_export::VirReader::open(&memory).unwrap();
+        assert!(reader.verify());
+        assert_eq!(reader.packet_count() as usize, report.spline_packets.len());
+        for (idx, expected) in report.spline_packets.iter().enumerate() {
+            let actual = reader.packet_at(idx).unwrap();
+            assert_eq!(
+                tessera_export::encode_packet_payload(&actual),
+                tessera_export::encode_packet_payload(expected)
+            );
+        }
+        let _ = std::fs::remove_file(out_path);
+    }
 }
 
 #[cfg(test)]
@@ -3333,6 +3563,41 @@ mod lowmem_tests {
             parse_ascii_stl_raw_triangles(b"solid empty\nendsolid empty\n").unwrap_err(),
             "No vertices found in ASCII STL"
         );
+    }
+
+    #[test]
+    fn ascii_structural_validation_matches_streamed_file() {
+        let malformed = [
+            concat!(
+                "solid too_few\nfacet normal 0 0 1\nouter loop\n",
+                "vertex 0 0 0\nvertex 1 0 0\nendloop\nendfacet\nendsolid too_few\n",
+            ),
+            concat!(
+                "solid too_many\nfacet normal 0 0 1\nouter loop\n",
+                "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nvertex 1 1 0\n",
+                "endloop\nendfacet\nendsolid too_many\n",
+            ),
+            concat!(
+                "solid missing_endloop\nfacet normal 0 0 1\nouter loop\n",
+                "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n",
+                "endfacet\nendsolid missing_endloop\n",
+            ),
+            concat!(
+                "solid missing_endfacet\nfacet normal 0 0 1\nouter loop\n",
+                "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\n",
+                "endsolid missing_endfacet\n",
+            ),
+        ];
+        let path = std::env::temp_dir().join("lowmem_ascii_structure_parity.stl");
+        for input in malformed {
+            assert!(parse_ascii_stl_raw_triangles(input.as_bytes()).is_err());
+            std::fs::write(&path, input).unwrap();
+            assert!(
+                ingest_ascii_stl_streamed_from_file(&path).is_err(),
+                "streamed parser accepted malformed ASCII STL:\n{input}",
+            );
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

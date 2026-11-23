@@ -325,31 +325,32 @@ impl OverhangSupportPass {
             // Strict XY wall clearance to prevent lateral fusing to part perimeters:
             const XY_CLEARANCE_MM: f64 = 0.60;
             let mut min_dist_to_contour = f64::MAX;
-            // LEAN: contour bboxes precomputed once per call; a seed outside a
-            // contour's bbox by > XY_CLEARANCE is necessarily outside the polygon
-            // and farther than the clearance, so both tests can be skipped —
-            // identical clearance decisions (byte-identical output).
+            // A seed outside bbox+clearance cannot be inside that polygon, so
+            // its parity test can be skipped. Its exact boundary distance is
+            // still required below to clamp branch_radius; skipping that distance
+            // would incorrectly leave distant seeds at the full 4 mm radius.
             let boxes: Vec<Option<[f64; 4]>> = layer_contours
                 .iter()
                 .map(crate::polygon_clipper::contour_bbox_mm)
                 .collect();
             for (poly, bb) in layer_contours.iter().zip(boxes.iter()) {
-                if let Some([x0, y0, x1, y1]) = bb {
-                    if cx < x0 - XY_CLEARANCE_MM
+                let outside_bbox_clearance = if let Some([x0, y0, x1, y1]) = bb {
+                    cx < x0 - XY_CLEARANCE_MM
                         || cx > x1 + XY_CLEARANCE_MM
                         || cy < y0 - XY_CLEARANCE_MM
                         || cy > y1 + XY_CLEARANCE_MM
-                    {
-                        continue;
-                    }
-                }
+                } else {
+                    false
+                };
                 let d_sq =
                     crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
                 let d = sqrt_f32(d_sq as f32) as f64;
                 if d < min_dist_to_contour {
                     min_dist_to_contour = d;
                 }
-                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                if !outside_bbox_clearance
+                    && crate::gyroid_infill::point_in_polygon([cx, cy], poly)
+                {
                     min_dist_to_contour = 0.0;
                     break;
                 }
@@ -492,31 +493,32 @@ impl OverhangSupportPass {
             // Strict XY wall clearance to prevent lateral fusing to part perimeters:
             const XY_CLEARANCE_MM: f64 = 0.60;
             let mut min_dist_to_contour = f64::MAX;
-            // LEAN: contour bboxes precomputed once per call; a seed outside a
-            // contour's bbox by > XY_CLEARANCE is necessarily outside the polygon
-            // and farther than the clearance, so both tests can be skipped —
-            // identical clearance decisions (byte-identical output).
+            // A seed outside bbox+clearance cannot be inside that polygon, so
+            // its parity test can be skipped. Its exact boundary distance is
+            // still required below to clamp branch_radius; skipping that distance
+            // would incorrectly leave distant seeds at the full 4 mm radius.
             let boxes: Vec<Option<[f64; 4]>> = layer_contours
                 .iter()
                 .map(crate::polygon_clipper::contour_bbox_mm)
                 .collect();
             for (poly, bb) in layer_contours.iter().zip(boxes.iter()) {
-                if let Some([x0, y0, x1, y1]) = bb {
-                    if cx < x0 - XY_CLEARANCE_MM
+                let outside_bbox_clearance = if let Some([x0, y0, x1, y1]) = bb {
+                    cx < x0 - XY_CLEARANCE_MM
                         || cx > x1 + XY_CLEARANCE_MM
                         || cy < y0 - XY_CLEARANCE_MM
                         || cy > y1 + XY_CLEARANCE_MM
-                    {
-                        continue;
-                    }
-                }
+                } else {
+                    false
+                };
                 let d_sq =
                     crate::polygon_clipper::min_dist_sq_to_polygon_boundary(cx, cy, &poly.vertices);
                 let d = sqrt_f32(d_sq as f32) as f64;
                 if d < min_dist_to_contour {
                     min_dist_to_contour = d;
                 }
-                if crate::gyroid_infill::point_in_polygon([cx, cy], poly) {
+                if !outside_bbox_clearance
+                    && crate::gyroid_infill::point_in_polygon([cx, cy], poly)
+                {
                     min_dist_to_contour = 0.0;
                     break;
                 }
@@ -575,5 +577,85 @@ impl OverhangSupportPass {
         }
 
         beads
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh_slicer::PolygonContour2D;
+
+    fn square_wall() -> PolygonContour2D {
+        PolygonContour2D {
+            vertices: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            signed_area_mm2: 100.0,
+        }
+    }
+
+    fn assert_seed_branch_clears_square(bead: &ExtrusionBeadComponent) {
+        assert_eq!(bead.vertices.len(), 9);
+        // The seed (12,5) is 2 mm from the square. Its circumradius must be
+        // clamped to distance - clearance = 2.0 - 0.6 = 1.4 mm, not left at
+        // the default 4 mm merely because the seed is outside the bbox+0.6.
+        for vertex in &bead.vertices[..8] {
+            let dx = vertex.x - 12.0;
+            let dy = vertex.y - 5.0;
+            // Distance is intentionally evaluated through the generator's sqrt_f32.
+            let radius_error = (dx * dx + dy * dy - 1.4 * 1.4).abs();
+            // Measured worst vertex error from the existing trig approximation is
+            // 1.402e-5 mm²; retain margin without admitting the old 4 mm radius.
+            assert!(radius_error < 5e-5, "squared-radius error = {radius_error}");
+        }
+        let square = square_wall();
+        for branch in bead.vertices.windows(2) {
+            for i in 0..square.vertices.len() {
+                let a = square.vertices[i];
+                let b = square.vertices[(i + 1) % square.vertices.len()];
+                assert!(
+                    !crate::polygon_clipper::segments_intersect_proper(
+                        [branch[0].x, branch[0].y],
+                        [branch[1].x, branch[1].y],
+                        a,
+                        b,
+                    ),
+                    "support branch crosses the square wall"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn organic_tree_seed_branch_uses_exact_distance_beyond_bbox_clearance() {
+        let beads = OverhangSupportPass::new_default()
+            .generate_organic_tree_support_branches_from_seeds(
+                &[[12.0, 5.0, 10.0]],
+                0.0,
+                core::slice::from_ref(&square_wall()),
+            );
+        assert_eq!(beads.len(), 1);
+        assert_seed_branch_clears_square(&beads[0]);
+    }
+
+    #[test]
+    fn organic_tree_triangle_branch_uses_exact_distance_beyond_bbox_clearance() {
+        // Downward-facing horizontal triangle with centroid (12,5,10).
+        let triangle = QuantizedTriangleMicron::from_mm(
+            [9.0, 3.0, 10.0],
+            [12.0, 9.0, 10.0],
+            [15.0, 3.0, 10.0],
+            0,
+        );
+        let mut world = SliceWorld::new();
+        let spawned = OverhangSupportPass::new_default()
+            .generate_organic_tree_support_branches(
+                &mut world,
+                &[triangle],
+                0,
+                0.0,
+                0.2,
+                core::slice::from_ref(&square_wall()),
+            );
+        assert_eq!(spawned, 1);
+        assert_seed_branch_clears_square(world.beads.values().next().unwrap());
     }
 }

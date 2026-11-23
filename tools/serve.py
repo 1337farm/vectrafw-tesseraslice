@@ -26,6 +26,7 @@ Usage:
   # then open http://localhost:8081/viewer/
 """
 import argparse
+import gzip
 import json
 import math
 import os
@@ -38,6 +39,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -45,7 +47,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_DIR = os.path.join(REPO, "target", "logs")
 CLIENT_LOG = os.path.join(LOG_DIR, "client.log")  # JSONL, rotated at 5 MiB
 LOG_MAX_BYTES = 5 * 1024 * 1024
-CLI = os.path.join(REPO, "target/release/vectra-cli")
+# VECTRA_CLI is a scoped test override; production defaults to the release CLI.
+CLI = os.environ.get("VECTRA_CLI", os.path.join(REPO, "target/release/vectra-cli"))
 DEFAULT_STL = os.path.join(REPO, "tests/fixtures/3d_benchy.stl")
 INTENT = "supportless, fast prototype, structural"
 LAYER_HEIGHT_MM = 0.228  # see module docstring for provenance/calibration
@@ -263,9 +266,25 @@ def est_layers(zmin, zmax, h=LAYER_HEIGHT_MM):
     return max(1, math.ceil(max(zmax - zmin, h) / h))
 
 
+def _vpb1_layer_event(ev):
+    """Require VPB1 for every layer, including empty layers; never translate legacy events."""
+    if ev.get("event") == "layer" and (
+            ev.get("packet_encoding") != "vir-plane-v1"
+            or not isinstance(ev.get("packets_b64"), str)
+            or "packets" in ev):
+        raise ValueError("layer streams require vir-plane-v1 packets_b64 only")
+    return ev
+
+
 def run_slice(stl_path, vir_path, stream=False):
     cmd = [CLI, "slice", stl_path, vir_path, INTENT] + (["--stream"] if stream else [])
-    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S)
+    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
+                          timeout=SLICE_TIMEOUT_S)
+
+
+def cli_unavailable_error():
+    return ("vectra-cli unavailable: %s is missing; build it with "
+            "cargo build --release -p vectra-cli" % os.path.relpath(CLI, REPO))
 
 
 def run_slice_prusa(stl_path, out_gcode_path, slicer="prusa29"):
@@ -376,6 +395,7 @@ def _run_job(job):
                     ev = json.loads(line)
                 except json.JSONDecodeError:
                     ev = {"event": "log", "line": line[:500]}
+                ev = _vpb1_layer_event(ev)
                 with _jobs_lock:
                     job["events"].append(ev)
             try:
@@ -475,6 +495,11 @@ def _run_job(job):
             job["status"] = "error"
             job["error"] = "slice timed out after %ds" % SLICE_TIMEOUT_S
             job["events"].append({"event": "error", "error": job["error"]})
+    except FileNotFoundError:
+        with _jobs_lock:
+            job["status"] = "error"
+            job["error"] = cli_unavailable_error()
+            job["events"].append({"event": "error", "error": job["error"]})
     except Exception as e:  # noqa: BLE001
         with _jobs_lock:
             job["status"] = "error"
@@ -538,6 +563,24 @@ def get_default_stl_info():
     return _cached_default_stl_info
 
 
+def _accepts_gzip(headers):
+    """True only when gzip (or *) is explicitly accepted with a nonzero qvalue."""
+    for item in headers.get("Accept-Encoding", "").split(","):
+        parts = [part.strip() for part in item.split(";")]
+        if parts[0].lower() not in ("gzip", "*"):
+            continue
+        quality = 1.0
+        for param in parts[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    quality = float(param[2:])
+                except ValueError:
+                    quality = 0.0
+        if quality > 0:
+            return True
+    return False
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
@@ -598,7 +641,8 @@ class Handler(SimpleHTTPRequestHandler):
                 info["default_stl_info"] = stl_info
             return self._json(200, info)
         if u.path == "/api/slice/progress":
-            return self._sse_progress(q.get("job", [None])[0])
+            return self._sse_progress(q.get("job", [None])[0],
+                                      gzip_requested=q.get("gzip", ["0"])[0] == "1")
         if u.path == "/api/slice/result":
             return self._result(q.get("job", [None])[0])
         if u.path == "/api/slice/benchmark":
@@ -610,14 +654,29 @@ class Handler(SimpleHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
-    def _sse_progress(self, job_id):
+    def _sse_progress(self, job_id, gzip_requested=False):
         with _jobs_lock:
             job = _jobs.get(job_id)
         if not job:
             return self._json(404, {"error": "unknown job"})
+        gzip_stream = gzip_requested and _accepts_gzip(self.headers)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        if gzip_stream:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
+        compressor = zlib.compressobj(wbits=16 + zlib.MAX_WBITS) if gzip_stream else None
+
+        def write_event(ev):
+            payload = ("data: " + json.dumps(ev) + "\n\n").encode()
+            if compressor:
+                # A sync flush after every SSE event preserves live delivery through
+                # gzip; buffering until process exit would turn progress into a blob.
+                payload = compressor.compress(payload) + compressor.flush(zlib.Z_SYNC_FLUSH)
+            self.wfile.write(payload)
+            self.wfile.flush()
+
         sent = 0
         deadline = time.time() + SLICE_TIMEOUT_S + 60
         try:
@@ -626,14 +685,15 @@ class Handler(SimpleHTTPRequestHandler):
                     evs = job["events"][sent:]
                     terminal = job["status"] != "running"
                 for ev in evs:
-                    self.wfile.write(("data: " + json.dumps(ev) + "\n\n").encode())
-                    self.wfile.flush()
+                    write_event(ev)
                     sent += 1
                 if terminal:
                     break
                 time.sleep(0.2)
             if not terminal:
-                self.wfile.write(b'data: {"event":"error","error":"progress timeout"}\n\n')
+                write_event({"event": "error", "error": "progress timeout"})
+            if compressor:
+                self.wfile.write(compressor.flush(zlib.Z_FINISH))
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -652,6 +712,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(500, {"error": job["error"]})
             out_file = job["out_path"]
             data = open(out_file, "rb").read()
+            gzip_result = _accepts_gzip(self.headers)
+            payload = gzip.compress(data, mtime=0) if gzip_result else data
             self.send_response(200)
             if job.get("format") == "gcode":
                 self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
@@ -659,11 +721,14 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("X-Slice-Format", "vir")
-            self.send_header("Content-Length", str(len(data)))
+            if gzip_result:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(payload)))
             self.send_header("X-Slice-Name", job["out_name"])
             self.send_header("X-Slice-Engine", job.get("slicer", "tessera"))
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(payload)
             log("job %s done: %s (%d bytes %s)" % (job_id, job["out_name"], len(data), job.get("format", "vir")))
         finally:
             shutil.rmtree(job["tmpdir"], ignore_errors=True)  # only reached on terminal jobs
@@ -719,6 +784,8 @@ class Handler(SimpleHTTPRequestHandler):
         slicer = q.get("slicer", ["tessera"])[0]
         if slicer not in SLICER_ENGINES:
             slicer = "tessera"
+        if slicer == "tessera" and not os.path.isfile(CLI):
+            return self._json(503, {"error": cli_unavailable_error()})
 
         tmpdir = None
         try:
@@ -793,6 +860,8 @@ class Handler(SimpleHTTPRequestHandler):
             if slicer == "tessera":
                 try:
                     res = run_slice(stl_path, out_path)
+                except FileNotFoundError:
+                    return self._json(503, {"error": cli_unavailable_error()})
                 except subprocess.TimeoutExpired:
                     return self._json(504, {"error": "slice timed out after %ds" % SLICE_TIMEOUT_S})
                 if res.returncode != 0 or not os.path.isfile(out_path):
@@ -808,6 +877,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json(500, {"error": "%s slice failed (exit %d): %s" % (slicer, res.returncode, tail)})
 
             data = open(out_path, "rb").read()
+            gzip_result = _accepts_gzip(self.headers)
+            payload = gzip.compress(data, mtime=0) if gzip_result else data
             self.send_response(200)
             if format_type == "gcode":
                 self.send_header("Content-Type", "text/x-gcode; charset=utf-8")
@@ -815,11 +886,14 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("X-Slice-Format", "vir")
-            self.send_header("Content-Length", str(len(data)))
+            if gzip_result:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(payload)))
             self.send_header("X-Slice-Name", out_name)
             self.send_header("X-Slice-Engine", slicer)
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(payload)
             log("sliced ok: %s (%d bytes %s)" % (out_name, len(data), format_type))
         finally:
             # WEB-03: tmpdir is None on early error returns — guard the cleanup.

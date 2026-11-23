@@ -110,7 +110,8 @@ pub fn estimate_heap_bytes(
     let tris = triangle_count * 20;
     let ring = window_layers * 4096;
     let pkts = packets_in_flight * 108;
-    tris + ring + pkts + LOWMEM_OUT_BUF_BYTES
+    // VPB1 streaming uses one plane-scratch buffer plus BufWriter's buffer.
+    tris + ring + pkts + 2 * LOWMEM_OUT_BUF_BYTES
 }
 
 #[cfg(test)]
@@ -120,6 +121,9 @@ mod tests {
     #[test]
     fn estimate_cube_fits_1mb() {
         let est = estimate_heap_bytes(12, 8, 512);
+        // 12*20 triangle bytes + 8*4096 ring bytes + 512*108 packet bytes
+        // + two 4096-byte output buffers (plane scratch and BufWriter).
+        assert_eq!(est, 96_496);
         assert!(
             est < LOWMEM_MAX_HEAP_BYTES,
             "cube estimate {} exceeds 1MB",

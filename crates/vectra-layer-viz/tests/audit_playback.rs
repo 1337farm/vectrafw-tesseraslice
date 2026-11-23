@@ -1,8 +1,8 @@
 //! Failing-first regressions for the high-severity viewer audit findings.
 //!
-//! Every fixture is a real CRC-sealed `.vir` container. The AUDIT tests are
-//! ignored until their production fixes land; the controls remain enabled so
-//! the fixture construction and packet math cannot silently bit-rot.
+//! Every fixture is a real CRC-sealed `.vir` container. Remediated AUDIT tests
+//! and controls run together so fixture construction and packet math cannot
+//! silently bit-rot.
 
 use tessera_export::VirWriter;
 use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
@@ -138,7 +138,6 @@ fn control_empty_and_comment_only_gcode_loading_is_safe() {
 }
 
 #[test]
-#[ignore = "AUDIT RND-01 known defect; unignore after production fix"]
 fn rnd01_panel_for_accepts_default_and_empty_gcode_models() {
     // A direct call is intentional: the current implementation panics here.
     let default_panel = viz::panel_for(
@@ -163,7 +162,6 @@ fn rnd01_panel_for_accepts_default_and_empty_gcode_models() {
 }
 
 #[test]
-#[ignore = "AUDIT RND-08 known defect; unignore after production fix"]
 fn rnd08_curved_quintic_tessellates_and_bounds_include_interior() {
     let curved = packet(
         [0.0, 0.0, 4.0, -4.0, 0.0, 0.0],
@@ -190,7 +188,6 @@ fn rnd08_curved_quintic_tessellates_and_bounds_include_interior() {
 }
 
 #[test]
-#[ignore = "AUDIT RND-09 known defect; unignore after production fix"]
 fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
     // A is written first but belongs to the later infill draw bucket. B is
     // written second and belongs to the earlier outer-wall draw bucket.
@@ -224,7 +221,6 @@ fn rnd09_model_and_nozzle_keep_packet_order_across_role_buckets() {
 }
 
 #[test]
-#[ignore = "AUDIT RND-10 known defect; unignore after production fix"]
 fn rnd10_packet_ticks_drive_model_playback_duration() {
     let straight = straight_packet([0.0, 0.0, 0.2], [10.0, 0.0, 0.2], 1, 4_000);
     let bytes = sealed_vir(&[straight]);
@@ -241,7 +237,6 @@ fn rnd10_packet_ticks_drive_model_playback_duration() {
 }
 
 #[test]
-#[ignore = "AUDIT RND-10 known defect; unignore after production fix"]
 fn rnd10_pure_z_packet_with_differing_endpoint_z_is_not_discarded() {
     let vertical = straight_packet([3.0, 4.0, 0.2], [3.0, 4.0, 0.4], 1, 4_000);
     let bytes = sealed_vir(&[vertical]);

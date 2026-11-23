@@ -32,19 +32,19 @@
 | ID | File:line | Cat | Sev | Status | Current | Finding |
 |---|---|---|---|---|---|---|
 | CLI-01 | crates/tessera-export/src/vir_container.rs:687 | security | high | VERIFIED | now@687 | u64 overflow in VirStreamContainerReader::open -> OOB slice panic on hostile .vir |
-| CLI-02 | crates/vectra-cli/src/main.rs:145 | security | medium | VERIFIED | now@145 (+1 more) | unescaped path interpolated into --stream JSON |
-| CLI-03 | crates/vectra-cli/src/main.rs:375 | panic-safety | medium | VERIFIED | now@376 | post-hoc assert panics on unbounded slice memory |
-| CLI-04 | crates/vectra-cli/src/main.rs:140 | logic | medium | VERIFIED | now@140 | silent .vir write failure in optimize |
-| CLI-05 | crates/vectra-cli/src/virtual_twin.rs:94 | panic-safety | medium | VERIFIED | now@94 (+2 more) | public API panics on missing/invalid input |
-| CLI-06 | crates/tessera-export/src/vir_container.rs:622 | logic | low | VERIFIED | now@622 | stream reader never validates header.version |
-| CLI-07 | crates/tessera-export/src/estimator.rs:335 | logic | low | SHIFTED | now@121 (+5 more) | solver divides by accel without zero guard |
+| CLI-02 | crates/vectra-cli/src/main.rs:145 | security | medium | FIXED (CLAIM-902) | `stream_json_line` + `serde_json::json!` | unescaped path interpolated into --stream JSON |
+| CLI-03 | crates/vectra-cli/src/main.rs:375 | panic-safety | medium | FIXED (CLAIM-902) | `validate_benchy_output` returns `Err` | post-hoc assert panics on unbounded slice memory |
+| CLI-04 | crates/vectra-cli/src/main.rs:140 | logic | medium | FIXED (CLAIM-902) | `write_vir_output` propagates I/O errors | silent .vir write failure in optimize |
+| CLI-05 | crates/vectra-cli/src/virtual_twin.rs:94 | panic-safety | medium | FIXED (CLAIM-902) | STL entry points return `Result<_, VirtualTwinError>` | public API panics on missing/invalid input |
+| CLI-06 | crates/tessera-export/src/vir_container.rs:622 | logic | low | FIXED (CLAIM-902) | `UnsupportedVersion` after CRC verification | stream reader never validates header.version |
+| CLI-07 | crates/tessera-export/src/estimator.rs:335 | logic | low | FIXED (CLAIM-904) | finite/non-positive kinematic guards + regression pins | solver divides by accel without zero guard |
 | SLC-01 | crates/tessera-slicer/src/threemf_parser.rs:71 | security | high | VERIFIED | now@71 | i32 exponent overflow panic on malformed 3MF |
 | SLC-02 | crates/tessera-slicer/src/threemf_parser.rs:157 | security | high | SHIFTED | now@213 (+2 more) | uncapped tag_buffer growth from untrusted 3MF |
-| SLC-03 | crates/tessera-slicer/src/pipeline.rs:3202 | performance | high | SHIFTED | now@3457 (+5 more) | whole-model in-memory retention in slice-to-packets |
+| SLC-03 | crates/tessera-slicer/src/pipeline.rs:3202 | performance | high | FIXED (CLAIM-904) | per-layer automated packet sink; collecting entry point preserved | whole-model in-memory retention in slice-to-packets |
 | SLC-04 | crates/tessera-slicer/src/overhang_support.rs:136 | security | high | VERIFIED | now@136 | layer_height=0 -> inf -> u32::MAX loop hang |
 | SLC-05 | crates/tessera-slicer/src/infill_patterns.rs:1051 | performance | high | SHIFTED | now@1059 | O(S^2) segment chaining hot loop |
 | SLC-06 | crates/tessera-slicer/src/polygon_clipper.rs:979 | performance | high | SHIFTED | now@550 (+9 more) | O(n^2*v) pairwise containment per layer |
-| SLC-07 | crates/tessera-slicer/src/stray_veto.rs:339 | memory-safety | medium-high | SHIFTED | now@274 (+4 more) | hand-rolled spinlock+raw ptr registry; panic-while-locked deadlock; ABA |
+| SLC-07 | crates/tessera-slicer/src/stray_veto.rs:339 | memory-safety | medium-high | FIXED (CLAIM-904) | RAII lock guard releases during panic unwind | hand-rolled spinlock+raw ptr registry; panic-while-locked deadlock; ABA |
 | SLC-08 | crates/tessera-slicer/src/fuzzy_skin.rs:118 | security | medium-high | VERIFIED | now@118 (+2 more) | point_distance<=0 -> unbounded subdivision loop |
 | SLC-09 | crates/tessera-slicer/src/adaptive_layers.rs:185 | panic-safety | low-medium | VERIFIED | now@185 (+2 more) | min_h==0 -> infinite loop in z-schedule |
 | SLC-10 | crates/tessera-slicer/src/travel_planner.rs:202 | performance | medium | SHIFTED | now@207 (+3 more) | O(n^2) + 30*n^2 per bead group per layer |
@@ -143,5 +143,144 @@ Security findings fixed in this pass, each with a regression test; all gates gre
 Remaining open: FW-03 (OTA needs real signature verification — requires a
 key-provisioning decision, not a code-only fix), FW-07/08/09 (flash register,
 watchdog arming, allocator — firmware behaviour changes needing hardware
-validation), SLC-03/05/06/07/10 (perf/memory, non-security), CLI-02..07, WEB-05/06
+validation), SLC-05/06/10 (perf/memory, non-security), WEB-05/06
 (already landed via CLAIM-244), WEB-10, RND-01/02/03/05/06/07, LIVE-01.
+
+### CLI host/container remediation (2026-11-20, CLAIM-902)
+
+| ID | Fix | Regression |
+| --- | --- | --- |
+| CLI-02 | Stream completion/error events use `serde_json`; two-decimal numeric fields preserved | `cli02_stream_json_escapes_paths_and_errors` |
+| CLI-03 | Benchy retained-memory and empty-container checks return CLI errors instead of panicking | `cli03_benchy_budget_and_empty_container_are_errors` |
+| CLI-04 | Optimize/auto-slice creates parents and writes `.vir` through a fallible helper; failures emit an error and exit nonzero | `cli04_vir_output_write_errors_are_propagated` |
+| CLI-05 | Existing twin entry points return typed errors for missing/invalid STL inputs; valid numerical assertions unchanged | `cli05_missing_and_invalid_stl_return_errors` |
+| CLI-06 | Stream reader rejects non-current versions with `VirError::UnsupportedVersion` | `cli06_stream_reader_rejects_unsupported_version_with_valid_crc` |
+
+Focused gate: `cargo test -p tessera-export -p vectra-cli` — 131 passed, 0 failed,
+0 ignored (74 + 6 + 39 + 3 + 8 + 1 tests across the executed suites).
+The registered Benchy end-to-end caller passed 1/1. A live quoted-path cube slice
+produced 47 valid JSON events and preserved the exact output path; missing twin
+input exited 1 without a panic. `cargo check --workspace --all-targets` and
+`cargo build --workspace` passed; `tools/validate.sh` reported ALL GREEN with both
+headless smoke viewports at zero page, console, and request errors.
+
+### Estimator, veto-lock, and packet-retention remediation (2026-11-21, CLAIM-904)
+
+| ID | Fix | Regression |
+| --- | --- | --- |
+| CLI-07 | Analytic estimator rejects non-finite and non-positive kinematic inputs without changing valid estimates | `cli07_analytic_nonfinite_parameters_return_zero`, `analytic_non_positive_accel_returns_zero` |
+| SLC-07 | Veto registry lock is released by an RAII guard on normal and unwind paths | `cli07_lock_guard_releases_during_panic_unwind` |
+| SLC-03 | Automated slicing can sink each finished layer to incremental `.vir` output instead of retaining the whole packet vec; the collecting entry point remains available | `slc03_packet_sink_matches_collecting_entry_point`, `slc03_packet_sink_delivers_empty_mesh_plane` |
+
+Focused remediation tests passed 2 estimator + 1 veto-unwind + 2 packet-sink cases.
+The complete `tessera-export`/`tessera-slicer` targeted run passed 80 export unit,
+6 extrusion integration, 421 slicer unit, and every slicer integration target.
+The later combined host gate also passed 41 CLI unit, 146 core unit, 48 motion
+unit, and all their integration targets. Host/export/viewer code only; no firmware
+or `vectra-mcu` source was changed.
+
+### Lossless payload and build-footprint remediation (2026-11-21, CLAIM-905)
+
+`VECTRA_PACKET_BLOCKS=1` opts into per-layer `VPB1` blocks. Each block carries a
+count, checked byte length, and CRC-32C over a byte-plane transpose of the exact
+108-byte packet payloads; the VIRC header selects codec 1 instead of raw codec 0.
+Unset preserves raw 132-byte records and hex stream events. Stream blocks use
+standard base64, and both readers reject bad magic, inconsistent counts/lengths,
+truncation, trailing bytes, and CRC mismatches. Compact random access reconstructs
+one requested packet rather than retaining a whole-print decode.
+
+Current-code before/after measurements used identical slicing inputs and options;
+every packet was compared across raw storage, compact storage, hex events, and
+block events. Benchy compared 77,306 packets and the cube compared 2,916 packets,
+all bit-identical.
+
+| Fixture / representation | Raw / hex bytes | Compact / block bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| Benchy `.vir` | 10,211,176 | 8,359,192 | 18.137% |
+| Benchy `.vir`, gzip-6 | 4,097,792 | 3,475,160 | 15.194% |
+| Benchy stream JSON | 16,959,438 | 11,174,512 | 34.110% |
+| Benchy stream JSON, gzip-6 | 4,748,148 | 3,878,572 | 18.314% |
+| Cube `.vir` | 386,352 | 317,056 | 17.936% |
+| Cube `.vir`, gzip-6 | 117,998 | 110,894 | 6.020% |
+| Cube stream JSON | 644,950 | 428,920 | 33.496% |
+| Cube stream JSON, gzip-6 | 133,265 | 131,469 | 1.348% |
+
+A separate real HTTP run against `tools/serve.py` (debug CLI, per-request child
+environment) measured the full calibration-cube fixture. Gzip SSE used a sync
+flush per event and decompressed to a complete terminal stream; downloaded raw
+and compact results matched the direct API bytes.
+
+| HTTP representation | Raw / hex wire bytes | Compact / block wire bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| `.vir` result | 2,314,300 | 1,895,428 | 18.099% |
+| `.vir` result, gzip | 614,687 | 484,221 | 21.225% |
+| SSE events | 3,866,709 | 2,541,528 | 34.272% |
+| SSE events, incremental gzip | 727,198 | 656,309 | 9.748% |
+
+The compatibility cube MD5 remains `8ae1d47b1617697c7e6f9892f52e987c`.
+Rust RFC 4648 base64 vectors, bit-exact/empty block roundtrips, malformed block
+and compact-container rejection, raw/compact random access, empty layers, and
+incremental-file versus in-memory byte identity all pass. Final export count is
+81 unit + 6 integration tests. All eight viewer scripts pass, including 84
+focused stream/codec checks. `tools/test_serve_slice.py` passes 55/55 checks:
+31 release/raw compatibility plus 24 debug/optimized checks, including strict
+VPB1 validation, gzip SSE, empty-layer fallback, and bit-exact downloaded packets.
+The combined targeted Cargo suites, `cargo check --workspace --all-targets`, and
+`cargo build --workspace` pass.
+Native/renderer/tooling crates already share the root Cargo target; firmware
+remains isolated. The viewer's redundant first esbuild invocation was removed
+without adding a package or changing its generated Three.js bundle.
+
+Build artifacts were measured before cleanup, then only regenerable debug
+incremental state (3,111,358,464 bytes) and debug examples (1,687,937,024 bytes)
+were removed after validation. The shared dependency cache, debug/release CLIs,
+WASM output, fixtures, and firmware targets were retained. Repository footprint
+fell from the 16,143,736,832-byte baseline to 11,480,301,568 bytes
+(4,663,435,264 bytes, 28.886%); `target/debug` fell from 12,295,004,160 to
+7,623,880,704 bytes (37.992%). Final release and WASM directories are 471,658,496
+and 65,449,984 bytes respectively. No global target-dir override or concurrent
+cross-worktree sharing was introduced.
+
+## CLAIM-906 packet transforms and generation (2026-11-21)
+
+Dependency-free byte-delta, byte-XOR, and u32-XOR permutations did not reduce
+uncompressed storage, so they were rejected before full slicing benchmarks.
+PackBits-style bounded RLE was the viable candidate: high-bit tokens encode
+3..130-byte runs and other tokens encode 1..128-byte literals. VPR1 uses the
+same 108-byte packet planes, 16-byte count/length/CRC header, exact packet CRCs,
+and outer container CRC as VPB1. Decoders reject truncated/overshooting tokens,
+short output, trailing data, codec/magic mismatches, and CRC corruption.
+
+Full `optimize tests/fixtures/3d_benchy.stl ... --stream` measurements on the
+same debug CLI workload (shared-host timings; median of 3 baseline and 4 final
+interleaved runs):
+
+| Candidate | `.vir` bytes | JSONL bytes | JSONL gzip-6 bytes | Generation median |
+| --- | ---: | ---: | ---: | ---: |
+| Original VPB1 | 8,359,192 | 11,174,891 | 3,878,759 | 2.952654 s |
+| VPB1 + table CRC/sanitizer | 8,359,192 | 11,174,894 | 3,878,761 | 2.945353 s |
+| VPR1 + table CRC/sanitizer | **4,372,456** | **5,859,806** | 3,901,423 | **2.898325 s** |
+
+VPR1 is 47.693% smaller than VPB1 in `.vir`, 47.563% smaller in base64 JSONL,
+and 1.840% faster in the combined final generation measurement. VPB1 remains
+0.581% smaller than VPR1 after JSONL gzip, so neither RLE nor gzip is forced:
+raw codec 0, VPB1, and VPR1 are independently selectable. Against the original
+raw/hex representation, VPR1 reduces `.vir` by 57.180% and JSONL by 65.448%.
+
+Generation changes are a compile-time 256-entry CRC-32C table (the same Castagnoli
+recurrence, one lookup per byte, `no_std`), reuse of that core update by the file
+writer, one construction of immutable outer-wall sanitizer data instead of three,
+and cached moving-segment AABBs refreshed after every mutation. A standalone
+33,097,112-byte CRC probe produced identical digests and ran 1.224 s bitwise vs
+0.150 s table-driven (about 8x). VPB1 Benchy MD5 remains
+`e69d9d42f0bdef8d941ceec0095ef37b`; all 77,306 reconstructed packet payloads
+match raw/VPB1/VPR1 storage and streams with MD5
+`0e40d0f7c2f822239470db13c27e525f`.
+
+Validation: `tessera-export` 84 unit + 6 integration, `vectra-core` 146 unit + 8
+integration, CLI raw/VPB1/VPR1 streaming identity, all viewer scripts, and the
+complete release/raw + debug/optimized server suite pass. The server includes an
+actual HTTP codec-2 cube result bit-compared with raw and VPB1. `cargo check
+--workspace --all-targets` and `tools/validate.sh` are green; guardian reports
+zero collisions/OOB and both headless smoke viewports report zero errors. No new
+dependency or host-only code entered firmware/`vectra-mcu` crates.

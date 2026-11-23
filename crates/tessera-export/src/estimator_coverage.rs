@@ -167,6 +167,24 @@ fn analytic_non_positive_accel_returns_zero() {
 }
 
 #[test]
+fn cli07_analytic_nonfinite_parameters_return_zero() {
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            PrintEstimator::calculate_analytic_isolated_move_time(invalid, 50.0, 1000.0),
+            0.0
+        );
+        assert_eq!(
+            PrintEstimator::calculate_analytic_isolated_move_time(100.0, invalid, 1000.0),
+            0.0
+        );
+        assert_eq!(
+            PrintEstimator::calculate_analytic_isolated_move_time(100.0, 50.0, invalid),
+            0.0
+        );
+    }
+}
+
+#[test]
 fn analytic_all_three_non_positive_returns_zero() {
     assert_eq!(
         PrintEstimator::calculate_analytic_isolated_move_time(0.0, 0.0, 0.0),
@@ -226,6 +244,35 @@ fn estimate_bead_components_single_extrusion_is_positive() {
     assert!(r.filament_mass_g > 0.0);
     assert!(r.filament_cost > 0.0);
     assert_eq!(r.layer_count, 1);
+}
+
+#[test]
+fn cli07_solver_degenerate_kinematics_stay_finite_and_preserve_material() {
+    let bead = straight_bead(0.0, 10.0, 0.2);
+    let baseline = PrintEstimator::new().estimate_bead_components(&[bead.clone()]);
+    assert!(baseline.total_time_s > 0.0);
+    assert!(baseline.filament_length_mm > 0.0);
+
+    for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for config in [
+            PrintEstimatorConfig {
+                accel_limit_mms2: invalid,
+                ..Default::default()
+            },
+            PrintEstimatorConfig {
+                max_feedrate_mms: invalid,
+                ..Default::default()
+            },
+        ] {
+            let result =
+                PrintEstimator::with_config(config).estimate_bead_components(&[bead.clone()]);
+            assert_eq!(result.total_time_s, 0.0);
+            assert_eq!(result.filament_length_mm, baseline.filament_length_mm);
+            assert!(result.filament_volume_cm3.is_finite());
+            assert!(result.filament_mass_g.is_finite());
+            assert!(result.filament_cost.is_finite());
+        }
+    }
 }
 
 #[test]

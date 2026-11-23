@@ -208,7 +208,8 @@ pub fn panel_for(
 ) -> Panel {
     use crate::model::locate;
     let li = layer_idx.min(m.layers.len().saturating_sub(1));
-    let layer = &m.layers[li];
+    let empty_layer = crate::model::Layer::default();
+    let layer = m.layers.get(li).unwrap_or(&empty_layer);
     let lt = t_frac * layer.dur();
     let (_, si, frac) = locate(m, layer.t0 + lt);
     let z = layer.z;

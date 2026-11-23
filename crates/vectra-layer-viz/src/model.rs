@@ -84,21 +84,16 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
     let (mut bmin, mut bmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for fl in &flat {
         let mut segs = Vec::new();
-        for inst in &fl.instances {
-            let s = inst.start_pos;
-            let e = inst.end_pos;
-            let d = ((e[0] - s[0]).powi(2) + (e[1] - s[1]).powi(2)).sqrt();
-            if d <= 1e-6 {
-                continue;
-            }
-            let dur = (d / 30.0).max(0.02); // assume 30 mm/s
+        for playback in &fl.playback {
+            let s = playback.start_pos;
+            let e = playback.end_pos;
             segs.push(Seg {
                 a: [s[0], s[1]],
                 b: [e[0], e[1]],
                 extrude: true,
-                dur,
+                dur: playback.duration_secs,
                 _line_reserved: 0, // was index into Layer::lines; no longer used
-                role: inst.line_type,
+                role: playback.role,
             });
             for p in [s, e] {
                 for ax in 0..2 {

@@ -61,6 +61,21 @@ impl AdaptiveLayerPlanner {
         Self { config }
     }
 
+    fn config_is_valid(&self) -> bool {
+        let c = &self.config;
+        c.nozzle_diameter_mm.is_finite()
+            && c.nozzle_diameter_mm > 0.0
+            && c.min_layer_height_mm.is_finite()
+            && c.min_layer_height_mm > 0.0
+            && c.max_layer_height_mm.is_finite()
+            && c.max_layer_height_mm >= c.min_layer_height_mm
+            && c.nominal_layer_height_mm.is_finite()
+            && c.nominal_layer_height_mm >= c.min_layer_height_mm
+            && c.nominal_layer_height_mm <= c.max_layer_height_mm
+            && c.max_adjacent_step_mm.is_finite()
+            && c.max_adjacent_step_mm > 0.0
+    }
+
     /// Computes the normalized unit normal $Z$ component $|n_z|$ of a triangle.
     fn compute_triangle_nz(tri: &QuantizedTriangleMicron) -> f32 {
         let p0 = [
@@ -147,17 +162,33 @@ impl AdaptiveLayerPlanner {
         z_max: f32,
     ) -> Vec<(f32, f32)> {
         let mut schedule = Vec::new();
-        if z_max <= z_min {
+        if !self.config_is_valid() || !z_min.is_finite() || !z_max.is_finite() || z_max <= z_min {
+            return schedule;
+        }
+
+        let min_h = self.config.min_layer_height_mm as f32;
+        let max_h = self.config.max_layer_height_mm as f32;
+        let nominal_h = self.config.nominal_layer_height_mm as f32;
+        let step = self.config.max_adjacent_step_mm as f32;
+        if !min_h.is_finite()
+            || min_h <= 0.0
+            || !max_h.is_finite()
+            || max_h < min_h
+            || !nominal_h.is_finite()
+            || nominal_h < min_h
+            || nominal_h > max_h
+            || !step.is_finite()
+            || step <= 0.0
+            || !(z_max - z_min).is_finite()
+            || z_min + max_h <= z_min
+        {
             return schedule;
         }
 
         let bin_size_mm = 0.20f32;
         let num_bins = (((z_max - z_min).max(0.0) / bin_size_mm) as usize + 3).max(1);
-        let mut bin_min_h = alloc::vec![self.config.max_layer_height_mm as f32; num_bins];
+        let mut bin_min_h = alloc::vec![max_h; num_bins];
         let mut bin_has_tri = alloc::vec![false; num_bins];
-
-        let min_h = self.config.min_layer_height_mm as f32;
-        let max_h = self.config.max_layer_height_mm as f32;
 
         for tri in triangles {
             let z_tri_min = (tri.z_min_um() as f32) * 0.001;
@@ -179,22 +210,29 @@ impl AdaptiveLayerPlanner {
         }
 
         let mut current_z = z_min;
-        let mut prev_h = self.config.nominal_layer_height_mm as f32;
-        let step = self.config.max_adjacent_step_mm as f32;
+        let mut prev_h = nominal_h;
 
         while current_z < z_max {
             let b = (((current_z - z_min).max(0.0) / bin_size_mm) as usize).min(num_bins - 1);
             let target_h = if bin_has_tri[b] {
                 bin_min_h[b]
             } else {
-                self.config.nominal_layer_height_mm as f32
+                nominal_h
             };
 
             let smoothed_h = target_h
                 .clamp(prev_h - step, prev_h + step)
                 .clamp(min_h, max_h);
+            let next_z = current_z + smoothed_h;
+            if !smoothed_h.is_finite()
+                || smoothed_h <= 0.0
+                || !next_z.is_finite()
+                || next_z <= current_z
+            {
+                return Vec::new();
+            }
 
-            current_z += smoothed_h;
+            current_z = next_z;
             schedule.push((current_z, smoothed_h));
             prev_h = smoothed_h;
         }
@@ -214,7 +252,8 @@ impl AdaptiveLayerPlanner {
             self.compute_adaptive_z_schedule_indexed(triangles, z_min, z_max)
         } else {
             let mut schedule = Vec::new();
-            if z_max <= z_min {
+            if !self.config_is_valid() || !z_min.is_finite() || !z_max.is_finite() || z_max <= z_min
+            {
                 return schedule;
             }
             let mut current_z = z_min as f64;
@@ -227,8 +266,23 @@ impl AdaptiveLayerPlanner {
                     self.config.min_layer_height_mm,
                     self.config.max_layer_height_mm,
                 );
-                current_z += smoothed_h;
-                schedule.push((current_z as f32, smoothed_h as f32));
+                let next_z = current_z + smoothed_h;
+                let next_z_f32 = next_z as f32;
+                let smoothed_h_f32 = smoothed_h as f32;
+                if !smoothed_h.is_finite()
+                    || smoothed_h <= 0.0
+                    || !next_z.is_finite()
+                    || next_z <= current_z
+                    || !next_z_f32.is_finite()
+                    || next_z_f32 <= current_z as f32
+                    || !smoothed_h_f32.is_finite()
+                    || smoothed_h_f32 <= 0.0
+                {
+                    return Vec::new();
+                }
+
+                current_z = next_z;
+                schedule.push((next_z_f32, smoothed_h_f32));
                 prev_h = smoothed_h;
             }
             schedule
@@ -244,7 +298,11 @@ impl AdaptiveLayerPlanner {
         z_max_mm: f64,
     ) -> Vec<LayerAllocation> {
         let mut layers = Vec::new();
-        if z_max_mm <= z_min_mm {
+        if !self.config_is_valid()
+            || !z_min_mm.is_finite()
+            || !z_max_mm.is_finite()
+            || z_max_mm <= z_min_mm
+        {
             return layers;
         }
 
@@ -275,8 +333,16 @@ impl AdaptiveLayerPlanner {
                     self.config.min_layer_height_mm,
                     self.config.max_layer_height_mm,
                 );
+                let next_z = current_z + smoothed_h;
+                if !smoothed_h.is_finite()
+                    || smoothed_h <= 0.0
+                    || !next_z.is_finite()
+                    || next_z <= current_z
+                {
+                    return Vec::new();
+                }
 
-                current_z += smoothed_h;
+                current_z = next_z;
                 layers.push(LayerAllocation {
                     layer_index: layer_idx,
                     z_mm: current_z,
@@ -490,5 +556,90 @@ mod tests_extra {
         for l in &layers {
             assert!(l.layer_height_mm <= p.config.max_layer_height_mm);
         }
+    }
+
+    #[test]
+    fn test_invalid_configs_return_empty_on_indexed_and_nonindexed_paths() {
+        let tri = make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]);
+        let indexed_tris = [tri; 70];
+        let mut configs = Vec::new();
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.1] {
+            let mut config = AdaptiveLayerConfig::new_default();
+            config.nozzle_diameter_mm = value;
+            configs.push(config);
+            let mut config = AdaptiveLayerConfig::new_default();
+            config.min_layer_height_mm = value;
+            configs.push(config);
+            let mut config = AdaptiveLayerConfig::new_default();
+            config.max_layer_height_mm = value;
+            configs.push(config);
+            let mut config = AdaptiveLayerConfig::new_default();
+            config.nominal_layer_height_mm = value;
+            configs.push(config);
+            let mut config = AdaptiveLayerConfig::new_default();
+            config.max_adjacent_step_mm = value;
+            configs.push(config);
+        }
+        let mut reversed = AdaptiveLayerConfig::new_default();
+        reversed.min_layer_height_mm = 0.30;
+        reversed.max_layer_height_mm = 0.20;
+        configs.push(reversed);
+        let mut nominal_below_min = AdaptiveLayerConfig::new_default();
+        nominal_below_min.nominal_layer_height_mm = 0.04;
+        configs.push(nominal_below_min);
+
+        for config in configs {
+            let p = AdaptiveLayerPlanner::new(config);
+            assert!(p.compute_adaptive_z_schedule(&[], 0.0, 1.0).is_empty());
+            assert!(p
+                .compute_adaptive_z_schedule(&indexed_tris, 0.0, 1.0)
+                .is_empty());
+            assert!(p.plan_adaptive_layers(&[], 0.0, 1.0).is_empty());
+            assert!(p.plan_adaptive_layers(&indexed_tris, 0.0, 1.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn test_nonfinite_bounds_return_empty_on_indexed_and_nonindexed_paths() {
+        let tri = make_tri([0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [5.0, 10.0, 1.0]);
+        let indexed_tris = [tri; 70];
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        for (z_min, z_max) in [
+            (f64::NAN, 1.0),
+            (0.0, f64::NAN),
+            (f64::NEG_INFINITY, 1.0),
+            (0.0, f64::INFINITY),
+        ] {
+            assert!(p
+                .compute_adaptive_z_schedule(&[], z_min as f32, z_max as f32)
+                .is_empty());
+            assert!(p
+                .compute_adaptive_z_schedule(&indexed_tris, z_min as f32, z_max as f32)
+                .is_empty());
+            assert!(p.plan_adaptive_layers(&[], z_min, z_max).is_empty());
+            assert!(p
+                .plan_adaptive_layers(&indexed_tris, z_min, z_max)
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn test_no_forward_progress_returns_empty() {
+        let mut config = AdaptiveLayerConfig::new_default();
+        config.min_layer_height_mm = 0.001;
+        config.max_layer_height_mm = 0.001;
+        config.nominal_layer_height_mm = 0.001;
+        let p = AdaptiveLayerPlanner::new(config);
+        let z_min = 16_777_216.0f32;
+        let z_max = z_min + 2.0;
+        assert!(p.compute_adaptive_z_schedule(&[], z_min, z_max).is_empty());
+        assert!(p
+            .compute_adaptive_z_schedule_indexed(&[], z_min, z_max)
+            .is_empty());
+
+        let p = AdaptiveLayerPlanner::new(AdaptiveLayerConfig::new_default());
+        assert!(p
+            .plan_adaptive_layers(&[], 1.0e308, 1.000_000_000_000_000_2e308)
+            .is_empty());
     }
 }

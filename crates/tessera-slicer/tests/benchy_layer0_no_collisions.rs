@@ -343,39 +343,48 @@ fn vir_file_layer0_zero_collisions() {
     let mut data = Vec::new();
     f.read_to_end(&mut data).expect("read benchy.vir");
     assert!(data.len() > 24 && &data[0..4] == b"VIRC");
+    assert_eq!(u16::from_le_bytes(data[6..8].try_into().unwrap()), 1);
 
     let layer_count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
     assert!(layer_count > 0);
 
-    // Layer 0 is at offset 24 (index 0)
+    // Layer 0 is the first VPB1 block after the layer table.
     let l_idx = u32::from_le_bytes(data[24..28].try_into().unwrap());
     let first_pkt = u32::from_le_bytes(data[28..32].try_into().unwrap()) as usize;
     let pkt_cnt = u32::from_le_bytes(data[32..36].try_into().unwrap()) as usize;
     assert_eq!(l_idx, 0);
+    assert_eq!(first_pkt, 0);
 
-    let packet_start_offset = 24 + layer_count * 32;
+    let block_offset = 24 + layer_count * 32;
+    assert_eq!(&data[block_offset..block_offset + 4], b"VPB1");
+    assert_eq!(
+        u32::from_le_bytes(data[block_offset + 4..block_offset + 8].try_into().unwrap()) as usize,
+        pkt_cnt
+    );
+    assert_eq!(
+        u32::from_le_bytes(data[block_offset + 8..block_offset + 12].try_into().unwrap()) as usize,
+        pkt_cnt * 108
+    );
+    let payload_offset = block_offset + 16;
+    assert!(payload_offset + pkt_cnt * 108 <= data.len());
     let mut segments = Vec::new();
 
     for p in 0..pkt_cnt {
-        let p_abs = first_pkt + p;
-        let p_off = packet_start_offset + p_abs * 132;
-        if p_off + 104 > data.len() {
-            break;
+        let mut packet = [0u8; 108];
+        for (byte_index, output) in packet.iter_mut().enumerate() {
+            *output = data[payload_offset + byte_index * pkt_cnt + p];
         }
 
         let mut cx = [0.0f32; 6];
         let mut cy = [0.0f32; 6];
         for k in 0..6 {
-            cx[k] =
-                f32::from_le_bytes(data[p_off + k * 4..p_off + (k + 1) * 4].try_into().unwrap());
+            cx[k] = f32::from_le_bytes(packet[k * 4..(k + 1) * 4].try_into().unwrap());
             cy[k] = f32::from_le_bytes(
-                data[p_off + 24 + k * 4..p_off + 24 + (k + 1) * 4]
-                    .try_into()
-                    .unwrap(),
+                packet[24 + k * 4..24 + (k + 1) * 4].try_into().unwrap(),
             );
         }
-        let area0 = f32::from_le_bytes(data[p_off + 72..p_off + 76].try_into().unwrap());
-        let role_code = data[p_off + 101];
+        let area0 = f32::from_le_bytes(packet[72..76].try_into().unwrap());
+        let role_code = packet[101];
 
         if area0 > 1e-6 && role_code != 0 {
             segments.push((
