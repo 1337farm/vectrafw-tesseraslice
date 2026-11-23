@@ -284,3 +284,24 @@ actual HTTP codec-2 cube result bit-compared with raw and VPB1. `cargo check
 --workspace --all-targets` and `tools/validate.sh` are green; guardian reports
 zero collisions/OOB and both headless smoke viewports report zero errors. No new
 dependency or host-only code entered firmware/`vectra-mcu` crates.
+
+## VPB1-only format and support-clearance closure (2026-11-22, CLAIM-907/909)
+
+The CLAIM-905/906 sections above are retained as historical candidate
+measurements, not as the current compatibility contract. Production commit
+`b9580a9` makes **VPB1 codec 1 the only accepted VIRC and stream packet
+encoding**. Raw codec 0, VPR1 codec 2, legacy hex/chord streams, negotiation,
+and alternate VIRC layouts are rejected. Strict arbitrary-payload/bit-pattern,
+corruption/truncation/trailing-data, empty-layer, random-access, and streaming
+regressions pass across Rust, viewer/server, standalone auditors, and the Lean
+layout contract.
+
+CLAIM-909 also closed the guardian blocker at the generating pass. Both
+organic-tree generators now always compute exact contour distance for support
+radius clamping; bounding-box rejection is confined to parity tests. Guardian
+rules were not weakened. The former 68 support/outer-wall collisions are now
+zero: final pre-push `tools/validate.sh` audited 211 layers and 77,235 packets
+with 0 critical collisions, 0 out-of-bounds moves, and 0 underextruded layers;
+the differential oracle reported 0 violations and both smoke viewports passed.
+`cargo check --workspace --all-targets` also passed. CLAIM-907 and CLAIM-909 have
+VERIFIED ledger addenda, and no firmware or `vectra-mcu` source was changed.
