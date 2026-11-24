@@ -1960,3 +1960,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-23
 **Author**: AUTO
 **Files**: crates/vectra-cli/src/ledger,crates/vectra-cli/src/main.rs,crates/vectra-cli/Cargo.toml,crates/vectra-cli/tests/ledger_cli.rs,docs/CLAIMS_CLI.md,docs/CLAIM_PROTOCOL.md
+
+### VERIFICATION: CLAIM-917 on 2026-11-23
+**Note**: VERIFIED + landed on origin/main (f892da4, 13 files: ledger/ 7 modules + tests/ledger_cli.rs + main.rs dispatch + sha2 dep + CLAIMS_CLI/CLAIM_PROTOCOL contract sections). Gates on landed tree: cargo test -p vectra-cli EXIT=0 (incl. 10 ledger_cli integration tests, real-CLI byte-identity test green); cargo check --workspace --all-targets EXIT=0; cargo build -p vectra-cli green (only pre-existing tessera-slicer warnings + mimalloc linker note); tools/validate.sh ALL GREEN (guardian 0/0, oracle 0 regressions, both smoke viewports PASS) incl. pre-push rerun. Rehearsal on real-ledger copy: compact 160 sections/160320 B (55.4%), verify-manifest OK, restore byte-identical round-trip, next-free-ID CLAIM-918 invariant held, claims_cli check/jcheck unchanged. status delegates to claims_cli (jupdate then verify) so valid-claim bytes identical by construction. No firmware/MCU contact; no unrelated files (CLAIM-914 commit 4319d9d landed independently, zero overlapping paths).
+**Verified**: true
