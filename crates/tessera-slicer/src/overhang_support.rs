@@ -13,6 +13,8 @@ use crate::ecs_world::{
 use crate::ingest_vault::{QuantizedTriangleMicron, StlTriangle};
 use crate::intent_solver::IntentVector;
 use crate::mesh_slicer::ClosedContour;
+use crate::zwave_safety::{is_zwave_overhang, HORIZON_CELLS};
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
@@ -20,6 +22,106 @@ use vectra_core::math::{cos_f32, sin_f32, sqrt_f32};
 /// Default critical overhang downward normal threshold: $\cos(180^\circ - 132^\circ) \approx -0.6691$
 /// (equivalent to $> 48^\circ$ from vertical, or $< 42^\circ$ from horizontal).
 pub const CRITICAL_OVERHANG_NZ_THRESHOLD: f32 = -0.669;
+
+/// One spatially continuous Z-Wave overhang observation (TODO_MASTER_750 [126]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZWaveOverhang {
+    pub layer_index: u32,
+    /// Gatekeeper-resolution 1 mm XY cell containing the persistent feature.
+    pub cell_xy: [usize; 2],
+    pub previous_nz: f32,
+    pub current_nz: f32,
+}
+
+/// Tracks downward-face continuity by XY feature cell across consecutive layers.
+///
+/// Candidate triangle slices have no stable array indices between layers, but
+/// their centroid cells are spatially stable. For each cell, retaining the
+/// minimum (most downward) active normal makes the classification conservative:
+/// one severe face is enough to mark the cell. A wave is emitted exactly when
+/// the same cell is active on adjacent layer indices and both retained normals
+/// satisfy [`is_zwave_overhang`]. Empty or skipped layers break continuity.
+pub struct ZWaveOverhangDetector {
+    previous_layer_index: Option<u32>,
+    previous_normals: BTreeMap<[usize; 2], f32>,
+}
+
+impl ZWaveOverhangDetector {
+    pub fn new() -> Self {
+        Self {
+            previous_layer_index: None,
+            previous_normals: BTreeMap::new(),
+        }
+    }
+
+    /// Observes all triangles intersecting `z_mm` and returns detections in
+    /// deterministic XY-cell order. `z_mm` is the actual allocation's cut
+    /// plane, so fixed and adaptive layer schedules use the same derivation.
+    pub fn observe_layer(
+        &mut self,
+        layer_index: u32,
+        z_mm: f64,
+        triangles: &[QuantizedTriangleMicron],
+    ) -> Vec<ZWaveOverhang> {
+        let mut current_normals = BTreeMap::<[usize; 2], f32>::new();
+        if z_mm.is_finite() && z_mm >= 0.0 {
+            let z_um = (z_mm * 1000.0) as u32;
+            for tri in triangles {
+                if tri.z_min_um() > z_um || tri.z_max_um() < z_um {
+                    continue;
+                }
+                let point = |v: [u16; 3]| {
+                    [
+                        v[0] as f32 * 0.004,
+                        v[1] as f32 * 0.004,
+                        v[2] as f32 * 0.004,
+                    ]
+                };
+                let p0 = point(tri.v0);
+                let p1 = point(tri.v1);
+                let p2 = point(tri.v2);
+                let nz = OverhangSupportPass::compute_triangle_normal_nz(p0, p1, p2);
+                let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+                let cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+                let cell = [
+                    (cx as usize).min(HORIZON_CELLS - 1),
+                    (cy as usize).min(HORIZON_CELLS - 1),
+                ];
+                current_normals
+                    .entry(cell)
+                    .and_modify(|seen| *seen = seen.min(nz))
+                    .or_insert(nz);
+            }
+        }
+
+        let consecutive =
+            self.previous_layer_index.and_then(|p| p.checked_add(1)) == Some(layer_index);
+        let mut waves = Vec::new();
+        if consecutive {
+            for (&cell_xy, &current_nz) in &current_normals {
+                if let Some(&previous_nz) = self.previous_normals.get(&cell_xy) {
+                    if is_zwave_overhang(previous_nz, current_nz) {
+                        waves.push(ZWaveOverhang {
+                            layer_index,
+                            cell_xy,
+                            previous_nz,
+                            current_nz,
+                        });
+                    }
+                }
+            }
+        }
+        self.previous_layer_index = Some(layer_index);
+        self.previous_normals = current_normals;
+        waves
+    }
+}
+
+impl Default for ZWaveOverhangDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Overhang Support Slicing Pass.
 #[derive(Clone, Copy, Debug)]
@@ -657,5 +759,55 @@ mod tests {
             );
         assert_eq!(spawned, 1);
         assert_seed_branch_clears_square(world.beads.values().next().unwrap());
+    }
+
+    fn continuous_downward_triangle() -> QuantizedTriangleMicron {
+        // cross((0,1,1), (1,0,0)) = (0,1,-1), hence nz=-1/sqrt(2)
+        // and the feature intersects both the z=0.2 and z=0.4 planes.
+        QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 0.0],
+            [10.0, 11.0, 1.0],
+            [11.0, 10.0, 0.0],
+            0,
+        )
+    }
+
+    #[test]
+    fn zwave_detector_tracks_xy_continuity_across_candidate_slices() {
+        // Derivation: for spatial cell c, W_L(c) = A_L(c) && A_{L-1}(c)
+        // && nz_{L-1}(c)<T && nz_L(c)<T, where A means at least one
+        // triangle in c intersects that layer's cut plane. Indexing by XY,
+        // rather than a candidate-slice offset, keeps c stable when the CLI's
+        // candidate range changes between L-1 and L.
+        let triangle = continuous_downward_triangle();
+        let inactive = QuantizedTriangleMicron::from_mm(
+            [30.0, 30.0, 5.0],
+            [30.0, 31.0, 5.0],
+            [31.0, 30.0, 5.0],
+            0,
+        );
+        let mut detector = ZWaveOverhangDetector::new();
+        assert!(detector.observe_layer(0, 0.2, &[inactive, triangle]).is_empty());
+        let waves = detector.observe_layer(1, 0.4, core::slice::from_ref(&triangle));
+        assert_eq!(waves.len(), 1);
+        assert_eq!(waves[0].layer_index, 1);
+        assert_eq!(waves[0].cell_xy, [10, 10]);
+        assert!(waves[0].previous_nz < CRITICAL_OVERHANG_NZ_THRESHOLD);
+        assert!(waves[0].current_nz < CRITICAL_OVERHANG_NZ_THRESHOLD);
+    }
+
+    #[test]
+    fn zwave_detector_resets_after_empty_or_nonconsecutive_layers() {
+        let triangle = continuous_downward_triangle();
+        let mut detector = ZWaveOverhangDetector::new();
+        assert!(detector.observe_layer(0, 0.2, &[triangle]).is_empty());
+        assert!(detector.observe_layer(2, 0.6, &[triangle]).is_empty());
+        assert_eq!(detector.observe_layer(3, 0.8, &[triangle]).len(), 1);
+        assert!(detector.observe_layer(4, 1.0, &[]).is_empty());
+        assert!(detector.observe_layer(5, 1.0, &[triangle]).is_empty());
+        assert!(detector.observe_layer(6, f64::NAN, &[triangle]).is_empty());
+        assert!(detector.observe_layer(7, 1.0, &[triangle]).is_empty());
+        assert!(detector.observe_layer(8, -0.2, &[triangle]).is_empty());
+        assert!(detector.observe_layer(9, 1.0, &[triangle]).is_empty());
     }
 }

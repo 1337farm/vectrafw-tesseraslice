@@ -2,7 +2,7 @@
 
 **Purpose**: Centralized work tracking for team members who don't communicate regularly.  
 **Last Updated**: 2026-11-23
-**Status**: Production batch `b9580a9` delivered; CLAIM-907/909 verified; guardian collisions cleared; stale Blocked/Next blockers refreshed (CLAIM-912)
+**Status**: CLAIM-913 Z-Wave observe-only diagnostics verified and delivered; workspace/tests/validation green; Benchy byte-identity preserved
 
 ---
 
@@ -10,6 +10,7 @@
 
 | ID | Component | Description | Files Modified | Status | Owner | Date |
 |----|-----------|-------------|----------------|--------|-------|------|
+| **CLAIM-913** | Z-Wave detection + horizon validator | TODO [126]/[128]: spatially continuous 1 mm XY overhang diagnostics, brick schedule checks, and transactional final-packet travel/nozzle audits on both emission paths. Gatekeeper 0.5 mm/±2-cell parity; zero-area and non-positive-E packets do not deposit into the shadow horizon. Observe-only: Benchy MD5 `20a9bb6f5e3ca65ef524802bb6c54d60` unchanged. Full affected suites, workspace all-targets check, cube/overhang audits, and `tools/validate.sh` ALL GREEN. | `overhang_support.rs`, `zwave_safety.rs`, `pipeline.rs` | ✅ VERIFIED + LANDED | AUTO | 2026-11-23 |
 | **CLAIM-909** | Support/outer-wall collisions | Both organic-tree generators now always use exact contour distance for radius clamping; bbox rejection is test-only parity logic. The former 68 guardian collisions are fixed at generation without weakening guardian checks: 211 layers/77,235 packets, 0 collisions/OOB; regression tests 3/3 and final validation ALL GREEN. Landed in production `b9580a9`. | `overhang_support.rs`, `pipeline.rs`, `benchy_layer0_no_collisions.rs` | ✅ VERIFIED + LANDED | AUTO | 2026-11-22 |
 | **CLAIM-907** | VPB1-only packet format | Removed raw/VPR1 VIRC codecs, hex/chord streams, negotiation, and fixed-stride audit reads. Strict VPB1 file/stream/viewer/server/Lean contracts, bounded 2×4 KiB writer/Rust heap accounting, and empty-layer/corruption/random-access regressions pass. Workspace all-targets check and final pre-push validation ALL GREEN; landed in production `b9580a9`, verification `ae1f80c`. | `tessera-export`, `vectra-cli`, `tessera-slicer/src/lowmem.rs`, `viewer/main.js`, `tools/serve.py`, `tools/vpb1.rs`, standalone auditors, Lean export contracts | ✅ VERIFIED + LANDED | AUTO | 2026-11-22 |
 | **CLAIM-906** | RLE packets + generation hot paths | Optional VPR1 bounded-RLE planes with strict Rust/viewer/Python decode; table CRC-32C and exact sanitizer hoists. Benchy `.vir` −47.693%, JSONL −47.563%, generation −1.840% vs VPB1; gzip JSONL +0.584% (VPB1 preferred there). 77,306 packet bits identical; all required gates green. | `tessera-export`, `vectra-core`, `vectra-cli`, `pipeline.rs`, `viewer/main.js`, `tools/serve.py` | ✅ VERIFIED | AUTO | 2026-11-21 |
@@ -32,9 +33,9 @@
 | **ADV-03** | Adaptive Width Application | `effective_width_for_role()` applies per-geometry widths | `pipeline.rs` | ✅ DONE | - | 2026-10-31 |
 | **ADV-04** | Flow-Limited Feedrate | 14 mm³/s limit auto-reduces speed for infill/skin/bridge (exempts perimeters) | `pipeline.rs` | ✅ DONE | - | 2026-10-31 |
 | **ADV-05** | Brick Layer Z-Order | Topological sort with Z-elevation tie-breaker handles cross-layer ordering | `pipeline.rs`, `ecs_world.rs` | ✅ DONE | - | 2026-10-31 |
-| **ZWAV-01** | Z-Wave Overhang Detection | Wave-based overhang classification tracking Z-gradient continuity; Z-monotonic brick scheduling | `overhang_support.rs`, `tessera_vfa_and_brick.rs` | 📋 BACKLOG | - | 2026-10-31 |
-| **ZWAV-02** | Half-Layer Brick Pass Executor | True 0.5h compensation for partial gaps; runs AFTER all full layers | `pipeline.rs`, `tessera_vfa_and_brick.rs` | 📋 BACKLOG | - | 2026-10-31 |
-| **ZWAV-03** | ZWaveOverhangValidator | Cross-references brick schedule with gatekeeper's printed_z_horizon_mm | `pipeline.rs`, `gatekeeper.rs` | 📋 BACKLOG | - | 2026-10-31 |
+| **ZWAV-01** | Z-Wave Overhang Detection | CLAIM-913 landed observe-only 1 mm XY centroid-cell continuity across consecutive layers and actual cut planes; empty/skipped layers reset tracking. Existing Z-monotonic schedule is checked without changing geometry or supports. | `overhang_support.rs`, `zwave_safety.rs`, `pipeline.rs` | ✅ VERIFIED + LANDED | AUTO | 2026-11-23 |
+| **ZWAV-02** | Half-Layer Brick Pass Executor | CLAIM-911 landed `HalfLayerBrickPass` terminal-top/straddle execution and generalized 0.5h gap planning on the shared safety derivation. Production top-layer routing is MD5-identical; general non-uniform-gap feed remains future work. | `brick_stack_plugin.rs`, `zwave_safety.rs`, `pipeline.rs` | ✅ VERIFIED + LANDED | AUTO | 2026-11-23 |
+| **ZWAV-03** | ZWaveOverhangValidator | CLAIM-913 landed transactional shadow-horizon schedule and final-packet audits on both emission paths, with gatekeeper sampling/nozzle-cone parity and zero-flow suppression. Diagnostics only; downstream enforcement and packet bytes unchanged. | `zwave_safety.rs`, `pipeline.rs` | ✅ VERIFIED + LANDED | AUTO | 2026-11-23 |
 | **PRNT-01** | Print Order Matrix Enforcement | 12-phase island-major print order enforced by emission loop; verified all role tags map to correct phases | `pipeline.rs`, `adhesion.rs`, `cooling_fins.rs`, `purge_ooze.rs` | ✅ DONE | - | 2026-10-31 |
 | **PRNT-02** | Layer 0 Print Sequence Verification | Purge (phase 0) → Skirt (1) → Raft (2) → Brim (3) → Fins (4) → Perimeters (5) → Bridge (6) → Infill (7) → Skin (8) → Top (9) → Ironing (10) → Support (11) | `pipeline.rs` emission loop (lines 2013-2036) | ✅ DONE | - | 2026-10-31 |
 | **VISU-01** | Visualizer BufferAttribute Fix | Fixed Three.js error "Cannot read properties of undefined (reading 'BYTES_PER_ELEMENT')" by removing duplicate declarations and adding defensive initialization checks | `viewer/bead_material.js` | ✅ DONE | - | 2026-10-31 |

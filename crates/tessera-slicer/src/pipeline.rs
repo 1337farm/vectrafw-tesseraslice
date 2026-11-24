@@ -38,7 +38,7 @@ use crate::mesh_slicer::{
     chain_segments_into_polygons, encode_bead_to_vectra_ir_splines, intersect_triangle_at_z,
     stitch_segments_topological_fixed_point, ActiveSweepPlaneHorizon, PolygonContour2D,
 };
-use crate::overhang_support::OverhangSupportPass;
+use crate::overhang_support::{OverhangSupportPass, ZWaveOverhang, ZWaveOverhangDetector};
 use crate::plugin_hooks::{HookExecutionContext, SlicerHookStage, SlicerPluginManager};
 use crate::polygon_clipper::{
     generate_multiwall_perimeters, generate_multiwall_perimeters_around_hole_with_outset,
@@ -50,6 +50,7 @@ use crate::seam_placement::{select_seam_index, SeamPolicy};
 use crate::solid_layers::{combine_skin_and_sparse_infill, SolidLayersConfig, SolidLayersPass};
 use crate::travel_planner::{TravelPlanner, TravelPlannerConfig};
 use crate::variable_width::VariableWidthWallPass;
+use crate::zwave_safety::{SafetyViolationType, ZWaveOverhangValidator};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -1543,6 +1544,15 @@ pub struct TesseraStreamingPipeline {
     /// Beads emitted on the most recent layer; equals `last_layer_grouped_beads`
     /// (conservation, Lean §19 `schedule_complete`).
     pub last_layer_emitted_beads: usize,
+    zwave_overhang_detector: ZWaveOverhangDetector,
+    /// Persistent pre-emission shadow of the gatekeeper's printed-Z horizon.
+    pub zwave_overhang_validator: ZWaveOverhangValidator,
+    /// Spatially continuous overhang cells detected on the most recent layer.
+    pub last_layer_zwave_overhangs: Vec<ZWaveOverhang>,
+    /// Schedule/travel/nozzle violations found before the most recent emission.
+    /// Diagnostics do not rewrite packets; the downstream gatekeeper remains
+    /// the enforcement point for a flagged toolpath.
+    pub last_zwave_safety_violations: Vec<SafetyViolationType>,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -1575,6 +1585,24 @@ impl TesseraStreamingPipeline {
             last_ordered_layer_beads: Vec::new(),
             last_layer_grouped_beads: 0,
             last_layer_emitted_beads: 0,
+            zwave_overhang_detector: ZWaveOverhangDetector::new(),
+            zwave_overhang_validator: ZWaveOverhangValidator::new(),
+            last_layer_zwave_overhangs: Vec::new(),
+            last_zwave_safety_violations: Vec::new(),
+        }
+    }
+
+    /// Runs the final Z-Wave audit without changing packet bytes or emission
+    /// order. `validate_layer_packets` commits its shadow horizon only when the
+    /// complete layer passes; any violation remains available to the caller.
+    /// On failure the last accepted shadow is retained, matching downstream
+    /// gatekeeper rejection rather than simulating execution of a rejected move.
+    fn audit_zwave_packets_before_emission(&mut self, packets: &[VectraIrQuinticSplinePacket]) {
+        if let Err(violation) = self
+            .zwave_overhang_validator
+            .validate_layer_packets(packets)
+        {
+            self.last_zwave_safety_violations.push(violation);
         }
     }
 
@@ -1888,6 +1916,8 @@ impl TesseraStreamingPipeline {
         layer_index: u32,
         feedrate_mm_s: f32,
     ) -> Vec<VectraIrQuinticSplinePacket> {
+        self.last_layer_zwave_overhangs.clear();
+        self.last_zwave_safety_violations.clear();
         if self.profile.enable_brick_stacking {
             BrickStackPerimeterPass::with_layer(self.profile.brick_stagger_ratio, layer_index)
                 .run_pass(&mut self.world);
@@ -2009,6 +2039,7 @@ impl TesseraStreamingPipeline {
             self.world.advance_sliding_window(new_base);
         }
 
+        self.audit_zwave_packets_before_emission(&packets);
         packets
     }
 
@@ -2365,6 +2396,8 @@ impl TesseraStreamingPipeline {
         above_stack_slices: Option<&[&'a [PolygonContour2D]]>,
         below_stack_slices: Option<&[&'a [PolygonContour2D]]>,
     ) -> Vec<VectraIrQuinticSplinePacket> {
+        self.last_layer_zwave_overhangs.clear();
+        self.last_zwave_safety_violations.clear();
         let LayerInfillSpec {
             pattern: infill_pattern,
             density: infill_density,
@@ -2383,6 +2416,9 @@ impl TesseraStreamingPipeline {
             let h_mm = self.profile.layer_height_mm as f64;
             (h_mm, (layer_index as f64 + 1.0) * h_mm)
         };
+        self.last_layer_zwave_overhangs =
+            self.zwave_overhang_detector
+                .observe_layer(layer_index, z_mm, triangles);
         self.fallback_lookahead_used = false;
         let mut ctx = HookExecutionContext::new(
             layer_index,
@@ -2635,6 +2671,12 @@ impl TesseraStreamingPipeline {
             } else {
                 0
             };
+            if let Err(violation) = self
+                .zwave_overhang_validator
+                .validate_brick_schedule(&brick_schedule[..num_brick_specs])
+            {
+                self.last_zwave_safety_violations.push(violation);
+            }
 
             let rings: Vec<(usize, PolygonContour2D)> = if is_hole {
                 perimeters.into_iter().enumerate().collect()
@@ -4038,6 +4080,7 @@ impl TesseraStreamingPipeline {
         }
 
         Self::sanitize_layer_packets_against_collisions(&mut packets);
+        self.audit_zwave_packets_before_emission(&packets);
 
         packets
     }
@@ -5434,6 +5477,107 @@ mod tests {
             },
         );
         assert!(!pkts.is_empty());
+    }
+
+    #[test]
+    fn test_zwave_detection_is_wired_across_production_layers() {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[5.0, 5.0], [20.0, 5.0], [20.0, 20.0], [5.0, 20.0]],
+            signed_area_mm2: 225.0,
+        };
+        let triangle = QuantizedTriangleMicron::from_mm(
+            [10.0, 10.0, 0.0],
+            [10.0, 11.0, 1.0],
+            [11.0, 10.0, 0.0],
+            0,
+        );
+        let spec = LayerInfillSpec {
+            pattern: InfillPatternKind::Grid,
+            density: 0.20,
+            feedrate_mm_s: 120.0,
+        };
+        let first = pipe.execute_full_layer_with_infill_and_supports(
+            &[square.clone()],
+            &[triangle],
+            0,
+            10,
+            spec,
+        );
+        assert!(!first.is_empty());
+        assert!(pipe.last_layer_zwave_overhangs.is_empty());
+        let second = pipe.execute_full_layer_with_infill_and_supports(
+            &[square],
+            &[triangle],
+            1,
+            10,
+            spec,
+        );
+        assert!(!second.is_empty());
+        assert_eq!(pipe.last_layer_zwave_overhangs.len(), 1);
+        assert_eq!(pipe.last_layer_zwave_overhangs[0].layer_index, 1);
+    }
+
+    #[test]
+    fn test_zwave_validator_flags_unsafe_layer_before_emission_without_rewriting_it() {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let square = PolygonContour2D {
+            vertices: vec![[50.0, 50.0], [100.0, 50.0], [100.0, 100.0], [50.0, 100.0]],
+            signed_area_mm2: 2500.0,
+        };
+        let spec = LayerInfillSpec {
+            pattern: InfillPatternKind::Grid,
+            density: 0.20,
+            feedrate_mm_s: 120.0,
+        };
+        assert!(!pipe
+            .execute_full_layer_with_infill_and_supports(
+                &[square.clone()],
+                &[],
+                0,
+                10,
+                spec,
+            )
+            .is_empty());
+        for column in pipe
+            .zwave_overhang_validator
+            .printed_z_horizon_mm_mut()
+            .iter_mut()
+        {
+            column.fill(5.0);
+        }
+        let packets = pipe.execute_full_layer_with_infill_and_supports(
+            &[square.clone()],
+            &[],
+            1,
+            10,
+            spec,
+        );
+        let mut expected = TesseraStreamingPipeline::new(
+            IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5),
+            215.0,
+        );
+        assert!(!expected
+            .execute_full_layer_with_infill_and_supports(&[square.clone()], &[], 0, 10, spec)
+            .is_empty());
+        let expected_packets = expected.execute_full_layer_with_infill_and_supports(
+            &[square],
+            &[],
+            1,
+            10,
+            spec,
+        );
+        assert_eq!(packets, expected_packets);
+        assert!(!pipe.last_ordered_layer_beads.is_empty());
+        assert!(pipe
+            .last_zwave_safety_violations
+            .iter()
+            .any(|v| matches!(
+                v,
+                crate::zwave_safety::SafetyViolationType::XYPotentialCollision { .. }
+            )));
     }
 
     #[test]
