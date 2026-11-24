@@ -1948,3 +1948,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-23
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/brick_stack_plugin.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/zwave_safety.rs,docs/development/TODO_MASTER_750.md,WORK_LOG.md
+
+### CLAIM-916: host(slicer): hardware-gate Z-Wave nozzle-clearance packet enforcement
+**Status**: CLAIMED
+**Date**: 2026-11-23
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/overhang_support.rs,crates/tessera-slicer/src/zwave_safety.rs,crates/tessera-slicer/src/pipeline.rs,crates/vectra-safety/src/lib.rs,crates/vectra-host/src/lib.rs,WORK_LOG.md
