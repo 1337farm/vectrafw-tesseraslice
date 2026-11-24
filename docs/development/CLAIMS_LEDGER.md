@@ -1954,3 +1954,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-23
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/overhang_support.rs,crates/tessera-slicer/src/zwave_safety.rs,crates/tessera-slicer/src/pipeline.rs,crates/vectra-safety/src/lib.rs,crates/vectra-host/src/lib.rs,WORK_LOG.md
+
+### CLAIM-917: host(cli): add vectra-cli ledger audit/clean/organize/compact/status/restore workflow with hash-verified archive
+**Status**: CLAIMED
+**Date**: 2026-11-23
+**Author**: AUTO
+**Files**: crates/vectra-cli/src/ledger,crates/vectra-cli/src/main.rs,crates/vectra-cli/Cargo.toml,crates/vectra-cli/tests/ledger_cli.rs,docs/CLAIMS_CLI.md,docs/CLAIM_PROTOCOL.md
