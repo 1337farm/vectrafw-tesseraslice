@@ -1942,3 +1942,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-23
 **Author**: AUTO
 **Files**: WORK_LOG.md,docs/README.md,docs/development/WORK_LOG.md,docs/development/FEATURE_WORK_LEDGER.md,docs/development/LEDGER_CLEANUP_PLAN.md,docs/development/TODO.md,docs/development/TODO_MASTER_750.md,docs/development/ROADMAP.md
+
+### CLAIM-915: host(slicer): feed measured non-uniform gaps into HalfLayerBrickPass
+**Status**: CLAIMED
+**Date**: 2026-11-23
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/brick_stack_plugin.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/zwave_safety.rs,docs/development/TODO_MASTER_750.md,WORK_LOG.md
