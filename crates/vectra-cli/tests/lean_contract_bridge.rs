@@ -587,7 +587,7 @@ fn collision_box_mesh(
         [x_lo, y_hi, z_hi],
     ];
     let mut tris = Vec::new();
-    let mut push =
+    let push =
         |a: [f64; 3], b: [f64; 3], c: [f64; 3], out: &mut Vec<QuantizedTriangleMicron>| {
             let q = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
             out.push(QuantizedTriangleMicron::from_mm(q(a), q(b), q(c), 0));

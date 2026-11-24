@@ -1126,6 +1126,7 @@ fn generating_pass_role_exempt(role_tag: &str) -> bool {
 }
 
 /// Pure predicate: `true` when the bead may be spawned.
+#[cfg(test)]
 fn bead_inside_solid(
     bead: &ExtrusionBeadComponent,
     contours: &[PolygonContour2D],
@@ -1553,6 +1554,18 @@ pub struct TesseraStreamingPipeline {
     /// Diagnostics do not rewrite packets; the downstream gatekeeper remains
     /// the enforcement point for a flagged toolpath.
     pub last_zwave_safety_violations: Vec<SafetyViolationType>,
+    /// Print time for the most recent layer in seconds, derived from the
+    /// packet stream's `duration_ticks` (includes per-bead speeds, VFA
+    /// notches, overhang tiers, flow limits, and min-layer-time enforcement).
+    /// This is the hardware-accurate time the firmware will execute.
+    pub last_layer_print_time_s: f32,
+    /// Filament consumed on the most recent layer in mm, computed as the
+    /// delta of `cumulative_extruder_mm` across this layer's encode pass.
+    pub last_layer_filament_mm: f32,
+    /// Cumulative travel time across all layers in seconds. Travel moves
+    /// are not encoded in `.vir` packets, so this is tracked separately
+    /// from the packet durations.
+    pub cumulative_travel_time_s: f64,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -1589,6 +1602,9 @@ impl TesseraStreamingPipeline {
             zwave_overhang_validator: ZWaveOverhangValidator::new(),
             last_layer_zwave_overhangs: Vec::new(),
             last_zwave_safety_violations: Vec::new(),
+            last_layer_print_time_s: 0.0,
+            last_layer_filament_mm: 0.0,
+            cumulative_travel_time_s: 0.0,
         }
     }
 
@@ -3848,6 +3864,9 @@ impl TesseraStreamingPipeline {
 
         let mut packets = Vec::new();
         self.last_ordered_layer_beads.clear();
+        // Capture the extruder position before this layer's encode pass so we
+        // can compute the per-layer filament delta after encoding.
+        let extruder_before_layer = self.cumulative_extruder_mm;
         // Island-major schedule (island_schedule.rs; Lean §19 `schedule_complete`,
         // `layer0_global_prewall_drain`, `island_major_changes_le_islands`). Groups hold
         // EntityIds only; bead geometry is cloned once, and only when the travel planner
@@ -3923,6 +3942,7 @@ impl TesseraStreamingPipeline {
                     .collect();
                 let report =
                     planner.plan_layer_travel_owned_from(group, contours, self.last_layer_exit_xy);
+                self.cumulative_travel_time_s += report.travel_time_s;
                 for bead in report.ordered_beads {
                     if let Some(last_v) = bead.vertices.last() {
                         self.last_layer_exit_xy = Some([last_v.x, last_v.y]);
@@ -4019,6 +4039,17 @@ impl TesseraStreamingPipeline {
                 }
             }
         }
+
+        // Record hardware-accurate per-layer totals from the final packet
+        // stream. These reflect per-bead speeds, VFA notches, overhang tiers,
+        // flow limits, and min-layer-time enforcement — exactly what the
+        // firmware will execute. The bbox clamp and collision sanitizer below
+        // only modify packet geometry (sub-micron), not duration_ticks.
+        self.last_layer_print_time_s = packets
+            .iter()
+            .map(|p| p.duration_ticks as f32 * crate::mesh_slicer::CONTROL_TICK_SEC)
+            .sum();
+        self.last_layer_filament_mm = self.cumulative_extruder_mm - extruder_before_layer;
 
         self.previous_contours = Some(contours.to_vec());
 
@@ -6715,7 +6746,6 @@ mod tests {
     /// Includes a 2-vertex degenerate contour (distance edges stored with
     /// `counted = false`, no parity) and far-away points that force the
     /// pad-doubling loop of `exact_min_dist_sq` to full span.
-    #[test]
     /// CLAIM-331: the incremental hole-gate cache (base `from_id = 0`, then
     /// `from_id = next_id()` after each simulated island spawn) must equal the
     /// one-shot live filter of `world.perimeters` at every step — same
@@ -7316,5 +7346,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Pins that `last_layer_print_time_s` equals the sum of the layer's
+    /// packet `duration_ticks × CONTROL_TICK_SEC`, and that
+    /// `last_layer_filament_mm` equals the delta in `cumulative_extruder_mm`.
+    #[test]
+    fn test_layer_print_time_and_filament_match_packet_stream() {
+        let mut pipe =
+            TesseraStreamingPipeline::new(IntentVector::new(0.5, 0.5, 0.5, 0.5, 0.5), 215.0);
+        let contours = vec![ccw_rect(0.0, 0.0, 20.0, 20.0)];
+        let extruder_before = pipe.cumulative_extruder_mm;
+        let packets = pipe.execute_full_layer_with_infill_and_supports(
+            &contours,
+            &[],
+            0,
+            10,
+            LayerInfillSpec {
+                pattern: InfillPatternKind::Grid,
+                density: 0.20,
+                feedrate_mm_s: 120.0,
+            },
+        );
+        // Verify print time matches packet durations
+        let expected_time: f32 = packets
+            .iter()
+            .map(|p| p.duration_ticks as f32 * crate::mesh_slicer::CONTROL_TICK_SEC)
+            .sum();
+        assert!(
+            (pipe.last_layer_print_time_s - expected_time).abs() < 1e-4,
+            "last_layer_print_time_s={} must equal sum(duration_ticks * 250µs)={}",
+            pipe.last_layer_print_time_s,
+            expected_time,
+        );
+        // Verify filament matches cumulative_extruder_mm delta
+        let expected_filament = pipe.cumulative_extruder_mm - extruder_before;
+        assert!(
+            (pipe.last_layer_filament_mm - expected_filament).abs() < 1e-3,
+            "last_layer_filament_mm={} must equal cumulative_extruder_mm delta={}",
+            pipe.last_layer_filament_mm,
+            expected_filament,
+        );
+        // Both must be positive for a non-empty layer
+        assert!(pipe.last_layer_print_time_s > 0.0, "print time must be positive");
+        assert!(pipe.last_layer_filament_mm > 0.0, "filament must be positive");
     }
 }

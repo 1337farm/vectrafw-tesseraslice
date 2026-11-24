@@ -2176,11 +2176,11 @@ mod claim337_ref {
     }
 }
 
+#[cfg(test)]
 mod tests_extra {
-    use super::*;
     use alloc::vec;
-
     use crate::mesh_slicer::PolygonContour2D;
+    use super::{BridgeConfig, BridgingPass};
 
     #[test]
     fn test_default() {

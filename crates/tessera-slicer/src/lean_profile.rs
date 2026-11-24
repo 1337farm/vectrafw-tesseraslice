@@ -55,8 +55,6 @@ pub enum Stage {
     Stitch,
     /// Front end: `precompute_overhang_centroids` (support seeds over the whole mesh).
     SupportSeeds,
-    /// Front end: per-layer `PrintEstimator::estimate_beads`.
-    Estimate,
     /// Front end: per-layer `.vir` container write.
     Export,
     /// Per-layer overhang support generation (organic tree branches).
@@ -110,7 +108,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every bucket, in table order.
-    pub const ALL: [Stage; 36] = [
+    pub const ALL: [Stage; 35] = [
         Self::Nesting,
         Self::Adhesion,
         Self::Walls,
@@ -124,7 +122,6 @@ impl Stage {
         Self::MeshSlice,
         Self::Stitch,
         Self::SupportSeeds,
-        Self::Estimate,
         Self::Export,
         Self::Support,
         Self::PrintOrder,
@@ -190,7 +187,6 @@ impl Stage {
             Self::MeshSlice => "mesh plane slice",
             Self::Stitch => "contour stitching",
             Self::SupportSeeds => "support seeds",
-            Self::Estimate => "print estimate",
             Self::Export => "vir layer write",
             Self::Support => "support generation",
             Self::PrintOrder => "entity scan + DAG order",

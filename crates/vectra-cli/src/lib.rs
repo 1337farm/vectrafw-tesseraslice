@@ -1248,7 +1248,6 @@ where
     let mut vir_layers = Vec::with_capacity(total_layers as usize);
     let mut cumulative_time_us = 0u64;
 
-    let estimator = tessera_export::PrintEstimator::new();
     // Perf log run boundary: clears the stage table and remembers the label for
     // the artifact. No-op (and no cost) in ship builds.
     begin_run("slice");
@@ -1434,11 +1433,12 @@ where
             z_mm: z_layer,
             beads: layer_beads_for_this_layer,
         };
-        let layer_est = stage(Stage::Estimate, || {
-            estimator.estimate_beads(core::slice::from_ref(&current_layer))
-        });
-        total_time_s += layer_est.total_time_s;
-        total_filament_mm += layer_est.filament_length_mm;
+        // Hardware-accurate per-layer totals from the packet stream.
+        // Print time reflects per-bead speeds, VFA notches, overhang tiers,
+        // flow limits, and min-layer-time enforcement — exactly what the
+        // firmware will execute. Filament is the delta in cumulative_extruder_mm.
+        total_time_s += pipeline.last_layer_print_time_s as f64;
+        total_filament_mm += pipeline.last_layer_filament_mm as f64;
 
         // Bounded sample by default (first 16 layers + last printable layer) to keep
         // memory flat on huge prints. Audit tools set VECTRA_FULL_LAYER_BEADS=1 to get
@@ -1471,7 +1471,7 @@ where
             let packets_b64 = base64_encode(&tessera_export::encode_packet_block(&layer_packets));
             let layer_event = format!(
                 "{{\"event\":\"layer\",\"layer\":{},\"total_layers\":{},\"z\":{:.3},\"duration_s\":{:.2},\"cumulative_time_s\":{:.2},\"filament_mm\":{:.2},\"packet_encoding\":\"vir-plane-v1\",\"packets_b64\":\"{}\"}}\n",
-                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, layer_est.filament_length_mm, packets_b64
+                layer_idx, total_layers, z_layer, layer_duration_us as f64 / 1_000_000.0, cumulative_time_us as f64 / 1_000_000.0, pipeline.last_layer_filament_mm as f64, packets_b64
             );
             cb(&layer_event);
         }
@@ -1517,6 +1517,14 @@ where
         w.finish()?;
     }
 
+    // Add travel time (not encoded in .vir packets, tracked separately by the
+    // pipeline's travel planner) to the total.
+    total_time_s += pipeline.cumulative_travel_time_s;
+
+    // total_time_s and total_filament_mm are authoritative (from packet
+    // durations + travel planner + cumulative_extruder_mm). The estimator
+    // now only does unit conversion: length → volume → mass → cost.
+    let estimator = tessera_export::PrintEstimator::new();
     let estimate = estimator.estimate_from_totals(total_time_s, total_filament_mm, total_layers);
 
     Ok(SliceJobReport {
@@ -2998,6 +3006,21 @@ mod tests {
         assert!(!indexed.is_empty());
         assert!(report.estimate.total_time_s > 0.0);
         assert!(report.estimate.filament_length_mm > 0.0);
+
+        // The estimate's time must equal the sum of all packet durations
+        // (which is what the firmware executes) plus travel time.
+        // Since travel time is non-negative, total_time_s >= packet_time.
+        let packet_time: f64 = report
+            .spline_packets
+            .iter()
+            .map(|p| p.duration_ticks as f64 * 0.000_250)
+            .sum();
+        assert!(
+            report.estimate.total_time_s >= packet_time,
+            "total_time_s={} must be >= packet_time={} (travel time is additive)",
+            report.estimate.total_time_s,
+            packet_time,
+        );
 
         // Verify that VirReader can open the indexed container and seek layer
         let vir_reader =

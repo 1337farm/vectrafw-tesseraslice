@@ -19,4 +19,3 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "rustls-tls-webpki-roots"], default-features = false }
 sqlx = { version = "0.7", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "tls-rustls"] }
-notify = "6.0"

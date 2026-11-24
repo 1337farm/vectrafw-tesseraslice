@@ -40,6 +40,10 @@ pub struct TravelPlanReport {
     pub total_zhops: usize,
     pub ordered_beads: Vec<ExtrusionBeadComponent>,
     pub travel_moves: Vec<TravelMove>,
+    /// Estimated travel time in seconds, computed from travel move distances
+    /// and their individual feedrates. Includes retract/unretract, wipe, and
+    /// Z-hop moves.
+    pub travel_time_s: f64,
 }
 
 /// Configuration settings governing the travel optimization and retraction engine.
@@ -514,6 +518,21 @@ impl TravelPlanner {
             });
         }
 
+        let travel_time_s: f64 = travel_moves
+            .iter()
+            .map(|m| {
+                let dx = m.to[0] - m.from[0];
+                let dy = m.to[1] - m.from[1];
+                let dz = m.to[2] - m.from[2];
+                let dist = sqrt_f64(dx * dx + dy * dy + dz * dz);
+                if m.feedrate_mm_s > 0.1 {
+                    dist / m.feedrate_mm_s as f64
+                } else {
+                    0.0
+                }
+            })
+            .sum();
+
         TravelPlanReport {
             initial_travel_length_mm: initial_travel,
             optimized_travel_length_mm: optimized_travel,
@@ -522,6 +541,7 @@ impl TravelPlanner {
             total_zhops,
             ordered_beads: optimized,
             travel_moves,
+            travel_time_s,
         }
     }
 }

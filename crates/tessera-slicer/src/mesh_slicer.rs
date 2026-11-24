@@ -373,6 +373,7 @@ pub fn stitch_segments_topological_fixed_point(
 /// CLAIM-310 test seam: the legacy BTreeMap-grid implementation (no
 /// zero-distance early exit). Production always uses the fast path; the
 /// equivalence property test asserts both produce bit-identical contours.
+#[cfg(test)]
 pub(crate) fn stitch_segments_legacy(segments: &[LineSegment2D]) -> Vec<PolygonContour2D> {
     stitch_segments_inner(segments, true)
 }

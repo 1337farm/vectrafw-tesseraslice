@@ -167,6 +167,17 @@ pub fn prusa_slicer_bin() -> Option<PathBuf> {
     candidates.push(root.join("tools/prusaslicer/prusa-slicer"));
     candidates.push(root.join("tools/prusaslicer/root/usr/bin/prusa-slicer"));
     candidates.push(PathBuf::from("/tmp/opencode/prusa/usr/bin/prusa-slicer"));
+    // macOS app-bundle layouts (DMG installs, both 2.x and 3.x)
+    candidates.push(PathBuf::from(
+        "/tmp/opencode/prusa/PrusaSlicer-2.9.7.app/Contents/MacOS/PrusaSlicer",
+    ));
+    candidates.push(PathBuf::from(
+        "/tmp/opencode/prusa/PrusaSlicer-3.0.0-alpha14.app/Contents/MacOS/PrusaSlicer",
+    ));
+    // Homebrew / system-wide installs
+    candidates.push(PathBuf::from("/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer"));
+    candidates.push(PathBuf::from("/usr/local/bin/prusa-slicer"));
+    candidates.push(PathBuf::from("/opt/homebrew/bin/prusa-slicer"));
 
     let mut tried: Vec<String> = Vec::new();
     for cand in candidates {

@@ -40,7 +40,6 @@ mod tests {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
-    use tessera_slicer::ecs_world::{BeadVertex, ExtrusionBeadComponent};
     use vectra_core::math::{abs_f64, crc32c};
     use vectra_core::vectra_ir::{FeedforwardEventFlags, VectraIrQuinticSplinePacket};
 
@@ -63,7 +62,7 @@ mod tests {
     }
 
     #[test]
-    fn test_estimator_analytic_move_and_kinematics() {
+    fn test_estimator_analytic_move_and_material_totals() {
         // Analytic Case: Single long move (d = 100mm, v = 50mm/s, a = 1000mm/s2)
         // d_ramp = v^2 / a = 2500 / 1000 = 2.5mm <= 100mm
         // Theoretical exact time = d/v + v/a = 100/50 + 50/1000 = 2.05s
@@ -76,48 +75,21 @@ mod tests {
             "Analytic move time must exactly equal d/v + v/a = 2.05s"
         );
 
-        let config = PrintEstimatorConfig {
-            accel_limit_mms2: a,
-            max_feedrate_mms: v,
-            default_print_mms: v,
-            ..Default::default()
-        };
-        let estimator = PrintEstimator::with_config(config);
-
-        let bead = ExtrusionBeadComponent {
-            vertices: vec![
-                BeadVertex {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                    width_mm: 0.60,
-                    height_mm: 0.25,
-                },
-                BeadVertex {
-                    x: 100.0,
-                    y: 0.0,
-                    z: 0.0,
-                    width_mm: 0.60,
-                    height_mm: 0.25,
-                },
-            ],
-            is_closed_loop: false,
-            role_tag: "Perimeter::Outer",
-        };
-
-        let layers = [LayerBeads {
-            layer_index: 0,
-            z_mm: 0.0,
-            beads: vec![bead],
-        }];
-
-        let estimate = estimator.estimate_beads(&layers);
+        // Material totals from authoritative inputs: 0.60×0.25 bead over 100mm
+        // = 15 mm³ deposited / 2.4053 mm² filament area = 6.236 mm filament
+        let bead_area = 0.60 * 0.25;
+        let deposited_vol_mm3 = bead_area * d;
+        let estimator = PrintEstimator::new();
+        let fil_length = deposited_vol_mm3 / estimator.filament_cross_section_mm2();
+        let estimate = estimator.estimate_from_totals(theoretical_time, fil_length, 1);
         assert!(
-            abs_f64(estimate.total_time_s - 2.05) < 1e-4,
-            "Kinematics solver must match analytic formula, got {}",
-            estimate.total_time_s
+            abs_f64(estimate.total_time_s - 2.05) < 1e-6,
+            "total_time_s must match analytic formula"
         );
-        assert!(estimate.filament_length_mm > 4.9);
+        assert!(
+            abs_f64(estimate.filament_length_mm - fil_length) < 1e-6,
+            "filament_length_mm must match deposited volume / cross-section"
+        );
         assert!(estimate.filament_mass_g > 0.0);
         assert!(estimate.filament_cost > 0.0);
     }
@@ -213,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn test_estimator_triangular_move_and_corners() {
+    fn test_estimator_triangular_move_and_material_totals() {
         // Triangular move analytic test:
         // Distance d = 1.0mm, v = 50mm/s, a = 1000mm/s2
         // d_ramp = 50^2 / 1000 = 2.5mm > 1.0mm (short move)
@@ -226,7 +198,7 @@ mod tests {
         let expected_tri = 2.0 * vectra_core::math::sqrt_f64(1.0 / 1000.0);
         assert!(abs_f64(t_tri - expected_tri) < 1e-6);
 
-        // Test with different material density (PETG: 1.27 g/cm3)
+        // Material totals with PETG density (1.27 g/cm³) and $25/kg
         let config = PrintEstimatorConfig {
             filament_density_g_cm3: 1.27,
             filament_cost_per_kg: 25.0,
@@ -234,28 +206,11 @@ mod tests {
         };
         let estimator = PrintEstimator::with_config(config);
 
-        let bead = ExtrusionBeadComponent {
-            vertices: vec![
-                BeadVertex {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.20,
-                    width_mm: 0.42,
-                    height_mm: 0.20,
-                },
-                BeadVertex {
-                    x: 100.0,
-                    y: 0.0,
-                    z: 0.20,
-                    width_mm: 0.42,
-                    height_mm: 0.20,
-                },
-            ],
-            is_closed_loop: false,
-            role_tag: "Perimeter::Outer",
-        };
-
-        let est = estimator.estimate_bead_components(&[bead]);
+        // 0.42×0.20 bead over 100mm = 8.4 mm³ / 2.4053 mm² = 3.492 mm filament
+        let bead_area = 0.42 * 0.20;
+        let deposited_vol_mm3 = bead_area * 100.0;
+        let fil_length = deposited_vol_mm3 / estimator.filament_cross_section_mm2();
+        let est = estimator.estimate_from_totals(t_tri, fil_length, 1);
         assert!(est.total_time_s > 0.0);
         assert!(est.filament_length_mm > 0.0);
         assert!(est.filament_mass_g > 0.0);
