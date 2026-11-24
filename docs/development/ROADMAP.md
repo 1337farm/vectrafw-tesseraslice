@@ -1,6 +1,6 @@
 # Prioritized Implementation Roadmap: VectraFW & TesseraSlice
 
-This document provides the prioritized implementation roadmap and engineering TODO list for the **VectraFW** and **TesseraSlice** architecture on the Flashforge Adventurer 5M platform, derived from the mathematical foundations in [`RESEARCH_SPEC.md`](./RESEARCH_SPEC.md).
+This document provides the prioritized implementation roadmap and engineering TODO list for the **VectraFW** and **TesseraSlice** architecture on the Flashforge Adventurer 5M platform, derived from the mathematical foundations in [`RESEARCH_SPEC.md`](../architecture/RESEARCH_SPEC.md).
 
 Items are strictly ranked by technical complexity, mathematical difficulty, risk of real-time failure ($4\text{ kHz} / 250\ \mu\text{s}$ hard deadlines), and architectural depth.
 

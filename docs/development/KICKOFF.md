@@ -4,7 +4,7 @@ This repository contains the bare-metal firmware (`firmware/`) and native stream
 
 ## Definitive Reference Documents
 1. **[`ROADMAP.md`](./ROADMAP.md)**: Prioritized engineering TODO list ranked strictly from most difficult mathematical/embedded challenges (Tier 1) down to tooling and viewer features (Tier 4).
-2. **[`RESEARCH_SPEC.md`](./RESEARCH_SPEC.md)**: Deep mathematical derivations and pseudocode for all 5 Pillars (Quintic $C^4$ splines, Non-Newtonian melt rheology, Spatially-varying CoreXY modal map & FIR morphing, 1D/2D transient thermal reptation healing, and 64-byte `.vir` binary stream).
+2. **[`RESEARCH_SPEC.md`](../architecture/RESEARCH_SPEC.md)**: Deep mathematical derivations and pseudocode for all 5 Pillars (Quintic $C^4$ splines, Non-Newtonian melt rheology, Spatially-varying CoreXY modal map & FIR morphing, 1D/2D transient thermal reptation healing, and 64-byte `.vir` binary stream).
 
 ---
 

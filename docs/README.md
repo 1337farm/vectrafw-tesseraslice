@@ -16,15 +16,18 @@
 - [Hardware Reference](audit/Flashforge%20Adventurer%205M%20(AD5M%20Non-Pro)%20Audited%20Hardware%20Reference%20Report.txt) - Hardware reference report
 
 ### Development
+- [Feature and Work Ledger](development/FEATURE_WORK_LEDGER.md) - **Sole active human planning/work ledger** for firmware and slicer work
+- [Ledger Cleanup Plan](development/LEDGER_CLEANUP_PLAN.md) - Source inventory, retention/removal derivation, and archive disposition
 - [Claims Ledger](development/CLAIMS_LEDGER.md) - Append-only work claims (query/append via [claims_cli](CLAIMS_CLI.md)); CLAIM-276+ (older entries archived); hash-chained JSONL mirror at `claims/claims.jsonl`
 - [Claims Ledger Archive](development/CLAIMS_LEDGER_ARCHIVE.md) - Frozen snapshot of CLAIM-001..275 + resolved BROKEN-001..007 (archived 2026-11-14, CLAIM-309)
 - [Claim Protocol](CLAIM_PROTOCOL.md) - Mandatory claim-staking ritual (stake/record/push, yield rules) + `tools/claim.sh` automation
-- [Work Log](development/WORK_LOG.md) - Team coordination / dated implementation log
-- [Implementation Plan](development/IMPLEMENTATION_PLAN.md) - Fix 10 high-impact defects
-- [Implementation Summary](development/IMPLEMENTATION_SUMMARY.md) - Implementation overview
-- [Roadmap](development/ROADMAP.md) - Prioritized engineering TODO list
-- [Kickoff](development/KICKOFF.md) - Kickoff document with task references
-- [Original Request](development/ORIGINAL_REQUEST.md) - Original request specification
+
+Historical records below are archived in place and are **not active queues**. See the cleanup plan for their disposition:
+- [Root Work Log](../WORK_LOG.md) and [Detailed Work Log](development/WORK_LOG.md) - Delivery/session and engineering narratives
+- [Master Feature Matrix](development/TODO_MASTER_750.md), [Session TODO](development/TODO.md), and [Phase 2 TODO](development/TODO_PHASE2.md) - Checked requirements/burndown history
+- [Implementation Plan](development/IMPLEMENTATION_PLAN.md), [Implementation Summary](development/IMPLEMENTATION_SUMMARY.md), and [Roadmap](development/ROADMAP.md) - Original plans and completion snapshots
+- [Kickoff](development/KICKOFF.md) and [Original Request](development/ORIGINAL_REQUEST.md) - Historical onboarding and requirements provenance
+- [Efficiency Checklist](efficiency_overhaul_checklist_ledger.md) - Archived specialist campaign with hardware-validation lineage
 
 ### Testing
 - [Test Infrastructure](testing/TEST_INFRA.md) - Test suite organization
@@ -40,10 +43,12 @@
 
 | Document | Purpose |
 |----------|---------|
-| [WORK_LOG.md](development/WORK_LOG.md) | Dated team-coordination implementation log |
+| [FEATURE_WORK_LEDGER.md](development/FEATURE_WORK_LEDGER.md) | Active feature plan and remaining-work status |
 | [CLAIMS_LEDGER.md](development/CLAIMS_LEDGER.md) | Append-only work claims |
-| [FINAL_AUDIT_SUMMARY.md](audit/FINAL_AUDIT_SUMMARY.md) | High-level audit findings |
-| [IMPLEMENTATION_SUMMARY.md](development/IMPLEMENTATION_SUMMARY.md) | Implementation overview |
+| [LEDGER_CLEANUP_PLAN.md](development/LEDGER_CLEANUP_PLAN.md) | Source retention, archive, and exclusion map |
+| [WORK_LOG.md](development/WORK_LOG.md) | Archived dated engineering log |
+| [FINAL_AUDIT_SUMMARY.md](audit/FINAL_AUDIT_SUMMARY.md) | Dated high-level audit findings |
+| [IMPLEMENTATION_SUMMARY.md](development/IMPLEMENTATION_SUMMARY.md) | Historical implementation overview |
 | [LAYER_AUDIT_VS_SLICERS.md](audit/LAYER_AUDIT_VS_SLICERS.md) | Layer-by-layer comparison vs PrusaSlicer/OrcaSlicer |
 
 ---

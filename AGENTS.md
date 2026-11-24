@@ -36,7 +36,7 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
 
 ## First 60 seconds (low-token startup)
 1. `export PATH=/home/dan/.cargo/bin:$PATH` — cargo is NOT on the default PATH.
-2. Skim the tail of `docs/development/CLAIMS_LEDGER.md` (open `BROKEN-*` / `CLAIMED` items) and `docs/development/TODO.md`. Do not start work already claimed — grep the ledger for your topic first.
+2. Skim the tail of `docs/development/CLAIMS_LEDGER.md` (open `BROKEN-*` / `CLAIMED` items) and `docs/development/FEATURE_WORK_LEDGER.md` (the sole active human queue). Treat `WORK_LOG.md`, `docs/development/WORK_LOG.md`, and old TODO/roadmap files as archived history. Do not start work already claimed — grep the ledger for your topic first.
 3. **grep before reading.** Files here are huge (`pipeline.rs` ~2k, `vir_container.rs` large). `grep -n` with a specific pattern first, then `read` with offset/limit. Never read a whole file (a `^` pattern dumps everything).
 4. Focused test loop while iterating: `cargo test <name> -p <crate>`. Fast gate (below) before claiming done — never the benchy nightly.
 5. Never use `--release` except for the audit examples — release profile is `lto="fat", codegen-units=1, panic="abort"` (root `Cargo.toml`), very slow. Benchy release runs go in the background and never block iteration (see Gates).
@@ -60,7 +60,7 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
 - Verification is an appended addendum, never an edit. The ledger is append-only, end of file, `*End of Claims Ledger*` stays last.
 - The ledger has a machine-readable mirror: `claims/claims.jsonl`, a hash-chained JSONL store (one full-snapshot line per claim revision; `tools/claims_cli jcheck` verifies the chain). `tools/claim.sh stake`/`record` keep both stores in sync automatically — never edit either by hand; use the CLI.
 - The `tools/claims_cli` binary is host-local (gitignored — agents run x86_64 and aarch64 hosts): `claim.sh` rebuilds it automatically when missing or not runnable; rustc is the only requirement. Never commit the binary.
-- Sync the human surface: root `WORK_LOG.md` (Active/Blocked/Next) on every batch; details in `docs/development/WORK_LOG.md`. Tasks live in `docs/development/TODO.md`.
+- Sync the human surface: `docs/development/FEATURE_WORK_LEDGER.md` on every batch; `LEDGER_CLEANUP_PLAN.md` records source disposition. Root `WORK_LOG.md`, `docs/development/WORK_LOG.md`, and old TODO/roadmap files are archived history, not parallel active queues.
 
 ## Quality bar (what "done" means — no exceptions)
 - Slicing behavior change: focused `cargo test` green + fast gate green + cube-fixture audit showing the defect fixed and no new violations. Benchy proof is nightly-only evidence, not a dev-loop requirement.
