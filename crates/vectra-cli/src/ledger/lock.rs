@@ -116,11 +116,36 @@ fn lock_is_stale(path: &Path) -> bool {
     for tok in body.split_whitespace() {
         if let Some(pid) = tok.strip_prefix("pid=") {
             if let Ok(pid) = pid.parse::<i32>() {
-                return !Path::new(&format!("/proc/{}", pid)).exists();
+                return !pid_is_alive(pid);
             }
         }
     }
     false
+}
+
+/// Portable "is this PID alive" check. `/proc/<pid>` exists only on Linux;
+/// on macOS/Windows every PID directory under a fake path never exists, so
+/// we probe with signal 0 via libc instead (ESRCH = gone, anything else =
+/// alive-or-unpermitted, which must NOT be reaped).
+#[cfg(unix)]
+fn pid_is_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: kill(2) with sig 0 performs no action; only error reporting.
+    let r = unsafe { libc::kill(pid, 0) };
+    if r == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn pid_is_alive(pid: i32) -> bool {
+    // No portable liveness probe; only the 60 s age rule above reaps.
+    // Returning true avoids deleting a live holder's lock.
+    let _ = pid;
+    true
 }
 
 // ---------------------------------------------------------------------------
