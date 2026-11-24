@@ -29,6 +29,9 @@ tessera-export = { path = "../tessera-export" }
 miniz_oxide = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Ledger compaction uses SHA-256 for section/manifest integrity. The crate is
+# already in Cargo.lock (transitively) and is host-only; no firmware crate sees it.
+sha2 = "0.10"
 
 [dev-dependencies]
 vectra-layer-viz = { path = "../vectra-layer-viz" }

@@ -4,6 +4,8 @@ use std::path::Path;
 use std::process;
 
 use tessera_export::VirReader;
+
+mod ledger;
 use vectra_cli::{
     create_synthetic_cortex_m4_binary, generate_synthetic_calibration_cube_stl,
     package_ad5m_firmware_update_bundle, render_all_7_ui_screens_to_ppm,
@@ -845,6 +847,9 @@ fn main() {
                     process::exit(1);
                 }
             }
+        }
+        "ledger" => {
+            process::exit(ledger::run(&args[2..]));
         }
         other => {
             eprintln!("Unknown command: '{}'", other);

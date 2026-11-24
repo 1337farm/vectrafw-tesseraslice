@@ -157,6 +157,17 @@ legacy absolute path). Its compiled binary is host-local and gitignored —
 or not runnable on the current host. `claim.sh` wraps the CLI with the
 mandatory sync ritual — prefer `claim.sh` so the ritual cannot be skipped.
 
+Host-side maintenance lives in `vectra-cli ledger` (CLAIM-917 — audit, clean,
+organize, compact, restore, verify-manifest plus a local `status` update;
+see `docs/CLAIMS_CLI.md`, “Ledger maintenance”). `ledger status` delegates
+the mutation to `claims_cli` (`jupdate`, then `verify`) in the same order as
+`claim.sh record`, so valid-claim bytes are identical by construction — but it
+is local-only and does **not** replace the fetch/commit/push ritual above.
+Compaction never rewrites history: it relocates whole terminal sections
+verbatim with a hash-chained manifest (`docs/development/LEDGER_COMPACTIONS.jsonl`),
+and requires a quiet window (no in-flight ledger claims) because a rebase
+conflict resolves upstream-wins.
+
 ## 6. Scope
 
 This protocol covers process/tooling and docs. Per repo convention, Lean

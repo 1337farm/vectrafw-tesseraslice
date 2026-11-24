@@ -170,6 +170,52 @@ operation is exactly +1 line. `tools/claim.sh` mirrors every stake/record into
 both stores in a single commit, so the JSONL diff of a normal claim lifecycle
 is +1 line at stake and +1 line at record.
 
+## Ledger maintenance (`vectra-cli ledger`)
+
+Host-only subcommands for auditing, organizing, and compacting the ledger
+(CLAIM-917). Read-only analysis never writes claim history; compaction moves
+whole sections **verbatim** (byte ranges, SHA-256 verified) and records a
+hash-chained manifest; status updates delegate to this CLI so output bytes
+stay identical to `tools/claim.sh record`.
+
+```
+vectra-cli ledger audit [--json] [--strict]
+vectra-cli ledger clean [--apply-quarantine] [--json]
+vectra-cli ledger organize [--check|--dry-run] [--json]
+vectra-cli ledger compact [--apply] [--keep-days N] [--max-bytes N] [--json]
+vectra-cli ledger status <CLAIM-ID> <STATUS> [--note T] [--date D] [--author A]
+  [--jsonl-only|--markdown-only] [--if-status S] [--dry-run]
+vectra-cli ledger restore --run-id <ID> [--apply]
+vectra-cli ledger verify-manifest [--json]
+vectra-cli ledger citations [--json]
+```
+
+* `audit` — sizes, section/status counts, Markdown-vs-JSONL drift, chain
+  status, duplication metrics, compaction potential. `--strict` exits 2 on
+  any anomaly.
+* `clean` — reports malformed sections; only `--apply-quarantine` moves
+  ID-less sections verbatim to `docs/development/CLAIMS_LEDGER_QUARANTINE-<run>.md`.
+* `organize` — writes/checks the derived `docs/development/CLAIMS_INDEX.md`
+  (active claims + archive runs); never edits claim history.
+* `compact` — dry-run by default. `--apply` relocates terminal (VERIFIED /
+  SUPERSEDED) sections, oldest first, never moving the highest claim ID
+  (allocator invariant), verifies every moved range by SHA-256, writes a
+  dated archive plus a manifest line at
+  `docs/development/LEDGER_COMPACTIONS.jsonl`, backs up pre-images under
+  `target/ledger-backups/<run>/`, and refreshes the index. Requires a clean
+  tree for the ledger/JSONL; refuses on chain failure.
+* `status` — local status update via `claims_cli jupdate` (+ `verify` for
+  VERIFIED), in the same order as `claim.sh record`. It is local-only:
+  use `tools/claim.sh record` for the fetch/commit/push ritual.
+* `restore` — hash-checked reinsertion of a compaction run (from the
+  byte-exact backup), appending a manifest revert record.
+* `verify-manifest` — replays the manifest hash chain and checks every
+  archived range. `citations` lists `CLAIMS_LEDGER.md:<line>` references.
+
+Exit codes: 0 ok · 1 usage/unknown ID/dirty tree · 2 anomalies
+(`audit --strict`, `organize --check`) · 3 lock timeout · 4 concurrent
+modification · 5 chain/manifest failure · 6 I/O failure · 141 broken pipe.
+
 ## Exit codes
 
 | Code | Meaning |

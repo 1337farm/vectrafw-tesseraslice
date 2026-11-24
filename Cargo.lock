@@ -3205,6 +3205,7 @@ dependencies = [
  "miniz_oxide",
  "serde",
  "serde_json",
+ "sha2",
  "tessera-export",
  "tessera-slicer",
  "vectra-core",
