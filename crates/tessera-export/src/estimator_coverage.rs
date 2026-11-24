@@ -344,10 +344,6 @@ fn single_vertex_and_empty_beads_consume_nothing() {
 
 #[test]
 fn mass_volume_and_cost_follow_from_filament_length() {
-    let bead = open_bead(vec![
-        vertex(0.0, 0.0, 0.42, 0.20),
-        vertex(50.0, 0.0, 0.42, 0.20),
-    ]);
     let estimator = PrintEstimator::new();
     // Geometric filament length
     let length = 0.42 * 0.20 * 50.0 / filament_area_mm2();
