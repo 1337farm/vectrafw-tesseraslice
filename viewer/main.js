@@ -20,7 +20,14 @@ function updateViewportSize() {
     camera.updateProjectionMatrix();
   }
   if (renderer) {
-    renderer.setSize(width, height);
+    // Skip redundant setSize: reassigning canvas.width clears the WebGL
+    // drawing buffer even when dimensions are unchanged, and the resulting
+    // layout churn re-triggers the ResizeObserver (log spam + wasted frames).
+    const size = new THREE.Vector2();
+    renderer.getSize(size);
+    if (Math.round(size.x) !== Math.round(width) || Math.round(size.y) !== Math.round(height)) {
+      renderer.setSize(width, height);
+    }
   }
 }
 
