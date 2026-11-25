@@ -1996,3 +1996,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-920 on 2026-11-24
 **Note**: VERIFIED downstream unfinished-claim audit. At base befba77, independent recompute of latest JSONL revision per ID gives 488 revisions/387 rows = 268 VERIFIED-class + 119 CLAIMED-class; tools/claims_cli jcheck green. CLAIM-920's temporary self-reservation is excluded. Exact disjoint-set assertion proves 119 raw nonterminal = 23 genuinely unfinished + 96 stale/contradicted/completed/overtaken reservations, with no omissions/extras. Result: 23 require genuine closure = 22 substantive claims (12 firmware/slicer/proof/hardware + 10 tooling/IR/host/documentation) + CLAIM-349 owner reconciliation only (implementation c6e01853c03dcf3cdb398c4295a7a1a7fdabc389 is already a main ancestor; do not reimplement). The 96 stale reservations are not active work. JSONL has zero literal SUPERSEDED-class current rows; Markdown-only CLAIM-314 is explicitly SUPERSEDED at CLAIMS_LEDGER.md:1105-1111 and absent from the denominator. CLAIM-317/332 mirror anomalies are excluded/reconciled per LEDGER_CLEANUP_PLAN.md:169-175. Normative 96-ID enumeration and substantive partition: LEDGER_CLEANUP_PLAN.md:121-165; active-row mapping and full derivation: FEATURE_WORK_LEDGER.md:34-88,120-122. Pre-commit sh tools/validate.sh ALL GREEN (16/16 HIL refs, guardian/oracle PASS, smoke PASS both viewports zero errors).
 **Verified**: true
+
+### CLAIM-922: fix(viewer): resolve PrusaSlicer binaries per-engine on macOS; touch controls; playback correctness
+**Status**: CLAIMED
+**Date**: 2026-11-24
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/main.js
