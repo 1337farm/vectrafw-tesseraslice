@@ -2002,3 +2002,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-24
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/main.js
+
+### CLAIM-923: fix(viewer): black canvas after minimize/restore — synchronous re-present on foreground
+**Status**: CLAIMED
+**Date**: 2026-11-25
+**Author**: AUTO
+**Files**: viewer/main.js
