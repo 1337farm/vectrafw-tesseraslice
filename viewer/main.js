@@ -67,8 +67,37 @@ try {
         threeRev: (THREE && THREE.REVISION) || 'n/a',
         controlsTouches: (controls && controls.touches) ? JSON.stringify(controls.touches) : 'n/a',
         layers: (typeof parsedLayers !== 'undefined' ? parsedLayers.length : -1),
+        touchAction: (window.getComputedStyle ? window.getComputedStyle(canvas).touchAction : 'n/a'),
+        canvasZ: (window.getComputedStyle ? window.getComputedStyle(canvas).zIndex : 'n/a'),
+        enabled: (controls ? !!controls.enabled : 'n/a'),
       },
     });
+    // DIAG-02 (temporary, 60 s): trace whether touch/pointer gestures reach
+    // the canvas and what element actually receives them. Removed before close.
+    try {
+      const diagEnd = Date.now() + 60000;
+      const diagReport = (kind, ev) => {
+        if (Date.now() > diagEnd) return;
+        const t = ev.target;
+        Telemetry.reportToServer({
+          message: 'touch trace ' + kind,
+          url: window.location.href,
+          userAgent: navigator.userAgent,
+          timestamp: new Date().toISOString(),
+          details: {
+            target: t ? (t.id || t.tagName) : 'n/a',
+            targetClass: t ? String(t.className || '').slice(0, 80) : 'n/a',
+            clientX: ev.clientX != null ? Math.round(ev.clientX) : (ev.touches && ev.touches[0] ? Math.round(ev.touches[0].clientX) : -1),
+            clientY: ev.clientY != null ? Math.round(ev.clientY) : (ev.touches && ev.touches[0] ? Math.round(ev.touches[0].clientY) : -1),
+          },
+        });
+      };
+      canvas.addEventListener('pointerdown', (ev) => diagReport('canvas-pointerdown', ev), { passive: true });
+      canvas.addEventListener('touchstart', (ev) => diagReport('canvas-touchstart', ev), { passive: true });
+      document.addEventListener('pointerdown', (ev) => {
+        if (ev.target !== canvas) diagReport('doc-pointerdown-not-canvas', ev);
+      }, { passive: true });
+    } catch (diag2Err) { /* diagnostics must never break init */ }
   } catch (diagErr) { /* diagnostics must never break init */ }
 } catch (e) {
   Telemetry.log('error', 'WebGL Initialization failed: ' + e.message, { stack: e.stack });
