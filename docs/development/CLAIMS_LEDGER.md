@@ -1976,3 +1976,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-919 on 2026-11-24
 **Note**: VERIFIED local-only consolidation; no remote refs changed. Deleted merged local vibe/veto-band-pip2 at 68a3b25d6bdeae7fc053fa42b6acb1cfd51c825f and removed 31 clean detached wt-pre* worktrees after per-worktree ancestor+clean checks. Audited destructive synthetic snapshots without merging: deleted local upstream-sim 9c3ea20bc4858b9d784abe1cd373725351b3d735 and vibe/claim-333 85999aea627973a7a2f745dd7141adb9eb11a1a1. Both archived in verified /tmp/opencode/claim-919-obsolete-branches.bundle sha256=085827f1ecbc995eedf60a635dd210e601a42fb10c9ba68da7d47211ba5405ca. Removed dirty secondary /home/fff/.cache/wt-main only after proving its staged index tree 9cba5e9e06d93661b4791972ec6d58df9e3f63cd exactly matched main-ancestor commit 3273238f44fbb42c9197a03a41bb0d4e848e1c98, with zero unstaged edits; sole untracked tools/chromium-libs was a symlink to the retained primary directory. Final inventory: one local branch main, one worktree /home/fff/vectrafw-tesseraslice, clean primary, main=origin/main and ahead/behind 0/0 before this addendum. Preserved all four stash commits 44bcf71813a10228bda776bece385e2757ec2500,41354a94d42050b9fa2328637526b4dd4714a6e8,e5c1d921b5063c7cf8481129a8d480b2459d58f9,56089295f051d0dce2ad841103ada920a2d3d91c. Firmware before/after SHA-256 manifests identical; target/benchy.vir MD5 20a9bb6f5e3ca65ef524802bb6c54d60 unchanged. Final sh tools/validate.sh ALL GREEN: 16/16 HIL refs, print guardian PASS (211 layers, 0 collisions), differential oracle PASS, smoke PASS both viewports with zero errors.
 **Verified**: true
+
+### CLAIM-920: docs(claims): verify and derive genuinely unfinished claim count
+**Status**: CLAIMED
+**Date**: 2026-11-24
+**Author**: AUTO
+**Files**: docs/development/FEATURE_WORK_LEDGER.md,docs/development/CLAIMS_LEDGER.md,claims/claims.jsonl
