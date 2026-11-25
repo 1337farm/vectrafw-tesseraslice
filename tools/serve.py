@@ -147,10 +147,84 @@ SLICER_ENGINES = {
     },
 }
 
-PRUSA29_BIN = os.path.join(REPO, "tools", "prusaslicer", "prusa-slicer")
 PRUSA29_INI = os.path.join(REPO, "scripts", "benchy_matched_prusa.ini")
-PRUSA30_BIN = os.path.join(REPO, "tools", "prusaslicer", "prusa-slicer-3x")
 PRUSA30_JSON = os.path.join(REPO, "scripts", "benchy_matched_prusa_3x.json")
+
+# PrusaSlicer binary resolution (mirrors tests/common/mod.rs::prusa_slicer_bin).
+# Repo-local aarch64 wrappers exist only on the Linux provisioned host; on
+# macOS the DMG app bundles (or $PRUSA29_BIN/$PRUSA30_BIN env overrides) win.
+# App bundles need no LD_LIBRARY_PATH (self-contained Frameworks dir).
+_PRUSA29_CANDIDATES = [
+    os.path.join(REPO, "tools", "prusaslicer", "prusa-slicer"),
+    os.path.join(REPO, "tools", "prusaslicer", "root", "usr", "bin", "prusa-slicer"),
+    "/tmp/opencode/prusa/usr/bin/prusa-slicer",
+    "/tmp/opencode/prusa/PrusaSlicer-2.9.7.app/Contents/MacOS/PrusaSlicer",
+    "/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer",
+    "/usr/local/bin/prusa-slicer",
+    "/opt/homebrew/bin/prusa-slicer",
+]
+_PRUSA30_CANDIDATES = [
+    os.path.join(REPO, "tools", "prusaslicer", "prusa-slicer-3x"),
+    "/tmp/opencode/prusa/PrusaSlicer-3.0.0-alpha14.app/Contents/MacOS/PrusaSlicer",
+    "/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer",
+]
+
+
+def _first_executable(candidates):
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def resolve_prusa_bin(slicer="prusa29"):
+    """Return a usable PrusaSlicer binary for the engine, or None.
+
+    $PRUSA29_BIN / $PRUSA30_BIN override; then engine-preferred candidates;
+    then the other engine's candidates (a 3.x bundle slices the 2.9 INI
+    profile and vice versa — CLI flags used here are stable across 2.x/3.x).
+    On macOS the repo-local wrappers are aarch64 Linux binaries, so the
+    .app bundles sort first there.
+    """
+    import sys as _sys
+
+    env = os.environ.get("PRUSA30_BIN" if slicer == "prusa30" else "PRUSA29_BIN", "")
+    if env and os.path.isfile(env) and os.access(env, os.X_OK):
+        return env
+    primary = _PRUSA30_CANDIDATES if slicer == "prusa30" else _PRUSA29_CANDIDATES
+    fallback = _PRUSA29_CANDIDATES if slicer == "prusa30" else _PRUSA30_CANDIDATES
+    # Engine preference first, host suitability second: on macOS the
+    # repo-local wrappers are aarch64 Linux binaries, so .app bundles sort
+    # ahead of wrappers within the same preference tier.
+    ordered = sorted(enumerate(primary + fallback),
+                     key=lambda t: (0 if t[0] < len(primary) else 1,
+                                    0 if ".app/Contents/MacOS/" in (t[1] or "") and _sys.platform == "darwin" else 1,
+                                    t[1] or ""))
+    seen = set()
+    for _, cand in ordered:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _prusa_env_for(bin_path):
+    """LD_LIBRARY_PATH only for raw deb-tree binaries (bundled libs beside
+    them); wrappers and macOS .app bundles set up their own environment."""
+    if bin_path.startswith("/tmp/opencode/prusa/usr/bin"):
+        return {
+            "LD_LIBRARY_PATH": "/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu:"
+            "/tmp/opencode/prusa/usr/lib/aarch64-linux-gnu/PrusaSlicer"
+        }
+    tree = bin_path[: -len("/usr/bin/prusa-slicer")] if bin_path.endswith("/usr/bin/prusa-slicer") else None
+    if tree and tree not in (os.path.join(REPO, "tools", "prusaslicer", "root"), "/tmp/opencode/prusa"):
+        return {
+            "LD_LIBRARY_PATH": tree + "/usr/lib/aarch64-linux-gnu:"
+            + tree + "/usr/lib/aarch64-linux-gnu/PrusaSlicer"
+        }
+    return None
 
 _print_lock = threading.Lock()
 _jobs = {}
@@ -288,11 +362,17 @@ def cli_unavailable_error():
 
 
 def run_slice_prusa(stl_path, out_gcode_path, slicer="prusa29"):
+    prusa_bin = resolve_prusa_bin(slicer)
+    if prusa_bin is None:
+        raise FileNotFoundError(
+            "no usable PrusaSlicer binary for %s (set $%s_BIN)" % (slicer, slicer.upper()))
     if slicer == "prusa30":
-        cmd = [PRUSA30_BIN, "--export-gcode", "--load", PRUSA30_JSON, "-o", out_gcode_path, stl_path]
+        cmd = [prusa_bin, "--export-gcode", "--load", PRUSA30_JSON, "-o", out_gcode_path, stl_path]
     else:
-        cmd = [PRUSA29_BIN, "--export-gcode", "--load", PRUSA29_INI, "-o", out_gcode_path, stl_path]
-    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S)
+        cmd = [prusa_bin, "--export-gcode", "--load", PRUSA29_INI, "-o", out_gcode_path, stl_path]
+    env = _prusa_env_for(prusa_bin)
+    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=SLICE_TIMEOUT_S,
+                          env={**os.environ, **env} if env else None)
 
 
 def run_benchmark_suite(stl_path, model_id=None):
@@ -312,17 +392,27 @@ def run_benchmark_suite(stl_path, model_id=None):
         # 2. PrusaSlicer 2.9 (G-code baseline)
         tmp_p29 = os.path.join(tmpdir, "out_prusa29.gcode")
         t0 = time.perf_counter()
-        r_p29 = run_slice_prusa(stl_path, tmp_p29, slicer="prusa29")
-        t_p29 = time.perf_counter() - t0
-        p29_ok = (r_p29.returncode == 0) and os.path.isfile(tmp_p29)
+        try:
+            r_p29 = run_slice_prusa(stl_path, tmp_p29, slicer="prusa29")
+            t_p29 = time.perf_counter() - t0
+            p29_ok = (r_p29.returncode == 0) and os.path.isfile(tmp_p29)
+            p29_err = None if p29_ok else ("prusa-slicer 2.9 exited %d" % r_p29.returncode)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            t_p29 = time.perf_counter() - t0
+            p29_ok, r_p29, p29_err = False, None, "prusa-slicer 2.9 unavailable: %s" % e
         p29_sz = os.path.getsize(tmp_p29) if p29_ok else 0
 
         # 3. PrusaSlicer 3.0 (G-code)
         tmp_p30 = os.path.join(tmpdir, "out_prusa30.gcode")
         t0 = time.perf_counter()
-        r_p30 = run_slice_prusa(stl_path, tmp_p30, slicer="prusa30")
-        t_p30 = time.perf_counter() - t0
-        p30_ok = (r_p30.returncode == 0) and os.path.isfile(tmp_p30)
+        try:
+            r_p30 = run_slice_prusa(stl_path, tmp_p30, slicer="prusa30")
+            t_p30 = time.perf_counter() - t0
+            p30_ok = (r_p30.returncode == 0) and os.path.isfile(tmp_p30)
+            p30_err = None if p30_ok else ("prusa-slicer-3x exited %d" % r_p30.returncode)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            t_p30 = time.perf_counter() - t0
+            p30_ok, r_p30, p30_err = False, None, "prusa-slicer-3x unavailable: %s" % e
         p30_sz = os.path.getsize(tmp_p30) if p30_ok else 0
 
         # Baseline time for speedup calculation: Prusa 2.9 (or Tessera if Prusa failed)
@@ -347,7 +437,7 @@ def run_benchmark_suite(stl_path, model_id=None):
             "size_bytes": p29_sz,
             "speedup": round(base_time / t_p29, 2) if (p29_ok and t_p29 > 0) else None,
             "status": "ok" if p29_ok else "error",
-            "error": None if p29_ok else ("prusa-slicer 2.9 exited %d" % r_p29.returncode)
+            "error": p29_err
         })
 
         results.append({
@@ -358,7 +448,7 @@ def run_benchmark_suite(stl_path, model_id=None):
             "size_bytes": p30_sz,
             "speedup": round(base_time / t_p30, 2) if (p30_ok and t_p30 > 0) else None,
             "status": "ok" if p30_ok else "error",
-            "error": None if p30_ok else ("prusa-slicer-3x exited %d" % r_p30.returncode)
+            "error": p30_err
         })
 
     finally:
@@ -418,8 +508,17 @@ def _run_job(job):
                     job["error"] = "vectra-cli exited %d: %s" % (rc, err_tail)
                     job["events"].append({"event": "error", "error": job["error"]})
         elif slicer == "prusa29":
-            cmd = [PRUSA29_BIN, "--export-gcode", "--load", PRUSA29_INI, "-o", job["out_path"], job["stl_path"]]
-            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            prusa_bin = resolve_prusa_bin("prusa29")
+            if prusa_bin is None:
+                with _jobs_lock:
+                    job["status"] = "error"
+                    job["error"] = "no usable PrusaSlicer binary for prusa29 (set $PRUSA29_BIN)"
+                    job["events"].append({"event": "error", "error": job["error"]})
+                return
+            prusa_env = _prusa_env_for(prusa_bin)
+            cmd = [prusa_bin, "--export-gcode", "--load", PRUSA29_INI, "-o", job["out_path"], job["stl_path"]]
+            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    env={**os.environ, **prusa_env} if prusa_env else None)
             job["proc"] = proc
             for line in proc.stdout:
                 line = line.strip()
@@ -452,8 +551,17 @@ def _run_job(job):
                     job["error"] = "prusa-slicer (2.9) exited %d" % rc
                     job["events"].append({"event": "error", "error": job["error"]})
         elif slicer == "prusa30":
-            cmd = [PRUSA30_BIN, "--export-gcode", "--load", PRUSA30_JSON, "-o", job["out_path"], job["stl_path"]]
-            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            prusa_bin = resolve_prusa_bin("prusa30")
+            if prusa_bin is None:
+                with _jobs_lock:
+                    job["status"] = "error"
+                    job["error"] = "no usable PrusaSlicer binary for prusa30 (set $PRUSA30_BIN)"
+                    job["events"].append({"event": "error", "error": job["error"]})
+                return
+            prusa_env = _prusa_env_for(prusa_bin)
+            cmd = [prusa_bin, "--export-gcode", "--load", PRUSA30_JSON, "-o", job["out_path"], job["stl_path"]]
+            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    env={**os.environ, **prusa_env} if prusa_env else None)
             job["proc"] = proc
             for line in proc.stdout:
                 line = line.strip()

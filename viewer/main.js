@@ -47,6 +47,29 @@ try {
 
   setIsometricCamera();
   Telemetry.log('info', 'WebGL 3D Context & True Isometric Orbit Controls initialized');
+  // One-shot viewport diagnostics (DIAG-01, temporary): report the geometry
+  // the client actually gets so touch/playback failures are debuggable from
+  // the server log without physical access to the phone. Uses reportToServer
+  // directly: Telemetry.log only POSTs error-level entries.
+  try {
+    const r = canvas.getBoundingClientRect();
+    Telemetry.reportToServer({
+      message: 'viewport diagnostics',
+      url: window.location.href,
+      userAgent: navigator.userAgent,
+      timestamp: new Date().toISOString(),
+      details: {
+        canvasRect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+        dpr: window.devicePixelRatio || 1,
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        touchPoints: (navigator.maxTouchPoints == null ? -1 : navigator.maxTouchPoints),
+        hasTouchEvent: (typeof window.TouchEvent !== 'undefined'),
+        threeRev: (THREE && THREE.REVISION) || 'n/a',
+        controlsTouches: (controls && controls.touches) ? JSON.stringify(controls.touches) : 'n/a',
+        layers: (typeof parsedLayers !== 'undefined' ? parsedLayers.length : -1),
+      },
+    });
+  } catch (diagErr) { /* diagnostics must never break init */ }
 } catch (e) {
   Telemetry.log('error', 'WebGL Initialization failed: ' + e.message, { stack: e.stack });
 }
