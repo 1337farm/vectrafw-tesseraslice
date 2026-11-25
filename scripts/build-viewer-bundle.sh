@@ -19,8 +19,15 @@ window.THREE = new Proxy(THREE, {
 EOF
 # alias for three/addons/* : esbuild alias only handles exact 'three'; use a
 # tiny plugin via stdin is not supported by the CLI, so rewrite the import
-# path in the entry instead:
-sed -i "s|three/addons/controls/OrbitControls.js|$REPO/viewer/vendor/addons/controls/OrbitControls.js|" "$TMPD/entry.js"
+# path in the entry instead (portable: no sed -i, which differs GNU/BSD):
+ORBIT="$REPO/viewer/vendor/addons/controls/OrbitControls.js"
+cat > "$TMPD/entry.js" <<EOF
+import * as THREE from '$REPO/viewer/vendor/three.module.js';
+import { OrbitControls } from '$ORBIT';
+window.THREE = new Proxy(THREE, {
+  get(t, k) { return k === 'OrbitControls' ? OrbitControls : Reflect.get(t, k); }
+});
+EOF
 "$ESBUILD" "$TMPD/entry.js" --bundle --minify --format=esm \
   --alias:three="$REPO/viewer/vendor/three.module.js" \
   --outfile="$REPO/viewer/viewer_bundle.js"
