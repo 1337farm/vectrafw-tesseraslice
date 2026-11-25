@@ -1155,7 +1155,14 @@ function base64ToBytes(encoded) {
   }
   let binary;
   try {
-    binary = atob(encoded);
+    if (typeof atob === 'function') {
+      binary = atob(encoded);
+    } else if (typeof Buffer === 'function' && typeof Buffer.from === 'function') {
+      // Node.js test harness has no atob; Buffer decodes identical bytes.
+      return new Uint8Array(Buffer.from(encoded, 'base64'));
+    } else {
+      throw new Error('no base64 decoder available');
+    }
   } catch (_) {
     throw new Error('VIR packet block contains invalid base64');
   }
