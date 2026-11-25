@@ -34,9 +34,31 @@ try {
   camera = new THREE.PerspectiveCamera(42, initialWidth / initialHeight, 0.1, 3000);
   camera.up.set(0, 0, 1);
 
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
+  // powerPreference "default": on phones "high-performance" forces the
+  // high-power GPU and raises WebGL context-loss risk under memory pressure.
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "default" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(initialWidth, initialHeight);
+
+  // Frozen canvas with a live UI and zero JS errors is the signature of a
+  // lost WebGL context (mobile Chrome drops it under GPU memory pressure).
+  // Without these listeners the canvas stays frozen forever, silently.
+  canvas.addEventListener('webglcontextlost', (ev) => {
+    ev.preventDefault(); // allow the browser to restore the context
+    Telemetry.reportToServer({
+      message: 'WebGL context lost — awaiting restore',
+      url: window.location.href, userAgent: navigator.userAgent,
+      timestamp: new Date().toISOString(), details: {},
+    });
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    Telemetry.reportToServer({
+      message: 'WebGL context restored — resuming render',
+      url: window.location.href, userAgent: navigator.userAgent,
+      timestamp: new Date().toISOString(), details: {},
+    });
+    requestRender();
+  });
 
   controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
