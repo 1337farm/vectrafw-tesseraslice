@@ -1966,3 +1966,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-23
 **Author**: AUTO
 **Files**: crates/tessera-export/src/estimator.rs,crates/tessera-export/src/estimator_coverage.rs,crates/tessera-export/src/lib.rs,crates/tessera-export/tests/extrusion_math_test.rs,crates/tessera-slicer/src/pipeline.rs,crates/tessera-slicer/src/travel_planner.rs,crates/tessera-slicer/src/lean_profile.rs,crates/tessera-slicer/src/bridging.rs,crates/tessera-slicer/src/mesh_slicer.rs,crates/vectra-cli/src/lib.rs,crates/vectra-cli/tests/lean_contract_bridge.rs,work_intake/Cargo.toml,tests/common/mod.rs,tests/test_benchy_prusa_comparison.rs,tests/test_geometry_comparison.rs
+
+### CLAIM-919: chore(repo): consolidate local branches and worktrees onto main
+**Status**: CLAIMED
+**Date**: 2026-11-24
+**Author**: AUTO
+**Files**: .git/refs/heads,.git/worktrees
