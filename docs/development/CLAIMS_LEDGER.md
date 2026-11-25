@@ -1988,3 +1988,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-24
 **Author**: AUTO
 **Files**: scripts/build-viewer-bundle.sh
+
+### VERIFICATION: CLAIM-921 on 2026-11-24
+**Note**: VERIFIED 2026-11-24: 3D rendering restored. viewer_bundle.js rebuilt (769,516 bytes, serves 200, THREE r187 + OrbitControls pinned). Root causes fixed: (1) scripts/build-viewer-bundle.sh used GNU-only sed -i, unusable on macOS — entry now generated directly, rebuild proven from scratch; (2) viewer/main.js base64ToBytes used browser-only atob, so 6 VPB1 roundtrip checks in slice_button_test.js always threw — Buffer fallback added, browser path unchanged. Gates: viewer/tests 8/8 PASS, hil refs 16/16, py_compile OK, fast gate 784/784 green (test agent), tessera-render 26 + vectra-layer-viz 53+14+8 green, tri-slicer benchy exit 0 all engines, /api/slice/start benchy -> 8.3MB .vir result 200. Not run: headless browser smoke (no Playwright browsers installed on this host); needs Chromium host to close the push-gate loop.
+**Verified**: true
