@@ -1982,3 +1982,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-24
 **Author**: AUTO
 **Files**: docs/development/FEATURE_WORK_LEDGER.md,docs/development/CLAIMS_LEDGER.md,claims/claims.jsonl
+
+### CLAIM-921: fix(viewer): restore 3D rendering — build missing viewer_bundle.js and fix macOS sed -i portability
+**Status**: CLAIMED
+**Date**: 2026-11-24
+**Author**: AUTO
+**Files**: scripts/build-viewer-bundle.sh
