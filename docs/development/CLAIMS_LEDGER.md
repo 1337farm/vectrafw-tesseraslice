@@ -2012,3 +2012,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-923 on 2026-11-25
 **Note**: VERIFIED 2026-11-26: black-canvas-on-restore fixed — same-task present in requestRender/renderViewportNow, pageshow+visibilitychange foreground repaint, RO-burst collapse, contextrestored sync present. Touch refinements landed: damping 0.35 + speeds, sync present on controls.change, FPS badge honest (∞ only when zero presents), camera-center pivot (NDC 0,0 ray onto orbit-depth plane, 220mm clamp), zoomToCursor pinch, temp DIAG-01/02 probes removed after confirming gestures reach canvas. Gates: node --check main.js OK, viewer/tests 9/9 PASS incl. new foreground_repaint_test.js (CLAIM-923 contract), hil refs 16/16, py_compile tools/serve.py OK. Served v252 verified via :8081. Skin-fill text gap (screenshot layer-0 text emboss) is slicer-side, separate follow-up.
 **Verified**: true
+
+### CLAIM-924: fix(slicer): layer-0 solid infill gaps in text-emboss counter-holes (3/D/dot)
+**Status**: CLAIMED
+**Date**: 2026-11-25
+**Author**: AUTO
+**Files**: crates/tessera-slicer/src/solid_layers.rs,crates/tessera-slicer/tests/
