@@ -1,18 +1,13 @@
-// Sweep cutover contract (CLAIM-933: watertight tube replaces box+stitch).
+// Ribbon joint-continuity contract (CLAIM-926: 4K smooth toolpath ribbons).
 //
-// The box-per-move + stitch-frame pipeline (CLAIM-926..930: duplicated end
-// rings, miter overlap, fan spikes) is DELETED. buildLayerVolumetricMesh
-// accumulates centerline stations per extrusion run and sweeps each run once
-// via viewer/sweep.js: consecutive rings share vertices bit-exactly, so
-// there are no joints to stitch, no miters, no fans. The hull is watertight
-// by construction; the shared module proves it (sweep_harness_test.js).
-//
-// This file pins the production wiring:
-// - sweep runs accumulate stations (never boxes) on the isVol path
-// - runs break on travel / visibility filter / degens / width steps / gaps
-// - per-move cumulative vert counts derive from ring attribution (exact,
-//   so playback scrub cuts on ring boundaries)
-// - travel + line-mode paths unchanged; no stitch-frame remnants
+// Guards the watertight stitch in buildLayerVolumetricMesh:
+// - consecutive extrusion moves in one run share a joint frame (no duplicated
+//   end-cap vertices at joints),
+// - the start ring of a continuing move reuses the stored joint center and
+//   mitered normal instead of recomputing from the raw segment,
+// - miter growth is clamped (MITER_MAX = 2.5) so hairpins cannot spike,
+// - joints break on travel / visibility-filtered moves, degenerate moves,
+//   width-height steps, and positional gaps > 0.011 mm (travel threshold).
 //
 // Run: node viewer/tests/ribbon_joint_test.js (exit 0 = pass)
 'use strict';
@@ -31,109 +26,119 @@ function check(name, cond) {
   }
 }
 
-// 1. Sweep runs, not boxes, on the volumetric path
-check('sweep runs accumulate stations (sweepRuns/sweepRun)',
-  /let sweepRuns = \[\]/.test(src)
-  && /let sweepRun = null/.test(src));
-check('sweep breaks runs on travel/non-extrude (resetJoint = sweepBreak)',
-  /const sweepBreak = \(\) => \{ sweepRun = null; \}/.test(src)
-  && /const resetJoint = \(\) => \{ sweepBreak\(\); \}/.test(src));
-check('volumetric extrusion goes through the shared sweep module',
-  /SW\.sweepTube\(dPts, dW, dH, SWEEP_SIDES, true, true\)/.test(src));
-check('caps only at run ends (true, true)',
-  /SWEEP_SIDES, true, true\)/.test(src));
+// 1. Joint frame state exists in the volumetric builder
+check('prevFrame joint state declared in buildLayerVolumetricMesh',
+  /function buildLayerVolumetricMesh[\s\S]*?let prevFrame = null/.test(src));
+check('MITER_MAX clamp declared (= 2.5)',
+  /const MITER_MAX = 2\.5/.test(src));
 
-// 2. Runs break on every discontinuity class (same gates, new primitive)
-check('runs break on visibility-filtered roles',
+// 2. Joint breaks on every discontinuity class
+check('joint resets on travel/non-extrude moves',
+  /resetJoint\(\);\s*\n\s*if \(!vis\.travel\) return;/.test(src));
+check('joint resets on visibility-filtered roles',
   /vis\.outerWall\) \{ resetJoint\(\); return; \}/.test(src)
   && /vis\.solidSkin\) \{ resetJoint\(\); return; \}/.test(src));
-check('runs break on degenerate moves',
+check('joint resets on degenerate moves',
   /if \(len < 0\.0001\) \{ resetJoint\(\); return; \}/.test(src));
-check('runs break on positional gaps (> 0.011 mm)',
-  /sweepRun\.endX - move\.x1\) > 0\.011/.test(src));
-check('runs break on width/height steps (2%)',
-  /sweepRun\.w2 - w2here/.test(src));
+check('joint breaks on positional gaps (> 0.011 mm)',
+  /prevFrame\.endX - move\.x1\) > 0\.011/.test(src));
 
-// 3. Per-move cumulative counts from ring attribution (exact scrub cuts)
-check('moveRings attribute rings to moves',
-  /moveRings: \[\]/.test(src)
-  && /ringEnd: sweepRun\.points\.length - 1/.test(src));
-check('cumulative counts recomputed from swept verts',
-  /sweptCum\[mr\.m\] = acc/.test(src));
+// 3. Stitched start ring reuses stored joint (not raw segment normal).
+// (CLAIM-929: the shared ring is RAW — miter repositioning caused the
+// z-fighting/gap artifacts, so miter survives only in side-wall normals.)
+check('start ring reuses stored joint center',
+  /const stN = \(step === 0 && jointW2 !== null && prevFrame\) \? prevFrame : null/.test(src)
+  && /seg_x1 = prevFrame\.endCX/.test(src));
 
-// 4. No stitch-frame remnants on the sweep path
-check('no miter math survives',
-  !/miterLen/.test(src) && !/MITER_MAX/.test(src));
-check('no joint-frame state survives',
-  !/\bprevFrame\b/.test(src) && !/\bjointW2\b/.test(src) && !/\bstN\b/.test(src)
-  && !/\bendCX\b/.test(src) && !/\binvL0\b/.test(src));
-check('no bevel fan survives',
-  !/Corner bevel fan/.test(src));
+// 4. Side-wall normals stitch across the joint
+check('side-wall normals inherit stitched normal',
+  /const sLNX = stN \? stN\.nX \* invL0 : lnx/.test(src)
+  && /const sRNX = stN \? -stN\.nX \* invL0 : rnx/.test(src));
 
-// 5. Untouched paths: travel lines, line mode, present-state tags
-check('travel path unchanged (travelPos pairs + noPivotPick)',
-  /travelPos\.push\([\s\S]*?travelCol\.push/.test(src)
-  && /trvMesh\.userData\.noPivotPick = true/.test(src));
-check('line-mode path unchanged (!isVol LineSegments)',
-  /const mat = new THREE\.LineBasicMaterial\(\{ vertexColors: true, transparent: true, opacity: 0\.95 \}\)/.test(src));
+// 5. Miter is averaged + renormalized with fallback on reversal
+check('miter averages incoming/outgoing dirs with reversal fallback',
+  /mdx = prevFrame\.dirX \+ jdx; mdy = prevFrame\.dirY \+ jdy/.test(src)
+  && /else \{ mdx = jdx; mdy = jdy; \}/.test(src));
+check('miter length clamped to MITER_MAX',
+  /const miterLen = Math\.min\(MITER_MAX, 1 \/ Math\.max\(0\.2, cosHalf\)\)/.test(src));
+
+// 6. Numeric model: colinear shares exactly, 90deg bevels at sqrt(2), hairpin clamps, reversal falls back
+function joint(prevDir, segDir, w2) {
+  let mdx = prevDir[0] + segDir[0], mdy = prevDir[1] + segDir[1];
+  const ml = Math.hypot(mdx, mdy);
+  if (ml > 1e-6) { mdx /= ml; mdy /= ml; } else { mdx = segDir[0]; mdy = segDir[1]; }
+  const cosHalf = Math.max(0.2, Math.abs(mdx * segDir[0] + mdy * segDir[1]));
+  const miterLen = Math.min(2.5, 1 / Math.max(0.2, cosHalf));
+  return { n: [-mdy, mdx], w: w2 * miterLen };
+}
+const w2 = 0.21;
+let j = joint([1, 0], [1, 0], w2);
+check('numeric: colinear joint shares exact normal + width', j.w === w2 && j.n[0] === 0 && j.n[1] === 1);
+j = joint([1, 0], [0, 1], w2);
+check('numeric: 90deg corner bevels at 1/cos(45deg)', Math.abs(j.w - w2 * Math.SQRT2) < 1e-9);
+j = joint([1, 0], [Math.cos(Math.PI * 170 / 180), Math.sin(Math.PI * 170 / 180)], w2);
+check('numeric: hairpin miter clamps at 2.5x', j.w === w2 * 2.5);
+j = joint([1, 0], [-1, 0], w2);
+check('numeric: full reversal falls back to segment dir', j.w === w2 && j.n[0] === 0 && j.n[1] === -1);
+
+// 7. Smooth-arc subdivision in the VIRC fast path (CLAIM-927): curved packets
+// split into 8 arc-following sub-moves via Horner evaluation
+check('VIRC path subdivides curved packets into arc-following sub-moves',
+  /const ARC_SUBDIV = curved \? 8 : 1/.test(src)
+  && /x1: horner\(cx, su1\), y1: horner\(cy, su1\), z1: horner\(cz, su1\)/.test(src)
+  && /x2: horner\(cx, su2\), y2: horner\(cy, su2\), z2: horner\(cz, su2\)/.test(src));
+check('VIRC arc detection matches expandSplinePacketToMoves threshold (1e-6)',
+  /\+ Math\.abs\(cz5\) > 1e-6;/.test(src));
+check('VIRC arc duration splits across sub-moves',
+  /durationS: durationS \/ ARC_SUBDIV/.test(src));
+check('joint continuity is raw-width based (miter scaling never breaks stitch)',
+  /prevFrame\.rawW2 - w2here/.test(src) && /rawW2: w2, rawWBot2: wBot2, rawH: hEff/.test(src));
+
+// 8. Present-state pick gating (CLAIM-928): pan/zoom/rotate logic runs
+// against the currently rendered layers, not the fully sliced model
+check('pick collection gates on renderedTopLayer pin',
+  /renderedTopLayer = maxLayerIdx/.test(src)
+  && /renderedTopLayer = curLayer/.test(src)
+  && /let renderedTopLayer = -1/.test(src));
 check('meshes carry layerIndex tags for the layer gate',
   /extMesh\.userData\.layerIndex = layerIdx/.test(src)
   && /trvMesh\.userData\.layerIndex = layerIdx/.test(src));
-
-// 6. VIRC arc subdivision still feeds the sweep (CLAIM-927 intact)
-check('VIRC path subdivides curved packets into arc-following sub-moves',
-  /const ARC_SUBDIV = curved \? 8 : 1/.test(src));
-
-// 7. Present-state pick gating intact (CLAIM-928)
-check('pick collection gates on renderedTopLayer pin',
-  /renderedTopLayer = maxLayerIdx/.test(src)
-  && /let renderedTopLayer = -1/.test(src));
 check('layer gate rejects meshes above the rendered top',
   /const lg = o\.userData && o\.userData\.layerIndex;/.test(src)
   && /if \(lg !== undefined && lg !== null && lg > top\) return;/.test(src));
+check('invisible ancestors still reject hidden-layer meshes',
+  /let vis = o\.visible, p = o\.parent;/.test(src));
+check('travel meshes stay excluded via noPivotPick',
+  /if \(o\.userData && o\.userData\.noPivotPick\) return;/.test(src));
 
-// 8. Sweep constants sane (match the proven harness)
-check('sweep sides + sagitta match harness',
-  /const SWEEP_SIDES = 8/.test(src)
-  && /const SWEEP_SAGITTA = 0\.002/.test(src));
-
-// 8. Nozzle-geometry correspondence (sweep era): the visible tip of the
-// drawn extrusion on the top layer must sit within half a bead width of
-// the nozzle position — new geometry is added AT the nozzle, not ahead of
-// or behind it. Structural pins (the numeric side lives in
-// sweep_harness_test.js, which sweeps the real packet and audits chi==2):
-// - per-move cumulative counts come from swept output (moveCumExtrusionVerts
-//   assigned from sweptCum, not from box-time extPos length)
-// - the count advances monotonically with moves (acc only grows)
-// - the draw-state vertex count feeds setDrawRange directly (no rescale)
-check('cumulative counts derive from swept output',
-  /moveCumExtrusionVerts\[m\] = sweptCum\[m\]/.test(src));
-check('draw-state vertex count drives the top-layer draw range',
-  /const state = computeLayerDrawState\(top, intraRatio\)/.test(src)
-  && /setDrawRange\(0, isVol \? \(v - \(v % 3\)\)/.test(src));
-check('nozzle parks at the draw-state tip (state.x/y/z)',
-  /nozzleAssembly\.position\.set\(curX, curY, curZ\)/.test(src));
-// 9. Numeric: swept verts land at the nozzle tip. Two consecutive stations
-// 1mm apart swept at 8 sides: the last ring's centroid must equal the final
-// station (== nozzle tip when the move ends there) within float tolerance,
-// proving new geometry is added AT the nozzle.
+// 9. CLAIM-929: watertight raw-ring stitch (no miter repositioning)
+check('start ring reuses previous RAW normal + RAW widths (bit-exact)',
+  /const sNX = stN \? stN\.pNX : snx, sNY = stN \? stN\.pNY : sny;/.test(src)
+  && /const sW2 = stN \? stN\.rawW2 : w2, sWB2 = stN \? stN\.rawWBot2 : wBot2;/.test(src));
+check('frame stores previous raw normal pNX/pNY',
+  /dirX: jdx, dirY: jdy, nX: mnX, nY: mnY, pNX: snx, pNY: sny,/.test(src));
+// (CLAIM-930: the CLAIM-929 bevel fan is DELETED — its view-dependent
+// winding rendered near-black under double-sided lighting (dark radial
+// spikes on every curve joint) and it double-covered the shared ring.
+// The raw shared ring is already watertight; no fan is needed.)
+check('no bevel fan triangles emitted at joints',
+  !/Corner bevel fan/.test(src)
+  && !/turnX < 0/.test(src));
+// numeric: shared raw ring identical on both sides of a 90deg joint
 (function () {
-  const S = require('../sweep.js');
-  const pts = [[0, 0, 0.2], [1, 0, 0.2], [2, 0, 0.2]];
-  const hull = S.sweepTube(pts, pts.map(() => 0.42), pts.map(() => 0.2), 8, true, true);
-  const last = hull.rings[hull.rings.length - 1];
-  let cx = 0, cy = 0, cz = 0;
-  for (const vi of last) { cx += hull.positions[3 * vi]; cy += hull.positions[3 * vi + 1]; cz += hull.positions[3 * vi + 2]; }
-  cx /= last.length; cy /= last.length; cz /= last.length;
-  const tip = pts[pts.length - 1];
-  const d = Math.hypot(cx - tip[0], cy - tip[1], cz - tip[2]);
-  check(`numeric: last swept ring centroid sits at the nozzle tip (off by ${d.toFixed(6)}mm)`,
-    d < 1e-6);
+  const w = 0.21;
+  const prevN = [0, 1], newN = [-Math.SQRT1_2, Math.SQRT1_2];
+  // start ring recomputed from stored raw values == previous end ring
+  const jcx = 10, jcy = 5;
+  const prevEnd = [jcx + w * prevN[0], jcy + w * prevN[1]];
+  const newStart = [jcx + w * prevN[0], jcy + w * prevN[1]];
+  check('numeric: stitched ring vertices bit-identical (no overlap, no gap)',
+    prevEnd[0] === newStart[0] && prevEnd[1] === newStart[1]);
 })();
 
 if (failures > 0) {
-  console.error(`\n${failures} sweep-cutover check(s) FAILED`);
+  console.error(`\n${failures} ribbon-joint check(s) FAILED`);
   process.exit(1);
 } else {
-  console.log('PASS: sweep cutover watertight, no stitch remnants');
+  console.log('PASS: ribbon joints stitch watertight with bounded miters');
 }

@@ -233,10 +233,7 @@ function auditHull(positions, indices) {
   };
 }
 
-// Node (tests) + browser (plain script tag, no modules in main.js) export.
+// Node + browser compatible export.
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { horner6, horner6d1, sampleQuinticAdaptive, parallelTransportFrames, sweepTube, auditHull };
-}
-if (typeof window !== 'undefined') {
-  window.Sweep = { horner6, horner6d1, sampleQuinticAdaptive, parallelTransportFrames, sweepTube, auditHull };
 }

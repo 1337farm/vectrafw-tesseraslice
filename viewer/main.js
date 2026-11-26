@@ -2826,22 +2826,15 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const moveCumDuration = new Float64Array(moves.length);
   let cumDur = 0.0;
 
-  // Watertight sweep (CLAIM-933): ONE continuous tube per extrusion run,
-  // replacing the box-per-move + stitch-frame pipeline (CLAIM-926..930).
-  // The sweep core lives in viewer/sweep.js (window.Sweep, plain script tag
-  // — main.js is not a module); this builder accumulates centerline stations
-  // per run and sweeps each run once. Consecutive rings share vertices
-  // bit-exactly, so there are no joints to stitch, no miters, no fans.
-  // Runs break on exactly the old resetJoint conditions (travel, visibility
-  // filter, degens, width steps, positional gaps) so behavior gates match.
-  const SWEEP_SIDES = 8;
-  const SWEEP_SAGITTA = 0.002;
-  let sweepRuns = []; // {points, widths, heights, colors, moveEndVerts[]}
-  let sweepRun = null; // {points, widths, heights, colors[r,g,b], startMove}
-  const sweepBreak = () => { sweepRun = null; };
-  const resetJoint = () => { sweepBreak(); };
-  // (CLAIM-933: the stitch frame + miter clamp are deleted with the box
-  // path. The sweep shares rings bit-exactly; there is nothing to stitch.)
+  // 4K joint continuity (CLAIM-926): per-move ribbon frames so consecutive
+  // moves in one extrusion run share vertices. prevFrame persists across the
+  // moves loop; joints stitch to it instead of duplicating end caps.
+  // Miter clamp: MITER_MAX caps normal-spike growth at sharp corners (2.5x).
+  // (CLAIM-929: the miter scales side-wall NORMALS only — ring positions stay
+  // raw/shared, so the clamp can never open a gap or overlap.)
+  const MITER_MAX = 2.5;
+  let prevFrame = null; // {dirX, dirY, nX, nY, w2, wBot2, hEff, endCX, endCY, endCZ, endX, endY, endZ, rawW2, rawWBot2, rawH}
+  const resetJoint = () => { prevFrame = null; };
 
   const tmpColor = new THREE.Color();
   for (let m = 0; m < moves.length; m++) {
@@ -2964,46 +2957,30 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         wEff *= 1.04;
       }
 
-      // SWEEP PATH (CLAIM-933): accumulate centerline stations for this
-      // move into the current run. Runs break on the same conditions the old
-      // stitcher used (positional gap, width step) — gates below are
-      // unchanged in meaning, only the primitive changed (stations, not
-      // shared rings). The old box-per-subsegment emission + miter frames
-      // are DELETED (they were the z-fight/notch/spike farm); sweepTube
-      // shares rings bit-exactly so joints cannot exist.
-      const w2 = wEff * 0.5;
-      const h2 = hEff * 0.5;
-      const breakGap = sweepRun
-        && (Math.abs(sweepRun.endX - move.x1) > 0.011
-          || Math.abs(sweepRun.endY - move.y1) > 0.011
-          || Math.abs(sweepRun.endZ - move.z1) > 0.011);
+      // A width/height step breaks the ribbon: the stitched start vertices
+      // reuse the previous end frame, so widths must match to stitch.
+      let jointW2 = null, jointWBot2 = null;
+      if (prevFrame
+        && (Math.abs(prevFrame.endX - move.x1) > 0.011
+          || Math.abs(prevFrame.endY - move.y1) > 0.011
+          || Math.abs(prevFrame.endZ - move.z1) > 0.011)) {
+        resetJoint();
+      }
       {
-        const w2here = 0.5 * wEff, hHere = hEff;
-        const widthStep = sweepRun
-          && (Math.abs(sweepRun.w2 - w2here) / Math.max(1e-9, w2here) >= 0.02
-            || Math.abs(sweepRun.h - hHere) / Math.max(1e-9, hHere) >= 0.02);
-        if (!sweepRun || breakGap || widthStep) {
-          if (sweepRun) sweepRuns.push(sweepRun);
-          sweepRun = {
-            points: [], widths: [], heights: [],
-            r: c.r, g: c.g, b: c.b,
-            w2: w2here, h: hHere,
-            endX: 0, endY: 0, endZ: 0,
-            moveRings: [], // {m, ringStart, ringEnd} — exact per-move attribution
-            vertStart: 0, vertEnd: 0,
-          };
+        const w2here = 0.5 * wEff, wBot2here = 0.41 * wEff;
+        if (prevFrame
+          && Math.abs(prevFrame.rawW2 - w2here) / Math.max(1e-9, w2here) < 0.02
+          && Math.abs(prevFrame.rawWBot2 - wBot2here) / Math.max(1e-9, wBot2here) < 0.02
+          && Math.abs(prevFrame.rawH - hEff) / Math.max(1e-9, hEff) < 0.02) {
+          jointW2 = prevFrame.w2; jointWBot2 = prevFrame.wBot2;
+        } else {
+          resetJoint();
         }
       }
-      // Station polyline for this move: subSegs carry the special geometry
-      // (bridge sag, wave anchoring, brick stagger already applied above).
-      // Moves are arc-subdivided at CLAIM-927 (sagitta <= 0.0018mm), so the
-      // move chord itself is already smooth; sweepTube re-samples each
-      // subsegment centerline adaptively (SWEEP_SAGITTA) for ring placement.
-      // Waypoints append raw (no dedup beyond the 1e-9 positional gate —
-      // consecutive moves in one run share endpoints by construction and the
-      // sweep treats them as one continuous centerline).
+
       let subSegs = [];
       if (isSquishDroop && (move.role === 'bridge' || move.role === 'overhang') && len > 1.2) {
+        // Bridge & overhang catenary sag: fast movement keeps it taut; slow extrusion sags down under gravity
         const sagScale = (move.role === 'bridge') ? 1.0 : 0.45;
         const sag = Math.min(hNom * 1.4, ((0.00045 * len * len) / Math.max(0.12, Math.pow(speed / 42.0, 1.35))) * sagScale);
         const mx = (move.x1 + move.x2) * 0.5 + staggerX;
@@ -3014,6 +2991,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           { x1: mx, y1: my, z1: mz, x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2 }
         );
       } else if (isWave && (move.role === 'outerWall' || move.role === 'overhang') && (move.ffFlags && (move.ffFlags & 0x10)) && len > 1.0) {
+        // Wave overhang / mazing perimeter anchoring
         const waveAmp = 0.07;
         const m1x = move.x1 + dx * 0.33 + waveAmp * nx + staggerX;
         const m1y = move.y1 + dy * 0.33 + waveAmp * ny + staggerY;
@@ -3030,161 +3008,141 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           x2: move.x2 + staggerX, y2: move.y2 + staggerY, z2: move.z2
         });
       }
-      // Append waypoints: first point of first subsegment, then every
-      // subsegment end. Shared endpoints append once (positional gate).
-      // Ring attribution: move m owns rings [ringStart..ringEnd]; the sweep
-      // emits (rings-1)*sides*6 verts + 2 caps*sides*3, so per-move counts
-      // are exact and playback scrub cuts on ring boundaries.
-      const ringStart = sweepRun.points.length;
+
+      const w2 = wEff * 0.5;
+      const h2 = hEff * 0.5;
+      const wBot2 = w2 * 0.82;
+
       for (let s = 0; s < subSegs.length; s++) {
-        const sg = subSegs[s];
-        const sgLen = Math.hypot(sg.x2 - sg.x1, sg.y2 - sg.y1, sg.z2 - sg.z1);
-        if (sgLen < 0.0001) continue;
-        if (s === 0) {
-          const n = sweepRun.points.length;
-          if (n === 0 || Math.hypot(sweepRun.points[n-1][0] - sg.x1,
-              sweepRun.points[n-1][1] - sg.y1,
-              sweepRun.points[n-1][2] - sg.z1) > 1e-9) {
-            sweepRun.points.push([sg.x1, sg.y1, sg.z1]);
-            sweepRun.widths.push(wEff);
-            sweepRun.heights.push(hEff);
+        const rawSeg = subSegs[s];
+        const rawDx = rawSeg.x2 - rawSeg.x1;
+        const rawDy = rawSeg.y2 - rawSeg.y1;
+        const rawDz = rawSeg.z2 - rawSeg.z1;
+        const rawLen = Math.hypot(rawDx, rawDy);
+        if (rawLen < 0.0001) continue;
+        const numSteps = Math.max(1, Math.ceil(rawLen / MAX_SUBSEG_MM));
+        const snx = -rawDy / rawLen;
+        const sny = rawDx / rawLen;
+
+        const invL = 1.0 / Math.hypot(snx, sny, 0.25);
+        const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
+        const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
+        const invL0 = invL; // stitched normals share the same z-tilt scale
+
+        for (let step = 0; step < numSteps; step++) {
+          const f1 = step / numSteps;
+          const f2 = (step + 1) / numSteps;
+          let seg_x1 = rawSeg.x1 + rawDx * f1;
+          let seg_y1 = rawSeg.y1 + rawDy * f1;
+          let seg_z1 = rawSeg.z1 + rawDz * f1;
+          const seg_x2 = rawSeg.x1 + rawDx * f2;
+          const seg_y2 = rawSeg.y1 + rawDy * f2;
+          const seg_z2 = rawSeg.z1 + rawDz * f2;
+          // Joint stitch: on the first step, clamp the start point to the
+          // stored joint center from the previous move's ribbon end.
+          if (step === 0 && jointW2 !== null) {
+            seg_x1 = prevFrame.endCX; seg_y1 = prevFrame.endCY; seg_z1 = prevFrame.endCZ;
           }
+
+          // Stitched start ring (CLAIM-929): reuse the previous move's
+          // end ring BIT-EXACTLY (its raw center + raw normal + raw widths,
+          // recomputed identically from the stored frame). The old code
+          // repositioned the start ring with the miter-scaled normal, so on
+          // every corner the previous quad's raw end ring and the new
+          // quad's mitered start ring overlapped near the joint (z-fighting
+          // triangles) while the inside edge left a gap wedge (chunks cut
+          // out of curve edges). A shared raw ring is watertight on both
+          // sides; the miter normal is lighting-only (see side walls).
+          const stN = (step === 0 && jointW2 !== null && prevFrame) ? prevFrame : null;
+          const sNX = stN ? stN.pNX : snx, sNY = stN ? stN.pNY : sny;
+          const sW2 = stN ? stN.rawW2 : w2, sWB2 = stN ? stN.rawWBot2 : wBot2;
+          const v1x = seg_x1 + sW2 * sNX, v1y = seg_y1 + sW2 * sNY, v1z = seg_z1;
+          const v2x = seg_x1 - sW2 * sNX, v2y = seg_y1 - sW2 * sNY, v2z = seg_z1;
+          const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2;
+          const v4x = seg_x2 - w2 * snx, v4y = seg_y2 - w2 * sny, v4z = seg_z2;
+
+          const v5x = seg_x1 + sWB2 * sNX, v5y = seg_y1 + sWB2 * sNY, v5z = Math.max(0.0, seg_z1 - hEff);
+          const v6x = seg_x1 - sWB2 * sNX, v6y = seg_y1 - sWB2 * sNY, v6z = Math.max(0.0, seg_z1 - hEff);
+          const v7x = seg_x2 + wBot2 * snx, v7y = seg_y2 + wBot2 * sny, v7z = Math.max(0.0, seg_z2 - hEff);
+          const v8x = seg_x2 - wBot2 * snx, v8y = seg_y2 - wBot2 * sny, v8z = Math.max(0.0, seg_z2 - hEff);
+
+          // Tri 1 & 2: Top Face (Flat Land)
+          extPos.push(
+            v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
+            v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
+          );
+          extNorm.push(
+            0, 0, 1,  0, 0, 1,  0, 0, 1,
+            0, 0, 1,  0, 0, 1,  0, 0, 1
+          );
+          for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+
+          // Tri 3 & 4: Left Side Wall
+          extPos.push(
+            v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
+            v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
+          );
+          // Stitched start ring inherits the previous segment's side-wall
+          // normal so lighting bends around the corner instead of creasing.
+          const sLNX = stN ? stN.nX * invL0 : lnx,
+            sLNY = stN ? stN.nY * invL0 : lny,
+            sLNZ = lnz;
+          extNorm.push(
+            sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,
+            lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
+          );
+          for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+
+          // Tri 5 & 6: Right Side Wall
+          extPos.push(
+            v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
+            v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
+          );
+          const sRNX = stN ? -stN.nX * invL0 : rnx,
+            sRNY = stN ? -stN.nY * invL0 : rny,
+            sRNZ = rnz;
+          extNorm.push(
+            sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,
+            rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
+          );
+          for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
         }
-        sweepRun.points.push([sg.x2, sg.y2, sg.z2]);
-        sweepRun.widths.push(wEff);
-        sweepRun.heights.push(hEff);
-        sweepRun.endX = sg.x2; sweepRun.endY = sg.y2; sweepRun.endZ = sg.z2;
+        // Record this subsegment's end frame for the next move's joint.
+        // Miter: average the incoming stored dir with this segment's dir and
+        // renormalize (clamped to MITER_MAX x width); colinear runs keep the
+        // exact shared direction, corners get one clean bevel vertex.
+        {
+          let jdx = rawDx, jdy = rawDy;
+          const jl = Math.hypot(jdx, jdy) || 1;
+          jdx /= jl; jdy /= jl;
+          let mdx = jdx, mdy = jdy;
+          if (prevFrame) {
+            mdx = prevFrame.dirX + jdx; mdy = prevFrame.dirY + jdy;
+            const ml = Math.hypot(mdx, mdy);
+            if (ml > 1e-6) { mdx /= ml; mdy /= ml; }
+            else { mdx = jdx; mdy = jdy; }
+          }
+          let mnX = -mdy, mnY = mdx;
+          // Miter length: 1/cos(half-angle); clamp the projection spike.
+          const cosHalf = Math.max(0.2, Math.abs(mdx * jdx + mdy * jdy));
+          const miterLen = Math.min(MITER_MAX, 1 / Math.max(0.2, cosHalf));
+          const jw2 = w2 * miterLen, jwBot2 = wBot2 * miterLen;
+          prevFrame = {
+            dirX: jdx, dirY: jdy, nX: mnX, nY: mnY, pNX: snx, pNY: sny,
+            w2: jw2, wBot2: jwBot2, hEff,
+            endCX: rawSeg.x2, endCY: rawSeg.y2, endCZ: rawSeg.z2,
+            endX: move.x2, endY: move.y2, endZ: move.z2,
+            rawW2: w2, rawWBot2: wBot2, rawH: hEff,
+          };
+          jointW2 = null; // consumed: later subsegments chain off raw geometry
+        }
       }
-      sweepRun.moveRings.push({ m, ringStart, ringEnd: sweepRun.points.length - 1 });
     };
     processMove();
 
     moveCumExtrusionVerts[m] = extPos.length / 3;
     moveCumTravelVerts[m] = travelPos.length / 3;
     moveCumDuration[m] = cumDur;
-  }
-  // Flush the open run, then sweep every run once via the shared module.
-  // Per-move cumulative vert counts map from swept vertex offsets: the
-  // sweep emits rings in waypoint order, so move m owns vertices up to the
-  // last ring of its final waypoint.
-  if (sweepRun) { sweepRuns.push(sweepRun); sweepRun = null; }
-  const sweepOK = (typeof window !== 'undefined' && window.Sweep && window.Sweep.sweepTube);
-  if (sweepOK && isVol) {
-    const SW = window.Sweep;
-    // waypoint index -> global vertex offset, per run
-    for (const run of sweepRuns) {
-      if (run.points.length < 2) continue;
-      // Densify long waypoint spans at SWEEP_SAGITTA so ring density follows
-      // curvature even when moves are long straight chords (skirt, brim,
-      // walls): split spans whose chord deviates more than the sagitta.
-      // Moves from CLAIM-927 are already arc-subdivided (0.0018mm), so this
-      // only fires on genuinely long chords.
-      const dPts = [run.points[0]], dW = [run.widths[0]], dH = [run.heights[0]];
-      const ringMap = [0]; // densified index -> original waypoint index
-      for (let w = 0; w + 1 < run.points.length; w++) {
-        const ax = run.points[w][0], ay = run.points[w][1], az = run.points[w][2];
-        const bx = run.points[w + 1][0], by = run.points[w + 1][1], bz = run.points[w + 1][2];
-        const span = Math.hypot(bx - ax, by - ay, bz - az);
-        // Sagitta of a chord vs its curve is bounded by span/2 for smooth
-        // toolpaths; subdivide so no ring-step exceeds ~0.4mm (matches the
-        // old MAX_SUBSEG_MM=0.4 subdivided ribbon density).
-        const nSub = Math.max(1, Math.ceil(span / 0.4));
-        for (let k = 1; k <= nSub; k++) {
-          const f = k / nSub;
-          dPts.push([ax + (bx - ax) * f, ay + (by - ay) * f, az + (bz - az) * f]);
-          dW.push(run.widths[w] + (run.widths[w + 1] - run.widths[w]) * f);
-          dH.push(run.heights[w] + (run.heights[w + 1] - run.heights[w]) * f);
-          ringMap.push(k === nSub ? w + 1 : -1);
-        }
-      }
-      // Rebase moveRings onto densified indices (original waypoint w -> first
-      // densified index with ringMap == w).
-      const remap = new Map();
-      for (let d = 0; d < ringMap.length; d++) {
-        if (ringMap[d] >= 0 && !remap.has(ringMap[d])) remap.set(ringMap[d], d);
-      }
-      for (const mr of run.moveRings) {
-        if (remap.has(mr.ringStart)) mr.ringStart = remap.get(mr.ringStart);
-        if (remap.has(mr.ringEnd)) mr.ringEnd = remap.get(mr.ringEnd);
-      }
-      const hull = SW.sweepTube(dPts, dW, dH, SWEEP_SIDES, true, true);
-      // Emit triangles with vertex colors: positions referenced by index.
-      // extPos is flat; expand the indexed hull into triangle soup (matches
-      // the old box path layout: position+normal+color per corner,
-      // non-indexed). Ring vertices are shared in the hull — soup expansion
-      // duplicates them per corner, but duplicates are BIT-IDENTICAL
-      // coordinates (no T-junctions, no cracks, no fighting: coincident
-      // triangles from the same plane are the same surface, and adjacent
-      // quads share the exact edge, never overlap).
-      for (let f = 0; f < hull.indices.length; f += 3) {
-        for (let e = 0; e < 3; e++) {
-          const vi = hull.indices[f + e];
-          extPos.push(
-            hull.positions[3 * vi], hull.positions[3 * vi + 1], hull.positions[3 * vi + 2]);
-          extNorm.push(
-            hull.normals[3 * vi], hull.normals[3 * vi + 1], hull.normals[3 * vi + 2]);
-          extCol.push(run.r, run.g, run.b);
-        }
-      }
-      run.vertEnd = extPos.length / 3;
-      run.vertStart = run.vertEnd - (hull.indices.length);
-    }
-    // Exact per-move cumulative counts from ring attribution.
-    // Side-quad verts per ring-step: sides*6; start cap: sides*3 (first move
-    // of run only); end cap: sides*3 (last move only).
-    for (const run of sweepRuns) {
-      if (run.points.length < 2) continue;
-      const ringSteps = run.moveRings;
-      if (!ringSteps.length) continue;
-      let cursor = run.vertStart;
-      const firstM = ringSteps[0].m, lastM = ringSteps[ringSteps.length - 1].m;
-      const perMove = new Map();
-      for (const mr of ringSteps) {
-        let v = (mr.ringEnd - mr.ringStart) * SWEEP_SIDES * 6;
-        if (mr.m === firstM) v += SWEEP_SIDES * 3;
-        if (mr.m === lastM && mr.ringEnd === run.points.length - 1) v += SWEEP_SIDES * 3;
-        // A move wholly inside one ring-step owns no full quad: it shares
-        // the ring with its neighbors; attribute the step's verts to the
-        // move that ENDS the step (matches old box path: verts counted at
-        // the move that emitted the segment).
-        perMove.set(mr.m, (perMove.get(mr.m) || 0) + v);
-      }
-      // Stash per-run attribution for the cumulative walk below.
-      run.perMove = perMove;
-    }
-    // Walk moves in order, accumulating swept verts. Index run membership
-    // once (O(total rings), not O(moves x runs)) — the playback path runs
-    // every frame during scrub, so the old nested .some() scans stalled it.
-    const inRun = new Uint8Array(moves.length);
-    for (const run of sweepRuns) {
-      if (!run.moveRings) continue;
-      for (const mr of run.moveRings) inRun[mr.m] = 1;
-    }
-    const sweptCum = new Float64Array(moves.length);
-    let acc = 0;
-    for (const run of sweepRuns) {
-      if (!run.perMove) continue;
-      for (const mr of run.moveRings) {
-        acc += run.perMove.get(mr.m) || 0;
-        sweptCum[mr.m] = acc;
-      }
-    }
-    {
-      let last = 0;
-      for (let m = 0; m < moves.length; m++) {
-        if (sweptCum[m] !== 0 || inRun[m]) {
-          if (sweptCum[m] !== 0) last = sweptCum[m];
-          else sweptCum[m] = last;
-        } else {
-          sweptCum[m] = last;
-        }
-      }
-    }
-    if (sweepOK && isVol) {
-      for (let m = 0; m < moves.length; m++) {
-        if (inRun[m]) moveCumExtrusionVerts[m] = sweptCum[m];
-      }
-    }
   }
 
   let extMesh = null;
