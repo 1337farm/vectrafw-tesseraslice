@@ -2108,3 +2108,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-933 on 2026-11-26
 **Note**: VERIFIED 2026-11-26: sweep cutover live (333a2ed) — box+stitch pipeline deleted, runs swept once via shared sweep.js (8 sides, 0.002 sagitta, end-only caps). Gates: node --check OK, viewer suite 12/12 PASS (cutover contract + harness intact), HIL 16/16, py_compile serve OK, viewer/sweep.js/harness 200 on :8081. Smoke HOST-BLOCKED (chrome-headless-shell SIGTRAPs at launch, fails before page load — environmental, recorded not chased). Refresh viewer to see continuous watertight tubes; before/after at same zoom on request.
 **Verified**: true
+
+### CLAIM-934: fix(viewer): ceil fractional draw slice so tip tracks nozzle
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js,viewer/tests/runtime_nozzle_probe.js
