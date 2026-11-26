@@ -2829,7 +2829,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   // 4K joint continuity (CLAIM-926): per-move ribbon frames so consecutive
   // moves in one extrusion run share vertices. prevFrame persists across the
   // moves loop; joints stitch to it instead of duplicating end caps.
-  // Miter clamp: MITER_MAX caps spike growth at sharp corners (1.5x width).
+  // Miter clamp: MITER_MAX caps normal-spike growth at sharp corners (2.5x).
+  // (CLAIM-929: the miter scales side-wall NORMALS only — ring positions stay
+  // raw/shared, so the clamp can never open a gap or overlap.)
   const MITER_MAX = 2.5;
   let prevFrame = null; // {dirX, dirY, nX, nY, w2, wBot2, hEff, endCX, endCY, endCZ, endX, endY, endZ, rawW2, rawWBot2, rawH}
   const resetJoint = () => { prevFrame = null; };
@@ -3042,14 +3044,18 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             seg_x1 = prevFrame.endCX; seg_y1 = prevFrame.endCY; seg_z1 = prevFrame.endCZ;
           }
 
-          // Stitched start ring: reuse the stored joint center + mitered
-          // normal so the ribbon continues without a duplicated end cap.
-          // The miter normal (mnX/mnY) bisects the corner; when the stored
-          // miter-scaled half-widths are present the ring matches the
-          // previous end exactly, closing the joint watertight.
+          // Stitched start ring (CLAIM-929): reuse the previous move's
+          // end ring BIT-EXACTLY (its raw center + raw normal + raw widths,
+          // recomputed identically from the stored frame). The old code
+          // repositioned the start ring with the miter-scaled normal, so on
+          // every corner the previous quad's raw end ring and the new
+          // quad's mitered start ring overlapped near the joint (z-fighting
+          // triangles) while the inside edge left a gap wedge (chunks cut
+          // out of curve edges). A shared raw ring is watertight on both
+          // sides; the miter normal is lighting-only (see side walls).
           const stN = (step === 0 && jointW2 !== null && prevFrame) ? prevFrame : null;
-          const sNX = stN ? stN.nX : snx, sNY = stN ? stN.nY : sny;
-          const sW2 = stN ? stN.w2 : w2, sWB2 = stN ? stN.wBot2 : wBot2;
+          const sNX = stN ? stN.pNX : snx, sNY = stN ? stN.pNY : sny;
+          const sW2 = stN ? stN.rawW2 : w2, sWB2 = stN ? stN.rawWBot2 : wBot2;
           const v1x = seg_x1 + sW2 * sNX, v1y = seg_y1 + sW2 * sNY, v1z = seg_z1;
           const v2x = seg_x1 - sW2 * sNX, v2y = seg_y1 - sW2 * sNY, v2z = seg_z1;
           const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2;
@@ -3065,6 +3071,29 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
             v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
           );
+          // Corner bevel fan (CLAIM-929): with raw shared rings, a turn
+          // leaves an open wedge on the OUTSIDE of the corner between the
+          // previous end edge and the new start edge. Fan one triangle
+          // across it on the turning side so curve edges render as smooth
+          // continuous arcs instead of notched chunks. Colinear moves
+          // (turn < ~5deg) emit nothing.
+          if (stN) {
+            const turnX = snx * stN.pNX + sny * stN.pNY; // cos of turn
+            if (turnX < 0.9962) {
+              // turning side: sign of cross(prevDir, newDir)
+              const side = (stN.dirX * sny - stN.dirY * snx) > 0 ? 1 : -1;
+              const jcx = seg_x1, jcy = seg_y1, jcz = seg_z1;
+              const pox = jcx + side * stN.rawW2 * stN.pNX, poy = jcy + side * stN.rawW2 * stN.pNY;
+              const nox = jcx + side * w2 * snx, noy = jcy + side * w2 * sny;
+              if (side > 0) {
+                extPos.push(pox, poy, jcz, nox, noy, jcz, jcx, jcy, jcz);
+              } else {
+                extPos.push(nox, noy, jcz, pox, poy, jcz, jcx, jcy, jcz);
+              }
+              for (let k = 0; k < 3; k++) extCol.push(c.r, c.g, c.b);
+              extNorm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
+            }
+          }
           extNorm.push(
             0, 0, 1,  0, 0, 1,  0, 0, 1,
             0, 0, 1,  0, 0, 1,  0, 0, 1
@@ -3122,7 +3151,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           const miterLen = Math.min(MITER_MAX, 1 / Math.max(0.2, cosHalf));
           const jw2 = w2 * miterLen, jwBot2 = wBot2 * miterLen;
           prevFrame = {
-            dirX: jdx, dirY: jdy, nX: mnX, nY: mnY,
+            dirX: jdx, dirY: jdy, nX: mnX, nY: mnY, pNX: snx, pNY: sny,
             w2: jw2, wBot2: jwBot2, hEff,
             endCX: rawSeg.x2, endCY: rawSeg.y2, endCZ: rawSeg.z2,
             endX: move.x2, endY: move.y2, endZ: move.z2,

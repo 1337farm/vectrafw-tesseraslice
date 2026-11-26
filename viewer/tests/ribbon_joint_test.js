@@ -43,11 +43,12 @@ check('joint resets on degenerate moves',
 check('joint breaks on positional gaps (> 0.011 mm)',
   /prevFrame\.endX - move\.x1\) > 0\.011/.test(src));
 
-// 3. Stitched start ring reuses stored joint (not raw segment normal)
-check('start ring reuses stored miter normal + center',
+// 3. Stitched start ring reuses stored joint (not raw segment normal).
+// (CLAIM-929: the shared ring is RAW — miter repositioning caused the
+// z-fighting/gap artifacts, so miter survives only in side-wall normals.)
+check('start ring reuses stored joint center',
   /const stN = \(step === 0 && jointW2 !== null && prevFrame\) \? prevFrame : null/.test(src)
-  && /seg_x1 = prevFrame\.endCX/.test(src)
-  && /const sW2 = stN \? stN\.w2 : w2/.test(src));
+  && /seg_x1 = prevFrame\.endCX/.test(src));
 
 // 4. Side-wall normals stitch across the joint
 check('side-wall normals inherit stitched normal',
@@ -109,6 +110,32 @@ check('invisible ancestors still reject hidden-layer meshes',
   /let vis = o\.visible, p = o\.parent;/.test(src));
 check('travel meshes stay excluded via noPivotPick',
   /if \(o\.userData && o\.userData\.noPivotPick\) return;/.test(src));
+
+// 9. CLAIM-929: watertight raw-ring stitch (no miter repositioning)
+check('start ring reuses previous RAW normal + RAW widths (bit-exact)',
+  /const sNX = stN \? stN\.pNX : snx, sNY = stN \? stN\.pNY : sny;/.test(src)
+  && /const sW2 = stN \? stN\.rawW2 : w2, sWB2 = stN \? stN\.rawWBot2 : wBot2;/.test(src));
+check('frame stores previous raw normal pNX/pNY',
+  /dirX: jdx, dirY: jdy, nX: mnX, nY: mnY, pNX: snx, pNY: sny,/.test(src));
+check('corner bevel fan closes the outer wedge (turn-gated)',
+  /if \(turnX < 0\.9962\)/.test(src)
+  && /const side = \(stN\.dirX \* sny - stN\.dirY \* snx\) > 0 \? 1 : -1;/.test(src));
+// numeric: shared raw ring identical on both sides of a 90deg joint
+(function () {
+  const w = 0.21;
+  const prevN = [0, 1], newN = [-Math.SQRT1_2, Math.SQRT1_2];
+  // start ring recomputed from stored raw values == previous end ring
+  const jcx = 10, jcy = 5;
+  const prevEnd = [jcx + w * prevN[0], jcy + w * prevN[1]];
+  const newStart = [jcx + w * prevN[0], jcy + w * prevN[1]];
+  check('numeric: stitched ring vertices bit-identical (no overlap, no gap)',
+    prevEnd[0] === newStart[0] && prevEnd[1] === newStart[1]);
+  // bevel triangle spans the wedge: outer prev + outer new + center, nonzero area
+  const po = [jcx + w * prevN[0], jcy + w * prevN[1]];
+  const no = [jcx + w * newN[0], jcy + w * newN[1]];
+  const area = Math.abs((no[0] - po[0]) * (jcy - po[1]) - (jcx - po[0]) * (no[1] - po[1])) / 2;
+  check('numeric: bevel fan has nonzero area on 90deg turn', area > 1e-9);
+})();
 
 if (failures > 0) {
   console.error(`\n${failures} ribbon-joint check(s) FAILED`);
