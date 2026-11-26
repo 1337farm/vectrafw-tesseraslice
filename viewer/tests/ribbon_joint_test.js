@@ -62,6 +62,26 @@ check('miter averages incoming/outgoing dirs with reversal fallback',
 check('miter length clamped to MITER_MAX',
   /const miterLen = Math\.min\(MITER_MAX, 1 \/ Math\.max\(0\.2, cosHalf\)\)/.test(src));
 
+// 9. CLAIM-935 render perf: same triangles, fewer calls (no visual change)
+// - side-wall shade hoisted per move (identical 0.82 factor)
+// - bulk color pushes (18 values per call, was 6x3-arg loop)
+// - constant normal scale INVL_CONST == 1/sqrt(1.0625) replaces per-subsegment hypot
+check('side-wall shade hoisted per move',
+  /const cSideR = c\.r \* 0\.82, cSideG = c\.g \* 0\.82, cSideB = c\.b \* 0\.82;/.test(src));
+check('bulk color pushes (no per-corner color loops)',
+  !/for \(let k = 0; k < 6; k\+\+\) extCol\.push/.test(src)
+  && /extCol\.push\(c\.r, c\.g, c\.b, c\.r/.test(src)
+  && /extCol\.push\(cSideR, cSideG, cSideB, cSideR/.test(src));
+check('constant normal scale replaces per-subsegment hypot',
+  /const INVL_CONST = 0\.9701425001453319;/.test(src)
+  && /const invL = INVL_CONST;/.test(src));
+// numeric: INVL_CONST equals 1/hypot for unit normals to float precision
+(function () {
+  const inv = 1 / Math.hypot(0.6, 0.8, 0.25);
+  check('numeric: INVL_CONST matches hypot for unit normals',
+    Math.abs(inv - 0.9701425001453319) < 1e-12);
+})();
+
 // 6. Numeric model: colinear shares exactly, 90deg bevels at sqrt(2), hairpin clamps, reversal falls back
 function joint(prevDir, segDir, w2) {
   let mdx = prevDir[0] + segDir[0], mdy = prevDir[1] + segDir[1];

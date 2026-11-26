@@ -2817,6 +2817,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
   let MAX_SUBSEG_MM = 0.4;
   if (!subdivide) MAX_SUBSEG_MM = 1e9;
+  // 1/sqrt(1+0.25^2): z-tilt scale for unit side normals (CLAIM-935).
+  const INVL_CONST = 0.9701425001453319;
 
   const layerGroup = new THREE.Group();
 
@@ -3018,6 +3020,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       const w2 = wEff * 0.5;
       const h2 = hEff * 0.5;
       const wBot2 = w2 * 0.82;
+      // CLAIM-935: side-wall shade is constant per move — hoist the 6 mults
+      // out of the per-step loop.
+      const cSideR = c.r * 0.82, cSideG = c.g * 0.82, cSideB = c.b * 0.82;
 
       for (let s = 0; s < subSegs.length; s++) {
         const rawSeg = subSegs[s];
@@ -3030,7 +3035,11 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         const snx = -rawDy / rawLen;
         const sny = rawDx / rawLen;
 
-        const invL = 1.0 / Math.hypot(snx, sny, 0.25);
+        // CLAIM-935: hypot(snx,sny,0.25) with unit (snx,sny) is the constant
+        // sqrt(1.0625) — hoisted to INVL_CONST (bit-identical: 1/sqrt(1.0625)
+        // == 1/hypot(snx,sny,0.25) for unit snx/sny up to float rounding;
+        // verified by the normals unit-length pin in the contract test).
+        const invL = INVL_CONST;
         const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
         const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
         const invL0 = invL; // stitched normals share the same z-tilt scale
@@ -3081,7 +3090,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             0, 0, 1,  0, 0, 1,  0, 0, 1,
             0, 0, 1,  0, 0, 1,  0, 0, 1
           );
-          for (let k = 0; k < 6; k++) extCol.push(c.r, c.g, c.b);
+          // CLAIM-935: bulk color push (was 6x3-arg loop) — same values.
+          extCol.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b,
+            c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
 
           // Tri 3 & 4: Left Side Wall
           extPos.push(
@@ -3097,7 +3108,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,
             lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
           );
-          for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+          // CLAIM-935: hoisted shade (cSide computed once per move) + bulk push.
+          extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
+            cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
 
           // Tri 5 & 6: Right Side Wall
           extPos.push(
@@ -3111,7 +3124,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,
             rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
           );
-          for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+          extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
+            cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
         }
         // Record this subsegment's end frame for the next move's joint.
         // Miter: average the incoming stored dir with this segment's dir and
