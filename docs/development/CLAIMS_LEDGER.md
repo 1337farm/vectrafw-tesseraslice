@@ -2098,3 +2098,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-932 on 2026-11-26
 **Note**: VERIFIED 2026-11-26: Rust sweep_tube + watertight TDD (crates/tessera-render/src/sweep.rs, wired in lib.rs + vectra-core dep). Gates: cargo test -p tessera-render 30 passed (4 new sweep tests: squiggle chi==2 all LODs, straight collapse, open-tube boundary, frame orthonormality). Lean spec lean/SlicerSweep.lean added (ring determinism, cap rim coverage, manifold core, decide pins). Fixes 2d25289 + f0a7324. Full viewer suite 12/12 PASS.
 **Verified**: true
+
+### CLAIM-933: render(sweep): production cutover replacing box path
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/sweep.js
