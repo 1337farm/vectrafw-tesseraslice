@@ -2737,6 +2737,14 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const moveCumDuration = new Float64Array(moves.length);
   let cumDur = 0.0;
 
+  // 4K joint continuity (CLAIM-926): per-move ribbon frames so consecutive
+  // moves in one extrusion run share vertices. prevFrame persists across the
+  // moves loop; joints stitch to it instead of duplicating end caps.
+  // Miter clamp: MITER_MAX caps spike growth at sharp corners (1.5x width).
+  const MITER_MAX = 2.5;
+  let prevFrame = null; // {dirX, dirY, nX, nY, w2, wBot2, hEff, endCX, endCY, endCZ, endX, endY, endZ}
+  const resetJoint = () => { prevFrame = null; };
+
   const tmpColor = new THREE.Color();
   for (let m = 0; m < moves.length; m++) {
     const move = moves[m];
@@ -2747,6 +2755,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
     const processMove = () => {
       if (!move.isExtrude || move.role === 'travel' || (move.nominalWidthMm !== undefined && move.nominalWidthMm <= 0)) {
+        resetJoint();
         if (!vis.travel) return;
         const tSteps = Math.max(1, Math.ceil(len0 / MAX_SUBSEG_MM));
         for (let step = 0; step < tSteps; step++) {
@@ -2761,14 +2770,14 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         return;
       }
 
-      if (move.role === 'outerWall' && !vis.outerWall) return;
-      if (move.role === 'innerWall' && !vis.innerWall) return;
-      if (move.role === 'infill' && !vis.infill) return;
-      if (move.role === 'solidSkin' && !vis.solidSkin) return;
-      if (move.role === 'bridge' && !vis.bridge) return;
-      if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) return;
-      if (move.role === 'support' && vis.support !== undefined && !vis.support) return;
-      if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) return;
+      if (move.role === 'outerWall' && !vis.outerWall) { resetJoint(); return; }
+      if (move.role === 'innerWall' && !vis.innerWall) { resetJoint(); return; }
+      if (move.role === 'infill' && !vis.infill) { resetJoint(); return; }
+      if (move.role === 'solidSkin' && !vis.solidSkin) { resetJoint(); return; }
+      if (move.role === 'bridge' && !vis.bridge) { resetJoint(); return; }
+      if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) { resetJoint(); return; }
+      if (move.role === 'support' && vis.support !== undefined && !vis.support) { resetJoint(); return; }
+      if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) { resetJoint(); return; }
 
       let c = tmpColor;
       switch (currentRenderMode) {
@@ -2820,7 +2829,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       const dy = move.y2 - move.y1;
       const dz = move.z2 - move.z1;
       const len = Math.hypot(dx, dy, dz);
-      if (len < 0.0001) return;
+      if (len < 0.0001) { resetJoint(); return; }
 
       const ux = dx / len;
       const uy = dy / len;
@@ -2855,6 +2864,27 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       let staggerX = 0, staggerY = 0;
       if (move.ffFlags && (move.ffFlags & 0x08)) {
         wEff *= 1.04;
+      }
+
+      // A width/height step breaks the ribbon: the stitched start vertices
+      // reuse the previous end frame, so widths must match to stitch.
+      let jointW2 = null, jointWBot2 = null;
+      if (prevFrame
+        && (Math.abs(prevFrame.endX - move.x1) > 0.011
+          || Math.abs(prevFrame.endY - move.y1) > 0.011
+          || Math.abs(prevFrame.endZ - move.z1) > 0.011)) {
+        resetJoint();
+      }
+      {
+        const w2here = 0.5 * wEff, wBot2here = 0.41 * wEff;
+        if (prevFrame
+          && Math.abs(prevFrame.w2 - w2here) / Math.max(1e-9, w2here) < 0.02
+          && Math.abs(prevFrame.wBot2 - wBot2here) / Math.max(1e-9, wBot2here) < 0.02
+          && Math.abs(prevFrame.hEff - hEff) / Math.max(1e-9, hEff) < 0.02) {
+          jointW2 = prevFrame.w2; jointWBot2 = prevFrame.wBot2;
+        } else {
+          resetJoint();
+        }
       }
 
       let subSegs = [];
@@ -2906,24 +2936,38 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         const invL = 1.0 / Math.hypot(snx, sny, 0.25);
         const lnx = snx * invL, lny = sny * invL, lnz = 0.25 * invL;
         const rnx = -snx * invL, rny = -sny * invL, rnz = 0.25 * invL;
+        const invL0 = invL; // stitched normals share the same z-tilt scale
 
         for (let step = 0; step < numSteps; step++) {
           const f1 = step / numSteps;
           const f2 = (step + 1) / numSteps;
-          const seg_x1 = rawSeg.x1 + rawDx * f1;
-          const seg_y1 = rawSeg.y1 + rawDy * f1;
-          const seg_z1 = rawSeg.z1 + rawDz * f1;
+          let seg_x1 = rawSeg.x1 + rawDx * f1;
+          let seg_y1 = rawSeg.y1 + rawDy * f1;
+          let seg_z1 = rawSeg.z1 + rawDz * f1;
           const seg_x2 = rawSeg.x1 + rawDx * f2;
           const seg_y2 = rawSeg.y1 + rawDy * f2;
           const seg_z2 = rawSeg.z1 + rawDz * f2;
+          // Joint stitch: on the first step, clamp the start point to the
+          // stored joint center from the previous move's ribbon end.
+          if (step === 0 && jointW2 !== null) {
+            seg_x1 = prevFrame.endCX; seg_y1 = prevFrame.endCY; seg_z1 = prevFrame.endCZ;
+          }
 
-          const v1x = seg_x1 + w2 * snx, v1y = seg_y1 + w2 * sny, v1z = seg_z1;
-          const v2x = seg_x1 - w2 * snx, v2y = seg_y1 - w2 * sny, v2z = seg_z1;
+          // Stitched start ring: reuse the stored joint center + mitered
+          // normal so the ribbon continues without a duplicated end cap.
+          // The miter normal (mnX/mnY) bisects the corner; when the stored
+          // miter-scaled half-widths are present the ring matches the
+          // previous end exactly, closing the joint watertight.
+          const stN = (step === 0 && jointW2 !== null && prevFrame) ? prevFrame : null;
+          const sNX = stN ? stN.nX : snx, sNY = stN ? stN.nY : sny;
+          const sW2 = stN ? stN.w2 : w2, sWB2 = stN ? stN.wBot2 : wBot2;
+          const v1x = seg_x1 + sW2 * sNX, v1y = seg_y1 + sW2 * sNY, v1z = seg_z1;
+          const v2x = seg_x1 - sW2 * sNX, v2y = seg_y1 - sW2 * sNY, v2z = seg_z1;
           const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2;
           const v4x = seg_x2 - w2 * snx, v4y = seg_y2 - w2 * sny, v4z = seg_z2;
 
-          const v5x = seg_x1 + wBot2 * snx, v5y = seg_y1 + wBot2 * sny, v5z = Math.max(0.0, seg_z1 - hEff);
-          const v6x = seg_x1 - wBot2 * snx, v6y = seg_y1 - wBot2 * sny, v6z = Math.max(0.0, seg_z1 - hEff);
+          const v5x = seg_x1 + sWB2 * sNX, v5y = seg_y1 + sWB2 * sNY, v5z = Math.max(0.0, seg_z1 - hEff);
+          const v6x = seg_x1 - sWB2 * sNX, v6y = seg_y1 - sWB2 * sNY, v6z = Math.max(0.0, seg_z1 - hEff);
           const v7x = seg_x2 + wBot2 * snx, v7y = seg_y2 + wBot2 * sny, v7z = Math.max(0.0, seg_z2 - hEff);
           const v8x = seg_x2 - wBot2 * snx, v8y = seg_y2 - wBot2 * sny, v8z = Math.max(0.0, seg_z2 - hEff);
 
@@ -2943,8 +2987,13 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
             v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
           );
+          // Stitched start ring inherits the previous segment's side-wall
+          // normal so lighting bends around the corner instead of creasing.
+          const sLNX = stN ? stN.nX * invL0 : lnx,
+            sLNY = stN ? stN.nY * invL0 : lny,
+            sLNZ = lnz;
           extNorm.push(
-            lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz,
+            sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,
             lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
           );
           for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
@@ -2954,11 +3003,42 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
             v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
           );
+          const sRNX = stN ? -stN.nX * invL0 : rnx,
+            sRNY = stN ? -stN.nY * invL0 : rny,
+            sRNZ = rnz;
           extNorm.push(
-            rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz,
+            sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,
             rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
           );
           for (let k = 0; k < 6; k++) extCol.push(c.r * 0.82, c.g * 0.82, c.b * 0.82);
+        }
+        // Record this subsegment's end frame for the next move's joint.
+        // Miter: average the incoming stored dir with this segment's dir and
+        // renormalize (clamped to MITER_MAX x width); colinear runs keep the
+        // exact shared direction, corners get one clean bevel vertex.
+        {
+          let jdx = rawDx, jdy = rawDy;
+          const jl = Math.hypot(jdx, jdy) || 1;
+          jdx /= jl; jdy /= jl;
+          let mdx = jdx, mdy = jdy;
+          if (prevFrame) {
+            mdx = prevFrame.dirX + jdx; mdy = prevFrame.dirY + jdy;
+            const ml = Math.hypot(mdx, mdy);
+            if (ml > 1e-6) { mdx /= ml; mdy /= ml; }
+            else { mdx = jdx; mdy = jdy; }
+          }
+          let mnX = -mdy, mnY = mdx;
+          // Miter length: 1/cos(half-angle); clamp the projection spike.
+          const cosHalf = Math.max(0.2, Math.abs(mdx * jdx + mdy * jdy));
+          const miterLen = Math.min(MITER_MAX, 1 / Math.max(0.2, cosHalf));
+          const jw2 = w2 * miterLen, jwBot2 = wBot2 * miterLen;
+          prevFrame = {
+            dirX: jdx, dirY: jdy, nX: mnX, nY: mnY,
+            w2: jw2, wBot2: jwBot2, hEff,
+            endCX: rawSeg.x2, endCY: rawSeg.y2, endCZ: rawSeg.z2,
+            endX: move.x2, endY: move.y2, endZ: move.z2,
+          };
+          jointW2 = null; // consumed: later subsegments chain off raw geometry
         }
       }
     };

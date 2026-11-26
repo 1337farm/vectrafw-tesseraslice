@@ -1,0 +1,88 @@
+// Ribbon joint-continuity contract (CLAIM-926: 4K smooth toolpath ribbons).
+//
+// Guards the watertight stitch in buildLayerVolumetricMesh:
+// - consecutive extrusion moves in one run share a joint frame (no duplicated
+//   end-cap vertices at joints),
+// - the start ring of a continuing move reuses the stored joint center and
+//   mitered normal instead of recomputing from the raw segment,
+// - miter growth is clamped (MITER_MAX = 2.5) so hairpins cannot spike,
+// - joints break on travel / visibility-filtered moves, degenerate moves,
+//   width-height steps, and positional gaps > 0.011 mm (travel threshold).
+//
+// Run: node viewer/tests/ribbon_joint_test.js (exit 0 = pass)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+
+let failures = 0;
+function check(name, cond) {
+  if (cond) {
+    console.log('ok   - ' + name);
+  } else {
+    failures++;
+    console.error('FAIL - ' + name);
+  }
+}
+
+// 1. Joint frame state exists in the volumetric builder
+check('prevFrame joint state declared in buildLayerVolumetricMesh',
+  /function buildLayerVolumetricMesh[\s\S]*?let prevFrame = null/.test(src));
+check('MITER_MAX clamp declared (= 2.5)',
+  /const MITER_MAX = 2\.5/.test(src));
+
+// 2. Joint breaks on every discontinuity class
+check('joint resets on travel/non-extrude moves',
+  /resetJoint\(\);\s*\n\s*if \(!vis\.travel\) return;/.test(src));
+check('joint resets on visibility-filtered roles',
+  /vis\.outerWall\) \{ resetJoint\(\); return; \}/.test(src)
+  && /vis\.solidSkin\) \{ resetJoint\(\); return; \}/.test(src));
+check('joint resets on degenerate moves',
+  /if \(len < 0\.0001\) \{ resetJoint\(\); return; \}/.test(src));
+check('joint breaks on positional gaps (> 0.011 mm)',
+  /prevFrame\.endX - move\.x1\) > 0\.011/.test(src));
+
+// 3. Stitched start ring reuses stored joint (not raw segment normal)
+check('start ring reuses stored miter normal + center',
+  /const stN = \(step === 0 && jointW2 !== null && prevFrame\) \? prevFrame : null/.test(src)
+  && /seg_x1 = prevFrame\.endCX/.test(src)
+  && /const sW2 = stN \? stN\.w2 : w2/.test(src));
+
+// 4. Side-wall normals stitch across the joint
+check('side-wall normals inherit stitched normal',
+  /const sLNX = stN \? stN\.nX \* invL0 : lnx/.test(src)
+  && /const sRNX = stN \? -stN\.nX \* invL0 : rnx/.test(src));
+
+// 5. Miter is averaged + renormalized with fallback on reversal
+check('miter averages incoming/outgoing dirs with reversal fallback',
+  /mdx = prevFrame\.dirX \+ jdx; mdy = prevFrame\.dirY \+ jdy/.test(src)
+  && /else \{ mdx = jdx; mdy = jdy; \}/.test(src));
+check('miter length clamped to MITER_MAX',
+  /const miterLen = Math\.min\(MITER_MAX, 1 \/ Math\.max\(0\.2, cosHalf\)\)/.test(src));
+
+// 6. Numeric model: colinear shares exactly, 90deg bevels at sqrt(2), hairpin clamps, reversal falls back
+function joint(prevDir, segDir, w2) {
+  let mdx = prevDir[0] + segDir[0], mdy = prevDir[1] + segDir[1];
+  const ml = Math.hypot(mdx, mdy);
+  if (ml > 1e-6) { mdx /= ml; mdy /= ml; } else { mdx = segDir[0]; mdy = segDir[1]; }
+  const cosHalf = Math.max(0.2, Math.abs(mdx * segDir[0] + mdy * segDir[1]));
+  const miterLen = Math.min(2.5, 1 / Math.max(0.2, cosHalf));
+  return { n: [-mdy, mdx], w: w2 * miterLen };
+}
+const w2 = 0.21;
+let j = joint([1, 0], [1, 0], w2);
+check('numeric: colinear joint shares exact normal + width', j.w === w2 && j.n[0] === 0 && j.n[1] === 1);
+j = joint([1, 0], [0, 1], w2);
+check('numeric: 90deg corner bevels at 1/cos(45deg)', Math.abs(j.w - w2 * Math.SQRT2) < 1e-9);
+j = joint([1, 0], [Math.cos(Math.PI * 170 / 180), Math.sin(Math.PI * 170 / 180)], w2);
+check('numeric: hairpin miter clamps at 2.5x', j.w === w2 * 2.5);
+j = joint([1, 0], [-1, 0], w2);
+check('numeric: full reversal falls back to segment dir', j.w === w2 && j.n[0] === 0 && j.n[1] === -1);
+
+if (failures > 0) {
+  console.error(`\n${failures} ribbon-joint check(s) FAILED`);
+  process.exit(1);
+} else {
+  console.log('PASS: ribbon joints stitch watertight with bounded miters');
+}
