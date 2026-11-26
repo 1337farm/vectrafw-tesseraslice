@@ -2028,3 +2028,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-925 on 2026-11-25
 **Note**: fix landed 1fa136d: touch/pen pointerdown seats controls.target at grab point via model raycast (mesh beats line 3mm) with model-pinned plane-cast fallback (horizontal at pivot height, camera-facing near horizon); single-primary-pointer only, pinch/mouse untouched; no-jump holds since update() offsets from position-target fresh. gates: node --check OK, viewer/tests 10/10 PASS incl updated orbit_clamp_test clause (e), hil refs 16/16, py_compile OK. smoke HOST-BLOCKED (no Playwright browsers on this host).
 **Verified**: true
+
+### VERIFICATION: CLAIM-925 on 2026-11-25
+**Note**: center-cast follow-up landed: touch/pen pointerdown seats via seatPivotAtNdc(0,0) — screen-center ray, not grab coords (finger covers grab point). probe-mean + model-pinned plane fallback unchanged. contract test clause (e) now pins center seat + grab-coords-excluded. gates: node --check OK, viewer/tests 10/10 PASS, hil refs 16/16. smoke HOST-BLOCKED (no Playwright browsers on host).
+**Verified**: true
