@@ -97,9 +97,9 @@ check('legacy streamRoleKey fallback is removed', !/function streamRoleKey\(/.te
 check('beginLiveSlice resets virContainerContext = null',
   /function beginLiveSlice[\s\S]*?virContainerContext\s*=\s*null;/.test(src));
 
-// Check 9: addStreamedLayer and sliceAndLoad update current-layer-max and meta-layers
-check('addStreamedLayer updates current-layer-max',
-  /function addStreamedLayer[\s\S]*?current-layer-max[\s\S]*?textContent\s*=\s*String\(li\)/.test(src));
+// Check 9: pump sync (not the enqueue path) updates current-layer-max and meta-layers
+check('pump sync updates current-layer-max from newest ingested tip',
+  /function pumpStreamedLayers[\s\S]*?current-layer-max[\s\S]*?textContent\s*=\s*String\(tip\)/.test(src));
 check('sliceAndLoad updates current-layer-max',
   /async function sliceAndLoad[\s\S]*?current-layer-max[\s\S]*?textContent\s*=\s*String\(top\)/.test(src));
 

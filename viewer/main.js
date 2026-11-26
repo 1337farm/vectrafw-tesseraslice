@@ -3577,8 +3577,13 @@ function decodeStreamedPacketPayloads(ev) {
 
 // Live slice state while streaming layers into the viewer.
 let streamState = null; // { name, totalLayers, layerHeight, received }
+// Frame budget (ms) for draining queued layer events per animation frame.
+// Small enough to hold 60fps; the pump builds at least one layer per frame
+// so the model visibly grows bottom-to-top instead of popping whole.
+const STREAM_PUMP_BUDGET_MS = 6.0;
+
 // Manual layer hold: set when the user grabs/drags/keys the layer selector while
-// layers stream in; while set, addStreamedLayer grows the range but never moves
+// layers stream in; while set, the pump grows the range but never moves
 // the handle — the user's position is authoritative. Cleared on each new slice run.
 let manualLayerHold = false;
 
@@ -3590,7 +3595,8 @@ function beginLiveSlice(name, totalLayers, layerHeight) {
   const MAX_LAYERS = 100000;
   totalLayers = Math.max(0, Math.min(Math.floor(totalLayers) || 0, MAX_LAYERS));
   manualLayerHold = false; // new slicing run: prior hold must not leak into it
-  streamState = { name, totalLayers, layerHeight, received: 0, totalTimeS: 0, totalFilamentMm: 0 };
+  streamState = { name, totalLayers, layerHeight, received: 0, totalTimeS: 0, totalFilamentMm: 0,
+                  pending: [], pumpScheduled: false, lastIngested: -1 };
   document.body.classList.add('slicing-active'); // pulses slider thumb + badge while slicing
   window.__slicingActive = true;
   parsedLayers = new Array(totalLayers);
@@ -3626,6 +3632,65 @@ function addStreamedLayer(ev) {
   if (!streamState) return;
   const li = ev.layer | 0;
   if (li < 0 || li >= streamState.totalLayers) return;
+  streamState.pending.push({ li, ev });
+  if (!streamState.pumpScheduled) {
+    streamState.pumpScheduled = true;
+    requestAnimationFrame(pumpStreamedLayers);
+  }
+}
+
+// Drain queued layer events in a frame budget: decode + build a few layers
+// per frame so the geometry visibly grows bottom-to-top during the slice
+// instead of popping the full model. Drain oldest-first; skip superseded
+// slider-sync work when more layers are still queued.
+function pumpStreamedLayers() {
+  const st = streamState;
+  if (!st || st.pending.length === 0) {
+    if (st) st.pumpScheduled = false;
+    return;
+  }
+  const t0 = performance.now();
+  // Decode + expand one layer at a time; stop early once the frame budget is
+  // spent (leave the rest for the next frame). One layer minimum per pump.
+  let built = 0;
+  while (st.pending.length > 0) {
+    if (built > 0 && performance.now() - t0 > STREAM_PUMP_BUDGET_MS) break;
+    const { li, ev } = st.pending.shift();
+    ingestStreamedLayer(st, li, ev);
+    built++;
+  }
+  // Sync the slider/display to the newest INGESTED layer (never beyond it),
+  // then build + present once for the whole batch.
+  const tip = st.lastIngested;
+  const slider = document.getElementById('layer-slider');
+  slider.max = String(tip);
+  const vSlider = document.getElementById('v-layer-slider');
+  if (vSlider) vSlider.max = String(tip);
+  if (!manualLayerHold) {
+    slider.value = String(tip);
+    if (vSlider) vSlider.value = String(tip);
+  }
+  // Clamp displayed/built layer to the valid range [0, newest ingested]; while
+  // holding, that is the user's selection (never beyond it, never the stream tip).
+  const held = Math.max(0, Math.min(parseInt(slider.value) || 0, tip));
+  const maxDisp = document.getElementById('current-layer-max');
+  if (maxDisp) maxDisp.textContent = String(tip);
+  const metaLayers = document.getElementById('meta-layers');
+  if (metaLayers) metaLayers.textContent = String(st.totalLayers);
+  const rangeDisp = document.getElementById('layer-range-display');
+  if (rangeDisp) rangeDisp.textContent = String(held);
+  updateLayerDisplay(held);
+  buildToolpathMeshes(held, 1.0); // animated bottom-to-top build — data IS actively streaming here
+  requestRender();
+  if (st.pending.length > 0) {
+    requestAnimationFrame(pumpStreamedLayers);
+  } else {
+    st.pumpScheduled = false;
+  }
+}
+
+// Decode one layer event into parsedLayers + cache (no slider/build/render).
+function ingestStreamedLayer(st, li, ev) {
   const moves = [];
   const packetPayloads = decodeStreamedPacketPayloads(ev);
   let lastX = null, lastY = null, lastZ = null;
@@ -3643,7 +3708,7 @@ function addStreamedLayer(ev) {
         });
       }
     }
-    const segs = expandSplinePacketToMoves(pkt, li, streamState.totalLayers);
+    const segs = expandSplinePacketToMoves(pkt, li, st.totalLayers);
     for (const s of segs) moves.push(s);
     lastX = pkt.cx[0] + pkt.cx[1] + pkt.cx[2] + pkt.cx[3] + pkt.cx[4] + pkt.cx[5]; // p(1) = sum of coeffs
     lastY = pkt.cy[0] + pkt.cy[1] + pkt.cy[2] + pkt.cy[3] + pkt.cy[4] + pkt.cy[5];
@@ -3657,47 +3722,22 @@ function addStreamedLayer(ev) {
     }
     cachedLayerMeshes[li] = null;
   }
-  streamState.received = Math.max(streamState.received, li + 1);
+  st.received = Math.max(st.received, li + 1);
+  st.lastIngested = Math.max(st.lastIngested, li);
   if (typeof ev.cumulative_time_s === 'number') {
-    streamState.totalTimeS = Math.max(streamState.totalTimeS || 0, ev.cumulative_time_s);
+    st.totalTimeS = Math.max(st.totalTimeS || 0, ev.cumulative_time_s);
   } else if (typeof ev.duration_s === 'number') {
-    streamState.totalTimeS = (streamState.totalTimeS || 0) + ev.duration_s;
+    st.totalTimeS = (st.totalTimeS || 0) + ev.duration_s;
   }
   if (typeof ev.filament_mm === 'number') {
-    streamState.totalFilamentMm = (streamState.totalFilamentMm || 0) + ev.filament_mm;
+    st.totalFilamentMm = (st.totalFilamentMm || 0) + ev.filament_mm;
   }
   const metaTime = document.getElementById('meta-time');
-  if (metaTime && streamState.totalTimeS > 0) metaTime.textContent = (streamState.totalTimeS / 60).toFixed(1) + ' min';
+  if (metaTime && st.totalTimeS > 0) metaTime.textContent = (st.totalTimeS / 60).toFixed(1) + ' min';
   const metaFil = document.getElementById('meta-filament');
-  if (metaFil && streamState.totalFilamentMm > 0) metaFil.textContent = (streamState.totalFilamentMm / 1000).toFixed(2) + ' m';
+  if (metaFil && st.totalFilamentMm > 0) metaFil.textContent = (st.totalFilamentMm / 1000).toFixed(2) + ' m';
   const cardMeta = document.getElementById('card-gx-meta');
   if (cardMeta) cardMeta.style.display = 'block';
-
-  // Keep the layer handle continuously synced while slicing streams in:
-  // top bound = current generated layer (never higher). The thumb value follows
-  // the latest layer ONLY when no manual hold is active — once the user has
-  // touched the selector, their position is authoritative and streamed layers
-  // only extend the available range in the background.
-  const slider = document.getElementById('layer-slider');
-  slider.max = String(li);
-  const vSlider = document.getElementById('v-layer-slider');
-  if (vSlider) vSlider.max = String(li);
-  if (!manualLayerHold) {
-    slider.value = String(li);
-    if (vSlider) vSlider.value = String(li);
-  }
-  // Clamp displayed/built layer to the valid range [0, latest streamed]; while
-  // holding, that is the user's selection (never beyond it, never the stream tip).
-  const held = Math.max(0, Math.min(parseInt(slider.value) || 0, li));
-  const maxDisp = document.getElementById('current-layer-max');
-  if (maxDisp) maxDisp.textContent = String(li);
-  const metaLayers = document.getElementById('meta-layers');
-  if (metaLayers) metaLayers.textContent = String(streamState.totalLayers);
-  const rangeDisp = document.getElementById('layer-range-display');
-  if (rangeDisp) rangeDisp.textContent = String(held);
-  updateLayerDisplay(held);
-  buildToolpathMeshes(held, 1.0); // animated bottom-to-top build — data IS actively streaming here
-  requestRender();
 }
 
 // Follow the SSE progress stream until the job reaches a terminal event,

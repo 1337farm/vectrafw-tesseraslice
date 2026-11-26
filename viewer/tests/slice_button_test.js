@@ -29,13 +29,13 @@ check('slicing pulses the BADGE only — slider thumbs do NOT pulse',
   /body\.slicing-active #playback-active-feature/.test(html) && !/slicing-active[^}]*slider-thumb/.test(html) && !/slicing-active[^}]*range-thumb/.test(html));
 check('slicing-active class set on live-slice start and cleared on completion',
   /beginLiveSlice[\s\S]*classList\.add\('slicing-active'\)/.test(js) && /classList\.remove\('slicing-active'\)/.test(js));
-check('during slicing the top bound never exceeds the current generated layer (slider.max = li per event)',
-  /function addStreamedLayer[\s\S]*slider\.max = String\(li\)/.test(js));
+check('during slicing the top bound never exceeds the newest INGESTED layer',
+  /function pumpStreamedLayers[\s\S]*slider\.max = String\(tip\)/.test(js));
 check('thumb follows latest layer ONLY when no manual hold (gated auto-follow)',
-  /function addStreamedLayer[\s\S]*if \(!manualLayerHold\) \{\s*slider\.value = String\(li\);/.test(js) &&
-  /function addStreamedLayer[\s\S]*vSlider\.max = String\(li\);/.test(js));
-check('numeric readout uses held value (clamped to streamed range), not stream tip',
-  /function addStreamedLayer[\s\S]*const held = Math\.max\(0, Math\.min\(parseInt\(slider\.value\) \|\| 0, li\)\)[\s\S]*textContent = String\(held\)/.test(js));
+  /function pumpStreamedLayers[\s\S]*if \(!manualLayerHold\) \{\s*slider\.value = String\(tip\);/.test(js) &&
+  /function pumpStreamedLayers[\s\S]*vSlider\.max = String\(tip\);/.test(js));
+check('numeric readout uses held value (clamped to ingested range), not stream tip',
+  /function pumpStreamedLayers[\s\S]*const held = Math\.max\(0, Math\.min\(parseInt\(slider\.value\) \|\| 0, tip\)\)[\s\S]*textContent = String\(held\)/.test(js));
 check('slice start sets slider bound to 0; completion opens it to the full layer count',
   /beginLiveSlice[\s\S]*slider\.max = '0'/.test(js) && /streamState\.totalLayers - 1/.test(js));
 check('playback bar compact: padding 6px 12px, gap 10px',
@@ -71,18 +71,23 @@ check('estLayerCount mirrors slicer formula ceil(max(zmax-zmin,h)/h), min 1',
 check('beginLiveSlice clamps server-supplied totalLayers (WEB-09, max 100000) to prevent OOM',
   /function beginLiveSlice[\s\S]*Math\.min\(Math\.floor\(totalLayers\)[\s\S]*MAX_LAYERS/.test(js) && /const MAX_LAYERS = 100000/.test(js));
 
-check('main.js has beginLiveSlice + addStreamedLayer (live render path)',
-  /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js));
+check('main.js has beginLiveSlice + addStreamedLayer + pumpStreamedLayers (queued live render path)',
+  /function beginLiveSlice\(/.test(js) && /function addStreamedLayer\(/.test(js) && /function pumpStreamedLayers\(/.test(js));
+check('layer events queue into streamState.pending; the pump drains them in frame budget',
+  /function addStreamedLayer[\s\S]*streamState\.pending\.push\(\{ li, ev \}\)/.test(js) &&
+  /STREAM_PUMP_BUDGET_MS/.test(js) && /requestAnimationFrame\(pumpStreamedLayers\)/.test(js));
+check('pump renders via buildToolpathMeshes on the held (clamped) layer, once per batch',
+  /function pumpStreamedLayers[\s\S]*buildToolpathMeshes\(held, 1\.0\)/.test(js));
 check('beginLiveSlice pre-allocates parsedLayers to the exact total layer count',
   /function beginLiveSlice[\s\S]*new Array\(totalLayers\)/.test(js));
-check('addStreamedLayer renders immediately via buildToolpathMeshes on the held (clamped) layer',
-  /function addStreamedLayer[\s\S]*buildToolpathMeshes\(held, 1\.0\)/.test(js));
+check('ingestStreamedLayer expands VPB1 packet payloads with expandSplinePacketToMoves (same as .vir parse)',
+  /function ingestStreamedLayer[\s\S]*packetPayloads[\s\S]*expandSplinePacketToMoves\(/.test(js));
 check('progress stream feeds layer events into addStreamedLayer',
   /streamSliceProgress[\s\S]*addStreamedLayer\(ev\)/.test(js));
 check('streamed production packets decode exact 108-byte VPB1 payloads',
   /function streamPacketBytesToPkt\([\s\S]*?decodeVectraCoreQuinticPacket108/.test(js) &&
   !/function hexToBytes\(|function streamPacketToPkt\(/.test(js));
-check('addStreamedLayer expands VPB1 packet payloads with expandSplinePacketToMoves (same as .vir parse)',
+check('ingestStreamedLayer expands VPB1 packet payloads with expandSplinePacketToMoves (same as .vir parse)',
   /function addStreamedLayer[\s\S]*packetPayloads[\s\S]*expandSplinePacketToMoves\(/.test(js));
 check('streaming accepts only vir-plane-v1 packets_b64; VPR1 and legacy hex decoders are gone',
   /function decodeStreamedPacketPayloads\(/.test(js) &&
