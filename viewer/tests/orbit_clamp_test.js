@@ -13,15 +13,12 @@
 //   (c) min < max (otherwise OrbitControls rejects/ignores the clamp);
 //   (d) camera.up stays (0,0,1): azimuth sweeps orbit level around the bed
 //       instead of rolling the horizon;
-//   (e) the pivot re-targets from a SCREEN-CENTER ray cast on gesture
-//       start but NEVER snaps: a single-primary-pointer touch/pen
-//       pointerdown parks the center-ray result as a DRIFT GOAL
-//       (parkDriftGoal <- seatPivotAtNdc(0, 0)) and a per-frame drip
-//       (driftStep, ~6%/frame, settles within 0.5mm) eases the pivot
-//       there — an offset orbit that glides the model toward center. The
-//       finger covers the grab point, so grab coords never feed the seat.
-//       A second finger cancels the drift outright (OrbitControls owns the
-//       pinch midpoint); mouse is untouched;
+//   (e) touch start pre-locks the pivot with ONE exact center ray
+//       (single primary touch/pen pointer, bubble phase): hit copies into
+//       controls.target with no controls.update(), no sweeps, no drift —
+//       the write lands before the first pointermove so the first rotate
+//       delta is ~zero; on a miss the pivot holds; a second finger is
+//       excluded (OrbitControls owns the pinch midpoint);
 //   (f) an idle raycast re-anchor eases the pivot toward the MODEL hit:
 //       three tiers inside-out — tier 1 exact center ray, tier 2 tight
 //       rings to 0.30 NDC, tier 3 wide rings to 1.25 NDC (mesh-mean of
@@ -138,17 +135,16 @@ check('(d) camera.up stays (0,0,1)',
   /camera\s*\.\s*up\s*\.\s*set\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ?
     'camera.up.set(0, 0, 1) present' : 'no camera.up.set(0, 0, 1) found');
 
-// (e) gesture-start re-target with NO snap: the canvas pointerdown handler
-// parks a DRIFT GOAL from a screen-center cast — single primary touch/pen
-// pointer only — and a per-frame drip eases the pivot there (no jump).
-// Touch grab coords must NOT feed the seat (the finger covers the grab
-// point); the handler calls seatPivotAtNdc(0, 0) with no clientX/clientY
-// NDC math. A second finger cancels the drift (pinch midpoint belongs to
-// OrbitControls); mouse is untouched. Assigning target alone can never
-// displace the camera mid-gesture anyway (update() derives its offset from
-// position - target fresh; the rotate handler measures pixel deltas), so
-// the first post-seat delta stays ~zero and the gesture orbits while the
-// model glides to center.
+// (e) touch start pre-locks the pivot: every touch/pen pointerdown handler
+// must do exactly ONE exact center ray (nearestModelPoint at (0,0)) and
+// copy the hit into controls.target with NO controls.update(), NO ring
+// sweeps, NO drift symbols, and NO camera.position write on the gesture
+// path. Rationale: the write lands before the first pointermove and
+// OrbitControls measures rotate deltas between consecutive move events, so
+// the first delta is ~zero and the gesture orbits the model hit; sweeps
+// cost ~100 raycasts and would stall the first move events; update()/drift
+// re-seat the camera mid-gesture (the jarring reset / swimming center). On
+// a miss the pivot holds (no plate seating). Second finger excluded.
 (function () {
   const handlers = [];
   const re = /(canvas|document)\s*\.\s*addEventListener\s*\(\s*(['"])(pointerdown|touchstart)\2/g;
@@ -172,29 +168,22 @@ check('(d) camera.up stays (0,0,1)',
     }
     handlers.push(js.slice(j, k - 1));
   }
-  const grabSeat = handlers.filter((h) =>
-    /seatPivotAtNdc\s*\(\s*0\s*,\s*0\s*\)/.test(h) &&
-    /isPrimary/.test(h) &&
-    /pointerType/.test(h) &&
-    !/pointerType\s*!==\s*['"]mouse['"]/.test(h));
-  const grabCoordsExcluded = grabSeat.every((h) => !/clientX|clientY/.test(h));
-  const pinchSafe = handlers.filter((h) =>
-    /seatPivotAtNdc/.test(h) && /isPrimary\s*===\s*false/.test(h));
-  const planeFallback = /setFromNormalAndCoplanarPoint[\s\S]*intersectPlane/.test(js) &&
-    /seatPivotAtNdc/.test(js);
-  // No-snap: the seat path must park a drift goal (parkDriftGoal) and ease
-  // it per-frame (driftStep lerp + settle gate) — never copy straight into
-  // controls.target on the gesture path.
-  const noSnap = /parkDriftGoal/.test(js) && /driftStep/.test(js) &&
-    /DRIFT_RATE/.test(js) && /DRIFT_SETTLE_SQ/.test(js) &&
-    !/seatPivotAtNdc[\s\S]{0,400}?controls\s*\.\s*target\s*\.\s*copy/.test(js);
+  const touchHandlers = handlers.filter((h) =>
+    /gestureActive\s*=\s*true/.test(h) && /touch|pen/.test(h));
+  const exactLock = touchHandlers.filter((h) =>
+    /nearestModelPoint\s*\(\s*scratchNdc/.test(h) &&
+    /controls\s*\.\s*target\s*\.\s*copy/.test(h) &&
+    /isPrimary/.test(h));
+  const noHeavyOps = touchHandlers.every((h) =>
+    !/wideAreaSearch|sweepRings|controls\s*\.\s*update\s*\(|seatPivotAtNdc|parkDriftGoal|driftGoal|camera\s*\.\s*position/.test(h));
+  const noDriftAnywhere = !/parkDriftGoal|driftGoal|__driftStep|DRIFT_RATE/.test(js);
   const noStaleReseat = !/seatPivot|centerHit\s*\.\s*copy|target\s*\.\s*copy\s*\(\s*centerHit/.test(
     handlers.filter((h) => !/seatPivotAtNdc/.test(h)).join('\n'));
-  check('(e) gesture-start parks a drift goal from a screen-center cast (no snap, grab coords excluded, pinch cancels, mouse untouched)',
-    grabSeat.length >= 1 && grabCoordsExcluded && pinchSafe.length >= 1 && planeFallback && noSnap && noStaleReseat,
-    `${grabSeat.length} center-seat handler(s), grab coords ${grabCoordsExcluded ? 'excluded' : 'LEAKING INTO SEAT'}, pinch guard ${pinchSafe.length >= 1 ? 'present' : 'MISSING'}, ` +
-    `plane-cast fallback ${planeFallback ? 'present' : 'MISSING'}, ` +
-    `no-snap drift ${noSnap ? 'present' : 'MISSING'}, ` +
+  check('(e) touch start pre-locks via one exact center ray (no update/sweeps/drift/camera write)',
+    touchHandlers.length >= 1 && exactLock.length >= 1 && noHeavyOps && noDriftAnywhere && noStaleReseat,
+    `${touchHandlers.length} touch handler(s), exact-lock ${exactLock.length >= 1 ? 'present' : 'MISSING'}, ` +
+    `heavy ops ${noHeavyOps ? 'absent' : 'STILL PRESENT'}, ` +
+    `drift remnants ${noDriftAnywhere ? 'absent' : 'STILL PRESENT'}, ` +
     `stale re-seat ${noStaleReseat ? 'absent' : 'STILL PRESENT'}`);
 })();
 

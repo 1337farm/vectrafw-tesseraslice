@@ -107,24 +107,26 @@ try {
   // mobile throttles rAF. Same-task present per change event, damping
   // settles via the animate() backstop below.
   controls.addEventListener('change', () => { renderViewportNow(); });
-  // Pivot policy: the pivot is a raycast hit on the model, but it NEVER
-  // snaps. Two paths share one pick (toolpath meshes + nozzle, mesh beats
-  // line within 3mm, 0.15mm line threshold; plate/ground are never pick
+  // Pivot policy: the pivot locks to the model hit BEFORE the gesture
+  // moves, and NOTHING moves it during the gesture. Two paths share one
+  // pick (extrusion geometry + nozzle, mesh beats line within 3mm, 0.15mm
+  // line threshold; travel hairlines and plate/ground are never pick
   // targets):
-  //   - gesture start (touch/pen): cast the ray from SCREEN CENTER (the
-  //     finger covers the grab point) and park the result as a drift GOAL
-  //     — tier 1 exact ray, tier 2 tight rings, tier 3 wide sweep. A
-  //     per-frame step eases controls.target toward the goal (~6%/frame,
-  //     dead within 0.5mm), so the model glides toward center instead of
-  //     jumping. The rest point is the mesh mean — slightly off-center by
-  //     construction — an offset orbit, never a yank. Single-pointer only:
-  //     a second finger cancels the drift (OrbitControls owns the pinch
-  //     midpoint).
+  //   - gesture start (touch/pen, single primary pointer, bubble phase):
+  //     ONE exact screen-center ray. On a hit, copy it into
+  //     controls.target (no controls.update() — the write lands before the
+  //     first pointermove, and OrbitControls measures rotate deltas between
+  //     consecutive move events, so the first delta is ~zero: the gesture
+  //     orbits the model hit with no jump). On a center miss the pivot
+  //     HOLDS — never seat bare plate mid-gesture. No sweeps and no drift
+  //     on this path, ever: the orbit center is frozen once the gesture
+  //     starts, so rotation locks instead of spiraling.
   //   - idle (no gesture, damping settled): ease 12%/frame toward the
-  //     screen-center raycast + ring-sweep mean — the average distance
-  //     of the visible model, not the middle sample — so partial views
-  //     anchor on the visible bulk; ground plane and default-depth are
-  //     last-resort fallbacks there.
+  //     three-tier search mean (exact ray, tight rings, wide sweep), so an
+  //     off-center model glides to center between gestures; ground plane
+  //     and default-depth are last-resort fallbacks there. The idle anchor
+  //     keeps the pivot glued to the model, so the gesture lock usually
+  //     just confirms what is already there.
   // Mouse is untouched: desktop keeps the idle-eased anchor.
   try {
     const centerRay = new THREE.Raycaster();
@@ -156,11 +158,14 @@ try {
     const WIDE_MIN_HITS = 3;
     let gestureActive = false;
     const isLineHit = (h) => !!(h.object && (h.object.isLineSegments || h.object.isLine));
-    // Nearest model point along an NDC ray: mesh beats line within the depth
-    // window. Returns distance or -1 when nothing hits.
-    const nearestModelPoint = (ndc, out) => {
-      centerRay.setFromCamera(ndc, camera);
-      const pickTargets = [];
+    // Pickables: extrusion geometry only — travel hairlines never vote.
+    // The travel mesh is tagged userData.noPivotPick where it joins the
+    // layer group; everything else (extrusion Mesh or LineSegments, nozzle
+    // meshes + reticle) picks as before, mesh beating line within the depth
+    // window. Flat array: intersectObjects runs non-recursive.
+    const pickScratch = [];
+    const collectPickMeshes = (arr) => {
+      arr.length = 0;
       // NOTE: currentToolpathGroup is declared LATER at module scope (let).
       // Reading it here runs at gesture/idle time, long after full script
       // eval — but guard through globalThis-free typeof-safe access anyway so
@@ -168,12 +173,27 @@ try {
       // the init try/catch aborts the whole viewer: black screen, no model).
       let toolGroup = null;
       try { toolGroup = currentToolpathGroup; } catch (_) { toolGroup = null; }
-      if (toolGroup) pickTargets.push(toolGroup);
+      if (toolGroup) {
+        toolGroup.traverse((o) => {
+          if (o && (o.isMesh || o.isLineSegments || o.isLine) && !(o.userData && o.userData.noPivotPick)) arr.push(o);
+        });
+      }
       let nozzle = null;
       try { nozzle = nozzleAssembly; } catch (_) { nozzle = null; }
-      if (nozzle) pickTargets.push(nozzle);
-      if (pickTargets.length === 0) return -1;
-      const hits = centerRay.intersectObjects(pickTargets, true);
+      if (nozzle) {
+        nozzle.traverse((o) => {
+          if (o && (o.isMesh || o.isLineSegments || o.isLine)) arr.push(o);
+        });
+      }
+      return arr;
+    };
+    // Nearest model point along an NDC ray: mesh beats line within the depth
+    // window. Returns distance or -1 when nothing hits.
+    const nearestModelPoint = (ndc, out) => {
+      centerRay.setFromCamera(ndc, camera);
+      collectPickMeshes(pickScratch);
+      if (pickScratch.length === 0) return -1;
+      const hits = centerRay.intersectObjects(pickScratch, false);
       if (hits.length === 0) return -1;
       let bestMesh = null;
       let bestLine = null;
@@ -215,15 +235,9 @@ try {
           const a = (k / perRing) * Math.PI * 2 + r * 0.7;
           scratchNdc.set(Math.cos(a) * rad, Math.sin(a) * rad);
           centerRay.setFromCamera(scratchNdc, camera);
-          const pickTargets = [];
-          let toolGroup = null;
-          try { toolGroup = currentToolpathGroup; } catch (_) { toolGroup = null; }
-          if (toolGroup) pickTargets.push(toolGroup);
-          let nozzle = null;
-          try { nozzle = nozzleAssembly; } catch (_) { nozzle = null; }
-          if (nozzle) pickTargets.push(nozzle);
-          if (pickTargets.length === 0) return;
-          const hits = centerRay.intersectObjects(pickTargets, true);
+          collectPickMeshes(pickScratch);
+          if (pickScratch.length === 0) return;
+          const hits = centerRay.intersectObjects(pickScratch, false);
           if (hits.length === 0) continue;
           let bestMesh = null;
           let bestLine = null;
@@ -291,9 +305,8 @@ try {
         anchorTmp.x = Math.min(220, Math.max(0, anchorTmp.x));
         anchorTmp.y = Math.min(220, Math.max(0, anchorTmp.y));
         anchorTmp.z = Math.min(220, Math.max(-20, anchorTmp.z));
-        // Park as a drift goal — the per-frame driftStep below eases the
-        // pivot there instead of snapping it (no yank).
-        parkDriftGoal(anchorTmp);
+        controls.target.copy(anchorTmp);
+        if ('cursor' in controls) controls.cursor.copy(controls.target);
         return true;
       }
       scratchNdc.set(nx, ny);
@@ -318,37 +331,12 @@ try {
       anchorTmp.x = Math.min(220, Math.max(0, anchorTmp.x));
       anchorTmp.y = Math.min(220, Math.max(0, anchorTmp.y));
       anchorTmp.z = Math.min(220, Math.max(-20, anchorTmp.z));
-      // Park as a drift goal — the per-frame driftStep below eases the
-      // pivot there instead of snapping it (no yank).
-      parkDriftGoal(anchorTmp);
+      controls.target.copy(anchorTmp);
+      if ('cursor' in controls) controls.cursor.copy(controls.target);
       return true;
     };
     const seatMean = new THREE.Vector3();
     const anchorTmp = new THREE.Vector3();
-    // Gradual-focus drift: the gesture seat parks a GOAL; this step eases
-    // the pivot toward it (~6%/frame, no snap) while a gesture is in flight.
-    // Called once per pointerdown seat and then every animation frame until
-    // the goal is within 0.5mm (settled) or a second finger lands (pinch
-    // owns the midpoint). Assigning target alone moves no pixels
-    // (OrbitControls.update() offsets from position - target fresh), so the
-    // drift never displaces the camera — the model just glides toward
-    // center under an offset orbit. Renders only while actually stepping.
-    const DRIFT_RATE = 0.06;
-    const DRIFT_SETTLE_SQ = 0.25; // 0.5mm
-    let driftGoal = null;
-    const driftStep = () => {
-      if (!driftGoal || !controls) return false;
-      if (controls.target.distanceToSquared(driftGoal) < DRIFT_SETTLE_SQ) {
-        driftGoal = null;
-        return false;
-      }
-      controls.target.lerp(driftGoal, DRIFT_RATE);
-      if ('cursor' in controls) controls.cursor.copy(controls.target);
-      return true;
-    };
-    const parkDriftGoal = (p) => {
-      driftGoal = (driftGoal || new THREE.Vector3()).copy(p);
-    };
     // Idle re-anchor: runs from the animate() loop while no gesture is in
     // flight and damping has settled. Eased (not snapped): 12% per frame
     // toward the raycast point, gated by a 0.05mm epsilon so a settled pivot
@@ -367,26 +355,31 @@ try {
     };
     // Exposed for tests: NDC seat without needing synthetic PointerEvents.
     window.__seatPivotAtNdc = seatPivotAtNdc;
-    window.__driftStep = driftStep;
     canvas.addEventListener('pointerdown', (ev) => {
       if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
-      // Single-pointer only: a second finger cancels any in-flight drift —
-      // OrbitControls owns the pinch midpoint, drifting under it would fight.
-      if (ev.isPrimary === false) { driftGoal = null; return; }
+      // Pre-gesture exact lock (bubble phase, after OrbitControls' own
+      // pointerdown): ONE exact center ray, no sweeps, no controls.update().
+      // The write lands before the first pointermove, and OrbitControls'
+      // rotate handler measures pixel deltas between consecutive move
+      // events — so with no move yet, the first delta is ~zero and the
+      // gesture orbits the model hit with no jump. On a center miss the
+      // pivot HOLDS (never seat bare plate mid-gesture); the idle anchor
+      // keeps gluing it to the model between gestures. Single primary
+      // pointer only: a second finger means pinch and OrbitControls owns
+      // that midpoint.
+      if (ev.isPrimary === false) return;
       gestureActive = true;
-      // Cast the ray from SCREEN CENTER, not the grab coords: the finger
-      // covers the grab point, so grab coords say nothing about the look
-      // point. If center misses, the seat itself runs the wide-area search
-      // — expanding rings to 0.85 NDC that find an off-center model and
-      // seat on the visible mesh bulk — so the gesture orbits the model
-      // even when it starts off-center. Seat, then let OrbitControls
-      // consume the event: its rotate handler measures pixel deltas from
-      // this same event, so the first post-seat delta is ~zero — the
-      // gesture orbits instead of jumping.
       try {
-        seatPivotAtNdc(0, 0);
-      } catch (_) { /* seat is best-effort; gesture still orbits */ }
-    }, true);
+        scratchNdc.set(0, 0);
+        if (nearestModelPoint(scratchNdc, anchorTmp) >= 0) {
+          anchorTmp.x = Math.min(220, Math.max(0, anchorTmp.x));
+          anchorTmp.y = Math.min(220, Math.max(0, anchorTmp.y));
+          anchorTmp.z = Math.min(220, Math.max(-20, anchorTmp.z));
+          controls.target.copy(anchorTmp);
+          if ('cursor' in controls) controls.cursor.copy(controls.target);
+        }
+      } catch (_) { /* lock is best-effort; gesture still orbits */ }
+    });
     const endGesture = () => { gestureActive = false; };
     canvas.addEventListener('pointerup', endGesture, true);
     canvas.addEventListener('pointercancel', endGesture, true);
@@ -1023,21 +1016,6 @@ function animate(now) {
     // Idle pivot re-anchor: only when nothing else presented this frame, so
     // it can never fight an active gesture, playback, or damping settle.
     window.__idlePivotAnchor();
-  }
-
-  // Gradual-focus drift: while a gesture is in flight and a drift goal is
-  // parked, step the pivot toward it (~6%/frame, settle within 0.5mm) and
-  // present the glide — so the model drifts to center under an offset
-  // orbit instead of snapping. Never runs while something else presented
-  // this frame (pointer deltas own those frames), and a second finger
-  // cancels the goal outright (see pointerdown).
-  if (typeof window !== 'undefined' && window.__driftStep && !needsRender) {
-    if (window.__driftStep()) {
-      if (renderer && scene && camera) {
-        renderer.render(scene, camera);
-      }
-      frameCount++;
-    }
   }
 
   // FPS badge: counts real presents per wall-clock window. "∞ FPS (Idle)"
@@ -3024,6 +3002,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
     const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
     trvMesh = new THREE.LineSegments(geom, mat);
+    // Never a pivot pick: travel hairlines are off-model by construction
+    // and would dilute the seat toward empty air.
+    trvMesh.userData.noPivotPick = true;
     layerGroup.add(trvMesh);
   }
 
