@@ -2198,3 +2198,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/src/scabbers_scan.rs
+
+### CLAIM-947: perf(itinerarium): pagerank adjacency sets and bounded iteration
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/src/base_parchment.rs
