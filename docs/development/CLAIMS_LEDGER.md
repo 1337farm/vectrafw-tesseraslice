@@ -2074,3 +2074,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js
+
+### VERIFICATION: CLAIM-924 on 2026-11-26
+**Note**: VERIFIED 2026-11-26: sub-width inter-hole skin spans survive margin+min-chord (fix 0682718, crates/tessera-slicer/src/infill_patterns.rs dual sites + regression test_close_holes_narrow_span_survives_margin_and_min_chord). Gates: lib 446 passed; skin_anchoring 5/5; solid_bottom_layer_zero 3/3; benchy_layer0_no_collisions 3/3; benchy L0 SolidBottom 152->169 beads, interior gaps 116->61; cube audit_print OW 6/6 deck-solid 6/6 unchanged. Viewer suite 11/11 incl ribbon_joint_test.js. HIL 16/16. smoke HOST-BLOCKED (chrome-headless-shell SIGTRAPs at launch, harness fails before page load).
+**Verified**: true
