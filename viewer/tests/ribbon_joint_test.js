@@ -94,6 +94,16 @@ check('VIRC arc duration splits across sub-moves',
 check('joint continuity is raw-width based (miter scaling never breaks stitch)',
   /prevFrame\.rawW2 - w2here/.test(src) && /rawW2: w2, rawWBot2: wBot2, rawH: hEff/.test(src));
 
+// 8. Nozzle-geometry correspondence (CLAIM-934): the fractional draw slice
+// uses ceil so the drawn tip stays inside the nozzle's own move whenever
+// frac>0 — floor() left the tip at the previous move's end (probe proved
+// ownerMove lagged nozzleMove by one on L0/L100). Proved at runtime by
+// viewer/tests/runtime_nozzle_probe.js (real benchy .vir: owner==nozzle,
+// dist<=0.5 on every layer/intra).
+check('fractional draw slice uses ceil (tip tracks nozzle)',
+  /frac > 0 \? prevExt \+ Math\.ceil\(\(currExt - prevExt\) \* frac\) : prevExt/.test(src)
+  && /frac > 0 \? prevTrv \+ Math\.ceil\(\(currTrv - prevTrv\) \* frac\) : prevTrv/.test(src));
+
 // 8. Present-state pick gating (CLAIM-928): pan/zoom/rotate logic runs
 // against the currently rendered layers, not the fully sliced model
 check('pick collection gates on renderedTopLayer pin',

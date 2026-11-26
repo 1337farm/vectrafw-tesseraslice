@@ -730,13 +730,19 @@ function computeLayerDrawState(topEntry, intraRatio) {
   const moveDur = topEntry.moveCumDuration[mIdx] - prevT;
   const frac = moveDur > 1e-6 ? Math.max(0, Math.min(1, (targetT - prevT) / moveDur)) : 1.0;
 
+  // CLAIM-934: ceil (not floor) the fractional slice. floor() leaves the
+  // drawn tip at the PREVIOUS move's end for any small frac>0 (verified by
+  // runtime_nozzle_probe: ownerMove lagged nozzleMove by one on L0/L100),
+  // so the filament visibly lags behind the nozzle and pops forward as frac
+  // grows — the disappear/reappear + offset symptom. ceil() keeps the tip
+  // inside the nozzle's own move whenever frac>0 (frac==0 still draws 0).
   const prevExt = mIdx > 0 ? topEntry.moveCumExtrusionVerts[mIdx - 1] : 0;
   const currExt = topEntry.moveCumExtrusionVerts[mIdx];
-  const extVerts = prevExt + Math.floor((currExt - prevExt) * frac);
+  const extVerts = frac > 0 ? prevExt + Math.ceil((currExt - prevExt) * frac) : prevExt;
 
   const prevTrv = mIdx > 0 ? topEntry.moveCumTravelVerts[mIdx - 1] : 0;
   const currTrv = topEntry.moveCumTravelVerts[mIdx];
-  const trvVerts = prevTrv + Math.floor((currTrv - prevTrv) * frac);
+  const trvVerts = frac > 0 ? prevTrv + Math.ceil((currTrv - prevTrv) * frac) : prevTrv;
 
   const curX = m.x1 + (m.x2 - m.x1) * frac;
   const curY = m.y1 + (m.y2 - m.y1) * frac;
