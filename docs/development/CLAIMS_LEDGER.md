@@ -2044,3 +2044,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-925 on 2026-11-26
 **Note**: pre-lock landed: touch/pen pointerdown casts ONE exact center ray, copies hit into controls.target (no update/sweeps/drift/camera write); miss holds pivot; dead __driftStep animate block removed; collectPickMeshes dedup; travel meshes noPivotPick-excluded. gates: node --check OK, viewer 10/10 PASS, hil 16/16, py_compile OK. smoke HOST-BLOCKED (chrome-headless-shell SIGTRAPs at launch on this host; browser binaries present, harness fails before page load).
 **Verified**: true
+
+### CLAIM-926: fix(viewer): stitch ribbon joints watertight with bounded miters
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js
