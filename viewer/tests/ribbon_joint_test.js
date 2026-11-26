@@ -38,11 +38,10 @@ check('sweep runs accumulate stations (sweepRuns/sweepRun)',
 check('sweep breaks runs on travel/non-extrude (resetJoint = sweepBreak)',
   /const sweepBreak = \(\) => \{ sweepRun = null; \}/.test(src)
   && /const resetJoint = \(\) => \{ sweepBreak\(\); \}/.test(src));
-check('volumetric extrusion goes through window.Sweep.sweepTube',
-  /window\.Sweep\.sweepTube\(run\.points, run\.widths, run\.heights/.test(src)
-  || /SW\.sweepTube\(run\.points, run\.widths, run\.heights/.test(src));
+check('volumetric extrusion goes through the shared sweep module',
+  /SW\.sweepTube\(dPts, dW, dH, SWEEP_SIDES, true, true\)/.test(src));
 check('caps only at run ends (true, true)',
-  /sweepTube\(run\.points, run\.widths, run\.heights, SWEEP_SIDES, true, true\)/.test(src));
+  /SWEEP_SIDES, true, true\)/.test(src));
 
 // 2. Runs break on every discontinuity class (same gates, new primitive)
 check('runs break on visibility-filtered roles',

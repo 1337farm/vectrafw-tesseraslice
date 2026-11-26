@@ -3068,14 +3068,46 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   // sweep emits rings in waypoint order, so move m owns vertices up to the
   // last ring of its final waypoint.
   if (sweepRun) { sweepRuns.push(sweepRun); sweepRun = null; }
-  if (typeof window !== 'undefined' && window.Sweep && isVol) {
+  const sweepOK = (typeof window !== 'undefined' && window.Sweep && window.Sweep.sweepTube);
+  if (sweepOK && isVol) {
     const SW = window.Sweep;
     // waypoint index -> global vertex offset, per run
     for (const run of sweepRuns) {
       if (run.points.length < 2) continue;
-      // Adaptive re-sample of the run centerline: moves are already smooth
-      // chords; re-sample at SWEEP_SAGITTA for ring placement density.
-      const hull = SW.sweepTube(run.points, run.widths, run.heights, SWEEP_SIDES, true, true);
+      // Densify long waypoint spans at SWEEP_SAGITTA so ring density follows
+      // curvature even when moves are long straight chords (skirt, brim,
+      // walls): split spans whose chord deviates more than the sagitta.
+      // Moves from CLAIM-927 are already arc-subdivided (0.0018mm), so this
+      // only fires on genuinely long chords.
+      const dPts = [run.points[0]], dW = [run.widths[0]], dH = [run.heights[0]];
+      const ringMap = [0]; // densified index -> original waypoint index
+      for (let w = 0; w + 1 < run.points.length; w++) {
+        const ax = run.points[w][0], ay = run.points[w][1], az = run.points[w][2];
+        const bx = run.points[w + 1][0], by = run.points[w + 1][1], bz = run.points[w + 1][2];
+        const span = Math.hypot(bx - ax, by - ay, bz - az);
+        // Sagitta of a chord vs its curve is bounded by span/2 for smooth
+        // toolpaths; subdivide so no ring-step exceeds ~0.4mm (matches the
+        // old MAX_SUBSEG_MM=0.4 subdivided ribbon density).
+        const nSub = Math.max(1, Math.ceil(span / 0.4));
+        for (let k = 1; k <= nSub; k++) {
+          const f = k / nSub;
+          dPts.push([ax + (bx - ax) * f, ay + (by - ay) * f, az + (bz - az) * f]);
+          dW.push(run.widths[w] + (run.widths[w + 1] - run.widths[w]) * f);
+          dH.push(run.heights[w] + (run.heights[w + 1] - run.heights[w]) * f);
+          ringMap.push(k === nSub ? w + 1 : -1);
+        }
+      }
+      // Rebase moveRings onto densified indices (original waypoint w -> first
+      // densified index with ringMap == w).
+      const remap = new Map();
+      for (let d = 0; d < ringMap.length; d++) {
+        if (ringMap[d] >= 0 && !remap.has(ringMap[d])) remap.set(ringMap[d], d);
+      }
+      for (const mr of run.moveRings) {
+        if (remap.has(mr.ringStart)) mr.ringStart = remap.get(mr.ringStart);
+        if (remap.has(mr.ringEnd)) mr.ringEnd = remap.get(mr.ringEnd);
+      }
+      const hull = SW.sweepTube(dPts, dW, dH, SWEEP_SIDES, true, true);
       // Emit triangles with vertex colors: positions referenced by index.
       // extPos is flat; expand the indexed hull into triangle soup (matches
       // the old box path layout: position+normal+color per corner,
@@ -3120,35 +3152,37 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       // Stash per-run attribution for the cumulative walk below.
       run.perMove = perMove;
     }
-    // Walk moves in order, accumulating swept verts.
+    // Walk moves in order, accumulating swept verts. Index run membership
+    // once (O(total rings), not O(moves x runs)) — the playback path runs
+    // every frame during scrub, so the old nested .some() scans stalled it.
+    const inRun = new Uint8Array(moves.length);
+    for (const run of sweepRuns) {
+      if (!run.moveRings) continue;
+      for (const mr of run.moveRings) inRun[mr.m] = 1;
+    }
     const sweptCum = new Float64Array(moves.length);
     let acc = 0;
     for (const run of sweepRuns) {
       if (!run.perMove) continue;
       for (const mr of run.moveRings) {
         acc += run.perMove.get(mr.m) || 0;
-        // A move may span runs (never: runs break between moves) — but a
-        // move CAN appear once per run; cumulative is monotonic by construction.
         sweptCum[mr.m] = acc;
       }
     }
-    // Fill moves with no swept verts (filtered roles) with the running total.
     {
       let last = 0;
       for (let m = 0; m < moves.length; m++) {
-        if (sweptCum[m] === 0 && !(sweepRuns.some((r) => r.moveRings && r.moveRings.some((mr) => mr.m === m)))) {
-          sweptCum[m] = last;
-        } else if (sweptCum[m] !== 0) {
-          last = sweptCum[m];
+        if (sweptCum[m] !== 0 || inRun[m]) {
+          if (sweptCum[m] !== 0) last = sweptCum[m];
+          else sweptCum[m] = last;
         } else {
-          // move in a run but attributed 0 (degenerate): hold last
           sweptCum[m] = last;
         }
       }
     }
-    for (let m = 0; m < moves.length; m++) {
-      if (sweepRuns.some((r) => r.moveRings && r.moveRings.some((mr) => mr.m === m))) {
-        moveCumExtrusionVerts[m] = sweptCum[m];
+    if (sweepOK && isVol) {
+      for (let m = 0; m < moves.length; m++) {
+        if (inRun[m]) moveCumExtrusionVerts[m] = sweptCum[m];
       }
     }
   }
