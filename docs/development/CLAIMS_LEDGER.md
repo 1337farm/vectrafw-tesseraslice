@@ -2210,3 +2210,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/src/pensieve.rs
+
+### CLAIM-949: fix(itinerarium): daemon line cap and graceful shutdown
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/src/bin/marauder_daemon.rs
