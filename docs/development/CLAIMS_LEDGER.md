@@ -2174,3 +2174,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/src/base_parchment.rs,crates/itinerarium-machinae/examples/iteration0_audit.rs
+
+### CLAIM-943: fix(itinerarium): qualify trait impl ids by trait name
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/src/base_parchment.rs
