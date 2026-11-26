@@ -85,6 +85,14 @@ try {
   controls.rotateSpeed = 1.4;
   controls.zoomSpeed = 1.4;
   controls.panSpeed = 1.2;
+  // Turntable orbit (never tumbles/spins): free 360° azimuth around the bed
+  // with the polar angle clamped to above-bed views. Without these limits a
+  // vertical drag swings the camera through the poles, where the azimuth
+  // solution flips and the camera visibly spins/rolls. camera.up is already
+  // (0,0,1), so azimuth sweeps stay level; min==max on up would be rejected
+  // by OrbitControls, so the polar floor alone keeps the model upright.
+  controls.minPolarAngle = 0.12 * Math.PI;
+  controls.maxPolarAngle = 0.52 * Math.PI;
   controls.target.set(110, 110, 24);
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
   // zoomToCursor: pinch converges on the 2-finger midpoint through the real
@@ -3035,7 +3043,14 @@ document.getElementById('cam-dimetric').addEventListener('click', () => { setDim
 document.getElementById('cam-trimetric').addEventListener('click', () => { setTrimetricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz); requestRender(); });
 
 document.getElementById('cam-top').addEventListener('click', () => {
-  camera.position.set(globalBounds.cx, globalBounds.cy, globalBounds.cz + 220);
+  // Polar 0 is outside the turntable clamp, so near-top rides the clamp
+  // floor at the isometric azimuth — parking exactly overhead would snap on
+  // the next controls.update() and lie about the button's view.
+  const pol = controls.minPolarAngle, az = Math.PI / 4, dist = 220;
+  camera.position.set(
+    globalBounds.cx + dist * Math.sin(pol) * Math.cos(az),
+    globalBounds.cy - dist * Math.sin(pol) * Math.sin(az),
+    globalBounds.cz + dist * Math.cos(pol));
   controls.target.set(globalBounds.cx, globalBounds.cy, globalBounds.cz);
   controls.update();
   requestRender();
