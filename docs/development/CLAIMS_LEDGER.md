@@ -2192,3 +2192,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/examples/iteration0_audit.rs
+
+### CLAIM-946: fix(itinerarium): detect local rebinding shadowing
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/src/scabbers_scan.rs
