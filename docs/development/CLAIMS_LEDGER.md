@@ -2018,3 +2018,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-25
 **Author**: AUTO
 **Files**: crates/tessera-slicer/src/solid_layers.rs,crates/tessera-slicer/tests/
+
+### CLAIM-925: fix(viewer): rotation pivot seats at grab-point model raycast, plane-cast fallback
+**Status**: CLAIMED
+**Date**: 2026-11-25
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/tests/orbit_clamp_test.js
