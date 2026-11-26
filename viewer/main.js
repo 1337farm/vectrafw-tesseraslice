@@ -149,15 +149,12 @@ try {
     // window stops a foreground travel hairline from stealing the pivot from
     // the model surface a finger's width behind it.
     const MESH_DEPTH_WINDOW_MM = 3.0;
-    // Area probe: when the center ray hits nothing (empty sky at screen
-    // center), fan out over a small NDC disc and average the hits. Mean, not
-    // median: a few strong surface hits pull the pivot toward the bulk of
-    // visible model, not the middle sample. Min-hit floor keeps a tiny
-    // sliver from yanking the pivot; below it the ground/default fallbacks
-    // run instead.
-    const PROBE_RING_RADII = [0.04, 0.08, 0.13];
-    const PROBE_PER_RING = 8;
-    const PROBE_MIN_HITS = 3;
+    // Area probe: replaced by the wide-area search below — the model may sit
+    // anywhere in frame (benchy parked up-left while the center ray hits
+    // bare plate), so a 0.13-disc probe around center still misses it.
+    // Min-hit floor keeps a tiny sliver from yanking the pivot; below it
+    // the ground/default fallbacks run instead.
+    const WIDE_MIN_HITS = 3;
     let gestureActive = false;
     const isLineHit = (h) => !!(h.object && (h.object.isLineSegments || h.object.isLine));
     // Nearest model point along an NDC ray: mesh beats line within the depth
@@ -192,30 +189,70 @@ try {
       out.copy(pick.point);
       return pick.distance;
     };
-    // Idle raycast anchor: exact screen-center model hit wins; otherwise the
-    // NDC-disc area probe averages nearby model hits (mean, min-hit floor);
-    // ground plane and default-depth are last resorts. Returns false when the
-    // pivot should simply hold (nothing sensible found).
+    // Wide-area model search: expanding rings out to 0.85 NDC sweep most of
+    // the frame, so an off-center model (benchy parked up-left, center ray
+    // on bare plate) still yields hits. Each ring samples rays and keeps
+    // every nearest-surface hit — mesh hits first (real surface area, not
+    // travel hairlines): the running mean of mesh hits wins; line hits
+    // only count when no mesh has been seen yet. Rings run inside-out, so a
+    // centered model resolves on the first ring and far-apart slivers never
+    // get sampled. Returns the hit count; `out` holds the mesh mean, or the
+    // all-hit mean when nothing meshy was found.
+    const WIDE_RING_RADII = [0.001, 0.12, 0.26, 0.45, 0.65, 0.85];
+    const WIDE_PER_RING = 12;
+    const wideAreaSearch = (out) => {
+      let mx = 0, my = 0, mz = 0, mn = 0;
+      let ax = 0, ay = 0, az = 0, an = 0;
+      for (let r = 0; r < WIDE_RING_RADII.length; r++) {
+        const rad = WIDE_RING_RADII[r];
+        const per = r === 0 ? 1 : WIDE_PER_RING;
+        for (let k = 0; k < per; k++) {
+          const a = (k / per) * Math.PI * 2 + r * 0.7;
+          scratchNdc.set(r === 0 ? 0 : Math.cos(a) * rad, r === 0 ? 0 : Math.sin(a) * rad);
+          centerRay.setFromCamera(scratchNdc, camera);
+          const pickTargets = [];
+          let toolGroup = null;
+          try { toolGroup = currentToolpathGroup; } catch (_) { toolGroup = null; }
+          if (toolGroup) pickTargets.push(toolGroup);
+          let nozzle = null;
+          try { nozzle = nozzleAssembly; } catch (_) { nozzle = null; }
+          if (nozzle) pickTargets.push(nozzle);
+          if (pickTargets.length === 0) return an;
+          const hits = centerRay.intersectObjects(pickTargets, true);
+          if (hits.length === 0) continue;
+          let bestMesh = null;
+          let bestLine = null;
+          for (const h of hits) {
+            if (isLineHit(h)) { if (!bestLine) bestLine = h; }
+            else if (!bestMesh) bestMesh = h;
+            if (bestMesh && bestLine) break;
+          }
+          const pick = (bestMesh && bestLine)
+            ? ((bestLine.distance + MESH_DEPTH_WINDOW_MM < bestMesh.distance) ? bestLine : bestMesh)
+            : (bestMesh || bestLine);
+          an++; ax += pick.point.x; ay += pick.point.y; az += pick.point.z;
+          if (pick === bestMesh) { mn++; mx += pick.point.x; my += pick.point.y; mz += pick.point.z; }
+        }
+        // Early-out: enough mesh hits already pin the visible bulk — outer
+        // rings would only dilute the mean toward frame-edge slivers.
+        if (mn >= WIDE_MIN_HITS * 2) break;
+      }
+      if (mn >= WIDE_MIN_HITS) {
+        out.set(mx / mn, my / mn, mz / mn);
+      } else if (an >= WIDE_MIN_HITS) {
+        out.set(ax / an, ay / an, az / an);
+      } else {
+        return 0;
+      }
+      return mn >= WIDE_MIN_HITS ? mn : an;
+    };
+    // Idle raycast anchor: the wide-area model search wins (mean of the
+    // visible mesh bulk); ground plane and default-depth are last resorts.
+    // Returns false when the pivot should simply hold (nothing sensible
+    // found).
     const raycastAnchor = (out) => {
       if (!controls || !camera || !renderer || !scene) return false;
-      scratchNdc.set(0, 0);
-      if (nearestModelPoint(scratchNdc, out) >= 0) return true;
-      let sx = 0, sy = 0, sz = 0, n = 0;
-      for (let r = 0; r < PROBE_RING_RADII.length && n < PROBE_MIN_HITS * 2; r++) {
-        const rad = PROBE_RING_RADII[r];
-        for (let k = 0; k < PROBE_PER_RING; k++) {
-          const a = (k / PROBE_PER_RING) * Math.PI * 2 + r * 0.7;
-          scratchNdc.set(Math.cos(a) * rad, Math.sin(a) * rad);
-          if (nearestModelPoint(scratchNdc, out) >= 0) {
-            sx += out.x; sy += out.y; sz += out.z; n++;
-          }
-        }
-        if (n >= PROBE_MIN_HITS * 2) break; // inner rings gave a solid average
-      }
-      if (n >= PROBE_MIN_HITS) {
-        out.set(sx / n, sy / n, sz / n);
-        return true;
-      }
+      if (wideAreaSearch(out) >= WIDE_MIN_HITS) return true;
       centerRay.setFromCamera(scratchNdc.set(0, 0), camera);
       if (centerRay.ray.intersectPlane(groundPlane, out)) return true;
       const dir = camera.getWorldDirection(new THREE.Vector3());
@@ -223,8 +260,11 @@ try {
       out.copy(camera.position).addScaledVector(dir, dist);
       return true;
     };
-    // Seat the pivot AT an explicit NDC point: model raycast first; on a
-    // miss, plane-cast the ray through a plane pinned to the model so the
+    // Seat from the wide-area model search (gesture start + NDC hook): the
+    // same mesh-mean the idle anchor uses, so an off-center model still
+    // seats on the model. Exact NDC raycast first (cheap fast path when the
+    // point is actually on the model); on a miss, the wide search; on total
+    // miss, plane-cast the ray through a plane pinned to the pivot so the
     // seat keeps model depth — horizontal plane at pivot height,
     // camera-facing plane through the pivot near the horizon (a horizontal
     // plane there is edge-on and would throw the seat to infinity). Same
@@ -243,16 +283,25 @@ try {
         if ('cursor' in controls) controls.cursor.copy(controls.target);
         return true;
       }
+      scratchNdc.set(nx, ny);
       centerRay.setFromCamera(scratchNdc, camera);
-      const upDot = Math.abs(camera.up.dot(centerRay.ray.direction));
-      if (upDot < 0.94) {
-        seatPlane.setFromNormalAndCoplanarPoint(UP_Z, controls.target);
+      if (wideAreaSearch(seatMean) >= WIDE_MIN_HITS) {
+        anchorTmp.copy(seatMean);
       } else {
-        // Grab ray runs near-horizontal: face the plane at the camera so the
-        // crossing lands on the model instead of at infinity.
-        seatPlane.setFromNormalAndCoplanarPoint(centerRay.ray.direction, controls.target);
+        // wideAreaSearch reuses scratchNdc/centerRay per sample: re-issue
+        // the exact seat ray before plane-casting it.
+        scratchNdc.set(nx, ny);
+        centerRay.setFromCamera(scratchNdc, camera);
+        const upDot = Math.abs(camera.up.dot(centerRay.ray.direction));
+        if (upDot < 0.94) {
+          seatPlane.setFromNormalAndCoplanarPoint(UP_Z, controls.target);
+        } else {
+          // Ray runs near-horizontal: face the plane at the camera so the
+          // crossing lands on the model instead of at infinity.
+          seatPlane.setFromNormalAndCoplanarPoint(centerRay.ray.direction, controls.target);
+        }
+        if (!centerRay.ray.intersectPlane(seatPlane, anchorTmp)) return false;
       }
-      if (!centerRay.ray.intersectPlane(seatPlane, anchorTmp)) return false;
       anchorTmp.x = Math.min(220, Math.max(0, anchorTmp.x));
       anchorTmp.y = Math.min(220, Math.max(0, anchorTmp.y));
       anchorTmp.z = Math.min(220, Math.max(-20, anchorTmp.z));
@@ -260,6 +309,7 @@ try {
       if ('cursor' in controls) controls.cursor.copy(controls.target);
       return true;
     };
+    const seatMean = new THREE.Vector3();
     const anchorTmp = new THREE.Vector3();
     // Idle re-anchor: runs from the animate() loop while no gesture is in
     // flight and damping has settled. Eased (not snapped): 12% per frame
@@ -287,10 +337,13 @@ try {
       gestureActive = true;
       // Cast the ray from SCREEN CENTER, not the grab coords: the finger
       // covers the grab point, so grab coords say nothing about the look
-      // point — the center ray does. Seat, then let OrbitControls consume
-      // the event: its rotate handler measures pixel deltas from this same
-      // event, so the first post-seat delta is ~zero — the gesture orbits
-      // the look point instead of jumping to it.
+      // point. If center misses, the seat itself runs the wide-area search
+      // — expanding rings to 0.85 NDC that find an off-center model and
+      // seat on the visible mesh bulk — so the gesture orbits the model
+      // even when it starts off-center. Seat, then let OrbitControls
+      // consume the event: its rotate handler measures pixel deltas from
+      // this same event, so the first post-seat delta is ~zero — the
+      // gesture orbits instead of jumping.
       try {
         seatPivotAtNdc(0, 0);
       } catch (_) { /* seat is best-effort; gesture still orbits */ }

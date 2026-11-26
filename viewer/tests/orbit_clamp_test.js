@@ -20,11 +20,12 @@
 //       Multi-touch is excluded (non-primary pointers return early —
 //       OrbitControls owns the pinch midpoint), mouse is untouched;
 //   (f) an idle raycast re-anchor eases the pivot toward the MODEL hit:
-//       exact screen-center model hit wins, else an NDC-disc area probe
-//       averages nearby model hits (mean, min-hit floor); mesh beats line
-//       within a depth window; plate is never a pick target; ground plane
-//       and default-depth are last-resort fallbacks only —
-//       never the old orbit-depth-plane projection, never the touch point;
+//       the wide-area search (expanding rings to 0.85 NDC, mesh-mean of
+//       the visible bulk, lines only when no mesh seen, min-hit floor);
+//       mesh beats line within a depth window; plate is never a pick
+//       target; ground plane and default-depth are last-resort fallbacks
+//       only — never the old orbit-depth-plane projection, never the touch
+//       point;
 //   (f) the cam-top preset does not park the camera exactly overhead
 //       (polar 0), which OrbitControls.update() would snap to the clamp
 //       floor on the next interaction — it must ride the clamp or target it.
@@ -187,22 +188,22 @@ check('(d) camera.up stays (0,0,1)',
     `stale re-seat ${noStaleReseat ? 'absent' : 'STILL PRESENT'}`);
 })();
 
-// (f) idle raycast re-anchor: exact screen-center model hit wins, else an
-// NDC-disc area probe averages nearby model hits (mean, min-hit floor);
-// mesh beats line within a depth window; plate is never a pick target;
-// ground plane and default-depth are last resorts.
-check('(f) idle pivot anchor raycasts the model (probe mean, plate excluded)',
+// (f) idle raycast re-anchor: the wide-area model search wins (expanding
+// rings to 0.85 NDC find an off-center model, mesh-mean of the visible
+// bulk, min-hit floor); mesh beats line within a depth window; plate is
+// never a pick target; ground plane and default-depth are last resorts.
+check('(f) idle pivot anchor raycasts the model (wide search mesh-mean, plate excluded)',
   /__idlePivotAnchor/.test(js) &&
   /gestureActive/.test(js) &&
-  /nearestModelPoint/.test(js) &&
-  /PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) &&
+  /wideAreaSearch/.test(js) &&
+  /WIDE_RING_RADII|WIDE_MIN_HITS/.test(js) &&
   !/pickTargets\.push\(bedGroup\)/.test(js) &&
   /MESH_DEPTH_WINDOW_MM/.test(js) &&
   /controls\s*\.\s*target\s*\.\s*lerp/.test(js),
   `idle hook ${/__idlePivotAnchor/.test(js) ? 'present' : 'MISSING'}, ` +
   `gesture gate ${/gestureActive/.test(js) ? 'present' : 'MISSING'}, ` +
-  `model raycast ${/nearestModelPoint/.test(js) ? 'present' : 'MISSING'}, ` +
-  `area probe ${/PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) ? 'present' : 'MISSING'}, ` +
+  `wide search ${/wideAreaSearch/.test(js) ? 'present' : 'MISSING'}, ` +
+  `ring config ${/WIDE_RING_RADII|WIDE_MIN_HITS/.test(js) ? 'present' : 'MISSING'}, ` +
   `plate pick ${/pickTargets\.push\(bedGroup\)/.test(js) ? 'STILL PRESENT' : 'excluded'}, ` +
   `mesh-wins window ${/MESH_DEPTH_WINDOW_MM/.test(js) ? 'present' : 'MISSING'}, ` +
   `eased lerp ${/controls\s*\.\s*target\s*\.\s*lerp/.test(js) ? 'present' : 'MISSING'}`);
