@@ -2036,3 +2036,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-925 on 2026-11-26
 **Note**: wide-area fix landed: gesture seat tries exact NDC ray, then wideAreaSearch (rings to 0.85 NDC, mesh-mean, min-hit floor, inside-out early-out), then model-pinned plane cast; idle anchor shares the search. proof: mock off-center model (NDC r 0.3-0.7, screenshot geometry) missed by old center+0.13 probe, 12 mesh hits by wide search. gates: node --check OK, viewer 10/10 PASS, hil 16/16, py_compile OK. smoke HOST-BLOCKED.
 **Verified**: true
+
+### VERIFICATION: CLAIM-925 on 2026-11-26
+**Note**: no-snap drift landed: pointerdown parks drift goal from center cast, driftStep eases pivot 6pct/frame settling within 0.5mm — offset orbit glides model to center. pinch cancels, mouse untouched. proof: 73mm retarget settles ~1.4s, biggest move 4.4mm vs 73mm snap, monotonic no overshoot. gates: node --check OK, viewer 10/10 PASS, hil 16/16, py_compile OK. smoke HOST-BLOCKED.
+**Verified**: true
