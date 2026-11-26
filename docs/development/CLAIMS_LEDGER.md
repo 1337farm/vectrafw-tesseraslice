@@ -2084,3 +2084,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: viewer/sweep.js,viewer/sweep_harness.html,viewer/tests/sweep_harness_test.js
+
+### CLAIM-932: render(sweep): Rust sweep_tube plus watertight TDD
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/tessera-render/src/sweep.rs,crates/tessera-render/src/lib.rs
