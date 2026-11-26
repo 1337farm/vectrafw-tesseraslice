@@ -2062,3 +2062,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js
+
+### CLAIM-929: fix(viewer): raw shared rings kill joint fighting and notching
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js
