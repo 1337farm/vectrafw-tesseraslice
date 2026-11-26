@@ -2,6 +2,7 @@
 const container = document.getElementById('viewport-container');
 const canvas = document.getElementById('webgl-canvas');
 let scene, camera, renderer, controls;
+let bedGroup = null; // hoisted: look-point pivot raycasts the plate as scenery
 
 let currentRenderMode = 'role'; // 'role', 'speed', 'thermal', 'fan', 'height', 'acceleration', 'healing', 'pressure'
 let isPlaying = false;
@@ -86,13 +87,15 @@ try {
   controls.zoomSpeed = 1.4;
   controls.panSpeed = 1.2;
   // Turntable orbit (never tumbles/spins): free 360° azimuth around the bed
-  // with the polar angle clamped to above-bed views. Without these limits a
-  // vertical drag swings the camera through the poles, where the azimuth
-  // solution flips and the camera visibly spins/rolls. camera.up is already
-  // (0,0,1), so azimuth sweeps stay level; min==max on up would be rejected
-  // by OrbitControls, so the polar floor alone keeps the model upright.
+  // with the polar angle clamped to keep the poles out of reach. Without
+  // these limits a vertical drag swings the camera through the poles, where
+  // the azimuth solution flips and the camera visibly spins/rolls. camera.up
+  // is already (0,0,1), so azimuth sweeps stay level; min==max on up would be
+  // rejected by OrbitControls, so the polar limits alone keep the model
+  // upright. The ceiling sits just past the horizon on the underside so the
+  // bed can be inspected from below (look up from underneath).
   controls.minPolarAngle = 0.12 * Math.PI;
-  controls.maxPolarAngle = 0.52 * Math.PI;
+  controls.maxPolarAngle = 0.88 * Math.PI;
   controls.target.set(110, 110, 24);
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
   // zoomToCursor: pinch converges on the 2-finger midpoint through the real
@@ -104,42 +107,60 @@ try {
   // mobile throttles rAF. Same-task present per change event, damping
   // settles via the animate() backstop below.
   controls.addEventListener('change', () => { renderViewportNow(); });
-  // Camera-center pivot (CLAIM-923 follow-up): orbit revolves around the
-  // point the camera is looking at — the ray from the camera position
-  // through the screen center onto the orbit-depth plane — never around the
-  // finger touch point. A capture-phase pointerdown keeps the pivot glued to
-  // the camera axis: it re-seats controls.target where the center ray meets
-  // the current orbit-depth plane, so one-finger drags always swing the view
-  // around what's centered on screen, pinch zooms along the camera axis, and
-  // the model can never drift off behind a finger offset. Volume clamp keeps
-  // the pivot inside the 220mm build space. Zero effect on mouse.
+  // Look-point pivot: orbit revolves around what the camera is actually
+  // looking at — the screen-center ray's first intersection with the scenery
+  // (toolpath meshes, build plate, nozzle), falling back to the Z=0 ground
+  // plane, and to the default-depth point when the ray hits nothing (empty
+  // sky / plate not covering the view). A capture-phase pointerdown re-seats
+  // controls.target there, so one-finger drags always swing the view around
+  // what's centered on screen and the model can never drift off behind a
+  // finger offset. Clamp keeps the pivot inside the 220mm build volume
+  // (Z floor dropped slightly below 0 so underneath views keep a sane
+  // pivot). Zero effect on mouse.
   try {
     const centerRay = new THREE.Raycaster();
     const centerNdc = new THREE.Vector2(0, 0);
-    const centerPlane = new THREE.Plane();
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
     const centerHit = new THREE.Vector3();
-    const seatPivotOnCameraAxis = () => {
-      if (!controls || !camera || !renderer) return;
-      // Center ray: screen center -> orbit-depth plane through target.
-      centerPlane.setFromNormalAndCoplanarPoint(
-        camera.getWorldDirection(new THREE.Vector3()).negate(),
-        controls.target,
-      );
+    const seatPivotOnLookPoint = () => {
+      if (!controls || !camera || !renderer || !scene) return;
       centerRay.setFromCamera(centerNdc, camera);
-      if (centerRay.ray.intersectPlane(centerPlane, centerHit)) {
-        centerHit.x = Math.min(220, Math.max(0, centerHit.x));
-        centerHit.y = Math.min(220, Math.max(0, centerHit.y));
-        centerHit.z = Math.min(220, Math.max(0, centerHit.z));
-        controls.target.copy(centerHit);
-        if ('cursor' in controls) controls.cursor.copy(centerHit);
-        controls.update();
+      let found = false;
+      // 1. scenery first: toolpath meshes > plate > nozzle, nearest hit wins.
+      const pickTargets = [];
+      if (currentToolpathGroup) pickTargets.push(currentToolpathGroup);
+      if (typeof bedGroup !== 'undefined' && bedGroup) pickTargets.push(bedGroup);
+      if (typeof nozzleAssembly !== 'undefined' && nozzleAssembly) pickTargets.push(nozzleAssembly);
+      if (pickTargets.length > 0) {
+        const hits = centerRay.intersectObjects(pickTargets, true);
+        if (hits.length > 0) {
+          centerHit.copy(hits[0].point);
+          found = true;
+        }
       }
+      // 2. ground-plane fallback for empty areas of the view.
+      if (!found && centerRay.ray.intersectPlane(groundPlane, centerHit)) {
+        found = true;
+      }
+      // 3. default-depth fallback: keep the current orbit distance along the
+      // look direction so an empty-sky grab still orbits sanely.
+      if (!found) {
+        const dir = camera.getWorldDirection(new THREE.Vector3());
+        const dist = camera.position.distanceTo(controls.target) || 220;
+        centerHit.copy(camera.position).addScaledVector(dir, dist);
+      }
+      centerHit.x = Math.min(220, Math.max(0, centerHit.x));
+      centerHit.y = Math.min(220, Math.max(0, centerHit.y));
+      centerHit.z = Math.min(220, Math.max(-20, centerHit.z));
+      controls.target.copy(centerHit);
+      if ('cursor' in controls) controls.cursor.copy(centerHit);
+      controls.update();
     };
     canvas.addEventListener('pointerdown', (ev) => {
       if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
-      seatPivotOnCameraAxis();
+      seatPivotOnLookPoint();
     }, true);
-  } catch (pivotErr) { /* camera-center pivot is best-effort; stock orbit remains */ }
+  } catch (pivotErr) { /* look-point pivot is best-effort; stock orbit remains */ }
 
   setIsometricCamera();
   Telemetry.log('info', 'WebGL 3D Context & True Isometric Orbit Controls initialized');
@@ -187,7 +208,7 @@ function setTrimetricCamera(cx = 110, cy = 110, cz = 24, dist = 220) {
 }
 
 function createPrinterBed() {
-  const bedGroup = new THREE.Group();
+  bedGroup = new THREE.Group();
   const grid = new THREE.GridHelper(220, 22, 0x00d26a, 0x1f2738);
   grid.rotation.x = Math.PI / 2;
   grid.position.set(110, 110, 0);

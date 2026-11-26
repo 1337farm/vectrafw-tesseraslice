@@ -8,12 +8,16 @@
 //   (a) controls.minPolarAngle is set to a strictly positive floor
 //       (camera can never reach polar 0 — the overhead pole — from orbit);
 //   (b) controls.maxPolarAngle is set below PI (camera can never reach the
-//       under-bed pole), and above PI/2 only slightly, so front/side views
-//       stay level and the bed is never viewed from below;
+//       under-bed pole), past PI/2 so the bed can be inspected from
+//       underneath (look up from below);
 //   (c) min < max (otherwise OrbitControls rejects/ignores the clamp);
 //   (d) camera.up stays (0,0,1): azimuth sweeps orbit level around the bed
 //       instead of rolling the horizon;
-//   (e) the cam-top preset does not park the camera exactly overhead
+//   (e) the pivot re-seats from the screen-center ray's scenery intersection
+//       (intersectObjects on toolpath/plate/nozzle), falling back to the Z=0
+//       ground plane and then to a default-depth point — never the old
+//       orbit-depth-plane projection, never the touch point;
+//   (f) the cam-top preset does not park the camera exactly overhead
 //       (polar 0), which OrbitControls.update() would snap to the clamp
 //       floor on the next interaction — it must ride the clamp or target it.
 //
@@ -101,9 +105,10 @@ check('(a) minPolarAngle set to a strictly positive floor',
     minVal === null ? `unparseable expression: ${minExpr}` :
       `minPolarAngle = ${minExpr} (~${(minVal * 180 / Math.PI).toFixed(1)}°)`);
 
-// (b) polar ceiling below PI, at most slightly past the horizon.
-check('(b) maxPolarAngle set below PI (never under the bed)',
-  maxExpr !== null && maxVal !== null && maxVal < Math.PI && maxVal <= 0.6 * Math.PI,
+// (b) polar ceiling below PI (never the lower pole), past the horizon so
+// underneath views are reachable.
+check('(b) maxPolarAngle set below PI and past the horizon (underneath views)',
+  maxExpr !== null && maxVal !== null && maxVal < Math.PI && maxVal > 0.5 * Math.PI,
   maxExpr === null ? 'no controls.maxPolarAngle assignment found' :
     maxVal === null ? `unparseable expression: ${maxExpr}` :
       `maxPolarAngle = ${maxExpr} (~${(maxVal * 180 / Math.PI).toFixed(1)}°)`);
@@ -120,7 +125,22 @@ check('(d) camera.up stays (0,0,1)',
   /camera\s*\.\s*up\s*\.\s*set\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ?
     'camera.up.set(0, 0, 1) present' : 'no camera.up.set(0, 0, 1) found');
 
-// (e) cam-top preset must not park at polar 0 (exact overhead).
+// (e) look-point pivot: screen-center ray intersects scenery.
+check('(e) pivot raycasts scenery (intersectObjects on toolpath/plate/nozzle)',
+  /intersectObjects\s*\(\s*pickTargets|intersectObjects\s*\([^)]*currentToolpathGroup/.test(js),
+  /intersectObjects/.test(js) ? 'intersectObjects pick-list present' : 'no intersectObjects call found');
+
+// (f) ground-plane fallback (Z=0) then default-depth fallback — and no
+// orbit-depth-plane projection remains.
+check('(f) pivot falls back ground plane -> default depth, no plane-projection',
+  /new THREE\.Plane\s*\(\s*new THREE\.Vector3\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) &&
+  /addScaledVector\s*\(\s*dir\s*,\s*dist/.test(js) &&
+  !/setFromNormalAndCoplanarPoint/.test(js),
+  `ground-plane fallback ${/new THREE\.Plane\s*\(\s*new THREE\.Vector3\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ? 'present' : 'MISSING'}, ` +
+  `default-depth fallback ${/addScaledVector\s*\(\s*dir\s*,\s*dist/.test(js) ? 'present' : 'MISSING'}, ` +
+  `old orbit-depth projection ${/setFromNormalAndCoplanarPoint/.test(js) ? 'STILL PRESENT' : 'removed'}`);
+
+// (g) cam-top preset must not park at polar 0 (exact overhead).
 // Find the cam-top click handler body and reject a position.set(cx, cy, cz+K)
 // directly on the camera (overhead pole), which update() would snap.
 let topOk = false;
@@ -159,7 +179,7 @@ if (topIdx >= 0) {
     }
   }
 }
-check('(e) cam-top preset respects the polar clamp', topOk, topDetail);
+check('(g) cam-top preset respects the polar clamp', topOk, topDetail);
 
 if (failures > 0) {
   console.log(`FAIL: turntable-orbit contract NOT met (${failures} assertion(s) failed) - camera can spin/tumble`);
