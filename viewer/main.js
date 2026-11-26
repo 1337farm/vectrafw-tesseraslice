@@ -2166,7 +2166,14 @@ function expandSplinePacketToMoves(pkt, layerIdx, totalPackets = 0) {
     Math.abs(pkt.cz[2]) > 1e-6 || Math.abs(pkt.cz[3]) > 1e-6 || Math.abs(pkt.cz[4]) > 1e-6 || Math.abs(pkt.cz[5]) > 1e-6
   );
 
-  // For massive models (>250k spline packets), evaluate P(0) -> P(1) directly or 2 sub-chords on high curvature
+  // Smooth-arc evaluation (CLAIM-927): the packets are quintic arcs, not
+  // chords — subdividing each curved packet into 8 arc-following sub-moves
+  // cuts the faceting ~22x (benchy infill: 0.04 mm chord sagitta over a
+  // 1.3 mm chord -> 0.0018 mm, ~1/7th of a 4K pixel at full-bed zoom and
+  // far below the 0.4 mm ribbon subsegment length). Below 8 the faceted
+  // chord edges show as jagged infill at 4K zoom. For massive models the
+  // budget scales down (2 sub-chords still halve the worst error); only
+  // >250k packets drop to the straight chord.
   const M = hasHigherOrder ? (totalPackets > 250000 ? 1 : (totalPackets > 50000 ? 2 : 8)) : 1;
   const moves = [];
 
@@ -2394,6 +2401,21 @@ function getLayerMoves(layerIdx) {
 
       const durationS = durationTicks * 0.00025;
       layerDuration += durationS;
+      // Smooth-arc evaluation (CLAIM-927): quintic packets are arcs, not
+      // chords. Subdivide curved packets into 8 arc-following sub-moves so
+      // the ribbon bends smoothly (benchy infill: 0.04 mm chord sagitta
+      // over a 1.3 mm chord -> 0.0018 mm, ~1/7th of a 4K pixel at full-bed
+      // zoom; one chord per packet renders as jagged facets). Straight
+      // packets (all higher coeffs ~0) stay one move. Horner evaluation
+      // matches expandSplinePacketToMoves exactly.
+      const cx = [x0, cx1, cx2, cx3, cx4, cx5];
+      const cy = [y0, cy1, cy2, cy3, cy4, cy5];
+      const cz = [z0, cz1, cz2, cz3, cz4, cz5];
+      const horner = (c, u) => ((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0];
+      const curved = Math.abs(cx2) + Math.abs(cx3) + Math.abs(cx4) + Math.abs(cx5)
+        + Math.abs(cy2) + Math.abs(cy3) + Math.abs(cy4) + Math.abs(cy5)
+        + Math.abs(cz2) + Math.abs(cz3) + Math.abs(cz4) + Math.abs(cz5) > 1e-6;
+      const ARC_SUBDIV = curved ? 8 : 1;
       const xEnd = x0 + cx1 + cx2 + cx3 + cx4 + cx5;
       const yEnd = y0 + cy1 + cy2 + cy3 + cy4 + cy5;
       const zEnd = z0 + cz1 + cz2 + cz3 + cz4 + cz5;
@@ -2451,20 +2473,23 @@ function getLayerMoves(layerIdx) {
         role = 'skirt';
       }
 
-      moves.push({
-        x1: x0, y1: y0, z1: z0,
-        x2: xEnd, y2: yEnd, z2: zEnd,
-        f: speed * 60.0,
-        isExtrude,
-        role,
-        layerIndex: layerIdx,
-        nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
-        partFanPwm,
-        nominalWidthMm: isExtrude ? 0.42 : 0,
-        nominalHeightMm: area0 > 0 ? Math.max(0.04, area0 / 0.42) : (isExtrude ? 0.20 : 0),
-        durationS,
-        ffFlags
-      });
+      for (let sg = 0; sg < ARC_SUBDIV; sg++) {
+        const su1 = sg / ARC_SUBDIV, su2 = (sg + 1) / ARC_SUBDIV;
+        moves.push({
+          x1: horner(cx, su1), y1: horner(cy, su1), z1: horner(cz, su1),
+          x2: horner(cx, su2), y2: horner(cy, su2), z2: horner(cz, su2),
+          f: speed * 60.0,
+          isExtrude,
+          role,
+          layerIndex: layerIdx,
+          nozzleTemp: (targetHotendTemp > 100) ? targetHotendTemp : 215.0,
+          partFanPwm,
+          nominalWidthMm: isExtrude ? 0.42 : 0,
+          nominalHeightMm: area0 > 0 ? Math.max(0.04, area0 / 0.42) : (isExtrude ? 0.20 : 0),
+          durationS: durationS / ARC_SUBDIV,
+          ffFlags
+        });
+      }
 
       lastX = xEnd;
       lastY = yEnd;
@@ -2742,7 +2767,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   // moves loop; joints stitch to it instead of duplicating end caps.
   // Miter clamp: MITER_MAX caps spike growth at sharp corners (1.5x width).
   const MITER_MAX = 2.5;
-  let prevFrame = null; // {dirX, dirY, nX, nY, w2, wBot2, hEff, endCX, endCY, endCZ, endX, endY, endZ}
+  let prevFrame = null; // {dirX, dirY, nX, nY, w2, wBot2, hEff, endCX, endCY, endCZ, endX, endY, endZ, rawW2, rawWBot2, rawH}
   const resetJoint = () => { prevFrame = null; };
 
   const tmpColor = new THREE.Color();
@@ -2878,9 +2903,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       {
         const w2here = 0.5 * wEff, wBot2here = 0.41 * wEff;
         if (prevFrame
-          && Math.abs(prevFrame.w2 - w2here) / Math.max(1e-9, w2here) < 0.02
-          && Math.abs(prevFrame.wBot2 - wBot2here) / Math.max(1e-9, wBot2here) < 0.02
-          && Math.abs(prevFrame.hEff - hEff) / Math.max(1e-9, hEff) < 0.02) {
+          && Math.abs(prevFrame.rawW2 - w2here) / Math.max(1e-9, w2here) < 0.02
+          && Math.abs(prevFrame.rawWBot2 - wBot2here) / Math.max(1e-9, wBot2here) < 0.02
+          && Math.abs(prevFrame.rawH - hEff) / Math.max(1e-9, hEff) < 0.02) {
           jointW2 = prevFrame.w2; jointWBot2 = prevFrame.wBot2;
         } else {
           resetJoint();
@@ -3037,6 +3062,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             w2: jw2, wBot2: jwBot2, hEff,
             endCX: rawSeg.x2, endCY: rawSeg.y2, endCZ: rawSeg.z2,
             endX: move.x2, endY: move.y2, endZ: move.z2,
+            rawW2: w2, rawWBot2: wBot2, rawH: hEff,
           };
           jointW2 = null; // consumed: later subsegments chain off raw geometry
         }

@@ -80,6 +80,19 @@ check('numeric: hairpin miter clamps at 2.5x', j.w === w2 * 2.5);
 j = joint([1, 0], [-1, 0], w2);
 check('numeric: full reversal falls back to segment dir', j.w === w2 && j.n[0] === 0 && j.n[1] === -1);
 
+// 7. Smooth-arc subdivision in the VIRC fast path (CLAIM-927): curved packets
+// split into 8 arc-following sub-moves via Horner evaluation
+check('VIRC path subdivides curved packets into arc-following sub-moves',
+  /const ARC_SUBDIV = curved \? 8 : 1/.test(src)
+  && /x1: horner\(cx, su1\), y1: horner\(cy, su1\), z1: horner\(cz, su1\)/.test(src)
+  && /x2: horner\(cx, su2\), y2: horner\(cy, su2\), z2: horner\(cz, su2\)/.test(src));
+check('VIRC arc detection matches expandSplinePacketToMoves threshold (1e-6)',
+  /\+ Math\.abs\(cz5\) > 1e-6;/.test(src));
+check('VIRC arc duration splits across sub-moves',
+  /durationS: durationS \/ ARC_SUBDIV/.test(src));
+check('joint continuity is raw-width based (miter scaling never breaks stitch)',
+  /prevFrame\.rawW2 - w2here/.test(src) && /rawW2: w2, rawWBot2: wBot2, rawH: hEff/.test(src));
+
 if (failures > 0) {
   console.error(`\n${failures} ribbon-joint check(s) FAILED`);
   process.exit(1);
