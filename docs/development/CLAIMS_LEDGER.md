@@ -2118,3 +2118,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-934 on 2026-11-26
 **Note**: VERIFIED 2026-11-26: ceil fractional slice (computeLayerDrawState) — tip tracks nozzle. Gates: runtime_nozzle_probe.js green on real benchy .vir (L0/1/2/3/5/10/100/200 x intra 0/0.25/0.5/0.75/1: ownerMove==nozzleMove, dist<=0.4mm, monotonic cumulative); viewer suite 13/13 PASS incl ceil pin; node --check main.js OK. Fix 12670c5.
 **Verified**: true
+
+### CLAIM-935: perf(viewer): bulk colors, hoisted shade, constant normals
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js
