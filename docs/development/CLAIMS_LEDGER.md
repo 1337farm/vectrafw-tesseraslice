@@ -2186,3 +2186,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/src/mcp_server.rs
+
+### CLAIM-945: feat(itinerarium): recursive whole-crate audit with JSON report
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/examples/iteration0_audit.rs
