@@ -8,6 +8,7 @@
 
 pub mod frustum;
 pub mod instance;
+pub mod sweep;
 pub mod tube;
 
 pub use frustum::{aabb_visible, frustum_planes};
