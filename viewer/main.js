@@ -127,6 +127,11 @@ try {
   //     and default-depth are last-resort fallbacks there. The idle anchor
   //     keeps the pivot glued to the model, so the gesture lock usually
   //     just confirms what is already there.
+  //   - PRESENT-STATE (CLAIM-928): every pick above runs against the
+  //     currently rendered layers only (renderedTopLayer pin + visible
+  //     ancestors + drawRange), never the fully sliced model — scrubbing
+  //     to layer N moves the pivot over layer N's surface, and zoom/pinch
+  //     converges on what is actually on screen.
   // Mouse is untouched: desktop keeps the idle-eased anchor.
   try {
     const centerRay = new THREE.Raycaster();
@@ -171,11 +176,40 @@ try {
       // eval — but guard through globalThis-free typeof-safe access anyway so
       // a future reorder can never reintroduce a TDZ throw (a throw inside
       // the init try/catch aborts the whole viewer: black screen, no model).
+      // PRESENT-STATE (CLAIM-928): pan/zoom/rotate logic runs against the
+      // currently rendered layers, not the fully sliced model — a layer
+      // hidden by the scrubber (group.visible false) or with an empty
+      // draw range (intra-layer progress at 0) must never vote for the
+      // pivot. Traverse normally (cheap: a few hundred layer groups), then
+      // reject anything the renderer would not draw: invisible ancestors,
+      // or geometry whose draw range is empty. Travel meshes stay excluded
+      // via noPivotPick as before.
       let toolGroup = null;
       try { toolGroup = currentToolpathGroup; } catch (_) { toolGroup = null; }
       if (toolGroup) {
+        // PRESENT-STATE (CLAIM-928): only meshes of rendered layers vote.
+        // cachedLayerMeshes[l].group.visible is false for every layer above
+        // the scrubber; renderedTopLayer pins the highest shown index.
+        let top = -1;
+        try { top = renderedTopLayer; } catch (_) { top = -1; }
         toolGroup.traverse((o) => {
-          if (o && (o.isMesh || o.isLineSegments || o.isLine) && !(o.userData && o.userData.noPivotPick)) arr.push(o);
+          if (!o || !(o.isMesh || o.isLineSegments || o.isLine)) return;
+          if (o.userData && o.userData.noPivotPick) return;
+          // Layer-gate: extrusion meshes live exactly one level under
+          // their layer group (layerGroup.add(extMesh)); anything at or
+          // below a hidden layer group is not on screen. Non-layer
+          // children (plate, reticle — none pickable today) pass through.
+          const lg = o.userData && o.userData.layerIndex;
+          if (lg !== undefined && lg !== null && lg > top) return;
+          // Walk up: any invisible ancestor group hides this mesh.
+          let vis = o.visible, p = o.parent;
+          while (vis && p) { vis = vis && p.visible; p = p.parent; }
+          if (!vis) return;
+          // Raycaster honors drawRange (Mesh.raycast clamps the tested
+          // triangles to drawRange.start/count), so a zero-count mesh
+          // self-excludes during intersectObjects — no manual check needed
+          // here. Layer scrubbed to 0% simply yields no hits.
+          arr.push(o);
         });
       }
       let nozzle = null;
@@ -1043,6 +1077,12 @@ animate(performance.now());
 // --- Slicer & Physics Models ---
 let currentToolpathGroup = null;
 let cachedLayerMeshes = [];
+// PRESENT-STATE pin (CLAIM-928): highest layer index currently shown +
+// drawn extrusion verts on it. Written by buildToolpathMeshes /
+// applyLayerProgress; read by pick logic so gestures act on the rendered
+// layers, never the fully sliced model.
+let renderedTopLayer = -1;
+let renderedTopVerts = 0;
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'cachedLayerMeshes', { get: () => cachedLayerMeshes, configurable: true });
 }
@@ -2682,6 +2722,21 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
     }
   }
 
+  // PRESENT-STATE (CLAIM-928): the single source of truth for "what is on
+  // screen". Every show path funnels through here (buildToolpathMeshes is
+  // the sole place that flips group.visible true), so pick logic,
+  // zoom-to-cursor, and idle anchoring read this instead of the full model.
+  try {
+    if (typeof renderedTopLayer !== 'undefined') {
+      renderedTopLayer = maxLayerIdx;
+      renderedTopVerts = 0;
+      const topEntry = cachedLayerMeshes[maxLayerIdx];
+      if (topEntry && topEntry.extrusionMesh && topEntry.extrusionMesh.geometry) {
+        renderedTopVerts = topEntry.extrusionMesh.geometry.drawRange.count;
+      }
+    }
+  } catch (_) { /* present-state pin is best-effort; never break render */ }
+
   requestRender();
 }
 
@@ -2725,6 +2780,15 @@ function applyLayerProgress(curLayer, intraRatio) {
       top.travelMesh.geometry.setDrawRange(0, v - (v % 2));
     }
     updateNozzleFromDrawState(state);
+    try {
+      if (typeof renderedTopLayer !== 'undefined') {
+        renderedTopLayer = curLayer;
+        renderedTopVerts = 0;
+        if (top && top.extrusionMesh && top.extrusionMesh.geometry) {
+          renderedTopVerts = top.extrusionMesh.geometry.drawRange.count;
+        }
+      }
+    } catch (_) { /* best-effort */ }
   } else {
     buildToolpathMeshes(curLayer, intraRatio);
   }
@@ -3113,6 +3177,11 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     trvMesh.userData.noPivotPick = true;
     layerGroup.add(trvMesh);
   }
+
+  // PRESENT-STATE tag (CLAIM-928): layer index rides on each mesh so
+  // pick logic gates on rendered layers without trusting scene-graph depth.
+  if (extMesh) extMesh.userData.layerIndex = layerIdx;
+  if (trvMesh) trvMesh.userData.layerIndex = layerIdx;
 
   return {
     group: layerGroup,

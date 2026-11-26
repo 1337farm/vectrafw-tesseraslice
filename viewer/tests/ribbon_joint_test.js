@@ -93,6 +93,23 @@ check('VIRC arc duration splits across sub-moves',
 check('joint continuity is raw-width based (miter scaling never breaks stitch)',
   /prevFrame\.rawW2 - w2here/.test(src) && /rawW2: w2, rawWBot2: wBot2, rawH: hEff/.test(src));
 
+// 8. Present-state pick gating (CLAIM-928): pan/zoom/rotate logic runs
+// against the currently rendered layers, not the fully sliced model
+check('pick collection gates on renderedTopLayer pin',
+  /renderedTopLayer = maxLayerIdx/.test(src)
+  && /renderedTopLayer = curLayer/.test(src)
+  && /let renderedTopLayer = -1/.test(src));
+check('meshes carry layerIndex tags for the layer gate',
+  /extMesh\.userData\.layerIndex = layerIdx/.test(src)
+  && /trvMesh\.userData\.layerIndex = layerIdx/.test(src));
+check('layer gate rejects meshes above the rendered top',
+  /const lg = o\.userData && o\.userData\.layerIndex;/.test(src)
+  && /if \(lg !== undefined && lg !== null && lg > top\) return;/.test(src));
+check('invisible ancestors still reject hidden-layer meshes',
+  /let vis = o\.visible, p = o\.parent;/.test(src));
+check('travel meshes stay excluded via noPivotPick',
+  /if \(o\.userData && o\.userData\.noPivotPick\) return;/.test(src));
+
 if (failures > 0) {
   console.error(`\n${failures} ribbon-joint check(s) FAILED`);
   process.exit(1);
