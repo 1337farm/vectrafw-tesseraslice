@@ -87,6 +87,12 @@
       margin-top: 3px;
       letter-spacing: 0.02em;
     }
+    .header .version {
+      font-size: 0.68rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+      letter-spacing: 0.04em;
+    }
 
     .content {
       padding: 14px;
@@ -937,7 +943,7 @@
        importmap path (tools/render_equiv.cjs, CLAIM-284). If the bundle is missing,
        run: sh scripts/build-viewer-bundle.sh -->
   <script type="module" src="./viewer_bundle.js"></script>
-  <script src="./main.js?v=247" defer></script>
+  <script src="./main.js?v=252" defer></script>
   <script src="./wgpu_bridge.js" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
@@ -989,6 +995,7 @@
       <div class="header">
         <h1>🚀 VectraFW Thermal HIL Slicer</h1>
         <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
+        <div class="version">v252</div>
       </div>
 
       <div class="content">

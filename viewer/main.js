@@ -9,7 +9,16 @@ let playInterval = null;
 
 let needsRender = true;
 function requestRender() {
-  needsRender = true;
+  // Present synchronously in the same task. The needsRender-gated rAF loop
+  // alone stalls on mobile: background-throttled ticks consume the flag
+  // without a visible frame, so slider/button/gesture input shows nothing
+  // until the next incidental event (e.g. tab refocus). Same-task present
+  // keeps every interaction responsive; the rAF loop stays as the
+  // playback/damping backstop. Boot/hidden guards preserve old behavior
+  // where no present is possible yet.
+  if (!renderer || !scene || !camera) { needsRender = true; return; }
+  if (typeof document !== 'undefined' && document.hidden) { needsRender = true; return; }
+  renderViewportNow();
 }
 
 function updateViewportSize() {
@@ -64,70 +73,68 @@ try {
       url: window.location.href, userAgent: navigator.userAgent,
       timestamp: new Date().toISOString(), details: {},
     });
-    requestRender();
+    // Present synchronously: a bare requestRender() flag can be consumed by
+    // the gated animate() loop without a visible frame if the restore lands
+    // mid-transition (see foregroundRepaint below).
+    renderViewportNow();
   });
 
   controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.05;
+  controls.dampingFactor = 0.35;
+  controls.rotateSpeed = 1.4;
+  controls.zoomSpeed = 1.4;
+  controls.panSpeed = 1.2;
   controls.target.set(110, 110, 24);
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
-  controls.addEventListener('change', () => { requestRender(); });
+  // zoomToCursor: pinch converges on the 2-finger midpoint through the real
+  // camera projection (perspective unproject in _updateZoomParameters), so the
+  // point under the fingers stays put instead of zooming to screen center.
+  if ('zoomToCursor' in controls) controls.zoomToCursor = true;
+  // Present synchronously on every control change: the gated rAF loop alone
+  // delivers rotate/zoom a tick late (the "turbo lag" feel) and stalls when
+  // mobile throttles rAF. Same-task present per change event, damping
+  // settles via the animate() backstop below.
+  controls.addEventListener('change', () => { renderViewportNow(); });
+  // Camera-center pivot (CLAIM-923 follow-up): orbit revolves around the
+  // point the camera is looking at — the ray from the camera position
+  // through the screen center onto the orbit-depth plane — never around the
+  // finger touch point. A capture-phase pointerdown keeps the pivot glued to
+  // the camera axis: it re-seats controls.target where the center ray meets
+  // the current orbit-depth plane, so one-finger drags always swing the view
+  // around what's centered on screen, pinch zooms along the camera axis, and
+  // the model can never drift off behind a finger offset. Volume clamp keeps
+  // the pivot inside the 220mm build space. Zero effect on mouse.
+  try {
+    const centerRay = new THREE.Raycaster();
+    const centerNdc = new THREE.Vector2(0, 0);
+    const centerPlane = new THREE.Plane();
+    const centerHit = new THREE.Vector3();
+    const seatPivotOnCameraAxis = () => {
+      if (!controls || !camera || !renderer) return;
+      // Center ray: screen center -> orbit-depth plane through target.
+      centerPlane.setFromNormalAndCoplanarPoint(
+        camera.getWorldDirection(new THREE.Vector3()).negate(),
+        controls.target,
+      );
+      centerRay.setFromCamera(centerNdc, camera);
+      if (centerRay.ray.intersectPlane(centerPlane, centerHit)) {
+        centerHit.x = Math.min(220, Math.max(0, centerHit.x));
+        centerHit.y = Math.min(220, Math.max(0, centerHit.y));
+        centerHit.z = Math.min(220, Math.max(0, centerHit.z));
+        controls.target.copy(centerHit);
+        if ('cursor' in controls) controls.cursor.copy(centerHit);
+        controls.update();
+      }
+    };
+    canvas.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
+      seatPivotOnCameraAxis();
+    }, true);
+  } catch (pivotErr) { /* camera-center pivot is best-effort; stock orbit remains */ }
 
   setIsometricCamera();
   Telemetry.log('info', 'WebGL 3D Context & True Isometric Orbit Controls initialized');
-  // One-shot viewport diagnostics (DIAG-01, temporary): report the geometry
-  // the client actually gets so touch/playback failures are debuggable from
-  // the server log without physical access to the phone. Uses reportToServer
-  // directly: Telemetry.log only POSTs error-level entries.
-  try {
-    const r = canvas.getBoundingClientRect();
-    Telemetry.reportToServer({
-      message: 'viewport diagnostics',
-      url: window.location.href,
-      userAgent: navigator.userAgent,
-      timestamp: new Date().toISOString(),
-      details: {
-        canvasRect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
-        dpr: window.devicePixelRatio || 1,
-        viewport: { w: window.innerWidth, h: window.innerHeight },
-        touchPoints: (navigator.maxTouchPoints == null ? -1 : navigator.maxTouchPoints),
-        hasTouchEvent: (typeof window.TouchEvent !== 'undefined'),
-        threeRev: (THREE && THREE.REVISION) || 'n/a',
-        controlsTouches: (controls && controls.touches) ? JSON.stringify(controls.touches) : 'n/a',
-        layers: (typeof parsedLayers !== 'undefined' ? parsedLayers.length : -1),
-        touchAction: (window.getComputedStyle ? window.getComputedStyle(canvas).touchAction : 'n/a'),
-        canvasZ: (window.getComputedStyle ? window.getComputedStyle(canvas).zIndex : 'n/a'),
-        enabled: (controls ? !!controls.enabled : 'n/a'),
-      },
-    });
-    // DIAG-02 (temporary, 60 s): trace whether touch/pointer gestures reach
-    // the canvas and what element actually receives them. Removed before close.
-    try {
-      const diagEnd = Date.now() + 60000;
-      const diagReport = (kind, ev) => {
-        if (Date.now() > diagEnd) return;
-        const t = ev.target;
-        Telemetry.reportToServer({
-          message: 'touch trace ' + kind,
-          url: window.location.href,
-          userAgent: navigator.userAgent,
-          timestamp: new Date().toISOString(),
-          details: {
-            target: t ? (t.id || t.tagName) : 'n/a',
-            targetClass: t ? String(t.className || '').slice(0, 80) : 'n/a',
-            clientX: ev.clientX != null ? Math.round(ev.clientX) : (ev.touches && ev.touches[0] ? Math.round(ev.touches[0].clientX) : -1),
-            clientY: ev.clientY != null ? Math.round(ev.clientY) : (ev.touches && ev.touches[0] ? Math.round(ev.touches[0].clientY) : -1),
-          },
-        });
-      };
-      canvas.addEventListener('pointerdown', (ev) => diagReport('canvas-pointerdown', ev), { passive: true });
-      canvas.addEventListener('touchstart', (ev) => diagReport('canvas-touchstart', ev), { passive: true });
-      document.addEventListener('pointerdown', (ev) => {
-        if (ev.target !== canvas) diagReport('doc-pointerdown-not-canvas', ev);
-      }, { passive: true });
-    } catch (diag2Err) { /* diagnostics must never break init */ }
-  } catch (diagErr) { /* diagnostics must never break init */ }
 } catch (e) {
   Telemetry.log('error', 'WebGL Initialization failed: ' + e.message, { stack: e.stack });
 }
@@ -514,9 +521,50 @@ window.addEventListener('orientationchange', () => setTimeout(handleViewportResi
   const vpContainer = document.getElementById('viewport-container');
   if (vpContainer && window.ResizeObserver) {
     // Catches class-driven size changes (tab switches) and transition frames.
-    new ResizeObserver(() => handleViewportResize()).observe(vpContainer);
+    // rAF-collapsed: RO fires in bursts during the 0.25s height transition /
+    // dvh URL-bar resizes; each burst collapses to one resize+present (each
+    // setSize clears the drawing buffer, and reflow-inside-callback is what
+    // produces the "ResizeObserver loop" warning spam in the telemetry log).
+    let roQueued = false;
+    new ResizeObserver(() => {
+      if (roQueued) return;
+      roQueued = true;
+      requestAnimationFrame(() => { roQueued = false; handleViewportResize(); });
+    }).observe(vpContainer);
   }
 }
+
+// Foreground re-present (CLAIM-923): mobile Chrome drops the composited WebGL
+// frame while a tab is backgrounded WITHOUT losing the context (no
+// webglcontextlost/webglcontextrestored events), and minimize/restore usually
+// changes no size, so neither the ResizeObserver nor handleViewportResize
+// runs. The needsRender-gated animate() loop then never paints again and the
+// canvas sits on its cleared (opaque black) buffer forever — with zero
+// errors. Re-measure, resize and render SYNCHRONOUSLY here: a bare
+// requestRender() flag can be consumed by a render issued on transitional
+// (stale) sizes while the restore transition is still settling.
+function renderViewportNow() {
+  updateViewportSize();
+  if (renderer && scene && camera) {
+    renderer.render(scene, camera);
+  }
+  needsRender = false;
+}
+function foregroundRepaint() {
+  if (document.hidden) return;
+  if (!(container.clientWidth || window.innerWidth) || !container.clientHeight) {
+    // Layout not settled yet (CSS transition / dvh re-calc reporting 0):
+    // retry next frame instead of presenting a degenerate frame.
+    requestAnimationFrame(foregroundRepaint);
+    return;
+  }
+  renderViewportNow();
+  // The restore transition keeps sizes settling after this event; repaint
+  // once it lands so a stale-size frame is not the last presented one.
+  setTimeout(() => { if (!document.hidden) renderViewportNow(); }, 250);
+}
+window.addEventListener('pageshow', foregroundRepaint);
+document.addEventListener('visibilitychange', foregroundRepaint);
 
 // Overflow fade: only when the text is wider than the available width. The
 // element width shrink-wraps to the widest string (inline-block + max-width),
@@ -540,6 +588,7 @@ function refreshOverflowFades() {
 let lastFrameTime = performance.now();
 let frameCount = 0;
 let lastFpsTime = performance.now();
+let lastFps = 0;
 
 const SVG_PLAY = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><polygon points="4,2 14,8 4,14"/></svg>';
 const SVG_PAUSE = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg>';
@@ -693,9 +742,16 @@ function animate(now) {
     active = true;
   }
 
+  // Damping settle: present in the same task so rotate/zoom glide frames are
+  // never a tick late (the sluggish "turbo lag" feel). Gated on update()
+  // returning true, so an idle scene costs zero presents here.
   if (controls && controls.update()) {
-    needsRender = true;
     active = true;
+    if (renderer && scene && camera) {
+      renderer.render(scene, camera);
+      frameCount++;
+    }
+    needsRender = false;
   }
 
   if (needsRender) {
@@ -706,14 +762,20 @@ function animate(now) {
     frameCount++;
   }
 
-  if (now - lastFpsTime >= 400) {
+  // FPS badge: counts real presents per wall-clock window. "∞ FPS (Idle)"
+  // shows ONLY when the loop is genuinely paused with nothing to present
+  // (no playback, no damping settle, zero presents) — i.e. no diff to
+  // re-render. Any presented frame shows the measured rate, so a stuck loop
+  // can never hide behind a frozen number.
+  if (now - lastFpsTime >= 500) {
     const fpsBadge = document.getElementById('hud-fps');
     if (fpsBadge) {
-      if (active || frameCount > 0) {
-        const fps = Math.round((frameCount * 1000) / (now - lastFpsTime));
-        fpsBadge.textContent = `${fps} FPS`;
+      if (!active && frameCount === 0) {
+        fpsBadge.textContent = '∞ FPS (Idle)';
       } else {
-        fpsBadge.textContent = `∞ FPS (Idle)`;
+        const fps = Math.round((frameCount * 1000) / (now - lastFpsTime));
+        lastFps = fps;
+        fpsBadge.textContent = `${fps} FPS`;
       }
     }
     frameCount = 0;
