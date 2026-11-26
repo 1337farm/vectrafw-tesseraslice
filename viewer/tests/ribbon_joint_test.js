@@ -117,9 +117,13 @@ check('start ring reuses previous RAW normal + RAW widths (bit-exact)',
   && /const sW2 = stN \? stN\.rawW2 : w2, sWB2 = stN \? stN\.rawWBot2 : wBot2;/.test(src));
 check('frame stores previous raw normal pNX/pNY',
   /dirX: jdx, dirY: jdy, nX: mnX, nY: mnY, pNX: snx, pNY: sny,/.test(src));
-check('corner bevel fan closes the outer wedge (turn-gated)',
-  /if \(turnX < 0\.9962\)/.test(src)
-  && /const side = \(stN\.dirX \* sny - stN\.dirY \* snx\) > 0 \? 1 : -1;/.test(src));
+// (CLAIM-930: the CLAIM-929 bevel fan is DELETED — its view-dependent
+// winding rendered near-black under double-sided lighting (dark radial
+// spikes on every curve joint) and it double-covered the shared ring.
+// The raw shared ring is already watertight; no fan is needed.)
+check('no bevel fan triangles emitted at joints',
+  !/Corner bevel fan/.test(src)
+  && !/turnX < 0/.test(src));
 // numeric: shared raw ring identical on both sides of a 90deg joint
 (function () {
   const w = 0.21;
@@ -130,11 +134,6 @@ check('corner bevel fan closes the outer wedge (turn-gated)',
   const newStart = [jcx + w * prevN[0], jcy + w * prevN[1]];
   check('numeric: stitched ring vertices bit-identical (no overlap, no gap)',
     prevEnd[0] === newStart[0] && prevEnd[1] === newStart[1]);
-  // bevel triangle spans the wedge: outer prev + outer new + center, nonzero area
-  const po = [jcx + w * prevN[0], jcy + w * prevN[1]];
-  const no = [jcx + w * newN[0], jcy + w * newN[1]];
-  const area = Math.abs((no[0] - po[0]) * (jcy - po[1]) - (jcx - po[0]) * (no[1] - po[1])) / 2;
-  check('numeric: bevel fan has nonzero area on 90deg turn', area > 1e-9);
 })();
 
 if (failures > 0) {

@@ -3071,29 +3071,6 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
             v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
             v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
           );
-          // Corner bevel fan (CLAIM-929): with raw shared rings, a turn
-          // leaves an open wedge on the OUTSIDE of the corner between the
-          // previous end edge and the new start edge. Fan one triangle
-          // across it on the turning side so curve edges render as smooth
-          // continuous arcs instead of notched chunks. Colinear moves
-          // (turn < ~5deg) emit nothing.
-          if (stN) {
-            const turnX = snx * stN.pNX + sny * stN.pNY; // cos of turn
-            if (turnX < 0.9962) {
-              // turning side: sign of cross(prevDir, newDir)
-              const side = (stN.dirX * sny - stN.dirY * snx) > 0 ? 1 : -1;
-              const jcx = seg_x1, jcy = seg_y1, jcz = seg_z1;
-              const pox = jcx + side * stN.rawW2 * stN.pNX, poy = jcy + side * stN.rawW2 * stN.pNY;
-              const nox = jcx + side * w2 * snx, noy = jcy + side * w2 * sny;
-              if (side > 0) {
-                extPos.push(pox, poy, jcz, nox, noy, jcz, jcx, jcy, jcz);
-              } else {
-                extPos.push(nox, noy, jcz, pox, poy, jcz, jcx, jcy, jcz);
-              }
-              for (let k = 0; k < 3; k++) extCol.push(c.r, c.g, c.b);
-              extNorm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
-            }
-          }
           extNorm.push(
             0, 0, 1,  0, 0, 1,  0, 0, 1,
             0, 0, 1,  0, 0, 1,  0, 0, 1
