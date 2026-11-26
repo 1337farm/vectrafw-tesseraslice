@@ -2134,3 +2134,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js,viewer/tests/runtime_nozzle_probe.js
+
+### CLAIM-937: fix(itinerarium): keep live Base Parchment signatures and fire the shadow detector
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/src/base_parchment.rs,crates/itinerarium-machinae/src/scabbers_scan.rs,crates/itinerarium-machinae/examples/iteration0_audit.rs
