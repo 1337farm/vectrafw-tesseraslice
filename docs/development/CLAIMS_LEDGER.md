@@ -2144,3 +2144,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-937 on 2026-11-26
 **Note**: VERIFIED 2026-11-26: Base Parchment fixed. PageRank is now textbook (dangling-node redistribution; distribution sums to 1.0, pinned by pagerank_is_a_conserved_probability_distribution); elision is rank-relative (min_rank in uniform-share units) plus dead-leaf-only, with entry points, priority symbols and trait-impl methods exempt and min_rank<=0 disabling elision. Impl methods are keyed Type::method with a deterministic #N collision suffix, so homonyms no longer overwrite each other (pipeline.rs 74->81 symbols). Scabbers ShadowedPolyjuiceBinding now fires: pipeline.rs audit reports 7 shadowed_homonyms (e.g. bead_inside_solid vs SolidRegion::bead_inside_solid); regression test homonym_methods_fire_the_shadow_detector. Method calls are collected via field_identifier (self.helper()), which had made live private methods look unreachable. Gates: cargo test -p itinerarium-machinae = 35 unit + 2 parity + 1 gringotts + 3 subterranean = 41 passed, 0 failed, EXIT=0. Real-file audits at min_rank=0.05: pipeline.rs 65/65 function signatures kept, 0 elided, 94.1% token discount, 7 shadow findings; base_parchment.rs 19/19 kept, 0 elided, 86.7%; mcp_server.rs 11/11 kept, 85.6%. Code staged in workspace (uncommitted pending owner delivery).
 **Verified**: true
+
+### CLAIM-938: fix(itinerarium): field mutator detection via CST write expressions
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/src/wand_primitives.rs
