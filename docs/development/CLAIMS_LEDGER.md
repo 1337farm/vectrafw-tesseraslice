@@ -2228,3 +2228,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/README.md
+
+### VERIFICATION: CLAIM-938 on 2026-11-26
+**Note**: VERIFIED 2026-11-26: marauder_footsteps(FieldMutators) now parses the CST and reports only real writes: assignment/compound-assignment place targets (incl. self.a.b, self.items[i], *ptr.gold) and mutable field borrows (&mut s.gold). The old contains(field) && contains('=') heuristic is gone. Regression test field_mutators_are_cst_writes_not_substring_matches: exact 3 writers (write_gold via =, bump via +=, pass via &mut), while read_only and compare (==) are excluded. Output is now 'mutator: <node_id> writes <field> at line N' with N absolute in the file. Gates: cargo test -p itinerarium-machinae = 37 lib + 2 parity + 1 gringotts + 3 subterranean = 43 passed, 0 failed, EXIT=0.
+**Verified**: true
