@@ -2156,3 +2156,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/src/scabbers_scan.rs
+
+### CLAIM-940: chore(itinerarium): deliver crate and workspace manifests to main
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: Cargo.toml,Cargo.lock,crates/itinerarium-machinae
