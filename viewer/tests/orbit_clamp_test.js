@@ -16,11 +16,12 @@
 //   (e) the pivot NEVER moves on touch start: no re-seat in any
 //       pointerdown/touchstart handler — the gesture orbits the grabbed
 //       point, so tap-then-rotate is jump-free by construction;
-//   (f) an idle re-anchor eases the pivot toward the model's on-screen
-//       anchor (project -> clamp to viewport margin -> unproject at the same
-//       depth) only while no gesture runs and damping has settled, so a
-//       partially-in-view model regains a fixed on-model rotation point
-//       without ever fighting the user's fingers;
+//   (f) an idle raycast re-anchor eases the pivot toward the MODEL hit:
+//       exact screen-center model hit wins, else an NDC-disc area probe
+//       averages nearby model hits (mean, min-hit floor); mesh beats line
+//       within a depth window; plate is never a pick target; ground plane
+//       and default-depth are last-resort fallbacks only —
+//       never the old orbit-depth-plane projection, never the touch point;
 //   (f) the cam-top preset does not park the camera exactly overhead
 //       (polar 0), which OrbitControls.update() would snap to the clamp
 //       floor on the next interaction — it must ride the clamp or target it.
@@ -167,19 +168,24 @@ check('(d) camera.up stays (0,0,1)',
       `${bad.length} touch-start handler(s) still re-seat the pivot`);
 })();
 
-// (f) idle re-anchor: project -> clamp to viewport margin -> unproject at the
-// same depth, eased, only while idle (no gesture, damping settled).
-check('(f) idle pivot anchor eases toward the on-screen model anchor',
+// (f) idle raycast re-anchor: exact screen-center model hit wins, else an
+// NDC-disc area probe averages nearby model hits (mean, min-hit floor);
+// mesh beats line within a depth window; plate is never a pick target;
+// ground plane and default-depth are last resorts.
+check('(f) idle pivot anchor raycasts the model (probe mean, plate excluded)',
   /__idlePivotAnchor/.test(js) &&
   /gestureActive/.test(js) &&
-  /PIVOT_EDGE_MARGIN/.test(js) &&
-  /\.project\s*\(\s*camera\s*\)/.test(js) &&
-  /\.unproject\s*\(\s*camera\s*\)/.test(js) &&
+  /nearestModelPoint/.test(js) &&
+  /PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) &&
+  !/pickTargets\.push\(bedGroup\)/.test(js) &&
+  /MESH_DEPTH_WINDOW_MM/.test(js) &&
   /controls\s*\.\s*target\s*\.\s*lerp/.test(js),
   `idle hook ${/__idlePivotAnchor/.test(js) ? 'present' : 'MISSING'}, ` +
   `gesture gate ${/gestureActive/.test(js) ? 'present' : 'MISSING'}, ` +
-  `viewport-margin clamp ${/PIVOT_EDGE_MARGIN/.test(js) ? 'present' : 'MISSING'}, ` +
-  `project/unproject pair ${(/\.project\s*\(\s*camera\s*\)/.test(js) && /\.unproject\s*\(\s*camera\s*\)/.test(js)) ? 'present' : 'MISSING'}, ` +
+  `model raycast ${/nearestModelPoint/.test(js) ? 'present' : 'MISSING'}, ` +
+  `area probe ${/PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) ? 'present' : 'MISSING'}, ` +
+  `plate pick ${/pickTargets\.push\(bedGroup\)/.test(js) ? 'STILL PRESENT' : 'excluded'}, ` +
+  `mesh-wins window ${/MESH_DEPTH_WINDOW_MM/.test(js) ? 'present' : 'MISSING'}, ` +
   `eased lerp ${/controls\s*\.\s*target\s*\.\s*lerp/.test(js) ? 'present' : 'MISSING'}`);
 
 // (g) cam-top preset must not park at polar 0 (exact overhead).
