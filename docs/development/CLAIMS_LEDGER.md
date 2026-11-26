@@ -2124,3 +2124,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js
+
+### VERIFICATION: CLAIM-935 on 2026-11-26
+**Note**: VERIFIED 2026-11-26: same triangles fewer calls (bulk 18-value color pushes, per-move hoisted 0.82 shade, INVL_CONST replaces per-subsegment hypot with numeric bit-equality pin). No visual change: geometry, colors, normals, scrub math untouched. Gates: node --check OK, viewer suite 13/13 PASS (CLAIM-935 pins + runtime probe green on optimized path). Fix d537f6d.
+**Verified**: true
