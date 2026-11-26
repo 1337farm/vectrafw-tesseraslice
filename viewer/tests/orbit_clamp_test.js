@@ -13,14 +13,12 @@
 //   (c) min < max (otherwise OrbitControls rejects/ignores the clamp);
 //   (d) camera.up stays (0,0,1): azimuth sweeps orbit level around the bed
 //       instead of rolling the horizon;
-//   (e) the pivot seats AT the grab point on gesture start: a
-//       single-primary-pointer touch/pen pointerdown raycasts the grab
-//       coords (clientX/clientY -> NDC) against the model
-//       (seatPivotAtNdc -> nearestModelPoint) and falls back to a
-//       plane-cast of the grab ray through a model-pinned plane
-//       (setFromNormalAndCoplanarPoint + intersectPlane); multi-touch is
-//       excluded (non-primary pointers return early — OrbitControls owns
-//       the pinch midpoint), mouse is untouched;
+//   (e) the pivot seats from a SCREEN-CENTER ray cast on gesture start: a
+//       single-primary-pointer touch/pen pointerdown seats via
+//       seatPivotAtNdc(0, 0) — the finger covers the grab point, so grab
+//       coords say nothing about the look point; the center ray does.
+//       Multi-touch is excluded (non-primary pointers return early —
+//       OrbitControls owns the pinch midpoint), mouse is untouched;
 //   (f) an idle raycast re-anchor eases the pivot toward the MODEL hit:
 //       exact screen-center model hit wins, else an NDC-disc area probe
 //       averages nearby model hits (mean, min-hit floor); mesh beats line
@@ -135,16 +133,18 @@ check('(d) camera.up stays (0,0,1)',
   /camera\s*\.\s*up\s*\.\s*set\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ?
     'camera.up.set(0, 0, 1) present' : 'no camera.up.set(0, 0, 1) found');
 
-// (e) gesture-start seat: the canvas pointerdown handler re-seats the
-// pivot AT the grab point — single primary touch/pen pointer only — via a
-// model raycast with a model-pinned plane-cast fallback. Multi-touch is
-// excluded (isPrimary guard, OrbitControls owns the pinch midpoint); mouse
-// is untouched. The old tap jump is still impossible: seating happens IN
-// the same pointerdown event OrbitControls measures its first rotate delta
-// from (pixel deltas, not a target displacement), so the first delta is
-// ~zero and the gesture orbits the grabbed point — no camera displacement
-// comes from assigning target alone (update() derives its offset from
-// position - target fresh).
+// (e) gesture-start seat: the canvas pointerdown handler seats the pivot
+// from a SCREEN-CENTER ray cast — single primary touch/pen pointer only —
+// via the model raycast with a model-pinned plane-cast fallback. Touch
+// grab coords must NOT feed the seat (the finger covers the grab point);
+// the handler therefore calls seatPivotAtNdc(0, 0) with no clientX/clientY
+// NDC math. Multi-touch is excluded (isPrimary guard, OrbitControls owns
+// the pinch midpoint); mouse is untouched. The old tap jump is still
+// impossible: seating happens IN the same pointerdown event OrbitControls
+// measures its first rotate delta from (pixel deltas, not a target
+// displacement), so the first delta is ~zero and the gesture orbits the
+// look point — no camera displacement comes from assigning target alone
+// (update() derives its offset from position - target fresh).
 (function () {
   const handlers = [];
   const re = /(canvas|document)\s*\.\s*addEventListener\s*\(\s*(['"])(pointerdown|touchstart)\2/g;
@@ -169,20 +169,20 @@ check('(d) camera.up stays (0,0,1)',
     handlers.push(js.slice(j, k - 1));
   }
   const grabSeat = handlers.filter((h) =>
-    /seatPivotAtNdc|nearestModelPoint/.test(h) &&
-    /clientX/.test(h) &&
+    /seatPivotAtNdc\s*\(\s*0\s*,\s*0\s*\)/.test(h) &&
     /isPrimary/.test(h) &&
     /pointerType/.test(h) &&
     !/pointerType\s*!==\s*['"]mouse['"]/.test(h));
+  const grabCoordsExcluded = grabSeat.every((h) => !/clientX|clientY/.test(h));
   const pinchSafe = handlers.filter((h) =>
     /seatPivotAtNdc/.test(h) && /isPrimary\s*===\s*false/.test(h));
   const planeFallback = /setFromNormalAndCoplanarPoint[\s\S]*intersectPlane/.test(js) &&
     /seatPivotAtNdc/.test(js);
   const noStaleReseat = !/seatPivot|centerHit\s*\.\s*copy|target\s*\.\s*copy\s*\(\s*centerHit/.test(
     handlers.filter((h) => !/seatPivotAtNdc/.test(h)).join('\n'));
-  check('(e) gesture-start seats the pivot AT the grab point (single-primary-pointer model raycast + plane fallback, pinch/mouse excluded)',
-    grabSeat.length >= 1 && pinchSafe.length >= 1 && planeFallback && noStaleReseat,
-    `${grabSeat.length} grab-seat handler(s), pinch guard ${pinchSafe.length >= 1 ? 'present' : 'MISSING'}, ` +
+  check('(e) gesture-start seats the pivot from a screen-center cast (single-primary-pointer, grab coords excluded, pinch/mouse excluded)',
+    grabSeat.length >= 1 && grabCoordsExcluded && pinchSafe.length >= 1 && planeFallback && noStaleReseat,
+    `${grabSeat.length} center-seat handler(s), grab coords ${grabCoordsExcluded ? 'excluded' : 'LEAKING INTO SEAT'}, pinch guard ${pinchSafe.length >= 1 ? 'present' : 'MISSING'}, ` +
     `plane-cast fallback ${planeFallback ? 'present' : 'MISSING'}, ` +
     `stale re-seat ${noStaleReseat ? 'absent' : 'STILL PRESENT'}`);
 })();

@@ -110,16 +110,16 @@ try {
   // Pivot policy: the pivot is a raycast hit on the model. Two paths share
   // one pick (toolpath meshes + nozzle, mesh beats line within 3mm, 0.15mm
   // line threshold; plate/ground are never pick targets):
-  //   - gesture start (touch/pen): seat controls.target at the GRAB point —
-  //     grab client coords -> NDC -> model raycast; when the ray hits
-  //     nothing, plane-cast the grab ray through a plane on the model
-  //     (horizontal plane at pivot height, else a camera-facing plane
-  //     through the pivot near the horizon) so the seat keeps model depth.
+  //   - gesture start (touch/pen): seat controls.target from a ray cast
+  //     at SCREEN CENTER — the finger covers the grab point, so grab
+  //     coords say nothing about the look point; the center ray does.
+  //     Center model hit wins, else the NDC-disc probe mean, else the
+  //     ground-plane / default-depth fallbacks (same pick as idle).
   //     Assigning target alone moves no pixels: OrbitControls.update()
   //     derives its spherical offset from (position - target) fresh
   //     (OrbitControls.js update: _v.copy(position).sub(target)), so the
   //     camera stays exactly where it is and the first rotate delta swings
-  //     around the grabbed point — no tap jump. Single-pointer only: a
+  //     around the look point — no tap jump. Single-pointer only: a
   //     second finger means pinch, and OrbitControls owns that midpoint.
   //   - idle (no gesture, damping settled): ease 12%/frame toward the
   //     screen-center raycast + NDC-disc probe mean — the average distance
@@ -139,6 +139,8 @@ try {
     const groundPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
     // Reusable seat plane for the grab-point fallback: pinned per-seat, never
     // shared with any other query, so concurrent raycasts cannot alias it.
+    // (Kept for the NDC-seat test hook below; the gesture seat itself reuses
+    // the idle raycastAnchor path.)
     const seatPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
     const UP_Z = new THREE.Vector3(0, 0, 1);
     // Depth window: a line hit only beats a mesh hit when no mesh surface
@@ -221,12 +223,15 @@ try {
       out.copy(camera.position).addScaledVector(dir, dist);
       return true;
     };
-    // Seat the pivot AT an explicit NDC point (grab location): model raycast
-    // first; on a miss, plane-cast the grab ray through a plane pinned to the
-    // model so the seat keeps model depth — horizontal plane at pivot height,
+    // Seat the pivot AT an explicit NDC point: model raycast first; on a
+    // miss, plane-cast the ray through a plane pinned to the model so the
+    // seat keeps model depth — horizontal plane at pivot height,
     // camera-facing plane through the pivot near the horizon (a horizontal
     // plane there is edge-on and would throw the seat to infinity). Same
-    // pick rules and bed clamp as the idle anchor.
+    // pick rules and bed clamp as the idle anchor. The gesture seat calls
+    // this with (0, 0) — screen center — since the finger covers the grab
+    // point; exposed on window so tests can seat at arbitrary NDC without
+    // synthetic PointerEvents.
     const seatPivotAtNdc = (nx, ny) => {
       if (!controls || !camera || !renderer || !scene) return false;
       scratchNdc.set(nx, ny);
@@ -280,17 +285,14 @@ try {
       // owns that midpoint — re-seating mid-pinch would fight it.
       if (ev.isPrimary === false) return;
       gestureActive = true;
-      // Seat AT the grab point, then let OrbitControls consume the event:
-      // its rotate handler measures pixel deltas from this same event, so
-      // the first post-seat delta is ~zero — the gesture orbits the grabbed
-      // point instead of jumping to it.
+      // Cast the ray from SCREEN CENTER, not the grab coords: the finger
+      // covers the grab point, so grab coords say nothing about the look
+      // point — the center ray does. Seat, then let OrbitControls consume
+      // the event: its rotate handler measures pixel deltas from this same
+      // event, so the first post-seat delta is ~zero — the gesture orbits
+      // the look point instead of jumping to it.
       try {
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-          const ny = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-          seatPivotAtNdc(nx, ny);
-        }
+        seatPivotAtNdc(0, 0);
       } catch (_) { /* seat is best-effort; gesture still orbits */ }
     }, true);
     const endGesture = () => { gestureActive = false; };
