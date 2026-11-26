@@ -156,8 +156,17 @@ try {
     const nearestModelPoint = (ndc, out) => {
       centerRay.setFromCamera(ndc, camera);
       const pickTargets = [];
-      if (typeof currentToolpathGroup !== 'undefined' && currentToolpathGroup) pickTargets.push(currentToolpathGroup);
-      if (typeof nozzleAssembly !== 'undefined' && nozzleAssembly) pickTargets.push(nozzleAssembly);
+      // NOTE: currentToolpathGroup is declared LATER at module scope (let).
+      // Reading it here runs at gesture/idle time, long after full script
+      // eval — but guard through globalThis-free typeof-safe access anyway so
+      // a future reorder can never reintroduce a TDZ throw (a throw inside
+      // the init try/catch aborts the whole viewer: black screen, no model).
+      let toolGroup = null;
+      try { toolGroup = currentToolpathGroup; } catch (_) { toolGroup = null; }
+      if (toolGroup) pickTargets.push(toolGroup);
+      let nozzle = null;
+      try { nozzle = nozzleAssembly; } catch (_) { nozzle = null; }
+      if (nozzle) pickTargets.push(nozzle);
       if (pickTargets.length === 0) return -1;
       const hits = centerRay.intersectObjects(pickTargets, true);
       if (hits.length === 0) return -1;
