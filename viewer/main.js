@@ -2,7 +2,7 @@
 const container = document.getElementById('viewport-container');
 const canvas = document.getElementById('webgl-canvas');
 let scene, camera, renderer, controls;
-let bedGroup = null; // hoisted: look-point pivot raycasts the plate as scenery
+let bedGroup = null; // hoisted module scope (plate construction + scene graph)
 
 let currentRenderMode = 'role'; // 'role', 'speed', 'thermal', 'fan', 'height', 'acceleration', 'healing', 'pressure'
 let isPlaying = false;
@@ -107,42 +107,105 @@ try {
   // mobile throttles rAF. Same-task present per change event, damping
   // settles via the animate() backstop below.
   controls.addEventListener('change', () => { renderViewportNow(); });
-  // Look-point pivot: orbit revolves around what the camera is actually
-  // looking at — the screen-center ray's first intersection with the scenery
-  // (toolpath meshes, build plate, nozzle), falling back to the Z=0 ground
-  // plane, and to the default-depth point when the ray hits nothing (empty
-  // sky / plate not covering the view). A capture-phase pointerdown re-seats
-  // controls.target there, so one-finger drags always swing the view around
-  // what's centered on screen and the model can never drift off behind a
-  // finger offset. Clamp keeps the pivot inside the 220mm build volume
+  // Look-point pivot: orbit always targets the MODEL geometry (toolpath
+  // meshes + nozzle), never the plate or the ground. Exact screen-center hit
+  // wins; otherwise an NDC-disc area probe averages the nearby model hits
+  // (mean distance, min-hit floor); only when the disc is empty do the Z=0
+  // ground-plane and default-depth fallbacks run. A capture-phase pointerdown
+  // re-seats controls.target there, so one-finger drags always swing the view
+  // around what's centered on screen and the model can never drift off behind
+  // a finger offset. Clamp keeps the pivot inside the 220mm build volume
   // (Z floor dropped slightly below 0 so underneath views keep a sane
   // pivot). Zero effect on mouse.
   try {
     const centerRay = new THREE.Raycaster();
-    const centerNdc = new THREE.Vector2(0, 0);
+    // Tight line threshold: Raycaster defaults Line.threshold to 1mm, so any
+    // travel/grid/reticle line within a 1mm tube of the screen-center ray
+    // wins the pivot with a point ON THE SEGMENT (up to 1mm off the look
+    // axis) — the tap-to-rotate jump. 0.15mm keeps only genuinely centered
+    // lines as candidates.
+    centerRay.params.Line.threshold = 0.15;
     const groundPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
     const centerHit = new THREE.Vector3();
+    const scratchNdc = new THREE.Vector2();
+    // Re-tap epsilon: if the new look point is this close to the current
+    // pivot, keep the pivot untouched — a stationary re-grab then produces
+    // zero camera motion by construction.
+    const PIVOT_EPSILON_MM = 0.05;
+    // Depth window: a line hit only beats a mesh hit when no mesh surface
+    // sits within this distance behind it. Line hits lie on the segment
+    // (off-ray by construction); mesh hits lie on the surface (on-ray). The
+    // window stops a foreground travel hairline from stealing the pivot from
+    // the model surface a finger's width behind it.
+    const MESH_DEPTH_WINDOW_MM = 3.0;
+    // Area probe: when the center ray hits nothing (empty sky at screen
+    // center), fan out over a small NDC disc and average the hits. Mean, not
+    // median: a few strong surface hits should pull the pivot toward the bulk
+    // of visible model, not the middle sample. Min-hit floor keeps a tiny
+    // sliver from yanking the pivot; below it the ground/default fallbacks
+    // run instead.
+    const PROBE_RING_RADII = [0.04, 0.08, 0.13];
+    const PROBE_PER_RING = 8;
+    const PROBE_MIN_HITS = 3;
+    const isLineHit = (h) => !!(h.object && (h.object.isLineSegments || h.object.isLine));
+    // Nearest model point along an NDC ray: mesh beats line within the depth
+    // window. Returns distance or -1 when nothing hits.
+    const nearestModelPoint = (ndc, out) => {
+      centerRay.setFromCamera(ndc, camera);
+      const pickTargets = [];
+      if (typeof currentToolpathGroup !== 'undefined' && currentToolpathGroup) pickTargets.push(currentToolpathGroup);
+      if (typeof nozzleAssembly !== 'undefined' && nozzleAssembly) pickTargets.push(nozzleAssembly);
+      if (pickTargets.length === 0) return -1;
+      const hits = centerRay.intersectObjects(pickTargets, true);
+      if (hits.length === 0) return -1;
+      let bestMesh = null;
+      let bestLine = null;
+      for (const h of hits) {
+        if (isLineHit(h)) { if (!bestLine) bestLine = h; }
+        else if (!bestMesh) bestMesh = h;
+        if (bestMesh && bestLine) break;
+      }
+      const pick = (bestMesh && bestLine)
+        ? ((bestLine.distance + MESH_DEPTH_WINDOW_MM < bestMesh.distance) ? bestLine : bestMesh)
+        : (bestMesh || bestLine);
+      out.copy(pick.point);
+      return pick.distance;
+    };
     const seatPivotOnLookPoint = () => {
       if (!controls || !camera || !renderer || !scene) return;
-      centerRay.setFromCamera(centerNdc, camera);
       let found = false;
-      // 1. scenery first: toolpath meshes > plate > nozzle, nearest hit wins.
-      const pickTargets = [];
-      if (currentToolpathGroup) pickTargets.push(currentToolpathGroup);
-      if (typeof bedGroup !== 'undefined' && bedGroup) pickTargets.push(bedGroup);
-      if (typeof nozzleAssembly !== 'undefined' && nozzleAssembly) pickTargets.push(nozzleAssembly);
-      if (pickTargets.length > 0) {
-        const hits = centerRay.intersectObjects(pickTargets, true);
-        if (hits.length > 0) {
-          centerHit.copy(hits[0].point);
+      // 1. exact center ray: the model under the crosshair wins outright.
+      scratchNdc.set(0, 0);
+      if (nearestModelPoint(scratchNdc, centerHit) >= 0) {
+        found = true;
+      }
+      // 2. area probe: average the model hits over an NDC disc — mean, not
+      // middle — so the pivot lands at the average distance of the visible
+      // model around the crosshair. Skipped when the disc is nearly empty.
+      if (!found) {
+        let sx = 0, sy = 0, sz = 0, n = 0;
+        for (let r = 0; r < PROBE_RING_RADII.length && n < PROBE_MIN_HITS * 2; r++) {
+          const rad = PROBE_RING_RADII[r];
+          for (let k = 0; k < PROBE_PER_RING; k++) {
+            const a = (k / PROBE_PER_RING) * Math.PI * 2 + r * 0.7;
+            scratchNdc.set(Math.cos(a) * rad, Math.sin(a) * rad);
+            if (nearestModelPoint(scratchNdc, centerHit) >= 0) {
+              sx += centerHit.x; sy += centerHit.y; sz += centerHit.z; n++;
+            }
+          }
+          // early stop: inner rings already gave a solid average.
+          if (n >= PROBE_MIN_HITS * 2) break;
+        }
+        if (n >= PROBE_MIN_HITS) {
+          centerHit.set(sx / n, sy / n, sz / n);
           found = true;
         }
       }
-      // 2. ground-plane fallback for empty areas of the view.
+      // 3. ground-plane fallback for empty areas of the view.
       if (!found && centerRay.ray.intersectPlane(groundPlane, centerHit)) {
         found = true;
       }
-      // 3. default-depth fallback: keep the current orbit distance along the
+      // 4. default-depth fallback: keep the current orbit distance along the
       // look direction so an empty-sky grab still orbits sanely.
       if (!found) {
         const dir = camera.getWorldDirection(new THREE.Vector3());
@@ -152,6 +215,8 @@ try {
       centerHit.x = Math.min(220, Math.max(0, centerHit.x));
       centerHit.y = Math.min(220, Math.max(0, centerHit.y));
       centerHit.z = Math.min(220, Math.max(-20, centerHit.z));
+      // epsilon gate BEFORE the copy: unchanged pivot => update() is a no-op.
+      if (centerHit.distanceToSquared(controls.target) < PIVOT_EPSILON_MM * PIVOT_EPSILON_MM) return;
       controls.target.copy(centerHit);
       if ('cursor' in controls) controls.cursor.copy(centerHit);
       controls.update();

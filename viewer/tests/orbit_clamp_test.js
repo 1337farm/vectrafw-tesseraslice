@@ -13,10 +13,11 @@
 //   (c) min < max (otherwise OrbitControls rejects/ignores the clamp);
 //   (d) camera.up stays (0,0,1): azimuth sweeps orbit level around the bed
 //       instead of rolling the horizon;
-//   (e) the pivot re-seats from the screen-center ray's scenery intersection
-//       (intersectObjects on toolpath/plate/nozzle), falling back to the Z=0
-//       ground plane and then to a default-depth point — never the old
-//       orbit-depth-plane projection, never the touch point;
+//   (e) the pivot always targets MODEL geometry: exact screen-center hit
+//       wins; otherwise an NDC-disc area probe averages nearby model hits
+//       (mean distance, min-hit floor); the plate is never a pick target;
+//       ground plane and default-depth are last-resort fallbacks only —
+//       never the old orbit-depth-plane projection, never the touch point;
 //   (f) the cam-top preset does not park the camera exactly overhead
 //       (polar 0), which OrbitControls.update() would snap to the clamp
 //       floor on the next interaction — it must ride the clamp or target it.
@@ -125,10 +126,16 @@ check('(d) camera.up stays (0,0,1)',
   /camera\s*\.\s*up\s*\.\s*set\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ?
     'camera.up.set(0, 0, 1) present' : 'no camera.up.set(0, 0, 1) found');
 
-// (e) look-point pivot: screen-center ray intersects scenery.
-check('(e) pivot raycasts scenery (intersectObjects on toolpath/plate/nozzle)',
-  /intersectObjects\s*\(\s*pickTargets|intersectObjects\s*\([^)]*currentToolpathGroup/.test(js),
-  /intersectObjects/.test(js) ? 'intersectObjects pick-list present' : 'no intersectObjects call found');
+// (e) model-always pivot: nearestModelPoint helper raycasts toolpath meshes
+// + nozzle (plate excluded from picks), NDC-disc area probe averages hits
+// (mean, min-hit floor).
+check('(e) pivot targets model: mesh/nozzle picks, NDC area-probe mean',
+  /nearestModelPoint/.test(js) &&
+  /PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) &&
+  !/pickTargets\.push\(bedGroup\)/.test(js),
+  `nearestModelPoint ${/nearestModelPoint/.test(js) ? 'present' : 'MISSING'}, ` +
+  `area probe ${/PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) ? 'present' : 'MISSING'}, ` +
+  `plate pick ${/pickTargets\.push\(bedGroup\)/.test(js) ? 'STILL PRESENT' : 'excluded'}`);
 
 // (f) ground-plane fallback (Z=0) then default-depth fallback — and no
 // orbit-depth-plane projection remains.
