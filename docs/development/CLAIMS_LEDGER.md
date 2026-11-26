@@ -2216,3 +2216,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/itinerarium-machinae/src/bin/marauder_daemon.rs
+
+### CLAIM-950: test(itinerarium): property tests for symbol ids and pagerank mass
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: crates/itinerarium-machinae/tests/property_invariants.rs
