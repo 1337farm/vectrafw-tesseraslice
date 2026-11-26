@@ -42,6 +42,7 @@ tools/playwright/node_modules/
 tools/playwright/browsers/
 tools/playwright/test-results/
 tools/playwright/playwright-report/
+tools/node/
 tools/npm-cache/
 tools/chromium-libs/
 tools/prusaslicer/

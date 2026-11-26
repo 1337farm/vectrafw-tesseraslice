@@ -28,6 +28,41 @@ fi
 command -v cargo >/dev/null 2>&1 || { echo "[install] cargo not found even at /home/dan/.cargo/bin" >&2; exit 1; }
 log "cargo $(cargo --version | awk '{print $2}')"
 
+# ------------------------------------------------------- 0. Node LTS
+# Pinned Node 22 LTS, repo-local (git-ignored). System node on some hosts is
+# ancient (v12) and cannot run the pinned playwright (engines: node >= 20)
+# or npm-ci the lockfileVersion-3 lockfile. Official nodejs.org tarballs only.
+NODEVER="v22.23.5"
+NODEDIR="$TOOLS/node"
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)  NODETRIPLE="darwin-arm64" ;;
+  Darwin-x86_64) NODETRIPLE="darwin-x64" ;;
+  Linux-aarch64|Linux-arm64) NODETRIPLE="linux-arm64" ;;
+  Linux-x86_64)  NODETRIPLE="linux-x64" ;;
+  *) NODETRIPLE="" ;;
+esac
+if [ -x "$NODEDIR/bin/node" ] && "$NODEDIR/bin/node" --version 2>/dev/null | grep -q "^${NODEVER}$"; then
+  log "node already installed ($("$NODEDIR/bin/node" --version))"
+else
+  if [ -n "$NODETRIPLE" ]; then
+    log "installing node $NODEVER ($NODETRIPLE) into $NODEDIR (repo-local)"
+    mkdir -p "$NODEDIR"
+    TNODE="$(mktemp -d)"
+    SHA_WANT="$(curl -sS -m 60 "https://nodejs.org/dist/$NODEVER/SHASUMS256.txt" | grep "node-$NODEVER-$NODETRIPLE.tar.xz" | awk '{print $1}')"
+    curl -sS -m 300 -o "$TNODE/node.txz" "https://nodejs.org/dist/$NODEVER/node-$NODEVER-$NODETRIPLE.tar.xz"
+    SHA_GOT="$(shasum -a 256 "$TNODE/node.txz" 2>/dev/null | awk '{print $1}')"
+    [ -n "$SHA_WANT" ] && [ "$SHA_WANT" = "$SHA_GOT" ] || { echo "[install] node tarball checksum mismatch" >&2; exit 1; }
+    tar -xJf "$TNODE/node.txz" -C "$TNODE"
+    rm -rf "$NODEDIR"
+    mv "$TNODE/node-$NODEVER-$NODETRIPLE" "$NODEDIR"
+    rm -rf "$TNODE"
+    log "installed: $("$NODEDIR/bin/node" --version) / npm $("$NODEDIR/bin/npm" --version)"
+  else
+    log "WARN: unknown platform $(uname -s)-$(uname -m) — skipping repo-local node, using PATH node"
+  fi
+fi
+export PATH="$NODEDIR/bin:$PATH"
+
 # ------------------------------------------------------- 2. Playwright (node)
 PW="$TOOLS/playwright"
 if [ -d "$PW/node_modules/playwright" ]; then
