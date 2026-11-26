@@ -2032,3 +2032,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-925 on 2026-11-25
 **Note**: center-cast follow-up landed: touch/pen pointerdown seats via seatPivotAtNdc(0,0) — screen-center ray, not grab coords (finger covers grab point). probe-mean + model-pinned plane fallback unchanged. contract test clause (e) now pins center seat + grab-coords-excluded. gates: node --check OK, viewer/tests 10/10 PASS, hil refs 16/16. smoke HOST-BLOCKED (no Playwright browsers on host).
 **Verified**: true
+
+### VERIFICATION: CLAIM-925 on 2026-11-26
+**Note**: wide-area fix landed: gesture seat tries exact NDC ray, then wideAreaSearch (rings to 0.85 NDC, mesh-mean, min-hit floor, inside-out early-out), then model-pinned plane cast; idle anchor shares the search. proof: mock off-center model (NDC r 0.3-0.7, screenshot geometry) missed by old center+0.13 probe, 12 mesh hits by wide search. gates: node --check OK, viewer 10/10 PASS, hil 16/16, py_compile OK. smoke HOST-BLOCKED.
+**Verified**: true
