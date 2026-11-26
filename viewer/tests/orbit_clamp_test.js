@@ -13,11 +13,14 @@
 //   (c) min < max (otherwise OrbitControls rejects/ignores the clamp);
 //   (d) camera.up stays (0,0,1): azimuth sweeps orbit level around the bed
 //       instead of rolling the horizon;
-//   (e) the pivot always targets MODEL geometry: exact screen-center hit
-//       wins; otherwise an NDC-disc area probe averages nearby model hits
-//       (mean distance, min-hit floor); the plate is never a pick target;
-//       ground plane and default-depth are last-resort fallbacks only —
-//       never the old orbit-depth-plane projection, never the touch point;
+//   (e) the pivot NEVER moves on touch start: no re-seat in any
+//       pointerdown/touchstart handler — the gesture orbits the grabbed
+//       point, so tap-then-rotate is jump-free by construction;
+//   (f) an idle re-anchor eases the pivot toward the model's on-screen
+//       anchor (project -> clamp to viewport margin -> unproject at the same
+//       depth) only while no gesture runs and damping has settled, so a
+//       partially-in-view model regains a fixed on-model rotation point
+//       without ever fighting the user's fingers;
 //   (f) the cam-top preset does not park the camera exactly overhead
 //       (polar 0), which OrbitControls.update() would snap to the clamp
 //       floor on the next interaction — it must ride the clamp or target it.
@@ -126,26 +129,58 @@ check('(d) camera.up stays (0,0,1)',
   /camera\s*\.\s*up\s*\.\s*set\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ?
     'camera.up.set(0, 0, 1) present' : 'no camera.up.set(0, 0, 1) found');
 
-// (e) model-always pivot: nearestModelPoint helper raycasts toolpath meshes
-// + nozzle (plate excluded from picks), NDC-disc area probe averages hits
-// (mean, min-hit floor).
-check('(e) pivot targets model: mesh/nozzle picks, NDC area-probe mean',
-  /nearestModelPoint/.test(js) &&
-  /PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) &&
-  !/pickTargets\.push\(bedGroup\)/.test(js),
-  `nearestModelPoint ${/nearestModelPoint/.test(js) ? 'present' : 'MISSING'}, ` +
-  `area probe ${/PROBE_RING_RADII|PROBE_MIN_HITS/.test(js) ? 'present' : 'MISSING'}, ` +
-  `plate pick ${/pickTargets\.push\(bedGroup\)/.test(js) ? 'STILL PRESENT' : 'excluded'}`);
+// (e) no touch-start re-seat: pointerdown/touchstart handlers must not copy
+// into controls.target (any copy is the tap jump). Gesture tracking flags
+// are allowed.
+(function () {
+  const handlers = [];
+  const re = /(canvas|document)\s*\.\s*addEventListener\s*\(\s*(['"])(pointerdown|touchstart)\2/g;
+  let m;
+  while ((m = re.exec(js)) !== null) {
+    let j = re.lastIndex;
+    while (j < js.length && /\s/.test(js[j])) j += 1;
+    if (js[j] !== ',') continue;
+    // balance to the end of the addEventListener( call
+    let depth = 1, quote = null, k = j;
+    for (; k < js.length && depth > 0; k += 1) {
+      const c = js[k];
+      if (quote) {
+        if (c === '\\') { k += 1; continue; }
+        if (c === quote) quote = null;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+      if (c === '(') depth += 1;
+      else if (c === ')') depth -= 1;
+    }
+    handlers.push(js.slice(j, k - 1));
+  }
+  const reseats = handlers.filter((h) =>
+    /controls\s*\.\s*target\s*\.\s*copy|controls\s*\.\s*target\s*=|controls\s*\.\s*update\s*\(/.test(h) &&
+    !/gestureActive\s*=\s*true/.test(h) === false);
+  // allow only the gesture-flag write; any target copy/update inside a
+  // touch-start handler is the jump.
+  const bad = handlers.filter((h) => /controls\s*\.\s*target\s*\.\s*copy|controls\s*\.\s*target\s*\.set|target\s*\.\s*copy\s*\(\s*centerHit|seatPivot/.test(h));
+  check('(e) no touch-start pivot re-seat (gesture orbits the grabbed point)',
+    bad.length === 0,
+    bad.length === 0 ? `${handlers.length} touch-start handler(s), none touch controls.target` :
+      `${bad.length} touch-start handler(s) still re-seat the pivot`);
+})();
 
-// (f) ground-plane fallback (Z=0) then default-depth fallback — and no
-// orbit-depth-plane projection remains.
-check('(f) pivot falls back ground plane -> default depth, no plane-projection',
-  /new THREE\.Plane\s*\(\s*new THREE\.Vector3\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) &&
-  /addScaledVector\s*\(\s*dir\s*,\s*dist/.test(js) &&
-  !/setFromNormalAndCoplanarPoint/.test(js),
-  `ground-plane fallback ${/new THREE\.Plane\s*\(\s*new THREE\.Vector3\s*\(\s*0\s*,\s*0\s*,\s*1\s*\)/.test(js) ? 'present' : 'MISSING'}, ` +
-  `default-depth fallback ${/addScaledVector\s*\(\s*dir\s*,\s*dist/.test(js) ? 'present' : 'MISSING'}, ` +
-  `old orbit-depth projection ${/setFromNormalAndCoplanarPoint/.test(js) ? 'STILL PRESENT' : 'removed'}`);
+// (f) idle re-anchor: project -> clamp to viewport margin -> unproject at the
+// same depth, eased, only while idle (no gesture, damping settled).
+check('(f) idle pivot anchor eases toward the on-screen model anchor',
+  /__idlePivotAnchor/.test(js) &&
+  /gestureActive/.test(js) &&
+  /PIVOT_EDGE_MARGIN/.test(js) &&
+  /\.project\s*\(\s*camera\s*\)/.test(js) &&
+  /\.unproject\s*\(\s*camera\s*\)/.test(js) &&
+  /controls\s*\.\s*target\s*\.\s*lerp/.test(js),
+  `idle hook ${/__idlePivotAnchor/.test(js) ? 'present' : 'MISSING'}, ` +
+  `gesture gate ${/gestureActive/.test(js) ? 'present' : 'MISSING'}, ` +
+  `viewport-margin clamp ${/PIVOT_EDGE_MARGIN/.test(js) ? 'present' : 'MISSING'}, ` +
+  `project/unproject pair ${(/\.project\s*\(\s*camera\s*\)/.test(js) && /\.unproject\s*\(\s*camera\s*\)/.test(js)) ? 'present' : 'MISSING'}, ` +
+  `eased lerp ${/controls\s*\.\s*target\s*\.\s*lerp/.test(js) ? 'present' : 'MISSING'}`);
 
 // (g) cam-top preset must not park at polar 0 (exact overhead).
 // Find the cam-top click handler body and reject a position.set(cx, cy, cz+K)
