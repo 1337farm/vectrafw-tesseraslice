@@ -682,7 +682,7 @@ impl MultiPatternInfillGenerator {
                         // Veto-safe hole margin: a hole-abutting end sits exactly on
                         // the void boundary, but the downstream generating pass first
                         // anchors every open skin bead outward by `overlap_mm`
-                        // (Infill::Sparse width x ANCHOR_OVERLAP_FRACTION = 0.25,
+                        // (Infill::Sparse width x ANCHOR_OVERLAP_FRACTION = 0.38,
                         // `infill_anchoring.rs`) and then drops the WHOLE bead when
                         // any endpoint/midpoint lands deeper than
                         // GENERATING_PASS_CLEARANCE_MM (0.05 mm, `pipeline.rs`
@@ -693,9 +693,9 @@ impl MultiPatternInfillGenerator {
                         // specks. Pull each hole-abutting end back by M so the
                         // anchored tip still lands in solid:
                         //   M = 0.75 x width_mm  >=  max anchor overshoot
-                        //       (inner_w x infill_mult<=1.5 x 0.25 <= 0.47 x width
-                        //       via `intent_solver.rs` multiplier ranges and
-                        //       skin_mult>=0.8) + veto clearance 0.05 mm,
+                        //       (infill width 1.2 x inner_w x 0.38 = 0.46 x width;
+                        //       measured overlap_mm = 0.38 x effective
+                        //       Infill::Sparse width) + veto clearance 0.05 mm,
                         //   M - min overshoot (0.31 x width) = 0.44 x width, so the
                         //       tip stays inside the hole-wall extrusion (one wall
                         //       width, `pipeline.rs` hole-wall outset path) and keeps
@@ -709,23 +709,46 @@ impl MultiPatternInfillGenerator {
                         // stays far from any interior hole across concave
                         // re-entries; sub-probe void slivers are simply bridged by
                         // the anchor and pass the veto in solid.
+                        // CLAIM-924: skip the pull-back when it would eat the
+                        // chord it protects. Pulling back each abutting end by
+                        // M = 0.75 x width leaves span - n_abut x M; with a
+                        // sub-width solid span between close holes (benchy L0
+                        // "3|D" inter-glyph walls ~0.6 mm at 0.42 width) the
+                        // remainder still fails the `width_mm * 1.5` min-chord
+                        // below, so the pull-back ERASES the chord instead of
+                        // protecting it. Fall back to the exact hole-trimmed
+                        // ends when the post-pull-back remainder would not
+                        // survive min-chord: the downstream anchor extends each
+                        // tip by <= 0.5 x chord, and `bead_inside_solid`
+                        // probes endpoints + midpoint, so a sub-width chord
+                        // anchored symmetrically into both hole walls still
+                        // passes (its tips land in wall extrusion, not void).
                         if !holes.is_empty() {
                             let hole_margin_mm = width_mm * 0.75;
                             let end_abuts_hole = |s: f64| {
                                 let p = pt_at(s);
                                 inside_any_hole([p[0], p[1]])
                             };
-                            if end_abuts_hole(lo - 0.01) {
-                                lo += hole_margin_mm;
-                            }
-                            if end_abuts_hole(hi + 0.01) {
-                                hi -= hole_margin_mm;
+                            let lo_abuts = end_abuts_hole(lo - 0.01);
+                            let hi_abuts = end_abuts_hole(hi + 0.01);
+                            let min_chord_mm = width_mm * 1.5;
+                            let n_abut =
+                                (lo_abuts as usize + hi_abuts as usize) as f64;
+                            if hi - lo - n_abut * hole_margin_mm > min_chord_mm {
+                                if lo_abuts {
+                                    lo += hole_margin_mm;
+                                }
+                                if hi_abuts {
+                                    hi -= hole_margin_mm;
+                                }
                             }
                         }
                         chord = hi - lo;
                         let min_chord_mm = if holes.is_empty() {
                             0.05
                         } else {
+                            // (CLAIM-924: `min_chord_mm` is declared here for
+                            // the pull-back guard above; same value.)
                             width_mm * 1.5
                         };
                         if chord > min_chord_mm {
@@ -1973,7 +1996,7 @@ mod tests {
                         // Veto-safe hole margin: a hole-abutting end sits exactly on
                         // the void boundary, but the downstream generating pass first
                         // anchors every open skin bead outward by `overlap_mm`
-                        // (Infill::Sparse width x ANCHOR_OVERLAP_FRACTION = 0.25,
+                        // (Infill::Sparse width x ANCHOR_OVERLAP_FRACTION = 0.38,
                         // `infill_anchoring.rs`) and then drops the WHOLE bead when
                         // any endpoint/midpoint lands deeper than
                         // GENERATING_PASS_CLEARANCE_MM (0.05 mm, `pipeline.rs`
@@ -1984,9 +2007,9 @@ mod tests {
                         // specks. Pull each hole-abutting end back by M so the
                         // anchored tip still lands in solid:
                         //   M = 0.75 x width_mm  >=  max anchor overshoot
-                        //       (inner_w x infill_mult<=1.5 x 0.25 <= 0.47 x width
-                        //       via `intent_solver.rs` multiplier ranges and
-                        //       skin_mult>=0.8) + veto clearance 0.05 mm,
+                        //       (infill width 1.2 x inner_w x 0.38 = 0.46 x width;
+                        //       measured overlap_mm = 0.38 x effective
+                        //       Infill::Sparse width) + veto clearance 0.05 mm,
                         //   M - min overshoot (0.31 x width) = 0.44 x width, so the
                         //       tip stays inside the hole-wall extrusion (one wall
                         //       width, `pipeline.rs` hole-wall outset path) and keeps
@@ -2000,23 +2023,46 @@ mod tests {
                         // stays far from any interior hole across concave
                         // re-entries; sub-probe void slivers are simply bridged by
                         // the anchor and pass the veto in solid.
+                        // CLAIM-924: skip the pull-back when it would eat the
+                        // chord it protects. Pulling back each abutting end by
+                        // M = 0.75 x width leaves span - n_abut x M; with a
+                        // sub-width solid span between close holes (benchy L0
+                        // "3|D" inter-glyph walls ~0.6 mm at 0.42 width) the
+                        // remainder still fails the `width_mm * 1.5` min-chord
+                        // below, so the pull-back ERASES the chord instead of
+                        // protecting it. Fall back to the exact hole-trimmed
+                        // ends when the post-pull-back remainder would not
+                        // survive min-chord: the downstream anchor extends each
+                        // tip by <= 0.5 x chord, and `bead_inside_solid`
+                        // probes endpoints + midpoint, so a sub-width chord
+                        // anchored symmetrically into both hole walls still
+                        // passes (its tips land in wall extrusion, not void).
                         if !holes.is_empty() {
                             let hole_margin_mm = width_mm * 0.75;
                             let end_abuts_hole = |s: f64| {
                                 let p = pt_at(s);
                                 inside_any_hole([p[0], p[1]])
                             };
-                            if end_abuts_hole(lo - 0.01) {
-                                lo += hole_margin_mm;
-                            }
-                            if end_abuts_hole(hi + 0.01) {
-                                hi -= hole_margin_mm;
+                            let lo_abuts = end_abuts_hole(lo - 0.01);
+                            let hi_abuts = end_abuts_hole(hi + 0.01);
+                            let min_chord_mm = width_mm * 1.5;
+                            let n_abut =
+                                (lo_abuts as usize + hi_abuts as usize) as f64;
+                            if hi - lo - n_abut * hole_margin_mm > min_chord_mm {
+                                if lo_abuts {
+                                    lo += hole_margin_mm;
+                                }
+                                if hi_abuts {
+                                    hi -= hole_margin_mm;
+                                }
                             }
                         }
                         chord = hi - lo;
                         let min_chord_mm = if holes.is_empty() {
                             0.05
                         } else {
+                            // (CLAIM-924: `min_chord_mm` is declared here for
+                            // the pull-back guard above; same value.)
                             width_mm * 1.5
                         };
                         if chord > min_chord_mm {
@@ -2194,6 +2240,144 @@ mod tests {
         }
 
         beads
+    }
+
+    /// CLAIM-924: sub-width solid spans between close holes must survive
+    /// the hole margin + min-chord filters. Two 4 mm square voids 1.5 mm apart
+    /// (expanded +0.378 mm per side, as `pipeline.rs` does for bottom skin)
+    /// leave a 0.74 mm solid span; the old unconditional 0.75 x width
+    /// pull-back on both ends (0.63 mm total) plus the `width_mm * 1.5`
+    /// min-chord dropped every scanline crossing it. The pull-back now
+    /// applies only when the post-pull-back remainder still passes
+    /// min-chord, so the span emits skin beads. A 0.9 mm gap (0.14 mm
+    /// expanded span) still emits nothing — the floor is min-chord, not zero.
+    #[test]
+    fn test_close_holes_narrow_span_survives_margin_and_min_chord() {
+        let outer = poly(&[
+            [50.0, 50.0],
+            [110.0, 50.0],
+            [110.0, 80.0],
+            [50.0, 80.0],
+        ]);
+        let expand = |h: PolygonContour2D| {
+            crate::polygon_clipper::offset_polygon_contour(&h, 0.378, 2.5).unwrap()
+        };
+        let narrow_h1 = expand(poly(&[
+            [70.0, 60.0],
+            [74.0, 60.0],
+            [74.0, 70.0],
+            [70.0, 70.0],
+        ]));
+        let narrow_h2 = expand(poly(&[
+            [75.5, 60.0],
+            [79.5, 60.0],
+            [79.5, 70.0],
+            [75.5, 70.0],
+        ]));
+        let spec = ScanlineSpec {
+            angle_rad: core::f64::consts::FRAC_PI_4,
+            spacing_mm: 0.42,
+            phase_mm: 0.0,
+            z_mm: 0.23,
+            layer_height_mm: 0.228,
+            width_mm: 0.42,
+            role_tag: "Skin::SolidBottom",
+            unidirectional: false,
+        };
+        let narrow = MultiPatternInfillGenerator::generate_parallel_scanlines_with_holes(
+            &outer,
+            &[narrow_h1, narrow_h2],
+            spec,
+        );
+        // Strip probes between the expanded holes: x = 74.5 is mid-gap
+        // (expanded edges at 74.378 / 75.122); every probe row must lie
+        // within half a line width of a skin bead.
+        let mut uncovered = 0usize;
+        let mut total = 0usize;
+        let mut y = 61.0;
+        while y < 69.0 {
+            total += 1;
+            if !covers_point(&narrow, 74.8, y, 0.21) {
+                uncovered += 1;
+            }
+            y += 0.4;
+        }
+        assert!(total > 0 && uncovered == 0,
+            "narrow inter-hole span must be covered: {uncovered}/{total} probes bare");
+
+        // Control: 0.9 mm void gap -> 0.14 mm expanded span < min-chord:
+        // still nothing (the floor holds, no void fill).
+        let wide_h1 = expand(poly(&[
+            [70.0, 60.0],
+            [74.0, 60.0],
+            [74.0, 70.0],
+            [70.0, 70.0],
+        ]));
+        let wide_h2 = expand(poly(&[
+            [74.9, 60.0],
+            [78.9, 60.0],
+            [78.9, 70.0],
+            [74.9, 70.0],
+        ]));
+        let wide = MultiPatternInfillGenerator::generate_parallel_scanlines_with_holes(
+            &outer,
+            &[wide_h1, wide_h2],
+            spec,
+        );
+        let midx = 74.45; // mid of the 74.0..74.9 void gap
+        let mut crossed = 0usize;
+        for b in &wide {
+            let pts: alloc::vec::Vec<[f64; 2]> =
+                b.vertices.iter().map(|v| [v.x, v.y]).collect();
+            for w in pts.windows(2) {
+                let (ax, ay) = (w[0][0], w[0][1]);
+                let (bx, by) = (w[1][0], w[1][1]);
+                if (ax - midx) * (bx - midx) <= 0.0 {
+                    let t = if (bx - ax).abs() < 1e-12 {
+                        0.0
+                    } else {
+                        (midx - ax) / (bx - ax)
+                    };
+                    let yy = ay + t * (by - ay);
+                    if yy > 60.0 && yy < 70.0 {
+                        crossed += 1;
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(crossed, 0,
+            "sub-min-chord span must stay empty: {crossed} beads cross x={midx}");
+    }
+
+    fn covers_point(
+        beads: &[ExtrusionBeadComponent],
+        px: f64,
+        py: f64,
+        half_width: f64,
+    ) -> bool {
+        for b in beads {
+            let pts: alloc::vec::Vec<[f64; 2]> =
+                b.vertices.iter().map(|v| [v.x, v.y]).collect();
+            for w in pts.windows(2) {
+                let (ax, ay) = (w[0][0], w[0][1]);
+                let (bx, by) = (w[1][0], w[1][1]);
+                let dx = bx - ax;
+                let dy = by - ay;
+                let l2 = dx * dx + dy * dy;
+                let t = if l2 < 1e-12 {
+                    0.0
+                } else {
+                    ((px - ax) * dx + (py - ay) * dy) / l2
+                };
+                let t = t.clamp(0.0, 1.0);
+                let d = ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt();
+                if d <= half_width {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// CLAIM-328: banded hole scanline edges + banded parity must reproduce
