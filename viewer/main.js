@@ -189,26 +189,32 @@ try {
       out.copy(pick.point);
       return pick.distance;
     };
-    // Wide-area model search: expanding rings out to 0.85 NDC sweep most of
-    // the frame, so an off-center model (benchy parked up-left, center ray
-    // on bare plate) still yields hits. Each ring samples rays and keeps
-    // every nearest-surface hit — mesh hits first (real surface area, not
-    // travel hairlines): the running mean of mesh hits wins; line hits
-    // only count when no mesh has been seen yet. Rings run inside-out, so a
-    // centered model resolves on the first ring and far-apart slivers never
-    // get sampled. Returns the hit count; `out` holds the mesh mean, or the
-    // all-hit mean when nothing meshy was found.
-    const WIDE_RING_RADII = [0.001, 0.12, 0.26, 0.45, 0.65, 0.85];
-    const WIDE_PER_RING = 12;
-    const wideAreaSearch = (out) => {
-      let mx = 0, my = 0, mz = 0, mn = 0;
-      let ax = 0, ay = 0, az = 0, an = 0;
-      for (let r = 0; r < WIDE_RING_RADII.length; r++) {
-        const rad = WIDE_RING_RADII[r];
-        const per = r === 0 ? 1 : WIDE_PER_RING;
-        for (let k = 0; k < per; k++) {
-          const a = (k / per) * Math.PI * 2 + r * 0.7;
-          scratchNdc.set(r === 0 ? 0 : Math.cos(a) * rad, r === 0 ? 0 : Math.sin(a) * rad);
+    // Three-tier model search, inside-out:
+    //   tier 1 (focus): the exact NDC ray via nearestModelPoint — the
+    //   precise look point when it sits on the model (callers try this
+    //   first; not part of the ring sweeps below);
+    //   tier 2 (mid): tight rings to 0.30 NDC around the point — catches
+    //   the model just off the ray without diluting the mean;
+    //   tier 3 (wide): rings out to 1.05 NDC sweep most of the frame, so
+    //   an off-center model (benchy parked up-left, center ray on bare
+    //   plate) still yields hits.
+    // Each sweep keeps every nearest-surface hit — mesh hits first (real
+    // surface area, not travel hairlines): the running mean of mesh hits
+    // wins; line hits only count when no mesh has been seen yet. Tiers run
+    // inside-out with an early-out, so a centered model resolves on the
+    // first rings and far-apart slivers never get sampled. Returns the hit
+    // count; `out` holds the mesh mean, or the all-hit mean when nothing
+    // meshy was found.
+    const MID_RING_RADII = [0.08, 0.18, 0.30];
+    const MID_PER_RING = 10;
+    const WIDE_RING_RADII = [0.45, 0.65, 0.85, 1.05, 1.25];
+    const WIDE_PER_RING = 14;
+    const sweepRings = (radii, perRing, acc) => {
+      for (let r = 0; r < radii.length; r++) {
+        const rad = radii[r];
+        for (let k = 0; k < perRing; k++) {
+          const a = (k / perRing) * Math.PI * 2 + r * 0.7;
+          scratchNdc.set(Math.cos(a) * rad, Math.sin(a) * rad);
           centerRay.setFromCamera(scratchNdc, camera);
           const pickTargets = [];
           let toolGroup = null;
@@ -217,7 +223,7 @@ try {
           let nozzle = null;
           try { nozzle = nozzleAssembly; } catch (_) { nozzle = null; }
           if (nozzle) pickTargets.push(nozzle);
-          if (pickTargets.length === 0) return an;
+          if (pickTargets.length === 0) return;
           const hits = centerRay.intersectObjects(pickTargets, true);
           if (hits.length === 0) continue;
           let bestMesh = null;
@@ -230,28 +236,35 @@ try {
           const pick = (bestMesh && bestLine)
             ? ((bestLine.distance + MESH_DEPTH_WINDOW_MM < bestMesh.distance) ? bestLine : bestMesh)
             : (bestMesh || bestLine);
-          an++; ax += pick.point.x; ay += pick.point.y; az += pick.point.z;
-          if (pick === bestMesh) { mn++; mx += pick.point.x; my += pick.point.y; mz += pick.point.z; }
+          acc.an++; acc.ax += pick.point.x; acc.ay += pick.point.y; acc.az += pick.point.z;
+          if (pick === bestMesh) { acc.mn++; acc.mx += pick.point.x; acc.my += pick.point.y; acc.mz += pick.point.z; }
         }
         // Early-out: enough mesh hits already pin the visible bulk — outer
         // rings would only dilute the mean toward frame-edge slivers.
-        if (mn >= WIDE_MIN_HITS * 2) break;
+        if (acc.mn >= WIDE_MIN_HITS * 2) break;
       }
-      if (mn >= WIDE_MIN_HITS) {
-        out.set(mx / mn, my / mn, mz / mn);
-      } else if (an >= WIDE_MIN_HITS) {
-        out.set(ax / an, ay / an, az / an);
+    };
+    const wideAreaSearch = (out) => {
+      const acc = { mx: 0, my: 0, mz: 0, mn: 0, ax: 0, ay: 0, az: 0, an: 0 };
+      sweepRings(MID_RING_RADII, MID_PER_RING, acc); // tier 2: mid
+      if (acc.mn < WIDE_MIN_HITS * 2) sweepRings(WIDE_RING_RADII, WIDE_PER_RING, acc); // tier 3: wide
+      if (acc.mn >= WIDE_MIN_HITS) {
+        out.set(acc.mx / acc.mn, acc.my / acc.mn, acc.mz / acc.mn);
+      } else if (acc.an >= WIDE_MIN_HITS) {
+        out.set(acc.ax / acc.an, acc.ay / acc.an, acc.az / acc.an);
       } else {
         return 0;
       }
-      return mn >= WIDE_MIN_HITS ? mn : an;
+      return acc.mn >= WIDE_MIN_HITS ? acc.mn : acc.an;
     };
-    // Idle raycast anchor: the wide-area model search wins (mean of the
-    // visible mesh bulk); ground plane and default-depth are last resorts.
-    // Returns false when the pivot should simply hold (nothing sensible
-    // found).
+    // Idle raycast anchor: tier 1 exact center ray, then the tier 2/3 ring
+    // sweeps (mean of the visible mesh bulk); ground plane and default
+    // depth are last resorts. Returns false when the pivot should simply
+    // hold (nothing sensible found).
     const raycastAnchor = (out) => {
       if (!controls || !camera || !renderer || !scene) return false;
+      scratchNdc.set(0, 0);
+      if (nearestModelPoint(scratchNdc, out) >= 0) return true;
       if (wideAreaSearch(out) >= WIDE_MIN_HITS) return true;
       centerRay.setFromCamera(scratchNdc.set(0, 0), camera);
       if (centerRay.ray.intersectPlane(groundPlane, out)) return true;
