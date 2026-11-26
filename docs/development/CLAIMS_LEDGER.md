@@ -2090,3 +2090,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-11-26
 **Author**: AUTO
 **Files**: crates/tessera-render/src/sweep.rs,crates/tessera-render/src/lib.rs
+
+### VERIFICATION: CLAIM-931 on 2026-11-26
+**Note**: VERIFIED 2026-11-26: tube-sweep harness live (viewer/sweep.js shared module + sweep_harness.html iteration page, one real benchy gyroid packet). Gates: sweep_harness_test.js PASS (module shape, PT frames, analytic tangents, adaptive sampling, end-only caps, numeric watertight chi==2 at 3/6/8/16 sides); harness + sweep.js serve 200 on :8081; full viewer suite 12/12 PASS. Fix 52e3d66.
+**Verified**: true
