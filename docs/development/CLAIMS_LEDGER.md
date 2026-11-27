@@ -2272,3 +2272,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-925 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: pre-lock fix eaa2ff2 in tree (touch pre-locks pivot with one exact center ray). Gates: node --check main.js OK; orbit_clamp_test clause (e) exact-lock pin PASS; viewer suite 13/13 PASS; HIL 16/16; py_compile serve OK. Smoke HOST-BLOCKED (chrome-headless-shell SIGTRAPs at launch on this host; recorded, not chased).
 **Verified**: true
+
+### CLAIM-954: harden push gate: repo-local node, host-blocked smoke tolerance, bracketed banners
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: tools/validate.sh,tools/print_guardian.rs,tools/differential_oracle.rs,AGENTS.md
