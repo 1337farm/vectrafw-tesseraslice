@@ -2306,3 +2306,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-933 on 2026-11-26
 **Note**: RECONCILED 2026-11-27: the 2026-11-26 VERIFIED entry (cutover 333a2ed live) is STALE — revert 330ab21 restored the box ribbon (width fidelity + render speed regressed under sweep cutover) and kept sweep.js as harness-only. Current state: box-ribbon production path green (viewer suite 13/13 incl raw-ring stitch pins, HIL 16/16); sweep harness intact (sweep_harness_test.js PASS, Rust sweep_tube 30-test suite green, lean/SlicerSweep.lean). Production cutover deferred until width-parity + perf proven in-harness. Smoke HOST-BLOCKED (recorded, not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-936 on 2026-11-26
+**Note**: VERIFIED 2026-11-27: fix 2b19d92 — indexed volumetric emission (eV interner + eTri, Uint32 setIndex; per-move cumulative index counts; draw-state + full-draw paths prefer index counts with soup fallback). Parity: probe expands indexed->soup bit-identical to pre-index L3 golden (pos/norm/col hashes match; 288/314703 slots differ only in rendering-identical -0/+0 from key unification, normalized before hash). L3 benchy: 104901 indices over 64618 unique verts (38% vertex dedup). Gates: probe green L0/1/2/3/5/10/100/200 (owner==nozzle, dist<=0.4, monotonic); ribbon_joint_test.js PASS incl 3 new 936 pins; viewer suite 13/13 PASS; HIL 16/16; node --check OK; slicer lib 446 passed; smoke HOST-BLOCKED (recorded, not chased).
+**Verified**: true
