@@ -32,6 +32,7 @@ Rust workspace + native wgpu renderer + bare-metal firmware. Root: `/home/fff/ve
 - Parallel by default. Background everything slow. Never idle-wait on a build, a test suite, or a decision.
 - Proof over prose. Every claim cites `file:line` or measured output. No placeholders, no TODOs in code, no speculative constants, no unverified "probably".
 - Small diffs, always green. One logical change per commit; fast gate green before push.
+- Tool calls are the response flow: a message with no tool call forfeits the turn — the harness reads bare text as giving up, whatever the words say. Every response therefore carries its tool calls with it: read, grep, gate, or verify in the same message as the prose, never as a promised follow-up. When there is nothing left to run, run a second verification step anyway (re-check status, re-run the focused gate, confirm the push landed) rather than surrendering the turn empty-handed.
 - Deliver on `main`, upstream. The default branch is `main`; pull requests are DISABLED for this repository and the integration cannot open them. Land work by pushing directly to `origin/main` (fast gate green first; owner approval per batch — user directive 2026-11-14). Task branches (`vibe/...`) are for WIP and parallel claim staking only; final delivery is always a direct push to `main`. `tools/claim.sh stake` / `record` run from a `main` checkout push straight to the upstream registry.
 
 ## First 60 seconds (low-token startup)
