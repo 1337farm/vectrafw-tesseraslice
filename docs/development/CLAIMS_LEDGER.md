@@ -2294,3 +2294,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-924 on 2026-11-26
 **Note**: VERIFIED 2026-11-27 closeout re-measure: fix 0682718 confirmed in HEAD. Fresh VECTRA_FULL_LAYER_BEADS=1 dump_layer benchy L0: Skin::SolidBottom 169 beads (post-fix count holds vs 152 pre-fix). Gates: cargo test narrow_span regression ok; skin_anchoring 5/5; solid_bottom_layer_zero 3/3; benchy_layer0_no_collisions 3/3; tessera-slicer lib 446 passed 0 failed. Smoke HOST-BLOCKED (hostBlocked true, 0 viewports, recorded not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-929 on 2026-11-26
+**Note**: VERIFIED 2026-11-27: raw shared-ring stitch (19bdf0d) in tree — stitched start reuses previous RAW end ring bit-exact (pNX/pNY + raw widths), miter scales side-wall normals only. Gates fresh: ribbon_joint_test.js PASS incl raw-ring/watertight numeric pins; node --check main.js OK; viewer suite 13/13 PASS; HIL 16/16; smoke HOST-BLOCKED (recorded, not chased).
+**Verified**: true
