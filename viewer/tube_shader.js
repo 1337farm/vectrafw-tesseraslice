@@ -197,7 +197,7 @@ function transportFrames(pts) {
 // clamped to 2.5x half-width (same MITER_MAX discipline), beyond which the
 // joint falls back to a butt joint + the caller covers the wedge.
 function sweepTube(pts, opt) {
-  const { w2, wBot2, hEff, color, miterMax = 2.5 } = opt;
+  const { w2, wBot2, hEff, color, miterMax = 2.5, cornerSegs = 2 } = opt;
   const positions = [], normals = [], colors = [], indices = [];
   const vmap = new Map();
   const q = (v) => Math.round(v * 1e6) / 1e6;
@@ -236,7 +236,7 @@ function sweepTube(pts, opt) {
   }
   if (merged.length < 2) return { positions, normals, colors, indices };
   const { T, N, B } = transportFrames(merged);
-  const prof = beadProfile(w2, wBot2, hEff, 2);
+  const prof = beadProfile(w2, wBot2, hEff, cornerSegs);
   const S = prof.length;
   // ring centers: mitered where the turn is sharp enough to matter.
   // Miter in the turn plane (horizontal for flat layers): intersect the two
