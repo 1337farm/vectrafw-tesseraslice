@@ -2282,3 +2282,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-926 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: bounded-miter joint stitch (MITER_MAX 2.5 cap, viewer/main.js) still in tree and green. Gates fresh on current tree: node --check main.js OK; viewer suite 13/13 PASS incl ribbon_joint_test.js; HIL 16/16; smoke HOST-BLOCKED (hostBlocked true, 0 viewports, recorded not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-927 on 2026-11-26
+**Note**: VERIFIED 2026-11-27: smooth packet-arc eval (ARC_SUBDIV 8 Horner subdivision, viewer/main.js) still in tree and green. Gates fresh: node --check OK; viewer suite 13/13 PASS; HIL 16/16; smoke HOST-BLOCKED (recorded, not chased).
+**Verified**: true
