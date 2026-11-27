@@ -75,7 +75,13 @@ const NAMES = ['straight line', 'gyroid quintic', 'hairpin (180deg)'];
 
 function makeView(canvasId) {
   const canvas = document.getElementById(canvasId);
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  } catch (e) {
+    throw new Error('WebGLRenderer creation failed for #' + canvasId + ': ' + (e && e.message ? e.message : String(e)));
+  }
+  if (!renderer || !renderer.getContext()) throw new Error('WebGL context null for #' + canvasId);
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x090c12);
   scene.add(new THREE.AmbientLight(0x8899bb, 0.55));
@@ -91,8 +97,13 @@ function makeView(canvasId) {
   controls.target.set(131, 108.5, 15.7);
   return { renderer, scene, camera, controls, canvas };
 }
-const tubeView = makeView('c-tube');
-const ribbonView = makeView('c-ribbon');
+// ---- guarded startup: EVERYTHING after the boot banner runs inside ----
+// ---- try/catch (views, material, build, first frame). Any failure lands ---
+// ---- in #readout with magenta fallbacks — never a silent black page. ------
+let tubeView = null, ribbonView = null, tubeMat = null;
+try {
+tubeView = makeView('c-tube');
+ribbonView = makeView('c-ribbon');
 
 const tubeUniforms = { uTime: { value: 0 } };
 const tubeMat = new THREE.ShaderMaterial({
@@ -271,6 +282,14 @@ try {
   magentaFallback(ribbonView);
 }
 frame();
+} catch (err) {
+  // Startup failure (views/material above): the exact cause, on-page.
+  diag('startup throw: ' + (err && err.stack ? err.stack.split('\n').slice(0, 5).join(' | ') : String(err)));
+  try {
+    if (typeof tubeView !== 'undefined' && tubeView) magentaFallback(tubeView);
+    if (typeof ribbonView !== 'undefined' && ribbonView) magentaFallback(ribbonView);
+  } catch (_) {}
+}
 </script>
 </body>
 </html>
