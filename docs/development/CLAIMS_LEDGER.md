@@ -2302,3 +2302,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-930 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: bevel-fan deletion (e33f497) in tree — view-dependent-winding full-bright fan gone; CLAIM-953 documents the partial revert with FIXED up-winding (ribbon test pins fan up-winding + bottom-face down-winding). Gates fresh: ribbon_joint_test.js PASS; node --check OK; viewer suite 13/13 PASS; HIL 16/16; smoke HOST-BLOCKED (recorded, not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-933 on 2026-11-26
+**Note**: RECONCILED 2026-11-27: the 2026-11-26 VERIFIED entry (cutover 333a2ed live) is STALE — revert 330ab21 restored the box ribbon (width fidelity + render speed regressed under sweep cutover) and kept sweep.js as harness-only. Current state: box-ribbon production path green (viewer suite 13/13 incl raw-ring stitch pins, HIL 16/16); sweep harness intact (sweep_harness_test.js PASS, Rust sweep_tube 30-test suite green, lean/SlicerSweep.lean). Production cutover deferred until width-parity + perf proven in-harness. Smoke HOST-BLOCKED (recorded, not chased).
+**Verified**: true
