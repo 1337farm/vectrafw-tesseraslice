@@ -2882,6 +2882,26 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
   const travelPos = [];
   const travelCol = [];
+  // Loop-hull fix: indexed lines. Travel hairlines (and the non-volumetric
+  // line path) pushed both endpoints per step, so every interior point was
+  // duplicated — "vertices not shared even on a single line". tV interns
+  // line verts by exact tuple (quantized like eV) and tIdx records segment
+  // pairs; LineSegments consumes indices natively and the pair-based
+  // drawRange snap (v - v%2) is unchanged (indices come in pairs too).
+  const travelIdx = [];
+  const travelVertMap = new Map();
+  const tV = (x, y, z, r, g, b) => {
+    const k = qPos(x) + ',' + qPos(y) + ',' + qPos(z) + '|' + r + ',' + g + ',' + b;
+    let id = travelVertMap.get(k);
+    if (id === undefined) {
+      id = travelPos.length / 3;
+      travelVertMap.set(k, id);
+      travelPos.push(x, y, z);
+      travelCol.push(r, g, b);
+    }
+    return id;
+  };
+  const tSeg = (a, b) => { travelIdx.push(a, b); };
 
   const extPos = [];
   const extNorm = [];
@@ -2899,10 +2919,23 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   // shading is preserved exactly; top/bottom faces and same-side walls weld.
   // Lines (non-vol path, travel hairlines) stay soup: drawRange math there is
   // pair-based (v - v%2) and lines gain nothing from indexing.
+  // Weld quantization (loop-hull fix): the map KEY quantizes positions to a
+  // 1µm grid and normals to 1e-6, while STORED vertices keep full float
+  // precision (first-seen wins, shifted by at most the quantum — invisible).
+  // This welds two classes of near-duplicate the exact key missed: float
+  // dust from Horner evaluation / miter averaging (identical geometry,
+  // different last-bit floats — straight runs failed to share), and
+  // sub-micron positional drift at clamped joint centers. Real features live
+  // at 0.1mm+ and real creases at 1e-3+ rad, orders of magnitude above the
+  // quanta, so nothing visible ever merges; shading error from normal
+  // quantization is <=1e-6 (0.0001% brightness). Hard edges (top vs wall vs
+  // bottom normals, genuine turn creases) keep their distinct vertices.
   const extIdx = [];
   const extVertMap = new Map();
+  const qPos = (v) => Math.round(v * 1e6) / 1e6;
+  const qNrm = (v) => Math.round(v * 1e6) / 1e6;
   const eV = (x, y, z, nx, ny, nz, r, g, b) => {
-    const k = x + ',' + y + ',' + z + '|' + nx + ',' + ny + ',' + nz + '|' + r + ',' + g + ',' + b;
+    const k = qPos(x) + ',' + qPos(y) + ',' + qPos(z) + '|' + qNrm(nx) + ',' + qNrm(ny) + ',' + qNrm(nz) + '|' + r + ',' + g + ',' + b;
     let id = extVertMap.get(k);
     if (id === undefined) {
       id = extPos.length / 3;
@@ -2914,6 +2947,24 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     return id;
   };
   const eTri = (a, b, c) => { extIdx.push(a, b, c); };
+  // Indexed extrusion lines for the non-volumetric path (loop-hull fix):
+  // same sharing as travel (lineSeg pairs), interned into the extrusion
+  // position/color arrays (no normals in line mode). Kept separate from the
+  // triangle index (pairs vs triples need different drawRange snaps).
+  const lineIdx = [];
+  const lineVertMap = new Map();
+  const eVL = (x, y, z, r, g, b) => {
+    const k = qPos(x) + ',' + qPos(y) + ',' + qPos(z) + '|' + r + ',' + g + ',' + b;
+    let id = lineVertMap.get(k);
+    if (id === undefined) {
+      id = extPos.length / 3;
+      lineVertMap.set(k, id);
+      extPos.push(x, y, z);
+      extCol.push(r, g, b);
+    }
+    return id;
+  };
+  const lineSeg = (a, b) => { lineIdx.push(a, b); };
 
   const moveCumExtrusionVerts = new Int32Array(moves.length);
   // CLAIM-936: cumulative INDEX counts per move — drawRange on indexed
@@ -2977,11 +3028,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         for (let step = 0; step < tSteps; step++) {
           const f1 = step / tSteps;
           const f2 = (step + 1) / tSteps;
-          travelPos.push(
-            move.x1 + dx0 * f1, move.y1 + dy0 * f1, move.z1 + dz0 * f1,
-            move.x1 + dx0 * f2, move.y1 + dy0 * f2, move.z1 + dz0 * f2
+          tSeg(
+            tV(move.x1 + dx0 * f1, move.y1 + dy0 * f1, move.z1 + dz0 * f1, 0.32, 0.42, 0.52),
+            tV(move.x1 + dx0 * f2, move.y1 + dy0 * f2, move.z1 + dz0 * f2, 0.32, 0.42, 0.52)
           );
-          travelCol.push(0.32, 0.42, 0.52, 0.32, 0.42, 0.52);
         }
         return;
       }
@@ -3032,11 +3082,12 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         for (let step = 0; step < eSteps; step++) {
           const f1 = step / eSteps;
           const f2 = (step + 1) / eSteps;
-          extPos.push(
-            move.x1 + dx0 * f1, move.y1 + dy0 * f1, move.z1 + dz0 * f1,
-            move.x1 + dx0 * f2, move.y1 + dy0 * f2, move.z1 + dz0 * f2
+          // Indexed line segments (loop-hull fix): share step endpoints
+          // along the line instead of duplicating both per step.
+          lineSeg(
+            eVL(move.x1 + dx0 * f1, move.y1 + dy0 * f1, move.z1 + dz0 * f1, c.r, c.g, c.b),
+            eVL(move.x1 + dx0 * f2, move.y1 + dy0 * f2, move.z1 + dz0 * f2, c.r, c.g, c.b)
           );
-          extCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
         }
         return;
       }
@@ -3558,8 +3609,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     processMove();
 
     moveCumExtrusionVerts[m] = extPos.length / 3;
-    moveCumExtrusionIdx[m] = extIdx.length;
-    moveCumTravelVerts[m] = travelPos.length / 3;
+    moveCumExtrusionIdx[m] = isVol ? extIdx.length : lineIdx.length;
+    moveCumTravelVerts[m] = travelIdx.length;
     moveCumDuration[m] = cumDur;
   }
 
@@ -3686,6 +3737,11 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       // large layers exceed the 65k Uint16 limit (L3 benchy already interns
       // ~65k unique verts); WebGL2 consumes Uint32 natively.
       geom.setIndex(new THREE.BufferAttribute(new Uint32Array(extIdx), 1));
+    } else if (lineIdx.length > 0) {
+      // Indexed line segments for the non-volumetric path (same sharing as
+      // travel lines; pairs preserved so drawRange pair-snaps still hold).
+      geom.setIndex(new THREE.BufferAttribute(new Uint32Array(lineIdx), 1));
+      totalExtIdx = lineIdx.length;
     }
     if (isVol) {
       geom.setAttribute('normal', new THREE.Float32BufferAttribute(extNorm, 3));
@@ -3712,6 +3768,9 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
     geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
+    if (travelIdx.length > 0) {
+      geom.setIndex(new THREE.BufferAttribute(new Uint32Array(travelIdx), 1));
+    }
     const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
     trvMesh = new THREE.LineSegments(geom, mat);
     // Never a pivot pick: travel hairlines are off-model by construction

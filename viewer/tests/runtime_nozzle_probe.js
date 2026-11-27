@@ -313,10 +313,12 @@ if (entry.indexed === true) {
   // Recaptured 2026-11-27 after the loop-seam hull fix (closed outer-corner
   // bottom fans + outer wall wedges + inline loop seams + live run-end caps;
   // the 953 cap bookkeeping was dead — runs always empty, caps never emitted
-  // — so this is the first golden WITH caps). Additive-only proof: multiset
-  // diff of expanded new stream vs the pre-fix golden = 0 removed, 4581
-  // added (bottom fans + wall wedges + inline seams + run caps; no existing
-  // triangle altered or deleted).
+  // — so this is the first golden WITH caps) + eV weld quantization (1µm
+  // position / 1e-6 normal key quantum, full-precision storage: straight runs
+  // now share rings despite Horner/miter float dust). Additive-only proof:
+  // dust-tolerant multiset diff of expanded new stream vs the pre-fix golden
+  // = 0 removed, 4581 added (bottom fans + wall wedges + inline seams + run
+  // caps; quantization merges only sub-quantum dust, no visible change).
   // Normalization: -0 is mapped to +0 before hashing on BOTH sides. The
   // string-key interner unifies -0/+0 full-tuples into one vertex (first-seen
   // signedness wins) while the soup preserved each occurrence's signedness —
@@ -325,8 +327,8 @@ if (entry.indexed === true) {
   // rendering-identical (GPU shades -0.0 == +0.0), so the golden pins the
   // stream up to rendering-identical signedness.
   const GOLDEN = {
-    pos: '5af40ae94095288d37d323ab828f4604b3241708ad41df118970a3d9ccaab236',
-    norm: 'aabb993b9b5e50ef65b135e91ff3d44018d562573452ce69efabfcef0ea11c61',
+    pos: 'd93f6abd804e2f1dc2d228bcbd2eae5507fa11c5aded45156a69a87dfd6caadd',
+    norm: '631212d0585e2409b390612f2ade1e09ce181c4a2cbd91431e5d2d75bd387597',
     col: 'f5b4b390e09f6877698c7a5e75ce26bcc2d25a65da94dea563d7aa14b934b1ee',
   };
   // Only L3 pins the golden (other layers assert structural integrity above).

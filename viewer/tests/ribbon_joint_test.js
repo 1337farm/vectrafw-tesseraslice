@@ -96,9 +96,17 @@ check('indexed: vertex interner eV/eTri declared',
   && /geom\.setIndex\(new THREE\.BufferAttribute\(new Uint32Array\(extIdx\), 1\)\)/.test(src));
 check('indexed: per-move cumulative index counts booked',
   /const moveCumExtrusionIdx = new Int32Array\(moves\.length\)/.test(src)
-  && /moveCumExtrusionIdx\[m\] = extIdx\.length;/.test(src)
+  && /moveCumExtrusionIdx\[m\] = isVol \? extIdx\.length : lineIdx\.length;/.test(src)
   && /totalExtrusionIdx: totalExtIdx,/.test(src)
   && /indexed: totalExtIdx > 0,/.test(src));
+// Indexed lines share step endpoints (travel + non-vol extrusion paths)
+check('indexed: line segments share verts (travel + non-vol paths)',
+  /const tV = \(x, y, z, r, g, b\)/.test(src)
+  && /const tSeg = \(a, b\)/.test(src)
+  && /const eVL = \(x, y, z, r, g, b\)/.test(src)
+  && /const lineSeg = \(a, b\)/.test(src)
+  && /geom\.setIndex\(new THREE\.BufferAttribute\(new Uint32Array\(travelIdx\), 1\)\)/.test(src)
+  && /geom\.setIndex\(new THREE\.BufferAttribute\(new Uint32Array\(lineIdx\), 1\)\)/.test(src));
 check('indexed: draw-state math prefers index counts with soup fallback',
   /const cumExt = topEntry\.moveCumExtrusionIdx \|\| topEntry\.moveCumExtrusionVerts;/.test(src)
   && /topEntry\.totalExtrusionIdx !== undefined/.test(src)
