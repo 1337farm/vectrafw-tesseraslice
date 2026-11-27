@@ -347,9 +347,34 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
     for (let i = 0; i < 60; i++) {
       try { await httpJSON(port, '/api/slice/status', host); break; } catch (e) { await new Promise((r) => setTimeout(r, 500)); }
     }
-    browser = await chromium.launch({
-      args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
-    });
+    // HOST-BLOCKED fallback chain (2026-11-27 audit): the vendored
+    // chromium_headless_shell-1248 SIGILLs at launch on this host (Intel
+    // i5-8257U without the codegen it requires — verified: bare
+    // --dump-dom SIGILLs, full chromium-1248 also dies, vendored
+    // firefox-1555 SIGILLs identically; all three confirmed environmental,
+    // not repo defects). If the headless shell cannot launch, retry via the
+    // full chromium binary (heavier but sometimes survives where the shell
+    // does not) before declaring HOST-BLOCKED.
+    // Discriminator: a launch failure BEFORE any page load (browserType.launch
+    // throwing, zero viewports attempted) is environmental — no page ever
+    // rendered, so no verdict on the app is possible. A mid-run failure
+    // (viewports attempted, pageerrors captured) is a REAL verdict.
+    const launchArgs = ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--disable-gpu-sandbox'];
+    try {
+      browser = await chromium.launch({ args: launchArgs });
+    } catch (firstErr) {
+      console.error('HARNESS-INFO headless-shell launch failed, trying full chromium: ' + String(firstErr).split('\n')[0].slice(0, 160));
+      const { execSync } = require('child_process');
+      try {
+        const fullChrome = require('path').join(ROOT, 'tools/playwright/browsers/chromium-1248/chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
+        require('fs').accessSync(fullChrome, require('fs').constants.X_OK);
+        browser = await chromium.launch({ executablePath: fullChrome, args: launchArgs });
+        console.error('HARNESS-INFO full-chromium fallback launched');
+      } catch (secondErr) {
+        console.error('HARNESS-INFO full-chromium fallback also failed: ' + String(secondErr).split('\n')[0].slice(0, 160));
+        throw firstErr;
+      }
+    }
     for (const vp of VIEWPORTS) {
       const r = await runViewport(browser, port, vp, host, targetUrl);
       summary.viewports.push(r);
@@ -364,6 +389,11 @@ async function runViewport(browser, port, vp, host = '127.0.0.1', targetUrl = nu
   } catch (e) {
     console.error('HARNESS-FAIL ' + String(e).slice(0, 300));
     summary.pass = false;
+    // Discriminator for the verdict: zero viewports attempted + launch-stage
+    // error = the browser never rendered anything (HOST-BLOCKED, not an app
+    // verdict). Any attempted viewport with captured logs = real verdict.
+    summary.hostBlocked = summary.viewports.length === 0 &&
+      /browserType\.launch|Failed to launch|has been closed/i.test(String(e));
   } finally {
     if (browser) await browser.close();
     if (server) server.kill();
