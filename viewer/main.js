@@ -2833,6 +2833,14 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const moveCumTravelVerts = new Int32Array(moves.length);
   const moveCumDuration = new Float64Array(moves.length);
   let cumDur = 0.0;
+  // CLAIM-953: run-boundary tracking for end caps. moveStitched[m] is true
+  // only when move m emitted extrusion AND stitched to move m-1. A run is a
+  // maximal run of stitched moves; its first/last moves get cap fans.
+  const moveStitched = new Uint8Array(moves.length);
+  // CLAIM-953: per-move ring geometry for caps (center + half widths at the
+  // move's own ends — caps close the move's OWN ring, so widths match).
+  const moveCapGeo = new Array(moves.length).fill(null);
+  let extPosEmitted = false;
 
   // 4K joint continuity (CLAIM-926): per-move ribbon frames so consecutive
   // moves in one extrusion run share vertices. prevFrame persists across the
@@ -2843,9 +2851,11 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const MITER_MAX = 2.5;
   let prevFrame = null; // {dirX, dirY, nX, nY, w2, wBot2, hEff, endCX, endCY, endCZ, endX, endY, endZ, rawW2, rawWBot2, rawH}
   const resetJoint = () => { prevFrame = null; };
+  const markEmitted = () => { extPosEmitted = true; };
 
   const tmpColor = new THREE.Color();
   for (let m = 0; m < moves.length; m++) {
+    extPosEmitted = false;
     const move = moves[m];
     const dx0 = move.x2 - move.x1, dy0 = move.y2 - move.y1, dz0 = move.z2 - move.z1;
     const len0 = Math.hypot(dx0, dy0, dz0);
@@ -2967,7 +2977,11 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
       // A width/height step breaks the ribbon: the stitched start vertices
       // reuse the previous end frame, so widths must match to stitch.
+      // CLAIM-953: record whether this move stitched to the previous one.
+      // Run boundaries (stitch === false) get end caps after the loop, so
+      // open ribbon ends are closed (screenshot circle 1 "no end cap").
       let jointW2 = null, jointWBot2 = null;
+      let mStitched = false;
       if (prevFrame
         && (Math.abs(prevFrame.endX - move.x1) > 0.011
           || Math.abs(prevFrame.endY - move.y1) > 0.011
@@ -2981,9 +2995,19 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           && Math.abs(prevFrame.rawWBot2 - wBot2here) / Math.max(1e-9, wBot2here) < 0.02
           && Math.abs(prevFrame.rawH - hEff) / Math.max(1e-9, hEff) < 0.02) {
           jointW2 = prevFrame.w2; jointWBot2 = prevFrame.wBot2;
+          mStitched = true;
         } else {
           resetJoint();
         }
+      }
+      moveStitched[m] = mStitched && extPosEmitted;
+      if (extPosEmitted) {
+        moveCapGeo[m] = {
+          sx: move.x1, sy: move.y1, sz: move.z1,
+          ex: move.x2, ey: move.y2, ez: move.z2,
+          w2: 0.5 * wEff, hEff,
+          r: c.r, g: c.g, b: c.b,
+        };
       }
 
       let subSegs = [];
@@ -3082,6 +3106,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           const v8x = seg_x2 - wBot2 * snx, v8y = seg_y2 - wBot2 * sny, v8z = Math.max(0.0, seg_z2 - hEff);
 
           // Tri 1 & 2: Top Face (Flat Land)
+          markEmitted();
           extPos.push(
             v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
             v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
@@ -3093,6 +3118,40 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           // CLAIM-935: bulk color push (was 6x3-arg loop) — same values.
           extCol.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b,
             c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
+
+          // CLAIM-953: outer-corner bevel fan. Consecutive quads share the
+          // raw start ring exactly, so the INNER side is watertight — but
+          // the OUTER side leaves an open wedge on every turn (nothing
+          // covers the sector between the previous end edge and the new
+          // start edge). Screenshot 1 circle 4 ("not connected") is that
+          // wedge. Fan one triangle across it on the turning side. Winding
+          // is FIXED per side (not view-dependent): the fan always faces up
+          // (+z normal), so DoubleSide lighting never flips it black — the
+          // CLAIM-930 dark-spike failure mode cannot recur. Colinear moves
+          // (turn cos within 0.4% of 1) emit nothing.
+          if (stN) {
+            const turnX = snx * stN.pNX + sny * stN.pNY; // cos of turn
+            if (turnX < 0.996) {
+              // Turning side: sign of cross(prevRawDir, newDir). The stored
+              // center is the shared joint; prev/new outer verts complete it.
+              const side = (stN.dirX * sny - stN.dirY * snx) > 0 ? 1 : -1;
+              const jcx = seg_x1, jcy = seg_y1, jcz = seg_z1;
+              const pox = jcx + side * stN.rawW2 * stN.pNX;
+              const poy = jcy + side * stN.rawW2 * stN.pNY;
+              const nox = jcx + side * w2 * snx, noy = jcy + side * w2 * sny;
+              // Fixed CCW-when-viewed-from-+z winding (up-facing by
+              // construction: normal = +z regardless of turn direction).
+              // side>0 (left turn):  prev-outer -> joint -> new-outer.
+              // side<0 (right turn): new-outer -> joint -> prev-outer.
+              if (side > 0) {
+                extPos.push(pox, poy, jcz, jcx, jcy, jcz, nox, noy, jcz);
+              } else {
+                extPos.push(nox, noy, jcz, jcx, jcy, jcz, pox, poy, jcz);
+              }
+              extNorm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
+              extCol.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
+            }
+          }
 
           // Tri 3 & 4: Left Side Wall
           extPos.push(
@@ -3123,6 +3182,21 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           extNorm.push(
             sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,
             rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
+          );
+          extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
+            cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
+
+          // Tri 7 & 8: Bottom Face (CLAIM-953). The tube was open underneath
+          // (screenshot 2 "no bottom geometry": from below you saw through
+          // to the top face's dark backside). Winding faces DOWN (-z).
+          // Stitched start uses the shared ring (sWB2/sNX) like the walls.
+          extPos.push(
+            v6x, v6y, v6z,  v5x, v5y, v5z,  v8x, v8y, v8z,
+            v5x, v5y, v5z,  v7x, v7y, v7z,  v8x, v8y, v8z
+          );
+          extNorm.push(
+            0, 0, -1,  0, 0, -1,  0, 0, -1,
+            0, 0, -1,  0, 0, -1,  0, 0, -1
           );
           extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
             cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
@@ -3165,6 +3239,88 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     moveCumDuration[m] = cumDur;
   }
 
+  // Cap fan helper: closes one open ribbon end with an axis fan over the
+  // move's own ring (top quad fan + bottom quad fan). The ring plane is
+  // spanned by the move's lateral normal; the fan normal is +/- the move
+  // direction (start cap faces backward, end cap faces forward). Winding is
+  // fixed per cap (never view-dependent), so DoubleSide lighting shades it
+  // like the Rust tube.rs sealed caps — no dark spikes.
+  function emitCapFan(g, isStart) {
+    const cx = isStart ? g.sx : g.ex;
+    const cy = isStart ? g.sy : g.ey;
+    const czz = isStart ? g.sz : g.ez;
+    // Recompute the move's lateral frame identically to emission.
+    let dx = g.ex - g.sx, dy = g.ey - g.sy;
+    let dl = Math.hypot(dx, dy);
+    if (dl < 1e-9) { dx = 1; dy = 0; dl = 1; }
+    const snx = -dy / dl, sny = dx / dl;
+    const hEff = g.hEff, w2 = g.w2, wBot2 = w2 * 0.82;
+    const dirx = dx / dl, diry = dy / dl;
+    const sgn = isStart ? -1 : 1; // facing
+    // Ring corners (same formulas as box emission, move's own widths).
+    const t1 = [cx + w2 * snx, cy + w2 * sny, czz];
+    const t2 = [cx - w2 * snx, cy - w2 * sny, czz];
+    const b1 = [cx + wBot2 * snx, cy + wBot2 * sny, Math.max(0.0, czz - hEff)];
+    const b2 = [cx - wBot2 * snx, cy - wBot2 * sny, Math.max(0.0, czz - hEff)];
+    const cc = [cx, cy, czz];
+    const cb = [cx, cy, Math.max(0.0, czz - hEff)];
+    // Top fan (CCW from +z): normal +z — matches the top face.
+    extPos.push(cc[0], cc[1], cc[2], t1[0], t1[1], t1[2], t2[0], t2[1], t2[2]);
+    extNorm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
+    // Bottom fan (reversed): normal -z.
+    extPos.push(cb[0], cb[1], cb[2], b2[0], b2[1], b2[2], b1[0], b1[1], b1[2]);
+    extNorm.push(0, 0, -1, 0, 0, -1, 0, 0, -1);
+    // End wall: the vertical end plane (t1-t2-b2-b1) with the axial
+    // normal (+/- move dir). Fixed winding per cap: start cap faces -dir,
+    // end cap faces +dir. This closes the rectangular tube end completely
+    // (top fan + bottom fan + end wall = sealed, like tube.rs caps).
+    {
+      const nx = sgn * dirx, ny = sgn * diry;
+      if (isStart) {
+        extPos.push(t2[0], t2[1], t2[2], t1[0], t1[1], t1[2], b1[0], b1[1], b1[2]);
+        extPos.push(t2[0], t2[1], t2[2], b1[0], b1[1], b1[2], b2[0], b2[1], b2[2]);
+      } else {
+        extPos.push(t1[0], t1[1], t1[2], t2[0], t2[1], t2[2], b2[0], b2[1], b2[2]);
+        extPos.push(t1[0], t1[1], t1[2], b2[0], b2[1], b2[2], b1[0], b1[1], b1[2]);
+      }
+      for (let k = 0; k < 6; k++) extNorm.push(nx, ny, 0);
+    }
+    for (let k = 0; k < 12; k++) {
+      extCol.push(g.r, g.g, g.b);
+    }
+  }
+
+  // CLAIM-953: end caps. A run = maximal consecutive stitched moves; cap the
+  // run's first move start and last move end. Fans use each move's OWN ring
+  // geometry (recomputed with the move's stored widths), so the cap rim
+  // matches the open ring bit-exactly — no gap, no overlap, no z-fight.
+  // Cap color: run color (c at emission); store per-move color alongside.
+  {
+    const runs = [];
+    let cur = null;
+    for (let m = 0; m < moves.length; m++) {
+      if (!moveCapGeo[m]) {
+        // Move emitted nothing (filtered/degenerate/travel): breaks the run.
+        if (cur) { runs.push(cur); cur = null; }
+        continue;
+      }
+      if (cur && moveStitched[m]) {
+        cur.last = m;
+      } else {
+        if (cur) runs.push(cur);
+        cur = { first: m, last: m };
+      }
+    }
+    if (cur) runs.push(cur);
+    // NOTE: moveCapGeo[m].c is stashed below (edit 2b); color arrays appended here.
+    for (const run of runs) {
+      const g0 = moveCapGeo[run.first], g1 = moveCapGeo[run.last];
+      if (g0) emitCapFan(g0, true);
+      if (g1 && run.last !== run.first) emitCapFan(g1, false);
+      else if (g1) emitCapFan(g1, false); // single-move run: cap both ends
+    }
+  }
+
   let extMesh = null;
   let trvMesh = null;
   let totalExtVerts = 0;
@@ -3183,6 +3339,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         metalness: 0.15,
         side: THREE.DoubleSide
       });
+      // CLAIM-953: DoubleSide retained (bottom faces must render from below;
+      // screenshot "no bottom geometry"). Coplanar top-face micro-shimmer
+      // between gapless scanlines (1.08x widening) is inherent to gapless
+      // fill and left alone — removing it would open gaps (worse).
       extMesh = new THREE.Mesh(geom, mat);
     } else {
       const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });

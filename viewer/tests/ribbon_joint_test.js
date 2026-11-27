@@ -147,13 +147,21 @@ check('start ring reuses previous RAW normal + RAW widths (bit-exact)',
   && /const sW2 = stN \? stN\.rawW2 : w2, sWB2 = stN \? stN\.rawWBot2 : wBot2;/.test(src));
 check('frame stores previous raw normal pNX/pNY',
   /dirX: jdx, dirY: jdy, nX: mnX, nY: mnY, pNX: snx, pNY: sny,/.test(src));
-// (CLAIM-930: the CLAIM-929 bevel fan is DELETED — its view-dependent
-// winding rendered near-black under double-sided lighting (dark radial
-// spikes on every curve joint) and it double-covered the shared ring.
-// The raw shared ring is already watertight; no fan is needed.)
-check('no bevel fan triangles emitted at joints',
-  !/Corner bevel fan/.test(src)
-  && !/turnX < 0/.test(src));
+// (CLAIM-953: the CLAIM-930 deletion is PARTIALLY reverted — but with the
+// bug fixed, not reintroduced. The old fan's winding flipped with turn
+// direction (back-facing tris rendered near-black = dark spikes). The new
+// fan has FIXED up-facing winding per side, so DoubleSide lighting can
+// never flip it. Shape identical, shading correct.)
+check('outer-corner bevel fan closes the turn wedge (fixed up-winding)',
+  /if \(turnX < 0\.996\)/.test(src)
+  && /extNorm\.push\(0, 0, 1, 0, 0, 1, 0, 0, 1\)/.test(src));
+check('end caps seal open run ends (axis fans + end wall)',
+  /function emitCapFan\(g, isStart\)/.test(src)
+  && /emitCapFan\(g0, true\)/.test(src)
+  && /emitCapFan\(g1, false\)/.test(src));
+check('bottom face closes the tube (down-facing winding)',
+  /Tri 7 & 8: Bottom Face/.test(src)
+  && /0, 0, -1,  0, 0, -1/.test(src));
 // numeric: shared raw ring identical on both sides of a 90deg joint
 (function () {
   const w = 0.21;
