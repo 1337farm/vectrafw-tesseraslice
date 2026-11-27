@@ -7,6 +7,13 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
+# Repo-local Node 22 (tools/node): system node on some hosts is ancient
+# (v12) and cannot parse the pinned playwright (??= operator). Prepend
+# unconditionally — repo-local is authoritative for all gates.
+if [ -x "$ROOT/tools/node/bin/node" ]; then
+  PATH="$ROOT/tools/node/bin:$PATH"
+  export PATH
+fi
 
 echo "[validate] python compile checks"
 python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
@@ -37,6 +44,20 @@ if [ -f "target/benchy.vir" ] && [ -f "tests/fixtures/3d_benchy_prusa.gcode" ]; 
 fi
 
 echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
-node tools/smoke_viewer.cjs
+if node tools/smoke_viewer.cjs; then
+  echo "[validate] smoke PASS"
+else
+  # HOST-BLOCKED tolerance (standing order: record, don't chase): the harness
+  # writes target/logs/smoke-<ts>.json with hostBlocked:true + zero viewports
+  # when no browser can launch on this host. That is environmental, not an app
+  # verdict — the gate continues. Any real verdict (viewports attempted) stays red.
+  smoke_json="$(ls -t target/logs/smoke-*.json 2>/dev/null | head -1)"
+  if [ -n "$smoke_json" ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get('hostBlocked') and len(d.get('viewports',[]))==0) else 1)" "$smoke_json"; then
+    echo "[validate] smoke HOST-BLOCKED (recorded in $smoke_json) — continuing gate"
+  else
+    echo "[validate] smoke FAILED with app verdict — gate red" >&2
+    exit 1
+  fi
+fi
 
 echo "[validate] ALL GREEN"

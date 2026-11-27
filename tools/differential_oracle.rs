@@ -283,7 +283,7 @@ fn main() {
         Path::new("tests/fixtures/3d_benchy_prusa.gcode")
     };
 
-    println!("=== DIFFERENTIAL SLICER ORACLE: Ground-Truth Validation ===");
+    println!("[differential-oracle] Ground-Truth Validation");
     println!("Candidate VIR:   {}", vir_path.display());
     println!("Ground Truth:    {}", gcode_path.display());
 

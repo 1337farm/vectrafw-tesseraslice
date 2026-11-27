@@ -534,7 +534,7 @@ fn main() {
         }
     }
 
-    println!("=== PRINT GUARDIAN: Slicer Toolpath Safety Audit ===");
+    println!("[print-guardian] Slicer Toolpath Safety Audit");
     println!("Auditing toolpaths in: {}", vir_path.display());
     if let Some(l) = filter_layer {
         println!("Filter target: Layer {}", l);

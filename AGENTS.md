@@ -146,5 +146,9 @@ Our slicer slices at the STL's **own min-Z**; Cura/PrusaSlicer drop the model on
 - You are never "done for now". Done means: every open ledger item is VERIFIED with gate output, or explicitly deferred with its trigger recorded. Until then, keep shipping.
 
 ## Quirks
+- Shell hygiene (zsh `==` glob-equals expansion): never emit or paste a bare
+  `===` banner line — zsh re-executes it as `== not found`. Tool output uses
+  bracketed banners (`[validate]`, `[print-guardian]`, `[differential-oracle]`)
+  only; paste logs as quotes, never as commands.
 - `benchmark_runner` / `statistical_slice_analysis` write CSV/JSON into the **CWD** (`benchmark_summary.csv` is committed at repo root — regenerate from /tmp, never hand-edit).
 - OpenCode provider config: `/home/fff/opencode.jsonc` (needs `NVIDIA_API_KEY`).
