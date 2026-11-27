@@ -19,10 +19,13 @@
     background: #070b10; padding: 8px; border-radius: 6px; margin-top: 12px; }
   .ok { color: #51e08a; } .bad { color: #ff6b6b; }
 </style>
-<script type="importmap">
-  { "imports": { "three": "../viewer/vendor/three.module.js",
-    "three/addons/": "../viewer/vendor/addons/" } }
-</script>
+<!-- Phone-proven loading: bundled three (window.THREE, includes
+     OrbitControls) + tube_shader.js as CLASSIC scripts. No importmap, no
+     bare-specifier ESM imports: the importmap path never executed on mobile
+     (blank page, module dead before the boot line). viewer_bundle.js is the
+     same file the production viewer uses. -->
+<script src="./viewer_bundle.js"></script>
+<script src="./tube_shader.js"></script>
 </head>
 <body>
 <div id="app">
@@ -46,10 +49,9 @@
     <div id="readout"></div>
   </div>
 </div>
-<script type="module">
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { sampleMoveToPolyline, sweepTube, auditTube } from './tube_shader.js';
+<script>
+// Classic script on the proven path: window.THREE (bundled) +
+// window.TubeShader (classic global). No modules, no importmap.
 
 // Boot banner FIRST (synchronous, before any build): if the page shows this
 // line, the module + imports executed. If even this is missing, the failure

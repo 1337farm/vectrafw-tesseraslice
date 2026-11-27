@@ -378,3 +378,10 @@ function auditTube(geom) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { evalPoly, adaptiveSpans, sampleMoveToPolyline, beadProfile, transportFrames, sweepTube, auditTube };
 }
+// Browser classic-script surface (no modules/importmap needed): the harness
+// loads this file with a plain <script> tag (the phone-proven path — bare
+// `import 'three'` specifiers via importmap never executed on mobile).
+if (typeof window !== 'undefined') {
+  window.TubeShader = { evalPoly, adaptiveSpans, sampleMoveToPolyline,
+    beadProfile, transportFrames, sweepTube, auditTube };
+}
