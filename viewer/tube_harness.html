@@ -56,7 +56,8 @@
 // Boot banner FIRST (synchronous, before any build): if the page shows this
 // line, the module + imports executed. If even this is missing, the failure
 // is at import/cache level (hard-refresh / clear cache), not in our code.
-document.getElementById('readout').textContent = 'boot: module executed, three r' + (THREE.REVISION || '?') + ' loaded';
+document.getElementById('readout').textContent = 'boot: classic script executed, three r' + (THREE.REVISION || '?') + ' loaded';
+beacon('info', 'boot: classic script executed, three r' + (THREE.REVISION || '?'));
 
 // Real benchy gyroid packet (captured 2026-11-26, packet 44776, role 4).
 const GYROID = {
@@ -77,7 +78,9 @@ function makeView(canvasId) {
   const canvas = document.getElementById(canvasId);
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    // Same context attrs as the production viewer (proven on mobile GPUs).
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'default' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   } catch (e) {
     throw new Error('WebGLRenderer creation failed for #' + canvasId + ': ' + (e && e.message ? e.message : String(e)));
   }
@@ -222,6 +225,7 @@ function build() {
   const okAll = audits.every((a) => a.boundary === 0 && a.nonManifold === 0);
   document.getElementById('readout').innerHTML = lines.join('\n') +
     `\n<span class="${okAll ? 'ok' : 'bad'}">${okAll ? 'TUBE HULL WATERTIGHT — closed, no z-fight' : 'TUBE HULL LEAK — see audit above'}</span>`;
+  beacon('info', 'build ok: ' + lines.join(' | ').slice(0, 900));
 }
 for (const id of ['s-curve', 's-sides', 's-tol']) {
   document.getElementById(id).addEventListener('input', build);
@@ -230,12 +234,25 @@ for (const id of ['s-curve', 's-sides', 's-tol']) {
 // Every error (JS throw, shader compile/link log, WebGL context loss) is
 // written into #readout, and a magenta fallback box marks a dead view, so a
 // failure is always VISIBLE with its cause attached — no silent black canvas.
+// ---- phone-home telemetry: the harness reports to the server log --------
+// ---- (/api/log -> target/logs/client.log, read via /api/logs?tail=N). ------
+// ---- The phone browser has no accessible console from here, so every -------
+// ---- lifecycle event and caught error is beaconed; diagnosis happens -------
+// ---- server-side. Best-effort: never let telemetry itself throw. ----------
+function beacon(level, message) {
+  try {
+    const body = JSON.stringify({ level, message: '[tube-harness] ' + message, url: location.href, ts: Date.now() });
+    if (navigator.sendBeacon && navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))) return;
+    fetch('/api/log', { method: 'POST', body, headers: { 'Content-Type': 'application/json' }, keepalive: true }).catch(() => {});
+  } catch (_) {}
+}
 function diag(msg, bad = true) {
   const ro = document.getElementById('readout');
   const div = document.createElement('div');
   div.className = bad ? 'bad' : 'ok';
   div.textContent = msg;
   ro.prepend(div);
+  beacon(bad ? 'error' : 'info', msg);
 }
 window.addEventListener('error', (e) => {
   diag('window.onerror: ' + (e.message || e.type) + ' @' + (e.filename || '?') + ':' + (e.lineno || '?'));
@@ -254,6 +271,7 @@ function magentaFallback(view) {
   box.position.set(131, 108.5, 15.7);
   view.scene.add(box);
 }
+let firstFrameLogged = false;
 function frame() {
   requestAnimationFrame(frame);
   for (const v of [tubeView, ribbonView]) {
@@ -267,6 +285,12 @@ function frame() {
       }
       v.controls.update();
       v.renderer.render(v.scene, v.camera);
+      if (!firstFrameLogged) {
+        firstFrameLogged = true;
+        const info = v.renderer.info;
+        beacon('info', 'first frame rendered: calls=' + info.render.calls + ' tris=' + info.render.triangles + ' geoms=' + info.memory.geometries);
+        diag('first frame rendered (calls=' + info.render.calls + ', tris=' + info.render.triangles + ')', false);
+      }
     } catch (err) {
       diag('render throw: ' + (err && err.message ? err.message : String(err)));
       magentaFallback(v);
