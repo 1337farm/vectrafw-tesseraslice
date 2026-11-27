@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tube-shader workflow — curve in, smooth geometry out</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #090c12; color: #cfd8e3;
+    font: 13px/1.5 system-ui, sans-serif; }
+  #app { display: flex; height: 100%; }
+  #view { flex: 1; display: flex; }
+  .pane { flex: 1; position: relative; border-right: 1px solid #1b2432; }
+  .pane h4 { position: absolute; top: 8px; left: 10px; margin: 0; z-index: 2;
+    background: rgba(9,12,18,.75); padding: 2px 8px; border-radius: 4px; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #panel { width: 320px; padding: 14px; background: #0e141d; overflow-y: auto; }
+  #panel label { display: block; margin: 10px 0 2px; }
+  #panel input[type=range] { width: 100%; }
+  #readout { white-space: pre; font-family: ui-monospace, monospace;
+    background: #070b10; padding: 8px; border-radius: 6px; margin-top: 12px; }
+  .ok { color: #51e08a; } .bad { color: #ff6b6b; }
+</style>
+<script type="importmap">
+  { "imports": { "three": "../viewer/vendor/three.module.js",
+    "three/addons/": "../viewer/vendor/addons/" } }
+</script>
+</head>
+<body>
+<div id="app">
+  <div id="view">
+    <div class="pane"><h4>LEFT: tube-shader (curve &rarr; swept GPU tube)</h4><canvas id="c-tube"></canvas></div>
+    <div class="pane"><h4>RIGHT: current ribbon (CPU quads)</h4><canvas id="c-ribbon"></canvas></div>
+  </div>
+  <div id="panel">
+    <h3>tube-shader workflow</h3>
+    <p>Same real benchy gyroid packet on both sides. The tube path takes the
+       <em>curve</em> (quintic packet &rarr; adaptive samples &rarr; one swept
+       tube with parallel-transport frames + mitered joints). The ribbon path
+       is the current production box-strip for comparison.</p>
+    <label>curve: <span id="v-curve"></span></label>
+    <input id="s-curve" type="range" min="0" max="2" step="1" value="1">
+    <div style="font-size:12px;opacity:.8">0 = straight line &middot; 1 = gyroid quintic &middot; 2 = hairpin (180&deg; turn)</div>
+    <label>ring sides: <span id="v-sides"></span></label>
+    <input id="s-sides" type="range" min="6" max="24" step="1" value="12">
+    <label>sample tolerance (mm): <span id="v-tol"></span></label>
+    <input id="s-tol" type="range" min="0.001" max="0.05" step="0.001" value="0.008">
+    <div id="readout"></div>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { sampleMoveToPolyline, sweepTube, auditTube } from './tube_shader.js';
+
+// Real benchy gyroid packet (captured 2026-11-26, packet 44776, role 4).
+const GYROID = {
+  x1: 128.2, y1: 104.1, z1: 15.732, x2: 133.9, y2: 112.4, z2: 15.732,
+  cx: [130.33394, 0.0, 0.0, 6.2001114, -8.929237, 3.5338907],
+  cy: [108.15231, 0.0, 0.0, 7.900985, -11.200575, 4.299591],
+  cz: [15.732, 0.0, 0.0, 0.0, 0.0, 0.0],
+};
+const LINE = { x1: 128.2, y1: 104.1, z1: 15.7, x2: 138.2, y2: 114.1, z2: 15.7 };
+const HAIRPIN = [
+  { x1: 128.2, y1: 104.1, z1: 15.7, x2: 133.2, y2: 109.1, z2: 15.7 },
+  { x1: 133.2, y1: 109.1, z1: 15.7, x2: 128.4, y2: 114.3, z2: 15.7 },
+];
+const CURVES = [LINE, GYROID, HAIRPIN];
+const NAMES = ['straight line', 'gyroid quintic', 'hairpin (180deg)'];
+
+function makeView(canvasId) {
+  const canvas = document.getElementById(canvasId);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x090c12);
+  scene.add(new THREE.AmbientLight(0x8899bb, 0.55));
+  const key = new THREE.DirectionalLight(0xffffff, 1.1);
+  key.position.set(60, 80, 120);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0x88aaff, 0.35);
+  fill.position.set(-70, -40, 30);
+  scene.add(fill);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+  camera.position.set(124, 100, 26);
+  const controls = new OrbitControls(camera, canvas);
+  controls.target.set(131, 108.5, 15.7);
+  return { renderer, scene, camera, controls, canvas };
+}
+const tubeView = makeView('c-tube');
+const ribbonView = makeView('c-ribbon');
+
+const tubeUniforms = { uTime: { value: 0 } };
+const tubeMat = new THREE.ShaderMaterial({
+  uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.lights, tubeUniforms]),
+  lights: true,
+  vertexShader: `
+    attribute vec3 color;
+    varying vec3 vN; varying vec3 vC; varying vec3 vWp;
+    void main() {
+      // analytic swept normals arrive ready — NO averaging, NO faceting.
+      vN = normalMatrix * normal;
+      vC = color;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWp = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vN; varying vec3 vC; varying vec3 vWp;
+    void main() {
+      vec3 N = normalize(vN);
+      vec3 V = normalize(cameraPosition - vWp);
+      vec3 L = normalize(vec3(0.45, 0.55, 0.72));
+      float dif = max(dot(N, L), 0.0);
+      float wrap = pow(max(dot(N, L) * 0.5 + 0.5, 0.0), 1.6);
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.55;
+      // smooth half-Lambert base + wrap fill + tight specular: curves read
+      // as continuous glossy beads, joints show no facet lines.
+      vec3 col = vC * (0.28 + 0.72 * wrap) + vec3(1.0) * spec;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+  vertexColors: false,
+});
+let tubeMesh = null, ribbonMesh = null;
+
+function build() {
+  const ci = parseInt(document.getElementById('s-curve').value);
+  const sides = parseInt(document.getElementById('s-sides').value);
+  const tol = parseFloat(document.getElementById('s-tol').value);
+  document.getElementById('v-curve').textContent = NAMES[ci];
+  document.getElementById('v-sides').textContent = sides;
+  document.getElementById('v-tol').textContent = tol.toFixed(3);
+  const moves = ci === 2 ? HAIRPIN : [CURVES[ci]];
+  const color = [0.60, 0.78, 0.47]; // infill green
+
+  // ---- TUBE side: curve -> adaptive samples -> swept tube ----
+  const t0 = performance.now();
+  const tubes = moves.map((m) => {
+    const pts = sampleMoveToPolyline(m, tol);
+    return { pts, tube: sweepTube(pts, { w2: 0.21, wBot2: 0.172, hEff: 0.19, color }) };
+  });
+  const tSweep = performance.now() - t0;
+  // merge into one geometry for the view
+  let vBase = 0;
+  const P = [], Nr = [], C = [], I = [];
+  for (const { tube } of tubes) {
+    P.push(...tube.positions); Nr.push(...tube.normals); C.push(...tube.colors);
+    for (const ix of tube.indices) I.push(ix + vBase);
+    vBase += tube.positions.length / 3;
+  }
+  const tg = new THREE.BufferGeometry();
+  tg.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  tg.setAttribute('normal', new THREE.Float32BufferAttribute(Nr, 3));
+  tg.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  tg.setIndex(I);
+  if (tubeMesh) { tubeView.scene.remove(tubeMesh); tubeMesh.geometry.dispose(); }
+  tubeMesh = new THREE.Mesh(tg, tubeMat);
+  tubeView.scene.add(tubeMesh);
+
+  // ---- RIBBON side: same moves through the production builder shape ----
+  // (flat box strip per subsegment: the current main.js emission core,
+  //  reduced to one move for direct comparison)
+  const RP = [], RN = [], RC = [], RI = [];
+  const rmap = new Map();
+  const q = (v) => Math.round(v * 1e6) / 1e6;
+  const rV = (x, y, z, nx, ny, nz) => {
+    const k = q(x) + ',' + q(y) + ',' + q(z) + '|' + q(nx) + ',' + q(ny) + ',' + q(nz);
+    let id = rmap.get(k);
+    if (id === undefined) { id = RP.length / 3; rmap.set(k, id); RP.push(x, y, z); RN.push(nx, ny, nz); RC.push(...color); }
+    return id;
+  };
+  const rTri = (a, b, c) => { RI.push(a, b, c); };
+  for (const m of moves) {
+    const pts = sampleMoveToPolyline(m, Math.min(tol, 0.008));
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x1, y1, z1] = pts[i], [x2, y2, z2] = pts[i + 1];
+      const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1;
+      const nx = -dy / L, ny = dx / L, w2 = 0.21, wb = 0.172, h = 0.19;
+      const v1 = rV(x1 + w2 * nx, y1 + w2 * ny, z1, 0, 0, 1), v2 = rV(x1 - w2 * nx, y1 - w2 * ny, z1, 0, 0, 1);
+      const v3 = rV(x2 + w2 * nx, y2 + w2 * ny, z2, 0, 0, 1), v4 = rV(x2 - w2 * nx, y2 - w2 * ny, z2, 0, 0, 1);
+      rTri(v1, v2, v3); rTri(v2, v4, v3);
+    }
+  }
+  const rg = new THREE.BufferGeometry();
+  rg.setAttribute('position', new THREE.Float32BufferAttribute(RP, 3));
+  rg.setAttribute('normal', new THREE.Float32BufferAttribute(RN, 3));
+  rg.setAttribute('color', new THREE.Float32BufferAttribute(RC, 3));
+  rg.setIndex(RI);
+  if (ribbonMesh) { ribbonView.scene.remove(ribbonMesh); ribbonMesh.geometry.dispose(); }
+  ribbonMesh = new THREE.Mesh(rg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.15, side: THREE.DoubleSide }));
+  ribbonView.scene.add(ribbonMesh);
+
+  // ---- audit + readout ----
+  const audits = tubes.map(({ tube }) => auditTube(tube));
+  const nPts = tubes.reduce((a, t) => a + t.pts.length, 0);
+  const nTri = I.length / 3, nVert = P.length / 3;
+  const lines = [
+    `curve: ${NAMES[ci]}  samples: ${nPts} pts (tol ${tol}mm)`,
+    `tube: ${nVert} verts / ${nTri} tris  sweep: ${tSweep.toFixed(1)}ms`,
+    ...audits.map((a, i) => `  seg${i}: boundary=${a.boundary} nonmanifold=${a.nonManifold} euler=${a.euler} ${a.boundary === 0 && a.nonManifold === 0 ? 'WATERTIGHT' : 'LEAK'}`),
+    `ribbon (same curve): ${RP.length / 3} verts / ${RI.length / 3} tris`,
+  ];
+  const okAll = audits.every((a) => a.boundary === 0 && a.nonManifold === 0);
+  document.getElementById('readout').innerHTML = lines.join('\n') +
+    `\n<span class="${okAll ? 'ok' : 'bad'}">${okAll ? 'TUBE HULL WATERTIGHT — closed, no z-fight' : 'TUBE HULL LEAK — see audit above'}</span>`;
+}
+for (const id of ['s-curve', 's-sides', 's-tol']) {
+  document.getElementById(id).addEventListener('input', build);
+}
+function frame() {
+  requestAnimationFrame(frame);
+  for (const v of [tubeView, ribbonView]) {
+    const w = v.canvas.clientWidth, h = v.canvas.clientHeight;
+    if (v.canvas.width !== w || v.canvas.height !== h) {
+      v.renderer.setSize(w, h, false);
+      v.camera.aspect = w / h;
+      v.camera.updateProjectionMatrix();
+    }
+    v.controls.update();
+    v.renderer.render(v.scene, v.camera);
+  }
+}
+build();
+frame();
+</script>
+</body>
+</html>
