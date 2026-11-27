@@ -2298,3 +2298,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-929 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: raw shared-ring stitch (19bdf0d) in tree — stitched start reuses previous RAW end ring bit-exact (pNX/pNY + raw widths), miter scales side-wall normals only. Gates fresh: ribbon_joint_test.js PASS incl raw-ring/watertight numeric pins; node --check main.js OK; viewer suite 13/13 PASS; HIL 16/16; smoke HOST-BLOCKED (recorded, not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-930 on 2026-11-26
+**Note**: VERIFIED 2026-11-27: bevel-fan deletion (e33f497) in tree — view-dependent-winding full-bright fan gone; CLAIM-953 documents the partial revert with FIXED up-winding (ribbon test pins fan up-winding + bottom-face down-winding). Gates fresh: ribbon_joint_test.js PASS; node --check OK; viewer suite 13/13 PASS; HIL 16/16; smoke HOST-BLOCKED (recorded, not chased).
+**Verified**: true
