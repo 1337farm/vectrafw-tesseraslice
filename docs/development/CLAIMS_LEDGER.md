@@ -2260,3 +2260,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-953 on 2026-11-26
 **Note**: VERIFIED 2026-11-26: closed hulls fix 8581d14 — outer-corner bevel fan (fixed up-winding), run end caps (axis fans + end wall via moveStitched/moveCapGeo), bottom face quads (down-facing). Gates: node --check OK; viewer suite 13/13 incl new bevel/cap/bottom pins; runtime_nozzle_probe green (owner==nozzle, dist<=0.4, monotonic); slicer lib 446 passed. Smoke HOST-BLOCKED (record, not chase).
 **Verified**: true
+
+### VERIFICATION: CLAIM-922 on 2026-11-26
+**Note**: VERIFIED 2026-11-27: TDZ-safe picks (viewer/main.js try/catch guards on currentToolpathGroup/nozzleAssembly reads) in tree and green. Gates: node --check main.js OK; viewer suite 13/13 PASS (dom_refs, foreground_repaint, layer_order, layer_zero_preview, orbit_clamp, render_preview_sync, ribbon_joint, runtime_nozzle_probe green, slice_button, slider_drag, stream_hold, sweep_harness, wgpu_viewer); HIL 16/16; py_compile serve OK. Smoke HOST-BLOCKED (chrome-headless-shell SIGTRAPs at launch on this host; browser binaries present, harness fails before page load; recorded, not chased).
+**Verified**: true
