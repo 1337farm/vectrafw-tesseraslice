@@ -92,12 +92,15 @@ const tubeMat = new THREE.ShaderMaterial({
   uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.lights, tubeUniforms]),
   lights: true,
   vertexShader: `
-    attribute vec3 color;
+    // NOTE: custom attribute is aCol, NOT "color" — three r187 reserves the
+    // "color" attribute name and double-declaring it fails the compile
+    // (black canvas with only a console error). aCol has zero collision risk.
+    attribute vec3 aCol;
     varying vec3 vN; varying vec3 vC; varying vec3 vWp;
     void main() {
       // analytic swept normals arrive ready — NO averaging, NO faceting.
       vN = normalMatrix * normal;
-      vC = color;
+      vC = aCol;
       vec4 wp = modelMatrix * vec4(position, 1.0);
       vWp = wp.xyz;
       gl_Position = projectionMatrix * viewMatrix * wp;
@@ -149,7 +152,7 @@ function build() {
   const tg = new THREE.BufferGeometry();
   tg.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
   tg.setAttribute('normal', new THREE.Float32BufferAttribute(Nr, 3));
-  tg.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  tg.setAttribute('aCol', new THREE.Float32BufferAttribute(C, 3));
   tg.setIndex(I);
   if (tubeMesh) { tubeView.scene.remove(tubeMesh); tubeMesh.geometry.dispose(); }
   tubeMesh = new THREE.Mesh(tg, tubeMat);
@@ -205,20 +208,61 @@ function build() {
 for (const id of ['s-curve', 's-sides', 's-tol']) {
   document.getElementById(id).addEventListener('input', build);
 }
+// ---- self-diagnosis: never fail black ------------------------------------
+// Every error (JS throw, shader compile/link log, WebGL context loss) is
+// written into #readout, and a magenta fallback box marks a dead view, so a
+// failure is always VISIBLE with its cause attached — no silent black canvas.
+function diag(msg, bad = true) {
+  const ro = document.getElementById('readout');
+  const div = document.createElement('div');
+  div.className = bad ? 'bad' : 'ok';
+  div.textContent = msg;
+  ro.prepend(div);
+}
+window.addEventListener('error', (e) => {
+  diag('window.onerror: ' + (e.message || e.type) + ' @' + (e.filename || '?') + ':' + (e.lineno || '?'));
+});
+for (const v of [tubeView, ribbonView]) {
+  v.renderer.debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
+    const log = (s) => gl.getShaderInfoLog(s) || '(no log)';
+    diag('SHADER ERROR: vs=[' + log(vertexShader).slice(0, 300) + '] fs=[' + log(fragmentShader).slice(0, 300) + ']');
+  };
+  v.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); diag('WebGL context lost'); });
+}
+function magentaFallback(view) {
+  const g = new THREE.BoxGeometry(4, 4, 4);
+  const m = new THREE.MeshBasicMaterial({ color: 0xff00ff });
+  const box = new THREE.Mesh(g, m);
+  box.position.set(131, 108.5, 15.7);
+  view.scene.add(box);
+}
 function frame() {
   requestAnimationFrame(frame);
   for (const v of [tubeView, ribbonView]) {
-    const w = v.canvas.clientWidth, h = v.canvas.clientHeight;
-    if (v.canvas.width !== w || v.canvas.height !== h) {
-      v.renderer.setSize(w, h, false);
-      v.camera.aspect = w / h;
-      v.camera.updateProjectionMatrix();
+    try {
+      const w = v.canvas.clientWidth, h = v.canvas.clientHeight;
+      if (w === 0 || h === 0) { diag('zero-size canvas (CSS layout failure)', true); return; }
+      if (v.canvas.width !== w || v.canvas.height !== h) {
+        v.renderer.setSize(w, h, false);
+        v.camera.aspect = w / h;
+        v.camera.updateProjectionMatrix();
+      }
+      v.controls.update();
+      v.renderer.render(v.scene, v.camera);
+    } catch (err) {
+      diag('render throw: ' + (err && err.message ? err.message : String(err)));
+      magentaFallback(v);
+      return;
     }
-    v.controls.update();
-    v.renderer.render(v.scene, v.camera);
   }
 }
-build();
+try {
+  build();
+} catch (err) {
+  diag('build throw: ' + (err && err.stack ? err.stack.split('\n').slice(0, 4).join(' | ') : String(err)));
+  magentaFallback(tubeView);
+  magentaFallback(ribbonView);
+}
 frame();
 </script>
 </body>
