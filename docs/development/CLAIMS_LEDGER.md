@@ -2290,3 +2290,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-928 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: present-state pick gate (renderedTopLayer pin viewer/main.js:1090 + userData.layerIndex gate on collect paths) in tree via 3944ed5. Gates fresh on current tree: node --check main.js OK; viewer suite 13/13 PASS incl runtime_nozzle_probe green; HIL 16/16; smoke HOST-BLOCKED (hostBlocked true, 0 viewports, recorded not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-924 on 2026-11-26
+**Note**: VERIFIED 2026-11-27 closeout re-measure: fix 0682718 confirmed in HEAD. Fresh VECTRA_FULL_LAYER_BEADS=1 dump_layer benchy L0: Skin::SolidBottom 169 beads (post-fix count holds vs 152 pre-fix). Gates: cargo test narrow_span regression ok; skin_anchoring 5/5; solid_bottom_layer_zero 3/3; benchy_layer0_no_collisions 3/3; tessera-slicer lib 446 passed 0 failed. Smoke HOST-BLOCKED (hostBlocked true, 0 viewports, recorded not chased).
+**Verified**: true
