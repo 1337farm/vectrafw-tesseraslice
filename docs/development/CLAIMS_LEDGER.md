@@ -2236,3 +2236,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-939 on 2026-11-26
 **Note**: VERIFIED 2026-11-26: Scabbers divergence now recognises panic!/unreachable!/todo!/unimplemented!, std::process::exit/abort, and loop { } with no reachable break, in addition to return/break/continue. Nested loops and closures do not donate their breaks to the outer loop (a labelled break of the outer loop from a nested loop is not modelled). Regression test diverging_macros_and_infinite_loops_end_dormant_branches: p/u/t/e/forever each report UnreachableDormantBranch; escapable (loop { break; }) does not. Gates: cargo test -p itinerarium-machinae = 43 passed, 0 failed, EXIT=0; the original dormant-branch test remains green.
 **Verified**: true
+
+### CLAIM-952: chore(itinerarium): reconcile standalone relocation and revert workspace manifest
+**Status**: CLAIMED
+**Date**: 2026-11-27
+**Author**: AUTO
+**Files**: Cargo.toml,Cargo.lock
