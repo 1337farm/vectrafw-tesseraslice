@@ -2246,3 +2246,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-952 on 2026-11-27
 **Note**: VERIFIED 2026-11-27: reconciled the standalone relocation. Removed the untracked crates/itinerarium-machinae copy; the code is published at github.com/1337farm/itinerarium-machinae commit 5931423 with isPrivate=true (gh repo view) and remote refs/heads/main equal to local HEAD. Reverted Cargo.toml and Cargo.lock to HEAD: the lock diff was 145 lines and included unrelated dependency churn (cc 1.10.0 -> 1.0.106, fastrand removed), so keeping it would have changed the parent workspace resolution. Post-state: git status --short shows only the untracked standalone repo directory; git ls-tree HEAD has no itinerarium path; cargo metadata --no-deps exit 0; git diff empty. CLAIM-940 is superseded by this relocation and must not be worked: no copy of the crate will be delivered to this repo.
 **Verified**: true
+
+### CLAIM-953: fix(viewer): closed outer-corner hulls, end caps, no z-fight, bottom faces
+**Status**: CLAIMED
+**Date**: 2026-11-26
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/tests/ribbon_joint_test.js,viewer/tests/runtime_nozzle_probe.js
