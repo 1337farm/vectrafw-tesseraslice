@@ -16,9 +16,12 @@ const intraArg = parseFloat(process.argv[3] || '0.5');
 
 // ---- minimal THREE stub (records geometry, no GL) ----
 class Float32Attr { constructor(a, n) { this.array = a; this.itemSize = n; this.count = a.length / n; } }
+class BufferAttr { constructor(a, n) { this.array = a; this.itemSize = n; this.count = a.length / n; } }
 class FakeGeom {
-  constructor() { this.attrs = {}; this.drawRange = { start: 0, count: Infinity }; }
+  constructor() { this.attrs = {}; this.index = null; this.drawRange = { start: 0, count: Infinity }; }
   setAttribute(n, a) { this.attrs[n] = a; }
+  setIndex(a) { this.index = a; }
+  getIndex() { return this.index; }
   setDrawRange(s, c) { this.drawRange = { start: s, count: c }; }
 }
 class FakeMesh {
@@ -32,6 +35,7 @@ class Color {
 global.THREE = {
   BufferGeometry: FakeGeom,
   Float32BufferAttribute: Float32Attr,
+  BufferAttribute: BufferAttr,
   Mesh: FakeMesh,
   LineSegments: FakeMesh,
   LineBasicMaterial: class { constructor(o) { this.o = o; } },
@@ -205,22 +209,37 @@ try {
 if (!entry) { console.error('FAIL: builder returned null'); process.exit(1); }
 if (!entry.extrusionMesh) { console.error(`FAIL: no extrusion mesh (moves=${entry.moves.length} extVerts booked=${entry.totalExtrusionVerts})`); process.exit(1); }
 const pos = entry.extrusionMesh.geometry.attrs.position.array;
-console.log(`layer ${L}: moves=${entry.moves.length} extVerts=${pos.length / 3} total=${entry.totalExtrusionVerts}`);
+const geomIdx = entry.extrusionMesh.geometry.index ? entry.extrusionMesh.geometry.index.array : null;
+console.log(`layer ${L}: moves=${entry.moves.length} extVerts=${pos.length / 3} total=${entry.totalExtrusionVerts} indexed=${entry.indexed === true} idxCount=${geomIdx ? geomIdx.length : 0}`);
+// CLAIM-936 index integrity: every index in range, count a multiple of 3,
+// unique vertices strictly fewer than the old soup count (dedup fired).
+if (entry.indexed === true) {
+  if (!geomIdx || geomIdx.length === 0) { console.error('FAIL: indexed entry has no index array'); process.exit(1); }
+  if (geomIdx.length % 3 !== 0) { console.error('FAIL: index count not a multiple of 3'); process.exit(1); }
+  const uniq = pos.length / 3;
+  let bad = -1;
+  for (let i = 0; i < geomIdx.length; i++) { if (geomIdx[i] < 0 || geomIdx[i] >= uniq) { bad = i; break; } }
+  if (bad >= 0) { console.error(`FAIL: index ${bad} out of range [0,${uniq})`); process.exit(1); }
+  console.log(`index integrity OK: ${geomIdx.length} indices over ${uniq} unique verts`);
+}
 
 let fails = 0;
-// ownership: rebuild per-move vert ranges from the entry's cumulative counts
-// (move m owns (prevCum .. cum]); the drawn vertex v-1 belongs to the move
-// whose range contains it; the nozzle's move is st.move.
+// ownership: rebuild per-move ranges from the entry's cumulative INDEX counts
+// (indexed geometry draws indices; move m owns (prevCum .. cum]); the drawn
+// index v-1 belongs to the move whose range contains it; the nozzle's move
+// is st.move. Vertex positions resolve THROUGH the index.
+const cumDraw = entry.moveCumExtrusionIdx || entry.moveCumExtrusionVerts;
 for (const intra of [0.0, 0.25, intraArg, 0.75, 1.0]) {
   const st = P2.computeLayerDrawState(entry, intra);
   const v = st.extVerts - (st.extVerts % 3);
-  // flat-array indexing: vertex i starts at 3*i; last drawn vertex is v-1
-  const dx = v > 0 ? pos[3 * v - 3] : NaN, dy = v > 0 ? pos[3 * v - 2] : NaN, dz = v > 0 ? pos[3 * v - 1] : NaN;
+  // last drawn index v-1 -> vertex id -> flat-array position
+  const vi = v > 0 ? (geomIdx ? geomIdx[v - 1] : v - 1) : -1;
+  const dx = v > 0 ? pos[3 * vi] : NaN, dy = v > 0 ? pos[3 * vi + 1] : NaN, dz = v > 0 ? pos[3 * vi + 2] : NaN;
   const nd = Math.hypot(dx - st.x, dy - st.y, dz - st.z);
   let owner = -1;
   for (let m = 0; m < entry.moves.length; m++) {
-    const prev = m > 0 ? entry.moveCumExtrusionVerts[m - 1] : 0;
-    if (v - 1 >= prev && v - 1 < entry.moveCumExtrusionVerts[m]) { owner = m; break; }
+    const prev = m > 0 ? cumDraw[m - 1] : 0;
+    if (v - 1 >= prev && v - 1 < cumDraw[m]) { owner = m; break; }
   }
   const nm = entry.moves.indexOf(st.move);
   // position truth: nearest move-midpoint to the drawn vertex
@@ -249,14 +268,58 @@ for (const intra of [0.0, 0.25, intraArg, 0.75, 1.0]) {
   console.log(`intra=${intra.toFixed(2)} drawVerts=${v} nozzleMove=${nm} ownerMove=${owner} TRUEpos~${nearM}(d=${v === 0 ? '-' : nearD.toFixed(1)}) nozzle=(${st.x.toFixed(2)},${st.y.toFixed(2)},${st.z.toFixed(2)}) drawnTip=(${Number(dx).toFixed(2)},${Number(dy).toFixed(2)},${Number(dz).toFixed(2)}) dist=${v === 0 ? '-' : nd.toFixed(1)} ${ok ? 'OK' : 'DESYNC'}`);
   if (!ok) fails++;
 }
-// monotonicity of cumulative counts (the flicker source: non-monotonic => drawRange jumps back)
+// monotonicity of cumulative draw counts (the flicker source: non-monotonic => drawRange jumps back)
 let mono = true;
 for (let m = 1; m < entry.moves.length; m++) {
-  if (entry.moveCumExtrusionVerts[m] < entry.moveCumExtrusionVerts[m - 1]) {
-    console.log(`NON-MONOTONIC at move ${m}: ${entry.moveCumExtrusionVerts[m - 1]} -> ${entry.moveCumExtrusionVerts[m]}`);
+  if (cumDraw[m] < cumDraw[m - 1]) {
+    console.log(`NON-MONOTONIC at move ${m}: ${cumDraw[m - 1]} -> ${cumDraw[m]}`);
     mono = false; fails++;
     if (fails > 5) break;
   }
 }
 console.log(mono ? 'cumulative counts monotonic OK' : 'CUMULATIVE NON-MONOTONIC');
+// CLAIM-936 parity: expand indexed triangles back to soup order and hash.
+// The expansion must be BIT-IDENTICAL to the pre-index soup golden hashes
+// (same triangles, same winding, same attributes — welding only shares
+// attribute-identical vertices, so the expanded stream equals the old soup).
+if (entry.indexed === true) {
+  const norm = entry.extrusionMesh.geometry.attrs.normal.array;
+  const col = entry.extrusionMesh.geometry.attrs.color.array;
+  const crypto = require('crypto');
+  const soupPos = new Float64Array(geomIdx.length * 3);
+  const soupNorm = new Float64Array(geomIdx.length * 3);
+  const soupCol = new Float64Array(geomIdx.length * 3);
+  for (let i = 0; i < geomIdx.length; i++) {
+    const s = geomIdx[i] * 3, d = i * 3;
+    // -0 -> +0: interner unifies signed zero (see GOLDEN comment); normalize
+    // so the hash compares rendering-significant bits only.
+    soupPos[d] = pos[s] === 0 ? 0 : pos[s]; soupPos[d + 1] = pos[s + 1] === 0 ? 0 : pos[s + 1]; soupPos[d + 2] = pos[s + 2] === 0 ? 0 : pos[s + 2];
+    soupNorm[d] = norm[s] === 0 ? 0 : norm[s]; soupNorm[d + 1] = norm[s + 1] === 0 ? 0 : norm[s + 1]; soupNorm[d + 2] = norm[s + 2] === 0 ? 0 : norm[s + 2];
+    soupCol[d] = col[s] === 0 ? 0 : col[s]; soupCol[d + 1] = col[s + 1] === 0 ? 0 : col[s + 1]; soupCol[d + 2] = col[s + 2] === 0 ? 0 : col[s + 2];
+  }
+  const h = (a) => crypto.createHash('sha256').update(Buffer.from(a.buffer)).digest('hex');
+  // Golden soup hashes: benchy L3, volumetric+squish, subdivide on
+  // (captured pre-936 from the soup builder; target/benchy.vir is fixed).
+  // Normalization: -0 is mapped to +0 before hashing on BOTH sides. The
+  // string-key interner unifies -0/+0 full-tuples into one vertex (first-seen
+  // signedness wins) while the soup preserved each occurrence's signedness —
+  // 288/314703 slots differ only in signed zero (proven by Object.is diff:
+  // strict-diffs=288, negzero-only=288, other=0). Signed zero is
+  // rendering-identical (GPU shades -0.0 == +0.0), so the golden pins the
+  // stream up to rendering-identical signedness.
+  const GOLDEN = {
+    pos: '0d91dd5ea19cf8ac8c03309204b93f0c7c5fecdac14b33130e0c7d2f216a6560',
+    norm: '1f3df213558f8a36c05ff3ce9c8ed3d74aa2bd253f63635bf3a036e91a5f50eb',
+    col: '070944bfb9dbb52f5f61efdaa040ab17f2889c92b6fd7b3d83aaa0cefb14769d',
+  };
+  // Only L3 pins the golden (other layers assert structural integrity above).
+  if (L === 3) {
+    const hp = h(soupPos), hn = h(soupNorm), hc = h(soupCol);
+    const parOK = hp === GOLDEN.pos && hn === GOLDEN.norm && hc === GOLDEN.col;
+    console.log(`parity expansion: pos=${hp.slice(0, 12)}... norm=${hn.slice(0, 12)}... col=${hc.slice(0, 12)}... ${parOK ? 'BIT-IDENTICAL to soup golden' : 'MISMATCH vs soup golden'}`);
+    if (!parOK) fails++;
+  } else {
+    console.log('parity expansion: structural only (golden pins L3)');
+  }
+}
 process.exit(fails ? 1 : 0);

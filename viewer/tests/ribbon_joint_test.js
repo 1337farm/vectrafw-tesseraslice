@@ -68,10 +68,12 @@ check('miter length clamped to MITER_MAX',
 // - constant normal scale INVL_CONST == 1/sqrt(1.0625) replaces per-subsegment hypot
 check('side-wall shade hoisted per move',
   /const cSideR = c\.r \* 0\.82, cSideG = c\.g \* 0\.82, cSideB = c\.b \* 0\.82;/.test(src));
+// - bulk color pushes (colors ride in eV tuples; no per-corner color loops)
 check('bulk color pushes (no per-corner color loops)',
   !/for \(let k = 0; k < 6; k\+\+\) extCol\.push/.test(src)
-  && /extCol\.push\(c\.r, c\.g, c\.b, c\.r/.test(src)
-  && /extCol\.push\(cSideR, cSideG, cSideB, cSideR/.test(src));
+  && !/for \(let k = 0; k < 12; k\+\+\)/.test(src)
+  && /, c\.r, c\.g, c\.b\)/.test(src)
+  && /, cSideR, cSideG, cSideB\)/.test(src));
 check('constant normal scale replaces per-subsegment hypot',
   /const INVL_CONST = 0\.9701425001453319;/.test(src)
   && /const invL = INVL_CONST;/.test(src));
@@ -81,6 +83,26 @@ check('constant normal scale replaces per-subsegment hypot',
   check('numeric: INVL_CONST matches hypot for unit normals',
     Math.abs(inv - 0.9701425001453319) < 1e-12);
 })();
+
+// 5b. CLAIM-936: indexed emission with probe-asserted parity.
+// - eV interns vertices by exact float tuple; eTri records triangle indices
+// - per-move cumulative INDEX counts booked alongside vertex counts
+// - draw-state + full-draw paths prefer index counts (soup fallback kept)
+// - the runtime probe expands indexed->soup and asserts bit-identity to the
+//   pre-index golden hashes (up to rendering-identical signed zero)
+check('indexed: vertex interner eV/eTri declared',
+  /const eV = \(x, y, z, nx, ny, nz, r, g, b\)/.test(src)
+  && /const eTri = \(a, b, c\)/.test(src)
+  && /geom\.setIndex\(new THREE\.BufferAttribute\(new Uint32Array\(extIdx\), 1\)\)/.test(src));
+check('indexed: per-move cumulative index counts booked',
+  /const moveCumExtrusionIdx = new Int32Array\(moves\.length\)/.test(src)
+  && /moveCumExtrusionIdx\[m\] = extIdx\.length;/.test(src)
+  && /totalExtrusionIdx: totalExtIdx,/.test(src)
+  && /indexed: totalExtIdx > 0,/.test(src));
+check('indexed: draw-state math prefers index counts with soup fallback',
+  /const cumExt = topEntry\.moveCumExtrusionIdx \|\| topEntry\.moveCumExtrusionVerts;/.test(src)
+  && /topEntry\.totalExtrusionIdx !== undefined/.test(src)
+  && /e\.totalExtrusionIdx \|\| e\.totalExtrusionVerts/.test(src));
 
 // 6. Numeric model: colinear shares exactly, 90deg bevels at sqrt(2), hairpin clamps, reversal falls back
 function joint(prevDir, segDir, w2) {
@@ -154,14 +176,16 @@ check('frame stores previous raw normal pNX/pNY',
 // never flip it. Shape identical, shading correct.)
 check('outer-corner bevel fan closes the turn wedge (fixed up-winding)',
   /if \(turnX < 0\.996\)/.test(src)
-  && /extNorm\.push\(0, 0, 1, 0, 0, 1, 0, 0, 1\)/.test(src));
+  && /eV\(pox, poy, jcz, 0, 0, 1, c\.r, c\.g, c\.b\)/.test(src)
+  && /eV\(nox, noy, jcz, 0, 0, 1, c\.r, c\.g, c\.b\)/.test(src));
 check('end caps seal open run ends (axis fans + end wall)',
   /function emitCapFan\(g, isStart\)/.test(src)
   && /emitCapFan\(g0, true\)/.test(src)
   && /emitCapFan\(g1, false\)/.test(src));
 check('bottom face closes the tube (down-facing winding)',
   /Tri 7 & 8: Bottom Face/.test(src)
-  && /0, 0, -1,  0, 0, -1/.test(src));
+  && /eV\(v6x, v6y, v6z, 0, 0, -1, cSideR, cSideG, cSideB\)/.test(src)
+  && /eV\(v5x, v5y, v5z, 0, 0, -1, cSideR, cSideG, cSideB\)/.test(src));
 // numeric: shared raw ring identical on both sides of a 90deg joint
 (function () {
   const w = 0.21;

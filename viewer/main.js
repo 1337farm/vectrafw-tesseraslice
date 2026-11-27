@@ -695,10 +695,16 @@ function computeLayerDrawState(topEntry, intraRatio) {
   }
   const moves = topEntry.moves;
   const count = moves.length;
+  // CLAIM-936: drawRange on indexed geometry counts INDICES. Prefer the
+  // cumulative index counts when the entry has them (real builder output);
+  // fall back to soup vertex counts for synthetic/test entries without them.
+  const cumExt = topEntry.moveCumExtrusionIdx || topEntry.moveCumExtrusionVerts;
+  const totExt = (topEntry.totalExtrusionIdx !== undefined && topEntry.totalExtrusionIdx !== null)
+    ? topEntry.totalExtrusionIdx : topEntry.totalExtrusionVerts;
   if (intraRatio >= 0.9999) {
     const lastM = moves[count - 1];
     return {
-      extVerts: topEntry.totalExtrusionVerts,
+      extVerts: totExt,
       trvVerts: topEntry.totalTravelVerts,
       x: lastM.x2, y: lastM.y2, z: lastM.z2,
       move: lastM, frac: 1.0
@@ -736,8 +742,8 @@ function computeLayerDrawState(topEntry, intraRatio) {
   // so the filament visibly lags behind the nozzle and pops forward as frac
   // grows — the disappear/reappear + offset symptom. ceil() keeps the tip
   // inside the nozzle's own move whenever frac>0 (frac==0 still draws 0).
-  const prevExt = mIdx > 0 ? topEntry.moveCumExtrusionVerts[mIdx - 1] : 0;
-  const currExt = topEntry.moveCumExtrusionVerts[mIdx];
+  const prevExt = mIdx > 0 ? cumExt[mIdx - 1] : 0;
+  const currExt = cumExt[mIdx];
   const extVerts = frac > 0 ? prevExt + Math.ceil((currExt - prevExt) * frac) : prevExt;
 
   const prevTrv = mIdx > 0 ? topEntry.moveCumTravelVerts[mIdx - 1] : 0;
@@ -2644,7 +2650,10 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
       cachedLayerMeshes[l].group.visible = true;
       if (l < maxLayerIdx) {
         if (cachedLayerMeshes[l].extrusionMesh) {
-          cachedLayerMeshes[l].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalExtrusionVerts);
+          // CLAIM-936: full-layer draw spans indices when indexed (unique
+          // vertex counts would under-draw the soup-equivalent triangles).
+          const e = cachedLayerMeshes[l];
+          cachedLayerMeshes[l].extrusionMesh.geometry.setDrawRange(0, e.totalExtrusionIdx || e.totalExtrusionVerts);
         }
         if (cachedLayerMeshes[l].travelMesh) {
           cachedLayerMeshes[l].travelMesh.geometry.setDrawRange(0, cachedLayerMeshes[l].totalTravelVerts);
@@ -2686,7 +2695,8 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
           cachedLayerMeshes[curL].group.visible = (curL <= maxLayerIdx);
           if (curL < maxLayerIdx) {
             if (cachedLayerMeshes[curL].extrusionMesh) {
-              cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalExtrusionVerts);
+              const e2 = cachedLayerMeshes[curL];
+              cachedLayerMeshes[curL].extrusionMesh.geometry.setDrawRange(0, e2.totalExtrusionIdx || e2.totalExtrusionVerts);
             }
             if (cachedLayerMeshes[curL].travelMesh) {
               cachedLayerMeshes[curL].travelMesh.geometry.setDrawRange(0, cachedLayerMeshes[curL].totalTravelVerts);
@@ -2828,8 +2838,41 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const extPos = [];
   const extNorm = [];
   const extCol = [];
+  // CLAIM-936: indexed emission. Soup triangles share ~81% of positions and
+  // ~38% of full (pos+normal+color) vertices across adjacent quads/fans, so a
+  // non-indexed soup ships ~2.7x the vertex data and shades every shared
+  // vertex twice. eV interns each emitted vertex by its EXACT float tuple
+  // (positions, normals, colors bit-identical by construction — same numbers
+  // pushed through the same code path) and eTri records triangle indices, so
+  // the indexed mesh renders bit-identical triangles to the old soup while
+  // sharing every attribute-identical vertex. Welds only fire on full-tuple
+  // equality: side-wall crease normals (stitched start inherits the previous
+  // segment's normal, previous end keeps its own) never match, so crease
+  // shading is preserved exactly; top/bottom faces and same-side walls weld.
+  // Lines (non-vol path, travel hairlines) stay soup: drawRange math there is
+  // pair-based (v - v%2) and lines gain nothing from indexing.
+  const extIdx = [];
+  const extVertMap = new Map();
+  const eV = (x, y, z, nx, ny, nz, r, g, b) => {
+    const k = x + ',' + y + ',' + z + '|' + nx + ',' + ny + ',' + nz + '|' + r + ',' + g + ',' + b;
+    let id = extVertMap.get(k);
+    if (id === undefined) {
+      id = extPos.length / 3;
+      extVertMap.set(k, id);
+      extPos.push(x, y, z);
+      extNorm.push(nx, ny, nz);
+      extCol.push(r, g, b);
+    }
+    return id;
+  };
+  const eTri = (a, b, c) => { extIdx.push(a, b, c); };
 
   const moveCumExtrusionVerts = new Int32Array(moves.length);
+  // CLAIM-936: cumulative INDEX counts per move — drawRange on indexed
+  // geometry counts indices, so the fractional scrub math reads these
+  // (vertex counts stay for stats; old soup entries without index arrays
+  // fall back to vertex counts in computeLayerDrawState).
+  const moveCumExtrusionIdx = new Int32Array(moves.length);
   const moveCumTravelVerts = new Int32Array(moves.length);
   const moveCumDuration = new Float64Array(moves.length);
   let cumDur = 0.0;
@@ -3107,17 +3150,16 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
 
           // Tri 1 & 2: Top Face (Flat Land)
           markEmitted();
-          extPos.push(
-            v1x, v1y, v1z,  v2x, v2y, v2z,  v3x, v3y, v3z,
-            v2x, v2y, v2z,  v4x, v4y, v4z,  v3x, v3y, v3z
+          eTri(
+            eV(v1x, v1y, v1z, 0, 0, 1, c.r, c.g, c.b),
+            eV(v2x, v2y, v2z, 0, 0, 1, c.r, c.g, c.b),
+            eV(v3x, v3y, v3z, 0, 0, 1, c.r, c.g, c.b)
           );
-          extNorm.push(
-            0, 0, 1,  0, 0, 1,  0, 0, 1,
-            0, 0, 1,  0, 0, 1,  0, 0, 1
+          eTri(
+            eV(v2x, v2y, v2z, 0, 0, 1, c.r, c.g, c.b),
+            eV(v4x, v4y, v4z, 0, 0, 1, c.r, c.g, c.b),
+            eV(v3x, v3y, v3z, 0, 0, 1, c.r, c.g, c.b)
           );
-          // CLAIM-935: bulk color push (was 6x3-arg loop) — same values.
-          extCol.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b,
-            c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
 
           // CLAIM-953: outer-corner bevel fan. Consecutive quads share the
           // raw start ring exactly, so the INNER side is watertight — but
@@ -3144,62 +3186,74 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
               // side>0 (left turn):  prev-outer -> joint -> new-outer.
               // side<0 (right turn): new-outer -> joint -> prev-outer.
               if (side > 0) {
-                extPos.push(pox, poy, jcz, jcx, jcy, jcz, nox, noy, jcz);
+                eTri(
+                  eV(pox, poy, jcz, 0, 0, 1, c.r, c.g, c.b),
+                  eV(jcx, jcy, jcz, 0, 0, 1, c.r, c.g, c.b),
+                  eV(nox, noy, jcz, 0, 0, 1, c.r, c.g, c.b)
+                );
               } else {
-                extPos.push(nox, noy, jcz, jcx, jcy, jcz, pox, poy, jcz);
+                eTri(
+                  eV(nox, noy, jcz, 0, 0, 1, c.r, c.g, c.b),
+                  eV(jcx, jcy, jcz, 0, 0, 1, c.r, c.g, c.b),
+                  eV(pox, poy, jcz, 0, 0, 1, c.r, c.g, c.b)
+                );
               }
-              extNorm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
-              extCol.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
             }
           }
 
           // Tri 3 & 4: Left Side Wall
-          extPos.push(
-            v1x, v1y, v1z,  v3x, v3y, v3z,  v5x, v5y, v5z,
-            v3x, v3y, v3z,  v7x, v7y, v7z,  v5x, v5y, v5z
-          );
           // Stitched start ring inherits the previous segment's side-wall
           // normal so lighting bends around the corner instead of creasing.
+          // (Parity: the first triangle takes the stitched normal on ALL
+          // three corners, the second takes the segment normal — the exact
+          // per-triangle-group assignment the soup shipped, preserved here
+          // so the expanded stream is bit-identical.)
           const sLNX = stN ? stN.nX * invL0 : lnx,
             sLNY = stN ? stN.nY * invL0 : lny,
             sLNZ = lnz;
-          extNorm.push(
-            sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,  sLNX, sLNY, sLNZ,
-            lnx, lny, lnz,  lnx, lny, lnz,  lnx, lny, lnz
+          eTri(
+            eV(v1x, v1y, v1z, sLNX, sLNY, sLNZ, cSideR, cSideG, cSideB),
+            eV(v3x, v3y, v3z, sLNX, sLNY, sLNZ, cSideR, cSideG, cSideB),
+            eV(v5x, v5y, v5z, sLNX, sLNY, sLNZ, cSideR, cSideG, cSideB)
           );
-          // CLAIM-935: hoisted shade (cSide computed once per move) + bulk push.
-          extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
-            cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
+          eTri(
+            eV(v3x, v3y, v3z, lnx, lny, lnz, cSideR, cSideG, cSideB),
+            eV(v7x, v7y, v7z, lnx, lny, lnz, cSideR, cSideG, cSideB),
+            eV(v5x, v5y, v5z, lnx, lny, lnz, cSideR, cSideG, cSideB)
+          );
 
           // Tri 5 & 6: Right Side Wall
-          extPos.push(
-            v2x, v2y, v2z,  v6x, v6y, v6z,  v4x, v4y, v4z,
-            v4x, v4y, v4z,  v6x, v6y, v6z,  v8x, v8y, v8z
-          );
+          // Tri 5 & 6: Right Side Wall (same per-triangle-group parity rule
+          // as the left wall: first tri all stitched normal, second all
+          // segment normal — bit-identical to the shipped soup).
           const sRNX = stN ? -stN.nX * invL0 : rnx,
             sRNY = stN ? -stN.nY * invL0 : rny,
             sRNZ = rnz;
-          extNorm.push(
-            sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,  sRNX, sRNY, sRNZ,
-            rnx, rny, rnz,  rnx, rny, rnz,  rnx, rny, rnz
+          eTri(
+            eV(v2x, v2y, v2z, sRNX, sRNY, sRNZ, cSideR, cSideG, cSideB),
+            eV(v6x, v6y, v6z, sRNX, sRNY, sRNZ, cSideR, cSideG, cSideB),
+            eV(v4x, v4y, v4z, sRNX, sRNY, sRNZ, cSideR, cSideG, cSideB)
           );
-          extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
-            cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
+          eTri(
+            eV(v4x, v4y, v4z, rnx, rny, rnz, cSideR, cSideG, cSideB),
+            eV(v6x, v6y, v6z, rnx, rny, rnz, cSideR, cSideG, cSideB),
+            eV(v8x, v8y, v8z, rnx, rny, rnz, cSideR, cSideG, cSideB)
+          );
 
           // Tri 7 & 8: Bottom Face (CLAIM-953). The tube was open underneath
           // (screenshot 2 "no bottom geometry": from below you saw through
           // to the top face's dark backside). Winding faces DOWN (-z).
           // Stitched start uses the shared ring (sWB2/sNX) like the walls.
-          extPos.push(
-            v6x, v6y, v6z,  v5x, v5y, v5z,  v8x, v8y, v8z,
-            v5x, v5y, v5z,  v7x, v7y, v7z,  v8x, v8y, v8z
+          eTri(
+            eV(v6x, v6y, v6z, 0, 0, -1, cSideR, cSideG, cSideB),
+            eV(v5x, v5y, v5z, 0, 0, -1, cSideR, cSideG, cSideB),
+            eV(v8x, v8y, v8z, 0, 0, -1, cSideR, cSideG, cSideB)
           );
-          extNorm.push(
-            0, 0, -1,  0, 0, -1,  0, 0, -1,
-            0, 0, -1,  0, 0, -1,  0, 0, -1
+          eTri(
+            eV(v5x, v5y, v5z, 0, 0, -1, cSideR, cSideG, cSideB),
+            eV(v7x, v7y, v7z, 0, 0, -1, cSideR, cSideG, cSideB),
+            eV(v8x, v8y, v8z, 0, 0, -1, cSideR, cSideG, cSideB)
           );
-          extCol.push(cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB,
-            cSideR, cSideG, cSideB, cSideR, cSideG, cSideB, cSideR, cSideG, cSideB);
         }
         // Record this subsegment's end frame for the next move's joint.
         // Miter: average the incoming stored dir with this segment's dir and
@@ -3235,6 +3289,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     processMove();
 
     moveCumExtrusionVerts[m] = extPos.length / 3;
+    moveCumExtrusionIdx[m] = extIdx.length;
     moveCumTravelVerts[m] = travelPos.length / 3;
     moveCumDuration[m] = cumDur;
   }
@@ -3265,11 +3320,17 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     const cc = [cx, cy, czz];
     const cb = [cx, cy, Math.max(0.0, czz - hEff)];
     // Top fan (CCW from +z): normal +z — matches the top face.
-    extPos.push(cc[0], cc[1], cc[2], t1[0], t1[1], t1[2], t2[0], t2[1], t2[2]);
-    extNorm.push(0, 0, 1, 0, 0, 1, 0, 0, 1);
+    eTri(
+      eV(cc[0], cc[1], cc[2], 0, 0, 1, g.r, g.g, g.b),
+      eV(t1[0], t1[1], t1[2], 0, 0, 1, g.r, g.g, g.b),
+      eV(t2[0], t2[1], t2[2], 0, 0, 1, g.r, g.g, g.b)
+    );
     // Bottom fan (reversed): normal -z.
-    extPos.push(cb[0], cb[1], cb[2], b2[0], b2[1], b2[2], b1[0], b1[1], b1[2]);
-    extNorm.push(0, 0, -1, 0, 0, -1, 0, 0, -1);
+    eTri(
+      eV(cb[0], cb[1], cb[2], 0, 0, -1, g.r, g.g, g.b),
+      eV(b2[0], b2[1], b2[2], 0, 0, -1, g.r, g.g, g.b),
+      eV(b1[0], b1[1], b1[2], 0, 0, -1, g.r, g.g, g.b)
+    );
     // End wall: the vertical end plane (t1-t2-b2-b1) with the axial
     // normal (+/- move dir). Fixed winding per cap: start cap faces -dir,
     // end cap faces +dir. This closes the rectangular tube end completely
@@ -3277,16 +3338,28 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     {
       const nx = sgn * dirx, ny = sgn * diry;
       if (isStart) {
-        extPos.push(t2[0], t2[1], t2[2], t1[0], t1[1], t1[2], b1[0], b1[1], b1[2]);
-        extPos.push(t2[0], t2[1], t2[2], b1[0], b1[1], b1[2], b2[0], b2[1], b2[2]);
+        eTri(
+          eV(t2[0], t2[1], t2[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(t1[0], t1[1], t1[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(b1[0], b1[1], b1[2], nx, ny, 0, g.r, g.g, g.b)
+        );
+        eTri(
+          eV(t2[0], t2[1], t2[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(b1[0], b1[1], b1[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(b2[0], b2[1], b2[2], nx, ny, 0, g.r, g.g, g.b)
+        );
       } else {
-        extPos.push(t1[0], t1[1], t1[2], t2[0], t2[1], t2[2], b2[0], b2[1], b2[2]);
-        extPos.push(t1[0], t1[1], t1[2], b2[0], b2[1], b2[2], b1[0], b1[1], b1[2]);
+        eTri(
+          eV(t1[0], t1[1], t1[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(t2[0], t2[1], t2[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(b2[0], b2[1], b2[2], nx, ny, 0, g.r, g.g, g.b)
+        );
+        eTri(
+          eV(t1[0], t1[1], t1[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(b2[0], b2[1], b2[2], nx, ny, 0, g.r, g.g, g.b),
+          eV(b1[0], b1[1], b1[2], nx, ny, 0, g.r, g.g, g.b)
+        );
       }
-      for (let k = 0; k < 6; k++) extNorm.push(nx, ny, 0);
-    }
-    for (let k = 0; k < 12; k++) {
-      extCol.push(g.r, g.g, g.b);
     }
   }
 
@@ -3324,13 +3397,21 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   let extMesh = null;
   let trvMesh = null;
   let totalExtVerts = 0;
+  let totalExtIdx = 0;
   let totalTrvVerts = 0;
 
   if (extPos.length > 0) {
     totalExtVerts = extPos.length / 3;
+    totalExtIdx = extIdx.length;
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(extPos, 3));
     geom.setAttribute('color', new THREE.Float32BufferAttribute(extCol, 3));
+    if (extIdx.length > 0) {
+      // CLAIM-936: shared-vertex index over the interned vertices. Uint32 —
+      // large layers exceed the 65k Uint16 limit (L3 benchy already interns
+      // ~65k unique verts); WebGL2 consumes Uint32 natively.
+      geom.setIndex(new THREE.BufferAttribute(new Uint32Array(extIdx), 1));
+    }
     if (isVol) {
       geom.setAttribute('normal', new THREE.Float32BufferAttribute(extNorm, 3));
       const mat = new THREE.MeshStandardMaterial({
@@ -3374,9 +3455,12 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     extrusionMesh: extMesh,
     travelMesh: trvMesh,
     totalExtrusionVerts: totalExtVerts,
+    totalExtrusionIdx: totalExtIdx,
+    indexed: totalExtIdx > 0,
     totalTravelVerts: totalTrvVerts,
     moves,
     moveCumExtrusionVerts,
+    moveCumExtrusionIdx,
     moveCumTravelVerts,
     moveCumDuration,
     totalDuration: Math.max(0.001, cumDur),
