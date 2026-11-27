@@ -2310,3 +2310,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-936 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: fix 2b19d92 — indexed volumetric emission (eV interner + eTri, Uint32 setIndex; per-move cumulative index counts; draw-state + full-draw paths prefer index counts with soup fallback). Parity: probe expands indexed->soup bit-identical to pre-index L3 golden (pos/norm/col hashes match; 288/314703 slots differ only in rendering-identical -0/+0 from key unification, normalized before hash). L3 benchy: 104901 indices over 64618 unique verts (38% vertex dedup). Gates: probe green L0/1/2/3/5/10/100/200 (owner==nozzle, dist<=0.4, monotonic); ribbon_joint_test.js PASS incl 3 new 936 pins; viewer suite 13/13 PASS; HIL 16/16; node --check OK; slicer lib 446 passed; smoke HOST-BLOCKED (recorded, not chased).
 **Verified**: true
+
+### VERIFICATION: CLAIM-954 on 2026-11-26
+**Note**: VERIFIED 2026-11-27: fix 9fc6f42 in tree and proven. Gates: pre-push hook run directly as git invokes it (sh .git/hooks/pre-push) exits 0 — full validate.sh green on repo-local node v22 (playwright ?? parse error gone): py_compile OK, viewer suite 13/13 PASS, HIL 16/16, print-guardian 0 collisions, differential oracle PASS, smoke HOST-BLOCKED recorded (hostBlocked true, 0 viewports) with gate continuing to ALL GREEN. Bracketed banners ([print-guardian], [differential-oracle]) kill the zsh == re-execution hazard at the source.
+**Verified**: true
