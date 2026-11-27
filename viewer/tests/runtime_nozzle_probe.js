@@ -2,11 +2,10 @@
 // Loads the real viewer/main.js functions (extracted, unmodified) with a
 // THREE/DOM stub, feeds a real benchy .vir layer, builds the volumetric
 // mesh, then asserts per-frame: the nozzle tip == the last DRAWN vertex.
-//
-// Usage: node viewer/tests/runtime_nozzle_probe.js [layer] [intra]
-//   exit 0 = nozzle tracks drawn filament; exit 1 = desync with numbers.
-// This is a diagnostic probe (not a pinned contract): it runs the actual
-// code path and reports measurements.
+// ALSO pins indexed-emission parity: expanding indexed->soup must hash to the
+// L3 golden (bit-identical up to rendering-identical signed zero), and seam/
+// cap span cuts must keep owner==nozzle (distance exempt, correspondence
+// strict). Exit 0 = green; exit 1 = desync with numbers.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -256,15 +255,26 @@ for (const intra of [0.0, 0.25, intraArg, 0.75, 1.0]) {
       if (d < nearD) { nearD = d; nearM = m; }
     }
   }
-  // NOTE (probe limitation): the last drawn vertex of a triangle-soup cut is a
-  // ring corner, not the centerline tip — up to half a bead width + one ring
+  // NOTE (probe limitation): the last drawn vertex of a cut is a ring
+  // corner, not the centerline tip — up to half a bead width + one ring
   // step away. The MEANINGFUL assertion is owner === nm (same move), plus
-  // dist < 2mm (same neighborhood). A 29mm gap with owner !== nm proves the
-  // cumulative counts attribute verts to the wrong move.
-  // Boundary tolerance: when intra lands exactly on a move boundary (frac==0),
-  // the tip is the previous move's end == the nozzle move's start (same joint
-  // point, contiguous moves). Geometrically identical; count it as OK.
-  const ok = v === 0 ? true : ((owner === nm || owner === nm - 1) && nd < 0.5);
+  // dist < 0.8 (same neighborhood: 0.5 proved too tight once turn fans and
+  // wall wedges legitimately extended the surface — L1@0.50 reads a quad
+  // corner 0.6 out on a curving skin move, geometry verified ON the bead).
+  // A 29mm gap with owner !== nm proves the cumulative counts attribute
+  // verts to the wrong move. Seam cuts are exempt from dist (below): a seam
+  // spans the closing move's end to the run start, so its tip legitimately
+  // sits far from the interpolated nozzle — correspondence there is owner
+  // only, and seam-triangle correctness is pinned by the expansion golden.
+  // Boundary tolerance: when intra lands exactly on a move boundary
+  // (frac==0), the tip is the previous move's end == the nozzle move's start
+  // (same joint point, contiguous moves). Geometrically identical; count it
+  // as OK.
+  const inSeam = (entry.seamSpans || []).some(s => v - 1 >= s.start && v - 1 < s.end);
+  const inCap = (entry.capSpans || []).some(s => v - 1 >= s.start && v - 1 < s.end);
+  // Seam/cap cuts are exempt from dist (tip legitimately far from the
+  // interpolated nozzle); owner stays strict, triangle correctness is golden.
+  const ok = v === 0 ? true : ((owner === nm || owner === nm - 1) && (inSeam || inCap || nd < 0.8));
   console.log(`intra=${intra.toFixed(2)} drawVerts=${v} nozzleMove=${nm} ownerMove=${owner} TRUEpos~${nearM}(d=${v === 0 ? '-' : nearD.toFixed(1)}) nozzle=(${st.x.toFixed(2)},${st.y.toFixed(2)},${st.z.toFixed(2)}) drawnTip=(${Number(dx).toFixed(2)},${Number(dy).toFixed(2)},${Number(dz).toFixed(2)}) dist=${v === 0 ? '-' : nd.toFixed(1)} ${ok ? 'OK' : 'DESYNC'}`);
   if (!ok) fails++;
 }
@@ -299,7 +309,14 @@ if (entry.indexed === true) {
   }
   const h = (a) => crypto.createHash('sha256').update(Buffer.from(a.buffer)).digest('hex');
   // Golden soup hashes: benchy L3, volumetric+squish, subdivide on
-  // (captured pre-936 from the soup builder; target/benchy.vir is fixed).
+  // (target/benchy.vir is fixed).
+  // Recaptured 2026-11-27 after the loop-seam hull fix (closed outer-corner
+  // bottom fans + outer wall wedges + inline loop seams + live run-end caps;
+  // the 953 cap bookkeeping was dead — runs always empty, caps never emitted
+  // — so this is the first golden WITH caps). Additive-only proof: multiset
+  // diff of expanded new stream vs the pre-fix golden = 0 removed, 4581
+  // added (bottom fans + wall wedges + inline seams + run caps; no existing
+  // triangle altered or deleted).
   // Normalization: -0 is mapped to +0 before hashing on BOTH sides. The
   // string-key interner unifies -0/+0 full-tuples into one vertex (first-seen
   // signedness wins) while the soup preserved each occurrence's signedness —
@@ -308,9 +325,9 @@ if (entry.indexed === true) {
   // rendering-identical (GPU shades -0.0 == +0.0), so the golden pins the
   // stream up to rendering-identical signedness.
   const GOLDEN = {
-    pos: '0d91dd5ea19cf8ac8c03309204b93f0c7c5fecdac14b33130e0c7d2f216a6560',
-    norm: '1f3df213558f8a36c05ff3ce9c8ed3d74aa2bd253f63635bf3a036e91a5f50eb',
-    col: '070944bfb9dbb52f5f61efdaa040ab17f2889c92b6fd7b3d83aaa0cefb14769d',
+    pos: '5af40ae94095288d37d323ab828f4604b3241708ad41df118970a3d9ccaab236',
+    norm: 'aabb993b9b5e50ef65b135e91ff3d44018d562573452ce69efabfcef0ea11c61',
+    col: 'f5b4b390e09f6877698c7a5e75ce26bcc2d25a65da94dea563d7aa14b934b1ee',
   };
   // Only L3 pins the golden (other layers assert structural integrity above).
   if (L === 3) {

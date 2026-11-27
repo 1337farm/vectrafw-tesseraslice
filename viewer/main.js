@@ -504,6 +504,13 @@ scene.add(fillLight);
 let nozzleAssembly = null;
 let nozzleOrificeRing = null;
 let nozzleReticle = null;
+// Live tip cap (loop-seam fix F5): during scrub/playback the drawRange cut
+// ends mid-strip with an OPEN ring (run caps live at the buffer end, drawn
+// only at 100%) — the filament visibly stops short with no end face ("no
+// end cap, too short", plus apparent disappear/reappear as the open edge
+// shimmers). This small disc rides the exact computed tip every frame and
+// covers the open ring, so the growing filament always presents a face.
+let tipCapMesh = null;
 
 function createNozzleEngravingTexture(text = '0.4') {
   const cvs = document.createElement('canvas');
@@ -629,6 +636,28 @@ function createNozzleIndicator(nozzleSize = '0.4') {
 
   nozzleAssembly.position.set(110, 110, 0.2);
   scene.add(nozzleAssembly);
+
+  // Live tip cap disc (loop-seam fix F5): 12-tri fan in the XY plane facing
+  // +z (DoubleSide, so visible from below too). Resized + recolored per
+  // frame in updateNozzleFromDrawState; hidden at rest/full-draw.
+  {
+    const tipGeom = new THREE.BufferGeometry();
+    // unit disc rebuilt per frame is wasteful; use a fixed 24-gon of radius
+    // 1 and scale the mesh to the bead half-width instead.
+    const discPos = [0, 0, 0];
+    for (let k = 0; k < 24; k++) {
+      const a1 = (k / 24) * Math.PI * 2, a2 = ((k + 1) / 24) * Math.PI * 2;
+      discPos.push(Math.cos(a1), Math.sin(a1), 0, Math.cos(a2), Math.sin(a2), 0);
+    }
+    tipGeom.setAttribute('position', new THREE.Float32BufferAttribute(discPos, 3));
+    const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    tipCapMesh = new THREE.Mesh(tipGeom, tipMat);
+    tipCapMesh.visible = false;
+    tipCapMesh.frustumCulled = false;
+    // Never a pivot pick: the cap rides the nozzle tip, not the model.
+    tipCapMesh.userData.noPivotPick = true;
+    scene.add(tipCapMesh);
+  }
 }
 createNozzleIndicator();
 
@@ -686,6 +715,25 @@ function updateNozzleFromDrawState(state) {
   const badge = document.getElementById('hud-nozzle-pos');
   if (badge) {
     badge.textContent = `X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
+  }
+
+  // Live tip cap (loop-seam fix F5): cover the open drawRange ring while the
+  // filament is growing. Shown only mid-draw (0 < frac < 1) on an extruding
+  // move; at rest (frac 0) and full draw (frac 1) the real run caps own the
+  // ends. Radius = the move's bead half-width (min 0.1 so sub-width tips
+  // still read); color = the move's role color; z lifted 0.001 to avoid
+  // coplanar shimmer with the cut ring.
+  if (tipCapMesh) {
+    const growing = m && m.isExtrude && m.role !== 'travel'
+      && state.frac > 0 && state.frac < 0.9999;
+    tipCapMesh.visible = !!growing && showNozzle;
+    if (growing) {
+      const wHalf = Math.max(0.1, (m.nominalWidthMm || 0.42) * 0.5);
+      tipCapMesh.position.set(curX, curY, curZ + 0.001);
+      tipCapMesh.scale.set(wHalf, wHalf, 1);
+      const rc = ROLE_COLORS[(!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall')] || ROLE_COLORS.innerWall;
+      tipCapMesh.material.color.setRGB(rc.r, rc.g, rc.b);
+    }
   }
 }
 
@@ -2876,14 +2924,30 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
   const moveCumTravelVerts = new Int32Array(moves.length);
   const moveCumDuration = new Float64Array(moves.length);
   let cumDur = 0.0;
-  // CLAIM-953: run-boundary tracking for end caps. moveStitched[m] is true
-  // only when move m emitted extrusion AND stitched to move m-1. A run is a
-  // maximal run of stitched moves; its first/last moves get cap fans.
+  // Loop-seam fix: inline run-end caps. A run = maximal run of stitched
+  // emitting moves; its first/last rings get cap fans. The 953 code booked
+  // runs post-loop from moveCapGeo, but the booking evaluated extPosEmitted
+  // before emission (always false) — runs were always empty and caps NEVER
+  // emitted at runtime. Caps are now emitted INLINE at run end (detected
+  // when the next move breaks the run, or post-loop for the final run), so
+  // the cap indices sit contiguous with their run in the buffer and the
+  // per-move cumulative counts stay prefix-consistent for scrub drawRange.
+  // moveStitched[m] is 1 only when move m emitted AND stitched to move m-1.
   const moveStitched = new Uint8Array(moves.length);
-  // CLAIM-953: per-move ring geometry for caps (center + half widths at the
-  // move's own ends — caps close the move's OWN ring, so widths match).
-  const moveCapGeo = new Array(moves.length).fill(null);
+  // Open-run tracker: start/end recorded rings, closure seal move.
+  let openRun = null; // {first, last, startRing, endRing, sealedAt}
+  let runStartStash = null; // {cx,cy,cz,nx,ny,w2,wBot2,hEff} + firstMove
   let extPosEmitted = false;
+  // Loop-seam fix: seam + cap index spans for the probe's tip contract.
+  // Inline seams span from the closing move's end to the run's start and
+  // flushed caps sit at run ends — both potentially far from the
+  // interpolated nozzle of the move that owns them by prefix. A fractional
+  // cut landing inside either reads a tip far from the nozzle while
+  // owner==nm still holds. seamSpans/capSpans let the probe assert
+  // correspondence (owner) strictly and skip only the distance pin for such
+  // cuts (triangle correctness itself is pinned by the expansion golden).
+  const seamSpans = [];
+  const capSpans = [];
 
   // 4K joint continuity (CLAIM-926): per-move ribbon frames so consecutive
   // moves in one extrusion run share vertices. prevFrame persists across the
@@ -3043,15 +3107,18 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           resetJoint();
         }
       }
-      moveStitched[m] = mStitched && extPosEmitted;
-      if (extPosEmitted) {
-        moveCapGeo[m] = {
-          sx: move.x1, sy: move.y1, sz: move.z1,
-          ex: move.x2, ey: move.y2, ez: move.z2,
-          w2: 0.5 * wEff, hEff,
-          r: c.r, g: c.g, b: c.b,
-        };
-      }
+      // (Loop-seam fix: the dead pre-emission run bookkeeping that used to
+      // live here evaluated extPosEmitted before any emission — always
+      // false — so moveStitched stayed all-false and moveCapGeo all-null:
+      // runs were always empty and end caps NEVER emitted at runtime. The
+      // live bookkeeping now happens post-emission in the seam block below,
+      // where extPosEmitted reflects this move's actual emission.)
+      // Flush the previous run BEFORE this move emits: its cap indices land
+      // contiguous right after its last move's quads (not interleaved with
+      // this move's), keeping cumulative counts prefix-consistent for scrub
+      // drawRange. (Flushing post-emission instead broke monotonicity: the
+      // bumped run-last count then exceeded the already-booked next move.)
+      if (!mStitched) flushOpenRun();
 
       let subSegs = [];
       if (isSquishDroop && (move.role === 'bridge' || move.role === 'overhang') && len > 1.2) {
@@ -3090,6 +3157,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       // CLAIM-935: side-wall shade is constant per move — hoist the 6 mults
       // out of the per-step loop.
       const cSideR = c.r * 0.82, cSideG = c.g * 0.82, cSideB = c.b * 0.82;
+      // Loop-seam fix: the move's actual emitted start ring (captured at the
+      // first emitted step below) and end ring (the final prevFrame after the
+      // loop) feed the recorded cap geometry + run-start stash.
+      let moveStartRing = null;
 
       for (let s = 0; s < subSegs.length; s++) {
         const rawSeg = subSegs[s];
@@ -3138,6 +3209,17 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           const stN = (step === 0 && jointW2 !== null && prevFrame) ? prevFrame : null;
           const sNX = stN ? stN.pNX : snx, sNY = stN ? stN.pNY : sny;
           const sW2 = stN ? stN.rawW2 : w2, sWB2 = stN ? stN.rawWBot2 : wBot2;
+          // Loop-seam fix: capture the move's actual emitted start ring once
+          // (first step of the first emitted subsegment — exactly what the
+          // first quad used, clamped joint center included).
+          if (moveStartRing === null) {
+            const sl = rawLen || 1;
+            moveStartRing = {
+              cx: seg_x1, cy: seg_y1, cz: seg_z1,
+              nx: sNX, ny: sNY, w2: sW2, wBot2: sWB2, hEff,
+              dx: rawDx / sl, dy: rawDy / sl,
+            };
+          }
           const v1x = seg_x1 + sW2 * sNX, v1y = seg_y1 + sW2 * sNY, v1z = seg_z1;
           const v2x = seg_x1 - sW2 * sNX, v2y = seg_y1 - sW2 * sNY, v2z = seg_z1;
           const v3x = seg_x2 + w2 * snx, v3y = seg_y2 + w2 * sny, v3z = seg_z2;
@@ -3171,6 +3253,12 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           // (+z normal), so DoubleSide lighting never flips it black — the
           // CLAIM-930 dark-spike failure mode cannot recur. Colinear moves
           // (turn cos within 0.4% of 1) emit nothing.
+          // (Bottom + wall fix: the same wedge exists on the BOTTOM face
+          // (open wedge underneath at every outer turn = missing bottom
+          // geometry from below) and on the OUTER WALL plane (vertical slit
+          // between the previous end edge and the new start edge). Both are
+          // closed here with the same shared-ring verts: bottom fan mirrored
+          // down-facing, wall wedge as one quad with a cross-product normal.)
           if (stN) {
             const turnX = snx * stN.pNX + sny * stN.pNY; // cos of turn
             if (turnX < 0.996) {
@@ -3181,6 +3269,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
               const pox = jcx + side * stN.rawW2 * stN.pNX;
               const poy = jcy + side * stN.rawW2 * stN.pNY;
               const nox = jcx + side * w2 * snx, noy = jcy + side * w2 * sny;
+              const pobx = jcx + side * stN.rawWBot2 * stN.pNX;
+              const poby = jcy + side * stN.rawWBot2 * stN.pNY;
+              const nobx = jcx + side * wBot2 * snx, noby = jcy + side * wBot2 * sny;
+              const jbz = Math.max(0.0, jcz - hEff);
               // Fixed CCW-when-viewed-from-+z winding (up-facing by
               // construction: normal = +z regardless of turn direction).
               // side>0 (left turn):  prev-outer -> joint -> new-outer.
@@ -3196,6 +3288,50 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
                   eV(nox, noy, jcz, 0, 0, 1, c.r, c.g, c.b),
                   eV(jcx, jcy, jcz, 0, 0, 1, c.r, c.g, c.b),
                   eV(pox, poy, jcz, 0, 0, 1, c.r, c.g, c.b)
+                );
+              }
+              // Bottom fan: mirrored wedge on the bottom ring (down-facing
+              // winding — reversed corner order vs the top fan).
+              if (side > 0) {
+                eTri(
+                  eV(pobx, poby, jbz, 0, 0, -1, cSideR, cSideG, cSideB),
+                  eV(nobx, noby, jbz, 0, 0, -1, cSideR, cSideG, cSideB),
+                  eV(jcx, jcy, jbz, 0, 0, -1, cSideR, cSideG, cSideB)
+                );
+              } else {
+                eTri(
+                  eV(nobx, noby, jbz, 0, 0, -1, cSideR, cSideG, cSideB),
+                  eV(pobx, poby, jbz, 0, 0, -1, cSideR, cSideG, cSideB),
+                  eV(jcx, jcy, jbz, 0, 0, -1, cSideR, cSideG, cSideB)
+                );
+              }
+              // Outer wall wedge: the vertical slit between the previous
+              // outer end edge (pox_top -> pobx_bot) and the new outer start
+              // edge (nox_top -> nobx_bot). One quad, face normal from the
+              // actual corners via cross product (robust to sag/wave tilt).
+              {
+                // edge vectors: top edge prev->new, side edge top->bottom
+                const e1x = nox - pox, e1y = noy - poy, e1z = 0;
+                const e2x = pobx - pox, e2y = poby - poy;
+                const e2z = jbz - jcz;
+                let wnx = e1y * e2z - e1z * e2y;
+                let wny = e1z * e2x - e1x * e2z;
+                let wnz = e1x * e2y - e1y * e2x;
+                const wl = Math.hypot(wnx, wny, wnz) || 1;
+                wnx /= wl; wny /= wl; wnz /= wl;
+                // Face outward: flip if the normal points at the joint center
+                // (inward). Test against the joint-to-mid-edge direction.
+                const midx = (pox + nox) * 0.5 - jcx, midy = (poy + noy) * 0.5 - jcy;
+                if (wnx * midx + wny * midy < 0) { wnx = -wnx; wny = -wny; wnz = -wnz; }
+                eTri(
+                  eV(pox, poy, jcz, wnx, wny, wnz, cSideR, cSideG, cSideB),
+                  eV(nox, noy, jcz, wnx, wny, wnz, cSideR, cSideG, cSideB),
+                  eV(nobx, noby, jbz, wnx, wny, wnz, cSideR, cSideG, cSideB)
+                );
+                eTri(
+                  eV(pox, poy, jcz, wnx, wny, wnz, cSideR, cSideG, cSideB),
+                  eV(nobx, noby, jbz, wnx, wny, wnz, cSideR, cSideG, cSideB),
+                  eV(pobx, poby, jbz, wnx, wny, wnz, cSideR, cSideG, cSideB)
                 );
               }
             }
@@ -3285,6 +3421,139 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
           jointW2 = null; // consumed: later subsegments chain off raw geometry
         }
       }
+      // Loop-seam fix: finalize the move's recorded rings + test loop closure.
+      // The end ring is the final prevFrame (exactly what the next move
+      // would stitch to); the start ring was captured at the first step.
+      // (This post-emission block is also where run bookkeeping lives: the
+      // old pre-emission booking always saw extPosEmitted=false, so runs
+      // were empty and caps dead — see note above.)
+      moveStitched[m] = (mStitched && extPosEmitted) ? 1 : 0;
+      if (extPosEmitted && moveStartRing && prevFrame) {
+        const startRing = {
+          cx: moveStartRing.cx, cy: moveStartRing.cy, cz: moveStartRing.cz,
+          nx: moveStartRing.nx, ny: moveStartRing.ny,
+          w2: moveStartRing.w2, wBot2: moveStartRing.wBot2, hEff: moveStartRing.hEff,
+          dx: moveStartRing.dx, dy: moveStartRing.dy,
+          r: c.r, g: c.g, b: c.b,
+        };
+        const endRing = {
+          cx: prevFrame.endCX, cy: prevFrame.endCY, cz: prevFrame.endCZ,
+          nx: prevFrame.pNX, ny: prevFrame.pNY,
+          w2: prevFrame.rawW2, wBot2: prevFrame.rawWBot2, hEff: prevFrame.rawH,
+          dx: prevFrame.dirX, dy: prevFrame.dirY,
+          r: c.r, g: c.g, b: c.b,
+        };
+        if (!mStitched) {
+          // A run opens here (previous run already flushed pre-emission
+          // above): stash its start ring for closure tests.
+          openRun = { first: m, last: m, startRing, endRing, sealedAt: -1 };
+          runStartStash = {
+            cx: moveStartRing.cx, cy: moveStartRing.cy, cz: moveStartRing.cz,
+            nx: moveStartRing.nx, ny: moveStartRing.ny,
+            w2: moveStartRing.w2, wBot2: moveStartRing.wBot2, hEff: moveStartRing.hEff,
+            firstMove: m,
+          };
+        } else if (runStartStash && runStartStash.firstMove !== m) {
+          // Closed-loop test: this move's end ring vs the run's start ring.
+          // Tolerance mirrors the joint gate (0.011 positional, 2% widths).
+          const ex = prevFrame.endCX, ey = prevFrame.endCY, ez = prevFrame.endCZ;
+          const rs = runStartStash;
+          const closedPos = Math.abs(ex - rs.cx) <= 0.011
+            && Math.abs(ey - rs.cy) <= 0.011
+            && Math.abs(ez - rs.cz) <= 0.011;
+          const closedW = Math.abs(prevFrame.rawW2 - rs.w2) / Math.max(1e-9, rs.w2) < 0.02
+            && Math.abs(prevFrame.rawWBot2 - rs.wBot2) / Math.max(1e-9, rs.wBot2) < 0.02
+            && Math.abs(prevFrame.rawH - rs.hEff) / Math.max(1e-9, rs.hEff) < 0.02;
+          if (closedPos && closedW) {
+            // Sew the seam inline (attributed to THIS closing move, so the
+            // buffer stays contiguous and prefix counts consistent). 4 quads
+            // = 8 tris: top, bottom, left wall, right wall, joining this end
+            // ring to the run-start ring. If the path merely passes through
+            // the start point mid-run and continues, the seam is degenerate
+            // (zero area, invisible) and caps still fire at the true run
+            // ends. The seam's buffer span is recorded for the probe: a cut
+            // landing inside it reads a tip at the run start (far from the
+            // interpolated nozzle), so the probe asserts owner strictly and
+            // skips only the distance pin there.
+            const eNX = prevFrame.pNX, eNY = prevFrame.pNY;
+            const eW2 = prevFrame.rawW2, eWB2 = prevFrame.rawWBot2, eH = prevFrame.rawH;
+            const eCZ = ez;
+            const eBZ = Math.max(0.0, eCZ - eH);
+            const sCZ = rs.cz, sBZ = Math.max(0.0, sCZ - rs.hEff);
+            // end ring corners
+            const eTL = [ex + eW2 * eNX, ey + eW2 * eNY, eCZ];
+            const eTR = [ex - eW2 * eNX, ey - eW2 * eNY, eCZ];
+            const eBL = [ex + eWB2 * eNX, ey + eWB2 * eNY, eBZ];
+            const eBR = [ex - eWB2 * eNX, ey - eWB2 * eNY, eBZ];
+            // start ring corners
+            const sTL = [rs.cx + rs.w2 * rs.nx, rs.cy + rs.w2 * rs.ny, sCZ];
+            const sTR = [rs.cx - rs.w2 * rs.nx, rs.cy - rs.w2 * rs.ny, sCZ];
+            const sBL = [rs.cx + rs.wBot2 * rs.nx, rs.cy + rs.wBot2 * rs.ny, sBZ];
+            const sBR = [rs.cx - rs.wBot2 * rs.nx, rs.cy - rs.wBot2 * rs.ny, sBZ];
+            // side walls: face normals from actual corners via cross product
+            const seamWall = (aT, bT, bB, aB) => {
+              const u1x = bT[0] - aT[0], u1y = bT[1] - aT[1], u1z = bT[2] - aT[2];
+              const u2x = aB[0] - aT[0], u2y = aB[1] - aT[1], u2z = aB[2] - aT[2];
+              let qx = u1y * u2z - u1z * u2y;
+              let qy = u1z * u2x - u1x * u2z;
+              let qz = u1x * u2y - u1y * u2x;
+              const ql = Math.hypot(qx, qy, qz) || 1;
+              qx /= ql; qy /= ql; qz /= ql;
+              return [qx, qy, qz];
+            };
+            const nL = seamWall(eTL, sTL, sBL, eBL);
+            const nR = seamWall(sTR, eTR, eBR, sBR);
+            const seamStart = extIdx.length;
+            // top quad (up-facing): end edge -> start edge
+            eTri(
+              eV(eTL[0], eTL[1], eTL[2], 0, 0, 1, c.r, c.g, c.b),
+              eV(eTR[0], eTR[1], eTR[2], 0, 0, 1, c.r, c.g, c.b),
+              eV(sTR[0], sTR[1], sTR[2], 0, 0, 1, c.r, c.g, c.b)
+            );
+            eTri(
+              eV(eTL[0], eTL[1], eTL[2], 0, 0, 1, c.r, c.g, c.b),
+              eV(sTR[0], sTR[1], sTR[2], 0, 0, 1, c.r, c.g, c.b),
+              eV(sTL[0], sTL[1], sTL[2], 0, 0, 1, c.r, c.g, c.b)
+            );
+            // bottom quad (down-facing)
+            eTri(
+              eV(eBL[0], eBL[1], eBL[2], 0, 0, -1, cSideR, cSideG, cSideB),
+              eV(sBR[0], sBR[1], sBR[2], 0, 0, -1, cSideR, cSideG, cSideB),
+              eV(eBR[0], eBR[1], eBR[2], 0, 0, -1, cSideR, cSideG, cSideB)
+            );
+            eTri(
+              eV(eBL[0], eBL[1], eBL[2], 0, 0, -1, cSideR, cSideG, cSideB),
+              eV(sBL[0], sBL[1], sBL[2], 0, 0, -1, cSideR, cSideG, cSideB),
+              eV(sBR[0], sBR[1], sBR[2], 0, 0, -1, cSideR, cSideG, cSideB)
+            );
+            eTri(
+              eV(eTL[0], eTL[1], eTL[2], nL[0], nL[1], nL[2], cSideR, cSideG, cSideB),
+              eV(sTL[0], sTL[1], sTL[2], nL[0], nL[1], nL[2], cSideR, cSideG, cSideB),
+              eV(sBL[0], sBL[1], sBL[2], nL[0], nL[1], nL[2], cSideR, cSideG, cSideB)
+            );
+            eTri(
+              eV(eTL[0], eTL[1], eTL[2], nL[0], nL[1], nL[2], cSideR, cSideG, cSideB),
+              eV(sBL[0], sBL[1], sBL[2], nL[0], nL[1], nL[2], cSideR, cSideG, cSideB),
+              eV(eBL[0], eBL[1], eBL[2], nL[0], nL[1], nL[2], cSideR, cSideG, cSideB)
+            );
+            eTri(
+              eV(sTR[0], sTR[1], sTR[2], nR[0], nR[1], nR[2], cSideR, cSideG, cSideB),
+              eV(eTR[0], eTR[1], eTR[2], nR[0], nR[1], nR[2], cSideR, cSideG, cSideB),
+              eV(eBR[0], eBR[1], eBR[2], nR[0], nR[1], nR[2], cSideR, cSideG, cSideB)
+            );
+            eTri(
+              eV(sTR[0], sTR[1], sTR[2], nR[0], nR[1], nR[2], cSideR, cSideG, cSideB),
+              eV(eBR[0], eBR[1], eBR[2], nR[0], nR[1], nR[2], cSideR, cSideG, cSideB),
+              eV(sBR[0], sBR[1], sBR[2], nR[0], nR[1], nR[2], cSideR, cSideG, cSideB)
+            );
+            seamSpans.push({ move: m, start: seamStart, end: extIdx.length });
+            if (openRun) openRun.sealedAt = m;
+          }
+          // Extend the open run to this move (stitched emit): refresh its
+          // end ring to this move's actual end.
+          if (openRun) { openRun.last = m; openRun.endRing = endRing; }
+        }
+      }
     };
     processMove();
 
@@ -3294,25 +3563,24 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     moveCumDuration[m] = cumDur;
   }
 
-  // Cap fan helper: closes one open ribbon end with an axis fan over the
-  // move's own ring (top quad fan + bottom quad fan). The ring plane is
-  // spanned by the move's lateral normal; the fan normal is +/- the move
-  // direction (start cap faces backward, end cap faces forward). Winding is
-  // fixed per cap (never view-dependent), so DoubleSide lighting shades it
-  // like the Rust tube.rs sealed caps — no dark spikes.
-  function emitCapFan(g, isStart) {
-    const cx = isStart ? g.sx : g.ex;
-    const cy = isStart ? g.sy : g.ey;
-    const czz = isStart ? g.sz : g.ez;
-    // Recompute the move's lateral frame identically to emission.
-    let dx = g.ex - g.sx, dy = g.ey - g.sy;
-    let dl = Math.hypot(dx, dy);
-    if (dl < 1e-9) { dx = 1; dy = 0; dl = 1; }
-    const snx = -dy / dl, sny = dx / dl;
-    const hEff = g.hEff, w2 = g.w2, wBot2 = w2 * 0.82;
-    const dirx = dx / dl, diry = dy / dl;
+  // Cap fan helper: closes one open ribbon end with an axis fan over a
+  // RECORDED ring (top quad fan + bottom quad fan + end wall). The ring
+  // corners come from the move's ACTUAL emitted rings (first-step start /
+  // final-frame end), not recomputed straight endpoints, so the cap rim
+  // matches sagged/waved ends bit-exactly — no gap, no overlap, no z-fight.
+  // Winding is fixed per cap (never view-dependent), so DoubleSide lighting
+  // shades it like the Rust tube.rs sealed caps — no dark spikes.
+  function emitCapFan(ring, isStart) {
+    const cx = ring.cx, cy = ring.cy, czz = ring.cz;
+    const snx = ring.nx, sny = ring.ny;
+    const w2 = ring.w2, wBot2 = ring.wBot2, hEff = ring.hEff;
+    // Axial facing from the recorded ring's own segment direction (start
+    // cap faces backward along the first segment, end cap faces forward
+    // along the last segment — exact for sagged/waved ends).
+    const dirx = ring.dx, diry = ring.dy;
     const sgn = isStart ? -1 : 1; // facing
-    // Ring corners (same formulas as box emission, move's own widths).
+    // Ring corners (recorded actuals — same formulas as box emission, but
+    // with the emitted ring's own center/normal/widths).
     const t1 = [cx + w2 * snx, cy + w2 * sny, czz];
     const t2 = [cx - w2 * snx, cy - w2 * sny, czz];
     const b1 = [cx + wBot2 * snx, cy + wBot2 * sny, Math.max(0.0, czz - hEff)];
@@ -3321,15 +3589,15 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     const cb = [cx, cy, Math.max(0.0, czz - hEff)];
     // Top fan (CCW from +z): normal +z — matches the top face.
     eTri(
-      eV(cc[0], cc[1], cc[2], 0, 0, 1, g.r, g.g, g.b),
-      eV(t1[0], t1[1], t1[2], 0, 0, 1, g.r, g.g, g.b),
-      eV(t2[0], t2[1], t2[2], 0, 0, 1, g.r, g.g, g.b)
+      eV(cc[0], cc[1], cc[2], 0, 0, 1, ring.r, ring.g, ring.b),
+      eV(t1[0], t1[1], t1[2], 0, 0, 1, ring.r, ring.g, ring.b),
+      eV(t2[0], t2[1], t2[2], 0, 0, 1, ring.r, ring.g, ring.b)
     );
     // Bottom fan (reversed): normal -z.
     eTri(
-      eV(cb[0], cb[1], cb[2], 0, 0, -1, g.r, g.g, g.b),
-      eV(b2[0], b2[1], b2[2], 0, 0, -1, g.r, g.g, g.b),
-      eV(b1[0], b1[1], b1[2], 0, 0, -1, g.r, g.g, g.b)
+      eV(cb[0], cb[1], cb[2], 0, 0, -1, ring.r, ring.g, ring.b),
+      eV(b2[0], b2[1], b2[2], 0, 0, -1, ring.r, ring.g, ring.b),
+      eV(b1[0], b1[1], b1[2], 0, 0, -1, ring.r, ring.g, ring.b)
     );
     // End wall: the vertical end plane (t1-t2-b2-b1) with the axial
     // normal (+/- move dir). Fixed winding per cap: start cap faces -dir,
@@ -3339,60 +3607,67 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
       const nx = sgn * dirx, ny = sgn * diry;
       if (isStart) {
         eTri(
-          eV(t2[0], t2[1], t2[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(t1[0], t1[1], t1[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(b1[0], b1[1], b1[2], nx, ny, 0, g.r, g.g, g.b)
+          eV(t2[0], t2[1], t2[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(t1[0], t1[1], t1[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(b1[0], b1[1], b1[2], nx, ny, 0, ring.r, ring.g, ring.b)
         );
         eTri(
-          eV(t2[0], t2[1], t2[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(b1[0], b1[1], b1[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(b2[0], b2[1], b2[2], nx, ny, 0, g.r, g.g, g.b)
+          eV(t2[0], t2[1], t2[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(b1[0], b1[1], b1[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(b2[0], b2[1], b2[2], nx, ny, 0, ring.r, ring.g, ring.b)
         );
       } else {
         eTri(
-          eV(t1[0], t1[1], t1[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(t2[0], t2[1], t2[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(b2[0], b2[1], b2[2], nx, ny, 0, g.r, g.g, g.b)
+          eV(t1[0], t1[1], t1[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(t2[0], t2[1], t2[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(b2[0], b2[1], b2[2], nx, ny, 0, ring.r, ring.g, ring.b)
         );
         eTri(
-          eV(t1[0], t1[1], t1[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(b2[0], b2[1], b2[2], nx, ny, 0, g.r, g.g, g.b),
-          eV(b1[0], b1[1], b1[2], nx, ny, 0, g.r, g.g, g.b)
+          eV(t1[0], t1[1], t1[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(b2[0], b2[1], b2[2], nx, ny, 0, ring.r, ring.g, ring.b),
+          eV(b1[0], b1[1], b1[2], nx, ny, 0, ring.r, ring.g, ring.b)
         );
       }
     }
   }
 
-  // CLAIM-953: end caps. A run = maximal consecutive stitched moves; cap the
-  // run's first move start and last move end. Fans use each move's OWN ring
-  // geometry (recomputed with the move's stored widths), so the cap rim
-  // matches the open ring bit-exactly — no gap, no overlap, no z-fight.
-  // Cap color: run color (c at emission); store per-move color alongside.
-  {
-    const runs = [];
-    let cur = null;
-    for (let m = 0; m < moves.length; m++) {
-      if (!moveCapGeo[m]) {
-        // Move emitted nothing (filtered/degenerate/travel): breaks the run.
-        if (cur) { runs.push(cur); cur = null; }
-        continue;
+  // Loop-seam fix: inline run-end flush. Runs were tracked post-loop in
+  // 953, but the booking was dead (see note at the declarations) so caps
+  // never emitted. Now the open run flushes HERE — right after its last
+  // move, before any subsequent move's quads — so cap indices sit
+  // contiguous with their run and cumulative counts stay prefix-consistent.
+  // A run sealed by the inline seam at its very last move (sealedAt ===
+  // last: genuine loop closure) gets NO caps — capping would double-cover
+  // the seam ring with two coincident fans (z-fighting). A mid-run pass
+  // through the start point leaves a degenerate seam and sealedAt < last,
+  // so the true ends still get capped.
+  function flushOpenRun() {
+    if (!openRun) return;
+    const run = openRun;
+    openRun = null;
+    if (run.sealedAt !== run.last) {
+      const preLen = extIdx.length;
+      emitCapFan(run.startRing, true);
+      const midLen = extIdx.length;
+      emitCapFan(run.endRing, false);
+      const postLen = extIdx.length;
+      // Record both caps' buffer spans for the probe's tip contract.
+      if (midLen > preLen) capSpans.push({ move: run.last, start: preLen, end: midLen });
+      if (postLen > midLen) capSpans.push({ move: run.last, start: midLen, end: postLen });
+      const added = postLen - preLen;
+      if (added > 0) {
+        // Attribute the caps to the run's last move AND every move after it
+        // up to the buffer end. Bumping only run.last broke monotonicity:
+        // non-emitting moves after the run (travel/filtered) kept their
+        // lower booked counts while an earlier count grew past them
+        // (cum[423]=11964 > cum[424]=11940 on benchy L3). The range bump
+        // keeps every prefix count consistent with buffer reality — later
+        // moves, booked after this point, include the caps automatically.
+        for (let k = run.last; k < moves.length; k++) moveCumExtrusionIdx[k] += added;
       }
-      if (cur && moveStitched[m]) {
-        cur.last = m;
-      } else {
-        if (cur) runs.push(cur);
-        cur = { first: m, last: m };
-      }
-    }
-    if (cur) runs.push(cur);
-    // NOTE: moveCapGeo[m].c is stashed below (edit 2b); color arrays appended here.
-    for (const run of runs) {
-      const g0 = moveCapGeo[run.first], g1 = moveCapGeo[run.last];
-      if (g0) emitCapFan(g0, true);
-      if (g1 && run.last !== run.first) emitCapFan(g1, false);
-      else if (g1) emitCapFan(g1, false); // single-move run: cap both ends
     }
   }
+  flushOpenRun(); // final run (no breaking move follows it)
 
   let extMesh = null;
   let trvMesh = null;
@@ -3462,6 +3737,8 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     moveCumExtrusionVerts,
     moveCumExtrusionIdx,
     moveCumTravelVerts,
+    seamSpans,
+    capSpans,
     moveCumDuration,
     totalDuration: Math.max(0.001, cumDur),
     isSubdivided: Boolean(subdivide)

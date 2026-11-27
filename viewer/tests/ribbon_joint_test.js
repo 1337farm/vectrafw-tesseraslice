@@ -179,9 +179,40 @@ check('outer-corner bevel fan closes the turn wedge (fixed up-winding)',
   && /eV\(pox, poy, jcz, 0, 0, 1, c\.r, c\.g, c\.b\)/.test(src)
   && /eV\(nox, noy, jcz, 0, 0, 1, c\.r, c\.g, c\.b\)/.test(src));
 check('end caps seal open run ends (axis fans + end wall)',
-  /function emitCapFan\(g, isStart\)/.test(src)
-  && /emitCapFan\(g0, true\)/.test(src)
-  && /emitCapFan\(g1, false\)/.test(src));
+  /function emitCapFan\(ring, isStart\)/.test(src)
+  && /emitCapFan\(run\.startRing, true\)/.test(src)
+  && /emitCapFan\(run\.endRing, false\)/.test(src)
+  && /flushOpenRun\(\); \/\/ final run/.test(src));
+check('dead pre-emission run booking is gone (caps actually emit)',
+  !/const moveCapGeo = new Array/.test(src)
+  && !/const runs = \[\];/.test(src)
+  && /moveStitched\[m\] = \(mStitched && extPosEmitted\) \? 1 : 0;/.test(src)
+  && /for \(let k = run\.last; k < moves\.length; k\+\+\) moveCumExtrusionIdx\[k\] \+= added;/.test(src));
+// Loop-seam fix: inline seam sews closed loops (no coincident cap z-fight)
+check('inline loop seam sews closed runs (top/bottom/walls, no double caps)',
+  /runStartStash = \{/.test(src)
+  && /if \(closedPos && closedW\) \{/.test(src)
+  && /openRun\.sealedAt = m;/.test(src)
+  && /seamSpans\.push\(\{ move: m, start: seamStart, end: extIdx\.length \}\);/.test(src)
+  && /if \(run\.sealedAt !== run\.last\) \{/.test(src));
+// Run-end caps emit inline at run end (spans recorded for the tip contract)
+check('run-end caps emit inline with recorded spans (seam/cap tip contract)',
+  /function flushOpenRun\(\) \{/.test(src)
+  && /emitCapFan\(run\.startRing, true\);/.test(src)
+  && /capSpans\.push\(\{ move: run\.last, start: preLen, end: midLen \}\);/.test(src)
+  && /seamSpans,/.test(src)
+  && /capSpans,/.test(src));
+// Outer-corner bottom fan + wall wedge close the underside/vertical slit
+check('outer-corner bottom fan + wall wedge close the turn underside',
+  /Bottom fan: mirrored wedge on the bottom ring/.test(src)
+  && /Outer wall wedge: the vertical slit/.test(src)
+  && /eV\(pobx, poby, jbz, 0, 0, -1/.test(src)
+  && /wnx \* midx \+ wny \* midy < 0/.test(src));
+// Live tip cap covers the open drawRange ring during scrub/playback
+check('live tip cap rides the exact tip mid-draw (no open end, no lag)',
+  /let tipCapMesh = null;/.test(src)
+  && /tipCapMesh\.visible = !!growing && showNozzle;/.test(src)
+  && /tipCapMesh\.position\.set\(curX, curY, curZ \+ 0\.001\);/.test(src));
 check('bottom face closes the tube (down-facing winding)',
   /Tri 7 & 8: Bottom Face/.test(src)
   && /eV\(v6x, v6y, v6z, 0, 0, -1, cSideR, cSideG, cSideB\)/.test(src)
