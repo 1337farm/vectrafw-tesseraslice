@@ -2587,7 +2587,19 @@ function getLayerMoves(layerIdx) {
           nominalWidthMm: isExtrude ? 0.42 : 0,
           nominalHeightMm: area0 > 0 ? Math.max(0.04, area0 / 0.42) : (isExtrude ? 0.20 : 0),
           durationS: durationS / ARC_SUBDIV,
-          ffFlags
+          ffFlags,
+          // Curve carry (tube-shader workflow): the parent packet's FULL
+          // quintic coefficients + this sub-move's u-range. The ribbon
+          // ignores these (renders the chord endpoints as before — zero
+          // behavior change); the tube sampler evaluates the true curve
+          // over [su1,su2], so curved packets render smooth instead of as
+          // 8 faceted chords. Only carried when the packet is actually
+          // curved (straight packets subdivide 1:1 and need no curve).
+          cx: curved ? cx : undefined,
+          cy: curved ? cy : undefined,
+          cz: curved ? cz : undefined,
+          su1: curved ? su1 : undefined,
+          su2: curved ? su2 : undefined
         });
       }
 
@@ -2626,6 +2638,10 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
   }
 
   const isVol = document.getElementById('chk-volumetric') ? document.getElementById('chk-volumetric').checked : true;
+  // Tube-shader workflow (viewer-integrated): when checked AND the
+  // TubeShader module loaded, layers build via swept tubes instead of the
+  // box ribbon. Same entry contract, so scrub/picks/nozzle are untouched.
+  const isTube = (typeof window !== 'undefined' && window.TubeShader && document.getElementById('chk-tube-shader')) ? document.getElementById('chk-tube-shader').checked : false;
   const isSquishDroop = document.getElementById('chk-squish-droop') ? document.getElementById('chk-squish-droop').checked : true;
   const isWave = document.getElementById('chk-wave-stabilizer') ? document.getElementById('chk-wave-stabilizer').checked : true;
 
@@ -2642,7 +2658,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
   };
 
   const ovAngle = document.getElementById('sel-overhang-angle') ? document.getElementById('sel-overhang-angle').value : '60';
-  const visHash = `${currentRenderMode}:${isVol}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.travel}`;
+  const visHash = `${currentRenderMode}:${isVol}:${isTube}:${isSquishDroop}:${isWave}:${ovAngle}:${vis.outerWall}:${vis.innerWall}:${vis.infill}:${vis.solidSkin}:${vis.bridge}:${vis.overhang}:${vis.support}:${vis.travel}`;
   if (visHash !== cachedVisHash) {
     invalidateLayerMeshCache();
     cachedVisHash = visHash;
@@ -2655,14 +2671,14 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
   if (maxLayerIdx >= 0 && maxLayerIdx < parsedLayers.length) {
     const wantSubdiv = (maxLayerIdx === 0) || (intraLayerRatio < 0.999 || Playback.isPlaying);
     if (!cachedLayerMeshes[maxLayerIdx]) {
-      const entry = buildLayerVolumetricMesh(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
+      const entry = buildLayerEntry(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[maxLayerIdx] = entry;
       }
     } else if (wantSubdiv && !cachedLayerMeshes[maxLayerIdx].isSubdivided) {
       disposeLayerMeshEntry(cachedLayerMeshes[maxLayerIdx]);
-      const entry = buildLayerVolumetricMesh(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
+      const entry = buildLayerEntry(maxLayerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[maxLayerIdx] = entry;
@@ -2681,14 +2697,14 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
     const l = buildOrder[i];
     const wantSubdiv = (l === 0) || (l === maxLayerIdx && (intraLayerRatio < 0.999 || Playback.isPlaying));
     if (!cachedLayerMeshes[l]) {
-      const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
+      const entry = buildLayerEntry(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[l] = entry;
       }
     } else if (wantSubdiv && !cachedLayerMeshes[l].isSubdivided) {
       disposeLayerMeshEntry(cachedLayerMeshes[l]);
-      const entry = buildLayerVolumetricMesh(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
+      const entry = buildLayerEntry(l, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[l] = entry;
@@ -2726,14 +2742,14 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
         const curL = buildOrder[curI];
         const wantSubdiv = (curL === 0) || (curL === maxLayerIdx && (intraLayerRatio < 0.999 || Playback.isPlaying));
         if (!cachedLayerMeshes[curL]) {
-          const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
+          const entry = buildLayerEntry(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, wantSubdiv);
           if (entry) {
             currentToolpathGroup.add(entry.group);
             cachedLayerMeshes[curL] = entry;
           }
         } else if (wantSubdiv && !cachedLayerMeshes[curL].isSubdivided) {
           disposeLayerMeshEntry(cachedLayerMeshes[curL]);
-          const entry = buildLayerVolumetricMesh(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
+          const entry = buildLayerEntry(curL, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
           if (entry) {
             currentToolpathGroup.add(entry.group);
             cachedLayerMeshes[curL] = entry;
@@ -2770,7 +2786,7 @@ function buildToolpathMeshes(maxLayerIdx, intraLayerRatio = 1.0, instant = false
     const state = computeLayerDrawState(top, intraLayerRatio);
     if (top.extrusionMesh) {
       const v = state.extVerts;
-      top.extrusionMesh.geometry.setDrawRange(0, isVol ? (v - (v % 3)) : (v - (v % 2)));
+      top.extrusionMesh.geometry.setDrawRange(0, (top.indexed || tubeModeEnabled()) ? (v - (v % 3)) : (v - (v % 2)));
     }
     if (top.travelMesh) {
       const v = state.trvVerts;
@@ -2826,7 +2842,7 @@ function applyLayerProgress(curLayer, intraRatio) {
       const ambTemp = parseFloat(document.getElementById('input-ambient-temp').value) || 25;
 
       disposeLayerMeshEntry(cachedLayerMeshes[curLayer]);
-      const entry = buildLayerVolumetricMesh(curLayer, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
+      const entry = buildLayerEntry(curLayer, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, true);
       if (entry) {
         currentToolpathGroup.add(entry.group);
         cachedLayerMeshes[curLayer] = entry;
@@ -2837,7 +2853,7 @@ function applyLayerProgress(curLayer, intraRatio) {
     const state = computeLayerDrawState(top, intraRatio);
     if (top.extrusionMesh) {
       const v = state.extVerts;
-      top.extrusionMesh.geometry.setDrawRange(0, isVol ? (v - (v % 3)) : (v - (v % 2)));
+      top.extrusionMesh.geometry.setDrawRange(0, (top.indexed || tubeModeEnabled()) ? (v - (v % 3)) : (v - (v % 2)));
     }
     if (top.travelMesh) {
       const v = state.trvVerts;
@@ -2866,6 +2882,342 @@ if (typeof window !== 'undefined') {
   window.applyLayerProgress = applyLayerProgress;
   window.getLayerMoves = getLayerMoves;
   window.getParsedLayers = () => parsedLayers;
+}
+
+// Viewer-integrated tube workflow: when the Tube Shader toggle is on AND the
+// TubeShader module loaded, layers build via swept tubes; otherwise the
+// classic box ribbon. Same entry contract, so scrub/picks/nozzle/probe math
+// is untouched. Falls back to the ribbon on any tube failure (never blank).
+function tubeModeEnabled() {
+  try {
+    if (typeof window === 'undefined' || !window.TubeShader) return false;
+    const el = document.getElementById('chk-tube-shader');
+    return el ? el.checked === true : false;
+  } catch (_) { return false; }
+}
+function buildLayerEntry(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, subdivide = false) {
+  if (tubeModeEnabled()) {
+    try {
+      const e = buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp);
+      if (e) return e;
+    } catch (_) { /* fall through to the ribbon */ }
+  }
+  return buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, subdivide);
+}
+
+// Tube-shader layer builder (separate rendering workflow, viewer-integrated).
+// Routes the SAME layer moves through window.TubeShader instead of the box
+// ribbon: each emitting move is sampled to its true curve (adaptive for
+// quintics/arcs, exact 2-point for lines), moves are grouped into runs with
+// the same continuity gate as the ribbon stitcher (0.011 positional + 2%
+// widths), each run sweeps to ONE watertight tube (mitered interior joints,
+// sealed or loop-closed ends), and per-move cumulative index counts book the
+// same prefix contract the scrub/probe math reads. Entry shape is identical
+// to buildLayerVolumetricMesh, so drawRange/pick/nozzle code is untouched.
+function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp) {
+  if (layerIdx >= parsedLayers.length) return null;
+  const moves = getLayerMoves(layerIdx);
+  if (!moves || moves.length === 0) return null;
+  if (typeof window === 'undefined' || !window.TubeShader) return null;
+  const { sampleMoveToPolyline, sweepTube } = window.TubeShader;
+
+  const tmpColor = new THREE.Color();
+  const moveColor = (move) => {
+    let c = tmpColor;
+    switch (currentRenderMode) {
+      case 'speed': c = getSpeedColor(move.f / 60.0, 300); break;
+      case 'thermal': c = getThermalColor(move.tempC || 200, ambTemp, nozzleTemp); break;
+      case 'fan': c = getFanColor(move.fanPwm || 0); break;
+      case 'height':
+        tmpColor.setHSL(Math.max(0, Math.min(1, move.z2 / 50.0)) * 0.7, 0.9, 0.5);
+        c = tmpColor;
+        break;
+      case 'acceleration': {
+        const flow = (move.f / 60.0) * (move.nominalWidthMm || 0.4) * (move.nominalHeightMm || 0.2);
+        tmpColor.setHSL((1.0 - Math.max(0, Math.min(1, flow / 25.0))) * 0.5, 0.95, 0.5);
+        c = tmpColor;
+        break;
+      }
+      case 'healing': c = getHealingColor(move.healingDh !== undefined ? move.healingDh : 0.85); break;
+      case 'pressure': c = getPressureColor(move.pressureMpa !== undefined ? move.pressureMpa : 0.0, 18.0); break;
+      default: c = ROLE_COLORS[move.role] || ROLE_COLORS.innerWall; break;
+    }
+    return [c.r, c.g, c.b];
+  };
+  const roleVisible = (move) => {
+    if (!move.isExtrude || move.role === 'travel') return false;
+    if (move.role === 'outerWall' && !vis.outerWall) return false;
+    if (move.role === 'innerWall' && !vis.innerWall) return false;
+    if (move.role === 'infill' && !vis.infill) return false;
+    if (move.role === 'solidSkin' && !vis.solidSkin) return false;
+    if (move.role === 'bridge' && !vis.bridge) return false;
+    if (move.role === 'overhang' && vis.overhang !== undefined && !vis.overhang) return false;
+    if (move.role === 'support' && vis.support !== undefined && !vis.support) return false;
+    if (move.role === 'skirt' && vis.skirt !== undefined && !vis.skirt) return false;
+    const len = Math.hypot(move.x2 - move.x1, move.y2 - move.y1, move.z2 - move.z1);
+    if (len < 0.0001) return false;
+    return true;
+  };
+  // Group emitting moves into runs (same gate as the ribbon stitcher).
+  const tubeRuns = [];
+  let cur = null;
+  for (let m = 0; m < moves.length; m++) {
+    if (!roleVisible(moves[m])) { if (cur) { tubeRuns.push(cur); cur = null; } continue; }
+    if (cur) {
+      const a = moves[cur.last], b = moves[m];
+      const gap = Math.hypot(a.x2 - b.x1, a.y2 - b.y1, a.z2 - b.z1);
+      const wa = 0.5 * (a.nominalWidthMm || 0.42), wb = 0.5 * (b.nominalWidthMm || 0.42);
+      if (gap > 0.011 || Math.abs(wa - wb) / Math.max(1e-9, wb) > 0.02) {
+        tubeRuns.push(cur); cur = { first: m, last: m };
+      } else cur.last = m;
+    } else cur = { first: m, last: m };
+  }
+  if (cur) tubeRuns.push(cur);
+
+  const layerGroup = new THREE.Group();
+  const P = [], Nr = [], C = [], I = [];
+  const moveCumExtrusionVerts = new Int32Array(moves.length);
+  const moveCumExtrusionIdx = new Int32Array(moves.length);
+  const moveCumTravelVerts = new Int32Array(moves.length);
+  const moveCumDuration = new Float64Array(moves.length);
+  let cumDur = 0.0;
+  const seamSpans = [];
+  const capSpans = [];
+  const TOL = 0.008;
+  // Ring size: beadProfile emits a fixed count per cornerSegs; the sweep
+  // returns it so per-move spans are computed exactly, not assumed.
+  const SIDES = { value: 0 };
+  for (let m = 0; m < moves.length; m++) {
+    const mv = moves[m];
+    const dur = (mv.durationS && mv.durationS > 0) ? mv.durationS : 0;
+    cumDur += dur;
+    moveCumDuration[m] = cumDur;
+    moveCumTravelVerts[m] = 0; // booked below after travel pass
+  }
+
+  for (const run of tubeRuns) {
+    // Concatenate the run's move samples into one polyline (dedupe joints),
+    // with per-station role colors.
+    const pts = [], stCols = [], owner = [];
+    for (let m = run.first; m <= run.last; m++) {
+      const mv = moves[m];
+      const col = moveColor(mv);
+      // bead dims follow the ribbon's squish discipline (role-aware).
+      const wNom = mv.nominalWidthMm || 0.42;
+      const hNom = mv.nominalHeightMm || 0.20;
+      const sp = Math.max(10.0, (mv.f || 3000) / 60.0);
+      let wEff = wNom, hEff = hNom;
+      const isSquish = true;
+      if (isSquish && mv.role !== 'bridge' && mv.role !== 'overhang') {
+        const squish = Math.min(1.42, Math.max(1.04, 1.0 + 0.32 * Math.pow(42.0 / sp, 0.45)));
+        wEff = wNom * squish;
+        if (mv.role === 'solidSkin' || mv.role === 'infill') wEff *= 1.08;
+        hEff = hNom / Math.sqrt(squish);
+      } else if (mv.role === 'bridge') { wEff = wNom * 0.88; hEff = hNom * 0.95; }
+      else if (mv.role === 'overhang') { wEff = wNom * 0.94; hEff = hNom * 0.98; }
+      mv.__tubeW = { w2: 0.5 * wEff, wBot2: 0.41 * wEff, hEff };
+      const sampled = sampleMoveToPolyline({
+        x1: mv.x1, y1: mv.y1, z1: mv.z1, x2: mv.x2, y2: mv.y2, z2: mv.z2,
+        cx: mv.cx, cy: mv.cy, cz: mv.cz, arc: mv.arc,
+        su1: mv.su1, su2: mv.su2,
+      }, TOL);
+      for (let s = (m === run.first ? 0 : 1); s < sampled.length; s++) {
+        pts.push(sampled[s]); stCols.push(col); owner.push(m);
+      }
+      void TOL;
+    }
+    if (pts.length < 2) continue;
+    // Closed loop: suppress both caps when the run's end meets its start
+    // (same 0.011 gate as the ribbon seam); the welded coincident rings
+    // seal the loop with no double-cap z-fight. Cap spans are recorded for
+    // the probe's tip contract (a cut landing in a cap reads the cap corner,
+    // legitimately far from the interpolated nozzle — owner stays strict).
+    const closedLoop = (() => {
+      const a = pts[0], b = pts[pts.length - 1];
+      return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= 0.011;
+    })();
+    // run dims from the first move (stitch gate guarantees ~uniform widths).
+    const d0 = moves[run.first].__tubeW;
+    const tube = sweepTube(pts, {
+      w2: d0.w2, wBot2: d0.wBot2, hEff: d0.hEff,
+      color: [1, 1, 1], stationColors: stCols, caps: !closedLoop,
+    });
+    // Merge with index offset. Per-move attribution from the sweep's ring
+    // order: segments emit back-to-back (6*S indices each, S = ring size
+    // reported as tube.ringSize), then run-end caps (when present, 3*S
+    // each): start cap then end cap. Book per-move prefix counts;
+    // record cap spans for the probe's tip contract.
+    const base = I.length;
+    const vBase = P.length / 3;
+    for (const ix of tube.indices) I.push(ix + vBase);
+    for (let i = 0; i < tube.positions.length; i += 3) {
+      P.push(tube.positions[i], tube.positions[i + 1], tube.positions[i + 2]);
+      Nr.push(tube.normals[i], tube.normals[i + 1], tube.normals[i + 2]);
+      C.push(tube.colors[i], tube.colors[i + 1], tube.colors[i + 2]);
+    }
+    const S = tube.ringSize;
+    const nSeg = pts.length - 1;
+    const segIdx = 6 * S;
+    // END-station ownership: segment t (stations t -> t+1) belongs to
+    // owner[t+1]. The dedupe drops each non-first move's start station
+    // (== prev end, bit-identical), so recorded stations are move ENDS.
+    // The joint segment ending at a move's end station IS that move's full
+    // chord (contiguous moves: prev end == this start) — EXCEPT the run's
+    // first move, whose start station 0 has no predecessor: its segment 0
+    // ends at its OWN end station 1, so owner[1] is itself. The rule holds
+    // uniformly: segment t -> owner[t+1], no special cases.
+    // (Start-ownership booked every segment to the PREVIOUS move — the tip
+    // lagged the nozzle a full move: invisible on 0.3 mm infill, 4 mm off
+    // on 2.1 mm skin. The legacy start-ownership comment block above is
+    // superseded by this one.)
+    // (Per-run state: cur restarts at this run's buffer base — carrying it
+    // across runs booked whole runs to one move and plateaued the rest.)
+    {
+      let cur = base;
+      // segOwner[t] = move owning segment t; run-length encode into ranges.
+      let rangeOwner = owner[1], rangeStart = 0;
+      for (let t = 1; t <= nSeg; t++) {
+        const o = (t === nSeg) ? -1 : owner[t + 1];
+        if (t === nSeg || o !== rangeOwner) {
+          const n = t - rangeStart;
+          cur += n * segIdx;
+          moveCumExtrusionIdx[rangeOwner] = cur;
+          moveCumExtrusionVerts[rangeOwner] = cur; // index units in tube mode
+          // gap moves (no segments end at their stations) inherit the prefix
+          const nextOwner = (t === nSeg) ? run.last + 1 : o;
+          for (let g = rangeOwner + 1; g < nextOwner; g++) {
+            moveCumExtrusionIdx[g] = cur;
+            moveCumExtrusionVerts[g] = cur;
+          }
+          rangeOwner = o; rangeStart = t;
+        }
+      }
+    }
+    // leftover: moves after the last station (can only be run.last if its
+    // stations ended early — no-op safe) + run-end caps to run.last.
+    const capIdx = closedLoop ? 0 : 6 * S;
+    if (capIdx > 0) {
+      capSpans.push({ move: run.last, start: base + nSeg * segIdx, end: base + nSeg * segIdx + capIdx / 2 });
+      capSpans.push({ move: run.last, start: base + nSeg * segIdx + capIdx / 2, end: base + nSeg * segIdx + capIdx });
+    }
+    // leftover: moves that never flushed (no stations of their own — e.g.
+    // run.last when it contributed only the deduped joint station) still
+    // sit below this run's base; raise them to the run end (they emitted
+    // nothing, so their prefix IS the buffer end). NEVER touch flushed
+    // moves: bumping every move to the run end flattened per-move ranges
+    // into plateaus and broke scrub correspondence (owner lagged nm).
+    for (let m = run.first; m <= run.last; m++) {
+      if (moveCumExtrusionIdx[m] < base) { moveCumExtrusionIdx[m] = cur; moveCumExtrusionVerts[m] = cur; }
+    }
+    // attach caps to the run's last move (contiguous, prefix-consistent)
+    moveCumExtrusionIdx[run.last] += capIdx;
+    moveCumExtrusionVerts[run.last] += capIdx;
+    // all later-booked moves include them automatically (buffer order).
+  }
+
+  // Forward-max pass (same discipline as the ribbon's cap range-bump):
+  // non-emitting moves between/after runs (travel/filtered) keep their
+  // initialized 0 while an earlier move booked N — a non-monotonic prefix
+  // that makes the scrub drawRange jump BACKWARD (filament flicker). A move
+  // that emits nothing draws the buffer end-so-far, so later counts always
+  // include earlier geometry.
+  {
+    let mxV = 0, mxI = 0;
+    for (let m = 0; m < moves.length; m++) {
+      if (moveCumExtrusionVerts[m] < mxV) moveCumExtrusionVerts[m] = mxV; else mxV = moveCumExtrusionVerts[m];
+      if (moveCumExtrusionIdx[m] < mxI) moveCumExtrusionIdx[m] = mxI; else mxI = moveCumExtrusionIdx[m];
+    }
+  }
+
+  // Travel lines stay soup-indexed hairlines (shared, cheap) — same as the
+  // ribbon path: travel is derived, not stored.
+  const travelPos = [], travelCol = [], travelIdx = [];
+  const travelVertMap = new Map();
+  const q = (v) => Math.round(v * 1e6) / 1e6;
+  const tV = (x, y, z) => {
+    const k = q(x) + ',' + q(y) + ',' + q(z) + '|0.32,0.42,0.52';
+    let id = travelVertMap.get(k);
+    if (id === undefined) { id = travelPos.length / 3; travelVertMap.set(k, id); travelPos.push(x, y, z); travelCol.push(0.32, 0.42, 0.52); }
+    return id;
+  };
+  let lastX = null, lastY = null, lastZ = null;
+  for (let m = 0; m < moves.length; m++) {
+    const mv = moves[m];
+    if (mv.isExtrude) { lastX = mv.x2; lastY = mv.y2; lastZ = mv.z2; continue; }
+    if (!vis.travel) { lastX = mv.x2; lastY = mv.y2; lastZ = mv.z2; continue; }
+    const x0 = (lastX === null) ? mv.x1 : lastX, y0 = (lastY === null) ? mv.y1 : lastY, z0 = (lastZ === null) ? mv.z1 : lastZ;
+    const jump = Math.hypot(mv.x2 - x0, mv.y2 - y0, mv.z2 - z0);
+    if (jump > 0.65) {
+      tSegPush(tV(x0, y0, z0), tV(mv.x2, mv.y2, mv.z2));
+    } else if (jump > 1e-9) {
+      tSegPush(tV(x0, y0, z0), tV(mv.x2, mv.y2, mv.z2));
+    }
+    lastX = mv.x2; lastY = mv.y2; lastZ = mv.z2;
+  }
+  function tSegPush(a, b) { travelIdx.push(a, b); }
+  // Book travel prefix counts per move (pair indices, same units as the
+  // drawRange snap): recompute ownership by walking moves in order.
+  {
+    let tc = 0, px = null, py = null, pz = null;
+    for (let m = 0; m < moves.length; m++) {
+      const mv = moves[m];
+      if (mv.isExtrude) { px = mv.x2; py = mv.y2; pz = mv.z2; moveCumTravelVerts[m] = tc; continue; }
+      if (!vis.travel) { px = mv.x2; py = mv.y2; pz = mv.z2; moveCumTravelVerts[m] = tc; continue; }
+      const x0 = (px === null) ? mv.x1 : px, y0 = (py === null) ? mv.y1 : py, z0 = (pz === null) ? mv.z1 : pz;
+      const jump = Math.hypot(mv.x2 - x0, mv.y2 - y0, mv.z2 - z0);
+      if (jump > 1e-9) tc += 2;
+      px = mv.x2; py = mv.y2; pz = mv.z2;
+      moveCumTravelVerts[m] = tc;
+    }
+  }
+
+  let extMesh = null, trvMesh = null;
+  let totalExtVerts = P.length / 3, totalExtIdx = I.length;
+  let totalTrvVerts = travelPos.length / 3;
+  if (P.length > 0) {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(Nr, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    if (I.length > 0) geom.setIndex(new THREE.BufferAttribute(new Uint32Array(I), 1));
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.35, metalness: 0.15, side: THREE.DoubleSide,
+    });
+    extMesh = new THREE.Mesh(geom, mat);
+    layerGroup.add(extMesh);
+  }
+  if (travelPos.length > 0) {
+    totalTrvVerts = travelPos.length / 3;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
+    if (travelIdx.length > 0) geom.setIndex(new THREE.BufferAttribute(new Uint32Array(travelIdx), 1));
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
+    trvMesh = new THREE.LineSegments(geom, mat);
+    trvMesh.userData.noPivotPick = true;
+    layerGroup.add(trvMesh);
+  }
+  if (extMesh) extMesh.userData.layerIndex = layerIdx;
+  if (trvMesh) trvMesh.userData.layerIndex = layerIdx;
+
+  return {
+    group: layerGroup,
+    extrusionMesh: extMesh,
+    travelMesh: trvMesh,
+    totalExtrusionVerts: totalExtVerts,
+    totalExtrusionIdx: totalExtIdx,
+    indexed: totalExtIdx > 0,
+    totalTravelVerts: totalTrvVerts,
+    moves,
+    moveCumExtrusionVerts,
+    moveCumExtrusionIdx,
+    moveCumTravelVerts,
+    seamSpans,
+    capSpans,
+    moveCumDuration,
+    totalDuration: Math.max(0.001, cumDur),
+    isSubdivided: Boolean(true),
+  };
 }
 
 function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, subdivide = false) {
@@ -4009,7 +4361,14 @@ function loadAndDisplayFile(fileName, arrayBuffer) {
       document.getElementById('play-progress-display').textContent = '100%';
 
       updateLayerDisplay(parseInt(slider.value));
-      buildToolpathMeshes(parseInt(slider.value), 1.0, true); // instant: no layer-add animation for a fully-loaded asset
+      // STREAMING BOOT (freeze fix): never build all layers synchronously —
+      // measured 25.9 s of pure JS for 211 benchy layers on desktop
+      // (10.1 M verts / 5.5 M tris; phones are 3-5x slower + GPU upload on
+      // top), all before first paint. instant=false builds the TOP layer
+      // immediately (same call) then streams the rest bottom-to-top in
+      // 12 ms rAF slices — first paint in milliseconds, full model
+      // resolves progressively with the loading badge cleared.
+      buildToolpathMeshes(parseInt(slider.value), 1.0, false);
 
       setIsometricCamera(bounds.cx, bounds.cy, bounds.cz);
       Telemetry.log('info', `Rendered ${layersCount} layers with dynamic thermal kinodynamics`);
@@ -4198,7 +4557,7 @@ intraSlider.addEventListener('input', (e) => {
 });
 
 // Feature & Volumetric toggles
-['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-travel', 'chk-volumetric', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
+['chk-outer-wall', 'chk-inner-wall', 'chk-infill', 'chk-solid-skin', 'chk-bridge', 'chk-overhang', 'chk-support', 'chk-travel', 'chk-volumetric', 'chk-tube-shader', 'chk-squish-droop', 'chk-wave-stabilizer'].forEach(id => {
   const el = document.getElementById(id);
   if (el) {
     el.addEventListener('change', () => {
@@ -5343,7 +5702,10 @@ function loadProceduralCalibrationJob(name = 'procedural_benchy.vir') {
       document.getElementById('play-progress-display').textContent = '100%';
 
       updateLayerDisplay(parseInt(slider.value));
-      buildToolpathMeshes(parseInt(slider.value), 1.0, true); // instant: procedural asset is complete, no animation
+      // STREAMING BOOT (same freeze fix as the .vir path above): 35
+      // procedural layers are small, but the top-first + progressive path
+      // is identical machinery — one boot discipline, no special cases.
+      buildToolpathMeshes(parseInt(slider.value), 1.0, false);
       setIsometricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz);
       hideLoading();
       restNozzleAtTop();

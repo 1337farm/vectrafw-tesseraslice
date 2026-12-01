@@ -488,7 +488,10 @@ check('buildLayerVolumetricMesh accepts subdivide parameter and returns isSubdiv
 check('buildToolpathMeshes passes wantSubdiv based on layer 0 or intra ratio / playback',
   /const wantSubdiv\s*=\s*\(l\s*===\s*0\)\s*\|\|\s*\(l\s*===\s*maxLayerIdx\s*&&\s*\(intraLayerRatio\s*<\s*0\.999\s*\|\|\s*Playback\.isPlaying\)\)/.test(js));
 check('applyLayerProgress on-demand rebuilds non-subdivided layer when scrubbing or playing',
-  /applyLayerProgress\(curLayer,\s*intraRatio\)[\s\S]*wantSubdiv[\s\S]*!cachedLayerMeshes\[curLayer\]\.isSubdivided[\s\S]*buildLayerVolumetricMesh\(curLayer,[\s\S]*true\)/.test(js));
+  /applyLayerProgress\(curLayer,\s*intraRatio\)[\s\S]*wantSubdiv[\s\S]*!cachedLayerMeshes\[curLayer\]\.isSubdivided[\s\S]*buildLayerEntry\(curLayer,[\s\S]*true\)/.test(js)
+  // The dispatcher routes to the volumetric builder (tube off) or the tube
+  // builder (tube on, falls back to ribbon) — either way the rebuild happens.
+  && /function buildLayerEntry\([^)]*\)[\s\S]*buildLayerVolumetricMesh\(layerIdx,/.test(js));
 check('updatePeakSpeedHUD samples packets with step = totalP / 4000',
   /updatePeakSpeedHUD\(\)[\s\S]*Math\.max\(1,\s*Math\.floor\(totalP\s*\/\s*4000\)\)/.test(js));
 

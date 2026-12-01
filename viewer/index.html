@@ -943,7 +943,8 @@
        importmap path (tools/render_equiv.cjs, CLAIM-284). If the bundle is missing,
        run: sh scripts/build-viewer-bundle.sh -->
   <script type="module" src="./viewer_bundle.js"></script>
-  <script src="./main.js?v=252" defer></script>
+  <script src="./tube_shader.js"></script>
+  <script src="./main.js?v=254" defer></script>
   <script src="./wgpu_bridge.js" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
@@ -995,7 +996,7 @@
       <div class="header">
         <h1>🚀 VectraFW Thermal HIL Slicer</h1>
         <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
-        <div class="version">v252</div>
+        <div class="version">v254</div>
       </div>
 
       <div class="content">
@@ -1298,6 +1299,11 @@
               <input type="checkbox" id="chk-volumetric" checked>
               <div class="color-dot" style="background:#50fa7b;"></div>
               <span>Volumetric 3D Beads</span>
+            </label>
+            <label class="toggle-chip" title="Swept-tube renderer: curve-sampled watertight tubes instead of CPU ribbon quads">
+              <input type="checkbox" id="chk-tube-shader">
+              <div class="color-dot" style="background:#00d2ff;"></div>
+              <span>Tube Shader (smooth)</span>
             </label>
             <label class="toggle-chip">
               <input type="checkbox" id="chk-squish-droop" checked>
