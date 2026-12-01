@@ -138,5 +138,22 @@ check('quintic samples bounded (adaptive, not runaway)', gpts.length >= 2 && gpt
     p1.every((p) => p[0] <= H(cx, 0.5) + 0.6) && p2.every((p) => p[0] >= H(cx, 0.5) - 2.5));
 }
 
+// 12. Ring LOD: detail 1 (S=8 chamfer) and 2 (S=6 diamond) seal the same
+// stations (boundary 0, euler 2) at ~1/2 and ~1/3 the indices — the room-
+// view speedup. Same stations, same stitch, only ring density changes.
+{
+  const P3 = [[0, 0, 0.2], [5, 0, 0.2], [4, 3, 0.2]];
+  const t0 = sweepTube(P3, { w2: 0.21, wBot2: 0.172, hEff: 0.19, color: [1, 1, 1], ringDetail: 0 });
+  const t1 = sweepTube(P3, { w2: 0.21, wBot2: 0.172, hEff: 0.19, color: [1, 1, 1], ringDetail: 1 });
+  const t2 = sweepTube(P3, { w2: 0.21, wBot2: 0.172, hEff: 0.19, color: [1, 1, 1], ringDetail: 2 });
+  const a1 = auditTube(t1), a2 = auditTube(t2);
+  check('ring LOD level 1 seals (S=8, boundary 0, euler 2)',
+    t1.ringSize === 8 && a1.boundary === 0 && a1.euler === 2);
+  check('ring LOD level 2 seals (S=6, boundary 0, euler 2)',
+    t2.ringSize === 6 && a2.boundary === 0 && a2.euler === 2);
+  check('ring LOD halves index count (room-view fill-rate win)',
+    t1.indices.length <= t0.indices.length * 0.55 && t2.indices.length <= t0.indices.length * 0.42);
+}
+
 if (failures > 0) { console.error(`--- ${failures} FAILED ---`); process.exit(1); }
 console.log('PASS: tube-shader workflow contract (curve in, smooth hull out)');

@@ -944,7 +944,7 @@
        run: sh scripts/build-viewer-bundle.sh -->
   <script type="module" src="./viewer_bundle.js"></script>
   <script src="./tube_shader.js"></script>
-  <script src="./main.js?v=254" defer></script>
+  <script src="./main.js?v=255" defer></script>
   <script src="./wgpu_bridge.js" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
@@ -996,7 +996,7 @@
       <div class="header">
         <h1>🚀 VectraFW Thermal HIL Slicer</h1>
         <div class="subtitle">Physics-Based Kinodynamics & Live Spline Stream</div>
-        <div class="version">v254</div>
+        <div class="version">v255</div>
       </div>
 
       <div class="content">
@@ -1301,7 +1301,7 @@
               <span>Volumetric 3D Beads</span>
             </label>
             <label class="toggle-chip" title="Swept-tube renderer: curve-sampled watertight tubes instead of CPU ribbon quads">
-              <input type="checkbox" id="chk-tube-shader">
+              <input type="checkbox" id="chk-tube-shader" checked>
               <div class="color-dot" style="background:#00d2ff;"></div>
               <span>Tube Shader (smooth)</span>
             </label>

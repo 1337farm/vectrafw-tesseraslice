@@ -2898,7 +2898,7 @@ function tubeModeEnabled() {
 function buildLayerEntry(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp, ambTemp, subdivide = false) {
   if (tubeModeEnabled()) {
     try {
-      const e = buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp);
+      const e = buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide);
       if (e) return e;
     } catch (_) { /* fall through to the ribbon */ }
   }
@@ -2914,7 +2914,7 @@ function buildLayerEntry(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp
 // sealed or loop-closed ends), and per-move cumulative index counts book the
 // same prefix contract the scrub/probe math reads. Entry shape is identical
 // to buildLayerVolumetricMesh, so drawRange/pick/nozzle code is untouched.
-function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp) {
+function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide = false) {
   if (layerIdx >= parsedLayers.length) return null;
   const moves = getLayerMoves(layerIdx);
   if (!moves || moves.length === 0) return null;
@@ -3037,10 +3037,15 @@ function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp) {
       return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= 0.011;
     })();
     // run dims from the first move (stitch gate guarantees ~uniform widths).
+    // ringDetail follows subdivision: background layers build at L1 (S=8,
+    // ~3x cheaper build + fill); the subdivided top layer builds at L0
+    // (S=16, hero-smooth close-ups). Same stations and stitch — only ring
+    // density changes, so scrub/pick prefix math is untouched.
     const d0 = moves[run.first].__tubeW;
     const tube = sweepTube(pts, {
       w2: d0.w2, wBot2: d0.wBot2, hEff: d0.hEff,
       color: [1, 1, 1], stationColors: stCols, caps: !closedLoop,
+      ringDetail: subdivide ? 0 : 1,
     });
     // Merge with index offset. Per-move attribution from the sweep's ring
     // order: segments emit back-to-back (6*S indices each, S = ring size

@@ -163,8 +163,11 @@ function beadProfile(w, wb, h, cornerSegs = 2) {
   // quads between consecutive ring points, so just push the corner arc
   // samples + edge endpoints with exact normals.
   for (const cn of corners) {
-    for (let i = 0; i <= cornerSegs; i++) {
-      const a = cn.a0 + ((cn.a1 - cn.a0) * i) / cornerSegs;
+    // cornerSegs=0 collapses the arc to its mid-angle chamfer point (exact
+    // single-point chamfer — never a divide-by-zero duplicate pair).
+    const steps = Math.max(1, cornerSegs);
+    for (let i = 0; i <= steps; i++) {
+      const a = (cornerSegs > 0) ? cn.a0 + ((cn.a1 - cn.a0) * i) / cornerSegs : (cn.a0 + cn.a1) / 2;
       const n = snapN([Math.cos(a), 0, Math.sin(a)]);
       pts.push({ n, o: [cn.c[0] + cn.r * Math.cos(a), 0, cn.c[1] + cn.r * Math.sin(a)] });
     }
@@ -219,7 +222,13 @@ function transportFrames(pts) {
 // clamped to 2.5x half-width (same MITER_MAX discipline), beyond which the
 // joint falls back to a butt joint + the caller covers the wedge.
 function sweepTube(pts, opt) {
-  const { w2, wBot2, hEff, color, miterMax = 2.5, cornerSegs = 2, stationColors = null, caps = true } = opt;
+  const { w2, wBot2, hEff, color, miterMax = 2.5, cornerSegs = 2, stationColors = null, caps = true, ringDetail = 0 } = opt;
+  // ringDetail: 0 = full rounded-rect ring (S=16, hero close-ups), 1 =
+  // chamfered ring (S=8: corner arcs collapse to single chamfer points,
+  // flats stay exact), 2 = diamond ring (S=6: outer/inner/top/bottom
+  // extremes only). Lower detail halves GPU fill + build cost per step;
+  // the caller picks per zoom (close = 0, room view = 1+). Silhouette and
+  // caps stay sealed at every level (same stations, same stitch).
   const positions = [], normals = [], colors = [], indices = [];
   const vmap = new Map();
   const q = (v) => Math.round(v * 1e6) / 1e6;
@@ -255,7 +264,30 @@ function sweepTube(pts, opt) {
   const merged = clean;
   if (merged.length < 2) return { positions, normals, colors, indices };
   const { T, N, B } = transportFrames(merged);
-  const prof = beadProfile(w2, wBot2, hEff, cornerSegs);
+  // Detail-selected profile: level 1 collapses the ring to its 8 convex
+  // extremes (top-outer/inner, outer-top/bottom chamfers, bottom-outer/
+  // inner, inner-top/bottom chamfers — S=8, no duplicate points); level 2
+  // keeps cardinal extremes only (S=6). Same station layout and stitch —
+  // only ring density changes.
+  const prof = (() => {
+    if (ringDetail >= 2) return [
+      { n: [0, 0, 1], o: [w2, 0, 0] }, { n: [0, 0, 1], o: [-w2, 0, 0] },
+      { n: [-1, 0, 0], o: [-w2, 0, -hEff * 0.5] }, { n: [0, 0, -1], o: [-wBot2, 0, -hEff] },
+      { n: [0, 0, -1], o: [wBot2, 0, -hEff] }, { n: [1, 0, 0], o: [w2, 0, -hEff * 0.5] }];
+    if (ringDetail >= 1) {
+      const hw = w2, hb = wBot2, hh = hEff;
+      const cr = Math.min(hw - hb, hh * 0.5); // same corner radius as full ring
+      const co = cr * Math.SQRT1_2; // 45deg chamfer point on each corner arc
+      return [
+        { n: [0, 0, 1], o: [hw, 0, 0] }, { n: [0, 0, 1], o: [-hw, 0, 0] },
+        { n: [co, 0, co], o: [hw - cr + co, 0, -cr + co] },
+        { n: [co, 0, -co], o: [hb + co, 0, -hh + cr - co] },
+        { n: [0, 0, -1], o: [-hb, 0, -hh] }, { n: [0, 0, -1], o: [hb, 0, -hh] },
+        { n: [-co, 0, -co], o: [-(hb + co), 0, -hh + cr - co] },
+        { n: [-co, 0, co], o: [-(hw - cr + co), 0, -cr + co] }];
+    }
+    return beadProfile(w2, wBot2, hEff, cornerSegs);
+  })();
   const S = prof.length;
   // ring centers: mitered where the turn is sharp enough to matter.
   // Miter in the turn plane (horizontal for flat layers): intersect the two
