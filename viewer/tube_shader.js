@@ -93,9 +93,31 @@ function sampleMoveToPolyline(move, tol = 0.008) {
     return pts;
   }
   if (move.cx && move.cy && move.cz) {
+    // Pre-sliced curve carry (viewer getLayerMoves 8-way split): the move is
+    // one chord slice [su1,su2] of the parent packet's quintic, already
+    // short (1/8 packet). Emit EXACTLY its two curve endpoints — never
+    // re-subdivide: re-running adaptiveSpans per slice turned every packet
+    // into 8x16 stations (34.5M tris on benchy, phone-GPU death) while the
+    // ribbon renders these same 8 chords. The tube's win over the ribbon
+    // is the JOINERY (mitered interior joints + sealed caps + welded
+    // shared rings), not station density; extra stations only cost fill
+    // rate. Endpoints are evalPoly-exact so sibling joints stay
+    // bit-identical (no seam cracks) and the run-concat dedupe holds.
+    const su1 = (move.su1 !== undefined) ? move.su1 : 0;
+    const su2 = (move.su2 !== undefined) ? move.su2 : 1;
+    if (move.su1 !== undefined || move.su2 !== undefined) {
+      return [
+        [evalPoly(move.cx, su1), evalPoly(move.cy, su1), evalPoly(move.cz, su1)],
+        [evalPoly(move.cx, su2), evalPoly(move.cy, su2), evalPoly(move.cz, su2)],
+      ];
+    }
     const spans = adaptiveSpans(move.cx, move.cy, move.cz, tol);
-    const pts = [[evalPoly(move.cx, 0), evalPoly(move.cy, 0), evalPoly(move.cz, 0)]];
-    for (const [, u1] of spans) pts.push([evalPoly(move.cx, u1), evalPoly(move.cy, u1), evalPoly(move.cz, u1)]);
+    const pts = [];
+    for (const [a, b] of spans) {
+      const u0 = su1 + (su2 - su1) * a, u1 = su1 + (su2 - su1) * b;
+      if (pts.length === 0) pts.push([evalPoly(move.cx, u0), evalPoly(move.cy, u0), evalPoly(move.cz, u0)]);
+      pts.push([evalPoly(move.cx, u1), evalPoly(move.cy, u1), evalPoly(move.cz, u1)]);
+    }
     return pts;
   }
   return [p0, p1];
@@ -197,43 +219,40 @@ function transportFrames(pts) {
 // clamped to 2.5x half-width (same MITER_MAX discipline), beyond which the
 // joint falls back to a butt joint + the caller covers the wedge.
 function sweepTube(pts, opt) {
-  const { w2, wBot2, hEff, color, miterMax = 2.5, cornerSegs = 2 } = opt;
+  const { w2, wBot2, hEff, color, miterMax = 2.5, cornerSegs = 2, stationColors = null, caps = true } = opt;
   const positions = [], normals = [], colors = [], indices = [];
   const vmap = new Map();
   const q = (v) => Math.round(v * 1e6) / 1e6;
-  const eV = (x, y, z, nx, ny, nz) => {
-    const k = q(x) + ',' + q(y) + ',' + q(z) + '|' + q(nx) + ',' + q(ny) + ',' + q(nz);
+  // Per-vertex color: stationColors[i] (a [r,g,b] triple per input point)
+  // overrides the uniform color when present, so one swept run can carry
+  // per-move role colors with hard (unblended) transitions at move joints.
+  const colAt = (i) => (stationColors && stationColors[i]) ? stationColors[i] : color;
+  const eV = (x, y, z, nx, ny, nz, si) => {
+    const c = colAt(si);
+    const k = q(x) + ',' + q(y) + ',' + q(z) + '|' + q(nx) + ',' + q(ny) + ',' + q(nz) + '|' + c[0] + ',' + c[1] + ',' + c[2];
     let id = vmap.get(k);
     if (id === undefined) {
       id = positions.length / 3;
       vmap.set(k, id);
-      positions.push(x, y, z); normals.push(nx, ny, nz); colors.push(color[0], color[1], color[2]);
+      positions.push(x, y, z); normals.push(nx, ny, nz); colors.push(c[0], c[1], c[2]);
     }
     return id;
   };
-  // clean the polyline: drop zero-length steps (degenerate joints emit NaN)
-  // AND merge micro-segments (< 10% of half-width): a spike shorter than the
-  // miter offset would fold the miter inside out (non-manifold fins). The
-  // dropped zigzag is sub-visual; the joint is treated as straight-through.
-  // Real slicer paths only put sharp joints at move boundaries (full-length
-  // moves), so this fires on numerical noise, never on real corners.
+  // clean the polyline: drop zero-length steps (degenerate joints emit NaN).
+  // The micro-segment merger is INTENTIONALLY absent: joining across a
+  // sub-minSeg joint moves a ring off its input station, and the caller's
+  // per-move attribution (segment t -> owner[t+1]) assumes ring i sits at
+  // station i. A merger that rewrites ring positions without rewriting the
+  // caller's owner[] shifts every downstream segment onto the wrong move
+  // (tip lagged the nozzle millimeters — caught by
+  // tube_correspondence_probe.js on benchy L1/L2). Sub-minSeg zigzag is
+  // sub-visual; miters on such joints are clamped/fallback anyway.
   const clean = [pts[0]];
   for (let i = 1; i < pts.length; i++) {
     const p = pts[i], l = clean[clean.length - 1];
     if (Math.hypot(p[0] - l[0], p[1] - l[1], p[2] - l[2]) > 1e-9) clean.push(p);
   }
-  const minSeg = Math.max(1e-9, w2 * 0.1);
-  const merged = [clean[0]];
-  for (let i = 1; i < clean.length; i++) {
-    const p = clean[i], l = merged[merged.length - 1];
-    const d = Math.hypot(p[0] - l[0], p[1] - l[1], p[2] - l[2]);
-    if (d < minSeg && merged.length > 1 && i < clean.length - 1) {
-      // spike: skip the joint point, join across it (chamfer the zigzag)
-      merged[merged.length - 1] = [(l[0] + p[0]) / 2, (l[1] + p[1]) / 2, (l[2] + p[2]) / 2];
-    } else {
-      merged.push(p);
-    }
-  }
+  const merged = clean;
   if (merged.length < 2) return { positions, normals, colors, indices };
   const { T, N, B } = transportFrames(merged);
   const prof = beadProfile(w2, wBot2, hEff, cornerSegs);
@@ -291,6 +310,13 @@ function sweepTube(pts, opt) {
     mitered[i] = true;
   }
   // emit rings
+  // RING LAYOUT (attribution contract — read before touching): ring i is
+  // centered at merged[i] (mitered only when the miter solver wins; the
+  // default is the raw input point, so segment i in the index buffer spans
+  // stations i -> i+1 and the caller attributes it to owner[i+1]). Turning
+  // this into a butt-joint (rings at edge midpoints) shifts every segment
+  // by half a station and breaks scrub correspondence (tip lags nozzle a
+  // full move on long skin — caught by tube_correspondence_probe.js).
   const ringIds = [];
   for (let i = 0; i < merged.length; i++) {
     const ids = [];
@@ -321,7 +347,7 @@ function sweepTube(pts, opt) {
       // (profile is planar: n = (n_plane * N) + n_z * Z)
       let gx = Nx * pr.n[0], gy = Ny * pr.n[0], gz = pr.n[2];
       const gl = Math.hypot(gx, gy, gz) || 1;
-      ids.push(eV(px, py, pz, gx / gl, gy / gl, gz / gl));
+      ids.push(eV(px, py, pz, gx / gl, gy / gl, gz / gl, i));
       void nnx; void nnz; void nny; void Bx; void By; void Bz; void Tz; void inX;
     }
     ringIds.push(ids);
@@ -334,7 +360,10 @@ function sweepTube(pts, opt) {
       indices.push(A[s], Bp[s], Bp[s2], A[s], Bp[s2], A[s2]);
     }
   }
-  // sealed end caps: triangle fans over each open end (center + rim)
+  // sealed end caps: triangle fans over each open end (center + rim).
+  // Skipped when caps:false — the caller closes the loop itself (coincident
+  // welded rings seal it with no double-cap z-fight).
+  if (caps) {
   for (const [ri, flip] of [[0, true], [ringIds.length - 1, false]]) {
     const R = ringIds[ri];
     // cap center: ring centroid, normal = -/+ tangent
@@ -343,14 +372,15 @@ function sweepTube(pts, opt) {
     cx /= R.length; cy /= R.length; cz /= R.length;
     const [Tx, Ty, Tz] = T[ri === 0 ? 0 : T.length - 1];
     const sgn = flip ? -1 : 1;
-    const hub = eV(cx, cy, cz, sgn * Tx, sgn * Ty, sgn * Tz);
+    const hub = eV(cx, cy, cz, sgn * Tx, sgn * Ty, sgn * Tz, ri === 0 ? 0 : merged.length - 1);
     for (let s = 0; s < S; s++) {
       const s2 = (s + 1) % S;
       if (!flip) indices.push(hub, R[s], R[s2]);
       else indices.push(hub, R[s2], R[s]);
     }
   }
-  return { positions, normals, colors, indices };
+  }
+  return { positions, normals, colors, indices, ringSize: S };
 }
 
 // Watertight audit: every directed edge must have exactly one reverse twin
@@ -360,7 +390,12 @@ function sweepTube(pts, opt) {
 // anything finer would miss real welds.
 function auditTube(geom) {
   const { positions, indices } = geom;
-  const key = (i) => positions[3 * i].toFixed(3) + ',' + positions[3 * i + 1].toFixed(3) + ',' + positions[3 * i + 2].toFixed(3);
+  // 1µm quantum: the sweep welds sub-micron float dust (Horner/miter last-
+  // bit noise) into shared verts by full-float key; positions that differ
+  // only below the quantum are the SAME vertex for manifold purposes.
+  // toFixed(3) (1 mm!) fused genuinely distinct hairpin walls and reported
+  // false non-manifolds. Quantum matches the sweep's weld discipline.
+  const key = (i) => Math.round(positions[3 * i] * 1e6) + ',' + Math.round(positions[3 * i + 1] * 1e6) + ',' + Math.round(positions[3 * i + 2] * 1e6);
   const counts = new Map();
   for (let t = 0; t < indices.length; t += 3) {
     const vs = [key(indices[t]), key(indices[t + 1]), key(indices[t + 2])];

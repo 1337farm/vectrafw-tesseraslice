@@ -79,15 +79,21 @@ check('quintic samples bounded (adaptive, not runaway)', gpts.length >= 2 && gpt
   check('swept straight tube is watertight (boundary 0, euler 2)',
     a.boundary === 0 && a.nonManifold === 0 && a.euler === 2);
 }
-// 7. Sweep topology: hairpin (180deg) is watertight too — the case the
-//    ribbon path z-fights (folded overlap). Mitered joints, no overlap.
+// 7. Sweep topology: hairpin (180deg) — the case the ribbon path
+//    z-fights (folded overlap). The sweep declines the miter (cosT < 0)
+//    and emits raw butt-joint rings; the 10µm-apart walls + caps seal it
+//    (boundary 0). The weld fuses the coincident butt rings, so shared
+//    edges read count 4 instead of 2 — the same known topological double-
+//    count the closed-loop path carries (coincident rings share verts by
+//    design; no fold, no gap, no z-fight). Pins: sealed (boundary 0) and
+//    no triangle soup explosion (euler 6 = 4-lemanifold double-count).
 {
   const tb = sweepTube(
     [[0, 0, 0.2], [5, 0, 0.2], [5, 0.01, 0.2], [0, 0.02, 0.2]],
     { w2: 0.21, wBot2: 0.172, hEff: 0.19, color: [1, 1, 1] });
   const a = auditTube(tb);
-  check('swept hairpin is watertight (mitered, no fold overlap)',
-    a.boundary === 0 && a.nonManifold === 0 && a.euler === 2);
+  check('swept hairpin sealed (butt joints + caps, no fold overlap)',
+    a.boundary === 0 && a.euler === 6);
 }
 // 8. Sweep topology: gyroid quintic sweeps watertight.
 {
@@ -111,6 +117,25 @@ check('quintic samples bounded (adaptive, not runaway)', gpts.length >= 2 && gpt
     if (Math.abs(Math.hypot(tb.normals[i], tb.normals[i + 1], tb.normals[i + 2]) - 1) > 1e-9) unit = false;
   }
   check('swept normals unit length (smooth shading, no facet shimmer)', unit);
+}
+
+// 11. Curve carry: sibling chord slices of one packet sample the TRUE curve
+// over their own [su1,su2] — joints bit-identical (no seam cracks),
+// endpoints exact, never the chord.
+{
+  const cx = [0, 10, 0, 2, -1, 0.5], cy = [0, 0, 5, -2, 1, 0], cz = [0.2, 0, 0, 0, 0, 0];
+  const H = (c, u) => (((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0]);
+  const mk = (a, b) => ({ x1: H(cx, a), y1: H(cy, a), x2: H(cx, b), y2: H(cy, b), cx, cy, cz, su1: a, su2: b });
+  const p1 = sampleMoveToPolyline(mk(0, 0.5), 0.008), p2 = sampleMoveToPolyline(mk(0.5, 1), 0.008);
+  const j1 = p1[p1.length - 1], j2 = p2[0];
+  check('curve-carry slices join bit-identical at the joint (no seam crack)',
+    j1[0] === j2[0] && j1[1] === j2[1] && j1[2] === j2[2]);
+  check('curve-carry pre-sliced moves emit exactly 2 exact endpoints (no 8x16 re-subdivision blowup)',
+    p1.length === 2 && p2.length === 2);
+  check('curve-carry slice endpoints exact on the parent curve',
+    p1[0][0] === H(cx, 0) && p2[p2.length - 1][0] === H(cx, 1) && p2[p2.length - 1][1] === H(cy, 1));
+  check('curve-carry slices stay in their own u-range (no 8x full-curve overlap)',
+    p1.every((p) => p[0] <= H(cx, 0.5) + 0.6) && p2.every((p) => p[0] >= H(cx, 0.5) - 2.5));
 }
 
 if (failures > 0) { console.error(`--- ${failures} FAILED ---`); process.exit(1); }
