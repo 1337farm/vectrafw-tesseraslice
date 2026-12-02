@@ -2652,4 +2652,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 6fec64a1af0b79eff1b4bba708009afc9fba4b60 (6fec64a)
 **Verified**: true
 
+### VERIFICATION: CLAIM-975 on 2026-12-02
+**Note**: Measured timings, replacing the estimate in the previous addendum (this host has no /usr/bin/time, so these are the shell's time keyword): fixtures_source_digest 0.345 s and 0.347 s; the whole fast pin pass with fingerprinting 0m1.579s s and 0m1.489s s for cube + overhang, i.e. roughly 1 s of fingerprinting and 1 s of slicing. Network-free, no build. The digest reads about 90 files under crates/ plus the two Cargo files, so it scales with crate count rather than with a manual list. | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: 6fec64a1af0b79eff1b4bba708009afc9fba4b60 (6fec64a)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
