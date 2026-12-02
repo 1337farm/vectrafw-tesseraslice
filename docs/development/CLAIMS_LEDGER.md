@@ -2559,4 +2559,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 1faa6eddfb27777b6e2882388ccda6f359e16bf0 (1faa6ed)
 **Verified**: true
 
+### CLAIM-968: test(docs): read the benchy pin from the probe; audit the dragon and overhang fixture md5 quotes
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/check_benchy_md5.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
