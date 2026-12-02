@@ -209,6 +209,34 @@ fn append_before_marker(path: &Path, block: &str) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
+// A `#### CORRECTION:` block is the append-only way to resolve a defect in an
+// older entry: the entry is never rewritten, so a defect that cannot be fixed
+// in place — a duplicate ID from a historical collision, an addendum heading
+// that carries its date inside the heading instead of a **Date** line — is
+// named by a correction that says which defect it resolves. Entries and
+// addenda are `### ` headings, so corrections stay invisible to parse_ledger
+// and to JSONL import. A correction block may only use field names the entry
+// parser does not read (`**Corrects**`, `**Resolves**`, `**Corrected-on**`): a
+// `**Date**` or `**Status**` line there would be absorbed by the entry above.
+fn parse_corrections(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut target = String::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with("#### CORRECTION:") || l.starts_with("### ") {
+            target.clear();
+        } else if let Some(v) = l.strip_prefix("**Corrects**:") {
+            target = v.trim().to_string();
+        } else if let Some(v) = l.strip_prefix("**Resolves**:") {
+            let kind = v.trim().to_lowercase();
+            if !target.is_empty() && !kind.is_empty() {
+                out.push((target.clone(), kind));
+            }
+        }
+    }
+    out
+}
+
 fn append_claim(path: &Path, claim: &Claim) -> std::io::Result<()> {
     let mut block = String::new();
     block.push_str(&format!("### {}: {}\n", claim.id, claim.title));
@@ -845,6 +873,58 @@ fn run() {
             }
             println!("Appended verification for {}", id);
         }
+        "correct" => {
+            if args.len() < 3 {
+                eprintln!("Usage: claims_cli correct <TARGET> --date DATE --resolves duplicate|date [--note NOTE]");
+                return;
+            }
+            let target = args[2].trim().to_string();
+            let date = parse_kv(&args[3..], "--date").unwrap_or_default();
+            let kind = parse_kv(&args[3..], "--resolves")
+                .unwrap_or_default()
+                .to_lowercase();
+            let note = parse_kv(&args[3..], "--note").unwrap_or_default();
+            if date.is_empty() || kind.is_empty() {
+                eprintln!("Usage: claims_cli correct <TARGET> --date DATE --resolves duplicate|date [--note NOTE]");
+                std::process::exit(1);
+            }
+            if kind != "duplicate" && kind != "date" {
+                eprintln!("--resolves must be 'duplicate' or 'date'");
+                std::process::exit(1);
+            }
+            // Refuse to correct something that is not in the ledger: a typo
+            // would silently resolve nothing and leave the defect in place.
+            let text = std::fs::read_to_string(&ledger_path).unwrap_or_default();
+            let known = text.lines().any(|l| match l.strip_prefix("### ") {
+                Some(subject) => {
+                    let subject = subject.trim();
+                    subject == target
+                        || subject.starts_with(&format!("{}:", target))
+                        || subject.starts_with(&format!("{} ", target))
+                }
+                None => false,
+            });
+            if !known {
+                eprintln!(
+                    "No ledger heading matches '{}' — refusing to correct an unknown target",
+                    target
+                );
+                std::process::exit(1);
+            }
+            let mut block = String::new();
+            block.push_str(&format!("#### CORRECTION: {} on {}\n", target, date));
+            block.push_str(&format!("**Corrects**: {}\n", target));
+            block.push_str(&format!("**Resolves**: {}\n", kind));
+            block.push_str(&format!("**Corrected-on**: {}\n", date));
+            if !note.is_empty() {
+                block.push_str(&format!("**Note**: {}\n", note));
+            }
+            if let Err(e) = append_before_marker(&ledger_path, &block) {
+                eprintln!("Failed to append: {}", e);
+                return;
+            }
+            println!("Appended correction for {} ({})", target, kind);
+        }
         "jimport" => {
             if args.len() < 3 {
                 eprintln!("Usage: claims jimport <ledger.md> [more.md ...]");
@@ -1216,6 +1296,12 @@ fn run() {
                     }
                 }
                 "check" => {
+                    // Historical defects are not rewritten in place: a
+                    // `#### CORRECTION:` block names the defect it resolves and
+                    // check accepts exactly what is named. Unresolved defects
+                    // still fail, so the tolerance cannot go stale silently.
+                    let mut bad_dates: Vec<(String, String)> = Vec::new();
+                    let mut dupes: Vec<String> = Vec::new();
                     let mut ok = true;
                     let mut seen = std::collections::HashSet::new();
                     for c in &claims {
@@ -1228,11 +1314,31 @@ fn run() {
                             ok = false;
                         }
                         if c.date.len() != 10 || !c.date.contains('-') {
-                            eprintln!("Bad date {} for {}", c.date, c.id);
-                            ok = false;
+                            bad_dates.push((c.id.clone(), c.date.clone()));
                         }
                         if !seen.insert(c.id.clone()) {
-                            eprintln!("Duplicate ID {}", c.id);
+                            dupes.push(c.id.clone());
+                        }
+                    }
+                    let raw = std::fs::read_to_string(&ledger_path).unwrap_or_default();
+                    let corrections = parse_corrections(&raw);
+                    let corrected = |id: &str, kind: &str| {
+                        corrections.iter().any(|(t, k)| t == id && k == kind)
+                    };
+                    let mut resolved = 0usize;
+                    for (id, date) in &bad_dates {
+                        if corrected(id, "date") {
+                            resolved += 1;
+                        } else {
+                            eprintln!("Bad date {} for {}", date, id);
+                            ok = false;
+                        }
+                    }
+                    for id in &dupes {
+                        if corrected(id, "duplicate") {
+                            resolved += 1;
+                        } else {
+                            eprintln!("Duplicate ID {}", id);
                             ok = false;
                         }
                     }
@@ -1288,7 +1394,15 @@ fn run() {
                         }
                     }
                     if ok {
-                        println!("Ledger integrity OK: {} claims", claims.len());
+                        if resolved > 0 {
+                            println!(
+                                "Ledger integrity OK: {} claims ({} defect(s) resolved by appended corrections)",
+                                claims.len(),
+                                resolved
+                            );
+                        } else {
+                            println!("Ledger integrity OK: {} claims", claims.len());
+                        }
                     } else {
                         std::process::exit(1);
                     }

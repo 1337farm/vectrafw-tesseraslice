@@ -75,11 +75,27 @@ claims <command> [options]
   ./claims_cli verify CLAIM-999 --date 2026-11-06 --note 'Tests pass, gate green'
   ```
 
+* `correct <TARGET> --date DATE --resolves duplicate|date [--note NOTE]`
+  Append a `#### CORRECTION:` block that resolves a defect in an older entry
+  without rewriting it. `TARGET` is a claim ID (`CLAIM-293`) or a full heading
+  subject (`CLAIM-317 VERIFIED addendum (2026-11-15)`); a target with no
+  matching heading is refused (exit 1), so a typo cannot silently correct
+  nothing. `--resolves duplicate` accepts a repeated ID, `--resolves date`
+  accepts an entry whose date is carried in its heading. `check` credits
+  exactly what a correction names; anything unnamed still fails.
+
+  ```bash
+  ./claims_cli correct CLAIM-293 --date 2026-12-02 --resolves duplicate \
+    --note 'two different claims collided on this ID in a merge'
+  ```
+
 * `check [--strict]`
   Validate ledger integrity: duplicate claim IDs, entries missing a
   `**Status**` line, and the `*End of Claims Ledger` marker (missing is always
-  fatal; drifted off EOF is a warning, fatal with `--strict`). Exits non-zero
-  on failure. Run this after any append.
+  fatal; drifted off EOF is a warning, fatal with `--strict`). A duplicate ID
+  or a dateless entry that an appended `#### CORRECTION:` names is reported as
+  resolved rather than failed. Exits non-zero on failure. Run this after any
+  append.
 
   ```bash
   ./claims_cli check
@@ -129,6 +145,11 @@ Both appending commands (`add`, `verify`) write immediately **before** the
 marker that has already drifted below later entries is moved back to EOF, so
 earlier appends that landed underneath it are repaired rather than lost. A
 ledger with no marker keeps the historical append-at-EOF shape.
+
+Corrections are `#### CORRECTION:` headings: four hashes keep them out of the
+entry parser and out of JSONL import, and their fields use names the parser
+does not read (`**Corrects**`, `**Resolves**`, `**Corrected-on**`), so a
+correction can never overwrite the date, status or files of the entry above it.
 
 ## JSONL chain store (`claims/claims.jsonl`)
 

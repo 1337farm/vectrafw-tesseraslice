@@ -399,6 +399,72 @@ case "$out" in
   *) ok "check no longer warns about marker drift" ;;
 esac
 
+echo "--- corrections clear historical defects without editing entries ---"
+fix="$TMP/corrections.md"
+cat > "$fix" <<'MD'
+# L
+
+### CLAIM-001: seed
+**Status**: VERIFIED
+**Date**: 2026-11-14
+
+### CLAIM-002: first use of the ID
+**Status**: CLAIMED
+**Date**: 2026-11-20
+
+### CLAIM-002: collided second use
+**Status**: CLAIMED
+**Date**: 2026-11-20
+
+### CLAIM-003 VERIFIED addendum (2026-11-20): legacy heading shape
+**Status**: VERIFIED
+
+*End of Claims Ledger - Append new claims sequentially.*
+MD
+out="$(CLAIMS_LEDGER="$fix" "$real_cli" check 2>&1)"; rc=$?
+expect_rc 1 "$rc" "a duplicate ID and a dateless legacy heading fail check"
+case "$out" in
+  *"Duplicate ID CLAIM-002"*) ok "check names the duplicate ID" ;;
+  *) bad "check did not name the duplicate ID" ;;
+esac
+case "$out" in
+  *"Bad date  for CLAIM-003 VERIFIED addendum (2026-11-20)"*) ok "check names the dateless legacy heading" ;;
+  *) bad "check did not name the dateless legacy heading" ;;
+esac
+CLAIMS_LEDGER="$fix" "$real_cli" correct CLAIM-999 --date 2026-12-02 --resolves date > /dev/null 2>&1; rc=$?
+expect_rc 1 "$rc" "correct refuses a target that has no heading"
+CLAIMS_LEDGER="$fix" "$real_cli" correct CLAIM-002 --date 2026-12-02 --resolves bogus > /dev/null 2>&1; rc=$?
+expect_rc 1 "$rc" "correct refuses an unknown --resolves kind"
+claims_before="$(CLAIMS_LEDGER="$fix" "$real_cli" list | grep -c '^CLAIM-')"
+CLAIMS_LEDGER="$fix" "$real_cli" correct CLAIM-002 --date 2026-12-02 --resolves duplicate --note "historical collision" > /dev/null \
+  || bad "correct failed on a duplicate ID"
+CLAIMS_LEDGER="$fix" "$real_cli" correct "CLAIM-003 VERIFIED addendum (2026-11-20)" --date 2026-12-02 --resolves date --note "date lives in the heading" > /dev/null \
+  || bad "correct failed on a legacy heading"
+out="$(CLAIMS_LEDGER="$fix" "$real_cli" check 2>&1)"; rc=$?
+expect_rc 0 "$rc" "check passes once both defects are resolved by corrections"
+case "$out" in
+  *"2 defect(s) resolved"*) ok "both corrections are credited, not silently ignored" ;;
+  *) bad "check did not credit the corrections: $out" ;;
+esac
+if [ "$(CLAIMS_LEDGER="$fix" "$real_cli" list | grep -c '^CLAIM-')" = "$claims_before" ]; then
+  ok "a correction adds no claim to the ledger"
+else
+  bad "a correction changed the parsed claim list"
+fi
+if [ "$(grep -n '^#### CORRECTION: CLAIM-002' "$fix" | cut -d: -f1)" -lt "$(grep -n '^\*End of Claims Ledger' "$fix" | cut -d: -f1)" ]; then
+  ok "corrections land above the end marker"
+else
+  bad "corrections landed below the end marker"
+fi
+if [ -z "$(CLAIMS_LEDGER="$fix" "$real_cli" show "CLAIM-003 VERIFIED addendum (2026-11-20)" | sed -n 's/^Date: //p')" ]; then
+  ok "the correction's date is not absorbed into the entry above it"
+else
+  bad "the correction's date leaked into the previously dateless entry"
+fi
+printf '\n### CLAIM-004: still no date\n**Status**: CLAIMED\n' >> "$fix"
+out="$(CLAIMS_LEDGER="$fix" "$real_cli" check 2>&1)"; rc=$?
+expect_rc 1 "$rc" "an uncorrected defect still fails check"
+
 echo "--- default git mode still pushes ---"
 git -C "$REPO" remote set-url origin "$BARE"
 git -C "$REPO" reset -q --hard origin/main
