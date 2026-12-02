@@ -2489,4 +2489,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### VERIFICATION: CLAIM-962 on 2026-12-02
+**Note**: Status is now derived, not read literally. The ledger is append-only, so `record` never rewrites an entry and its **Status** line says CLAIMED forever: `stale 3` listed 128 claims, of which 105 were already VERIFIED in the JSONL mirror. parse_ledger now upgrades CLAIMED from the three addendum forms (`### VERIFICATION:` — what verify/record write, the older `#### VERIFICATION:`, and a legacy `CLAIM-xxx VERIFIED addendum` heading) and reads each block verdict: PENDING keeps the claim open, RELEASED marks it SUPERSEDED. Only CLAIMED is upgraded, so an explicit status is never rewritten. Effect on the shipped ledger: stale 128 -> 8 (6 blocked with named triggers, 2 genuinely in progress), and prospect --files now contests open ground only. Two bugs the change surfaced in itself: a PENDING record shares the VERIFICATION heading (would have flipped every blocked claim to VERIFIED), and release shares it too (would have reported released ground as VERIFIED) — both are pinned in the suite, which also gained the narrow stale assertion. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (148 passed, 0 failed)
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
