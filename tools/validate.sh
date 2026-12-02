@@ -18,6 +18,15 @@ fi
 echo "[validate] python compile checks"
 python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
 
+echo "[validate] claim tooling self-tests (tools/test_claim_sh.sh)"
+# Hermetic (throwaway repo, no network by default); guards the credential-less
+# workflow in docs/CLAIM_PROTOCOL.md so a claim.sh regression cannot ship.
+if command -v bash >/dev/null 2>&1; then
+  bash tools/test_claim_sh.sh
+else
+  echo "  SKIP: bash not available on this host" >&2
+fi
+
 echo "[validate] viewer unit tests"
 for t in viewer/tests/*.js; do
   echo "  - $t"

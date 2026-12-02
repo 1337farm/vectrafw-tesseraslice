@@ -47,6 +47,7 @@ tools/npm-cache/
 tools/chromium-libs/
 tools/prusaslicer/
 tools/wasm-bindgen/
+tools/rust/
 
 
 tools/.watch-state
