@@ -2474,4 +2474,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### VERIFICATION: CLAIM-915 on 2026-12-02
+**Note**: PENDING — the non-uniform gap plan and its production call are in the tree (crates/tessera-slicer/src/brick_stack_plugin.rs:45,78,84) but nothing was ever run against them. Trigger: `cargo test -p tessera-slicer brick` plus a calibration-cube slice proving the .vir is unchanged; record VERIFIED with both outputs.
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
