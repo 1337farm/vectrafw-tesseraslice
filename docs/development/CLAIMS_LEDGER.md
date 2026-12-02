@@ -2368,4 +2368,22 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/claims_cli.rs,tools/test_claim_sh.sh,docs/CLAIMS_CLI.md,docs/development/CLAIMS_LEDGER.md
 
+#### CORRECTION: CLAIM-293 on 2026-12-02
+**Corrects**: CLAIM-293
+**Resolves**: duplicate
+**Corrected-on**: 2026-12-02
+**Note**: Two different claims were issued this ID: "perf artifact -> regression gate" (entry of 2026-11-13) and "contract-bridge round 2", which the CLAIM-304 record says was renumbered to CLAIM-304 after the PR #46 / master collision. Both entries stay as written; check accepts the repeat because it is named here.
+
+#### CORRECTION: CLAIM-317 VERIFIED addendum (2026-11-15) on 2026-12-02
+**Corrects**: CLAIM-317 VERIFIED addendum (2026-11-15)
+**Resolves**: date
+**Corrected-on**: 2026-12-02
+**Note**: The addendum heading carries its date ("on 2026-11-15"), the pre-2026-12 addendum form; the block has no separate **Date** line by design, so check accepts the heading as the date of record.
+
+#### CORRECTION: CLAIM-332 VERIFIED addendum (2026-11-16) on 2026-12-02
+**Corrects**: CLAIM-332 VERIFIED addendum (2026-11-16)
+**Resolves**: date
+**Corrected-on**: 2026-12-02
+**Note**: Same legacy addendum form as CLAIM-317: the date is in the heading ("on 2026-11-16") and no **Date** line exists; accepted here rather than rewritten.
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
