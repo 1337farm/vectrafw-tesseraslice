@@ -66,7 +66,10 @@ triage notes — follows the **exact same ritual**:
 1. Fetch the newest upstream registry (never append onto a stale copy).
 2. Append the addendum beneath your claim (`tools/claims_cli verify` or
    `tools/claim.sh record`) — the registry is append-only, existing entries
-   are never modified.
+   are never modified. `record` refuses to stamp `VERIFIED` without evidence:
+   pass `--gate "<command>"` (run, must exit 0, its command line and exit code
+   land in the addendum) or `--pending` (no gates yet — the claim stays
+   `CLAIMED`).
 3. Commit and push, resolving conflicts or operational failures iteratively
    until the push is clean and verified.
 
@@ -75,7 +78,8 @@ finding is ore still sitting in the sluice — nobody downstream can see it,
 and the next prospector will re-dig the same ground.
 
 ```bash
-tools/claim.sh record CLAIM-308 --note "Fast gate green: 471/0; audit OW=ok; exit 0"
+tools/claim.sh record CLAIM-308 --note "Fast gate green; audit OW=ok" \
+  --gate "cargo test -p tessera-slicer"
 ```
 
 ## 3. Why the ritual is strict — failure modes it prevents
@@ -128,14 +132,74 @@ prospect (fetch + scan TODO backlog)
 
 | Command | Ritual automated | Exit codes |
 | --- | --- | --- |
-| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A]` | fetch → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 2 yielded, 3 sync failure |
-| `claim.sh record <ID> --note "..."` (alias `assay`) | fetch → append addendum → commit → push loop | 0 ok, 1 write failure, 3 sync failure |
-| `claim.sh prospect` | next free claim ID + tail of open ground (CLAIMED/BROKEN) | 0 |
+| `claim.sh stake <ID> "<TITLE>" [--files f1,f2] [--author A] [--json]` | fetch → registry verification → unclaimed check → append (ledger + JSONL chain store) → commit → push loop with registry-conflict auto-resolution → yield on competitor | 0 ok, 1 guard/integrity error, 2 yielded, 3 sync failure, 4 committed locally / push pending |
+| `claim.sh record <ID> --note "..." (--gate "<cmd>" ... \| --pending) [--date YYYY-MM-DD] [--force] [--json]` (alias `assay`) | fetch → registry verification → fast repo gate → evidence capture → append addendum → commit → push loop | 0 ok, 1 evidenceless/integrity/gate refusal, 2 yielded, 3 sync failure, 4 committed locally / push pending |
+| `claim.sh release <ID> --reason "..." [--date YYYY-MM-DD] [--json]` | fetch → registry verification → RELEASED addendum + SUPERSEDED status → commit → push loop | 0 ok, 1 guard/integrity error, 3 sync failure, 4 committed locally / push pending |
+| `claim.sh prospect [--files a,b] [--json]` | next free claim ID + tail of open ground (CLAIMED/BROKEN) + stale-claim summary, and with `--files` the contested ground | 0 ok, 5 CONTESTED |
 
-Every stake/record also appends to the hash-chained JSONL mirror
+Exit codes: `exit 0` ok, `exit 1` usage/env/guard/gate/integrity error,
+`exit 2` YIELDED (claim jumped — prospect again), `exit 3` unrecoverable sync
+failure, `exit 4` committed locally / push pending (`CLAIM_PUSH_MODE=none`, or
+the remote refused credentials), `exit 5` CONTESTED (`prospect --files`).
+
+Every stake/record/release also appends to the hash-chained JSONL mirror
 `claims/claims.jsonl` (per-claim revision chains, verified on every write — see
 docs/CLAIMS_CLI.md, “JSONL chain store”); both files are registry files, so a
 rebase conflict in either is resolved upstream-wins + re-append.
+
+**Staleness guard (both modes).** The registry is *verified* when the fetch of
+`origin/<branch>` succeeds, or when `CLAIM_UPSTREAM_REF` names the upstream
+commit you fetched with your managed transport (the credential-less cloud
+workflow passes `FETCH_HEAD`). A failed fetch in **either** mode — `git` or
+`CLAIM_PUSH_MODE=none` — refuses the append with `exit 1`: findings never land
+on an unverified ledger, and nothing is written. A successful unauthenticated
+fetch in `CLAIM_PUSH_MODE=none` counts as verified too, and a stake
+additionally YIELDs (`exit 2`) when the verified registry already holds the ID.
+
+**Evidence is mandatory.** `record` refuses (`exit 1`) unless it is handed at
+least one `--gate "<command>"` or `--pending`. Each `--gate` command is run,
+must exit 0, and its command line, exit code and output tail are embedded in
+the addendum; a red command records nothing. `--pending` is the explicit “no
+gates yet” path: the addendum is prefixed `PENDING` and the claim stays
+`CLAIMED`, never `VERIFIED`. This is the *no fool's gold* rule made mechanical.
+
+**Addendum provenance and idempotence.** Every guarded addendum carries
+`**Verified-against**: <ref> (<sha>)`, so the audit trail states which upstream
+commit the guard accepted. A byte-identical repeat of the claim's last
+addendum is refused (`exit 1`) unless `--force`, and recording against an
+already-`VERIFIED` claim warns unless `--force`.
+
+**Pre-append integrity and locking.** Before anything is written the JSONL
+hash chain is verified (a corrupt chain is `exit 1`, nothing appended), an ID
+that resolves to more than one entry heading is refused, and both stores are
+snapshotted so a failed append restores them — a half-written registry cannot
+ship. Appends take a per-clone lock (`<git-dir>/claims.lock`, via `flock`) so
+parallel agents sharing one checkout cannot interleave registry writes;
+`CLAIM_LOCK=off` disables it on hosts without `flock`.
+
+**Fast gate before recording.** When the repo ships `tools/validate.sh`,
+`record` runs `sh tools/validate.sh --fast` before committing; a red gate means
+the findings are not recorded. `CLAIM_GATE=off` skips it deliberately.
+
+**Hand-back, contest, JSON.** `release <ID> --reason "..."` appends a
+`RELEASED` addendum and sets the claim `SUPERSEDED`, handing abandoned ground
+back to the goldfield under the same guard, lock and exit rules. `prospect`
+also prints a stale-claim summary (`claims_cli stale 3`), and with
+`--files a,b` lists open `CLAIMED` claims whose `**Files**` intersect —
+exiting **5 (CONTESTED)** when any do, the preflight against claim jumping.
+`--json` on `stake`, `record`, `release` and `prospect` prints one
+machine-readable object on stdout; human prose stays on stderr.
+
+**Environment.** `CLAIM_SYNC_ATTEMPTS` (default 20) bounds the push/rebase
+loop; `CLAIM_PUSH_MODE=git|none` picks the transport (`none` commits locally
+and exits 4 for an authenticated transport to push — missing credentials in
+`git` mode also exit 4 instead of retrying); `CLAIM_UPSTREAM_REF=<ref>` names
+the upstream commit the guard accepts when the fetch failed; `CLAIM_GATE=off`
+skips the fast repo gate; `CLAIM_LOCK=off` skips the per-clone lock.
+
+The authoritative surface is `claim.sh help` plus this file
+(`docs/CLAIM_PROTOCOL.md`); the drift check in `tools/test_claim_sh.sh` fails
+when the two disagree about a command, an exit code or an environment variable.
 
 The push loop (`CLAIM_SYNC_ATTEMPTS`, default 20) fetches, rebases, resolves
 registry conflicts (ledger and JSONL store) by letting the upstream version

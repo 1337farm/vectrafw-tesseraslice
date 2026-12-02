@@ -1,40 +1,134 @@
 #!/bin/sh
 # Mandatory automated validation phase — runs on every finalized update
 # (installed as .git/hooks/pre-push by tools/install.sh; also runnable by hand).
-# Fully automated: static checks + viewer unit tests + headless browser smoke
-# (phone portrait + tablet landscape; pass/fail from runtime error logs only,
-# no screenshots/pixel analysis). Fast: no slicing unless SMOKE_WITH_SLICE=1.
+#
+# Two tiers, same steps where they overlap:
+#   --full (default)  py_compile + claim tooling self-tests + viewer unit tests
+#                     + hil refs test + print_guardian audit + differential
+#                     oracle + headless browser smoke (phone portrait + tablet
+#                     landscape; pass/fail from runtime error logs only, no
+#                     screenshots/pixel analysis).
+#   --fast            py_compile + claim tooling self-tests + viewer unit tests
+#                     only: no browser, no rustc audit builds, no smoke. On a
+#                     credential-less cloud host a missing tool is an explicit
+#                     SKIP line, not a failure, so `tools/claim.sh record` can
+#                     run the meaningful part of the gate anywhere.
+# Fast: no slicing unless SMOKE_WITH_SLICE=1.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-# Repo-local Node 22 (tools/node): system node on some hosts is ancient
-# (v12) and cannot parse the pinned playwright (??= operator). Prepend
-# unconditionally — repo-local is authoritative for all gates.
+
+usage() {
+  cat <<'EOF'
+usage: sh tools/validate.sh [--fast|--full|--help]
+
+  --full   (default) every step: py_compile, claim tooling self-tests, viewer
+           unit tests, hil refs test, print_guardian audit, differential
+           oracle, headless smoke.
+  --fast   py_compile, claim tooling self-tests, viewer unit tests. No browser,
+           no rustc audit builds, no smoke; a missing tool is a SKIP line.
+  --help   this message.
+EOF
+}
+
+MODE=full
+case "${1:-}" in
+  ""|--full) MODE=full ;;
+  --fast) MODE=fast ;;
+  --help|-h) usage; exit 0 ;;
+  *)
+    echo "validate.sh: unknown option: $1" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
+# Repo-local Node 22 (tools/node): system node on some hosts is ancient (v12)
+# and cannot parse the pinned playwright (??= operator). Prefer it when present,
+# otherwise fall back to a system node for the steps that need one.
+NODE=""
 if [ -x "$ROOT/tools/node/bin/node" ]; then
+  NODE="$ROOT/tools/node/bin/node"
   PATH="$ROOT/tools/node/bin:$PATH"
   export PATH
+elif command -v node >/dev/null 2>&1; then
+  NODE="$(command -v node)"
 fi
 
-echo "[validate] python compile checks"
-python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
+# --- shared steps (both tiers) --------------------------------------------
 
-echo "[validate] claim tooling self-tests (tools/test_claim_sh.sh)"
-# Hermetic (throwaway repo, no network by default); guards the credential-less
-# workflow in docs/CLAIM_PROTOCOL.md so a claim.sh regression cannot ship.
-if command -v bash >/dev/null 2>&1; then
+step_py_compile() {
+  echo "[validate] python compile checks"
+  if ! command -v python3 >/dev/null 2>&1; then
+    if [ "$MODE" = fast ]; then
+      echo "[validate] SKIP python compile (python3 not found)"
+      return 0
+    fi
+    echo "[validate] python3 not found — gate red" >&2
+    exit 1
+  fi
+  python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
+}
+
+step_claim_tests() {
+  echo "[validate] claim tooling self-tests (tools/test_claim_sh.sh)"
+  # Hermetic (throwaway repo, no network by default); guards the credential-less
+  # workflow in docs/CLAIM_PROTOCOL.md so a claim.sh regression cannot ship.
+  if ! command -v bash >/dev/null 2>&1; then
+    echo "  SKIP: bash not available on this host" >&2
+    return 0
+  fi
+  if [ ! -f tools/test_claim_sh.sh ]; then
+    if [ "$MODE" = fast ]; then
+      echo "[validate] SKIP claim self-tests (tools/test_claim_sh.sh missing)"
+      return 0
+    fi
+    echo "[validate] tools/test_claim_sh.sh missing — gate red" >&2
+    exit 1
+  fi
   bash tools/test_claim_sh.sh
-else
-  echo "  SKIP: bash not available on this host" >&2
+}
+
+step_viewer_tests() {
+  echo "[validate] viewer unit tests"
+  if [ -z "$NODE" ]; then
+    if [ "$MODE" = fast ]; then
+      echo "[validate] SKIP viewer unit tests (node not found)"
+      return 0
+    fi
+    echo "[validate] node not found — gate red" >&2
+    exit 1
+  fi
+  for t in viewer/tests/*.js; do
+    [ -e "$t" ] || continue
+    echo "  - $t"
+    # Capture so a fixture-only failure can be told apart from a real one.
+    if test_out="$("$NODE" "$t" 2>&1)"; then
+      continue
+    fi
+    rc=$?
+    if [ "$MODE" = fast ] && printf '%s' "$test_out" | grep -q "missing target/benchy.vir"; then
+      echo "[validate] SKIP $t (needs target/benchy.vir — slice first)"
+      continue
+    fi
+    printf '%s\n' "$test_out" >&2
+    exit "$rc"
+  done
+}
+
+step_py_compile
+step_claim_tests
+step_viewer_tests
+
+if [ "$MODE" = fast ]; then
+  echo "[validate] FAST GATE GREEN"
+  exit 0
 fi
 
-echo "[validate] viewer unit tests"
-for t in viewer/tests/*.js; do
-  echo "  - $t"
-  node "$t" > /dev/null
-done
+# --- full-only steps -------------------------------------------------------
 
 echo "[validate] hil refs test (deleted arch_visualizer.js)"
-node tools/hil/hil_refs_test.js
+"$NODE" tools/hil/hil_refs_test.js
 
 echo "[validate] print guardian toolpath collision audit (all layers)"
 if [ ! -x "tools/print_guardian" ] || [ "tools/print_guardian.rs" -nt "tools/print_guardian" ] || [ "tools/vpb1.rs" -nt "tools/print_guardian" ]; then
@@ -53,7 +147,7 @@ if [ -f "target/benchy.vir" ] && [ -f "tests/fixtures/3d_benchy_prusa.gcode" ]; 
 fi
 
 echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
-if node tools/smoke_viewer.cjs; then
+if "$NODE" tools/smoke_viewer.cjs; then
   echo "[validate] smoke PASS"
 else
   # HOST-BLOCKED tolerance (standing order: record, don't chase): the harness
