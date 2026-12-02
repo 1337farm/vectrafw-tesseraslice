@@ -3,12 +3,13 @@
 # (installed as .git/hooks/pre-push by tools/install.sh; also runnable by hand).
 #
 # Two tiers, same steps where they overlap:
-#   --full (default)  py_compile + claim tooling self-tests + viewer unit tests
-#                     + hil refs test + print_guardian audit + differential
+#   --full (default)  py_compile + benchy md5 doc pins + claim tooling self-tests + viewer
+#                     unit tests + hil refs test + print_guardian audit + differential
 #                     oracle + headless browser smoke (phone portrait + tablet
 #                     landscape; pass/fail from runtime error logs only, no
 #                     screenshots/pixel analysis).
-#   --fast            py_compile + claim tooling self-tests + viewer unit tests
+#   --fast            py_compile + benchy md5 doc pins + claim tooling self-tests
+#                     + viewer unit tests
 #                     only: no browser, no rustc audit builds, no smoke. On a
 #                     credential-less cloud host a missing tool is an explicit
 #                     SKIP line, not a failure, so `tools/claim.sh record` can
@@ -110,6 +111,21 @@ step_claim_tests() {
   bash tools/test_claim_sh.sh
 }
 
+step_benchy_md5_docs() {
+  echo "[validate] benchy md5 doc pins (tools/check_benchy_md5.sh)"
+  # Cheap doc drift gate: a non-archived doc may quote a pre-CLAIM-924 benchy
+  # md5 only with the provenance note (CLAIM-965 removed eight bare ones).
+  if [ ! -f tools/check_benchy_md5.sh ]; then
+    if [ "$MODE" = fast ]; then
+      echo "[validate] SKIP benchy md5 doc pins (tools/check_benchy_md5.sh missing)"
+      return 0
+    fi
+    echo "[validate] tools/check_benchy_md5.sh missing — gate red" >&2
+    exit 1
+  fi
+  sh tools/check_benchy_md5.sh
+}
+
 step_viewer_tests() {
   echo "[validate] viewer unit tests"
   if [ -z "$NODE" ]; then
@@ -142,6 +158,7 @@ step_viewer_tests() {
 }
 
 step_py_compile
+step_benchy_md5_docs
 step_claim_tests
 step_viewer_tests
 

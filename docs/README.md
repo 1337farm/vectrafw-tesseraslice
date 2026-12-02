@@ -85,6 +85,13 @@ their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and
 re-pin deliberately (`PROBE_RECAPTURE=1 node viewer/tests/runtime_nozzle_probe.js`)
 only when a slicer change is meant to move it.
 
+That rule is enforced cheaply by `sh tools/check_benchy_md5.sh` (part of the
+fast gate): any non-archived doc that quotes `ea0a39af…` or `24ca14d8…` must
+also carry a provenance note saying the hash was the pin on its date and is no
+longer the current one; this table is the one place allowed to state the chain
+without one. Archives — the ledger, its JSONL mirror and the work logs — are
+exempt.
+
 # Benchmark suite (16 models)
 cargo run --release -p vectra-cli --example benchmark_runner
 

@@ -671,6 +671,36 @@ if [ -n "$vid" ] && grep -q "$vid" "$ROOT/docs/README.md"; then
 else
   bad "docs/README.md and the probe's VIR_MD5 disagree (or the pin is gone)"
 fi
+if [ -x "$ROOT/tools/check_benchy_md5.sh" ] && grep -q "check_benchy_md5.sh" "$ROOT/tools/validate.sh"; then
+  ok "the fast gate runs the benchy md5 doc pin gate"
+else
+  bad "tools/check_benchy_md5.sh is missing or not wired into validate.sh"
+fi
+
+# Behaviour of the doc gate on a throwaway tree: a bare stale quote is red, the
+# provenance note clears it, archived logs are exempt.
+md5tree="$TMP/benchy-md5"
+mkdir -p "$md5tree"
+printf '# stale\n\nGates: benchy md5 `ea0a39af\xe2\x80\xa6` unchanged.\n' > "$md5tree/stale.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
+  bad "a stale benchy md5 quoted without the provenance note passed the doc gate"
+else
+  ok "the doc gate fails a bare pre-CLAIM-924 benchy md5 quote"
+fi
+printf '\n> *md5 note (test): the pin on that date, then-canonical slice.*\n' >> "$md5tree/stale.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
+  ok "the provenance note clears the doc gate"
+else
+  bad "the doc gate rejects a doc that carries the provenance note"
+fi
+printf '# log\n\nbenchy md5 `24ca14d8\xe2\x80\xa6`\n' > "$md5tree/WORK_LOG.md"
+rm -f "$md5tree/stale.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
+  ok "the doc gate exempts archived work logs"
+else
+  bad "the doc gate flagged an archived work log"
+fi
+rm -rf "$md5tree"
 if [ -x "$ROOT/tools/slice_benchy.sh" ] && grep -q "slice_benchy.sh" "$ROOT/tools/validate.sh"; then
   ok "the full gate can produce its canonical benchy slice"
 else
