@@ -2609,4 +2609,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/fixtures.md5,tools/fixtures_lib.sh,tools/verify_fixture_pins.sh,tools/validate.sh,tools/test_claim_sh.sh,docs/README.md
 
+### VERIFICATION: CLAIM-972 on 2026-12-02
+**Note**: Fast tier now re-derives the cheap pins. Manifest v3 gains an optional 5th column tier (fast|full, default full, superseded rows -): cube and overhang are fast, benchy and dragon full. verifier takes --tier fast|full|all (also --tier=…), refuses an unknown tier with rc 2, and the OK line names the tier. validate.sh runs step_fixture_pins_fast before FAST GATE GREEN and step_fixture_pins --tier all in the full tier, so the cheap pass is on every commit-level run. Measured: fast tier 2 pins (cube a2aaffb9, overhang 2a4ceb7c) in 0.09 s wall — cheap enough that adding it costs nothing noticeable; full tier 2 pins (benchy 5b1323c7, dragon 8cf06eb3). Proof it catches staleness in that tier: with a temp manifest whose cube current is set to aaaa…, --tier fast exits 1. Suite 186 passed with new checks: fast tier covers cube+overhang and excludes benchy/dragon, full tier excludes cube, unknown tier refused (verifier), unknown tier rejected (schema), missing tier column defaults to full, and validate.sh still contains both --tier fast and --tier all. Bugs of mine caught while wiring: the first arg parser assigned TIER=next literally (both tiers errored with "unknown tier next") — rewritten as an expect_tier state machine. | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: f76f9d8775dceb5ba7b369e18d3d3fea67f37804 (f76f9d8)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
