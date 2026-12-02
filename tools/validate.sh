@@ -57,6 +57,31 @@ elif command -v node >/dev/null 2>&1; then
   NODE="$(command -v node)"
 fi
 
+# Gate summaries are parsed into these so the gate's own verdict carries the
+# counts: a GREEN line that cannot say how many rows it verified is exactly how a
+# zero-verification run passes for a thorough one (CLAIM-981).
+DOC_SUMMARY="docs not checked"
+CAT_SUMMARY="catalog not checked"
+PINS_FAST_SUMMARY="pins not checked"
+PINS_FULL_SUMMARY="pins not checked"
+
+# "verified 2 of 6 row(s), 0 skipped, 1352 ms" -> "2 of 6 rows verified, 0 skipped, 1352 ms"
+gate_counts() {  # $1 = summary line, $2 = noun
+  printf '%s\n' "$1" | tr -d ',' | awk -v noun="${2:-rows}" '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i == "verified" || $i == "checked") { v = $(i+1); rows = $(i+3) }
+        if ($i == "skipped") sk = $(i-1)  # "0 skipped": the count precedes the word
+        if ($i == "ms") ms = $(i-1)
+      }
+      if (rows == "") exit
+      out = v " of " rows " " noun " verified"
+      if (sk != "") out = out ", " sk " skipped"
+      if (ms != "") out = out ", " ms " ms"
+      print out
+    }'
+}
+
 # --- shared steps (both tiers) --------------------------------------------
 
 step_py_compile() {
@@ -124,7 +149,26 @@ step_fixture_md5_docs() {
     echo "[validate] tools/check_fixture_md5.sh missing — gate red" >&2
     exit 1
   fi
-  sh tools/check_fixture_md5.sh
+  if out=$(sh tools/check_fixture_md5.sh 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  DOC_SUMMARY="$(gate_counts "$(printf '%s\n' "$out" | grep -m1 '^\[fixture-md5\]' || true)" rows)"
+  echo "[validate] fixture md5 doc pins: ${DOC_SUMMARY:-no summary line}"
+}
+
+step_fixture_catalog() {
+  echo "[validate] serve.py catalog is pinned (tools/check_catalog_pins.sh)"
+  # A second list of fixtures needs its own check: every model the app can serve
+  # must be one the manifest pins, by bytes rather than by path (CLAIM-981).
+  if [ ! -f tools/check_catalog_pins.sh ]; then
+    echo "[validate] tools/check_catalog_pins.sh missing — gate red" >&2
+    exit 1
+  fi
+  if out=$(sh tools/check_catalog_pins.sh 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  CAT_SUMMARY="$(gate_counts "$(printf '%s\n' "$out" | grep -m1 '^\[fixture-catalog\]' || true)" models)"
+  echo "[validate] serve.py catalog: ${CAT_SUMMARY:-no summary line}"
 }
 
 step_fixture_pins() {
@@ -136,7 +180,11 @@ step_fixture_pins() {
     echo "[validate] tools/verify_fixture_pins.sh missing — gate red" >&2
     exit 1
   fi
-  sh tools/verify_fixture_pins.sh --tier all
+  if out=$(sh tools/verify_fixture_pins.sh --tier all 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  PINS_FULL_SUMMARY="$(gate_counts "$(printf '%s\n' "$out" | grep -m1 '^\[fixture-pins\]' || true)" rows)"
+  echo "[validate] fixture pins: ${PINS_FULL_SUMMARY:-no summary line}"
 }
 
 step_fixture_pins_fast() {
@@ -151,7 +199,11 @@ step_fixture_pins_fast() {
   fi
   # --release-only: if the binary is not there, SKIP — the fast gate must never
   # trigger a cargo build (it is the commit-level gate).
-  sh tools/verify_fixture_pins.sh --tier fast --release-only
+  if out=$(sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  PINS_FAST_SUMMARY="$(gate_counts "$(printf '%s\n' "$out" | grep -m1 '^\[fixture-pins\]' || true)" rows)"
+  echo "[validate] fast fixture pins: ${PINS_FAST_SUMMARY:-no summary line}"
 }
 
 step_viewer_tests() {
@@ -187,13 +239,22 @@ step_viewer_tests() {
 
 step_py_compile
 step_fixture_md5_docs
+step_fixture_catalog
+
 step_claim_tests
 step_viewer_tests
 
 step_fixture_pins_fast
 
 if [ "$MODE" = fast ]; then
-  echo "[validate] FAST GATE GREEN"
+  case "$PINS_FAST_SUMMARY" in
+    0\ of\ *)
+      echo "[validate] FAST GATE GREEN — PINS NOT VERIFIED ($PINS_FAST_SUMMARY): this green does not cover the fixture pins; docs $DOC_SUMMARY; catalog $CAT_SUMMARY"
+      ;;
+    *)
+      echo "[validate] FAST GATE GREEN — pins $PINS_FAST_SUMMARY; docs $DOC_SUMMARY; catalog $CAT_SUMMARY"
+      ;;
+  esac
   exit 0
 fi
 
@@ -239,4 +300,11 @@ else
   fi
 fi
 
-echo "[validate] ALL GREEN"
+case "$PINS_FULL_SUMMARY" in
+  0\ of\ *)
+    echo "[validate] ALL GREEN — PINS NOT VERIFIED ($PINS_FULL_SUMMARY): this green does not cover the fixture pins; docs $DOC_SUMMARY; catalog $CAT_SUMMARY"
+    ;;
+  *)
+    echo "[validate] ALL GREEN — pins $PINS_FULL_SUMMARY (tier all); docs $DOC_SUMMARY; catalog $CAT_SUMMARY"
+    ;;
+esac

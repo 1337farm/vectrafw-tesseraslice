@@ -68,16 +68,24 @@ case "${1:-}" in
     [ -n "${2:-}" ] || { usage >&2; exit 2; }
     fixture="$2"
     old=$(fixtures_current "$fixture")
+    status=current
     if [ -z "$old" ]; then
-      echo "[fixtures] no current row for '$fixture' to replace — add one first" >&2
-      exit 1
+      # A recorded row is a measurement, not a chain: re-measuring replaces it in
+      # place instead of demoting a placeholder to superseded. This is how a
+      # catalog model gets its first pin (CLAIM-981).
+      old=$(awk -v f="$fixture" '!/^[[:space:]]*#/ && $1 == f && $3 == "recorded" { print $2; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+      status=recorded
+      if [ -z "$old" ]; then
+        echo "[fixtures] no current or recorded row for '$fixture' to replace — add one first" >&2
+        exit 1
+      fi
     fi
     stl=$(fixtures_stl_of "$fixture")
     if [ -z "$stl" ] || [ "$stl" = "-" ]; then
       echo "[fixtures] no stl for '$fixture' in tools/fixtures.md5 — add a current row first" >&2
       exit 1
     fi
-    tier=$(awk -v f="$fixture" '!/^[[:space:]]*#/ && $1 == f && $3 == "current" { print (NF >= 5 && $5 != "" ? $5 : "full"); exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+    tier=$(awk -v f="$fixture" -v o="$old" '!/^[[:space:]]*#/ && $1 == f && $2 == o { print (NF >= 5 && $5 != "" ? $5 : "full"); exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
     [ -n "$tier" ] || tier=full
     stlmd5=$(md5sum < "$stl" | cut -d' ' -f1)
     sh tools/slice_fixture.sh "$fixture" "target/$fixture.vir" >/dev/null || exit 1
@@ -89,12 +97,12 @@ case "${1:-}" in
     tmp=$(mktemp)
     backup=$(mktemp)
     cp "$FIXTURES_MANIFEST" "$backup"
-    awk -v f="$fixture" -v new="$new" -v stl="$stl" -v old="$old" -v tier="$tier" -v stlmd5="$stlmd5" '
-      BEGIN { done = 0; demoted = 0 }
+    awk -v f="$fixture" -v new="$new" -v stl="$stl" -v old="$old" -v tier="$tier" -v stlmd5="$stlmd5" -v st="$status" '
+      BEGIN { done = 0 }
       /^[[:space:]]*#/ { print; next }
-      $1 == f && $3 == "current" {
-        if (!demoted && old != "") { print f, old, "superseded", "-", "-", "-"; demoted = 1 }
-        print f, new, "current", stl, tier, stlmd5
+      $1 == f && $2 == old && $3 == st {
+        if (st == "current") { print f, old, "superseded", "-", "-", "-" }
+        print f, new, st, stl, tier, stlmd5
         done = 1
         next
       }
@@ -111,7 +119,11 @@ case "${1:-}" in
       exit 1
     fi
     rm -f "$backup"
-    echo "[fixtures] pinned $fixture: $old -> $new (old row demoted to superseded)"
+    if [ "$status" = current ]; then
+      echo "[fixtures] pinned $fixture: $old -> $new (old row demoted to superseded)"
+    else
+      echo "[fixtures] re-pinned $fixture (recorded, in place): $old -> $new"
+    fi
     ;;
   stl-pin)
     [ -n "${2:-}" ] || { usage >&2; exit 2; }

@@ -758,6 +758,75 @@ else
   bad "tools/check_fixture_md5.sh is missing or not wired into validate.sh"
 fi
 
+echo "--- catalog: every model serve.py can serve is pinned ---"
+cattree="$TMP/catalog"
+mkdir -p "$cattree/tools" "$cattree/tests/fixtures/benchmark_models"
+cat > "$cattree/tools/serve.py" <<'SERVE_STUB'
+BENCHMARK_MODELS_DIR = os.path.join(REPO, "tests", "fixtures", "benchmark_models")
+BENCHMARK_MODELS = {
+    "real": {"id": "real", "file": "overhang_torture.stl"},
+}
+SERVE_STUB
+cp "$ROOT/tests/fixtures/benchmark_models/overhang_torture.stl" \
+   "$cattree/tests/fixtures/benchmark_models/"
+if sh "$ROOT/tools/check_catalog_pins.sh" "$cattree" > /dev/null 2>&1; then
+  ok "the catalog gate accepts a served model whose bytes a manifest row pins"
+else
+  bad "the catalog gate rejected a served model that is already pinned"
+fi
+printf 'not the pinned model\n' > "$cattree/tests/fixtures/benchmark_models/swap.stl"
+cat > "$cattree/tools/serve.py" <<'SERVE_STUB'
+BENCHMARK_MODELS_DIR = os.path.join(REPO, "tests", "fixtures", "benchmark_models")
+BENCHMARK_MODELS = {
+    "real": {"id": "real", "file": "overhang_torture.stl"},
+    "swap": {"id": "swap", "file": "swap.stl"},
+}
+SERVE_STUB
+if sh "$ROOT/tools/check_catalog_pins.sh" "$cattree" > /dev/null 2>&1; then
+  bad "a model served by serve.py with no pin passed the catalog gate"
+else
+  ok "the catalog gate fails a served model the manifest does not pin"
+fi
+catout=$(sh "$ROOT/tools/check_catalog_pins.sh" "$cattree" 2>&1 || true)
+if printf '%s' "$catout" | grep -q "swap.stl" &&
+   printf '%s' "$catout" | grep -qE "verified 1 of 2 served model\\(s\\) pinned, 0 missing, 1 unpinned"; then
+  ok "the catalog gate names the unpinned file and counts what it verified"
+else
+  bad "the catalog gate did not name/count the unpinned served model: $catout"
+fi
+rm -rf "$cattree"
+if [ -x "$ROOT/tools/check_catalog_pins.sh" ] && grep -q "check_catalog_pins.sh" "$ROOT/tools/validate.sh"; then
+  ok "the gate runs the serve.py catalog check"
+else
+  bad "tools/check_catalog_pins.sh is missing or not wired into validate.sh"
+fi
+
+echo "--- pin: a recorded row is re-measured in place ---"
+pintree="$TMP/pin-recorded"
+mkdir -p "$pintree/tools" "$pintree/tests"
+cp "$ROOT/tools/fixtures.sh" "$ROOT/tools/fixtures_lib.sh" "$ROOT/tools/slice_fixture.sh" "$pintree/tools/"
+printf 'solid m\nendsolid\n' > "$pintree/tests/m.stl"
+printf 'solid l\nendsolid\n' > "$pintree/tests/live.stl"
+printf 'live aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current tests/live.stl full -\nmodel 00000000000000000000000000000000 recorded tests/m.stl full -\n' > "$pintree/tools/fixtures.md5"
+cat > "$pintree/fake-cli" <<'SH'
+#!/bin/sh
+# slice <stl> <out> <intent>
+printf 'vir for %s\n' "$2" > "$3"
+SH
+chmod +x "$pintree/fake-cli"
+if ( cd "$pintree" && VECTRA_CLI_BIN="$pintree/fake-cli" FIXTURES_CARGO_SHIM="$TMP/no-shim" \
+     sh tools/fixtures.sh pin model ) > "$TMP/pinrec.log" 2>&1; then
+  if grep -q " recorded tests/m.stl full " "$pintree/tools/fixtures.md5" &&
+     ! grep -q superseded "$pintree/tools/fixtures.md5"; then
+    ok "pin re-measures a recorded row in place instead of inventing a superseded placeholder"
+  else
+    bad "pin changed the status of a recorded row: $(cat "$pintree/tools/fixtures.md5")"
+  fi
+else
+  bad "pin refused a recorded row: $(tail -2 "$TMP/pinrec.log")"
+fi
+rm -rf "$pintree"
+
 # Behaviour of the doc gate on a throwaway tree: a bare stale quote is red, the
 # provenance note clears it, archived logs are exempt.
 md5tree="$TMP/benchy-md5"
@@ -946,11 +1015,12 @@ else
 fi
 rm -f "$e2e"
 
-# Refusal: a fixture with no current row cannot be pinned, and the real
-# manifest must be byte-identical afterwards.
+# Refusal: a fixture with no row at all cannot be pinned, and the real manifest
+# must be byte-identical afterwards. A recorded row is pinned in place instead
+# (CLAIM-981), so the refusal case has to be a name the manifest never mentions.
 before=$(md5sum "$ROOT/tools/fixtures.md5" | cut -d' ' -f1)
-if sh "$ROOT/tools/fixtures.sh" pin dragon >/dev/null 2>&1; then
-  bad "pin accepted a fixture with no current row (dragon)"
+if sh "$ROOT/tools/fixtures.sh" pin no-such-fixture >/dev/null 2>&1; then
+  bad "pin accepted a fixture that is not in the manifest at all"
 else
   ok "pin refuses a fixture with no current row"
 fi
@@ -996,8 +1066,11 @@ if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 
     bad "the fast tier did not restrict itself to the fast fixtures"
   fi
   fullout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier full 2>&1)
-  if printf '%s' "$fullout" | grep -q "benchy" && ! printf '%s' "$fullout" | grep -q "cube"; then
-    ok "the full tier keeps benchy and dragon"
+  # Exact row names, not substrings: the full tier now holds calibration_cube,
+  # so a bare "cube" grep would read the catalog model as the fast one.
+  if printf '%s' "$fullout" | grep -qE "^  ok +benchy " &&
+     ! printf '%s' "$fullout" | grep -qE "^  ok +(cube|overhang) "; then
+    ok "the full tier keeps benchy and excludes the fast fixtures"
   else
     bad "the full tier did not restrict itself to the full fixtures"
   fi
@@ -1100,7 +1173,7 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   fi
   rm -f "$nccli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$nccli")" "$TMP/nocargo.vir" "$TMP/nocargo2.vir"
   # ---- a green gate says how much it verified ----
-  if [ -x "$ROOT/target/release/vectra-cli" ]; then
+  if [ -x "$ROOT/target/release/vectra-cli" ] && [ -z "${VECTRA_CLI_BIN:-}" ]; then
     sumfast=$(cd "$ROOT" && sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | tail -1)
     if printf '%s' "$sumfast" | grep -qE "verified 2 of 2 row\(s\), 0 skipped, [0-9]+ ms \(tier fast\)"; then
       ok "the pin verifier summarises rows verified, skipped and elapsed ms"

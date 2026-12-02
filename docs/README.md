@@ -105,10 +105,14 @@ Every hash above lives in `tools/fixtures.md5`, the one machine-readable source:
 
 `current` pins must be quoted here and reproduced by a slice, `superseded` ones
 need an `md5-note: <fixture>` tag wherever they are quoted, `recorded` rows are
-measurements nobody gates. `tier` decides when a pin is re-derived: `fast` rows
-(cube, overhang — well under a second each) are checked by the **fast** gate,
-`full` rows (benchy, dragon) only by the full one, so a stale cheap pin fails at
-commit time instead of at the next full run. The fast pass runs with
+measurements: the verifier slices them, but no doc has to quote them. `tier`
+decides when a pin is re-derived: `fast` rows (cube, overhang — well under a
+second each) are checked by the **fast** gate, everything else (benchy, dragon
+and the eight catalog models) only by the full one, so a stale cheap pin fails at
+commit time instead of at the next full run. The catalog rows stay `full` on
+purpose: `tools/slice_fixture.sh` re-stamps the slicer fingerprint per slice, so
+six rows in the fast tier cost 5.6 s against a 5 s budget, while the catalog gate
+covers their *identity* in 0.2 s. The fast pass runs with
 `--release-only`: if `target/release/vectra-cli` is missing or stale it prints an
 explicit SKIP, because the commit-level gate must never start a cargo build and
 an old binary would verify pins against code that is no longer in the tree.
@@ -141,6 +145,14 @@ Superseded history stays in the chain table above, so there is one place per fac
 | cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current | fast |
 | dragon | `8cf06eb3e8567a7540101332e1670ca6` | recorded | full |
 | overhang | `2a4ceb7cab6787bd3fe08f04669f3d7a` | recorded | fast |
+| calibration_cube | `29536135b4048d913bc04792768dd666` | recorded | full |
+| tolerance_gauge | `15c0a26b31ad1036aca46543a6c10a3d` | recorded | full |
+| bridge_torture | `a833a060b4d345818b6ff02c4b06e6f5` | recorded | full |
+| thin_feature_stress | `7f1efa92b157438322706a6f34f7f0ad` | recorded | full |
+| autodesk_kickstarter_fdm | `aac1d04c1e7f1726fda7cd2193c3c627` | recorded | full |
+| all_in_one_torture | `0f8fb37abe6f23bcf3cd97b13585f20d` | recorded | full |
+| print_in_place_flexi_rex | `55111792116a41532608da457a12a940` | recorded | full |
+| stanford_bunny | `9535ed8689010eb9b1c3a455e87a7dfb` | recorded | full |
 <!-- fixtures-table:end -->
 
 `stl-md5` is the fixture file's own md5. A re-exported or swapped model is then
@@ -154,6 +166,14 @@ an explicitly-flagged pass ("NOT a pass") on a host that cannot slice. The fast
 tier also carries a cost budget (`FIXTURES_FAST_BUDGET_MS`, default 5000): if a
 `fast` fixture grows past it the gate fails and tells you to move it to `full`.
 
+The app's catalog is a **second list of fixtures**, so it gets its own gate:
+every STL `tools/serve.py` can serve (`BENCHMARK_MODELS` plus the `DEFAULT_STL`
+behind `/api/slice?default=`) must be a model some manifest row pins. Identity is
+the row's `stl-md5`, not the path — `benchmark_models/overhang_torture.stl` and
+`generated/overhang_test.stl` are byte-identical and share one pin — so a model
+that appears, or is swapped, in the catalog fails the gate even though no doc
+mentions it.
+
 | tool | what it does |
 | --- | --- |
 | `sh tools/fixtures.sh check` | schema-validate the manifest (hex, statuses, one current per fixture, stl exists) |
@@ -165,6 +185,7 @@ tier also carries a cost budget (`FIXTURES_FAST_BUDGET_MS`, default 5000): if a
 | `sh tools/slice_fixture.sh <fixture>` | canonical slice of any fixture (`slice_benchy.sh` delegates to it) |
 | `sh tools/verify_fixture_pins.sh --tier fast\|full\|all` | **pin-still-true gate**: slice each current/recorded pin and compare (fast gate runs `fast`, full runs `all`) |
 | `sh tools/check_fixture_md5.sh` | **doc gate**: every current pin quoted here, no untagged superseded quote, no 32-hex token that is not a manifest row, tier table current |
+| `sh tools/check_catalog_pins.sh` | **catalog gate**: every STL `serve.py` can serve is pinned, matched by the row's `stl-md5` so one model at two paths is one pin |
 
 Claims, plans and work logs that quote an older md5 are a record of what held on
 their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and
@@ -177,9 +198,16 @@ described above. Each ends with one summary line saying how much it actually
 checked, so a green gate is not mistaken for a thorough one:
 
 ```
-[fixture-md5] OK: verified 7 of 9 row(s) (2 current quoted, 5 superseded guarded), 2 recorded not gated, 2923 ms, 596 file(s) scanned, 4 archived excluded
-[fixture-pins] OK: verified 2 of 2 row(s), 0 skipped, 1431 ms (tier fast)
+[fixture-md5] OK: verified 7 of 17 row(s) (2 current quoted, 5 superseded guarded), 10 recorded not gated, 2958 ms, 596 file(s) scanned, 4 archived excluded
+[fixture-catalog] OK: verified 12 of 12 served model(s) pinned, 0 missing, 0 unpinned, 205 ms
+[fixture-pins] OK: verified 2 of 2 row(s), 0 skipped, 1537 ms (tier fast)
+[validate] FAST GATE GREEN — pins 2 of 2 rows verified, 0 skipped, 1537 ms; docs 7 of 17 rows verified, 2958 ms; catalog 12 of 12 models verified, 205 ms
 ```
+
+The gate's own verdict carries those counts, so a green cannot hide a run that
+verified nothing: when every pin row was skipped it says
+`FAST GATE GREEN — PINS NOT VERIFIED (0 of 2 rows verified, 2 skipped …)` instead,
+and the step line reads `0 of 2 rows verified` rather than a bare OK.
 
 # Benchmark suite (16 models)
 cargo run --release -p vectra-cli --example benchmark_runner
