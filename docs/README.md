@@ -100,12 +100,15 @@ For the record, at HEAD: `dragon.stl` → `8cf06eb3…`, and
 Every hash above lives in `tools/fixtures.md5`, the one machine-readable source:
 
 ```
-<fixture>  <md5>  <status>  <stl|->
+<fixture>  <md5>  <status>  <stl|->  [<tier>]
 ```
 
 `current` pins must be quoted here and reproduced by a slice, `superseded` ones
 need an `md5-note: <fixture>` tag wherever they are quoted, `recorded` rows are
-measurements nobody gates. Everything reads it through `tools/fixtures_lib.sh`
+measurements nobody gates. `tier` decides when a pin is re-derived: `fast` rows
+(cube, overhang — well under a second each) are checked by the **fast** gate,
+`full` rows (benchy, dragon) only by the full one, so a stale cheap pin fails at
+commit time instead of at the next full run. Everything reads it through `tools/fixtures_lib.sh`
 (doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
 the benchy row directly — none of them keeps a hash of its own.
 
@@ -115,7 +118,7 @@ the benchy row directly — none of them keeps a hash of its own.
 | `sh tools/fixtures.sh pin <fixture>` | slice, then rewrite the manifest (old current demoted to superseded) |
 | `sh tools/fixtures.sh audit` | per row: when the hash appeared and how many files still mention it |
 | `sh tools/slice_fixture.sh <fixture>` | canonical slice of any fixture (`slice_benchy.sh` delegates to it) |
-| `sh tools/verify_fixture_pins.sh` | **pin-still-true gate**: slice each current/recorded pin and compare (full tier) |
+| `sh tools/verify_fixture_pins.sh --tier fast\|full\|all` | **pin-still-true gate**: slice each current/recorded pin and compare (fast gate runs `fast`, full runs `all`) |
 | `sh tools/check_benchy_md5.sh` | **doc gate**: every current pin quoted here, no untagged superseded quote anywhere |
 
 Claims, plans and work logs that quote an older md5 are a record of what held on

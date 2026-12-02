@@ -8,7 +8,8 @@
 #                     oracle + headless browser smoke (phone portrait + tablet
 #                     landscape; pass/fail from runtime error logs only, no
 #                     screenshots/pixel analysis).
-#   --fast            py_compile + benchy md5 doc pins + claim tooling self-tests
+#   --fast            py_compile + fixture md5 doc pins + fast fixture pins
+#                     (cube, overhang) + claim tooling self-tests
 #                     + viewer unit tests
 #                     only: no browser, no rustc audit builds, no smoke. On a
 #                     credential-less cloud host a missing tool is an explicit
@@ -135,7 +136,19 @@ step_fixture_pins() {
     echo "[validate] tools/verify_fixture_pins.sh missing — gate red" >&2
     exit 1
   fi
-  sh tools/verify_fixture_pins.sh
+  sh tools/verify_fixture_pins.sh --tier all
+}
+
+step_fixture_pins_fast() {
+  echo "[validate] fast fixture pins (tools/verify_fixture_pins.sh --tier fast)"
+  # cube and overhang slice in well under a second each, so a stale cheap pin
+  # is caught at commit time instead of at the next full run. benchy and dragon
+  # stay full-only.
+  if [ ! -f tools/verify_fixture_pins.sh ]; then
+    echo "[validate] SKIP fast fixture pins (tools/verify_fixture_pins.sh missing)"
+    return 0
+  fi
+  sh tools/verify_fixture_pins.sh --tier fast
 }
 
 step_viewer_tests() {
@@ -173,6 +186,8 @@ step_py_compile
 step_benchy_md5_docs
 step_claim_tests
 step_viewer_tests
+
+step_fixture_pins_fast
 
 if [ "$MODE" = fast ]; then
   echo "[validate] FAST GATE GREEN"

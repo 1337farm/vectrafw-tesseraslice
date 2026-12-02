@@ -954,6 +954,50 @@ else
 fi
 rm -rf "$fakebin" "$rollback"
 
+# Tier split: cube and overhang are cheap enough for the fast gate, benchy and
+# dragon stay full-only, and an unknown tier is a schema error.
+if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 || [ -x "$ROOT/tools/rust/cargo/bin/cargo" ]; then
+  fastout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier fast 2>&1)
+  if printf '%s' "$fastout" | grep -q "cube" &&
+     printf '%s' "$fastout" | grep -q "overhang" &&
+     ! printf '%s' "$fastout" | grep -q "benchy" &&
+     ! printf '%s' "$fastout" | grep -q "dragon"; then
+    ok "the fast tier verifies cube and overhang only"
+  else
+    bad "the fast tier did not restrict itself to the fast fixtures"
+  fi
+  fullout=$(sh "$ROOT/tools/verify_fixture_pins.sh" --tier full 2>&1)
+  if printf '%s' "$fullout" | grep -q "benchy" && ! printf '%s' "$fullout" | grep -q "cube"; then
+    ok "the full tier keeps benchy and dragon"
+  else
+    bad "the full tier did not restrict itself to the full fixtures"
+  fi
+else
+  ok "fast/full tier split not exercised (no slicer on this host)"
+fi
+if sh "$ROOT/tools/verify_fixture_pins.sh" --tier bogus >/dev/null 2>&1; then
+  bad "the verifier accepted an unknown tier"
+else
+  ok "the verifier refuses an unknown tier"
+fi
+mkmanifest "benchy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current tests/fixtures/3d_benchy.stl soon"
+if FIXTURES_MANIFEST="$TMP/fixtures.md5" sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1; then
+  bad "an unknown tier passed the manifest schema"
+else
+  ok "the manifest schema rejects an unknown tier"
+fi
+mkmanifest "cube aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current tests/fixtures/calibration_cube.stl"
+if [ "$(FIXTURES_MANIFEST="$TMP/fixtures.md5" sh -c '. "$1/tools/fixtures_lib.sh"; fixtures_rows' _ "$ROOT" | awk '{ print $5 }')" = full ]; then
+  ok "a row without a tier column defaults to full"
+else
+  bad "a row without a tier column did not default to full"
+fi
+if grep -q -- "--tier fast" "$ROOT/tools/validate.sh" && grep -q -- "--tier all" "$ROOT/tools/validate.sh"; then
+  ok "validate.sh runs the fast tier cheap and the full tier complete"
+else
+  bad "validate.sh lost one of the pin-verifier tiers"
+fi
+
 echo "--- docs: the automation contract stays in sync ---"
 for tok in $(grep -oE 'CLAIM_[A-Z_]+' "$ROOT/tools/claim.sh" | sort -u); do
   if grep -qF -- "$tok" "$ROOT/docs/CLAIM_PROTOCOL.md"; then

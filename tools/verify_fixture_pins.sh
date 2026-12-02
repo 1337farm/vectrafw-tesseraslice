@@ -8,7 +8,11 @@
 # and benchy reuses target/benchy.vir when it is already there. Superseded rows
 # are not verified — they are not reproducible by definition.
 #
-# usage: sh tools/verify_fixture_pins.sh [fixture…]
+# usage: sh tools/verify_fixture_pins.sh --tier fast|full|all [fixture…]
+#   --tier fast   only fast rows (cube, overhang): seconds, so the fast gate
+#                 catches a stale cheap pin instead of waiting for a full run
+#   --tier full   only full rows (benchy, dragon)
+#   --tier all    every row (default, the full gate)
 # exit 0 = every pin reproduced (or an explicit SKIP with no slicer on this
 # host), 1 = a pin is stale.
 set -u
@@ -25,15 +29,33 @@ elif command -v cargo >/dev/null 2>&1 || [ -x tools/rust/cargo/bin/cargo ]; then
   have_slicer=1
 fi
 
-if [ "$#" -gt 0 ]; then
-  WANT=" $* "
-else
-  WANT=" $(fixtures_rows | awk '$3 != "superseded" && $4 != "-" { print $1 }' | sort -u | tr '\n' ' ') "
+TIER=all
+WANT=" "
+expect_tier=0
+for arg in "$@"; do
+  if [ "$expect_tier" = 1 ]; then
+    TIER=$arg
+    expect_tier=0
+    continue
+  fi
+  case "$arg" in
+    --tier) expect_tier=1 ;;
+    --tier=*) TIER=${arg#--tier=} ;;
+    -*) ;;
+    *) WANT="$WANT$arg " ;;
+  esac
+done
+case "$TIER" in
+  fast|full|all) ;;
+  *) echo "verify_fixture_pins: unknown tier '$TIER' (fast|full|all)" >&2; exit 2 ;;
+esac
+if [ "$WANT" = " " ]; then
+  WANT=" $(fixtures_rows | awk -v t="$TIER" '$3 != "superseded" && $4 != "-" && (t == "all" || $5 == t) { print $1 }' | sort -u | tr '\n' ' ') "
 fi
 
 ROWS="$(mktemp)"
 trap 'rm -f "$ROWS"' EXIT INT TERM
-fixtures_rows | awk '$3 != "superseded" && $4 != "-"' > "$ROWS"
+fixtures_rows | awk -v t="$TIER" '$3 != "superseded" && $4 != "-" && (t == "all" || $5 == t)' > "$ROWS"
 
 bad=0
 checked=0
@@ -75,7 +97,7 @@ if [ "$checked" -eq 0 ]; then
   exit 0
 fi
 if [ "$skipped" -gt 0 ]; then
-  echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice ($skipped skipped)"
+  echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice (tier $TIER, $skipped skipped)"
 else
-  echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice"
+  echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice (tier $TIER)"
 fi

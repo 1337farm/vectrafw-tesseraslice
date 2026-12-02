@@ -17,9 +17,10 @@
 FIXTURES_LIB_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 FIXTURES_MANIFEST="${FIXTURES_MANIFEST:-$FIXTURES_LIB_DIR/fixtures.md5}"
 
-# Rows without the comment lines, normalized to "<fixture> <md5> <status> <stl>".
+# Rows without the comment lines, normalized to
+# "<fixture> <md5> <status> <stl> <tier>" (tier defaults to full).
 fixtures_rows() {
-  awk '!/^[[:space:]]*#/ && NF >= 3 { print $1, $2, $3, ($4 == "" ? "-" : $4) }' "$FIXTURES_MANIFEST" 2>/dev/null
+  awk '!/^[[:space:]]*#/ && NF >= 3 { print $1, $2, $3, ($4 == "" ? "-" : $4), ($5 == "" ? "full" : $5) }' "$FIXTURES_MANIFEST" 2>/dev/null
 }
 
 fixtures_current() {
@@ -73,6 +74,9 @@ fixtures_validate() {
       if ($2 !~ /^[0-9a-f]{32}$/) { printf "  %s: md5 is not 32 lowercase hex chars: %s\n", $1, $2; bad = 1 }
       if ($3 != "current" && $3 != "superseded" && $3 != "recorded") {
         printf "  %s: unknown status %s (current|superseded|recorded)\n", $1, $3; bad = 1
+      }
+      if (NF >= 5 && $5 != "fast" && $5 != "full" && $5 != "-") {
+        printf "  %s: unknown tier %s (fast|full)\n", $1, $5; bad = 1
       }
     }
     END { exit bad ? 1 : 0 }' "$FIXTURES_MANIFEST"; then
