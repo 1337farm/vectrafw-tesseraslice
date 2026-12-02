@@ -2391,4 +2391,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 2581a1f3ee9949db615fc145abbe6fedfb2bb724 (2581a1f)
 **Verified**: true
 
+### CLAIM-961: ledger: triage the stale CLAIMED backlog (release / blocked / in-progress)
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: docs/development/CLAIMS_LEDGER.md,claims/claims.jsonl
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
