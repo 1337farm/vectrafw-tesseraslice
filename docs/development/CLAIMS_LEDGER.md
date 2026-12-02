@@ -2668,4 +2668,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 324ce7f51d1474ece7730cba89a9b0d4d578f598 (324ce7f)
 **Verified**: true
 
+### CLAIM-977: fix(fixtures): the pin verifier re-slices every row; its header said otherwise
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/verify_fixture_pins.sh,tools/test_claim_sh.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
