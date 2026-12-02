@@ -680,6 +680,21 @@ else
 fi
 rm -rf "$TMP/benchy-md5"
 
+if grep -q "runtime_nozzle_probe.js" "$ROOT/tools/check_benchy_md5.sh" && ! grep -q "$vid" "$ROOT/tools/check_benchy_md5.sh"; then
+  ok "the doc gate reads the benchy pin from the probe instead of hardcoding it"
+else
+  bad "tools/check_benchy_md5.sh hardcodes the benchy pin or stopped reading the probe"
+fi
+
+mkdir -p "$TMP/benchy-md5"
+printf '# plan\n\nverify `target/benchy.vir` MD5 `20a9bb6f5e3ca65ef524802bb6c54d60`\n' > "$TMP/benchy-md5/plan.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
+  bad "a bare 2026-11-23-era benchy md5 quote passed the doc gate"
+else
+  ok "the doc gate fails a bare 20a9bb6f benchy md5 quote"
+fi
+rm -rf "$TMP/benchy-md5"
+
 # Authority branch: docs/README.md is exempt from the provenance note because it
 # states the whole chain, but it must keep quoting the current md5.
 authtree="$TMP/benchy-md5-auth"

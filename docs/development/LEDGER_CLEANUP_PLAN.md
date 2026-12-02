@@ -1,5 +1,7 @@
 # Feature/Work Ledger Cleanup and Source Disposition
 
+> *md5 note (CLAIM-968): the benchy md5s quoted here were the pins on this document's date. Today's canonical pin is read from the probe's `VIR_MD5`; the 2026-11-23-era `20a9bb6f…` below is not reproducible from either the 11-22 or the 11-23 tree under the canonical slice, so it was never a then-canonical pin; treat it as a local artifact, not a gate — see docs/README.md.*
+
 **Execution claim**: CLAIM-914
 **Snapshot**: 2026-11-23
 **Active result**: `FEATURE_WORK_LEDGER.md` is the sole active human planning/work ledger for firmware and slicer work.

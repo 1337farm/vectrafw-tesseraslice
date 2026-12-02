@@ -79,12 +79,28 @@ not compared). The pin has moved twice, both times with the slicer:
 | benchy | `5b1323c73a7d5075a162acc46e737f7d` | current — since CLAIM-924 (`0682718`, 2026-11-26) |
 | benchy | `ea0a39af…` | CLAIM-304 (2026-11-13) → CLAIM-924 |
 | benchy | `24ca14d8…` | before CLAIM-304 |
+| benchy | `0572c7dd…` | VPB1-only delivery (`b9580a9`, 2026-11-22) → CLAIM-924 |
+| benchy | `20a9bb6f…` | quoted for 2026-11-23; reproducible from neither the 11-22 nor 11-23 tree under this intent, so non-canonical or local |
 | cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current — since between 2026-11-14 and 2026-11-19 |
 | cube | `8ae1d47b…` | the 2026-11-09…14 pin |
 
 The cube's move is its own change, not CLAIM-924: the benchy slice was still
 `ea0a39af…` on 2026-11-19 while the cube already hashed `a2aaffb9…`, so it is a
 fixture-specific output change in that window.
+
+The benchy pin moved more often than the two eras above: `b9580a9` (VPB1-only
+delivery, 2026-11-22) emits `0572c7dd…`, which is why a doc quoting `ea0a39af…`
+after that date was already wrong before CLAIM-924 touched the skin spans.
+
+No doc pins a numeric md5 for the other benchmark fixtures, so they cannot drift
+the way the cube did — the 2026-11-12 design note only says "dragon unchanged".
+For the record, at HEAD: `dragon.stl` → `8cf06eb3…`, and
+`generated/overhang_test.stl` (byte-identical STL to
+`benchmark_models/overhang_torture.stl`) → `2a4ceb7c…`.
+
+This gate reads the benchy pin from the probe's `VIR_MD5` rather than keeping a
+second copy, so a deliberate recapture cannot leave it pinning a hash the probe
+has stopped pinning.
 
 Claims, plans and work logs that quote an older md5 are a record of what held on
 their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and

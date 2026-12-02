@@ -4,11 +4,16 @@
 # no current slice reproduces — exactly the drift CLAIM-965 removed from eight
 # docs (see docs/README.md, "Benchy slice identity").
 #
-#   benchy, old pins   ea0a39af…  CLAIM-304 (2026-11-13) → CLAIM-924
-#                      24ca14d8…  before CLAIM-304
-#   benchy, current    5b1323c73a7d5075a162acc46e737f7d   CLAIM-924 (0682718) —
-#                      also pinned by viewer/tests/runtime_nozzle_probe.js,
-#                      which rejects a .vir sliced any other way
+#   benchy, old pins   24ca14d8…  before CLAIM-304
+#                      ea0a39af…  CLAIM-304 (2026-11-13) → VPB1-only (b9580a9)
+#                      0572c7dd…  b9580a9 (2026-11-22) → CLAIM-924
+#                      20a9bb6f…  quoted for 2026-11-23 in a work log and a
+#                                 cleanup plan, but reproducible from neither
+#                                 the 11-22 nor the 11-23 tree under the
+#                                 canonical intent — non-canonical or local
+#   benchy, current    read from viewer/tests/runtime_nozzle_probe.js (VIR_MD5),
+#                      never copied here: that probe also rejects a .vir sliced
+#                      any other way, so it is the single source of truth
 #   cube, old pin      8ae1d47b…  until between 2026-11-14 and 2026-11-19 (a
 #                      fixture-specific output change, not CLAIM-924: benchy was
 #                      still ea0a39af on 2026-11-19)
@@ -21,10 +26,19 @@
 #
 # usage: sh tools/check_benchy_md5.sh [ROOT]     (ROOT defaults to this repo)
 set -u
-ROOT="${1:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
-OLD='ea0a39af\|24ca14d8\|8ae1d47b'
+REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT="${1:-$REPO}"
+# The benchy pin has exactly one source of truth: the golden guard in the probe
+# that consumes the .vir. Read it instead of keeping a second copy here, so a
+# deliberate recapture (PROBE_RECAPTURE=1) cannot leave this gate pinning the
+# hash the probe just stopped pinning.
+PROBE="$REPO/viewer/tests/runtime_nozzle_probe.js"
+OLD='ea0a39af\|24ca14d8\|0572c7dd\|20a9bb6f\|8ae1d47b'
 NOTE='then-canonical'
-CURRENT='5b1323c73a7d5075a162acc46e737f7d'
+CURRENT=''
+if [ -f "$PROBE" ]; then
+  CURRENT=$(sed -n "s/^const VIR_MD5 = '\([0-9a-f]\{32\}\)';.*/\1/p" "$PROBE" | head -1)
+fi
 CUBE_CURRENT='a2aaffb9952087abe4d648a9cf0e99dd'
 AUTHORITY='docs/README.md'
 
@@ -34,6 +48,11 @@ is_archive() {
   esac
   return 1
 }
+
+if [ -z "$CURRENT" ]; then
+  echo "FAIL: cannot read VIR_MD5 from $PROBE — the benchy pin must have one source of truth" >&2
+  exit 1
+fi
 
 cd "$ROOT" || exit 2
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
