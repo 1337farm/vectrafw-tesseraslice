@@ -71,8 +71,7 @@ cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_ben
 
 **Benchy slice identity.** `sh tools/slice_benchy.sh` prints the md5 of the slice
 it produces; that is the only canonical benchy `.vir`, and
-`viewer/tests/runtime_nozzle_probe.js` pins it (a different `.vir` is rejected,
-not compared). The pin has moved twice, both times with the slicer:
+the probe rejects a `.vir` hashed any other way. The pin has moved twice, both times with the slicer:
 
 | fixture | md5 | era |
 | --- | --- | --- |
@@ -98,9 +97,12 @@ For the record, at HEAD: `dragon.stl` → `8cf06eb3…`, and
 `generated/overhang_test.stl` (byte-identical STL to
 `benchmark_models/overhang_torture.stl`) → `2a4ceb7c…`.
 
-This gate reads the benchy pin from the probe's `VIR_MD5` rather than keeping a
-second copy, so a deliberate recapture cannot leave it pinning a hash the probe
-has stopped pinning.
+Every hash above lives in `tools/fixtures.md5` (`<fixture> <md5> <status>`:
+current pins, superseded ones, and recorded-but-ungated measurements) — the one
+machine-readable source that this gate, `tools/slice_benchy.sh` and
+`viewer/tests/runtime_nozzle_probe.js` all read. A deliberate recapture edits
+that one file; the gate fails outright if it cannot read a pin from it, and the
+suite fails if the manifest, this table and the probe ever disagree.
 
 Claims, plans and work logs that quote an older md5 are a record of what held on
 their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and

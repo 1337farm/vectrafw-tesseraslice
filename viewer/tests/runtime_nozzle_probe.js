@@ -115,8 +115,29 @@ const bytes = fs.readFileSync(virPath);
 // under CLAIM-924, so it pinned geometry the current slicer no longer emits and
 // every honest slice failed it. Re-slice with `sh tools/slice_benchy.sh`; when a
 // slicer change is intended, recapture with PROBE_RECAPTURE=1 (it prints the
-// full hashes) and update VIR_MD5 + GOLDEN together.
-const VIR_MD5 = '5b1323c73a7d5075a162acc46e737f7d';
+// full hashes) and update the benchy current row in tools/fixtures.md5 + GOLDEN
+// together. The pin itself is NOT kept here: tools/fixtures.md5 is the single
+// source of truth this probe, the doc gate and docs/README.md all read, so the
+// probe can be replaced without taking the pin with it.
+const FIXTURES_MANIFEST = path.join(__dirname, '..', '..', 'tools', 'fixtures.md5');
+function currentPin(fixture) {
+  let rows;
+  try {
+    rows = fs.readFileSync(FIXTURES_MANIFEST, 'utf8').split('\n');
+  } catch (e) {
+    console.error(`cannot read ${FIXTURES_MANIFEST} — it holds the canonical fixture pins`);
+    process.exit(4);
+  }
+  for (const row of rows) {
+    const line = row.trim();
+    if (!line || line.startsWith('#')) continue;
+    const [name, md5, status] = line.split(/\s+/);
+    if (name === fixture && status === 'current') return md5;
+  }
+  console.error(`no current pin for ${fixture} in ${FIXTURES_MANIFEST}`);
+  process.exit(4);
+}
+const VIR_MD5 = currentPin('benchy');
 const RECAPTURE = process.env.PROBE_RECAPTURE === '1';
 const virMd5 = require('crypto').createHash('md5').update(bytes).digest('hex');
 if (!RECAPTURE && virMd5 !== VIR_MD5) {

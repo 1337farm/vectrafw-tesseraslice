@@ -7,7 +7,7 @@
 #   sh tools/slice_benchy.sh            # -> target/benchy.vir
 #
 # Uses target/release/vectra-cli when it exists, else `cargo run` (debug output
-# is byte-identical, verified md5 5b1323c7...). Intent + argv match tools/serve.py
+# is byte-identical, the pin lives in tools/fixtures.md5). Intent + argv match tools/serve.py
 # so the viewer's own Slice button and this script agree.
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"

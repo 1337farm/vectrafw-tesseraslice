@@ -1,46 +1,45 @@
 #!/bin/sh
-# Cheap doc gate: a non-archived doc may quote a pre-CLAIM-924 benchy md5 only
-# as history. Without the provenance note the quote reads as a current pin that
-# no current slice reproduces — exactly the drift CLAIM-965 removed from eight
-# docs (see docs/README.md, "Benchy slice identity").
+# Cheap doc gate: a non-archived doc may quote a superseded fixture md5 only as
+# history. Without a provenance note the quote reads as a current pin that no
+# current slice reproduces — exactly the drift CLAIM-965 removed from eight docs
+# (see docs/README.md, "Benchy slice identity").
 #
-#   benchy, old pins   24ca14d8…  before CLAIM-304
-#                      ea0a39af…  CLAIM-304 (2026-11-13) → VPB1-only (b9580a9)
-#                      0572c7dd…  b9580a9 (2026-11-22) → CLAIM-924
-#                      20a9bb6f…  quoted for 2026-11-23 in a work log and a
-#                                 cleanup plan, but reproducible from neither
-#                                 the 11-22 nor the 11-23 tree under the
-#                                 canonical intent — non-canonical or local
-#   benchy, current    read from viewer/tests/runtime_nozzle_probe.js (VIR_MD5),
-#                      never copied here: that probe also rejects a .vir sliced
-#                      any other way, so it is the single source of truth
-#   cube, old pin      8ae1d47b…  until between 2026-11-14 and 2026-11-19 (a
-#                      fixture-specific output change, not CLAIM-924: benchy was
-#                      still ea0a39af on 2026-11-19)
-#   cube, current      a2aaffb9952087abe4d648a9cf0e99dd
+# Every hash comes from tools/fixtures.md5, the single source of truth shared
+# with viewer/tests/runtime_nozzle_probe.js:
+#   current      the pin — docs/README.md must quote it
+#   superseded   quoting it needs the provenance note (any line containing
+#                "then-canonical")
+#   recorded     measured for reference, ignored here
+# This script keeps no hash of its own, so a deliberate recapture updates one
+# file instead of two-and-a-half.
 #
-# Exempt: archived history (the append-only ledger and its JSONL mirror, the
-# archived ledger copy, both work logs) records what held on its date, and
-# docs/README.md is the single authority stating the whole chain — it needs no
-# note but must keep quoting the current hash.
+# Exempt from the note: archived history (the append-only ledger and its JSONL
+# mirror, the archived ledger copy, both work logs) records what held on its
+# date. docs/README.md is also exempt as the authority that states the chain,
+# but it must keep quoting every current pin.
 #
 # usage: sh tools/check_benchy_md5.sh [ROOT]     (ROOT defaults to this repo)
 set -u
 REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 ROOT="${1:-$REPO}"
-# The benchy pin has exactly one source of truth: the golden guard in the probe
-# that consumes the .vir. Read it instead of keeping a second copy here, so a
-# deliberate recapture (PROBE_RECAPTURE=1) cannot leave this gate pinning the
-# hash the probe just stopped pinning.
-PROBE="$REPO/viewer/tests/runtime_nozzle_probe.js"
-OLD='ea0a39af\|24ca14d8\|0572c7dd\|20a9bb6f\|8ae1d47b'
+MANIFEST="$REPO/tools/fixtures.md5"
 NOTE='then-canonical'
-CURRENT=''
-if [ -f "$PROBE" ]; then
-  CURRENT=$(sed -n "s/^const VIR_MD5 = '\([0-9a-f]\{32\}\)';.*/\1/p" "$PROBE" | head -1)
-fi
-CUBE_CURRENT='a2aaffb9952087abe4d648a9cf0e99dd'
 AUTHORITY='docs/README.md'
+
+# Current pins, straight from the manifest.
+pin() {
+  [ -f "$MANIFEST" ] || return 0
+  awk -v f="$1" '$1 == f && $3 == "current" { print $2; exit }' "$MANIFEST"
+}
+CURRENT=$(pin benchy)
+CUBE_CURRENT=$(pin cube)
+# Superseded prefixes, as one basic-regex alternation (ea0a39af\|24ca14d8\|…).
+OLD=$(awk '$3 == "superseded" { print substr($2, 1, 8) }' "$MANIFEST" 2>/dev/null | tr '\n' '|' | sed 's/|$//; s/|/\\|/g')
+
+if [ -z "$CURRENT" ] || [ -z "$OLD" ]; then
+  echo "FAIL: cannot read the pins from $MANIFEST — it is the single source of truth for fixture md5s" >&2
+  exit 1
+fi
 
 is_archive() {
   case "$1" in
@@ -48,11 +47,6 @@ is_archive() {
   esac
   return 1
 }
-
-if [ -z "$CURRENT" ]; then
-  echo "FAIL: cannot read VIR_MD5 from $PROBE — the benchy pin must have one source of truth" >&2
-  exit 1
-fi
 
 cd "$ROOT" || exit 2
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -83,14 +77,15 @@ for f in $LIST; do
     continue
   fi
   bad=$((bad + 1))
-  echo "FAIL $f: quotes a superseded benchy/cube md5 as a pin, without the provenance note" >&2
+  echo "FAIL $f: quotes a superseded fixture md5 as a pin, without the provenance note" >&2
   grep -n "$OLD" "$f" | cut -c1-140 | sed 's/^/       /' >&2
   echo "       fix: add one line saying the hash was the pin on that document's date and is not" >&2
-  echo "       the current one (containing \"$NOTE\"), or quote $CURRENT" >&2
+  echo "       the current one (any line containing \"$NOTE\"), or quote the current md5 in" >&2
+  echo "       docs/README.md (benchy $CURRENT, cube $CUBE_CURRENT)" >&2
 done
 
 if [ "$bad" -gt 0 ]; then
-  echo "[benchy-md5] FAIL: $bad doc(s) present a stale benchy md5 pin — see docs/README.md 'Benchy slice identity'" >&2
+  echo "[benchy-md5] FAIL: $bad doc(s) present a stale fixture md5 pin — see tools/fixtures.md5 and docs/README.md" >&2
   exit 1
 fi
-echo "[benchy-md5] OK: no non-archived doc presents a stale benchy md5 pin"
+echo "[benchy-md5] OK: no non-archived doc presents a stale fixture md5 pin"

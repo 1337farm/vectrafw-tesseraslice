@@ -665,33 +665,42 @@ else
 fi
 
 echo "--- wiring: the gate cannot be deleted silently ---"
-vid=$(grep -o "VIR_MD5 = '[0-9a-f]*'" "$ROOT/viewer/tests/runtime_nozzle_probe.js" | head -1 | grep -o "[0-9a-f]\{32\}")
+MANIFEST="$ROOT/tools/fixtures.md5"
+vid=$(awk '$1 == "benchy" && $3 == "current" { print $2; exit }' "$MANIFEST")
+sup8=$(awk '$3 == "superseded" { print substr($2, 1, 8); exit }' "$MANIFEST")
+supfull=$(awk '$3 == "superseded" { print $2; exit }' "$MANIFEST")
+supfull2=$(awk '$3 == "superseded" { print $2 }' "$MANIFEST" | sed -n 2p)
 if [ -n "$vid" ] && grep -q "$vid" "$ROOT/docs/README.md"; then
-  ok "the docs quote the same canonical benchy md5 the probe pins"
+  ok "the docs quote the same canonical benchy md5 the manifest pins"
 else
-  bad "docs/README.md and the probe's VIR_MD5 disagree (or the pin is gone)"
+  bad "docs/README.md and tools/fixtures.md5 disagree (or the pin is gone)"
 fi
 mkdir -p "$TMP/benchy-md5"
-printf '# cube\n\ncompatibility cube md5 `8ae1d47b1617697c7e6f9892f52e987c` unchanged\n' > "$TMP/benchy-md5/cube.md"
+printf '# fixture\n\ncompatibility fixture md5 `%s` unchanged\n' "$supfull" > "$TMP/benchy-md5/cube.md"
 if sh "$ROOT/tools/check_benchy_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
-  bad "a stale cube md5 quoted without the provenance note passed the doc gate"
+  bad "a stale fixture md5 quoted without the provenance note passed the doc gate"
 else
-  ok "the doc gate fails a bare pre-2026-11-19 cube md5 quote"
+  ok "the doc gate fails a bare superseded fixture md5 quote"
 fi
 rm -rf "$TMP/benchy-md5"
 
-if grep -q "runtime_nozzle_probe.js" "$ROOT/tools/check_benchy_md5.sh" && ! grep -q "$vid" "$ROOT/tools/check_benchy_md5.sh"; then
-  ok "the doc gate reads the benchy pin from the probe instead of hardcoding it"
+if grep -q "fixtures.md5" "$ROOT/tools/check_benchy_md5.sh" && ! grep -qE "[0-9a-f]{32}" "$ROOT/tools/check_benchy_md5.sh"; then
+  ok "the doc gate reads every pin from the manifest instead of hardcoding one"
 else
-  bad "tools/check_benchy_md5.sh hardcodes the benchy pin or stopped reading the probe"
+  bad "tools/check_benchy_md5.sh hardcodes a hash or stopped reading tools/fixtures.md5"
+fi
+if ! grep -qE "VIR_MD5 = '[0-9a-f]{32}'" "$ROOT/viewer/tests/runtime_nozzle_probe.js"; then
+  ok "the probe reads its pin from the manifest too (pin survives the probe)"
+else
+  bad "the probe still hardcodes VIR_MD5 — the rendering migration would take the pin with it"
 fi
 
 mkdir -p "$TMP/benchy-md5"
-printf '# plan\n\nverify `target/benchy.vir` MD5 `20a9bb6f5e3ca65ef524802bb6c54d60`\n' > "$TMP/benchy-md5/plan.md"
+printf '# plan\n\nverify `target/benchy.vir` MD5 `%s`\n' "$supfull2" > "$TMP/benchy-md5/plan.md"
 if sh "$ROOT/tools/check_benchy_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
-  bad "a bare 2026-11-23-era benchy md5 quote passed the doc gate"
+  bad "a bare superseded benchy md5 quote passed the doc gate"
 else
-  ok "the doc gate fails a bare 20a9bb6f benchy md5 quote"
+  ok "the doc gate fails a bare superseded benchy md5 quote"
 fi
 rm -rf "$TMP/benchy-md5"
 
@@ -705,7 +714,8 @@ if sh "$ROOT/tools/check_benchy_md5.sh" "$authtree" >/dev/null 2>&1; then
 else
   ok "the doc gate fails when docs/README.md drops the current benchy md5"
 fi
-printf '\n| `5b1323c73a7d5075a162acc46e737f7d` | benchy current |\n| `a2aaffb9952087abe4d648a9cf0e99dd` | cube current |\n' >> "$authtree/docs/README.md"
+cubev=$(awk '$1 == "cube" && $3 == "current" { print $2; exit }' "$MANIFEST")
+printf '\n| `%s` | benchy current |\n| `%s` | cube current |\n' "$vid" "$cubev" >> "$authtree/docs/README.md"
 if sh "$ROOT/tools/check_benchy_md5.sh" "$authtree" >/dev/null 2>&1; then
   ok "the authority passes the doc gate once it quotes the current md5"
 else
@@ -722,7 +732,7 @@ fi
 # provenance note clears it, archived logs are exempt.
 md5tree="$TMP/benchy-md5"
 mkdir -p "$md5tree"
-printf '# stale\n\nGates: benchy md5 `ea0a39af\xe2\x80\xa6` unchanged.\n' > "$md5tree/stale.md"
+printf '# stale\n\nGates: benchy md5 `%s\xe2\x80\xa6` unchanged.\n' "$sup8" > "$md5tree/stale.md"
 if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
   bad "a stale benchy md5 quoted without the provenance note passed the doc gate"
 else
@@ -734,7 +744,7 @@ if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
 else
   bad "the doc gate rejects a doc that carries the provenance note"
 fi
-printf '# log\n\nbenchy md5 `24ca14d8\xe2\x80\xa6`\n' > "$md5tree/WORK_LOG.md"
+printf '# log\n\nbenchy md5 `%s\xe2\x80\xa6`\n' "$sup8" > "$md5tree/WORK_LOG.md"
 rm -f "$md5tree/stale.md"
 if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
   ok "the doc gate exempts archived work logs"
