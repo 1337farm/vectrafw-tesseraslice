@@ -318,7 +318,10 @@ out="$(run_claim none "$verified_ref" record CLAIM-010 --note "after release" --
 expect_rc 4 "$rc" "--force records on released ground"
 
 echo "--- prospect: stale ground and --files contests ---"
-out="$(run_claim none "$verified_ref" prospect --files a)"; rc=$?
+# A recorded claim is VERIFIED ground and must not contest; a still-open one
+# must. (CLAIM-002 above is recorded, so the fixture is a separate open claim.)
+printf '\n### CLAIM-008: open contest fixture\n**Status**: CLAIMED\n**Date**: 2026-11-20\n**Files**: contestme.txt\n' >> "$LEDGER"
+out="$(run_claim none "$verified_ref" prospect --files contestme.txt)"; rc=$?
 expect_rc 5 "$rc" "prospect --files contests an open claim on that file"
 expect_contains "$out" "CONTESTED" "the contest is announced"
 expect_contains "$out" "stale ground" "prospect reports stale ground"
@@ -464,6 +467,46 @@ fi
 printf '\n### CLAIM-004: still no date\n**Status**: CLAIMED\n' >> "$fix"
 out="$(CLAIMS_LEDGER="$fix" "$real_cli" check 2>&1)"; rc=$?
 expect_rc 1 "$rc" "an uncorrected defect still fails check"
+
+echo "--- status derivation: a recorded claim is not stale ---"
+sd="$TMP/derive.md"
+cat > "$sd" <<'MD'
+# L
+
+### CLAIM-001: recorded with the three-hash verification form
+**Status**: CLAIMED
+**Date**: 2026-11-14
+
+### CLAIM-002: recorded with the four-hash verification form
+**Status**: CLAIMED
+**Date**: 2026-11-14
+
+#### VERIFICATION: CLAIM-002 on 2026-11-14
+**Verified**: true
+
+### CLAIM-003: entry closed by a legacy addendum heading
+**Status**: CLAIMED
+**Date**: 2026-11-14
+
+### CLAIM-003 VERIFIED addendum (2026-11-14): legacy heading form
+
+### VERIFICATION: CLAIM-001 on 2026-11-14
+**Verified**: true
+
+### CLAIM-004: released after being verified
+**Status**: SUPERSEDED
+**Date**: 2026-11-14
+
+### VERIFICATION: CLAIM-004 on 2026-11-14
+**Verified**: true
+MD
+out="$(CLAIMS_LEDGER="$sd" "$real_cli" list)"
+case "$out" in *"CLAIM-001  VERIFIED"*) ok "a ### VERIFICATION: addendum flips the entry to VERIFIED" ;; *) bad "### VERIFICATION: did not flip the entry" ;; esac
+case "$out" in *"CLAIM-002  VERIFIED"*) ok "a #### VERIFICATION: addendum flips the entry to VERIFIED" ;; *) bad "#### VERIFICATION: did not flip the entry" ;; esac
+case "$out" in *"CLAIM-003  VERIFIED"*) ok "a legacy 'CLAIM-xxx VERIFIED addendum' heading flips the entry" ;; *) bad "legacy addendum heading did not flip the entry" ;; esac
+case "$out" in *"CLAIM-004  SUPERSEDED"*) ok "a verification never overwrites a release" ;; *) bad "verification overwrote a released entry" ;; esac
+out="$(CLAIMS_LEDGER="$sd" "$real_cli" stale 0 2>/dev/null)"
+case "$out" in *CLAIM-00*) bad "a recorded claim is still reported stale" ;; *) ok "recorded claims drop out of the stale list" ;; esac
 
 echo "--- default git mode still pushes ---"
 git -C "$REPO" remote set-url origin "$BARE"

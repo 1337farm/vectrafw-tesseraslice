@@ -84,6 +84,37 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
     if let Some(c) = current {
         claims.push(c);
     }
+
+    // A recorded claim is VERIFIED even though the entry's own **Status** line
+    // still says CLAIMED: the ledger is append-only, so verification lands as an
+    // addendum (`### VERIFICATION: <ID> on <date>` from `verify`/`record`, or the
+    // older `### CLAIM-<ID> VERIFIED addendum (<date>):` heading). Without this,
+    // every recorded claim looks stale forever. Only CLAIMED is upgraded, so a
+    // later release (SUPERSEDED/BROKEN) is never overwritten.
+    let mut verified: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("### VERIFICATION:") {
+            if let Some(id) = rest.split_whitespace().next() {
+                verified.insert(id.to_uppercase());
+            }
+        } else if let Some(rest) = line.strip_prefix("#### VERIFICATION:") {
+            // Older four-hash form (CLAIM-308 onwards).
+            if let Some(id) = rest.split_whitespace().next() {
+                verified.insert(id.to_uppercase());
+            }
+        } else if let Some(rest) = line.strip_prefix("### ") {
+            if rest.contains(" VERIFIED addendum ") {
+                if let Some(id) = rest.split_whitespace().next() {
+                    verified.insert(id.to_uppercase());
+                }
+            }
+        }
+    }
+    for c in claims.iter_mut() {
+        if c.status.eq_ignore_ascii_case("CLAIMED") && verified.contains(&c.id) {
+            c.status = "VERIFIED".to_string();
+        }
+    }
     claims
 }
 
