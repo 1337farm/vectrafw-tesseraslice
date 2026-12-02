@@ -2657,4 +2657,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 6fec64a1af0b79eff1b4bba708009afc9fba4b60 (6fec64a)
 **Verified**: true
 
+### CLAIM-976: test(fixtures): cover the refuse-to-slice-without-cargo branch, widen the fingerprint inputs
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/slice_fixture.sh,tools/fixtures_lib.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
