@@ -9,13 +9,16 @@
 #   sh tools/fixtures.sh audit                 age + remaining mentions per row
 #   sh tools/fixtures.sh pin <fixture>         slice, then rewrite the manifest
 #                                              (old current becomes superseded)
+#   sh tools/fixtures.sh stamp                 record the source fingerprint of
+#                                              the slicer binary (content, not
+#                                              mtime: survives checkout/restore)
 set -u
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 . tools/fixtures_lib.sh
 
 usage() {
-  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in
@@ -97,6 +100,15 @@ case "${1:-}" in
     fi
     rm -f "$backup"
     echo "[fixtures] pinned $fixture: $old -> $new (old row demoted to superseded)"
+    ;;
+  stamp)
+    cli="${VECTRA_CLI_BIN:-target/release/vectra-cli}"
+    if [ ! -f "$cli" ]; then
+      echo "[fixtures] no $cli to stamp — build it first" >&2
+      exit 1
+    fi
+    fixtures_stamp_cli "$cli" || { echo "[fixtures] could not fingerprint the tree" >&2; exit 1; }
+    echo "[fixtures] stamped $cli with $(cat "$(fixtures_cli_stamp "$cli")")"
     ;;
   ''|-h|--help|help) usage ;;
   *)

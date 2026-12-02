@@ -57,17 +57,32 @@ esac
 # allowed to build (the full gate), otherwise a missing release binary is a SKIP.
 have_slicer=0
 skip_reason=""
-if [ -x "$CLI_BIN" ]; then
-  newer=$(fixtures_newer_source "$CLI_BIN")
-  if [ "$RELEASE_ONLY" = 1 ] && [ -n "$newer" ]; then
-    # An old binary would verify the pins against code that is not in the tree.
-    skip_reason="$CLI_BIN is older than $newer"
-  else
+case "$(fixtures_cli_freshness "$CLI_BIN")" in
+  missing)
+    if [ "$RELEASE_ONLY" = 0 ] && { command -v cargo >/dev/null 2>&1 || [ -x tools/rust/cargo/bin/cargo ]; }; then
+      have_slicer=1
+    fi
+    ;;
+  fresh)
     have_slicer=1
-  fi
-elif [ "$RELEASE_ONLY" = 0 ] && { command -v cargo >/dev/null 2>&1 || [ -x tools/rust/cargo/bin/cargo ]; }; then
-  have_slicer=1
-fi
+    ;;
+  stale)
+    # A recorded fingerprint that no longer matches: the binary is definitely
+    # not built from this tree, whatever the mtimes say.
+    if [ "$RELEASE_ONLY" = 1 ]; then
+      skip_reason="$CLI_BIN was built from different sources than this tree (fingerprint mismatch); rebuild before trusting a pin"
+    else
+      have_slicer=1
+    fi
+    ;;
+  stale-mtime)
+    if [ "$RELEASE_ONLY" = 1 ]; then
+      skip_reason="$CLI_BIN is older than $(fixtures_newer_source "$CLI_BIN") and carries no source fingerprint — this may be a false alarm after a checkout or archive restore; rebuild, or run sh tools/fixtures.sh stamp if you know the binary matches the tree"
+    else
+      have_slicer=1
+    fi
+    ;;
+esac
 if [ "$WANT" = " " ]; then
   WANT=" $(fixtures_rows | awk -v t="$TIER" '$3 != "superseded" && $4 != "-" && (t == "all" || $5 == t) { print $1 }' | sort -u | tr '\n' ' ') "
 fi

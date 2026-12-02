@@ -28,27 +28,44 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x tools/rust/cargo/bin/cargo ]; then
 fi
 
 INTENT="supportless, fast prototype, structural"
+CLI="${VECTRA_CLI_BIN:-target/release/vectra-cli}"
 CLI_KIND=""
-if [ -x target/release/vectra-cli ]; then
-  NEWER="$(fixtures_newer_source target/release/vectra-cli)"
-  if [ -z "$NEWER" ]; then
-    CLI_KIND=release
-  elif command -v cargo >/dev/null 2>&1; then
-    echo "slice_fixture: target/release/vectra-cli is older than $NEWER — rebuilding via cargo" >&2
-    CLI_KIND=cargo
-  else
-    echo "slice_fixture: target/release/vectra-cli is older than $NEWER and there is no cargo — refusing to measure stale code" >&2
-    exit 3
-  fi
-elif command -v cargo >/dev/null 2>&1; then
-  CLI_KIND=cargo
-else
-  echo "slice_fixture: no target/release/vectra-cli and no cargo — cannot slice" >&2
-  exit 3
-fi
+case "$(fixtures_cli_freshness "$CLI")" in
+  fresh) CLI_KIND=release ;;
+  missing)
+    if command -v cargo >/dev/null 2>&1; then
+      CLI_KIND=cargo
+    else
+      echo "slice_fixture: no $CLI and no cargo — cannot slice" >&2
+      exit 3
+    fi
+    ;;
+  stale)
+    if command -v cargo >/dev/null 2>&1; then
+      echo "slice_fixture: $CLI was built from different sources than this tree (fingerprint mismatch) — rebuilding via cargo" >&2
+      CLI_KIND=cargo
+    else
+      echo "slice_fixture: $CLI was built from different sources than this tree and there is no cargo — refusing to measure stale code" >&2
+      exit 3
+    fi
+    ;;
+  stale-mtime)
+    if command -v cargo >/dev/null 2>&1; then
+      echo "slice_fixture: $CLI is older than $(fixtures_newer_source "$CLI") — rebuilding via cargo" >&2
+      CLI_KIND=cargo
+    else
+      echo "slice_fixture: $CLI is older than $(fixtures_newer_source "$CLI") and there is no cargo — refusing to measure stale code" >&2
+      exit 3
+    fi
+    ;;
+esac
 
 if [ "$CLI_KIND" = release ]; then
-  target/release/vectra-cli slice "$STL" "$OUT" "$INTENT"
+  # Fresh by mtime means the binary postdates every source, which is the same
+  # evidence the pin workflow has always trusted; record it as a fingerprint so
+  # a later checkout's newer mtimes cannot be mistaken for staleness.
+  fixtures_stamp_cli "$CLI"
+  "$CLI" slice "$STL" "$OUT" "$INTENT"
 else
   cargo run -q -p vectra-cli -- slice "$STL" "$OUT" "$INTENT"
 fi

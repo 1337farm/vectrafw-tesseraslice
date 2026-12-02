@@ -991,12 +991,43 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   touch -t 200001010000 "$stalecli"
   staleout=$(cd "$ROOT" && VECTRA_CLI_BIN="$stalecli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
   stalerc=$?
-  if [ "$stalerc" -eq 0 ] && printf '%s' "$staleout" | grep -q "older than"; then
-    ok "the fast tier skips pins when the release binary predates the sources"
+  if [ "$stalerc" -eq 0 ] && printf '%s' "$staleout" | grep -q "older than" &&
+     printf '%s' "$staleout" | grep -qi "false alarm"; then
+    ok "the fast tier skips pins when the release binary predates the sources, and says why it may be a false alarm"
   else
     bad "the fast tier verified pins with a stale binary (rc=$stalerc)"
   fi
   rm -f "$stalecli"
+  # A checkout or archive restore stamps every source with "now". The content
+  # fingerprint must win over those mtimes, or the fast pin pass silently turns
+  # into a SKIP for a binary that is perfectly up to date.
+  cfcli="$TMP/cf-vectra-cli"
+  cp "$ROOT/target/release/vectra-cli" "$cfcli"
+  touch -t 200001010000 "$cfcli"
+  (cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_stamp_cli "$cfcli")
+  cfout=$(cd "$ROOT" && VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  cfrc=$?
+  if [ "$cfrc" -eq 0 ] && printf '%s' "$cfout" | grep -q "ok   cube" &&
+     ! printf '%s' "$cfout" | grep -q "SKIP"; then
+    ok "a matching source fingerprint outvotes stale mtimes after a checkout"
+  else
+    bad "a matching fingerprint still skipped the pins (rc=$cfrc): $(printf '%s' "$cfout" | head -1)"
+  fi
+  printf 'deadbeefdeadbeefdeadbeefdeadbeef\n' > "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
+  mmout=$(cd "$ROOT" && VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  if [ $? -eq 0 ] && printf '%s' "$mmout" | grep -qi "fingerprint mismatch"; then
+    ok "a mismatched fingerprint skips the fast pins as genuinely stale"
+  else
+    bad "a mismatched source fingerprint did not skip the fast pins"
+  fi
+  rm -f "$cfcli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
+  # fixtures.sh stamp records the tree's real fingerprint.
+  if [ -x "$ROOT/target/release/vectra-cli" ] && sh "$ROOT/tools/fixtures.sh" stamp >/dev/null 2>&1 &&
+     [ "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_source_digest)" = "$(cat "$ROOT/target/release/vectra-cli.sources.md5" 2>/dev/null)" ]; then
+    ok "fixtures.sh stamp writes the tree's source fingerprint beside the binary"
+  else
+    bad "fixtures.sh stamp did not record a usable fingerprint"
+  fi
   if grep -q "fixtures_newer_source" "$ROOT/tools/slice_fixture.sh" && grep -q "fixtures_newer_source" "$ROOT/tools/verify_fixture_pins.sh"; then
     ok "both the slicer and the verifier refuse to trust a binary older than its sources"
   else

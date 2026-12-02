@@ -68,7 +68,7 @@ _fixtures_tmp() {
 fixtures_newer_source() {
   _cli="$1"
   [ -f "$_cli" ] || return 0
-  _repo="$(CDPATH= cd -- "$FIXTURES_LIB_DIR/.." && pwd)"
+  _repo="$(fixtures_repo_dir)"
   _f=$(find "$_repo/crates" -newer "$_cli" \( -name '*.rs' -o -name 'Cargo.toml' \) -print -quit 2>/dev/null)
   if [ -z "$_f" ] && [ "$_repo/Cargo.toml" -nt "$_cli" ]; then
     _f="$_repo/Cargo.toml"
@@ -80,6 +80,72 @@ fixtures_newer_source() {
     echo "${_f#"$_repo"/}"
   fi
   return 0
+}
+
+# mtime alone cannot be trusted: a checkout or archive restore stamps every
+# source with "now", which makes an up-to-date binary look stale. So record a
+# content fingerprint of the slicer inputs beside the binary and compare that
+# first; mtimes are only the fallback when no fingerprint was ever recorded.
+fixtures_cli_stamp() {
+  echo "$1.sources.md5"
+}
+
+# The manifest's directory is not always tools/ (the suite points
+# FIXTURES_MANIFEST at a temp file) and $0 is not always a script path, so ask
+# git for the worktree and fall back to the manifest location.
+fixtures_repo_dir() {
+  _r=""
+  if _r=$(git rev-parse --show-toplevel 2>/dev/null) && [ -d "$_r/crates" ]; then
+    echo "$_r"
+    return 0
+  fi
+  _r="$(CDPATH= cd -- "$(dirname -- "${FIXTURES_MANIFEST:-$FIXTURES_LIB_DIR/fixtures.md5}")/.." && pwd)"
+  if [ ! -d "$_r/crates" ]; then
+    _r="$(CDPATH= cd -- "$FIXTURES_LIB_DIR/.." && pwd)"
+  fi
+  echo "$_r"
+}
+
+fixtures_source_digest() {
+  _repo="$(fixtures_repo_dir)"
+  (
+    cd "$_repo" || exit 1
+    {
+      find crates -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -print
+      printf '%s\n' Cargo.toml Cargo.lock
+    } | LC_ALL=C sort | while IFS= read -r _f; do
+      printf '%s  %s\n' "$(md5sum < "$_f" | cut -d' ' -f1)" "$_f"
+    done
+  ) | md5sum | cut -d' ' -f1
+}
+
+# Record the fingerprint of the tree a binary was just used/built from.
+fixtures_stamp_cli() {
+  [ -f "$1" ] || return 1
+  fixtures_source_digest > "$(fixtures_cli_stamp "$1")"
+}
+
+# missing | fresh | stale | stale-mtime
+#   fresh        fingerprint matches (or, with no fingerprint, nothing is newer)
+#   stale        a fingerprint exists and the tree has moved on from it
+#   stale-mtime  no fingerprint and a source is newer — could be a checkout
+fixtures_cli_freshness() {
+  _cli="$1"
+  [ -f "$_cli" ] || { echo missing; return 0; }
+  _stamp="$(fixtures_cli_stamp "$_cli")"
+  if [ -f "$_stamp" ]; then
+    if [ "$(cat "$_stamp")" = "$(fixtures_source_digest)" ]; then
+      echo fresh
+    else
+      echo stale
+    fi
+    return 0
+  fi
+  if [ -n "$(fixtures_newer_source "$_cli")" ]; then
+    echo stale-mtime
+  else
+    echo fresh
+  fi
 }
 
 fixtures_validate() {
