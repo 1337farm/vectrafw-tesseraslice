@@ -2407,4 +2407,8 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Note**: RELEASED — deliverable retired: AGENTS.md now declares WORK_LOG.md and docs/development/WORK_LOG.md archived history and carries the autopilot rules this plan introduced; the only open item it tracked was CLAIM-276, which stays open on its own entry.
 **Verified**: true
 
+### VERIFICATION: CLAIM-383 on 2026-12-02
+**Note**: RELEASED — duplicate of CLAIM-384, which landed the same IslandLocator banded parity index in 9c17e72; this claim never progressed past its stake.
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
