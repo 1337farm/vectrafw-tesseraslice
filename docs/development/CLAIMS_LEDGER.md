@@ -2403,4 +2403,8 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/claims_cli.rs,tools/test_claim_sh.sh,docs/CLAIMS_CLI.md
 
+### VERIFICATION: CLAIM-277 on 2026-12-02
+**Note**: RELEASED — deliverable retired: AGENTS.md now declares WORK_LOG.md and docs/development/WORK_LOG.md archived history and carries the autopilot rules this plan introduced; the only open item it tracked was CLAIM-276, which stays open on its own entry.
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
