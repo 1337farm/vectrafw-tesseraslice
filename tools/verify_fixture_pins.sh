@@ -147,21 +147,38 @@ while read -r fixture want_md5 status stl _tier want_stl_md5; do
   fi
 done < "$ROWS"
 
+end_ms="$(fixtures_now_ms)"
+total=$(wc -l < "$ROWS" | tr -d ' ')
+elapsed=""
+if [ -n "$start_ms" ] && [ -n "$end_ms" ]; then
+  elapsed=$((end_ms - start_ms))
+fi
+
+# One line that says how much a green actually verified: rows in this tier, rows
+# verified, rows skipped, and the wall time it took.
+summary() {
+  _label=verified
+  [ "$1" = OK ] || _label=checked
+  printf '[fixture-pins] %s: %s %s of %s row(s), %s skipped' "$1" "$_label" "$checked" "$total" "$skipped"
+  if [ -n "$elapsed" ]; then
+    printf ', %s ms' "$elapsed"
+  fi
+  printf ' (tier %s)\n' "$TIER"
+}
+
 if [ "$bad" -gt 0 ]; then
+  summary FAIL
   echo "[fixture-pins] FAIL: $bad pin(s) in tools/fixtures.md5 no longer match a slice" >&2
   exit 1
 fi
 # The fast tier is a promise about cost: if it grows past the budget, the tier
 # assignment is wrong, not the clock.
-if [ "$TIER" = fast ] && [ -n "$start_ms" ]; then
-  end_ms="$(fixtures_now_ms)"
-  if [ -n "$end_ms" ]; then
-    budget="${FIXTURES_FAST_BUDGET_MS:-5000}"
-    elapsed=$((end_ms - start_ms))
-    if [ "$elapsed" -gt "$budget" ]; then
-      echo "[fixture-pins] FAIL: the fast tier took ${elapsed} ms (budget ${budget} ms) — a fast fixture has grown; move it to full in tools/fixtures.md5" >&2
-      exit 1
-    fi
+if [ "$TIER" = fast ] && [ -n "$elapsed" ]; then
+  budget="${FIXTURES_FAST_BUDGET_MS:-5000}"
+  if [ "$elapsed" -gt "$budget" ]; then
+    summary FAIL
+    echo "[fixture-pins] FAIL: the fast tier took ${elapsed} ms (budget ${budget} ms) — a fast fixture has grown; move it to full in tools/fixtures.md5" >&2
+    exit 1
   fi
 fi
 if [ "$checked" -eq 0 ]; then
@@ -175,15 +192,13 @@ if [ "$checked" -eq 0 ]; then
     why="$skipped pin(s) skipped"
   fi
   if [ "${FIXTURES_ALLOW_PIN_SKIP:-0}" = 1 ]; then
+    summary SKIP
     echo "[fixture-pins] SKIP: $why — nothing was verified; allowed by FIXTURES_ALLOW_PIN_SKIP=1, so this is NOT a pass"
     exit 0
   fi
+  summary FAIL
   echo "[fixture-pins] FAIL: nothing was verified ($why) — a green gate must mean verified" >&2
   echo "[fixture-pins]       build once (sh tools/fixtures.sh stamp --build), or set FIXTURES_ALLOW_PIN_SKIP=1 on a host that cannot slice" >&2
   exit 3
 fi
-if [ "$skipped" -gt 0 ]; then
-  echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice (tier $TIER, $skipped skipped)"
-else
-  echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice (tier $TIER)"
-fi
+summary OK

@@ -53,6 +53,13 @@ cd "$ROOT" || exit 2
 LIST=$(fixtures_scan_files)
 KNOWN=$(fixtures_rows | awk '{ print $2 }')
 SUPS=$(fixtures_superseded_rows | awk '{ print $1 ":" $2 }')
+start_ms=$(fixtures_now_ms)
+rows_total=$(fixtures_rows | wc -l | tr -d ' ')
+current_n=$(fixtures_current_names | wc -l | tr -d ' ')
+sup_n=$(fixtures_superseded_rows | wc -l | tr -d ' ')
+recorded_n=$((rows_total - current_n - sup_n))
+files_scanned=0
+archived_files=0
 KTMP=$(mktemp)
 TTMP=$(mktemp)
 trap 'rm -f "$KTMP" "$TTMP"' EXIT INT TERM
@@ -61,7 +68,11 @@ printf '%s\n' $KNOWN | LC_ALL=C sort -u > "$KTMP"
 bad=0
 for f in $LIST; do
   [ -f "$f" ] || continue
-  is_archive "$f" && continue
+  files_scanned=$((files_scanned + 1))
+  if is_archive "$f"; then
+    archived_files=$((archived_files + 1))
+    continue
+  fi
   [ "$f" = "$AUTHORITY" ] && continue
   case "$f" in tools/*) continue ;; esac
   # One scan of the file's hex runs (>=8 chars, so a shortened `ea0a39af…`
@@ -127,8 +138,27 @@ if [ -f "$AUTHORITY" ]; then
   done
 fi
 
+# One line that says how much a green actually checked: manifest rows verified vs
+# deliberately not gated, files scanned, archived files excluded, and the time.
+end_ms=$(fixtures_now_ms)
+elapsed=""
+if [ -n "$start_ms" ] && [ -n "$end_ms" ]; then
+  elapsed=$((end_ms - start_ms))
+fi
+summary() {
+  _label=verified
+  [ "$1" = OK ] || _label=checked
+  printf '[fixture-md5] %s: %s %s of %s row(s) (%s current quoted, %s superseded guarded), %s recorded not gated' \
+    "$1" "$_label" "$((current_n + sup_n))" "$rows_total" "$current_n" "$sup_n" "$recorded_n"
+  if [ -n "$elapsed" ]; then
+    printf ', %s ms' "$elapsed"
+  fi
+  printf ', %s file(s) scanned, %s archived excluded\n' "$files_scanned" "$archived_files"
+}
+
 if [ "$bad" -gt 0 ]; then
+  summary FAIL
   echo "[fixture-md5] FAIL: $bad stale-pin problem(s) — see tools/fixtures.md5 and docs/README.md" >&2
   exit 1
 fi
-echo "[fixture-md5] OK: no untagged superseded quote, no unknown pin hash, the generated tier table matches, the authority pins every current fixture"
+summary OK

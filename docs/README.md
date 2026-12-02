@@ -173,7 +173,13 @@ only when a slicer change is meant to move it.
 
 That rule is enforced by two cheap gates — the doc gate and the pin verifier,
 both of which run in the fast tier (cheap rows) and in the full tier (all rows),
-described above.
+described above. Each ends with one summary line saying how much it actually
+checked, so a green gate is not mistaken for a thorough one:
+
+```
+[fixture-md5] OK: verified 7 of 9 row(s) (2 current quoted, 5 superseded guarded), 2 recorded not gated, 2923 ms, 596 file(s) scanned, 4 archived excluded
+[fixture-pins] OK: verified 2 of 2 row(s), 0 skipped, 1431 ms (tier fast)
+```
 
 # Benchmark suite (16 models)
 cargo run --release -p vectra-cli --example benchmark_runner

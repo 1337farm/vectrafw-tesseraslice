@@ -1099,6 +1099,27 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
     bad "a fingerprint-mismatched binary with no cargo did not refuse (rc=$ncrc2)"
   fi
   rm -f "$nccli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$nccli")" "$TMP/nocargo.vir" "$TMP/nocargo2.vir"
+  # ---- a green gate says how much it verified ----
+  if [ -x "$ROOT/target/release/vectra-cli" ]; then
+    sumfast=$(cd "$ROOT" && sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | tail -1)
+    if printf '%s' "$sumfast" | grep -qE "verified 2 of 2 row\(s\), 0 skipped, [0-9]+ ms \(tier fast\)"; then
+      ok "the pin verifier summarises rows verified, skipped and elapsed ms"
+    else
+      bad "the pin verifier summary lost its counts: $sumfast"
+    fi
+    sumskip=$(cd "$ROOT" && VECTRA_CLI_BIN="$TMP/absent-cli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | grep "fixture-pins")
+    if printf '%s' "$sumskip" | grep -qE "checked 0 of 2 row\(s\), 2 skipped"; then
+      ok "the pin verifier summary shows a skip as 0 checked rather than implying work"
+    else
+      bad "the pin verifier skip summary is wrong: $sumskip"
+    fi
+  fi
+  sumdoc=$(cd "$ROOT" && sh tools/check_fixture_md5.sh 2>&1 | tail -1)
+  if printf '%s' "$sumdoc" | grep -qE "verified [0-9]+ of [0-9]+ row\(s\) \([0-9]+ current quoted, [0-9]+ superseded guarded\), [0-9]+ recorded not gated, [0-9]+ ms, [0-9]+ file\(s\) scanned"; then
+    ok "the doc gate summarises rows verified, recorded rows, files scanned and elapsed ms"
+  else
+    bad "the doc gate summary is missing or malformed: $sumdoc"
+  fi
   # ---- stl identity pins ----
   if [ -x "$ROOT/target/release/vectra-cli" ]; then
     badstl="$TMP/stl-mismatch.md5"
