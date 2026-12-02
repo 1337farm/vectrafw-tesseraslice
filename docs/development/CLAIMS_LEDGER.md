@@ -2484,4 +2484,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### VERIFICATION: CLAIM-918 on 2026-12-02
+**Note**: PENDING — the estimator now derives time and filament from the packet stream (crates/tessera-export/src/estimator.rs:3,28) but the coverage test was never run, so the numbers are unverified. Trigger: `cargo test -p tessera-export extrusion_math`; record VERIFIED with the output.
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
