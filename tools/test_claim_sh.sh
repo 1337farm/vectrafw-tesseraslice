@@ -665,6 +665,12 @@ else
 fi
 
 echo "--- wiring: the gate cannot be deleted silently ---"
+vid=$(grep -o "VIR_MD5 = '[0-9a-f]*'" "$ROOT/viewer/tests/runtime_nozzle_probe.js" | head -1 | grep -o "[0-9a-f]\{32\}")
+if [ -n "$vid" ] && grep -q "$vid" "$ROOT/docs/README.md"; then
+  ok "the docs quote the same canonical benchy md5 the probe pins"
+else
+  bad "docs/README.md and the probe's VIR_MD5 disagree (or the pin is gone)"
+fi
 if [ -x "$ROOT/tools/slice_benchy.sh" ] && grep -q "slice_benchy.sh" "$ROOT/tools/validate.sh"; then
   ok "the full gate can produce its canonical benchy slice"
 else

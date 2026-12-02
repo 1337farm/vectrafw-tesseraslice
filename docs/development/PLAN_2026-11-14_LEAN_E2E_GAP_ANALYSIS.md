@@ -1,5 +1,7 @@
 # PLAN 2026-11-14 — Lean end-to-end gap analysis + span-bound proof completion (CLAIM-307)
 
+> *md5 note (CLAIM-965): the md5 quoted here was the pin on this document's date. CLAIM-924 (`0682718`) has since moved the canonical benchy slice, so the current pin is `5b1323c7…` — see docs/README.md. The measurements below stand; they were taken against the then-canonical slice.*
+
 **Trigger**: owner asked "based on the honest answers, address the root reason
 it is not fully implemented in Lean and write it."
 

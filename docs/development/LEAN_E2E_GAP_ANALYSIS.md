@@ -1,5 +1,7 @@
 # Lean end-to-end gap analysis — why the contract is model-level + bridge-pinned, not a proved implementation
 
+> *md5 note (CLAIM-965): the md5 quoted here was the pin on this document's date. CLAIM-924 (`0682718`) has since moved the canonical benchy slice, so the current pin is `5b1323c7…` — see docs/README.md. The measurements below stand; they were taken against the then-canonical slice.*
+
 **CLAIM-307** (2026-11-14). Trigger: the owner asked for the root reason the
 slicer's Lean verification is not a full end-to-end proof of the
 implementation. This document is the standing, honest answer; it also records

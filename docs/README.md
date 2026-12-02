@@ -69,6 +69,22 @@ cargo test -p tessera-slicer -p vectra-cli
 sh tools/slice_benchy.sh
 cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl
 
+**Benchy slice identity.** `sh tools/slice_benchy.sh` prints the md5 of the slice
+it produces; that is the only canonical benchy `.vir`, and
+`viewer/tests/runtime_nozzle_probe.js` pins it (a different `.vir` is rejected,
+not compared). The pin has moved twice, both times with the slicer:
+
+| md5 | era |
+| --- | --- |
+| `5b1323c73a7d5075a162acc46e737f7d` | current — since CLAIM-924 (`0682718`, 2026-11-26) |
+| `ea0a39af…` | CLAIM-304 (2026-11-13) → CLAIM-924 |
+| `24ca14d8…` | before CLAIM-304 |
+
+Claims, plans and work logs that quote an older md5 are a record of what held on
+their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and
+re-pin deliberately (`PROBE_RECAPTURE=1 node viewer/tests/runtime_nozzle_probe.js`)
+only when a slicer change is meant to move it.
+
 # Benchmark suite (16 models)
 cargo run --release -p vectra-cli --example benchmark_runner
 

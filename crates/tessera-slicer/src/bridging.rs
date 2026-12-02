@@ -930,8 +930,9 @@ impl BridgingPass {
                 // stay anchored deeper in solid; the sag penalty
                 // (delta proportional to L^4) is bounded by that
                 // overestimate. Halves the ~8.9M parity queries per benchy
-                // slice. Output change is documented + re-pinned (new md5 in
-                // CLAIMS_LEDGER CLAIM-304).
+                // slice. Output change is documented (CLAIMS_LEDGER CLAIM-304);
+                // the canonical md5 has since moved on (CLAIM-924, 5b1323c7…) —
+                // see the benchy slice identity note in docs/README.md.
                 let sample_step = sample_step * 2.0;
                 let num_samples = (chord_len / sample_step).max(2.0) as usize;
                 let ds = chord_len / (num_samples as f64);

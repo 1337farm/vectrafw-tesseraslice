@@ -1,5 +1,7 @@
 # Autopilot Plan: 2026-11-12 audit closeout and fix queue
 
+> *md5 note (CLAIM-965): the md5 quoted here was the pin on this document's date. CLAIM-924 (`0682718`) has since moved the canonical benchy slice, so the current pin is `5b1323c7…` — see docs/README.md. The measurements below stand; they were taken against the then-canonical slice.*
+
 **Author**: Vibe (API-only agent; GitHub app access, no build/test environment: cannot run `cargo`, `sh tools/validate.sh`, `cmp`, or `tools/claims_cli`. Commits via the GitHub contents API; ledger appended in claims_cli format, append-only respected.)
 **Date**: 2026-11-12, audited at HEAD `926b225`
 **Purpose**: close out the 2026-11-12 doc audit, record the gate-free fixes landing with this plan, and publish the queued code fixes with full execution specs so any gate-capable agent can claim them.

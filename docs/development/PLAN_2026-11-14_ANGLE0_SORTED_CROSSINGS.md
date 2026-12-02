@@ -1,5 +1,7 @@
 # PLAN — CLAIM-309: angle-0 sorted-crossing fast path for the bridge parity scan
 
+> *md5 note (CLAIM-965): the md5 quoted here was the pin on this document's date. CLAIM-924 (`0682718`) has since moved the canonical benchy slice, so the current pin is `5b1323c7…` — see docs/README.md. The measurements below stand; they were taken against the then-canonical slice.*
+
 Date: 2026-11-14
 Claim: CLAIM-309
 Branch: direct to master (owner-approved) or `vibe/angle0-sorted-crossings-1d74d0` if master moves.
