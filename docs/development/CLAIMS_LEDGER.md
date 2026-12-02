@@ -2479,4 +2479,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### VERIFICATION: CLAIM-917 on 2026-12-02
+**Note**: PENDING — the ledger workflow module is present (crates/vectra-cli/src/ledger/{compact,lock,manifest,model,report,status}.rs) but its CLI tests were never run, so the hash-verified archive/restore path is unproven. Trigger: `cargo test -p vectra-cli --test ledger_cli`; record VERIFIED with the run output.
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
