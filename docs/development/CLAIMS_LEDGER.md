@@ -2712,4 +2712,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 37b045f2cdb26852e3b5997e8a377133e7630783 (37b045f)
 **Verified**: true
 
+### CLAIM-981: feat(gates): green lines carry verified/skipped counts; serve.py catalog must be pinned
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/validate.sh,tools/check_catalog_pins.sh,tools/fixtures.md5,docs/README.md,tools/test_claim_sh.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
