@@ -2314,3 +2314,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-954 on 2026-11-26
 **Note**: VERIFIED 2026-11-27: fix 9fc6f42 in tree and proven. Gates: pre-push hook run directly as git invokes it (sh .git/hooks/pre-push) exits 0 — full validate.sh green on repo-local node v22 (playwright ?? parse error gone): py_compile OK, viewer suite 13/13 PASS, HIL 16/16, print-guardian 0 collisions, differential oracle PASS, smoke HOST-BLOCKED recorded (hostBlocked true, 0 viewports) with gate continuing to ALL GREEN. Bracketed banners ([print-guardian], [differential-oracle]) kill the zsh == re-execution hazard at the source.
 **Verified**: true
+
+### CLAIM-955: feat(render): cut viewer to self-written wasm/wgpu path, drop three.js
+**Status**: CLAIMED
+**Date**: 2026-12-01
+**Author**: AUTO
+**Files**: viewer/index.html,viewer/viewer_native.js,crates/vectra-layer-viz/src/web.rs
