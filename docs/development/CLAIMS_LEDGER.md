@@ -2674,4 +2674,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/verify_fixture_pins.sh,tools/test_claim_sh.sh
 
+### VERIFICATION: CLAIM-977 on 2026-12-02
+**Note**: Header/comment drift, comment fixed rather than behaviour. tools/verify_fixture_pins.sh:8 claimed "benchy reuses target/benchy.vir when it is already there"; the loop at :114-115 always runs slice_fixture.sh into target/<fixture>.vir and compares the fresh md5, which is the behaviour a pin gate needs — a cached .vir can come from another binary, intent or tree, so consuming it would verify nothing. The header now states that every row is re-sliced on every run and why, and the slice site carries the same rationale. Suite gains two checks so the claim cannot drift back: the exact old sentence "reuses target/benchy.vir" must be absent, the sentence "Every row is re-sliced from its stl" must be present, and the slice_fixture call per row must exist. Evidence: suite 200 passed 0 failed; fast gate GREEN with 2 pins. Bug of mine caught by the suite on the first try: my initial check grepd the word "reuse" anywhere in the file, which the new wording also matches ("never reused"), so it failed against correct code — replaced with the exact-sentence check. Note the cost this documents: the full tier really does slice benchy each run (no shortcut), which is why the tier split exists. | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: acf254266ed60aebd7239b5eff75d8386e806485 (acf2542)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
