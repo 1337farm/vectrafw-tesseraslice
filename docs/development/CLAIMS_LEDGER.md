@@ -2581,4 +2581,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 26b3afbfed1fdace40a5d07174f3f82fca60957f (26b3afb)
 **Verified**: true
 
+### CLAIM-970: test(docs): fixture-pin tooling — verify gate, schema, manifest CLI, structured notes, wider scan
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/fixtures.md5,tools/fixtures_lib.sh,tools/fixtures.sh,tools/check_benchy_md5.sh,tools/verify_fixture_pins.sh,tools/slice_fixture.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
