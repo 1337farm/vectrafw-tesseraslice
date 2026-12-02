@@ -2459,4 +2459,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Note**: RELEASED — crate relocated out of this repository: crates/itinerarium-machinae is absent and CLAIM-952 records the move to github.com/1337farm/itinerarium-machinae at 5931423, so the code and this ground now live there.
 **Verified**: true
 
+### VERIFICATION: CLAIM-276 on 2026-12-02
+**Note**: PENDING — blocked on a release-profile benchy measurement. Identifying the emitting role needs `cargo run --release -p vectra-cli --example dump_layer -- tests/fixtures/3d_benchy.stl 1` (release is LTO fat, nightly-gate work) plus the OOB gate `cargo test -p tessera-slicer --test out_of_bounds_print_paths`. Trigger: that layer dump beside a green OOB gate. Do not re-derive from the dev fast gate: the defect is release-path only so far.
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
