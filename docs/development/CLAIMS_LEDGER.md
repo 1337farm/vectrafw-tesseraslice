@@ -2532,4 +2532,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 52127921956b4ddfed5f52690efd9108ba21f5c1 (5212792)
 **Verified**: true
 
+### VERIFICATION: CLAIM-965 on 2026-12-02
+**Note**: Follow-up: the sweep had missed docs/development/AUTOPILOT_DESIGNS_2026-11-12.md, whose pre-push gate rule still named 24ca14d8 as the hash a slicer change must paste cmp evidence for. It now carries the same one-line provenance note; a repeat of the grep over the seven annotated docs leaves only quoted historical lines under such a note, the append-only ledger/jsonl/archives, and the probe archaeology comment. Suite 151 passed. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (151 passed, 0 failed)
+**Verified-against**: 729a7a27330d1551765e797a79ce82f09552514d (729a7a2)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
