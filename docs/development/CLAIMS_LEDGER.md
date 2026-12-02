@@ -2543,4 +2543,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/check_benchy_md5.sh,tools/validate.sh,tools/test_claim_sh.sh,docs/README.md
 
+### VERIFICATION: CLAIM-966 on 2026-12-02
+**Note**: Gate: tools/check_benchy_md5.sh (POSIX sh, greps only — no cargo/node, so it is in the shared step list and runs in both tiers between py_compile and the claim self-tests). Rule: a doc tracked as *.md that quotes ea0a39af or 24ca14d8 must also carry the provenance marker then-canonical slice (the sentence CLAIM-965 put in the eight annotated docs, claim-id agnostic so a future note can cite another claim). Exempt: *CLAIMS_LEDGER*, *WORK_LOG*, *ARCHIVE* (append-only or archived history) and docs/README.md, which is the authority and is instead required to keep quoting 5b1323c73a7d5075a162acc46e737f7d verbatim — that also turns the suite-only doc/probe agreement pin into a fast-gate failure. Usage sh tools/check_benchy_md5.sh [ROOT] so it is testable on a throwaway tree. Evidence: repo run OK; a temp tree with a bare ea0a39af quote exits 1 naming bad.md:3 and only that file, the same file plus the note exits 0, a WORK_LOG.md with 24ca14d8 is skipped; suite 155 passed (four new checks: wiring, bare quote red, note clears, archive exempt); sh tools/validate.sh --fast GREEN with the new step reporting OK before the claim self-tests. docs/README.md documents the gate under Benchy slice identity. | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: d5f313a282b68a602892f167e7bccebe680663ac (d5f313a)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
