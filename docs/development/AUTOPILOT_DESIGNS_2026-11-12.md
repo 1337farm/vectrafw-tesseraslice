@@ -1,5 +1,7 @@
 # Autopilot Designs 2026-11-12
 
+> *md5 note (CLAIM-965): the md5 quoted here was the pin on this document's date. CLAIM-924 (`0682718`) has since moved the canonical benchy slice, so the current pin is `5b1323c7…` — see docs/README.md. The measurements below stand; they were taken against the then-canonical slice.*
+
 Implementation-ready designs for the autopilot queue in `AUTOPILOT_PLAN_2026-11-12.md`, at owner decision level from CLAIM-280: the bridge scan is the picked target, deterministic parallelism is dropped (single-core deployment target), and Q1 (incremental CRC) is deprioritized. Every design here must be byte-identical unless explicitly marked as a documented output change, and every timing claim must come from `--release` builds only (CLAIM-278 addendum 4: dev-profile numbers overstate stages and can invert verdicts).
 
 Reference state: HEAD `edf8a60eec5b` (2026-11-12). Release instrumented benchy total 524.5 ms: contour stitching 160.4 ms (30.6%), bridge spans the next largest stage, spline encoding 82.8 ms. Contour stitching is owned by CLAIM-278 (Buffy); this file does not re-specify it.
