@@ -109,6 +109,7 @@ fs.writeFileSync('/tmp/probe_lib.js', lib);
 const virPath = path.join(__dirname, '..', '..', 'target', 'benchy.vir');
 if (!fs.existsSync(virPath)) { console.error('missing target/benchy.vir — slice first'); process.exit(2); }
 const bytes = fs.readFileSync(virPath);
+// md5-note: benchy (the archaeology below quotes superseded pins)
 // The golden pins geometry, so it can only be compared against the exact .vir
 // it was captured on. Pin that slice's md5: on 2026-11-27 the golden was
 // captured against a stale (Nov-14) .vir while the slicer had already changed

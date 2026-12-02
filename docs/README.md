@@ -97,24 +97,34 @@ For the record, at HEAD: `dragon.stl` → `8cf06eb3…`, and
 `generated/overhang_test.stl` (byte-identical STL to
 `benchmark_models/overhang_torture.stl`) → `2a4ceb7c…`.
 
-Every hash above lives in `tools/fixtures.md5` (`<fixture> <md5> <status>`:
-current pins, superseded ones, and recorded-but-ungated measurements) — the one
-machine-readable source that this gate, `tools/slice_benchy.sh` and
-`viewer/tests/runtime_nozzle_probe.js` all read. A deliberate recapture edits
-that one file; the gate fails outright if it cannot read a pin from it, and the
-suite fails if the manifest, this table and the probe ever disagree.
+Every hash above lives in `tools/fixtures.md5`, the one machine-readable source:
+
+```
+<fixture>  <md5>  <status>  <stl|->
+```
+
+`current` pins must be quoted here and reproduced by a slice, `superseded` ones
+need an `md5-note: <fixture>` tag wherever they are quoted, `recorded` rows are
+measurements nobody gates. Everything reads it through `tools/fixtures_lib.sh`
+(doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
+the benchy row directly — none of them keeps a hash of its own.
+
+| tool | what it does |
+| --- | --- |
+| `sh tools/fixtures.sh check` | schema-validate the manifest (hex, statuses, one current per fixture, stl exists) |
+| `sh tools/fixtures.sh pin <fixture>` | slice, then rewrite the manifest (old current demoted to superseded) |
+| `sh tools/fixtures.sh audit` | per row: when the hash appeared and how many files still mention it |
+| `sh tools/slice_fixture.sh <fixture>` | canonical slice of any fixture (`slice_benchy.sh` delegates to it) |
+| `sh tools/verify_fixture_pins.sh` | **pin-still-true gate**: slice each current/recorded pin and compare (full tier) |
+| `sh tools/check_benchy_md5.sh` | **doc gate**: every current pin quoted here, no untagged superseded quote anywhere |
 
 Claims, plans and work logs that quote an older md5 are a record of what held on
 their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and
 re-pin deliberately (`PROBE_RECAPTURE=1 node viewer/tests/runtime_nozzle_probe.js`)
 only when a slicer change is meant to move it.
 
-That rule is enforced cheaply by `sh tools/check_benchy_md5.sh` (part of the
-fast gate): any non-archived doc that quotes `ea0a39af…`, `24ca14d8…` or the cube's
-`8ae1d47b…` must also carry a provenance note (any line containing "then-canonical") saying
-the hash was the pin on its date and is no longer the current one; this table is the one place allowed to state the chain
-without one. Archives — the ledger, its JSONL mirror and the work logs — are
-exempt.
+That rule is enforced by two cheap gates — the doc gate (fast tier) and the pin
+verifier (full tier), described above.
 
 # Benchmark suite (16 models)
 cargo run --release -p vectra-cli --example benchmark_runner

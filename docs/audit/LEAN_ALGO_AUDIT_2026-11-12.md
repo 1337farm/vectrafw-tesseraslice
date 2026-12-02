@@ -1,6 +1,7 @@
 # LEAN Algorithm Audit & Slicer Tuning — 2026-11-12
 
 > *md5 note (CLAIM-965): the md5 quoted here was the pin on this document's date. CLAIM-924 (`0682718`) has since moved the canonical benchy slice, so the current pin is `5b1323c7…` — see docs/README.md. The measurements below stand; they were taken against the then-canonical slice.*
+<!-- md5-note: benchy -->
 
 ## Goal
 

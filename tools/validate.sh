@@ -112,7 +112,7 @@ step_claim_tests() {
 }
 
 step_benchy_md5_docs() {
-  echo "[validate] benchy md5 doc pins (tools/check_benchy_md5.sh)"
+  echo "[validate] fixture md5 doc pins (tools/check_benchy_md5.sh)"
   # Cheap doc drift gate: a non-archived doc may quote a pre-CLAIM-924 benchy
   # md5 only with the provenance note (CLAIM-965 removed eight bare ones).
   if [ ! -f tools/check_benchy_md5.sh ]; then
@@ -124,6 +124,18 @@ step_benchy_md5_docs() {
     exit 1
   fi
   sh tools/check_benchy_md5.sh
+}
+
+step_fixture_pins() {
+  echo "[validate] fixture pins still true (tools/verify_fixture_pins.sh)"
+  # The doc gate compares documents to the manifest; this compares the manifest
+  # to a real slice, so a pin nobody can reproduce cannot sit there looking
+  # consistent. Full only: it slices benchy.
+  if [ ! -f tools/verify_fixture_pins.sh ]; then
+    echo "[validate] tools/verify_fixture_pins.sh missing — gate red" >&2
+    exit 1
+  fi
+  sh tools/verify_fixture_pins.sh
 }
 
 step_viewer_tests() {
@@ -168,6 +180,8 @@ if [ "$MODE" = fast ]; then
 fi
 
 # --- full-only steps -------------------------------------------------------
+
+step_fixture_pins
 
 echo "[validate] hil refs test (deleted arch_visualizer.js)"
 "$NODE" tools/hil/hil_refs_test.js

@@ -1,0 +1,106 @@
+#!/bin/sh
+# Shared reader for tools/fixtures.md5 — the single source of truth for fixture
+# .vir pins. Sourced by tools/check_benchy_md5.sh (doc gate),
+# tools/verify_fixture_pins.sh (pin-still-true gate), tools/fixtures.sh (CLI)
+# and tools/test_claim_sh.sh, so the manifest is parsed one way only and
+# "current" cannot mean different things in different gates.
+#
+# Format: <fixture> <md5> <status> [<stl path>|-]
+#   current     the pin: docs/README.md must quote it, a slice must reproduce it
+#   superseded  an earlier pin: a doc quoting it needs `md5-note: <fixture>`
+#   recorded    measured for reference: verified when an stl is listed, never
+#               required in docs
+#
+# Set FIXTURES_MANIFEST to point somewhere else (the suite does this to test
+# broken manifests without touching the real one).
+
+FIXTURES_LIB_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+FIXTURES_MANIFEST="${FIXTURES_MANIFEST:-$FIXTURES_LIB_DIR/fixtures.md5}"
+
+# Rows without the comment lines, normalized to "<fixture> <md5> <status> <stl>".
+fixtures_rows() {
+  awk '!/^[[:space:]]*#/ && NF >= 3 { print $1, $2, $3, ($4 == "" ? "-" : $4) }' "$FIXTURES_MANIFEST" 2>/dev/null
+}
+
+fixtures_current() {
+  awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 == "current" { print $2; exit }' "$FIXTURES_MANIFEST" 2>/dev/null
+}
+
+fixtures_status() {
+  awk -v f="$1" -v m="$2" '!/^[[:space:]]*#/ && $1 == f && $2 == m { print $3; exit }' "$FIXTURES_MANIFEST" 2>/dev/null
+}
+
+fixtures_fixture_of() {
+  awk -v m="$1" '!/^[[:space:]]*#/ && $2 == m { print $1; exit }' "$FIXTURES_MANIFEST" 2>/dev/null
+}
+
+# The stl to slice for a fixture: its current row's, or any non-superseded row's
+# (recorded rows are verified too, they just are not required in docs).
+fixtures_stl_of() {
+  _stl=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 == "current" && $4 != "" && $4 != "-" { print $4; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+  if [ -z "$_stl" ]; then
+    _stl=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 != "superseded" && $4 != "" && $4 != "-" { print $4; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+  fi
+  [ -n "$_stl" ] && echo "$_stl"
+  return 0
+}
+
+# Every fixture that has a current pin, one per line.
+fixtures_current_names() {
+  awk '!/^[[:space:]]*#/ && $3 == "current" { print $1 }' "$FIXTURES_MANIFEST" 2>/dev/null
+}
+
+# Superseded rows as "<fixture> <md5>".
+fixtures_superseded_rows() {
+  awk '!/^[[:space:]]*#/ && $3 == "superseded" { print $1, $2 }' "$FIXTURES_MANIFEST" 2>/dev/null
+}
+
+# Schema check: shape, vocabulary, uniqueness, one current per fixture, and an
+# existing stl for every row that names one. Prints each problem, returns 1.
+_fixtures_tmp() {
+  echo "${TMPDIR:-/tmp}/fixtures_lib.$$"
+}
+
+fixtures_validate() {
+  _rc=0
+  if [ ! -f "$FIXTURES_MANIFEST" ]; then
+    echo "  manifest missing: $FIXTURES_MANIFEST"
+    return 1
+  fi
+  if ! awk '
+    !/^[[:space:]]*#/ && NF {
+      if (NF < 3) { printf "  line %d: needs <fixture> <md5> <status> [<stl>]\n", NR; bad = 1 }
+      if ($2 !~ /^[0-9a-f]{32}$/) { printf "  %s: md5 is not 32 lowercase hex chars: %s\n", $1, $2; bad = 1 }
+      if ($3 != "current" && $3 != "superseded" && $3 != "recorded") {
+        printf "  %s: unknown status %s (current|superseded|recorded)\n", $1, $3; bad = 1
+      }
+    }
+    END { exit bad ? 1 : 0 }' "$FIXTURES_MANIFEST"; then
+    _rc=1
+  fi
+  _dup=$(awk '!/^[[:space:]]*#/ && $3 == "current" { print $1 }' "$FIXTURES_MANIFEST" 2>/dev/null | sort | uniq -d)
+  if [ -n "$_dup" ]; then
+    echo "  more than one current row for: $(echo "$_dup" | tr '\n' ' ')"
+    _rc=1
+  fi
+  _dup=$(awk '!/^[[:space:]]*#/ && NF >= 2 { print $1 " " $2 }' "$FIXTURES_MANIFEST" 2>/dev/null | sort | uniq -d)
+  if [ -n "$_dup" ]; then
+    echo "  duplicate fixture+md5 rows: $(echo "$_dup" | tr '\n' ' ')"
+    _rc=1
+  fi
+  fixtures_current_names >/dev/null 2>&1 || true
+  if [ -z "$(fixtures_current_names)" ]; then
+    echo "  no current pin at all — every fixture gate would be vacuous"
+    _rc=1
+  fi
+  # A row that names an stl must name one that exists (relative to the repo).
+  fixtures_rows | awk '$4 != "-" { print $1 " " $4 }' > "$(_fixtures_tmp)"
+  while read -r _row _stl; do
+    if [ ! -f "$FIXTURES_LIB_DIR/../$_stl" ]; then
+      echo "  $_row: stl not found: $_stl"
+      _rc=1
+    fi
+  done < "$(_fixtures_tmp)"
+  rm -f "$(_fixtures_tmp)"
+  return "$_rc"
+}

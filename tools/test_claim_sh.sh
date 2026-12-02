@@ -670,6 +670,7 @@ vid=$(awk '$1 == "benchy" && $3 == "current" { print $2; exit }' "$MANIFEST")
 sup8=$(awk '$3 == "superseded" { print substr($2, 1, 8); exit }' "$MANIFEST")
 supfull=$(awk '$3 == "superseded" { print $2; exit }' "$MANIFEST")
 supfull2=$(awk '$3 == "superseded" { print $2 }' "$MANIFEST" | sed -n 2p)
+supcube=$(awk '$1 == "cube" && $3 == "superseded" { print $2; exit }' "$MANIFEST")
 if [ -n "$vid" ] && grep -q "$vid" "$ROOT/docs/README.md"; then
   ok "the docs quote the same canonical benchy md5 the manifest pins"
 else
@@ -738,11 +739,11 @@ if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
 else
   ok "the doc gate fails a bare pre-CLAIM-924 benchy md5 quote"
 fi
-printf '\n> *md5 note (test): the pin on that date, then-canonical slice.*\n' >> "$md5tree/stale.md"
+printf '\n<!-- md5-note: benchy -->\n' >> "$md5tree/stale.md"
 if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
-  ok "the provenance note clears the doc gate"
+  ok "an md5-note tag for the quoted fixture clears the doc gate"
 else
-  bad "the doc gate rejects a doc that carries the provenance note"
+  bad "the doc gate rejects a doc that carries the right md5-note tag"
 fi
 printf '# log\n\nbenchy md5 `%s\xe2\x80\xa6`\n' "$sup8" > "$md5tree/WORK_LOG.md"
 rm -f "$md5tree/stale.md"
@@ -786,6 +787,116 @@ grep -q "pre-push" "$ROOT/tools/install.sh" \
 grep -qx "tools/rust/" "$ROOT/.gitignore" \
   && ok ".gitignore still ignores the host-local toolchain" \
   || bad ".gitignore no longer ignores tools/rust/"
+
+echo "--- fixtures manifest: schema, CLI, fail-closed ---"
+. "$ROOT/tools/fixtures_lib.sh"
+
+if sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1; then
+  ok "tools/fixtures.md5 validates against its own schema"
+else
+  bad "tools/fixtures.md5 does not validate"
+fi
+
+if [ "$(sh "$ROOT/tools/fixtures.sh" current benchy)" = "$vid" ]; then
+  ok "the manifest CLI reports the benchy pin the gate uses"
+else
+  bad "tools/fixtures.sh current benchy disagrees with the gate"
+fi
+
+if sh "$ROOT/tools/fixtures.sh" audit >/dev/null 2>&1; then
+  ok "tools/fixtures.sh audit runs (age + mention counts per row)"
+else
+  bad "tools/fixtures.sh audit failed"
+fi
+
+# Schema rejects what it should, without touching the real manifest.
+mkmanifest() {
+  printf '%s\n' "$@" > "$TMP/fixtures.md5"
+}
+mkmanifest "benchy 1234 current tests/fixtures/3d_benchy.stl"
+if FIXTURES_MANIFEST="$TMP/fixtures.md5" sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1; then
+  bad "a 4-char md5 passed the manifest schema"
+else
+  ok "the manifest schema rejects a malformed md5"
+fi
+mkmanifest "benchy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current tests/fixtures/3d_benchy.stl" \
+           "benchy bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb current tests/fixtures/calibration_cube.stl"
+if FIXTURES_MANIFEST="$TMP/fixtures.md5" sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1; then
+  bad "two current rows for one fixture passed the schema"
+else
+  ok "the manifest schema rejects two current rows for one fixture"
+fi
+mkmanifest "benchy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pending tests/fixtures/3d_benchy.stl"
+if FIXTURES_MANIFEST="$TMP/fixtures.md5" sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1; then
+  bad "an unknown status passed the manifest schema"
+else
+  ok "the manifest schema rejects an unknown status"
+fi
+
+# Fail-closed: a gate with nothing to compare against must be red, not green.
+gatedir="$TMP/gate-fallback"
+mkdir -p "$gatedir/tools" "$gatedir/docs"
+cp "$ROOT/tools/check_benchy_md5.sh" "$ROOT/tools/fixtures_lib.sh" "$gatedir/tools/"
+printf '# index\n\nno pins here\n' > "$gatedir/docs/README.md"
+if sh "$gatedir/tools/check_benchy_md5.sh" "$gatedir" >/dev/null 2>&1; then
+  bad "the doc gate passed with no manifest at all"
+else
+  ok "the doc gate fails closed when tools/fixtures.md5 is missing"
+fi
+printf 'benchy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa superseded -\n' > "$gatedir/tools/fixtures.md5"
+if sh "$gatedir/tools/check_benchy_md5.sh" "$gatedir" >/dev/null 2>&1; then
+  bad "the doc gate passed a manifest with no current row"
+else
+  ok "the doc gate fails closed when the manifest has no current pin"
+fi
+
+# Tag semantics: the tag must name the fixture whose hash is quoted.
+tagdir="$TMP/gate-tags"
+mkdir -p "$tagdir/docs"
+printf '# cube\n\ncompatibility cube md5 `%s` unchanged\n\n<!-- md5-note: benchy -->\n' "$supcube" > "$tagdir/docs/x.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$tagdir" >/dev/null 2>&1; then
+  bad "a benchy tag vouched for a cube md5 quote"
+else
+  ok "an md5-note tag for the wrong fixture does not clear the gate"
+fi
+printf '# cube\n\ncompatibility cube md5 `%s` unchanged\n\n<!-- md5-note: cube -->\n' "$supcube" > "$tagdir/docs/x.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$tagdir" >/dev/null 2>&1; then
+  ok "an md5-note tag naming the right fixture clears the gate"
+else
+  bad "the gate rejected a correctly tagged quote"
+fi
+rm -rf "$tagdir" "$gatedir"
+
+# The pin verifier and the slicer are wired, and the benchy entry point stays.
+if [ -f "$ROOT/tools/verify_fixture_pins.sh" ] && grep -q "verify_fixture_pins.sh" "$ROOT/tools/validate.sh"; then
+  ok "the full gate re-derives the pins from a slice (tools/verify_fixture_pins.sh)"
+else
+  bad "tools/verify_fixture_pins.sh is missing or not wired into validate.sh"
+fi
+if grep -q "slice_fixture.sh" "$ROOT/tools/slice_benchy.sh" && [ -f "$ROOT/tools/slice_fixture.sh" ]; then
+  ok "slice_benchy.sh delegates to the per-fixture slicer"
+else
+  bad "tools/slice_benchy.sh no longer delegates to tools/slice_fixture.sh"
+fi
+
+# The verifier must catch a stale pin, and the pin CLI must fix one — on a copy
+# of the manifest, so a real re-pin is never a side effect of running the suite.
+pinmanifest="$TMP/pin-manifest.md5"
+cp "$ROOT/tools/fixtures.md5" "$pinmanifest"
+sed -i "s/^cube [0-9a-f]\{32\} current/cube aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current/" "$pinmanifest"
+if FIXTURES_MANIFEST="$pinmanifest" sh "$ROOT/tools/verify_fixture_pins.sh" cube >/dev/null 2>&1; then
+  bad "the pin verifier accepted a cube md5 no slice emits"
+else
+  ok "the pin verifier fails a pin the slicer no longer emits"
+fi
+if FIXTURES_MANIFEST="$pinmanifest" sh "$ROOT/tools/fixtures.sh" pin cube >/dev/null 2>&1 &&
+   grep -q "^cube $cubev current" "$pinmanifest" &&
+   grep -q "^cube aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa superseded" "$pinmanifest"; then
+  ok "tools/fixtures.sh pin re-pins from a slice and demotes the old row"
+else
+  bad "tools/fixtures.sh pin did not rewrite the manifest correctly"
+fi
+rm -f "$pinmanifest"
 
 echo "--- docs: the automation contract stays in sync ---"
 for tok in $(grep -oE 'CLAIM_[A-Z_]+' "$ROOT/tools/claim.sh" | sort -u); do
