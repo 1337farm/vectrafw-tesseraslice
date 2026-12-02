@@ -2620,4 +2620,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/verify_fixture_pins.sh,tools/validate.sh,tools/test_claim_sh.sh,docs/README.md
 
+### VERIFICATION: CLAIM-973 on 2026-12-02
+**Note**: Fast tier can no longer build. verify_fixture_pins.sh gains --release-only: have_slicer is true only when the release binary exists, so cargo is never consulted on that path; a missing binary prints one SKIP line per fast fixture (SKIP cube — no <bin>; the fast tier never builds …) and a summary SKIP that says nothing was verified and it is not a pass, rc 0. validate.sh step_fixture_pins_fast passes --tier fast --release-only; the full tier still passes --tier all and keeps the build-or-cargo path. Testability: VECTRA_CLI_BIN overrides the binary path (default target/release/vectra-cli), which is also the seam for a host keeping it elsewhere — the suite points it at a nonexistent path and asserts rc 0, a SKIP line, and the words never builds; a second check asserts validate.sh passes --release-only. Evidence: VECTRA_CLI_BIN=/tmp/no-such-cli --tier fast --release-only -> two SKIP lines + [fixture-pins] SKIP … — not a pass, rc 0 in 0.0s (no cargo invocation); with the real binary --tier fast -> 2 pins OK; --tier all -> 4 pins OK; suite 188 passed 0 failed; fast gate GREEN with the fast pass reporting 2 pins. Bug of mine caught by the suite: the have_slicer block referenced CLI_BIN/RELEASE_ONLY before the arg parsing assigned them, so both tiers died under set -u (rc 2, CLI_BIN: parameter not set) — moved the block after parsing. | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: f1e6d98a8bb5fd037220b8d2c9bf44af92871f90 (f1e6d98)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
