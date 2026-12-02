@@ -2320,3 +2320,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-12-01
 **Author**: AUTO
 **Files**: viewer/index.html,viewer/viewer_native.js,crates/vectra-layer-viz/src/web.rs
+
+### CLAIM-956: tools(claim): refuse a record appended to an unverified registry
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/claim.sh,tools/test_claim_sh.sh,tools/validate.sh
