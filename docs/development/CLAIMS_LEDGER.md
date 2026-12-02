@@ -2537,4 +2537,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 729a7a27330d1551765e797a79ce82f09552514d (729a7a2)
 **Verified**: true
 
+### CLAIM-966: test(docs): gate the benchy md5 provenance note so a stale pin cannot drift back
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/check_benchy_md5.sh,tools/validate.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
