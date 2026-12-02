@@ -665,6 +665,12 @@ else
 fi
 
 echo "--- wiring: the gate cannot be deleted silently ---"
+if awk '/if test_out=/{f=1} f&&/^ *else$/{e=1} f&&/^ *rc=\$\?$/{print (e?"ok":"bad"); exit}' "$ROOT/tools/validate.sh" | grep -q ok; then
+  ok "validate.sh captures a viewer-test status inside the else branch"
+else
+  bad "validate.sh reads \$? after fi — a failing viewer test exits the gate green"
+fi
+
 grep -q "test_claim_sh.sh" "$ROOT/tools/validate.sh" \
   && ok "validate.sh runs the claim self-tests" \
   || bad "validate.sh no longer runs tools/test_claim_sh.sh"

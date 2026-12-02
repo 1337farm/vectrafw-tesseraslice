@@ -105,8 +105,12 @@ step_viewer_tests() {
     # Capture so a fixture-only failure can be told apart from a real one.
     if test_out="$("$NODE" "$t" 2>&1)"; then
       continue
+    else
+      # Must be captured in the else-branch: after `fi` the status is the
+      # `if`'s (0 when no branch runs), which made a failing viewer test exit
+      # the gate GREEN in full mode and skip the browser smoke entirely.
+      rc=$?
     fi
-    rc=$?
     if [ "$MODE" = fast ] && printf '%s' "$test_out" | grep -q "missing target/benchy.vir"; then
       echo "[validate] SKIP $t (needs target/benchy.vir — slice first)"
       continue
