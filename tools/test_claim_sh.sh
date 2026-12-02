@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # tools/test_claim_sh.sh — hermetic self-tests for tools/claim.sh
 #
-# Covers the credential-less workflow used on cloud/CI hosts:
+# Covers the workflow used on cloud/CI hosts:
 #   * CLAIM_PUSH_MODE=none commits the entry and exits 4 without pushing
 #   * the stale-registry guard refuses unverified stakes and records (none
 #     mode, and git mode when the fetch failed), rejects malformed refs, and
 #     YIELDs when the verified ref already holds the ID
-#   * prospect prints the credential-less handshake
+#   * record demands evidence (--gate must exit 0 / --pending), refuses a
+#     byte-identical repeat, and stamps **Verified-against** on the addendum
+#   * pre-append integrity: a corrupt JSONL chain or a duplicated entry ID
+#     refuses the append, and a failed append restores both stores
+#   * release hands ground back (RELEASED addendum, SUPERSEDED status)
+#   * prospect reports stale ground, --files contests, and --json is parseable
+#   * the fast repo gate runs before a record commits (CLAIM_GATE=off skips)
+#   * a YIELD after a rejected push drops only our registry commit (dirty
+#     work survives) — the old `git reset --hard` is gone
+#   * push_needs_credentials recognises credential failures
+#   * the protocol doc stays in sync with claim.sh's env vars and exit codes
 #   * next_free_id counts entry headings only (prose mentions do not allocate)
 #   * the default git mode still pushes to a writable remote
 #
@@ -40,6 +50,9 @@ expect_count() {
   local got
   got="$(wc -l < "$1" | tr -d ' ')"
   if [ "$got" = "$2" ]; then ok "$3 ($got lines)"; else bad "$3 (want $2 lines, got $got)"; fi
+}
+expect_unchanged() { # expect_unchanged <file> <sha> <label>
+  if [ "$(git hash-object "$1")" = "$2" ]; then ok "$3"; else bad "$3 (file changed)"; fi
 }
 
 RUSTC="$(command -v rustc || true)"
@@ -88,6 +101,7 @@ MD
 git -C "$REPO" init -q -b main
 git -C "$REPO" config user.email test@example.com
 git -C "$REPO" config user.name Test
+printf 'keep me\n' > "$REPO/keep.txt"
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm init
 git init -q --bare "$BARE"
@@ -108,6 +122,13 @@ run_claim() { # run_claim <mode> <upstream-ref-or-empty> <claim args...>
         bash tools/claim.sh "$@" ) 2>&1
   fi
 }
+run_claim_env() { # run_claim_env <extra-env-assignment> <mode> <ref> <args...>
+  local extra="$1" mode="$2" ref="$3"
+  shift 3
+  ( cd "$REPO" && env -i PATH=/usr/bin:/bin HOME="$TMP/home" \
+      GIT_TERMINAL_PROMPT=0 CLAIM_PUSH_MODE="$mode" CLAIM_UPSTREAM_REF="$ref" \
+      "$extra" bash tools/claim.sh "$@" ) 2>&1
+}
 
 echo "--- fallback: commit locally, no push ---"
 out="$(run_claim none "" stake CLAIM-002 "Fallback entry" --files a)"; rc=$?
@@ -119,10 +140,54 @@ else
   bad "none-mode stake pushed unexpectedly"
 fi
 
-out="$(run_claim none "" record CLAIM-002 --date 2026-11-15 --note "test note")"; rc=$?
-expect_rc 4 "$rc" "none-mode record exits 4"
-expect_file "$LEDGER" "### VERIFICATION: CLAIM-002" "none-mode record appends the addendum"
+echo "--- evidence is mandatory ---"
+head_before="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_claim none "" record CLAIM-002 --note "no evidence")"; rc=$?
+expect_rc 1 "$rc" "record without --gate/--pending is refused"
+expect_contains "$out" "requires evidence" "refusal names the evidence requirement"
+expect_file_absent "$LEDGER" "no evidence" "refused record appends nothing"
+if [ "$(git -C "$REPO" rev-parse HEAD)" = "$head_before" ]; then
+  ok "refused record creates no commit"
+else
+  bad "refused record committed anyway"
+fi
+
+echo "--- evidence: a passing gate is embedded ---"
+out="$(run_claim none "" record CLAIM-002 --date 2026-11-15 --note "test note" --gate 'true')"; rc=$?
+expect_rc 4 "$rc" "record with a passing --gate exits 4"
+expect_file "$LEDGER" "### VERIFICATION: CLAIM-002" "record appends the addendum"
+expect_file "$LEDGER" "Gate: [true] -> exit 0" "the addendum carries the gate command and verdict"
+expect_file "$LEDGER" "**Verified-against**: " "the addendum records the verified ref"
 expect_count "$JSONL" 2 "JSONL has stake + record revisions"
+note_hash="$(git -C "$REPO" hash-object "$LEDGER")"
+
+echo "--- evidence: a failing gate records nothing ---"
+before_hash="$(git hash-object "$LEDGER")"
+out="$(run_claim none "" record CLAIM-002 --note "must not land" --gate 'exit 3')"; rc=$?
+expect_rc 1 "$rc" "record with a failing --gate is refused"
+expect_contains "$out" "gate command failed (exit 3)" "the failing gate exit code is reported"
+expect_unchanged "$LEDGER" "$before_hash" "failed gate leaves the ledger byte-identical"
+
+echo "--- evidence: --pending keeps the claim open ---"
+out="$(run_claim none "" record CLAIM-002 --date 2026-11-16 --note "work in progress" --pending)"; rc=$?
+expect_rc 4 "$rc" "record --pending exits 4"
+expect_file "$LEDGER" "PENDING — work in progress" "the pending addendum is marked PENDING"
+
+echo "--- idempotence: an identical addendum is refused, --force allows it ---"
+same="$(run_claim none "" record CLAIM-002 --date 2026-11-16 --note "work in progress" --pending)"; rc=$?
+expect_rc 1 "$rc" "a byte-identical re-record is refused"
+expect_contains "$same" "byte-identical" "the duplicate refusal explains itself"
+out="$(run_claim none "" record CLAIM-002 --date 2026-11-16 --note "work in progress" --pending --force)"; rc=$?
+expect_rc 4 "$rc" "--force allows the deliberate repeat"
+
+echo "--- json: one machine-readable object ---"
+out="$(run_claim none "" prospect --json)"; rc=$?
+expect_rc 0 "$rc" "prospect --json exits 0"
+expect_contains "$out" '"next_free"' "prospect --json carries next_free"
+out="$(run_claim none "" stake CLAIM-010 "JSON entry" --files b --json)"; rc=$?
+expect_rc 4 "$rc" "stake --json still exits 4 in none mode"
+expect_contains "$out" '"action":"stake"' "stake --json reports the action"
+expect_contains "$out" '"next_free":"CLAIM-' "stake --json reports the next free ID"
 
 echo "--- guard: unverified registry is refused ---"
 git -C "$REPO" remote set-url origin "$TMP/missing.git"
@@ -138,7 +203,7 @@ expect_file_absent "$LEDGER" "### CLAIM-004" "malformed ref appends nothing"
 
 echo "--- guard: unverified registry refuses a record ---"
 head_before="$(git -C "$REPO" rev-parse HEAD)"
-out="$(run_claim none "" record CLAIM-002 --note "unverified findings")"; rc=$?
+out="$(run_claim none "" record CLAIM-002 --note "unverified findings" --pending)"; rc=$?
 expect_rc 1 "$rc" "record without CLAIM_UPSTREAM_REF is refused"
 expect_contains "$out" "unverified registry" "record refusal names the unverified registry"
 expect_contains "$out" "CLAIM_UPSTREAM_REF" "record refusal names the required variable"
@@ -149,16 +214,88 @@ else
   bad "refused record committed anyway"
 fi
 
-out="$(run_claim none nope record CLAIM-002 --note "malformed findings")"; rc=$?
+out="$(run_claim none nope record CLAIM-002 --note "malformed findings" --pending)"; rc=$?
 expect_rc 1 "$rc" "malformed CLAIM_UPSTREAM_REF refuses a record"
 expect_contains "$out" "is not a commit" "record refusal explains the malformed ref"
 expect_file_absent "$LEDGER" "malformed findings" "malformed ref appends no findings"
 
 echo "--- guard: a caller-verified ref still permits a record ---"
 verified_ref="$(git -C "$REPO" rev-parse HEAD)"
-out="$(run_claim none "$verified_ref" record CLAIM-002 --date 2026-11-16 --note "verified findings")"; rc=$?
+out="$(run_claim none "$verified_ref" record CLAIM-002 --date 2026-11-17 --note "verified findings" --pending)"; rc=$?
 expect_rc 4 "$rc" "record with CLAIM_UPSTREAM_REF exits 4"
 expect_file "$LEDGER" "verified findings" "verified record appends the addendum"
+
+echo "--- integrity: a corrupt JSONL chain is refused ---"
+ledger_hash="$(git hash-object "$LEDGER")"
+jsonl_hash="$(git hash-object "$JSONL")"
+python3 - "$JSONL" <<'TAMPER'
+import json, sys
+p = sys.argv[1]
+lines = open(p).read().splitlines()
+row = json.loads(lines[-1])
+row["hash"] = "deadbeef"
+lines[-1] = json.dumps(row, separators=(",", ":"))
+open(p, "w").write("\n".join(lines) + "\n")
+TAMPER
+out="$(run_claim none "$verified_ref" record CLAIM-002 --note "onto a broken chain" --pending)"; rc=$?
+expect_rc 1 "$rc" "record refuses a corrupt chain"
+expect_contains "$out" "chain is corrupt" "the refusal names the corrupt chain"
+expect_unchanged "$LEDGER" "$ledger_hash" "corrupt chain leaves the ledger untouched"
+git -C "$REPO" checkout -q -- claims/claims.jsonl
+
+echo "--- integrity: an ambiguous ID is refused ---"
+printf '\n### CLAIM-065: first\n**Status**: CLAIMED\n**Date**: 2026-11-15\n\n### CLAIM-065: second\n**Status**: CLAIMED\n**Date**: 2026-11-15\n' >> "$LEDGER"
+git -C "$REPO" commit -qam "simulate duplicated heading"
+dupes_ref="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_claim none "$dupes_ref" record CLAIM-065 --note "ambiguous" --pending)"; rc=$?
+expect_rc 1 "$rc" "record refuses an ID with two headings"
+expect_contains "$out" "share that ID" "the ambiguity refusal explains itself"
+git -C "$REPO" reset -q --hard HEAD~1
+
+echo "--- integrity: a failed append restores both stores ---"
+real_cli="$REPO/tools/claims_cli"
+[ -x "$real_cli" ] || ( cd "$REPO/tools" && PATH="$REPO/tools/rust/cargo/bin:$PATH" rustc claims_cli.rs -o claims_cli --edition 2021 )
+cp "$real_cli" "$TMP/real_cli"
+cat > "$real_cli" <<STUB
+#!/bin/sh
+case "\$1" in
+  add|verify) echo "stub: \$1 refused" >&2; exit 1 ;;
+esac
+exec "$TMP/real_cli" "\$@"
+STUB
+chmod +x "$real_cli"
+ledger_hash="$(git hash-object "$LEDGER")"
+jsonl_lines="$(wc -l < "$JSONL" | tr -d ' ')"
+out="$(run_claim none "$verified_ref" record CLAIM-002 --note "append should fail" --pending)"; rc=$?
+expect_rc 1 "$rc" "a failed ledger append exits 1"
+expect_contains "$out" "both stores restored" "the failure reports the rollback"
+expect_unchanged "$LEDGER" "$ledger_hash" "rollback restores the ledger"
+if [ "$(wc -l < "$JSONL" | tr -d ' ')" = "$jsonl_lines" ]; then
+  ok "rollback restores the JSONL store"
+else
+  bad "JSONL store left half-written"
+fi
+cp "$TMP/real_cli" "$real_cli"
+
+echo "--- release: ground handed back ---"
+out="$(run_claim none "$verified_ref" release CLAIM-010 --reason "abandoned for the test")"; rc=$?
+expect_rc 4 "$rc" "release exits 4 in none mode"
+expect_file "$LEDGER" "RELEASED — abandoned for the test" "release appends a RELEASED addendum"
+expect_file "$JSONL" '"SUPERSEDED"' "release marks the JSONL row SUPERSEDED"
+out="$(run_claim none "$verified_ref" record CLAIM-010 --note "after release" --pending)"; rc=$?
+expect_rc 1 "$rc" "record on released ground is refused"
+expect_contains "$out" "RELEASED" "the refusal names the release"
+out="$(run_claim none "$verified_ref" record CLAIM-010 --note "after release" --pending --force)"; rc=$?
+expect_rc 4 "$rc" "--force records on released ground"
+
+echo "--- prospect: stale ground and --files contests ---"
+out="$(run_claim none "$verified_ref" prospect --files a)"; rc=$?
+expect_rc 5 "$rc" "prospect --files contests an open claim on that file"
+expect_contains "$out" "CONTESTED" "the contest is announced"
+expect_contains "$out" "stale ground" "prospect reports stale ground"
+out="$(run_claim none "$verified_ref" prospect --files nothing-here.txt)"; rc=$?
+expect_rc 0 "$rc" "prospect --files with no overlap exits 0"
+expect_contains "$out" "no CLAIMED entry touches" "the clean result is announced"
 
 echo "--- guard: competitor in the verified ref yields ---"
 git -C "$REPO" checkout -q -b upstream-sim
@@ -184,11 +321,11 @@ printf '\n**Note**: see CLAIM-900 and CLAIM-901 for context.\n' >> "$LEDGER"
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm "prose mentions CLAIM-900/901"
 out="$(run_claim none "" prospect)"
-expect_contains "$out" "next free claim ID: CLAIM-3" "prose mentions do not inflate the next free ID"
+expect_contains "$out" "next free claim ID: CLAIM-11" "prose mentions do not inflate the next free ID"
 printf '\n### CLAIM-009: title mentions CLAIM-500 and CLAIM-501\n**Status**: CLAIMED\n' >> "$LEDGER"
 git -C "$REPO" commit -qam "heading title mentions other IDs"
 out="$(run_claim none "" prospect)"
-expect_contains "$out" "next free claim ID: CLAIM-10" "IDs in a heading title do not allocate"
+expect_contains "$out" "next free claim ID: CLAIM-11" "IDs in a heading title do not allocate"
 
 echo "--- default git mode still pushes ---"
 git -C "$REPO" remote set-url origin "$BARE"
@@ -201,7 +338,7 @@ else
   bad "git-mode stake did not reach the remote"
 fi
 
-out="$(run_claim git "" record CLAIM-005 --note "pushed findings")"; rc=$?
+out="$(run_claim git "" record CLAIM-005 --note "pushed findings" --gate 'true')"; rc=$?
 expect_rc 0 "$rc" "git-mode record exits 0"
 if [ "$(git -C "$BARE" rev-list --count main)" = 3 ]; then
   ok "git-mode record reached the remote (guard does not block git mode)"
@@ -214,7 +351,7 @@ echo "--- guard: git mode refuses a record when the fetch failed ---"
 # must not append findings against it and wait for the push to fail.
 git -C "$REPO" remote set-url origin "$TMP/missing.git"
 head_before="$(git -C "$REPO" rev-parse HEAD)"
-out="$(run_claim git "" record CLAIM-005 --note "stale findings")"; rc=$?
+out="$(run_claim git "" record CLAIM-005 --note "stale findings" --pending)"; rc=$?
 expect_rc 1 "$rc" "git-mode record with a failed fetch is refused"
 expect_contains "$out" "unverified registry" "git-mode refusal names the unverified registry"
 expect_contains "$out" "CLAIM_UPSTREAM_REF" "git-mode refusal names the required variable"
@@ -224,6 +361,146 @@ if [ "$(git -C "$REPO" rev-parse HEAD)" = "$head_before" ]; then
 else
   bad "refused git-mode record committed anyway"
 fi
+
+echo "--- fast repo gate: record runs it, a red gate blocks, CLAIM_GATE=off bypasses ---"
+git -C "$REPO" remote set-url origin "$BARE"
+cat > "$REPO/tools/validate.sh" <<'GATE'
+#!/bin/sh
+echo gate-ran >> "$(dirname "$0")/gate.marker"
+if [ -f "$(dirname "$0")/gate.exit" ]; then exit "$(cat "$(dirname "$0")/gate.exit")"; fi
+exit 0
+GATE
+chmod +x "$REPO/tools/validate.sh"
+gate_ref="$(git -C "$REPO" rev-parse HEAD)"
+rm -f "$REPO/tools/gate.marker"
+out="$(run_claim none "$gate_ref" record CLAIM-005 --date 2026-11-18 --note "gate green" --pending)"; rc=$?
+expect_rc 4 "$rc" "record runs the fast gate and commits"
+if [ -f "$REPO/tools/gate.marker" ]; then ok "the fast gate actually ran"; else bad "the fast gate did not run"; fi
+echo 1 > "$REPO/tools/gate.exit"
+ledger_hash="$(git hash-object "$LEDGER")"
+out="$(run_claim none "$gate_ref" record CLAIM-005 --note "red gate" --pending)"; rc=$?
+expect_rc 1 "$rc" "a red fast gate blocks the record"
+expect_contains "$out" "fast repo gate failed" "the red gate is named"
+expect_unchanged "$LEDGER" "$ledger_hash" "a red gate writes nothing"
+out="$(run_claim_env CLAIM_GATE=off none "$gate_ref" record CLAIM-005 --note "bypassed gate" --pending)"; rc=$?
+expect_rc 4 "$rc" "CLAIM_GATE=off bypasses a red gate"
+expect_file "$LEDGER" "bypassed gate" "the bypassed record lands"
+rm -f "$REPO/tools/validate.sh" "$REPO/tools/gate.exit" "$REPO/tools/gate.marker"
+
+echo "--- YIELD: a rejected push drops only our registry commit ---"
+COMP="$TMP/comp"
+git clone -q -b main "$BARE" "$COMP"
+git -C "$COMP" config user.email comp@example.com
+git -C "$COMP" config user.name Competitor
+printf '\n### CLAIM-012: competitor got there first\n**Status**: CLAIMED\n**Date**: 2026-11-15\n' >> "$COMP/docs/development/CLAIMS_LEDGER.md"
+git -C "$COMP" commit -qam "competitor stakes CLAIM-012"
+comp_sha="$(git -C "$COMP" rev-parse HEAD)"
+# Publish the competing commit from OUR pre-push hook: it lands upstream after
+# we committed but before our push is sent, so the push is rejected non-FF and
+# push_loop must fetch, spot the competitor and yield.
+cat > "$REPO/.git/hooks/pre-push" <<HOOK
+#!/bin/sh
+git -C "$COMP" push -q origin main
+exit 0
+HOOK
+chmod +x "$REPO/.git/hooks/pre-push"
+printf 'keep me, but modified\n' > "$REPO/keep.txt"
+out="$(run_claim git "" stake CLAIM-012 "Competing entry" --files c)"; rc=$?
+expect_rc 2 "$rc" "a rejected push with a competitor upstream yields"
+expect_contains "$out" "yielding" "the yield is announced"
+if [ "$(grep -c '^### CLAIM-012' "$LEDGER")" = 0 ]; then
+  ok "yield drops our CLAIM-012 entry locally (the competitor's stays upstream)"
+else
+  bad "yield left a CLAIM-012 heading behind"
+fi
+if [ "$(git -C "$BARE" show main:docs/development/CLAIMS_LEDGER.md | grep -c '^### CLAIM-012')" = 1 ]; then
+  ok "the competitor's entry is the one upstream"
+else
+  bad "the competitor's entry did not reach upstream"
+fi
+if [ "$(cat "$REPO/keep.txt")" = "keep me, but modified" ]; then
+  ok "yield preserves unrelated uncommitted work (no reset --hard)"
+else
+  bad "yield discarded uncommitted work"
+fi
+if git -C "$REPO" diff --quiet -- docs/development/CLAIMS_LEDGER.md claims/claims.jsonl; then
+  ok "yield restores the registry files"
+else
+  bad "yield left the registry dirty"
+fi
+rm -f "$REPO/.git/hooks/pre-push"
+git -C "$REPO" checkout -q -- keep.txt
+
+echo "--- push_needs_credentials recognises credential stderr ---"
+sed -n '/^push_needs_credentials()/,/^}/p' "$ROOT/tools/claim.sh" > "$TMP/creds.sh"
+( . "$TMP/creds.sh"
+  printf 'fatal: could not read Username for https://github.com\n' > "$TMP/e1"
+  printf 'remote: Invalid username or password.\n' > "$TMP/e2"
+  printf 'fatal: the remote end hung up unexpectedly\n' > "$TMP/e3"
+  push_needs_credentials "$TMP/e1" && echo yes > "$TMP/c1" || echo no > "$TMP/c1"
+  push_needs_credentials "$TMP/e2" && echo yes > "$TMP/c2" || echo no > "$TMP/c2"
+  push_needs_credentials "$TMP/e3" && echo yes > "$TMP/c3" || echo no > "$TMP/c3"
+)
+if [ "$(cat "$TMP/c1")" = yes ]; then ok "username prompt counts as a credential failure"; else bad "username prompt not recognised"; fi
+if [ "$(cat "$TMP/c2")" = yes ]; then ok "bad password counts as a credential failure"; else bad "bad password not recognised"; fi
+if [ "$(cat "$TMP/c3")" = no ]; then ok "a network error is not a credential failure"; else bad "network error misclassified"; fi
+
+echo "--- locking: parallel records serialize ---"
+git -C "$REPO" remote set-url origin "$BARE"
+lock_ref="$(git -C "$REPO" rev-parse HEAD)"
+( run_claim none "$lock_ref" record CLAIM-005 --note "parallel one" --pending > "$TMP/p1.log" 2>&1 ) &
+p1=$!
+( run_claim none "$lock_ref" record CLAIM-005 --note "parallel two" --pending > "$TMP/p2.log" 2>&1 ) &
+p2=$!
+wait "$p1"; wait "$p2"
+expect_file "$LEDGER" "parallel one" "the first parallel record lands"
+expect_file "$LEDGER" "parallel two" "the second parallel record lands"
+if "$REPO/tools/claims_cli" jcheck > /dev/null 2>&1; then
+  ok "the chain survives concurrent appends"
+else
+  bad "concurrent appends corrupted the chain"
+fi
+
+echo "--- wiring: the gate cannot be deleted silently ---"
+grep -q "test_claim_sh.sh" "$ROOT/tools/validate.sh" \
+  && ok "validate.sh runs the claim self-tests" \
+  || bad "validate.sh no longer runs tools/test_claim_sh.sh"
+grep -q -- "--fast" "$ROOT/tools/validate.sh" \
+  && ok "validate.sh offers the --fast tier" \
+  || bad "validate.sh lost its --fast tier"
+grep -q "^verified_registry_ref()" "$ROOT/tools/claim.sh" \
+  && ok "claim.sh still carries the stale-registry guard" \
+  || bad "claim.sh lost the stale-registry guard"
+grep -q "^yield_rollback()" "$ROOT/tools/claim.sh" \
+  && ok "claim.sh still rolls back a YIELD without reset --hard" \
+  || bad "claim.sh lost yield_rollback"
+if grep -E "git reset --hard" "$ROOT/tools/claim.sh" | grep -qvE "^[[:space:]]*#"; then
+  bad "claim.sh still runs git reset --hard"
+else
+  ok "no git reset --hard path remains in claim.sh (comments aside)"
+fi
+grep -q "pre-push" "$ROOT/tools/install.sh" \
+  && ok "install.sh still installs the pre-push hook" \
+  || bad "install.sh lost the pre-push hook install"
+grep -qx "tools/rust/" "$ROOT/.gitignore" \
+  && ok ".gitignore still ignores the host-local toolchain" \
+  || bad ".gitignore no longer ignores tools/rust/"
+
+echo "--- docs: the automation contract stays in sync ---"
+for tok in $(grep -oE 'CLAIM_[A-Z_]+' "$ROOT/tools/claim.sh" | sort -u); do
+  if grep -qF -- "$tok" "$ROOT/docs/CLAIM_PROTOCOL.md"; then
+    ok "docs mention $tok"
+  else
+    bad "docs omit $tok (claim.sh reads it)"
+  fi
+done
+for code in $(bash "$ROOT/tools/claim.sh" help | grep -oE 'exit [0-9]' | sort -u); do
+  if grep -qF -- "$code" "$ROOT/docs/CLAIM_PROTOCOL.md"; then
+    ok "docs list $code"
+  else
+    bad "docs omit $code (claim.sh emits it)"
+  fi
+done
 
 if [ "${CLAIM_SH_TEST_NETWORK:-0}" = 1 ]; then
   echo "--- authentication failure is fast ---"

@@ -7,17 +7,25 @@
 # competitor who staked the same claim first.
 #
 # Commands:
-#   claim.sh stake  <CLAIM-ID> "<TITLE>" [--files f1,f2] [--author A]
-#   claim.sh record <CLAIM-ID> --note "..." [--date YYYY-MM-DD]   (alias: assay)
-#   claim.sh prospect                                            (next free ID + open ground)
+#   claim.sh stake   <CLAIM-ID> "<TITLE>" [--files f1,f2] [--author A] [--json]
+#   claim.sh record  <CLAIM-ID> --note "..." (--gate "<cmd>" ... | --pending)
+#                    [--date YYYY-MM-DD] [--force] [--json]        (alias: assay)
+#   claim.sh release <CLAIM-ID> --reason "..." [--date YYYY-MM-DD] [--json]
+#   claim.sh prospect [--files a,b] [--json]        (next free ID + open ground)
 #   claim.sh help
 #
-# Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again)
-#             3 unrecoverable sync failure | 4 committed locally, push pending
+# Exit codes: 0 ok | 1 usage/env/guard/gate/integrity error
+#             2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
+#             4 committed locally, push pending
 #             (CLAIM_PUSH_MODE=none, or the remote refused credentials)
+#             5 CONTESTED (prospect --files found open claims on those files)
 set -euo pipefail
 
 MAX_ATTEMPTS="${CLAIM_SYNC_ATTEMPTS:-20}"
+# Per-clone append lock ("off" disables it on hosts without flock) and the
+# fast repo gate run before a record commits ("off" skips it deliberately).
+LOCK_MODE="${CLAIM_LOCK:-on}"
+GATE_MODE="${CLAIM_GATE:-on}"
 # Push transport: "git" (default) pushes to origin; "none" commits the entry
 # locally and leaves the push to an authenticated transport (credential-less
 # cloud sandboxes, CI). Exit 4 distinguishes "recorded" from "push pending".
@@ -60,6 +68,140 @@ need_cli() {
     (cd "$root/tools" && rustc claims_cli.rs -o claims_cli --edition 2021) || die "failed to build tools/claims_cli"
   fi
   echo "$cli"
+}
+
+# --- output helpers -------------------------------------------------------
+# Human prose goes to stderr (info/die); --json puts one object on stdout.
+json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+# json_result <action> <CLAIM-ID> [extra-json] — one machine-readable line.
+json_result() {
+  local action="$1" id="$2" extra="${3:-}" commit next
+  commit="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
+  next="$(next_free_id 2>/dev/null || echo '')"
+  printf '{"action":"%s","id":"%s","commit":"%s","next_free":"%s"%s}\n' \
+    "$action" "$id" "$commit" "$next" "$extra"
+}
+
+# --- registry preconditions ----------------------------------------------
+# need_chain_ok — never append onto a corrupt JSONL chain: the append would
+# compound exactly the damage the chain exists to detect.
+need_chain_ok() {
+  local root cli
+  root="$(git rev-parse --show-toplevel)"
+  [ -s "$root/$JSONL_REL" ] || return 0
+  cli="$(need_cli)"
+  "$cli" jcheck >/dev/null 2>&1 \
+    || die "refusing to append: the JSONL chain is corrupt — run tools/claims_cli jcheck and repair before recording"
+}
+
+# need_mirror_row <CLAIM-ID> — the Markdown ledger and the JSONL store must
+# describe the same claim: recording onto an ID the store has never seen would
+# silently diverge the two registries (jupdate no-ops on an unknown ID).
+need_mirror_row() {
+  local id="$1" root cli
+  root="$(git rev-parse --show-toplevel)"
+  [ -s "$root/$JSONL_REL" ] || return 0
+  cli="$(need_cli)"
+  "$cli" jlist 2>/dev/null | grep -q "^${id} " \
+    || die "the JSONL mirror has no row for $id — run tools/claims_cli jimport $LEDGER_REL first"
+}
+
+# single_heading <CLAIM-ID> — refuse to append to ground that resolves to more
+# than one entry heading (renumbering collisions): an addendum there is
+# ambiguous, and the claim it lands on cannot be proven.
+single_heading() {
+  local id="$1" root n
+  root="$(git rev-parse --show-toplevel)"
+  n="$(grep -cE "^### ${id}([: .]|$)" "$root/$LEDGER_REL" || true)"
+  [ "${n:-0}" -le 1 ] \
+    || die "refusing to append to $id: $n entry headings share that ID — resolve the collision first"
+}
+
+# last_addendum_note <CLAIM-ID> — the **Note** of the newest VERIFICATION
+# addendum for the claim, used to refuse a byte-identical re-record.
+last_addendum_note() {
+  local id="$1" root
+  root="$(git rev-parse --show-toplevel)"
+  awk -v want="### VERIFICATION: $id on " '
+    index($0, want) == 1 { inside = 1; next }
+    inside && /^### /           { inside = 0 }
+    inside && /^\*\*Note\*\*: /  { last = substr($0, 11) }
+    END { if (last != "") print last }
+  ' "$root/$LEDGER_REL"
+}
+
+# --- append machinery -----------------------------------------------------
+# acquire_lock — serialize registry appends within one clone (parallel agents
+# share the git index). Best effort: no flock on the host, no lock.
+acquire_lock() {
+  local gitdir
+  [ "$LOCK_MODE" = off ] && return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  gitdir="$(git rev-parse --git-dir)"
+  exec 9>"$gitdir/claims.lock" || die "cannot open $gitdir/claims.lock"
+  flock 9 || die "cannot lock $gitdir/claims.lock"
+}
+
+# append_atomically — run append_entry, then prove both stores still agree.
+# Any failure restores the snapshots, so a half-written registry cannot ship.
+append_atomically() {
+  local root cli ledger_bak jsonl_bak rc=0
+  root="$(git rev-parse --show-toplevel)"
+  cli="$(need_cli)"
+  ledger_bak="$(mktemp /tmp/claim_ledger.XXXXXX)"
+  jsonl_bak="$(mktemp /tmp/claim_jsonl.XXXXXX)"
+  cp "$root/$LEDGER_REL" "$ledger_bak"
+  [ -f "$root/$JSONL_REL" ] && cp "$root/$JSONL_REL" "$jsonl_bak"
+  if ! append_entry; then
+    rc=1
+  elif [ -s "$root/$JSONL_REL" ] && ! "$cli" jcheck >/dev/null 2>&1; then
+    rc=1
+  fi
+  if [ "$rc" != 0 ]; then
+    cp "$ledger_bak" "$root/$LEDGER_REL"
+    [ -f "$root/$JSONL_REL" ] && cp "$jsonl_bak" "$root/$JSONL_REL"
+    rm -f "$ledger_bak" "$jsonl_bak"
+    die "registry append failed — both stores restored, nothing was written"
+  fi
+  rm -f "$ledger_bak" "$jsonl_bak"
+}
+
+# run_repo_gate — the fast repo gate before a record commits. Repos without
+# tools/validate.sh (throwaway claim repos) have nothing to run.
+run_repo_gate() {
+  local root
+  root="$(git rev-parse --show-toplevel)"
+  if [ "$GATE_MODE" = off ]; then
+    info "CLAIM_GATE=off — skipping the fast repo gate"
+    return 0
+  fi
+  [ -f "$root/tools/validate.sh" ] || return 0
+  info "running the fast repo gate: sh tools/validate.sh --fast"
+  if ! ( cd "$root" && sh ./tools/validate.sh --fast ); then
+    die "the fast repo gate failed — findings NOT recorded (fix the gate, or set CLAIM_GATE=off to bypass deliberately)"
+  fi
+}
+
+# yield_rollback — drop OUR registry commit after a YIELD without touching any
+# other work. Never `git reset --hard`: that discards uncommitted work, and
+# when an upstream-wins rebase dropped our commit it rewinds a foreign commit.
+yield_rollback() {
+  local subject
+  if ! git rev-parse --verify -q HEAD~1 >/dev/null; then
+    git update-ref -d HEAD
+    return 0
+  fi
+  subject="$(git log -1 --format=%s)"
+  case "$subject" in
+    "claim: stake "*|"claim: assay "*|"claim: release "*|"claim: re-append "*)
+      git reset --soft HEAD~1 ;;
+    *)
+      info "HEAD is not our claim commit (a rebase kept upstream's) — leaving history alone" ;;
+  esac
+  # Restore the registry paths only; every other file is left untouched.
+  git checkout -q HEAD -- "$LEDGER_REL" 2>/dev/null || true
+  git checkout -q HEAD -- "$JSONL_REL" 2>/dev/null || true
 }
 
 ledger_id_taken() {
@@ -234,11 +376,7 @@ push_loop() {
     fi
     if "$check_fn"; then
       info "competitor staked this claim upstream first — yielding"
-      if git rev-parse --verify -q HEAD~1 >/dev/null; then
-        git reset --hard HEAD~1
-      else
-        git update-ref -d HEAD
-      fi
+      yield_rollback
       return 2
     fi
     if git merge-base --is-ancestor "origin/$branch" HEAD; then
@@ -316,22 +454,67 @@ print_upstream_status() {
 }
 
 cmd_prospect() {
-  local root cli
+  local root cli files="" json=0 stale contested="" cid f
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --files) files="$2"; shift 2 ;;
+      --json)  json=1; shift ;;
+      *) die "unknown prospect option: $1" ;;
+    esac
+  done
   need_repo
   root="$(git rev-parse --show-toplevel)"
   [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
-  echo "next free claim ID: $(next_free_id)"
-  if [ "$PUSH_MODE" = none ]; then
-    print_upstream_status
+  cli="$(need_cli)"
+  stale="$("$cli" stale 3 2>/dev/null || true)"
+  if [ -n "$files" ]; then
+    # Contest check: open CLAIMED claims whose **Files** overlap the ones this
+    # agent is about to touch — the cheapest antidote to claim jumping.
+    local want=",${files// /},"
+    for cid in $("$cli" list --status=CLAIMED 2>/dev/null | awk 'NF { print $1 }' || true); do
+      for f in $("$cli" show "$cid" 2>/dev/null | sed -n 's/^Files: //p' | tr ',' ' ' || true); do
+        case "$want" in
+          *",$f,"*) contested="${contested}${cid} ${f}"$'\n'; break ;;
+        esac
+      done
+    done
+    contested="${contested%$'\n'}"
   fi
-  echo "--- open ground (CLAIMED / BROKEN, tail of the registry) ---"
-  grep -nE "^### (CLAIM|BROKEN)-" "$root/$LEDGER_REL" | tail -20 || true
+  if [ "$json" = 1 ]; then
+    local stale_json="" first=1
+    while IFS= read -r cid; do
+      [ -n "$cid" ] || continue
+      [ "$first" = 1 ] || stale_json="$stale_json,"
+      first=0
+      stale_json="$stale_json\"$(json_escape "$cid")\""
+    done < <(printf '%s\n' "$stale" | awk 'NF { print $1 }')
+    printf '{"action":"prospect","next_free":"%s","stale":[%s],"contested":%s}\n' \
+      "$(next_free_id)" "$stale_json" "$([ -n "$contested" ] && echo true || echo false)"
+  else
+    echo "next free claim ID: $(next_free_id)"
+    if [ "$PUSH_MODE" = none ]; then
+      print_upstream_status
+    fi
+    echo "--- stale ground (CLAIMED 3+ days — re-stakeable if the prospector is gone) ---"
+    if [ -n "$stale" ]; then printf '%s\n' "$stale"; else echo "  (none)"; fi
+    if [ -n "$files" ]; then
+      if [ -n "$contested" ]; then
+        echo "--- CONTESTED: open claims touching $files ---"
+        printf '%s\n' "$contested"
+      else
+        echo "--- open ground: no CLAIMED entry touches $files ---"
+      fi
+    fi
+    echo "--- open ground (CLAIMED / BROKEN, tail of the registry) ---"
+    grep -nE "^### (CLAIM|BROKEN)-" "$root/$LEDGER_REL" | tail -20 || true
+  fi
+  [ -z "$contested" ] || exit 5
 }
 
 cmd_stake() {
   local id="$1"; shift
   local title="$1"; shift
-  local root cli branch date author="AUTO" files=""
+  local root cli branch date author="AUTO" files="" json=0
   need_repo
   root="$(git rev-parse --show-toplevel)"
   [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
@@ -342,6 +525,7 @@ cmd_stake() {
     case "$1" in
       --files)  files="$2"; shift 2 ;;
       --author) author="$2"; shift 2 ;;
+      --json)   json=1; shift ;;
       *) die "unknown stake option: $1" ;;
     esac
   done
@@ -363,14 +547,17 @@ cmd_stake() {
 
   # JSONL row first: jadd can fail (fresh store, bad env) and must not leave
   # a half-staked ledger entry behind.
+  acquire_lock
+  need_chain_ok
   append_entry() {
     "$cli" jadd "$id" "$title" --status CLAIMED --date "$date" --author "$author" ${files:+--files "$files"}
     "$cli" add "$id" "$title" --status CLAIMED --date "$date" --author "$author" ${files:+--files "$files"}
   }
-  append_entry
+  append_atomically
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: stake $id — $title (CLAIMED)"
+  if [ "$json" = 1 ]; then json_result stake "$id" ",\"status\":\"CLAIMED\""; fi
   if [ "$PUSH_MODE" = none ]; then
     info "$id committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
     exit 4
@@ -397,7 +584,7 @@ cmd_stake() {
 
 cmd_record() {
   local id="$1"; shift
-  local root cli branch date note=""
+  local root cli branch date note="" json=0 pending=0 force=0 gates=()
   need_repo
   root="$(git rev-parse --show-toplevel)"
   [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
@@ -406,12 +593,19 @@ cmd_record() {
   date="$(date +%F)"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --note) note="$2"; shift 2 ;;
-      --date) date="$2"; shift 2 ;;
+      --note)    note="$2"; shift 2 ;;
+      --date)    date="$2"; shift 2 ;;
+      --gate)    gates+=("$2"); shift 2 ;;
+      --pending) pending=1; shift ;;
+      --force)   force=1; shift ;;
+      --json)    json=1; shift ;;
       *) die "unknown record option: $1" ;;
     esac
   done
   [ -n "$note" ] || die "record requires --note \"...\" (the assay report: commands, counts, exit codes)"
+  # No evidence, no stamp: the protocol's "no fool's gold" rule made mechanical.
+  { [ "${#gates[@]}" -gt 0 ] || [ "$pending" = 1 ]; } \
+    || die "record requires evidence: pass --gate \"<command>\" (repeatable, must exit 0) or --pending when no gate can run yet"
 
   info "prospecting: pulling the latest registry from origin"
   sync_branch || true
@@ -426,16 +620,60 @@ cmd_record() {
   if ! grep -q "^### ${id}" "$root/$LEDGER_REL"; then
     die "$id is not in the registry — stake it first (claim.sh stake)"
   fi
+  single_heading "$id"
+
+  # Evidence: every --gate command must pass; its command line, exit code and
+  # output tail ride in the addendum, so the ledger carries the proof itself.
+  local g out grc tail_one last
+  for g in ${gates[@]+"${gates[@]}"}; do
+    # `if` (not `cmd; rc=$?`) so set -e cannot turn a red gate into exit 3
+    # before the refusal below runs.
+    if out="$(bash -c "$g" 2>&1)"; then grc=0; else grc=$?; fi
+    if [ "$grc" != 0 ]; then
+      printf '%s\n' "$out" | tail -5 >&2
+      die "gate command failed (exit $grc): $g — findings NOT recorded"
+    fi
+    # `|| true`: pipefail would otherwise fail the assignment when a gate
+    # prints nothing (grep exits 1) and kill the script silently under set -e.
+    tail_one="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-200 || true)"
+    note="$note | Gate: [$g] -> exit 0${tail_one:+ ($tail_one)}"
+  done
+  [ "$pending" = 1 ] && note="PENDING — $note"
+
+  # Idempotence and hand-back guards.
+  last="$(last_addendum_note "$id")"
+  case "$last" in
+    RELEASED*)
+      [ "$force" = 1 ] || die "$id was RELEASED (ground handed back) — stake fresh ground, or pass --force" ;;
+  esac
+  if [ -n "$last" ] && [ "$note" = "$last" ] && [ "$force" != 1 ]; then
+    die "refusing a byte-identical re-record of $id — pass --force if you really mean it"
+  fi
+  if [ -n "$last" ]; then
+    info "note: $id already has an addendum — recording another one"
+  fi
+
+  run_repo_gate
+  acquire_lock
+  need_chain_ok
+  need_mirror_row "$id"
 
   # JSONL rev first: same ordering rule as cmd_stake.
   append_entry() {
-    "$cli" jupdate "$id" --status VERIFIED --note "$note" --date "$date"
-    "$cli" verify "$id" --date "$date" --note "$note"
+    local status=VERIFIED ref
+    [ "$pending" = 1 ] && status=CLAIMED
+    "$cli" jupdate "$id" --status "$status" --note "$note" --date "$date"
+    # Provenance: which upstream commit the guard accepted for this addendum.
+    if [ "$UPSTREAM_FETCH_OK" = 1 ]; then ref="origin/$branch"; else ref="${CLAIM_UPSTREAM_REF:-unverified}"; fi
+    "$cli" verify "$id" --date "$date" --note "$note" --ref "$ref ($(git rev-parse --short "${CLAIM_UPSTREAM_REF:-$ref}" 2>/dev/null || echo unknown))"
   }
-  append_entry
+  append_atomically
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: assay $id — findings addendum"
+  if [ "$json" = 1 ]; then
+    if [ "$pending" = 1 ]; then json_result record "$id" ',"status":"CLAIMED"'; else json_result record "$id" ',"status":"VERIFIED"'; fi
+  fi
   if [ "$PUSH_MODE" = none ]; then
     info "$id findings committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
     exit 4
@@ -447,7 +685,63 @@ cmd_record() {
   local rc=$?
   set -e
   [ "$rc" = 0 ] || exit "$rc"
-  info "$id findings recorded and pushed. The claim stays open until the assay (gates) says VERIFIED."
+  info "$id findings recorded and pushed."
+}
+
+# release — hand abandoned ground back to the goldfield: append-only RELEASED
+# addendum + SUPERSEDED status, same guard/lock/exit rules as record.
+cmd_release() {
+  local id="$1"; shift
+  local root cli date reason="" json=0
+  need_repo
+  root="$(git rev-parse --show-toplevel)"
+  [ -f "$root/$LEDGER_REL" ] || die "ledger not found at $LEDGER_REL"
+  cli="$(need_cli)"
+  date="$(date +%F)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) reason="$2"; shift 2 ;;
+      --date)   date="$2"; shift 2 ;;
+      --json)   json=1; shift ;;
+      *) die "unknown release option: $1" ;;
+    esac
+  done
+  [ -n "$reason" ] || die "release requires --reason \"...\" (why the ground is handed back)"
+
+  info "prospecting: pulling the latest registry from origin"
+  sync_branch || true
+  if [ "$UPSTREAM_FETCH_OK" != 1 ]; then
+    verified_registry_ref release >/dev/null || exit 1
+  fi
+  if ! grep -q "^### ${id}" "$root/$LEDGER_REL"; then
+    die "$id is not in the registry"
+  fi
+  single_heading "$id"
+  acquire_lock
+  need_chain_ok
+  need_mirror_row "$id"
+
+  append_entry() {
+    "$cli" jupdate "$id" --status SUPERSEDED --note "RELEASED — $reason" --date "$date"
+    "$cli" verify "$id" --date "$date" --note "RELEASED — $reason"
+  }
+  append_atomically
+  git add -- "$root/$LEDGER_REL"
+  [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
+  git commit -m "claim: release $id — $reason"
+  if [ "$json" = 1 ]; then json_result release "$id" ',"status":"SUPERSEDED"'; fi
+  if [ "$PUSH_MODE" = none ]; then
+    info "$id released locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
+    exit 4
+  fi
+
+  check_competitor() { return 1; }
+  set +e
+  push_loop check_competitor
+  local rc=$?
+  set -e
+  [ "$rc" = 0 ] || exit "$rc"
+  info "$id released — ground handed back to the goldfield."
 }
 
 usage() {
@@ -455,41 +749,53 @@ usage() {
 claim.sh — stake and record claims in the CLAIMS_LEDGER work queue (docs/CLAIM_PROTOCOL.md)
 
 Usage:
-  claim.sh stake  <CLAIM-ID> "<TITLE>" [--files f1,f2] [--author A]
+  claim.sh stake  <CLAIM-ID> "<TITLE>" [--files f1,f2] [--author A] [--json]
       Full staking ritual: fetch the latest registry, verify the ground is
       unclaimed, append the CLAIMED entry, commit, and push — resolving
       conflicts iteratively until the push is clean. If a competitor staked
       the same claim first, you YIELD (exit 2): prospect again and stake
       elsewhere. Never start work before this succeeds.
 
-  claim.sh record <CLAIM-ID> --note "..." [--date YYYY-MM-DD]
-  claim.sh assay  <CLAIM-ID> --note "..."     (alias)
-      Same ritual for fresh findings / assay reports: fetch latest, append
-      the addendum, commit, push until clean. A task is not finished until
-      this push succeeds. When the fetch failed (either mode) the addendum
-      is refused unless CLAIM_UPSTREAM_REF names the upstream commit you
-      verified — findings never land on an unverified ledger.
+  claim.sh record <CLAIM-ID> --note "..." (--gate "<cmd>" ... | --pending)
+                  [--date YYYY-MM-DD] [--force] [--json]
+  claim.sh assay  <CLAIM-ID> ...                (alias)
+      Record findings. Evidence is mandatory: each --gate command is run (it
+      must exit 0) and its command line, exit code and output tail go into the
+      addendum; --pending records without gates and leaves the claim CLAIMED.
+      Runs `sh tools/validate.sh --fast` first when the repo ships it, refuses
+      a byte-identical repeat unless --force, and refuses ground that resolves
+      to more than one entry heading. When the fetch failed (either mode) the
+      addendum is refused unless CLAIM_UPSTREAM_REF names the upstream commit
+      you verified — findings never land on an unverified ledger.
 
-  claim.sh prospect
-      Show the next free claim ID and the tail of open ground
-      (CLAIMED / BROKEN entries). With CLAIM_PUSH_MODE=none, also prints the
-      credential-less handshake: the upstream ref to pass as
-      CLAIM_UPSTREAM_REF, whether local HEAD contains it (or is behind), the
-      next free ID there, and the exact stake command.
+  claim.sh release <CLAIM-ID> --reason "..." [--date YYYY-MM-DD] [--json]
+      Hand abandoned ground back: an append-only RELEASED addendum plus
+      SUPERSEDED status, so another prospector can stake it.
+
+  claim.sh prospect [--files a,b] [--json]
+      Show the next free claim ID, stale CLAIMED ground, and the tail of open
+      ground (CLAIMED / BROKEN entries). With --files, list open CLAIMED claims
+      whose **Files** overlap and exit 5 (CONTESTED) when any do. With
+      CLAIM_PUSH_MODE=none, also prints the credential-less handshake: the
+      upstream ref to pass as CLAIM_UPSTREAM_REF, whether local HEAD contains
+      it (or is behind), the next free ID there, and the stake command.
 
   claim.sh help
       This help.
 
-Exit codes: 0 ok | 1 usage/env error | 2 YIELDED (claim jumped — prospect again)
-            3 unrecoverable sync failure | 4 committed locally, push pending
+Exit codes: 0 ok | 1 usage/env/guard/gate/integrity error
+            2 YIELDED (claim jumped — prospect again) | 3 unrecoverable sync failure
+            4 committed locally, push pending | 5 CONTESTED (prospect --files)
 Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
-             CLAIM_PUSH_MODE=git|none — "none" commits the stake/record locally
-             and skips the push when this host has no Git credentials (exit 4);
-             sync with an authenticated transport first, then push the branch.
+             CLAIM_PUSH_MODE=git|none — "none" commits the stake/record/release
+             locally and skips the push when this host has no Git credentials
+             (exit 4); sync with an authenticated transport, then push.
              CLAIM_UPSTREAM_REF=<ref> — the upstream commit you verified
-             (e.g. FETCH_HEAD): required for a none-mode stake, and for any
-             record whose fetch failed. A stake checks the claim ID against
-             it; a record refuses to append without it.
+             (e.g. FETCH_HEAD): required when the fetch failed, in either mode.
+             A stake checks the claim ID against it; a record refuses to append
+             without it.
+             CLAIM_GATE=off — skip the fast repo gate before a record commits.
+             CLAIM_LOCK=off — skip the per-clone append lock.
 EOF
 }
 
@@ -497,7 +803,8 @@ case "${1:-help}" in
   stake)    shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_stake "$@" ;;
   record)   shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_record "$@" ;;
   assay)    shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_record "$@" ;;
-  prospect) cmd_prospect ;;
+  release)  shift; [ $# -ge 2 ] || { usage >&2; exit 1; }; cmd_release "$@" ;;
+  prospect) shift; cmd_prospect "$@" ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 1 ;;
 esac
