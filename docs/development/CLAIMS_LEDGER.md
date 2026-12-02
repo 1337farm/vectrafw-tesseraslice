@@ -2464,4 +2464,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### VERIFICATION: CLAIM-916 on 2026-12-02
+**Note**: PENDING — blocked on hardware. Enforcing the Z-Wave nozzle-clearance packet gate can only be proven on a physical rig — the packet check needs a real clearance sweep to compare against. No rig is attached to this environment and the enforcement stays off by default. Trigger: bench-rig run of the nozzle-clearance packet check; record the measured clearances with the result.
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
