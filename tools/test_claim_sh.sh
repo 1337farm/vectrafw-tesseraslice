@@ -500,6 +500,14 @@ cat > "$sd" <<'MD'
 ### VERIFICATION: CLAIM-004 on 2026-11-14
 **Verified**: true
 
+### CLAIM-006: released through the verify path
+**Status**: CLAIMED
+**Date**: 2026-11-14
+
+### VERIFICATION: CLAIM-006 on 2026-11-14
+**Note**: RELEASED — handed back to the queue
+**Verified**: true
+
 ### CLAIM-005: recorded pending, still open
 **Status**: CLAIMED
 **Date**: 2026-11-14
@@ -514,6 +522,7 @@ case "$out" in *"CLAIM-002  VERIFIED"*) ok "a #### VERIFICATION: addendum flips 
 case "$out" in *"CLAIM-003  VERIFIED"*) ok "a legacy 'CLAIM-xxx VERIFIED addendum' heading flips the entry" ;; *) bad "legacy addendum heading did not flip the entry" ;; esac
 case "$out" in *"CLAIM-004  SUPERSEDED"*) ok "a verification never overwrites a release" ;; *) bad "verification overwrote a released entry" ;; esac
 case "$out" in *"CLAIM-005  CLAIMED"*) ok "a PENDING record leaves the claim open" ;; *) bad "a PENDING record was counted as verified" ;; esac
+case "$out" in *"CLAIM-006  SUPERSEDED"*) ok "a RELEASED addendum reads as SUPERSEDED, not VERIFIED" ;; *) bad "a release was reported as verified" ;; esac
 out="$(CLAIMS_LEDGER="$sd" "$real_cli" stale 0 2>/dev/null)"
 case "$out" in
   *CLAIM-001*|*CLAIM-002*|*CLAIM-003*|*CLAIM-004*) bad "a recorded claim is still reported stale" ;;

@@ -92,6 +92,7 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
     // every recorded claim looks stale forever. Only CLAIMED is upgraded, so a
     // later release (SUPERSEDED/BROKEN) is never overwritten.
     let mut verified: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut released: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut head: Option<String> = None; // verification block awaiting its verdict
     for line in text.lines() {
         if let Some(rest) = line
@@ -115,14 +116,23 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
         } else if let Some(id) = &head {
             // `record --pending` writes the same heading with "**Note**: PENDING
             // — ...": work that is still waiting is not verified.
-            if line.trim_start().starts_with("**Note**: PENDING") {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("**Note**: PENDING") {
                 verified.remove(id);
+                head = None;
+            } else if trimmed.starts_with("**Note**: RELEASED") {
+                // `release` appends its verdict through the same verify path:
+                // released ground is SUPERSEDED, never VERIFIED.
+                verified.remove(id);
+                released.insert(id.clone());
                 head = None;
             }
         }
     }
     for c in claims.iter_mut() {
-        if c.status.eq_ignore_ascii_case("CLAIMED") && verified.contains(&c.id) {
+        if c.status.eq_ignore_ascii_case("CLAIMED") && released.contains(&c.id) {
+            c.status = "SUPERSEDED".to_string();
+        } else if c.status.eq_ignore_ascii_case("CLAIMED") && verified.contains(&c.id) {
             c.status = "VERIFIED".to_string();
         }
     }
