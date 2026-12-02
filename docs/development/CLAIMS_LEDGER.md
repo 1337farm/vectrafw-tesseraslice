@@ -2570,4 +2570,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: e95b46434d22aa8a151ee960f905bcb8a29a37ad (e95b464)
 **Verified**: true
 
+### CLAIM-969: test(docs): move the benchy .vir pin into a fixtures manifest the doc gate and probe both read
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/fixtures.md5,tools/check_benchy_md5.sh,tools/test_claim_sh.sh,viewer/tests/runtime_nozzle_probe.js,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
