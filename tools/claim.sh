@@ -103,8 +103,12 @@ need_mirror_row() {
   root="$(git rev-parse --show-toplevel)"
   [ -s "$root/$JSONL_REL" ] || return 0
   cli="$(need_cli)"
-  "$cli" jlist 2>/dev/null | grep -q "^${id} " \
-    || die "the JSONL mirror has no row for $id — run tools/claims_cli jimport $LEDGER_REL first"
+  local listing
+  listing="$("$cli" jlist 2>/dev/null || true)"
+  case "$listing" in
+    *"$id "*) return 0 ;;
+  esac
+  die "the JSONL mirror has no row for $id — run tools/claims_cli jimport $LEDGER_REL first"
 }
 
 # single_heading <CLAIM-ID> — refuse to append to ground that resolves to more
@@ -208,6 +212,14 @@ ledger_id_taken() {
   local id="$1" root
   root="$(git rev-parse --show-toplevel)"
   grep -Eq "^### ${id}([: .]|$)" "$root/$LEDGER_REL"
+}
+
+# heading_count <ledger-text> <CLAIM-ID> — how many entry headings for the ID.
+# Uses `grep -c` (reads to EOF) rather than `grep -q`: with `set -o pipefail`,
+# grep -q closing the pipe early makes the producer die of SIGPIPE, turning a
+# MATCH into a failure — which would silently disable competitor detection.
+heading_count() {
+  printf '%s\n' "$1" | grep -cE "^### ${2}([: .]|$)" || true
 }
 
 # next_free_id [git-ref] — next free ID from the working-tree ledger, or from
@@ -535,7 +547,7 @@ cmd_stake() {
   if [ "$PUSH_MODE" = none ]; then
     local upstream_ref
     upstream_ref="$(verified_registry_ref stake)" || exit 1
-    if git show "$upstream_ref:$LEDGER_REL" 2>/dev/null | grep -Eq "^### ${id}([: .]|$)"; then
+    if [ "$(heading_count "$(git show "$upstream_ref:$LEDGER_REL" 2>/dev/null || true)" "$id")" -gt 0 ]; then
       echo "claim.sh: YIELD — $id is already staked in $upstream_ref. Prospect again; next free ID: $(next_free_id "$upstream_ref")" >&2
       exit 2
     fi
@@ -568,7 +580,7 @@ cmd_stake() {
   # contains $id, so a local grep would false-YIELD on ANY push rejection
   # (network blip, unrelated upstream divergence) and roll back the stake.
   check_competitor() {
-    git show "origin/$branch:$LEDGER_REL" 2>/dev/null | grep -Eq "^### ${id}([: .]|$)"
+    [ "$(heading_count "$(git show "origin/$branch:$LEDGER_REL" 2>/dev/null || true)" "$id")" -gt 0 ]
   }
   set +e
   push_loop check_competitor
