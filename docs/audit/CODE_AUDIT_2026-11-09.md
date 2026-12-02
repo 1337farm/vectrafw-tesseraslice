@@ -1,5 +1,7 @@
 # Code Audit Report — Full Findings Verification — 2026-11-09
 
+> *md5 note (CLAIM-967): the md5s quoted here were the pins on this document's date. The compatibility cube has since moved to `a2aaffb9…` (between 2026-11-14 and 2026-11-19, a fixture-specific change) and the benchy slice to `5b1323c7…` (CLAIM-924) — see docs/README.md. The measurements below stand; they were taken against the then-canonical fixtures.*
+
 ## 1. Audit summary
 
 | Metric | Value | Notes |

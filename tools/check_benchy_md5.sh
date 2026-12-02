@@ -4,11 +4,15 @@
 # no current slice reproduces — exactly the drift CLAIM-965 removed from eight
 # docs (see docs/README.md, "Benchy slice identity").
 #
-#   old pins   ea0a39af…  CLAIM-304 (2026-11-13) → CLAIM-924
-#              24ca14d8…  before CLAIM-304
-#   current    5b1323c73a7d5075a162acc46e737f7d   CLAIM-924 (0682718) — also
-#              pinned by viewer/tests/runtime_nozzle_probe.js, which rejects a
-#              .vir sliced any other way
+#   benchy, old pins   ea0a39af…  CLAIM-304 (2026-11-13) → CLAIM-924
+#                      24ca14d8…  before CLAIM-304
+#   benchy, current    5b1323c73a7d5075a162acc46e737f7d   CLAIM-924 (0682718) —
+#                      also pinned by viewer/tests/runtime_nozzle_probe.js,
+#                      which rejects a .vir sliced any other way
+#   cube, old pin      8ae1d47b…  until between 2026-11-14 and 2026-11-19 (a
+#                      fixture-specific output change, not CLAIM-924: benchy was
+#                      still ea0a39af on 2026-11-19)
+#   cube, current      a2aaffb9952087abe4d648a9cf0e99dd
 #
 # Exempt: archived history (the append-only ledger and its JSONL mirror, the
 # archived ledger copy, both work logs) records what held on its date, and
@@ -18,9 +22,10 @@
 # usage: sh tools/check_benchy_md5.sh [ROOT]     (ROOT defaults to this repo)
 set -u
 ROOT="${1:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
-OLD='ea0a39af\|24ca14d8'
-NOTE='then-canonical slice'
+OLD='ea0a39af\|24ca14d8\|8ae1d47b'
+NOTE='then-canonical'
 CURRENT='5b1323c73a7d5075a162acc46e737f7d'
+CUBE_CURRENT='a2aaffb9952087abe4d648a9cf0e99dd'
 AUTHORITY='docs/README.md'
 
 is_archive() {
@@ -44,10 +49,12 @@ for f in $LIST; do
     continue
   fi
   if [ "$f" = "$AUTHORITY" ]; then
-    if ! grep -q "$CURRENT" "$f"; then
-      echo "FAIL $f: the authority no longer quotes the current benchy md5 $CURRENT" >&2
-      bad=$((bad + 1))
-    fi
+    for pair in "benchy:$CURRENT" "cube:$CUBE_CURRENT"; do
+      if ! grep -q "${pair#*:}" "$f"; then
+        echo "FAIL $f: the authority no longer quotes the current ${pair%%:*} md5 ${pair#*:}" >&2
+        bad=$((bad + 1))
+      fi
+    done
     continue
   fi
   if ! grep -q "$OLD" "$f"; then
@@ -57,7 +64,7 @@ for f in $LIST; do
     continue
   fi
   bad=$((bad + 1))
-  echo "FAIL $f: quotes a pre-CLAIM-924 benchy md5 as a pin, without the provenance note" >&2
+  echo "FAIL $f: quotes a superseded benchy/cube md5 as a pin, without the provenance note" >&2
   grep -n "$OLD" "$f" | cut -c1-140 | sed 's/^/       /' >&2
   echo "       fix: add one line saying the hash was the pin on that document's date and is not" >&2
   echo "       the current one (containing \"$NOTE\"), or quote $CURRENT" >&2

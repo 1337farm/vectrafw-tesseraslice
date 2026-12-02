@@ -671,6 +671,32 @@ if [ -n "$vid" ] && grep -q "$vid" "$ROOT/docs/README.md"; then
 else
   bad "docs/README.md and the probe's VIR_MD5 disagree (or the pin is gone)"
 fi
+mkdir -p "$TMP/benchy-md5"
+printf '# cube\n\ncompatibility cube md5 `8ae1d47b1617697c7e6f9892f52e987c` unchanged\n' > "$TMP/benchy-md5/cube.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
+  bad "a stale cube md5 quoted without the provenance note passed the doc gate"
+else
+  ok "the doc gate fails a bare pre-2026-11-19 cube md5 quote"
+fi
+rm -rf "$TMP/benchy-md5"
+
+# Authority branch: docs/README.md is exempt from the provenance note because it
+# states the whole chain, but it must keep quoting the current md5.
+authtree="$TMP/benchy-md5-auth"
+mkdir -p "$authtree/docs"
+printf '# index\n\n| `ea0a39af\xe2\x80\xa6` | old |\n' > "$authtree/docs/README.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$authtree" >/dev/null 2>&1; then
+  bad "the authority passed the doc gate without quoting the current benchy md5"
+else
+  ok "the doc gate fails when docs/README.md drops the current benchy md5"
+fi
+printf '\n| `5b1323c73a7d5075a162acc46e737f7d` | benchy current |\n| `a2aaffb9952087abe4d648a9cf0e99dd` | cube current |\n' >> "$authtree/docs/README.md"
+if sh "$ROOT/tools/check_benchy_md5.sh" "$authtree" >/dev/null 2>&1; then
+  ok "the authority passes the doc gate once it quotes the current md5"
+else
+  bad "the doc gate rejects the authority that does quote both current md5s"
+fi
+rm -rf "$authtree"
 if [ -x "$ROOT/tools/check_benchy_md5.sh" ] && grep -q "check_benchy_md5.sh" "$ROOT/tools/validate.sh"; then
   ok "the fast gate runs the benchy md5 doc pin gate"
 else

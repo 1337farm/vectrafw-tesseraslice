@@ -74,11 +74,17 @@ it produces; that is the only canonical benchy `.vir`, and
 `viewer/tests/runtime_nozzle_probe.js` pins it (a different `.vir` is rejected,
 not compared). The pin has moved twice, both times with the slicer:
 
-| md5 | era |
-| --- | --- |
-| `5b1323c73a7d5075a162acc46e737f7d` | current — since CLAIM-924 (`0682718`, 2026-11-26) |
-| `ea0a39af…` | CLAIM-304 (2026-11-13) → CLAIM-924 |
-| `24ca14d8…` | before CLAIM-304 |
+| fixture | md5 | era |
+| --- | --- | --- |
+| benchy | `5b1323c73a7d5075a162acc46e737f7d` | current — since CLAIM-924 (`0682718`, 2026-11-26) |
+| benchy | `ea0a39af…` | CLAIM-304 (2026-11-13) → CLAIM-924 |
+| benchy | `24ca14d8…` | before CLAIM-304 |
+| cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current — since between 2026-11-14 and 2026-11-19 |
+| cube | `8ae1d47b…` | the 2026-11-09…14 pin |
+
+The cube's move is its own change, not CLAIM-924: the benchy slice was still
+`ea0a39af…` on 2026-11-19 while the cube already hashed `a2aaffb9…`, so it is a
+fixture-specific output change in that window.
 
 Claims, plans and work logs that quote an older md5 are a record of what held on
 their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and
@@ -86,9 +92,9 @@ re-pin deliberately (`PROBE_RECAPTURE=1 node viewer/tests/runtime_nozzle_probe.j
 only when a slicer change is meant to move it.
 
 That rule is enforced cheaply by `sh tools/check_benchy_md5.sh` (part of the
-fast gate): any non-archived doc that quotes `ea0a39af…` or `24ca14d8…` must
-also carry a provenance note saying the hash was the pin on its date and is no
-longer the current one; this table is the one place allowed to state the chain
+fast gate): any non-archived doc that quotes `ea0a39af…`, `24ca14d8…` or the cube's
+`8ae1d47b…` must also carry a provenance note (any line containing "then-canonical") saying
+the hash was the pin on its date and is no longer the current one; this table is the one place allowed to state the chain
 without one. Archives — the ledger, its JSONL mirror and the work logs — are
 exempt.
 
