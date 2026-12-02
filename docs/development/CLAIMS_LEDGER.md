@@ -2443,4 +2443,8 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Note**: RELEASED — crate relocated out of this repository: crates/itinerarium-machinae is absent and CLAIM-952 records the move to github.com/1337farm/itinerarium-machinae at 5931423, so the code and this ground now live there.
 **Verified**: true
 
+### VERIFICATION: CLAIM-948 on 2026-12-02
+**Note**: RELEASED — crate relocated out of this repository: crates/itinerarium-machinae is absent and CLAIM-952 records the move to github.com/1337farm/itinerarium-machinae at 5931423, so the code and this ground now live there.
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
