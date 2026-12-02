@@ -2679,4 +2679,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: acf254266ed60aebd7239b5eff75d8386e806485 (acf2542)
 **Verified**: true
 
+### CLAIM-978: test(fixtures): fail-closed pins, stl identity, generated table, one intent, cost budget, provenance
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/fixtures_lib.sh,tools/fixtures.sh,tools/fixtures.md5,tools/slice_fixture.sh,tools/verify_fixture_pins.sh,tools/check_fixture_md5.sh,tools/validate.sh,tools/test_claim_sh.sh,docs/README.md,docs/audit/CODE_AUDIT_2026-11-09.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
