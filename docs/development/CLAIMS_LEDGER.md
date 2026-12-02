@@ -2494,4 +2494,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### VERIFICATION: CLAIM-961 on 2026-12-02
+**Note**: Stale backlog triaged with the tooling only (14 release, 6 record --pending, 2 left open), after discovering the queue was 82% reporting bug. Of the 128 claims `stale 3` listed, 105 were already recorded VERIFIED (CLAIM-962 fixed the derivation); of the remaining 23: RELEASED 14 — CLAIM-940..951 all target crates/itinerarium-machinae, which this repo no longer contains (CLAIM-952 records the move to github.com/1337farm/itinerarium-machinae at 5931423); CLAIM-383 duplicates CLAIM-384, which landed the same IslandLocator banded parity index in 9c17e72; CLAIM-277s deliverable is retired by AGENTS.md, which declares WORK_LOG archived history and now carries the autopilot rules, and the only item it tracked (CLAIM-276) keeps its own entry. RECORDED PENDING with a named trigger 6 — CLAIM-276 needs a release-profile benchy layer dump plus the OOB gate; CLAIM-916 needs a physical Z-Wave rig; CLAIM-914/915/917/918 have landed code (docs/README.md:19, brick_stack_plugin.rs:45,78,84, crates/vectra-cli/src/ledger/, estimator.rs:3,28) but no gate was ever run, so each names the test that would close it. LEFT OPEN 2 — CLAIM-346 (bench-tool derisking tests absent) and CLAIM-349 (per-layer early-break absent, layer_scan_break lemma absent): both targets exist and the work is the right next step. check stays green (169 claims, 3 corrected defects); the stale queue is now exactly these 8. | Gate: [./tools/claims_cli check] -> exit 0 (Ledger integrity OK: 169 claims (3 defect(s) resolved by appended corrections))
+**Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
