@@ -172,23 +172,55 @@ fn today_days() -> i64 {
     }
 }
 
+// Insert `block` before the ledger's end marker, leaving the marker as the
+// last non-empty line. Entries appended BELOW the marker are invisible to
+// readers (and to compaction) that stop there, and the drift only grows with
+// every stake. A marker that has already drifted off EOF is moved back; no
+// other line is rewritten. A marker-less ledger keeps the historical
+// byte-for-byte append shape.
+fn append_before_marker(path: &Path, block: &str) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut marker: Option<String> = None;
+    let mut kept: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("*End of Claims Ledger") {
+            if marker.is_none() {
+                marker = Some(line.to_string());
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    while kept.last().map_or(false, |l| l.trim().is_empty()) {
+        kept.pop();
+    }
+    let mut out = String::new();
+    if !kept.is_empty() {
+        out.push_str(&kept.join("\n"));
+        out.push_str("\n\n");
+    }
+    out.push_str(block.trim_matches('\n'));
+    out.push('\n');
+    if let Some(m) = marker {
+        out.push('\n');
+        out.push_str(&m);
+        out.push('\n');
+    }
+    std::fs::write(path, out)
+}
+
 fn append_claim(path: &Path, claim: &Claim) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)?;
-    use std::io::Write;
-    writeln!(f, "")?;
-    writeln!(f, "### {}: {}", claim.id, claim.title)?;
-    writeln!(f, "**Status**: {}", claim.status)?;
-    writeln!(f, "**Date**: {}", claim.date)?;
+    let mut block = String::new();
+    block.push_str(&format!("### {}: {}\n", claim.id, claim.title));
+    block.push_str(&format!("**Status**: {}\n", claim.status));
+    block.push_str(&format!("**Date**: {}\n", claim.date));
     if let Some(a) = &claim.author {
-        writeln!(f, "**Author**: {}", a)?;
+        block.push_str(&format!("**Author**: {}\n", a));
     }
     if let Some(files) = &claim.files {
-        writeln!(f, "**Files**: {}", files)?;
+        block.push_str(&format!("**Files**: {}\n", files));
     }
-    Ok(())
+    append_before_marker(path, &block)
 }
 
 // ---- Chain-hashed JSONL store (claims/claims.jsonl) ----
@@ -796,24 +828,21 @@ fn run() {
                 eprintln!("Claim {} not found", id);
                 return;
             }
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&ledger_path)
-                .expect("open ledger");
-            use std::io::Write;
-            writeln!(f, "").unwrap();
-            writeln!(f, "### VERIFICATION: {} on {}", id, date).unwrap();
+            let mut block = String::new();
+            block.push_str(&format!("### VERIFICATION: {} on {}\n", id, date));
             if !note.is_empty() {
-                writeln!(f, "**Note**: {}", note).unwrap();
+                block.push_str(&format!("**Note**: {}\n", note));
             }
             // Optional provenance line (claim.sh record): which upstream
-            // commit the entry was verified against. Absent --ref emits the
-            // historical bytes unchanged — `ledger status` parity depends on it.
+            // commit the entry was verified against.
             if !refn.is_empty() {
-                writeln!(f, "**Verified-against**: {}", refn).unwrap();
+                block.push_str(&format!("**Verified-against**: {}\n", refn));
             }
-            writeln!(f, "**Verified**: true").unwrap();
+            block.push_str("**Verified**: true\n");
+            if let Err(e) = append_before_marker(&ledger_path, &block) {
+                eprintln!("Failed to append: {}", e);
+                return;
+            }
             println!("Appended verification for {}", id);
         }
         "jimport" => {

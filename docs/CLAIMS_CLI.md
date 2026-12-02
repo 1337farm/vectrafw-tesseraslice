@@ -65,18 +65,21 @@ claims <command> [options]
     --files 'crates/tessera-slicer/src/pipeline.rs,docs/README.md'
   ```
 
-* `verify <CLAIM-ID> --date DATE [--note NOTE]`
+* `verify <CLAIM-ID> --date DATE [--note NOTE] [--ref REF]`
   Append a dated verification addendum beneath a `CLAIMED` claim (flips it to
   `VERIFIED` in practice). Existing entries are never modified — the addendum
-  is appended underneath.
+  is appended underneath. `--ref` adds a `**Verified-against**: <REF>` line
+  naming the upstream commit the entry was checked against.
 
   ```bash
   ./claims_cli verify CLAIM-999 --date 2026-11-06 --note 'Tests pass, gate green'
   ```
 
-* `check`
-  Validate ledger integrity: duplicate claim IDs and entries missing a
-  `**Status**` line. Exits non-zero on failure. Run this after any append.
+* `check [--strict]`
+  Validate ledger integrity: duplicate claim IDs, entries missing a
+  `**Status**` line, and the `*End of Claims Ledger` marker (missing is always
+  fatal; drifted off EOF is a warning, fatal with `--strict`). Exits non-zero
+  on failure. Run this after any append.
 
   ```bash
   ./claims_cli check
@@ -120,6 +123,12 @@ Parser looks for:
 ```
 
 The ledger is append-only. Do not modify existing entries.
+
+Both appending commands (`add`, `verify`) write immediately **before** the
+`*End of Claims Ledger` marker and leave it as the last non-empty line; a
+marker that has already drifted below later entries is moved back to EOF, so
+earlier appends that landed underneath it are repaired rather than lost. A
+ledger with no marker keeps the historical append-at-EOF shape.
 
 ## JSONL chain store (`claims/claims.jsonl`)
 

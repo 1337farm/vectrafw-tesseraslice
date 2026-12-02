@@ -101,6 +101,8 @@ cat > "$LEDGER" <<'MD'
 **Date**: 2026-11-14
 **Author**: TEST
 **Files**: none
+
+*End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 MD
 : > "$JSONL"
 
@@ -185,6 +187,27 @@ expect_rc 1 "$rc" "a byte-identical re-record is refused"
 expect_contains "$same" "byte-identical" "the duplicate refusal explains itself"
 out="$(run_claim none "" record CLAIM-002 --date 2026-11-16 --note "work in progress" --pending --force)"; rc=$?
 expect_rc 4 "$rc" "--force allows the deliberate repeat"
+
+echo "--- ledger end marker: entries land above it ---"
+marker_last() { # line number of the last non-empty line
+  grep -nv '^[[:space:]]*$' "$LEDGER" | tail -1 | cut -d: -f1
+}
+marker_line() { grep -n '^\*End of Claims Ledger' "$LEDGER" | cut -d: -f1; }
+if [ "$(grep -c '^\*End of Claims Ledger' "$LEDGER")" = 1 ]; then
+  ok "exactly one end marker after repeated appends"
+else
+  bad "end marker duplicated or lost"
+fi
+if [ "$(marker_line)" = "$(marker_last)" ]; then
+  ok "the end marker is still the last non-empty line"
+else
+  bad "an entry landed below the end marker"
+fi
+if [ "$(grep -n '^### CLAIM-002' "$LEDGER" | cut -d: -f1)" -lt "$(marker_line)" ]; then
+  ok "the entry was inserted before the marker, not below it"
+else
+  bad "the entry was appended below the marker"
+fi
 
 echo "--- json: one machine-readable object ---"
 out="$(run_claim none "" prospect --json)"; rc=$?
@@ -332,6 +355,49 @@ printf '\n### CLAIM-009: title mentions CLAIM-500 and CLAIM-501\n**Status**: CLA
 git -C "$REPO" commit -qam "heading title mentions other IDs"
 out="$(run_claim none "" prospect)"
 expect_contains "$out" "next free claim ID: CLAIM-11" "IDs in a heading title do not allocate"
+
+echo "--- ledger end marker: a drifted marker is moved back to EOF ---"
+python3 - "$LEDGER" <<'DRIFT'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+marker = [l for l in lines if l.startswith("*End of Claims Ledger")][0]
+lines = [l for l in lines if not l.startswith("*End of Claims Ledger")]
+while lines and not lines[-1].strip():
+    lines.pop()
+seed = next(i for i, l in enumerate(lines) if l.startswith("### CLAIM-001"))
+lines = lines[:seed + 5] + ["", marker] + lines[seed + 5:]
+open(p, "w").write("\n".join(lines) + "\n")
+DRIFT
+if [ "$(marker_line)" != "$(marker_last)" ]; then
+  ok "the fixture reproduces the drift (marker mid-file)"
+else
+  bad "could not reproduce the drift"
+fi
+drift_ref="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_claim none "$drift_ref" stake CLAIM-060 "Marker repair" --files d)"; rc=$?
+expect_rc 4 "$rc" "a stake onto a drifted ledger succeeds"
+if [ "$(grep -c '^\*End of Claims Ledger' "$LEDGER")" = 1 ]; then
+  ok "the repair leaves exactly one marker"
+else
+  bad "the repair duplicated or lost the marker"
+fi
+if [ "$(marker_line)" = "$(marker_last)" ]; then
+  ok "the drifted marker is back at EOF"
+else
+  bad "the marker is still mid-file"
+fi
+if [ "$(grep -n '^### CLAIM-060' "$LEDGER" | cut -d: -f1)" -lt "$(marker_line)" ]; then
+  ok "the new entry landed above the repaired marker"
+else
+  bad "the new entry landed below the marker"
+fi
+out="$( cd "$REPO" && env -i PATH=/usr/bin:/bin HOME="$TMP/home" \
+    "$REPO/tools/claims_cli" check 2>&1 )"
+case "$out" in
+  *"end marker is not the last"*) bad "check still warns about marker drift" ;;
+  *) ok "check no longer warns about marker drift" ;;
+esac
 
 echo "--- default git mode still pushes ---"
 git -C "$REPO" remote set-url origin "$BARE"
