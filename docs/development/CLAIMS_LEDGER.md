@@ -1062,7 +1062,6 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Note**: Housekeeping executed: ledger 4345 -> 1060 lines. CLAIM-001..275 (incl. 2026-11-01 Verification Checklist, resolved BROKEN-001..007, all 2026-11-01..11 addendum sections) moved verbatim to docs/development/CLAIMS_LEDGER_ARCHIVE.md (3321 lines, frozen snapshot, git history preserves everything). Main ledger now starts at CLAIM-276 (2026-11-12 close-out era). Format normalization: duplicate mid-file 'End of Claims Ledger' markers removed (single marker at EOF); misplaced '**Status: X**' labels on CLAIM-301..304/307 plan-first entries normalized to '**Status**: X' with the embedded date extracted verbatim into a '**Date**:' line; addendum/verification headings (CLAIM-271 ADDENDUM, CLAIM-305 addendum, CLAIM-308 VERIFICATION) demoted ### -> #### so the parser no longer mistakes them for claims. claims_cli check now reports ONLY the documented CLAIM-293 duplicate ID (two distinct claims sharing one ID, renumbering collision per CLAIM-287 - preserved append-only, documented in the ledger header). No entry content altered; statuses, evidence, and bodies untouched.
 **Verified**: true
 
-*End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
 
 ### CLAIM-310: Delivery convention: land work via direct push to origin/main (PRs disabled); docs updated
 **Status**: CLAIMED
@@ -2357,3 +2356,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-12-02
 **Author**: AUTO
 **Files**: tools/claims_cli.rs,tools/test_claim_sh.sh,docs/development/CLAIMS_LEDGER.md
+
+### VERIFICATION: CLAIM-959 on 2026-12-02
+**Note**: Closed the end-marker drift: claims_cli add/verify opened the ledger in append mode, so every stake landed below `*End of Claims Ledger` (invisible to readers that stop at the marker) and check warned forever. Both writers now build the entry block and insert it immediately before the marker via append_before_marker(), which also moves an already-drifted marker back to EOF — no other line is rewritten, so entries that had landed underneath stay where they are and become visible again. A marker-less ledger keeps the historical byte shape. Docs/CLAIMS_CLI.md updated. This record is itself the repair of the shipped ledger: the marker moves from line ~1065 to EOF. Suite: new section asserts (a) after repeated appends exactly one marker exists and it is the last non-empty line, with the new claim above it, and (b) a deliberately drifted marker (moved mid-file) is repaired by the next stake and check no longer warns. 129 checks, 0 failed. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (129 passed, 0 failed)
+**Verified-against**: e75ab2d30f617f0dfa1c2e5e481db0617c065af8 (e75ab2d)
+**Verified**: true
+
+*End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
