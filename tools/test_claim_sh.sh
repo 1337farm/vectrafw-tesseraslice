@@ -438,7 +438,7 @@ expect_rc 1 "$rc" "correct refuses an unknown --resolves kind"
 claims_before="$(CLAIMS_LEDGER="$fix" "$real_cli" list | grep -c '^CLAIM-')"
 CLAIMS_LEDGER="$fix" "$real_cli" correct CLAIM-002 --date 2026-12-02 --resolves duplicate --note "historical collision" > /dev/null \
   || bad "correct failed on a duplicate ID"
-CLAIMS_LEDGER="$fix" "$real_cli" correct "CLAIM-003 VERIFIED addendum (2026-11-20)" --date 2026-12-02 --resolves date --note "date lives in the heading" > /dev/null \
+CLAIMS_LEDGER="$fix" "$real_cli" correct "CLAIM-003 VERIFIED addendum (2026-11-20)" --date 2026-12-02 --resolves date --note "the **Date** lives in the heading" > /dev/null \
   || bad "correct failed on a legacy heading"
 out="$(CLAIMS_LEDGER="$fix" "$real_cli" check 2>&1)"; rc=$?
 expect_rc 0 "$rc" "check passes once both defects are resolved by corrections"

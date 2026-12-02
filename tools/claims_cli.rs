@@ -54,6 +54,13 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
                 author: None,
                 files: None,
             });
+        } else if line.starts_with("#### CORRECTION:") {
+            // A correction block never carries state for the entry above it:
+            // end the current claim here. (Other `####` sections are addenda
+            // and DO inherit their status to the entry, so only ours break.)
+            if let Some(c) = current.take() {
+                claims.push(c);
+            }
         } else if let Some(ref mut c) = current {
             if line.contains("**Status**") {
                 if let Some(v) = extract_value(line) {
@@ -215,9 +222,10 @@ fn append_before_marker(path: &Path, block: &str) -> std::io::Result<()> {
 // that carries its date inside the heading instead of a **Date** line — is
 // named by a correction that says which defect it resolves. Entries and
 // addenda are `### ` headings, so corrections stay invisible to parse_ledger
-// and to JSONL import. A correction block may only use field names the entry
-// parser does not read (`**Corrects**`, `**Resolves**`, `**Corrected-on**`): a
-// `**Date**` or `**Status**` line there would be absorbed by the entry above.
+// and to JSONL import. The entry parser ends a claim at a correction heading,
+// so nothing in a correction can overwrite the entry above it — which matters
+// because the parser matches field names as substrings and a note may well talk
+// about `**Date**`.
 fn parse_corrections(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut target = String::new();
