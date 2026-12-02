@@ -61,7 +61,16 @@ function adaptiveSpans(px, py, pz, tol) {
       const cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t, cz = az + (bz - az) * t;
       return Math.hypot(qx - cx, qy - cy, qz - cz);
     };
-    const d = Math.max(dev(q0x, q0y, q0z), dev(q1x, q1y, q1z), dev(evalPoly(px, um), evalPoly(py, um), evalPoly(pz, um)));
+    // deviation of quarter points from the chord, NORMALIZED by span
+    // length: raw deviation is scale-variant (a 2.5 mm span with 0.15 mm
+    // bow has the same ANGLE as a 0.25 mm span with 0.015 mm bow, but raw
+    // dev subdivides the long one 10x deeper for no visual gain). What the
+    // eye sees is angle: dev/len <= tol means the chord stays within tol
+    // of the curve PER UNIT LENGTH — one budget for all scales. Floor the
+    // normalizer at 1 mm so sub-mm spans still split on absolute terms.
+    const spanLen = Math.hypot(bx - ax, by - ay, bz - az);
+    const norm = Math.max(1.0, spanLen);
+    const d = Math.max(dev(q0x, q0y, q0z), dev(q1x, q1y, q1z), dev(evalPoly(px, um), evalPoly(py, um), evalPoly(pz, um))) / norm;
     if (d > tol && (u1 - u0) > 1 / 256) stack.push([u0, um], [um, u1]);
     else spans.push([u0, u1]);
   }
@@ -105,7 +114,13 @@ function sampleMoveToPolyline(move, tol = 0.008) {
     // bit-identical (no seam cracks) and the run-concat dedupe holds.
     const su1 = (move.su1 !== undefined) ? move.su1 : 0;
     const su2 = (move.su2 !== undefined) ? move.su2 : 1;
-    if (move.su1 !== undefined || move.su2 !== undefined) {
+    // Partial-slice shortcut ONLY for strict subranges (su1 > 0 or
+    // su2 < 1): a pre-sliced chord of an 8-way ribbon split. Full-range
+    // moves (su 0..1 — tube-native whole packets — or no su at all) fall
+    // through to adaptive subdivision below. Checking defined-ness alone
+    // misfires on tube-native moves (su1=0 IS defined) and collapses every
+    // curve to 2 points — the faceting the census caught (avg 2.00).
+    if (su1 > 0 || su2 < 1) {
       return [
         [evalPoly(move.cx, su1), evalPoly(move.cy, su1), evalPoly(move.cz, su1)],
         [evalPoly(move.cx, su2), evalPoly(move.cy, su2), evalPoly(move.cz, su2)],

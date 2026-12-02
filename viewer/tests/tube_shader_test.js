@@ -119,9 +119,11 @@ check('quintic samples bounded (adaptive, not runaway)', gpts.length >= 2 && gpt
   check('swept normals unit length (smooth shading, no facet shimmer)', unit);
 }
 
-// 11. Curve carry: sibling chord slices of one packet sample the TRUE curve
-// over their own [su1,su2] — joints bit-identical (no seam cracks),
-// endpoints exact, never the chord.
+// 11. Curve carry: strict-subrange slices ([su1,su2] with su1 > 0 or
+// su2 < 1 — the ribbon's 8-way pre-slices) emit exactly their two TRUE-
+// curve endpoints, joints bit-identical (no seam cracks), never the
+// chord. Full-range moves (su 0..1 — tube-native whole packets) fall
+// through to adaptive subdivision (pinned next).
 {
   const cx = [0, 10, 0, 2, -1, 0.5], cy = [0, 0, 5, -2, 1, 0], cz = [0.2, 0, 0, 0, 0, 0];
   const H = (c, u) => (((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0]);
@@ -130,12 +132,41 @@ check('quintic samples bounded (adaptive, not runaway)', gpts.length >= 2 && gpt
   const j1 = p1[p1.length - 1], j2 = p2[0];
   check('curve-carry slices join bit-identical at the joint (no seam crack)',
     j1[0] === j2[0] && j1[1] === j2[1] && j1[2] === j2[2]);
-  check('curve-carry pre-sliced moves emit exactly 2 exact endpoints (no 8x16 re-subdivision blowup)',
+  check('curve-carry pre-sliced subranges emit exactly 2 exact endpoints (no re-subdivision blowup)',
     p1.length === 2 && p2.length === 2);
   check('curve-carry slice endpoints exact on the parent curve',
     p1[0][0] === H(cx, 0) && p2[p2.length - 1][0] === H(cx, 1) && p2[p2.length - 1][1] === H(cy, 1));
-  check('curve-carry slices stay in their own u-range (no 8x full-curve overlap)',
+  check('curve-carry slices stay in their own u-range (no full-curve overlap)',
     p1.every((p) => p[0] <= H(cx, 0.5) + 0.6) && p2.every((p) => p[0] >= H(cx, 0.5) - 2.5));
+}
+
+// 11b. Tube-native whole packets (su 0..1 — su DEFINED but full range)
+// adaptively subdivide by curvature: tight bends get stations, gentle
+// ones stay 2 points. Defined-ness alone must NOT trigger the 2-point
+// shortcut (that misfire collapsed every curve to a chord: census 2.00).
+{
+  const cx = [0, 0, 0, 6.2, -8.9, 3.5], cy = [0, 0, 0, 7.9, -11.2, 4.3], cz = [0.2, 0, 0, 0, 0, 0];
+  const H = (c, u) => (((((c[5] * u + c[4]) * u + c[3]) * u + c[2]) * u + c[1]) * u + c[0]);
+  const bend = { x1: H(cx, 0), y1: H(cy, 0), z1: 0.2, x2: H(cx, 1), y2: H(cy, 1), z2: 0.2, cx, cy, cz, su1: 0, su2: 1 };
+  const pb = sampleMoveToPolyline(bend, 0.008);
+  check('tube-native bend subdivides adaptively (> 2 stations on a real bend)', pb.length > 2);
+  check('tube-native bend endpoints exact on the parent curve',
+    pb[0][0] === H(cx, 0) && pb[pb.length - 1][0] === H(cx, 1));
+  let sagOk = true;
+  for (let i = 0; i < pb.length - 1; i++) {
+    const mx = (pb[i][0] + pb[i + 1][0]) / 2, my = (pb[i][1] + pb[i + 1][1]) / 2;
+    let best = 1e18;
+    for (let k = 0; k <= 16; k++) {
+      const u = (i + k / 16) / (pb.length - 1);
+      best = Math.min(best, Math.hypot(H(cx, u) - mx, H(cy, u) - my));
+    }
+    if (best > 0.05) sagOk = false;
+  }
+  check('tube-native bend chords track the curve (no visible facets)', sagOk);
+  const gentle = { x1: 0, y1: 0, z1: 0.2, x2: 10, y2: 0.1, z2: 0.2,
+    cx: [0, 10, 0, 0.01, 0, 0], cy: [0, 0.1, 0, 0, 0, 0], cz: [0.2, 0, 0, 0, 0, 0], su1: 0, su2: 1 };
+  check('tube-native gentle curve stays 2 points (no station waste)',
+    sampleMoveToPolyline(gentle, 0.008).length === 2);
 }
 
 // 12. Ring LOD: detail 1 (S=8 chamfer) and 2 (S=6 diamond) seal the same

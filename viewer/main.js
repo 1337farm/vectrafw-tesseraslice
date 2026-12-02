@@ -2451,10 +2451,14 @@ function getVirPacketView(packetIndex, context = virContainerContext) {
   return new DataView(raw.buffer, 0, raw.length);
 }
 
-function getLayerMoves(layerIdx) {
+function getLayerMoves(layerIdx, forTube = false) {
   if (layerIdx < 0 || layerIdx >= parsedLayers.length) return [];
   const layer = parsedLayers[layerIdx];
-  if (layer.moves) return layer.moves;
+  // Dual cache: the ribbon needs the 8-way arc split (smooth CPU quads);
+  // the tube samples full packet curves adaptively (fewer, better-placed
+  // stations). Same packets, different move granularity — never share.
+  if (!forTube && layer.moves) return layer.moves;
+  if (forTube && layer.tubeMoves) return layer.tubeMoves;
 
   const moves = [];
   if (virContainerContext) {
@@ -2515,7 +2519,13 @@ function getLayerMoves(layerIdx) {
       const curved = Math.abs(cx2) + Math.abs(cx3) + Math.abs(cx4) + Math.abs(cx5)
         + Math.abs(cy2) + Math.abs(cy3) + Math.abs(cy4) + Math.abs(cy5)
         + Math.abs(cz2) + Math.abs(cz3) + Math.abs(cz4) + Math.abs(cz5) > 1e-6;
-      const ARC_SUBDIV = curved ? 8 : 1;
+      // Tube-native granularity: ONE move per packet with the full curve.
+      // The tube sampler adaptively subdivides by sagitta (dense where the
+      // curve bends, 2 points where straight) instead of the ribbon's
+      // uniform 8-way split — ~2-3x fewer stations, allocated by curvature,
+      // so silhouettes are smoother AND the sweep is faster. The ribbon
+      // keeps its 8-way chords (its faceting hides behind per-quad emission).
+      const ARC_SUBDIV = forTube ? 1 : (curved ? 8 : 1);
       const xEnd = x0 + cx1 + cx2 + cx3 + cx4 + cx5;
       const yEnd = y0 + cy1 + cy2 + cy3 + cy4 + cy5;
       const zEnd = z0 + cz1 + cz2 + cz3 + cz4 + cz5;
@@ -2593,8 +2603,9 @@ function getLayerMoves(layerIdx) {
           // ignores these (renders the chord endpoints as before — zero
           // behavior change); the tube sampler evaluates the true curve
           // over [su1,su2], so curved packets render smooth instead of as
-          // 8 faceted chords. Only carried when the packet is actually
-          // curved (straight packets subdivide 1:1 and need no curve).
+          // faceted chords. Only carried when the packet is actually
+          // curved; tube-native moves always carry (they ARE whole packets:
+          // su 0..1 selects the full curve).
           cx: curved ? cx : undefined,
           cy: curved ? cy : undefined,
           cz: curved ? cz : undefined,
@@ -2611,7 +2622,8 @@ function getLayerMoves(layerIdx) {
       layer.durationS = layerDuration;
     }
   }
-  layer.moves = moves;
+  if (forTube) layer.tubeMoves = moves;
+  else layer.moves = moves;
   return moves;
 }
 
@@ -2916,7 +2928,8 @@ function buildLayerEntry(layerIdx, vis, isVol, isSquishDroop, isWave, nozzleTemp
 // to buildLayerVolumetricMesh, so drawRange/pick/nozzle code is untouched.
 function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide = false) {
   if (layerIdx >= parsedLayers.length) return null;
-  const moves = getLayerMoves(layerIdx);
+  // Tube-native moves: one move per packet (full curve, adaptive sampling).
+  const moves = getLayerMoves(layerIdx, true);
   if (!moves || moves.length === 0) return null;
   if (typeof window === 'undefined' || !window.TubeShader) return null;
   const { sampleMoveToPolyline, sweepTube } = window.TubeShader;
