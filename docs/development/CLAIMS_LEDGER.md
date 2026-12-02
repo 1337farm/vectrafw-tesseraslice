@@ -2505,4 +2505,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/validate.sh,tools/test_claim_sh.sh
 
+### VERIFICATION: CLAIM-963 on 2026-12-02
+**Note**: Found by installing a real browser and running the gate instead of trusting its exit code. Once Chromium existed (node_modules was the only missing piece; browsers/chromium-1248 and chromium-libs were already restored), tools/smoke_viewer.cjs launched and the full gate no longer disagreed with it. Two defects: (1) step_viewer_tests captured the viewer-test status after fi, so a red test exited the gate 0 and skipped every step after it, including the smoke — the gate could not have failed in full mode; fixed by capturing in the else branch, suite pins the shape. (2) With no target/benchy.vir the smoke FAILs on 404s, which is the documented slice-first precondition, not an app verdict. With a real slice (`cargo run -p vectra-cli -- optimize tests/fixtures/3d_benchy.stl target/benchy.vir ...`, dev profile, seconds) the smoke PASSes at both viewports: 211 layers, pageErrors=0, consoleErrors=0, failedReq=0. Open follow-up, not fixed here: with that .vir present, viewer/tests/runtime_nozzle_probe.js exits 1 on `parity expansion ... MISMATCH vs soup golden`, so the golden pins a slice produced by a different path than the CLI profile used (SMOKE_WITH_SLICE=1 could not produce one either — the button slice left no target/benchy.vir). The .vir was removed again so the documented slice-first state is restored. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (149 passed, 0 failed)
+**Verified-against**: a6c3d3522415bf7b9c72068be40696dc25b55af0 (a6c3d35)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
