@@ -143,12 +143,15 @@ step_fixture_pins_fast() {
   echo "[validate] fast fixture pins (tools/verify_fixture_pins.sh --tier fast)"
   # cube and overhang slice in well under a second each, so a stale cheap pin
   # is caught at commit time instead of at the next full run. benchy and dragon
-  # stay full-only.
+  # stay full-only, and a host without target/release/vectra-cli gets an
+  # explicit SKIP rather than a cargo build.
   if [ ! -f tools/verify_fixture_pins.sh ]; then
     echo "[validate] SKIP fast fixture pins (tools/verify_fixture_pins.sh missing)"
     return 0
   fi
-  sh tools/verify_fixture_pins.sh --tier fast
+  # --release-only: if the binary is not there, SKIP — the fast gate must never
+  # trigger a cargo build (it is the commit-level gate).
+  sh tools/verify_fixture_pins.sh --tier fast --release-only
 }
 
 step_viewer_tests() {

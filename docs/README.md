@@ -108,7 +108,9 @@ need an `md5-note: <fixture>` tag wherever they are quoted, `recorded` rows are
 measurements nobody gates. `tier` decides when a pin is re-derived: `fast` rows
 (cube, overhang — well under a second each) are checked by the **fast** gate,
 `full` rows (benchy, dragon) only by the full one, so a stale cheap pin fails at
-commit time instead of at the next full run. Everything reads it through `tools/fixtures_lib.sh`
+commit time instead of at the next full run. The fast pass runs with
+`--release-only`: if `target/release/vectra-cli` is not there it prints an
+explicit SKIP, because the commit-level gate must never start a cargo build. Everything reads it through `tools/fixtures_lib.sh`
 (doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
 the benchy row directly — none of them keeps a hash of its own.
 

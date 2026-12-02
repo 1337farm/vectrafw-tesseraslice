@@ -975,6 +975,19 @@ if [ -x "$ROOT/target/release/vectra-cli" ] || command -v cargo >/dev/null 2>&1 
 else
   ok "fast/full tier split not exercised (no slicer on this host)"
 fi
+skipout=$(cd "$ROOT" && VECTRA_CLI_BIN="$TMP/no-such-vectra-cli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+skiprc=$?
+if [ "$skiprc" -eq 0 ] && printf '%s' "$skipout" | grep -q "SKIP" &&
+   printf '%s' "$skipout" | grep -qi "never builds"; then
+  ok "the fast tier skips pin verification with no release CLI (never builds)"
+else
+  bad "the fast tier did not SKIP cleanly without target/release/vectra-cli (rc=$skiprc)"
+fi
+if grep -q -- "--tier fast --release-only" "$ROOT/tools/validate.sh"; then
+  ok "validate.sh runs the fast pin pass in release-only mode"
+else
+  bad "validate.sh does not pass --release-only to the fast pin pass"
+fi
 if sh "$ROOT/tools/verify_fixture_pins.sh" --tier bogus >/dev/null 2>&1; then
   bad "the verifier accepted an unknown tier"
 else

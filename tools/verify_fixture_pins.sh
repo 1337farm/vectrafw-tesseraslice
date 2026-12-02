@@ -8,7 +8,14 @@
 # and benchy reuses target/benchy.vir when it is already there. Superseded rows
 # are not verified — they are not reproducible by definition.
 #
-# usage: sh tools/verify_fixture_pins.sh --tier fast|full|all [fixture…]
+# usage: sh tools/verify_fixture_pins.sh [--tier fast|full|all] [--release-only] [fixture…]
+#   --release-only   verify only against an already-built target/release/vectra-cli
+#                    and SKIP otherwise: the fast gate must never start a cargo
+#                    build, so on a host without the binary it says so and moves
+#                    on. The full gate builds (or uses cargo) as before.
+#   VECTRA_CLI_BIN    override the release binary path (default
+#                    target/release/vectra-cli) — used by the suite to exercise
+#                    the skip path without touching a real build.
 #   --tier fast   only fast rows (cube, overhang): seconds, so the fast gate
 #                 catches a stale cheap pin instead of waiting for a full run
 #   --tier full   only full rows (benchy, dragon)
@@ -22,15 +29,10 @@ cd "$ROOT"
 
 fixtures_validate || { echo "[fixture-pins] FAIL: tools/fixtures.md5 is not valid" >&2; exit 1; }
 
-have_slicer=0
-if [ -x target/release/vectra-cli ]; then
-  have_slicer=1
-elif command -v cargo >/dev/null 2>&1 || [ -x tools/rust/cargo/bin/cargo ]; then
-  have_slicer=1
-fi
-
 TIER=all
 WANT=" "
+RELEASE_ONLY=0
+CLI_BIN="${VECTRA_CLI_BIN:-target/release/vectra-cli}"
 expect_tier=0
 for arg in "$@"; do
   if [ "$expect_tier" = 1 ]; then
@@ -41,6 +43,7 @@ for arg in "$@"; do
   case "$arg" in
     --tier) expect_tier=1 ;;
     --tier=*) TIER=${arg#--tier=} ;;
+    --release-only) RELEASE_ONLY=1 ;;
     -*) ;;
     *) WANT="$WANT$arg " ;;
   esac
@@ -49,6 +52,15 @@ case "$TIER" in
   fast|full|all) ;;
   *) echo "verify_fixture_pins: unknown tier '$TIER' (fast|full|all)" >&2; exit 2 ;;
 esac
+
+# Never build from the fast tier: cargo is only acceptable when this run is
+# allowed to build (the full gate), otherwise a missing release binary is a SKIP.
+have_slicer=0
+if [ -x "$CLI_BIN" ]; then
+  have_slicer=1
+elif [ "$RELEASE_ONLY" = 0 ] && { command -v cargo >/dev/null 2>&1 || [ -x tools/rust/cargo/bin/cargo ]; }; then
+  have_slicer=1
+fi
 if [ "$WANT" = " " ]; then
   WANT=" $(fixtures_rows | awk -v t="$TIER" '$3 != "superseded" && $4 != "-" && (t == "all" || $5 == t) { print $1 }' | sort -u | tr '\n' ' ') "
 fi
@@ -67,7 +79,11 @@ while read -r fixture want_md5 status stl; do
     *) continue ;;
   esac
   if [ "$have_slicer" != 1 ]; then
-    echo "  SKIP $fixture — no slicer on this host (target/release/vectra-cli or cargo)"
+    if [ "$RELEASE_ONLY" = 1 ]; then
+      echo "  SKIP $fixture — no $CLI_BIN; the fast tier never builds (run the full gate, or sh tools/slice_fixture.sh once)"
+    else
+      echo "  SKIP $fixture — no slicer on this host ($CLI_BIN or cargo)"
+    fi
     skipped=$((skipped + 1))
     continue
   fi
@@ -93,7 +109,11 @@ if [ "$bad" -gt 0 ]; then
   exit 1
 fi
 if [ "$checked" -eq 0 ]; then
-  echo "[fixture-pins] SKIP: $skipped pin(s) skipped, none verified — not a pass"
+  if [ "$RELEASE_ONLY" = 1 ]; then
+    echo "[fixture-pins] SKIP: no $CLI_BIN, so nothing was verified (fast tier does not build) — not a pass"
+  else
+    echo "[fixture-pins] SKIP: $skipped pin(s) skipped, none verified — not a pass"
+  fi
   exit 0
 fi
 if [ "$skipped" -gt 0 ]; then
