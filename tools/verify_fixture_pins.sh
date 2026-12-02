@@ -4,9 +4,12 @@
 # documents to the manifest cannot notice. This re-derives every current and
 # recorded pin from a real slice and compares.
 #
-# Cheap by construction: cube and overhang slice in seconds, dragon in a few,
-# and benchy reuses target/benchy.vir when it is already there. Superseded rows
-# are not verified — they are not reproducible by definition.
+# Every row is re-sliced from its stl on every run — there is no cached .vir
+# shortcut, not even for benchy: a .vir lying in target/ is one of the things
+# this gate exists to disprove (it may have come from another binary, another
+# intent, or an older tree), so trusting it would verify nothing. The cost is
+# per fixture: cube and overhang take seconds, dragon a few, benchy the longest.
+# Superseded rows are not verified — they are not reproducible by definition.
 #
 # usage: sh tools/verify_fixture_pins.sh [--tier fast|full|all] [--release-only] [fixture…]
 #   --release-only   verify only against an already-built target/release/vectra-cli
@@ -111,6 +114,8 @@ while read -r fixture want_md5 status stl; do
     skipped=$((skipped + 1))
     continue
   fi
+  # Always re-derive: an existing target/<fixture>.vir is overwritten, never
+  # reused, so the compared hash is always something the slicer just emitted.
   out="target/$fixture.vir"
   if ! sh tools/slice_fixture.sh "$fixture" "$out" >/dev/null 2>&1; then
     echo "  FAIL $fixture — slicing $stl failed (tools/slice_fixture.sh)"

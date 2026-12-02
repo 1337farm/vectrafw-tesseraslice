@@ -1075,7 +1075,21 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   else
     bad "fixtures.sh stamp did not record a usable fingerprint"
   fi
-  if grep -q "fixtures_newer_source" "$ROOT/tools/slice_fixture.sh" && grep -q "fixtures_newer_source" "$ROOT/tools/verify_fixture_pins.sh"; then
+  # The pin gate must slice, never consume a cached .vir: a header that promises a
+# reuse shortcut is the kind of drift that hides a real re-slice later.
+if grep -q "reuses target/benchy.vir" "$ROOT/tools/verify_fixture_pins.sh"; then
+  bad "the pin verifier header still claims a cached .vir reuse"
+elif grep -q "Every row is re-sliced from its stl" "$ROOT/tools/verify_fixture_pins.sh"; then
+  ok "the pin verifier header states that every row is re-sliced"
+else
+  bad "the pin verifier header no longer describes what the code does"
+fi
+if grep -q 'sh tools/slice_fixture.sh "$fixture" "$out"' "$ROOT/tools/verify_fixture_pins.sh"; then
+  ok "the pin verifier slices every row through tools/slice_fixture.sh"
+else
+  bad "the pin verifier no longer slices each row"
+fi
+if grep -q "fixtures_newer_source" "$ROOT/tools/slice_fixture.sh" && grep -q "fixtures_newer_source" "$ROOT/tools/verify_fixture_pins.sh"; then
     ok "both the slicer and the verifier refuse to trust a binary older than its sources"
   else
     bad "one of the fixture tools lost its staleness check"
