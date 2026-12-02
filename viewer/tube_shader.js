@@ -387,15 +387,19 @@ function sweepTube(pts, opt) {
       } else {
         px = Cx + Nx * ox; py = Cy + Ny * ox; pz = Cz + oz;
       }
-      // analytic normal: profile normal rotated into the frame
-      const nnx = Nx * pr.n[0] + Bx * 0 + Tx * 0;
-      const nnz = pr.n[2];
-      const nny = Ny * pr.n[0];
-      // (profile is planar: n = (n_plane * N) + n_z * Z)
-      let gx = Nx * pr.n[0], gy = Ny * pr.n[0], gz = pr.n[2];
+      // analytic normal: profile normal rotated into the frame.
+      // TOP/BOTTOM EXACTNESS (flicker fix): the flat top (n=[0,0,1]) and
+      // bottom (n=[0,0,-1]) faces must emit the EXACT world axis, not the
+      // frame-blended value. On near-flat transport frames the blend is
+      // identical, but at sharp joints B-leak tilts top normals a few
+      // degrees — coplanar gapless scanlines then shade differently per
+      // segment and shimmer. Exact axis here; blended sides unchanged.
+      let gx, gy, gz;
+      if (pr.n[2] === 1 || pr.n[2] === -1) { gx = 0; gy = 0; gz = pr.n[2]; }
+      else { gx = Nx * pr.n[0]; gy = Ny * pr.n[0]; gz = pr.n[2]; }
       const gl = Math.hypot(gx, gy, gz) || 1;
       ids.push(eV(px, py, pz, gx / gl, gy / gl, gz / gl, i));
-      void nnx; void nnz; void nny; void Bx; void By; void Bz; void Tz; void inX;
+      void Bx; void By; void Bz; void Tz; void inX;
     }
     ringIds.push(ids);
   }

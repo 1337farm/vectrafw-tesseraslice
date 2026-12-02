@@ -489,16 +489,24 @@ function createPrinterBed() {
 createPrinterBed();
 
 // --- Cinematic Balanced Lighting for Volumetric Extrusions & Metallic Toolhead ---
-const hemiLight = new THREE.HemisphereLight(0xffffff, 0x1c2233, 0.80);
+// FIXED lighting rig (was: hemi 0.80 + warm key 0.75 + cool fill 0.40 with
+// no tone mapping — top faces blew out to tan-yellow while side walls fell
+// near-black, so identical beads read as two different materials).
+// Now: ACESFilmic tone mapping (photographic highlight rolloff instead of
+// hard clip) + neutral key 1.1 / rim 0.5 / ambient 0.55. Top-lit faces keep
+// their role hue; grazing walls stay readable instead of crushing to black.
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x2a3348, 0.55);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff5ea, 0.75);
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.1);
 keyLight.position.set(180, 120, 280);
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xddeeff, 0.40);
-fillLight.position.set(-140, 200, 160);
-scene.add(fillLight);
+const rimLight = new THREE.DirectionalLight(0xddeeff, 0.5);
+rimLight.position.set(-140, 200, 160);
+scene.add(rimLight);
 
 // --- 3D Precision Toolhead & Nozzle Position Indicator ---
 let nozzleAssembly = null;
@@ -637,20 +645,46 @@ function createNozzleIndicator(nozzleSize = '0.4') {
   nozzleAssembly.position.set(110, 110, 0.2);
   scene.add(nozzleAssembly);
 
-  // Live tip cap disc (loop-seam fix F5): 12-tri fan in the XY plane facing
-  // +z (DoubleSide, so visible from below too). Resized + recolored per
-  // frame in updateNozzleFromDrawState; hidden at rest/full-draw.
+  // Live tip cap dome (loop-seam fix F5): 24-gon spherical cap in the XY
+  // plane doming toward +z (DoubleSide, so visible from below too; dome
+  // height 0.35 at unit radius). Resized + recolored per frame in
+  // updateNozzleFromDrawState; hidden at rest/full-draw. Non-indexed soup
+  // (24 side quads + 24-gon fan = 72 tris) with computed normals so the
+  // dome shades round, like a molten bead end.
   {
     const tipGeom = new THREE.BufferGeometry();
-    // unit disc rebuilt per frame is wasteful; use a fixed 24-gon of radius
-    // 1 and scale the mesh to the bead half-width instead.
-    const discPos = [0, 0, 0];
-    for (let k = 0; k < 24; k++) {
-      const a1 = (k / 24) * Math.PI * 2, a2 = ((k + 1) / 24) * Math.PI * 2;
-      discPos.push(Math.cos(a1), Math.sin(a1), 0, Math.cos(a2), Math.sin(a2), 0);
+    // unit dome rebuilt per frame is wasteful; build once at radius 1 and
+    // scale the mesh to the bead half-width instead.
+    const H = 0.35, SEG = 24;
+    const domePos = [], domeNrm = [];
+    const cap = (r) => H * Math.sqrt(Math.max(0, 1 - r * r));
+    const slope = (r) => (r < 1e-6) ? 0 : (-H * r / Math.sqrt(Math.max(1e-9, 1 - r * r)));
+    for (let k = 0; k < SEG; k++) {
+      const a1 = (k / SEG) * Math.PI * 2, a2 = ((k + 1) / SEG) * Math.PI * 2;
+      const c1 = Math.cos(a1), s1 = Math.sin(a1), c2 = Math.cos(a2), s2 = Math.sin(a2);
+      // side quad: (rim a1, h0) -> (rim a2, h0) -> (dome a2) -> (dome a1)
+      // rim ring at z=0 radius 1, dome ring at radius 0.55 height cap(0.55)
+      const R0 = 1.0, R1 = 0.55, Z1 = cap(R1);
+      const quad = [
+        [R0 * c1, R0 * s1, 0], [R0 * c2, R0 * s2, 0],
+        [R1 * c2, R1 * s2, Z1], [R1 * c1, R1 * s1, Z1],
+      ];
+      // top fan: hub (0,0,H) -> dome a1 -> dome a2
+      const fan = [[0, 0, H], [R1 * c1, R1 * s1, Z1], [R1 * c2, R1 * s2, Z1]];
+      for (const tri of [[quad[0], quad[2], quad[1]], [quad[0], quad[3], quad[2]], [fan[0], fan[1], fan[2]]]) {
+        const e1 = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2]];
+        const e2 = [tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2]];
+        let nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0];
+        const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+        // dome faces +z; flip any winding that came out downward
+        const sgn = nz < 0 ? -1 : 1;
+        for (const v of tri) { domePos.push(v[0], v[1], v[2]); domeNrm.push(sgn * nx, sgn * ny, sgn * nz); }
+      }
+      void slope;
     }
-    tipGeom.setAttribute('position', new THREE.Float32BufferAttribute(discPos, 3));
-    const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    tipGeom.setAttribute('position', new THREE.Float32BufferAttribute(domePos, 3));
+    tipGeom.setAttribute('normal', new THREE.Float32BufferAttribute(domeNrm, 3));
+    const tipMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.15, side: THREE.DoubleSide });
     tipCapMesh = new THREE.Mesh(tipGeom, tipMat);
     tipCapMesh.visible = false;
     tipCapMesh.frustumCulled = false;
@@ -717,12 +751,14 @@ function updateNozzleFromDrawState(state) {
     badge.textContent = `X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
   }
 
-  // Live tip cap (loop-seam fix F5): cover the open drawRange ring while the
-  // filament is growing. Shown only mid-draw (0 < frac < 1) on an extruding
-  // move; at rest (frac 0) and full draw (frac 1) the real run caps own the
-  // ends. Radius = the move's bead half-width (min 0.1 so sub-width tips
-  // still read); color = the move's role color; z lifted 0.001 to avoid
-  // coplanar shimmer with the cut ring.
+  // Live tip cap (loop-seam fix F5 + filament-end realism): cover the open
+  // drawRange ring while the filament is growing. Shown only mid-draw
+  // (0 < frac < 1) on an extruding move; at rest (frac 0) and full draw
+  // (frac 1) the real run caps own the ends. A low dome (24-gon spherical
+  // cap, height ~35% of radius) reads as a molten filament end; the flat
+  // disc it replaces shaded identically to a cut face and vanished
+  // edge-on. Scaled to the move's bead half-width (min 0.1); z lifted 0.001
+  // to avoid coplanar shimmer with the cut ring.
   if (tipCapMesh) {
     const growing = m && m.isExtrude && m.role !== 'travel'
       && state.frac > 0 && state.frac < 0.9999;
@@ -730,7 +766,7 @@ function updateNozzleFromDrawState(state) {
     if (growing) {
       const wHalf = Math.max(0.1, (m.nominalWidthMm || 0.42) * 0.5);
       tipCapMesh.position.set(curX, curY, curZ + 0.001);
-      tipCapMesh.scale.set(wHalf, wHalf, 1);
+      tipCapMesh.scale.set(wHalf, wHalf, wHalf);
       const rc = ROLE_COLORS[(!m.isExtrude || m.role === 'travel') ? 'travel' : (m.role || 'innerWall')] || ROLE_COLORS.innerWall;
       tipCapMesh.material.color.setRGB(rc.r, rc.g, rc.b);
     }
@@ -800,7 +836,15 @@ function computeLayerDrawState(topEntry, intraRatio) {
 
   const curX = m.x1 + (m.x2 - m.x1) * frac;
   const curY = m.y1 + (m.y2 - m.y1) * frac;
-  const curZ = m.z1 + (m.z2 - m.z1) * frac;
+  // Rendered-geometry z (rebase-aware): the sweep rebases stations by the
+  // run's rebase offset (bead centered on the slice plane, not riding the
+  // packet-top z), so the nozzle/tip/nozzle-probe truth must apply the same
+  // shift — otherwise the nozzle floats ~pitch/2 above the drawn bead and
+  // the probe's drawnTip-vs-nozzle dist reads a phantom offset.
+  // moveRebase: tube entries stash per-move rebase in __tubeW; ribbon
+  // entries (no __tubeW) report packet z unchanged.
+  const moveRebase = (m && m.__tubeW && typeof m.__tubeW.rebase === 'number') ? m.__tubeW.rebase : 0;
+  const curZ = m.z1 + (m.z2 - m.z1) * frac + moveRebase;
 
   return { extVerts, trvVerts, x: curX, y: curY, z: curZ, move: m, frac };
 }
@@ -848,7 +892,9 @@ function updateNozzlePosition(layerIdx, intraRatio) {
 
   const curX = m.x1 + (m.x2 - m.x1) * frac;
   const curY = m.y1 + (m.y2 - m.y1) * frac;
-  const curZ = m.z1 + (m.z2 - m.z1) * frac;
+  // Same rebase-aware z as computeLayerDrawState (pre-cache fallback path).
+  const moveRebase = (m && m.__tubeW && typeof m.__tubeW.rebase === 'number') ? m.__tubeW.rebase : 0;
+  const curZ = m.z1 + (m.z2 - m.z1) * frac + moveRebase;
 
   updateNozzleFromDrawState({ x: curX, y: curY, z: curZ, move: m, frac });
 }
@@ -3028,7 +3074,40 @@ function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide = fals
         hEff = hNom / Math.sqrt(squish);
       } else if (mv.role === 'bridge') { wEff = wNom * 0.88; hEff = hNom * 0.95; }
       else if (mv.role === 'overhang') { wEff = wNom * 0.94; hEff = hNom * 0.98; }
-      mv.__tubeW = { w2: 0.5 * wEff, wBot2: 0.41 * wEff, hEff };
+      // SOLID-LAYER HEIGHT ANCHOR (infill-vs-skin fix): tube rings are laid
+      // at the packet centerline z (the slice plane for the ACTIVE layer:
+      // every station z equals this layer's slice z — flat layers carry no
+      // z slope), so the anchor is symmetric: the bead must span exactly
+      // one pitch, centered on its own slice z. But the area polynomial
+      // carries per-role heights ABOVE the pitch (infill 0.22-0.27 vs pitch
+      // 0.228; skins exactly 0.228), and squish only trims ~12%. Clamp every
+      // role to the layer pitch: top face lands exactly on slice z + p/2,
+      // bottom face on z - p/2, and the next layer's bottom lands exactly
+      // on this layer's top — zero overlap, zero air gap, by construction.
+      // XY fill keeps its squish widths — only Z is anchored.
+      //
+      // pitch: this layer's slice z minus the previous layer's slice z
+      // (uniform-pitch fast path uses the neighbor delta; adaptive layers
+      // fall out naturally since each layer anchors to its own neighbors).
+      //
+      // CENTERLINE REBASE (the actual overlap killer): the packet z the
+      // slicer emits is the layer's TOP surface z (L3 packets ride z=0.912
+      // = entry.zMm for L3), not the bead center. Ring verts at station z
+      // +/- hEff/2 therefore stack the bead's full height ABOVE the slice
+      // plane. Rebasing the whole run by -pitch/2 centers every bead on
+      // its slice plane: top = slice + p/2, bottom = slice - p/2. Runs
+      // concatenate stations, so one rebase offset per run (computed from
+      // the layer pitch, identical for every station) keeps joints exact.
+      const pitch = (() => {
+        const zHere = (typeof parsedLayers[layerIdx] !== 'undefined' && parsedLayers[layerIdx])
+          ? parsedLayers[layerIdx].z : null;
+        const zPrev = (layerIdx > 0 && typeof parsedLayers[layerIdx - 1] !== 'undefined' && parsedLayers[layerIdx - 1])
+          ? parsedLayers[layerIdx - 1].z : null;
+        if (zHere !== null && zPrev !== null && (zHere - zPrev) > 1e-6) return zHere - zPrev;
+        return hEff; // layer 0 / unknown table: no anchor, bead as sliced
+      })();
+      if (pitch < hEff) hEff = pitch; // trim overshoot: bead spans exactly one pitch
+      mv.__tubeW = { w2: 0.5 * wEff, wBot2: 0.41 * wEff, hEff, rebase: (pitch > 1e-9) ? -pitch / 2 : 0 };
       const sampled = sampleMoveToPolyline({
         x1: mv.x1, y1: mv.y1, z1: mv.z1, x2: mv.x2, y2: mv.y2, z2: mv.z2,
         cx: mv.cx, cy: mv.cy, cz: mv.cz, arc: mv.arc,
@@ -3049,13 +3128,26 @@ function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide = fals
       const a = pts[0], b = pts[pts.length - 1];
       return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= 0.011;
     })();
-    // run dims from the first move (stitch gate guarantees ~uniform widths).
+    // run dims from the FIRST move (stitch gate guarantees ~uniform widths —
+    // same 2% gate that groups the run, so per-move heights inside the run
+    // agree within the gate; the height anchor above trims each move's hEff
+    // before booking, and the sweep lays every ring at its own station z
+    // with the run's profile. Mixed-height runs cannot straddle slice
+    // planes: every station z comes from its packet, every ring spans
+    // +/- hEff/2 around it, and hEff <= pitch, so the stack never overlaps
+    // the neighbor layer by construction).
     // ringDetail follows subdivision: background layers build at L1 (S=8,
     // ~3x cheaper build + fill); the subdivided top layer builds at L0
     // (S=16, hero-smooth close-ups). Same stations and stitch — only ring
     // density changes, so scrub/pick prefix math is untouched.
     const d0 = moves[run.first].__tubeW;
-    const tube = sweepTube(pts, {
+    // Centerline rebase: shift every station down by pitch/2 (see anchor
+    // above) so the bead spans the slice plane symmetrically. Applied to a
+    // COPY — the attribution owner[] and probe math read move endpoints,
+    // never pts, so the shift is invisible to scrub/picks/nozzle.
+    const rdz = d0.rebase || 0;
+    const rpts = rdz ? pts.map((p) => [p[0], p[1], p[2] + rdz]) : pts;
+    const tube = sweepTube(rpts, {
       w2: d0.w2, wBot2: d0.wBot2, hEff: d0.hEff,
       color: [1, 1, 1], stationColors: stCols, caps: !closedLoop,
       ringDetail: subdivide ? 0 : 1,
@@ -3198,8 +3290,13 @@ function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide = fals
     geom.setAttribute('normal', new THREE.Float32BufferAttribute(Nr, 3));
     geom.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
     if (I.length > 0) geom.setIndex(new THREE.BufferAttribute(new Uint32Array(I), 1));
+    // Sealed-tube shading: FrontSide only — every tube run is a closed hull
+    // (mitered joints + welded shared rings + sealed/loop-closed ends), so
+    // backfaces are never visible through a sealed wall. DoubleSide let the
+    // far wall's flipped faces shade through 0.1-0.2mm coplanar overlaps
+    // (wedge/underlap at merged sharp joints) as flickering black triangles.
     const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.35, metalness: 0.15, side: THREE.DoubleSide,
+      vertexColors: true, roughness: 0.35, metalness: 0.15, side: THREE.FrontSide,
     });
     extMesh = new THREE.Mesh(geom, mat);
     layerGroup.add(extMesh);
@@ -3210,7 +3307,7 @@ function buildLayerTubeMesh(layerIdx, vis, nozzleTemp, ambTemp, subdivide = fals
     geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
     geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
     if (travelIdx.length > 0) geom.setIndex(new THREE.BufferAttribute(new Uint32Array(travelIdx), 1));
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false });
     trvMesh = new THREE.LineSegments(geom, mat);
     trvMesh.userData.noPivotPick = true;
     layerGroup.add(trvMesh);
@@ -4119,6 +4216,10 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
         vertexColors: true,
         roughness: 0.35,
         metalness: 0.15,
+        // CLAIM-953: DoubleSide retained FOR THE RIBBON (bottom faces must
+        // render from below; screenshot "no bottom geometry"). The ribbon's
+        // open quads have no sealed far wall, so FrontSide would punch
+        // see-through holes — unlike the sealed tube hulls (FrontSide there).
         side: THREE.DoubleSide
       });
       // CLAIM-953: DoubleSide retained (bottom faces must render from below;
@@ -4141,7 +4242,7 @@ function buildLayerVolumetricMesh(layerIdx, vis, isVol, isSquishDroop, isWave, n
     if (travelIdx.length > 0) {
       geom.setIndex(new THREE.BufferAttribute(new Uint32Array(travelIdx), 1));
     }
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65 });
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false });
     trvMesh = new THREE.LineSegments(geom, mat);
     // Never a pivot pick: travel hairlines are off-model by construction
     // and would dilute the seat toward empty air.

@@ -221,11 +221,14 @@ check('outer-corner bottom fan + wall wedge close the turn underside',
   && /Outer wall wedge: the vertical slit/.test(src)
   && /eV\(pobx, poby, jbz, 0, 0, -1/.test(src)
   && /wnx \* midx \+ wny \* midy < 0/.test(src));
-// Live tip cap covers the open drawRange ring during scrub/playback
+// Live tip cap covers the open drawRange ring during scrub/playback — a low
+// dome (molten filament end), not a flat disc, scaled to the bead half-width
 check('live tip cap rides the exact tip mid-draw (no open end, no lag)',
   /let tipCapMesh = null;/.test(src)
+  && /const H = 0\.35, SEG = 24;/.test(src)
   && /tipCapMesh\.visible = !!growing && showNozzle;/.test(src)
-  && /tipCapMesh\.position\.set\(curX, curY, curZ \+ 0\.001\);/.test(src));
+  && /tipCapMesh\.position\.set\(curX, curY, curZ \+ 0\.001\);/.test(src)
+  && /tipCapMesh\.scale\.set\(wHalf, wHalf, wHalf\);/.test(src));
 check('bottom face closes the tube (down-facing winding)',
   /Tri 7 & 8: Bottom Face/.test(src)
   && /eV\(v6x, v6y, v6z, 0, 0, -1, cSideR, cSideG, cSideB\)/.test(src)
