@@ -2598,4 +2598,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/fixtures.sh,tools/test_claim_sh.sh
 
+### VERIFICATION: CLAIM-971 on 2026-12-02
+**Note**: Coverage added where the original bug lived. 1) End-to-end: copy of the real manifest, real slice via slice_fixture, cube current pre-set to the benchy pin (a real hash, wrong for cube) so the demote path runs with nothing faked — asserts exit 0, the new cube row equals the current pin, the old row is listed superseded, AND FIXTURES_MANIFEST=<copy> fixtures.sh check still validates. 2) Refusal: pin dragon (recorded row, no current row) exits 1 and the real manifest is byte-identical afterwards (md5 before/after). 3) Fault injection reproducing CLAIM-970 exactly: a fake md5sum on PATH makes the computed pin the string Slicing, and pin must (a) refuse and (b) restore the manifest byte-for-byte — this exercises the new post-rewrite fixtures_validate + rollback guard, which is otherwise unreachable when md5sum behaves. Tool fix along the way: pin now checks for a current row before slicing, so a refusal costs no slice (dragon previously sliced first, then failed). Evidence: suite 180 passed 0 failed with all five new ok lines visible, fixtures check OK (9 rows, benchy cube), real tools/fixtures.md5 unchanged (no diff). | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: 93397e3b256df91d8d3140243acf35e73daa917f (93397e3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
