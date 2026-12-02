@@ -2636,4 +2636,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 1422c52d81dbb3c804e8fc5bca0411189da4e38e (1422c52)
 **Verified**: true
 
+### CLAIM-975: test(fixtures): content source fingerprint, so a checkout cannot fake a stale CLI
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/fixtures_lib.sh,tools/verify_fixture_pins.sh,tools/slice_fixture.sh,tools/fixtures.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
