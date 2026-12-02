@@ -2592,4 +2592,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 4cc1fd2125f1adbc242f3d0d8fb2e963de034fdd (4cc1fd2)
 **Verified**: true
 
+### CLAIM-971: test(fixtures): cover pin end-to-end with a real slice, and its refusals
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/fixtures.sh,tools/test_claim_sh.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
