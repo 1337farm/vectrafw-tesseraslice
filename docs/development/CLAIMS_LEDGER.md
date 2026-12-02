@@ -2690,4 +2690,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c483642064416bf72a8e204d16563ab836f84beb (c483642)
 **Verified**: true
 
+### CLAIM-979: refactor(fixtures): cut what the eleven items over-built (provenance file, intent override, duplicated table rows, dead helper, 7 s of doc-gate greps)
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/check_fixture_md5.sh,tools/slice_fixture.sh,tools/verify_fixture_pins.sh,tools/fixtures_lib.sh,tools/fixtures.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
