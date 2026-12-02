@@ -64,6 +64,9 @@ cargo build -p tessera-slicer -p vectra-cli --release
 cargo test -p tessera-slicer -p vectra-cli
 
 # Full audit on Benchy
+# Canonical benchy slice for the viewer gates (writes target/benchy.vir; the
+# runtime probe pins this slice's md5, and validate.sh --full slices it when missing)
+sh tools/slice_benchy.sh
 cargo run --release -p vectra-cli --example audit_print -- tests/fixtures/3d_benchy.stl
 
 # Benchmark suite (16 models)

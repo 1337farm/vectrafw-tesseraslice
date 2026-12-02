@@ -665,6 +665,11 @@ else
 fi
 
 echo "--- wiring: the gate cannot be deleted silently ---"
+if [ -x "$ROOT/tools/slice_benchy.sh" ] && grep -q "slice_benchy.sh" "$ROOT/tools/validate.sh"; then
+  ok "the full gate can produce its canonical benchy slice"
+else
+  bad "validate.sh or tools/slice_benchy.sh lost the canonical slice step"
+fi
 if awk '/if test_out=/{f=1} f&&/^ *else$/{e=1} f&&/^ *rc=\$\?$/{print (e?"ok":"bad"); exit}' "$ROOT/tools/validate.sh" | grep -q ok; then
   ok "validate.sh captures a viewer-test status inside the else branch"
 else

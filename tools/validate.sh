@@ -70,6 +70,27 @@ step_py_compile() {
   python3 -m py_compile tools/serve.py tools/test_serve_slice.py tools/clean_artifacts.py scripts/bench_vs_prusa.py scripts/summarize_benchmark.py
 }
 
+# The canonical benchy slice every viewer golden and the smoke expect. It has to
+# exist before the viewer tests run (the runtime probe exits 2 without it), so
+# full mode slices it here — reproducible from a clean checkout. Fast mode never
+# pays for it: there the probe skips on the missing file.
+if [ "$MODE" = full ] && [ ! -f target/benchy.vir ]; then
+  # cargo is not on the default PATH on every host (repo-local rustup shim).
+  if ! command -v cargo >/dev/null 2>&1 && [ -x tools/rust/cargo/bin/cargo ]; then
+    export RUSTUP_HOME="${RUSTUP_HOME:-$PWD/tools/rust/rustup}"
+    export CARGO_HOME="${CARGO_HOME:-$PWD/tools/rust/cargo}"
+    export PATH="$PWD/tools/rust/cargo/bin:$PATH"
+  fi
+  if command -v cargo >/dev/null 2>&1; then
+    echo "[validate] canonical benchy slice (tools/slice_benchy.sh)"
+    sh tools/slice_benchy.sh || { echo "[validate] canonical benchy slice FAILED — gate red" >&2; exit 1; }
+  else
+    echo "[validate] SKIP benchy slice (no cargo) — .vir-dependent steps skipped"
+  fi
+fi
+SKIP_VIR=0
+[ -f target/benchy.vir ] || SKIP_VIR=1
+
 step_claim_tests() {
   echo "[validate] claim tooling self-tests (tools/test_claim_sh.sh)"
   # Hermetic (throwaway repo, no network by default); guards the credential-less
@@ -151,7 +172,9 @@ if [ -f "target/benchy.vir" ] && [ -f "tests/fixtures/3d_benchy_prusa.gcode" ]; 
 fi
 
 echo "[validate] headless smoke (phone-portrait + tablet-landscape)"
-if "$NODE" tools/smoke_viewer.cjs; then
+if [ "$SKIP_VIR" = 1 ]; then
+  echo "[validate] SKIP headless smoke (no target/benchy.vir — slice needs cargo)"
+elif "$NODE" tools/smoke_viewer.cjs; then
   echo "[validate] smoke PASS"
 else
   # HOST-BLOCKED tolerance (standing order: record, don't chase): the harness

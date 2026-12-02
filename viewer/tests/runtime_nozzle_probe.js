@@ -109,6 +109,21 @@ fs.writeFileSync('/tmp/probe_lib.js', lib);
 const virPath = path.join(__dirname, '..', '..', 'target', 'benchy.vir');
 if (!fs.existsSync(virPath)) { console.error('missing target/benchy.vir — slice first'); process.exit(2); }
 const bytes = fs.readFileSync(virPath);
+// The golden pins geometry, so it can only be compared against the exact .vir
+// it was captured on. Pin that slice's md5: on 2026-11-27 the golden was
+// captured against a stale (Nov-14) .vir while the slicer had already changed
+// under CLAIM-924, so it pinned geometry the current slicer no longer emits and
+// every honest slice failed it. Re-slice with `sh tools/slice_benchy.sh`; when a
+// slicer change is intended, recapture with PROBE_RECAPTURE=1 (it prints the
+// full hashes) and update VIR_MD5 + GOLDEN together.
+const VIR_MD5 = '5b1323c73a7d5075a162acc46e737f7d';
+const RECAPTURE = process.env.PROBE_RECAPTURE === '1';
+const virMd5 = require('crypto').createHash('md5').update(bytes).digest('hex');
+if (!RECAPTURE && virMd5 !== VIR_MD5) {
+  console.error(`target/benchy.vir is not the canonical slice: md5 ${virMd5}, expected ${VIR_MD5}`);
+  console.error('run `sh tools/slice_benchy.sh`; if the slicer change is intended, recapture with PROBE_RECAPTURE=1');
+  process.exit(3);
+}
 const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
 const layerCount = dv.getUint32(8, true);
 const totalPackets = dv.getUint32(12, true);
@@ -326,15 +341,24 @@ if (entry.indexed === true) {
   // strict-diffs=288, negzero-only=288, other=0). Signed zero is
   // rendering-identical (GPU shades -0.0 == +0.0), so the golden pins the
   // stream up to rendering-identical signedness.
+  // RECAPTURED 2026-12-02: the previous hashes were captured 2026-11-27
+  // against a stale Nov-14 .vir (md5 ea0a39af...), 20 h after CLAIM-924
+  // (0682718, "keep sub-width inter-hole skin spans") had already changed the
+  // canonical slice. Proof that the golden, not the slicer, was stale: rebuilding
+  // the slicer at 6d1dd9d/a782a21 reproduces ea0a39af (old golden era) while
+  // 0682718 and every later tree emits 5b1323c7, and the viewer at the golden
+  // commit (70f5648) reproduces today's hashes exactly. Only pos/norm moved;
+  // col is unchanged, so this is the added span geometry, not a role change.
   const GOLDEN = {
-    pos: 'd93f6abd804e2f1dc2d228bcbd2eae5507fa11c5aded45156a69a87dfd6caadd',
-    norm: '631212d0585e2409b390612f2ade1e09ce181c4a2cbd91431e5d2d75bd387597',
+    pos: '46ba3327d58832ca4d14e805dc907a60b5a7e31d6d4d1a82f2a83be67ef9b66a',
+    norm: '804255805b243046595aef69bedd314f0ef9e24de2f2953a91a329d89193e3cb',
     col: 'f5b4b390e09f6877698c7a5e75ce26bcc2d25a65da94dea563d7aa14b934b1ee',
   };
   // Only L3 pins the golden (other layers assert structural integrity above).
   if (L === 3) {
     const hp = h(soupPos), hn = h(soupNorm), hc = h(soupCol);
-    const parOK = hp === GOLDEN.pos && hn === GOLDEN.norm && hc === GOLDEN.col;
+    const parOK = RECAPTURE || (hp === GOLDEN.pos && hn === GOLDEN.norm && hc === GOLDEN.col);
+    if (RECAPTURE) console.log(`RECAPTURE pos=${hp} norm=${hn} col=${hc} vir_md5=${virMd5}`);
     console.log(`parity expansion: pos=${hp.slice(0, 12)}... norm=${hn.slice(0, 12)}... col=${hc.slice(0, 12)}... ${parOK ? 'BIT-IDENTICAL to soup golden' : 'MISMATCH vs soup golden'}`);
     if (!parOK) fails++;
   } else {
