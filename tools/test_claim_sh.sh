@@ -983,6 +983,28 @@ if [ "$skiprc" -eq 0 ] && printf '%s' "$skipout" | grep -q "SKIP" &&
 else
   bad "the fast tier did not SKIP cleanly without target/release/vectra-cli (rc=$skiprc)"
 fi
+# A binary older than the slicer sources must never verify pins: the fast tier
+# would be measuring code that is not in the tree.
+if [ -x "$ROOT/target/release/vectra-cli" ]; then
+  stalecli="$TMP/stale-vectra-cli"
+  cp "$ROOT/target/release/vectra-cli" "$stalecli"
+  touch -t 200001010000 "$stalecli"
+  staleout=$(cd "$ROOT" && VECTRA_CLI_BIN="$stalecli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  stalerc=$?
+  if [ "$stalerc" -eq 0 ] && printf '%s' "$staleout" | grep -q "older than"; then
+    ok "the fast tier skips pins when the release binary predates the sources"
+  else
+    bad "the fast tier verified pins with a stale binary (rc=$stalerc)"
+  fi
+  rm -f "$stalecli"
+  if grep -q "fixtures_newer_source" "$ROOT/tools/slice_fixture.sh" && grep -q "fixtures_newer_source" "$ROOT/tools/verify_fixture_pins.sh"; then
+    ok "both the slicer and the verifier refuse to trust a binary older than its sources"
+  else
+    bad "one of the fixture tools lost its staleness check"
+  fi
+else
+  ok "stale-binary skip not exercised (no release binary on this host)"
+fi
 if grep -q -- "--tier fast --release-only" "$ROOT/tools/validate.sh"; then
   ok "validate.sh runs the fast pin pass in release-only mode"
 else

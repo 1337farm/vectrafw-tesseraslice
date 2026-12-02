@@ -62,6 +62,26 @@ _fixtures_tmp() {
   echo "${TMPDIR:-/tmp}/fixtures_lib.$$"
 }
 
+# Cheap stand-in for a build fingerprint: print the first slicer source newer
+# than the given binary (empty when it is up to date). A binary older than its
+# inputs can "verify" pins against code that is no longer in the tree.
+fixtures_newer_source() {
+  _cli="$1"
+  [ -f "$_cli" ] || return 0
+  _repo="$(CDPATH= cd -- "$FIXTURES_LIB_DIR/.." && pwd)"
+  _f=$(find "$_repo/crates" -newer "$_cli" \( -name '*.rs' -o -name 'Cargo.toml' \) -print -quit 2>/dev/null)
+  if [ -z "$_f" ] && [ "$_repo/Cargo.toml" -nt "$_cli" ]; then
+    _f="$_repo/Cargo.toml"
+  fi
+  if [ -z "$_f" ] && [ "$_repo/Cargo.lock" -nt "$_cli" ]; then
+    _f="$_repo/Cargo.lock"
+  fi
+  if [ -n "$_f" ]; then
+    echo "${_f#"$_repo"/}"
+  fi
+  return 0
+}
+
 fixtures_validate() {
   _rc=0
   if [ ! -f "$FIXTURES_MANIFEST" ]; then

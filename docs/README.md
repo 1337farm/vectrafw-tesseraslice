@@ -109,8 +109,11 @@ measurements nobody gates. `tier` decides when a pin is re-derived: `fast` rows
 (cube, overhang — well under a second each) are checked by the **fast** gate,
 `full` rows (benchy, dragon) only by the full one, so a stale cheap pin fails at
 commit time instead of at the next full run. The fast pass runs with
-`--release-only`: if `target/release/vectra-cli` is not there it prints an
-explicit SKIP, because the commit-level gate must never start a cargo build. Everything reads it through `tools/fixtures_lib.sh`
+`--release-only`: if `target/release/vectra-cli` is missing **or older than the
+slicer sources** it prints an explicit SKIP, because the commit-level gate must
+never start a cargo build and an old binary would verify pins against code that
+is no longer in the tree. `tools/slice_fixture.sh` applies the same test and
+rebuilds through cargo instead of slicing with a stale binary. Everything reads it through `tools/fixtures_lib.sh`
 (doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
 the benchy row directly — none of them keeps a hash of its own.
 

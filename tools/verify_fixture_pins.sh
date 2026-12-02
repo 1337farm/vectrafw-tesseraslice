@@ -56,8 +56,15 @@ esac
 # Never build from the fast tier: cargo is only acceptable when this run is
 # allowed to build (the full gate), otherwise a missing release binary is a SKIP.
 have_slicer=0
+skip_reason=""
 if [ -x "$CLI_BIN" ]; then
-  have_slicer=1
+  newer=$(fixtures_newer_source "$CLI_BIN")
+  if [ "$RELEASE_ONLY" = 1 ] && [ -n "$newer" ]; then
+    # An old binary would verify the pins against code that is not in the tree.
+    skip_reason="$CLI_BIN is older than $newer"
+  else
+    have_slicer=1
+  fi
 elif [ "$RELEASE_ONLY" = 0 ] && { command -v cargo >/dev/null 2>&1 || [ -x tools/rust/cargo/bin/cargo ]; }; then
   have_slicer=1
 fi
@@ -79,7 +86,9 @@ while read -r fixture want_md5 status stl; do
     *) continue ;;
   esac
   if [ "$have_slicer" != 1 ]; then
-    if [ "$RELEASE_ONLY" = 1 ]; then
+    if [ -n "$skip_reason" ]; then
+      echo "  SKIP $fixture — $skip_reason; the fast tier will not build (run the full gate, or cargo build --release -p vectra-cli)"
+    elif [ "$RELEASE_ONLY" = 1 ]; then
       echo "  SKIP $fixture — no $CLI_BIN; the fast tier never builds (run the full gate, or sh tools/slice_fixture.sh once)"
     else
       echo "  SKIP $fixture — no slicer on this host ($CLI_BIN or cargo)"
@@ -109,7 +118,9 @@ if [ "$bad" -gt 0 ]; then
   exit 1
 fi
 if [ "$checked" -eq 0 ]; then
-  if [ "$RELEASE_ONLY" = 1 ]; then
+  if [ -n "$skip_reason" ]; then
+    echo "[fixture-pins] SKIP: $skip_reason, so nothing was verified (fast tier does not build) — not a pass"
+  elif [ "$RELEASE_ONLY" = 1 ]; then
     echo "[fixture-pins] SKIP: no $CLI_BIN, so nothing was verified (fast tier does not build) — not a pass"
   else
     echo "[fixture-pins] SKIP: $skipped pin(s) skipped, none verified — not a pass"

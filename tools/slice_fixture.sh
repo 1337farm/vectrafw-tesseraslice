@@ -28,13 +28,29 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x tools/rust/cargo/bin/cargo ]; then
 fi
 
 INTENT="supportless, fast prototype, structural"
+CLI_KIND=""
 if [ -x target/release/vectra-cli ]; then
-  target/release/vectra-cli slice "$STL" "$OUT" "$INTENT"
+  NEWER="$(fixtures_newer_source target/release/vectra-cli)"
+  if [ -z "$NEWER" ]; then
+    CLI_KIND=release
+  elif command -v cargo >/dev/null 2>&1; then
+    echo "slice_fixture: target/release/vectra-cli is older than $NEWER — rebuilding via cargo" >&2
+    CLI_KIND=cargo
+  else
+    echo "slice_fixture: target/release/vectra-cli is older than $NEWER and there is no cargo — refusing to measure stale code" >&2
+    exit 3
+  fi
 elif command -v cargo >/dev/null 2>&1; then
-  cargo run -q -p vectra-cli -- slice "$STL" "$OUT" "$INTENT"
+  CLI_KIND=cargo
 else
   echo "slice_fixture: no target/release/vectra-cli and no cargo — cannot slice" >&2
   exit 3
+fi
+
+if [ "$CLI_KIND" = release ]; then
+  target/release/vectra-cli slice "$STL" "$OUT" "$INTENT"
+else
+  cargo run -q -p vectra-cli -- slice "$STL" "$OUT" "$INTENT"
 fi
 
 md5sum "$OUT"
