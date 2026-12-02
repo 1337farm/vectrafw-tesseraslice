@@ -898,6 +898,62 @@ else
 fi
 rm -f "$pinmanifest"
 
+# End-to-end: a real manifest copy, a real slice, a real rewrite. The row being
+# replaced holds a real hash (the benchy pin, wrong for cube), so this exercises
+# the demote path with nothing faked, and the result must still schema-validate.
+e2e="$TMP/pin-e2e.md5"
+cp "$ROOT/tools/fixtures.md5" "$e2e"
+sed -i "s/^cube [0-9a-f]\{32\} current/cube $vid current/" "$e2e"
+if FIXTURES_MANIFEST="$e2e" sh "$ROOT/tools/fixtures.sh" pin cube >/dev/null 2>&1; then
+  e2e_pinned=yes
+else
+  e2e_pinned=no
+fi
+if [ "$e2e_pinned" = yes ] && FIXTURES_MANIFEST="$e2e" sh "$ROOT/tools/fixtures.sh" check >/dev/null 2>&1 &&
+   grep -q "^cube $cubev current" "$e2e" && grep -q "^cube $vid superseded" "$e2e"; then
+  ok "pin end-to-end: real slice, real rewrite, manifest still validates"
+else
+  bad "pin end-to-end (pinned=$e2e_pinned) did not leave a valid manifest with the new current row"
+fi
+rm -f "$e2e"
+
+# Refusal: a fixture with no current row cannot be pinned, and the real
+# manifest must be byte-identical afterwards.
+before=$(md5sum "$ROOT/tools/fixtures.md5" | cut -d' ' -f1)
+if sh "$ROOT/tools/fixtures.sh" pin dragon >/dev/null 2>&1; then
+  bad "pin accepted a fixture with no current row (dragon)"
+else
+  ok "pin refuses a fixture with no current row"
+fi
+after=$(md5sum "$ROOT/tools/fixtures.md5" | cut -d' ' -f1)
+if [ "$before" = "$after" ]; then
+  ok "a refused pin leaves the real manifest untouched"
+else
+  bad "a refused pin modified tools/fixtures.md5"
+fi
+
+# Fault injection: reproduce the exact bug CLAIM-970 shipped — a malformed md5
+# reaching the rewrite. The command must refuse and restore the manifest.
+fakebin="$TMP/fakebin"
+mkdir -p "$fakebin"
+printf '#!/bin/sh\necho "Slicing  $2"\n' > "$fakebin/md5sum"
+chmod +x "$fakebin/md5sum"
+rollback="$TMP/pin-rollback.md5"
+cp "$ROOT/tools/fixtures.md5" "$rollback"
+rb_before=$(md5sum "$rollback" | cut -d' ' -f1)
+if PATH="$fakebin:$PATH" FIXTURES_MANIFEST="$rollback" sh "$ROOT/tools/fixtures.sh" pin cube >/dev/null 2>&1; then
+  bad "pin accepted a malformed md5 from the slicer"
+else
+  ok "pin refuses a malformed md5 instead of writing it"
+fi
+rb_after=$(md5sum "$rollback" | cut -d' ' -f1)
+if [ "$rb_before" = "$rb_after" ]; then
+  ok "a refused rewrite restores the manifest byte-for-byte"
+else
+  bad "a refused rewrite left a corrupted manifest behind"
+fi
+rm -rf "$fakebin" "$rollback"
+
 echo "--- docs: the automation contract stays in sync ---"
 for tok in $(grep -oE 'CLAIM_[A-Z_]+' "$ROOT/tools/claim.sh" | sort -u); do
   if grep -qF -- "$tok" "$ROOT/docs/CLAIM_PROTOCOL.md"; then

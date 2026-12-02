@@ -56,6 +56,10 @@ case "${1:-}" in
     [ -n "${2:-}" ] || { usage >&2; exit 2; }
     fixture="$2"
     old=$(fixtures_current "$fixture")
+    if [ -z "$old" ]; then
+      echo "[fixtures] no current row for '$fixture' to replace — add one first" >&2
+      exit 1
+    fi
     stl=$(fixtures_stl_of "$fixture")
     if [ -z "$stl" ] || [ "$stl" = "-" ]; then
       echo "[fixtures] no stl for '$fixture' in tools/fixtures.md5 — add a current row first" >&2
@@ -68,6 +72,8 @@ case "${1:-}" in
       exit 0
     fi
     tmp=$(mktemp)
+    backup=$(mktemp)
+    cp "$FIXTURES_MANIFEST" "$backup"
     awk -v f="$fixture" -v new="$new" -v stl="$stl" -v old="$old" '
       BEGIN { done = 0; demoted = 0 }
       /^[[:space:]]*#/ { print; next }
@@ -81,6 +87,15 @@ case "${1:-}" in
       END { if (!done) exit 3 }
     ' "$FIXTURES_MANIFEST" > "$tmp" || { rm -f "$tmp"; echo "[fixtures] no current row for '$fixture' to replace" >&2; exit 1; }
     mv "$tmp" "$FIXTURES_MANIFEST"
+    # The rewrite must still be a valid manifest: a pin command that silently
+    # corrupts the source of truth is worse than one that refuses (CLAIM-970
+    # shipped such a bug — it parsed slicer stdout and wrote "Slicing").
+    if ! fixtures_validate; then
+      mv "$backup" "$FIXTURES_MANIFEST"
+      echo "[fixtures] rewrite was invalid — manifest restored, pin NOT applied" >&2
+      exit 1
+    fi
+    rm -f "$backup"
     echo "[fixtures] pinned $fixture: $old -> $new (old row demoted to superseded)"
     ;;
   ''|-h|--help|help) usage ;;
