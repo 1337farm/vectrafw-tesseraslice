@@ -63,6 +63,12 @@ if [ -z "$RUSTC" ] && [ -x "$ROOT/tools/rust/cargo/bin/rustc" ]; then
   RUSTUP_HOME_REAL="${RUSTUP_HOME_REAL:-$ROOT/tools/rust/rustup}"
   CARGO_HOME_REAL="${CARGO_HOME_REAL:-$ROOT/tools/rust/cargo}"
 fi
+# The repo-local "rustc" is a rustup shim: it needs its own RUSTUP_HOME /
+# CARGO_HOME even when the caller already put it on PATH.
+if [ -n "$RUSTC" ] && [ "$RUSTC" = "$ROOT/tools/rust/cargo/bin/rustc" ]; then
+  RUSTUP_HOME_REAL="${RUSTUP_HOME_REAL:-$ROOT/tools/rust/rustup}"
+  CARGO_HOME_REAL="${CARGO_HOME_REAL:-$ROOT/tools/rust/cargo}"
+fi
 if [ -z "$RUSTC" ]; then
   echo "SKIP claim.sh self-tests: rustc not found (run bash tools/install.sh first)" >&2
   exit 0
