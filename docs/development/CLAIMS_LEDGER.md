@@ -2647,4 +2647,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 6fec64a1af0b79eff1b4bba708009afc9fba4b60 (6fec64a)
 **Verified**: true
 
+### VERIFICATION: CLAIM-975 on 2026-12-02
+**Note**: Correction to the previous addendum: the source digest was quoted at 0.09 s wall; the measured figure is ~0.35 s (three runs of fixtures_source_digest, about 90 files under crates/ + Cargo.toml/Cargo.lock, each md5summed and folded into one md5). The fast pin pass therefore costs ~1.0 s more than before: freshness is computed once by the verifier and once per fixture inside slice_fixture, so two fast fixtures slice in 0.6 s but the tier takes ~2 s wall instead of ~1 s. Still noise against the ~36 s fast gate, and the digest is skipped entirely when no fingerprint exists (mtime fallback). Everything else in the previous addendum stands: the checkout simulation (touch crates/tessera-slicer/src/bridging.rs Cargo.toml) leaves freshness=fresh and the tier OK on 2 pins, and the suite is 193 passed 0 failed. | Gate: [bash tools/test_claim_sh.sh && sh tools/validate.sh --fast] -> exit 0 ([validate] FAST GATE GREEN)
+**Verified-against**: 6fec64a1af0b79eff1b4bba708009afc9fba4b60 (6fec64a)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
