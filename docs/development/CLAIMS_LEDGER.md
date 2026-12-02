@@ -2326,3 +2326,7 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Date**: 2026-12-02
 **Author**: AUTO
 **Files**: tools/claim.sh,tools/test_claim_sh.sh,tools/validate.sh
+
+### VERIFICATION: CLAIM-956 on 2026-12-02
+**Note**: Gate: bash tools/test_claim_sh.sh -> 36 passed, 0 failed; the added checks pin the record guard (no CLAIM_UPSTREAM_REF -> exit 1, names the unverified registry and the required variable, 0 findings appended and no new commit; malformed ref -> exit 1 is not a commit, 0 appends; caller-verified SHA -> exit 4 with the addendum appended; git-mode record -> exit 0 with the push reaching the bare remote, so the guard does not leak into git mode). bash -n tools/claim.sh + tools/test_claim_sh.sh and sh -n tools/validate.sh clean. Live-repo denial: CLAIM_PUSH_MODE=none record CLAIM-956 with no ref -> exit 1, refusing to record from an unverified registry, HEAD unchanged. Context: upstream a782a21 had dropped the guard layer, tools/test_claim_sh.sh and the validate.sh wiring, so b726d45 restores them (stake guard, repo-local rustc fallback, tools/rust/ re-ignored so the host-local toolchain can never be committed) and d4ae451 extends the same guard to record. Files: tools/claim.sh, tools/test_claim_sh.sh, tools/validate.sh, .gitignore.
+**Verified**: true
