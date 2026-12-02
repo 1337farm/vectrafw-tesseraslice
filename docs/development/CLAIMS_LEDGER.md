@@ -2499,4 +2499,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: c6a55dd0aa9ade92a0ffc8a727b8b574c687949d (c6a55dd)
 **Verified**: true
 
+### CLAIM-963: gate(validate): a failing viewer test must not exit --full green
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/validate.sh,tools/test_claim_sh.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
