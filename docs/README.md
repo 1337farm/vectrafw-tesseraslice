@@ -112,14 +112,21 @@ commit time instead of at the next full run. The fast pass runs with
 `--release-only`: if `target/release/vectra-cli` is missing or stale it prints an
 explicit SKIP, because the commit-level gate must never start a cargo build and
 an old binary would verify pins against code that is no longer in the tree.
-Staleness is a **content fingerprint** of the slicer inputs recorded beside the
-binary (`vectra-cli.sources.md5`, written whenever the tooling uses or builds it,
-or by `sh tools/fixtures.sh stamp`), not an mtime: a checkout or archive restore
+Staleness is a **content fingerprint** of the slicer inputs — every
+`crates/**/*.rs`, `crates/**/Cargo.toml`, `Cargo.toml`, `Cargo.lock` and, when
+present, `.cargo/config.toml` and the `rust-toolchain*` files — recorded beside
+the binary (`vectra-cli.sources.md5`, written whenever the tooling uses or builds
+it, or by `sh tools/fixtures.sh stamp`), not an mtime: a checkout or archive restore
 stamps every source with "now" and would otherwise make a fresh binary look
 stale. mtimes are only the fallback when no fingerprint exists, and that SKIP
 says so — it names the newer file and warns it may be a false alarm after a
-checkout, which a rebuild or a `stamp` clears. `tools/slice_fixture.sh` applies
-the same rule and rebuilds through cargo instead of slicing with a stale binary. Everything reads it through `tools/fixtures_lib.sh`
+checkout, which `sh tools/fixtures.sh stamp --force` clears. `stamp` refuses a
+binary the tree has moved past and `--build` rebuilds before recording, so a
+stamp can never launder an out-of-date slicer back into the gate. `tools/slice_fixture.sh` applies
+the same rule and rebuilds through cargo instead of slicing with a stale binary;
+with no cargo in reach it refuses (exit 3) rather than measure stale code, and
+`FIXTURES_CARGO_SHIM` points it at the cargo shim (default
+`tools/rust/cargo/bin`) so a host without one can be exercised. Everything reads it through `tools/fixtures_lib.sh`
 (doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
 the benchy row directly — none of them keeps a hash of its own.
 

@@ -1013,7 +1013,8 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   else
     bad "a matching fingerprint still skipped the pins (rc=$cfrc): $(printf '%s' "$cfout" | head -1)"
   fi
-  printf 'deadbeefdeadbeefdeadbeefdeadbeef\n' > "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
+  stampver=$(cd "$ROOT" && . tools/fixtures_lib.sh && echo "$FIXTURES_STAMP_VERSION")
+  printf '%s:deadbeefdeadbeefdeadbeefdeadbeef\n' "$stampver" > "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
   mmout=$(cd "$ROOT" && VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
   if [ $? -eq 0 ] && printf '%s' "$mmout" | grep -qi "fingerprint mismatch"; then
     ok "a mismatched fingerprint skips the fast pins as genuinely stale"
@@ -1021,9 +1022,55 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
     bad "a mismatched source fingerprint did not skip the fast pins"
   fi
   rm -f "$cfcli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
+  # A stale binary with no cargo must refuse rather than measure stale code —
+  # reachable only when the repo shim is out of reach as well.
+  mkdir -p "$TMP/empty-path" "$TMP/no-shim"
+  nccli="$TMP/nocargo-vectra-cli"
+  cp "$ROOT/target/release/vectra-cli" "$nccli"
+  touch -t 200001010000 "$nccli"
+  ncout=$(cd "$ROOT" && PATH="$TMP/empty-path:/usr/bin:/bin" FIXTURES_CARGO_SHIM="$TMP/no-shim" \
+    VECTRA_CLI_BIN="$nccli" sh tools/slice_fixture.sh cube "$TMP/nocargo.vir" 2>&1)
+  ncrc=$?
+  if [ "$ncrc" -eq 3 ] && printf '%s' "$ncout" | grep -q "refusing to measure stale code"; then
+    ok "a stale binary with no cargo refuses to slice (exit 3)"
+  else
+    bad "a stale binary with no cargo did not refuse (rc=$ncrc): $(printf '%s' "$ncout" | tail -1)"
+  fi
+  printf '%s:deadbeefdeadbeefdeadbeefdeadbeef\n' "$stampver" > "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$nccli")"
+  ncout2=$(cd "$ROOT" && PATH="$TMP/empty-path:/usr/bin:/bin" FIXTURES_CARGO_SHIM="$TMP/no-shim" \
+    VECTRA_CLI_BIN="$nccli" sh tools/slice_fixture.sh cube "$TMP/nocargo2.vir" 2>&1)
+  ncrc2=$?
+  if [ "$ncrc2" -eq 3 ] && printf '%s' "$ncout2" | grep -q "different sources than this tree"; then
+    ok "a fingerprint-mismatched binary with no cargo refuses to slice (exit 3)"
+  else
+    bad "a fingerprint-mismatched binary with no cargo did not refuse (rc=$ncrc2)"
+  fi
+  rm -f "$nccli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$nccli")" "$TMP/nocargo.vir" "$TMP/nocargo2.vir"
+  # A stamp declares "built from this tree", so it must refuse a binary the
+  # sources have moved past — otherwise the stamp launders an old slicer back in.
+  oldcli="$TMP/stamped-old-cli"
+  cp "$ROOT/target/release/vectra-cli" "$oldcli"
+  touch -t 200001010000 "$oldcli"
+  if ! VECTRA_CLI_BIN="$oldcli" sh "$ROOT/tools/fixtures.sh" stamp >/dev/null 2>&1; then
+    ok "fixtures.sh stamp refuses a binary older than the sources"
+  else
+    bad "fixtures.sh stamp vouched for an out-of-date binary"
+  fi
+  if VECTRA_CLI_BIN="$oldcli" sh "$ROOT/tools/fixtures.sh" stamp --force >/dev/null 2>&1 &&
+     [ -f "$oldcli.sources.md5" ]; then
+    ok "fixtures.sh stamp --force declares a binary the tree has moved past"
+  else
+    bad "fixtures.sh stamp --force did not record the fingerprint"
+  fi
+  rm -f "$oldcli" "$oldcli.sources.md5"
+  if grep -q "\.cargo/config\.toml" "$ROOT/tools/fixtures_lib.sh" && grep -q "rust-toolchain" "$ROOT/tools/fixtures_lib.sh"; then
+    ok "the source fingerprint covers cargo config and toolchain files"
+  else
+    bad "the source fingerprint ignores cargo config or toolchain files"
+  fi
   # fixtures.sh stamp records the tree's real fingerprint.
   if [ -x "$ROOT/target/release/vectra-cli" ] && sh "$ROOT/tools/fixtures.sh" stamp >/dev/null 2>&1 &&
-     [ "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_source_digest)" = "$(cat "$ROOT/target/release/vectra-cli.sources.md5" 2>/dev/null)" ]; then
+     [ "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_source_digest)" = "$(sed 's/^[^:]*://' "$ROOT/target/release/vectra-cli.sources.md5" 2>/dev/null)" ]; then
     ok "fixtures.sh stamp writes the tree's source fingerprint beside the binary"
   else
     bad "fixtures.sh stamp did not record a usable fingerprint"

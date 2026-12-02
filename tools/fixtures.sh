@@ -9,16 +9,20 @@
 #   sh tools/fixtures.sh audit                 age + remaining mentions per row
 #   sh tools/fixtures.sh pin <fixture>         slice, then rewrite the manifest
 #                                              (old current becomes superseded)
-#   sh tools/fixtures.sh stamp                 record the source fingerprint of
+#   sh tools/fixtures.sh stamp [--build|--force]
+#                                              record the source fingerprint of
 #                                              the slicer binary (content, not
-#                                              mtime: survives checkout/restore)
+#                                              mtime: survives checkout/restore);
+#                                              refuses a binary the tree has
+#                                              moved past, --build rebuilds first,
+#                                              --force declares it matches
 set -u
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 . tools/fixtures_lib.sh
 
 usage() {
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in
@@ -102,10 +106,42 @@ case "${1:-}" in
     echo "[fixtures] pinned $fixture: $old -> $new (old row demoted to superseded)"
     ;;
   stamp)
+    # A stamp is a declaration that the binary was built from this tree, so it
+    # must not be handed to a binary the tree has moved past: that is exactly how
+    # an old slicer gets trusted again.
     cli="${VECTRA_CLI_BIN:-target/release/vectra-cli}"
+    do_build=0
+    force=0
+    shift
+    for arg in "$@"; do
+      case "$arg" in
+        --build) do_build=1 ;;
+        --force) force=1 ;;
+        *) echo "fixtures.sh stamp: unknown option: $arg" >&2; exit 2 ;;
+      esac
+    done
+    if [ "$do_build" = 1 ]; then
+      if ! command -v cargo >/dev/null 2>&1 && [ -x tools/rust/cargo/bin/cargo ]; then
+        RUSTUP_HOME="${RUSTUP_HOME:-$PWD/tools/rust/rustup}" CARGO_HOME="${CARGO_HOME:-$PWD/tools/rust/cargo}" \
+          PATH="$PWD/tools/rust/cargo/bin:$PATH" cargo build --release -p vectra-cli || exit 1
+      elif command -v cargo >/dev/null 2>&1; then
+        cargo build --release -p vectra-cli || exit 1
+      else
+        echo "[fixtures] --build needs cargo, and there is none on this host" >&2
+        exit 1
+      fi
+    fi
     if [ ! -f "$cli" ]; then
-      echo "[fixtures] no $cli to stamp — build it first" >&2
+      echo "[fixtures] no $cli to stamp — build it first (sh tools/fixtures.sh stamp --build)" >&2
       exit 1
+    fi
+    if [ "$force" = 0 ]; then
+      newer=$(fixtures_newer_source "$cli")
+      if [ -n "$newer" ]; then
+        echo "[fixtures] refusing to stamp: $cli is older than $newer" >&2
+        echo "[fixtures] rebuild (sh tools/fixtures.sh stamp --build), or pass --force if you know the binary matches the tree" >&2
+        exit 1
+      fi
     fi
     fixtures_stamp_cli "$cli" || { echo "[fixtures] could not fingerprint the tree" >&2; exit 1; }
     echo "[fixtures] stamped $cli with $(cat "$(fixtures_cli_stamp "$cli")")"

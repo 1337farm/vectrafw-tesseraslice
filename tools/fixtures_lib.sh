@@ -86,6 +86,10 @@ fixtures_newer_source() {
 # source with "now", which makes an up-to-date binary look stale. So record a
 # content fingerprint of the slicer inputs beside the binary and compare that
 # first; mtimes are only the fallback when no fingerprint was ever recorded.
+# Bump when the digest formula changes: a stamp written by an older formula is
+# then ignored (mtime fallback) instead of being read as "different sources".
+FIXTURES_STAMP_VERSION=v1
+
 fixtures_cli_stamp() {
   echo "$1.sources.md5"
 }
@@ -113,6 +117,10 @@ fixtures_source_digest() {
     {
       find crates -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -print
       printf '%s\n' Cargo.toml Cargo.lock
+      # Toolchain and cargo config change the binary without touching a crate.
+      for _extra in .cargo/config.toml rust-toolchain.toml rust-toolchain; do
+        [ -f "$_extra" ] && printf '%s\n' "$_extra"
+      done
     } | LC_ALL=C sort | while IFS= read -r _f; do
       printf '%s  %s\n' "$(md5sum < "$_f" | cut -d' ' -f1)" "$_f"
     done
@@ -122,7 +130,7 @@ fixtures_source_digest() {
 # Record the fingerprint of the tree a binary was just used/built from.
 fixtures_stamp_cli() {
   [ -f "$1" ] || return 1
-  fixtures_source_digest > "$(fixtures_cli_stamp "$1")"
+  printf '%s:%s\n' "$FIXTURES_STAMP_VERSION" "$(fixtures_source_digest)" > "$(fixtures_cli_stamp "$1")"
 }
 
 # missing | fresh | stale | stale-mtime
@@ -134,12 +142,18 @@ fixtures_cli_freshness() {
   [ -f "$_cli" ] || { echo missing; return 0; }
   _stamp="$(fixtures_cli_stamp "$_cli")"
   if [ -f "$_stamp" ]; then
-    if [ "$(cat "$_stamp")" = "$(fixtures_source_digest)" ]; then
-      echo fresh
-    else
-      echo stale
-    fi
-    return 0
+    _s="$(cat "$_stamp")"
+    case "$_s" in
+      "$FIXTURES_STAMP_VERSION":*)
+        if [ "${_s#*:}" = "$(fixtures_source_digest)" ]; then
+          echo fresh
+        else
+          echo stale
+        fi
+        return 0
+        ;;
+    esac
+    # A stamp from an older formula says nothing about this binary.
   fi
   if [ -n "$(fixtures_newer_source "$_cli")" ]; then
     echo stale-mtime

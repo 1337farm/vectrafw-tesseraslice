@@ -77,7 +77,7 @@ case "$(fixtures_cli_freshness "$CLI_BIN")" in
     ;;
   stale-mtime)
     if [ "$RELEASE_ONLY" = 1 ]; then
-      skip_reason="$CLI_BIN is older than $(fixtures_newer_source "$CLI_BIN") and carries no source fingerprint — this may be a false alarm after a checkout or archive restore; rebuild, or run sh tools/fixtures.sh stamp if you know the binary matches the tree"
+      skip_reason="$CLI_BIN is older than $(fixtures_newer_source "$CLI_BIN") and carries no source fingerprint — this may be a false alarm after a checkout or archive restore; rebuild, or run sh tools/fixtures.sh stamp --force if you know the binary matches the tree"
     else
       have_slicer=1
     fi

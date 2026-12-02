@@ -5,6 +5,8 @@
 #
 # usage: sh tools/slice_fixture.sh <fixture> [out]
 #        out defaults to target/<fixture>.vir
+#   VECTRA_CLI_BIN      slicer binary to trust (default target/release/vectra-cli)
+#   FIXTURES_CARGO_SHIM cargo shim dir (default tools/rust/cargo/bin)
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
@@ -21,10 +23,18 @@ fi
 mkdir -p "$(dirname -- "$OUT")"
 
 # Repo-local rustup shim: cargo is not on the default PATH on every host.
-if ! command -v cargo >/dev/null 2>&1 && [ -x tools/rust/cargo/bin/cargo ]; then
+# FIXTURES_CARGO_SHIM points at the shim directory (default tools/rust/cargo/bin);
+# an empty or missing directory means "this host has no shim", which is what the
+# suite uses to reach the refuse-to-measure branch.
+SHIM_DIR="${FIXTURES_CARGO_SHIM:-tools/rust/cargo/bin}"
+case "$SHIM_DIR" in
+  /*) ;;
+  *) SHIM_DIR="$ROOT/$SHIM_DIR" ;;
+esac
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$SHIM_DIR/cargo" ]; then
   export RUSTUP_HOME="${RUSTUP_HOME:-$PWD/tools/rust/rustup}"
   export CARGO_HOME="${CARGO_HOME:-$PWD/tools/rust/cargo}"
-  export PATH="$PWD/tools/rust/cargo/bin:$PATH"
+  export PATH="$SHIM_DIR:$PATH"
 fi
 
 INTENT="supportless, fast prototype, structural"
