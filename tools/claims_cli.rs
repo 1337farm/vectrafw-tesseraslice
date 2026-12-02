@@ -101,9 +101,13 @@ fn print_help() {
     println!("  show <CLAIM-ID>                               Show a single claim");
     println!("  add <ID> <TITLE> --status STATUS --date DATE [--author AUTHOR] [--files FILES]");
     println!("                                                Append a new claim");
-    println!("  verify <CLAIM-ID> --date DATE [--note NOTE]   Append verification addendum");
-    println!("  check                                         Validate ledger integrity");
-    println!("  stale <days>                                  Claims CLAIMED longer than days");
+    println!(
+        "  verify <CLAIM-ID> --date DATE [--note NOTE] [--ref REF]"
+    );
+    println!("                                                Append verification addendum");
+    println!("                                                (--ref adds **Verified-against**)");
+    println!("  check [--strict]                              Validate ledger integrity + end marker");
+    println!("  stale [days]                                  Claims CLAIMED at least <days> days (default 3)");
     println!("  stats                                         Summary counts per status");
     println!("  help                                          Show this help");
     println!();
@@ -136,6 +140,36 @@ fn parse_kv(args: &[String], key: &str) -> Option<String> {
         }
     }
     None
+}
+
+// Civil-date arithmetic for `stale` (days since 1970-01-01, UTC). std-only
+// hosts carry no chrono; this is Howard Hinnant's days_from_civil.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_date_days(s: &str) -> Option<i64> {
+    let mut it = s.split('-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let d: i64 = it.next()?.parse().ok()?;
+    if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+fn today_days() -> i64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() / 86400) as i64,
+        Err(_) => 0,
+    }
 }
 
 fn append_claim(path: &Path, claim: &Claim) -> std::io::Result<()> {
@@ -755,6 +789,7 @@ fn run() {
             let id = args[2].to_uppercase();
             let date = parse_kv(&args[3..], "--date").unwrap_or_else(|| "1970-01-01".to_string());
             let note = parse_kv(&args[3..], "--note").unwrap_or_default();
+            let refn = parse_kv(&args[3..], "--ref").unwrap_or_default();
             // ensure claim exists
             let existing = parse_ledger(&ledger_path);
             if !existing.iter().any(|c| c.id.eq_ignore_ascii_case(&id)) {
@@ -771,6 +806,12 @@ fn run() {
             writeln!(f, "### VERIFICATION: {} on {}", id, date).unwrap();
             if !note.is_empty() {
                 writeln!(f, "**Note**: {}", note).unwrap();
+            }
+            // Optional provenance line (claim.sh record): which upstream
+            // commit the entry was verified against. Absent --ref emits the
+            // historical bytes unchanged — `ledger status` parity depends on it.
+            if !refn.is_empty() {
+                writeln!(f, "**Verified-against**: {}", refn).unwrap();
             }
             writeln!(f, "**Verified**: true").unwrap();
             println!("Appended verification for {}", id);
@@ -1121,11 +1162,28 @@ fn run() {
                     }
                 }
                 "stale" => {
+                    let days: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
+                    let today = today_days();
                     for c in claims
                         .iter()
                         .filter(|c| c.status.eq_ignore_ascii_case("CLAIMED"))
                     {
-                        println!("{}  CLAIMED since {}  {}", c.id, c.date, c.title);
+                        match parse_date_days(&c.date) {
+                            Some(d) if today - d >= days => {
+                                println!(
+                                    "{}  CLAIMED since {}  {} ({}d)",
+                                    c.id,
+                                    c.date,
+                                    c.title,
+                                    today - d
+                                );
+                            }
+                            Some(_) => {}
+                            None => eprintln!(
+                                "skipping {}: unparseable date '{}'",
+                                c.id, c.date
+                            ),
+                        }
                     }
                 }
                 "check" => {
@@ -1147,6 +1205,57 @@ fn run() {
                         if !seen.insert(c.id.clone()) {
                             eprintln!("Duplicate ID {}", c.id);
                             ok = false;
+                        }
+                    }
+                    // The end marker is the registry's append boundary: entries
+                    // after it are invisible to the compaction manifest and to
+                    // readers that stop there. A missing marker is fatal always;
+                    // a marker that has drifted off EOF is reported as a warning
+                    // (pre-existing in shipped ledgers) and fails only --strict.
+                    let strict = args.iter().any(|a| a == "--strict");
+                    let text = std::fs::read_to_string(&ledger_path).unwrap_or_default();
+                    let has_marker = text
+                        .lines()
+                        .any(|l| l.trim_start().starts_with("*End of Claims Ledger"));
+                    let last_nonempty = text
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim_start();
+                    let mut after_marker: Option<usize> = None;
+                    if has_marker && !last_nonempty.starts_with("*End of Claims Ledger") {
+                        let mut n = 0usize;
+                        let mut seen_marker = false;
+                        for l in text.lines() {
+                            if seen_marker && !l.trim().is_empty() {
+                                n += 1;
+                            }
+                            if l.trim_start().starts_with("*End of Claims Ledger") {
+                                seen_marker = true;
+                            }
+                        }
+                        after_marker = Some(n);
+                    }
+                    if !has_marker {
+                        eprintln!(
+                            "Bad marker: {} (no *End of Claims Ledger line)",
+                            ledger_path.display()
+                        );
+                        ok = false;
+                    } else if let Some(n) = after_marker {
+                        if strict {
+                            eprintln!(
+                                "Bad marker: {} ({} non-empty lines after it)",
+                                ledger_path.display(),
+                                n
+                            );
+                            ok = false;
+                        } else {
+                            eprintln!(
+                                "warn: end marker is not the last non-empty line ({} lines after it) — pass --strict to fail",
+                                n
+                            );
                         }
                     }
                     if ok {
