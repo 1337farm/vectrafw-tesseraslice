@@ -3,8 +3,9 @@
 #
 # Covers the credential-less workflow used on cloud/CI hosts:
 #   * CLAIM_PUSH_MODE=none commits the entry and exits 4 without pushing
-#   * the stale-registry guard refuses unverified stakes and records, rejects
-#     malformed refs, and YIELDs when the verified ref already holds the ID
+#   * the stale-registry guard refuses unverified stakes and records (none
+#     mode, and git mode when the fetch failed), rejects malformed refs, and
+#     YIELDs when the verified ref already holds the ID
 #   * prospect prints the credential-less handshake
 #   * next_free_id counts entry headings only (prose mentions do not allocate)
 #   * the default git mode still pushes to a writable remote
@@ -206,6 +207,22 @@ if [ "$(git -C "$BARE" rev-list --count main)" = 3 ]; then
   ok "git-mode record reached the remote (guard does not block git mode)"
 else
   bad "git-mode record did not reach the remote"
+fi
+
+echo "--- guard: git mode refuses a record when the fetch failed ---"
+# origin/main still resolves (stale) after the remote breaks; a git-mode record
+# must not append findings against it and wait for the push to fail.
+git -C "$REPO" remote set-url origin "$TMP/missing.git"
+head_before="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_claim git "" record CLAIM-005 --note "stale findings")"; rc=$?
+expect_rc 1 "$rc" "git-mode record with a failed fetch is refused"
+expect_contains "$out" "unverified registry" "git-mode refusal names the unverified registry"
+expect_contains "$out" "CLAIM_UPSTREAM_REF" "git-mode refusal names the required variable"
+expect_file_absent "$LEDGER" "stale findings" "refused git-mode record appends no findings"
+if [ "$(git -C "$REPO" rev-parse HEAD)" = "$head_before" ]; then
+  ok "refused git-mode record creates no commit"
+else
+  bad "refused git-mode record committed anyway"
 fi
 
 if [ "${CLAIM_SH_TEST_NETWORK:-0}" = 1 ]; then

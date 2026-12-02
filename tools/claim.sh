@@ -120,7 +120,7 @@ upstream_registry_ref() {
 verified_registry_ref() {
   local action="$1" ref
   if ! ref="$(upstream_registry_ref)"; then
-    die "refusing to $action from an unverified registry: the unauthenticated fetch failed, so CLAIM_UPSTREAM_REF must name the upstream commit you checked (e.g. FETCH_HEAD or a fetched SHA)."
+    die "refusing to $action from an unverified registry: the fetch failed, so CLAIM_UPSTREAM_REF must name the upstream commit you checked (e.g. FETCH_HEAD or a fetched SHA)."
   fi
   if ! git merge-base --is-ancestor "$ref" HEAD 2>/dev/null; then
     info "warning: local HEAD does not contain $ref — the local registry is behind upstream; merge it before appending the $action entry"
@@ -150,12 +150,14 @@ sync_branch() {
   fi
   # A missing upstream branch is fine (staking on a brand-new task branch);
   # a genuine network failure surfaces at the push, which push_loop handles.
-  if ! git fetch origin "$branch" 2>/dev/null; then
-    if git rev-parse --verify -q "origin/$branch" >/dev/null; then
-      info "fetch failed (no credentials?) — syncing against existing origin/$branch"
-    else
-      info "no upstream branch origin/$branch yet — nothing to sync"
-    fi
+  # The verification outcome is recorded either way: a failed fetch leaves
+  # origin/$branch unverified, and a record must not append against it.
+  if git fetch origin "$branch" 2>/dev/null; then
+    UPSTREAM_FETCH_OK=1
+  elif git rev-parse --verify -q "origin/$branch" >/dev/null; then
+    info "fetch failed (no credentials?) — origin/$branch may be stale"
+  else
+    info "no upstream branch origin/$branch yet — nothing to sync"
   fi
 
   if git rev-parse --verify -q "origin/$branch" >/dev/null; then
@@ -413,10 +415,12 @@ cmd_record() {
 
   info "prospecting: pulling the latest registry from origin"
   sync_branch || true
-  if [ "$PUSH_MODE" = none ]; then
+  if [ "$UPSTREAM_FETCH_OK" != 1 ]; then
     # Findings land in the local registry, so verify that registry against
-    # upstream first: an addendum appended to a stale working-tree ledger
-    # duplicates or clobbers an entry the verified registry already holds.
+    # upstream first: an addendum appended to a stale ledger duplicates or
+    # clobbers an entry the verified registry already holds. A failed fetch
+    # leaves origin/$branch unverified in EVERY mode, so git mode refuses too
+    # instead of appending now and discovering the staleness at the push.
     verified_registry_ref record >/dev/null || exit 1
   fi
   if ! grep -q "^### ${id}" "$root/$LEDGER_REL"; then
@@ -462,9 +466,9 @@ Usage:
   claim.sh assay  <CLAIM-ID> --note "..."     (alias)
       Same ritual for fresh findings / assay reports: fetch latest, append
       the addendum, commit, push until clean. A task is not finished until
-      this push succeeds. With CLAIM_PUSH_MODE=none the addendum is refused
-      unless the registry is verified (a successful fetch or
-      CLAIM_UPSTREAM_REF) — findings never land on an unverified ledger.
+      this push succeeds. When the fetch failed (either mode) the addendum
+      is refused unless CLAIM_UPSTREAM_REF names the upstream commit you
+      verified — findings never land on an unverified ledger.
 
   claim.sh prospect
       Show the next free claim ID and the tail of open ground
@@ -482,10 +486,10 @@ Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
              CLAIM_PUSH_MODE=git|none — "none" commits the stake/record locally
              and skips the push when this host has no Git credentials (exit 4);
              sync with an authenticated transport first, then push the branch.
-             CLAIM_UPSTREAM_REF=<ref> — required for a none-mode stake or
-             record when the unauthenticated fetch failed: the upstream commit
-             you verified (e.g. FETCH_HEAD). A stake checks the claim ID
-             against that registry; a record refuses to append without it.
+             CLAIM_UPSTREAM_REF=<ref> — the upstream commit you verified
+             (e.g. FETCH_HEAD): required for a none-mode stake, and for any
+             record whose fetch failed. A stake checks the claim ID against
+             it; a record refuses to append without it.
 EOF
 }
 
