@@ -499,14 +499,27 @@ cat > "$sd" <<'MD'
 
 ### VERIFICATION: CLAIM-004 on 2026-11-14
 **Verified**: true
+
+### CLAIM-005: recorded pending, still open
+**Status**: CLAIMED
+**Date**: 2026-11-14
+
+### VERIFICATION: CLAIM-005 on 2026-11-14
+**Note**: PENDING — waiting on a release-profile benchy run
+**Verified**: true
 MD
 out="$(CLAIMS_LEDGER="$sd" "$real_cli" list)"
 case "$out" in *"CLAIM-001  VERIFIED"*) ok "a ### VERIFICATION: addendum flips the entry to VERIFIED" ;; *) bad "### VERIFICATION: did not flip the entry" ;; esac
 case "$out" in *"CLAIM-002  VERIFIED"*) ok "a #### VERIFICATION: addendum flips the entry to VERIFIED" ;; *) bad "#### VERIFICATION: did not flip the entry" ;; esac
 case "$out" in *"CLAIM-003  VERIFIED"*) ok "a legacy 'CLAIM-xxx VERIFIED addendum' heading flips the entry" ;; *) bad "legacy addendum heading did not flip the entry" ;; esac
 case "$out" in *"CLAIM-004  SUPERSEDED"*) ok "a verification never overwrites a release" ;; *) bad "verification overwrote a released entry" ;; esac
+case "$out" in *"CLAIM-005  CLAIMED"*) ok "a PENDING record leaves the claim open" ;; *) bad "a PENDING record was counted as verified" ;; esac
 out="$(CLAIMS_LEDGER="$sd" "$real_cli" stale 0 2>/dev/null)"
-case "$out" in *CLAIM-00*) bad "a recorded claim is still reported stale" ;; *) ok "recorded claims drop out of the stale list" ;; esac
+case "$out" in
+  *CLAIM-001*|*CLAIM-002*|*CLAIM-003*|*CLAIM-004*) bad "a recorded claim is still reported stale" ;;
+  *) ok "recorded claims drop out of the stale list" ;;
+esac
+case "$out" in *CLAIM-005*) ok "only the pending claim stays on the stale list" ;; *) bad "the pending claim vanished from the stale list" ;; esac
 
 echo "--- default git mode still pushes ---"
 git -C "$REPO" remote set-url origin "$BARE"

@@ -146,6 +146,14 @@ marker that has already drifted below later entries is moved back to EOF, so
 earlier appends that landed underneath it are repaired rather than lost. A
 ledger with no marker keeps the historical append-at-EOF shape.
 
+A claim's status is the entry's `**Status**` line, upgraded to `VERIFIED` by a
+later addendum — `### VERIFICATION: <ID> on <date>` from `verify`/`record`, the
+older `#### VERIFICATION:` form, or a legacy `<ID> VERIFIED addendum` heading.
+A `**Note**: PENDING — …` addendum (`record --pending`) does not count, so
+waiting work stays `CLAIMED` and keeps showing up in `stale`. Only `CLAIMED` is
+upgraded: a release (`SUPERSEDED`) is never overwritten by an older
+verification.
+
 Corrections are `#### CORRECTION:` headings: four hashes keep them out of the
 entry parser and out of JSONL import, and their fields use names the parser
 does not read (`**Corrects**`, `**Resolves**`, `**Corrected-on**`), so a

@@ -92,21 +92,32 @@ fn parse_ledger(path: &Path) -> Vec<Claim> {
     // every recorded claim looks stale forever. Only CLAIMED is upgraded, so a
     // later release (SUPERSEDED/BROKEN) is never overwritten.
     let mut verified: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut head: Option<String> = None; // verification block awaiting its verdict
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("### VERIFICATION:") {
-            if let Some(id) = rest.split_whitespace().next() {
-                verified.insert(id.to_uppercase());
-            }
-        } else if let Some(rest) = line.strip_prefix("#### VERIFICATION:") {
-            // Older four-hash form (CLAIM-308 onwards).
-            if let Some(id) = rest.split_whitespace().next() {
-                verified.insert(id.to_uppercase());
+        if let Some(rest) = line
+            .strip_prefix("### VERIFICATION:")
+            .or_else(|| line.strip_prefix("#### VERIFICATION:"))
+        {
+            let id = rest.split_whitespace().next().unwrap_or("").to_uppercase();
+            if !id.is_empty() {
+                verified.insert(id.clone());
+                head = Some(id);
             }
         } else if let Some(rest) = line.strip_prefix("### ") {
             if rest.contains(" VERIFIED addendum ") {
                 if let Some(id) = rest.split_whitespace().next() {
                     verified.insert(id.to_uppercase());
                 }
+            }
+            head = None;
+        } else if line.starts_with('#') {
+            head = None;
+        } else if let Some(id) = &head {
+            // `record --pending` writes the same heading with "**Note**: PENDING
+            // — ...": work that is still waiting is not verified.
+            if line.trim_start().starts_with("**Note**: PENDING") {
+                verified.remove(id);
+                head = None;
             }
         }
     }
