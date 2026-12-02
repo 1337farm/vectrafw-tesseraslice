@@ -2340,3 +2340,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 ### VERIFICATION: CLAIM-957 on 2026-12-02
 **Note**: Gate: bash tools/test_claim_sh.sh -> 41 passed, 0 failed (5 new checks: git-mode record with a broken remote and a stale origin/main still resolving -> exit 1, refusal names the unverified registry and CLAIM_UPSTREAM_REF, no "stale findings" appended, HEAD unchanged; the pre-existing git-mode record against a reachable remote still exits 0 and pushes, so a verified fetch is not blocked). bash -n tools/claim.sh + tools/test_claim_sh.sh clean. Live: git-mode record of this claim with no credentials (fetch fails) -> exit 1 refusal, HEAD unchanged, 0 findings in the ledger. Mechanism: sync_branch sets UPSTREAM_FETCH_OK=1 on a successful git-mode fetch and cmd_record guards on that flag instead of PUSH_MODE, so a failed fetch requires CLAIM_UPSTREAM_REF in every mode instead of appending first and failing at the push with exit 4. Files: tools/claim.sh, tools/test_claim_sh.sh.
 **Verified**: true
+
+### CLAIM-958: tools(claim): harden the claim tooling and the push gate
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/claim.sh,tools/test_claim_sh.sh,tools/claims_cli.rs,tools/validate.sh,docs/CLAIM_PROTOCOL.md
