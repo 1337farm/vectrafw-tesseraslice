@@ -130,19 +130,15 @@ with no cargo in reach it refuses (exit 3) rather than measure stale code, and
 (doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
 the benchy row directly — none of them keeps a hash of its own.
 
-The tier table below is **generated**, not written: `sh tools/fixtures.sh table`
-prints it and the doc gate fails when this block disagrees with the manifest.
+The live rows below are **generated**, not written: `sh tools/fixtures.sh table`
+prints them and the doc gate fails when this block disagrees with the manifest.
+Superseded history stays in the chain table above, so there is one place per fact.
 
 <!-- fixtures-table:start -->
 | fixture | pin | status | tier |
 | --- | --- | --- | --- |
 | benchy | `5b1323c73a7d5075a162acc46e737f7d` | current | full |
-| benchy | `0572c7dd3b12535f4755b43101738794` | superseded | - |
-| benchy | `20a9bb6f5e3ca65ef524802bb6c54d60` | superseded | - |
-| benchy | `ea0a39af6b1a737944a750fa61df4703` | superseded | - |
-| benchy | `24ca14d8638cfadb1bb98e6eb56f7b0b` | superseded | - |
 | cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current | fast |
-| cube | `8ae1d47b1617697c7e6f9892f52e987c` | superseded | - |
 | dragon | `8cf06eb3e8567a7540101332e1670ca6` | recorded | full |
 | overhang | `2a4ceb7cab6787bd3fe08f04669f3d7a` | recorded | fast |
 <!-- fixtures-table:end -->
@@ -157,9 +153,6 @@ when every row was skipped, and only `FIXTURES_ALLOW_PIN_SKIP=1` turns that into
 an explicitly-flagged pass ("NOT a pass") on a host that cannot slice. The fast
 tier also carries a cost budget (`FIXTURES_FAST_BUDGET_MS`, default 5000): if a
 `fast` fixture grows past it the gate fails and tells you to move it to `full`.
-Every slice writes `<out>.provenance` (fixture, intent, slicer, source
-fingerprint, timestamp), which the verifier prints when a pin mismatch needs
-attributing.
 
 | tool | what it does |
 | --- | --- |

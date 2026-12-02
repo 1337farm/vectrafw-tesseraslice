@@ -52,6 +52,11 @@ is_archive() {
 cd "$ROOT" || exit 2
 LIST=$(fixtures_scan_files)
 KNOWN=$(fixtures_rows | awk '{ print $2 }')
+SUPS=$(fixtures_superseded_rows | awk '{ print $1 ":" $2 }')
+KTMP=$(mktemp)
+TTMP=$(mktemp)
+trap 'rm -f "$KTMP" "$TTMP"' EXIT INT TERM
+printf '%s\n' $KNOWN | LC_ALL=C sort -u > "$KTMP"
 
 bad=0
 for f in $LIST; do
@@ -59,25 +64,16 @@ for f in $LIST; do
   is_archive "$f" && continue
   [ "$f" = "$AUTHORITY" ] && continue
   case "$f" in tools/*) continue ;; esac
-  # Unknown hash in a pin-quoting file: a typo'd pin (item 2 of the follow-ups).
-  _quotes=0
-  for _h in $KNOWN; do
-    if grep -q "$_h" "$f"; then _quotes=1; break; fi
-  done
-  if [ "$_quotes" = 1 ] && ! grep -qi 'md5-not-a-pin' "$f"; then
-    for _tok in $(grep -oE '\b[0-9a-f]{32}\b' "$f" | sort -u); do
-      if ! printf '%s\n' "$KNOWN" | grep -qx "$_tok"; then
-        bad=$((bad + 1))
-        echo "FAIL $f: 32-hex $_tok matches no row in tools/fixtures.md5" >&2
-        echo "       typo in a quoted pin? otherwise declare the file's other digests with an 'md5-not-a-pin' note" >&2
-      fi
-    done
-  fi
-  for pair in $(fixtures_superseded_rows | awk '{ print $1 ":" $2 }'); do
+  # One scan of the file's hex runs (>=8 chars, so a shortened `ea0a39af…`
+  # quote is seen too); everything below reads that list instead of re-grepping
+  # the file once per manifest row, because this gate runs on every commit.
+  TOKS=$(grep -oE '\b[0-9a-f]{8,}\b' "$f" 2>/dev/null | LC_ALL=C sort -u)
+  [ -n "$TOKS" ] || continue
+  for pair in $SUPS; do
     fixture=${pair%%:*}
     md5=${pair#*:}
     prefix=$(printf '%s' "$md5" | cut -c1-8)
-    grep -q "$prefix" "$f" || continue
+    printf '%s\n' "$TOKS" | grep -q "^$prefix" || continue
     if grep -i 'md5-note' "$f" | grep -qiw "$fixture"; then
       continue
     fi
@@ -86,6 +82,18 @@ for f in $LIST; do
     grep -n "$prefix" "$f" | cut -c1-140 | sed 's/^/       /' >&2
     echo "       fix: add a line 'md5-note: $fixture' (markdown: <!-- md5-note: $fixture -->)" >&2
   done
+  # A 32-hex token in a file that also quotes a real pin is either that pin or a
+  # typo of it; nothing else would notice the typo.
+  if ! grep -qi 'md5-not-a-pin' "$f"; then
+    printf '%s\n' "$TOKS" | awk 'length($0) == 32' | LC_ALL=C sort -u > "$TTMP"
+    if [ -s "$TTMP" ] && [ -n "$(LC_ALL=C comm -12 "$TTMP" "$KTMP")" ]; then
+      for _tok in $(LC_ALL=C comm -23 "$TTMP" "$KTMP"); do
+        bad=$((bad + 1))
+        echo "FAIL $f: 32-hex $_tok matches no row in tools/fixtures.md5" >&2
+        echo "       typo in a quoted pin? otherwise declare the file's other digests with an 'md5-not-a-pin' note" >&2
+      done
+    fi
+  fi
 done
 
 # The authority states the chain without tags, but must keep quoting every
@@ -93,11 +101,10 @@ done
 # longer pins anything.
 if [ -f "$AUTHORITY" ]; then
   # The authority must be exact: every 32-hex token in it is a manifest row.
-  for _tok in $(grep -oE '\b[0-9a-f]{32}\b' "$AUTHORITY" | sort -u); do
-    if ! printf '%s\n' "$KNOWN" | grep -qx "$_tok"; then
-      bad=$((bad + 1))
-      echo "FAIL $AUTHORITY: 32-hex $_tok matches no row in tools/fixtures.md5 (typo?)" >&2
-    fi
+  grep -oE '\b[0-9a-f]{32}\b' "$AUTHORITY" | LC_ALL=C sort -u > "$TTMP"
+  for _tok in $(LC_ALL=C comm -23 "$TTMP" "$KTMP"); do
+    bad=$((bad + 1))
+    echo "FAIL $AUTHORITY: 32-hex $_tok matches no row in tools/fixtures.md5 (typo?)" >&2
   done
   # Its tier table is generated, not written.
   if grep -q 'fixtures-table:start' "$AUTHORITY"; then

@@ -27,7 +27,9 @@ FIXTURES_MANIFEST="${FIXTURES_MANIFEST:-$FIXTURES_LIB_DIR/fixtures.md5}"
 
 # The one slice intent: tools/slice_fixture.sh slices with it and tools/serve.py
 # serves with it, so the pins and the app cannot disagree about the profile.
-FIXTURES_SLICE_INTENT="${FIXTURES_SLICE_INTENT:-supportless, fast prototype, structural}"
+# Not overridable on purpose — serve.py cannot read an env var, so a custom
+# intent here would silently pin a profile the app does not serve.
+FIXTURES_SLICE_INTENT="supportless, fast prototype, structural"
 
 # Rows without the comment lines, normalized to
 # "<fixture> <md5> <status> <stl> <tier> <stl-md5>"
@@ -56,17 +58,6 @@ fixtures_stl_of() {
     _stl=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 != "superseded" && $4 != "" && $4 != "-" { print $4; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
   fi
   [ -n "$_stl" ] && echo "$_stl"
-  return 0
-}
-
-# The fixture file's recorded md5, when the manifest carries one. A swapped model
-# would otherwise only show up as "the slicer emits another .vir".
-fixtures_stl_md5_of() {
-  _m=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 == "current" && NF >= 6 && $6 != "-" { print $6; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
-  if [ -z "$_m" ]; then
-    _m=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 != "superseded" && NF >= 6 && $6 != "-" { print $6; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
-  fi
-  [ -n "$_m" ] && echo "$_m"
   return 0
 }
 

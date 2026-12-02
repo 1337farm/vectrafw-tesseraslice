@@ -148,9 +148,10 @@ case "${1:-}" in
   table)
     # The tier table in docs/README.md is generated from here: the gate compares
     # the block against this output, so the docs cannot disagree with the pins.
+    # Live rows only — the superseded history is the chain table above it.
     echo '| fixture | pin | status | tier |'
     echo '| --- | --- | --- | --- |'
-    fixtures_rows | awk '{ printf "| %s | `%s` | %s | %s |\n", $1, $2, $3, $5 }'
+    fixtures_rows | awk '$3 != "superseded" { printf "| %s | `%s` | %s | %s |\n", $1, $2, $3, $5 }'
     ;;
   stamp)
     # A stamp is a declaration that the binary was built from this tree, so it

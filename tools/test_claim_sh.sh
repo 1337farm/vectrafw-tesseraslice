@@ -1153,18 +1153,6 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
       bad "the fast tier ignored its cost budget (rc=$budgetrc)"
     fi
   fi
-  # ---- provenance next to every slice ----
-  if [ -x "$ROOT/target/release/vectra-cli" ]; then
-    provvir="$TMP/prov.vir"
-    if sh "$ROOT/tools/slice_fixture.sh" cube "$provvir" >/dev/null 2>&1 &&
-       grep -qx "vir_md5=$(md5sum < "$provvir" | cut -d' ' -f1)" "$provvir.provenance" &&
-       grep -qx "intent=$libintent" "$provvir.provenance"; then
-      ok "every slice records the fixture, intent and slicer that produced it"
-    else
-      bad "the slice provenance file is missing or disagrees with the .vir"
-    fi
-    rm -f "$provvir" "$provvir.provenance"
-  fi
   # ---- generated tier table ----
   gentable=$(sh "$ROOT/tools/fixtures.sh" table)
   havetable=$(awk '/fixtures-table:start/{f=1;next}/fixtures-table:end/{f=0}f' "$ROOT/docs/README.md")

@@ -141,9 +141,7 @@ while read -r fixture want_md5 status stl _tier want_stl_md5; do
     echo "  ok   $fixture ($status) $want_md5"
   else
     echo "  FAIL $fixture ($status) — manifest says $want_md5, the slicer emits $got_md5"
-    if [ -f "$out.provenance" ]; then
-      sed 's/^/       /' "$out.provenance"
-    fi
+    echo "       sliced by $CLI_BIN with intent '$FIXTURES_SLICE_INTENT' ($(cat "$(fixtures_cli_stamp "$CLI_BIN")" 2>/dev/null || echo 'no source fingerprint'))"
     echo "       intended change? sh tools/fixtures.sh pin $fixture"
     bad=$((bad + 1))
   fi
