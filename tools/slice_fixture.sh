@@ -37,7 +37,7 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x "$SHIM_DIR/cargo" ]; then
   export PATH="$SHIM_DIR:$PATH"
 fi
 
-INTENT="supportless, fast prototype, structural"
+INTENT="$FIXTURES_SLICE_INTENT"  # one intent for the pins and tools/serve.py
 CLI="${VECTRA_CLI_BIN:-target/release/vectra-cli}"
 CLI_KIND=""
 case "$(fixtures_cli_freshness "$CLI")" in
@@ -80,4 +80,18 @@ else
   cargo run -q -p vectra-cli -- slice "$STL" "$OUT" "$INTENT"
 fi
 
-md5sum "$OUT"
+VIR_MD5=$(md5sum "$OUT" | cut -d' ' -f1)
+# Provenance: which intent, fixture and slicer produced this .vir, so a pin that
+# moves can be attributed without re-running the whole gate.
+{
+  echo "fixture=$FIXTURE"
+  echo "vir_md5=$VIR_MD5"
+  echo "stl=$STL"
+  echo "stl_md5=$(md5sum < "$STL" | cut -d' ' -f1)"
+  echo "intent=$INTENT"
+  echo "cli=$CLI"
+  echo "cli_kind=$CLI_KIND"
+  echo "cli_sources=$(cat "$(fixtures_cli_stamp "$CLI")" 2>/dev/null || echo '-')"
+  echo "sliced_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$OUT.provenance"
+echo "$VIR_MD5"

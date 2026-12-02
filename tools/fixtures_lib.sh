@@ -5,7 +5,7 @@
 # and tools/test_claim_sh.sh, so the manifest is parsed one way only and
 # "current" cannot mean different things in different gates.
 #
-# Format: <fixture> <md5> <status> [<stl path>|-]
+# Format: <fixture> <md5> <status> [<stl path>|-] [<tier>] [<stl-md5>|-]
 #   current     the pin: docs/README.md must quote it, a slice must reproduce it
 #   superseded  an earlier pin: a doc quoting it needs `md5-note: <fixture>`
 #   recorded    measured for reference: verified when an stl is listed, never
@@ -15,12 +15,25 @@
 # broken manifests without touching the real one).
 
 FIXTURES_LIB_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# Sourced from a shell without a script path ($0=sh), $FIXTURES_LIB_DIR dirname
+# resolves to the caller's cwd; fall back to the worktree's tools/ in that case.
+if [ ! -f "$FIXTURES_LIB_DIR/fixtures.md5" ]; then
+  _wl=$(git rev-parse --show-toplevel 2>/dev/null)
+  if [ -n "$_wl" ] && [ -f "$_wl/tools/fixtures.md5" ]; then
+    FIXTURES_LIB_DIR="$_wl/tools"
+  fi
+fi
 FIXTURES_MANIFEST="${FIXTURES_MANIFEST:-$FIXTURES_LIB_DIR/fixtures.md5}"
 
+# The one slice intent: tools/slice_fixture.sh slices with it and tools/serve.py
+# serves with it, so the pins and the app cannot disagree about the profile.
+FIXTURES_SLICE_INTENT="${FIXTURES_SLICE_INTENT:-supportless, fast prototype, structural}"
+
 # Rows without the comment lines, normalized to
-# "<fixture> <md5> <status> <stl> <tier>" (tier defaults to full).
+# "<fixture> <md5> <status> <stl> <tier> <stl-md5>"
+# (tier defaults to full, stl-md5 to "-").
 fixtures_rows() {
-  awk '!/^[[:space:]]*#/ && NF >= 3 { print $1, $2, $3, ($4 == "" ? "-" : $4), ($5 == "" ? "full" : $5) }' "$FIXTURES_MANIFEST" 2>/dev/null
+  awk '!/^[[:space:]]*#/ && NF >= 3 { print $1, $2, $3, ($4 == "" ? "-" : $4), ($5 == "" ? "full" : $5), ($6 == "" ? "-" : $6) }' "$FIXTURES_MANIFEST" 2>/dev/null
 }
 
 fixtures_current() {
@@ -46,6 +59,17 @@ fixtures_stl_of() {
   return 0
 }
 
+# The fixture file's recorded md5, when the manifest carries one. A swapped model
+# would otherwise only show up as "the slicer emits another .vir".
+fixtures_stl_md5_of() {
+  _m=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 == "current" && NF >= 6 && $6 != "-" { print $6; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+  if [ -z "$_m" ]; then
+    _m=$(awk -v f="$1" '!/^[[:space:]]*#/ && $1 == f && $3 != "superseded" && NF >= 6 && $6 != "-" { print $6; exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+  fi
+  [ -n "$_m" ] && echo "$_m"
+  return 0
+}
+
 # Every fixture that has a current pin, one per line.
 fixtures_current_names() {
   awk '!/^[[:space:]]*#/ && $3 == "current" { print $1 }' "$FIXTURES_MANIFEST" 2>/dev/null
@@ -56,8 +80,35 @@ fixtures_superseded_rows() {
   awk '!/^[[:space:]]*#/ && $3 == "superseded" { print $1, $2 }' "$FIXTURES_MANIFEST" 2>/dev/null
 }
 
-# Schema check: shape, vocabulary, uniqueness, one current per fixture, and an
-# existing stl for every row that names one. Prints each problem, returns 1.
+# The files the doc gates read. One list, shared by the md5 doc gate and by
+# `fixtures.sh audit`, so a doc cannot be scanned by one and missed by the other.
+fixtures_scan_files() {
+  # Relative to the current directory: the doc gate cds to the tree it scans
+  # (a temp tree in the suite), audit runs at the repo root.
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git ls-files '*.md' '*.rs' '*.py' '*.js' '*.json' '*.html'
+  else
+    (
+      find . \( -name '*.md' -o -name '*.rs' -o -name '*.py' -o -name '*.js' \
+        -o -name '*.json' -o -name '*.html' \) \
+        -not -path './.git/*' -not -path './target/*' -not -path './node_modules/*' |
+        sed 's|^\./||'
+    )
+  fi
+}
+
+# Milliseconds since the epoch, or nothing when date cannot give sub-second time.
+fixtures_now_ms() {
+  _n=$(date +%s%N 2>/dev/null)
+  case "$_n" in
+    ''|*[!0-9]*) ;;
+    *) echo $((_n / 1000000)) ;;
+  esac
+}
+
+# Schema check: shape, vocabulary, uniqueness, one current per fixture, an
+# existing stl for every row that names one, and an stl for every current pin
+# (a current row without a model can never be verified by any tier).
 _fixtures_tmp() {
   echo "${TMPDIR:-/tmp}/fixtures_lib.$$"
 }
@@ -178,6 +229,9 @@ fixtures_validate() {
       if (NF >= 5 && $5 != "fast" && $5 != "full" && $5 != "-") {
         printf "  %s: unknown tier %s (fast|full)\n", $1, $5; bad = 1
       }
+      if (NF >= 6 && $6 != "-" && $6 !~ /^[0-9a-f]{32}$/) {
+        printf "  %s: stl md5 is not 32 lowercase hex chars: %s\n", $1, $6; bad = 1
+      }
     }
     END { exit bad ? 1 : 0 }' "$FIXTURES_MANIFEST"; then
     _rc=1
@@ -195,6 +249,13 @@ fixtures_validate() {
   fixtures_current_names >/dev/null 2>&1 || true
   if [ -z "$(fixtures_current_names)" ]; then
     echo "  no current pin at all — every fixture gate would be vacuous"
+    _rc=1
+  fi
+  # A current pin must name an stl: tiers verify by slicing, so a current row
+  # without a model is verified by nobody.
+  _nostl=$(awk '!/^[[:space:]]*#/ && $3 == "current" && ($4 == "" || $4 == "-") { print $1 }' "$FIXTURES_MANIFEST" 2>/dev/null)
+  if [ -n "$_nostl" ]; then
+    echo "  current row without an stl (cannot be verified by any tier): $(echo "$_nostl" | tr '\n' ' ')"
     _rc=1
   fi
   # A row that names an stl must name one that exists (relative to the repo).

@@ -1,6 +1,10 @@
 # Fixture .vir identity — the single source of truth for fixture pins.
 #
-# columns: <fixture>  <md5>  <status>  <stl|->  [<tier>]
+# columns: <fixture>  <md5>  <status>  <stl|->  [<tier>]  [<stl-md5>|-]
+#   stl-md5  the fixture FILE's own md5: a re-exported or swapped model is then
+#            reported as "the fixture changed" instead of surfacing as a mystery
+#            "the slicer emits a different .vir". Re-record after a deliberate
+#            swap with `sh tools/fixtures.sh stl-pin <fixture>`.
 #   tier   when the pin is re-derived from a slice: `fast` rows run in the fast
 #          gate too (seconds each), `full` rows only in the full gate. Default
 #          is full; superseded rows use `-`.
@@ -18,12 +22,12 @@
 # Read only through tools/fixtures_lib.sh (gate, CLI, verifier) — nothing else
 # keeps a copy of a hash. Slicing uses the canonical intent from
 # tools/slice_fixture.sh; re-pin with `sh tools/fixtures.sh pin <fixture>`.
-benchy 5b1323c73a7d5075a162acc46e737f7d current tests/fixtures/3d_benchy.stl full
-benchy 0572c7dd3b12535f4755b43101738794 superseded -
-benchy 20a9bb6f5e3ca65ef524802bb6c54d60 superseded -
-benchy ea0a39af6b1a737944a750fa61df4703 superseded -
-benchy 24ca14d8638cfadb1bb98e6eb56f7b0b superseded -
-cube a2aaffb9952087abe4d648a9cf0e99dd current tests/fixtures/calibration_cube.stl fast
-cube 8ae1d47b1617697c7e6f9892f52e987c superseded -
-dragon 8cf06eb3e8567a7540101332e1670ca6 recorded tests/fixtures/benchmark_models/dragon.stl full
-overhang 2a4ceb7cab6787bd3fe08f04669f3d7a recorded tests/fixtures/generated/overhang_test.stl fast
+benchy 5b1323c73a7d5075a162acc46e737f7d current tests/fixtures/3d_benchy.stl full b8ae14b628eeadfb8f9b68a7e3028613
+benchy 0572c7dd3b12535f4755b43101738794 superseded - - -
+benchy 20a9bb6f5e3ca65ef524802bb6c54d60 superseded - - -
+benchy ea0a39af6b1a737944a750fa61df4703 superseded - - -
+benchy 24ca14d8638cfadb1bb98e6eb56f7b0b superseded - - -
+cube a2aaffb9952087abe4d648a9cf0e99dd current tests/fixtures/calibration_cube.stl fast bdf88f21e0d671833ff70d805a50e88e
+cube 8ae1d47b1617697c7e6f9892f52e987c superseded - - -
+dragon 8cf06eb3e8567a7540101332e1670ca6 recorded tests/fixtures/benchmark_models/dragon.stl full 9c002e84f01457e70efbbf71c67398ed
+overhang 2a4ceb7cab6787bd3fe08f04669f3d7a recorded tests/fixtures/generated/overhang_test.stl fast ad98e9ff403d296c7cc1f45f91a4b889

@@ -93,11 +93,12 @@ fi
 ROWS="$(mktemp)"
 trap 'rm -f "$ROWS"' EXIT INT TERM
 fixtures_rows | awk -v t="$TIER" '$3 != "superseded" && $4 != "-" && (t == "all" || $5 == t)' > "$ROWS"
+start_ms="$(fixtures_now_ms)"
 
 bad=0
 checked=0
 skipped=0
-while read -r fixture want_md5 status stl; do
+while read -r fixture want_md5 status stl _tier want_stl_md5; do
   [ -n "${fixture:-}" ] || continue
   case "$WANT" in
     *" $fixture "*) ;;
@@ -114,6 +115,18 @@ while read -r fixture want_md5 status stl; do
     skipped=$((skipped + 1))
     continue
   fi
+  # The model itself, when the manifest records it: a swapped or re-exported
+  # fixture is then reported as "the fixture changed" instead of surfacing as a
+  # mystery slicer difference.
+  if [ "$want_stl_md5" != "-" ]; then
+    got_stl_md5=$(md5sum < "$stl" | cut -d' ' -f1)
+    if [ "$got_stl_md5" != "$want_stl_md5" ]; then
+      echo "  FAIL $fixture ($status) — the fixture file changed: $stl is $got_stl_md5, the manifest records $want_stl_md5"
+      echo "       deliberate swap? sh tools/fixtures.sh stl-pin $fixture, then sh tools/fixtures.sh pin $fixture"
+      bad=$((bad + 1))
+      continue
+    fi
+  fi
   # Always re-derive: an existing target/<fixture>.vir is overwritten, never
   # reused, so the compared hash is always something the slicer just emitted.
   out="target/$fixture.vir"
@@ -128,6 +141,9 @@ while read -r fixture want_md5 status stl; do
     echo "  ok   $fixture ($status) $want_md5"
   else
     echo "  FAIL $fixture ($status) — manifest says $want_md5, the slicer emits $got_md5"
+    if [ -f "$out.provenance" ]; then
+      sed 's/^/       /' "$out.provenance"
+    fi
     echo "       intended change? sh tools/fixtures.sh pin $fixture"
     bad=$((bad + 1))
   fi
@@ -137,15 +153,36 @@ if [ "$bad" -gt 0 ]; then
   echo "[fixture-pins] FAIL: $bad pin(s) in tools/fixtures.md5 no longer match a slice" >&2
   exit 1
 fi
-if [ "$checked" -eq 0 ]; then
-  if [ -n "$skip_reason" ]; then
-    echo "[fixture-pins] SKIP: $skip_reason, so nothing was verified (fast tier does not build) — not a pass"
-  elif [ "$RELEASE_ONLY" = 1 ]; then
-    echo "[fixture-pins] SKIP: no $CLI_BIN, so nothing was verified (fast tier does not build) — not a pass"
-  else
-    echo "[fixture-pins] SKIP: $skipped pin(s) skipped, none verified — not a pass"
+# The fast tier is a promise about cost: if it grows past the budget, the tier
+# assignment is wrong, not the clock.
+if [ "$TIER" = fast ] && [ -n "$start_ms" ]; then
+  end_ms="$(fixtures_now_ms)"
+  if [ -n "$end_ms" ]; then
+    budget="${FIXTURES_FAST_BUDGET_MS:-5000}"
+    elapsed=$((end_ms - start_ms))
+    if [ "$elapsed" -gt "$budget" ]; then
+      echo "[fixture-pins] FAIL: the fast tier took ${elapsed} ms (budget ${budget} ms) — a fast fixture has grown; move it to full in tools/fixtures.md5" >&2
+      exit 1
+    fi
   fi
-  exit 0
+fi
+if [ "$checked" -eq 0 ]; then
+  # A green gate has to mean "verified", so a run that verified nothing is red
+  # unless the caller says out loud that this host cannot verify.
+  if [ -n "$skip_reason" ]; then
+    why="$skip_reason"
+  elif [ "$RELEASE_ONLY" = 1 ]; then
+    why="no $CLI_BIN"
+  else
+    why="$skipped pin(s) skipped"
+  fi
+  if [ "${FIXTURES_ALLOW_PIN_SKIP:-0}" = 1 ]; then
+    echo "[fixture-pins] SKIP: $why — nothing was verified; allowed by FIXTURES_ALLOW_PIN_SKIP=1, so this is NOT a pass"
+    exit 0
+  fi
+  echo "[fixture-pins] FAIL: nothing was verified ($why) — a green gate must mean verified" >&2
+  echo "[fixture-pins]       build once (sh tools/fixtures.sh stamp --build), or set FIXTURES_ALLOW_PIN_SKIP=1 on a host that cannot slice" >&2
+  exit 3
 fi
 if [ "$skipped" -gt 0 ]; then
   echo "[fixture-pins] OK: $checked pin(s) reproduced from a slice (tier $TIER, $skipped skipped)"

@@ -100,7 +100,7 @@ For the record, at HEAD: `dragon.stl` → `8cf06eb3…`, and
 Every hash above lives in `tools/fixtures.md5`, the one machine-readable source:
 
 ```
-<fixture>  <md5>  <status>  <stl|->  [<tier>]
+<fixture>  <md5>  <status>  <stl|->  [<tier>]  [<stl-md5>|-]
 ```
 
 `current` pins must be quoted here and reproduced by a slice, `superseded` ones
@@ -130,22 +130,57 @@ with no cargo in reach it refuses (exit 3) rather than measure stale code, and
 (doc gate, pin verifier, CLI), and `viewer/tests/runtime_nozzle_probe.js` reads
 the benchy row directly — none of them keeps a hash of its own.
 
+The tier table below is **generated**, not written: `sh tools/fixtures.sh table`
+prints it and the doc gate fails when this block disagrees with the manifest.
+
+<!-- fixtures-table:start -->
+| fixture | pin | status | tier |
+| --- | --- | --- | --- |
+| benchy | `5b1323c73a7d5075a162acc46e737f7d` | current | full |
+| benchy | `0572c7dd3b12535f4755b43101738794` | superseded | - |
+| benchy | `20a9bb6f5e3ca65ef524802bb6c54d60` | superseded | - |
+| benchy | `ea0a39af6b1a737944a750fa61df4703` | superseded | - |
+| benchy | `24ca14d8638cfadb1bb98e6eb56f7b0b` | superseded | - |
+| cube | `a2aaffb9952087abe4d648a9cf0e99dd` | current | fast |
+| cube | `8ae1d47b1617697c7e6f9892f52e987c` | superseded | - |
+| dragon | `8cf06eb3e8567a7540101332e1670ca6` | recorded | full |
+| overhang | `2a4ceb7cab6787bd3fe08f04669f3d7a` | recorded | fast |
+<!-- fixtures-table:end -->
+
+`stl-md5` is the fixture file's own md5. A re-exported or swapped model is then
+reported as "the fixture file changed" instead of surfacing as a mystery "the
+slicer emits a different .vir"; re-record it with
+`sh tools/fixtures.sh stl-pin <fixture>` (and re-pin the slice if it moved).
+
+A gate run that verifies **nothing** is red, not green: the pin verifier exits 3
+when every row was skipped, and only `FIXTURES_ALLOW_PIN_SKIP=1` turns that into
+an explicitly-flagged pass ("NOT a pass") on a host that cannot slice. The fast
+tier also carries a cost budget (`FIXTURES_FAST_BUDGET_MS`, default 5000): if a
+`fast` fixture grows past it the gate fails and tells you to move it to `full`.
+Every slice writes `<out>.provenance` (fixture, intent, slicer, source
+fingerprint, timestamp), which the verifier prints when a pin mismatch needs
+attributing.
+
 | tool | what it does |
 | --- | --- |
 | `sh tools/fixtures.sh check` | schema-validate the manifest (hex, statuses, one current per fixture, stl exists) |
 | `sh tools/fixtures.sh pin <fixture>` | slice, then rewrite the manifest (old current demoted to superseded) |
-| `sh tools/fixtures.sh audit` | per row: when the hash appeared and how many files still mention it |
+| `sh tools/fixtures.sh audit` | per row: when the hash appeared and how many files still mention it (same file list as the doc gate) |
+| `sh tools/fixtures.sh stl-pin <fixture>` | re-record the fixture file's md5 after a deliberate model swap |
+| `sh tools/fixtures.sh table` | print the tier table this section must contain |
+| `sh tools/fixtures.sh stamp [--build\|--force]` | record the slicer's source fingerprint beside the binary |
 | `sh tools/slice_fixture.sh <fixture>` | canonical slice of any fixture (`slice_benchy.sh` delegates to it) |
 | `sh tools/verify_fixture_pins.sh --tier fast\|full\|all` | **pin-still-true gate**: slice each current/recorded pin and compare (fast gate runs `fast`, full runs `all`) |
-| `sh tools/check_benchy_md5.sh` | **doc gate**: every current pin quoted here, no untagged superseded quote anywhere |
+| `sh tools/check_fixture_md5.sh` | **doc gate**: every current pin quoted here, no untagged superseded quote, no 32-hex token that is not a manifest row, tier table current |
 
 Claims, plans and work logs that quote an older md5 are a record of what held on
 their date, not a current gate: re-check with `sh tools/slice_benchy.sh`, and
 re-pin deliberately (`PROBE_RECAPTURE=1 node viewer/tests/runtime_nozzle_probe.js`)
 only when a slicer change is meant to move it.
 
-That rule is enforced by two cheap gates — the doc gate (fast tier) and the pin
-verifier (full tier), described above.
+That rule is enforced by two cheap gates — the doc gate and the pin verifier,
+both of which run in the fast tier (cheap rows) and in the full tier (all rows),
+described above.
 
 # Benchmark suite (16 models)
 cargo run --release -p vectra-cli --example benchmark_runner

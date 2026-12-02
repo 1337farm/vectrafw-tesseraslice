@@ -275,7 +275,8 @@ recurrence, one lookup per byte, `no_std`), reuse of that core update by the fil
 writer, one construction of immutable outer-wall sanitizer data instead of three,
 and cached moving-segment AABBs refreshed after every mutation. A standalone
 33,097,112-byte CRC probe produced identical digests and ran 1.224 s bitwise vs
-0.150 s table-driven (about 8x). VPB1 Benchy MD5 remains
+0.150 s table-driven (about 8x). <!-- md5-not-a-pin: VPB1 packet-payload digests measured here, not fixture pins -->
+VPB1 Benchy MD5 remains
 `e69d9d42f0bdef8d941ceec0095ef37b`; all 77,306 reconstructed packet payloads
 match raw/VPB1/VPR1 storage and streams with MD5
 `0e40d0f7c2f822239470db13c27e525f`.

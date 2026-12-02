@@ -678,17 +678,17 @@ else
 fi
 mkdir -p "$TMP/benchy-md5"
 printf '# fixture\n\ncompatibility fixture md5 `%s` unchanged\n' "$supfull" > "$TMP/benchy-md5/cube.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
   bad "a stale fixture md5 quoted without the provenance note passed the doc gate"
 else
   ok "the doc gate fails a bare superseded fixture md5 quote"
 fi
 rm -rf "$TMP/benchy-md5"
 
-if grep -q "fixtures.md5" "$ROOT/tools/check_benchy_md5.sh" && ! grep -qE "[0-9a-f]{32}" "$ROOT/tools/check_benchy_md5.sh"; then
+if grep -q "fixtures.md5" "$ROOT/tools/check_fixture_md5.sh" && ! grep -qE "[0-9a-f]{32}" "$ROOT/tools/check_fixture_md5.sh"; then
   ok "the doc gate reads every pin from the manifest instead of hardcoding one"
 else
-  bad "tools/check_benchy_md5.sh hardcodes a hash or stopped reading tools/fixtures.md5"
+  bad "tools/check_fixture_md5.sh hardcodes a hash or stopped reading tools/fixtures.md5"
 fi
 if ! grep -qE "VIR_MD5 = '[0-9a-f]{32}'" "$ROOT/viewer/tests/runtime_nozzle_probe.js"; then
   ok "the probe reads its pin from the manifest too (pin survives the probe)"
@@ -698,7 +698,7 @@ fi
 
 mkdir -p "$TMP/benchy-md5"
 printf '# plan\n\nverify `target/benchy.vir` MD5 `%s`\n' "$supfull2" > "$TMP/benchy-md5/plan.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$TMP/benchy-md5" >/dev/null 2>&1; then
   bad "a bare superseded benchy md5 quote passed the doc gate"
 else
   ok "the doc gate fails a bare superseded benchy md5 quote"
@@ -710,23 +710,52 @@ rm -rf "$TMP/benchy-md5"
 authtree="$TMP/benchy-md5-auth"
 mkdir -p "$authtree/docs"
 printf '# index\n\n| `ea0a39af\xe2\x80\xa6` | old |\n' > "$authtree/docs/README.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$authtree" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$authtree" >/dev/null 2>&1; then
   bad "the authority passed the doc gate without quoting the current benchy md5"
 else
   ok "the doc gate fails when docs/README.md drops the current benchy md5"
 fi
 cubev=$(awk '$1 == "cube" && $3 == "current" { print $2; exit }' "$MANIFEST")
 printf '\n| `%s` | benchy current |\n| `%s` | cube current |\n' "$vid" "$cubev" >> "$authtree/docs/README.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$authtree" >/dev/null 2>&1; then
-  ok "the authority passes the doc gate once it quotes the current md5"
+# The authority also has to carry the generated tier table verbatim.
+if sh "$ROOT/tools/check_fixture_md5.sh" "$authtree" >/dev/null 2>&1; then
+  bad "the authority passed the doc gate without the generated tier table"
 else
-  bad "the doc gate rejects the authority that does quote both current md5s"
+  ok "the doc gate fails an authority without the generated tier table"
+fi
+{
+  echo '<!-- fixtures-table:start -->'
+  sh "$ROOT/tools/fixtures.sh" table
+  echo '<!-- fixtures-table:end -->'
+} >> "$authtree/docs/README.md"
+if sh "$ROOT/tools/check_fixture_md5.sh" "$authtree" >/dev/null 2>&1; then
+  ok "the authority passes the doc gate once it quotes the pins and carries the table"
+else
+  bad "the doc gate rejects an authority that quotes both current md5s and the table"
+fi
+# A hand-edited table is exactly the drift the generated block exists to stop.
+printf '\n| fixture | pin | status | tier |\n| --- | --- | --- | --- |\n| benchy | `%s` | current | fast |\n' "$vid" \
+  > "$TMP/hand-table.md"
+awk '/fixtures-table:start/{f=1} f{print} /fixtures-table:end/{f=0}' "$TMP/hand-table.md" >/dev/null 2>&1
+python3 - "$authtree/docs/README.md" "$TMP/hand-table.md" <<'EOF'
+import sys, re
+path, repl = sys.argv[1], sys.argv[2]
+t = open(path).read()
+block = open(repl).read().strip()
+t = re.sub(r"<!-- fixtures-table:start -->.*?<!-- fixtures-table:end -->",
+           "<!-- fixtures-table:start -->\n" + block + "\n<!-- fixtures-table:end -->", t, flags=re.S)
+open(path, "w").write(t)
+EOF
+if sh "$ROOT/tools/check_fixture_md5.sh" "$authtree" >/dev/null 2>&1; then
+  bad "a hand-edited tier table passed the doc gate"
+else
+  ok "the doc gate fails a tier table that disagrees with the manifest"
 fi
 rm -rf "$authtree"
-if [ -x "$ROOT/tools/check_benchy_md5.sh" ] && grep -q "check_benchy_md5.sh" "$ROOT/tools/validate.sh"; then
+if [ -x "$ROOT/tools/check_fixture_md5.sh" ] && grep -q "check_fixture_md5.sh" "$ROOT/tools/validate.sh"; then
   ok "the fast gate runs the benchy md5 doc pin gate"
 else
-  bad "tools/check_benchy_md5.sh is missing or not wired into validate.sh"
+  bad "tools/check_fixture_md5.sh is missing or not wired into validate.sh"
 fi
 
 # Behaviour of the doc gate on a throwaway tree: a bare stale quote is red, the
@@ -734,20 +763,20 @@ fi
 md5tree="$TMP/benchy-md5"
 mkdir -p "$md5tree"
 printf '# stale\n\nGates: benchy md5 `%s\xe2\x80\xa6` unchanged.\n' "$sup8" > "$md5tree/stale.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$md5tree" >/dev/null 2>&1; then
   bad "a stale benchy md5 quoted without the provenance note passed the doc gate"
 else
   ok "the doc gate fails a bare pre-CLAIM-924 benchy md5 quote"
 fi
 printf '\n<!-- md5-note: benchy -->\n' >> "$md5tree/stale.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$md5tree" >/dev/null 2>&1; then
   ok "an md5-note tag for the quoted fixture clears the doc gate"
 else
   bad "the doc gate rejects a doc that carries the right md5-note tag"
 fi
 printf '# log\n\nbenchy md5 `%s\xe2\x80\xa6`\n' "$sup8" > "$md5tree/WORK_LOG.md"
 rm -f "$md5tree/stale.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$md5tree" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$md5tree" >/dev/null 2>&1; then
   ok "the doc gate exempts archived work logs"
 else
   bad "the doc gate flagged an archived work log"
@@ -836,15 +865,15 @@ fi
 # Fail-closed: a gate with nothing to compare against must be red, not green.
 gatedir="$TMP/gate-fallback"
 mkdir -p "$gatedir/tools" "$gatedir/docs"
-cp "$ROOT/tools/check_benchy_md5.sh" "$ROOT/tools/fixtures_lib.sh" "$gatedir/tools/"
+cp "$ROOT/tools/check_fixture_md5.sh" "$ROOT/tools/fixtures_lib.sh" "$gatedir/tools/"
 printf '# index\n\nno pins here\n' > "$gatedir/docs/README.md"
-if sh "$gatedir/tools/check_benchy_md5.sh" "$gatedir" >/dev/null 2>&1; then
+if sh "$gatedir/tools/check_fixture_md5.sh" "$gatedir" >/dev/null 2>&1; then
   bad "the doc gate passed with no manifest at all"
 else
   ok "the doc gate fails closed when tools/fixtures.md5 is missing"
 fi
 printf 'benchy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa superseded -\n' > "$gatedir/tools/fixtures.md5"
-if sh "$gatedir/tools/check_benchy_md5.sh" "$gatedir" >/dev/null 2>&1; then
+if sh "$gatedir/tools/check_fixture_md5.sh" "$gatedir" >/dev/null 2>&1; then
   bad "the doc gate passed a manifest with no current row"
 else
   ok "the doc gate fails closed when the manifest has no current pin"
@@ -854,13 +883,13 @@ fi
 tagdir="$TMP/gate-tags"
 mkdir -p "$tagdir/docs"
 printf '# cube\n\ncompatibility cube md5 `%s` unchanged\n\n<!-- md5-note: benchy -->\n' "$supcube" > "$tagdir/docs/x.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$tagdir" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$tagdir" >/dev/null 2>&1; then
   bad "a benchy tag vouched for a cube md5 quote"
 else
   ok "an md5-note tag for the wrong fixture does not clear the gate"
 fi
 printf '# cube\n\ncompatibility cube md5 `%s` unchanged\n\n<!-- md5-note: cube -->\n' "$supcube" > "$tagdir/docs/x.md"
-if sh "$ROOT/tools/check_benchy_md5.sh" "$tagdir" >/dev/null 2>&1; then
+if sh "$ROOT/tools/check_fixture_md5.sh" "$tagdir" >/dev/null 2>&1; then
   ok "an md5-note tag naming the right fixture clears the gate"
 else
   bad "the gate rejected a correctly tagged quote"
@@ -977,11 +1006,19 @@ else
 fi
 skipout=$(cd "$ROOT" && VECTRA_CLI_BIN="$TMP/no-such-vectra-cli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
 skiprc=$?
-if [ "$skiprc" -eq 0 ] && printf '%s' "$skipout" | grep -q "SKIP" &&
+if [ "$skiprc" -eq 3 ] && printf '%s' "$skipout" | grep -q "nothing was verified" &&
    printf '%s' "$skipout" | grep -qi "never builds"; then
-  ok "the fast tier skips pin verification with no release CLI (never builds)"
+  ok "a pin run with no release CLI is red, not a silent green (nothing verified)"
 else
-  bad "the fast tier did not SKIP cleanly without target/release/vectra-cli (rc=$skiprc)"
+  bad "a pin run with no release CLI did not fail closed (rc=$skiprc)"
+fi
+allowout=$(cd "$ROOT" && FIXTURES_ALLOW_PIN_SKIP=1 VECTRA_CLI_BIN="$TMP/no-such-vectra-cli" \
+  sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+allowrc=$?
+if [ "$allowrc" -eq 0 ] && printf '%s' "$allowout" | grep -q "NOT a pass"; then
+  ok "FIXTURES_ALLOW_PIN_SKIP=1 turns the skip into an explicitly flagged non-pass"
+else
+  bad "the documented skip override did not work (rc=$allowrc)"
 fi
 # A binary older than the slicer sources must never verify pins: the fast tier
 # would be measuring code that is not in the tree.
@@ -989,13 +1026,21 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   stalecli="$TMP/stale-vectra-cli"
   cp "$ROOT/target/release/vectra-cli" "$stalecli"
   touch -t 200001010000 "$stalecli"
-  staleout=$(cd "$ROOT" && VECTRA_CLI_BIN="$stalecli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  staleout=$(cd "$ROOT" && FIXTURES_ALLOW_PIN_SKIP=1 VECTRA_CLI_BIN="$stalecli" \
+    sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
   stalerc=$?
   if [ "$stalerc" -eq 0 ] && printf '%s' "$staleout" | grep -q "older than" &&
      printf '%s' "$staleout" | grep -qi "false alarm"; then
-    ok "the fast tier skips pins when the release binary predates the sources, and says why it may be a false alarm"
+    ok "a binary older than the sources is refused, and the skip says it may be a false alarm"
   else
-    bad "the fast tier verified pins with a stale binary (rc=$stalerc)"
+    bad "the fast tier did not explain why a stale binary may be a false alarm (rc=$stalerc)"
+  fi
+  strictout=$(cd "$ROOT" && VECTRA_CLI_BIN="$stalecli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  strictrc=$?
+  if [ "$strictrc" -eq 3 ]; then
+    ok "a stale binary without the opt-in fails the tier instead of skipping quietly"
+  else
+    bad "a stale binary still produced a green tier (rc=$strictrc)"
   fi
   rm -f "$stalecli"
   # A checkout or archive restore stamps every source with "now". The content
@@ -1015,11 +1060,19 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   fi
   stampver=$(cd "$ROOT" && . tools/fixtures_lib.sh && echo "$FIXTURES_STAMP_VERSION")
   printf '%s:deadbeefdeadbeefdeadbeefdeadbeef\n' "$stampver" > "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
-  mmout=$(cd "$ROOT" && VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
-  if [ $? -eq 0 ] && printf '%s' "$mmout" | grep -qi "fingerprint mismatch"; then
-    ok "a mismatched fingerprint skips the fast pins as genuinely stale"
+  mmout=$(cd "$ROOT" && FIXTURES_ALLOW_PIN_SKIP=1 VECTRA_CLI_BIN="$cfcli" \
+    sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  mmrc=$?
+  if [ "$mmrc" -eq 0 ] && printf '%s' "$mmout" | grep -qi "fingerprint mismatch"; then
+    ok "a mismatched fingerprint is reported as genuinely stale"
   else
-    bad "a mismatched source fingerprint did not skip the fast pins"
+    bad "a mismatched source fingerprint was not reported (rc=$mmrc)"
+  fi
+  mmstrict=$(cd "$ROOT" && VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  if [ "$?" -eq 3 ]; then
+    ok "a fingerprint mismatch fails the tier rather than skipping quietly"
+  else
+    bad "a fingerprint mismatch still produced a green tier"
   fi
   rm -f "$cfcli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$cfcli")"
   # A stale binary with no cargo must refuse rather than measure stale code —
@@ -1046,6 +1099,114 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
     bad "a fingerprint-mismatched binary with no cargo did not refuse (rc=$ncrc2)"
   fi
   rm -f "$nccli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$nccli")" "$TMP/nocargo.vir" "$TMP/nocargo2.vir"
+  # ---- stl identity pins ----
+  if [ -x "$ROOT/target/release/vectra-cli" ]; then
+    badstl="$TMP/stl-mismatch.md5"
+    awk -v OFS=' ' '$1 == "cube" && $3 == "current" { $6 = "00000000000000000000000000000000" } { print }' \
+      "$ROOT/tools/fixtures.md5" > "$badstl"
+    stlout=$(cd "$ROOT" && FIXTURES_MANIFEST="$badstl" sh tools/verify_fixture_pins.sh --tier fast --release-only cube 2>&1)
+    stlrc=$?
+    if [ "$stlrc" -eq 1 ] && printf '%s' "$stlout" | grep -q "the fixture file changed"; then
+      ok "a swapped fixture file is reported as the fixture changing, not the slicer"
+    else
+      bad "a wrong stl md5 did not fail the pin (rc=$stlrc)"
+    fi
+    rm -f "$badstl"
+  fi
+  mkmanifest "cube aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current - fast"
+  if FIXTURES_MANIFEST="$TMP/fixtures.md5" sh "$ROOT/tools/fixtures.sh" check 2>&1 | grep -q "current row without an stl"; then
+    ok "a current pin without an stl is a schema error (no tier could verify it)"
+  else
+    bad "a current pin without an stl passed the schema"
+  fi
+  # ---- pin keeps the row's tier and refreshes the stl identity ----
+  if [ -x "$ROOT/target/release/vectra-cli" ]; then
+    tmpman="$TMP/pin-tier.md5"
+    awk -v OFS=' ' '$1 == "cube" && $3 == "current" { $2 = "00000000000000000000000000000000" } { print }' \
+      "$ROOT/tools/fixtures.md5" > "$tmpman"
+    sh "$ROOT/tools/fixtures.sh" pin cube >/dev/null 2>&1
+    FIXTURES_MANIFEST="$tmpman" sh "$ROOT/tools/fixtures.sh" pin cube >/dev/null 2>&1
+    row=$(awk '$1 == "cube" && $3 == "current" { print $5, $6 }' "$tmpman")
+    if [ "$row" = "fast bdf88f21e0d671833ff70d805a50e88e" ]; then
+      ok "pin keeps the fixture's tier and refreshes its stl md5"
+    else
+      bad "pin lost the tier or stl identity (row: $row)"
+    fi
+    rm -f "$tmpman"
+  fi
+  # ---- one intent for pins and the served app ----
+  libintent=$(cd "$ROOT" && . tools/fixtures_lib.sh && printf '%s' "$FIXTURES_SLICE_INTENT")
+  serveintent=$(sed -n 's/^INTENT = "\(.*\)"$/\1/p' "$ROOT/tools/serve.py" | head -1)
+  if [ -n "$libintent" ] && [ "$libintent" = "$serveintent" ] &&
+     grep -q 'INTENT="$FIXTURES_SLICE_INTENT"' "$ROOT/tools/slice_fixture.sh"; then
+    ok "the slice intent has one source and tools/serve.py agrees with it"
+  else
+    bad "the slice intent drifted between slice_fixture.sh and serve.py"
+  fi
+  # ---- fast tier cost budget ----
+  if [ -x "$ROOT/target/release/vectra-cli" ]; then
+    budgetout=$(cd "$ROOT" && FIXTURES_FAST_BUDGET_MS=1 sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+    budgetrc=$?
+    if [ "$budgetrc" -eq 1 ] && printf '%s' "$budgetout" | grep -q "budget"; then
+      ok "the fast tier fails when it exceeds its cost budget"
+    else
+      bad "the fast tier ignored its cost budget (rc=$budgetrc)"
+    fi
+  fi
+  # ---- provenance next to every slice ----
+  if [ -x "$ROOT/target/release/vectra-cli" ]; then
+    provvir="$TMP/prov.vir"
+    if sh "$ROOT/tools/slice_fixture.sh" cube "$provvir" >/dev/null 2>&1 &&
+       grep -qx "vir_md5=$(md5sum < "$provvir" | cut -d' ' -f1)" "$provvir.provenance" &&
+       grep -qx "intent=$libintent" "$provvir.provenance"; then
+      ok "every slice records the fixture, intent and slicer that produced it"
+    else
+      bad "the slice provenance file is missing or disagrees with the .vir"
+    fi
+    rm -f "$provvir" "$provvir.provenance"
+  fi
+  # ---- generated tier table ----
+  gentable=$(sh "$ROOT/tools/fixtures.sh" table)
+  havetable=$(awk '/fixtures-table:start/{f=1;next}/fixtures-table:end/{f=0}f' "$ROOT/docs/README.md")
+  if [ -n "$havetable" ] && [ "$havetable" = "$gentable" ]; then
+    ok "docs/README.md carries the generated tier table verbatim"
+  else
+    bad "the tier table in docs/README.md is stale or missing"
+  fi
+  # ---- doc gate rejects an unknown 32-hex pin ----
+  typotree="$TMP/typotree"
+  mkdir -p "$typotree/docs"
+  cp "$ROOT/docs/README.md" "$typotree/docs/README.md"
+  realpin=$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_current cube)
+  printf 'The cube pin %s is quoted here, and so is the typo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab\n' "$realpin" \
+    > "$typotree/docs/typo.md"
+  ( cd "$typotree" && git init -q . && git add -A >/dev/null 2>&1 )
+  if sh "$ROOT/tools/check_fixture_md5.sh" "$typotree" >/dev/null 2>&1; then
+    bad "the doc gate accepted a 32-hex token that matches no manifest row"
+  else
+    ok "the doc gate rejects a 32-hex token that matches no manifest row (typo)"
+  fi
+  rm -rf "$typotree"
+  # ---- audit shares the doc gate's file list ----
+  if grep -q "fixtures_scan_files" "$ROOT/tools/fixtures.sh" &&
+     grep -q "fixtures_scan_files" "$ROOT/tools/check_fixture_md5.sh" &&
+     sh "$ROOT/tools/fixtures.sh" audit >/dev/null 2>&1; then
+    ok "the audit and the doc gate scan the same file list"
+  else
+    bad "the audit and the doc gate disagree about which files to scan"
+  fi
+  # ---- the renamed doc gate is the one wired into the gate ----
+  if [ -x "$ROOT/tools/check_fixture_md5.sh" ] && grep -q "check_fixture_md5.sh" "$ROOT/tools/validate.sh" &&
+     [ ! -e "$ROOT/tools/check_benchy_md5.sh" ]; then
+    ok "the doc gate is named for what it guards and is wired into validate.sh"
+  else
+    bad "the doc gate rename is incomplete"
+  fi
+  if [ -x "$ROOT/tools/fixtures.sh" ]; then
+    ok "tools/fixtures.sh is executable"
+  else
+    bad "tools/fixtures.sh is not executable"
+  fi
   # A stamp declares "built from this tree", so it must refuse a binary the
   # sources have moved past — otherwise the stamp launders an old slicer back in.
   oldcli="$TMP/stamped-old-cli"

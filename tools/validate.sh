@@ -112,19 +112,19 @@ step_claim_tests() {
   bash tools/test_claim_sh.sh
 }
 
-step_benchy_md5_docs() {
-  echo "[validate] fixture md5 doc pins (tools/check_benchy_md5.sh)"
+step_fixture_md5_docs() {
+  echo "[validate] fixture md5 doc pins (tools/check_fixture_md5.sh)"
   # Cheap doc drift gate: a non-archived doc may quote a pre-CLAIM-924 benchy
   # md5 only with the provenance note (CLAIM-965 removed eight bare ones).
-  if [ ! -f tools/check_benchy_md5.sh ]; then
+  if [ ! -f tools/check_fixture_md5.sh ]; then
     if [ "$MODE" = fast ]; then
-      echo "[validate] SKIP benchy md5 doc pins (tools/check_benchy_md5.sh missing)"
+      echo "[validate] SKIP fixture md5 doc pins (tools/check_fixture_md5.sh missing)"
       return 0
     fi
-    echo "[validate] tools/check_benchy_md5.sh missing — gate red" >&2
+    echo "[validate] tools/check_fixture_md5.sh missing — gate red" >&2
     exit 1
   fi
-  sh tools/check_benchy_md5.sh
+  sh tools/check_fixture_md5.sh
 }
 
 step_fixture_pins() {
@@ -186,7 +186,7 @@ step_viewer_tests() {
 }
 
 step_py_compile
-step_benchy_md5_docs
+step_fixture_md5_docs
 step_claim_tests
 step_viewer_tests
 

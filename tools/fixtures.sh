@@ -9,6 +9,9 @@
 #   sh tools/fixtures.sh audit                 age + remaining mentions per row
 #   sh tools/fixtures.sh pin <fixture>         slice, then rewrite the manifest
 #                                              (old current becomes superseded)
+#   sh tools/fixtures.sh stl-pin <fixture>     re-record the fixture FILE's md5
+#                                              after a deliberate model swap
+#   sh tools/fixtures.sh table                 markdown table for docs/README.md
 #   sh tools/fixtures.sh stamp [--build|--force]
 #                                              record the source fingerprint of
 #                                              the slicer binary (content, not
@@ -22,7 +25,7 @@ cd "$ROOT"
 . tools/fixtures_lib.sh
 
 usage() {
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in
@@ -51,13 +54,15 @@ case "${1:-}" in
     # tracked files still mention it, so dead superseded rows can be pruned
     # deliberately instead of accumulating as archaeology.
     printf '%-9s %-9s %-34s %-11s %s\n' FIXTURE STATUS MD5 INTRODUCED MENTIONS
+    fixtures_scan_files > "$(_fixtures_tmp)"
     fixtures_rows | while read -r fixture md5 status _stl; do
       when=$(git log -S"$md5" --format=%cs 2>/dev/null | tail -1)
       [ -n "${when:-}" ] || when=$(git log --diff-filter=A --format=%cs -- "$FIXTURES_MANIFEST" 2>/dev/null | tail -1)
       [ -n "${when:-}" ] || when='-'
-      mentions=$(grep -rl "$md5" --include='*.md' --include='*.rs' --include='*.py' --include='*.js' --include='*.json' . 2>/dev/null | grep -v '^./tools/fixtures.md5$' | wc -l | tr -d ' ')
+      mentions=$(grep -l "$md5" $(cat "$(_fixtures_tmp)") 2>/dev/null | grep -v '^tools/fixtures.md5$' | wc -l | tr -d ' ')
       printf '%-9s %-9s %-34s %-11s %s\n' "$fixture" "$status" "$md5" "$when" "$mentions"
     done
+    rm -f "$(_fixtures_tmp)"
     ;;
   pin)
     [ -n "${2:-}" ] || { usage >&2; exit 2; }
@@ -72,6 +77,9 @@ case "${1:-}" in
       echo "[fixtures] no stl for '$fixture' in tools/fixtures.md5 — add a current row first" >&2
       exit 1
     fi
+    tier=$(awk -v f="$fixture" '!/^[[:space:]]*#/ && $1 == f && $3 == "current" { print (NF >= 5 && $5 != "" ? $5 : "full"); exit }' "$FIXTURES_MANIFEST" 2>/dev/null)
+    [ -n "$tier" ] || tier=full
+    stlmd5=$(md5sum < "$stl" | cut -d' ' -f1)
     sh tools/slice_fixture.sh "$fixture" "target/$fixture.vir" >/dev/null || exit 1
     new=$(md5sum "target/$fixture.vir" | cut -d' ' -f1)
     if [ "$new" = "$old" ]; then
@@ -81,12 +89,12 @@ case "${1:-}" in
     tmp=$(mktemp)
     backup=$(mktemp)
     cp "$FIXTURES_MANIFEST" "$backup"
-    awk -v f="$fixture" -v new="$new" -v stl="$stl" -v old="$old" '
+    awk -v f="$fixture" -v new="$new" -v stl="$stl" -v old="$old" -v tier="$tier" -v stlmd5="$stlmd5" '
       BEGIN { done = 0; demoted = 0 }
       /^[[:space:]]*#/ { print; next }
       $1 == f && $3 == "current" {
-        if (!demoted && old != "") { print f, old, "superseded", "-"; demoted = 1 }
-        print f, new, "current", stl
+        if (!demoted && old != "") { print f, old, "superseded", "-", "-", "-"; demoted = 1 }
+        print f, new, "current", stl, tier, stlmd5
         done = 1
         next
       }
@@ -104,6 +112,45 @@ case "${1:-}" in
     fi
     rm -f "$backup"
     echo "[fixtures] pinned $fixture: $old -> $new (old row demoted to superseded)"
+    ;;
+  stl-pin)
+    [ -n "${2:-}" ] || { usage >&2; exit 2; }
+    fixture="$2"
+    stl=$(fixtures_stl_of "$fixture")
+    if [ -z "$stl" ] || [ "$stl" = "-" ] || [ ! -f "$stl" ]; then
+      echo "[fixtures] no usable stl for '$fixture' in tools/fixtures.md5" >&2
+      exit 1
+    fi
+    md5=$(md5sum < "$stl" | cut -d' ' -f1)
+    tmp=$(mktemp)
+    backup=$(mktemp)
+    cp "$FIXTURES_MANIFEST" "$backup"
+    awk -v f="$fixture" -v m="$md5" -v stl="$stl" '
+      /^[[:space:]]*#/ { print; next }
+      $1 == f && $3 == "current" {
+        tier = (NF >= 5 && $5 != "") ? $5 : "full"
+        print f, $2, "current", stl, tier, m
+        done = 1
+        next
+      }
+      { print }
+      END { if (!done) exit 3 }
+    ' "$FIXTURES_MANIFEST" > "$tmp" || { rm -f "$tmp" "$backup"; echo "[fixtures] no current row for '$fixture'" >&2; exit 1; }
+    mv "$tmp" "$FIXTURES_MANIFEST"
+    if ! fixtures_validate; then
+      mv "$backup" "$FIXTURES_MANIFEST"
+      echo "[fixtures] rewrite was invalid — manifest restored, stl pin NOT applied" >&2
+      exit 1
+    fi
+    rm -f "$backup"
+    echo "[fixtures] stl-pinned $fixture: $stl -> $md5 (the .vir pin still needs pin <fixture> if the slice moved)"
+    ;;
+  table)
+    # The tier table in docs/README.md is generated from here: the gate compares
+    # the block against this output, so the docs cannot disagree with the pins.
+    echo '| fixture | pin | status | tier |'
+    echo '| --- | --- | --- | --- |'
+    fixtures_rows | awk '{ printf "| %s | `%s` | %s | %s |\n", $1, $2, $3, $5 }'
     ;;
   stamp)
     # A stamp is a declaration that the binary was built from this tree, so it
