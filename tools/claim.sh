@@ -112,6 +112,22 @@ upstream_registry_ref() {
   echo "$ref"
 }
 
+# verified_registry_ref <action> — the upstream ref a CLAIM_PUSH_MODE=none
+# append may be verified against. Refuse (exit 1) when the registry cannot be
+# verified: a failed unauthenticated fetch plus no CLAIM_UPSTREAM_REF means the
+# working tree may be stale, and an entry appended to a stale registry
+# duplicates or clobbers the upstream one.
+verified_registry_ref() {
+  local action="$1" ref
+  if ! ref="$(upstream_registry_ref)"; then
+    die "refusing to $action from an unverified registry: the unauthenticated fetch failed, so CLAIM_UPSTREAM_REF must name the upstream commit you checked (e.g. FETCH_HEAD or a fetched SHA)."
+  fi
+  if ! git merge-base --is-ancestor "$ref" HEAD 2>/dev/null; then
+    info "warning: local HEAD does not contain $ref — the local registry is behind upstream; merge it before appending the $action entry"
+  fi
+  echo "$ref"
+}
+
 # fetch upstream and rebase the local branch onto it, resolving ledger-only
 # conflicts by always taking the upstream registry (the caller re-appends).
 sync_branch() {
@@ -332,15 +348,10 @@ cmd_stake() {
   sync_branch || true
   if [ "$PUSH_MODE" = none ]; then
     local upstream_ref
-    if ! upstream_ref="$(upstream_registry_ref)"; then
-      die "refusing to stake from an unverified registry: the unauthenticated fetch failed, so CLAIM_UPSTREAM_REF must name the upstream commit you checked (e.g. FETCH_HEAD or a fetched SHA)."
-    fi
+    upstream_ref="$(verified_registry_ref stake)" || exit 1
     if git show "$upstream_ref:$LEDGER_REL" 2>/dev/null | grep -Eq "^### ${id}([: .]|$)"; then
       echo "claim.sh: YIELD — $id is already staked in $upstream_ref. Prospect again; next free ID: $(next_free_id "$upstream_ref")" >&2
       exit 2
-    fi
-    if ! git merge-base --is-ancestor "$upstream_ref" HEAD 2>/dev/null; then
-      info "warning: local HEAD does not contain $upstream_ref — the local registry is behind upstream; merge it before treating this stake as current"
     fi
   fi
   if ledger_id_taken "$id"; then
@@ -402,6 +413,12 @@ cmd_record() {
 
   info "prospecting: pulling the latest registry from origin"
   sync_branch || true
+  if [ "$PUSH_MODE" = none ]; then
+    # Findings land in the local registry, so verify that registry against
+    # upstream first: an addendum appended to a stale working-tree ledger
+    # duplicates or clobbers an entry the verified registry already holds.
+    verified_registry_ref record >/dev/null || exit 1
+  fi
   if ! grep -q "^### ${id}" "$root/$LEDGER_REL"; then
     die "$id is not in the registry — stake it first (claim.sh stake)"
   fi
@@ -445,7 +462,9 @@ Usage:
   claim.sh assay  <CLAIM-ID> --note "..."     (alias)
       Same ritual for fresh findings / assay reports: fetch latest, append
       the addendum, commit, push until clean. A task is not finished until
-      this push succeeds.
+      this push succeeds. With CLAIM_PUSH_MODE=none the addendum is refused
+      unless the registry is verified (a successful fetch or
+      CLAIM_UPSTREAM_REF) — findings never land on an unverified ledger.
 
   claim.sh prospect
       Show the next free claim ID and the tail of open ground
@@ -463,9 +482,10 @@ Environment: CLAIM_SYNC_ATTEMPTS (default 20) bounds the push/rebase loop.
              CLAIM_PUSH_MODE=git|none — "none" commits the stake/record locally
              and skips the push when this host has no Git credentials (exit 4);
              sync with an authenticated transport first, then push the branch.
-             CLAIM_UPSTREAM_REF=<ref> — required for a none-mode stake when the
-             unauthenticated fetch failed: the upstream commit you verified
-             (e.g. FETCH_HEAD). The claim ID is checked against that registry.
+             CLAIM_UPSTREAM_REF=<ref> — required for a none-mode stake or
+             record when the unauthenticated fetch failed: the upstream commit
+             you verified (e.g. FETCH_HEAD). A stake checks the claim ID
+             against that registry; a record refuses to append without it.
 EOF
 }
 

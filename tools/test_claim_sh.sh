@@ -3,8 +3,8 @@
 #
 # Covers the credential-less workflow used on cloud/CI hosts:
 #   * CLAIM_PUSH_MODE=none commits the entry and exits 4 without pushing
-#   * the stale-registry guard refuses unverified stakes, rejects malformed
-#     refs, and YIELDs when the verified ref already holds the ID
+#   * the stale-registry guard refuses unverified stakes and records, rejects
+#     malformed refs, and YIELDs when the verified ref already holds the ID
 #   * prospect prints the credential-less handshake
 #   * next_free_id counts entry headings only (prose mentions do not allocate)
 #   * the default git mode still pushes to a writable remote
@@ -135,6 +135,30 @@ expect_rc 1 "$rc" "malformed CLAIM_UPSTREAM_REF is refused"
 expect_contains "$out" "is not a commit" "malformed ref is explained"
 expect_file_absent "$LEDGER" "### CLAIM-004" "malformed ref appends nothing"
 
+echo "--- guard: unverified registry refuses a record ---"
+head_before="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_claim none "" record CLAIM-002 --note "unverified findings")"; rc=$?
+expect_rc 1 "$rc" "record without CLAIM_UPSTREAM_REF is refused"
+expect_contains "$out" "unverified registry" "record refusal names the unverified registry"
+expect_contains "$out" "CLAIM_UPSTREAM_REF" "record refusal names the required variable"
+expect_file_absent "$LEDGER" "unverified findings" "refused record appends no findings"
+if [ "$(git -C "$REPO" rev-parse HEAD)" = "$head_before" ]; then
+  ok "refused record creates no commit"
+else
+  bad "refused record committed anyway"
+fi
+
+out="$(run_claim none nope record CLAIM-002 --note "malformed findings")"; rc=$?
+expect_rc 1 "$rc" "malformed CLAIM_UPSTREAM_REF refuses a record"
+expect_contains "$out" "is not a commit" "record refusal explains the malformed ref"
+expect_file_absent "$LEDGER" "malformed findings" "malformed ref appends no findings"
+
+echo "--- guard: a caller-verified ref still permits a record ---"
+verified_ref="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_claim none "$verified_ref" record CLAIM-002 --date 2026-11-16 --note "verified findings")"; rc=$?
+expect_rc 4 "$rc" "record with CLAIM_UPSTREAM_REF exits 4"
+expect_file "$LEDGER" "verified findings" "verified record appends the addendum"
+
 echo "--- guard: competitor in the verified ref yields ---"
 git -C "$REPO" checkout -q -b upstream-sim
 printf '\n### CLAIM-777: taken upstream\n**Status**: CLAIMED\n**Date**: 2026-11-15\n' >> "$LEDGER"
@@ -174,6 +198,14 @@ if [ "$(git -C "$BARE" rev-list --count main)" = 2 ]; then
   ok "git-mode stake reached the remote"
 else
   bad "git-mode stake did not reach the remote"
+fi
+
+out="$(run_claim git "" record CLAIM-005 --note "pushed findings")"; rc=$?
+expect_rc 0 "$rc" "git-mode record exits 0"
+if [ "$(git -C "$BARE" rev-list --count main)" = 3 ]; then
+  ok "git-mode record reached the remote (guard does not block git mode)"
+else
+  bad "git-mode record did not reach the remote"
 fi
 
 if [ "${CLAIM_SH_TEST_NETWORK:-0}" = 1 ]; then
