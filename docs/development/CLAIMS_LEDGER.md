@@ -2614,4 +2614,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: f76f9d8775dceb5ba7b369e18d3d3fea67f37804 (f76f9d8)
 **Verified**: true
 
+### CLAIM-973: test(fixtures): fast tier skips pin verification without a release CLI, never builds
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/verify_fixture_pins.sh,tools/validate.sh,tools/test_claim_sh.sh,docs/README.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
