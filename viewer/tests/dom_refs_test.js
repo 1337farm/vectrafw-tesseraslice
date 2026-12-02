@@ -9,17 +9,36 @@ const fs = require('fs');
 const path = require('path');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const js = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const mainJs = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+
+function collectRefs(src) {
+  const refs = new Set();
+  for (const m of src.matchAll(/getElementById\('([^']+)'\)/g)) refs.add(m[1]);
+  for (const m of src.matchAll(/querySelector(?:All)?\('#([^']+)'\)/g)) refs.add(m[1]);
+  for (const m of src.matchAll(/\$\('([^']+)'\)/g)) refs.add(m[1]);
+  return refs;
+}
+
+const mainRefs = collectRefs(mainJs);
+const refs = new Set(mainRefs);
+
+// CLAIM-955 cutover: the native entry (viewer_native.js) uses the same $()
+// id-alias, so gate it too when present. Union keeps legacy main.js coverage
+// green while covering the native entry.
+let nativeCount = 0;
+const nativePath = path.join(__dirname, '..', 'viewer_native.js');
+if (fs.existsSync(nativePath)) {
+  const nativeRefs = collectRefs(fs.readFileSync(nativePath, 'utf8'));
+  nativeCount = nativeRefs.size;
+  for (const r of nativeRefs) refs.add(r);
+}
 
 const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
-const refs = new Set();
-for (const m of js.matchAll(/getElementById\('([^']+)'\)/g)) refs.add(m[1]);
-for (const m of js.matchAll(/querySelector(?:All)?\('#([^']+)'\)/g)) refs.add(m[1]);
 
 const missing = [...refs].filter((r) => !ids.has(r));
 if (missing.length) {
-  console.error('FAIL - main.js references ids missing from index.html: ' + JSON.stringify(missing));
+  console.error('FAIL - main.js+viewer_native.js references ids missing from index.html: ' + JSON.stringify(missing));
   process.exit(1);
 }
-console.log(`ok   - all ${refs.size} DOM id refs in main.js exist in index.html (${ids.size} ids)`);
+console.log(`ok   - all ${refs.size} DOM id refs (main.js: ${mainRefs.size}, viewer_native.js: ${nativeCount}) exist in index.html (${ids.size} ids)`);
 console.log('PASS: no dangling DOM references (null-element error class blocked)');

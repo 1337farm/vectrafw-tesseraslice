@@ -437,3 +437,95 @@ pub fn viz_hud_text() -> String {
             .unwrap_or_else(|| "no gpu".into())
     })
 }
+
+/// Orbit the camera by a pixel drag delta. Thin wrapper over
+/// `VizGpu::camera_drag` (see `viz.rs`); the caller presents via `viz_render_now`.
+#[wasm_bindgen]
+pub fn viz_camera_drag(dx: f32, dy: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera_drag(dx, dy);
+        Ok(())
+    })
+}
+
+/// Zoom the camera (`delta > 0` zooms in). Thin wrapper over
+/// `VizGpu::camera_zoom`; the caller presents via `viz_render_now`.
+#[wasm_bindgen]
+pub fn viz_camera_zoom(delta: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera_zoom(delta);
+        Ok(())
+    })
+}
+
+/// Screen-space pan. Thin wrapper over `VizGpu::camera_pan`;
+/// the caller presents via `viz_render_now`.
+#[wasm_bindgen]
+pub fn viz_camera_pan(dx_px: f32, dy_px: f32, vh_px: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera_pan(dx_px, dy_px, vh_px);
+        Ok(())
+    })
+}
+
+/// Fit the orbit camera to the union bbox of the loaded models, then render.
+/// Returns `"no model"` (never throws) when nothing loadable is present.
+#[wasm_bindgen]
+pub fn viz_camera_fit() -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for m in app.models.iter().flatten() {
+            if m.layers.is_empty() {
+                continue;
+            }
+            min[0] = min[0].min(m.bbox_min[0]);
+            min[1] = min[1].min(m.bbox_min[1]);
+            max[0] = max[0].max(m.bbox_max[0]);
+            max[1] = max[1].max(m.bbox_max[1]);
+            for l in &m.layers {
+                min[2] = min[2].min(l.z);
+                max[2] = max[2].max(l.z);
+            }
+        }
+        // No finite volume (no models, or models with no segments) -> no-model string.
+        if !(min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2]) {
+            return Ok("no model".to_string());
+        }
+        app.gpu.camera_fit_to_bbox(min, max);
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+/// Single render + HUD text, so the self-written viewer can drive a camera
+/// op and present immediately without waiting for the rAF `viz_tick`.
+#[wasm_bindgen]
+pub fn viz_render_now() -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+/// Layer count of the first loaded model; 0 when no model (never throws).
+#[wasm_bindgen]
+pub fn viz_layer_count() -> u32 {
+    APP.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|app| app.models.iter().flatten().next())
+            .map(|m| m.layers.len() as u32)
+            .unwrap_or(0)
+    })
+}

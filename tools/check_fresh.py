@@ -3,7 +3,7 @@
 
 - CLI side: is target/release/vectra-cli (and target/benchy.vir) newer than
   every Rust source that feeds it (all crates EXCEPT vectra-layer-viz)?
-- Web side: are the wasm artifact + crates/vectra-layer-viz/pkg/vectra_layer_viz.js
+- Web side: are the wasm artifact + viewer/pkg/vectra_layer_viz.js
   newer than the vectra-layer-viz sources?
 
 Web edits must not mark the CLI stale (release LTO is minutes; the wasm dev
@@ -102,7 +102,7 @@ def check():
     cli_bin = os.path.join(REPO, "target", "release", "vectra-cli")
     vir_file = os.path.join(REPO, "target", "benchy.vir")
     wasm_file = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", "vectra_layer_viz.wasm")
-    pkg_js = os.path.join(REPO, "crates", WEB_CRATE, "pkg", "vectra_layer_viz.js")
+    pkg_js = os.path.join(REPO, "viewer", "pkg", "vectra_layer_viz.js")
     cli_src_path, cli_src_mtime = newest_source(cli_source_files())
     web_src_path, web_src_mtime = newest_source(web_source_files())
     try:
@@ -136,7 +136,7 @@ def check():
     elif web_src_mtime > wasm_mtime:
         web_reasons.append("web source newer than wasm: %s" % os.path.relpath(web_src_path or "?", REPO))
     if pkg_mtime == 0.0:
-        web_reasons.append("missing crates/vectra-layer-viz/pkg/vectra_layer_viz.js (run the watcher or tools/install.sh step 6 + pkg recipe)")
+        web_reasons.append("missing viewer/pkg/vectra_layer_viz.js (run the watcher or tools/install.sh step 6 + pkg recipe)")
     elif wasm_mtime > 0.0 and pkg_mtime < wasm_mtime:
         web_reasons.append("web pkg older than wasm (re-run wasm-bindgen)")
     reasons = cli_reasons + web_reasons
@@ -171,7 +171,7 @@ def main(argv):
             print("Run: python3 tools/watch_rebuild.py --once   (builds, refreshes .vir)")
             print("  or: python3 tools/watch_rebuild.py &          (watch loop, no server needed)")
             print("  web pkg: cargo build -p vectra-layer-viz --target wasm32-unknown-unknown &&")
-            print("    tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir crates/vectra-layer-viz/pkg \\")
+            print("    tools/wasm-bindgen/bin/wasm-bindgen --target web --out-dir viewer/pkg \\")
             print("      target/wasm32-unknown-unknown/debug/vectra_layer_viz.wasm")
     return 0 if fresh else 1
 

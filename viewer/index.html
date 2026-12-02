@@ -937,15 +937,10 @@
     });
   </script>
 
-  <!-- Three.js r187 vendored at viewer/vendor/ (no CDN); bundled + tree-shaken at
-       build time into viewer_bundle.js by scripts/build-viewer-bundle.sh (esbuild,
-       app-local). Render-equivalence proven pixel-identical vs the raw vendored
-       importmap path (tools/render_equiv.cjs, CLAIM-284). If the bundle is missing,
-       run: sh scripts/build-viewer-bundle.sh -->
-  <script type="module" src="./viewer_bundle.js"></script>
-  <script src="./tube_shader.js"></script>
-  <script src="./main.js?v=257" defer></script>
-  <script src="./wgpu_bridge.js" defer></script>
+  <!-- Native viewer (CLAIM-955 cutover): self-written DOM + Rust WASM renderer
+       (viewer_native.js + viewer/pkg/*). Legacy stack (generated three.js bundle,
+       tube_shader.js, main.js, wgpu_bridge.js) retained on disk, unloaded. -->
+  <script src="./viewer_native.js" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are

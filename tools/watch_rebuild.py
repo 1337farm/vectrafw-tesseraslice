@@ -11,7 +11,7 @@ window with no further edits, rebuilds whatever is stale:
   viewer is deleted — the smoke harness loads the .vir by local path).
 - Web side (crates/vectra-layer-viz/** changed): `cargo build -p vectra-layer-viz
   --target wasm32-unknown-unknown` (dev profile, seconds) + `wasm-bindgen
-  --target web` into `crates/vectra-layer-viz/pkg/`. Web edits never trigger the
+  --target web` into `viewer/pkg/`. Web edits never trigger the
   release CLI build.
 
 Freshness split lives in tools/check_fresh.py (`cli_reasons` / `web_reasons`).
@@ -98,7 +98,7 @@ def rebuild_web(dry=False):
         return False
     log("web build ok in %.0fs; running wasm-bindgen ..." % (time.time() - t0))
     wasm = os.path.join(REPO, "target", "wasm32-unknown-unknown", "debug", "vectra_layer_viz.wasm")
-    pkgdir = os.path.join(REPO, "crates", "vectra-layer-viz", "pkg")
+    pkgdir = os.path.join(REPO, "viewer", "pkg")
     res = run([wbg, "--target", "web", "--out-dir", pkgdir, wasm])
     if res.returncode != 0:
         log("wasm-bindgen FAILED (exit %d): %s" % (res.returncode, (res.stderr or "")[-1000:]))
