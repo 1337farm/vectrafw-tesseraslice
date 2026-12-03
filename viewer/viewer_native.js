@@ -160,6 +160,11 @@
     showLoading('Loading native renderer...');
     var bootFailed = function (e) {
       showLoading('Native renderer failed to load: ' + (e && e.message || e));
+      try {
+        window.__statusError = true;
+        var dot = $('paf-dot');
+        if (dot) dot.style.background = '#ff5555';
+      } catch (_) {}
       TelemetryLog('error', 'wasm boot failed: ' + (e && (e.stack || e.message) || e));
     };
     import('./pkg/vectra_layer_viz.js').then(function (mod) {
