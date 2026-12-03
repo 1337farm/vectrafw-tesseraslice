@@ -2739,4 +2739,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (b188875)
 **Verified**: true
 
+### CLAIM-983: test(gates): make claim-suite pin tests portable on BSD/macOS sed (sed -i '' + budget-aware)
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: tools/test_claim_sh.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
