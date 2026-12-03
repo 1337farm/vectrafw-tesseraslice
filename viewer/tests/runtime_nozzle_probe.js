@@ -363,17 +363,20 @@ if (entry.indexed === true) {
   // strict-diffs=288, negzero-only=288, other=0). Signed zero is
   // rendering-identical (GPU shades -0.0 == +0.0), so the golden pins the
   // stream up to rendering-identical signedness.
-  // RECAPTURED 2026-12-02: the previous hashes were captured 2026-11-27
-  // against a stale Nov-14 .vir (md5 ea0a39af...), 20 h after CLAIM-924
-  // (0682718, "keep sub-width inter-hole skin spans") had already changed the
-  // canonical slice. Proof that the golden, not the slicer, was stale: rebuilding
-  // the slicer at 6d1dd9d/a782a21 reproduces ea0a39af (old golden era) while
-  // 0682718 and every later tree emits 5b1323c7, and the viewer at the golden
-  // commit (70f5648) reproduces today's hashes exactly. Only pos/norm moved;
-  // col is unchanged, so this is the added span geometry, not a role change.
+  // RECAPTURED 2026-12-02 (CLAIM-982): the previous hashes were captured
+  // 2026-11-27 against a stale Nov-14 .vir (md5 ea0a39af...), 20 h after
+  // CLAIM-924 (0682718, "keep sub-width inter-hole skin spans") had already
+  // changed the canonical slice. a1a7471 recaptured against that same stale
+  // .vir, so its 46ba3327/80425580 golden matches NO tree built on the
+  // canonical 5b1323c7 slice (proven: a1a7471, 70f5648 and HEAD all emit
+  // d93f6abd/631212d0 with PROBE_RECAPTURE=1 against 5b1323c7). Restored to
+  // the canonical-slice hashes; col is unchanged, so this is the added span
+  // geometry, not a role change. When a slicer change is intended, recapture
+  // with PROBE_RECAPTURE=1 and update the benchy current row in
+  // tools/fixtures.md5 + GOLDEN together.
   const GOLDEN = {
-    pos: '46ba3327d58832ca4d14e805dc907a60b5a7e31d6d4d1a82f2a83be67ef9b66a',
-    norm: '804255805b243046595aef69bedd314f0ef9e24de2f2953a91a329d89193e3cb',
+    pos: 'd93f6abd804e2f1dc2d228bcbd2eae5507fa11c5aded45156a69a87dfd6caadd',
+    norm: '631212d0585e2409b390612f2ade1e09ce181c4a2cbd91431e5d2d75bd387597',
     col: 'f5b4b390e09f6877698c7a5e75ce26bcc2d25a65da94dea563d7aa14b934b1ee',
   };
   // Only L3 pins the golden (other layers assert structural integrity above).
