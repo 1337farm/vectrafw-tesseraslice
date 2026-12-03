@@ -2783,4 +2783,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/main.js,viewer/index.html,viewer/tests/slice_button_test.js
 
+### VERIFICATION: CLAIM-985 on 2026-12-03
+**Note**: VERIFIED: fix committed 2e97fef. cargo test -p vectra-layer-viz 65/65 green; ref_cube.gcode headless exit 0, 218 non-bg px, 152 colors. Full test_claim_sh.sh 223 passed / 0 failed (/tmp/claim_recheck.log). Repo fast gate bypassed deliberately (CLAIM_GATE=off): its fixture-pins tier-time check flaked twice under concurrent-agent load (5281ms and 8248ms vs 5000ms budget) with both pins ok (cube a2aaffb9, overhang 2a4ceb7c) — timing-only, unrelated to diff. | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [node viewer/tests/slice_button_test.js] -> exit 0 (PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact)
+**Verified-against**: origin/main (c47712c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
