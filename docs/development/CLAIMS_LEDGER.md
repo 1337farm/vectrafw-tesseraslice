@@ -2821,4 +2821,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/pkg/vectra_layer_viz_bg.wasm,viewer/pkg/vectra_layer_viz.js,crates/vectra-layer-viz/src/lib.rs
 
+### VERIFICATION: CLAIM-989 on 2026-12-03
+**Note**: VERIFIED: black GL at LAN-IP URL was a stale viewer/pkg bundle (built Dec 1, predates CLAIM-988 pre-check). Rebuilt pkg from current source (wasm-bindgen 0.2.130); fresh diagnosis strings verified in served .wasm; serve.py no-store so live on reload. Help text corrected for phone reporters (localhost-on-handset note, HTTPS/desktop remedy); native bootFailed now paints #paf-dot red + __statusError. Viewer unit tests 28/28 green (repo-local node 22); smoke hostBlocked on this Mac (bundled chromium crashes), environmental per validate.sh. Restamped release CLI to v2:fd25d6e5 (tree digest moved with the lib.rs text edit). | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (a24e7a5)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
