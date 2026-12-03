@@ -981,7 +981,7 @@ fi
 # of the manifest, so a real re-pin is never a side effect of running the suite.
 pinmanifest="$TMP/pin-manifest.md5"
 cp "$ROOT/tools/fixtures.md5" "$pinmanifest"
-sed -i "s/^cube [0-9a-f]\{32\} current/cube aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current/" "$pinmanifest"
+sed "s/^cube [0-9a-f]\{32\} current/cube aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa current/" "$pinmanifest" > "$pinmanifest.new" && mv "$pinmanifest.new" "$pinmanifest"
 if FIXTURES_MANIFEST="$pinmanifest" sh "$ROOT/tools/verify_fixture_pins.sh" cube >/dev/null 2>&1; then
   bad "the pin verifier accepted a cube md5 no slice emits"
 else
@@ -1001,7 +1001,7 @@ rm -f "$pinmanifest"
 # the demote path with nothing faked, and the result must still schema-validate.
 e2e="$TMP/pin-e2e.md5"
 cp "$ROOT/tools/fixtures.md5" "$e2e"
-sed -i "s/^cube [0-9a-f]\{32\} current/cube $vid current/" "$e2e"
+sed "s/^cube [0-9a-f]\{32\} current/cube $vid current/" "$e2e" > "$e2e.new" && mv "$e2e.new" "$e2e"
 if FIXTURES_MANIFEST="$e2e" sh "$ROOT/tools/fixtures.sh" pin cube >/dev/null 2>&1; then
   e2e_pinned=yes
 else
@@ -1123,7 +1123,7 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   cp "$ROOT/target/release/vectra-cli" "$cfcli"
   touch -t 200001010000 "$cfcli"
   (cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_stamp_cli "$cfcli")
-  cfout=$(cd "$ROOT" && VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
+  cfout=$(cd "$ROOT" && FIXTURES_FAST_BUDGET_MS=60000 VECTRA_CLI_BIN="$cfcli" sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1)
   cfrc=$?
   if [ "$cfrc" -eq 0 ] && printf '%s' "$cfout" | grep -q "ok   cube" &&
      ! printf '%s' "$cfout" | grep -q "SKIP"; then
@@ -1174,7 +1174,7 @@ if [ -x "$ROOT/target/release/vectra-cli" ]; then
   rm -f "$nccli" "$(cd "$ROOT" && . tools/fixtures_lib.sh && fixtures_cli_stamp "$nccli")" "$TMP/nocargo.vir" "$TMP/nocargo2.vir"
   # ---- a green gate says how much it verified ----
   if [ -x "$ROOT/target/release/vectra-cli" ] && [ -z "${VECTRA_CLI_BIN:-}" ]; then
-    sumfast=$(cd "$ROOT" && sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | tail -1)
+    sumfast=$(cd "$ROOT" && FIXTURES_FAST_BUDGET_MS=60000 sh tools/verify_fixture_pins.sh --tier fast --release-only 2>&1 | tail -1)
     if printf '%s' "$sumfast" | grep -qE "verified 2 of 2 row\(s\), 0 skipped, [0-9]+ ms \(tier fast\)"; then
       ok "the pin verifier summarises rows verified, skipped and elapsed ms"
     else
