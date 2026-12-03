@@ -2766,4 +2766,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c47712c)
 **Verified**: true
 
+### VERIFICATION: CLAIM-918 on 2026-12-03
+**Note**: Estimator half VERIFIED as staked: estimator.rs packet-derived time/filament, estimator_coverage 24 fns + lib 2, cargo test -p tessera-export estimator 26/0. Resolution half now covered: pure prusa_slicer_candidates(root, env_bin) extracted with zero behavior change; 3 unit tests pin env-first, wrapper precedence, and macOS .app branch order (2.9.7 < 3.0.0 < /Applications) that no Linux host can hit live. e2e_requirements_test candidates: 3 passed 0 failed. | Gate: [cargo test -p vectra-e2e-tests --test e2e_requirements_test candidates] -> exit 0 (test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 260 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (c47712c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
