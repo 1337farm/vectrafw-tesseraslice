@@ -2799,4 +2799,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/fixtures_lib.sh
 
+### VERIFICATION: CLAIM-987 on 2026-12-03
+**Note**: VERIFIED: fix committed f257fa3. fixtures_source_digest collapsed from one md5sum+cut fork-pair per file to a single batched pass (234 files: ~3.7s -> 0.06s, 60x; deterministic across runs, sensitive to added/removed sources, sh-compatible). Fast pins tier: 6-8s -> 427ms verified 2 of 2 rows 0 skipped, way under the default 5000ms budget (NO knob). Full test_claim_sh.sh 223 passed / 0 failed with toolchain env. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (223 passed, 0 failed)
+**Verified-against**: origin/main (b7692c7)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
