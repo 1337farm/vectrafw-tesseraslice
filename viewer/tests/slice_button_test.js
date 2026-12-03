@@ -495,5 +495,19 @@ check('applyLayerProgress on-demand rebuilds non-subdivided layer when scrubbing
 check('updatePeakSpeedHUD samples packets with step = totalP / 4000',
   /updatePeakSpeedHUD\(\)[\s\S]*Math\.max\(1,\s*Math\.floor\(totalP\s*\/\s*4000\)\)/.test(js));
 
+// Slice failure badge: red dot (not green) + fits small phones
+check('showSliceError sets __statusError and paints #paf-dot red',
+  /function showSliceError[\s\S]*?__statusError[\s\S]*?paf-dot[\s\S]*?#ff5555/.test(js));
+check('sliceAndLoad failure path calls showSliceError (no bare hideLoading restore)',
+  /catch \(err\) \{[\s\S]*?showSliceError\(err\.message\)/.test(js));
+check('badge repaint holds red while __statusError is set',
+  /if \(!window\.__statusError\)[\s\S]*?pafDot\.style\.background/.test(js));
+check('benchmark slice failure also holds the red badge',
+  /showSliceError\(err\.message\);[\s\S]*?benchmark slice failed/.test(js));
+check('next slice attempt clears the stale error badge (prepareForSlice)',
+  /function prepareForSlice[\s\S]*?__statusError = null/.test(js));
+check('small-phone media query shrinks the badge so the bar fits 390px',
+  /@media \(max-width: 480px\)[\s\S]*?#playback-active-feature[\s\S]*?width:\s*128px;/.test(html));
+
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }
 console.log('PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact');

@@ -847,6 +847,24 @@
         background: #fff;
       }
     }
+    /* Small phones (390px push-gate viewport): the fixed 172px badge +
+       buttons + slider overflow the bar, so shrink the badge and its text. */
+    @media (max-width: 480px) {
+      #playback-active-feature {
+        width: 128px;
+        min-width: 128px;
+        max-width: 128px;
+        font-size: 0.62rem;
+        padding: 2px 6px;
+        gap: 4px;
+      }
+      #paf-text {
+        width: 15ch;
+        min-width: 15ch;
+        max-width: 15ch;
+        font-size: 0.64rem;
+      }
+    }
   </style>
 
   <script>

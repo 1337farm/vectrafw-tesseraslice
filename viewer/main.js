@@ -731,13 +731,20 @@ function updateNozzleFromDrawState(state) {
   const pafText = document.getElementById('paf-text');
   const pafDot = document.getElementById('paf-dot');
   if (pafText && pafDot) {
-    if (window.__statusOverride) {
+    if (window.__statusError) {
+      // A slice failed: hold the red badge until the next slice attempt
+      // clears it (prepareForSlice) — role repaints must not mask it.
+      pafText.textContent = window.__statusOverride;
+      pafDot.style.background = '#ff5555';
+    } else if (window.__statusOverride) {
       pafText.textContent = window.__statusOverride; // e.g. "⚙ slicing…" while a slice runs
     } else {
       pafText.textContent = `${roleName}\n${spd} mm/s`; // clean line break inside the badge
     }
     updateOverflowFade(pafText);
-    pafDot.style.background = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
+    if (!window.__statusError) {
+      pafDot.style.background = (roleKey === 'travel') ? 'var(--travel, #5a657b)' : roleColorHex;
+    }
   }
 
   const hudActive = document.getElementById('hud-active-feature');
@@ -4546,6 +4553,27 @@ function hideLoading() {
   const slider = document.getElementById('layer-slider');
   if (slider) updateNozzlePosition(parseInt(slider.value) || 0, 1.0); // restore normal badge text
 }
+// Slice failure keeps a RED badge (not the normal green role dot): the
+// per-frame badge writer (updateNozzleFromDrawState) would otherwise repaint
+// the role color on the next slider/playback tick and hide the failure.
+// Cleared on the next slice attempt (prepareForSlice) so a stale error never
+// outlives a retry; the next successful update then restores the green dot.
+function showSliceError(msg) {
+  const raw = 'Slice failed\n' + (msg || 'unknown error');
+  const formatted = String(raw).split('\n').map(l => l.replace(/ /g, '\u00A0')).join('\n');
+  window.__statusOverride = formatted;
+  window.__statusError = formatted;
+  const el = document.getElementById('paf-text');
+  if (el) {
+    el.textContent = formatted;
+    updateOverflowFade(el);
+  }
+  const dot = document.getElementById('paf-dot');
+  if (dot) dot.style.background = '#ff5555';
+}
+if (typeof window !== 'undefined') {
+  window.showSliceError = showSliceError;
+}
 
 // Camera Presets
 document.getElementById('cam-iso').addEventListener('click', () => { setIsometricCamera(globalBounds.cx, globalBounds.cy, globalBounds.cz); requestRender(); });
@@ -4967,6 +4995,7 @@ if (typeof window !== 'undefined') {
 function prepareForSlice(name, estLayers, layerHeight) {
   streamState = null;
   manualLayerHold = false; // programmatic reset: restore bottom-up auto build
+  window.__statusError = null; // a retry clears the previous red failure badge
   window.__slicingActive = true;
   document.body.classList.add('slicing-active');
   const slider = document.getElementById('layer-slider');
@@ -5283,7 +5312,7 @@ async function sliceAndLoad(file) {
   } catch (err) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
-    hideLoading();
+    showSliceError(err.message); // red badge, not the normal green role dot
     const sliceDurationS = ((performance.now() - sliceStartTime) / 1000).toFixed(2);
     recordSliceDuration(sliceDurationS, 'Tessera Slicer');
     Telemetry.log('error', 'slice failed: ' + err.message);
@@ -5441,7 +5470,7 @@ async function sliceBenchmark(modelId, slicerEngine) {
   } catch (err) {
     document.body.classList.remove('slicing-active');
     window.__slicingActive = false;
-    hideLoading();
+    showSliceError(err.message); // red badge, not the normal green role dot
     Telemetry.log('error', 'benchmark slice failed: ' + err.message);
     alert('Slice failed: ' + err.message);
   }
