@@ -93,6 +93,7 @@ These are consolidated milestones, not a second claim registry. Follow the cited
 
 | Date | Milestone | State | Claim/TODO derivation |
 |---|---|---|---|
+| 2026-12-03 | Insecure-context WebGPU boot now fails loud instead of black: navigator.gpu pre-check with localhost remedy, red on-page status/HUD. | **VERIFIED** | **CLAIM-988**; commits 83efdda/0217dc1; cargo test + wasm check green, 2 new pins. |
 | 2026-12-03 | Fixture source digest collapsed from one md5sum+cut fork-pair per file to a single batched pass (234 files: 3.7s to 0.06s); fast pins tier 6-8s to 427ms vs the 5000ms budget, no knob. | **VERIFIED** | **CLAIM-987**; commits f257fa3/b7e7ef1; test_claim_sh.sh 223 passed / 0 failed with RUSTUP_HOME/CARGO_HOME env. |
 | 2026-12-03 | Native headless render fixed on Metal hosts (Metal-first adapter, M83/Z-hop parse, camera fit; ref_cube.gcode renders exit 0) and slice-failure badge holds red + fits 390px viewport. | **VERIFIED** | **CLAIM-985/986**; commits 2e97fef/6386fde + addenda 0b7dc36/a9749e0; test_claim_sh.sh 223 passed / 0 failed with RUSTUP_HOME/CARGO_HOME env. |
 | 2026-11-23 | Z-Wave observe-only continuity, schedule, transactional travel/nozzle, and shadow-horizon diagnostics landed without packet-output changes. | **VERIFIED** | **CLAIM-913**; `CLAIMS_LEDGER.md:1930-1938`; TODO [126]/[128] at `TODO_MASTER_750.md:151,153`. |
