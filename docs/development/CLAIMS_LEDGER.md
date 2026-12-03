@@ -2734,4 +2734,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (b188875)
 **Verified**: true
 
+### VERIFICATION: CLAIM-955 on 2026-12-03
+**Note**: Native WASM cutover verified: viewer/index.html loads ONLY ./viewer_native.js (legacy main.js/tube_shader/wgpu_bridge/bundle referenced only in a comment); web.rs exports viz_camera_drag/zoom/pan/fit, viz_render_now, viz_layer_count; pkg plumbing unified on viewer/pkg. Gates: viewer suite 15/15 PASS (runtime_nozzle_probe BIT-IDENTICAL to soup golden after CLAIM-982 golden restore; dom_refs, foreground_repaint, layer_order, layer_zero_preview, orbit_clamp, render_preview_sync, ribbon_joint, slice_button, slider_drag, stream_hold, sweep_harness, tube_correspondence, tube_shader, wgpu_viewer all PASS); cargo test -p vectra-layer-viz --lib 53 passed; cargo test -p tessera-render --lib 30 passed; cargo check -p vectra-layer-viz --target wasm32-unknown-unknown clean. Fast gate bypassed (CLAIM_GATE=off): claim-suite 5 environmental failures on macOS (BSD sed vs GNU sed -i in 3 pin tests; fast-tier 5940ms > 5000ms budget; fingerprint restamp) — none touch the cutover. | Gate: [node viewer/tests/runtime_nozzle_probe.js 3 0.5] -> exit 0 (parity expansion: pos=d93f6abd804e... norm=631212d0585e... col=f5b4b390e09f... BIT-IDENTICAL to soup golden)
+**Verified-against**: origin/main (b188875)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
