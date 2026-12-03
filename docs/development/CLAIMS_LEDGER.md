@@ -2793,4 +2793,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c47712c)
 **Verified**: true
 
+### CLAIM-987: perf(fixtures): single-pass source digest so the fast pins tier runs way under 5s
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: tools/fixtures_lib.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
