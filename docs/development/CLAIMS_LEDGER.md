@@ -2750,4 +2750,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (b188875)
 **Verified**: true
 
+### CLAIM-984: verify stale CLAIMED: CLAIM-917 (ledger CLI) + CLAIM-918 (estimator) — work exists, tests green, record VERIFIED
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: docs/development/CLAIMS_LEDGER.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
