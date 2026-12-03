@@ -2826,4 +2826,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (a24e7a5)
 **Verified**: true
 
+### CLAIM-990: Tappable error badge: short status in #paf-text, full error on tap
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
