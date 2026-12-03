@@ -2777,4 +2777,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/main.rs,crates/vectra-layer-viz/src/model.rs,crates/vectra-layer-viz/RECOVERY.md
 
+### CLAIM-986: fix(viewer): slice failure holds red badge + small-phone fit (showSliceError)
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/main.js,viewer/index.html,viewer/tests/slice_button_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
