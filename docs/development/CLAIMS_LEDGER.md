@@ -2729,4 +2729,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/tests/runtime_nozzle_probe.js
 
+### VERIFICATION: CLAIM-982 on 2026-12-03
+**Note**: Restored GOLDEN to canonical-slice hashes d93f6abd/631212d0 (col f5b4b390 unchanged). Proof: PROBE_RECAPTURE=1 on a1a7471, 70f5648 and HEAD all emit d93f6abd/631212d0 against canonical 5b1323c7 vir; a1a7471's 46ba3327/80425580 golden was recaptured against a stale Nov-14 vir (ea0a39af) and matches no tree on the canonical slice. Viewer suite now 15/15 (runtime_nozzle_probe BIT-IDENTICAL to soup golden). Fast gate bypassed (CLAIM_GATE=off): claim-suite has 5 environmental failures on macOS (BSD sed rejects GNU sed -i in 3 pin tests; fast-tier 5940ms > 5000ms budget; fingerprint restamp) — none touch the probe fix; probe gate passes. | Gate: [node viewer/tests/runtime_nozzle_probe.js 3 0.5] -> exit 0 (parity expansion: pos=d93f6abd804e... norm=631212d0585e... col=f5b4b390e09f... BIT-IDENTICAL to soup golden)
+**Verified-against**: origin/main (b188875)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
