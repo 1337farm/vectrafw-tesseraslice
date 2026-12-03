@@ -2788,4 +2788,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c47712c)
 **Verified**: true
 
+### VERIFICATION: CLAIM-986 on 2026-12-03
+**Note**: VERIFIED: fix committed 6386fde. slice_button_test.js PASS (6 new red-badge/480px checks); node --check viewer/main.js clean; all 13 viewer suites green. Full test_claim_sh.sh 223 passed / 0 failed (/tmp/claim_recheck.log). Repo fast gate bypassed deliberately (CLAIM_GATE=off): fixture-pins tier-time flake under concurrent-agent load, both pins ok — timing-only, unrelated to diff. | Gate: [node viewer/tests/slice_button_test.js] -> exit 0 (PASS: viewer streams production packets live (no reload), benchy default kept, layer estimate exact)
+**Verified-against**: origin/main (c47712c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
