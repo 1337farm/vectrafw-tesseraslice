@@ -93,6 +93,7 @@ These are consolidated milestones, not a second claim registry. Follow the cited
 
 | Date | Milestone | State | Claim/TODO derivation |
 |---|---|---|---|
+| 2026-12-03 | Native headless render fixed on Metal hosts (Metal-first adapter, M83/Z-hop parse, camera fit; ref_cube.gcode renders exit 0) and slice-failure badge holds red + fits 390px viewport. | **VERIFIED** | **CLAIM-985/986**; commits 2e97fef/6386fde + addenda 0b7dc36/a9749e0; test_claim_sh.sh 223 passed / 0 failed with RUSTUP_HOME/CARGO_HOME env. |
 | 2026-11-23 | Z-Wave observe-only continuity, schedule, transactional travel/nozzle, and shadow-horizon diagnostics landed without packet-output changes. | **VERIFIED** | **CLAIM-913**; `CLAIMS_LEDGER.md:1930-1938`; TODO [126]/[128] at `TODO_MASTER_750.md:151,153`. |
 | 2026-11-23 | Stale blocker/next-status hygiene landed; deck promotion correctly became an owner decision and unresolved roof/hardware items stayed open. | **VERIFIED** | **CLAIM-912**; `CLAIMS_LEDGER.md:1921-1928`. |
 | 2026-11-22 | `HalfLayerBrickPass` terminal-top execution and production routing landed byte-identically; only the non-uniform-gap feed remains as CLAIM-915. | **VERIFIED** | **CLAIM-911**; `CLAIMS_LEDGER.md:1910-1918`; TODO [127] at `TODO_MASTER_750.md:152`. |
