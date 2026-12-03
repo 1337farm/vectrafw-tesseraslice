@@ -25,6 +25,46 @@
   function hideLoading() { /* badge text restored by HUD sync below */ }
   window.showLoading = showLoading;
 
+  // --- error badge: short status in #paf-text, full text on tap (CLAIM-990).
+  // Failure call sites route through showError(short, full): the badge keeps
+  // a short label, the dot goes red, and tapping the badge toggles the full
+  // message. A later successful model load clears the error state.
+  var lastErrorShort = null, lastErrorFull = null, errorExpanded = false, errorToggleWired = false;
+  function showError(shortMsg, fullMsg) {
+    lastErrorShort = String(shortMsg || 'Error');
+    lastErrorFull = String(fullMsg || lastErrorShort);
+    errorExpanded = false;
+    var el = $('paf-text');
+    if (el) {
+      el.textContent = lastErrorShort;
+      el.style.cursor = 'pointer';
+      el.title = lastErrorFull;
+      if (!errorToggleWired) {
+        errorToggleWired = true;
+        el.addEventListener('click', function () {
+          if (!lastErrorFull) return;
+          errorExpanded = !errorExpanded;
+          el.textContent = errorExpanded ? lastErrorFull : lastErrorShort;
+        });
+      }
+    }
+    try {
+      window.__statusError = true;
+      var dot = $('paf-dot');
+      if (dot) dot.style.background = '#ff5555';
+    } catch (_) {}
+  }
+  function clearError() {
+    lastErrorShort = null; lastErrorFull = null; errorExpanded = false;
+    try {
+      window.__statusError = false;
+      var dot = $('paf-dot');
+      if (dot) dot.style.background = '#50fa7b';
+      var el = $('paf-text');
+      if (el) { el.style.cursor = ''; el.title = ''; }
+    } catch (_) {}
+  }
+
   function sliceBadgeText(name) {
     return 'slicing\n' + String(name || '').replace(/\s*\(server default\)$/i, '').replace(/\.stl$/i, '');
   }
@@ -139,6 +179,7 @@
     var pill = $('hud-file-name-pill');
     if (pill) pill.textContent = lastFileName;
     booted = true;
+    clearError();
     var n = 0;
     try { n = W.viz_layer_count(); } catch (_) {}
     maxLayer = Math.max(0, n - 1); curLayer = maxLayer; curIntra1000 = 1000;
@@ -159,12 +200,8 @@
   function boot() {
     showLoading('Loading native renderer...');
     var bootFailed = function (e) {
-      showLoading('Native renderer failed to load: ' + (e && e.message || e));
-      try {
-        window.__statusError = true;
-        var dot = $('paf-dot');
-        if (dot) dot.style.background = '#ff5555';
-      } catch (_) {}
+      showError('Renderer failed \u2014 tap for details',
+        'Native renderer failed to load: ' + (e && e.message || e));
       TelemetryLog('error', 'wasm boot failed: ' + (e && (e.stack || e.message) || e));
     };
     import('./pkg/vectra_layer_viz.js').then(function (mod) {
@@ -198,7 +235,7 @@
       loadBytesAsModel(name, r.buffer);
       TelemetryLog('info', 'native: loaded ' + name);
     }).catch(function (err) {
-      showLoading('Model fetch failed: ' + err.message);
+      showError('Model fetch failed \u2014 tap for details', 'Model fetch failed: ' + err.message);
       TelemetryLog('error', 'native autoload failed: ' + err.message);
     });
   }
@@ -277,7 +314,7 @@
       showLoading('Loading ' + f.name + '...');
       f.arrayBuffer().then(function (buf) {
         loadBytesAsModel(f.name, buf);
-      }).catch(function (err) { showLoading('Load failed: ' + err.message); });
+      }).catch(function (err) { showError('Load failed \u2014 tap for details', 'Load failed: ' + err.message); TelemetryLog('error', 'native load failed: ' + err.message); });
     });
     var bl = $('btn-load-benchy-vir');
     if (bl) bl.addEventListener('click', function () { autoload(); });
@@ -442,9 +479,8 @@
         TelemetryLog('info', 'native sliced ' + label + ' in ' + dt + 's');
       });
     }).catch(function (err) {
-      showLoading('Slice failed: ' + err.message);
+      showError('Slice failed \u2014 tap for details', 'Slice failed: ' + err.message);
       TelemetryLog('error', 'native slice failed: ' + err.message);
-      try { alert('Slice failed: ' + err.message); } catch (_) {}
     });
   }
 
