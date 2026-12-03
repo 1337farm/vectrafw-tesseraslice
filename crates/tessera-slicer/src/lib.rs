@@ -198,7 +198,7 @@ mod tests {
         );
 
         let pass = BrickStackPerimeterPass::new(0.50);
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
 
         // Even ring untouched
         assert_eq!(world.beads[&l0_outer].vertices[0].z, 0.20);

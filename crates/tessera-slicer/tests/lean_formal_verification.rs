@@ -210,7 +210,7 @@ fn test_lean_gap_l1_terminal_layer_brick_column_partition() {
                 },
             );
         }
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
 
         // Collect all odd perimeter spans
         let mut spans: Vec<(f64, f64, String)> = Vec::new();
@@ -346,7 +346,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
         },
     );
 
-    pass.run_pass(&mut world_l0);
+    pass.run_pass(&mut world_l0, 0.2);
     let sorted_l0 = world_l0.topological_sort_entities(&[r0_l0, r1_l0, r2_l0]);
     let pos_r0_l0 = sorted_l0.iter().position(|&x| x == r0_l0).unwrap();
     let pos_r1_l0 = sorted_l0.iter().position(|&x| x == r1_l0).unwrap();
@@ -423,7 +423,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
         },
     );
 
-    pass.run_pass(&mut world_l1);
+    pass.run_pass(&mut world_l1, 0.2);
     let sorted_l1 = world_l1.topological_sort_entities(&[r0_l1, r1_l1, r2_l1]);
     let pos_r0_l1 = sorted_l1.iter().position(|&x| x == r0_l1).unwrap();
     let pos_r1_l1 = sorted_l1.iter().position(|&x| x == r1_l1).unwrap();
@@ -500,7 +500,7 @@ fn test_lean_gap_l2_multi_wall_brick_dag_ordering() {
         },
     );
 
-    pass.run_pass(&mut world_term);
+    pass.run_pass(&mut world_term, 0.2);
 
     // Find the spawned straddle entity and top-cap entity
     let all_entities: Vec<_> = world_term.perimeters.keys().copied().collect();

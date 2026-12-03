@@ -137,7 +137,7 @@ fn test_brick_stacking_z_elevation_and_dag_constraints() {
     );
 
     let pass = BrickStackPerimeterPass::new(0.50);
-    pass.run_pass(&mut world);
+    pass.run_pass(&mut world, 0.2);
 
     // Test specific directive: "Test BrickStackPerimeterPass on a 3-layer straight wall and verify the middle odd-ring Z elevation is exactly 0.5 * h_layer."
     // Lower-seam straddle: the middle odd ring drops half a layer onto the

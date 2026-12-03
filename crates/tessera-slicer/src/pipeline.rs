@@ -1566,6 +1566,15 @@ pub struct TesseraStreamingPipeline {
     /// are not encoded in `.vir` packets, so this is tracked separately
     /// from the packet durations.
     pub cumulative_travel_time_s: f64,
+    /// Measured residual top gap (mm) for the current print: the unfilled
+    /// portion of the terminal-top layer cell, i.e. the whole-`h` layer grid
+    /// minus the model z-span (`total_layers*h - span`). `total_layers` is a
+    /// `ceil`, so the grid always covers the span and the gap is >= 0: `0.0`
+    /// on an exact-multiple span (historical uniform-grid cap, byte-identical)
+    /// and a sub-`h` positive residual otherwise. Set by the top-level driver
+    /// (`run_automated_slice_to_packets_with_sink`) where the model bounds are
+    /// known; `0.0` for direct per-layer callers (CLAIM-915).
+    measured_top_gap_mm: f64,
 }
 
 /// Infill and feedrate request for one layer of the streaming pipeline.
@@ -1605,6 +1614,7 @@ impl TesseraStreamingPipeline {
             last_layer_print_time_s: 0.0,
             last_layer_filament_mm: 0.0,
             cumulative_travel_time_s: 0.0,
+            measured_top_gap_mm: 0.0,
         }
     }
 
@@ -1936,7 +1946,8 @@ impl TesseraStreamingPipeline {
         self.last_zwave_safety_violations.clear();
         if self.profile.enable_brick_stacking {
             BrickStackPerimeterPass::with_layer(self.profile.brick_stagger_ratio, layer_index)
-                .run_pass(&mut self.world);
+                .with_measured_top_gap(self.measured_top_gap_mm)
+                .run_pass(&mut self.world, self.profile.layer_height_mm as f64);
         }
         ScarfJointSeamPass::with_layer(4.0, 4, 3.5, layer_index).run_pass(&mut self.world);
         let rheo = FirstLayerRheologyPass::with_layer(layer_index);
@@ -3702,8 +3713,9 @@ impl TesseraStreamingPipeline {
                 let brick_pass = BrickStackTopologyPlugin::with_layer(
                     self.profile.brick_stagger_ratio,
                     layer_index,
-                );
-                brick_pass.run_pass(&mut self.world);
+                )
+                .with_measured_top_gap(self.measured_top_gap_mm);
+                brick_pass.run_pass(&mut self.world, h_mm);
                 brick_pass.apply_radial_interlocking_keyways(&mut self.world);
             }
             self.plugin_manager.execute_stage(
@@ -4762,6 +4774,22 @@ impl TesseraStreamingPipeline {
             adaptive_layers.len() as u32
         } else {
             Self::total_layers_for_span(z_min_mm, z_max_mm, h_mm)
+        };
+        // CLAIM-915: measured residual top gap = the unfilled portion of the
+        // terminal-top layer cell. `total_layers` is a `ceil` over the span, so
+        // the whole-`h` grid always covers the model (`grid >= span`) and the
+        // gap is >= 0 by construction: `grid - span`. An exact-multiple span
+        // yields ~0 (snapped), reproducing the historical uniform-grid cap
+        // exactly; a non-multiple span yields a sub-`h` positive residual the
+        // terminal-top brick pass partially fulfills with a `0.5h` cap course
+        // iff the residual reaches half a layer (`plan_half_layer`).
+        self.measured_top_gap_mm = if self.profile.enable_adaptive_layers {
+            0.0
+        } else {
+            let span_mm = (z_max_mm - z_min_mm).max(0.0);
+            let grid_mm = (total_layers as f64) * h_mm;
+            let gap_mm = (grid_mm - span_mm).max(0.0);
+            if gap_mm < 1e-9 { 0.0 } else { gap_mm }
         };
 
         // Two-pass: first slice every plane (keeping empty planes as air) so

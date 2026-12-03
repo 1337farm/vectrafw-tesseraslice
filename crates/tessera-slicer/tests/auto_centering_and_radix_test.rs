@@ -157,7 +157,7 @@ fn test_sliding_window_scoping_guards() {
 
     // Apply BrickStack pass strictly scoped to Layer 1
     let brick_pass = BrickStackPerimeterPass::with_layer(0.50, 1);
-    brick_pass.run_pass(&mut world);
+    brick_pass.run_pass(&mut world, 0.2);
     brick_pass.apply_radial_interlocking_keyways(&mut world);
 
     // Verify: Layer 0 bead was NOT touched

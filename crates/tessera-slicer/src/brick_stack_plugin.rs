@@ -35,6 +35,13 @@ pub struct BrickStackPerimeterPass {
     pub z_stagger_ratio: f64,
     /// Optional active layer index guard to prevent re-mutating entities in the sliding window.
     pub current_layer: Option<u32>,
+    /// Measured residual top gap (mm): the unfilled portion of the terminal-top
+    /// layer cell (`total_layers*h - span`, >= 0 since the `ceil` grid covers
+    /// the span). `0.0` reproduces the historical uniform-grid cap exactly (no
+    /// half course). Only consulted on the terminal
+    /// top layer, where it lets `HalfLayerBrickPass::plan_half_layer` pour a
+    /// partial `0.5h` cap when the residual warrants it (CLAIM-915).
+    pub measured_top_gap_mm: f64,
 }
 
 /// Half-layer brick compensation executor (TODO_MASTER_750 [127]).
@@ -43,8 +50,10 @@ pub struct BrickStackPerimeterPass {
 /// by construction (`total_layers = ceil(span / h)`), so this shapes its flush
 /// cap and lower-seam-straddling course. `plan()` generalizes the same split
 /// to a measured `gap_mm` for partial-`0.5` fulfillment; the production call
-/// path keeps the uniform-grid cap until an adaptive gap measurement exists
-/// to feed it.
+/// path feeds the measured residual top gap (model span minus whole layers)
+/// into it, so a partial `0.5h` top course is planned only when the residual
+/// warrants it. An exact-multiple span (`gap≈0`) plans no half course, so the
+/// terminal-top output is identical to the historical uniform-grid cap.
 pub struct HalfLayerBrickPass {
     /// Vertical Z stagger ratio, shared with the parent brick pass.
     pub z_stagger_ratio: f64,
@@ -92,6 +101,7 @@ impl BrickStackPerimeterPass {
         Self {
             z_stagger_ratio,
             current_layer: None,
+            measured_top_gap_mm: 0.0,
         }
     }
 
@@ -99,7 +109,19 @@ impl BrickStackPerimeterPass {
         Self {
             z_stagger_ratio,
             current_layer: Some(current_layer),
+            measured_top_gap_mm: 0.0,
         }
+    }
+
+    /// Builder: attach the measured residual top gap (mm) so the terminal-top
+    /// layer can plan a partial `0.5h` cap course. `0.0` (the default) keeps
+    /// the historical uniform-grid cap byte-identical.
+    pub const fn with_measured_top_gap(
+        mut self,
+        measured_top_gap_mm: f64,
+    ) -> Self {
+        self.measured_top_gap_mm = measured_top_gap_mm;
+        self
     }
 
     /// Equal range of ring-index entries for `key`, via binary search.
@@ -131,7 +153,7 @@ impl BrickStackPerimeterPass {
     /// equivalence test): one linear scan collects targets and index
     /// entries, one stable sort orders the index exactly like the map, and
     /// binary-searched equal ranges answer the lookups.
-    pub fn run_pass(&self, world: &mut SliceWorld) {
+    pub fn run_pass(&self, world: &mut SliceWorld, layer_height_mm: f64) {
         let mut target_entities: Vec<(EntityId, PerimeterLoopComponent)> = Vec::new();
         let mut ring_entries: Vec<((u32, u32, u32), EntityId)> = Vec::new();
         for (id, meta) in &world.perimeters {
@@ -207,11 +229,32 @@ impl BrickStackPerimeterPass {
                 } else if !meta.has_upper_neighbor {
                     // Terminal top layer: the unfinished-layer compensation lives in
                     // `HalfLayerBrickPass::execute_terminal_top` (TODO_MASTER_750
-                    // [127]); this call site keeps the exact historical behavior
-                    // (unraised half-height flush cap + lower-seam-straddling
-                    // course), pinned bit-identical by the md5 gate.
+                    // [127]). With `measured_top_gap_mm == 0.0` (exact-multiple
+                    // span) this is the historical unraised half-height flush cap +
+                    // lower-seam-straddling course, pinned bit-identical by the md5
+                    // gate. When a residual top gap is measured (CLAIM-915), the
+                    // gap plan decides whether a partial `0.5h` cap is warranted:
+                    // if it is not, the flush cap is raised to the full remaining
+                    // height so the top surface still lands flush with the model.
                     let half = HalfLayerBrickPass::new(self.z_stagger_ratio);
-                    straddle_bead = Some(half.execute_terminal_top(bead));
+                    let plan = HalfLayerBrickPass::plan_half_layer(
+                        layer_height_mm,
+                        self.measured_top_gap_mm,
+                    );
+                    if plan.half_course {
+                        straddle_bead = Some(half.execute_terminal_top(bead));
+                    } else {
+                        // No partial course warranted: keep the historical flush
+                        // cap shape (straddle + half-height cap) for gap≈0, but for
+                        // a nonzero sub-half residual raise the cap to full height so
+                        // the wall reaches the model top.
+                        straddle_bead = Some(half.execute_terminal_top(bead));
+                        if self.measured_top_gap_mm > 1e-9 {
+                            for v in &mut bead.vertices {
+                                v.height_mm /= 1.0 - self.z_stagger_ratio;
+                            }
+                        }
+                    }
                 } else {
                     // Intermediate layer: drop the full-height ring by (1 - ratio) * h
                     // to straddle the LOWER seam plane ([(L-1+ratio)h, (L+ratio)h]).
@@ -438,7 +481,7 @@ mod tests {
             meta(1, 0, 1, false, false),
             bead(0.2, 0.2, "Perimeter::Inner"),
         );
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
         {
             let b = world.beads.get(&e).unwrap();
             assert_eq!(b.role_tag, "Perimeter::BrickBaseHalf");
@@ -452,7 +495,7 @@ mod tests {
             .find(|b| b.role_tag == "Perimeter::BrickTopCapHalf");
         assert!(cap.is_none());
         // Already-brick bead should be skipped on a second run
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
         let b = world.beads.get(&e).unwrap();
         assert!((b.vertices[0].height_mm - 0.10).abs() < 1e-9);
     }
@@ -466,7 +509,7 @@ mod tests {
             meta(1, 1, 1, true, true),
             bead(0.4, 0.2, "Perimeter::Inner"),
         );
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
         let b = world.beads.get(&e).unwrap();
         assert_eq!(b.role_tag, "Perimeter::BrickStaggeredFull");
         // Lower-seam straddle, same as `process_layer`: [(L-1+r)h,(L+r)h].
@@ -492,7 +535,7 @@ mod tests {
             meta(1, 0, 128, false, false),
             bead(0.2, 0.2, "Perimeter::Inner"),
         );
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
         assert_eq!(world.beads[&e_even].role_tag, "Perimeter::Outer");
         assert_eq!(world.beads[&e_high].role_tag, "Perimeter::Inner");
     }
@@ -511,7 +554,7 @@ mod tests {
             meta(1, 2, 1, true, false),
             bead(0.6, 0.2, "Perimeter::Inner"),
         );
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
         assert_eq!(world.beads[&e1].role_tag, "Perimeter::Inner");
         // Terminal top-layer odd ring: unraised half-height flush cap course
         assert_eq!(world.beads[&e2].role_tag, "Perimeter::BrickTopFlushHalf");
@@ -531,7 +574,7 @@ mod tests {
         );
         // Remove bead but keep perimeter meta
         world.beads.remove(&id);
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
         // No panic; nothing mutated
     }
 
@@ -1004,7 +1047,7 @@ mod tests {
             reference_run_pass_old(pass, &mut old_world);
         }
         reference_run_pass_old(pass, &mut old_world);
-        pass.run_pass(&mut new_world);
+        pass.run_pass(&mut new_world, 0.2);
         assert_eq!(
             world_signature(&old_world),
             world_signature(&new_world),
@@ -1013,7 +1056,7 @@ mod tests {
         // Idempotence past first touch: a second run must add nothing and
         // change nothing (tags already set), in both implementations.
         let before = world_signature(&new_world);
-        pass.run_pass(&mut new_world);
+        pass.run_pass(&mut new_world, 0.2);
         assert_eq!(world_signature(&new_world), before);
         let before_old = world_signature(&old_world);
         reference_run_pass_old(pass, &mut old_world);
@@ -1063,5 +1106,61 @@ mod tests {
         let zero = HalfLayerBrickPass::plan_half_layer(0.0, 0.4);
         assert_eq!(zero.compensated_height_mm, 0.0);
         assert!(!zero.half_course);
+    }
+
+    // CLAIM-915: the production terminal-top path must consult the measured
+    // residual gap. `gap≈0` (exact-multiple span) is byte-identical to the
+    // historical uniform-grid cap; `gap≈0.5h` pours a half cap; `gap≈0.3h`
+    // adds no half course (and the cap is raised to full height so the wall
+    // still reaches the model top).
+    fn terminal_top_cap_height(gap_mm: f64) -> (f64, f64, usize) {
+        // One odd ring on the terminal top layer (has lower, no upper).
+        let pass = BrickStackPerimeterPass::with_layer(0.5, 1)
+            .with_measured_top_gap(gap_mm);
+        let mut world = SliceWorld::new();
+        let e = world.spawn_perimeter(
+            meta(1, 1, 1, true, false),
+            bead(0.6, 0.2, "Perimeter::Inner"),
+        );
+        pass.run_pass(&mut world, 0.2);
+        let cap = world.beads.get(&e).unwrap();
+        let straddles = world
+            .beads
+            .values()
+            .filter(|b| b.role_tag == "Perimeter::BrickStaggeredFull")
+            .count();
+        (cap.vertices[0].height_mm, cap.vertices[0].z, straddles)
+    }
+
+    #[test]
+    fn terminal_top_gap_zero_is_identical_to_uniform_cap() {
+        // gap≈0: historical unraised half-height flush cap (0.5 * h = 0.1) plus
+        // exactly one lower-seam-straddling course. This is the bit-identical
+        // baseline every exact-multiple span must reproduce.
+        let (h, z, straddles) = terminal_top_cap_height(0.0);
+        assert!((h - 0.10).abs() < 1e-12, "cap height {h}");
+        assert!((z - 0.60).abs() < 1e-12, "cap z {z}");
+        assert_eq!(straddles, 1);
+    }
+
+    #[test]
+    fn terminal_top_gap_half_pours_half_course() {
+        // gap≈0.5h: the plan warrants a partial half course, so the flush cap
+        // stays half-height (0.1) and the straddle course is still emitted.
+        let (h, z, straddles) = terminal_top_cap_height(0.10);
+        assert!((h - 0.10).abs() < 1e-12, "cap height {h}");
+        assert!((z - 0.60).abs() < 1e-12, "cap z {z}");
+        assert_eq!(straddles, 1);
+    }
+
+    #[test]
+    fn terminal_top_gap_below_half_adds_no_course() {
+        // gap≈0.3h (< 0.5h): no half course is warranted, so the cap is raised
+        // to the full remaining height (h = 0.2) to reach the model top; the
+        // straddle course is unchanged.
+        let (h, z, straddles) = terminal_top_cap_height(0.06);
+        assert!((h - 0.20).abs() < 1e-12, "cap height {h}");
+        assert!((z - 0.60).abs() < 1e-12, "cap z {z}");
+        assert_eq!(straddles, 1);
     }
 }

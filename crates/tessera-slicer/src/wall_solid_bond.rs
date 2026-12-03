@@ -826,7 +826,7 @@ fn test_lean_formal_invariants_contract() {
                 },
             );
         }
-        pass.run_pass(&mut world);
+        pass.run_pass(&mut world, 0.2);
 
         let mut spans: Vec<(f64, f64)> = Vec::new();
         for (id, meta) in &world.perimeters {
@@ -929,7 +929,7 @@ fn test_lean_formal_invariants_contract() {
                 role_tag: "Perimeter::Inner",
             },
         );
-        pass.run_pass(&mut world_l0);
+        pass.run_pass(&mut world_l0, 0.2);
         let sorted_l0 = world_l0.topological_sort_entities(&[r0, r1, r2]);
         let pos_r0 = sorted_l0.iter().position(|&x| x == r0).unwrap();
         let pos_r1 = sorted_l0.iter().position(|&x| x == r1).unwrap();
@@ -1005,7 +1005,7 @@ fn test_lean_formal_invariants_contract() {
                 role_tag: "Perimeter::Outer",
             },
         );
-        pass.run_pass(&mut world_l1);
+        pass.run_pass(&mut world_l1, 0.2);
         let sorted_l1 = world_l1.topological_sort_entities(&[r0_l1, r1_l1, r2_l1]);
         let pos_r0_l1 = sorted_l1.iter().position(|&x| x == r0_l1).unwrap();
         let pos_r1_l1 = sorted_l1.iter().position(|&x| x == r1_l1).unwrap();
