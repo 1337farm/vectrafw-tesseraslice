@@ -2810,4 +2810,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/index.html
 
+### VERIFICATION: CLAIM-988 on 2026-12-03
+**Note**: VERIFIED: fix committed 83efdda. cargo test -p vectra-layer-viz green incl. 2 new webgpu_unavailable_help pins; wasm check green; boot-glue syntax verified wrapped-async. Restamped release CLI to v2:b90b5d65 (tree digest moved with the layer-viz edit; vectra-cli has no layer-viz dep, binary functionally current, same remedy as 985/986). Root cause of user black screen: Chrome at LAN-IP URL is non-secure so navigator.gpu undefined; fix pre-checks with localhost remedy + red on-page status/HUD. | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [cargo check -p vectra-layer-viz --target wasm32-unknown-unknown] -> exit 0 (    Finished `dev` profile [optimized] target(s) in 0.16s)
+**Verified-against**: origin/main (7c7e302)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
