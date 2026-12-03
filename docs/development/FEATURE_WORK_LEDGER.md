@@ -93,6 +93,7 @@ These are consolidated milestones, not a second claim registry. Follow the cited
 
 | Date | Milestone | State | Claim/TODO derivation |
 |---|---|---|---|
+| 2026-12-03 | Tappable error badge: short status label in #paf-text, full error on tap; all four native failure paths paint the dot red; slice alert() removed; error state clears on successful load. | **VERIFIED** | **CLAIM-990**; commits 374cf78/03cfb8b; error_badge_test 9/9, viewer suite 16/16. |
 | 2026-12-03 | Insecure-context diagnosis actually reaches /viewer/: rebuilt gitignored viewer/pkg from current source (Dec-1 bundle predated the pre-check); help text covers phone-on-LAN (HTTPS/desktop remedy); native boot failure paints the dot red. | **VERIFIED** | **CLAIM-989**; commits 887dc4d/b20d128; cargo test + 28 viewer tests green, pins 12/12. |
 | 2026-12-03 | Insecure-context WebGPU boot now fails loud instead of black: navigator.gpu pre-check with localhost remedy, red on-page status/HUD. | **VERIFIED** | **CLAIM-988**; commits 83efdda/0217dc1; cargo test + wasm check green, 2 new pins. |
 | 2026-12-03 | Fixture source digest collapsed from one md5sum+cut fork-pair per file to a single batched pass (234 files: 3.7s to 0.06s); fast pins tier 6-8s to 427ms vs the 5000ms budget, no knob. | **VERIFIED** | **CLAIM-987**; commits f257fa3/b7e7ef1; test_claim_sh.sh 223 passed / 0 failed with RUSTUP_HOME/CARGO_HOME env. |
