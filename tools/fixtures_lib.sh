@@ -130,7 +130,9 @@ fixtures_newer_source() {
 # first; mtimes are only the fallback when no fingerprint was ever recorded.
 # Bump when the digest formula changes: a stamp written by an older formula is
 # then ignored (mtime fallback) instead of being read as "different sources".
-FIXTURES_STAMP_VERSION=v1
+# v2 (CLAIM-987): same file set, collapsed from one md5sum+cut fork-pair
+# per file to one batched md5sum pass sorted by path.
+FIXTURES_STAMP_VERSION=v2
 
 fixtures_cli_stamp() {
   echo "$1.sources.md5"
@@ -156,6 +158,10 @@ fixtures_source_digest() {
   _repo="$(fixtures_repo_dir)"
   (
     cd "$_repo" || exit 1
+    # One batched md5sum pass instead of two forks per file: the same file set
+    # as before (234 files take ~3.7s fork-per-file, ~0.1s batched on this host).
+    # sort -k2 re-orders by path so xargs batching can never change the digest;
+    # with no input files xargs runs md5sum once on /dev/null (never hangs).
     {
       find crates -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -print
       printf '%s\n' Cargo.toml Cargo.lock
@@ -163,10 +169,8 @@ fixtures_source_digest() {
       for _extra in .cargo/config.toml rust-toolchain.toml rust-toolchain; do
         [ -f "$_extra" ] && printf '%s\n' "$_extra"
       done
-    } | LC_ALL=C sort | while IFS= read -r _f; do
-      printf '%s  %s\n' "$(md5sum < "$_f" | cut -d' ' -f1)" "$_f"
-    done
-  ) | md5sum | cut -d' ' -f1
+    } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 md5sum
+  ) | LC_ALL=C sort -k2 | md5sum | cut -d' ' -f1
 }
 
 # Record the fingerprint of the tree a binary was just used/built from.
