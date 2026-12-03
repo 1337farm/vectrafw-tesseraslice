@@ -2815,4 +2815,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (7c7e302)
 **Verified**: true
 
+### CLAIM-989: Rebuild viewer/pkg from current vectra-layer-viz so /viewer/ gets the CLAIM-988 insecure-context diagnosis
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/pkg/vectra_layer_viz_bg.wasm,viewer/pkg/vectra_layer_viz.js,crates/vectra-layer-viz/src/lib.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
