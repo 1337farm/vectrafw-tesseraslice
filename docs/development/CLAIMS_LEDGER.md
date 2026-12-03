@@ -2756,4 +2756,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: docs/development/CLAIMS_LEDGER.md
 
+### VERIFICATION: CLAIM-984 on 2026-12-03
+**Note**: Stale CLAIMED verified, no code change needed. CLAIM-917: crates/vectra-cli/src/ledger/{mod,lock,manifest,model,status,compact,report}.rs + tests/ledger_cli.rs 10 passed 0 failed (compact/restore byte-exact); wired in main.rs:851; docs/CLAIMS_CLI.md present. CLAIM-918: tessera-export estimator.rs + estimator_coverage.rs (24 test fns); cargo test -p tessera-export 64+6 passed 0 failed. Fast gate (tessera-slicer/vectra-cli/vectra-core/vectra-motion): 28 test-result ok, 0 FAILED (task-2119). | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (223 passed, 0 failed)
+**Verified-against**: origin/main (a4a0cc3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
