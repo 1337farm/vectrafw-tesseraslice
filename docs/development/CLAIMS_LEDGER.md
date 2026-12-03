@@ -2832,4 +2832,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
 
+### VERIFICATION: CLAIM-990 on 2026-12-03
+**Note**: VERIFIED: tappable error badge in viewer_native.js. showError(short, full) keeps a short label in #paf-text (badge tap toggles full text via title + click), paints #paf-dot red + __statusError on all four native failure paths (boot, autoload fetch, file load, slice; slice alert() removed), clearError() on successful model load restores green. New regression test viewer/tests/error_badge_test.js 9/9; full viewer suite 16/16 green under repo-local node 22; node --check clean. | Gate: [node viewer/tests/error_badge_test.js] -> exit 0 (PASS: tappable error badge (short label, full text on tap, red dot, cleared on load))
+**Verified-against**: origin/main (fb01065)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
