@@ -2723,4 +2723,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: bda8f17 (bda8f17)
 **Verified**: true
 
+### CLAIM-982: test(viewer): restore parity golden to the canonical-slice hashes (a1a7471 recaptured against a stale vir)
+**Status**: CLAIMED
+**Date**: 2026-12-02
+**Author**: AUTO
+**Files**: viewer/tests/runtime_nozzle_probe.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
