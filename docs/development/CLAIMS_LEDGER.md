@@ -2761,4 +2761,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (a4a0cc3)
 **Verified**: true
 
+### VERIFICATION: CLAIM-915 on 2026-12-03
+**Note**: Measured residual top gap (ceil-grid minus span, >=0; 0.0 exact) fed from the top-level driver into HalfLayerBrickPass::plan_half_layer. Residual >=0.5h keeps historical half cap+straddle; sub-half raises cap to full height; gap 0 is byte-identical (old-vs-new equivalence + 3 terminal-top tests pin 0.10/0.10/0.20 heights). Fixed sign error (span-grid was <=0, a production no-op) in review. Evidence: tessera-slicer 449 lib + 41 integration passed 0 failed; vectra-cli/core/motion 282 passed 0 failed; claim suite 223/0 (/tmp/suite_915b.log); cube (span exactly 10.0) audit_layer L0 exit 0; fast-tier pins cube+overhang ok with rebuilt release CLI (spans 10.0/12.0 exact, no manifest churn). | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (223 passed, 0 failed)
+**Verified-against**: origin/main (c47712c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
