@@ -40,6 +40,15 @@ fn err(s: impl Into<String>) -> JsValue {
     JsValue::from_str(&s.into())
 }
 
+fn page_is_secure(win: &web_sys::Window) -> bool {
+    js_sys::Reflect::get(win, &JsValue::from_str("isSecureContext"))
+        .ok()
+        .and_then(|v| v.as_bool())
+        // Unknown (old browser without the flag): do not mis-accuse the URL;
+        // the browser-support arm covers the rest.
+        .unwrap_or(true)
+}
+
 fn canvas_by_id(id: &str) -> Result<HtmlCanvasElement, JsValue> {
     let w = web_sys::window().ok_or_else(|| err("no window"))?;
     let d = w.document().ok_or_else(|| err("no document"))?;
@@ -205,6 +214,17 @@ fn hud(app: &App) -> String {
 #[wasm_bindgen]
 pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<String, JsValue> {
     let canvas = canvas_by_id(&canvas_id)?;
+    let win = web_sys::window().ok_or_else(|| err("no window"))?;
+    // Fail loud and early when the page cannot offer WebGPU at all (e.g. a
+    // LAN IP instead of localhost: non-secure contexts have no navigator.gpu
+    // and request_adapter would only answer NotFound). The page surfaces this
+    // string in the status bar and HUD instead of a black canvas (CLAIM-988).
+    let nav = win.navigator();
+    let has_gpu =
+        js_sys::Reflect::has(&nav, &JsValue::from_str("gpu")).unwrap_or(false);
+    if !has_gpu {
+        return Err(err(crate::webgpu_unavailable_help(page_is_secure(&win))));
+    }
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::BROWSER_WEBGPU;
     let instance = wgpu::Instance::new(desc);
@@ -219,7 +239,12 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             apply_limit_buckets: false,
         })
         .await
-        .map_err(|e| err(format!("adapter: {e:?}")))?;
+        .map_err(|e| {
+            err(format!(
+                "adapter: {e:?}; {}",
+                crate::webgpu_unavailable_help(true)
+            ))
+        })?;
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("layer-viz"),

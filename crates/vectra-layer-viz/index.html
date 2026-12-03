@@ -51,7 +51,18 @@
   }
   const { default: init, viz_init_gpu: init_gpu, viz_load_slot: load_slot, viz_set_layer: set_layer, viz_set_time_frac: set_time_frac, viz_set_bg: set_bg, viz_set_layout_side: set_layout_side, viz_set_playing: set_playing, viz_set_speed: set_speed, viz_resize: resize, viz_tick: tick } = wasm;
   await init();
-  const g = await init_gpu('view', canvas.width, canvas.height);
+  let g;
+  try { g = await init_gpu('view', canvas.width, canvas.height); }
+  catch (e) {
+    // Never a silent black canvas: surface the Rust-side diagnosis in the
+    // status bar and HUD (CLAIM-988: LAN-IP/non-secure-context boot failure).
+    const msg = String((e && e.message) || e);
+    status.textContent = 'gpu: UNAVAILABLE — ' + msg;
+    status.style.color = '#ff5555';
+    hud.textContent = msg;
+    hud.style.whiteSpace = 'pre-wrap';
+    throw e;
+  }
   status.textContent = 'gpu: ' + g;
   let layerMax = 0;
   const setHud = (s) => { try { const j = JSON.parse(s); if (j.hud) hud.textContent = j.hud; } catch { hud.textContent = s; } };
