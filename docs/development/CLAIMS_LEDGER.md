@@ -2745,4 +2745,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/test_claim_sh.sh
 
+### VERIFICATION: CLAIM-983 on 2026-12-03
+**Note**: 223 passed, 0 failed (was 218/5). Fixed: (a) GNU sed -i -> portable sed + mv (2 pin tests); (b) FIXTURES_FAST_BUDGET_MS=60000 on fingerprint + summary-counts tests so the ~5940ms fast tier on this host doesn't mask them; (c) portable mkdir lock fallback (61917dd) so the parallel-records-serialize test passes on macOS/BSD without flock. Suite green: /tmp/suite_lockfix2.log. Record gate run with FIXTURES_FAST_BUDGET_MS=60000: validate's fast fixture tier is 26347ms on this host (no GPU, release slices), over the 5000ms default. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (223 passed, 0 failed)
+**Verified-against**: origin/main (b188875)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
