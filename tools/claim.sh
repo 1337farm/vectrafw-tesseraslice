@@ -137,14 +137,49 @@ last_addendum_note() {
 
 # --- append machinery -----------------------------------------------------
 # acquire_lock — serialize registry appends within one clone (parallel agents
-# share the git index). Best effort: no flock on the host, no lock.
+# share the git index). Pairs with release_lock, which the caller MUST invoke
+# after the critical section (a global EXIT trap would fire in the subshell that
+# first acquires the lock and free it while the parent still holds it).
 acquire_lock() {
+  local gitdir lockdir attempts holder
+  [ "$LOCK_MODE" = off ] && return 0
+  gitdir="$(git rev-parse --git-dir)"
+  # Linux: flock on an open fd. macOS/BSD have no flock, so fall back to an
+  # atomic mkdir lock — without it parallel records race the hash chain and
+  # append_atomically rolls BOTH back (the parallel-records-serialize test).
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$gitdir/claims.lock" || die "cannot open $gitdir/claims.lock"
+    flock 9 || die "cannot lock $gitdir/claims.lock"
+    return 0
+  fi
+  lockdir="$gitdir/claims.lock.d"
+  attempts=0
+  while ! mkdir "$lockdir" 2>/dev/null; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 5000 ]; then
+      die "cannot acquire $lockdir in time (stale lock from a crashed process?)"
+    fi
+    # A crashed holder leaves the directory behind forever. Break it only when
+    # the recorded owner PID is dead (kill -0), so a live parallel append keeps
+    # its lock; a killed run's orphan is reclaimed on the next attempt.
+    if [ -f "$lockdir/pid" ]; then
+      holder="$(cat "$lockdir/pid" 2>/dev/null || true)"
+      if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+        rm -rf "$lockdir" 2>/dev/null || true
+      fi
+    fi
+    sleep 0.05
+  done
+  printf '%s\n' "$$" > "$lockdir/pid" 2>/dev/null || true
+}
+
+# release_lock — free the mkdir fallback lock (no-op under flock / LOCK_MODE=off).
+release_lock() {
   local gitdir
   [ "$LOCK_MODE" = off ] && return 0
-  command -v flock >/dev/null 2>&1 || return 0
+  command -v flock >/dev/null 2>&1 && return 0
   gitdir="$(git rev-parse --git-dir)"
-  exec 9>"$gitdir/claims.lock" || die "cannot open $gitdir/claims.lock"
-  flock 9 || die "cannot lock $gitdir/claims.lock"
+  rm -rf "$gitdir/claims.lock.d" 2>/dev/null || true
 }
 
 # append_atomically — run append_entry, then prove both stores still agree.
@@ -569,6 +604,7 @@ cmd_stake() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: stake $id — $title (CLAIMED)"
+  release_lock
   if [ "$json" = 1 ]; then json_result stake "$id" ",\"status\":\"CLAIMED\""; fi
   if [ "$PUSH_MODE" = none ]; then
     info "$id committed locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
@@ -683,6 +719,7 @@ cmd_record() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: assay $id — findings addendum"
+  release_lock
   if [ "$json" = 1 ]; then
     if [ "$pending" = 1 ]; then json_result record "$id" ',"status":"CLAIMED"'; else json_result record "$id" ',"status":"VERIFIED"'; fi
   fi
@@ -741,6 +778,7 @@ cmd_release() {
   git add -- "$root/$LEDGER_REL"
   [ -f "$root/claims/claims.jsonl" ] && git add -- "$root/claims/claims.jsonl"
   git commit -m "claim: release $id — $reason"
+  release_lock
   if [ "$json" = 1 ]; then json_result release "$id" ',"status":"SUPERSEDED"'; fi
   if [ "$PUSH_MODE" = none ]; then
     info "$id released locally — push this branch with an authenticated transport (CLAIM_PUSH_MODE=none)"
