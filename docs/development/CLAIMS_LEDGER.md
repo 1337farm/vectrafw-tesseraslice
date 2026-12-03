@@ -2771,4 +2771,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c47712c)
 **Verified**: true
 
+### CLAIM-985: fix(layer-viz): Metal-first adapter + M83/Z-hop gcode parse + camera fit (native headless render)
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/main.rs,crates/vectra-layer-viz/src/model.rs,crates/vectra-layer-viz/RECOVERY.md
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
