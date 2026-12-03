@@ -143,7 +143,9 @@ fn is_executable_file(p: &Path) -> bool {
     p.is_file()
 }
 
-/// Resolves the PrusaSlicer reference binary used by the comparison tests.
+/// Ordered PrusaSlicer binary candidate list for a workspace `root`, with an
+/// optional `PRUSA_BIN`-style override first (pure constructor: no filesystem
+/// access, so the full ordering is pinned by unit tests).
 ///
 /// Candidate order (first hit wins):
 /// 1. `$PRUSA_BIN` env override — authoritative when set;
@@ -151,19 +153,21 @@ fn is_executable_file(p: &Path) -> bool {
 ///    CARGO_MANIFEST_DIR-derived workspace root, so resolution is independent
 ///    of the test's cwd and survives `/tmp` being wiped on reboot);
 /// 3. repo-local raw deb-tree binary `tools/prusaslicer/root/usr/bin/prusa-slicer`;
-/// 4. legacy extraction `/tmp/opencode/prusa/usr/bin/prusa-slicer`.
+/// 4. legacy extraction `/tmp/opencode/prusa/usr/bin/prusa-slicer`;
+/// 5. macOS app-bundle layouts (DMG installs, both 2.x and 3.x);
+/// 6. Homebrew / system-wide installs.
 ///
-/// A candidate counts only if it is a file with an executable bit. The returned
-/// path is canonicalized (symlinks resolved). On failure every candidate tried
-/// is printed to stderr with a remediation hint, and None is returned.
-pub fn prusa_slicer_bin() -> Option<PathBuf> {
+/// The live `prusa_slicer_bin()` applies `is_executable_file` over this list
+/// and returns the first hit (canonicalized); the macOS branches (CLAIM-918)
+/// can never fire on a Linux host, which is why the ordering itself — not a
+/// live resolution — is what the tests pin.
+pub fn prusa_slicer_candidates(root: &Path, env_bin: Option<&str>) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(env_bin) = std::env::var("PRUSA_BIN") {
-        if !env_bin.is_empty() {
-            candidates.push(PathBuf::from(env_bin));
+    if let Some(bin) = env_bin {
+        if !bin.is_empty() {
+            candidates.push(PathBuf::from(bin));
         }
     }
-    let root = workspace_root();
     candidates.push(root.join("tools/prusaslicer/prusa-slicer"));
     candidates.push(root.join("tools/prusaslicer/root/usr/bin/prusa-slicer"));
     candidates.push(PathBuf::from("/tmp/opencode/prusa/usr/bin/prusa-slicer"));
@@ -178,6 +182,17 @@ pub fn prusa_slicer_bin() -> Option<PathBuf> {
     candidates.push(PathBuf::from("/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer"));
     candidates.push(PathBuf::from("/usr/local/bin/prusa-slicer"));
     candidates.push(PathBuf::from("/opt/homebrew/bin/prusa-slicer"));
+
+    candidates
+}
+
+/// First executable file in [`prusa_slicer_candidates`] (env `PRUSA_BIN`
+/// override, else workspace-rooted). The returned path is canonicalized
+/// (symlinks resolved). On failure every candidate tried is printed to
+/// stderr with a remediation hint, and None is returned.
+pub fn prusa_slicer_bin() -> Option<PathBuf> {
+    let env_bin = std::env::var("PRUSA_BIN").ok();
+    let candidates = prusa_slicer_candidates(&workspace_root(), env_bin.as_deref());
 
     let mut tried: Vec<String> = Vec::new();
     for cand in candidates {
@@ -265,5 +280,54 @@ pub fn run_bash_command(cmd: &str) -> (bool, String, String) {
             String::new(),
             format!("Failed to spawn bash: {:?}", e),
         ),
+    }
+}
+
+#[cfg(test)]
+mod prusa_slicer_candidates_tests {
+    use super::*;
+
+    fn pos(cands: &[PathBuf], needle: &str) -> usize {
+        cands
+            .iter()
+            .position(|c| c.to_string_lossy() == needle)
+            .unwrap_or_else(|| panic!("candidate missing: {needle}"))
+    }
+
+    #[test]
+    fn env_override_comes_first_and_empty_adds_nothing() {
+        let with = prusa_slicer_candidates(Path::new("/ws"), Some("/custom/bin/prusa"));
+        assert_eq!(with[0], PathBuf::from("/custom/bin/prusa"));
+        let empty = prusa_slicer_candidates(Path::new("/ws"), Some(""));
+        let none = prusa_slicer_candidates(Path::new("/ws"), None);
+        assert_eq!(empty, none);
+        assert_eq!(none.len(), 8);
+    }
+
+    #[test]
+    fn repo_wrapper_beats_system_installs() {
+        let c = prusa_slicer_candidates(Path::new("/ws"), None);
+        assert!(pos(&c, "/ws/tools/prusaslicer/prusa-slicer") < pos(&c, "/usr/local/bin/prusa-slicer"));
+        assert!(pos(&c, "/ws/tools/prusaslicer/prusa-slicer") < pos(&c, "/opt/homebrew/bin/prusa-slicer"));
+    }
+
+    #[test]
+    fn macos_app_bundle_branches_present_in_order() {
+        // CLAIM-918: these branches can never fire on a Linux host, so the
+        // ordering itself is pinned here instead of a live resolution.
+        let c = prusa_slicer_candidates(Path::new("/ws"), None);
+        let legacy = pos(&c, "/tmp/opencode/prusa/usr/bin/prusa-slicer");
+        let mac29 = pos(
+            &c,
+            "/tmp/opencode/prusa/PrusaSlicer-2.9.7.app/Contents/MacOS/PrusaSlicer",
+        );
+        let mac30 = pos(
+            &c,
+            "/tmp/opencode/prusa/PrusaSlicer-3.0.0-alpha14.app/Contents/MacOS/PrusaSlicer",
+        );
+        let apps = pos(&c, "/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer");
+        assert!(legacy < mac29, "legacy deb before macOS 2.x bundle");
+        assert!(mac29 < mac30, "2.x bundle before 3.x bundle");
+        assert!(mac30 < apps, "DMG bundles before /Applications");
     }
 }
