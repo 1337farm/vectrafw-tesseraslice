@@ -36,6 +36,21 @@ fn block_on<F: Future>(mut f: F) -> F::Output {
     }
 }
 
+/// Default render input when no positional file is given.
+/// `target/benchy.vir` under the current working directory is the normal
+/// repo-root invocation (what the legacy absolute path below resolved to on
+/// the Pi); the `/home/fff/...` absolute path is kept as a fallback so
+/// existing Pi scripts that run from elsewhere keep working. Never a bare
+/// filename that only resolves on one host.
+fn default_input() -> String {
+    let cwd_default = "target/benchy.vir";
+    if std::path::Path::new(cwd_default).is_file() {
+        cwd_default.into()
+    } else {
+        "/home/fff/vectrafw-tesseraslice/target/benchy.vir".into()
+    }
+}
+
 fn arg(name: &str, default: &str) -> String {
     let args: Vec<String> = std::env::args().collect();
     args.iter()
@@ -109,7 +124,7 @@ fn run() -> i32 {
     let f1 = positional
         .first()
         .cloned()
-        .unwrap_or_else(|| "/home/fff/vectrafw-tesseraslice/target/benchy.vir".into());
+        .unwrap_or_else(default_input);
     let f2 = positional.get(1).cloned();
     let layer_idx: usize = arg("--layer", "0").parse().unwrap_or(0);
     let t_frac: f32 = arg("--t", "0.5").parse().unwrap_or(0.5);
@@ -247,14 +262,30 @@ fn run() -> i32 {
     };
 
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::VULKAN;
+    // Vulkan-only strands macOS (no Vulkan ICD there); Metal is the native
+    // offscreen-capable backend on Apple hosts, and the render path below is
+    // already offscreen readback (no surface), so this is display-safe. Pi
+    // behavior is unchanged: Vulkan is still requested first and picked when
+    // present. Deliberately NOT Backends::all(): GL on Pi could shadow Vulkan
+    // and change behavior there.
+    desc.backends = wgpu::Backends::VULKAN | wgpu::Backends::METAL;
     let instance = wgpu::Instance::new(desc);
-    let adapter = match block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    // Hardware first, software fallback second. `force_fallback_adapter: true`
+    // alone means "fallback ONLY": on a Mac with a real Metal GPU but no
+    // software adapter that request finds nothing (observed: "metal had no
+    // fallback adapters" despite Metal 3 hardware present). Trying the
+    // hardware adapter first uses the real GPU wherever one exists (macOS
+    // Metal, Pi V3D Vulkan) and still degrades to lavapipe-style software
+    // Vulkan on headless Linux where only a fallback ICD is installed.
+    let adapter_opts = |fallback: bool| wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
-        force_fallback_adapter: true,
+        force_fallback_adapter: fallback,
         apply_limit_buckets: false,
-    })) {
+    };
+    let adapter = match block_on(instance.request_adapter(&adapter_opts(false))) {
+        Ok(a) => a,
+        Err(_) => match block_on(instance.request_adapter(&adapter_opts(true))) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("layer-viz-headless: no GPU adapter available ({e})");
@@ -265,6 +296,7 @@ fn run() -> i32 {
                 "agent next steps: (1) install a Vulkan ICD that works headless (e.g. `apt install mesa-vulkan-drivers` for lavapipe software Vulkan -- sufficient, force_fallback_adapter is already requested) and re-run; (2) or point VK_ICD_FILENAMES at an existing ICD; (3) or run on a GPU host -- the next run resumes the checkpoint automatically. Contract + live matrix: crates/vectra-layer-viz/RECOVERY.md"
             );
             return EXIT_NO_GPU;
+        }
         }
     };
     let (device, queue) = match block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -283,7 +315,32 @@ fn run() -> i32 {
     };
 
     let fmt = wgpu::TextureFormat::Rgba8Unorm;
-    let g = viz::init(device, queue, fmt);
+    let mut g = viz::init(device, queue, fmt);
+
+    // Frame the model exactly like the viewer does (`viz_camera_fit` in
+    // web.rs): the default orbit camera stares at the origin, but real
+    // toolpaths live at bed coordinates, so without this fit the headless PPM
+    // is clear-color only. Union over both models when comparing two files.
+    {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for m in std::iter::once(&m1).chain(m2.as_ref()) {
+            if m.layers.is_empty() {
+                continue;
+            }
+            min[0] = min[0].min(m.bbox_min[0]);
+            min[1] = min[1].min(m.bbox_min[1]);
+            max[0] = max[0].max(m.bbox_max[0]);
+            max[1] = max[1].max(m.bbox_max[1]);
+            for l in &m.layers {
+                min[2] = min[2].min(l.z);
+                max[2] = max[2].max(l.z);
+            }
+        }
+        if min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2] {
+            g.camera_fit_to_bbox(min, max);
+        }
+    }
 
     let (tex, view) = {
         let t = g.device.create_texture(&wgpu::TextureDescriptor {
@@ -537,4 +594,25 @@ fn run() -> i32 {
     }
     eprintln!("wrote {out} ({} bytes, {} panels)", ppm.len(), panels.len());
     0
+}
+
+#[cfg(test)]
+mod default_input_tests {
+    use super::*;
+
+    #[test]
+    fn default_is_cwd_relative_or_legacy_absolute_never_bare() {
+        // The default must resolve on any host: a CWD-relative path when the
+        // binary runs from the repo root, else the legacy Pi absolute path.
+        let d = default_input();
+        assert!(
+            d == "target/benchy.vir"
+                || d == "/home/fff/vectrafw-tesseraslice/target/benchy.vir",
+            "unexpected default: {d}"
+        );
+        assert!(
+            std::path::Path::new(&d).is_absolute() || !d.starts_with('/'),
+            "default must not be a host-specific absolute path: {d}"
+        );
+    }
 }

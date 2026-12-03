@@ -25,7 +25,7 @@ intent.
 
 ## Exit code 2 — what an agent should do
 
-`layer-viz-headless` exits **2** only when wgpu finds no Vulkan adapter. That
+`layer-viz-headless` exits **2** only when wgpu finds no Vulkan or Metal adapter (hardware first, software fallback second). That
 is an environment property, not a code defect — do not open a defect claim for
 it and do not re-run in a loop hoping it heals. The stderr message carries the
 same playbook:

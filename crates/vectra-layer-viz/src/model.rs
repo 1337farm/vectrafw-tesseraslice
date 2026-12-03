@@ -121,7 +121,23 @@ pub fn load_vir(path: &str, bytes: &[u8]) -> Result<Model, String> {
 pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
     let text = String::from_utf8_lossy(bytes).to_string();
     let (mut x, mut y, mut z, mut e, mut f) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 1500.0f32);
-    let mut abs = true;
+    // XYZ and E positioning modes are independent: G90/G91 select XYZ
+    // absolute/relative, M82/M83 select E absolute/relative (M83 "extruder
+    // relative mode" is what PrusaSlicer emits alongside G90). A single shared
+    // flag misreads every Prusa file: after M83 all of XYZ was treated as
+    // relative, so coordinates accumulated without bound (observed bbox_max X
+    // ~245959 on a 235mm-wide model) and the headless camera fit framed empty
+    // space. G90/G91 still set both (Marlin behavior) so bare G91 files keep
+    // working; M82/M83 then override E only (last writer wins per group).
+    let (mut abs_xyz, mut abs_e) = (true, true);
+    // A new layer starts only on an *extruding* move materially above the
+    // current layer. Splitting on every Z change fragments layers on Z-hop
+    // files (Prusa lifts +0.6 and drops back per travel: ref_cube.gcode went
+    // from 44 real layers to 153 slivers, most travel-only, so the preview
+    // showed clear-color). Hop travels join the current layer and render at
+    // its Z — correct for a preview. EPS sits below the finest FDM step
+    // (~0.05) and above spiral-vase per-move rise (~0.002); micro-tower
+    // spiral prints may merge — documented limitation.
     let mut cur_type = String::new();
     let mut layers: Vec<Layer> = Vec::new();
     let mut t0 = 0.0f32;
@@ -152,12 +168,22 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
             cur_type = s.trim_start_matches(";TYPE:").trim().to_string();
             continue;
         }
-        if s.starts_with("G90") || s.starts_with("M82") {
-            abs = true;
+        if s.starts_with("G90") {
+            abs_xyz = true;
+            abs_e = true;
             continue;
         }
-        if s.starts_with("G91") || s.starts_with("M83") {
-            abs = false;
+        if s.starts_with("G91") {
+            abs_xyz = false;
+            abs_e = false;
+            continue;
+        }
+        if s.starts_with("M82") {
+            abs_e = true;
+            continue;
+        }
+        if s.starts_with("M83") {
+            abs_e = false;
             continue;
         }
         if s.starts_with("G28") {
@@ -177,36 +203,48 @@ pub fn load_gcode(path: &str, bytes: &[u8]) -> Result<Model, String> {
             let (c, rest) = tok.split_at(1);
             let v: f32 = rest.parse().unwrap_or(0.0);
             match c {
-                "X" => nx = if abs { v } else { x + v },
-                "Y" => ny = if abs { v } else { y + v },
-                "Z" => nz = if abs { v } else { z + v },
-                "E" => ne = if abs { v } else { e + v },
+                "X" => nx = if abs_xyz { v } else { x + v },
+                "Y" => ny = if abs_xyz { v } else { y + v },
+                "Z" => nz = if abs_xyz { v } else { z + v },
+                "E" => ne = if abs_e { v } else { e + v },
                 "F" => nf = v,
                 _ => {}
             }
         }
         let de = ne - e;
         let dxy = ((nx - x).powi(2) + (ny - y).powi(2)).sqrt();
-        let dz = nz - z;
         let extrude = de > 1e-9 && dxy > 1e-9;
 
-        // new layer on Z change
-        if dz.abs() > 1e-6 {
-            layers.push(Layer {
-                z: nz,
-                segs: Vec::new(),
-                t0,
-            });
-            t0 += layers.last().map(|l| l.dur()).unwrap_or(0.0);
-        }
-        if layers.is_empty() {
-            layers.push(Layer {
-                z: nz,
-                segs: Vec::new(),
-                t0,
-            });
+        // Layer split: extrusion at a materially different Z (see EPS note at
+        // `abs_xyz` declaration). Travels — including Z-hop lift/drop pairs —
+        // never split; they join the current layer. A layer with no extrusion
+        // yet (staging `G0 Z40`, purge approach) adopts its first extrusion's
+        // Z instead of forking a layer per staging move.
+        const LAYER_SPLIT_EPS: f32 = 0.03;
+        if extrude && !layers.is_empty() {
+            let top_z = layers.last().unwrap().z;
+            if (nz - top_z).abs() > LAYER_SPLIT_EPS {
+                if layers.last().unwrap().segs.iter().all(|s| !s.extrude) {
+                    layers.last_mut().unwrap().z = nz;
+                } else if nz > top_z + LAYER_SPLIT_EPS {
+                    t0 += layers.last().map(|l| l.dur()).unwrap_or(0.0);
+                    layers.push(Layer {
+                        z: nz,
+                        segs: Vec::new(),
+                        t0,
+                    });
+                }
+                // Extrusion below the current Z joins it (preview-safe).
+            }
         }
         if dxy > 1e-9 || de.abs() > 1e-9 {
+            if layers.is_empty() {
+                layers.push(Layer {
+                    z: nz,
+                    segs: Vec::new(),
+                    t0,
+                });
+            }
             let speed = (nf / 60.0).max(1.0);
             let dur = ((dxy / speed).max(0.02)).max(0.02);
             let li = layers.last_mut().unwrap();
@@ -326,6 +364,88 @@ mod tests {
     }
 
     #[test]
+    fn gcode_m83_leaves_xyz_absolute_with_relative_e() {
+        // PrusaSlicer header: G90 (XYZ absolute) + M83 (E relative). The old
+        // single-flag parser treated XYZ as relative after M83, accumulating
+        // coordinates without bound (bbox_max X ~245959 on ref_cube.gcode).
+        let g = "G90\nM83\nG1 X10 Y0 E0.5\nG1 X20 Y5 E0.5\n";
+        let m = load_gcode("m83.gcode", g.as_bytes()).unwrap();
+        assert!((m.bbox_max[0] - 20.0).abs() < 1e-4, "bbox {:?}", m.bbox_max);
+        assert!((m.bbox_max[1] - 5.0).abs() < 1e-4, "bbox {:?}", m.bbox_max);
+        assert_eq!(m.layers[0].segs.len(), 2);
+        // both moves extrude relative 0.5 and count as extrusion
+        assert!(m.layers[0].segs.iter().all(|s| s.extrude));
+    }
+
+    #[test]
+    fn gcode_m82_after_m83_restores_absolute_e() {
+        let g = "G90\nM83\nG1 X10 Y0 E1.0\nM82\nG1 X20 Y0 E1.5\n";
+        let m = load_gcode("m82.gcode", g.as_bytes()).unwrap();
+        assert!((m.bbox_max[0] - 20.0).abs() < 1e-4, "bbox {:?}", m.bbox_max);
+        assert!(m.layers[0].segs.iter().all(|s| s.extrude));
+    }
+
+    #[test]
+    fn gcode_g91_stays_fully_relative() {
+        // Bare G91 (no M-codes) keeps the legacy all-relative behavior.
+        let g = "G91\nG1 X10 Y0 E0.5\nG1 X10 Y0 E0.5\n";
+        let m = load_gcode("rel.gcode", g.as_bytes()).unwrap();
+        assert!((m.bbox_max[0] - 20.0).abs() < 1e-4, "bbox {:?}", m.bbox_max);
+        assert!(m.layers[0].segs.iter().all(|s| s.extrude));
+    }
+
+    #[test]
+    fn gcode_zhop_travels_do_not_split_layers() {
+        // Prusa Z-hop: lift +0.6 / drop back around travels mid-layer. The old
+        // split-on-any-Z-change made one sliver per hop (ref_cube: 153 layers
+        // vs 44 real, most travel-only, preview blank). Hops join the layer.
+        let g = concat!(
+            "G90\nM83\n",
+            "G1 Z0.228 F720\n",
+            ";TYPE:Perimeter\n",
+            "G1 X10 Y0 E0.3\n",
+            "G1 E-0.7 F2700\n",   // retract
+            "G1 Z0.828 F720\n",    // hop lift (travel)
+            "G1 X20 Y0 F21000\n",  // hop travel
+            "G1 Z0.228 F720\n",    // hop drop (travel)
+            "G1 E0.7 F1500\n",     // unretract
+            "G1 X20 Y10 E0.3\n",
+        );
+        let m = load_gcode("hop.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers.len(), 1, "layers: {:?}", m.layers.len());
+        assert!((m.layers[0].z - 0.228).abs() < 1e-4);
+        assert_eq!(m.layers[0].segs.iter().filter(|s| s.extrude).count(), 2);
+    }
+
+    #[test]
+    fn gcode_extrusion_at_higher_z_starts_layer() {
+        let g = "G90\nM83\nG1 Z0.228\nG1 X10 Y0 E0.3\nG1 Z0.456\nG1 X20 Y0 E0.3\n";
+        let m = load_gcode("step.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers.len(), 2);
+        assert!((m.layers[1].z - 0.456).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gcode_prologue_staging_adopts_first_extrusion_z() {
+        // Start gcode stages at Z40 then purges/prints near the bed. The old
+        // code pinned layer 0 at the staging Z and never split downward.
+        let g = concat!(
+            "G90\nM83\n",
+            "G0 Z40 F10000\n",
+            "G0 X235 Z0.2 F500\n", // purge approach (travel)
+            "G1 E5 X230 Z0.2 F500\n", // purge extrusion: adopts z=0.2
+            "G1 Z0.228 F720\n",
+            "G1 X10 Y0 E0.3\n", // first-layer extrusion joins (within EPS)
+            "G1 Z0.456 F720\n",
+            "G1 X20 Y0 E0.3\n", // real step: new layer
+        );
+        let m = load_gcode("prologue.gcode", g.as_bytes()).unwrap();
+        assert_eq!(m.layers.len(), 2, "zs: {:?}", m.layers.iter().map(|l| l.z).collect::<Vec<_>>());
+        assert!((m.layers[0].z - 0.2).abs() < 1e-4);
+        assert!((m.layers[1].z - 0.456).abs() < 1e-4);
+    }
+
+    #[test]
     fn gcode_g28_resets_xy() {
         let g = "G90\nG1 X100 Y100\nG28\nG1 X5 Y5 E0.1\n";
         let m = load_gcode("g28.gcode", g.as_bytes()).unwrap();
@@ -415,12 +535,12 @@ mod tests {
 
     #[test]
     fn gcode_z_only_move_creates_layer_no_segment() {
+        // Z-only travels never split and no longer force an empty layer: with
+        // no segment pushed, no layer exists yet (the first segment — or the
+        // first extrusion's Z-adopt — creates it). Pure prologue stays empty.
         let g = "G90\nG1 Z0.2 F1500\nG1 Z0.4 F1500\n";
         let m = load_gcode("zonly.gcode", g.as_bytes()).unwrap();
-        // Z moves create layers but no segments
-        assert_eq!(m.layers.len(), 2);
-        assert!(m.layers[0].segs.is_empty());
-        assert!(m.layers[1].segs.is_empty());
+        assert!(m.layers.is_empty());
     }
 
     #[test]
@@ -468,12 +588,16 @@ mod tests {
     fn gcode_multiple_layers_z_increments() {
         let mut g = String::from("G90\n");
         let mut z = 0.2f32;
+        let mut e = 0.1f32;
         for i in 0..5 {
             // alternate X so each layer's move has non-zero length (a repeated
-            // X10 would be a zero-length move and produce no segment)
+            // X10 would be a zero-length move and produce no segment); E must
+            // rise (absolute extrusion) so each layer's move really extrudes —
+            // only extruding moves at a higher Z start a new layer.
             let x = if i % 2 == 0 { 10.0 } else { 0.0 };
-            g.push_str(&format!("G1 Z{z} F1500\nG1 X{x} Y0 E0.1 F1500\n"));
+            g.push_str(&format!("G1 Z{z} F1500\nG1 X{x} Y0 E{e} F1500\n"));
             z += 0.2;
+            e += 0.1;
         }
         let m = load_gcode("multi.gcode", g.as_bytes()).unwrap();
         assert_eq!(m.layers.len(), 5);
