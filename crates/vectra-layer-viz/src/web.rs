@@ -15,6 +15,10 @@ struct App {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
+    // CLAIM-1006: MSAA color + depth views (`None` on adapters without
+    // MULTISAMPLE_X4/X2 + RESOLVE). Re-created on every resize next to
+    // `depth`; views keep their textures alive, no per-frame allocation.
+    aa: Option<viz::AaTargets>,
     models: [Option<Model>; 2],
     layer_idx: usize,
     t_frac: f32,
@@ -227,8 +231,9 @@ fn render(app: &mut App) -> Result<(), JsValue> {
         .gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
+    let aa = app.aa.as_ref().map(|t| (&t.color, &t.depth));
     viz::encode_frame(
-        &app.gpu, &mut enc, &view, &app.depth, &panels, &bufs, &gbs, &bbs,
+        &app.gpu, &mut enc, &view, &app.depth, aa, &panels, &bufs, &gbs, &bbs,
     );
     app.gpu.queue.submit(Some(enc.finish()));
     app.gpu.queue.present(frame);
@@ -339,13 +344,19 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         view_formats: &[],
     });
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-    let gpu = viz::init(device, queue, format);
+    // CLAIM-1006: 4x MSAA when the surface format supports it (single-sample
+    // tubes were the aliasing source: thin beads + subpixel striations with
+    // no coverage resolve). Falls back to 1x on software adapters.
+    let samples = viz::pick_samples(&adapter, format);
+    let aa = viz::create_aa_targets(&device, format, config.width, config.height, samples);
+    let gpu = viz::init(device, queue, format, samples);
     APP.with(|c| {
         *c.borrow_mut() = Some(App {
             gpu,
             surface,
             config,
             depth: depth_view,
+            aa,
             models: [None, None],
             layer_idx: 0,
             t_frac: 0.0,
@@ -474,6 +485,13 @@ pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
         app.config.width = w;
         app.config.height = h;
         app.surface.configure(&app.gpu.device, &app.config);
+        app.aa = viz::create_aa_targets(
+            &app.gpu.device,
+            app.config.format,
+            w,
+            h,
+            app.gpu.samples,
+        );
         app.depth = app
             .gpu
             .device

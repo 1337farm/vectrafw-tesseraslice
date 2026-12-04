@@ -315,7 +315,11 @@ fn run() -> i32 {
     };
 
     let fmt = wgpu::TextureFormat::Rgba8Unorm;
-    let mut g = viz::init(device, queue, fmt);
+    // CLAIM-1006: same MSAA the web viewer picks (single-sample was the
+    // aliasing source); headless keeps Rgba8Unorm so PPM bytes stay
+    // comparable across runs.
+    let samples = viz::pick_samples(&adapter, fmt);
+    let mut g = viz::init(device, queue, fmt, samples);
 
     // Frame the model exactly like the viewer does (`viz_camera_fit` in
     // web.rs): the default orbit camera stares at the origin, but real
@@ -375,6 +379,9 @@ fn run() -> i32 {
         view_formats: &[],
     });
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+    // CLAIM-1006: multisampled color + depth when the adapter allows; the
+    // resolve lands in `view`, so the readback below is the AA image.
+    let aa = viz::create_aa_targets(&g.device, fmt, w, h, g.samples);
 
     let shared = m2.as_ref().map(|m| m.name == m1.name).unwrap_or(true);
     let panels: Vec<Panel> = match &m2 {
@@ -491,11 +498,13 @@ fn run() -> i32 {
     let mut enc = g
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
+    let aa_ref = aa.as_ref().map(|t| (&t.color, &t.depth));
     viz::encode_frame(
         &g,
         &mut enc,
         &view,
         &depth_view,
+        aa_ref,
         &panels,
         &panel_bufs,
         &globals_bgs,

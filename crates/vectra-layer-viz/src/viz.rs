@@ -49,6 +49,9 @@ pub struct VizGpu {
     /// Orbit camera state, shared by the wgpu viewport so the JS side can drive
     /// pan/zoom/fit without THREE.OrbitControls.
     pub camera: crate::camera::OrbitCamera,
+    /// Validated MSAA sample count the pipelines were built for (from
+    /// `RenderConfig::msaa_count`). Callers size MSAA targets from this.
+    pub samples: u32,
 }
 
 /// Tinted palette for a panel. Derivation: bead/plate rows 0..=12 scale
@@ -187,9 +190,86 @@ pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathS
     v
 }
 
-pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> VizGpu {
+pub fn pick_samples(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32 {
+    let feats = adapter.get_texture_format_features(format);
+    let flags = feats.flags;
+    let ok4 = flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
+        && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    if ok4 {
+        return 4;
+    }
+    let ok2 = flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2)
+        && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    if ok2 {
+        return 2;
+    }
+    1
+}
+
+/// Multisampled color + depth views for one frame when `samples > 1`.
+/// `TextureView` keeps its texture alive, so callers store the views and
+/// re-create them on resize (no per-frame allocation on the gesture path).
+pub struct AaTargets {
+    pub color: wgpu::TextureView,
+    pub depth: wgpu::TextureView,
+}
+
+/// (re)create the MSAA color + depth views for `w`x`h`, or `None` when
+/// `samples <= 1` (direct render, no resolve).
+pub fn create_aa_targets(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    w: u32,
+    h: u32,
+    samples: u32,
+) -> Option<AaTargets> {
+    if samples <= 1 {
+        return None;
+    }
+    let (w, h) = (w.max(1), h.max(1));
+    let color = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("aa-color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let depth = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("aa-depth"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth24Plus,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    Some(AaTargets { color, depth })
+}
+
+pub fn init(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> VizGpu {
     let cfg = RenderConfig {
-        samples: 1,
+        samples,
         hdr: false,
     };
     let (tube_pipeline, tube_bgl) = create_render_pipeline(&device, format, &cfg);
@@ -244,7 +324,11 @@ pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureForma
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: cfg.msaa_count(),
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
         multiview_mask: None,
         cache: None,
     });
@@ -284,6 +368,7 @@ pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureForma
         tube_ib,
         tube_count: tube.indices.len() as u32,
         camera,
+        samples: cfg.msaa_count(),
     }
 }
 
@@ -531,16 +616,28 @@ pub fn encode_frame(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     depth: &wgpu::TextureView,
+    // CLAIM-1006: MSAA resolve pair. `Some((aa_color, aa_depth))` renders
+    // multisampled and resolves into `target`; `None` renders direct (the
+    // old path, kept for adapters without MULTISAMPLE_X4/X2 + RESOLVE).
+    aa: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     panels: &[Panel],
     panel_bufs: &[wgpu::Buffer],
     globals_bgs: &[wgpu::BindGroup],
     bg_bgs: &[wgpu::BindGroup],
 ) {
+    let (color_view, resolve_target, depth_view): (
+        &wgpu::TextureView,
+        Option<&wgpu::TextureView>,
+        &wgpu::TextureView,
+    ) = match aa {
+        Some((c, d)) => (c, Some(target), d),
+        None => (target, None, depth),
+    };
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("layer-viz"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
+            view: color_view,
+            resolve_target,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color {
                     r: 0.02,
@@ -553,7 +650,7 @@ pub fn encode_frame(
             depth_slice: None,
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth,
+            view: depth_view,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
                 store: wgpu::StoreOp::Store,
