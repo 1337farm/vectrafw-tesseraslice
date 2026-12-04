@@ -3097,4 +3097,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
 
+### CLAIM-1016: Renderer banding: fade layer-line normal+AO when bead is subpixel (prof_fade Nyquist guard)
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: crates/tessera-render/src/slicer_pbr.wgsl,crates/tessera-render/src/lib.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
