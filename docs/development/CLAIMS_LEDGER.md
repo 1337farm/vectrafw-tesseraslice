@@ -2998,4 +2998,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render,crates/vectra-layer-viz/src
 
+### CLAIM-1007: viewer: HUD job-badge toggle dead, native owns it
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/hud_toggle_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
