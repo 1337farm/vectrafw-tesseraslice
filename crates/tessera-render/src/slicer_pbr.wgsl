@@ -127,10 +127,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the analytic tube normal with no striation perturbation (CLAIM-1004).
     let drag_axis = normalize(cross(N, T) + vec3<f32>(1e-6, 0.0, 0.0));
     let drag_u = dot(in.world_pos, drag_axis);
+    // Subpixel guard (CLAIM-1006): the octaves run at 23/mm (0.043 mm
+    // period) and 7/mm (0.143 mm) in world units, but a phone-zoom pixel
+    // footprint is ~0.17 mm — the fine octave is subpixel, so per-pixel
+    // phase jumps alias into normal sparkle (the grain/moire banding).
+    // Fade each octave out as its screen-space period approaches Nyquist:
+    // r = phase cycles per pixel = fwidth(drag_u) * freq; fade holds 1.0
+    // while the octave spans 2+ px (r <= 0.5) and falls as 0.5/r past that.
+    // Coarser context (seam AO, roughness bucket) is untouched, so zoomed
+    // prints keep their layer lines while distant beads go smooth.
+    let drag_w = fwidth(drag_u);
+    let fade1 = clamp(0.5 / max(drag_w * 23.0, 1e-4), 0.0, 1.0);
+    let fade2 = clamp(0.5 / max(drag_w * 7.0, 1e-4), 0.0, 1.0);
     let drag_ph1 = fract(drag_u * 23.0);
     let drag_ph2 = fract(drag_u * 7.0 + 0.37);
-    let drag = (abs(drag_ph1 * 2.0 - 1.0) - 0.5) * 0.7
-            + (abs(drag_ph2 * 2.0 - 1.0) - 0.5) * 0.3;
+    let drag = (abs(drag_ph1 * 2.0 - 1.0) - 0.5) * 0.7 * fade1
+            + (abs(drag_ph2 * 2.0 - 1.0) - 0.5) * 0.3 * fade2;
     let drag_gain = select(1.0, 0.0, in.line_type == 21u);
     let drag_eff = drag * drag_gain;
     N = normalize(N + drag_axis * (drag_eff * 0.06));

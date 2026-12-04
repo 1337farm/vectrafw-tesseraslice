@@ -494,6 +494,19 @@ mod tests {
             SHADER_WGSL.contains("fract(drag_u"),
             "triangle waves (precision-safe at bed coordinates)"
         );
+        // CLAIM-1006: subpixel guard — each octave fades past Nyquist.
+        assert!(
+            SHADER_WGSL.contains("let drag_w = fwidth(drag_u);"),
+            "screen-space phase rate measured"
+        );
+        assert!(
+            SHADER_WGSL.contains("clamp(0.5 / max(drag_w * 23.0, 1e-4), 0.0, 1.0)"),
+            "fine octave fades at subpixel periods"
+        );
+        assert!(
+            SHADER_WGSL.contains("clamp(0.5 / max(drag_w * 7.0, 1e-4), 0.0, 1.0)"),
+            "coarse octave fades at subpixel periods"
+        );
     }
 
     #[test]
