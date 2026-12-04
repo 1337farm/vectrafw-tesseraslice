@@ -145,10 +145,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     roughness = clamp(roughness + drag * 0.03, 0.05, 1.0);
 
     // 2b. Per-role albedo from the role palette (13 `.vir` codes + 2
-    // nozzle-furniture rows: 13 orifice, 14 reticle).
+    // nozzle-furniture rows: 13 orifice, 14 reticle) plus flat legacy-bed
+    // rows 15..=20. Derivation (CLAIM-1002): the legacy three.js bed drew
+    // 1px unlit lines — GridHelper(220,22,0x00d26a,0x1f2738) at 0..220,
+    // border 0x3d4b66, AxesHelper(30) — while the native port rendered the
+    // plate as PBR-lit tubes tinted by palette row 0 (light grey), which
+    // read as "not similar at all". Rows 15/16/17 carry the exact legacy
+    // hex (sRGB 0..1 as albedo) and 18/19/20 the RGB axes; all six bypass
+    // panel tint, seam-AO and studio lighting below (flat return).
     // WGSL forbids indexing a uniform array with a dynamic value, so each
     // role resolves through a literal index on the flat role_code.
     var role_albedo: vec3<f32>;
+    var flat_chrome = false;
     if (in.line_type == 0u) {
         role_albedo = u_globals.role_color[0].rgb;
     } else if (in.line_type == 1u) {
@@ -177,11 +185,34 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         role_albedo = u_globals.role_color[13].rgb;
     } else if (in.line_type == 14u) {
         role_albedo = u_globals.role_color[14].rgb;
+    } else if (in.line_type == 15u) {
+        role_albedo = vec3<f32>(0.1216, 0.1529, 0.2196);
+        flat_chrome = true;
+    } else if (in.line_type == 16u) {
+        role_albedo = vec3<f32>(0.2392, 0.2941, 0.4000);
+        flat_chrome = true;
+    } else if (in.line_type == 17u) {
+        role_albedo = vec3<f32>(0.0, 0.8235, 0.4157);
+        flat_chrome = true;
+    } else if (in.line_type == 18u) {
+        role_albedo = vec3<f32>(1.0, 0.0, 0.0);
+        flat_chrome = true;
+    } else if (in.line_type == 19u) {
+        role_albedo = vec3<f32>(0.0, 1.0, 0.0);
+        flat_chrome = true;
+    } else if (in.line_type == 20u) {
+        role_albedo = vec3<f32>(0.0, 0.0, 1.0);
+        flat_chrome = true;
     } else {
         role_albedo = u_globals.role_color[12].rgb;
     }
     // Global tint multiplies the role albedo (preview uploads near-white).
-    let albedo = u_globals.base_color * role_albedo;
+    // Flat bed/axes chrome skips the tint so the plate stays legacy-exact
+    // in compare view.
+    var albedo = u_globals.base_color * role_albedo;
+    if (flat_chrome) {
+        albedo = role_albedo;
+    }
 
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
     // Asymmetric by design: the deep groove sits at the layer-bottom contact
@@ -229,6 +260,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // lifted every shadow toward milk; neutral + dim keeps blacks black)
     let ambient = albedo * vec3<f32>(0.05, 0.05, 0.055) * seam_ao;
 
+    // Flat bed/axes chrome: unlit legacy line color, no AO/studio response.
+    if (flat_chrome) {
+        if (TONEMAP_DIRECT) {
+            return vec4<f32>(aces_tonemap(albedo), 1.0);
+        }
+        return vec4<f32>(albedo, 1.0);
+    }
     // Combine and output. Direct path tonemaps here; the HDR pipeline
     // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.
     let linear_color = ambient + direct_key + sss_glow + rim_light;

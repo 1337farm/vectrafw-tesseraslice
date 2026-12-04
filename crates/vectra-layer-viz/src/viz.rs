@@ -66,17 +66,17 @@ pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 15] {
 }
 
 /// Build-plate geometry (mm). Faithful port of the legacy three.js bed
-/// (CLAIM-1002): a fixed 220x220 plate at 0..220 with a 10 mm grid, a green
-/// center cross and a border frame — the adaptive bbox grid read as "not
-/// similar at all". The frame expands past 220 only when the model itself
-/// exceeds the bed (bbox ± margin union); degenerate bboxes still yield the
-/// 220 bed so the viewport never floats on void.
-/// Center lines use palette row 14 (unpickable UI furniture, same green
-/// family as the legacy 0x00d26a center + the bed reticle), so tap-to-pivot
-/// keeps ignoring the plate. Border emits first: `panel_for` promises the
-/// plate is instances[0] with line_type 0.
-/// Thin 0.6 x 0.06 mm section sits on z=0 so first-layer beads (bottom at
-/// z−0.59h ≈ −0.035 for h=0.06) rest visibly on top.
+/// (CLAIM-1002): a fixed 220x220 plate at 0..220 with a 10 mm grid (flat
+/// shader row 15 = 0x1f2738), a green center cross (row 17 = 0x00d26a),
+/// a border frame (row 16 = 0x3d4b66) and the RGB AxesHelper(30) triad
+/// (rows 18/19/20) — the PBR-lit grey-tube grid read as "not similar at
+/// all". Rows 15..=20 bypass panel tint, seam-AO and studio lighting in
+/// the shader, so the plate matches legacy 1px lines at any tint. The frame
+/// expands past 220 only when the model itself exceeds the bed (bbox union);
+/// degenerate bboxes still yield the 220 bed so the viewport never floats
+/// on void. All plate/axes rows are unpickable UI chrome (see `pick`).
+/// Border emits first: `panel_for` promises the plate is instances[0].
+/// Thin 0.25 x 0.03 mm section reads as a hairline at phone zoom.
 pub const BED_SIZE_MM: f32 = 220.0;
 pub const PLATE_MARGIN_MM: f32 = 10.0;
 pub const PLATE_SPACING_MM: f32 = 10.0;
@@ -156,29 +156,34 @@ pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathS
         b: [f32; 3],
         line_type: u32,
     ) -> tessera_render::ToolpathSegmentInstance {
-        tessera_render::ToolpathSegmentInstance::new(a, b, line_type, 0.6, 0.6, 0.06, 0.06)
+        tessera_render::ToolpathSegmentInstance::new(a, b, line_type, 0.25, 0.25, 0.03, 0.03)
     }
     let mut v = Vec::new();
-    // Border frame first (panel_for promises plate-first, line_type 0).
-    v.push(plate_tube([x0, y0, 0.0], [x1, y0, 0.0], 0));
-    v.push(plate_tube([x1, y0, 0.0], [x1, y1, 0.0], 0));
-    v.push(plate_tube([x1, y1, 0.0], [x0, y1, 0.0], 0));
-    v.push(plate_tube([x0, y1, 0.0], [x0, y0, 0.0], 0));
+    // Border frame first (panel_for promises plate-first). Legacy slate.
+    v.push(plate_tube([x0, y0, 0.0], [x1, y0, 0.0], 16));
+    v.push(plate_tube([x1, y0, 0.0], [x1, y1, 0.0], 16));
+    v.push(plate_tube([x1, y1, 0.0], [x0, y1, 0.0], 16));
+    v.push(plate_tube([x0, y1, 0.0], [x0, y0, 0.0], 16));
     // Interior grid strictly inside the frame (no duplicate tubes at the
-    // bounds); the bed-center lines go green (row 14, unpickable).
+    // bounds); the bed-center lines go legacy green (row 17).
     let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
     let mut x = x0 + PLATE_SPACING_MM;
     while x <= x1 - 1e-6 {
-        let t = if (x - cx).abs() < 1e-3 { 14 } else { 0 };
+        let t = if (x - cx).abs() < 1e-3 { 17 } else { 15 };
         v.push(plate_tube([x, y0, 0.0], [x, y1, 0.0], t));
         x += PLATE_SPACING_MM;
     }
     let mut y = y0 + PLATE_SPACING_MM;
     while y <= y1 - 1e-6 {
-        let t = if (y - cy).abs() < 1e-3 { 14 } else { 0 };
+        let t = if (y - cy).abs() < 1e-3 { 17 } else { 15 };
         v.push(plate_tube([x0, y, 0.0], [x1, y, 0.0], t));
         y += PLATE_SPACING_MM;
     }
+    // RGB axes triad at the bed origin (legacy AxesHelper(30)): X red,
+    // Y green, Z blue. Z rises so the column never z-fights the grid.
+    v.push(plate_tube([0.0, 0.0, 0.0], [30.0, 0.0, 0.0], 18));
+    v.push(plate_tube([0.0, 0.0, 0.0], [0.0, 30.0, 0.0], 19));
+    v.push(plate_tube([0.0, 0.0, 0.02], [0.0, 0.0, 30.0], 20));
     v
 }
 
@@ -400,8 +405,8 @@ pub fn panel_for(
 /// Derivation: unproject the near/far NDC corners to a world-space ray,
 /// then scan bead instances for the smallest ray distance, nearest along
 /// the ray winning. Only printed beads (line types 1..=12) are pickable —
-/// plate/travel (0), nozzle/barrel (10) and furniture (13/14) are UI chrome
-/// the legacy picker never hit either. Hit tolerance is
+/// plate/travel (0), nozzle/barrel (10), furniture (13/14) and bed/axes
+/// chrome (15..=20) are UI chrome the legacy picker never hit either. Hit tolerance is
 /// `max(0.6 mm, 0.002 * t)` with `t` the ray distance: 0.6 mm ≈ a finger
 /// tap at any zoom, 0.2% of depth beyond that like a screen-space threshold.
 /// Pinned numerically below (bead hit, furniture/plate miss, empty miss).
@@ -670,21 +675,27 @@ mod tests {
                 let extruded: Vec<_> = panel
                     .instances
                     .iter()
-                    .filter(|i| i.line_type != 10 && i.line_type != 0 && i.line_type != 13 && i.line_type != 14)
+                    .filter(|i| {
+                        i.line_type != 10
+                            && i.line_type != 0
+                            && i.line_type != 13
+                            && i.line_type != 14
+                            && !(15..=20).contains(&i.line_type)
+                    })
                     .collect();
                 let last = extruded.last().expect("no extruded instances");
                 assert!((last.end_pos[0] - tip[0]).abs() < 1e-5);
                 assert!((last.end_pos[1] - tip[1]).abs() < 1e-5);
             }
             for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
-                // line_type 0 is plate (z≈0) or travel hairlines (layer z);
+                // line_type 0 is travel hairlines at the layer z; plate and
+                // axes chrome live in rows 15..=20 (z=0, Z-axis rises to 30).
                 // beads always carry their role code 1..=12; furniture rows
                 // 13/14 are UI chrome and pass the first arm trivially.
                 assert!(
                     inst.line_type != 0
-                        || inst.start_pos[2].abs() < 0.01
                         || (inst.start_pos[2] - layer.z).abs() < 0.01,
-                    "line_type 0 outside plate/travel at t_frac {t_frac}"
+                    "line_type 0 outside travel at t_frac {t_frac}"
                 );
             }
         }
@@ -804,14 +815,18 @@ mod tests {
             &def_cam(),
         );
         // Plate bed is always emitted, even for empty layers: no beads, no
-        // nozzle (no current segment), only plate instances at z≈0 — grey
-        // grid/border (0) plus the two green center lines (14).
+        // nozzle (no current segment), only flat bed chrome — grid (15),
+        // border (16), green center (17) and RGB axes (18/19/20).
         assert!(!panel.instances.is_empty());
-        assert!(panel.instances.iter().all(|i| i.line_type == 0 || i.line_type == 14));
-        assert_eq!(panel.instances.iter().filter(|i| i.line_type == 14).count(), 2);
         assert!(panel
             .instances
             .iter()
+            .all(|i| (15..=20).contains(&i.line_type)));
+        assert_eq!(panel.instances.iter().filter(|i| i.line_type == 17).count(), 2);
+        assert!(panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type != 20)
             .all(|i| i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6));
         assert_eq!(panel.viewport, (0.0, 0.0, 800.0, 600.0));
         // bg = [0.02 + tint*bg_f, ...]
@@ -905,7 +920,13 @@ mod tests {
         let extruded: Vec<_> = panel
             .instances
             .iter()
-            .filter(|i| i.line_type != 10 && i.line_type != 0 && i.line_type != 13 && i.line_type != 14)
+            .filter(|i| {
+                i.line_type != 10
+                    && i.line_type != 0
+                    && i.line_type != 13
+                    && i.line_type != 14
+                    && !(15..=20).contains(&i.line_type)
+            })
             .collect();
         // only finished segs (none before seg 0) + nozzle
         assert!(extruded.is_empty());
@@ -935,7 +956,13 @@ mod tests {
         let extruded: Vec<_> = panel
             .instances
             .iter()
-            .filter(|i| i.line_type != 10 && i.line_type != 0 && i.line_type != 13 && i.line_type != 14)
+            .filter(|i| {
+                i.line_type != 10
+                    && i.line_type != 0
+                    && i.line_type != 13
+                    && i.line_type != 14
+                    && !(15..=20).contains(&i.line_type)
+            })
             .collect();
         assert!(!extruded.is_empty());
         // nozzle at end of last segment
@@ -1023,6 +1050,9 @@ mod tests {
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for i in &plate {
+            if i.line_type == 20 {
+                continue; // Z axis rises to z=30
+            }
             assert!(i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6);
             min_x = min_x.min(i.start_pos[0]).min(i.end_pos[0]);
             max_x = max_x.max(i.start_pos[0]).max(i.end_pos[0]);
@@ -1033,19 +1063,29 @@ mod tests {
         assert!((max_x - 220.0).abs() < 1e-4, "bed ends at x=220, got {max_x}");
         assert!((min_y - 0.0).abs() < 1e-4, "bed starts at y=0, got {min_y}");
         assert!((max_y - 220.0).abs() < 1e-4, "bed ends at y=220, got {max_y}");
-        // Green center cross (unpickable furniture row 14, like the reticle).
+        // Green center cross (flat shader row 17 = legacy 0x00d26a).
         assert!(
-            plate.iter().any(|i| i.line_type == 14
+            plate.iter().any(|i| i.line_type == 17
                 && (i.start_pos[0] - 110.0).abs() < 1e-4
                 && (i.end_pos[0] - 110.0).abs() < 1e-4),
             "vertical center line at x=110"
         );
         assert!(
-            plate.iter().any(|i| i.line_type == 14
+            plate.iter().any(|i| i.line_type == 17
                 && (i.start_pos[1] - 110.0).abs() < 1e-4
                 && (i.end_pos[1] - 110.0).abs() < 1e-4),
             "horizontal center line at y=110"
         );
+        // Border frame (flat row 16 = legacy 0x3d4b66) emits first.
+        assert_eq!(plate.first().unwrap().line_type, 16);
+        // Grid interior (flat row 15 = legacy 0x1f2738) + RGB axes (18/19/20).
+        assert!(plate.iter().any(|i| i.line_type == 15));
+        assert!(plate.iter().any(|i| i.line_type == 18
+            && (i.end_pos[0] - 30.0).abs() < 1e-4));
+        assert!(plate.iter().any(|i| i.line_type == 19
+            && (i.end_pos[1] - 30.0).abs() < 1e-4));
+        assert!(plate.iter().any(|i| i.line_type == 20
+            && (i.end_pos[2] - 30.0).abs() < 1e-4));
     }
 
     #[test]
@@ -1101,8 +1141,8 @@ mod tests {
                 && (i.end_pos[0] - 10.0).abs() < 1e-5),
             "prior-layer bead missing"
         );
-        // plate still first
-        assert_eq!(panel.instances.first().unwrap().line_type, 0);
+        // plate still first (border frame, flat row 16)
+        assert_eq!(panel.instances.first().unwrap().line_type, 16);
         // nozzle still last-ish (line_type 10 present)
         assert!(panel.instances.iter().any(|i| i.line_type == 10));
     }
@@ -1345,17 +1385,18 @@ mod tests {
         let ori: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 13).collect();
         assert_eq!(ori.len(), 1);
         assert!((ori[0].start_pos[2] - (tip[2] + 0.01)).abs() < 1e-6);
-        // reticle: 32 ring segs + crosshair on the bed under the tip (z=0.05);
-        // the bed's own green center cross (z=0) adds 2 more row-14 tubes.
+        // reticle: 32 ring segs + crosshair on the bed under the tip (z=0.05).
         let ret: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 14).collect();
         let tip_ret: Vec<_> = ret
             .iter()
             .filter(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6)
             .collect();
         assert_eq!(tip_ret.len() as u32, crate::nozzle::RETICLE_SEGS + 2);
-        let bed_cross = ret.len() - tip_ret.len();
-        assert_eq!(bed_cross, 2, "bed center cross");
         assert!(tip_ret.iter().all(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6));
+        // bed's own green center cross (z=0, flat row 17 = legacy 0x00d26a).
+        let bed_cross: Vec<_> =
+            panel.instances.iter().filter(|i| i.line_type == 17).collect();
+        assert_eq!(bed_cross.len(), 2, "bed center cross");
         let cx = (tip[0] - crate::nozzle::RETICLE_RADIUS_MM).abs();
         assert!(
             ret.iter().any(|i| (i.start_pos[0] - cx).abs() < 1e-3 || (i.end_pos[0] - cx).abs() < 1e-3),

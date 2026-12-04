@@ -638,8 +638,39 @@ mod tests {
             "no dynamic index off the interpolated input"
         );
         assert!(
-            SHADER_WGSL.contains("let albedo = u_globals.base_color * role_albedo;"),
+            SHADER_WGSL.contains("u_globals.base_color * role_albedo"),
             "base_color stays a global multiplier on the role albedo"
         );
+        assert!(
+            SHADER_WGSL.contains("if (flat_chrome)"),
+            "bed/axes chrome bypasses tint and lighting"
+        );
+    }
+
+    #[test]
+    fn plate_flat_chrome_rows_match_legacy_hex() {
+        // Legacy three.js bed, pinned numerically (CLAIM-1002):
+        // GridHelper(220,22,0x00d26a,0x1f2738), border 0x3d4b66.
+        // sRGB 0..1 fractions as written in the shader's flat branches.
+        for hex in [
+            // 0x1f2738 grid
+            "vec3<f32>(0.1216, 0.1529, 0.2196)",
+            // 0x3d4b66 border
+            "vec3<f32>(0.2392, 0.2941, 0.4000)",
+            // 0x00d26a center
+            "vec3<f32>(0.0, 0.8235, 0.4157)",
+        ] {
+            assert!(SHADER_WGSL.contains(hex), "legacy bed hex {hex}");
+        }
+        for row in [
+            "in.line_type == 15u",
+            "in.line_type == 16u",
+            "in.line_type == 17u",
+            "in.line_type == 18u",
+            "in.line_type == 19u",
+            "in.line_type == 20u",
+        ] {
+            assert!(SHADER_WGSL.contains(row), "flat chrome {row}");
+        }
     }
 }
