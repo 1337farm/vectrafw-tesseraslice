@@ -2976,4 +2976,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (9873e55)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1004 on 2026-12-04
+**Note**: VERIFIED: brass nozzle on tint-exempt row 21 (0xc8a44d hardcoded albedo, glossy bucket, seam-AO + drag exempt), 48-ring cone (width step 0.158mm, height 0.062mm), dark collar groove row 13, orifice + reticle retained, HUD/index dia badges, pkg rebuilt v263. Gates: viz lib 78 + audit 15 + integ 8 ok, render lib 32 ok, wasm check clean, viewer 18/18 green, smoke hostBlocked SKIP. Fixture-pin gate fixed via honest stamp --force (zero slicer-input diff vs origin/main; pins re-verify 2/2). | Gate: [export PATH=/home/dan/.cargo/bin:$PATH; cargo test -p vectra-layer-viz --lib] -> exit 0 (test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [export PATH=/home/dan/.cargo/bin:$PATH; cargo test -p tessera-render --lib] -> exit 0 (test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: 9873e551bed0a978ff9f95dab484cf40dce58ef1 (9873e55)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
