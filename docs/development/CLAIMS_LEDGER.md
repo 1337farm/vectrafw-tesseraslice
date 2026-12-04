@@ -3114,4 +3114,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (eff5338)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1015 on 2026-12-04
+**Note**: full-page Shot live: pageComposite path tried first with DPR cap + size guard, canvas-only fallback, -page suffix upload, failure telemetered; snapshot_hook PASS | Gate: [node viewer/tests/snapshot_hook_test.js] -> exit 0 (PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017))
+**Verified-against**: origin/main (ab0de00)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
