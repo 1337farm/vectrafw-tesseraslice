@@ -2898,4 +2898,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (ae6b455)
 **Verified**: true
 
+### VERIFICATION: CLAIM-996 on 2026-12-03
+**Note**: Touch parity landed (7c2490f, on origin/main): two-finger DOLLY_PAN (centroid pan + spread zoom), reanchor baseline reset on 1<->2 finger transitions, legacy drag gain 0.0088 rad/px, release inertia glide cancelled by pointerdown, viz_camera_zoom_by_ratio power-law (zoomSpeed 1.4). Full validate ALL GREEN (pins 12/12 tier-all, smoke HOST-BLOCKED tolerated); viewer 17/17 incl new touch_gestures_test.js 14 checks. | Gate: [tools/node/bin/node viewer/tests/touch_gestures_test.js] -> exit 0 (touch_gestures: all checks passed)
+**Verified-against**: origin/main (a16ae0d)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
