@@ -3047,4 +3047,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (e78b734)
 **Verified**: true
 
+### CLAIM-1011: snapshot button visible feedback toast
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
