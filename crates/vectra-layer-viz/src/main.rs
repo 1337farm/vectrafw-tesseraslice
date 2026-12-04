@@ -3,7 +3,7 @@
 //! path on this Pi 4B without a display.
 //!
 //! Usage: layer-viz-headless <file1.vir|file1.gcode> [file2] [--layer N]
-//!        [--t 0.5] [--layout side|stack] [--bg 0.8] [--out out.ppm]
+//!        [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm]
 //!        [--w 1280] [--h 720] [--no-resume]
 
 use std::future::Future;
@@ -61,7 +61,7 @@ fn arg(name: &str, default: &str) -> String {
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.8] [--out out.ppm] [--w 1280] [--h 720] [--no-resume]\n\
+        "usage: {program} <file1.vir|file1.gcode> [file2] [--layer N] [--t 0.5] [--layout side|stack] [--bg 0.02] [--out out.ppm] [--w 1280] [--h 720] [--no-resume]\n\
          Renders one frame of one layer (1-2 panels) offscreen via wgpu and writes a PPM P6 image.\n\
          exit codes: 0 = ok, 1 = usage/IO/lock/map error, 2 = no GPU adapter (environmental, not a bug; agent next-steps on stderr, contract in crates/vectra-layer-viz/RECOVERY.md)\n\
          resume: checkpoints in $LVH_STATE_DIR or ~/.local/state/layer-viz-headless\n\
@@ -129,9 +129,9 @@ fn run() -> i32 {
     let layer_idx: usize = arg("--layer", "0").parse().unwrap_or(0);
     let t_frac: f32 = arg("--t", "0.5").parse().unwrap_or(0.5);
     let layout = arg("--layout", "side");
-    let bg_f: f32 = arg("--bg", "0.6")
+    let bg_f: f32 = arg("--bg", "0.02")
         .parse::<f32>()
-        .unwrap_or(0.6)
+        .unwrap_or(0.02)
         .clamp(0.0, 1.0);
     let out = arg("--out", "/tmp/opencode/layer_viz.ppm");
     let w: u32 = arg("--w", "1280").parse().unwrap_or(1280);

@@ -352,7 +352,11 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             playing: false,
             speed: 1.0,
             layout_side: true,
-            bg_f: 0.6,
+            // CLAIM-1003: dark studio default. bg = 0.02 + tint*bg_f, so
+            // 0.02 renders (10,10,13) against the legacy page 0x090c12
+            // (9,12,18); the old 0.6 grey (158) washed the bed out and hid
+            // the slate grid.
+            bg_f: 0.02,
             model_gen: 0,
             inst_keys: [None, None],
             inst_bufs: [None, None],
