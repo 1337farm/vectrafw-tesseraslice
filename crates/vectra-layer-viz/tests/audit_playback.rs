@@ -150,8 +150,10 @@ fn rnd01_panel_for_accepts_default_and_empty_gcode_models() {
         &camera::OrbitCamera::default(),
     );
     assert!(!default_panel.instances.is_empty());
-    // Plate grid only: line_type 0 at z≈0, no beads, no nozzle.
-    assert!(default_panel.instances.iter().all(|i| i.line_type == 0));
+    // Fixed 220 bed only: grey grid/border (0) + two green center lines
+    // (14), no beads, no nozzle.
+    assert!(default_panel.instances.iter().all(|i| i.line_type == 0 || i.line_type == 14));
+    assert_eq!(default_panel.instances.iter().filter(|i| i.line_type == 14).count(), 2);
 
     for (name, bytes) in [
         ("empty.gcode", &b""[..]),
@@ -159,10 +161,10 @@ fn rnd01_panel_for_accepts_default_and_empty_gcode_models() {
     ] {
         let model = model::load_gcode(name, bytes).expect("empty G-code is valid input");
         let panel = panel_at(&model, 0.5);
-        // Plate grid only for empty models (line_type 0 at z≈0).
+        // Fixed 220 bed only for empty models (grey 0 + green center 14).
         assert!(!panel.instances.is_empty(), "plate grid missing for {name}");
         assert!(
-            panel.instances.iter().all(|i| i.line_type == 0),
+            panel.instances.iter().all(|i| i.line_type == 0 || i.line_type == 14),
             "unexpected geometry for {name}"
         );
     }

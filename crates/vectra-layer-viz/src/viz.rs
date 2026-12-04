@@ -65,15 +65,19 @@ pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 15] {
     p
 }
 
-/// Build-plate grid geometry (mm). Margin pads `bbox`; spacing sets line pitch.
-/// Derivation: plate must frame any model without tuning per fixture — 10 mm
-/// margin + 10 mm pitch keeps line count ~ (span/10+3)*2 (a 200 mm bed ≈ 46
-/// instances, negligible vs thousands of bead instances) while staying legible
-/// on phone viewports. Thin 0.6 x 0.06 mm section sits on z=0 so first-layer
-/// beads (bottom at z−0.59h ≈ −0.035 for h=0.06) rest visibly on top.
-/// `line_type` 0 (unknown grey) is shared by the plate grid and travel
-/// hairlines (travels are unfinished-path guides, not beads). The two are
-/// distinguished by z: plate lines sit at z=0, travels at layer z.
+/// Build-plate geometry (mm). Faithful port of the legacy three.js bed
+/// (CLAIM-1002): a fixed 220x220 plate at 0..220 with a 10 mm grid, a green
+/// center cross and a border frame — the adaptive bbox grid read as "not
+/// similar at all". The frame expands past 220 only when the model itself
+/// exceeds the bed (bbox ± margin union); degenerate bboxes still yield the
+/// 220 bed so the viewport never floats on void.
+/// Center lines use palette row 14 (unpickable UI furniture, same green
+/// family as the legacy 0x00d26a center + the bed reticle), so tap-to-pivot
+/// keeps ignoring the plate. Border emits first: `panel_for` promises the
+/// plate is instances[0] with line_type 0.
+/// Thin 0.6 x 0.06 mm section sits on z=0 so first-layer beads (bottom at
+/// z−0.59h ≈ −0.035 for h=0.06) rest visibly on top.
+pub const BED_SIZE_MM: f32 = 220.0;
 pub const PLATE_MARGIN_MM: f32 = 10.0;
 pub const PLATE_SPACING_MM: f32 = 10.0;
 
@@ -124,44 +128,55 @@ fn push_travel(
     ));
 }
 
-/// Grid lines spanning `bbox ± margin` at z=0. Degenerate (empty) bboxes
-/// still emit a grid so the viewport never floats on void.
+/// Fixed 220 bed (0..220) with grid + green center cross + border frame at
+/// z=0; expands past 220 only for models that exceed the bed. Degenerate
+/// (empty) bboxes still emit the 220 bed so the viewport never floats on
+/// void.
 pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathSegmentInstance> {
-    // Empty models carry an inside-out bbox ([inf]..[-inf]); fall back to the
-    // origin grid so the viewport never floats on void.
-    let (mut x0, mut x1) = (m.bbox_min[0] - PLATE_MARGIN_MM, m.bbox_max[0] + PLATE_MARGIN_MM);
-    let (mut y0, mut y1) = (m.bbox_min[1] - PLATE_MARGIN_MM, m.bbox_max[1] + PLATE_MARGIN_MM);
-    if !(x0.is_finite() && x1.is_finite() && x0 <= x1) {
-        (x0, x1) = (-PLATE_MARGIN_MM, PLATE_MARGIN_MM);
+    // Empty models carry an inside-out bbox ([inf]..[-inf]); the union below
+    // must ignore non-finite bounds, never poison the fixed bed.
+    let (mut x0, mut x1) = (0.0f32, BED_SIZE_MM);
+    let (mut y0, mut y1) = (0.0f32, BED_SIZE_MM);
+    // Expand past the bed only where the model itself hangs off it; a model
+    // that fits keeps the exact legacy 0..220 frame (no margin padding in).
+    if m.bbox_min[0].is_finite() && m.bbox_min[0] < 0.0 {
+        x0 = m.bbox_min[0] - PLATE_MARGIN_MM;
     }
-    if !(y0.is_finite() && y1.is_finite() && y0 <= y1) {
-        (y0, y1) = (-PLATE_MARGIN_MM, PLATE_MARGIN_MM);
+    if m.bbox_max[0].is_finite() && m.bbox_max[0] > BED_SIZE_MM {
+        x1 = m.bbox_max[0] + PLATE_MARGIN_MM;
+    }
+    if m.bbox_min[1].is_finite() && m.bbox_min[1] < 0.0 {
+        y0 = m.bbox_min[1] - PLATE_MARGIN_MM;
+    }
+    if m.bbox_max[1].is_finite() && m.bbox_max[1] > BED_SIZE_MM {
+        y1 = m.bbox_max[1] + PLATE_MARGIN_MM;
+    }
+    fn plate_tube(
+        a: [f32; 3],
+        b: [f32; 3],
+        line_type: u32,
+    ) -> tessera_render::ToolpathSegmentInstance {
+        tessera_render::ToolpathSegmentInstance::new(a, b, line_type, 0.6, 0.6, 0.06, 0.06)
     }
     let mut v = Vec::new();
-    let mut x = x0;
-    while x <= x1 + 1e-6 {
-        v.push(tessera_render::ToolpathSegmentInstance::new(
-            [x, y0, 0.0],
-            [x, y1, 0.0],
-            0,
-            0.6,
-            0.6,
-            0.06,
-            0.06,
-        ));
+    // Border frame first (panel_for promises plate-first, line_type 0).
+    v.push(plate_tube([x0, y0, 0.0], [x1, y0, 0.0], 0));
+    v.push(plate_tube([x1, y0, 0.0], [x1, y1, 0.0], 0));
+    v.push(plate_tube([x1, y1, 0.0], [x0, y1, 0.0], 0));
+    v.push(plate_tube([x0, y1, 0.0], [x0, y0, 0.0], 0));
+    // Interior grid strictly inside the frame (no duplicate tubes at the
+    // bounds); the bed-center lines go green (row 14, unpickable).
+    let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let mut x = x0 + PLATE_SPACING_MM;
+    while x <= x1 - 1e-6 {
+        let t = if (x - cx).abs() < 1e-3 { 14 } else { 0 };
+        v.push(plate_tube([x, y0, 0.0], [x, y1, 0.0], t));
         x += PLATE_SPACING_MM;
     }
-    let mut y = y0;
-    while y <= y1 + 1e-6 {
-        v.push(tessera_render::ToolpathSegmentInstance::new(
-            [x0, y, 0.0],
-            [x1, y, 0.0],
-            0,
-            0.6,
-            0.6,
-            0.06,
-            0.06,
-        ));
+    let mut y = y0 + PLATE_SPACING_MM;
+    while y <= y1 - 1e-6 {
+        let t = if (y - cy).abs() < 1e-3 { 14 } else { 0 };
+        v.push(plate_tube([x0, y, 0.0], [x1, y, 0.0], t));
         y += PLATE_SPACING_MM;
     }
     v
@@ -788,10 +803,12 @@ mod tests {
             0.3,
             &def_cam(),
         );
-        // Plate grid is always emitted, even for empty layers: no beads, no
-        // nozzle (no current segment), only line_type-0 instances at z≈0.
+        // Plate bed is always emitted, even for empty layers: no beads, no
+        // nozzle (no current segment), only plate instances at z≈0 — grey
+        // grid/border (0) plus the two green center lines (14).
         assert!(!panel.instances.is_empty());
-        assert!(panel.instances.iter().all(|i| i.line_type == 0));
+        assert!(panel.instances.iter().all(|i| i.line_type == 0 || i.line_type == 14));
+        assert_eq!(panel.instances.iter().filter(|i| i.line_type == 14).count(), 2);
         assert!(panel
             .instances
             .iter()
@@ -994,20 +1011,64 @@ mod tests {
     }
 
     #[test]
-    fn plate_instances_span_bbox_with_margin() {
+    fn plate_is_fixed_220_bed_for_small_models() {
+        // Legacy-faithful bed (CLAIM-1002): the three.js viewer showed a
+        // fixed 220x220 plate at 0..220 with a green center cross and a
+        // border frame. Small models must reproduce that frame exactly.
         let m = make_model(); // bbox [0,0]..[10,10]
         let plate = plate_instances(&m);
         assert!(!plate.is_empty());
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
         for i in &plate {
-            assert_eq!(i.line_type, 0);
             assert!(i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6);
             min_x = min_x.min(i.start_pos[0]).min(i.end_pos[0]);
             max_x = max_x.max(i.start_pos[0]).max(i.end_pos[0]);
+            min_y = min_y.min(i.start_pos[1]).min(i.end_pos[1]);
+            max_y = max_y.max(i.start_pos[1]).max(i.end_pos[1]);
         }
-        assert!((min_x - (0.0 - PLATE_MARGIN_MM)).abs() < 1e-4);
-        assert!((max_x - (10.0 + PLATE_MARGIN_MM)).abs() < 1e-4);
+        assert!((min_x - 0.0).abs() < 1e-4, "bed starts at x=0, got {min_x}");
+        assert!((max_x - 220.0).abs() < 1e-4, "bed ends at x=220, got {max_x}");
+        assert!((min_y - 0.0).abs() < 1e-4, "bed starts at y=0, got {min_y}");
+        assert!((max_y - 220.0).abs() < 1e-4, "bed ends at y=220, got {max_y}");
+        // Green center cross (unpickable furniture row 14, like the reticle).
+        assert!(
+            plate.iter().any(|i| i.line_type == 14
+                && (i.start_pos[0] - 110.0).abs() < 1e-4
+                && (i.end_pos[0] - 110.0).abs() < 1e-4),
+            "vertical center line at x=110"
+        );
+        assert!(
+            plate.iter().any(|i| i.line_type == 14
+                && (i.start_pos[1] - 110.0).abs() < 1e-4
+                && (i.end_pos[1] - 110.0).abs() < 1e-4),
+            "horizontal center line at y=110"
+        );
+    }
+
+    #[test]
+    fn plate_expands_for_models_beyond_bed() {
+        let m = Model {
+            name: "big".into(),
+            layers: vec![],
+            total_dur: 0.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [300.0, 100.0],
+        };
+        let plate = plate_instances(&m);
+        let max_x = plate.iter().fold(f32::NEG_INFINITY, |a, i| {
+            a.max(i.start_pos[0]).max(i.end_pos[0])
+        });
+        let min_x = plate.iter().fold(f32::INFINITY, |a, i| {
+            a.min(i.start_pos[0]).min(i.end_pos[0])
+        });
+        assert!((min_x - 0.0).abs() < 1e-4, "bed still starts at 0, got {min_x}");
+        assert!(
+            (max_x - (300.0 + PLATE_MARGIN_MM)).abs() < 1e-4,
+            "bed expands past 220 for big models, got {max_x}"
+        );
     }
 
     #[test]
@@ -1284,10 +1345,17 @@ mod tests {
         let ori: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 13).collect();
         assert_eq!(ori.len(), 1);
         assert!((ori[0].start_pos[2] - (tip[2] + 0.01)).abs() < 1e-6);
-        // reticle: 32 ring segs + crosshair on the bed under the tip
+        // reticle: 32 ring segs + crosshair on the bed under the tip (z=0.05);
+        // the bed's own green center cross (z=0) adds 2 more row-14 tubes.
         let ret: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 14).collect();
-        assert_eq!(ret.len() as u32, crate::nozzle::RETICLE_SEGS + 2);
-        assert!(ret.iter().all(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6));
+        let tip_ret: Vec<_> = ret
+            .iter()
+            .filter(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6)
+            .collect();
+        assert_eq!(tip_ret.len() as u32, crate::nozzle::RETICLE_SEGS + 2);
+        let bed_cross = ret.len() - tip_ret.len();
+        assert_eq!(bed_cross, 2, "bed center cross");
+        assert!(tip_ret.iter().all(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6));
         let cx = (tip[0] - crate::nozzle::RETICLE_RADIUS_MM).abs();
         assert!(
             ret.iter().any(|i| (i.start_pos[0] - cx).abs() < 1e-3 || (i.end_pos[0] - cx).abs() < 1e-3),
