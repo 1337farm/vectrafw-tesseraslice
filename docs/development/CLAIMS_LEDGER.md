@@ -2859,4 +2859,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (9fdd8b3)
 **Verified**: true
 
+### CLAIM-993: Flag-page button opens chrome-flags in a new window after copying the address to clipboard
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
