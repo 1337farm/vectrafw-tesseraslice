@@ -22,13 +22,19 @@ struct App {
     speed: f32,
     layout_side: bool,
     bg_f: f32,
-    // Written during panel rebuild, read only by the render path via `encode_frame`
-    // arguments — kept as fields so the app struct owns the GPU resources.
-    #[allow(dead_code)]
-    panel_bufs: [Option<wgpu::Buffer>; 2],
-    #[allow(dead_code)]
+    // CLAIM-1003: persistent per-slot GPU resources. Gesture frames (rotate /
+    // pan / zoom with paused playback) reuse the instance buffer and only
+    // rewrite the two small uniforms — the old path re-created 3 buffers +
+    // 2 bind groups per panel per frame, stalling software GL into ANRs.
+    // `inst_keys[slot]` is the content key the cached instance buffer was
+    // built from; `model_gen` bumps on every load so replaced models never
+    // reuse a stale buffer.
+    model_gen: usize,
+    inst_keys: [Option<(usize, usize, u32)>; 2],
+    inst_bufs: [Option<wgpu::Buffer>; 2],
+    globals_bufs: [Option<wgpu::Buffer>; 2],
     globals_bgs: [Option<wgpu::BindGroup>; 2],
-    #[allow(dead_code)]
+    bgc_bufs: [Option<wgpu::Buffer>; 2],
     bg_bgs: [Option<wgpu::BindGroup>; 2],
 }
 
@@ -95,48 +101,62 @@ fn slot_viewport(app: &App, slot: usize) -> Option<(f32, f32, f32, f32)> {
 }
 
 fn build_panels(
-    app: &App,
+    app: &mut App,
 ) -> (
     Vec<Panel>,
     Vec<wgpu::Buffer>,
     Vec<wgpu::BindGroup>,
     Vec<wgpu::BindGroup>,
 ) {
+    // CLAIM-1003: instance buffers are rebuilt only when panel content
+    // changes (model gen, layer, playhead); camera-only frames reuse the
+    // cached buffer. Uniform buffers + bind groups are created once per
+    // slot and rewritten via `write_buffer` (COPY_DST) every frame — no
+    // per-frame allocation on the gesture path. (wgpu handles are Arc
+    // clones; returning them keeps `encode_frame`'s slice signature.)
     let mut panels = Vec::new();
     let mut bufs = Vec::new();
     let mut gbs = Vec::new();
     let mut bbs = Vec::new();
-    let mut add = |m: &Model, slot: usize, vp: (f32, f32, f32, f32)| {
-        let tint = slot_tint(app, slot);
-        let p = viz::panel_for(
-            m,
-            app.layer_idx,
-            app.t_frac,
-            vp,
-            tint,
-            app.bg_f,
-            &app.gpu.camera,
-        );
-        let buf = app
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("panel-inst"),
-                contents: bytemuck::cast_slice(&p.instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        let ub = app
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    for slot in 0..2 {
+        let p: Panel = {
+            let m = match app.models[slot].as_ref() {
+                Some(m) => m,
+                None => continue,
+            };
+            let vp = match slot_viewport(app, slot) {
+                Some(v) => v,
+                None => continue,
+            };
+            viz::panel_for(
+                m,
+                app.layer_idx,
+                app.t_frac,
+                vp,
+                slot_tint(app, slot),
+                app.bg_f,
+                &app.gpu.camera,
+            )
+        };
+        let key = (app.model_gen, app.layer_idx, app.t_frac.to_bits());
+        if app.inst_keys[slot] != Some(key) || app.inst_bufs[slot].is_none() {
+            app.inst_bufs[slot] = Some(app.gpu.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("panel-inst"),
+                    contents: bytemuck::cast_slice(&p.instances),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            ));
+            app.inst_keys[slot] = Some(key);
+        }
+        if app.globals_bgs[slot].is_none() {
+            let ub = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("globals"),
-                contents: bytemuck::cast_slice(&[viz::make_globals(&p)]),
+                size: std::mem::size_of::<tessera_render::Globals>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
-        let gb = app
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+            let gb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("g"),
                 layout: &app.gpu.tube_bgl,
                 entries: &[wgpu::BindGroupEntry {
@@ -144,18 +164,17 @@ fn build_panels(
                     resource: ub.as_entire_binding(),
                 }],
             });
-        let cb = app
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            app.globals_bufs[slot] = Some(ub);
+            app.globals_bgs[slot] = Some(gb);
+        }
+        if app.bg_bgs[slot].is_none() {
+            let cb = app.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("bgc"),
-                contents: bytemuck::cast_slice(&[p.bg]),
+                size: 16,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
-        let bb = app
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+            let bb = app.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bg"),
                 layout: &app.gpu.bg_bgl,
                 entries: &[wgpu::BindGroupEntry {
@@ -163,26 +182,23 @@ fn build_panels(
                     resource: cb.as_entire_binding(),
                 }],
             });
+            app.bgc_bufs[slot] = Some(cb);
+            app.bg_bgs[slot] = Some(bb);
+        }
+        app.gpu.queue.write_buffer(
+            app.globals_bufs[slot].as_ref().expect("globals buf"),
+            0,
+            bytemuck::cast_slice(&[viz::make_globals(&p)]),
+        );
+        app.gpu.queue.write_buffer(
+            app.bgc_bufs[slot].as_ref().expect("bgc buf"),
+            0,
+            bytemuck::cast_slice(&[p.bg]),
+        );
         panels.push(p);
-        bufs.push(buf);
-        gbs.push(gb);
-        bbs.push(bb);
-    };
-    match (&app.models[0], &app.models[1]) {
-        (Some(m0), Some(m1)) => {
-            if let Some(vp) = slot_viewport(app, 0) {
-                add(m0, 0, vp);
-            }
-            if let Some(vp) = slot_viewport(app, 1) {
-                add(m1, 1, vp);
-            }
-        }
-        (Some(m0), None) => {
-            if let Some(vp) = slot_viewport(app, 0) {
-                add(m0, 0, vp);
-            }
-        }
-        _ => {}
+        bufs.push(app.inst_bufs[slot].as_ref().expect("inst buf").clone());
+        gbs.push(app.globals_bgs[slot].as_ref().expect("globals bg").clone());
+        bbs.push(app.bg_bgs[slot].as_ref().expect("bg bg").clone());
     }
     (panels, bufs, gbs, bbs)
 }
@@ -337,8 +353,12 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
             speed: 1.0,
             layout_side: true,
             bg_f: 0.6,
-            panel_bufs: [None, None],
+            model_gen: 0,
+            inst_keys: [None, None],
+            inst_bufs: [None, None],
+            globals_bufs: [None, None],
             globals_bgs: [None, None],
+            bgc_bufs: [None, None],
             bg_bgs: [None, None],
         })
     });
@@ -356,6 +376,8 @@ pub fn viz_load_slot(slot: u32, name: String, bytes: &[u8]) -> Result<String, Js
         // SECURITY (RND-04): slot comes from JS — clamp instead of OOB panic.
         let slot = (slot as usize).min(app.models.len() - 1);
         app.models[slot] = Some(m);
+        // New bytes in the slot: never reuse the other file's instances.
+        app.model_gen = app.model_gen.wrapping_add(1);
         app.layer_idx = 0;
         app.t_frac = 0.0;
         render(app)?;
