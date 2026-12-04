@@ -74,11 +74,11 @@ impl RenderConfig {
 }
 
 /// Shared uniform block mirrored in `slicer_pbr.wgsl` (`Globals`).
-/// 304 bytes, 16-byte aligned rows throughout.
+/// 336 bytes, 16-byte aligned rows throughout.
 ///
 /// Derivation: view_proj 64 + (camera_pos 12 + _pad0 4) 16
 /// + (base_color 12 + subsurface_strength 4) 16
-/// + role_color 13x16 208 = 304.
+/// + role_color 15x16 240 = 336.
 ///
 /// `view_proj` is column-major (`m[col][row]`), matching WGSL `mat4x4<f32>`:
 /// clip = view_proj * vec4(world, 1). Build it column by column.
@@ -93,22 +93,25 @@ pub struct Globals {
     /// near-white so the role palette shows through unshifted).
     pub base_color: [f32; 3],
     pub subsurface_strength: f32,
-    /// Per-role albedo palette, indexed by `.vir` role code (0..=12).
+    /// Per-role albedo palette, indexed by `.vir` role code (0..=12) plus
+    /// nozzle-furniture rows: 13 orifice mouth (near-black), 14 bed reticle
+    /// (legacy green 0x00ff88). Furniture rows are UI chrome, exempt from
+    /// panel tint (see `tint_palette`).
     /// Role codes per `tessera_export::vir_container`:
     /// 0 unknown, 1 outer wall, 2 inner wall, 3 skin/solid/ironing,
     /// 4 infill, 5 bridge, 6 support, 7 overhang walls,
     /// 8 brim, 9 skirt/raft, 10 aero/fin, 11 hole walls, 12 brick.
     /// Each row is a `vec4` (rgb + 1.0 pad) so every row stays 16-byte aligned.
-    pub role_color: [[f32; 4]; 13],
+    pub role_color: [[f32; 4]; 15],
 }
 
 /// Default per-role albedo palette, indexed by `.vir` role code (0..=12):
 /// 0 unknown grey, 1 outer coral-red, 2 inner cyan-blue, 3 skin olive,
 /// 4 infill sage, 5 bridge rust, 6 support slate, 7 overhang amber,
 /// 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
-/// 12 brick rust.
+/// 12 brick rust, 13 orifice near-black, 14 reticle legacy green.
 /// Uploaded by the viewer app; `base_color` stays a global multiplier.
-pub const ROLE_COLORS_DEFAULT: [[f32; 4]; 13] = [
+pub const ROLE_COLORS_DEFAULT: [[f32; 4]; 15] = [
     [0.60, 0.62, 0.64, 1.0], // 0 unknown / neutral
     [0.88, 0.42, 0.46, 1.0], // 1 outer wall
     [0.38, 0.68, 0.94, 1.0], // 2 inner wall
@@ -122,6 +125,8 @@ pub const ROLE_COLORS_DEFAULT: [[f32; 4]; 13] = [
     [0.35, 0.70, 0.78, 1.0], // 10 aero / fin
     [0.65, 0.42, 0.75, 1.0], // 11 hole walls
     [0.80, 0.35, 0.30, 1.0], // 12 brick
+    [0.067, 0.067, 0.067, 1.0], // 13 orifice mouth (~#111111)
+    [0.0, 1.0, 0.533, 1.0], // 14 reticle (legacy 0x00ff88)
 ];
 
 /// Vertex-buffer layout of the static unit tube.
@@ -496,8 +501,8 @@ mod tests {
     fn globals_uniform_is_304_bytes() {
         // Derivation: view_proj 64 + (camera_pos 12 + _pad0 4) 16
         // + (base_color 12 + subsurface_strength 4) 16
-        // + role_color 13 rows x 16 = 208. Total 64+16+16+208 = 304.
-        assert_eq!(std::mem::size_of::<Globals>(), 304);
+        // + role_color 15 rows x 16 = 240. Total 64+16+16+240 = 336.
+        assert_eq!(std::mem::size_of::<Globals>(), 336);
         assert_eq!(std::mem::size_of::<Globals>() % 16, 0);
         assert_eq!(std::mem::offset_of!(Globals, role_color), 96);
     }
@@ -508,7 +513,7 @@ mod tests {
         // 0 unknown / neutral, 1 outer coral-red, 2 inner cyan-blue, 3 skin olive,
         // 4 infill sage, 5 bridge rust, 6 support slate, 7 overhang amber,
         // 8 brim clay, 9 skirt/raft sand, 10 aero teal, 11 hole purple,
-        // 12 brick rust.
+        // 12 brick rust, 13 orifice near-black, 14 reticle legacy green.
         assert_eq!(ROLE_COLORS_DEFAULT[0], [0.60, 0.62, 0.64, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[1], [0.88, 0.42, 0.46, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[2], [0.38, 0.68, 0.94, 1.0]);
@@ -522,6 +527,8 @@ mod tests {
         assert_eq!(ROLE_COLORS_DEFAULT[10], [0.35, 0.70, 0.78, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[11], [0.65, 0.42, 0.75, 1.0]);
         assert_eq!(ROLE_COLORS_DEFAULT[12], [0.80, 0.35, 0.30, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[13], [0.067, 0.067, 0.067, 1.0]);
+        assert_eq!(ROLE_COLORS_DEFAULT[14], [0.0, 1.0, 0.533, 1.0]);
         let g = Globals {
             view_proj: [[0.0; 4]; 4],
             camera_pos: [0.0; 3],

@@ -4,7 +4,7 @@ struct Globals {
     _pad0: f32,
     base_color: vec3<f32>,
     subsurface_strength: f32,
-    role_color: array<vec4<f32>, 13>,
+    role_color: array<vec4<f32>, 15>,
 };
 
 @group(0) @binding(0) var<uniform> u_globals: Globals;
@@ -144,7 +144,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Drag chatter roughens along the striations (clamped so walls stay glossy).
     roughness = clamp(roughness + drag * 0.03, 0.05, 1.0);
 
-    // 2b. Per-role albedo from the role palette (13 codes from `.vir`).
+    // 2b. Per-role albedo from the role palette (13 `.vir` codes + 2
+    // nozzle-furniture rows: 13 orifice, 14 reticle).
     // WGSL forbids indexing a uniform array with a dynamic value, so each
     // role resolves through a literal index on the flat role_code.
     var role_albedo: vec3<f32>;
@@ -172,6 +173,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         role_albedo = u_globals.role_color[10].rgb;
     } else if (in.line_type == 11u) {
         role_albedo = u_globals.role_color[11].rgb;
+    } else if (in.line_type == 13u) {
+        role_albedo = u_globals.role_color[13].rgb;
+    } else if (in.line_type == 14u) {
+        role_albedo = u_globals.role_color[14].rgb;
     } else {
         role_albedo = u_globals.role_color[12].rgb;
     }

@@ -20,6 +20,25 @@ pub const CONE_HALF_ANGLE_DEG: f32 = 52.0;
 pub const TIP_RADIUS_MM: f32 = 0.20;
 /// Hex body height above the cone (mm).
 pub const BODY_HEIGHT_MM: f32 = 1.6;
+/// Barrel diameter/height (mm) above the hex body. Diameter matches the
+/// legacy three.js barrel (r=3.0); height is a stub that stays in frame on
+/// phone viewports instead of the full legacy stack.
+pub const BARREL_DIAM_MM: f32 = 6.0;
+pub const BARREL_HEIGHT_MM: f32 = 4.0;
+/// Palette rows for UI furniture (see `ROLE_COLORS_DEFAULT` rows 13/14):
+/// orifice mouth near-black, reticle legacy green (0x00ff88).
+pub const ORIFICE_LINE_TYPE: u32 = 13;
+pub const RETICLE_LINE_TYPE: u32 = 14;
+/// Bed-projected reticle: ring radius / segment count / crosshair half-length
+/// (mm) ported from the legacy viewer (`main.js`: ring r=3.5/32 segs,
+/// crosshair ±5.25, z=0.05). Chord sagitta r·(1−cos(π/32)) ≈ 0.017 mm —
+/// far below the 0.1 mm furniture width, so the polygon reads as a circle.
+pub const RETICLE_RADIUS_MM: f32 = 3.5;
+pub const RETICLE_SEGS: u32 = 32;
+pub const RETICLE_CROSS_HALF_MM: f32 = 5.25;
+pub const RETICLE_Z_MM: f32 = 0.05;
+/// Reticle/orifice tube section (mm). Thin enough to read as a hairline
+/// against the 0.6 mm plate grid and 0.42 mm beads.
 /// Number of stacked tube rings approximating the cone.
 pub const CONE_RINGS: u32 = 6;
 
@@ -73,6 +92,89 @@ pub fn nozzle_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
     out
 }
 
+/// Barrel stub above the hex body: vertical tube from the hex top face up
+/// `BARREL_HEIGHT_MM`, section `BARREL_DIAM_MM`. line_type 10 (aero teal)
+/// like the cone/body so it shades as one nozzle assembly.
+pub fn barrel_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
+    let z0 = p[2] + cone_height_mm() + BODY_HEIGHT_MM;
+    vec![ToolpathSegmentInstance::new(
+        [p[0], p[1], z0],
+        [p[0], p[1], z0 + BARREL_HEIGHT_MM],
+        10,
+        BARREL_DIAM_MM,
+        BARREL_DIAM_MM,
+        BARREL_DIAM_MM / 1.18,
+        BARREL_DIAM_MM / 1.18,
+    )]
+}
+
+/// Orifice mouth: dark disc bar across the tip opening, 0.01 mm above the
+/// cone bottom cap plane (avoids a coplanar cap fight), width slightly over
+/// the 0.4 mm tip diameter so its edges peek out around the cone wall.
+/// line_type 13 (near-black palette row).
+pub fn orifice_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
+    let z = p[2] + 0.01;
+    let w = 2.0 * TIP_RADIUS_MM + 0.04;
+    vec![ToolpathSegmentInstance::new(
+        [p[0] - TIP_RADIUS_MM, p[1], z],
+        [p[0] + TIP_RADIUS_MM, p[1], z],
+        ORIFICE_LINE_TYPE,
+        w,
+        w,
+        w / 1.18,
+        w / 1.18,
+    )]
+}
+
+/// Bed-projected reticle under the tip: 32-seg ring + crosshair at
+/// `RETICLE_Z_MM`, thin 0.1 mm section, line_type 14 (legacy green).
+/// Centered on `(p.x, p.y)` so it tracks the nozzle across the bed.
+pub fn reticle_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
+    let mut out = Vec::with_capacity(RETICLE_SEGS as usize + 2);
+    let w = 0.1;
+    let h = w / 1.18;
+    for i in 0..RETICLE_SEGS {
+        let a0 = 2.0 * core::f32::consts::PI * i as f32 / RETICLE_SEGS as f32;
+        let a1 = 2.0 * core::f32::consts::PI * (i + 1) as f32 / RETICLE_SEGS as f32;
+        out.push(ToolpathSegmentInstance::new(
+            [
+                p[0] + RETICLE_RADIUS_MM * a0.cos(),
+                p[1] + RETICLE_RADIUS_MM * a0.sin(),
+                RETICLE_Z_MM,
+            ],
+            [
+                p[0] + RETICLE_RADIUS_MM * a1.cos(),
+                p[1] + RETICLE_RADIUS_MM * a1.sin(),
+                RETICLE_Z_MM,
+            ],
+            RETICLE_LINE_TYPE,
+            w,
+            w,
+            h,
+            h,
+        ));
+    }
+    out.push(ToolpathSegmentInstance::new(
+        [p[0] - RETICLE_CROSS_HALF_MM, p[1], RETICLE_Z_MM],
+        [p[0] + RETICLE_CROSS_HALF_MM, p[1], RETICLE_Z_MM],
+        RETICLE_LINE_TYPE,
+        w,
+        w,
+        h,
+        h,
+    ));
+    out.push(ToolpathSegmentInstance::new(
+        [p[0], p[1] - RETICLE_CROSS_HALF_MM, RETICLE_Z_MM],
+        [p[0], p[1] + RETICLE_CROSS_HALF_MM, RETICLE_Z_MM],
+        RETICLE_LINE_TYPE,
+        w,
+        w,
+        h,
+        h,
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +212,55 @@ mod tests {
         let body = insts.last().unwrap();
         assert!((body.extrusion_width - HEX_ACROSS_FLATS_MM).abs() < 1e-6);
         assert!((insts[0].start_pos[2] - 0.0).abs() < 1e-6, "tip at root");
+    }
+
+    #[test]
+    fn barrel_sits_atop_hex_body_with_legacy_diameter() {
+        let p = [1.0, 2.0, 0.3];
+        let b = barrel_instances(p);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].line_type, 10);
+        let z0 = p[2] + cone_height_mm() + BODY_HEIGHT_MM;
+        assert!((b[0].start_pos[2] - z0).abs() < 1e-6);
+        assert!((b[0].end_pos[2] - (z0 + BARREL_HEIGHT_MM)).abs() < 1e-6);
+        assert!((b[0].extrusion_width - BARREL_DIAM_MM).abs() < 1e-6);
+        assert!((BARREL_DIAM_MM / 2.0 - 3.0).abs() < 1e-6, "legacy r=3.0");
+    }
+
+    #[test]
+    fn orifice_is_dark_disc_at_tip_mouth() {
+        let p = [1.0, 2.0, 0.4];
+        let o = orifice_instances(p);
+        assert_eq!(o.len(), 1);
+        assert_eq!(o[0].line_type, ORIFICE_LINE_TYPE);
+        assert_eq!(ORIFICE_LINE_TYPE, 13);
+        // bar spans the tip diameter just above the cone cap plane
+        assert!((o[0].start_pos[0] - (p[0] - TIP_RADIUS_MM)).abs() < 1e-6);
+        assert!((o[0].end_pos[0] - (p[0] + TIP_RADIUS_MM)).abs() < 1e-6);
+        assert!((o[0].start_pos[2] - (p[2] + 0.01)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reticle_ring_plus_cross_tracks_tip_xy_on_bed() {
+        let p = [7.0, -3.0, 0.2];
+        let r = reticle_instances(p);
+        assert_eq!(r.len() as u32, RETICLE_SEGS + 2);
+        assert!(r.iter().all(|i| i.line_type == RETICLE_LINE_TYPE));
+        assert_eq!(RETICLE_LINE_TYPE, 14);
+        // ring verts sit on the legacy radius at bed height
+        for i in &r[..RETICLE_SEGS as usize] {
+            for pt in [i.start_pos, i.end_pos] {
+                let d = ((pt[0] - p[0]).powi(2) + (pt[1] - p[1]).powi(2)).sqrt();
+                assert!((d - RETICLE_RADIUS_MM).abs() < 1e-4, "ring r={d}");
+                assert!((pt[2] - RETICLE_Z_MM).abs() < 1e-6);
+            }
+        }
+        // crosshair spans ±5.25 through the tip projection
+        let cx = &r[RETICLE_SEGS as usize];
+        assert!((cx.start_pos[0] - (p[0] - RETICLE_CROSS_HALF_MM)).abs() < 1e-6);
+        assert!((cx.end_pos[0] - (p[0] + RETICLE_CROSS_HALF_MM)).abs() < 1e-6);
+        let cy = &r[RETICLE_SEGS as usize + 1];
+        assert!((cy.start_pos[1] - (p[1] - RETICLE_CROSS_HALF_MM)).abs() < 1e-6);
+        assert!((cy.end_pos[1] - (p[1] + RETICLE_CROSS_HALF_MM)).abs() < 1e-6);
     }
 }

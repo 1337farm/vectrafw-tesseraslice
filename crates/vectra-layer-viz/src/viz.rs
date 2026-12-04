@@ -31,7 +31,7 @@ pub struct Panel {
     pub instances: Vec<tessera_render::ToolpathSegmentInstance>,
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
-    pub role_color: [[f32; 4]; 13],
+    pub role_color: [[f32; 4]; 15],
     pub bg: [f32; 4],
     pub viewport: (f32, f32, f32, f32), // x, y, w, h px
 }
@@ -51,9 +51,13 @@ pub struct VizGpu {
     pub camera: crate::camera::OrbitCamera,
 }
 
-pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
+/// Tinted palette for a panel. Derivation: bead/plate rows 0..=12 scale
+/// with the panel tint (compare view tints per model); rows 13/14 are UI
+/// furniture (orifice mouth, bed reticle) ported from the legacy viewer's
+/// constant THREE materials, so they keep their palette colors at any tint.
+pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 15] {
     let mut p = tessera_render::ROLE_COLORS_DEFAULT;
-    for row in p.iter_mut() {
+    for row in p[..13].iter_mut() {
         row[0] *= tint[0];
         row[1] *= tint[1];
         row[2] *= tint[2];
@@ -350,8 +354,13 @@ pub fn panel_for(
                 // Current travel grows with the playhead like a bead does.
                 push_travel(&mut instances, s.a, [cur[0], cur[1]], z);
             }
-            // Nozzle always at the exact tip center
+            // Nozzle always at the exact tip center: cone + hex body first
+            // (tests pin instances[0] as the tip), then barrel stub, dark
+            // orifice mouth, and the bed-projected reticle ring + crosshair.
             instances.extend(crate::nozzle::nozzle_instances(cur));
+            instances.extend(crate::nozzle::barrel_instances(cur));
+            instances.extend(crate::nozzle::orifice_instances(cur));
+            instances.extend(crate::nozzle::reticle_instances(cur));
         }
     } // end !segs.is_empty() + prior layers above
     let aspect = vp.2 / vp.3;
@@ -562,7 +571,7 @@ mod tests {
                 let extruded: Vec<_> = panel
                     .instances
                     .iter()
-                    .filter(|i| i.line_type != 10 && i.line_type != 0)
+                    .filter(|i| i.line_type != 10 && i.line_type != 0 && i.line_type != 13 && i.line_type != 14)
                     .collect();
                 let last = extruded.last().expect("no extruded instances");
                 assert!((last.end_pos[0] - tip[0]).abs() < 1e-5);
@@ -570,7 +579,8 @@ mod tests {
             }
             for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
                 // line_type 0 is plate (z≈0) or travel hairlines (layer z);
-                // beads always carry their role code 1..=12.
+                // beads always carry their role code 1..=12; furniture rows
+                // 13/14 are UI chrome and pass the first arm trivially.
                 assert!(
                     inst.line_type != 0
                         || inst.start_pos[2].abs() < 0.01
@@ -794,7 +804,7 @@ mod tests {
         let extruded: Vec<_> = panel
             .instances
             .iter()
-            .filter(|i| i.line_type != 10 && i.line_type != 0)
+            .filter(|i| i.line_type != 10 && i.line_type != 0 && i.line_type != 13 && i.line_type != 14)
             .collect();
         // only finished segs (none before seg 0) + nozzle
         assert!(extruded.is_empty());
@@ -824,7 +834,7 @@ mod tests {
         let extruded: Vec<_> = panel
             .instances
             .iter()
-            .filter(|i| i.line_type != 10 && i.line_type != 0)
+            .filter(|i| i.line_type != 10 && i.line_type != 0 && i.line_type != 13 && i.line_type != 14)
             .collect();
         assert!(!extruded.is_empty());
         // nozzle at end of last segment
@@ -1089,7 +1099,11 @@ mod tests {
     #[test]
     fn tint_palette_uses_tint_multipliers() {
         let p0 = tint_palette([0.0, 0.0, 0.0]);
-        assert!(p0.iter().all(|c| c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0));
+        // bead/plate rows 0..=12 zero out; furniture rows 13/14 are
+        // tint-exempt UI chrome and keep their palette colors.
+        assert!(p0[..13].iter().all(|c| c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0));
+        assert_eq!(p0[13], tessera_render::ROLE_COLORS_DEFAULT[13]);
+        assert_eq!(p0[14], tessera_render::ROLE_COLORS_DEFAULT[14]);
         let p1 = tint_palette([1.0, 1.0, 1.0]);
         assert_eq!(p1, tessera_render::ROLE_COLORS_DEFAULT);
         let p2 = tint_palette([0.5, 1.0, 0.0]);
@@ -1098,5 +1112,54 @@ mod tests {
         assert!((p2[1][0] - base[0] * 0.5).abs() < 1e-5);
         assert!((p2[1][1] - base[1] * 1.0).abs() < 1e-5);
         assert!((p2[1][2] - base[2] * 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn panel_for_emits_nozzle_furniture_orifice_and_reticle() {
+        // make_model layer z=0.2; at t_frac 0.5 the tip sits mid-seg2.
+        let m = make_model();
+        let panel = panel_for(
+            &m, 0, 0.5,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
+        let tip = panel
+            .instances
+            .iter()
+            .find(|i| i.line_type == 10)
+            .expect("nozzle")
+            .start_pos;
+        // barrel: one extra line_type-10 tube above the hex body
+        let nozzle_count = panel.instances.iter().filter(|i| i.line_type == 10).count();
+        assert_eq!(
+            nozzle_count as u32,
+            crate::nozzle::CONE_RINGS + 1 + 1,
+            "cone rings + hex body + barrel"
+        );
+        // orifice mouth: dark disc at the tip
+        let ori: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 13).collect();
+        assert_eq!(ori.len(), 1);
+        assert!((ori[0].start_pos[2] - (tip[2] + 0.01)).abs() < 1e-6);
+        // reticle: 32 ring segs + crosshair on the bed under the tip
+        let ret: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 14).collect();
+        assert_eq!(ret.len() as u32, crate::nozzle::RETICLE_SEGS + 2);
+        assert!(ret.iter().all(|i| (i.start_pos[2] - crate::nozzle::RETICLE_Z_MM).abs() < 1e-6));
+        let cx = (tip[0] - crate::nozzle::RETICLE_RADIUS_MM).abs();
+        assert!(
+            ret.iter().any(|i| (i.start_pos[0] - cx).abs() < 1e-3 || (i.end_pos[0] - cx).abs() < 1e-3),
+            "ring reaches tip.x - r"
+        );
+        // furniture survives a black panel tint (exempt rows)
+        let dark = panel_for(
+            &m, 0, 0.5,
+            (0., 0., 800., 600.),
+            [0.0, 0.0, 0.0],
+            0.5,
+            &def_cam(),
+        );
+        assert_eq!(dark.role_color[13], tessera_render::ROLE_COLORS_DEFAULT[13]);
+        assert_eq!(dark.role_color[14], tessera_render::ROLE_COLORS_DEFAULT[14]);
     }
 }
