@@ -510,6 +510,31 @@ mod tests {
     }
 
     #[test]
+    fn layer_line_emphasis_fades_when_subpixel() {
+        // Banding fix (user snapshot: hull striping): bead_profile spans
+        // -1..1 across one 0.228 mm layer, so a subpixel layer aliases the
+        // unconditional 0.65 normal kick + the pow-2.5 groove into stripes.
+        // Same Nyquist fade precedent as the CLAIM-1006 drag guard: hold
+        // full emphasis while the bead spans 2+ px, ease to smooth past that.
+        assert!(
+            SHADER_WGSL.contains("let prof_w = fwidth(in.bead_profile);"),
+            "screen-space bead rate measured"
+        );
+        assert!(
+            SHADER_WGSL.contains("clamp(0.5 / max(prof_w * 0.5, 1e-4), 0.0, 1.0)"),
+            "layer emphasis fades at subpixel beads"
+        );
+        assert!(
+            SHADER_WGSL.contains("in.bead_profile * 0.65 * prof_fade"),
+            "normal kick scaled by the fade (close-ups keep lines)"
+        );
+        assert!(
+            SHADER_WGSL.contains("seam_ao = mix(1.0, seam_ao, prof_fade);"),
+            "groove AO eases to smooth when subpixel"
+        );
+    }
+
+    #[test]
     fn seam_ao_is_asymmetric_deep_bottom_shallow_crown() {
         // F1 fix: the groove must NOT darken the crown to groove depth.
         // CLAIM-1002: the 0.35 bottom floor striped black on real prints

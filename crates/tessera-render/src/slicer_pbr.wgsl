@@ -115,8 +115,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let V = normalize(u_globals.camera_pos - in.world_pos);
     let T = normalize(in.segment_dir);
 
-    // 1. Perturb normal vertically across the bead profile to emphasize stacked layer lines
-    var N = normalize(in.world_normal + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65));
+    // 1. Layer-line normal emphasis, faded when the bead is subpixel
+    // (banding fix: bead_profile swings -1..1 across one 0.228 mm layer,
+    // so when a layer projects to <=~2 px, per-pixel profile phase jumps
+    // alias into normal sparkle = the hull striping in the user snapshot.
+    // Same Nyquist fade precedent as the CLAIM-1006 drag-octave guard:
+    // fwidth(profile) is cycles/px scaled (span 2.0 per layer); fade holds
+    // 1.0 while the bead spans 2+ px and falls as 0.5/r past that, so
+    // close-ups keep their layer lines and distant beads go smooth.
+    let prof_w = fwidth(in.bead_profile);
+    let prof_fade = clamp(0.5 / max(prof_w * 0.5, 1e-4), 0.0, 1.0);
+    var N = normalize(in.world_normal + vec3<f32>(0.0, 0.0, in.bead_profile * 0.65 * prof_fade));
 
     // 1b. Plastic drag striations: the nozzle drags micro-grooves along the
     // travel direction. Striations run ALONG T and vary ACROSS the bead, so
@@ -267,6 +276,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Machined brass (row 21) is exempt: no layer seams on a turned nozzle
     // cone, so stacked cone rings shade as one smooth surface (CLAIM-1004).
     var seam_ao = ao_bot * ao_top;
+    // Subpixel fade (same prof_fade as the normal emphasis above): the
+    // groove is a bead_profile function too, so ease it toward 1.0 when
+    // the bead is subpixel instead of striping.
+    seam_ao = mix(1.0, seam_ao, prof_fade);
     if (in.line_type == 21u) {
         seam_ao = 1.0;
     }
