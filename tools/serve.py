@@ -778,6 +778,39 @@ def delete_shot_note(img, nid):
     return len(notes)
 
 
+def update_shot_note(img, nid, text=None, geom=None):
+    # CLAIM-1014/1015: edit a mark's text and/or geometry in place.
+    # geom is natural-px: pin -> {x, y}, rect -> {x0, y0, x1, y1}
+    # (already clamped/ordered by the caller). Returns (True, "") on
+    # success, (False, reason) when the id is unknown or the geometry
+    # does not match the mark kind. Atomic tmp+replace like the other
+    # sidecar writers; the image bytes are never touched.
+    notes = read_shot_notes(img)
+    found = False
+    for n in notes:
+        if n.get("id") != nid:
+            continue
+        found = True
+        if text is not None:
+            n["text"] = text[:2000]
+        if geom:
+            if n.get("kind") == "pin" and set(geom) >= {"x", "y"}:
+                n["x"], n["y"] = geom["x"], geom["y"]
+            elif n.get("kind") == "rect" and set(geom) >= {"x0", "y0", "x1", "y1"}:
+                n["x0"], n["y0"], n["x1"], n["y1"] = (geom["x0"], geom["y0"],
+                                                            geom["x1"], geom["y1"])
+            else:
+                return False, "geometry does not match mark kind"
+    if not found:
+        return False, "unknown id"
+    os.makedirs(SHOTS_NOTES_DIR, exist_ok=True)
+    tmp = os.path.join(SHOTS_NOTES_DIR, img + ".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(notes, fh, indent=1)
+    os.replace(tmp, os.path.join(SHOTS_NOTES_DIR, img + ".json"))
+    return True, ""
+
+
 def shots_list():
     out = []
     if not os.path.isdir(SHOTS_IMG_DIR):
@@ -1198,10 +1231,12 @@ class Handler(SimpleHTTPRequestHandler):
                 '<div class=thumb><a href="/shots/view?img=%s">'
                 '<img src="/tools/shots/img/%s" width="320" alt="%s"></a><br>'
                 '<a href="/shots/view?img=%s">%s</a><br>'
+                '<input readonly value="%s" size=28 style="max-width:90%%"><br>'
                 '%dx%d px, %d notes</div>' % (
                     html.escape(it["img"], quote=True), html.escape(it["img"], quote=True),
                     html.escape(it["img"]), html.escape(it["img"], quote=True),
-                    html.escape(it["img"]), it["w"], it["h"], it["notes"]))
+                    html.escape(it["img"]), html.escape(it["img"], quote=True),
+                    it["w"], it["h"], it["notes"]))
         body = ("<h1>Render review frames</h1>"
                 "<p>%d frames. Click a frame to comment on it and draw regions on it. "
                 "Your marks are stored as pixel coordinates in a sidecar file next to "
@@ -1234,9 +1269,9 @@ class Handler(SimpleHTTPRequestHandler):
                                '<div class=lbl style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
                                    x, y, x + 9, y - 8, n.get("id", 0)))
                 rows.append("<tr><td>#%d pin</td><td>(%d, %d) px</td><td>%s</td>"
-                            "<td>%s</td></tr>" % (
+                            "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x"], n["y"], txt,
-                                self._shots_del(img, n.get("id", 0))))
+                                self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
                 pins.append(n)
             elif n.get("kind") == "rect":
                 x0, y0 = n["x0"] * s, n["y0"] * s
@@ -1245,13 +1280,14 @@ class Handler(SimpleHTTPRequestHandler):
                                '<div class=lbl style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
                                    x0, y0, rw, rh, x0, y0 - 20, n.get("id", 0)))
                 rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td><td>%s</td>"
-                            "<td>%s</td></tr>" % (
+                            "<td>%s%s</td></tr>" % (
                                 n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"], txt,
-                                self._shots_del(img, n.get("id", 0))))
+                                self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
             else:
-                rows.append("<tr><td>#%d note</td><td>—</td><td>%s</td><td>%s</td></tr>" % (
-                    n.get("id", 0), txt, self._shots_del(img, n.get("id", 0))))
+                rows.append("<tr><td>#%d note</td><td>—</td><td>%s</td><td>%s%s</td></tr>" % (
+                    n.get("id", 0), txt, self._shots_edit(img, n), self._shots_del(img, n.get("id", 0))))
         body = ('<p><a href="/shots">&larr; all frames</a></p><h1>%s</h1>'
+                '<p>id: <input readonly value="%s" size=44 style="max-width:90%%"></p>'
                 '<form action="/shots/delete" method="post" '
                 'onsubmit="return confirm(\'Delete this frame and its marks?\')" '
                 'style="margin:0 0 1em">'
@@ -1269,7 +1305,8 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=text id=cmt-text size=60 placeholder="what do you see here?"> '
                 '<button type=button id=cmt-save>Save note</button><br>'
                 '<i>pin: tap the spot on the picture. region: drag corner to corner. '
-                'note: just type and Save.</i></p>'
+                'note: just type and Save. Edit any mark below (text and numbers, then save); '
+                'a pin row has a move button for tap-to-place.</i></p>'
                 '<form id=pin-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=pin>'
@@ -1291,6 +1328,13 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=kind value=comment>'
                 '<input type=hidden name=text id=note-text>'
                 '</form>'
+                '<form id=move-form action="/shots/annotate" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=move>'
+                '<input type=hidden name=id id=move-id>'
+                '<input type=hidden name=pos.x id=move-x>'
+                '<input type=hidden name=pos.y id=move-y>'
+                '</form>'
                 '<script>(function(){'
                 'var frame=document.getElementById("shot-frame");if(!frame)return;'
                 'var pic=document.getElementById("shot-img");if(!pic)return;'
@@ -1307,6 +1351,15 @@ class Handler(SimpleHTTPRequestHandler):
                 'if(m1)m1.addEventListener("change",arm);'
                 'if(m2)m2.addEventListener("change",arm);'
                 'if(m3)m3.addEventListener("change",arm);arm();'
+                'var mvb=document.querySelectorAll("[data-move]");'
+                'for(var i=0;i<mvb.length;i++)(function(b){'
+                'var t=b.textContent;'
+                'b.addEventListener("click",function(){'
+                'var cur=window.__moveId||0;var id=b.getAttribute("data-move");'
+                'if(String(cur)===String(id)){window.__moveId=0;b.textContent=t;return;}'
+                'window.__moveId=id;'
+                'for(var j=0;j<mvb.length;j++)mvb[j].textContent="move";'
+                'b.textContent="tap picture...";});})(mvb[i]);'
                 'var sv=document.getElementById("cmt-save");'
                 'if(sv)sv.addEventListener("click",function(){'
                 'document.getElementById("note-text").value=(cmt&&cmt.value)||"";'
@@ -1316,6 +1369,11 @@ class Handler(SimpleHTTPRequestHandler):
                 'var t=(e.touches&&e.touches[0])?e.touches[0]:e;'
                 'return [t.clientX-r.left,t.clientY-r.top];}'
                 'function pinAt(q){'
+                'var pend=window.__moveId||0;'
+                'if(pend){document.getElementById("move-id").value=pend;'
+                'document.getElementById("move-x").value=Math.round(q[0]);'
+                'document.getElementById("move-y").value=Math.round(q[1]);'
+                'window.__moveId=0;document.getElementById("move-form").submit();return;}'
                 'document.getElementById("pin-x").value=Math.round(q[0]);'
                 'document.getElementById("pin-y").value=Math.round(q[1]);'
                 'document.getElementById("pin-text").value=(cmt&&cmt.value)||"";'
@@ -1361,10 +1419,11 @@ class Handler(SimpleHTTPRequestHandler):
                 '});})();</script>'
                 '<h2>Marks (%d)</h2><table><tr><th>mark</th><th>pixels</th>'
                 '<th>text</th><th></th></tr>%s</table>') % (
-                    html.escape(img), html.escape(img, quote=True), w, h, dw, s,
+                    html.escape(img), html.escape(img, quote=True), html.escape(img, quote=True), w, h, dw, s,
                     html.escape(img, quote=True), s, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
+                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     html.escape(img, quote=True),
@@ -1379,6 +1438,32 @@ class Handler(SimpleHTTPRequestHandler):
                 '<input type=hidden name=id value="%d">'
                 '<input type=submit value=delete></form>') % (
                     html.escape(img, quote=True), nid)
+
+    def _shots_edit(self, img, n):
+        # CLAIM-1014/1015: per-mark edit form — text plus geometry in
+        # natural px, one Save posts kind=update. Pins also get a
+        # tap-to-move button (see the move-form + script below).
+        nid, kind = n.get("id", 0), n.get("kind", "comment")
+        cur = html.escape(str(n.get("text", "")), quote=True)
+        esc = html.escape(img, quote=True)
+        geom = ""
+        if kind == "pin":
+            geom = ('x<input type=number name=x value="%d" min=0 style="width:4.5em"> '
+                    'y<input type=number name=y value="%d" min=0 style="width:4.5em"> ') % (
+                        n.get("x", 0), n.get("y", 0))
+        elif kind == "rect":
+            geom = ('x0<input type=number name=x0 value="%d" min=0 style="width:4.5em"> '
+                    'y0<input type=number name=y0 value="%d" min=0 style="width:4.5em"> '
+                    'x1<input type=number name=x1 value="%d" min=0 style="width:4.5em"> '
+                    'y1<input type=number name=y1 value="%d" min=0 style="width:4.5em"> ') % (
+                        n.get("x0", 0), n.get("y0", 0), n.get("x1", 0), n.get("y1", 0))
+        move = (' <button type=button data-move="%d">move</button>' % nid) if kind == "pin" else ""
+        return ('<form action="/shots/annotate" method="post" style="margin:0 0 .3em">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=update>'
+                '<input type=hidden name=id value="%d">'
+                '<input type=text name=text value="%s" size=18> %s'
+                '<input type=submit value=save>%s</form>') % (esc, nid, cur, geom, move)
 
     def _shots_redirect(self, img):
         doc = ("<!DOCTYPE html><html><head><meta http-equiv=refresh content=\"0;url="
@@ -1495,6 +1580,63 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 nid = 0
             delete_shot_note(img, nid)
+            return self._shots_redirect(img)
+        if kind == "update":
+            # CLAIM-1014/1015: edit one mark's text and/or geometry in
+            # place. Geometry arrives in natural px (the row form shows
+            # natural px); unknown ids and kind-mismatched geometry are
+            # 400 so a stale page fails loudly instead of forking state.
+            try:
+                nid = int((f.get("id") or ["0"])[0])
+            except ValueError:
+                return self._json(400, {"error": "bad id"})
+            cur = {m.get("id"): m for m in read_shot_notes(img)}.get(nid)
+            if cur is None:
+                return self._json(400, {"error": "unknown id"})
+
+            def nat(v, vmax):
+                try:
+                    return max(0, min(vmax, int(float(v))))
+                except (ValueError, TypeError):
+                    return None
+
+            geom = None
+            if cur.get("kind") == "pin" and (
+                    f.get("x") is not None or f.get("y") is not None):
+                nx, ny = nat((f.get("x") or [None])[0], w), nat((f.get("y") or [None])[0], h)
+                if nx is None or ny is None:
+                    return self._json(400, {"error": "bad pin coords"})
+                geom = {"x": nx, "y": ny}
+            elif cur.get("kind") == "rect" and (
+                    f.get("x0") is not None or f.get("y0") is not None
+                    or f.get("x1") is not None or f.get("y1") is not None):
+                qx = [nat((f.get(k) or [None])[0], vmax)
+                      for k, vmax in (("x0", w), ("y0", h), ("x1", w), ("y1", h))]
+                if any(v is None for v in qx):
+                    return self._json(400, {"error": "bad rect coords"})
+                x0, y0, x1, y1 = qx
+                x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+                if x1 - x0 < 2 or y1 - y0 < 2:
+                    return self._json(400, {"error": "rect too small"})
+                geom = {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+            ok, why = update_shot_note(img, nid, text, geom)
+            if not ok:
+                return self._json(400, {"error": why})
+            return self._shots_redirect(img)
+        if kind == "move":
+            # CLAIM-1015: tap-to-move for pins — display-px tap point,
+            # converted with the same disp() helper as pin creation.
+            try:
+                nid = int((f.get("id") or ["0"])[0])
+            except ValueError:
+                return self._json(400, {"error": "bad id"})
+            nx = disp((f.get("pos.x") or [None])[0], w)
+            ny = disp((f.get("pos.y") or [None])[0], h)
+            if nx is None or ny is None:
+                return self._json(400, {"error": "bad move coords"})
+            ok, why = update_shot_note(img, nid, None, {"x": nx, "y": ny})
+            if not ok:
+                return self._json(400, {"error": why})
             return self._shots_redirect(img)
         if kind == "pin":
             px = (f.get("pos.x") or [None])[0]
