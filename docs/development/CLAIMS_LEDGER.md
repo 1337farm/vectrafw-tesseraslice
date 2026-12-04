@@ -2992,4 +2992,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (29f6f00)
 **Verified**: true
 
+### CLAIM-1006: Quantify + fix benchy-frame banding aliasing shading lighting
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: crates/tessera-render,crates/vectra-layer-viz/src
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
