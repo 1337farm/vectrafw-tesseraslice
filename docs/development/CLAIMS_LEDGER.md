@@ -2848,4 +2848,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (aa475d7)
 **Verified**: true
 
+### CLAIM-992: Insecure-origin remedy in error overlay: copyable chrome-flags address + copyable site origin with steps
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
