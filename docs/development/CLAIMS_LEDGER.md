@@ -3009,4 +3009,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (4100bdb)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1007 on 2026-12-04
+**Note**: HUD badge toggle wired in native viewer_native.js (wireHudToggle + outside-click collapse); dead main.js handler superseded. Viewer suite 22/22 pass. Commit 63d60ef pushed to origin/main. | Gate: [node viewer/tests/hud_toggle_test.js] -> exit 0 (PASS: HUD job badge toggle fenced (native owns it))
+**Verified-against**: origin/main (ac6b2cb)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
