@@ -10,6 +10,12 @@ and adds:
   POST /api/slice/start?name=foo.stl|?default=benchy  -> {"job": id} (STL body for uploads)
   GET  /api/slice/progress?job=id   -> SSE (text/event-stream) of vectra-cli --stream events
   GET  /api/slice/result?job=id     -> 200 .vir bytes once done (409 while running, 404 unknown)
+  GET  /shots/                         -> frame review gallery (pure HTML, zero JS)
+  GET  /shots/view?img=<f>            -> frame page: click-to-pin, regions, comments
+  POST /shots/upload                   -> multipart PNG/JPEG upload (32 MiB cap, magic-checked)
+  POST /shots/annotate                 -> pin / rect-from-pins / comment / delete (sidecar JSON)
+  GET  /api/shots                      -> JSON list of frames + note counts
+  GET  /api/shots/notes?img=<f>        -> JSON sidecar (natural-px marks; image never modified)
 
 Slicing runs `target/release/vectra-cli slice <in.stl> <out.vir> "<intent>" --stream`
 (argv list only, no shell) in a fresh temp dir, streaming its per-layer JSON
@@ -27,6 +33,7 @@ Usage:
 """
 import argparse
 import gzip
+import html
 import json
 import math
 import os
@@ -55,6 +62,17 @@ LAYER_HEIGHT_MM = 0.228  # see module docstring for provenance/calibration
 MAX_UPLOAD = 256 * 1024 * 1024
 SLICE_TIMEOUT_S = 900
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# Shots review (CLAIM-1008): hosted render frames + pixel-anchored review.
+# Images live in tools/shots/img/ (served statically); every mark the user
+# places is appended to tools/shots/notes/<img>.json (sidecar) — originals
+# are never modified, so display px always map back to natural px exactly.
+SHOTS_DIR = os.path.join(REPO, "tools", "shots")
+SHOTS_IMG_DIR = os.path.join(SHOTS_DIR, "img")
+SHOTS_NOTES_DIR = os.path.join(SHOTS_DIR, "notes")
+SHOTS_MAX_UPLOAD = 32 * 1024 * 1024
+SHOTS_DISPLAY_W = 960  # CSS px wide the /shots/view page renders each frame
+SHOT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|jpeg)$", re.IGNORECASE)
 
 BENCHMARK_MODELS_DIR = os.path.join(REPO, "tests", "fixtures", "benchmark_models")
 BENCHMARK_MODELS = {
@@ -689,6 +707,121 @@ def _accepts_gzip(headers):
     return False
 
 
+def sanitize_shot(name):
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    if len(name) > 128 or not SHOT_NAME_RE.match(name):
+        return None
+    return name
+
+
+def image_dims(path):
+    """Natural (w, h) of a PNG/JPEG via magic bytes + header parse, stdlib only."""
+    try:
+        with open(path, "rb") as fh:
+            sig = fh.read(24)
+        if len(sig) >= 24 and sig[:8] == b"\x89PNG\r\n\x1a\n":
+            return struct.unpack(">II", sig[16:24])
+        if len(sig) >= 2 and sig[:2] == b"\xff\xd8":
+            with open(path, "rb") as fh:
+                data = fh.read(SHOTS_MAX_UPLOAD + 16)
+            i, n = 2, len(data)
+            while i + 9 < n:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                m = data[i + 1]
+                if m in (0xC0, 0xC1, 0xC2):
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    return w, h
+                if m in (0xD8, 0xD9) or (0xD0 <= m <= 0xD7) or m == 0x01:
+                    i += 2
+                    continue
+                ln = struct.unpack(">H", data[i + 2:i + 4])[0]
+                if ln < 2:
+                    break
+                i += 2 + ln
+    except OSError:
+        pass
+    return 0, 0
+
+
+def read_shot_notes(img):
+    try:
+        with open(os.path.join(SHOTS_NOTES_DIR, img + ".json"), "r", encoding="utf-8") as fh:
+            v = json.load(fh)
+        return v if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def append_shot_note(img, note):
+    os.makedirs(SHOTS_NOTES_DIR, exist_ok=True)
+    notes = read_shot_notes(img)
+    note["id"] = (max([n.get("id", 0) for n in notes]) + 1) if notes else 1
+    note["ts"] = time.time()
+    notes.append(note)
+    tmp = os.path.join(SHOTS_NOTES_DIR, img + ".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(notes, fh, indent=1)
+    os.replace(tmp, os.path.join(SHOTS_NOTES_DIR, img + ".json"))
+    return note
+
+
+def delete_shot_note(img, nid):
+    notes = [n for n in read_shot_notes(img) if n.get("id") != nid]
+    os.makedirs(SHOTS_NOTES_DIR, exist_ok=True)
+    tmp = os.path.join(SHOTS_NOTES_DIR, img + ".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(notes, fh, indent=1)
+    os.replace(tmp, os.path.join(SHOTS_NOTES_DIR, img + ".json"))
+    return len(notes)
+
+
+def shots_list():
+    out = []
+    if not os.path.isdir(SHOTS_IMG_DIR):
+        return out
+    for fn in sorted(os.listdir(SHOTS_IMG_DIR)):
+        if not sanitize_shot(fn):
+            continue
+        p = os.path.join(SHOTS_IMG_DIR, fn)
+        if not os.path.isfile(p):
+            continue
+        w, h = image_dims(p)
+        out.append({"img": fn, "bytes": os.path.getsize(p),
+                    "w": w, "h": h, "notes": len(read_shot_notes(fn))})
+    return out
+
+
+def parse_multipart_file(body, ctype):
+    """Minimal single-file multipart parser. Returns (filename, data) or (None, None)."""
+    m = re.search(r"boundary=([^;]+)", ctype or "")
+    if not m:
+        return None, None
+    boundary = ("--" + m.group(1).strip().strip('"')).encode("ascii", "replace")
+    for part in body.split(boundary)[1:]:
+        if part.startswith(b"--"):
+            continue
+        head, sep, payload = part.partition(b"\r\n\r\n")
+        if not sep or b'name="shot"' not in head:
+            continue
+        fn = re.search(rb'filename="([^"]*)"', head)
+        fname = fn.group(1).decode("utf-8", "replace") if fn else "upload.png"
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        return os.path.basename(fname), payload
+    return None, None
+
+
+def shot_ext_for(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:2] == b"\xff\xd8":
+        return ".jpg"
+    return None
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=REPO, **kw)
@@ -757,6 +890,22 @@ class Handler(SimpleHTTPRequestHandler):
             return self._handle_benchmark(q)
         if u.path.startswith("/api/slice"):
             return self._json(405, {"error": "unknown /api/slice GET; use /status, /progress?job=, /result?job=, /benchmark"})
+        if u.path in ("/shots", "/shots/"):
+            return self._shots_gallery()
+        if u.path == "/shots/view":
+            img = sanitize_shot(q.get("img", [None])[0])
+            if img is None:
+                return self._json(400, {"error": "bad ?img="})
+            return self._shots_view(img)
+        if u.path == "/api/shots":
+            return self._json(200, {"shots": shots_list()})
+        if u.path == "/api/shots/notes":
+            img = sanitize_shot(q.get("img", [None])[0])
+            if img is None:
+                return self._json(400, {"error": "bad ?img="})
+            w, h = image_dims(os.path.join(SHOTS_IMG_DIR, img))
+            return self._json(200, {"img": img, "w": w, "h": h,
+                                    "notes": read_shot_notes(img)})
         return super().do_GET()
 
     def do_HEAD(self):
@@ -882,6 +1031,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if u.path == "/shots/upload":
+            return self._handle_shots_upload()
+        if u.path == "/shots/annotate":
+            return self._handle_shots_annotate()
         if not u.path.startswith("/api/slice"):
             return self._json(404, {"error": "not found"})
         q = parse_qs(u.query)
@@ -1007,6 +1160,255 @@ class Handler(SimpleHTTPRequestHandler):
             # WEB-03: tmpdir is None on early error returns — guard the cleanup.
             if not streaming and tmpdir is not None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
+
+    # ---- Shots review (CLAIM-1008): pure HTML, zero JS. Marks are CSS ----
+    # overlays positioned from the sidecar; originals are never modified.
+    SHOTS_CSS = ("body{font-family:system-ui,sans-serif;max-width:1040px;"
+                 "margin:2em auto;padding:0 1em;color:#111}"
+                 " .thumb{display:inline-block;margin:0 1em 1em 0;text-align:center}"
+                 " .frame{position:relative;line-height:0}"
+                 " .pin{position:absolute;width:14px;height:14px;margin:-7px;"
+                 "border:2px solid #f00;border-radius:50%;background:rgba(255,0,0,.25)}"
+                 " .rect{position:absolute;border:2px solid #f00;background:rgba(255,0,0,.08)}"
+                 " .lbl{position:absolute;font-size:12px;line-height:1.2;background:#f00;"
+                 "color:#fff;padding:0 4px;border-radius:3px;white-space:nowrap}"
+                 " form{margin:1em 0;line-height:1.6}"
+                 " table{border-collapse:collapse;line-height:1.4}"
+                 " td,th{border:1px solid #999;padding:2px 8px;text-align:left}")
+
+    def _shots_page(self, title, body):
+        doc = ("<!DOCTYPE html><html><head><meta charset=utf-8><title>%s</title>"
+               "<style>%s</style></head><body>%s</body></html>") % (
+                   html.escape(title), self.SHOTS_CSS, body)
+        raw = doc.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _shots_gallery(self):
+        items = shots_list()
+        cards = []
+        for it in items:
+            cards.append(
+                '<div class=thumb><a href="/shots/view?img=%s">'
+                '<img src="/tools/shots/img/%s" width="320" alt="%s"></a><br>'
+                '<a href="/shots/view?img=%s">%s</a><br>'
+                '%dx%d px, %d notes</div>' % (
+                    html.escape(it["img"], quote=True), html.escape(it["img"], quote=True),
+                    html.escape(it["img"]), html.escape(it["img"], quote=True),
+                    html.escape(it["img"]), it["w"], it["h"], it["notes"]))
+        body = ("<h1>Render review frames</h1>"
+                "<p>%d frames. Click a frame to comment on it and draw regions on it. "
+                "Your marks are stored as pixel coordinates in a sidecar file next to "
+                "the image — the image itself is never modified. "
+                'JSON: <a href="/api/shots">/api/shots</a></p>'
+                "%s"
+                "<h2>Upload a frame</h2>"
+                '<form action="/shots/upload" method="post" enctype="multipart/form-data">'
+                '<input type=file name=shot accept="image/png,image/jpeg"> '
+                '<input type=submit value=Upload></form>') % (
+                    len(items), "\n".join(cards) if cards else "<p><i>no frames yet</i></p>")
+        self._shots_page("shots", body)
+
+    def _shots_view(self, img):
+        p = os.path.join(SHOTS_IMG_DIR, img)
+        if not os.path.isfile(p):
+            return self._json(404, {"error": "unknown shot: " + img})
+        w, h = image_dims(p)
+        if w <= 0:
+            return self._json(500, {"error": "unreadable image"})
+        dw = min(w, SHOTS_DISPLAY_W)
+        s = dw / w
+        notes = read_shot_notes(img)
+        overlay, rows, pins = [], [], []
+        for n in notes:
+            txt = html.escape(str(n.get("text", "")))
+            if n.get("kind") == "pin":
+                x, y = n["x"] * s, n["y"] * s
+                overlay.append('<div class=pin style="left:%.1fpx;top:%.1fpx"></div>'
+                               '<div class=lbl style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
+                                   x, y, x + 9, y - 8, n.get("id", 0)))
+                rows.append("<tr><td>#%d pin</td><td>(%d, %d) px</td><td>%s</td>"
+                            "<td>%s</td></tr>" % (
+                                n.get("id", 0), n["x"], n["y"], txt,
+                                self._shots_del(img, n.get("id", 0))))
+                pins.append(n)
+            elif n.get("kind") == "rect":
+                x0, y0 = n["x0"] * s, n["y0"] * s
+                rw, rh = max(1, (n["x1"] - n["x0"]) * s), max(1, (n["y1"] - n["y0"]) * s)
+                overlay.append('<div class=rect style="left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx"></div>'
+                               '<div class=lbl style="left:%.1fpx;top:%.1fpx">#%d</div>' % (
+                                   x0, y0, rw, rh, x0, y0 - 20, n.get("id", 0)))
+                rows.append("<tr><td>#%d rect</td><td>(%d,%d)-(%d,%d) px</td><td>%s</td>"
+                            "<td>%s</td></tr>" % (
+                                n.get("id", 0), n["x0"], n["y0"], n["x1"], n["y1"], txt,
+                                self._shots_del(img, n.get("id", 0))))
+            else:
+                rows.append("<tr><td>#%d note</td><td>—</td><td>%s</td><td>%s</td></tr>" % (
+                    n.get("id", 0), txt, self._shots_del(img, n.get("id", 0))))
+        pin_opts = "".join('<option value="%d">#%d (%d,%d)</option>' % (
+            n.get("id", 0), n.get("id", 0), n["x"], n["y"]) for n in pins)
+        rect_form = ("<h2>Draw a region from two pins</h2>"
+                     + ('<form action="/shots/annotate" method="post">'
+                        '<input type=hidden name=img value="%s">'
+                        '<input type=hidden name=kind value=rect>'
+                        'corner A <select name=a>%s</select> corner B <select name=b>%s</select><br>'
+                        'label <input type=text name=text size=60> '
+                        '<input type=submit value="Draw region"></form>' % (
+                            html.escape(img, quote=True), pin_opts, pin_opts))
+                     if len(pins) >= 2 else
+                     "<p><i>place two pins first, then connect them into a region here</i></p>")
+        body = ('<p><a href="/shots">&larr; all frames</a></p><h1>%s</h1>'
+                '<p>natural %dx%d px, shown %d px wide (scale %.4f). '
+                'Pin/region coordinates below are natural pixels. '
+                'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
+                '<div class=frame style="width:%dpx">'
+                '<img src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
+                '<h2>Place a pin: type the comment, then click the spot on the picture</h2>'
+                '<form action="/shots/annotate" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=pin>'
+                '<input type=text name=text size=60 placeholder="what do you see here?"> '
+                '<input type=submit value="Comment without pin"><br><br>'
+                '<input type=image name=pos src="/tools/shots/img/%s" width="%d" alt="click to pin">'
+                '</form>'
+                '%s'
+                '<h2>General comment (no position)</h2>'
+                '<form action="/shots/annotate" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=comment>'
+                '<input type=text name=text size=60> <input type=submit value=Comment></form>'
+                '<h2>Marks (%d)</h2><table><tr><th>mark</th><th>pixels</th>'
+                '<th>text</th><th></th></tr>%s</table>') % (
+                    html.escape(img), w, h, dw, s,
+                    html.escape(img, quote=True), dw,
+                    html.escape(img, quote=True), dw, html.escape(img),
+                    "".join(overlay),
+                    html.escape(img, quote=True),
+                    html.escape(img, quote=True), dw,
+                    rect_form,
+                    html.escape(img, quote=True),
+                    len(notes),
+                    "\n".join(rows) if rows else "<tr><td colspan=4><i>none yet</i></td></tr>")
+        self._shots_page(img, body)
+
+    def _shots_del(self, img, nid):
+        return ('<form action="/shots/annotate" method="post" style="margin:0">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=delete>'
+                '<input type=hidden name=id value="%d">'
+                '<input type=submit value=delete></form>') % (
+                    html.escape(img, quote=True), nid)
+
+    def _shots_redirect(self, img):
+        doc = ("<!DOCTYPE html><html><head><meta http-equiv=refresh content=\"0;url="
+               "/shots/view?img=%s\"></head><body><a href=\"/shots/view?img=%s\">"
+               "saved &mdash; back to the frame</a></body></html>") % (
+                   html.escape(img, quote=True), html.escape(img, quote=True))
+        raw = doc.encode()
+        self.send_response(303)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Location", "/shots/view?img=" + img)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _handle_shots_upload(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "bad Content-Length"})
+        if length <= 0 or length > SHOTS_MAX_UPLOAD + 65536:
+            return self._json(413 if length > 0 else 400,
+                               {"error": "empty body" if length <= 0 else "upload too large (>32 MiB)"})
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self._json(400, {"error": "truncated body"})
+        fname, data = parse_multipart_file(body, self.headers.get("Content-Type"))
+        if not data:
+            return self._json(400, {"error": "no file field named 'shot'"})
+        ext = shot_ext_for(data)
+        if ext is None or len(data) > SHOTS_MAX_UPLOAD:
+            return self._json(415, {"error": "not a PNG/JPEG, or over 32 MiB"})
+        base = sanitize_shot(os.path.basename(fname or "upload")) or "upload"
+        base = base.rsplit(".", 1)[0][:64] or "upload"
+        os.makedirs(SHOTS_IMG_DIR, exist_ok=True)
+        cand, i = base + ext, 1
+        while os.path.exists(os.path.join(SHOTS_IMG_DIR, cand)):
+            i += 1
+            cand = "%s-%d%s" % (base, i, ext)
+        with open(os.path.join(SHOTS_IMG_DIR, cand), "wb") as fh:
+            fh.write(data)
+        log("shot uploaded: %s (%d bytes)" % (cand, len(data)))
+        self._shots_redirect(cand)
+
+    def _handle_shots_annotate(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "bad Content-Length"})
+        if length <= 0 or length > 256 * 1024:
+            return self._json(400, {"error": "bad form body"})
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self._json(400, {"error": "truncated body"})
+        f = parse_qs(body.decode("utf-8", "replace"))
+        img = sanitize_shot((f.get("img") or [None])[0])
+        if img is None or not os.path.isfile(os.path.join(SHOTS_IMG_DIR, img)):
+            return self._json(404, {"error": "unknown shot"})
+        kind = (f.get("kind") or ["comment"])[0]
+        text = (f.get("text") or [""])[0].strip()[:2000]
+        w, h = image_dims(os.path.join(SHOTS_IMG_DIR, img))
+        dw = min(w, SHOTS_DISPLAY_W) if w > 0 else SHOTS_DISPLAY_W
+        s = dw / w if w > 0 else 1.0
+
+        def disp(v, vmax):
+            try:
+                return max(0, min(vmax, int(round(float(v) / s))))
+            except (ValueError, TypeError):
+                return None
+
+        if kind == "delete":
+            try:
+                nid = int((f.get("id") or ["0"])[0])
+            except ValueError:
+                nid = 0
+            delete_shot_note(img, nid)
+            return self._shots_redirect(img)
+        if kind == "pin":
+            px = (f.get("pos.x") or [None])[0]
+            py = (f.get("pos.y") or [None])[0]
+            if px is None or py is None:  # "Comment without pin" button
+                if not text:
+                    return self._shots_redirect(img)
+                append_shot_note(img, {"kind": "comment", "text": text})
+                return self._shots_redirect(img)
+            nx, ny = disp(px, w), disp(py, h)
+            if nx is None or ny is None:
+                return self._json(400, {"error": "bad pin coords"})
+            append_shot_note(img, {"kind": "pin", "x": nx, "y": ny,
+                                   "text": text})
+            return self._shots_redirect(img)
+        if kind == "rect":
+            notes = {n.get("id"): n for n in read_shot_notes(img)}
+            try:
+                a, b = int((f.get("a") or ["0"])[0]), int((f.get("b") or ["0"])[0])
+            except ValueError:
+                return self._json(400, {"error": "bad pin ids"})
+            if a not in notes or b not in notes or notes[a].get("kind") != "pin" \
+                    or notes[b].get("kind") != "pin":
+                return self._json(400, {"error": "rect needs two pins"})
+            append_shot_note(img, {"kind": "rect",
+                                   "x0": min(notes[a]["x"], notes[b]["x"]),
+                                   "y0": min(notes[a]["y"], notes[b]["y"]),
+                                   "x1": max(notes[a]["x"], notes[b]["x"]),
+                                   "y1": max(notes[a]["y"], notes[b]["y"]),
+                                   "text": text})
+            return self._shots_redirect(img)
+        append_shot_note(img, {"kind": "comment", "text": text})
+        self._shots_redirect(img)
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
