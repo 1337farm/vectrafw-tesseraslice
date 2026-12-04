@@ -25,10 +25,27 @@ pub const BODY_HEIGHT_MM: f32 = 1.6;
 /// phone viewports instead of the full legacy stack.
 pub const BARREL_DIAM_MM: f32 = 6.0;
 pub const BARREL_HEIGHT_MM: f32 = 4.0;
-/// Palette rows for UI furniture (see `ROLE_COLORS_DEFAULT` rows 13/14):
-/// orifice mouth near-black, reticle legacy green (0x00ff88).
+/// Palette row for the brass nozzle assembly (cone/body/barrel), tint-exempt
+/// by construction: the shader carries it as a hardcoded albedo, never the
+/// tinted `role_color` uniform. Derivation (CLAIM-1004): the old row (10 =
+/// aero teal) is ALSO the printed aero/fin bead color, so the whole nozzle
+/// rendered teal like plastic. Legacy three.js brass is 0xc8a44d
+/// (metalness 0.6, roughness 0.4); the shader pins the sRGB albedo
+/// (0.7843, 0.6431, 0.3020) in the glossy bucket to match.
 pub const ORIFICE_LINE_TYPE: u32 = 13;
 pub const RETICLE_LINE_TYPE: u32 = 14;
+pub const NOZZLE_LINE_TYPE: u32 = 21;
+/// Dark parting-line groove between the cone base and the hex collar: a thin
+/// near-black band (same row as the orifice mouth) that masks the
+/// round-to-octagon silhouette step the unit-tube instancing cannot chamfer.
+pub const COLLAR_GROOVE_LINE_TYPE: u32 = 13;
+/// Groove band height (mm): thin enough to read as a parting line against
+/// the 0.6 mm plate grid, proud of the 8.0 mm body by 0.03 mm all round.
+pub const GROOVE_HEIGHT_MM: f32 = 0.18;
+/// Cone ring count: ring height h/48 ≈ 0.124 mm and width step
+/// (8.0-0.4)/48/2 ≈ 0.16 mm stay subpixel outside extreme closeup, so the
+/// taper reads smooth. Pinned numerically below.
+pub const CONE_RINGS: u32 = 48;
 /// Bed-projected reticle: ring radius / segment count / crosshair half-length
 /// (mm) ported from the legacy viewer (`main.js`: ring r=3.5/32 segs,
 /// crosshair ±5.25, z=0.05). Chord sagitta r·(1−cos(π/32)) ≈ 0.017 mm —
@@ -39,8 +56,6 @@ pub const RETICLE_CROSS_HALF_MM: f32 = 5.25;
 pub const RETICLE_Z_MM: f32 = 0.05;
 /// Reticle/orifice tube section (mm). Thin enough to read as a hairline
 /// against the 0.6 mm plate grid and 0.42 mm beads.
-/// Number of stacked tube rings approximating the cone.
-pub const CONE_RINGS: u32 = 6;
 
 /// Inradius of the hexagon: the flat side planes sit at this radius.
 pub fn hex_apothem_mm() -> f32 {
@@ -57,9 +72,12 @@ pub fn cone_height_mm() -> f32 {
 }
 
 /// Nozzle instances rooted at `p` = tip contact point, pointing +Z:
-/// cone rings (tip -> base) then the hex body tube.
+/// tapered cone rings (tip -> base), the hex body tube, then the dark
+/// collar groove straddling the cone/body plane. Rings are thin (48 over
+/// ~2.97 mm) so the width steps stay subpixel; the shader additionally
+/// exempts brass (row 21) from seam-AO/drag so the cone shades smooth.
 pub fn nozzle_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
-    let mut out = Vec::with_capacity(CONE_RINGS as usize + 1);
+    let mut out = Vec::with_capacity(CONE_RINGS as usize + 2);
     let h = cone_height_mm();
     let a = hex_apothem_mm();
     // cone: radius grows linearly from TIP_RADIUS_MM (at p) to apothem (at p+h)
@@ -71,7 +89,7 @@ pub fn nozzle_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
         out.push(ToolpathSegmentInstance::new(
             [p[0], p[1], p[2] + h * f0],
             [p[0], p[1], p[2] + h * f1],
-            10, // aero/fin teal
+            NOZZLE_LINE_TYPE,
             2.0 * r0,
             2.0 * r1,
             2.0 * r0 / 1.18,
@@ -83,24 +101,36 @@ pub fn nozzle_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
     out.push(ToolpathSegmentInstance::new(
         [p[0], p[1], p[2] + h],
         [p[0], p[1], z_top],
-        10,
+        NOZZLE_LINE_TYPE,
         HEX_ACROSS_FLATS_MM,
         HEX_ACROSS_FLATS_MM,
         HEX_ACROSS_FLATS_MM / 1.18,
         HEX_ACROSS_FLATS_MM / 1.18,
     ));
+    // collar groove: dark band 0.03 mm proud of the body, straddling the
+    // cone/body plane so the round-to-octagon step reads as a parting line
+    let gw = HEX_ACROSS_FLATS_MM + 0.06;
+    out.push(ToolpathSegmentInstance::new(
+        [p[0], p[1], p[2] + h - GROOVE_HEIGHT_MM / 2.0],
+        [p[0], p[1], p[2] + h + GROOVE_HEIGHT_MM / 2.0],
+        COLLAR_GROOVE_LINE_TYPE,
+        gw,
+        gw,
+        gw / 1.18,
+        gw / 1.18,
+    ));
     out
 }
 
 /// Barrel stub above the hex body: vertical tube from the hex top face up
-/// `BARREL_HEIGHT_MM`, section `BARREL_DIAM_MM`. line_type 10 (aero teal)
-/// like the cone/body so it shades as one nozzle assembly.
+/// `BARREL_HEIGHT_MM`, section `BARREL_DIAM_MM`. Brass row 21 like the
+/// cone/body so it shades as one nozzle assembly.
 pub fn barrel_instances(p: [f32; 3]) -> Vec<ToolpathSegmentInstance> {
     let z0 = p[2] + cone_height_mm() + BODY_HEIGHT_MM;
     vec![ToolpathSegmentInstance::new(
         [p[0], p[1], z0],
         [p[0], p[1], z0 + BARREL_HEIGHT_MM],
-        10,
+        NOZZLE_LINE_TYPE,
         BARREL_DIAM_MM,
         BARREL_DIAM_MM,
         BARREL_DIAM_MM / 1.18,
@@ -200,18 +230,36 @@ mod tests {
     }
 
     #[test]
-    fn nozzle_instances_taper_monotonically_and_body_is_hex_width() {
+    fn nozzle_cone_rings_form_a_fine_smooth_taper_plus_body_plus_groove() {
         let insts = nozzle_instances([1.0, 2.0, 0.0]);
-        assert_eq!(insts.len() as u32, CONE_RINGS + 1);
-        // cone rings taper up to the apothem, body equals across-flats
+        assert_eq!(insts.len() as u32, CONE_RINGS + 2, "cone + body + groove");
+        let h = cone_height_mm();
+        // rings taper up to the apothem with subpixel steps ...
         for w in insts[..CONE_RINGS as usize].windows(2) {
             assert!(w[1].extrusion_width >= w[0].extrusion_width - 1e-6);
+            assert!(w[1].extrusion_width - w[0].extrusion_width < 0.2);
         }
+        // ring height stays subpixel: h/24 ~= 0.124 mm
+        let rh = h / CONE_RINGS as f32;
+        assert!(rh < 0.15, "ring height {rh}");
+        assert_eq!(insts[0].line_type, NOZZLE_LINE_TYPE);
         let base = insts[CONE_RINGS as usize - 1].extrusion_width / 2.0;
         assert!(base <= hex_apothem_mm() + 1e-6);
-        let body = insts.last().unwrap();
-        assert!((body.extrusion_width - HEX_ACROSS_FLATS_MM).abs() < 1e-6);
+        // first ring starts at the tip, last ends at the cone height
         assert!((insts[0].start_pos[2] - 0.0).abs() < 1e-6, "tip at root");
+        assert!((insts[CONE_RINGS as usize - 1].end_pos[2] - h).abs() < 1e-6);
+        // body: across-flats width, brass row, sits on the cone base plane
+        let body = &insts[CONE_RINGS as usize];
+        assert_eq!(body.line_type, NOZZLE_LINE_TYPE);
+        assert!((body.start_pos[2] - h).abs() < 1e-6);
+        assert!((body.end_pos[2] - (h + BODY_HEIGHT_MM)).abs() < 1e-6);
+        assert!((body.extrusion_width - HEX_ACROSS_FLATS_MM).abs() < 1e-6);
+        // groove: dark band straddling the cone/body plane, just proud
+        let groove = insts.last().unwrap();
+        assert_eq!(groove.line_type, COLLAR_GROOVE_LINE_TYPE);
+        assert!((groove.start_pos[2] - (h - GROOVE_HEIGHT_MM / 2.0)).abs() < 1e-6);
+        assert!((groove.end_pos[2] - (h + GROOVE_HEIGHT_MM / 2.0)).abs() < 1e-6);
+        assert!((groove.extrusion_width - (HEX_ACROSS_FLATS_MM + 0.06)).abs() < 1e-6);
     }
 
     #[test]
@@ -219,7 +267,7 @@ mod tests {
         let p = [1.0, 2.0, 0.3];
         let b = barrel_instances(p);
         assert_eq!(b.len(), 1);
-        assert_eq!(b[0].line_type, 10);
+        assert_eq!(b[0].line_type, NOZZLE_LINE_TYPE);
         let z0 = p[2] + cone_height_mm() + BODY_HEIGHT_MM;
         assert!((b[0].start_pos[2] - z0).abs() < 1e-6);
         assert!((b[0].end_pos[2] - (z0 + BARREL_HEIGHT_MM)).abs() < 1e-6);

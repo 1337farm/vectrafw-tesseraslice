@@ -478,12 +478,17 @@ mod tests {
             "striations vary across the bead, run along T"
         );
         assert!(
-            SHADER_WGSL.contains("drag_axis * (drag * 0.06)"),
+            SHADER_WGSL.contains("drag_axis * (drag_eff * 0.06)"),
             "drag perturbs the normal laterally"
         );
         assert!(
-            SHADER_WGSL.contains("roughness + drag * 0.03"),
+            SHADER_WGSL.contains("roughness + drag_eff * 0.03"),
             "drag chatter feeds roughness"
+        );
+        // CLAIM-1004: machined brass (row 21) is exempt from striations.
+        assert!(
+            SHADER_WGSL.contains("select(1.0, 0.0, in.line_type == 21u)"),
+            "brass skips drag perturbation"
         );
         assert!(
             SHADER_WGSL.contains("fract(drag_u"),
@@ -506,8 +511,13 @@ mod tests {
             "shallow crown groove pinned"
         );
         assert!(
-            SHADER_WGSL.contains("let seam_ao = ao_bot * ao_top;"),
+            SHADER_WGSL.contains("var seam_ao = ao_bot * ao_top;"),
             "grooves multiply"
+        );
+        // CLAIM-1004: machined brass (row 21) has no layer seams.
+        assert!(
+            SHADER_WGSL.contains("seam_ao = 1.0;"),
+            "brass cone shades smooth"
         );
         assert!(
             !SHADER_WGSL.contains("1.0 - pow(abs(in.bead_profile), 2.5)"),

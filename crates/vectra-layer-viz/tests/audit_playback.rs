@@ -77,7 +77,7 @@ fn nozzle_tip(panel: &viz::Panel) -> [f32; 3] {
     panel
         .instances
         .iter()
-        .find(|instance| instance.line_type == 10)
+        .find(|instance| instance.line_type == 21)
         .expect("panel must contain a nozzle marker")
         .start_pos
 }

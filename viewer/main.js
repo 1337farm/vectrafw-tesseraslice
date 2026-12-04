@@ -755,7 +755,9 @@ function updateNozzleFromDrawState(state) {
 
   const badge = document.getElementById('hud-nozzle-pos');
   if (badge) {
-    badge.textContent = `X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
+    // Ø0.4 mirrors the collar engraving (createNozzleIndicator nozzleSize)
+    // so the size callout survives even where the decal is subpixel.
+    badge.textContent = `Ø0.4 · X: ${curX.toFixed(2)} Y: ${curY.toFixed(2)} Z: ${curZ.toFixed(2)} mm (${spd} mm/s)`;
   }
 
   // Live tip cap (loop-seam fix F5 + filament-end realism): cover the open

@@ -261,7 +261,10 @@
     if (paf && !window.__statusOverride && line) paf.textContent = line;
     if (nozzle && line) {
       var mm = /\((-?[\d.]+),(-?[\d.]+)\)->\((-?[\d.]+),(-?[\d.]+)\) @(-?[\d.]+)/.exec(line);
-      if (mm) nozzle.textContent = 'X: ' + mm[3] + ' Y: ' + mm[4] + ' Z: ' + mm[5] + ' mm';
+      // Ø0.4 restores the collar-engraving size callout the tube-instanced
+      // nozzle cannot carry as geometry; must match 2*TIP_RADIUS_MM in
+      // crates/vectra-layer-viz/src/nozzle.rs.
+      if (mm) nozzle.textContent = 'Ø0.4 · X: ' + mm[3] + ' Y: ' + mm[4] + ' Z: ' + mm[5] + ' mm';
     }
   }
 

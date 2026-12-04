@@ -112,20 +112,25 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the lateral axis is cross(N, T) and the phase comes from world position
     // (continuous across segment joints — no seams at instance boundaries).
     // Triangle waves (not sin) keep full precision at print-bed coordinates.
+    // Machined brass (row 21) is exempt: it never saw extrusion, so it gets
+    // the analytic tube normal with no striation perturbation (CLAIM-1004).
     let drag_axis = normalize(cross(N, T) + vec3<f32>(1e-6, 0.0, 0.0));
     let drag_u = dot(in.world_pos, drag_axis);
     let drag_ph1 = fract(drag_u * 23.0);
     let drag_ph2 = fract(drag_u * 7.0 + 0.37);
     let drag = (abs(drag_ph1 * 2.0 - 1.0) - 0.5) * 0.7
             + (abs(drag_ph2 * 2.0 - 1.0) - 0.5) * 0.3;
-    N = normalize(N + drag_axis * (drag * 0.06));
+    let drag_gain = select(1.0, 0.0, in.line_type == 21u);
+    let drag_eff = drag * drag_gain;
+    N = normalize(N + drag_axis * (drag_eff * 0.06));
 
     // 2. Dynamic Roughness per Slicer Bucket (derived from role code).
     // Role code -> bucket: 1/3/8/9/10/11 outer (glossy), 2/12 inner (smooth),
-    // 4/6 infill (matte), 5/7 bridge (dull). Unknown (0) uses infill/matte default.
+    // 4/6 infill (matte), 5/7 bridge (dull), 21 brass (glossy machined metal).
+    // Unknown (0) uses infill/matte default.
     var bucket: u32 = 2u; // default infill/matte (unknown role 0)
-    if (in.line_type == 1u || in.line_type == 3u || in.line_type == 8u || in.line_type == 9u || in.line_type == 10u || in.line_type == 11u) {
-        bucket = 0u; // outer wall: glossy
+    if (in.line_type == 1u || in.line_type == 3u || in.line_type == 8u || in.line_type == 9u || in.line_type == 10u || in.line_type == 11u || in.line_type == 21u) {
+        bucket = 0u; // outer wall / brass: glossy
     } else if (in.line_type == 4u || in.line_type == 6u) {
         bucket = 2u; // infill: matte
     } else if (in.line_type == 5u || in.line_type == 7u) {
@@ -142,11 +147,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         roughness *= 1.25; // Overhang / Bridge: High cooling = slightly duller
     }
     // Drag chatter roughens along the striations (clamped so walls stay glossy).
-    roughness = clamp(roughness + drag * 0.03, 0.05, 1.0);
+    roughness = clamp(roughness + drag_eff * 0.03, 0.05, 1.0);
 
     // 2b. Per-role albedo from the role palette (13 `.vir` codes + 2
     // nozzle-furniture rows: 13 orifice, 14 reticle) plus flat legacy-bed
-    // rows 15..=20. Derivation (CLAIM-1002): the legacy three.js bed drew
+    // rows 15..=20 plus shaded brass row 21. Derivation (CLAIM-1002): the legacy three.js bed drew
     // 1px unlit lines — GridHelper(220,22,0x00d26a,0x1f2738) at 0..220,
     // border 0x3d4b66, AxesHelper(30) — while the native port rendered the
     // plate as PBR-lit tubes tinted by palette row 0 (light grey), which
@@ -203,6 +208,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (in.line_type == 20u) {
         role_albedo = vec3<f32>(0.0, 0.0, 1.0);
         flat_chrome = true;
+    } else if (in.line_type == 21u) {
+        // E3D-V6 brass 0xc8a44d as sRGB 0..1 albedo (CLAIM-1004): shaded PBR
+        // in the glossy bucket, NOT flat_chrome — machined metal keeps the
+        // studio response. Tint-exempt by construction: hardcoded here, never
+        // read from the tinted role_color uniform.
+        role_albedo = vec3<f32>(0.7843, 0.6431, 0.3020);
     } else {
         role_albedo = u_globals.role_color[12].rgb;
     }
@@ -224,7 +235,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // line, not a black bar). Pinned by seam_ao_groove_floor_stays_readable.
     let ao_bot = mix(0.70, 1.0, 1.0 - pow(abs(min(in.bead_profile, 0.0)), 2.5));
     let ao_top = mix(0.80, 1.0, 1.0 - pow(abs(max(in.bead_profile, 0.0)), 2.5));
-    let seam_ao = ao_bot * ao_top;
+    // Machined brass (row 21) is exempt: no layer seams on a turned nozzle
+    // cone, so stacked cone rings shade as one smooth surface (CLAIM-1004).
+    var seam_ao = ao_bot * ao_top;
+    if (in.line_type == 21u) {
+        seam_ao = 1.0;
+    }
 
     // 4. Studio Lighting Setup (de-hazed 2026-11-03: the old 3-4.5x light
     // colors drove every pixel into the ACES shoulder, and the 0.35 SSS +

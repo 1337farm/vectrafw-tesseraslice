@@ -405,7 +405,7 @@ pub fn panel_for(
 /// Derivation: unproject the near/far NDC corners to a world-space ray,
 /// then scan bead instances for the smallest ray distance, nearest along
 /// the ray winning. Only printed beads (line types 1..=12) are pickable —
-/// plate/travel (0), nozzle/barrel (10), furniture (13/14) and bed/axes
+/// plate/travel (0), nozzle/barrel (21), furniture (13/14) and bed/axes
 /// chrome (15..=20) are UI chrome the legacy picker never hit either. Hit tolerance is
 /// `max(0.6 mm, 0.002 * t)` with `t` the ray distance: 0.6 mm ≈ a finger
 /// tap at any zoom, 0.2% of depth beyond that like a screen-space threshold.
@@ -652,7 +652,7 @@ mod tests {
             let nozzle_insts: Vec<_> = panel
                 .instances
                 .iter()
-                .filter(|i| i.line_type == 10)
+                .filter(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
                 .collect();
             assert!(
                 !nozzle_insts.is_empty(),
@@ -676,7 +676,7 @@ mod tests {
                     .instances
                     .iter()
                     .filter(|i| {
-                        i.line_type != 10
+                        i.line_type != crate::nozzle::NOZZLE_LINE_TYPE
                             && i.line_type != 0
                             && i.line_type != 13
                             && i.line_type != 14
@@ -687,7 +687,11 @@ mod tests {
                 assert!((last.end_pos[0] - tip[0]).abs() < 1e-5);
                 assert!((last.end_pos[1] - tip[1]).abs() < 1e-5);
             }
-            for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
+            for inst in panel
+                .instances
+                .iter()
+                .filter(|i| i.line_type != crate::nozzle::NOZZLE_LINE_TYPE)
+            {
                 // line_type 0 is travel hairlines at the layer z; plate and
                 // axes chrome live in rows 15..=20 (z=0, Z-axis rises to 30).
                 // beads always carry their role code 1..=12; furniture rows
@@ -732,7 +736,7 @@ mod tests {
         let tip = panel
             .instances
             .iter()
-            .find(|i| i.line_type == 10)
+            .find(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
             .expect("nozzle")
             .start_pos;
         assert!((tip[0] - 10.0).abs() < 1e-5 && (tip[1] - 5.0).abs() < 1e-5);
@@ -789,7 +793,7 @@ mod tests {
             .filter(|i| i.line_type == 0 && i.start_pos[2] > 0.01)
             .next()
             .is_none());
-        assert!(panel.instances.iter().any(|i| i.line_type == 10));
+        assert!(panel.instances.iter().any(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE));
     }
 
     #[test]
@@ -885,15 +889,15 @@ mod tests {
             0.5,
             &def_cam(),
         );
-        // nozzle instances (line_type 10) always appended
+        // nozzle instances (brass row 21) always appended
         let nozzle: Vec<_> = panel
             .instances
             .iter()
-            .filter(|i| i.line_type == 10)
+            .filter(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
             .collect();
         assert!(!nozzle.is_empty());
-        // one extruded instance per role (1..=12); role 10 shares line_type 10
-        // with the nozzle marker, so assert per-role presence instead of count
+        // one extruded instance per role (1..=12); the nozzle left row 10,
+        // so a role-10 (aero) presence assert now pins a real printed fin
         for role in 1..=12u32 {
             assert!(
                 panel.instances.iter().any(|i| i.line_type == role),
@@ -921,7 +925,7 @@ mod tests {
             .instances
             .iter()
             .filter(|i| {
-                i.line_type != 10
+                i.line_type != crate::nozzle::NOZZLE_LINE_TYPE
                     && i.line_type != 0
                     && i.line_type != 13
                     && i.line_type != 14
@@ -934,7 +938,7 @@ mod tests {
         let nozzle = panel
             .instances
             .iter()
-            .find(|i| i.line_type == 10)
+            .find(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
             .expect("nozzle");
         assert!((nozzle.start_pos[0] - 0.0).abs() < 1e-5);
         assert!((nozzle.start_pos[1] - 0.0).abs() < 1e-5);
@@ -957,7 +961,7 @@ mod tests {
             .instances
             .iter()
             .filter(|i| {
-                i.line_type != 10
+                i.line_type != crate::nozzle::NOZZLE_LINE_TYPE
                     && i.line_type != 0
                     && i.line_type != 13
                     && i.line_type != 14
@@ -969,7 +973,7 @@ mod tests {
         let nozzle = panel
             .instances
             .iter()
-            .find(|i| i.line_type == 10)
+            .find(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
             .expect("nozzle");
         assert!((nozzle.start_pos[1] - 10.0).abs() < 1e-5);
     }
@@ -1143,8 +1147,8 @@ mod tests {
         );
         // plate still first (border frame, flat row 16)
         assert_eq!(panel.instances.first().unwrap().line_type, 16);
-        // nozzle still last-ish (line_type 10 present)
-        assert!(panel.instances.iter().any(|i| i.line_type == 10));
+        // nozzle still last-ish (brass row 21 present)
+        assert!(panel.instances.iter().any(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE));
     }
 
     #[test]
@@ -1371,19 +1375,44 @@ mod tests {
         let tip = panel
             .instances
             .iter()
-            .find(|i| i.line_type == 10)
+            .find(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
             .expect("nozzle")
             .start_pos;
-        // barrel: one extra line_type-10 tube above the hex body
-        let nozzle_count = panel.instances.iter().filter(|i| i.line_type == 10).count();
+        // cone rings + hex body + collar groove + barrel, all brass row 21
+        let nozzle_count = panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type == crate::nozzle::NOZZLE_LINE_TYPE)
+            .count();
         assert_eq!(
             nozzle_count as u32,
-            crate::nozzle::CONE_RINGS + 1 + 1,
-            "cone rings + hex body + barrel"
+            crate::nozzle::CONE_RINGS + 2,
+            "cone rings + hex body + barrel (groove is row 13)"
         );
-        // orifice mouth: dark disc at the tip
-        let ori: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 13).collect();
+        // orifice mouth: dark disc at the tip (row 13 is shared with the
+        // collar groove, so pin by z: orifice rides 0.01 above the tip)
+        let ori: Vec<_> = panel
+            .instances
+            .iter()
+            .filter(|i| {
+                i.line_type == 13 && (i.start_pos[2] - (tip[2] + 0.01)).abs() < 1e-6
+            })
+            .collect();
         assert_eq!(ori.len(), 1);
+        // collar groove: dark band straddling the cone/body plane
+        let groove: Vec<_> = panel
+            .instances
+            .iter()
+            .filter(|i| {
+                i.line_type == crate::nozzle::COLLAR_GROOVE_LINE_TYPE
+                    && (i.start_pos[2]
+                        - (tip[2] + crate::nozzle::cone_height_mm()
+                            - crate::nozzle::GROOVE_HEIGHT_MM / 2.0))
+                        .abs()
+                        < 1e-6
+            })
+            .collect();
+        assert_eq!(groove.len(), 1);
         assert!((ori[0].start_pos[2] - (tip[2] + 0.01)).abs() < 1e-6);
         // reticle: 32 ring segs + crosshair on the bed under the tip (z=0.05).
         let ret: Vec<_> = panel.instances.iter().filter(|i| i.line_type == 14).collect();
