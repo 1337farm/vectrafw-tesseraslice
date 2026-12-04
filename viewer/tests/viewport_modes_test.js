@@ -55,5 +55,21 @@ check('no lone fixed-delay sync remains', !/setTimeout\(syncViewportSize,\s*\d+\
 check('native converges on transitionend', native.includes('transitionend'));
 check('no lone 60ms mid-transition sync remains', !/},\s*60\)/.test(native));
 
+// 5. CLAIM-1013: full->split on phones wedged at a stale size. The phone's
+// client.log showed RO-loop bursts: sizeCanvas rewrote canvas.width/height on
+// EVERY call (clearing the GL buffer each time) and converge reconfigured
+// the wgpu surface up to 15x per transition; the mobile GPU never settled.
+// Fix = write/send only on change + cover URL-bar dvh drift afterwards.
+check('sizeCanvas only rewrites the backing store when the box changed',
+  /canvas\.width !== w \|\| canvas\.height !== h/.test(native));
+check('converge sends only on change (no repaint-every-step storm)',
+  /s\.w !== lastSentW \|\| s\.h !== lastSentH/.test(native));
+check('no unconditional sendViewportSize in the converge step',
+  !/stable \+= 1;\s*\}\s*sendViewportSize\(s\);/.test(native));
+check('URL-bar dvh drift re-syncs via visualViewport',
+  native.includes('visualViewport'));
+check('mode switch schedules one guaranteed late sync past URL-bar settle',
+  /vpLateTimer = setTimeout/.test(native) && /, 1200\)/.test(native));
+
 if (failures) process.exit(1);
-console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009)');
+console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013)');

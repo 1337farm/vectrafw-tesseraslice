@@ -225,8 +225,16 @@
   function sizeCanvas() {
     var w = (container && container.clientWidth) || window.innerWidth || 800;
     var h = (container && container.clientHeight) || 400;
-    if (canvas) { canvas.width = Math.max(1, w); canvas.height = Math.max(1, h); }
-    return { w: Math.max(1, w), h: Math.max(1, h) };
+    w = Math.max(1, w); h = Math.max(1, h);
+    // CLAIM-1013: writing canvas.width/height resets the GL drawing buffer,
+    // so only write when the box actually changed. The old unconditional
+    // write cleared the buffer on every RO fire and every converge poll step,
+    // forcing a repaint-every-step regime: on phones each write plus the
+    // viz_resize surface reconfigure restressed the mobile GPU mid-transition
+    // (RO-loop error bursts in client.log) and wedged full->split at a stale
+    // size. Unchanged box => untouched buffer => no repaint owed.
+    if (canvas && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
+    return { w: w, h: h };
   }
 
   function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
@@ -648,6 +656,15 @@
     };
     window.addEventListener('resize', sz);
     window.addEventListener('orientationchange', function () { setTimeout(sz, 200); });
+    // CLAIM-1013: the phone URL bar showing/hiding changes dvh WITHOUT a
+    // window resize, so the split-layout box (50dvh) drifts after every sync
+    // path has settled. visualViewport tracks exactly that; sz() dedups, so
+    // settled states cost nothing and drifted states re-converge for free.
+    try {
+      if (window.visualViewport && window.visualViewport.addEventListener) {
+        window.visualViewport.addEventListener('resize', sz);
+      }
+    } catch (_) {}
     if (window.ResizeObserver && container) {
       var ro = new ResizeObserver(function () { sz(); });
       ro.observe(container);
@@ -970,6 +987,7 @@
   // stable converges no matter when the box settles; rapid re-clicks restart
   // the poll via the timer guard.
   var vpConvergeTimer = 0;
+  var vpLateTimer = 0;
   function convergeViewportSize() {
     if (vpConvergeTimer) { try { clearTimeout(vpConvergeTimer); } catch (_) {} vpConvergeTimer = 0; }
     try { void container.offsetWidth; } catch (_) {} // post-class reflow: first read is never pre-change
@@ -979,7 +997,15 @@
       var s = sizeCanvas();
       if (s.w !== lastW || s.h !== lastH) { lastW = s.w; lastH = s.h; stable = 0; }
       else { stable += 1; }
-      sendViewportSize(s); // repaint every step: sizeCanvas resets the GL buffer even when dims are unchanged
+      // CLAIM-1013: send ONLY on change (same dedup contract as the RO path).
+      // The old repaint-every-step reconfigured the wgpu surface up to 15x
+      // per transition; on phones that storm wedged full->split at a stale
+      // size, and sizeCanvas no longer clears the buffer when unchanged, so
+      // unchanged steps owe no repaint. The rAF tick repaints anyway.
+      if (s.w !== lastSentW || s.h !== lastSentH) {
+        lastSentW = s.w; lastSentH = s.h;
+        sendViewportSize(s);
+      }
       guard += 1;
       if (stable < 2 && guard < 15) { vpConvergeTimer = setTimeout(step, 80); }
       else { vpConvergeTimer = 0; }
@@ -1012,6 +1038,21 @@
       window.requestAnimationFrame(syncViewportSize);
     }
     convergeViewportSize();
+    // CLAIM-1013: one guaranteed late sync past the transition AND past the
+    // phone URL-bar settle (~300ms+). Routed through the deduped RO path so
+    // a settled layout is a no-op; rescues the box if the converge guard
+    // exhausted mid-wobble or an RO delivery was dropped (RO-loop skip).
+    if (vpLateTimer) { try { clearTimeout(vpLateTimer); } catch (_) {} vpLateTimer = 0; }
+    vpLateTimer = setTimeout(function () {
+      vpLateTimer = 0;
+      try {
+        var s = sizeCanvas();
+        if (s.w !== lastSentW || s.h !== lastSentH) {
+          lastSentW = s.w; lastSentH = s.h;
+          sendViewportSize(s);
+        }
+      } catch (_) {}
+    }, 1200);
   }
 
   // HUD job badge: the header pill (target + file + slice time + chevron)
