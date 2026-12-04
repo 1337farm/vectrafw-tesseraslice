@@ -3053,4 +3053,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
 
+### VERIFICATION: CLAIM-1011 on 2026-12-04
+**Note**: toast states capturing/uploading/saved-with-links/sticky-error-with-remedy, busy guard, sync popup open with toast-link fallback, esc names; fences 20/20, validate ALL GREEN smoke HOST-BLOCKED baseline | Gate: [node viewer/tests/snapshot_hook_test.js && node viewer/tests/viewport_modes_test.js && node --check viewer/viewer_native.js && sh tools/validate.sh] -> exit 0 ([validate] ALL GREEN — pins 12 of 12 rows verified, 0 skipped, 23016 ms (tier all); docs 7 of 17 rows verified, 40542 ms; catalog 12 of 12 models verified, 1036 ms)
+**Verified-against**: origin/main (ab713fc)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
