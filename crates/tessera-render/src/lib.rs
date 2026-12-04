@@ -404,6 +404,41 @@ mod tests {
     }
 
     #[test]
+    fn seam_ao_groove_floor_stays_readable() {
+        // Pins the micro-groove occlusion floors in `slicer_pbr.wgsl`
+        // (CLAIM-1002): the layer-bottom groove floor must stay >= 0.65 so
+        // stacked layer lines read as lines, never black bands. Worst case
+        // is a vertical wall under the steep key light: below the floor the
+        // direct term dips >2.5x against the crown and every layer boundary
+        // stripes black. Parse the literal out of the shader text so a bad
+        // re-tune fails here instead of on a phone screen.
+        fn groove_floor(src: &str, marker: &str) -> f32 {
+            let line = src
+                .lines()
+                .find(|l| l.contains(marker))
+                .unwrap_or_else(|| panic!("{marker} line present"));
+            let start = line.find("mix(").expect("mix( present") + 4;
+            line[start..]
+                .split(',')
+                .next()
+                .expect("floor literal present")
+                .trim()
+                .parse()
+                .expect("floor parses as f32")
+        }
+        let bot = groove_floor(SHADER_WGSL, "ao_bot");
+        assert!(
+            (0.65..=0.75).contains(&bot),
+            "bottom groove floor readable, got {bot}"
+        );
+        let top = groove_floor(SHADER_WGSL, "ao_top");
+        assert!(
+            (0.75..=0.90).contains(&top),
+            "crown floor stays subtle, got {top}"
+        );
+    }
+
+    #[test]
     fn render_config_maps_to_valid_gpu_settings() {
         let def = RenderConfig::default();
         assert_eq!(def.msaa_count(), 4, "default is 4x MSAA");
@@ -459,9 +494,12 @@ mod tests {
     #[test]
     fn seam_ao_is_asymmetric_deep_bottom_shallow_crown() {
         // F1 fix: the groove must NOT darken the crown to groove depth.
+        // CLAIM-1002: the 0.35 bottom floor striped black on real prints
+        // (user report); 0.70 keeps a visible layer line without banding.
+        // Numeric range pinned by seam_ao_groove_floor_stays_readable.
         assert!(
-            SHADER_WGSL.contains("ao_bot = mix(0.35, 1.0"),
-            "deep bottom contact shadow pinned"
+            SHADER_WGSL.contains("ao_bot = mix(0.70, 1.0"),
+            "readable bottom contact shadow pinned"
         );
         assert!(
             SHADER_WGSL.contains("ao_top = mix(0.80, 1.0"),

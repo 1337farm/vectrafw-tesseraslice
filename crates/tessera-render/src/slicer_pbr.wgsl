@@ -186,7 +186,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 3. Procedural Micro-Groove Self-Occlusion (shadow in the seam between layers)
     // Asymmetric by design: the deep groove sits at the layer-bottom contact
     // (p -> -1); the crown (p -> +1) keeps 80% so flat top skins stay bright.
-    let ao_bot = mix(0.35, 1.0, 1.0 - pow(abs(min(in.bead_profile, 0.0)), 2.5));
+    // Derivation (CLAIM-1002): the old 0.35 bottom floor striped black on real
+    // prints — worst case is a vertical wall under the steep key light, where
+    // direct ≈ albedo * NdotL(0.25) * key(2.0) * floor: 0.35 dips the groove
+    // ~2.8x against the crown (visible banding), 0.70 dips ~1.35x (a layer
+    // line, not a black bar). Pinned by seam_ao_groove_floor_stays_readable.
+    let ao_bot = mix(0.70, 1.0, 1.0 - pow(abs(min(in.bead_profile, 0.0)), 2.5));
     let ao_top = mix(0.80, 1.0, 1.0 - pow(abs(max(in.bead_profile, 0.0)), 2.5));
     let seam_ao = ao_bot * ao_top;
 
