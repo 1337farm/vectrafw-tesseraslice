@@ -3075,4 +3075,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (521d73c)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1013 on 2026-12-04
+**Note**: phone full->split wedge fixed: sizeCanvas writes backing store only on change; converge sends only on change (no 15x reconfigure storm); visualViewport.resize covers URL-bar dvh drift; 1200ms late sync rescues dropped RO deliveries; ?v=1013 cache-bust live on :8081; viewport_modes 25/25 PASS, viewer suite green | Gate: [node viewer/tests/viewport_modes_test.js && node --check viewer/viewer_native.js] -> exit 0 (PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013))
+**Verified-against**: origin/main (2a00b3b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
