@@ -3064,4 +3064,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/index.html,viewer/viewer_native.js,viewer/tests/shots_review_test.js,viewer/tests/snapshot_hook_test.js
 
+### CLAIM-1013: viewer full-to-split resize on phones: change-only surface sync, visualViewport drift cover, late sync
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
