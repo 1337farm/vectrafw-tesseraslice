@@ -3014,4 +3014,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (ac6b2cb)
 **Verified**: true
 
+### CLAIM-1009: viewer: fullscreen-to-split leaves stale canvas size
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
