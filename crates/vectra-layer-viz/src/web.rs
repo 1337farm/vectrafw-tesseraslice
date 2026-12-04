@@ -58,6 +58,42 @@ fn canvas_by_id(id: &str) -> Result<HtmlCanvasElement, JsValue> {
         .map_err(|_| err("not a canvas"))
 }
 
+/// Per-slot tint, factored out of `build_panels` so picking rebuilds the
+/// identical panel the tap was rendered with: neutral when single/shared,
+/// red/blue in compare mode (furniture rows stay constant regardless —
+/// see `tint_palette`).
+fn slot_tint(app: &App, slot: usize) -> [f32; 3] {
+    let shared = match (&app.models[0], &app.models[1]) {
+        (Some(a), Some(b)) => a.name == b.name,
+        _ => true,
+    };
+    match (slot, shared, app.models[1].is_some()) {
+        (0, true, _) => [1.0, 1.0, 1.0],       // shared/single: neutral (true filament colors)
+        (0, false, true) => [1.0, 0.25, 0.25], // left: red
+        (_, false, true) => [0.25, 0.45, 1.0], // right: blue
+        _ => [1.0, 1.0, 1.0],
+    }
+}
+
+/// Per-slot viewport in device px, factored out of `build_panels` for the
+/// same reason: a tap NDC is only meaningful against the panel viewport
+/// (half-canvas in compare mode) it was rendered in.
+fn slot_viewport(app: &App, slot: usize) -> Option<(f32, f32, f32, f32)> {
+    let w = app.config.width.max(1) as f32;
+    let h = app.config.height.max(1) as f32;
+    match (&app.models[0], &app.models[1]) {
+        (Some(_), Some(_)) if slot < 2 => Some(if app.layout_side {
+            if slot == 0 { (0.0, 0.0, w / 2.0, h) } else { (w / 2.0, 0.0, w / 2.0, h) }
+        } else if slot == 0 {
+            (0.0, 0.0, w, h / 2.0)
+        } else {
+            (0.0, h / 2.0, w, h / 2.0)
+        }),
+        (Some(_), None) if slot == 0 => Some((0.0, 0.0, w, h)),
+        _ => None,
+    }
+}
+
 fn build_panels(
     app: &App,
 ) -> (
@@ -66,25 +102,12 @@ fn build_panels(
     Vec<wgpu::BindGroup>,
     Vec<wgpu::BindGroup>,
 ) {
-    let (w, h) = (
-        app.config.width.max(1) as f32,
-        app.config.height.max(1) as f32,
-    );
-    let shared = match (&app.models[0], &app.models[1]) {
-        (Some(a), Some(b)) => a.name == b.name,
-        _ => true,
-    };
     let mut panels = Vec::new();
     let mut bufs = Vec::new();
     let mut gbs = Vec::new();
     let mut bbs = Vec::new();
     let mut add = |m: &Model, slot: usize, vp: (f32, f32, f32, f32)| {
-        let tint = match (slot, shared, app.models[1].is_some()) {
-            (0, true, _) => [1.0, 1.0, 1.0],       // shared/single: neutral (true filament colors)
-            (0, false, true) => [1.0, 0.25, 0.25], // left: red
-            (_, false, true) => [0.25, 0.45, 1.0], // right: blue
-            _ => [1.0, 1.0, 1.0],
-        };
+        let tint = slot_tint(app, slot);
         let p = viz::panel_for(
             m,
             app.layer_idx,
@@ -147,15 +170,18 @@ fn build_panels(
     };
     match (&app.models[0], &app.models[1]) {
         (Some(m0), Some(m1)) => {
-            if app.layout_side {
-                add(m0, 0, (0.0, 0.0, w / 2.0, h));
-                add(m1, 1, (w / 2.0, 0.0, w / 2.0, h));
-            } else {
-                add(m0, 0, (0.0, 0.0, w, h / 2.0));
-                add(m1, 1, (0.0, h / 2.0, w, h / 2.0));
+            if let Some(vp) = slot_viewport(app, 0) {
+                add(m0, 0, vp);
+            }
+            if let Some(vp) = slot_viewport(app, 1) {
+                add(m1, 1, vp);
             }
         }
-        (Some(m0), None) => add(m0, 0, (0.0, 0.0, w, h)),
+        (Some(m0), None) => {
+            if let Some(vp) = slot_viewport(app, 0) {
+                add(m0, 0, vp);
+            }
+        }
         _ => {}
     }
     (panels, bufs, gbs, bbs)
@@ -541,6 +567,57 @@ pub fn viz_camera_fit() -> Result<String, JsValue> {
             return Ok("no model".to_string());
         }
         app.gpu.camera_fit_to_bbox(min, max);
+        render(app)?;
+        Ok(hud(app))
+    })
+}
+
+/// Tap-to-pivot picking: rebuild `slot`'s panel on demand (same viewport +
+/// tint the render path uses) and raycast the tap NDC against its beads.
+/// Returns `"x,y,z"` (mm, 3dp) or `"null"` — never throws, so the shell
+/// can call it straight from a tap handler and only retarget on a hit.
+#[wasm_bindgen]
+pub fn viz_pick(slot: u32, ndc_x: f32, ndc_y: f32) -> String {
+    APP.with(|c| {
+        let b = c.borrow();
+        let app = match b.as_ref() {
+            Some(a) => a,
+            None => return "null".to_string(),
+        };
+        let m = match app.models.get(slot as usize).and_then(|o| o.as_ref()) {
+            Some(m) => m,
+            None => return "null".to_string(),
+        };
+        let vp = match slot_viewport(app, slot as usize) {
+            Some(v) => v,
+            None => return "null".to_string(),
+        };
+        let p = viz::panel_for(
+            m,
+            app.layer_idx,
+            app.t_frac,
+            vp,
+            slot_tint(app, slot as usize),
+            app.bg_f,
+            &app.gpu.camera,
+        );
+        match viz::pick(&p, ndc_x, ndc_y) {
+            Some(pt) => format!("{:.3},{:.3},{:.3}", pt[0], pt[1], pt[2]),
+            None => "null".to_string(),
+        }
+    })
+}
+
+/// Retarget the orbit pivot (tap-to-pivot landing point), then render.
+/// Non-finite input keeps the current target (HUD still returned).
+#[wasm_bindgen]
+pub fn viz_camera_set_target(x: f32, y: f32, z: f32) -> Result<String, JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        if [x, y, z].iter().all(|v| v.is_finite()) {
+            app.gpu.camera.target = [x, y, z];
+        }
         render(app)?;
         Ok(hud(app))
     })

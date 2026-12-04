@@ -380,6 +380,90 @@ pub fn panel_for(
     }
 }
 
+/// Tap-to-pivot picking: unproject an NDC tap through the panel's
+/// view-proj and return the nearest bead point under the ray, or `None`.
+/// Derivation: unproject the near/far NDC corners to a world-space ray,
+/// then scan bead instances for the smallest ray distance, nearest along
+/// the ray winning. Only printed beads (line types 1..=12) are pickable —
+/// plate/travel (0), nozzle/barrel (10) and furniture (13/14) are UI chrome
+/// the legacy picker never hit either. Hit tolerance is
+/// `max(0.6 mm, 0.002 * t)` with `t` the ray distance: 0.6 mm ≈ a finger
+/// tap at any zoom, 0.2% of depth beyond that like a screen-space threshold.
+/// Pinned numerically below (bead hit, furniture/plate miss, empty miss).
+pub fn pick(panel: &Panel, ndc_x: f32, ndc_y: f32) -> Option<[f32; 3]> {
+    if !ndc_x.is_finite() || !ndc_y.is_finite() {
+        return None;
+    }
+    let inv = crate::camera::mat4_inverse(&panel.view_proj)?;
+    let unproject = |d: f32| -> Option<[f32; 3]> {
+        let h = crate::camera::mat4_transform_point(&inv, [ndc_x, ndc_y, d]);
+        if !h[3].is_finite() || h[3].abs() <= 1e-12 {
+            return None;
+        }
+        Some([h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+    };
+    let ro = unproject(0.0)?;
+    let far = unproject(1.0)?;
+    let mut rd = [far[0] - ro[0], far[1] - ro[1], far[2] - ro[2]];
+    let rl = (rd[0] * rd[0] + rd[1] * rd[1] + rd[2] * rd[2]).sqrt();
+    if !rl.is_finite() || rl <= 1e-9 {
+        return None;
+    }
+    rd = [rd[0] / rl, rd[1] / rl, rd[2] / rl];
+    let mut best: Option<([f32; 3], f32)> = None;
+    for i in &panel.instances {
+        if !(1..=12).contains(&i.line_type) {
+            continue;
+        }
+        let (t, pt, d) = ray_segment_closest(ro, rd, i.start_pos, i.end_pos);
+        if t < 0.0 || d > (0.6f32).max(0.002 * t) {
+            continue;
+        }
+        if best.map(|(_, bt)| t < bt).unwrap_or(true) {
+            best = Some((pt, t));
+        }
+    }
+    best.map(|(pt, _)| pt)
+}
+
+/// Closest approach between ray `ro + t*rd` (`rd` unit, `t >= 0`) and
+/// segment `a -> b`: returns (t_ray, point_on_segment, distance).
+/// Derivation (Eberly): minimize |w0 + t*u − s*v|² with u=rd, v=b−a,
+/// w0=ro−a. Stationarity gives s=(e−b*d)/D with b=u·v, d=u·w0,
+/// e=v·w0, D=c−b² (c=v·v); clamp s to [0,1], t=b*s−d clamped to ≥0
+/// (re-solving s with t=0 on the boundary). Parallel (D≈0) or degenerate
+/// (c≈0) segments fall back to matching along the segment axis.
+fn ray_segment_closest(
+    ro: [f32; 3],
+    rd: [f32; 3],
+    a: [f32; 3],
+    b: [f32; 3],
+) -> (f32, [f32; 3], f32) {
+    let sub = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let v = sub(b, a);
+    let w0 = sub(ro, a);
+    let c = dot(v, v);
+    let safe_c = c.max(1e-18);
+    let b1 = dot(rd, v);
+    let d1 = dot(rd, w0);
+    let e1 = dot(v, w0);
+    let denom = c - b1 * b1;
+    let mut s = if denom > 1e-12 {
+        ((e1 - b1 * d1) / denom).clamp(0.0, 1.0)
+    } else {
+        (e1 / safe_c).clamp(0.0, 1.0)
+    };
+    let mut t = b1 * s - d1;
+    if t < 0.0 {
+        t = 0.0;
+        s = (e1 / safe_c).clamp(0.0, 1.0);
+    }
+    let pt = [a[0] + v[0] * s, a[1] + v[1] * s, a[2] + v[2] * s];
+    let diff = sub([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t], pt);
+    (t, pt, dot(diff, diff).sqrt())
+}
+
 /// Current text line for HUD: a compact one-liner formatted on demand from the
 /// segment's own coordinates + role. Replaces the old `Layer::lines: Vec<String>`
 /// indirection (dead-data strip: ~1-2 KB per layer on benchy).
@@ -1094,6 +1178,64 @@ mod tests {
         let line = current_line(&m, 0, -5.0);
         assert!(!line.is_empty());
         assert!(line.starts_with("OW")); // role 1 at seg 0
+    }
+
+    #[test]
+    fn pick_hits_bead_midpoint_projected_to_ndc() {
+        // Project a known bead midpoint through the panel's own view-proj,
+        // then pick that NDC: must return the bead, not chrome or nothing.
+        let m = make_model();
+        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        let mid = [5.0, 0.0, 0.2]; // midpoint of seg0 bead [0,0]->[10,0] at z=0.2
+        let clip = crate::camera::mat4_transform_point(&panel.view_proj, mid);
+        assert!(clip[3] > 0.0);
+        let (nx, ny) = (clip[0] / clip[3], clip[1] / clip[3]);
+        let hit = pick(&panel, nx, ny).expect("bead pick missed");
+        let d = ((hit[0] - mid[0]).powi(2) + (hit[1] - mid[1]).powi(2) + (hit[2] - mid[2]).powi(2)).sqrt();
+        assert!(d < 1.5, "hit {hit:?} too far from bead mid {mid:?}");
+    }
+
+    #[test]
+    fn pick_ignores_furniture_and_plate() {
+        // Synthetic panel: one reticle-style furniture tube + one plate line,
+        // no beads. Tapping the furniture's own NDC must miss (not pickable).
+        let cam = def_cam();
+        let vp = (0., 0., 800., 600.);
+        let aspect = 800.0 / 600.0;
+        let inst = tessera_render::ToolpathSegmentInstance::new(
+            [0.0, 0.0, 0.05], [7.0, 0.0, 0.05], 14, 0.1, 0.1, 0.1 / 1.18, 0.1 / 1.18,
+        );
+        let plate = tessera_render::ToolpathSegmentInstance::new(
+            [-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], 0, 0.6, 0.6, 0.6 / 1.18, 0.6 / 1.18,
+        );
+        let panel = Panel {
+            instances: vec![inst, plate],
+            view_proj: cam.view_proj(aspect),
+            camera_pos: cam.eye(),
+            role_color: tint_palette([1.0, 1.0, 1.0]),
+            bg: [0.5, 0.5, 0.5, 1.0],
+            viewport: vp,
+        };
+        let mid = [3.5, 0.0, 0.05];
+        let clip = crate::camera::mat4_transform_point(&panel.view_proj, mid);
+        let hit = pick(&panel, clip[0] / clip[3], clip[1] / clip[3]);
+        assert!(hit.is_none(), "furniture/plate must not be pickable, got {hit:?}");
+    }
+
+    #[test]
+    fn pick_empty_layer_panel_misses() {
+        // Empty layer: plate only at z=0, no beads/nozzle/furniture.
+        // A center tap unprojects through the plate (skipped) -> None.
+        let m = Model {
+            name: "empty".into(),
+            layers: vec![Layer { z: 0.2, segs: vec![], t0: 0.0 }],
+            total_dur: 0.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [0.0, 0.0],
+        };
+        let panel = panel_for(&m, 0, 0.0, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        assert!(pick(&panel, 0.0, 0.0).is_none());
+        assert!(pick(&panel, f32::NAN, 0.0).is_none());
     }
 
     #[test]

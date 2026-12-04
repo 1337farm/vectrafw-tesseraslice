@@ -474,6 +474,7 @@
     var pointers = new Map();
     var lastSpread = 0, lastCx = 0, lastCy = 0, reanchor = false;
     var velX = 0, velY = 0, lastMoveT = 0, inertiaRaf = 0;
+    var tapCand = null, tapMulti = false; // tap-to-pivot candidate + multi-touch flag
     var stopInertia = function () {
       if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
       velX = 0; velY = 0;
@@ -490,6 +491,14 @@
       stopInertia();
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
+      if (pointers.size === 1) {
+        // First finger: arm the tap-to-pivot candidate (legacy tap picks the
+        // bead under the finger and retargets the orbit pivot there).
+        tapCand = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
+        tapMulti = false;
+      } else {
+        tapMulti = true; tapCand = null; // any 2nd finger cancels the tap
+      }
       if (pointers.size === 2) {
         var sc = spreadCentroid();
         lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
@@ -503,6 +512,9 @@
       var prevA = pointers.get(e.pointerId);
       var adx = e.clientX - prevA.x, ady = e.clientY - prevA.y;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: prevA.button, shift: e.shiftKey });
+      if (tapCand && (Math.abs(e.clientX - tapCand.x) > 8 || Math.abs(e.clientY - tapCand.y) > 8)) {
+        tapCand = null; // finger walked: a drag, not a tap (8px slop)
+      }
       if (reanchor) {
         // Re-baseline after a finger-count transition instead of applying a
         // delta against a stale anchor (the camera-jump bug).
@@ -542,6 +554,26 @@
       } catch (err) {}
     });
     var up = function (e) {
+      // Tap-to-pivot: single-finger press+release, <8px walk (tracked above),
+      // <400ms hold, no second finger, pointerup only (cancel never pivots).
+      var isTapRelease = (e.type === 'pointerup' && tapCand && !tapMulti
+        && e.pointerId === tapCand.id && pointers.size === 1 && pointers.has(e.pointerId));
+      var tapDt = isTapRelease ? performance.now() - tapCand.t : 0;
+      var tapX = isTapRelease ? e.clientX : 0, tapY = isTapRelease ? e.clientY : 0;
+      tapCand = null;
+      if (isTapRelease && tapDt < 400 && W && ready) {
+        try {
+          var rect = canvas.getBoundingClientRect();
+          var nx = ((tapX - rect.left) / rect.width) * 2 - 1;
+          var ny = -(((tapY - rect.top) / rect.height) * 2 - 1);
+          var hit = W.viz_pick(0, nx, ny);
+          if (hit && hit !== 'null') {
+            var c = hit.split(',');
+            W.viz_camera_set_target(parseFloat(c[0]), parseFloat(c[1]), parseFloat(c[2]));
+            renderNow();
+          }
+        } catch (_) {}
+      }
       var wasTwo = pointers.size === 2;
       pointers.delete(e.pointerId);
       lastSpread = 0;

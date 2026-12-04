@@ -51,6 +51,83 @@ pub fn mat4_transform_point(m: &Mat4, p: [f32; 3]) -> [f32; 4] {
     ]
 }
 
+/// Inverse of a column-major 4x4 (`None` when singular).
+/// Derivation: classical adjugate / determinant on the row-major copy
+/// (`a[row*4+col] = m[col][row]`), straight back to column-major — the
+/// cofactor table already yields the transposed adjugate, so no second
+/// transpose. Cofactors accumulate in f64: view-proj entries reach ~1e4
+/// (far plane), where f32 cancellation residue alone dwarfs any absolute
+/// singularity gate. Singular iff `|det| <= 1e-12 * scale^4` with
+/// `scale = max|a_ij|` (det scales as λ^4 under A→λA), so a duplicated
+/// axis reads singular at any camera distance while healthy view-projs
+/// (relative det ~1e-2..1) pass. A singular view-proj would unproject
+/// every tap to the same ray, so picking bails out instead.
+/// Pinned numerically below (identity, view-proj round-trip, singular).
+pub fn mat4_inverse(m: &Mat4) -> Option<Mat4> {
+    // Row-major copy, promoted to f64 (see doc comment).
+    let mut a = [0.0f64; 16];
+    let mut scale = 0.0f64;
+    for col in 0..4 {
+        for row in 0..4 {
+            let v = m[col][row] as f64;
+            a[row * 4 + col] = v;
+            scale = scale.max(v.abs());
+        }
+    }
+    if !(scale > 0.0) {
+        return None; // zero matrix
+    }
+    // Adjugate cofactors.
+    let mut inv = [0.0f64; 16];
+    inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15]
+        + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+    inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15]
+        - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+    inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15]
+        + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+    inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14]
+        - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+    inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15]
+        - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+    inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15]
+        + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+    inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15]
+        - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+    inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14]
+        + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+    inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15]
+        + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+    inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15]
+        - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+    inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15]
+        + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+    inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14]
+        - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+    inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11]
+        - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+    inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11]
+        + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+    inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11]
+        - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+    inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10]
+        + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+    let det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+    // Relative singularity gate: det scales as λ^4 under A→λA.
+    if det.abs() <= 1e-12 * scale.powi(4) {
+        return None;
+    }
+    let s = 1.0 / det;
+    let mut out = [[0.0f32; 4]; 4];
+    for col in 0..4 {
+        for row in 0..4 {
+            // No transpose: the cofactor table already yields the adjugate
+            // in output layout (verified numerically: M·out == I).
+            out[col][row] = (inv[row * 4 + col] * s) as f32;
+        }
+    }
+    Some(out)
+}
+
 /// Right-handed look-at: camera at `eye` looking at `target`, `up` ~Z.
 /// Returns the view matrix (world → view, camera looks along `-Z`).
 pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Mat4 {
@@ -309,5 +386,54 @@ mod tests {
         let half = (0.5 * c.fov_y_deg.to_radians()).tan();
         assert!(c.dist_mm * half >= 30.0 * 1.19);
         assert!(c.near_mm < c.dist_mm && c.far_mm > c.dist_mm);
+    }
+
+    #[test]
+    fn inverse_of_identity_is_identity() {
+        let id: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let inv = mat4_inverse(&id).expect("identity invertible");
+        for col in 0..4 {
+            for row in 0..4 {
+                let want = if col == row { 1.0 } else { 0.0 };
+                assert!((inv[col][row] - want).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_round_trips_view_proj() {
+        // inv(vp) * vp ≈ I: unproject(project(p)) must return p, which is
+        // what tap picking relies on.
+        let c = OrbitCamera::default();
+        let vp = c.view_proj(800.0 / 600.0);
+        let inv = mat4_inverse(&vp).expect("view-proj invertible");
+        let back = mat4_mul(&inv, &vp);
+        // f32 residue concentrates in the translation row: far=6000 puts
+        // ~1e3-scale entries through the cofactor sums, so back[3][2] reads
+        // 0.0039 instead of 0 (measured). 1e-2 bounds it with 2.5x margin;
+        // the point round-trip below pins the accuracy picking relies on.
+        for col in 0..4 {
+            for row in 0..4 {
+                let want = if col == row { 1.0 } else { 0.0 };
+                assert!((back[col][row] - want).abs() < 1e-2, "back[{col}][{row}] = {}", back[col][row]);
+            }
+        }
+        // point round-trip through project + unproject
+        let p = [37.0, -12.0, 4.5];
+        let clip = mat4_transform_point(&vp, p);
+        let ndc = [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]];
+        let w = mat4_transform_point(&inv, ndc);
+        // inv expects clip-space (pre-divide); re-attach w: world = inv*(ndc,1)/w_out
+        let q = [w[0] / w[3], w[1] / w[3], w[2] / w[3]];
+        assert!((q[0] - p[0]).abs() < 0.05 && (q[1] - p[1]).abs() < 0.05 && (q[2] - p[2]).abs() < 0.05);
+    }
+
+    #[test]
+    fn singular_matrices_have_no_inverse() {
+        assert!(mat4_inverse(&[[0.0; 4]; 4]).is_none());
+        // duplicate rows: det = 0
+        let mut dup = OrbitCamera::default().view_proj(4.0 / 3.0);
+        dup[2] = dup[1];
+        assert!(mat4_inverse(&dup).is_none());
     }
 }
