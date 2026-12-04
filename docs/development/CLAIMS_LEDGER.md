@@ -2887,4 +2887,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/main.rs
 
+### CLAIM-996: Touch parity with legacy OrbitControls: two-finger pan+zoom, anchor reset, drag gain, inertia
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/touch_gestures_test.js,crates/vectra-layer-viz/src/camera.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
