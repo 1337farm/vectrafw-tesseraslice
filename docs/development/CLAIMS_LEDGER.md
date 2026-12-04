@@ -2893,4 +2893,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/touch_gestures_test.js,crates/vectra-layer-viz/src/camera.rs
 
+### VERIFICATION: CLAIM-995 on 2026-12-03
+**Note**: Render scene correctness landed: neutral single-model tint [1,1,1], bbox plate grid (10mm margin/spacing), prior layers drawn via bead_instance helper, nozzle true color; 3 new viz tests. Full validate ALL GREEN (239 oks, pins 12/12 tier-all, smoke HOST-BLOCKED tolerated). | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (ae6b455)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
