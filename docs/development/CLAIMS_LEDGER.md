@@ -2854,4 +2854,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
 
+### VERIFICATION: CLAIM-992 on 2026-12-03
+**Note**: Remedy section in native error overlay (insecure-context only): steps + Copy flag page address + Copy site address; copyTextWithFeedback refactor. Badge test 15/15, full viewer suite green, node --check clean. Push-hook 53-fail episode diagnosed as missing RUSTUP_HOME/CARGO_HOME in pusher env (rustup shim no-default-toolchain), not a code regression. | Gate: [tools/node/bin/node viewer/tests/error_badge_test.js] -> exit 0 (PASS: tappable error badge (short label, popup overlay, copy button, red dot, cleared on load))
+**Verified-against**: origin/main (9fdd8b3)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
