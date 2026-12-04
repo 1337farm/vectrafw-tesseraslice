@@ -3086,4 +3086,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1014 on 2026-12-04
+**Note**: text+geometry editing live on :8081 (restarted): pin add/update-text/update-coords/move 303 + JSON verified; rect add/update 303; unknown-id/bad-coords/kind-mismatch/tiny-rect all 400; /shots/view 200 with per-row edit forms; probe frame deleted after battery, user 22-49-03 frame untouched (2 notes); shots_review 36/36 PASS, full viewer suite green | Gate: [node viewer/tests/shots_review_test.js && python3 -m py_compile tools/serve.py] -> exit 0 (PASS: shots review + mark editing fenced (CLAIM-1012/1014/1015))
+**Verified-against**: origin/main (f41a77e)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
