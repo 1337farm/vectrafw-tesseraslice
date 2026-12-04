@@ -3109,4 +3109,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,tools/serve.py,viewer/tests/snapshot_hook_test.js,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1016 on 2026-12-04
+**Note**: prof_fade Nyquist guard live: 33/33 tessera-render incl layer_line_emphasis_fades_when_subpixel; close-ups keep lines, subpixel beads smooth; brass exempt | Gate: [cargo test -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (eff5338)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
