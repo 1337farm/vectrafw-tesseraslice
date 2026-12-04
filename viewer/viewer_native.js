@@ -1053,16 +1053,68 @@
   // drawing buffer is only guaranteed valid until the task yields), then
   // multipart POST field 'shot' to /shots/upload asking for JSON, and open
   // the saved frame in /shots/view for pin/rect annotation.
+  // CLAIM-1011: snapshot feedback toast. The first hook failed silently:
+  // wasm-not-ready, blank capture, and a missing serve.py API only reached
+  // TelemetryLog, so a click could look "broken". Every state now also
+  // paints an on-screen toast: capturing -> uploading -> saved (frame name
+  // + View/annotate link + gallery link) or error (reason + remedy hint).
+  // Click dismisses; success auto-dismisses after 9s.
+  var shotToast = null;
+  function shotToastEl() {
+    if (shotToast && shotToast.parentNode) return shotToast;
+    var d = document.createElement('div');
+    d.id = 'shot-toast';
+    d.setAttribute('role', 'status');
+    d.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);' +
+      'z-index:9999;max-width:min(92vw,560px);padding:10px 14px;border-radius:10px;' +
+      'background:rgba(20,24,32,.94);color:#f1f2f6;font:13px/1.5 system-ui,sans-serif;' +
+      'border:1px solid #4d6fff;box-shadow:0 4px 24px rgba(0,0,0,.5);display:none;' +
+      'text-align:center;cursor:pointer;';
+    d.addEventListener('click', function () { d.style.display = 'none'; });
+    document.body.appendChild(d);
+    shotToast = d;
+    return d;
+  }
+  function shotSay(html, sticky) {
+    try {
+      var d = shotToastEl();
+      d.innerHTML = html;
+      d.style.display = 'block';
+      if (d.__timer) clearTimeout(d.__timer);
+      if (!sticky) d.__timer = setTimeout(function () { d.style.display = 'none'; }, 9000);
+    } catch (_) {}
+  }
+  function shotEsc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
   function wireSnapshot() {
     var b = $('btn-shot-snapshot');
     if (!b || b.__nativeWired) return;
     b.__nativeWired = true;
     b.addEventListener('click', function () {
       try {
-        if (!W || !ready) { TelemetryLog('warn', 'snapshot: wasm not ready'); return; }
-        if (!canvas) { TelemetryLog('warn', 'snapshot: no canvas'); return; }
+        if (b.__shotBusy) return;
+        if (!W || !ready) {
+          TelemetryLog('warn', 'snapshot: wasm not ready');
+          shotSay('Snapshot unavailable: the 3D engine is not ready yet. Wait for the model to load, then retry.', true);
+          return;
+        }
+        if (!canvas) {
+          TelemetryLog('warn', 'snapshot: no canvas');
+          shotSay('Snapshot unavailable: preview canvas not found. Reload the viewer and retry.', true);
+          return;
+        }
+        b.__shotBusy = true;
+        b.disabled = true;
+        shotSay('Capturing frame&hellip;');
         renderNow();
-        if (typeof canvas.toBlob !== 'function') { TelemetryLog('error', 'snapshot: toBlob unavailable'); return; }
+        function shotDone() { b.__shotBusy = false; b.disabled = false; }
+        if (typeof canvas.toBlob !== 'function') {
+          TelemetryLog('error', 'snapshot: toBlob unavailable');
+          shotSay('Snapshot failed: this browser cannot capture the canvas (toBlob missing).', true);
+          shotDone();
+          return;
+        }
         // Open synchronously in the click task so popup blockers allow it;
         // the upload then navigates this tab to the saved frame (closed on
         // failure so no blank tab lingers).
@@ -1070,7 +1122,14 @@
         try { win = window.open('', '_blank'); } catch (_) { win = null; }
         canvas.toBlob(function (blob) {
           try {
-            if (!blob) { TelemetryLog('error', 'snapshot: blank capture (buffer already composited?)'); return; }
+            if (!blob) {
+              if (win) win.close();
+              TelemetryLog('error', 'snapshot: blank capture (buffer already composited?)');
+              shotSay('Snapshot failed: the frame came back blank. Retry once the preview has rendered.', true);
+              shotDone();
+              return;
+            }
+            shotSay('Uploading snapshot&hellip;');
             var fd = new FormData();
             var stamp = new Date().toISOString().replace(/[:.]/g, '-');
             fd.append('shot', blob, 'viewer-snapshot-' + stamp + '.png');
@@ -1082,13 +1141,41 @@
               if (!r.ok) throw new Error('HTTP ' + r.status);
               return r.json();
             }).then(function (j) {
-              if (j && j.img && win) win.location.href = '/shots/view?img=' + encodeURIComponent(j.img);
-              else if (j && j.img) window.open('/shots/view?img=' + encodeURIComponent(j.img), '_blank');
-              else { if (win) win.close(); TelemetryLog('error', 'snapshot: bad JSON reply'); }
-            }).catch(function (e) { if (win) win.close(); TelemetryLog('error', 'snapshot upload: ' + e); });
-          } catch (e) { TelemetryLog('error', 'snapshot: ' + e); }
+              shotDone();
+              if (j && j.img) {
+                var name = shotEsc(j.img);
+                var url = '/shots/view?img=' + encodeURIComponent(j.img);
+                if (win) win.location.href = url;
+                // The toast carries the same links, so the frame is one click
+                // away even when the popup was blocked (win null).
+                shotSay('Snapshot saved: <b>' + name + '</b> &mdash; ' +
+                  '<a style="color:#8be9fd" target="_blank" href="' + url + '">View / annotate</a> &middot; ' +
+                  '<a style="color:#8be9fd" target="_blank" href="/shots/">All shots</a>');
+              }
+              else {
+                if (win) win.close();
+                TelemetryLog('error', 'snapshot: bad JSON reply');
+                shotSay('Snapshot upload gave an unexpected reply. Check the server log and retry.', true);
+              }
+            }).catch(function (e) {
+              if (win) win.close();
+              shotDone();
+              var msg = String((e && e.message) || e);
+              TelemetryLog('error', 'snapshot upload: ' + msg);
+              var hint = /404/.test(msg)
+                ? ' The viewer is not served by <b>tools/serve.py</b> (plain static servers have no /shots API) &mdash; run <b>python3 tools/serve.py</b> and reload.'
+                : /Failed to fetch|NetworkError|Load failed/.test(msg)
+                  ? ' The server is unreachable &mdash; is <b>python3 tools/serve.py</b> still running?'
+                  : '';
+              shotSay('Snapshot upload failed (' + shotEsc(msg) + ').' + hint, true);
+            });
+          } catch (e) { shotDone(); TelemetryLog('error', 'snapshot: ' + e); }
         }, 'image/png');
-      } catch (e) { TelemetryLog('error', 'snapshot: ' + e); }
+      } catch (e) {
+        try { b.__shotBusy = false; b.disabled = false; } catch (_) {}
+        TelemetryLog('error', 'snapshot: ' + e);
+        shotSay('Snapshot failed (' + shotEsc(String((e && e.message) || e)) + '). Reload the viewer and retry.', true);
+      }
     });
   }
 

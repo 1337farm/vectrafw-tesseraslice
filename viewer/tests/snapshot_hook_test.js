@@ -46,7 +46,20 @@ check('serve.py upload has an application/json branch',
 check('serve.py keeps the 303 redirect for HTML forms',
   /_handle_shots_upload[\s\S]*_shots_redirect\(cand\)/.test(serve));
 
-// 5. No remote URLs: the hook is same-origin only (AGENTS.md hard constraint).
+// 5. CLAIM-1011: every outcome is visible on screen (the first hook failed
+// silently, which read as "broken").
+check('native builds a shot-toast status element',
+  native.includes("id = 'shot-toast'") || native.includes('id="shot-toast"') || native.includes("'shot-toast'"));
+check('snapshot shows capturing/uploading progress',
+  native.includes('Capturing frame') && native.includes('Uploading snapshot'));
+check('saved toast names the frame and links View/annotate + gallery',
+  native.includes('Snapshot saved') && native.includes('View / annotate') && native.includes('All shots'));
+check('snapshot ignores double-clicks while busy and re-enables after',
+  native.includes('__shotBusy') && native.includes('shotDone'));
+check('upload errors name the remedy (serve.py / 404 / unreachable)',
+  native.includes('tools/serve.py') && native.includes('still running'));
+check('toast links survive a blocked popup (win-null path keeps links)',
+  /even when the popup was blocked/.test(native));
 var snapFn = (native.match(/function wireSnapshot[\s\S]*?\n  \}\n/) || [''])[0];
 check('snapshot uploader body extracted', !!snapFn);
 check('no remote http(s) URL in the snapshot path', !!snapFn && !/https?:\/\//.test(snapFn));
