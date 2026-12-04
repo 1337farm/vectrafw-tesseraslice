@@ -52,5 +52,11 @@ check('doubled spread zooms in (ratio ~= 0.379)', Math.abs(ratio - 0.3789) < 0.0
 const pinch = Math.pow(200 / 100, 1.4);
 check('pinch-closed zooms out (ratio ~= 2.639)', Math.abs(pinch - 2.6390) < 0.001);
 
+// CLAIM-1003 rotate/pan/zoom stability: RO-loop storms must not rebuild.
+check('resize skips viz_resize when dims are unchanged (RO-loop guard)',
+  /lastSentW[\s\S]*?s\.w === lastSentW && s\.h === lastSentH/.test(js));
+check('renderNow reports failures to telemetry instead of swallowing them',
+  /lastRenderErr/.test(js) && /TelemetryLog\('error', 'renderNow: /.test(js));
+
 if (failures) { console.error(failures + ' FAILURE(S)'); process.exit(1); }
 console.log('touch_gestures: all checks passed');
