@@ -2953,4 +2953,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (66bc868)
 **Verified**: true
 
+### CLAIM-1002: Fix native renderer quality: seam-AO black banding, squared playback speed, legacy-faithful 220 bed plate, per-frame uniform reallocs, dark studio default
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: crates/tessera-render/src/slicer_pbr.wgsl,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,viewer/viewer_native.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
