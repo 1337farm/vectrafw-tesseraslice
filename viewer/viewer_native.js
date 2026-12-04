@@ -49,24 +49,43 @@
     head.style.cssText = 'padding:10px 14px;font-weight:700;color:#ff5555;border-bottom:1px solid #252b3d;';
     head.textContent = 'Error details';
     var body = document.createElement('div');
-    body.style.cssText = 'padding:12px 14px;color:#e6edf3;font-size:13px;line-height:1.5;overflow:auto;white-space:pre-wrap;word-break:break-word;';
+    body.style.cssText = 'padding:12px 14px;color:#e6edf3;font-size:13px;line-height:1.5;overflow:auto;';
+    // CLAIM-994: one shared scroll region — the error text and the remedy
+    // (numbered steps + copy buttons) live together inside the scrollable
+    // body, so there is no split fixed/scroll layout to fight on a phone.
+    var errText = document.createElement('div');
+    errText.style.cssText = 'white-space:pre-wrap;word-break:break-word;';
+    body.appendChild(errText);
     var remedy = document.createElement('div');
-    remedy.style.cssText = 'display:none;padding:10px 14px;color:#e6edf3;font-size:13px;line-height:1.5;border-top:1px solid #252b3d;';
-    var steps = document.createElement('div');
-    steps.textContent = 'Fix (on this phone): tap the flag button below — it copies the flag page address, then opens the flags page in a new tab. There set "Insecure origins treated as secure" to Enabled, paste the site address below into its box, and tap Relaunch. (If no new tab opens, paste the copied address into Chrome\'s address bar manually.)';
+    remedy.style.cssText = 'display:none;margin-top:10px;padding-top:10px;border-top:1px solid #252b3d;';
+    var stepsTitle = document.createElement('div');
+    stepsTitle.style.cssText = 'font-weight:700;margin-bottom:6px;';
+    stepsTitle.textContent = 'Fix (on this phone):';
+    remedy.appendChild(stepsTitle);
+    var steps = document.createElement('ol');
+    steps.style.cssText = 'margin:0 0 4px;padding-left:20px;';
+    var stepTexts = [
+      'Tap "Copy flag page address" below, then paste it into Chrome\'s address bar. (Chrome blocks pages from linking to chrome:// directly.)',
+      'On the flags page, set "Insecure origins treated as secure" to Enabled.',
+      'Paste the site address below into its textbox and tap Relaunch.'
+    ];
+    for (var si = 0; si < stepTexts.length; si++) {
+      var li = document.createElement('li');
+      li.style.cssText = 'margin-bottom:4px;';
+      li.textContent = stepTexts[si];
+      steps.appendChild(li);
+    }
     remedy.appendChild(steps);
     var remedyRow = document.createElement('div');
     remedyRow.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
     var copyFlag = document.createElement('button');
-    copyFlag.textContent = 'Open flag page (copies address)';
+    copyFlag.textContent = 'Copy flag page address';
     copyFlag.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #00d26a;background:transparent;color:#00d26a;font-weight:700;cursor:pointer;';
     copyFlag.addEventListener('click', function (e) {
       try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
-      // CLAIM-993: copy first (sync-initiated, same gesture), then open the
-      // flags page in a new tab. If Chrome blocks the chrome:// tab, the
-      // address is already on the clipboard — paste it manually.
+      // CLAIM-994: copy-only (the CLAIM-993 window.open is dropped — the
+      // address lands on the clipboard, the numbered steps cover the paste).
       copyTextWithFeedback(INSECURE_FLAG_PAGE, copyFlag);
-      try { window.open(INSECURE_FLAG_PAGE, '_blank'); } catch (_) {}
     });
     var copySite = document.createElement('button');
     copySite.textContent = 'Copy site address';
@@ -80,6 +99,7 @@
     remedyRow.appendChild(copyFlag);
     remedyRow.appendChild(copySite);
     remedy.appendChild(remedyRow);
+    body.appendChild(remedy);
     var row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:8px;padding:10px 14px;border-top:1px solid #252b3d;';
     var copy = document.createElement('button');
@@ -100,14 +120,13 @@
     row.appendChild(close);
     card.appendChild(head);
     card.appendChild(body);
-    card.appendChild(remedy);
     card.appendChild(row);
     ov.appendChild(card);
     ov.addEventListener('click', function (e) {
       if (e && e.target === ov) closeErrorOverlay();
     });
     document.body.appendChild(ov);
-    errorOverlay = ov; errorOverlayBody = body; errorCopyBtn = copy;
+    errorOverlay = ov; errorOverlayBody = errText; errorCopyBtn = copy;
     errorRemedy = remedy; errorCopyFlagBtn = copyFlag; errorCopySiteBtn = copySite;
     return ov;
   }
@@ -119,7 +138,7 @@
     var insecure = false;
     try { insecure = /not a secure context/i.test(String(lastErrorFull)); } catch (_) {}
     if (errorRemedy) errorRemedy.style.display = insecure ? 'block' : 'none';
-    if (errorCopyFlagBtn) errorCopyFlagBtn.textContent = 'Open flag page (copies address)';
+    if (errorCopyFlagBtn) errorCopyFlagBtn.textContent = 'Copy flag page address';
     if (errorCopySiteBtn) errorCopySiteBtn.textContent = 'Copy site address';
     ov.style.display = 'flex';
   }
