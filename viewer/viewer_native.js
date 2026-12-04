@@ -458,41 +458,111 @@
   }
 
   // --- pointer gestures -> viz_camera_* (drag orbit, wheel zoom, pinch, pan) ---
+  // Legacy parity (viewer/main.js): ONE finger ROTATE, TWO fingers DOLLY_PAN
+  // (centroid pan + spread zoom together), rotateSpeed/zoomSpeed 1.4,
+  // dampingFactor 0.35 fling. Two regressions are fixed here: (1) the old code
+  // did zoom-only on two fingers so touch lost pan; (2) finger-count
+  // transitions (1<->2) reused a stale anchor so the camera jumped. The
+  // `reanchor` flag drops the first delta after every transition and
+  // re-baselines spread + centroid. One-finger release starts a short
+  // inertia glide (per-frame retain 0.90 ≈ legacy damping settle) that any
+  // new pointerdown cancels.
+  var ZOOM_SPEED = 1.4;
+  var INERTIA_RETAIN = 0.90;
   function wireGestures() {
     if (!canvas) return;
     var pointers = new Map();
-    var lastPinch = 0;
+    var lastSpread = 0, lastCx = 0, lastCy = 0, reanchor = false;
+    var velX = 0, velY = 0, lastMoveT = 0, inertiaRaf = 0;
+    var stopInertia = function () {
+      if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
+      velX = 0; velY = 0;
+    };
+    var spreadCentroid = function () {
+      var p = Array.from(pointers.values());
+      return {
+        d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y),
+        cx: (p[0].x + p[1].x) / 2, cy: (p[0].y + p[1].y) / 2
+      };
+    };
     canvas.style.touchAction = 'none';
     canvas.addEventListener('pointerdown', function (e) {
+      stopInertia();
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
       if (pointers.size === 2) {
-        var p = Array.from(pointers.values());
-        lastPinch = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+        var sc = spreadCentroid();
+        lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
+        reanchor = true; // drop first delta: anchors predate the 2nd finger
       }
+      lastMoveT = performance.now();
     });
     canvas.addEventListener('pointermove', function (e) {
       if (!pointers.has(e.pointerId) || !W || !ready) return;
-      var prev = pointers.get(e.pointerId);
-      var dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: prev.button, shift: e.shiftKey });
+      // Anchor deltas (movementX is mouse-only; touch reports 0 on phones).
+      var prevA = pointers.get(e.pointerId);
+      var adx = e.clientX - prevA.x, ady = e.clientY - prevA.y;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: prevA.button, shift: e.shiftKey });
+      if (reanchor) {
+        // Re-baseline after a finger-count transition instead of applying a
+        // delta against a stale anchor (the camera-jump bug).
+        if (pointers.size === 2) {
+          var sc0 = spreadCentroid();
+          lastSpread = sc0.d; lastCx = sc0.cx; lastCy = sc0.cy;
+        }
+        reanchor = false;
+        lastMoveT = performance.now();
+        return;
+      }
       try {
         if (pointers.size === 2) {
-          var p = Array.from(pointers.values());
-          var d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
-          if (lastPinch > 0 && d > 0) W.viz_camera_zoom((d - lastPinch) / 120);
-          lastPinch = d;
+          // TWO-finger DOLLY_PAN: centroid pans, spread zooms, same gesture.
+          var sc = spreadCentroid();
+          var dx = sc.cx - lastCx, dy = sc.cy - lastCy;
+          if (dx !== 0 || dy !== 0) W.viz_camera_pan(dx, dy, canvas.height || 400);
+          if (lastSpread > 0 && sc.d > 0 && sc.d !== lastSpread) {
+            var ratio = Math.pow(lastSpread / sc.d, ZOOM_SPEED);
+            if (W.viz_camera_zoom_by_ratio) W.viz_camera_zoom_by_ratio(ratio);
+            else W.viz_camera_zoom((sc.d - lastSpread) / 120);
+          }
+          lastSpread = sc.d; lastCx = sc.cx; lastCy = sc.cy;
           renderNow();
         } else if (e.shiftKey || e.button === 2) {
-          W.viz_camera_pan(dx, dy, canvas.height || 400);
+          W.viz_camera_pan(adx, ady, canvas.height || 400);
           renderNow();
         } else {
-          W.viz_camera_drag(dx, dy);
+          // Single-finger orbit; velocity tracked for the release glide.
+          var now = performance.now();
+          var dt = Math.max(1, now - lastMoveT);
+          lastMoveT = now;
+          W.viz_camera_drag(adx, ady);
+          velX = adx * 16.7 / dt; velY = ady * 16.7 / dt;
           renderNow();
         }
       } catch (err) {}
     });
-    var up = function (e) { pointers.delete(e.pointerId); lastPinch = 0; };
+    var up = function (e) {
+      var wasTwo = pointers.size === 2;
+      pointers.delete(e.pointerId);
+      lastSpread = 0;
+      if (wasTwo && pointers.size === 1) reanchor = true; // 2->1: stale anchor
+      if (pointers.size === 0 && !wasTwo) {
+        // 1-finger release with fling velocity: inertia glide, same-task
+        // present per frame until decayed (legacy damping settle).
+        var vx = velX, vy = velY;
+        velX = 0; velY = 0;
+        if (Math.hypot(vx, vy) > 0.5) {
+          var step = function () {
+            if (!W || !ready) { inertiaRaf = 0; return; }
+            try { W.viz_camera_drag(vx, vy); renderNow(); } catch (_) {}
+            vx *= INERTIA_RETAIN; vy *= INERTIA_RETAIN;
+            if (Math.hypot(vx, vy) > 0.5) inertiaRaf = requestAnimationFrame(step);
+            else inertiaRaf = 0;
+          };
+          inertiaRaf = requestAnimationFrame(step);
+        }
+      }
+    };
     canvas.addEventListener('pointerup', up);
     canvas.addEventListener('pointercancel', up);
     canvas.addEventListener('wheel', function (e) {

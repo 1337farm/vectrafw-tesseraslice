@@ -144,9 +144,14 @@ impl OrbitCamera {
     }
 
     /// Drag to orbit: `dx` pixels yaw, `dy` pixels pitch.
+    /// Gain derivation (legacy parity): three.js OrbitControls rotates
+    /// `2*PI*rotateSpeed` radians per viewport-height of drag; with the
+    /// legacy `rotateSpeed = 1.4` (viewer/main.js) at a 1000 px reference
+    /// height that is `2*PI*1.4/1000 ≈ 0.0088` rad/px. The old `0.005` felt
+    /// ~2x too slow on phones, so touch orbit now matches the tuned feel.
     pub fn drag(&mut self, dx: f32, dy: f32) {
-        self.yaw_rad -= dx * 0.005;
-        self.pitch_rad = (self.pitch_rad + dy * 0.005).clamp(-1.55, 1.55);
+        self.yaw_rad -= dx * 0.0088;
+        self.pitch_rad = (self.pitch_rad + dy * 0.0088).clamp(-1.55, 1.55);
     }
 
     /// Wheel/pinch zoom (`delta > 0` zooms in). Distance stays in sane bounds.

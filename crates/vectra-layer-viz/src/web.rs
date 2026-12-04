@@ -80,10 +80,10 @@ fn build_panels(
     let mut bbs = Vec::new();
     let mut add = |m: &Model, slot: usize, vp: (f32, f32, f32, f32)| {
         let tint = match (slot, shared, app.models[1].is_some()) {
-            (0, true, _) => [0.7, 0.3, 1.0],       // shared/single: purple
+            (0, true, _) => [1.0, 1.0, 1.0],       // shared/single: neutral (true filament colors)
             (0, false, true) => [1.0, 0.25, 0.25], // left: red
             (_, false, true) => [0.25, 0.45, 1.0], // right: blue
-            _ => [0.7, 0.3, 1.0],
+            _ => [1.0, 1.0, 1.0],
         };
         let p = viz::panel_for(
             m,
@@ -495,6 +495,21 @@ pub fn viz_camera_pan(dx_px: f32, dy_px: f32, vh_px: f32) -> Result<(), JsValue>
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
         app.gpu.camera_pan(dx_px, dy_px, vh_px);
+        Ok(())
+    })
+}
+
+/// Pinch zoom by a multiplicative distance ratio (`ratio < 1` zooms in).
+/// Thin wrapper over `VizGpu::camera_zoom_by_ratio`; the two-finger gesture
+/// in `viewer_native.js` passes `pow(lastSpread/spread, ZOOM_SPEED)` so a
+/// finger spread converges on the midpoint exactly like the legacy
+/// `THREE.TOUCH.DOLLY_PAN` path. The caller presents via `viz_render_now`.
+#[wasm_bindgen]
+pub fn viz_camera_zoom_by_ratio(ratio: f32) -> Result<(), JsValue> {
+    APP.with(|c| {
+        let mut b = c.borrow_mut();
+        let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
+        app.gpu.camera.zoom_by_ratio(ratio);
         Ok(())
     })
 }

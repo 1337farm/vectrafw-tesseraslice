@@ -380,12 +380,12 @@ fn run() -> i32 {
     let panels: Vec<Panel> = match &m2 {
         Some(m2) => {
             let tint1 = if shared {
-                [0.7, 0.3, 1.0]
+                [1.0, 1.0, 1.0]
             } else {
                 [1.0, 0.25, 0.25]
             };
             let tint2 = if shared {
-                [0.7, 0.3, 1.0]
+                [1.0, 1.0, 1.0]
             } else {
                 [0.25, 0.45, 1.0]
             };
@@ -438,7 +438,7 @@ fn run() -> i32 {
             layer_idx,
             t_frac,
             (0.0, 0.0, w as f32, h as f32),
-            [0.7, 0.3, 1.0],
+            [1.0, 1.0, 1.0],
             bg_f,
             &g.camera,
         )],

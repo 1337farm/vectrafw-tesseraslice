@@ -26,7 +26,8 @@ struct VOut { @builtin(position) pos: vec4<f32>, };
 "#;
 
 pub struct Panel {
-    /// instances to draw for this panel (printed-so-far + nozzle marker appended last)
+    /// instances to draw for this panel (plate grid first, then printed-so-far
+    /// beads, nozzle marker appended last)
     pub instances: Vec<tessera_render::ToolpathSegmentInstance>,
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
@@ -58,6 +59,77 @@ pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
         row[2] *= tint[2];
     }
     p
+}
+
+/// Build-plate grid geometry (mm). Margin pads `bbox`; spacing sets line pitch.
+/// Derivation: plate must frame any model without tuning per fixture — 10 mm
+/// margin + 10 mm pitch keeps line count ~ (span/10+3)*2 (a 200 mm bed ≈ 46
+/// instances, negligible vs thousands of bead instances) while staying legible
+/// on phone viewports. Thin 0.6 x 0.06 mm section sits on z=0 so first-layer
+/// beads (bottom at z−0.59h ≈ −0.035 for h=0.06) rest visibly on top.
+/// `line_type` 0 (unknown grey) is semantically the plate, not a travel move
+/// (travel is never emitted as an instance).
+pub const PLATE_MARGIN_MM: f32 = 10.0;
+pub const PLATE_SPACING_MM: f32 = 10.0;
+
+fn bead_instance(
+    a: [f32; 2],
+    b: [f32; 2],
+    z: f32,
+    role: u32,
+) -> tessera_render::ToolpathSegmentInstance {
+    tessera_render::ToolpathSegmentInstance::new(
+        [a[0], a[1], z],
+        [b[0], b[1], z],
+        role.max(1),
+        0.42,
+        0.42,
+        0.2,
+        0.2,
+    )
+}
+
+/// Grid lines spanning `bbox ± margin` at z=0. Degenerate (empty) bboxes
+/// still emit a grid so the viewport never floats on void.
+pub fn plate_instances(m: &crate::model::Model) -> Vec<tessera_render::ToolpathSegmentInstance> {
+    // Empty models carry an inside-out bbox ([inf]..[-inf]); fall back to the
+    // origin grid so the viewport never floats on void.
+    let (mut x0, mut x1) = (m.bbox_min[0] - PLATE_MARGIN_MM, m.bbox_max[0] + PLATE_MARGIN_MM);
+    let (mut y0, mut y1) = (m.bbox_min[1] - PLATE_MARGIN_MM, m.bbox_max[1] + PLATE_MARGIN_MM);
+    if !(x0.is_finite() && x1.is_finite() && x0 <= x1) {
+        (x0, x1) = (-PLATE_MARGIN_MM, PLATE_MARGIN_MM);
+    }
+    if !(y0.is_finite() && y1.is_finite() && y0 <= y1) {
+        (y0, y1) = (-PLATE_MARGIN_MM, PLATE_MARGIN_MM);
+    }
+    let mut v = Vec::new();
+    let mut x = x0;
+    while x <= x1 + 1e-6 {
+        v.push(tessera_render::ToolpathSegmentInstance::new(
+            [x, y0, 0.0],
+            [x, y1, 0.0],
+            0,
+            0.6,
+            0.6,
+            0.06,
+            0.06,
+        ));
+        x += PLATE_SPACING_MM;
+    }
+    let mut y = y0;
+    while y <= y1 + 1e-6 {
+        v.push(tessera_render::ToolpathSegmentInstance::new(
+            [x0, y, 0.0],
+            [x1, y, 0.0],
+            0,
+            0.6,
+            0.6,
+            0.06,
+            0.06,
+        ));
+        y += PLATE_SPACING_MM;
+    }
+    v
 }
 
 pub fn init(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> VizGpu {
@@ -213,24 +285,23 @@ pub fn panel_for(
     let lt = t_frac * layer.dur();
     let (_, si, frac) = locate(m, layer.t0 + lt);
     let z = layer.z;
-    let mut instances = Vec::new();
-    if layer.segs.is_empty() {
-        // still emit camera/bg; no tubes
-    } else {
+    let mut instances = plate_instances(m);
+    // All prior layers fully extruded: mock-printing shows the stack underneath.
+    for prev in m.layers.iter().take(li) {
+        for s in &prev.segs {
+            if !s.extrude {
+                continue;
+            }
+            instances.push(bead_instance(s.a, s.b, prev.z, s.role));
+        }
+    }
+    if !layer.segs.is_empty() {
         // Render all finished extruded segments fully; travel moves drive nozzle but are not drawn
         for s in &layer.segs[..si] {
             if !s.extrude {
                 continue;
             }
-            instances.push(tessera_render::ToolpathSegmentInstance::new(
-                [s.a[0], s.a[1], z],
-                [s.b[0], s.b[1], z],
-                s.role.max(1),
-                0.42,
-                0.42,
-                0.2,
-                0.2,
-            ));
+            instances.push(bead_instance(s.a, s.b, z, s.role));
         }
         // Render the current segment partially up to frac
         if let Some(s) = layer.segs.get(si) {
@@ -240,20 +311,12 @@ pub fn panel_for(
                 z,
             ];
             if s.extrude && frac > 0.0 {
-                instances.push(tessera_render::ToolpathSegmentInstance::new(
-                    [s.a[0], s.a[1], z],
-                    [cur[0], cur[1], z],
-                    s.role.max(1),
-                    0.42,
-                    0.42,
-                    0.2,
-                    0.2,
-                ));
+                instances.push(bead_instance(s.a, [cur[0], cur[1]], z, s.role));
             }
             // Nozzle always at the exact tip center
             instances.extend(crate::nozzle::nozzle_instances(cur));
         }
-    } // end !segs.is_empty()
+    } // end !segs.is_empty() + prior layers above
     let aspect = vp.2 / vp.3;
     let bg = [
         0.02 + tint[0] * bg_f,
@@ -468,8 +531,10 @@ mod tests {
                 assert!((last.end_pos[1] - tip[1]).abs() < 1e-5);
             }
             for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
+                // plate grid is the only legal line_type 0, and it sits at z≈0;
+                // travel moves are never emitted as instances.
                 assert!(
-                    inst.line_type != 0,
+                    inst.line_type != 0 || inst.start_pos[2].abs() < 0.01,
                     "travel segment rendered at t_frac {t_frac}"
                 );
             }
@@ -498,7 +563,14 @@ mod tests {
             0.3,
             &def_cam(),
         );
-        assert!(panel.instances.is_empty());
+        // Plate grid is always emitted, even for empty layers: no beads, no
+        // nozzle (no current segment), only line_type-0 instances at z≈0.
+        assert!(!panel.instances.is_empty());
+        assert!(panel.instances.iter().all(|i| i.line_type == 0));
+        assert!(panel
+            .instances
+            .iter()
+            .all(|i| i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6));
         assert_eq!(panel.viewport, (0.0, 0.0, 800.0, 600.0));
         // bg = [0.02 + tint*bg_f, ...]
         assert!((panel.bg[0] - (0.02 + 0.5 * 0.3)).abs() < 1e-5);
@@ -676,6 +748,77 @@ mod tests {
         // view_proj is derived from the passed camera; confirm it matches.
         assert_eq!(panel.camera_pos, cam.eye());
         assert!(panel.view_proj.iter().any(|c| c.iter().any(|v| *v != 0.0)));
+    }
+
+    #[test]
+    fn neutral_tint_keeps_true_filament_colors() {
+        // Single/shared-model tint must be neutral so beads + nozzle render in
+        // true role colors and the bg stays neutral gray (purple came from the
+        // old [0.7, 0.3, 1.0] tint multiplied into both palette and bg).
+        let neutral = tint_palette([1.0, 1.0, 1.0]);
+        for (a, b) in neutral.iter().zip(tessera_render::ROLE_COLORS_DEFAULT.iter()) {
+            for k in 0..4 {
+                assert!((a[k] - b[k]).abs() < 1e-6);
+            }
+        }
+        let m = make_model();
+        let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        assert!((panel.bg[0] - (0.02 + 0.5)).abs() < 1e-5);
+        assert!((panel.bg[1] - (0.02 + 0.5)).abs() < 1e-5);
+        assert!((panel.bg[2] - (0.03 + 0.5)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn plate_instances_span_bbox_with_margin() {
+        let m = make_model(); // bbox [0,0]..[10,10]
+        let plate = plate_instances(&m);
+        assert!(!plate.is_empty());
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for i in &plate {
+            assert_eq!(i.line_type, 0);
+            assert!(i.start_pos[2].abs() < 1e-6 && i.end_pos[2].abs() < 1e-6);
+            min_x = min_x.min(i.start_pos[0]).min(i.end_pos[0]);
+            max_x = max_x.max(i.start_pos[0]).max(i.end_pos[0]);
+        }
+        assert!((min_x - (0.0 - PLATE_MARGIN_MM)).abs() < 1e-4);
+        assert!((max_x - (10.0 + PLATE_MARGIN_MM)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn panel_for_draws_prior_layers_under_current() {
+        // Two layers: scrubbing layer 1 must still show layer 0's beads.
+        let seg = |a: [f32; 2], b: [f32; 2]| Seg {
+            a,
+            b,
+            extrude: true,
+            dur: 1.0,
+            _line_reserved: 0,
+            role: 1,
+        };
+        let m = Model {
+            name: "two".into(),
+            layers: vec![
+                Layer { z: 0.2, segs: vec![seg([0.0, 0.0], [10.0, 0.0])], t0: 0.0 },
+                Layer { z: 0.4, segs: vec![seg([0.0, 5.0], [10.0, 5.0])], t0: 1.0 },
+            ],
+            total_dur: 2.0,
+            bbox_min: [0.0, 0.0],
+            bbox_max: [10.0, 5.0],
+        };
+        let panel = panel_for(&m, 1, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
+        // layer-0 bead fully drawn at z=0.2
+        assert!(
+            panel.instances.iter().any(|i| i.line_type == 1
+                && (i.start_pos[2] - 0.2).abs() < 1e-5
+                && (i.start_pos[0] - 0.0).abs() < 1e-5
+                && (i.end_pos[0] - 10.0).abs() < 1e-5),
+            "prior-layer bead missing"
+        );
+        // plate still first
+        assert_eq!(panel.instances.first().unwrap().line_type, 0);
+        // nozzle still last-ish (line_type 10 present)
+        assert!(panel.instances.iter().any(|i| i.line_type == 10));
     }
 
     #[test]
