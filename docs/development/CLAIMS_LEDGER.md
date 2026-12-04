@@ -3119,4 +3119,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (ab0de00)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1017 on 2026-12-04
+**Note**: one-tap copy live: toast data-copy-name button (static host, dom_refs 99 refs ok) + readonly id inputs on gallery (size28) and view (size44, zero JS); shots_review + dom_refs PASS | Gate: [node viewer/tests/shots_review_test.js && node viewer/tests/dom_refs_test.js] -> exit 0 (PASS: no dangling DOM references (null-element error class blocked))
+**Verified-against**: origin/main (f892751)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
