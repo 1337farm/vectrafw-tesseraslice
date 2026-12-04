@@ -2931,4 +2931,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/test_claim_sh.sh,tools/claim.sh
 
+### VERIFICATION: CLAIM-999 on 2026-12-03
+**Note**: Hermetic claim-suite green 223 passed / 0 failed (was 167/56). Two hunks: (1) tools/test_claim_sh.sh carries real RUSTUP_HOME/CARGO_HOME into the env -i wrapper when using a system rustup shim — the shim found no toolchain under HOME=TMP and every claims_cli op exited 1; (2) rebuilt target/release/vectra-cli from the current tree (1m18s) and plain-stamped v2:f331474c6539d50778a472ef765084c1 — CLAIM-998 crates edits postdated the binary, and the changed crates reach vectra-cli only via dev-deps so cargo build was a no-op until a normal-dep source was touched (content untouched). Normal push 8c3ea38..1304baf passed the pre-push hook un-bypassed. | Gate: [bash tools/test_claim_sh.sh] -> exit 0 (223 passed, 0 failed)
+**Verified-against**: origin/main (1304baf)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
