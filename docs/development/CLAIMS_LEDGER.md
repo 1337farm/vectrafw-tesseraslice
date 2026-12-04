@@ -2987,4 +2987,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/index.html,viewer/viewer_native.js,viewer/tests/viewport_modes_test.js
 
+### VERIFICATION: CLAIM-1005 on 2026-12-04
+**Note**: Fix landed (76e9ab2): vp-full stretch overlay + body scroll lock + setViewportMode single source + Escape exit + rAF/transitionend/320ms converge. Full evidence: viewer/tests 21/21 PASS; cargo test -p vectra-layer-viz -p tessera-render 133 passed 0 failed. | Gate: [tools/node/bin/node viewer/tests/viewport_modes_test.js] -> exit 0 (PASS: vp-full height + return-to-split fenced (CLAIM-1005))
+**Verified-against**: origin/main (29f6f00)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
