@@ -1342,6 +1342,10 @@ class Handler(SimpleHTTPRequestHandler):
         with open(os.path.join(SHOTS_IMG_DIR, cand), "wb") as fh:
             fh.write(data)
         log("shot uploaded: %s (%d bytes)" % (cand, len(data)))
+        # CLAIM-1010: fetch() snapshot hook needs the saved name as JSON;
+        # plain HTML form posts keep the 303 redirect path unchanged.
+        if "application/json" in (self.headers.get("Accept") or ""):
+            return self._json(200, {"img": cand})
         self._shots_redirect(cand)
 
     def _handle_shots_annotate(self):

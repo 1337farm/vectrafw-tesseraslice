@@ -1045,6 +1045,53 @@
     }
   }
 
+  // CLAIM-1010: one-click frame snapshot into the /shots/ review server.
+  // Page JS cannot screenshot the full browser chrome/DOM silently:
+  // getDisplayMedia needs a permission prompt on every call and DOM
+  // rasterizers cannot read the WebGPU canvas. So this captures the 3D
+  // surface only: render synchronously, then toBlob in the SAME task (the
+  // drawing buffer is only guaranteed valid until the task yields), then
+  // multipart POST field 'shot' to /shots/upload asking for JSON, and open
+  // the saved frame in /shots/view for pin/rect annotation.
+  function wireSnapshot() {
+    var b = $('btn-shot-snapshot');
+    if (!b || b.__nativeWired) return;
+    b.__nativeWired = true;
+    b.addEventListener('click', function () {
+      try {
+        if (!W || !ready) { TelemetryLog('warn', 'snapshot: wasm not ready'); return; }
+        if (!canvas) { TelemetryLog('warn', 'snapshot: no canvas'); return; }
+        renderNow();
+        if (typeof canvas.toBlob !== 'function') { TelemetryLog('error', 'snapshot: toBlob unavailable'); return; }
+        // Open synchronously in the click task so popup blockers allow it;
+        // the upload then navigates this tab to the saved frame (closed on
+        // failure so no blank tab lingers).
+        var win = null;
+        try { win = window.open('', '_blank'); } catch (_) { win = null; }
+        canvas.toBlob(function (blob) {
+          try {
+            if (!blob) { TelemetryLog('error', 'snapshot: blank capture (buffer already composited?)'); return; }
+            var fd = new FormData();
+            var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            fd.append('shot', blob, 'viewer-snapshot-' + stamp + '.png');
+            fetch('/shots/upload', {
+              method: 'POST',
+              body: fd,
+              headers: { 'Accept': 'application/json' }
+            }).then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.json();
+            }).then(function (j) {
+              if (j && j.img && win) win.location.href = '/shots/view?img=' + encodeURIComponent(j.img);
+              else if (j && j.img) window.open('/shots/view?img=' + encodeURIComponent(j.img), '_blank');
+              else { if (win) win.close(); TelemetryLog('error', 'snapshot: bad JSON reply'); }
+            }).catch(function (e) { if (win) win.close(); TelemetryLog('error', 'snapshot upload: ' + e); });
+          } catch (e) { TelemetryLog('error', 'snapshot: ' + e); }
+        }, 'image/png');
+      } catch (e) { TelemetryLog('error', 'snapshot: ' + e); }
+    });
+  }
+
   function wireViewportTabs() {
     var ids = ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'];
     ids.forEach(function (id) {
@@ -1080,6 +1127,7 @@
     wireResize();
     wireSlice();
     wireViewportTabs();
+    wireSnapshot();
     wireHudToggle();
     initBenchmarkSuite();
     // loop toggle is wired in wireControls (idempotent guard included)
