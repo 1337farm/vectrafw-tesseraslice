@@ -2870,4 +2870,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (75ef2da)
 **Verified**: true
 
+### CLAIM-994: Remedy as copy-only buttons plus numbered steps in one shared scroll region (supersedes CLAIM-993 open-in-new-tab)
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
