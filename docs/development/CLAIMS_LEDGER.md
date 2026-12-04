@@ -2981,4 +2981,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: 9873e551bed0a978ff9f95dab484cf40dce58ef1 (9873e55)
 **Verified**: true
 
+### CLAIM-1005: Fix vp-full height + stuck-in-fullscreen return
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/index.html,viewer/viewer_native.js,viewer/tests/viewport_modes_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
