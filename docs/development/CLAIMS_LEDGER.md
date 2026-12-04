@@ -2936,4 +2936,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (1304baf)
 **Verified**: true
 
+### CLAIM-1000: Harden pre-push gate against working-tree edits: snapshot gate scripts before exec so concurrent edits cannot shift bytes under a running hook
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: tools/validate.sh,tools/install.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
