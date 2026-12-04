@@ -2925,4 +2925,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (4b72847)
 **Verified**: true
 
+### CLAIM-999: Fix claim self-test harness red: hermetic env hides system rustc and repo-local toolchain fallback is absent
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: tools/test_claim_sh.sh,tools/claim.sh
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
