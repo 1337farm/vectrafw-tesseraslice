@@ -67,8 +67,9 @@ pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 13] {
 /// instances, negligible vs thousands of bead instances) while staying legible
 /// on phone viewports. Thin 0.6 x 0.06 mm section sits on z=0 so first-layer
 /// beads (bottom at z−0.59h ≈ −0.035 for h=0.06) rest visibly on top.
-/// `line_type` 0 (unknown grey) is semantically the plate, not a travel move
-/// (travel is never emitted as an instance).
+/// `line_type` 0 (unknown grey) is shared by the plate grid and travel
+/// hairlines (travels are unfinished-path guides, not beads). The two are
+/// distinguished by z: plate lines sit at z=0, travels at layer z.
 pub const PLATE_MARGIN_MM: f32 = 10.0;
 pub const PLATE_SPACING_MM: f32 = 10.0;
 
@@ -87,6 +88,36 @@ fn bead_instance(
         0.2,
         0.2,
     )
+}
+
+/// Travel hairline (thin tube, unknown-grey palette row 0).
+/// Derivation: the legacy three.js viewer drew travels as thin slate lines
+/// that grew with the playhead; the native cutover (CLAIM-955) dropped them
+/// and CLAIM-995 preserved the skip. 0.12 mm ~ 1/3 bead width reads as a
+/// hairline at phone zoom without hiding adjacent beads. Pure Z-hop
+/// lifts/drops collapse to a 2D point (hop travels join the layer at its Z)
+/// and are skipped here — the nozzle marker still animates through them.
+/// Squared-length epsilon 1e-12 mm² sits far below the finest FDM step.
+fn push_travel(
+    instances: &mut Vec<tessera_render::ToolpathSegmentInstance>,
+    a: [f32; 2],
+    b: [f32; 2],
+    z: f32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    if dx * dx + dy * dy < 1e-12 {
+        return;
+    }
+    instances.push(tessera_render::ToolpathSegmentInstance::new(
+        [a[0], a[1], z],
+        [b[0], b[1], z],
+        0,
+        0.12,
+        0.12,
+        0.12,
+        0.12,
+    ));
 }
 
 /// Grid lines spanning `bbox ± margin` at z=0. Degenerate (empty) bboxes
@@ -286,22 +317,25 @@ pub fn panel_for(
     let (_, si, frac) = locate(m, layer.t0 + lt);
     let z = layer.z;
     let mut instances = plate_instances(m);
-    // All prior layers fully extruded: mock-printing shows the stack underneath.
+    // All prior layers fully drawn: beads solid, travels as hairlines.
     for prev in m.layers.iter().take(li) {
         for s in &prev.segs {
-            if !s.extrude {
-                continue;
+            if s.extrude {
+                instances.push(bead_instance(s.a, s.b, prev.z, s.role));
+            } else {
+                push_travel(&mut instances, s.a, s.b, prev.z);
             }
-            instances.push(bead_instance(s.a, s.b, prev.z, s.role));
         }
     }
     if !layer.segs.is_empty() {
-        // Render all finished extruded segments fully; travel moves drive nozzle but are not drawn
+        // Render all finished segments fully: beads solid, travels as
+        // hairlines (the nozzle animates through both).
         for s in &layer.segs[..si] {
-            if !s.extrude {
-                continue;
+            if s.extrude {
+                instances.push(bead_instance(s.a, s.b, z, s.role));
+            } else {
+                push_travel(&mut instances, s.a, s.b, z);
             }
-            instances.push(bead_instance(s.a, s.b, z, s.role));
         }
         // Render the current segment partially up to frac
         if let Some(s) = layer.segs.get(si) {
@@ -312,6 +346,9 @@ pub fn panel_for(
             ];
             if s.extrude && frac > 0.0 {
                 instances.push(bead_instance(s.a, [cur[0], cur[1]], z, s.role));
+            } else if !s.extrude && frac > 0.0 {
+                // Current travel grows with the playhead like a bead does.
+                push_travel(&mut instances, s.a, [cur[0], cur[1]], z);
             }
             // Nozzle always at the exact tip center
             instances.extend(crate::nozzle::nozzle_instances(cur));
@@ -350,6 +387,7 @@ pub fn current_line(m: &crate::model::Model, layer_idx: usize, t_frac: f32) -> S
         None => return String::new(),
     };
     let role_name = match s.role {
+        0 if !s.extrude => "TRAVEL",
         1 => "OW",
         2 => "IW",
         3 => "SKIN",
@@ -531,14 +569,107 @@ mod tests {
                 assert!((last.end_pos[1] - tip[1]).abs() < 1e-5);
             }
             for inst in panel.instances.iter().filter(|i| i.line_type != 10) {
-                // plate grid is the only legal line_type 0, and it sits at z≈0;
-                // travel moves are never emitted as instances.
+                // line_type 0 is plate (z≈0) or travel hairlines (layer z);
+                // beads always carry their role code 1..=12.
                 assert!(
-                    inst.line_type != 0 || inst.start_pos[2].abs() < 0.01,
-                    "travel segment rendered at t_frac {t_frac}"
+                    inst.line_type != 0
+                        || inst.start_pos[2].abs() < 0.01
+                        || (inst.start_pos[2] - layer.z).abs() < 0.01,
+                    "line_type 0 outside plate/travel at t_frac {t_frac}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn panel_for_renders_travel_hairlines_that_grow_with_playhead() {
+        // make_model: seg0 bead (dur 1.0), seg1 travel [10,0]->[10,10]
+        // (dur 0.5), seg2 bead (dur 2.0); layer z=0.2, total dur 3.5.
+        let m = make_model();
+        // Mid-travel: lt=1.25, frac=0.5 along the travel.
+        let panel = panel_for(
+            &m, 0, 1.25 / 3.5,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
+        // Travel hairline at layer z, grown halfway to the nozzle.
+        let travel: Vec<_> = panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type == 0 && i.start_pos[2] > 0.01)
+            .collect();
+        assert_eq!(travel.len(), 1);
+        assert!((travel[0].start_pos[0] - 10.0).abs() < 1e-5);
+        assert!((travel[0].start_pos[1] - 0.0).abs() < 1e-5);
+        assert!((travel[0].end_pos[0] - 10.0).abs() < 1e-5);
+        assert!((travel[0].end_pos[1] - 5.0).abs() < 1e-5);
+        assert!((travel[0].start_pos[2] - 0.2).abs() < 1e-5);
+        // Thin section: hairline, not bead (0.42) or plate (0.6).
+        assert!((travel[0].extrusion_width - 0.12).abs() < 1e-6);
+        // Nozzle rides the travel tip; HUD names the move.
+        let tip = panel
+            .instances
+            .iter()
+            .find(|i| i.line_type == 10)
+            .expect("nozzle")
+            .start_pos;
+        assert!((tip[0] - 10.0).abs() < 1e-5 && (tip[1] - 5.0).abs() < 1e-5);
+        assert!(crate::viz::current_line(&m, 0, 1.25 / 3.5).starts_with("TRAVEL"));
+        // Finished travel (t_frac past seg1) draws the full hairline.
+        let full = panel_for(
+            &m, 0, 2.0 / 3.5,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
+        let done: Vec<_> = full
+            .instances
+            .iter()
+            .filter(|i| i.line_type == 0 && i.start_pos[2] > 0.01)
+            .collect();
+        assert_eq!(done.len(), 1);
+        assert!((done[0].end_pos[1] - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn panel_for_skips_zero_length_hop_travels_but_keeps_nozzle() {
+        // Pure Z-hop lift collapses to a 2D point: no hairline, but the
+        // nozzle still animates through the (degenerate) move.
+        let m = Model {
+            name: "hop".into(),
+            layers: vec![Layer {
+                z: 0.2,
+                segs: vec![Seg {
+                    a: [5.0, 5.0],
+                    b: [5.0, 5.0],
+                    extrude: false,
+                    dur: 0.5,
+                    _line_reserved: 0,
+                    role: 0,
+                }],
+                t0: 0.0,
+            }],
+            total_dur: 0.5,
+            bbox_min: [5.0, 5.0],
+            bbox_max: [5.0, 5.0],
+        };
+        let panel = panel_for(
+            &m, 0, 0.5,
+            (0., 0., 800., 600.),
+            [1., 1., 1.],
+            0.5,
+            &def_cam(),
+        );
+        assert!(panel
+            .instances
+            .iter()
+            .filter(|i| i.line_type == 0 && i.start_pos[2] > 0.01)
+            .next()
+            .is_none());
+        assert!(panel.instances.iter().any(|i| i.line_type == 10));
     }
 
     #[test]
