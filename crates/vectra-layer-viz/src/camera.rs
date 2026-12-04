@@ -227,12 +227,25 @@ impl OrbitCamera {
     /// height that is `2*PI*1.4/1000 ≈ 0.0088` rad/px. The old `0.005` felt
     /// ~2x too slow on phones, so touch orbit now matches the tuned feel.
     pub fn drag(&mut self, dx: f32, dy: f32) {
+        // CLAIM-1003: touch/pointer streams can deliver non-finite deltas
+        // (NaN velocity seeds, inf flings). NaN would poison yaw/pitch and
+        // the next view_proj, hanging the GPU frame (observed as a rotate
+        // crash with no log). Drop the sample, keep the camera.
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
         self.yaw_rad -= dx * 0.0088;
         self.pitch_rad = (self.pitch_rad + dy * 0.0088).clamp(-1.55, 1.55);
     }
 
     /// Wheel/pinch zoom (`delta > 0` zooms in). Distance stays in sane bounds.
+    /// Non-finite deltas are dropped (CLAIM-1003): `powf(NaN)` poisons
+    /// `dist_mm` past the clamp (NaN comparisons are false, so `clamp`
+    /// keeps NaN) and the next frame's view_proj hangs the swapchain.
     pub fn zoom(&mut self, delta: f32) {
+        if !delta.is_finite() {
+            return;
+        }
         self.dist_mm = (self.dist_mm * 1.1f32.powf(-delta)).clamp(5.0, 20000.0);
     }
 
@@ -374,6 +387,20 @@ mod tests {
         assert!(c.target[0].is_finite());
         c.pan(f32::NAN, 0.0, 800.0);
         assert!(approx(c.target[0], frozen[0]));
+    }
+
+    #[test]
+    fn drag_and_zoom_drop_non_finite_input() {
+        // CLAIM-1003: NaN/inf gesture deltas must not poison the camera
+        // (NaN yaw/dist survives `clamp` and hangs the next GPU frame).
+        let mut c = OrbitCamera::default();
+        let (yaw, pitch, dist) = (c.yaw_rad, c.pitch_rad, c.dist_mm);
+        c.drag(f32::NAN, 0.0);
+        c.drag(0.0, f32::INFINITY);
+        c.zoom(f32::NAN);
+        c.zoom(f32::INFINITY);
+        assert_eq!((c.yaw_rad, c.pitch_rad, c.dist_mm), (yaw, pitch, dist));
+        assert!(c.view_proj(1.0).iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]

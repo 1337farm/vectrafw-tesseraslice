@@ -265,12 +265,19 @@
     }
   }
 
+  var lastRenderErr = '';
   function renderNow() {
     // Camera ops + layer scrub present synchronously: call render_now and
     // sync HUD in the same task (no one-frame lag like the old gated loop).
+    // CLAIM-1003: the old silent catch turned every GPU failure (NaN camera,
+    // lost device, validation) into an unexplained freeze with no log.
+    // Report the first occurrence of each distinct error via telemetry.
     try {
       if (W && ready) syncHud(W.viz_render_now());
-    } catch (e) { /* render errors surface via telemetry below */ }
+    } catch (e) {
+      var msg = String((e && e.message) || e);
+      if (msg !== lastRenderErr) { lastRenderErr = msg; TelemetryLog('error', 'renderNow: ' + msg); }
+    }
   }
 
   function setLayer(i, frac1) {
@@ -621,8 +628,15 @@
   }
 
   function wireResize() {
+    // CLAIM-1003: ResizeObserver fires continuously during rotate (RO-loop
+    // storms in client.log); each viz_resize reconfigures the surface +
+    // reallocates depth + rebuilds panels. Never send identical dims twice
+    // (Rust also early-outs, this avoids the wasm round-trip entirely).
+    var lastSentW = 0, lastSentH = 0;
     var sz = function () {
       var s = sizeCanvas();
+      if (s.w === lastSentW && s.h === lastSentH) return;
+      lastSentW = s.w; lastSentH = s.h;
       if (W && ready) { try { W.viz_resize(s.w, s.h); renderNow(); } catch (_) {} }
     };
     window.addEventListener('resize', sz);

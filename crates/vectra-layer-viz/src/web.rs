@@ -257,20 +257,27 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
         .map_err(|e| err(format!("surface: {e:?}")))?;
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: true,
-            apply_limit_buckets: false,
-        })
-        .await
-        .map_err(|e| {
+    // CLAIM-1003: hardware first, software fallback second (mirrors the
+    // headless `main.rs` adapter_opts pattern). `force_fallback_adapter: true`
+    // alone means "fallback ONLY": on a real phone GPU this forces the
+    // SwiftShader software rasterizer — multi-second frames that the OS
+    // kills mid-rotate as an ANR. Try the hardware adapter first, retry
+    // with the fallback only when nothing else answers.
+    let opts = |fallback: bool| wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: fallback,
+        apply_limit_buckets: false,
+    };
+    let adapter = match instance.request_adapter(&opts(false)).await {
+        Ok(a) => a,
+        Err(_) => instance.request_adapter(&opts(true)).await.map_err(|e| {
             err(format!(
                 "adapter: {e:?}; {}",
                 crate::webgpu_unavailable_help(true)
             ))
-        })?;
+        })?,
+    };
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("layer-viz"),
@@ -429,8 +436,17 @@ pub fn viz_resize(width: u32, height: u32) -> Result<String, JsValue> {
     APP.with(|c| {
         let mut b = c.borrow_mut();
         let app = b.as_mut().ok_or_else(|| err("gpu not init"))?;
-        app.config.width = width.max(1);
-        app.config.height = height.max(1);
+        let (w, h) = (width.max(1), height.max(1));
+        // CLAIM-1003: ResizeObserver fires on every transient box change
+        // during rotate (thousands of RO-loop callbacks observed in
+        // client.log). Reconfiguring the surface + reallocating depth +
+        // rebuilding every panel on identical dims stalls the tab into a
+        // freeze. Same-size resize is a no-op (HUD still returned).
+        if app.config.width == w && app.config.height == h {
+            return Ok(hud(app));
+        }
+        app.config.width = w;
+        app.config.height = h;
         app.surface.configure(&app.gpu.device, &app.config);
         app.depth = app
             .gpu
