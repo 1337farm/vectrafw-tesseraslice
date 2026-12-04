@@ -311,10 +311,14 @@ pub async fn viz_init_gpu(canvas_id: String, width: u32, height: u32) -> Result<
         .await
         .map_err(|e| err(format!("device: {e:?}")))?;
     let caps = surface.get_capabilities(&adapter);
+    // CLAIM-1006: prefer a NON-sRGB surface format. The shader owns the full
+    // chain (linear math -> ACES -> explicit sRGB encode in-shader), so HW
+    // sRGB encode on store would double-encode and wash everything out.
+    // Headless already renders to Rgba8Unorm, keeping web/PPM byte-agreeing.
     let format = caps
         .formats
         .iter()
-        .find(|f| f.is_srgb())
+        .find(|f| !f.is_srgb())
         .copied()
         .unwrap_or(caps.formats[0]);
     let config = wgpu::SurfaceConfiguration {

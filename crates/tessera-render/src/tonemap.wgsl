@@ -33,11 +33,20 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Linear-light -> sRGB display encode (CLAIM-1006): the resolve target is
+// non-sRGB, so the encode happens here, mirroring slicer_pbr.wgsl's direct
+// path. Exact inverse of viz::srgb_to_linear.
+fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
+    let lo = x * 12.92;
+    let hi = vec3<f32>(1.055) * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(1) var hdr_smp: sampler;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let linear_color = textureSample(hdr_tex, hdr_smp, in.uv).rgb;
-    return vec4<f32>(aces_tonemap(linear_color), 1.0);
+    return vec4<f32>(srgb_encode(aces_tonemap(linear_color)), 1.0);
 }

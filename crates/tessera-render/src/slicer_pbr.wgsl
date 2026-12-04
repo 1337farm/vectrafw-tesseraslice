@@ -94,6 +94,17 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Linear-light -> sRGB display encode (piecewise exact transfer). Every
+// target we render to is non-sRGB (web pinned off sRGB in CLAIM-1006,
+// headless Rgba8Unorm) so there is no HW encode on store: lit color must
+// be encoded here, after ACES, or web double-encodes and headless ships
+// dark linear bytes. Derivation: the exact inverse of viz::srgb_to_linear.
+fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
+    let lo = x * 12.92;
+    let hi = vec3<f32>(1.055) * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
 // Pipeline switch: direct-to-swapchain (tonemap here) vs HDR pipeline (linear
 // out, tonemap applied by the fullscreen pass in tonemap.wgsl). Set at
 // pipeline creation; default keeps the original direct behavior.
@@ -155,9 +166,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 1px unlit lines — GridHelper(220,22,0x00d26a,0x1f2738) at 0..220,
     // border 0x3d4b66, AxesHelper(30) — while the native port rendered the
     // plate as PBR-lit tubes tinted by palette row 0 (light grey), which
-    // read as "not similar at all". Rows 15/16/17 carry the exact legacy
-    // hex (sRGB 0..1 as albedo) and 18/19/20 the RGB axes; all six bypass
-    // panel tint, seam-AO and studio lighting below (flat return).
+    // read as "not similar at all". Rows 15/16/17 carry the legacy hex
+    // decoded to linear light (sRGB->linear per channel, same formula as
+    // viz::srgb_to_linear: grid 0x1f2738 -> (0.0137,0.0203,0.0395), border
+    // 0x3d4b66 -> (0.0467,0.0704,0.1329), green 0x00d26a -> (0.0,0.6445,
+    // 0.1441)) and 18/19/20 the RGB axes (0/1 map to themselves); all six
+    // bypass panel tint, seam-AO and studio lighting below (flat return)
+    // but DO pass through ACES + sRGB encode at output, matching the legacy
+    // three.js pipeline (tone-mapped LineBasicMaterial + sRGB canvas).
     // WGSL forbids indexing a uniform array with a dynamic value, so each
     // role resolves through a literal index on the flat role_code.
     var role_albedo: vec3<f32>;
@@ -191,13 +207,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (in.line_type == 14u) {
         role_albedo = u_globals.role_color[14].rgb;
     } else if (in.line_type == 15u) {
-        role_albedo = vec3<f32>(0.1216, 0.1529, 0.2196);
+        role_albedo = vec3<f32>(0.0137, 0.0203, 0.0395);
         flat_chrome = true;
     } else if (in.line_type == 16u) {
-        role_albedo = vec3<f32>(0.2392, 0.2941, 0.4000);
+        role_albedo = vec3<f32>(0.0467, 0.0704, 0.1329);
         flat_chrome = true;
     } else if (in.line_type == 17u) {
-        role_albedo = vec3<f32>(0.0, 0.8235, 0.4157);
+        role_albedo = vec3<f32>(0.0, 0.6445, 0.1441);
         flat_chrome = true;
     } else if (in.line_type == 18u) {
         role_albedo = vec3<f32>(1.0, 0.0, 0.0);
@@ -209,11 +225,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         role_albedo = vec3<f32>(0.0, 0.0, 1.0);
         flat_chrome = true;
     } else if (in.line_type == 21u) {
-        // E3D-V6 brass 0xc8a44d as sRGB 0..1 albedo (CLAIM-1004): shaded PBR
+        // E3D-V6 brass 0xc8a44d decoded to linear light (0.5776, 0.3712,
+        // 0.0742) for the linear shader math (CLAIM-1004/1006): shaded PBR
         // in the glossy bucket, NOT flat_chrome — machined metal keeps the
         // studio response. Tint-exempt by construction: hardcoded here, never
         // read from the tinted role_color uniform.
-        role_albedo = vec3<f32>(0.7843, 0.6431, 0.3020);
+        role_albedo = vec3<f32>(0.5776, 0.3712, 0.0742);
     } else {
         role_albedo = u_globals.role_color[12].rgb;
     }
@@ -279,15 +296,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Flat bed/axes chrome: unlit legacy line color, no AO/studio response.
     if (flat_chrome) {
         if (TONEMAP_DIRECT) {
-            return vec4<f32>(aces_tonemap(albedo), 1.0);
+            return vec4<f32>(srgb_encode(aces_tonemap(albedo)), 1.0);
         }
         return vec4<f32>(albedo, 1.0);
     }
-    // Combine and output. Direct path tonemaps here; the HDR pipeline
+    // Combine and output. Direct path tonemaps + encodes here; the HDR pipeline
     // (TONEMAP_DIRECT=false) emits linear color for the fullscreen pass.
     let linear_color = ambient + direct_key + sss_glow + rim_light;
     if (TONEMAP_DIRECT) {
-        return vec4<f32>(aces_tonemap(linear_color), 1.0);
+        return vec4<f32>(srgb_encode(aces_tonemap(linear_color)), 1.0);
     }
     return vec4<f32>(linear_color, 1.0);
 }

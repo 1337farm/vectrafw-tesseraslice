@@ -54,12 +54,38 @@ pub struct VizGpu {
     pub samples: u32,
 }
 
+/// sRGB (display, 0..1) → linear-light intensity. Derivation: the role
+/// palette (`tessera_render::ROLE_COLORS_DEFAULT`) and every hardcoded
+/// shader albedo (bed hex, brass) were authored as sRGB display colors —
+/// picked from hex swatches / THREE materials — but the PBR shader treats
+/// its inputs as linear light. Feeding sRGB as linear over-brightens
+/// midtones into the ACES shoulder (washed, flat look) and disagrees with
+/// the sRGB surface on web (HW re-encode) vs `Rgba8Unorm` headless (none).
+/// Piecewise exact transfer (linear segment below 0.04045, else power 2.4);
+/// pin: `srgb_to_linear(0.5) ≈ 0.2140`. Applied once in `tint_palette`,
+/// the single choke point for uniform upload; the shader hardcodes are
+/// precomputed-linear with the same formula (see `slicer_pbr.wgsl`).
+pub fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// Tinted palette for a panel. Derivation: bead/plate rows 0..=12 scale
 /// with the panel tint (compare view tints per model); rows 13/14 are UI
 /// furniture (orifice mouth, bed reticle) ported from the legacy viewer's
 /// constant THREE materials, so they keep their palette colors at any tint.
+/// All 15 rows are sRGB-authored, decoded to linear here so the shader's
+/// linear math + output encode round-trips to the legacy display colors.
 pub fn tint_palette(tint: [f32; 3]) -> [[f32; 4]; 15] {
     let mut p = tessera_render::ROLE_COLORS_DEFAULT;
+    for row in p.iter_mut() {
+        row[0] = srgb_to_linear(row[0]);
+        row[1] = srgb_to_linear(row[1]);
+        row[2] = srgb_to_linear(row[2]);
+    }
     for row in p[..13].iter_mut() {
         row[0] *= tint[0];
         row[1] *= tint[1];
@@ -1121,15 +1147,32 @@ mod tests {
     }
 
     #[test]
+    fn srgb_to_linear_pins_transfer_curve() {
+        // Piecewise sRGB transfer: linear segment at/below 0.04045, power
+        // 2.4 above. Calibration pins (python3 reference): s2l(0.5) =
+        // 0.21404114, s2l(0.0) = 0.0, s2l(1.0) = 1.0, s2l(0.04045) =
+        // 0.04045/12.92 = 0.00313080.
+        assert_eq!(srgb_to_linear(0.0), 0.0);
+        assert_eq!(srgb_to_linear(1.0), 1.0);
+        assert!((srgb_to_linear(0.5) - 0.21404114).abs() < 1e-6);
+        assert!((srgb_to_linear(0.04045) - 0.00313080).abs() < 1e-7);
+        // Grid green 0x00d26a channel: 0.8235 -> 0.6445 linear.
+        assert!((srgb_to_linear(0.8235) - 0.6445).abs() < 1e-3);
+    }
+
+    #[test]
     fn neutral_tint_keeps_true_filament_colors() {
         // Single/shared-model tint must be neutral so beads + nozzle render in
         // true role colors and the bg stays neutral gray (purple came from the
         // old [0.7, 0.3, 1.0] tint multiplied into both palette and bg).
         let neutral = tint_palette([1.0, 1.0, 1.0]);
+        // Neutral tint yields the linearized palette (sRGB-authored rows
+        // decoded for the shader's linear math), not the raw constant.
         for (a, b) in neutral.iter().zip(tessera_render::ROLE_COLORS_DEFAULT.iter()) {
-            for k in 0..4 {
-                assert!((a[k] - b[k]).abs() < 1e-6);
+            for k in 0..3 {
+                assert!((a[k] - srgb_to_linear(b[k])).abs() < 1e-6);
             }
+            assert_eq!(a[3], b[3]);
         }
         let m = make_model();
         let panel = panel_for(&m, 0, 0.5, (0., 0., 800., 600.), [1., 1., 1.], 0.5, &def_cam());
@@ -1446,16 +1489,22 @@ mod tests {
         // bead/plate rows 0..=12 zero out; furniture rows 13/14 are
         // tint-exempt UI chrome and keep their palette colors.
         assert!(p0[..13].iter().all(|c| c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0));
-        assert_eq!(p0[13], tessera_render::ROLE_COLORS_DEFAULT[13]);
-        assert_eq!(p0[14], tessera_render::ROLE_COLORS_DEFAULT[14]);
+        for k in 0..3 {
+            assert!((p0[13][k] - srgb_to_linear(tessera_render::ROLE_COLORS_DEFAULT[13][k])).abs() < 1e-6);
+            assert!((p0[14][k] - srgb_to_linear(tessera_render::ROLE_COLORS_DEFAULT[14][k])).abs() < 1e-6);
+        }
         let p1 = tint_palette([1.0, 1.0, 1.0]);
-        assert_eq!(p1, tessera_render::ROLE_COLORS_DEFAULT);
+        for (a, b) in p1.iter().zip(tessera_render::ROLE_COLORS_DEFAULT.iter()) {
+            for k in 0..3 {
+                assert!((a[k] - srgb_to_linear(b[k])).abs() < 1e-6);
+            }
+        }
         let p2 = tint_palette([0.5, 1.0, 0.0]);
-        // per-channel scaling against the live palette constant (role 1 = outer wall)
+        // per-channel scaling against the linearized palette (role 1 = outer wall)
         let base = tessera_render::ROLE_COLORS_DEFAULT[1];
-        assert!((p2[1][0] - base[0] * 0.5).abs() < 1e-5);
-        assert!((p2[1][1] - base[1] * 1.0).abs() < 1e-5);
-        assert!((p2[1][2] - base[2] * 0.0).abs() < 1e-5);
+        assert!((p2[1][0] - srgb_to_linear(base[0]) * 0.5).abs() < 1e-5);
+        assert!((p2[1][1] - srgb_to_linear(base[1]) * 1.0).abs() < 1e-5);
+        assert!((p2[1][2] - srgb_to_linear(base[2]) * 0.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1536,7 +1585,17 @@ mod tests {
             0.5,
             &def_cam(),
         );
-        assert_eq!(dark.role_color[13], tessera_render::ROLE_COLORS_DEFAULT[13]);
-        assert_eq!(dark.role_color[14], tessera_render::ROLE_COLORS_DEFAULT[14]);
+        for k in 0..3 {
+            assert!(
+                (dark.role_color[13][k]
+                    - srgb_to_linear(tessera_render::ROLE_COLORS_DEFAULT[13][k]))
+                .abs() < 1e-6
+            );
+            assert!(
+                (dark.role_color[14][k]
+                    - srgb_to_linear(tessera_render::ROLE_COLORS_DEFAULT[14][k]))
+                .abs() < 1e-6
+            );
+        }
     }
 }

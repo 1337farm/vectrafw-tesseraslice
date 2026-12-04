@@ -659,19 +659,35 @@ mod tests {
 
     #[test]
     fn plate_flat_chrome_rows_match_legacy_hex() {
-        // Legacy three.js bed, pinned numerically (CLAIM-1002):
-        // GridHelper(220,22,0x00d26a,0x1f2738), border 0x3d4b66.
-        // sRGB 0..1 fractions as written in the shader's flat branches.
+        // Legacy three.js bed, pinned numerically (CLAIM-1002, linearized in
+        // CLAIM-1006): GridHelper(220,22,0x00d26a,0x1f2738), border 0x3d4b66.
+        // The shader hardcodes sRGB->linear decoded values (same formula as
+        // viz::srgb_to_linear) because its math is linear-light; the output
+        // encode round-trips them back to the legacy display colors.
         for hex in [
-            // 0x1f2738 grid
-            "vec3<f32>(0.1216, 0.1529, 0.2196)",
-            // 0x3d4b66 border
-            "vec3<f32>(0.2392, 0.2941, 0.4000)",
-            // 0x00d26a center
-            "vec3<f32>(0.0, 0.8235, 0.4157)",
+            // 0x1f2738 grid -> linear
+            "vec3<f32>(0.0137, 0.0203, 0.0395)",
+            // 0x3d4b66 border -> linear
+            "vec3<f32>(0.0467, 0.0704, 0.1329)",
+            // 0x00d26a center -> linear
+            "vec3<f32>(0.0, 0.6445, 0.1441)",
         ] {
             assert!(SHADER_WGSL.contains(hex), "legacy bed hex {hex}");
         }
+        // The output chain must encode linear back to sRGB on both paths,
+        // or web double-encodes (HW sRGB) and headless ships dark linear.
+        assert!(
+            SHADER_WGSL.contains("fn srgb_encode"),
+            "direct path owns the linear->sRGB encode"
+        );
+        assert!(
+            SHADER_WGSL.contains("srgb_encode(aces_tonemap("),
+            "direct path encodes after ACES"
+        );
+        assert!(
+            TONEMAP_WGSL.contains("srgb_encode(aces_tonemap(linear_color))"),
+            "resolve pass encodes after ACES"
+        );
         for row in [
             "in.line_type == 15u",
             "in.line_type == 16u",
