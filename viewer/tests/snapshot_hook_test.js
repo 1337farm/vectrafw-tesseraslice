@@ -20,6 +20,17 @@ function check(name, cond) {
 check('snapshot button exists in index.html', html.includes('id="btn-shot-snapshot"'));
 check('snapshot button lives inside #viewport-topbar',
   /id="viewport-topbar"[\s\S]*id="btn-shot-snapshot"/.test(html));
+// CLAIM-1012: the topbar is pointer-events:none; only the tabs pill (and the
+// HUD) re-enable hits. A Shot button parked outside the pill renders but is
+// unclickable — clicks fall through to the canvas with no error.
+check('snapshot button lives inside #viewport-height-tabs (clickable hit scope)',
+  /id="viewport-height-tabs"[\s\S]*id="btn-shot-snapshot"[\s\S]*<\/div>\s*<\/div>/.test(html) &&
+  html.indexOf('id="btn-shot-snapshot"') > html.indexOf('id="viewport-height-tabs"'));
+check('mode switch toggles exactly the 3 height ids (Shot never takes active)',
+  /'btn-vp-min', 'btn-vp-normal', 'btn-vp-full'/.test(native) &&
+  !/modes\s*=\s*\{[^}]*btn-shot-snapshot/.test(native));
+check('script ref is cache-busted so a stale cached bundle cannot strand the button unwired',
+  /viewer_native\.js\?v=\d+/.test(html));
 check('snapshot button documents the /shots/ target', /btn-shot-snapshot[\s\S]{0,200}\/shots\//.test(html));
 
 // 2. Native wires it exactly once, on boot like every other wirer.

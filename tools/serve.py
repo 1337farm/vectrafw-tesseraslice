@@ -1035,6 +1035,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._handle_shots_upload()
         if u.path == "/shots/annotate":
             return self._handle_shots_annotate()
+        if u.path == "/shots/delete":
+            return self._handle_shots_delete()
         if not u.path.startswith("/api/slice"):
             return self._json(404, {"error": "not found"})
         q = parse_qs(u.query)
@@ -1174,7 +1176,8 @@ class Handler(SimpleHTTPRequestHandler):
                  "color:#fff;padding:0 4px;border-radius:3px;white-space:nowrap}"
                  " form{margin:1em 0;line-height:1.6}"
                  " table{border-collapse:collapse;line-height:1.4}"
-                 " td,th{border:1px solid #999;padding:2px 8px;text-align:left}")
+                 " td,th{border:1px solid #999;padding:2px 8px;text-align:left}"
+                  " #shot-frame.draw-armed img{touch-action:none;cursor:crosshair}")
 
     def _shots_page(self, title, body):
         doc = ("<!DOCTYPE html><html><head><meta charset=utf-8><title>%s</title>"
@@ -1248,47 +1251,122 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 rows.append("<tr><td>#%d note</td><td>—</td><td>%s</td><td>%s</td></tr>" % (
                     n.get("id", 0), txt, self._shots_del(img, n.get("id", 0))))
-        pin_opts = "".join('<option value="%d">#%d (%d,%d)</option>' % (
-            n.get("id", 0), n.get("id", 0), n["x"], n["y"]) for n in pins)
-        rect_form = ("<h2>Draw a region from two pins</h2>"
-                     + ('<form action="/shots/annotate" method="post">'
-                        '<input type=hidden name=img value="%s">'
-                        '<input type=hidden name=kind value=rect>'
-                        'corner A <select name=a>%s</select> corner B <select name=b>%s</select><br>'
-                        'label <input type=text name=text size=60> '
-                        '<input type=submit value="Draw region"></form>' % (
-                            html.escape(img, quote=True), pin_opts, pin_opts))
-                     if len(pins) >= 2 else
-                     "<p><i>place two pins first, then connect them into a region here</i></p>")
         body = ('<p><a href="/shots">&larr; all frames</a></p><h1>%s</h1>'
+                '<form action="/shots/delete" method="post" '
+                'onsubmit="return confirm(\'Delete this frame and its marks?\')" '
+                'style="margin:0 0 1em">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=submit value="Delete this frame"></form>'
                 '<p>natural %dx%d px, shown %d px wide (scale %.4f). '
                 'Pin/region coordinates below are natural pixels. '
                 'JSON: <a href="/api/shots/notes?img=%s">/api/shots/notes</a></p>'
-                '<div class=frame style="width:%dpx">'
-                '<img src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
-                '<h2>Place a pin: type the comment, then click the spot on the picture</h2>'
-                '<form action="/shots/annotate" method="post">'
+                '<div class=frame id="shot-frame" data-s="%.4f" style="width:%dpx">'
+                '<img id="shot-img" src="/tools/shots/img/%s" width="%d" alt="%s">%s</div>'
+                '<h2>Add a mark</h2>'
+                '<p><label><input type=radio name=mode value=pin id=mode-pin checked> pin</label> '
+                '<label><input type=radio name=mode value=region id=mode-region> region</label> '
+                '<label><input type=radio name=mode value=note id=mode-note> note</label><br>'
+                '<input type=text id=cmt-text size=60 placeholder="what do you see here?"> '
+                '<button type=button id=cmt-save>Save note</button><br>'
+                '<i>pin: tap the spot on the picture. region: drag corner to corner. '
+                'note: just type and Save.</i></p>'
+                '<form id=pin-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=pin>'
-                '<input type=text name=text size=60 placeholder="what do you see here?"> '
-                '<input type=submit value="Comment without pin"><br><br>'
-                '<input type=image name=pos src="/tools/shots/img/%s" width="%d" alt="click to pin">'
+                '<input type=hidden name=pos.x id=pin-x>'
+                '<input type=hidden name=pos.y id=pin-y>'
+                '<input type=hidden name=text id=pin-text>'
                 '</form>'
-                '%s'
-                '<h2>General comment (no position)</h2>'
-                '<form action="/shots/annotate" method="post">'
+                '<form id=draw-form action="/shots/annotate" method="post">'
+                '<input type=hidden name=img value="%s">'
+                '<input type=hidden name=kind value=rectbox>'
+                '<input type=hidden name=x0 id=draw-x0>'
+                '<input type=hidden name=y0 id=draw-y0>'
+                '<input type=hidden name=x1 id=draw-x1>'
+                '<input type=hidden name=y1 id=draw-y1>'
+                '<input type=hidden name=text id=draw-text>'
+                '</form>'
+                '<form id=note-form action="/shots/annotate" method="post">'
                 '<input type=hidden name=img value="%s">'
                 '<input type=hidden name=kind value=comment>'
-                '<input type=text name=text size=60> <input type=submit value=Comment></form>'
+                '<input type=hidden name=text id=note-text>'
+                '</form>'
+                '<script>(function(){'
+                'var frame=document.getElementById("shot-frame");if(!frame)return;'
+                'var pic=document.getElementById("shot-img");if(!pic)return;'
+                'var s=parseFloat(frame.getAttribute("data-s"))||1;'
+                'var cmt=document.getElementById("cmt-text");'
+                'function mode(){var r=document.getElementById("mode-region");'
+                'if(r&&r.checked)return "region";'
+                'var n=document.getElementById("mode-note");'
+                'if(n&&n.checked)return "note";return "pin";}'
+                'function arm(){frame.classList.toggle("draw-armed",mode()==="region");}'
+                'var m1=document.getElementById("mode-pin");'
+                'var m2=document.getElementById("mode-region");'
+                'var m3=document.getElementById("mode-note");'
+                'if(m1)m1.addEventListener("change",arm);'
+                'if(m2)m2.addEventListener("change",arm);'
+                'if(m3)m3.addEventListener("change",arm);arm();'
+                'var sv=document.getElementById("cmt-save");'
+                'if(sv)sv.addEventListener("click",function(){'
+                'document.getElementById("note-text").value=(cmt&&cmt.value)||"";'
+                'document.getElementById("note-form").submit();});'
+                'var ghost=null,sx=0,sy=0;'
+                'function pt(e){var r=pic.getBoundingClientRect();'
+                'var t=(e.touches&&e.touches[0])?e.touches[0]:e;'
+                'return [t.clientX-r.left,t.clientY-r.top];}'
+                'function pinAt(q){'
+                'document.getElementById("pin-x").value=Math.round(q[0]);'
+                'document.getElementById("pin-y").value=Math.round(q[1]);'
+                'document.getElementById("pin-text").value=(cmt&&cmt.value)||"";'
+                'document.getElementById("pin-form").submit();}'
+                'pic.addEventListener("pointerdown",function(e){'
+                'if(mode()==="note")return;'
+                'var p=pt(e);sx=p[0];sy=p[1];'
+                'if(mode()!=="region"){'
+                'function pup(ev){'
+                'pic.removeEventListener("pointerup",pup);'
+                'pic.removeEventListener("pointercancel",pup);'
+                'if(ev&&ev.cancelable)ev.preventDefault();'
+                'var q=pt(ev);'
+                'if(Math.abs(q[0]-sx)<10&&Math.abs(q[1]-sy)<10)pinAt(q);}'
+                'pic.addEventListener("pointerup",pup);'
+                'pic.addEventListener("pointercancel",pup);'
+                'return;}'
+                'e.preventDefault();'
+                'ghost=document.createElement("div");ghost.className="rect";'
+                'ghost.style.left=sx+"px";ghost.style.top=sy+"px";'
+                'frame.appendChild(ghost);'
+                'function mv(ev){if(!ghost)return;var q=pt(ev);'
+                'ghost.style.left=Math.min(sx,q[0])+"px";'
+                'ghost.style.top=Math.min(sy,q[1])+"px";'
+                'ghost.style.width=Math.abs(q[0]-sx)+"px";'
+                'ghost.style.height=Math.abs(q[1]-sy)+"px";}'
+                'function up(ev){var q=pt(ev);'
+                'pic.removeEventListener("pointermove",mv);'
+                'pic.removeEventListener("pointerup",up);'
+                'pic.removeEventListener("pointercancel",up);'
+                'var g=ghost;ghost=null;'
+                'if(Math.abs(q[0]-sx)<6||Math.abs(q[1]-sy)<6){if(g&&g.parentNode)g.parentNode.removeChild(g);return;}'
+                'document.getElementById("draw-x0").value=Math.round(Math.min(sx,q[0])/s);'
+                'document.getElementById("draw-y0").value=Math.round(Math.min(sy,q[1])/s);'
+                'document.getElementById("draw-x1").value=Math.round(Math.max(sx,q[0])/s);'
+                'document.getElementById("draw-y1").value=Math.round(Math.max(sy,q[1])/s);'
+                'document.getElementById("draw-text").value=(cmt&&cmt.value)||"";'
+                'if(g&&g.parentNode)g.parentNode.removeChild(g);'
+                'document.getElementById("draw-form").submit();}'
+                'pic.addEventListener("pointermove",mv);'
+                'pic.addEventListener("pointerup",up);'
+                'pic.addEventListener("pointercancel",up);'
+                '});})();</script>'
                 '<h2>Marks (%d)</h2><table><tr><th>mark</th><th>pixels</th>'
                 '<th>text</th><th></th></tr>%s</table>') % (
-                    html.escape(img), w, h, dw, s,
-                    html.escape(img, quote=True), dw,
+                    html.escape(img), html.escape(img, quote=True), w, h, dw, s,
+                    html.escape(img, quote=True), s, dw,
                     html.escape(img, quote=True), dw, html.escape(img),
                     "".join(overlay),
                     html.escape(img, quote=True),
-                    html.escape(img, quote=True), dw,
-                    rect_form,
+                    html.escape(img, quote=True),
                     html.escape(img, quote=True),
                     len(notes),
                     "\n".join(rows) if rows else "<tr><td colspan=4><i>none yet</i></td></tr>")
@@ -1347,6 +1425,43 @@ class Handler(SimpleHTTPRequestHandler):
         if "application/json" in (self.headers.get("Accept") or ""):
             return self._json(200, {"img": cand})
         self._shots_redirect(cand)
+
+    def _handle_shots_delete(self):
+        # CLAIM-1012: whole-frame delete (image + sidecar). The per-note
+        # delete buttons only remove pins/comments; bad captures had no
+        # removal path short of shell rm. POST-only, img is sanitized, and
+        # success lands back on the gallery.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "bad Content-Length"})
+        if length <= 0 or length > 8 * 1024:
+            return self._json(400, {"error": "bad form body"})
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self._json(400, {"error": "truncated body"})
+        f = parse_qs(body.decode("utf-8", "replace"))
+        img = sanitize_shot((f.get("img") or [None])[0])
+        if img is None:
+            return self._json(400, {"error": "missing img"})
+        p = os.path.join(SHOTS_IMG_DIR, img)
+        if not os.path.isfile(p):
+            return self._json(404, {"error": "unknown shot"})
+        os.remove(p)
+        sidecar = os.path.join(SHOTS_NOTES_DIR, img + ".json")
+        try:
+            if os.path.isfile(sidecar):
+                os.remove(sidecar)
+        except OSError:
+            pass
+        log("shot deleted: %s" % img)
+        raw = b'<a href="/shots/">deleted &mdash; back to frames</a>'
+        self.send_response(303)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Location", "/shots/")
+        self.end_headers()
+        self.wfile.write(raw)
 
     def _handle_shots_annotate(self):
         try:
@@ -1410,6 +1525,23 @@ class Handler(SimpleHTTPRequestHandler):
                                    "x1": max(notes[a]["x"], notes[b]["x"]),
                                    "y1": max(notes[a]["y"], notes[b]["y"]),
                                    "text": text})
+            return self._shots_redirect(img)
+        if kind == "rectbox":
+            # CLAIM-1012: drag-to-draw posts natural-px corners directly
+            # (draw mode divides display px by the page scale first).
+            try:
+                qx = [int(float((f.get(k) or [None])[0]))
+                      for k in ("x0", "y0", "x1", "y1")]
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "bad rectbox coords"})
+            x0, y0, x1, y1 = (max(0, min(v, vmax))
+                              for v, vmax in zip(qx, (w, h, w, h)))
+            x0, x1 = min(x0, x1), max(x0, x1)
+            y0, y1 = min(y0, y1), max(y0, y1)
+            if x1 - x0 < 2 or y1 - y0 < 2:
+                return self._shots_redirect(img)
+            append_shot_note(img, {"kind": "rect", "x0": x0, "y0": y0,
+                                   "x1": x1, "y1": y1, "text": text})
             return self._shots_redirect(img)
         append_shot_note(img, {"kind": "comment", "text": text})
         self._shots_redirect(img)

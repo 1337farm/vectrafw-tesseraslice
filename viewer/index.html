@@ -972,7 +972,7 @@
   <!-- Native viewer (CLAIM-955 cutover): self-written DOM + Rust WASM renderer
        (viewer_native.js + viewer/pkg/*). Legacy stack (generated three.js bundle,
        tube_shader.js, main.js, wgpu_bridge.js) retained on disk, unloaded. -->
-  <script src="./viewer_native.js" defer></script>
+  <script src="./viewer_native.js?v=1013" defer></script>
   <script>
   // Client error telemetry: every uncaught exception, unhandled rejection and
   // console error/warn is POSTed to the server (/api/log) so incidents are
@@ -1428,14 +1428,17 @@
             </span>
             <span class="vp-label">Full</span>
           </button>
+          <!-- CLAIM-1012: the Shot button MUST live inside #viewport-height-tabs.
+            The topbar is pointer-events:none (only the tabs pill and the HUD
+            re-enable hits); parked outside it the button rendered but every
+            click fell through to the canvas = "broken" with no error. -->
+          <button id="btn-shot-snapshot" class="vp-tab-btn" title="Snapshot frame into /shots/ review (captures the 3D canvas)">
+            <span class="vp-icon">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="12" height="9" rx="1.5"/><circle cx="8" cy="9.5" r="2.5"/><path d="M5.5 5L6.5 3h3L10.5 5"/></svg>
+            </span>
+            <span class="vp-label">Shot</span>
+          </button>
         </div>
-        <!-- CLAIM-1010: one-click frame snapshot into /shots/ review. -->
-        <button id="btn-shot-snapshot" class="vp-tab-btn" title="Snapshot frame into /shots/ review (captures the 3D canvas)">
-          <span class="vp-icon">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="12" height="9" rx="1.5"/><circle cx="8" cy="9.5" r="2.5"/><path d="M5.5 5L6.5 3h3L10.5 5"/></svg>
-          </span>
-          <span class="vp-label">Shot</span>
-        </button>
       </div>
 
       <!-- Vertical Layer Slider overlay on the right of the 3D preview -->
