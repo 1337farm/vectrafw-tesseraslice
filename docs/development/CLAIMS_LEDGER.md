@@ -2914,4 +2914,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (25c106b)
 **Verified**: true
 
+### CLAIM-998: Port legacy viewer rendering lost in CLAIM-955 cutover: nozzle barrel/orifice/reticle, tap-to-pivot picking, benchmark rewire
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/nozzle.rs,crates/vectra-layer-viz/src/camera.rs,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,crates/tessera-render/src/lib.rs,crates/tessera-render/src/slicer_pbr.wgsl,viewer/viewer_native.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
