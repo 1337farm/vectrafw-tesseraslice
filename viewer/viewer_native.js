@@ -721,6 +721,180 @@
     });
   }
 
+  function recordSliceDuration(durationS, engineLabel) {
+    // Ported from legacy main.js: stamp the slice duration across the HUD.
+    var durVal = $('meta-slice-duration-val');
+    if (durVal) durVal.textContent = durationS + 's (' + (engineLabel || 'Tessera') + ')';
+    var durCont = $('meta-slice-duration-container');
+    if (durCont) durCont.style.display = 'flex';
+    setText('meta-slice-duration', durationS + ' s');
+    setText('hud-slice-duration', durationS + ' s (' + (engineLabel || 'Tessera') + ')');
+    var hudPill = $('hud-slice-duration-pill');
+    if (hudPill) { hudPill.textContent = '(' + durationS + 's)'; hudPill.style.display = 'inline'; }
+  }
+
+  function sliceBenchmark(modelId, slicerEngine) {
+    // Ported from legacy main.js sliceBenchmark, native-rendered: the
+    // tessera path streams .vir and renders it live via loadBytesAsModel
+    // (same as sliceAndLoad); gcode engines (prusa29/prusa30) have no tube
+    // renderer in the native viewer, so the artifact stays downloadable and
+    // the duration HUD still records the server wall-time.
+    var modelSel = $('sel-benchmark-model');
+    var modelText = (modelSel && modelSel.options && modelSel.selectedIndex >= 0)
+      ? modelSel.options[modelSel.selectedIndex].text : modelId;
+    var label = modelText + ' [' + slicerEngine + ']';
+    var slicer = slicerEngine || 'tessera';
+    var t0 = performance.now();
+    showLoading('Slicing ' + label + '...');
+    fetch('/api/slice/start?model=' + encodeURIComponent(modelId) + '&slicer=' + encodeURIComponent(slicer), { method: 'POST' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (sj) { return streamSliceProgress(sj.job, label).then(function () { return sj; }); })
+      .then(function (sj) {
+        return fetch('/api/slice/result?job=' + encodeURIComponent(sj.job)).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.arrayBuffer();
+        }).then(function (ab) { return { sj: sj, ab: ab }; });
+      })
+      .then(function (t) {
+        var outName = t.sj.out_name || 'slice.vir';
+        try { window.lastSliceVir = { name: outName, blob: new Blob([t.ab]) }; } catch (_) {}
+        var sb = $('btn-save-vir');
+        if (sb) { sb.disabled = false; sb.title = 'Download ' + outName; }
+        var dt = ((performance.now() - t0) / 1000).toFixed(2);
+        if (slicer === 'tessera') {
+          loadBytesAsModel(outName, t.ab);
+          recordSliceDuration(dt, 'Tessera Slicer');
+          TelemetryLog('info', 'Sliced benchmark ' + label + ' -> ' + outName + ' (tessera vir, live rendered)');
+        } else {
+          var engineLabel = slicer === 'prusa30' ? 'PrusaSlicer 3.0' : 'PrusaSlicer 2.9';
+          recordSliceDuration(dt, engineLabel);
+          setText('hud-file-name', outName + ' (gcode: download only, no native preview)');
+          TelemetryLog('info', 'Sliced benchmark ' + label + ' -> ' + outName + ' (gcode, download only)');
+        }
+      })
+      .catch(function (err) {
+        showError('Slice failed \u2014 tap for details', 'Slice failed: ' + err.message);
+        TelemetryLog('error', 'benchmark slice failed: ' + err.message);
+      });
+  }
+
+  function initBenchmarkSuite() {
+    // Ported verbatim from legacy main.js: populate the model/engine
+    // selects from the server catalog (pure fetch + DOM, no renderer).
+    fetch('/api/slice/models').then(function (res) {
+      if (!res.ok) return;
+      return res.json();
+    }).then(function (data) {
+      if (!data) return;
+      if (data.models && Array.isArray(data.models) && data.models.length > 0) {
+        var sel = $('sel-benchmark-model');
+        if (sel) {
+          var curVal = sel.value;
+          sel.innerHTML = '';
+          data.models.forEach(function (m) {
+            var opt = document.createElement('option');
+            opt.value = m.id; opt.textContent = m.name; opt.title = m.description || '';
+            sel.appendChild(opt);
+          });
+          if (curVal) sel.value = curVal;
+        }
+      }
+      if (data.slicers && Array.isArray(data.slicers) && data.slicers.length > 0) {
+        var sel2 = $('sel-slicer-engine');
+        if (sel2) {
+          var cur2 = sel2.value;
+          sel2.innerHTML = '';
+          data.slicers.forEach(function (s) {
+            var opt = document.createElement('option');
+            opt.value = s.id; opt.textContent = s.name; opt.title = s.description || '';
+            sel2.appendChild(opt);
+          });
+          if (cur2) sel2.value = cur2;
+        }
+      }
+    }).catch(function () {});
+  }
+
+  function runSlicerBenchmark() {
+    // Ported verbatim from legacy main.js: POST /api/slice/benchmark and
+    // render the 3-engine speed table (pure DOM, no renderer dependency).
+    var modelSel = $('sel-benchmark-model');
+    var modelId = modelSel ? modelSel.value : 'calibration_cube';
+    var btn = $('btn-benchmark-all-slicers');
+    var resCont = $('benchmark-results-container');
+    var tbody = $('benchmark-results-tbody');
+    var tag = $('benchmark-model-tag');
+    var note = $('benchmark-summary-note');
+    if (btn) { btn.disabled = true; btn.textContent = '\u23f1\ufe0f Benchmarking 3 engines...'; }
+    if (resCont) resCont.style.display = 'block';
+    if (tbody) tbody.innerHTML = '<tr><td colspan="4" style="padding:10px; text-align:center; color:#89b4fa;">Running Tessera Slicer, PrusaSlicer 2.9, and PrusaSlicer 3.0...</td></tr>';
+    if (tag) tag.textContent = modelId;
+    if (note) note.textContent = 'Measuring server-side execution wall-time with high-resolution timers...';
+    fetch('/api/slice/benchmark?model=' + encodeURIComponent(modelId), { method: 'POST' })
+      .then(function (res) {
+        if (!res.ok) {
+          return res.json().catch(function () { return {}; }).then(function (j) {
+            throw new Error(j.error || ('HTTP ' + res.status));
+          });
+        }
+        return res.json();
+      })
+      .then(function (data) {
+        if (tag) tag.textContent = data.model_name || data.model_file || modelId;
+        if (!tbody) return;
+        tbody.innerHTML = '';
+        data.results.forEach(function (r) {
+          var tr = document.createElement('tr');
+          tr.style.borderBottom = '1px solid #313244';
+          var isTessera = r.slicer === 'tessera';
+          if (isTessera) tr.style.background = 'rgba(80, 250, 123, 0.08)';
+          var nameTd = document.createElement('td');
+          nameTd.style.padding = '6px';
+          nameTd.innerHTML = '<strong>' + r.name + '</strong><br><span style="color:var(--text-muted); font-size:0.65rem;">' + r.format.toUpperCase() + '</span>';
+          tr.appendChild(nameTd);
+          var timeTd = document.createElement('td');
+          timeTd.style.padding = '6px'; timeTd.style.textAlign = 'right';
+          timeTd.style.fontFamily = 'monospace'; timeTd.style.fontWeight = '600';
+          timeTd.style.color = isTessera ? '#50fa7b' : '#cdd6f4';
+          timeTd.textContent = r.time_s !== null ? (r.time_s.toFixed(3) + ' s') : 'Error';
+          tr.appendChild(timeTd);
+          var speedTd = document.createElement('td');
+          speedTd.style.padding = '6px'; speedTd.style.textAlign = 'right'; speedTd.style.fontWeight = '700';
+          if (r.speedup !== null) {
+            speedTd.style.color = (r.speedup >= 1.0) ? (isTessera ? '#50fa7b' : '#89b4fa') : '#f38ba8';
+            speedTd.textContent = r.speedup.toFixed(2) + 'x';
+          } else speedTd.textContent = '-';
+          tr.appendChild(speedTd);
+          var sizeTd = document.createElement('td');
+          sizeTd.style.padding = '6px'; sizeTd.style.textAlign = 'right';
+          sizeTd.style.fontFamily = 'monospace'; sizeTd.style.color = 'var(--text-muted)';
+          sizeTd.textContent = (r.size_bytes / 1024).toFixed(1) + ' KB';
+          tr.appendChild(sizeTd);
+          tbody.appendChild(tr);
+        });
+        if (note) {
+          var tesseraRes = null, prusaRes = null;
+          data.results.forEach(function (r) {
+            if (r.slicer === 'tessera') tesseraRes = r;
+            if (r.slicer === 'prusa29') prusaRes = r;
+          });
+          if (tesseraRes && prusaRes && tesseraRes.time_s && prusaRes.time_s) {
+            var speedup = (prusaRes.time_s / tesseraRes.time_s).toFixed(2);
+            note.innerHTML = '\ud83d\ude80 <strong style="color:#50fa7b;">Tessera Slicer is ' + speedup + 'x faster</strong> than PrusaSlicer 2.9 on ' + data.model_name + ' (' + tesseraRes.time_s.toFixed(2) + 's vs ' + prusaRes.time_s.toFixed(2) + 's) with live per-layer spline streaming.';
+          }
+        }
+      })
+      .catch(function (err) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="4" style="padding:10px; text-align:center; color:#f38ba8;">Benchmark failed: ' + err.message + '</td></tr>';
+      })
+      .then(function () {
+        if (btn) { btn.disabled = false; btn.textContent = '\u23f1\ufe0f Benchmark Slicing Speed (All 3 Slicers)'; }
+      });
+  }
+
   function wireSlice() {
     var fs = $('file-stl');
     if (fs) fs.addEventListener('change', function (e) {
@@ -741,7 +915,20 @@
         setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
       } catch (_) {}
     });
-    // benchmark buttons intentionally unwired in native v1 (server slice paths, no THREE): keep inert, no errors
+    var bbm = $('btn-slice-benchmark');
+    if (bbm && !bbm.__nativeWired) {
+      bbm.__nativeWired = true;
+      bbm.addEventListener('click', function () {
+        var modelSel = $('sel-benchmark-model');
+        var slicerSel = $('sel-slicer-engine');
+        sliceBenchmark(modelSel ? modelSel.value : '3d_benchy', slicerSel ? slicerSel.value : 'tessera');
+      });
+    }
+    var bba = $('btn-benchmark-all-slicers');
+    if (bba && !bba.__nativeWired) {
+      bba.__nativeWired = true;
+      bba.addEventListener('click', runSlicerBenchmark);
+    }
   }
 
   function wireViewportTabs() {
@@ -772,6 +959,7 @@
     wireResize();
     wireSlice();
     wireViewportTabs();
+    initBenchmarkSuite();
     // loop toggle is wired in wireControls (idempotent guard included)
     boot();
   });
