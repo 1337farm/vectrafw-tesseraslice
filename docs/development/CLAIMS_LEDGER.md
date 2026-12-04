@@ -2959,4 +2959,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/slicer_pbr.wgsl,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,viewer/viewer_native.js
 
+### CLAIM-1003: Fix native viewer camera-move crashes, software-adapter slowness, bed fidelity
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,viewer/viewer_native.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
