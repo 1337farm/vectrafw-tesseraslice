@@ -948,26 +948,65 @@
     }
   }
 
-  function wireViewportTabs() {
+  function syncViewportSize() {
+    var s = sizeCanvas();
+    if (W && ready) { try { W.viz_resize(s.w, s.h); renderNow(); } catch (_) {} }
+  }
+
+  function setViewportMode(id) {
     var modes = { 'btn-vp-min': 'vp-min', 'btn-vp-normal': '', 'btn-vp-full': 'vp-full' };
-    Object.keys(modes).forEach(function (id) {
+    if (!container) return;
+    container.classList.remove('vp-min', 'vp-full');
+    if (modes[id]) container.classList.add(modes[id]);
+    ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'].forEach(function (o) {
+      var ob = $(o);
+      if (ob) ob.classList.toggle('active', o === id);
+    });
+    // CLAIM-1005: lock body scroll while the fixed overlay owns the screen
+    // (phone URL-bar show/hide resizes dvh mid-gesture and used to strand the
+    // canvas at a stale height); always release on the way back to split view.
+    try {
+      document.body.classList.toggle('vp-full-open', id === 'btn-vp-full');
+    } catch (_) {}
+    // CLAIM-1005: the height transition is 250ms but the old code re-synced
+    // once at 60ms (mid-transition) — the buffer could settle at an
+    // intermediate size. Sync now, on the next frame, at transition end, and
+    // once more past the transition so the final box always wins. The
+    // ResizeObserver in wireResize() also converges these independently.
+    syncViewportSize();
+    if (window.requestAnimationFrame) {
+      window.requestAnimationFrame(syncViewportSize);
+    }
+    setTimeout(syncViewportSize, 320);
+  }
+
+  function wireViewportTabs() {
+    var ids = ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'];
+    ids.forEach(function (id) {
       var b = $(id);
       if (!b || b.__nativeWired) return;
       b.__nativeWired = true;
-      b.addEventListener('click', function () {
-        if (!container) return;
-        container.classList.remove('vp-min', 'vp-full');
-        if (modes[id]) container.classList.add(modes[id]);
-        ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'].forEach(function (o) {
-          var ob = $(o);
-          if (ob) ob.classList.toggle('active', o === id);
-        });
-        setTimeout(function () {
-          var s = sizeCanvas();
-          if (W && ready) { try { W.viz_resize(s.w, s.h); renderNow(); } catch (_) {} }
-        }, 60);
-      });
+      b.addEventListener('click', function () { setViewportMode(id); });
     });
+    // CLAIM-1005: the only Escape-to-exit path lived in the unloaded legacy
+    // main.js — dead code in production. Native owns it now so there is always
+    // a way back from vp-full to the split layout (buttons + Escape).
+    if (!document.__vpEscWired) {
+      document.__vpEscWired = true;
+      document.addEventListener('keydown', function (e) {
+        try {
+          if (e && e.key === 'Escape' && container && container.classList.contains('vp-full')) {
+            setViewportMode('btn-vp-normal');
+          }
+        } catch (_) {}
+      });
+    }
+    // Late-arriving transitionend: if the browser still animates a property on
+    // the container (e.g. older cached CSS), converge one final sync.
+    if (container && !container.__vpTransWired && window.addEventListener) {
+      container.__vpTransWired = true;
+      container.addEventListener('transitionend', function () { syncViewportSize(); });
+    }
   }
 
   document.addEventListener('DOMContentLoaded', function () {
