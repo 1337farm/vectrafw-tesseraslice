@@ -2948,4 +2948,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/index.html,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs
 
+### VERIFICATION: CLAIM-1001 on 2026-12-04
+**Note**: VERIFIED: viewer/pkg rebuilt from current source (cargo build wasm 18.6s + wasm-bindgen 0.2.130 --target web --out-dir viewer/pkg, 23:47); stale Dec-3-15:45 bundle predated neutral bg (CLAIM-995/996), travels (CLAIM-997), nozzle/reticle/picking (CLAIM-998) which explains purple bg + missing plate/nozzle/travels/touch. Gates: render crates 30+76+15+8 passed 0 failed; viewer JS 17/17; runtime_nozzle_probe BIT-IDENTICAL to soup golden; cargo check wasm clean; check_fresh.py FRESH. viewer/index.html v259->v260; serve.py no-store so live on reload. | Gate: [cargo test -p vectra-layer-viz -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (66bc868)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
