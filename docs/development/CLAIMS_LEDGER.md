@@ -2920,4 +2920,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/nozzle.rs,crates/vectra-layer-viz/src/camera.rs,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/viz.rs,crates/tessera-render/src/lib.rs,crates/tessera-render/src/slicer_pbr.wgsl,viewer/viewer_native.js
 
+### VERIFICATION: CLAIM-998 on 2026-12-03
+**Note**: Ported the three legacy-viewer features lost in CLAIM-955: (1) nozzle furniture barrel stub + orifice mouth + bed reticle ring/crosshair with 0x00ff88 role colors, (2) tap-to-pivot bead-only raycast picking with viz_pick/viz_camera_set_target bindings + native tap detector, (3) benchmark suite rewire (sliceBenchmark/runSlicerBenchmark/initBenchmarkSuite) with tessera live-render and honest gcode download-only path. Pre-existing red: tools/test_claim_sh.sh 167 passed/56 failed is environmental (harness env -i PATH hides system rustc; repo-local tools/rust toolchain never installed; fixture-pin sections need a slice toolchain) and byte-identical before/after this batch, which touches zero files under tools/. | Gate: [cargo test -p vectra-layer-viz -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [cargo check -p vectra-layer-viz --target wasm32-unknown-unknown] -> exit 0 (    Finished `dev` profile [optimized] target(s) in 0.26s) | Gate: [tools/node/bin/node viewer/tests/pick_tap_test.js] -> exit 0 (pick_tap: all checks passed) | Gate: [tools/node/bin/node viewer/tests/benchmark_wiring_test.js] -> exit 0 (benchmark_wiring: all checks passed)
+**Verified-against**: origin/main (4b72847)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
