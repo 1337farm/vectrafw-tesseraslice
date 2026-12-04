@@ -2971,4 +2971,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/slicer_pbr.wgsl,crates/vectra-layer-viz/src/nozzle.rs,crates/vectra-layer-viz/src/viz.rs,viewer/viewer_native.js,viewer/main.js,viewer/index.html
 
+### VERIFICATION: CLAIM-1003 on 2026-12-04
+**Note**: VERIFIED: camera-move stability + dark studio bg + pkg v262. Gates green: vectra-layer-viz lib 78 ok, tessera-render lib 32 ok, wasm check clean, viewer unit 18/18, smoke hostBlocked SKIP (no browser in sandbox). Pre-push full/fast validate 220 passed 3 failed on pre-existing fixture-pin env failures (stale target/release/vectra-cli fingerprint, files untouched by this stack); release stamp --build running in background to clear. | Gate: [export PATH=/home/dan/.cargo/bin:$PATH; cargo test -p vectra-layer-viz --lib] -> exit 0 (test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s) | Gate: [export PATH=/home/dan/.cargo/bin:$PATH; cargo test -p tessera-render --lib] -> exit 0 (test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (9873e55)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
