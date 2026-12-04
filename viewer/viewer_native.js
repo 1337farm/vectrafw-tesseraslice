@@ -980,6 +980,37 @@
     setTimeout(syncViewportSize, 320);
   }
 
+  // HUD job badge: the header pill (target + file + slice time + chevron)
+  // toggles #hud-overlay.collapsed to show/hide the details dropdown.
+  // The only handler used to live in the unloaded legacy main.js, so the
+  // pill rendered with a click affordance (cursor + title + chevron) that
+  // did nothing. Native owns it now, same pattern as wireViewportTabs.
+  function wireHudToggle() {
+    var header = $('hud-header');
+    if (header && !header.__nativeWired) {
+      header.__nativeWired = true;
+      header.addEventListener('click', function (e) {
+        try {
+          if (e && e.stopPropagation) e.stopPropagation();
+          var hud = $('hud-overlay');
+          if (hud) hud.classList.toggle('collapsed');
+        } catch (_) {}
+      });
+    }
+    // Clicking anywhere outside the open dropdown collapses it again.
+    if (!document.__hudOutsideWired) {
+      document.__hudOutsideWired = true;
+      document.addEventListener('click', function (e) {
+        try {
+          var hud = $('hud-overlay');
+          if (hud && !hud.classList.contains('collapsed') && e && e.target && !hud.contains(e.target)) {
+            hud.classList.add('collapsed');
+          }
+        } catch (_) {}
+      });
+    }
+  }
+
   function wireViewportTabs() {
     var ids = ['btn-vp-min', 'btn-vp-normal', 'btn-vp-full'];
     ids.forEach(function (id) {
@@ -1015,6 +1046,7 @@
     wireResize();
     wireSlice();
     wireViewportTabs();
+    wireHudToggle();
     initBenchmarkSuite();
     // loop toggle is wired in wireControls (idempotent guard included)
     boot();
