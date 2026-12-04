@@ -613,7 +613,7 @@
     lastT = now;
     if (!W || !ready) return;
     try {
-      var hud = W.viz_tick(dt * (speed || 1));
+      var hud = W.viz_tick(dt); // raw dt: Rust viz_set_speed owns scaling (CLAIM-1002: dt*speed here squared it)
       syncHud(hud);
       var fb = $('hud-fps');
       if (fb) fb.textContent = Math.round(1 / Math.max(1e-3, dt)) + ' FPS';
