@@ -2942,4 +2942,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/validate.sh,tools/install.sh
 
+### CLAIM-1001: Rebuild viewer/pkg from current source so live viewer gets neutral bg, plate grid, nozzle furniture, travels, touch parity; bump v number
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/index.html,crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
