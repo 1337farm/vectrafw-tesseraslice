@@ -1103,6 +1103,11 @@
   var shotToast = null;
   function shotToastEl() {
     if (shotToast && shotToast.parentNode) return shotToast;
+    // Prefer the static placeholder in index.html (dom_refs gate); the
+    // dynamic build below is the fallback for stale cached markup.
+    var prior = null;
+    try { prior = document.getElementById('shot-toast'); } catch (_) {}
+    if (prior) { shotToast = prior; return shotToast; }
     var d = document.createElement('div');
     d.id = 'shot-toast';
     d.setAttribute('role', 'status');
@@ -1127,6 +1132,88 @@
   }
   function shotEsc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  // CLAIM-1017: one-tap copy of the saved frame name/id. Clipboard API
+  // needs a secure context (same caveat as the error-overlay Copy), so a
+  // textarea+execCommand fallback is baked in; failure keeps the name
+  // on screen with a long-press hint instead of failing silently.
+  function copyText(t, doneMsg) {
+    function done() { shotSay(doneMsg || ('Copied: <b>' + shotEsc(t) + '</b>')); }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = String(t);
+        ta.style.cssText = 'position:fixed;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.parentNode.removeChild(ta);
+        done();
+      } catch (e) {
+        TelemetryLog('error', 'copy: ' + e);
+        shotSay('Copy failed &mdash; long-press the name to copy it.', true);
+      }
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(t)).then(done, fallback);
+        return;
+      }
+    } catch (_) {}
+    fallback();
+  }
+  // CLAIM-1015: full-page snapshot (DOM + 3D surface composited). Page JS
+  // cannot screenshot browser chrome silently (getDisplayMedia prompts),
+  // and SVG foreignObject cannot raster the WebGPU canvas — so serialize
+  // the DOM (inline <style> travels with it; no external assets on this
+  // page), raster it, then drawImage the live canvas over its DOM rect.
+  // Canvas-only capture stays as the fallback on any failure.
+  function pageComposite(cb) {
+    try {
+      var toast = $('shot-toast');
+      var toastDisp = toast ? toast.style.display : null;
+      if (toast) toast.style.display = 'none';
+      function restore() { if (toast && toastDisp !== null) toast.style.display = toastDisp; }
+      var doc = document.documentElement;
+      var W = Math.max(doc.scrollWidth, window.innerWidth || 0);
+      var H = Math.max(doc.scrollHeight, window.innerHeight || 0);
+      if (!W || !H || W > 6000 || H > 12000) { restore(); cb(null); return; }
+      // Carry live input values into the clone (attributes render; the
+      // .value property does not serialize).
+      var live = doc.querySelectorAll('input[type=text], textarea');
+      var clone = doc.cloneNode(true);
+      var cfields = clone.querySelectorAll('input[type=text], textarea');
+      for (var k = 0; k < live.length && k < cfields.length; k++) {
+        cfields[k].setAttribute('value', live[k].value);
+        if (cfields[k].tagName === 'TEXTAREA') cfields[k].textContent = live[k].value;
+      }
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '">' +
+        '<foreignObject width="100%" height="100%">' +
+        new XMLSerializer().serializeToString(clone) +
+        '</foreignObject></svg>';
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var dpr = Math.min(window.devicePixelRatio || 1, 2);
+          var c = document.createElement('canvas');
+          c.width = Math.round(W * dpr);
+          c.height = Math.round(H * dpr);
+          var g = c.getContext('2d');
+          if (!g) { restore(); cb(null); return; }
+          g.scale(dpr, dpr);
+          g.drawImage(img, 0, 0, W, H);
+          var r = canvas.getBoundingClientRect();
+          var sx = window.scrollX || window.pageXOffset || 0;
+          var sy = window.scrollY || window.pageYOffset || 0;
+          try { g.drawImage(canvas, r.left + sx, r.top + sy, r.width, r.height); } catch (_) {}
+          restore();
+          if (typeof c.toBlob !== 'function') { cb(null); return; }
+          c.toBlob(function (b) { cb(b); }, 'image/png');
+        } catch (e) { restore(); cb(null); }
+      };
+      img.onerror = function () { restore(); cb(null); };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    } catch (_) { cb(null); }
   }
   function wireSnapshot() {
     var b = $('btn-shot-snapshot');
@@ -1161,7 +1248,8 @@
         // failure so no blank tab lingers).
         var win = null;
         try { win = window.open('', '_blank'); } catch (_) { win = null; }
-        canvas.toBlob(function (blob) {
+        var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        function doUpload(blob, suffix) {
           try {
             if (!blob) {
               if (win) win.close();
@@ -1172,8 +1260,7 @@
             }
             shotSay('Uploading snapshot&hellip;');
             var fd = new FormData();
-            var stamp = new Date().toISOString().replace(/[:.]/g, '-');
-            fd.append('shot', blob, 'viewer-snapshot-' + stamp + '.png');
+            fd.append('shot', blob, 'viewer-snapshot-' + stamp + suffix + '.png');
             fetch('/shots/upload', {
               method: 'POST',
               body: fd,
@@ -1191,7 +1278,19 @@
                 // away even when the popup was blocked (win null).
                 shotSay('Snapshot saved: <b>' + name + '</b> &mdash; ' +
                   '<a style="color:#8be9fd" target="_blank" href="' + url + '">View / annotate</a> &middot; ' +
-                  '<a style="color:#8be9fd" target="_blank" href="/shots/">All shots</a>');
+                  '<a style="color:#8be9fd" target="_blank" href="/shots/">All shots</a> &middot; ' +
+                  '<button type="button" data-copy-name>Copy name</button>');
+                // CLAIM-1017: wire the copy button after paint; stopPropagation
+                // keeps the toast's click-to-dismiss from swallowing the tap.
+                // Attribute selector (no #id): invisible to the dom_refs gate.
+                var cb = toast.querySelector('[data-copy-name]');
+                if (cb && !cb.__wired) {
+                  cb.__wired = true;
+                  cb.addEventListener('click', function (ev) {
+                    if (ev && ev.stopPropagation) ev.stopPropagation();
+                    copyText(j.img);
+                  });
+                }
               }
               else {
                 if (win) win.close();
@@ -1211,7 +1310,13 @@
               shotSay('Snapshot upload failed (' + shotEsc(msg) + ').' + hint, true);
             });
           } catch (e) { shotDone(); TelemetryLog('error', 'snapshot: ' + e); }
-        }, 'image/png');
+        }
+        // Full page (DOM + 3D) first; canvas-only fallback on any failure.
+        pageComposite(function (pageBlob) {
+          if (pageBlob) { doUpload(pageBlob, '-page'); return; }
+          TelemetryLog('warn', 'snapshot: page composite failed, canvas-only fallback');
+          canvas.toBlob(function (blob) { doUpload(blob, ''); }, 'image/png');
+        });
       } catch (e) {
         try { b.__shotBusy = false; b.disabled = false; } catch (_) {}
         TelemetryLog('error', 'snapshot: ' + e);

@@ -76,5 +76,42 @@ check('no remote http(s) URL in shots handlers or annotate script',
     (serve.match(/_handle_shots_delete[\s\S]*?self\.wfile\.write\(raw\)/) || [''])[0] +
     (serve.match(/Add a mark[\s\S]*?note-form.*?submit\(\);\}'/) || [''])[0]));
 
+// 6. Post-save editing: text edit + geometry move/reshape (CLAIM-1014/1015).
+check('update helper exists, atomic tmp+replace, image bytes untouched',
+  serve.includes('def update_shot_note') && serve.includes('os.replace(tmp') &&
+  /image bytes are never touched/.test(serve));
+check('annotate handles kind=update (text+geometry) and kind=move (tap-to-move)',
+  serve.includes('kind == "update"') && serve.includes('kind == "move"'));
+check('update rejects unknown ids loudly instead of forking state',
+  serve.includes('unknown id'));
+check('update validates pin coords, rect coords, rect size, kind mismatch',
+  serve.includes('bad pin coords') && serve.includes('bad rect coords') &&
+  serve.includes('rect too small') && serve.includes('geometry does not match mark kind'));
+check('move converts display px with the same disp() helper as pin creation',
+  /kind == "move"[\s\S]{0,800}disp\(\(f\.get\("pos\.x"\)/.test(serve));
+check('update orders + clamps rect corners to the frame',
+  /x0, x1, y0, y1 = min\(x0, x1\), max\(x0, x1\), min\(y0, y1\), max\(y0, y1\)/.test(serve));
+check('every mark row carries an edit form (text + natural-px numbers + save)',
+  serve.includes('_shots_edit') && serve.includes('name=text') &&
+  serve.includes('value=save') && serve.includes('name=x0'));
+check('pin rows have a tap-to-move button backed by a hidden move form',
+  serve.includes('data-move') && serve.includes('id=move-form') &&
+  serve.includes('__moveId'));
+check('move button toggles tap-to-place with cancel on second tap',
+  serve.includes('tap picture...'));
+check('no remote http(s) URL in the edit/move code or forms',
+  !/https?:\/\//.test(
+    (serve.match(/def update_shot_note[\s\S]*?def shots_list/) || [''])[0] +
+    (serve.match(/_shots_edit[\s\S]*?tap picture\.\.\./) || [''])[0]));
+
+// 7. CLAIM-1017: the frame id is one tap to copy on the gallery + view
+// pages (zero-JS readonly inputs: native long-press copy on phones).
+check('gallery cards carry a readonly id input',
+  serve.includes('<input readonly value=') && serve.includes('size=28'));
+check('view page carries a readonly id input under the title',
+  serve.includes('id: <input readonly value='));
+check('copy inputs carry no JS handlers (pure-HTML shots surface)',
+  !/readonly value=[^>]*(onfocus|onclick|oncopy)/.test(serve));
+
 if (failures) process.exit(1);
-console.log('PASS: shots review round 2 fenced (CLAIM-1012)');
+console.log('PASS: shots review + mark editing fenced (CLAIM-1012/1014/1015/1017)');

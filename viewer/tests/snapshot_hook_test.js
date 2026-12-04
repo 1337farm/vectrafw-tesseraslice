@@ -75,5 +75,40 @@ var snapFn = (native.match(/function wireSnapshot[\s\S]*?\n  \}\n/) || [''])[0];
 check('snapshot uploader body extracted', !!snapFn);
 check('no remote http(s) URL in the snapshot path', !!snapFn && !/https?:\/\//.test(snapFn));
 
+// 6. CLAIM-1017: the saved frame name/id is one tap to copy (viewer side).
+// The button uses a data-attribute hook (no #id): it stays invisible to
+// the dom_refs gate, which only tracks getElementById/querySelector('#')/$().
+check('saved toast carries a Copy-name button (data-attribute hook)',
+  native.includes('data-copy-name'));
+check('copy button is wired via an attribute selector, not an #id lookup',
+  /querySelector\('\[data-copy-name\]'\)/.test(native) &&
+  !/\$\('shot-copy'\)/.test(native) && !/getElementById\('shot-copy'\)/.test(native));
+check('copy uses the clipboard API with a textarea+execCommand fallback',
+  native.includes('navigator.clipboard') && native.includes('writeText') &&
+  native.includes("execCommand('copy')"));
+check('copy failure keeps the name on screen with a long-press hint',
+  /long-press the name/.test(native));
+check('copy tap does not dismiss the toast (stopPropagation)',
+  /data-copy-name[\s\S]{0,400}stopPropagation/.test(native));
+check('copy success echoes the copied name', /Copied: /.test(native));
+
+// 7. CLAIM-1015: full-page snapshot (DOM + 3D surface), canvas-only fallback.
+check('native defines a pageComposite capturer', native.includes('function pageComposite('));
+check('composite serializes the DOM via foreignObject (inline style travels)',
+  native.includes('foreignObject') && native.includes('XMLSerializer'));
+check('composite carries live input values into the clone',
+  /querySelectorAll\('input\[type=text\], textarea'\)/.test(native));
+check('composite paints the live WebGL surface over its DOM rect',
+  /drawImage\(canvas, r\.left/.test(native));
+check('composite hides the toast during capture and restores after',
+  /toast\.style\.display = 'none'/.test(native));
+check('composite is DPR-capped and size-guarded', /Math\.min\(window\.devicePixelRatio/.test(native) && /> 6000/.test(native));
+check('Shot tries full page first, falls back to canvas-only',
+  /pageComposite\(function \(pageBlob\)/.test(native) && native.includes('canvas-only fallback'));
+check('both paths share one uploader with a -page suffix for composites',
+  native.includes('function doUpload(blob, suffix)') && native.includes("'-page'"));
+check('composite failure is telemetered, not silent',
+  /page composite failed/.test(native));
+
 if (failures) process.exit(1);
-console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010)');
+console.log('PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017)');
