@@ -3103,4 +3103,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/tessera-render/src/slicer_pbr.wgsl,crates/tessera-render/src/lib.rs
 
+### CLAIM-1017: One-tap copy of screenshot frame IDs: viewer toast button + readonly ID inputs on gallery and view pages
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,tools/serve.py,viewer/tests/snapshot_hook_test.js,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
