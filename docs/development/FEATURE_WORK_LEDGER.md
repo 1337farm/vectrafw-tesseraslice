@@ -93,6 +93,8 @@ These are consolidated milestones, not a second claim registry. Follow the cited
 
 | Date | Milestone | State | Claim/TODO derivation |
 |---|---|---|---|
+| 2026-12-03 | Copy-only remedy with numbered steps in one shared scroll: run-on paragraph replaced by titled 3-step list; error text + remedy share the scroll body, Copy/Close stay fixed; window.open dropped. | **VERIFIED** | **CLAIM-994** (supersedes CLAIM-993); commit e98ae08 + assay; error_badge_test 16/16, viewer suite green. |
+| 2026-12-03 | Flag remedy button copied the address then opened chrome-flags in a new tab (same tap). | **VERIFIED then SUPERSEDED** | **CLAIM-993**; commit ba367dc + assay; badge test green at the time. Design reverted by CLAIM-994 (copy-only per owner) the same day. |
 | 2026-12-03 | Insecure-origin remedy in error overlay: insecure-context-only section with paste steps + Copy flag page address (chrome://flags/#unsafely-treat-insecure-origin-as-secure) + Copy site address (location.origin); copyTextWithFeedback refactor; other errors unchanged. | **VERIFIED** | **CLAIM-992**; commits 35c0f61 + assay; error_badge_test 15/15, viewer suite green, node --check clean. |
 | 2026-12-03 | Error details popup overlay: badge tap opens card with full text + Copy (clipboard with textarea fallback) / Close; tap-outside dismisses; cleared on load. | **VERIFIED** | **CLAIM-991**; commits df1dcd8 + assay; error_badge_test 12/12, viewer suite 16/16. |
 | 2026-12-03 | Tappable error badge: short status label in #paf-text, full error on tap; all four native failure paths paint the dot red; slice alert() removed; error state clears on successful load. | **VERIFIED** | **CLAIM-990**; commits 374cf78/03cfb8b; error_badge_test 9/9, viewer suite 16/16. |
