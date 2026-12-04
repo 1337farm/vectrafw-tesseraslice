@@ -3080,4 +3080,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (2a00b3b)
 **Verified**: true
 
+### CLAIM-1014: shots: edit mark text after save
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: tools/serve.py,viewer/tests/shots_review_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
