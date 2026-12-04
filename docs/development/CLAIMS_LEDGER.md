@@ -3031,4 +3031,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,tools/shots/
 
+### VERIFICATION: CLAIM-1008 on 2026-12-04
+**Note**: shots review server green: gallery/api/view/upload/annotate live-tested on :18081 (pin mapping 480,360@960w->640,480 exact; rect/delete/415-traversal-400-unknown-404 all correct; redirect 303 fixed). validate.sh ALL GREEN (smoke HOST-BLOCKED baseline). Commit d95abf1 pushed. | Gate: [python3 -m py_compile tools/serve.py] -> exit 0
+**Verified-against**: origin/main (d95abf1)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
