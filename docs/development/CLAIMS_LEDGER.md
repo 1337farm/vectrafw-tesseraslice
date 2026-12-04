@@ -2837,4 +2837,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (fb01065)
 **Verified**: true
 
+### CLAIM-991: Error details popup overlay: badge tap opens overlay with full error text
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
