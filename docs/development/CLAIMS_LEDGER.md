@@ -3042,4 +3042,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,tools/serve.py
 
+### VERIFICATION: CLAIM-1010 on 2026-12-04
+**Note**: viewer Shot button POSTs canvas PNG field shot to /shots/upload, JSON branch returns img, live curl: JSON 200 HTML 303 no-field 400 text 415; validate ALL GREEN smoke HOST-BLOCKED baseline | Gate: [node viewer/tests/snapshot_hook_test.js && node viewer/tests/viewport_modes_test.js && python3 -m py_compile tools/serve.py && sh tools/validate.sh] -> exit 0 ([validate] ALL GREEN — pins 12 of 12 rows verified, 0 skipped, 21225 ms (tier all); docs 7 of 17 rows verified, 44463 ms; catalog 12 of 12 models verified, 1033 ms)
+**Verified-against**: origin/main (e78b734)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
