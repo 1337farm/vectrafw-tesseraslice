@@ -63,6 +63,17 @@ if [ -z "$RUSTC" ] && [ -x "$ROOT/tools/rust/cargo/bin/rustc" ]; then
   RUSTUP_HOME_REAL="${RUSTUP_HOME_REAL:-$ROOT/tools/rust/rustup}"
   CARGO_HOME_REAL="${CARGO_HOME_REAL:-$ROOT/tools/rust/cargo}"
 fi
+# A system rustc is usually a rustup shim too: it resolves its toolchain via
+# RUSTUP_HOME/CARGO_HOME (defaulting to $HOME/.rustup and $HOME/.cargo), but
+# run_claim wipes the env (env -i HOME=$TMP/home), so the wrapper it generates
+# must carry the REAL dirs captured here — otherwise the shim finds no
+# toolchain and every claim.sh op needing claims_cli exits 1 (56 hermetic
+# FAILs on hosts without the repo-local toolchain). Resolve rustup's own
+# defaults in this (full-env) shell; explicit RUSTUP_HOME/CARGO_HOME win.
+if [ -n "$RUSTC" ] && [ "$RUSTC" != "$ROOT/tools/rust/cargo/bin/rustc" ]; then
+  RUSTUP_HOME_REAL="${RUSTUP_HOME_REAL:-${RUSTUP_HOME:-$HOME/.rustup}}"
+  CARGO_HOME_REAL="${CARGO_HOME_REAL:-${CARGO_HOME:-$HOME/.cargo}}"
+fi
 # The repo-local "rustc" is a rustup shim: it needs its own RUSTUP_HOME /
 # CARGO_HOME even when the caller already put it on PATH.
 if [ -n "$RUSTC" ] && [ "$RUSTC" = "$ROOT/tools/rust/cargo/bin/rustc" ]; then
