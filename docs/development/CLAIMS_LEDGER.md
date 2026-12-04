@@ -3036,4 +3036,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (d95abf1)
 **Verified**: true
 
+### CLAIM-1010: viewer snapshot hook into shots review
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: viewer/viewer_native.js,viewer/index.html,tools/serve.py
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
