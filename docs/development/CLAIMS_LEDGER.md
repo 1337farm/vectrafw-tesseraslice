@@ -3020,4 +3020,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
 
+### VERIFICATION: CLAIM-1009 on 2026-12-04
+**Note**: convergeViewportSize poll-until-stable green: viewport_modes 19/19 pass, node --check clean, validate.sh ALL GREEN (smoke HOST-BLOCKED, same as baseline). Commit e1ce35b pushed to origin/main. | Gate: [node viewer/tests/viewport_modes_test.js] -> exit 0 (PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009))
+**Verified-against**: origin/main (e1ce35b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
