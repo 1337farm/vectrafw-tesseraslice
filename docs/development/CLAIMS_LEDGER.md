@@ -3025,4 +3025,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (e1ce35b)
 **Verified**: true
 
+### CLAIM-1008: shots: frame review server with pin/rect annotate + sidecar JSON
+**Status**: CLAIMED
+**Date**: 2026-12-04
+**Author**: AUTO
+**Files**: tools/serve.py,tools/shots/
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
