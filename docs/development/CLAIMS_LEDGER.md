@@ -2909,4 +2909,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: crates/vectra-layer-viz/src/viz.rs,viewer/index.html
 
+### VERIFICATION: CLAIM-997 on 2026-12-03
+**Note**: Travel hairlines restored in native layer-viz panel_for: finished + partial-current non-extrude segs emit thin (0.12mm) line_type-0 instances at layer z; zero-length Z-hop collapses skipped, nozzle still animates through; HUD labels role-0 non-extrude TRAVEL; header v258->v259. | Gate: [cargo test -p vectra-layer-viz] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (25c106b)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
