@@ -2843,4 +2843,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/error_badge_test.js
 
+### VERIFICATION: CLAIM-991 on 2026-12-03
+**Note**: VERIFIED: badge tap opens popup overlay card with full error text + Copy/Close; tap-outside dismisses; Copy uses clipboard API with textarea+execCommand fallback (insecure-context safe); clearError hides overlay on successful load. error_badge_test 12/12; full viewer suite 16/16 green (repo-local node 22); node --check clean on both files. | Gate: [node viewer/tests/error_badge_test.js] -> exit 0 (PASS: tappable error badge (short label, popup overlay, copy button, red dot, cleared on load))
+**Verified-against**: origin/main (aa475d7)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
