@@ -53,16 +53,20 @@
     var remedy = document.createElement('div');
     remedy.style.cssText = 'display:none;padding:10px 14px;color:#e6edf3;font-size:13px;line-height:1.5;border-top:1px solid #252b3d;';
     var steps = document.createElement('div');
-    steps.textContent = 'Fix (on this phone): 1) copy the flag page address below and paste it into Chrome\'s address bar, 2) set "Insecure origins treated as secure" to Enabled and paste the site address below into its box, 3) tap Relaunch. (Chrome blocks pages from linking to chrome:// directly, so copy + paste instead.)';
+    steps.textContent = 'Fix (on this phone): tap the flag button below — it copies the flag page address, then opens the flags page in a new tab. There set "Insecure origins treated as secure" to Enabled, paste the site address below into its box, and tap Relaunch. (If no new tab opens, paste the copied address into Chrome\'s address bar manually.)';
     remedy.appendChild(steps);
     var remedyRow = document.createElement('div');
     remedyRow.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
     var copyFlag = document.createElement('button');
-    copyFlag.textContent = 'Copy flag page address';
+    copyFlag.textContent = 'Open flag page (copies address)';
     copyFlag.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #00d26a;background:transparent;color:#00d26a;font-weight:700;cursor:pointer;';
     copyFlag.addEventListener('click', function (e) {
       try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      // CLAIM-993: copy first (sync-initiated, same gesture), then open the
+      // flags page in a new tab. If Chrome blocks the chrome:// tab, the
+      // address is already on the clipboard — paste it manually.
       copyTextWithFeedback(INSECURE_FLAG_PAGE, copyFlag);
+      try { window.open(INSECURE_FLAG_PAGE, '_blank'); } catch (_) {}
     });
     var copySite = document.createElement('button');
     copySite.textContent = 'Copy site address';
@@ -115,7 +119,7 @@
     var insecure = false;
     try { insecure = /not a secure context/i.test(String(lastErrorFull)); } catch (_) {}
     if (errorRemedy) errorRemedy.style.display = insecure ? 'block' : 'none';
-    if (errorCopyFlagBtn) errorCopyFlagBtn.textContent = 'Copy flag page address';
+    if (errorCopyFlagBtn) errorCopyFlagBtn.textContent = 'Open flag page (copies address)';
     if (errorCopySiteBtn) errorCopySiteBtn.textContent = 'Copy site address';
     ov.style.display = 'flex';
   }

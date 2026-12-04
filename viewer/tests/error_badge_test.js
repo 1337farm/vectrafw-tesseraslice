@@ -43,9 +43,11 @@ check('slice failure routes through showError and no longer alert()s',
 check('successful model load clears the error state (dot + flag + overlay)',
   /booted = true;\s*\n\s*clearError\(\);/.test(js) &&
   /function clearError[\s\S]*?__statusError = false[\s\S]*?paf-dot/.test(js));
-check('insecure-origin remedy carries the copyable chrome-flags address',
-  /chrome:\/\/flags\/#unsafely-treat-insecure-origin-as-secure/.test(js) &&
-  /Copy flag page address/.test(js));
+check('remedy flag button copies the address, then opens chrome-flags in a new tab',
+  /INSECURE_FLAG_PAGE = 'chrome:\/\/flags\/#unsafely-treat-insecure-origin-as-secure'/.test(js) &&
+  /copyTextWithFeedback\(INSECURE_FLAG_PAGE, copyFlag\)/.test(js) &&
+  /window\.open\(INSECURE_FLAG_PAGE, '_blank'\)/.test(js) &&
+  /Open flag page \(copies address\)/.test(js));
 check('remedy offers a site-address copy using location.origin',
   /Copy site address/.test(js) && /window\.location[\s\S]*?\.origin/.test(js));
 check('remedy section shows only for insecure-context errors',
