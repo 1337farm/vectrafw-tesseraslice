@@ -2881,4 +2881,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (c2b4da5)
 **Verified**: true
 
+### CLAIM-995: Render scene correctness: neutral single-model tint, bbox plate grid, prior layers drawn, nozzle true color
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/viz.rs,crates/vectra-layer-viz/src/web.rs,crates/vectra-layer-viz/src/main.rs
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
