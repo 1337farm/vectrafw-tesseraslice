@@ -2903,4 +2903,10 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (a16ae0d)
 **Verified**: true
 
+### CLAIM-997: Native layer-viz drops travel moves: legacy viewer drew travel hairlines, viz.rs panel_for skips non-extrude segs
+**Status**: CLAIMED
+**Date**: 2026-12-03
+**Author**: AUTO
+**Files**: crates/vectra-layer-viz/src/viz.rs,viewer/index.html
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
