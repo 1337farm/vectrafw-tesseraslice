@@ -3070,4 +3070,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/index.html,viewer/tests/viewport_modes_test.js
 
+### VERIFICATION: CLAIM-1012 on 2026-12-04
+**Note**: round2 live on :8081 --host 0.0.0.0: Shot inside hit pill; view page single img + single cmt-text + pin/region/note radios + hidden pin/rectbox/note forms (tap=pointerup display-px, drag=region natural-px, note ignores pic); delete-frame 303; live battery pin/rectbox/note 303 + JSON verified, test marks cleaned; shots_review 26 checks PASS | Gate: [node viewer/tests/shots_review_test.js && node viewer/tests/snapshot_hook_test.js && python3 -m py_compile tools/serve.py] -> exit 0 (PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010))
+**Verified-against**: origin/main (521d73c)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
