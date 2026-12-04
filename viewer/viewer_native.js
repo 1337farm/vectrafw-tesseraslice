@@ -33,6 +33,11 @@
   // successful model load clears the error state.
   var lastErrorShort = null, lastErrorFull = null, errorToggleWired = false;
   var errorOverlay = null, errorOverlayBody = null, errorCopyBtn = null;
+  var errorRemedy = null, errorCopyFlagBtn = null, errorCopySiteBtn = null;
+  // CLAIM-992: chrome:// links cannot be opened from a web page (Chrome blocks
+  // them), so the insecure-origin remedy offers COPYABLE addresses instead:
+  // the flag page address + this page's own origin, with paste steps.
+  var INSECURE_FLAG_PAGE = 'chrome://flags/#unsafely-treat-insecure-origin-as-secure';
   function ensureErrorOverlay() {
     if (errorOverlay) return errorOverlay;
     var ov = document.createElement('div');
@@ -45,6 +50,32 @@
     head.textContent = 'Error details';
     var body = document.createElement('div');
     body.style.cssText = 'padding:12px 14px;color:#e6edf3;font-size:13px;line-height:1.5;overflow:auto;white-space:pre-wrap;word-break:break-word;';
+    var remedy = document.createElement('div');
+    remedy.style.cssText = 'display:none;padding:10px 14px;color:#e6edf3;font-size:13px;line-height:1.5;border-top:1px solid #252b3d;';
+    var steps = document.createElement('div');
+    steps.textContent = 'Fix (on this phone): 1) copy the flag page address below and paste it into Chrome\'s address bar, 2) set "Insecure origins treated as secure" to Enabled and paste the site address below into its box, 3) tap Relaunch. (Chrome blocks pages from linking to chrome:// directly, so copy + paste instead.)';
+    remedy.appendChild(steps);
+    var remedyRow = document.createElement('div');
+    remedyRow.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+    var copyFlag = document.createElement('button');
+    copyFlag.textContent = 'Copy flag page address';
+    copyFlag.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #00d26a;background:transparent;color:#00d26a;font-weight:700;cursor:pointer;';
+    copyFlag.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      copyTextWithFeedback(INSECURE_FLAG_PAGE, copyFlag);
+    });
+    var copySite = document.createElement('button');
+    copySite.textContent = 'Copy site address';
+    copySite.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #00d26a;background:transparent;color:#00d26a;font-weight:700;cursor:pointer;';
+    copySite.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      var origin = '';
+      try { origin = window.location ? window.location.origin : ''; } catch (_) {}
+      copyTextWithFeedback(origin, copySite);
+    });
+    remedyRow.appendChild(copyFlag);
+    remedyRow.appendChild(copySite);
+    remedy.appendChild(remedyRow);
     var row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:8px;padding:10px 14px;border-top:1px solid #252b3d;';
     var copy = document.createElement('button');
@@ -65,6 +96,7 @@
     row.appendChild(close);
     card.appendChild(head);
     card.appendChild(body);
+    card.appendChild(remedy);
     card.appendChild(row);
     ov.appendChild(card);
     ov.addEventListener('click', function (e) {
@@ -72,6 +104,7 @@
     });
     document.body.appendChild(ov);
     errorOverlay = ov; errorOverlayBody = body; errorCopyBtn = copy;
+    errorRemedy = remedy; errorCopyFlagBtn = copyFlag; errorCopySiteBtn = copySite;
     return ov;
   }
   function openErrorOverlay() {
@@ -79,14 +112,19 @@
     var ov = ensureErrorOverlay();
     if (errorOverlayBody) errorOverlayBody.textContent = lastErrorFull;
     if (errorCopyBtn) errorCopyBtn.textContent = 'Copy';
+    var insecure = false;
+    try { insecure = /not a secure context/i.test(String(lastErrorFull)); } catch (_) {}
+    if (errorRemedy) errorRemedy.style.display = insecure ? 'block' : 'none';
+    if (errorCopyFlagBtn) errorCopyFlagBtn.textContent = 'Copy flag page address';
+    if (errorCopySiteBtn) errorCopySiteBtn.textContent = 'Copy site address';
     ov.style.display = 'flex';
   }
   function closeErrorOverlay() {
     if (errorOverlay) errorOverlay.style.display = 'none';
   }
-  function copyErrorText(text) {
+  function copyTextWithFeedback(text, btn) {
     function done(ok) {
-      try { if (errorCopyBtn) errorCopyBtn.textContent = ok ? 'Copied' : 'Copy failed'; } catch (_) {}
+      try { if (btn) btn.textContent = ok ? 'Copied' : 'Copy failed'; } catch (_) {}
     }
     function fallback() {
       var ok = false;
@@ -107,6 +145,7 @@
       } else fallback();
     } catch (_) { fallback(); }
   }
+  function copyErrorText(text) { copyTextWithFeedback(text, errorCopyBtn); }
   function showError(shortMsg, fullMsg) {
     lastErrorShort = String(shortMsg || 'Error');
     lastErrorFull = String(fullMsg || lastErrorShort);

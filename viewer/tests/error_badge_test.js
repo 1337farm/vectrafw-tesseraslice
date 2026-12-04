@@ -43,6 +43,14 @@ check('slice failure routes through showError and no longer alert()s',
 check('successful model load clears the error state (dot + flag + overlay)',
   /booted = true;\s*\n\s*clearError\(\);/.test(js) &&
   /function clearError[\s\S]*?__statusError = false[\s\S]*?paf-dot/.test(js));
+check('insecure-origin remedy carries the copyable chrome-flags address',
+  /chrome:\/\/flags\/#unsafely-treat-insecure-origin-as-secure/.test(js) &&
+  /Copy flag page address/.test(js));
+check('remedy offers a site-address copy using location.origin',
+  /Copy site address/.test(js) && /window\.location[\s\S]*?\.origin/.test(js));
+check('remedy section shows only for insecure-context errors',
+  /not a secure context\/i\.test\(String\(lastErrorFull\)\)/.test(js) &&
+  /errorRemedy[\s\S]*?display/.test(js));
 
 if (failures) { console.error(failures + ' FAIL(s)'); process.exit(1); }
 console.log('PASS: tappable error badge (short label, popup overlay, copy button, red dot, cleared on load)');
