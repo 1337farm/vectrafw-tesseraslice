@@ -3004,4 +3004,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/hud_toggle_test.js
 
+### VERIFICATION: CLAIM-1006 on 2026-12-04
+**Note**: MSAAx4+gamma-owned-chain+fwidth-striation-guard green: 134 tests pass, wasm check clean. Headless benchy L100 grid-green (0,217,125)=exact sRGB(ACES(linear(0x00d26a))); smooth zones 0.01 dev; MSAA moved 8.68pct edge pixels. Release binary rebuilt+restamped (v2:79b85ce1), pins 2/2. Commits 0b336e4,af0361f,7b0f737 pushed to origin/main. | Gate: [cargo test -p vectra-layer-viz -p tessera-render] -> exit 0 (test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s)
+**Verified-against**: origin/main (4100bdb)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
