@@ -40,11 +40,20 @@ check(
   (native.match(/setViewportMode/g) || []).length >= 3 // def + tab clicks + Escape
 );
 
-// 4. Resize converges past the 250ms CSS transition (old code synced once at
-// 60ms = mid-transition stale canvas).
-check('native re-syncs past the transition (>=300ms trailing sync)', /setTimeout\(syncViewportSize,\s*3\d\d\)/.test(native));
+// 4. Resize converges by polling until the box is stable (CLAIM-1009:
+// full->split stranded the canvas when every fixed sample landed
+// mid-transition). Fixed-delay-only sync is gone; converge polls.
+check('mode switch converges via poll-until-stable (convergeViewportSize)',
+  native.includes('convergeViewportSize') && /setViewportMode[\s\S]*convergeViewportSize/.test(native));
+check('converge polls on a timer until the box stops changing',
+  /stable\s*<\s*2/.test(native) && /setTimeout\(step,\s*\d+\)/.test(native));
+check('converge forces a post-class reflow before the first read',
+  /void container\.offset(Width|Height)/.test(native));
+check('mode switch resets the RO-dedup so it cannot shadow the new box',
+  /lastSentW\s*=\s*0/.test(native));
+check('no lone fixed-delay sync remains', !/setTimeout\(syncViewportSize,\s*\d+\)/.test(native));
 check('native converges on transitionend', native.includes('transitionend'));
 check('no lone 60ms mid-transition sync remains', !/},\s*60\)/.test(native));
 
 if (failures) process.exit(1);
-console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005)');
+console.log('PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009)');

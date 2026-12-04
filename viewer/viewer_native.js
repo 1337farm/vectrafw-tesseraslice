@@ -215,6 +215,11 @@
   var rafId = 0;
   var lastT = 0;
   var curLayer = 0, maxLayer = 0, curIntra1000 = 1000;
+  // CLAIM-1009: last box sent to WASM (wireResize dedups identical sends to
+  // avoid the wasm round-trip). Hoisted so a viewport-mode switch can reset
+  // it — otherwise the observer path can shadow the new box with a stale
+  // "already sent" verdict and strand the canvas at the old size.
+  var lastSentW = 0, lastSentH = 0;
   var lastFileName = 'benchy.vir';
 
   function sizeCanvas() {
@@ -635,7 +640,6 @@
     // storms in client.log); each viz_resize reconfigures the surface +
     // reallocates depth + rebuilds panels. Never send identical dims twice
     // (Rust also early-outs, this avoids the wasm round-trip entirely).
-    var lastSentW = 0, lastSentH = 0;
     var sz = function () {
       var s = sizeCanvas();
       if (s.w === lastSentW && s.h === lastSentH) return;
@@ -950,7 +954,37 @@
 
   function syncViewportSize() {
     var s = sizeCanvas();
+    sendViewportSize(s);
+  }
+
+  function sendViewportSize(s) {
     if (W && ready) { try { W.viz_resize(s.w, s.h); renderNow(); } catch (_) {} }
+  }
+
+  // CLAIM-1009: converge the WASM surface by polling the live box until it
+  // stops changing. The old fixed samples (now / rAF / +320ms) can ALL land
+  // mid-transition when the browser restarts or defers layout (leaving the
+  // fixed-position vp-full overlay re-runs flex layout plus the height
+  // transition), stranding the canvas at a stale size with no later event to
+  // repair it — exactly the reported full->split no-resize. Polling until
+  // stable converges no matter when the box settles; rapid re-clicks restart
+  // the poll via the timer guard.
+  var vpConvergeTimer = 0;
+  function convergeViewportSize() {
+    if (vpConvergeTimer) { try { clearTimeout(vpConvergeTimer); } catch (_) {} vpConvergeTimer = 0; }
+    try { void container.offsetWidth; } catch (_) {} // post-class reflow: first read is never pre-change
+    lastSentW = 0; lastSentH = 0; // RO-dedup must not shadow the new box
+    var lastW = -1, lastH = -1, stable = 0, guard = 0;
+    var step = function () {
+      var s = sizeCanvas();
+      if (s.w !== lastW || s.h !== lastH) { lastW = s.w; lastH = s.h; stable = 0; }
+      else { stable += 1; }
+      sendViewportSize(s); // repaint every step: sizeCanvas resets the GL buffer even when dims are unchanged
+      guard += 1;
+      if (stable < 2 && guard < 15) { vpConvergeTimer = setTimeout(step, 80); }
+      else { vpConvergeTimer = 0; }
+    };
+    step();
   }
 
   function setViewportMode(id) {
@@ -977,7 +1011,7 @@
     if (window.requestAnimationFrame) {
       window.requestAnimationFrame(syncViewportSize);
     }
-    setTimeout(syncViewportSize, 320);
+    convergeViewportSize();
   }
 
   // HUD job badge: the header pill (target + file + slice time + chevron)
