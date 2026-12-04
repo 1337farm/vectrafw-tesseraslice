@@ -25,15 +25,91 @@
   function hideLoading() { /* badge text restored by HUD sync below */ }
   window.showLoading = showLoading;
 
-  // --- error badge: short status in #paf-text, full text on tap (CLAIM-990).
-  // Failure call sites route through showError(short, full): the badge keeps
-  // a short label, the dot goes red, and tapping the badge toggles the full
-  // message. A later successful model load clears the error state.
-  var lastErrorShort = null, lastErrorFull = null, errorExpanded = false, errorToggleWired = false;
+  // --- error badge + popup overlay (CLAIM-990/991): the badge keeps a short
+  // status, the dot goes red, and tapping the badge opens an overlay card with
+  // the full text + a Copy button (the clipboard API needs a secure context,
+  // so Copy falls back to textarea+execCommand — the exact situation producing
+  // these errors). Tapping outside the card or Close dismisses; a later
+  // successful model load clears the error state.
+  var lastErrorShort = null, lastErrorFull = null, errorToggleWired = false;
+  var errorOverlay = null, errorOverlayBody = null, errorCopyBtn = null;
+  function ensureErrorOverlay() {
+    if (errorOverlay) return errorOverlay;
+    var ov = document.createElement('div');
+    ov.id = 'native-error-overlay';
+    ov.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:9999;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.65);padding:16px;box-sizing:border-box;';
+    var card = document.createElement('div');
+    card.style.cssText = 'background:#1a1e2d;border:1px solid #ff5555;border-radius:10px;width:92vw;max-width:560px;max-height:70vh;display:flex;flex-direction:column;overflow:hidden;';
+    var head = document.createElement('div');
+    head.style.cssText = 'padding:10px 14px;font-weight:700;color:#ff5555;border-bottom:1px solid #252b3d;';
+    head.textContent = 'Error details';
+    var body = document.createElement('div');
+    body.style.cssText = 'padding:12px 14px;color:#e6edf3;font-size:13px;line-height:1.5;overflow:auto;white-space:pre-wrap;word-break:break-word;';
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;padding:10px 14px;border-top:1px solid #252b3d;';
+    var copy = document.createElement('button');
+    copy.textContent = 'Copy';
+    copy.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #00d26a;background:transparent;color:#00d26a;font-weight:700;cursor:pointer;';
+    copy.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      copyErrorText(lastErrorFull || '');
+    });
+    var close = document.createElement('button');
+    close.textContent = 'Close';
+    close.style.cssText = 'flex:1;padding:8px;border-radius:6px;border:1px solid #252b3d;background:#141722;color:#e6edf3;cursor:pointer;';
+    close.addEventListener('click', function (e) {
+      try { if (e && e.stopPropagation) e.stopPropagation(); } catch (_) {}
+      closeErrorOverlay();
+    });
+    row.appendChild(copy);
+    row.appendChild(close);
+    card.appendChild(head);
+    card.appendChild(body);
+    card.appendChild(row);
+    ov.appendChild(card);
+    ov.addEventListener('click', function (e) {
+      if (e && e.target === ov) closeErrorOverlay();
+    });
+    document.body.appendChild(ov);
+    errorOverlay = ov; errorOverlayBody = body; errorCopyBtn = copy;
+    return ov;
+  }
+  function openErrorOverlay() {
+    if (!lastErrorFull) return;
+    var ov = ensureErrorOverlay();
+    if (errorOverlayBody) errorOverlayBody.textContent = lastErrorFull;
+    if (errorCopyBtn) errorCopyBtn.textContent = 'Copy';
+    ov.style.display = 'flex';
+  }
+  function closeErrorOverlay() {
+    if (errorOverlay) errorOverlay.style.display = 'none';
+  }
+  function copyErrorText(text) {
+    function done(ok) {
+      try { if (errorCopyBtn) errorCopyBtn.textContent = ok ? 'Copied' : 'Copy failed'; } catch (_) {}
+    }
+    function fallback() {
+      var ok = false;
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = String(text);
+        ta.style.cssText = 'position:fixed;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+        document.body.removeChild(ta);
+      } catch (_) { ok = false; }
+      done(ok);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(text)).then(function () { done(true); }, fallback);
+      } else fallback();
+    } catch (_) { fallback(); }
+  }
   function showError(shortMsg, fullMsg) {
     lastErrorShort = String(shortMsg || 'Error');
     lastErrorFull = String(fullMsg || lastErrorShort);
-    errorExpanded = false;
     var el = $('paf-text');
     if (el) {
       el.textContent = lastErrorShort;
@@ -41,11 +117,7 @@
       el.title = lastErrorFull;
       if (!errorToggleWired) {
         errorToggleWired = true;
-        el.addEventListener('click', function () {
-          if (!lastErrorFull) return;
-          errorExpanded = !errorExpanded;
-          el.textContent = errorExpanded ? lastErrorFull : lastErrorShort;
-        });
+        el.addEventListener('click', openErrorOverlay);
       }
     }
     try {
@@ -55,7 +127,8 @@
     } catch (_) {}
   }
   function clearError() {
-    lastErrorShort = null; lastErrorFull = null; errorExpanded = false;
+    lastErrorShort = null; lastErrorFull = null;
+    closeErrorOverlay();
     try {
       window.__statusError = false;
       var dot = $('paf-dot');
