@@ -3240,4 +3240,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: viewer/viewer_native.js,viewer/tests/snapshot_hook_test.js
 
+### VERIFICATION: CLAIM-1028 on 2026-12-04
+**Note**: pageComposite: clone hides #webgl-canvas (visibility:hidden, layout preserved) so DOM raster has transparent 3D hole with overlays; paint order swapped to canvas-bitmap-first then DOM-raster-over (overlays on top); same-task renderNow retained. Gate: snapshot_hook_test.js ALL GREEN incl 2 new 1028 fences + relaxed 1025 fence for new order; vm syntax ok. | Gate: [node viewer/tests/snapshot_hook_test.js] -> exit 0 (PASS: viewer snapshot hook into /shots/ fenced (CLAIM-1010/1015/1017))
+**Verified-against**: origin/main (e68f078)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
