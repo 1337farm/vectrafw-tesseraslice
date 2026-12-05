@@ -3446,4 +3446,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Author**: AUTO
 **Files**: tools/serve.py,viewer/tests/shots_review_test.js
 
+### VERIFICATION: CLAIM-1049 on 2026-12-05
+**Note**: serve.py: 13 numeric-id selectors quoted, fit calls repaint, honest size wording, caption sidecar plus autosave with caret guard. review/drag/noscroll/actions/live_flow all PASS. Live :8081: caption JSON ok plus 303, mark update ok, 0 unquoted selectors. push 8e7e0cf green. | Gate: [tools/node/bin/node viewer/tests/shots_review_test.js] -> exit 0 (PASS: shots review + mark editing + SPA + dates fenced (CLAIM-1012/1014/1015/1017/1023))
+**Verified-against**: origin/main (8e7e0cf)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
