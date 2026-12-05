@@ -3141,4 +3141,9 @@ Plan: `docs/development/PLAN_2026-11-14_LEAN_E2E_GAP_ANALYSIS.md`.
 **Verified-against**: origin/main (f0af692)
 **Verified**: true
 
+### VERIFICATION: CLAIM-1019 on 2026-12-04
+**Note**: sendViewportSize owns dedup, stamps lastSentW/H only on viz_resize success, telemeters failures; RO/converge/late-timer delegate. Gate: node viewer/tests/viewport_modes_test.js PASS (CLAIM-1005/1009/1013/1019) + full viewer/tests dir 24/24 green | Gate: [node viewer/tests/viewport_modes_test.js] -> exit 0 (PASS: vp-full height + return-to-split fenced (CLAIM-1005/1009/1013/1019))
+**Verified-against**: origin/main (f0af692)
+**Verified**: true
+
 *End of Claims Ledger - Append new claims sequentially. Never modify existing entries.*
